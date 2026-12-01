@@ -78,7 +78,7 @@
     "dockerode": "5.0.1",
     "drizzle-orm": "^0.45.4",
     "grammy": "^1.46.0",
-    "inngest": "^4.26.2",
+    "inngest": "^4.27.0",
     "js-tiktoken": "^1.0.21",
     "jsdom": "^31.0.1",
     "jsonrepair": "^3.15.0",
