@@ -44,8 +44,8 @@ Read `design/` for the full picture. Key docs:
 | [connectors.md](design/connectors.md) | Out-of-process connectors over gRPC — dial-in sessions, idempotent jobs, coding on a connector, the Paseo connector |
 | [providers.md](design/providers.md) | Multi-provider LLM routing, `llm_providers` table, profile FK, provider dispatch |
 | [image-generation.md](design/image-generation.md) | Image gen via Vercel AI SDK, fal.ai provider, outbound delivery, why AI SDK for images but not text LLMs |
-| [sandbox.md](design/sandbox.md) | Container sandbox — sysbox-default runtime, Docker API proxy, lineage tracking, reaper |
-| [skills.md](design/skills.md) | Skill execution — Python, two-tier runtime (Pyodide WASM + sysbox), warm pool, git-backed library |
+| [sandbox.md](design/sandbox.md) | Container sandbox — runc on a rootless Docker daemon, Docker API proxy, lineage tracking, reaper |
+| [skills.md](design/skills.md) | Skill execution — Python, two-tier runtime (Pyodide WASM + container), warm pool, git-backed library |
 | [coding-delegation.md](design/coding-delegation.md) | Claude Code / Codex CLI subprocess delegation, worktree + draft-PR flow, autonomy gates |
 | [pipelines.md](design/pipelines.md) | User-defined pipelines — free text compiled to typed stage definitions, DB-backed runs, gates, bounded loops |
 | [agent-resilience.md](design/agent-resilience.md) | Failure taxonomy, in-loop repair, degraded reply, stuck-loop detection |

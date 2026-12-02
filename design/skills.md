@@ -61,7 +61,7 @@ Skills execute in one of two sandboxes, chosen by skill metadata. No middle grou
 
 ### Alternatives for the container tier
 
-The container tier runs on the sandbox's runtime, `runc` on a rootless daemon ([sandbox.md → Runtime](sandbox.md#runtime-confirmed)), so one runtime serves coding and skills. Root in the container maps to an unprivileged host user, the daemon's, which owns the app container and its secrets, until a uid range per container lands ([sandbox.md → Hardening](sandbox.md#hardening-proposed)). A microVM (Firecracker) is deferred: its separate kernel answers a skill that escapes the namespaces container-tier isolation rests on ([Cross-skill leakage](#cross-skill-leakage-in-a-shared-worker)), and it costs 128 MB of guest RAM per instance and a new toolchain (firecracker-containerd, rootfs images, virtio-fs, TAP networking). It is revisited if the trust boundary widens (a public skill library, third-party skills triggered remotely).
+The container tier runs on the sandbox's runtime, `runc` on a rootless daemon ([sandbox.md → Runtime](sandbox.md#runtime-confirmed)), so one runtime serves coding and skills. A microVM (Firecracker) is deferred: its separate kernel answers a skill that escapes the namespaces container-tier isolation rests on ([Cross-skill leakage](#cross-skill-leakage-in-a-shared-worker)), and it costs 128 MB of guest RAM per instance and a new toolchain (firecracker-containerd, rootfs images, virtio-fs, TAP networking). It is revisited if the trust boundary widens (a public skill library, third-party skills triggered remotely).
 
 ### Resource budgets `[proposed]`
 

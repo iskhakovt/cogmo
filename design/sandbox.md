@@ -11,7 +11,7 @@ Run arbitrary commands and downstream tooling in isolated environments. Two back
 
 Both paths offer:
 
-- **Strong isolation by default** — userns on the local backend (rootless daemon), VM-class on managed backends.
+- **Strong isolation by default** — userns on the local backend (rootless daemon, [Runtime](#runtime-confirmed)), VM-class on managed backends.
 - **One abstraction for downstream code** — the orchestrator, coding tool, and skills runner code against `SandboxClient` / `SandboxSession`, not against a specific provider.
 - **Per-consumer images** — coding-delegation runs `cogmo/devbase` (with `claude-code` baked in); skills container-tier runs `python:3.14-slim` (or a Cogmo-baked successor) by manifest. Image is per-session, not per-backend.
 
@@ -305,37 +305,36 @@ Topology 2 — nested `dockerd` inside the task container — is deferred. Only 
 
 ### Runtime `[confirmed]`
 
-Task containers run under `runc` on a rootless Docker daemon. `SANDBOX_RUNTIME=runc` turns the sandbox on, and Cogmo refuses to start a task when the daemon doesn't register the runtime.
+Task containers run under `runc` on a rootless Docker daemon; `SANDBOX_RUNTIME=runc` turns the sandbox on.
 
-The daemon's user namespace is the boundary. Root in a task container maps to the daemon's host user, so an escape from the namespaces reaches that user, never host root. That user owns the daemon, and through it the app container and its secrets. Every container on the daemon shares one uid mapping, so a task's uid 1000 is the app's host uid too. [Hardening](#hardening-proposed) narrows this.
-
-Sysbox is not supported. It needs a daemon running as root, and its fixes land slowly: the Ubuntu 25.04+ AppArmor break ([nestybox/sysbox#947](https://github.com/nestybox/sysbox/issues/947)) has had a known fix since 2025-07 and missed three releases. Removing its code paths is tracked in todo.md, with `coding_tasks.allow_privileged_runc` and the Authorization boundary's `SYSBOX_` env rule and `SYS_NICE` clause.
+The daemon's user namespace is the boundary. Root in a task container maps to the daemon's host user, so a container escape lands on that user rather than host root; a kernel exploit is bounded by neither. That user owns the daemon, and through it the app container and its secrets. Every container on the daemon shares one uid mapping, so a task's uid 1000 is the app's host uid too. [Hardening](#hardening-proposed) narrows this.
 
 #### Dev machine
 
-No parity. Coding delegation is a prod/staging feature — local `pnpm dev` does not start the sandbox module. Developers working on sandbox code run it against a rootless Docker daemon. Unit tests use plain Docker with no runtime injection.
+Local `pnpm dev` leaves the sandbox off unless `SANDBOX_RUNTIME` is set. Sandbox code is developed against a rootless Docker daemon.
 
 #### Alternatives
 
-Evaluated 2026-12-02 on the production host (no KVM, rootless Docker 29.9.3, gVisor 20260406).
+Tested 2026-12-02 on the production host (no KVM, rootless Docker 29.9.3, gVisor 20260406); the timings and flag results are from that host.
 
 | Option | Verdict | Why |
 |-|-|-|
-| gVisor (`runsc`) on the rootless daemon | Blocked upstream | runsc can't create cgroups through systemd under a rootless engine (`systemd error: Permission denied`, [google/gvisor#11543](https://github.com/google/gvisor/issues/11543)). It starts only with `--ignore-cgroups`, which leaves memory and PID limits unenforced. It reaches the proxy socket only with `--host-uds=open`. Overhead measured on the systrap platform: 2–15× on file-heavy work (`git status`, a file walk), ~4× per process spawn, ~2.7× on a TypeScript typecheck, ~460 ms per sandbox start. Revisit when rootless runsc enforces cgroups. |
-| gVisor on a daemon running as root | Rejected | The standard deployment, and limits work, but a bypass of the proxy then reaches host root instead of the daemon's user. |
+| Sysbox | Dropped | Needs a daemon running as root, and upstream fixes lag: the Ubuntu 25.04+ AppArmor break ([nestybox/sysbox#947](https://github.com/nestybox/sysbox/issues/947)) has had only a host-profile workaround since 2025-07. Its code paths await removal (todo.md). |
+| gVisor (`runsc`) on the rootless daemon | Blocked upstream | runsc can't create cgroups through systemd under a rootless engine: `systemd error: Permission denied` on this host, the same systemd path [google/gvisor#11543](https://github.com/google/gvisor/issues/11543) reports failing under rootless Podman. It starts only with `--ignore-cgroups`, which leaves memory and PID limits unenforced. It reaches the proxy socket only with `--host-uds=open`. Overhead measured on the systrap platform: 2–15× on file-heavy work (`git status`, a file walk), ~4× per process spawn, ~2.7× on a TypeScript typecheck, ~460 ms per sandbox start. Revisit when rootless runsc enforces cgroups. |
+| gVisor on a daemon running as root | Rejected | Limits work, but a proxy bypass reaches host root instead of the daemon's user. |
 | VM per task (Kata, Firecracker) | Not pursued | Needs KVM, a guest's memory per task, and a new transport for the proxy, since a host Unix socket doesn't cross into a guest. One VM per worker host ([Worker split](#worker-split-proposed)) is the cheaper shape. |
 
 #### Hardening `[proposed]`
 
 In order of cost:
 
-1. **Create fields both engines honour.** `no-new-privileges` on every container the supervisor creates and every proxied child, and capabilities dropped to what tasks use. The default seccomp profile stays, since it denies a container the new user namespace many kernel exploits start from.
-2. **A uid range per container.** Rootless Podman with `userns = "auto"` gives each container its own slice of the user's subordinate ids, so container root maps to an id that owns nothing, not to the engine's user. Bind mounts take `:idmap` so the worktree keeps its ownership. Podman's Docker-compatible API hands `HostConfig.UsernsMode` to its `--userns` parser; untested. A spike decides whether the deployment moves to Podman: Cogmo targets one engine. The fallback is a second rootless Docker daemon, owned by another host user, for tasks only.
+1. **Create fields Docker and Podman both honour.** `no-new-privileges` on every container the supervisor creates and every proxied child, and capabilities dropped to what tasks use. The default seccomp profile stays, since it denies a container the new user namespace many kernel exploits start from.
+2. **A uid range per container.** Rootless Podman with `userns = "auto"` gives each container its own slice of the user's subordinate ids, so container root maps to an id that owns nothing, not to the engine's user. Bind mounts take `:idmap` so the worktree keeps its ownership. A spike decides whether the deployment moves to Podman: Cogmo targets one engine. The fallback is a second rootless Docker daemon, owned by another host user, for tasks only.
 3. **[Worker split](#worker-split-proposed).**
 
 ### Worker split `[proposed]`
 
-Core (agent loop, transport, database, secrets) runs apart from the workers that run untrusted code (coding tasks, the skills container tier, untrusted MCP servers), on another host or host user, so a worker escape reaches no secret. A worker dials in as a connector ([connectors.md → Coding on a connector](connectors.md#coding-on-a-connector-proposed)) and runs containers on its own daemon; core holds no Docker socket. A worker host can be another machine or one VM on the same machine: a VM boundary without a VM per task, since the proxy runs inside the VM with the worker. Needs its own design: what crosses the wire (credentials, the worktree, skill `ctx` calls) and how the skills pool and the MCP runner become worker jobs.
+Core (agent loop, transport, database, secrets) runs apart from the workers that run untrusted code (coding tasks, the skills container tier, untrusted MCP servers), on another host or host user, so a worker escape reaches the worker's own credentials, not core's. A worker dials in as a connector ([connectors.md → Coding on a connector](connectors.md#coding-on-a-connector-proposed)) and runs containers on its own daemon; core holds no Docker socket. A worker host can be another machine or one VM on the same machine: a VM boundary without a VM per task, since the proxy runs inside the VM with the worker. Across hosts it replaces [Deployment Topology](#deployment-topology-proposed)'s split-hosts transport: the whole local backend (supervisor, proxy, daemon) moves to the worker. Needs its own design: what crosses the wire (credentials, the worktree, skill `ctx` calls) and how the skills pool and the MCP runner become worker jobs.
 
 ### Data Model `[confirmed]`
 
@@ -862,7 +861,7 @@ Siblings in our topology are separate cgroups under the host root by default, so
 
 Outcome of the deferred enforcement: the task's total budget would be a hard ceiling enforced by the kernel. Individual child limits become advisory — a child asking for 4 CPU when the task has 4 still works, it just competes with siblings via normal fair-share scheduling. No policy code in the proxy, no sum-of-sibling bookkeeping, no admission race conditions.
 
-Matches how Kubernetes pod-level cgroups enforce pod resource limits under the hood. Requires cgroupv2 on the host — Ubuntu 22.04+ default, consistent with our deployment OS choice.
+Matches how Kubernetes pod-level cgroups enforce pod resource limits under the hood. Requires cgroup v2 with the systemd driver ([Local-Docker Backend](#local-docker-backend)).
 
 **Deployment target:** Linux + systemd. Cgroupfs fallback for non-systemd hosts is out of scope; document linux-with-systemd as the supported config.
 
@@ -879,7 +878,7 @@ Default shipping configuration. `cogmo serve` boots the proxy as a module on its
 Two processes sharing the image:
 
 - `cogmo serve` — main orchestrator. No docker daemon access.
-- `cogmo sandbox-proxy` — socket proxy. Holds `docker` group membership. Owns the proxy-socket directory (`${SANDBOX_PROXY_SOCKET_DIR}`).
+- `cogmo sandbox-proxy` — socket proxy. Holds the daemon socket. Owns the proxy-socket directory (`${SANDBOX_PROXY_SOCKET_DIR}`).
 
 Industry-standard separation (every reference proxy runs this way — see Reference Implementations below). Extracted when an in-process crash first disrupts a live task.
 

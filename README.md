@@ -24,7 +24,7 @@ Shipped:
 - **Stage 1 self-evolution** — a post-conversation Observer extracts behavioural corrections into steering rules.
 - **Tools** — web search and fetch, files on S3-compatible storage, image generation, voice (TTS/STT), sub-agents, MCP servers.
 - **Scheduling** — recurring and one-off tasks the agent sets itself, managed with `/schedules`.
-- **Skill library** — Python skills in a git-backed repo, run in Pyodide or a sysbox container, with risk-tiered deploy approval.
+- **Skill library** — Python skills in a git-backed repo, run in Pyodide or a container, with risk-tiered deploy approval.
 - **Coding delegation** — Claude Code in a sandbox, plan approval over Telegram, verified changes pushed as a draft PR.
 - **Web UI** — streaming chat and admin screens.
 - **User-defined pipelines** — staged runs compiled from a free-text description, with human gates; loops and parked waits are next.
