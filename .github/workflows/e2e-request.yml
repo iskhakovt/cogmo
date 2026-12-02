@@ -1,0 +1,84 @@
+name: E2E Request
+
+# Adding the `e2e` label to a PR requests E2E on its head (design/ci.md →
+# Target layout item 1). CI doesn't run on `labeled`, so this workflow reruns
+# the newest CI run instead; the rerun's `changes` job reads the label and
+# runs E2E. Other labels skip the job.
+#
+# A request isn't a gate: until the rerun starts, the earlier green
+# `Required Checks` stands, so wait for the rerun before merging. A failed
+# request (an API error, the 50-rerun limit, a fork PR's read-only token)
+# shows red without blocking the merge.
+on:
+  pull_request:
+    types: [labeled]
+
+# A newer request for the same label replaces a pending one, and other labels
+# never queue behind it. Each request re-reads the head, so nothing is lost.
+concurrency:
+  group: e2e-request-${{ github.event.pull_request.number }}-${{ github.event.label.name }}
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  request:
+    name: Rerun CI with E2E
+    if: github.event.label.name == 'e2e'
+    runs-on: ubuntu-latest
+    # Waits for the CI run in flight, which reaches its gate in 12 min at p90.
+    timeout-minutes: 45
+    permissions:
+      actions: write
+      pull-requests: read
+    steps:
+      - name: Rerun the newest CI run on the head
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        # Nothing here cancels a run: a cancel is asynchronous and races the
+        # rerun. A run that starts after the label was added reads it itself,
+        # so the request does nothing when there is no run yet or the head
+        # moves. Each pass takes the newest run on the head, so a run a reopen
+        # starts on the same head replaces the one being waited for.
+        run: |
+          set -euo pipefail
+          pr_head() {
+            gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq .head.sha
+          }
+          head=$(pr_head)
+          while true; do
+            run=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?event=pull_request&head_sha=$head&per_page=100" \
+              --jq '.workflow_runs | max_by(.id) // empty | "\(.id) \(.status) \(.conclusion)"')
+            if [ -z "$run" ]; then
+              echo "No CI run on $head yet; the one that starts reads the label itself."
+              exit 0
+            fi
+            read -r run_id status conclusion <<<"$run"
+            # Read after the run: a push moves the head before it cancels the
+            # run it replaces.
+            if [ "$(pr_head)" != "$head" ]; then
+              echo "The head moved from $head; the CI run for the new head reads the label itself."
+              exit 0
+            fi
+            if [ "$status" = completed ]; then
+              break
+            fi
+            echo "Waiting for CI run $run_id ($status)."
+            sleep 30
+          done
+          run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$run_id"
+          # The jobs of the run's newest attempt.
+          e2e=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/jobs?per_page=100" \
+            --jq '.jobs[] | select(.name == "E2E Tests") | .conclusion')
+          if [ -n "$e2e" ] && [ "$e2e" != skipped ]; then
+            echo "CI run $run_id already ran E2E ($e2e): $run_url"
+            exit 0
+          fi
+          # A failure is investigated, not rerun away (design/ci.md → R10).
+          if [ "$conclusion" != success ]; then
+            echo "::error::CI run $run_id on $head concluded $conclusion, so nothing was rerun: $run_url. Push a fix, or use \"Re-run all jobs\" on that run; \"Re-run failed jobs\" keeps its earlier label read."
+            exit 1
+          fi
+          gh api --method POST "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/rerun" --silent
+          echo "Rerunning CI run $run_id with E2E: $run_url"

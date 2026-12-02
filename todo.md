@@ -369,7 +369,6 @@ One PR per slice, in order; each later slice assumes the earlier ones.
 ### Testing, fixtures & CI
 
 - [ ] `p2` Extend the Daytona mock's fixture scrub (`src/test/daytona-mock.ts`, `redactSecrets`/`redactStrings`) past plain strings: binary WS frames are stored base64 in `bytes`, so a token a PTY command prints is saved recoverable; percent-encoded tokens and Daytona `dtn_` keys match no pattern. Decode `bytes` frames to scrub them, add the missing shapes, and test each. Until then, grep a fresh recording for the real key values (decoding `bytes`) before committing it, as the 2026-11-09 skill-authoring re-record did.
-- [ ] `p2` Labels start no CI run; the `e2e` label reruns the newest CI run instead ([design/ci.md](design/ci.md) → Target layout item 1, Rollout step 1). Supersedes draft #840; close it when this lands.
 - [ ] `p2` Composite setup action for the jobs that repeat pnpm, Node and install (design/ci.md → Rollout step 2), ahead of the shards that would add more copies.
 - [ ] `p2` Shard Unit Tests three ways with a merge job, and fold hadolint's matrix into one job (design/ci.md → Rollout step 3, R11).
 - [ ] `p2` Lint workflows with actionlint and zizmor, fixing what zizmor reports first; adopt `actions.lock` once `gh actions-lock` reaches 1.0 (design/ci.md → Rollout step 4).

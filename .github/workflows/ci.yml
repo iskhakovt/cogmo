@@ -3,20 +3,21 @@ name: CI
 on:
   push:
     branches: [main]
+  # No `labeled`: the merge gate reads `Required Checks` from the newest CI run
+  # on the head (design/ci.md → Gate semantics), so a label must not start one.
+  # The `e2e` label reruns the newest run instead (e2e-request.yml), and every
+  # job reads what a rerun can change, the labels and the title, from the API:
+  # a rerun keeps its event payload.
   pull_request:
-    # `labeled` lets adding the `e2e` label retrigger the workflow without
-    # forcing a no-op commit — the e2e job's gate then evaluates true on
-    # the next run. `unlabeled` is intentionally absent: removing a label
-    # shouldn't invalidate a passing e2e result for the same SHA.
-    types: [opened, synchronize, reopened, labeled]
+    types: [opened, synchronize, reopened]
 
-# A push to a PR cancels the run for the commit it replaced. `labeled` and
-# `reopened` leave the head commit where it is, so each of those runs gets a
-# group of its own and neither cancels nor is cancelled: a cancelled run
-# still reports a failed `Required Checks` on its commit, and the PR's check
-# rollup stays red after another run on the same commit passes.
+# A push to a PR cancels the run for the commit it replaced. A `reopened` run
+# and a rerun attempt each get a group of their own and neither cancel nor are
+# cancelled: a rerun for an older head would otherwise cancel the run for a
+# newer one, and a cancelled run still reports a failed `Required Checks` on
+# its commit.
 concurrency:
-  group: ci-${{ github.ref }}${{ (github.event.action == 'labeled' || github.event.action == 'reopened') && format('-{0}', github.run_id) || '' }}
+  group: ci-${{ github.ref }}${{ (github.event.action == 'reopened' || github.run_attempt != '1') && format('-{0}-{1}', github.run_id, github.run_attempt) || '' }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 # Deny-by-default; each job grants what it needs.
@@ -39,6 +40,9 @@ jobs:
   # (a wrong .dockerignore breaks image builds), and the cost of running
   # CI on them is negligible compared to the cost of silently skipping a
   # build-affecting change.
+  #
+  # It also decides E2E: always on a push, and on a PR while it carries the
+  # `e2e` label. A failed label read fails the job, and with it the gate.
   changes:
     name: Detect doc-only changes
     runs-on: ubuntu-latest
@@ -48,7 +52,18 @@ jobs:
       pull-requests: read
     outputs:
       code: ${{ github.event_name != 'pull_request' || steps.filter.outputs.code == 'true' }}
+      e2e: ${{ github.event_name != 'pull_request' || steps.labels.outputs.e2e == 'true' }}
     steps:
+      - name: Read the e2e label
+        if: github.event_name == 'pull_request'
+        id: labels
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          e2e=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq 'any(.labels[]; .name == "e2e")')
+          echo "e2e=$e2e" >> "$GITHUB_OUTPUT"
       - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
         if: github.event_name == 'pull_request'
         id: filter
@@ -71,18 +86,22 @@ jobs:
     timeout-minutes: 2
     permissions:
       contents: read
+      pull-requests: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # commitlint 21 needs Node 22.12; pinned rather than left to the runner image.
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 26
+      # The title is read from the API, so a rerun after editing it sees the edit.
       - name: Validate Conventional Commits format
         env:
-          PR_TITLE: ${{ github.event.pull_request.title }}
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
           set -euo pipefail
-          echo "$PR_TITLE" | npx --yes \
+          title=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq .title)
+          printf '%s\n' "$title" | npx --yes \
             -p @commitlint/cli@21.2.4 \
             -p @commitlint/config-conventional@21.2.4 \
             commitlint
@@ -435,33 +454,20 @@ jobs:
           path: apps/server/test-results/junit.xml
           reporter: java-junit
 
+  # Every push to main, and every run on a PR that carries the `e2e` label
+  # (see `changes`); most PRs don't touch what E2E exercises. The label stays
+  # until whoever added it removes it: a removal from CI would race a newer
+  # push's label read, and a rerun of a Dependabot run can't write.
+  # e2e-request.yml finds this job by its name.
   e2e:
     name: E2E Tests
     needs: [changes]
-    # Run on every push to main (release-gate of last resort) and on PRs
-    # only when explicitly opted in via the `e2e` label. PR-push runs are
-    # the bulk of e2e cost (~3 min each, ~45 PR pushes/day), and most PRs
-    # don't touch app code paths e2e exercises. The `labeled` activity
-    # type on `on.pull_request` above means adding the label retriggers
-    # the workflow on the current head SHA without a no-op commit.
-    #
-    # Label lifecycle: a passing run auto-removes the label (see the
-    # final step below) so the next push doesn't re-run e2e until you
-    # opt in again. A failing run leaves the label in place — the gate
-    # stays sticky until at least one pass on the current change set.
-    # `unlabeled` is intentionally absent from the workflow's activity
-    # types, so the auto-removal doesn't fire another run.
-    if: |
-      needs.changes.outputs.code == 'true' && (
-        github.event_name == 'push' ||
-        contains(github.event.pull_request.labels.*.name, 'e2e')
-      )
+    if: needs.changes.outputs.code == 'true' && needs.changes.outputs.e2e == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
       contents: read
       checks: write
-      pull-requests: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
@@ -508,18 +514,6 @@ jobs:
           name: E2E Test Results
           path: apps/server/test-results/junit.xml
           reporter: java-junit
-
-      # Pass-only label cleanup — see the lifecycle comment on the e2e
-      # `if:` above. Skips on push (no PR to edit) and when the label
-      # isn't present (push-triggered e2e on main). `success()` ensures
-      # we only clear the gate when the run was actually green.
-      - name: Remove e2e label after green run
-        if: |
-          success() && github.event_name == 'pull_request' &&
-          contains(github.event.pull_request.labels.*.name, 'e2e')
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh pr edit ${{ github.event.pull_request.number }} --remove-label e2e
 
   # Single required-status check fed into branch protection. Aggregates
   # every other job: success when all needs succeeded OR were legitimately

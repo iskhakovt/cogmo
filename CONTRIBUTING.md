@@ -91,8 +91,10 @@ Wrong format = no release. The PR title check runs commitlint (the `pr-title` jo
 | **Hadolint** | Lints the Dockerfiles |
 | **Skills Runtime** | ruff, pyrefly and pytest over the Python skills runtime |
 | **Web Tests** | `pnpm --filter web build` and `pnpm --filter web test` (Vitest Browser Mode on Chromium) |
-| **E2E Tests** | Bakes the `cogmo` image and runs `pnpm test:e2e` against it. On PRs only with the `e2e` label (removed after a pass); always on pushes to `main` |
+| **E2E Tests** | Bakes the `cogmo` image and runs `pnpm test:e2e` against it. Always on pushes to `main`; on a PR, in every run while the PR carries the `e2e` label |
 | **Required Checks** | Aggregates the jobs above; the merge gate |
+
+Labels start no CI run. Adding `e2e` runs `.github/workflows/e2e-request.yml`, which waits for the PR's newest CI run and, if it passed, reruns it with E2E; wait for that rerun before merging. If the run failed, the request reruns nothing and fails: push a fix, or use "Re-run all jobs" ("Re-run failed jobs" keeps the earlier label read). The label stays until you remove it.
 
 ## Release process
 

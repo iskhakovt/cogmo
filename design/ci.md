@@ -9,9 +9,9 @@ What the GitHub Actions setup must guarantee, how GitHub evaluates the merge gat
 | R1 | **One required check.** `Required Checks` aggregates every CI job, so a job joins the gate through `needs:`, never through a ruleset edit. | Met |
 | R2 | **Fail closed.** A job that errors, is cancelled, or is skipped outside an allowed case fails the gate. A broken path filter fails the run; it never skips it. | Met: alls-green, and `changes` is not an allowed skip |
 | R3 | **A CI run is a full evaluation of its commit.** The gate reads only the newest CI run (Gate semantics), so the CI workflow can't hold a run that tests less than the suite. | Met, by running the full suite on every event |
-| R4 | **No duplicate runs.** A CI run starts only for a push, an open or a reopen. An E2E request reruns the newest run instead of starting one. | Not met: each label starts a full run, so a Dependabot PR runs CI two or three times |
+| R4 | **No duplicate runs.** A CI run starts only for a push, an open or a reopen. An E2E request reruns the newest run instead of starting one. | Met: labels start no CI run; `e2e-request.yml` reruns the newest one |
 | R5 | **Doc-only PRs pass in about a minute.** | Met: `changes` path filter |
-| R6 | **E2E** runs on every push to `main`. On a PR that changes code it runs on request, without a new commit, and a requested E2E that fails blocks the merge. | Met: the `e2e` label |
+| R6 | **E2E** runs on every push to `main`. On a PR that changes code it runs on request, without a new commit, and a requested E2E that fails blocks the merge. | Met: the `e2e` label, read live by every CI run |
 | R7 | **Release only from a green `main` HEAD.** | Met: `release.yml` waits up to 5 min for every non-Codecov check on HEAD; `skip_ci_check` overrides |
 | R8 | **Deterministic and secret-free.** PR CI makes no live provider calls and needs no secret beyond optional Docker Hub pull auth, so Dependabot and fork PRs pass. | Met: record/replay fixtures ([testing.md](testing.md)) |
 | R9 | **Supply chain.** Actions pinned to SHAs, `permissions: {}` by default, workflow linting, dependency review, CodeQL, the weekly audit, the 7-day release-age soak. | Met except workflow linting: no actionlint or zizmor |
@@ -40,7 +40,8 @@ Consequences:
 
 | Workflow | Runs on | In the gate | Does |
 |-|-|-|-|
-| CI (`ci.yml`) | PR opened, synchronize, reopened, labeled; push to `main` | Yes, as `Required Checks` | Change detection, PR title, schema ⇒ design doc, typecheck + lint + knip, connector contract, hadolint, skills runtime (Python), unit, web, integration; E2E on `main` and on the `e2e` label |
+| CI (`ci.yml`) | PR opened, synchronize, reopened; push to `main` | Yes, as `Required Checks` | Change detection, PR title, schema ⇒ design doc, typecheck + lint + knip, connector contract, hadolint, skills runtime (Python), unit, web, integration; E2E on `main` and while a PR carries the `e2e` label |
+| E2E Request (`e2e-request.yml`) | PR labeled | No | On the `e2e` label, waits for the newest CI run on the head and reruns it if it passed (Target layout item 1) |
 | Sysbox E2E | PR and push to `main`, path-filtered; dispatch | No | The supervisor's sysbox tests on a sysbox-installed runner |
 | CodeQL | PR to `main`, push to `main`, weekly | No | Static analysis |
 | Dependency Review | PR | No | Flags vulnerable new dependencies |
@@ -86,7 +87,7 @@ Researched November 2026; sources under References.
 
 Keep the shape: one `ci.yml`, path filtering inside it, one aggregator. It is the established layout, and on a user-owned repo with no merge queue it is the one that meets R1–R3. Change what misses a requirement:
 
-1. **Labels start no CI run; E2E is requested by rerun (R3, R4, R6).**
+1. **Labels start no CI run; E2E is requested by rerun (R3, R4, R6).** `[confirmed]`
    - **Triggers.** `ci.yml` runs on `opened`, `synchronize`, `reopened` and push to `main`.
    - **Concurrency.** The concurrency group stays per ref. A `reopened` run and a rerun attempt (`github.run_attempt > 1`) each get a group of their own, so a rerun for an older head can't cancel the run for a newer one.
    - **Live reads.** A rerun keeps its event payload, so CI reads nothing from it that can change on the same commit.
@@ -116,7 +117,7 @@ Keep the shape: one `ci.yml`, path filtering inside it, one aggregator. It is th
 6. **Sysbox E2E in the gate (open).**
    - `sysbox-e2e.yml` becomes a reusable workflow (`workflow_call`, plus `workflow_dispatch` for manual runs, since CI takes none). CI calls it behind a `changes` output computed from today's paths plus `ci.yml`, on PRs and on `main` alike.
    - The calling job is in the aggregator's `needs:` and an allowed skip.
-7. **Dependabot.** The `labels: []` entries go.
+7. **Dependabot.** The `labels: []` entries go. `[confirmed]`
 
 ## Not adopted `[proposed]`
 
