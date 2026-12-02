@@ -1,22 +1,25 @@
 import { Api, Context } from "grammy";
-import type { Update, UserFromGetMe } from "grammy/types";
+import type { BotFullInfo, Update } from "grammy/types";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { logger } from "../../../logger.js";
 import { senderGate } from "./sender-gate.js";
 
 const DATE = 1700000000;
-const me: UserFromGetMe = {
+const me: BotFullInfo = {
   id: 1,
   is_bot: true,
   first_name: "Cogmo",
   username: "cogmo_bot",
   can_join_groups: false,
   can_read_all_group_messages: false,
+  supports_guest_queries: false,
   supports_inline_queries: false,
+  needs_inline_query_location: false,
   can_connect_to_business: false,
   has_main_web_app: false,
   has_topics_enabled: false,
   allows_users_to_create_topics: false,
+  has_topic_sidebar: false,
   can_manage_bots: false,
   supports_join_request_queries: false,
 };

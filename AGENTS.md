@@ -53,6 +53,7 @@ Read `design/` for the full picture. Key docs:
 | [infrastructure.md](design/infrastructure.md) | Runtime requirements, Docker Compose, secrets (encrypted DB, master key, HKDF, `_FILE` convention), deployment |
 | [liveness.md](design/liveness.md) | Failures that show as absence — `/health` checks and the `cogmo.check.status` gauge, the channel liveness contract and Telegram's receive sub-state on the polling supervisor, cron heartbeats, alert rules |
 | [data-model.md](design/data-model.md) | Table index — points to schemas in domain docs, deferred tables, design decisions |
+| [ci.md](design/ci.md) | CI requirements, how the merge gate picks the CI run it reads, target workflow layout and rollout |
 | [testing.md](design/testing.md) | Local dev, unit/integration/LLM tests, mocking, evaluation dataset |
 | [tooling.md](design/tooling.md) | Dev stack — runtime, build, ORM, testing, logging, linting, Kotlin-feel patterns |
 | [decisions.md](design/decisions.md) | All decisions with rationale, eliminated options, adopted patterns |
@@ -109,6 +110,7 @@ Other tracking docs:
 | `src/skills/` | Skill library — git-backed repo, dispatcher, Pyodide and sysbox workers, `ctx` handler, cron, `skills` store | Domain logic — user skills and their runtime |
 | `src/sandbox/` | Container sandbox — supervisor, Docker API proxy, Daytona backend, reaper, lineage store | Domain logic — isolated execution for coding and skills |
 | `src/voice/` | TTS/STT providers, voice-mode resolution | Domain logic — voice input and output |
+| `src/liveness/` | Check registry and its tick, `channelCheck` over an adapter's `liveness()`, the `cogmo.check.status` gauge and verdict log lines | Domain logic — work that fails by not happening, as a signal (design/liveness.md); imports only the `ChannelLiveness` contract from `transport/` |
 | `src/secrets/` | Encrypted secrets store (AES-256-GCM, HKDF), GitHub/SSH credential helpers | Domain logic — credentials at rest |
 | `src/setup/` | `cogmo setup` wizard, non-interactive setup, seed, reset | Transport edge — operator setup over the domain use cases |
 | `src/boot/` | Staged `cogmo serve` bootstrap (core → sandbox → skills → runtime) and shutdown | Composition root — wires implementations to interfaces; no domain logic |
