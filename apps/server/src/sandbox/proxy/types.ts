@@ -194,8 +194,15 @@ export interface DaemonLookups {
   publishAddress(): Promise<Result<string, LookupFailure>>;
 }
 
-/** How a ref lookup fails: `not_found` for a ref the daemon cannot resolve, `unavailable` otherwise. */
-export type ResolveFailure = Extract<ProxyRejection, { kind: "not_found" | "unavailable" }>;
+/**
+ * How a ref lookup fails: `not_found` for a ref the daemon cannot resolve,
+ * with the inspect's status, 404 for no such object or 400 for one the
+ * daemon refused to resolve (an ambiguous id prefix); `unavailable`
+ * otherwise.
+ */
+export type ResolveFailure =
+  | (Extract<ProxyRejection, { kind: "not_found" }> & { daemonStatus: 404 | 400 })
+  | Extract<ProxyRejection, { kind: "unavailable" }>;
 
 /** The daemon lookups that resolve a ref in a path or body to the object's full id. */
 export interface RefLookups {

@@ -37,10 +37,10 @@ const log = logger.child({ component: "sandbox.proxy" });
 
 /**
  * Bound on a daemon reply the proxy reads whole: a container list, an exec
- * create's `{"Id": …}`, or an upgrade's refusal. A list of a few thousand
- * containers stays well under it.
+ * create's `{"Id": …}`, a container create's refusal, or an upgrade's
+ * refusal. A list of a few thousand containers stays well under it.
  */
-const MAX_BUFFERED_REPLY_BYTES = 16 * 1024 * 1024;
+export const MAX_BUFFERED_REPLY_BYTES = 16 * 1024 * 1024;
 
 /** The daemon socket, and the task's signal every connection to it is bound to. */
 export interface Upstream {

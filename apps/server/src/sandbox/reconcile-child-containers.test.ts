@@ -180,6 +180,31 @@ describe("reconcileChildContainers", () => {
     expect((await tx((trx) => store.getContainer(trx, removed.id)))?.status).toBe("exited");
   });
 
+  it("waits the full 5 seconds for an inspect that does not answer", async () => {
+    const wedged = await child("wedged");
+    const docker = daemonAnswering({ wedged: "never" });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    let settled = false;
+    let reconciling: ReturnType<typeof reconcileChildContainers>;
+    try {
+      reconciling = reconcileChildContainers(
+        { store, runInTx: tx, docker },
+        { children: [wedged], at: AT, signal: NO_ABORT },
+      );
+      void reconciling.then(() => {
+        settled = true;
+      });
+      await vi.advanceTimersByTimeAsync(4_999);
+      expect(settled).toBe(false);
+
+      await vi.advanceTimersByTimeAsync(1);
+    } finally {
+      vi.useRealTimers();
+    }
+
+    expect(expectOk(await resolvesWithin(reconciling, 2_500, "the reconcile"))).toEqual([wedged]);
+  });
+
   it("counts a child whose inspect the task's signal aborts as live", async () => {
     const wedged = await child("wedged");
     const docker = daemonAnswering({ wedged: "never" });

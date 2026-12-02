@@ -9,6 +9,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest
 import { mock, mockDeep } from "vitest-mock-extended";
 import type { Database, Transactor } from "../db/index.js";
 import { expectDefined } from "../test/assertions.js";
+import { requestOverSocket } from "../test/fake-docker-daemon.js";
 import { createTestDatabase, truncateAll } from "../test/pglite.js";
 import type { DockerContainer, DockerFacade, DockerImage, ExecInspect } from "./docker-facade.js";
 import type { ExecOutcome } from "./exec-state.js";
@@ -1108,6 +1109,68 @@ describe("LocalDockerSandboxClient — container row transitions", () => {
       const served = expectDefined(newer[0], "the newer registration's path");
       const anchored = proxy.anchorTask(TASK_ID, served, { rowId: "r", dockerId: "d" });
       expect(anchored.isOk()).toBe(true);
+    } finally {
+      await proxy.close();
+      await rm(socketDir, { recursive: true, force: true });
+    }
+  });
+
+  it("create reaps its container and leaves a newer registration unanchored when the task is torn down and registered again before its anchor", async () => {
+    const inst = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 1 }));
+    const { docker, container, calls } = fakeDocker({ dockerId: "docker-slow-anchor" });
+    const socketDir = await mkdtemp(join(tmpdir(), "cogmo-supervisor-reanchor-"));
+    const containerRows = mock<ContainerRows>();
+    const proxy = await CogmoSocketProxy.create({
+      socketDir,
+      containerRows,
+      childContainers: mock<ChildContainers>(),
+    });
+    // The row insert commits; before the anchor update the task is torn
+    // down and another create registers it again.
+    const newer: string[] = [];
+    let inserted = false;
+    const tornDownAfterInsert: Transactor = async (cb) => {
+      const result = await tx(cb);
+      if (!inserted) {
+        inserted = true;
+        await proxy.unregisterTask(TASK_ID);
+        newer.push(
+          await proxy.registerTask({
+            taskId: TASK_ID,
+            anchor: null,
+            parentDepth: 0,
+            runtime: "runc",
+            cgroupParent: "cogmo-task-other.slice",
+            instanceId: inst.id,
+            resourceLimits: RESOURCE_LIMITS,
+            ttlExpiresAt: SPEC.expiresAt,
+          }),
+        );
+      }
+      return result;
+    };
+    const sandbox = await LocalDockerSandboxClient.create({
+      docker,
+      store,
+      runInTx: tornDownAfterInsert,
+      runtime: "runc",
+      instanceId: inst.id,
+      proxy,
+    });
+    try {
+      await expect(sandbox.create(SPEC)).rejects.toThrow(/torn down/);
+
+      expect(calls.start).toBe(0);
+      expect(container.remove).toHaveBeenCalledWith({ force: true, v: true });
+      expect(
+        await tx((trx) => store.getContainerByDockerId(trx, "docker-slow-anchor")),
+      ).toMatchObject({ status: "reaped", reapedReason: "cascade" });
+      // Unanchored, the newer registration answers a request that checks
+      // ownership unavailable without reading a row.
+      const served = expectDefined(newer[0], "the newer registration's path");
+      const r = await requestOverSocket(served, { method: "GET", path: "/containers/x/json" });
+      expect(r.status, r.body).toBe(503);
+      expect(containerRows.forTask).not.toHaveBeenCalled();
     } finally {
       await proxy.close();
       await rm(socketDir, { recursive: true, force: true });

@@ -13,7 +13,12 @@ import type { CreateForward } from "./create-forward.js";
 import { applyContainerCreatePolicy } from "./create-policy.js";
 import type { Forward } from "./forward.js";
 import { parseJson } from "./key-rules.js";
-import { type OwnershipLookups, ownedContainer, ownedContainers } from "./ownership.js";
+import {
+  type OwnershipLookups,
+  ownedContainer,
+  ownedContainers,
+  ownedRemovalTarget,
+} from "./ownership.js";
 import { denied, type ProxyRejection, unavailable } from "./rejection.js";
 import { onlyKeys, withQuery } from "./request-path.js";
 import type { ContainerTarget } from "./router.js";
@@ -211,7 +216,9 @@ export async function planChildRestart(
  * leaves the container. A false one, which docker-py and
  * testcontainers-python send, is forwarded. Once the daemon has removed
  * the child, or answers 404 for one already gone, its row moves to
- * `exited`.
+ * `exited`. So does the row of a live child named by its full id that the
+ * daemon no longer has, which the ownership inspect finds: the removal is
+ * answered the daemon's 404 and not forwarded.
  */
 export async function planChildRemove(
   target: ContainerTarget,
@@ -219,26 +226,43 @@ export async function planChildRemove(
   ctx: ChildContext,
 ): Promise<Result<Forward, ProxyRejection>> {
   if (formTrue(query.get("link"))) return err(denied(`a true link on ${target.route}`));
-  const owned = await ownedContainer(ctx, target);
+  const owned = await ownedRemovalTarget(ctx, target);
+  if (owned.isErr()) return err(owned.error);
+  return match(owned.value)
+    .with(
+      { kind: "gone" },
+      async ({ row, rejection }): Promise<Result<Forward, ProxyRejection>> => {
+        await ctx.childRemoved(row, "missing_from_daemon");
+        return err(rejection);
+      },
+    )
+    .with({ kind: "on_daemon" }, async ({ row }) => ok(removalForward(target, query, row, ctx)))
+    .exhaustive();
+}
+
+function removalForward(
+  target: ContainerTarget,
+  query: URLSearchParams,
+  child: TaskContainerRow,
+  ctx: ChildContext,
+): Forward {
   const forwarded = new URLSearchParams(query);
   forwarded.set("v", "true");
-  return owned.map(
-    (child): Forward => ({
-      path: withQuery(
-        `${target.versionPrefix}/containers/${child.dockerId}${target.suffix}`,
-        forwarded,
-      ),
-      body: { kind: "none" },
-      response: {
-        kind: "child_transition",
-        settle: async (status) => {
-          const cause = REMOVAL_CAUSES.get(status);
-          if (cause !== undefined) await ctx.childRemoved(child, cause);
-          return ok(undefined);
-        },
+  return {
+    path: withQuery(
+      `${target.versionPrefix}/containers/${child.dockerId}${target.suffix}`,
+      forwarded,
+    ),
+    body: { kind: "none" },
+    response: {
+      kind: "child_transition",
+      settle: async (status) => {
+        const cause = REMOVAL_CAUSES.get(status);
+        if (cause !== undefined) await ctx.childRemoved(child, cause);
+        return ok(undefined);
       },
-    }),
-  );
+    },
+  };
 }
 
 /**

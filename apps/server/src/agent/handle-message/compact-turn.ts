@@ -120,7 +120,7 @@ export async function compactTurn(
     lastTokens?.inputTokens ?? null,
     lastTokens?.outputTokens ?? null,
     args.newContentChars,
-    budget,
+    turnModel.compaction,
   );
 
   const summarizer = prefixSummarizer(stepRun, deps, args);
@@ -135,7 +135,7 @@ export async function compactTurn(
     {
       countTokens: countTokensSteps(stepRun, turnModel),
       budget,
-      clearToolResults: turnModel.clearToolResults,
+      policy: turnModel.compaction,
       maxViewBytes: turnModel.maxViewBytes,
       // Refuse a split that buys nothing durable — the shape where the
       // prefix is the previously-stored summary and nothing else.

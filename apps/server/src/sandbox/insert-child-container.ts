@@ -36,7 +36,9 @@ interface InsertChildContainerDeps {
  * A create already cut off when this runs inserts nothing. A cut-off
  * insert that commits later is taken out of the live states: its
  * row moves to `exited` once the container is gone, the removal retried if
- * the daemon refused it, so the row holds no place under the child cap.
+ * the daemon refused it, so the row holds no place under the child cap; a
+ * row whose container the daemon is still removing is left to the stale
+ * pass.
  * Any other throw, a column's schema refusing the row among them, is a bug
  * and is rethrown, its container's removal under way all the same.
  */
@@ -121,8 +123,10 @@ function inBackground(child: ChildRecord, work: Promise<unknown>): void {
  * Remove a cut-off create's container, and take a row its insert commits
  * after the cut-off out of the live states: `exited` once the container is
  * gone, the removal retried first if the daemon refused it. A row whose
- * container the daemon still refuses to remove stays `starting`, logged,
- * until the cascade or the TTL pass reaps it.
+ * container the daemon is still removing (a 409) stays `starting`, with no
+ * retry, for the stale pass to mark once the daemon lists it no more; one
+ * whose removal the daemon refuses again stays `starting`, logged, until
+ * the cascade or the TTL pass reaps it.
  */
 async function settleCutOff(
   deps: InsertChildContainerDeps,
@@ -145,15 +149,25 @@ async function settleCutOff(
         { dockerId: child.dockerId, rowId: row.id },
         "a child row committed after its create was cut off",
       );
-      const gone = removed || (await removeRowless(deps.docker, child.dockerId));
-      if (!gone) {
-        log.error(
-          { dockerId: child.dockerId, rowId: row.id },
-          "a cut-off child's container could not be removed; its row stays starting until it is reaped",
-        );
-        return;
-      }
-      await exitLateRow(deps, row);
+      const retried = await match(removed)
+        .with("gone", "removing", async (outcome): Promise<RowlessRemoval> => outcome)
+        .with("refused", () => removeRowless(deps.docker, child.dockerId))
+        .exhaustive();
+      await match(retried)
+        .with("gone", () => exitLateRow(deps, row))
+        .with("removing", async () =>
+          log.warn(
+            { dockerId: child.dockerId, rowId: row.id },
+            "a cut-off child's container is still being removed; the stale pass marks its row exited",
+          ),
+        )
+        .with("refused", async () =>
+          log.error(
+            { dockerId: child.dockerId, rowId: row.id },
+            "a cut-off child's container could not be removed; its row stays starting until it is reaped",
+          ),
+        )
+        .exhaustive();
     })
     .exhaustive();
 }
@@ -187,17 +201,27 @@ async function exitLateRow(deps: InsertChildContainerDeps, row: ContainerRow): P
   );
 }
 
-/** Remove a container no row records, answering whether it went; a removal the daemon refuses is logged. */
-async function removeRowless(docker: DockerFacade, dockerId: string): Promise<boolean> {
+/**
+ * How a rowless container's removal ended: `gone`; `removing`, the daemon
+ * already removing it, so it is not gone yet; or `refused`, logged.
+ */
+type RowlessRemoval = "gone" | "removing" | "refused";
+
+/** Remove a container no row records; a removal the daemon refuses is logged. */
+async function removeRowless(docker: DockerFacade, dockerId: string): Promise<RowlessRemoval> {
   const removed = await killAndRemoveContainer(docker, dockerId);
   return removed.match(
-    () => true,
-    (e) => {
+    (removal): RowlessRemoval =>
+      match(removal)
+        .with({ kind: "gone" }, (): RowlessRemoval => "gone")
+        .with({ kind: "removal_in_progress" }, (): RowlessRemoval => "removing")
+        .exhaustive(),
+    (e): RowlessRemoval => {
       log.warn(
         { err: e.error, op: e.op, dockerId },
         "removing the rowless child failed; the orphan pass removes it",
       );
-      return false;
+      return "refused";
     },
   );
 }

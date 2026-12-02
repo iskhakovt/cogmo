@@ -16,6 +16,7 @@ import {
   CHILD,
   CHILD_ROW,
   COGMO_OWN,
+  containerId,
   message,
   OWN,
   OWN_ROW,
@@ -94,6 +95,24 @@ describe("a child's create", () => {
     );
 
     expect(r.status, r.body).toBe(409);
+    expect(h.children.record).not.toHaveBeenCalled();
+  });
+
+  it("relays a refusal whose body is past the 1 MiB bound on a 201, and records nothing", async () => {
+    const refusal = JSON.stringify({ message: `Conflict. ${"x".repeat(1024 * 1024)}` });
+    h.daemon.setResponder((req, res, raw) => {
+      if (!req.url.startsWith("/containers/create")) return API(req, res, raw);
+      res.writeHead(409, {
+        "content-type": "application/json",
+        "content-length": String(Buffer.byteLength(refusal)),
+      });
+      res.end(refusal);
+    });
+
+    const r = await h.send("POST", "/containers/create", JSON.stringify({ Image: "alpine:3" }));
+
+    expect(r.status).toBe(409);
+    expect(r.body).toBe(refusal);
     expect(h.children.record).not.toHaveBeenCalled();
   });
 
@@ -283,45 +302,65 @@ describe("a child's restart", () => {
   });
 });
 
-describe("a cut-off answer to a child's start or removal", () => {
-  it.each([
-    ["POST", `/containers/${CHILD.name}/start`, "started"],
-    ["DELETE", `/containers/${CHILD.name}`, "removed"],
-  ] as const)(
-    "still moves the row on the status of a cut-off 204 to %s %s",
-    async (method, path, write) => {
-      h.daemon.setResponder((req, res, raw) => {
-        if (req.url.startsWith(`/containers/${CHILD.id}`) && req.method !== "GET") {
-          raw.socket.write("HTTP/1.1 204 No Content\r\nContent-Length: 10\r\n\r\nabc");
-          setTimeout(() => raw.socket.destroy(), 20);
-          return;
-        }
-        API(req, res, raw);
-      });
-
-      const r = await h.send(method, path);
-
-      expect(r.status, r.body).toBe(204);
-      expect(h.children[write]).toHaveBeenCalledTimes(1);
-    },
-  );
-
-  it("moves the row on a 404 to a DELETE whose body is cut short, and answers 502", async () => {
+describe("a cut-off answer to a child's start, restart or removal", () => {
+  /**
+   * The daemon writes `head`, a status line and headers that promise a
+   * longer body, then holds the body open until `release`, when it drops
+   * the connection.
+   */
+  function holdBodyAfter(head: string, method: string): { release: () => void } {
+    const release = Promise.withResolvers<void>();
     h.daemon.setResponder((req, res, raw) => {
-      if (req.method === "DELETE") {
-        raw.socket.write(
-          'HTTP/1.1 404 Not Found\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n{"message":',
-        );
-        setTimeout(() => raw.socket.destroy(), 20);
+      if (req.url.startsWith(`/containers/${CHILD.id}`) && req.method === method) {
+        raw.socket.write(head);
+        void release.promise.then(() => raw.socket.destroy());
         return;
       }
       API(req, res, raw);
     });
+    return { release: () => release.resolve() };
+  }
 
-    const r = await h.send("DELETE", `/containers/${CHILD.name}`);
+  // A 204 carries no body: Node's parser ends the reply at its headers,
+  // whatever Content-Length says, so these cases show the row moving on a
+  // 204 whose connection then drops, not when the write happens. Every
+  // status that moves a start's or restart's row (204, 304) is bodiless;
+  // the 404 to a DELETE below is the case that holds a body open.
+  it.each([
+    ["POST", `/containers/${CHILD.name}/start`, "started"],
+    ["POST", `/containers/${CHILD.name}/restart`, "started"],
+    ["DELETE", `/containers/${CHILD.name}`, "removed"],
+  ] as const)(
+    "moves the row on a 204 to %s %s whose connection then drops",
+    async (method, path, write) => {
+      const daemon = holdBodyAfter(
+        "HTTP/1.1 204 No Content\r\nContent-Length: 10\r\n\r\nabc",
+        method,
+      );
+
+      const sending = h.send(method, path);
+      await vi.waitFor(() => expect(h.children[write]).toHaveBeenCalledTimes(1));
+      daemon.release();
+      const r = await sending;
+
+      expect(r.status, r.body).toBe(204);
+    },
+  );
+
+  it("moves the row on a 404 to a DELETE while its body is still open, and answers 502 once it is cut short", async () => {
+    const daemon = holdBodyAfter(
+      'HTTP/1.1 404 Not Found\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n{"message":',
+      "DELETE",
+    );
+
+    const sending = h.send("DELETE", `/containers/${CHILD.name}`);
+    await vi.waitFor(() =>
+      expect(h.children.removed).toHaveBeenCalledWith(CHILD_ROW, "missing_from_daemon"),
+    );
+    daemon.release();
+    const r = await sending;
 
     expect(r.status, r.body).toBe(502);
-    expect(h.children.removed).toHaveBeenCalledWith(CHILD_ROW, "missing_from_daemon");
   });
 });
 
@@ -356,6 +395,66 @@ describe("a child's removal", () => {
       expect.objectContaining({ dockerId: CHILD.id }),
       "child exited write failed",
     );
+  });
+
+  describe("of a child the daemon no longer has at the ownership inspect", () => {
+    /** A live child whose container removed itself (`--rm`): its row is live, the daemon has no such id. */
+    const GONE_ROW: TaskContainerRow = {
+      id: "019d0000-0000-7000-8000-00000000c0de",
+      dockerId: containerId("2c"),
+      parentId: OWN_ROW.id,
+      depth: 1,
+      status: "starting",
+    };
+    const deletes = () => h.received().filter((line) => line.startsWith("DELETE"));
+
+    it("moves the row to exited when the task names it by its full id, and answers 404", async () => {
+      h.rows.forTask.mockReturnValue(okAsync([...TASK_ROWS, GONE_ROW]));
+
+      const r = await h.send("DELETE", `/containers/${GONE_ROW.dockerId}?force=1`);
+
+      expect(r.status, r.body).toBe(404);
+      expect(message(r)).toBe(`No such container: ${GONE_ROW.dockerId}`);
+      expect(h.children.removed).toHaveBeenCalledWith(GONE_ROW, "missing_from_daemon");
+      expect(deletes()).toEqual([]);
+    });
+
+    it.each([
+      ["an exited child's", { ...GONE_ROW, status: "exited" as const }],
+      ["a salvage container's", { ...SALVAGE_ROW, dockerId: containerId("2c") }],
+      ["the task's own container's", { ...OWN_ROW, dockerId: containerId("2c") }],
+    ])("writes nothing for %s full id", async (_, row) => {
+      h.rows.forTask.mockReturnValue(okAsync([...TASK_ROWS.filter((r) => r.id !== row.id), row]));
+
+      const r = await h.send("DELETE", `/containers/${containerId("2c")}`);
+
+      expect(r.status, r.body).toBe(404);
+      expect(h.children.removed).not.toHaveBeenCalled();
+    });
+
+    it("writes nothing and forwards nothing when the inspect of a live child's full id answers 400", async () => {
+      h.daemon.setResponder((req, res, raw) =>
+        req.method === "GET" && req.url.startsWith(`/containers/${CHILD.id}/json`)
+          ? respondJson(res, 400, { message: "bad parameter" })
+          : API(req, res, raw),
+      );
+
+      const r = await h.send("DELETE", `/containers/${CHILD.id}`);
+
+      expect(r.status, r.body).toBe(404);
+      expect(message(r)).toBe(`No such container: ${CHILD.id}`);
+      expect(h.children.removed).not.toHaveBeenCalled();
+      expect(deletes()).toEqual([]);
+    });
+
+    it("writes nothing for a ref that is not a full id, which the row does not record", async () => {
+      h.rows.forTask.mockReturnValue(okAsync([...TASK_ROWS, GONE_ROW]));
+
+      const r = await h.send("DELETE", `/containers/${GONE_ROW.dockerId.slice(0, 12)}`);
+
+      expect(r.status, r.body).toBe(404);
+      expect(h.children.removed).not.toHaveBeenCalled();
+    });
   });
 
   it("writes nothing for a removal the daemon refuses", async () => {

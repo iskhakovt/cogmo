@@ -37,11 +37,20 @@ describe("killAndRemoveContainer", () => {
     expect(container.remove).toHaveBeenCalledTimes(1);
   });
 
-  it.each([404, 409])("tolerates a %i on remove", async (code) => {
+  it("answers gone once the daemon has removed the container", async () => {
+    const { docker } = stubDocker();
+    const result = await killAndRemoveContainer(docker, "c1");
+    expect(result._unsafeUnwrap()).toEqual({ kind: "gone" });
+  });
+
+  it.each([
+    [404, "gone"],
+    [409, "removal_in_progress"],
+  ] as const)("tolerates a %i on remove as %s", async (code, kind) => {
     const { docker, container } = stubDocker();
     container.remove.mockRejectedValue(daemonError(code));
     const result = await killAndRemoveContainer(docker, "c1");
-    expect(result.isOk()).toBe(true);
+    expect(result._unsafeUnwrap()).toEqual({ kind });
   });
 
   it("returns a kill daemon_error for any other kill status and does not remove", async () => {

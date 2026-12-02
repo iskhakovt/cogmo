@@ -182,6 +182,19 @@ describe("container ownership", () => {
     h.expectRejected(r, 403, []);
   });
 
+  it("forwards an attach without Upgrade with its JSON body byte for byte", async () => {
+    const body = '{ "Detach" : false,\n  "Tty": true }';
+
+    const r = await h.send("POST", "/containers/cogmo-task-own/attach?stream=1", body, {
+      "content-type": "application/json",
+    });
+
+    expect(r.status, r.body).toBe(200);
+    const attach = expectDefined(h.daemon.requests().at(-1), "the attach");
+    expect(attach.url).toBe(`/containers/${OWN.id}/attach?stream=1`);
+    expect(attach.body).toBe(body);
+  });
+
   it("forwards an exec create under the container's full id", async () => {
     const r = await h.send(
       "POST",

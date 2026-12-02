@@ -2,7 +2,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { okAsync } from "neverthrow";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
 import { z } from "zod";
 import { expectDefined } from "../../test/assertions.js";
@@ -22,6 +22,28 @@ import {
 import { TESTCONTAINERS_CREATE_REQUEST } from "../../test/testcontainers-create-request.js";
 import { CogmoSocketProxy } from "./index.js";
 import type { ChildContainers, ContainerRows, TaskScope } from "./types.js";
+
+/** How many times creates have asked for the daemon's platform and rootless mode. */
+const reached = vi.hoisted(() => ({ hostPlatform: 0, rootless: 0 }));
+
+vi.mock(import("./daemon-lookups.js"), async (original) => {
+  const actual = await original();
+  return {
+    ...actual,
+    daemonLookups: (args) =>
+      actual.daemonLookups({
+        ...args,
+        hostPlatform: (signal) => {
+          reached.hostPlatform += 1;
+          return args.hostPlatform(signal);
+        },
+        rootless: (signal) => {
+          reached.rootless += 1;
+          return args.rootless(signal);
+        },
+      }),
+  };
+});
 
 const GIB = 1024 ** 3;
 const ALPINE_ID = `sha256:${"a".repeat(64)}`;
@@ -704,6 +726,108 @@ describe("create policy: resources", () => {
     }
   });
 
+  it.each([
+    ["NanoCpus 500000000", 0.5000000006, { NanoCpus: 500_000_000 }, 201],
+    ["NanoCpus 500000001", 0.5000000006, { NanoCpus: 500_000_001 }, 403],
+    [
+      "CpuQuota 500000001 per 1000000000",
+      0.5000000006,
+      { CpuQuota: 500_000_001, CpuPeriod: 1_000_000_000 },
+      403,
+    ],
+    [
+      "CpuQuota 9000000000000002 per 6000000000000001",
+      1.5,
+      { CpuQuota: 9_000_000_000_000_002, CpuPeriod: 6_000_000_000_000_001 },
+      403,
+    ],
+  ])("compares %s against a %d CPU task exactly", async (_label, cpus, host, status) => {
+    const task = await proxy.registerTask({
+      ...SCOPE,
+      taskId: "019d0000-0000-7000-8000-0000000000c7",
+      resourceLimits: { ...SCOPE.resourceLimits, cpus },
+    });
+    const r = await requestOverSocket(task, {
+      method: "POST",
+      path: "/containers/create",
+      body: JSON.stringify({ Image: "alpine", HostConfig: host }),
+    });
+
+    expect(r.status, r.body).toBe(status);
+    if (status === 201) expect(forwarded().HostConfig).toMatchObject(host);
+    else expect(daemon.requests()).toEqual([]);
+  });
+
+  it("injects a fractional limit rounded down to whole nano-CPUs", async () => {
+    const task = await proxy.registerTask({
+      ...SCOPE,
+      taskId: "019d0000-0000-7000-8000-0000000000c8",
+      resourceLimits: { ...SCOPE.resourceLimits, cpus: 0.5000000006 },
+    });
+    const r = await requestOverSocket(task, {
+      method: "POST",
+      path: "/containers/create",
+      body: JSON.stringify({ Image: "alpine" }),
+    });
+
+    expect(r.status, r.body).toBe(201);
+    expect(forwarded().HostConfig.NanoCpus).toBe(500_000_000);
+  });
+
+  it.each([
+    0,
+    -1,
+    1_000_000.0000000001,
+    9007200.000000004,
+    Number.MAX_VALUE,
+    Number.POSITIVE_INFINITY,
+    Number.NaN,
+  ])("refuses to register a task with a CPU limit of %d", async (cpus) => {
+    await expect(
+      proxy.registerTask({
+        ...SCOPE,
+        taskId: "019d0000-0000-7000-8000-0000000000c9",
+        resourceLimits: { ...SCOPE.resourceLimits, cpus },
+      }),
+    ).rejects.toThrow("resource limits");
+  });
+
+  it("injects the exact nano-CPUs of a large limit in range", async () => {
+    const task = await proxy.registerTask({
+      ...SCOPE,
+      taskId: "019d0000-0000-7000-8000-0000000000ca",
+      resourceLimits: { ...SCOPE.resourceLimits, cpus: 999_999.9999999999 },
+    });
+    const r = await requestOverSocket(task, {
+      method: "POST",
+      path: "/containers/create",
+      body: JSON.stringify({ Image: "alpine" }),
+    });
+
+    expect(r.status, r.body).toBe(201);
+    const [only] = creates();
+    expect(expectDefined(only, "create").body).toMatch(/"NanoCpus":999999999999999[,}]/);
+  });
+
+  it("keeps the limit it checked when the caller changes its scope afterwards", async () => {
+    const scope = {
+      ...SCOPE,
+      taskId: "019d0000-0000-7000-8000-0000000000cb",
+      resourceLimits: { ...SCOPE.resourceLimits, cpus: 2 },
+    };
+    const task = await proxy.registerTask(scope);
+    scope.resourceLimits.cpus = Number.MAX_VALUE;
+    const r = await requestOverSocket(task, {
+      method: "POST",
+      path: "/containers/create",
+      body: JSON.stringify({ Image: "alpine" }),
+    });
+
+    expect(r.status, r.body).toBe(201);
+    const [only] = creates();
+    expect(expectDefined(only, "create").body).toMatch(/"NanoCpus":2000000000[,}]/);
+  });
+
   it("denies NanoCpus with CpuQuota", async () => {
     const r = await create(
       { Image: "alpine", HostConfig: { NanoCpus: 1_000_000_000, CpuQuota: 50_000 } },
@@ -803,7 +927,15 @@ describe("create policy: host options with value rules", () => {
     ["Tmpfs", { "/run": "rw,size=64m" }],
     [
       "Mounts",
-      [{ Type: "tmpfs", Target: "/scratch", TmpfsOptions: { SizeBytes: 1024, Mode: 1777 } }],
+      [
+        {
+          Type: "tmpfs",
+          Target: "/scratch",
+          ReadOnly: true,
+          Consistency: "delegated",
+          TmpfsOptions: { SizeBytes: 1024, Mode: 1777, Options: [["exec"], ["uid", "1000"]] },
+        },
+      ],
     ],
     ["Binds", []],
     ["Binds", null],
@@ -958,6 +1090,7 @@ describe("create policy: networks", () => {
     const r = await create({ Image: "alpine", HostConfig: { PortBindings: { "80/tcp": [] } } }, "");
 
     expect(r.status, r.body).toBe(201);
+    expect(forwarded().HostConfig.PortBindings).toEqual({ "80/tcp": [] });
     expect(daemon.requests().map((q) => q.url)).not.toContainEqual(
       expect.stringContaining("/networks/"),
     );
@@ -1063,15 +1196,23 @@ describe("create policy: the image", () => {
     expect(creates()).toEqual([]);
   });
 
-  it.each(["../containers/x", "alpine?x=1", "a#b", "a b", "a\\b", ""])(
-    "rejects the Image reference %j without a lookup",
-    async (image) => {
-      const r = await create({ Image: image }, "");
+  it.each([
+    "../containers/x",
+    "alpine?x=1",
+    "a#b",
+    "a b",
+    "a\\b",
+    "",
+    "registry//image",
+    "registry/./image",
+    "registry/../image",
+    "image/",
+  ])("rejects the Image reference %j without a lookup", async (image) => {
+    const r = await create({ Image: image }, "");
 
-      expect(r.status, r.body).toBe(400);
-      expect(daemon.requests()).toEqual([]);
-    },
-  );
+    expect(r.status, r.body).toBe(400);
+    expect(daemon.requests()).toEqual([]);
+  });
 });
 
 describe("create policy: the query", () => {
@@ -1292,6 +1433,8 @@ describe("create policy: platform", () => {
         const r = await create({ Image: "alpine" }, `?platform=${encodeURIComponent(platform)}`);
 
         expect(r.status, r.body).toBe(201);
+        const url = new URL(expectDefined(creates()[0], "create").url, "http://docker");
+        expect(url.searchParams.get("platform")).toBe(platform);
       },
     );
 
@@ -1386,6 +1529,62 @@ describe("create policy: daemon lookups", () => {
       expect(daemon.requests().filter(isBridge)).toHaveLength(bridgeReads);
     },
   );
+
+  it("shares one GET /version and one GET /info between concurrent first creates", async () => {
+    // Each read is held until both creates have asked for it.
+    const held = { version: [] as Array<() => void>, info: [] as Array<() => void> };
+    const open = { version: false, info: false };
+    daemon.setResponder((req, res, raw) => {
+      const kind = isVersion(req) ? "version" : isInfo(req) ? "info" : undefined;
+      const reply = () => AMD64_API(req, res, raw);
+      if (kind === undefined || open[kind]) reply();
+      else held[kind].push(reply);
+    });
+    const release = (kind: "version" | "info") => {
+      open[kind] = true;
+      for (const reply of held[kind].splice(0)) reply();
+    };
+    reached.hostPlatform = 0;
+    reached.rootless = 0;
+    const publishing = {
+      Image: "alpine",
+      HostConfig: { PortBindings: { "80/tcp": [{ HostPort: "0" }] } },
+    };
+
+    const both = Promise.all([
+      create(publishing, "?platform=linux"),
+      create(publishing, "?platform=linux"),
+    ]);
+    await vi.waitFor(() => expect(reached.hostPlatform).toBe(2));
+    await vi.waitFor(() => expect(held.version.length).toBeGreaterThan(0));
+    release("version");
+    await vi.waitFor(() => expect(reached.rootless).toBe(2));
+    await vi.waitFor(() => expect(held.info.length).toBeGreaterThan(0));
+    release("info");
+    const statuses = (await both).map((r) => r.status);
+
+    expect(statuses).toEqual([201, 201]);
+    expect(daemon.requests().filter(isVersion)).toHaveLength(1);
+    expect(daemon.requests().filter(isInfo)).toHaveLength(1);
+  });
+
+  it("ends a pending shared read on close", async () => {
+    let readClosed = false;
+    daemon.setResponder((req, res, raw) => {
+      if (!isVersion(req)) return AMD64_API(req, res, raw);
+      res.on("close", () => {
+        readClosed = true;
+      });
+    });
+
+    const pending = create({ Image: "alpine" }, "?platform=linux").catch(() => undefined);
+    await vi.waitFor(() => expect(daemon.requests().filter(isVersion)).toHaveLength(1));
+    await proxy.close();
+    await pending;
+
+    await vi.waitFor(() => expect(readClosed).toBe(true));
+    expect(creates()).toEqual([]);
+  });
 
   it("answers a plain-text 404 from the image inspect as not_found", async () => {
     daemon.setResponder((req, res, raw) => {

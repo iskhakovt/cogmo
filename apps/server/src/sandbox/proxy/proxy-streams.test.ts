@@ -189,14 +189,16 @@ describe("a request pipelined after a streaming one", () => {
     expect(client.received()).not.toContain("HTTP/1.1 101");
     expect(client.received()).toBe(logsSoFar);
     expect(reached(`/exec/${id}/start`)).toEqual([]);
-    expect(log.info).toHaveBeenCalledWith(
-      {
-        taskId: TASK_ID,
-        path: `/exec/${id}/start`,
-        rejection: expect.objectContaining({ kind: "malformed" }),
-      },
-      "proxy request rejected",
-    );
+    expect(log.info.mock.calls).toEqual([
+      [
+        {
+          taskId: TASK_ID,
+          path: `/exec/${id}/start`,
+          rejection: expect.objectContaining({ kind: "malformed" }),
+        },
+        "proxy request rejected",
+      ],
+    ]);
     await resolvesWithin(
       Promise.race([client.ended, client.closed]),
       SETTLE_MS,
@@ -1703,7 +1705,7 @@ describe("streams and relays", () => {
     expect(h.received()).toEqual([]);
   });
 
-  it("answers a teardown during a container list read whole once, logging no error", async () => {
+  it("closes the client on a teardown during a container list read, answering nothing and logging no error", async () => {
     h.daemon.setResponder((req, res, raw) => {
       if (!req.url.startsWith("/containers/json")) return API(req, res, raw);
       res.writeHead(200, { "content-type": "application/json" });
@@ -1719,7 +1721,13 @@ describe("streams and relays", () => {
     await settle(100);
 
     expect(log.error).not.toHaveBeenCalled();
-    expect(client.received().match(/HTTP\/1\.1 \d{3} /g) ?? []).not.toHaveLength(2);
+    // The teardown destroys the client's connection before the daemon's, so nothing reaches it.
+    expect(client.received()).toBe("");
+    await resolvesWithin(
+      Promise.race([client.ended, client.closed]),
+      SETTLE_MS,
+      "the connection to close",
+    );
     client.socket.destroy();
   });
 
@@ -1735,6 +1743,37 @@ describe("streams and relays", () => {
 
     await resolvesWithin(client.ended, SETTLE_MS, "the proxy to end the connection");
     await expectReleasedAfter(client, /^HTTP\/1\.1 200 OK\r\n[\s\S]*\r\n\r\n\{"Descriptor":$/);
+  });
+
+  it("answers a container list the daemon resets mid-reply once, with a 502", async () => {
+    await h.daemon.close();
+    // A paused socket reads nothing, so closing it with the request unread
+    // resets the proxy's side after the partial reply.
+    const resetter = net.createServer({ pauseOnConnect: true }, (socket) => {
+      socket.write(
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 64\r\n\r\n" +
+          '[{"Id":',
+      );
+      setTimeout(() => socket.destroy(), 50);
+    });
+    await new Promise<void>((resolve) => resetter.listen(h.daemon.socketPath, resolve));
+    log.error.mockClear();
+    log.warn.mockClear();
+    try {
+      const client = await rawClient();
+      client.socket.write("GET /containers/json HTTP/1.1\r\nHost: docker\r\n\r\n");
+      await vi.waitFor(() => expect(client.received()).toMatch(rawAnswer(502)));
+      await settle(100);
+
+      expect(client.received().match(/HTTP\/1\.1 \d{3} /g)).toEqual(["HTTP/1.1 502 "]);
+      expect(client.received()).toMatch(rawAnswer(502));
+      expect(client.received()).toContain("Cogmo proxy: the daemon's reply ended early");
+      expect(log.warn.mock.calls.filter(([, msg]) => msg === "upstream error")).toHaveLength(1);
+      expect(log.error).not.toHaveBeenCalled();
+      client.socket.destroy();
+    } finally {
+      await new Promise<void>((resolve) => resetter.close(() => resolve()));
+    }
   });
 
   it("answers 502 to a forwarded stream whose daemon connection fails", async () => {
