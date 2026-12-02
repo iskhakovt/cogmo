@@ -99,15 +99,17 @@ const DRAIN_LIMIT_MS = 60_000;
 
 /**
  * The size of the pieces a relayed answer is written in, one after the
- * other, well under a Unix socket's buffer: a piece completes as the client
- * reads, which is what shows a client still reading.
+ * other, well under a Unix socket's buffer: once the buffer is full, a piece
+ * completes only as the client reads, which is what shows it still reading.
+ * An answer that fits the buffer completes at once.
  */
 export const DRAIN_SLICE_BYTES = 16 * 1024;
 
 /**
  * Write a whole raw answer, end the socket, and close it once the answer is
  * flushed and the client has ended its side, `DRAIN_MS` after the flush, once
- * no piece of the answer has been taken and nothing sent for `DRAIN_STALL_MS`, or
+ * the socket's buffer is full and for `DRAIN_STALL_MS` no piece has been
+ * taken and nothing sent, or
  * `DRAIN_LIMIT_MS` after the write. Meanwhile whatever the client sends is
  * read and dropped: a Unix socket closed with bytes unread resets, which
  * reaches a client after the answer as an error (`ECONNRESET` to a reader,
@@ -142,6 +144,7 @@ export function writeRawAndDrain(socket: Duplex, reply: Buffer): void {
   const writeFrom = (at: number): void => {
     if (socket.destroyed) return;
     if (at >= reply.length) {
+      clearTimeout(stall);
       socket.end(flushed);
       return;
     }

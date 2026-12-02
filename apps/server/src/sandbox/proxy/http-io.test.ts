@@ -88,7 +88,7 @@ describe("writeRawAndDrain", () => {
     expect(socket.destroyed).toBe(true);
   });
 
-  it("keeps a connection whose client is still sending, then closes it at once when the client has ended its side", async () => {
+  it("holds off the stall while the client is still sending, until 5 s after its last bytes", async () => {
     const socket = unreadSocket();
     writeRawAndDrain(socket, Buffer.from("HTTP/1.1 404 Not Found\r\n\r\n"));
 
