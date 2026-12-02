@@ -1,12 +1,12 @@
 name: E2E Request
 
 # Adding the `e2e` label to a PR requests E2E on its head (design/ci.md →
-# Target layout item 1). CI doesn't run on `labeled`, so this workflow reruns
-# the newest CI run instead; the rerun's `changes` job reads the label and
-# runs E2E. Other labels skip the job.
+# Target layout item 1). Labels start no CI run, so this workflow reruns the
+# newest one, whose `changes` job reads the label and runs E2E. Other labels
+# skip the job.
 #
 # A request isn't a gate: until the rerun starts, the earlier green
-# `Required Checks` stands, so wait for the rerun before merging. A failed
+# `Required Checks` stands, and auto-merge can merge on it. A failed
 # request (an API error, the 50-rerun limit, a fork PR's read-only token)
 # shows red without blocking the merge.
 on:
@@ -58,7 +58,17 @@ jobs:
             read -r run_id attempt status conclusion <<<"$run"
             # Read after the run: a push moves the head before it cancels the
             # run it replaces.
-            current=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq .head.sha)
+            pr=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" \
+              --jq '"\(.head.sha) \(.state) \(any(.labels[]; .name | ascii_downcase == "e2e"))"')
+            read -r current state labelled <<<"$pr"
+            if [ "$state" != open ]; then
+              echo "The PR is $state; nothing to rerun."
+              exit 0
+            fi
+            if [ "$labelled" != true ]; then
+              echo "The e2e label was removed; nothing to rerun."
+              exit 0
+            fi
             if [ "$current" != "$head" ]; then
               echo "The head moved to $current; its CI run reads the label itself."
               exit 0
@@ -72,10 +82,12 @@ jobs:
           run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$run_id"
           e2e=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/attempts/$attempt/jobs?per_page=100" \
             --jq '.jobs[] | select(.name == "E2E Tests") | .conclusion')
-          if [ -n "$e2e" ] && [ "$e2e" != skipped ]; then
-            echo "CI run $run_id already ran E2E ($e2e): $run_url"
-            exit 0
-          fi
+          case "$e2e" in
+            success | failure | timed_out)
+              echo "CI run $run_id already ran E2E ($e2e): $run_url"
+              exit 0
+              ;;
+          esac
           # A failure is investigated, not rerun away (design/ci.md → R10).
           if [ "$conclusion" != success ]; then
             echo "::error::CI run $run_id on $head concluded $conclusion, so nothing was rerun: $run_url. Push a fix, or use \"Re-run all jobs\" on that run; \"Re-run failed jobs\" keeps its earlier label read."

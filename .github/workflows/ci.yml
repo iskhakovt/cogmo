@@ -3,11 +3,11 @@ name: CI
 on:
   push:
     branches: [main]
-  # No `labeled`: the merge gate reads `Required Checks` from the newest CI run
-  # on the head (design/ci.md → Gate semantics), so a label must not start one.
-  # The `e2e` label reruns the newest run instead (e2e-request.yml). A rerun
-  # keeps its event payload, so `changes`, PR Title and Schema ⇒ design doc
-  # read the labels, title and body from the API.
+  # Labels start no run: the merge gate reads `Required Checks` from the newest
+  # CI run on the head (design/ci.md → Gate semantics). The `e2e` label reruns
+  # the newest run (e2e-request.yml). A rerun keeps its event payload, so
+  # `changes`, PR Title and Schema ⇒ design doc read the labels, title and body
+  # from the API.
   pull_request:
     types: [opened, synchronize, reopened]
 
