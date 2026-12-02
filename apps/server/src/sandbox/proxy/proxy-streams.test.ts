@@ -1258,6 +1258,42 @@ describe("a daemon refusal the proxy relays", () => {
     }
   });
 
+  it("closes a connection whose client has stopped reading a refusal when the task is torn down", async () => {
+    const id = await createExec();
+    const size = 4 * 1024 * 1024;
+    const close = await answeringWith(
+      Buffer.concat([
+        Buffer.from(`HTTP/1.1 404 Not Found\r\nContent-Length: ${size}\r\n\r\n`),
+        Buffer.alloc(size, "x"),
+      ]),
+    );
+    try {
+      // No reader yet: the refusal fills the socket's buffer and its next piece waits.
+      const socket = net.createConnection({ path: h.socket, allowHalfOpen: true });
+      socket.on("error", () => {});
+      const closed = new Promise<void>((resolve) => {
+        socket.once("end", () => resolve());
+        socket.once("close", () => resolve());
+      });
+      await new Promise<void>((resolve) => socket.once("connect", () => resolve()));
+      socket.write(upgradeRequest("POST", `/exec/${id}/start`));
+      await settle(300);
+
+      await resolvesWithin(h.proxy.unregisterTask(TASK_ID), SETTLE_MS, "the teardown to finish");
+
+      let received = 0;
+      socket.on("data", (c: Buffer) => {
+        received += c.length;
+      });
+      await resolvesWithin(closed, SETTLE_MS, "the client connection to close");
+      expect(received).toBeGreaterThan(0);
+      expect(received).toBeLessThan(size);
+      socket.destroy();
+    } finally {
+      await close();
+    }
+  });
+
   it.each([
     [
       "whose body ends early",

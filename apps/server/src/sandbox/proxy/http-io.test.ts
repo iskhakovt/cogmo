@@ -20,6 +20,16 @@ function readingSocket(afterMs: number): Duplex {
   });
 }
 
+/** A socket whose peer fails the first write after a tick. */
+function failingSocket(): Duplex {
+  return new Duplex({
+    read() {},
+    write(_chunk, _encoding, callback) {
+      setTimeout(() => callback(new Error("EPIPE")), 0);
+    },
+  });
+}
+
 describe("writeRawAndDrain", () => {
   beforeEach(() => {
     vi.useFakeTimers();
@@ -106,6 +116,41 @@ describe("writeRawAndDrain", () => {
     socket.push(null);
 
     await vi.advanceTimersByTimeAsync(1_000);
+    expect(socket.destroyed).toBe(true);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("closes at 60 s a connection whose answer was flushed just before, rather than lingering past it", async () => {
+    const socket = readingSocket(4_990);
+    writeRawAndDrain(socket, Buffer.alloc(12 * DRAIN_SLICE_BYTES, "x"));
+
+    await vi.advanceTimersByTimeAsync(59_880);
+    expect(socket.writableFinished).toBe(true);
+    await vi.advanceTimersByTimeAsync(119);
+    expect(socket.destroyed).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(socket.destroyed).toBe(true);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("leaves no listener of its own on the connection once it closes", async () => {
+    const socket = unreadSocket();
+    const baseline = ["data", "end", "close"].map((e) => socket.listenerCount(e));
+    writeRawAndDrain(socket, Buffer.from("HTTP/1.1 404 Not Found\r\n\r\n"));
+
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(socket.destroyed).toBe(true);
+    expect(["data", "end", "close"].map((e) => socket.listenerCount(e))).toEqual(baseline);
+  });
+
+  it("writes no further piece once a write fails", async () => {
+    const socket = failingSocket();
+    socket.on("error", () => {});
+    const write = vi.spyOn(socket, "write");
+    writeRawAndDrain(socket, Buffer.alloc(2 * DRAIN_SLICE_BYTES, "x"));
+
+    await vi.advanceTimersByTimeAsync(10);
+    expect(write).toHaveBeenCalledTimes(1);
     expect(socket.destroyed).toBe(true);
     expect(vi.getTimerCount()).toBe(0);
   });
