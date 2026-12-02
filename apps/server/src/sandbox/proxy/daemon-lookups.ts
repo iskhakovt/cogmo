@@ -1,9 +1,9 @@
 /**
  * `DaemonLookups` over the host Docker socket: the image inspect, the
  * daemon's platform and the address published ports bind to, which the
- * create policy needs. Every failure is a value. A lookup is bound to the
- * task's abort signal, so a teardown ends it with the task's other daemon
- * connections.
+ * create policy needs. Every failure is a value. A per-request lookup is
+ * bound to the task's abort signal, so a teardown ends it with the task's
+ * other daemon connections.
  */
 
 import * as http from "node:http";
@@ -73,19 +73,41 @@ export function daemonLookups(args: {
 }
 
 /**
- * `load`, memoized once it succeeds. A failure is not kept, so the next
- * call tries again.
+ * `load`, run once and shared: concurrent callers wait on the same read,
+ * and a success is kept. A failure is dropped once it settles, so the next
+ * call reads again. The read is not bound to any caller's signal, since
+ * other callers wait on it; a caller whose signal aborts stops waiting.
  */
-export function cachedOnSuccess<T>(
-  load: (signal: AbortSignal) => Promise<Result<T, LookupFailure>>,
+export function sharedUntilFailure<T>(
+  load: () => Promise<Result<T, LookupFailure>>,
 ): (signal: AbortSignal) => Promise<Result<T, LookupFailure>> {
-  let cached: T | undefined;
-  return async (signal) => {
-    if (cached !== undefined) return ok(cached);
-    const loaded = await load(signal);
-    if (loaded.isOk()) cached = loaded.value;
-    return loaded;
+  let pending: Promise<Result<T, LookupFailure>> | undefined;
+  return (signal) => {
+    if (pending === undefined) {
+      const loading = load();
+      const forget = () => {
+        if (pending === loading) pending = undefined;
+      };
+      pending = loading;
+      loading.then((loaded) => {
+        if (loaded.isErr()) forget();
+      }, forget);
+    }
+    return untilAborted(pending, signal);
   };
+}
+
+function untilAborted<T>(
+  loading: Promise<Result<T, LookupFailure>>,
+  signal: AbortSignal,
+): Promise<Result<T, LookupFailure>> {
+  const aborted = () => err(unavailable(`the daemon lookup: ${describeError(signal.reason)}`));
+  if (signal.aborted) return Promise.resolve(aborted());
+  return new Promise((resolve, reject) => {
+    const onAbort = () => resolve(aborted());
+    signal.addEventListener("abort", onAbort, { once: true });
+    loading.then(resolve, reject).finally(() => signal.removeEventListener("abort", onAbort));
+  });
 }
 
 export async function fetchHostPlatform(

@@ -1,7 +1,7 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { expectDefined } from "../../test/assertions.js";
 import { DOCKER_CLI_CREATE_REQUEST } from "../../test/docker-cli-create-request.js";
@@ -675,6 +675,54 @@ describe("create policy: resources", () => {
     }
   });
 
+  it.each([
+    ["NanoCpus 500000000", 0.5000000006, { NanoCpus: 500_000_000 }, 201],
+    ["NanoCpus 500000001", 0.5000000006, { NanoCpus: 500_000_001 }, 403],
+    [
+      "CpuQuota 500000001 per 1000000000",
+      0.5000000006,
+      { CpuQuota: 500_000_001, CpuPeriod: 1_000_000_000 },
+      403,
+    ],
+    [
+      "CpuQuota 9000000000000002 per 6000000000000001",
+      1.5,
+      { CpuQuota: 9_000_000_000_000_002, CpuPeriod: 6_000_000_000_000_001 },
+      403,
+    ],
+  ])("compares %s against a %d CPU task exactly", async (_label, cpus, host, status) => {
+    const task = await proxy.registerTask({
+      ...SCOPE,
+      taskId: "019d0000-0000-7000-8000-0000000000c7",
+      resourceLimits: { ...SCOPE.resourceLimits, cpus },
+    });
+    const r = await requestOverSocket(task, {
+      method: "POST",
+      path: "/containers/create",
+      body: JSON.stringify({ Image: "alpine", HostConfig: host }),
+    });
+
+    expect(r.status, r.body).toBe(status);
+    if (status === 201) expect(forwarded().HostConfig).toMatchObject(host);
+    else expect(daemon.requests()).toEqual([]);
+  });
+
+  it("injects a fractional limit rounded down to whole nano-CPUs", async () => {
+    const task = await proxy.registerTask({
+      ...SCOPE,
+      taskId: "019d0000-0000-7000-8000-0000000000c8",
+      resourceLimits: { ...SCOPE.resourceLimits, cpus: 0.5000000006 },
+    });
+    const r = await requestOverSocket(task, {
+      method: "POST",
+      path: "/containers/create",
+      body: JSON.stringify({ Image: "alpine" }),
+    });
+
+    expect(r.status, r.body).toBe(201);
+    expect(forwarded().HostConfig.NanoCpus).toBe(500_000_000);
+  });
+
   it("denies NanoCpus with CpuQuota", async () => {
     const r = await create(
       { Image: "alpine", HostConfig: { NanoCpus: 1_000_000_000, CpuQuota: 50_000 } },
@@ -774,7 +822,15 @@ describe("create policy: host options with value rules", () => {
     ["Tmpfs", { "/run": "rw,size=64m" }],
     [
       "Mounts",
-      [{ Type: "tmpfs", Target: "/scratch", TmpfsOptions: { SizeBytes: 1024, Mode: 1777 } }],
+      [
+        {
+          Type: "tmpfs",
+          Target: "/scratch",
+          ReadOnly: true,
+          Consistency: "delegated",
+          TmpfsOptions: { SizeBytes: 1024, Mode: 1777, Options: [["exec"], ["uid", "1000"]] },
+        },
+      ],
     ],
     ["Binds", []],
     ["Binds", null],
@@ -931,6 +987,7 @@ describe("create policy: networks", () => {
     const r = await create({ Image: "alpine", HostConfig: { PortBindings: { "80/tcp": [] } } }, "");
 
     expect(r.status, r.body).toBe(201);
+    expect(forwarded().HostConfig.PortBindings).toEqual({ "80/tcp": [] });
     expect(daemon.requests().map((q) => q.url)).not.toContainEqual(
       expect.stringContaining("/networks/"),
     );
@@ -1023,15 +1080,23 @@ describe("create policy: the image", () => {
     expect(creates()).toEqual([]);
   });
 
-  it.each(["../containers/x", "alpine?x=1", "a#b", "a b", "a\\b", ""])(
-    "rejects the Image reference %j without a lookup",
-    async (image) => {
-      const r = await create({ Image: image }, "");
+  it.each([
+    "../containers/x",
+    "alpine?x=1",
+    "a#b",
+    "a b",
+    "a\\b",
+    "",
+    "registry//image",
+    "registry/./image",
+    "registry/../image",
+    "image/",
+  ])("rejects the Image reference %j without a lookup", async (image) => {
+    const r = await create({ Image: image }, "");
 
-      expect(r.status, r.body).toBe(400);
-      expect(daemon.requests()).toEqual([]);
-    },
-  );
+    expect(r.status, r.body).toBe(400);
+    expect(daemon.requests()).toEqual([]);
+  });
 });
 
 describe("create policy: the query", () => {
@@ -1252,6 +1317,8 @@ describe("create policy: platform", () => {
         const r = await create({ Image: "alpine" }, `?platform=${encodeURIComponent(platform)}`);
 
         expect(r.status, r.body).toBe(201);
+        const url = new URL(expectDefined(creates()[0], "create").url, "http://docker");
+        expect(url.searchParams.get("platform")).toBe(platform);
       },
     );
 
@@ -1348,6 +1415,38 @@ describe("create policy: daemon lookups", () => {
       expect(daemon.requests().filter(isBridge)).toHaveLength(bridgeReads);
     },
   );
+
+  it("shares one GET /version and one GET /info between concurrent first creates", async () => {
+    const held: Array<() => void> = [];
+    daemon.setResponder((req, res, raw) => {
+      if (isVersion(req) || isInfo(req)) held.push(() => AMD64_API(req, res, raw));
+      else AMD64_API(req, res, raw);
+    });
+    const publishing = {
+      Image: "alpine",
+      HostConfig: { PortBindings: { "80/tcp": [{ HostPort: "0" }] } },
+    };
+
+    const both = Promise.all([
+      create(publishing, "?platform=linux"),
+      create(publishing, "?platform=linux"),
+    ]);
+    // Each stage waits for a held read, then gives the other create time to
+    // reach its own before releasing.
+    const releaseAfterBoth = async () => {
+      await vi.waitFor(() => expect(held.length).toBeGreaterThan(0));
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      for (const reply of held.splice(0)) reply();
+    };
+    await releaseAfterBoth();
+    await vi.waitFor(() => expect(daemon.requests().filter(isInspect)).toHaveLength(2));
+    await releaseAfterBoth();
+    const statuses = (await both).map((r) => r.status);
+
+    expect(statuses).toEqual([201, 201]);
+    expect(daemon.requests().filter(isVersion)).toHaveLength(1);
+    expect(daemon.requests().filter(isInfo)).toHaveLength(1);
+  });
 
   it("answers a plain-text 404 from the image inspect as not_found", async () => {
     daemon.setResponder((req, res, raw) => {

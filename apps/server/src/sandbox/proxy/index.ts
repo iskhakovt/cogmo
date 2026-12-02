@@ -9,10 +9,10 @@ import { logger } from "../../logger.js";
 import { describeError } from "../../util/describe-error.js";
 import { applyContainerCreatePolicy } from "./create-policy.js";
 import {
-  cachedOnSuccess,
   daemonLookups,
   fetchHostPlatform,
   fetchRootless,
+  sharedUntilFailure,
 } from "./daemon-lookups.js";
 import { applyExecPolicy } from "./exec-policy.js";
 import {
@@ -99,10 +99,12 @@ export class CogmoSocketProxy {
   #tasks = new Map<string, TaskSocket>();
   /** Live task scopes — looked up per-request so `registerTask` updates take effect immediately. */
   #scopes = new Map<string, TaskScope>();
+  /** Ends the shared daemon reads below on `close`. */
+  #lookups = new AbortController();
   /**
-   * The daemon's Os/Arch, read once it is first needed: the host's platform
-   * cannot change while this process runs. A failed read is retried by the
-   * next create that names a platform.
+   * The daemon's Os/Arch, read once it is first needed, concurrent creates
+   * sharing the read: the host's platform cannot change while this process
+   * runs. A failed read is retried by the next create that names a platform.
    */
   #hostPlatform: (signal: AbortSignal) => Promise<Result<HostPlatform, LookupFailure>>;
   /**
@@ -117,8 +119,9 @@ export class CogmoSocketProxy {
     this.#hostDockerSocket = opts.hostDockerSocket ?? DEFAULT_HOST_DOCKER_SOCKET;
     this.#socketDir = opts.socketDir;
     const socketPath = this.#hostDockerSocket;
-    this.#hostPlatform = cachedOnSuccess((signal) => fetchHostPlatform(socketPath, signal));
-    this.#rootless = cachedOnSuccess((signal) => fetchRootless(socketPath, signal));
+    const { signal } = this.#lookups;
+    this.#hostPlatform = sharedUntilFailure(() => fetchHostPlatform(socketPath, signal));
+    this.#rootless = sharedUntilFailure(() => fetchRootless(socketPath, signal));
     this.#httpServer = http.createServer();
     this.#httpServer.on("request", (req, res) => this.#handleRequest(req, res));
     this.#httpServer.on("upgrade", (req, socket, head) => {
@@ -191,6 +194,7 @@ export class CogmoSocketProxy {
     if (this.#closed) return;
     this.#closed = true;
     const closed = new Error("proxy is closed");
+    this.#lookups.abort(closed);
     for (const task of this.#tasks.values()) task.controller.abort(closed);
     await Promise.all([...this.#tasks.keys()].map((taskId) => this.unregisterTask(taskId)));
     await new Promise<void>((resolve) => this.#httpServer.close(() => resolve()));
