@@ -74,7 +74,9 @@ export async function reapDiscoveredContainer(
     at: Date;
   },
 ): Promise<Result<void, DaemonError>> {
-  if (args.row === undefined) return killAndRemoveContainer(deps.docker, args.dockerId);
+  if (args.row === undefined) {
+    return (await killAndRemoveContainer(deps.docker, args.dockerId)).map(() => undefined);
+  }
   const reaped = await reapContainer(deps, {
     id: args.row.id,
     dockerId: args.dockerId,

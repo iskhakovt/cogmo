@@ -83,22 +83,79 @@ function isLive(row: TaskContainerRow): boolean {
  */
 export async function ownedContainer(
   lookups: OwnershipLookups,
-  target: { ref: string; depth: DepthRule; route: string },
+  target: OwnedTarget,
 ): Promise<Result<TaskContainerRow, ProxyRejection>> {
   const owned = await ownedContainers(lookups);
   if (owned.isErr()) return err(owned.error);
-  const { task, all } = owned.value;
   const resolved = await lookups.refs.resolveContainer(target.ref);
-  return resolved.andThen((dockerId): Result<TaskContainerRow, ProxyRejection> => {
-    const row = all.find((r) => r.dockerId === dockerId);
-    if (row === undefined) return err(notFound(`No such container: ${target.ref}`));
-    return match(target.depth)
-      .with("any", () => ok(row))
-      .with("child", () =>
-        row.id === task.id ? err(denied(`${target.route} on the task's own container`)) : ok(row),
-      )
-      .exhaustive();
-  });
+  return resolved.andThen((dockerId) => pickOwned(owned.value, dockerId, target));
+}
+
+/**
+ * What a child's removal names: an owned container the daemon has, or a
+ * live child the daemon no longer has.
+ */
+export type RemovalTarget =
+  | { kind: "on_daemon"; row: TaskContainerRow }
+  | { kind: "gone"; row: TaskContainerRow; rejection: ProxyRejection };
+
+/**
+ * The owned container a removal's `ref` resolves to, as `ownedContainer`
+ * finds it, or, when the daemon has no container by that ref, the live
+ * child whose row records `ref` as its full id: a `--rm` child that
+ * removed itself. Only a full id names a gone child; the daemon resolves a
+ * name or an id prefix, which the row does not record.
+ */
+export async function ownedRemovalTarget(
+  lookups: OwnershipLookups,
+  target: OwnedTarget,
+): Promise<Result<RemovalTarget, ProxyRejection>> {
+  const owned = await ownedContainers(lookups);
+  if (owned.isErr()) return err(owned.error);
+  const resolved = await lookups.refs.resolveContainer(target.ref);
+  if (resolved.isOk()) {
+    return pickOwned(owned.value, resolved.value, target).map(
+      (row): RemovalTarget => ({ kind: "on_daemon", row }),
+    );
+  }
+  const rejection = resolved.error;
+  const gone = match(rejection)
+    .with({ kind: "not_found" }, () => goneChild(owned.value, target.ref))
+    .with({ kind: "unavailable" }, () => undefined)
+    .exhaustive();
+  return gone === undefined ? err(rejection) : ok({ kind: "gone", row: gone, rejection });
+}
+
+interface OwnedTarget {
+  ref: string;
+  depth: DepthRule;
+  route: string;
+}
+
+/** A daemon container id in full. */
+const FULL_ID = /^[0-9a-f]{64}$/;
+
+/** The task's live child whose full id is `ref`. */
+function goneChild(owned: OwnedContainers, ref: string): TaskContainerRow | undefined {
+  if (!FULL_ID.test(ref)) return undefined;
+  return owned.all.find((row) => row.id !== owned.task.id && row.dockerId === ref && isLive(row));
+}
+
+function pickOwned(
+  owned: OwnedContainers,
+  dockerId: string,
+  target: OwnedTarget,
+): Result<TaskContainerRow, ProxyRejection> {
+  const row = owned.all.find((r) => r.dockerId === dockerId);
+  if (row === undefined) return err(notFound(`No such container: ${target.ref}`));
+  return match(target.depth)
+    .with("any", () => ok(row))
+    .with("child", () =>
+      row.id === owned.task.id
+        ? err(denied(`${target.route} on the task's own container`))
+        : ok(row),
+    )
+    .exhaustive();
 }
 
 /**

@@ -18,7 +18,7 @@ import type { Result } from "neverthrow";
 import { match } from "ts-pattern";
 import { logger } from "../../logger.js";
 import { describeError } from "../../util/describe-error.js";
-import type { Upstream } from "./forward.js";
+import { MAX_BUFFERED_REPLY_BYTES, type Upstream } from "./forward.js";
 import {
   isAbortError,
   jsonRequestHeaders,
@@ -34,8 +34,11 @@ import { createdId } from "./response-filters.js";
 
 const log = logger.child({ component: "sandbox.proxy" });
 
-/** Bound on the daemon's answer to a create: `{"Id": …, "Warnings": […]}`, or an error. */
-const MAX_CREATE_REPLY_BYTES = 1024 * 1024;
+/**
+ * Bound on the daemon's 201 to a create, `{"Id": …, "Warnings": […]}`. Any
+ * other answer is relayed under the bound on every reply read whole.
+ */
+const MAX_CREATED_REPLY_BYTES = 1024 * 1024;
 
 /**
  * How long a create may take, the daemon's answer and the child's row
@@ -147,7 +150,9 @@ async function readCreateReply(
   plan: CreateForward,
   cutOff: AbortSignal,
 ): Promise<CreateAnswer> {
-  const read = await readBody(reply, MAX_CREATE_REPLY_BYTES);
+  const status = reply.statusCode ?? 502;
+  const maxBytes = status === 201 ? MAX_CREATED_REPLY_BYTES : MAX_BUFFERED_REPLY_BYTES;
+  const read = await readBody(reply, maxBytes);
   if (read.isErr()) {
     log.warn({ path: pathOf(req), failure: read.error.kind }, "the daemon's create reply was lost");
     return {
@@ -155,7 +160,6 @@ async function readCreateReply(
       rejection: daemonFailed("Cogmo proxy: the daemon's answer to the create could not be read"),
     };
   }
-  const status = reply.statusCode ?? 502;
   const relayed: CreateAnswer = {
     kind: "relay",
     status,

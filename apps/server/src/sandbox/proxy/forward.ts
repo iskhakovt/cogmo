@@ -41,11 +41,11 @@ import { createdId, filterContainerList, taskEventFilter } from "./response-filt
 const log = logger.child({ component: "sandbox.proxy" });
 
 /**
- * Bound on a daemon reply the proxy reads whole: a container list, or an
- * exec create's `{"Id": …}`. A list of a few thousand containers stays well
- * under it.
+ * Bound on a daemon reply the proxy reads whole: a container list, an exec
+ * create's `{"Id": …}`, or a container create's refusal. A list of a few
+ * thousand containers stays well under it.
  */
-const MAX_BUFFERED_REPLY_BYTES = 16 * 1024 * 1024;
+export const MAX_BUFFERED_REPLY_BYTES = 16 * 1024 * 1024;
 
 /** The daemon socket, and the task's signal every connection to it is bound to. */
 export interface Upstream {

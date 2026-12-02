@@ -406,6 +406,29 @@ describe("CogmoSocketProxy", () => {
     await resolvesWithin(daemon.closed, SETTLE_MS, "the daemon connection to close");
   });
 
+  it("unregisterTask stops accepting connections before it waits for an admitted create", {
+    timeout: STREAM_TEST_TIMEOUT_MS,
+  }, async () => {
+    const daemon = holdUpstreamOpen();
+    const sock = await proxy.registerTask(SCOPE);
+    const body = JSON.stringify({ Image: "alpine" });
+    openStream(
+      sock,
+      "POST /containers/create HTTP/1.1\r\nHost: docker\r\nContent-Type: application/json\r\n" +
+        `Content-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`,
+    );
+    await resolvesWithin(daemon.held, SETTLE_MS, "the create to reach the daemon");
+    let unregistered = false;
+    void proxy.unregisterTask(SCOPE.taskId).then(() => {
+      unregistered = true;
+    });
+
+    await vi.waitFor(async () => expect(await socketExists(sock)).toBe(false), {
+      timeout: SETTLE_MS,
+    });
+    expect(unregistered).toBe(false);
+  });
+
   it("answers unavailable on an open connection while the task is torn down", {
     timeout: STREAM_TEST_TIMEOUT_MS,
   }, async () => {
