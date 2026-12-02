@@ -53,7 +53,7 @@ variable "PNPM_DIGEST" {
   default = "sha256:349c846c6c9dab76b2f6fbf4b2df14d5a8c9b2a0fce92fc7e5c2eec3f437e801"
 }
 variable "NPM_VERSION" {
-  default = "12.2.2"
+  default = "12.2.3"
 }
 // Coupled to the claude.ts stream-json parser — bump with it, and check the
 // CLI still exits at its `result` with a background command left running
