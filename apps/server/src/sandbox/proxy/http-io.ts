@@ -91,21 +91,29 @@ function writeRawAndDestroy(socket: Duplex, reply: Buffer): void {
  */
 const DRAIN_MS = 500;
 
+/** How long a relayed answer's connection stays open at most, flushed or not. */
+const DRAIN_LIMIT_MS = 5_000;
+
 /**
  * Write a whole raw answer, end the socket, and close it once the answer is
- * flushed and the client has ended its side, or `DRAIN_MS` after the flush.
+ * flushed and the client has ended its side, `DRAIN_MS` after the flush, or
+ * `DRAIN_LIMIT_MS` after the write for a client that never reads it.
  * Meanwhile whatever the client sends is read and dropped: a Unix socket
  * closed with bytes unread resets, which reaches a client after the answer
  * as an error (`ECONNRESET` to a reader, `EPIPE` to a writer still sending).
  */
 export function writeRawAndDrain(socket: Duplex, reply: Buffer): void {
+  const timers: NodeJS.Timeout[] = [setTimeout(() => socket.destroy(), DRAIN_LIMIT_MS)];
+  socket.once("close", () => {
+    for (const timer of timers) clearTimeout(timer);
+  });
   socket.end(reply, () => {
+    if (socket.destroyed) return;
     if (socket.readableEnded) {
       socket.destroy();
       return;
     }
-    const drained = setTimeout(() => socket.destroy(), DRAIN_MS);
-    socket.once("close", () => clearTimeout(drained));
+    timers.push(setTimeout(() => socket.destroy(), DRAIN_MS));
   });
   socket.once("end", () => {
     if (socket.writableFinished) socket.destroy();
