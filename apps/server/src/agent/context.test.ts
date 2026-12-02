@@ -6,6 +6,7 @@ import { logger } from "../logger.js";
 import { expectDefined } from "../test/assertions.js";
 import {
   type CompactionEvent,
+  type CompactionPolicy,
   type ContextManagerDeps,
   compactedView,
   compactionPolicy,
@@ -20,7 +21,7 @@ import {
   uncappedCompactionPolicy,
 } from "./context.js";
 
-/** Strategy 1's intent at a budget of 1,000 tokens, `compactionPolicy(1000)`'s. */
+/** `compactionPolicy(1000).clearToolResults`. */
 const CLEARING: ToolResultClearing = { triggerTokens: 600, keep: 5, clearAtLeastTokens: 100 };
 
 /** A 1M-token window with a 128K output cap, less the 10K safety buffer. */
@@ -222,10 +223,9 @@ describe("compactMessages", () => {
       msg("assistant", `answer ${i}`),
     ]);
 
-    async function compactWithCounts(
-      counts: ReadonlyArray<number>,
-      policy = compactionPolicy(MILLION_WINDOW_BUDGET),
-    ) {
+    const capped = compactionPolicy(MILLION_WINDOW_BUDGET);
+
+    async function compactWithCounts(counts: ReadonlyArray<number>, policy: CompactionPolicy) {
       const countTokens = vi.fn();
       for (const count of counts) countTokens.mockResolvedValueOnce(count);
       const summarize = vi.fn().mockResolvedValue("Summary of old messages");
@@ -246,22 +246,22 @@ describe("compactMessages", () => {
     }
 
     it("summarizes past 80% of the ceiling, and not at it", async () => {
-      const at = await compactWithCounts([360_000]);
+      const at = await compactWithCounts([360_000], capped);
       expect(at.summarize).not.toHaveBeenCalled();
 
-      const past = await compactWithCounts([360_001, 100_000]);
+      const past = await compactWithCounts([360_001, 100_000], capped);
       expect(past.result.event?.strategies).toEqual(["summarize"]);
     });
 
     it("truncates past 95% of the budget, and not at it", async () => {
-      const at = await compactWithCounts([818_900, 818_900]);
+      const at = await compactWithCounts([818_900, 818_900], capped);
       expect(at.result.event?.strategies).toEqual(["summarize"]);
 
-      const past = await compactWithCounts([818_901, 818_901, 100_000]);
+      const past = await compactWithCounts([818_901, 818_901, 100_000], capped);
       expect(past.result.event?.strategies).toEqual(["summarize", "truncate"]);
     });
 
-    it("summarizes on the uncapped policy a memo without one ran on, past 80% of the budget", async () => {
+    it("summarizes past 80% of the full budget on the uncapped policy", async () => {
       const uncapped = uncappedCompactionPolicy(MILLION_WINDOW_BUDGET);
       const at = await compactWithCounts([689_600], uncapped);
       expect(at.summarize).not.toHaveBeenCalled();
@@ -271,7 +271,7 @@ describe("compactMessages", () => {
     });
 
     it("counts up to the full budget", async () => {
-      const { countTokens } = await compactWithCounts([100_000]);
+      const { countTokens } = await compactWithCounts([100_000], capped);
       expect(countTokens).toHaveBeenCalledWith(
         expect.objectContaining({ countUpTo: MILLION_WINDOW_BUDGET }),
       );

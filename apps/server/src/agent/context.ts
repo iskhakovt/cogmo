@@ -46,10 +46,7 @@ export interface ContextManagerDeps {
    * smallest cut is still past 80%, or its smallest cut is past the cap too.
    */
   maxViewBytes: number;
-  /**
-   * Where each strategy fires. Its Strategy 1 intent, the one the turn's
-   * requests send, goes on every count.
-   */
+  /** Where each strategy fires; every count carries its Strategy 1 intent. */
   policy: CompactionPolicy;
   /**
    * Make a summarization LLM call. Receives system prompt + messages to summarize.
@@ -133,6 +130,9 @@ const SUMMARIZE_THRESHOLD = 0.8;
 const TRUNCATE_THRESHOLD = 0.95;
 const SKIP_COUNTING_THRESHOLD = 0.5;
 
+/** The share of the request cap past which a view summarizes, then truncates, on size. */
+const SIZE_TRIGGER = 0.8;
+
 /**
  * The largest budget clearing, summarization and the skip-counting fast path
  * take fractions of. Truncation and the counts keep the full budget, the
@@ -153,9 +153,8 @@ const CLEAR_AT_LEAST = 0.1;
 
 /**
  * Where a turn's compaction fires, in input tokens. `freeze-model-limits`
- * computes it with the limits and memoizes it, so a turn keeps its thresholds
- * across a deploy that moves them (design/crash-recovery.md → Turn inputs are
- * frozen).
+ * memoizes it with the limits, so a run keeps its token thresholds across a
+ * deploy that moves them (design/crash-recovery.md → Turn inputs are frozen).
  */
 export interface CompactionPolicy {
   /**
@@ -175,25 +174,12 @@ export interface CompactionPolicy {
 /**
  * The policy for a turn with `budget` input tokens: clearing, summarization
  * and skip-counting at fractions of the compaction budget,
- * `min(budget, 450K)`, and truncation at 95% of the budget.
+ * `min(budget, 450K)`, and truncation at 95% of the budget. The thresholds a
+ * count is compared with round so an integer count compares as it would with
+ * the fraction: down for `>`, up for `<`.
  */
 export function compactionPolicy(budget: number): CompactionPolicy {
-  return policyAt(budget, Math.min(budget, COMPACTION_CEILING));
-}
-
-/**
- * The policy a `freeze-model-limits` memo written before the policy was
- * frozen ran on: every fraction of the full budget.
- */
-export function uncappedCompactionPolicy(budget: number): CompactionPolicy {
-  return policyAt(budget, budget);
-}
-
-/**
- * Integer thresholds, rounded so an integer count compares as it would
- * against the fraction itself: down for a `>` threshold, up for a `<` one.
- */
-function policyAt(budget: number, compactionBudget: number): CompactionPolicy {
+  const compactionBudget = Math.min(budget, COMPACTION_CEILING);
   return {
     clearToolResults: {
       triggerTokens: Math.floor(compactionBudget * CLEAR_THRESHOLD),
@@ -203,6 +189,24 @@ function policyAt(budget: number, compactionBudget: number): CompactionPolicy {
     summarizeAboveTokens: Math.floor(compactionBudget * SUMMARIZE_THRESHOLD),
     truncateAboveTokens: Math.floor(budget * TRUNCATE_THRESHOLD),
     skipCountingBelowTokens: Math.ceil(compactionBudget * SKIP_COUNTING_THRESHOLD),
+  };
+}
+
+/**
+ * The policy for a `freeze-model-limits` memo that carries none: every
+ * fraction of the full budget, written out at the values the build that wrote
+ * such memos used, so a change to the constants above leaves its runs alone.
+ */
+export function uncappedCompactionPolicy(budget: number): CompactionPolicy {
+  return {
+    clearToolResults: {
+      triggerTokens: Math.floor(budget * 0.6),
+      keep: 5,
+      clearAtLeastTokens: Math.floor(budget * 0.1),
+    },
+    summarizeAboveTokens: Math.floor(budget * 0.8),
+    truncateAboveTokens: Math.floor(budget * 0.95),
+    skipCountingBelowTokens: Math.ceil(budget * 0.5),
   };
 }
 
@@ -364,7 +368,7 @@ export async function compactMessages(
   skipBudgetStrategies: boolean,
 ): Promise<CompactResult> {
   const { countTokens, budget, summarize, policy, maxViewBytes } = deps;
-  const threshold = Math.floor(maxViewBytes * SUMMARIZE_THRESHOLD);
+  const threshold = Math.floor(maxViewBytes * SIZE_TRIGGER);
   const bytes = (msgs: ReadonlyArray<Message>): number => requestBytes(system, msgs, tools);
   // Whether the view's size needs compaction: past the threshold, with a cut
   // that fits the cap, unless the view fits it too and no cut gets it under
@@ -493,8 +497,7 @@ function messageBytes(message: Message): number {
 
 /**
  * Fast-path check: should we skip the expensive countTokens call?
- * Returns true if the conversation is clearly under the compaction budget:
- * its estimate is under the policy's `skipCountingBelowTokens`, half of it.
+ * Returns true if the estimate is under the policy's `skipCountingBelowTokens`.
  *
  * Starting input for the *next* turn is:
  *   prev input + prev output + new user content

@@ -37,6 +37,7 @@ import type {
   ContentFrame,
   InputTransformation,
   ToolDefinition,
+  ToolResultClearing,
 } from "../llm/types.js";
 import { agentIterations, memoryRecallFailures, promptServerMismatches } from "../metrics.js";
 import type { SkillRunner } from "../skills/runner.js";
@@ -67,6 +68,7 @@ import {
 import { createWireRecorder } from "../test/wire-recorder.js";
 import { canonicalKeyOrder } from "../util/canonical-key-order.js";
 import { createAttachmentReader } from "./attachments/attachment-reader.js";
+import type { CompactionPolicy } from "./context.js";
 import type { HandleMessageDeps } from "./handle-message.js";
 import { createHandleMessage } from "./handle-message.js";
 import { runStreamingAgentLoop } from "./loop.js";
@@ -1507,7 +1509,7 @@ describe("handle-message — replay equality", () => {
     epoch: { configDigest: string } | null,
     stepIds: ReadonlyArray<string>,
     asMemoized: (id: string, result: unknown) => unknown,
-  ): Promise<ReturnType<typeof replayDeps>> {
+  ): Promise<ReturnType<typeof replayDeps> & { result: unknown }> {
     const source = replayDeps(epoch);
     const steps = [];
     for (const id of stepIds) {
@@ -1519,12 +1521,12 @@ describe("handle-message — replay equality", () => {
     }
 
     const replayed = replayDeps(epoch);
-    await new InngestTestEngine({
+    const { result } = await new InngestTestEngine({
       function: createHandleMessage(replayed.deps),
       events: [event],
       steps,
     }).execute();
-    return replayed;
+    return { ...replayed, result };
   }
 
   /**
@@ -1582,28 +1584,51 @@ describe("handle-message — replay equality", () => {
     });
   });
 
-  it("replays a memo from before the compaction policy on the uncapped policy it planned with", async () => {
-    // 301,000 tokens: under the full budget's skip cutoff (463,000), so the
-    // turn planned no count, and past the ceiling's (225,000).
+  /**
+   * The clearing intent of a turn replayed up to `llm-iter2` without a count:
+   * `freeze-model-limits` memoized `compaction` (none, as an older memo) and
+   * `load-last-tokens` memoized `lastInputTokens`.
+   */
+  async function replayedWithoutCount(
+    compaction: CompactionPolicy | null,
+    lastInputTokens: number,
+  ): Promise<ToolResultClearing | undefined> {
     const replayed = await replayRun(
       null,
       STEPS_BEFORE_ITER2.filter((id) => id !== "count-tokens-1"),
       (id, result) => {
-        if (id === "load-last-tokens") return { inputTokens: 300_000, outputTokens: 1_000 };
+        if (id === "load-last-tokens") return { inputTokens: lastInputTokens, outputTokens: 1_000 };
         if (id !== "freeze-model-limits") return result;
         const { compaction: _, ...limits } = z.record(z.string(), z.unknown()).parse(result);
-        return limits;
+        return compaction === null ? limits : { ...limits, compaction };
       },
     );
 
+    expect(replayed.result).toMatchObject({ status: "processed" });
     expect(replayed.countRequests()).toHaveLength(0);
     expect(replayed.messageRequests()).toHaveLength(1);
-    const loopParams = expectDefined(
+    return expectDefined(
       vi.mocked(replayed.deps.runStreamingAgentLoop).mock.calls[0],
       "loop call",
-    )[0];
-    // claude-sonnet-4-6's budget is 926,000.
-    expect(loopParams.clearToolResults).toEqual({
+    )[0].clearToolResults;
+  }
+
+  it("replays the compaction policy its memo froze, not the one this build computes", async () => {
+    // claude-sonnet-4-6's budget is 926,000: at 501,000 tokens this build
+    // counts, past both its skip cutoffs (225,000, and 463,000 uncapped).
+    const frozen: CompactionPolicy = {
+      clearToolResults: { triggerTokens: 400_000, keep: 3, clearAtLeastTokens: 50_000 },
+      summarizeAboveTokens: 700_000,
+      truncateAboveTokens: 850_000,
+      skipCountingBelowTokens: 600_000,
+    };
+    expect(await replayedWithoutCount(frozen, 500_000)).toEqual(frozen.clearToolResults);
+  });
+
+  it("replays a memo from before the compaction policy on the uncapped policy it planned with", async () => {
+    // 301,000 tokens: under the full budget's skip cutoff (463,000), so the
+    // turn planned no count, and past the ceiling's (225,000).
+    expect(await replayedWithoutCount(null, 300_000)).toEqual({
       triggerTokens: 555_600,
       keep: 5,
       clearAtLeastTokens: 92_600,

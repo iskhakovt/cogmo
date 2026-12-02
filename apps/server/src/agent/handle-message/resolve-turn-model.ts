@@ -40,11 +40,7 @@ export interface TurnModel {
   limits: FrozenLimits;
   /** The input budget compaction sizes the view against. */
   budget: number;
-  /**
-   * Where the turn's compaction fires, and the Strategy 1 intent its counts,
-   * iterations and degraded-reply synthesis carry; its summarization fork
-   * carries its own.
-   */
+  /** The turn's frozen compaction policy; its summarization fork carries its own clearing intent. */
   compaction: CompactionPolicy;
   /**
    * What the view's attachments may weigh; null when the run's
@@ -63,10 +59,7 @@ export interface TurnModel {
 export interface FrozenLimits extends ResolvedLimits {
   /** Absent in a memo written before attachment limits. */
   attachments?: AttachmentLimits;
-  /**
-   * Absent in a memo written before the policy was frozen, whose turn keeps
-   * the uncapped policy it planned its steps on.
-   */
+  /** Absent in an older memo, whose run keeps the uncapped policy it planned on. */
   compaction?: CompactionPolicy;
 }
 

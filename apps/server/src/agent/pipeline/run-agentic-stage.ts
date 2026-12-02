@@ -359,8 +359,6 @@ export async function runAgenticStage(
   const limits = await steps.stepRun("freeze-model-limits", async () =>
     freezeLimits(ctx.model, provider, rowLimits),
   );
-  // The policy's Strategy 1 intent is on the stage turn's counts and
-  // iterations; its summarization fork carries its own.
   const { budget, compaction, attachmentBudget, maxViewBytes } = limitsPolicy(limits);
 
   // Until one prefix per conversation, a stage's prefix is its own, so it
