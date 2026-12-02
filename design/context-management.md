@@ -57,11 +57,11 @@ budget = contextWindow - maxOutputTokens - safetyBuffer
 
 ### Compaction ceiling `[confirmed]`
 
-Clearing, summarization and the skip-counting fast path take their fractions of the **compaction budget**, `min(budget, 450K)`. Truncation and the counts' `countUpTo` keep the budget. On a 1M-token window the budget is about 862K, so clearing's trigger is 270K tokens and summarization's is 360K, where 60% and 80% of the budget would be 517K and 690K. A budget under 450K, which covers every window up to 400K, is unaffected.
+Clearing, summarization and the skip-counting fast path take their fractions of the **compaction budget**, `min(budget, 450K)`. Truncation and the counts' `countUpTo` keep the budget. On a 1M-token window with a 128K output cap the budget is about 862K, so clearing's trigger is 270K tokens and summarization's is 360K, where 60% and 80% of the budget would be 517K and 690K. A budget under 450K, which covers every window up to 400K, is unaffected.
 
 Quality falls as a prompt grows ([Problem](#problem)), and every request resends the whole prompt: on Opus 5.5 a 690K prompt costs about $0.14 read from the cache and $5.50 rewritten after an hour's gap, twice what 360K costs. Claude Code's default compacts current native 1M-window models near 367K, a window Anthropic tunes per model for cost and performance. Hindsight and core memory make the earlier summary safer here than there ([Our Advantages](#our-advantages)). Truncation guards the window's hard limit, not quality, so the ceiling leaves it at 95% of the budget. The 450K is tunable from the compaction logs ([Observability](#observability)).
 
-A retained tail that alone passes the summarization trigger summarizes again on each turn that moves a message out of the tail, storing a summary and rewriting the cache each time, until the large message leaves the tail. That holds at any budget; on a 1M window the ceiling makes it reachable past 360K rather than 690K. A guard is tracked in `todo.md`.
+A retained tail that alone passes the summarization trigger summarizes again on each turn that moves a message out of the tail, rewriting the cache each time, until the large message leaves the tail. That holds at any budget; on a 1M window the ceiling makes it reachable past 360K rather than 690K. A guard is tracked in `todo.md`.
 
 ## Persistence Model
 
