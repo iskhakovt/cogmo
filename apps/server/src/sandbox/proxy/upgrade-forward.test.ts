@@ -180,7 +180,7 @@ describe("forwardUpgrade", () => {
     // The daemon keeps its connection, so the proxy's side is what closes it.
     daemon.ignoreConnectionClose();
     const client = mock<Duplex>({ destroyed: false });
-    client.end.mockImplementation(() => {
+    client.write.mockImplementation(() => {
       throw new Error("a bug in the relay");
     });
 
