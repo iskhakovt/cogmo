@@ -104,7 +104,7 @@ export async function runTurnLoop(
       // re-fire moves — see `batchCursors`.)
       ...(firstInboundId !== "" && { turnKey: firstInboundId }),
       cache: turnCacheIntent(args.conversationId, "chat"),
-      clearToolResults: turnModel.clearToolResults,
+      clearToolResults: turnModel.compaction.clearToolResults,
       superseded: args.superseded,
       site: "iteration",
       prefixViolation: args.prefixViolation,
@@ -224,7 +224,7 @@ async function withDegradedReply(
       messages: result.messages,
       reason: degraded.reason,
       subtype: degraded.subtype,
-      clearToolResults: turnModel.clearToolResults,
+      clearToolResults: turnModel.compaction.clearToolResults,
       log: turnLogger,
     });
     // Retract first. Output streamed before the degrade fired is

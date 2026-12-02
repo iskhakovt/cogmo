@@ -15,7 +15,7 @@ import { asc, desc, eq, inArray } from "drizzle-orm";
 import { connect } from "inngest/connect";
 import { afterAll, beforeAll, describe, expect, inject, it, vi } from "vitest";
 import { z } from "zod";
-import { toolResultClearing } from "../agent/context.js";
+import { compactionPolicy } from "../agent/context.js";
 import type { InboundContent } from "../agent/conversation/inbound-content.js";
 import type { Profile } from "../agent/store/index.js";
 import {
@@ -393,7 +393,9 @@ describe("prompt caching", () => {
     // ── Every loop request carries Strategy 1's intent and the binding-controls
     // header; Sonnet 5 runs no prefix check, so none carries a thinking field,
     // though the provider sets a behaviour ──
-    const clearing = toolResultClearing(computeBudget(resolveLimits(CASSETTE_CHAT_MODEL)));
+    const clearing = compactionPolicy(
+      computeBudget(resolveLimits(CASSETTE_CHAT_MODEL)),
+    ).clearToolResults;
     for (const { body, headers } of await loopExchanges(DRAW)) {
       expect(body.context_management).toEqual({
         edits: [
