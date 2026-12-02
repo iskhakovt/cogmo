@@ -325,7 +325,7 @@ describe("runAgenticStage", () => {
       const fork = expectDefined(vi.mocked(provider.chat).mock.calls[0], "summarization call")[0];
       // The summarization model is the stage's: the intent triggers at the
       // fork's budget, with the fork's output cap, where the stage's triggers
-      // at 60% of the stage's budget.
+      // at 60% of the stage's compaction budget.
       const limits = resolveLimits(loopParams.model);
       const budget = computeBudget({
         ...limits,

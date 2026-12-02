@@ -278,7 +278,7 @@ describe("handle-message — crash recovery / step replay", () => {
     //     a prefix to summarize
     // Then we cache `summarize-prefix-outcome` and assert provider.chat is never
     // called for the summarization round trip.
-    const countTokens = vi.fn().mockResolvedValue(800_000); // claude-sonnet-4-6 budget is 926_000; 800_000 > 80%
+    const countTokens = vi.fn().mockResolvedValue(800_000); // past 80% of the 450_000 compaction budget
     const chat = vi.fn().mockResolvedValue({
       content: [{ type: "text", text: "fresh summary" }],
       stopReason: "end_turn",

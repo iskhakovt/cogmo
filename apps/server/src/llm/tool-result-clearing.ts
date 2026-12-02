@@ -148,7 +148,7 @@ export const CLEARED_PLACEHOLDER = "[Cleared — call tool again if needed]";
  * `tokens`, lazily: the rule asks only whether two sums pass their
  * thresholds, so each pass stops within a slice of doing so. The decision
  * encodes at most about the trigger plus `clearAtLeastTokens`, 70% of the
- * budget, plus a slice a pass, whatever the prompt's size. A result both
+ * compaction budget, plus a slice a pass, whatever the prompt's size. A result both
  * passes read is encoded once, through `tokens`' memory.
  */
 export function withClearedToolResults(

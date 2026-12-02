@@ -133,13 +133,11 @@ const TRUNCATE_THRESHOLD = 0.95;
 
 /**
  * The largest budget clearing, summarization and the skip-counting fast path
- * scale with, so on a larger window they fire at 270K and 360K tokens.
- * Truncation and the counts keep the full budget, the window's hard limit
- * (design/context-management.md → Compaction ceiling).
+ * take fractions of. Truncation and the counts keep the full budget, the
+ * window's hard limit (design/context-management.md → Compaction ceiling).
  */
 const COMPACTION_CEILING = 450_000;
 
-/** The budget clearing, summarization and the skip-counting fast path take fractions of. */
 function compactionBudget(budget: number): number {
   return Math.min(budget, COMPACTION_CEILING);
 }
@@ -148,10 +146,10 @@ function compactionBudget(budget: number): number {
 const DEFAULT_KEEP_TOOL_RESULTS = 5;
 
 /**
- * The least a clearing must free, as a fraction of the compaction budget: half
- * the room between the clearing and summarization thresholds, since a clearing
- * writes the cache again from the first result it clears (see
- * design/context-management.md → Strategy 1).
+ * The least a clearing must free, as a fraction of a turn's compaction budget
+ * or a fork's budget. On a turn that is half the room between the clearing and
+ * summarization thresholds, since a clearing writes the cache again from the
+ * first result it clears (see design/context-management.md → Strategy 1).
  */
 const CLEAR_AT_LEAST = 0.1;
 
@@ -173,9 +171,9 @@ export function toolResultClearing(budget: number): ToolResultClearing {
 /**
  * Strategy 1's edit intent for a summarization fork with `budget` input
  * tokens: it clears only once the prompt passes the budget, so a prefix that
- * fits is summarized from the full tool results. What it keeps and frees
- * follows {@link toolResultClearing} (design/context-management.md →
- * Strategy 2 → Cleared results in the fork).
+ * fits is summarized from the full tool results. It keeps what
+ * {@link toolResultClearing} keeps and frees a tenth of the fork's budget
+ * (design/context-management.md → Strategy 2 → Cleared results in the fork).
  */
 function summarizationClearing(budget: number): ToolResultClearing {
   return {

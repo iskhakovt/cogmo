@@ -215,32 +215,54 @@ describe("compactMessages", () => {
     expect(result.messages).toHaveLength(7);
   });
 
-  it("summarizes past 360K on a budget above the ceiling, and truncates only at 95% of the budget", async () => {
+  describe("on a budget above the 450K ceiling", () => {
     const messages = R.range(0, 6).flatMap((i) => [
       msg("user", `question ${i}`),
       msg("assistant", `answer ${i}`),
     ]);
-    // Past 80% and 95% of the 450K ceiling, under 80% of the budget, and the
-    // same after the summary.
-    const countTokens = vi.fn().mockResolvedValue(440_000);
-    const summarize = vi.fn().mockResolvedValue("Summary of old messages");
 
-    const result = await compactMessages(
-      "system",
-      messages,
-      undefined,
-      {
-        countTokens,
-        budget: MILLION_WINDOW_BUDGET,
-        clearToolResults: toolResultClearing(MILLION_WINDOW_BUDGET),
-        maxViewBytes: MAX_REQUEST_BYTES,
-        summarize,
-      },
-      false,
-    );
+    async function compactWithCounts(counts: ReadonlyArray<number>) {
+      const countTokens = vi.fn();
+      for (const count of counts) countTokens.mockResolvedValueOnce(count);
+      const summarize = vi.fn().mockResolvedValue("Summary of old messages");
+      const result = await compactMessages(
+        "system",
+        messages,
+        undefined,
+        {
+          countTokens,
+          budget: MILLION_WINDOW_BUDGET,
+          clearToolResults: toolResultClearing(MILLION_WINDOW_BUDGET),
+          maxViewBytes: MAX_REQUEST_BYTES,
+          summarize,
+        },
+        false,
+      );
+      return { result, countTokens, summarize };
+    }
 
-    expect(summarize).toHaveBeenCalledOnce();
-    expect(result.event?.strategies).toEqual(["summarize"]);
+    it("summarizes past 80% of the ceiling, and not at it", async () => {
+      const at = await compactWithCounts([360_000]);
+      expect(at.summarize).not.toHaveBeenCalled();
+
+      const past = await compactWithCounts([360_001, 100_000]);
+      expect(past.result.event?.strategies).toEqual(["summarize"]);
+    });
+
+    it("truncates past 95% of the budget, and not at it", async () => {
+      const at = await compactWithCounts([818_900, 818_900]);
+      expect(at.result.event?.strategies).toEqual(["summarize"]);
+
+      const past = await compactWithCounts([818_901, 818_901, 100_000]);
+      expect(past.result.event?.strategies).toEqual(["summarize", "truncate"]);
+    });
+
+    it("counts up to the full budget", async () => {
+      const { countTokens } = await compactWithCounts([100_000]);
+      expect(countTokens).toHaveBeenCalledWith(
+        expect.objectContaining({ countUpTo: MILLION_WINDOW_BUDGET }),
+      );
+    });
   });
 
   // Locks the contract documented on `ContextManagerDeps.summarize`. The
