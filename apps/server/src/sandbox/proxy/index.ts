@@ -166,7 +166,9 @@ export class CogmoSocketProxy {
       );
     }
     const { taskId } = scope;
-    this.#scopes.set(taskId, scope);
+    // The checked copy: a caller changing its scope afterwards can't move
+    // the limit outside the range the policy's arithmetic relies on.
+    this.#scopes.set(taskId, { ...scope, resourceLimits: limits.data });
 
     let task = this.#tasks.get(taskId);
     if (!task) {

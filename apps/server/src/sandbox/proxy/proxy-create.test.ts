@@ -780,6 +780,25 @@ describe("create policy: resources", () => {
     expect(expectDefined(only, "create").body).toMatch(/"NanoCpus":999999999999999[,}]/);
   });
 
+  it("keeps the limit it checked when the caller changes its scope afterwards", async () => {
+    const scope = {
+      ...SCOPE,
+      taskId: "019d0000-0000-7000-8000-0000000000cb",
+      resourceLimits: { ...SCOPE.resourceLimits, cpus: 2 },
+    };
+    const task = await proxy.registerTask(scope);
+    scope.resourceLimits.cpus = Number.MAX_VALUE;
+    const r = await requestOverSocket(task, {
+      method: "POST",
+      path: "/containers/create",
+      body: JSON.stringify({ Image: "alpine" }),
+    });
+
+    expect(r.status, r.body).toBe(201);
+    const [only] = creates();
+    expect(expectDefined(only, "create").body).toMatch(/"NanoCpus":2000000000[,}]/);
+  });
+
   it("denies NanoCpus with CpuQuota", async () => {
     const r = await create(
       { Image: "alpine", HostConfig: { NanoCpus: 1_000_000_000, CpuQuota: 50_000 } },
