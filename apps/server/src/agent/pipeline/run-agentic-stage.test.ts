@@ -34,7 +34,7 @@ import { liveRegisterResult } from "../../test/skills-fixtures.js";
 import type { StreamDeliveryError } from "../../transport/delivery-router.js";
 import { canonicalKeyOrder } from "../../util/canonical-key-order.js";
 import { createAttachmentReader } from "../attachments/attachment-reader.js";
-import { toolResultClearing } from "../context.js";
+import { compactionPolicy } from "../context.js";
 import type { AgentLoopResult, StepRunner, StreamingLoopOutcome } from "../loop.js";
 import type { TranscriptRow } from "../store/index.js";
 import type { StoredMessage } from "../stored-content.js";
@@ -276,7 +276,9 @@ describe("runAgenticStage", () => {
 
     const loopParams = expectDefined(h.runStreamingAgentLoop.mock.calls[0], "loop call")[0];
     // The stage's frozen limits: no row override, so the catalog's.
-    const clearing = toolResultClearing(computeBudget(resolveLimits(loopParams.model)));
+    const clearing = compactionPolicy(
+      computeBudget(resolveLimits(loopParams.model)),
+    ).clearToolResults;
     expect(loopParams.clearToolResults).toEqual(clearing);
     const counts = vi.mocked(provider.countTokens).mock.calls;
     expect(counts.length).toBeGreaterThan(0);

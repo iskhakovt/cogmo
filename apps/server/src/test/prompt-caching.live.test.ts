@@ -16,7 +16,7 @@ import { describe, expect, it } from "vitest";
 import { mock } from "vitest-mock-extended";
 import { z } from "zod";
 import { BUILT_IN_SERVICE_GUIDANCE } from "../agent/built-ins.js";
-import { toolResultClearing } from "../agent/context.js";
+import { compactionPolicy } from "../agent/context.js";
 import { runStreamingAgentLoop } from "../agent/loop.js";
 import { DefaultPromptSource } from "../agent/prompt.js";
 import type { Service } from "../agent/service.js";
@@ -300,7 +300,7 @@ describe.skipIf(API_KEY === undefined)("prompt caching across turns (live)", () 
     const requests = await converse({
       model: CHAT_MODEL,
       turns: TURNS,
-      clearToolResults: toolResultClearing(computeBudget(resolveLimits(CHAT_MODEL))),
+      clearToolResults: compactionPolicy(computeBudget(resolveLimits(CHAT_MODEL))).clearToolResults,
     });
 
     expect(new Set(requests.map((r) => r.turn)).size).toBe(TURNS.length);

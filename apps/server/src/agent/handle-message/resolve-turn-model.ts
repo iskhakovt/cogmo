@@ -11,8 +11,7 @@ import {
   ProviderConfigError,
   type ResolvedLlm,
 } from "../../llm/resolver.js";
-import type { ToolResultClearing } from "../../llm/types.js";
-import { toolResultClearing } from "../context.js";
+import { type CompactionPolicy, compactionPolicy, uncappedCompactionPolicy } from "../context.js";
 import type { StepRunner } from "../loop.js";
 import { asNonRetriable } from "../turn-step-runner.js";
 
@@ -42,10 +41,11 @@ export interface TurnModel {
   /** The input budget compaction sizes the view against. */
   budget: number;
   /**
-   * Strategy 1's edit intent, on the turn's counts, iterations and
-   * degraded-reply synthesis; its summarization fork carries its own.
+   * Where the turn's compaction fires, and the Strategy 1 intent its counts,
+   * iterations and degraded-reply synthesis carry; its summarization fork
+   * carries its own.
    */
-  clearToolResults: ToolResultClearing;
+  compaction: CompactionPolicy;
   /**
    * What the view's attachments may weigh; null when the run's
    * `freeze-model-limits` memo predates attachment limits, which fixes no
@@ -56,15 +56,24 @@ export interface TurnModel {
   maxViewBytes: number;
 }
 
-/** The model's limits and its route's attachment limits, as `freeze-model-limits` memoizes them. */
+/**
+ * The model's limits, its route's attachment limits and the turn's compaction
+ * policy, as `freeze-model-limits` memoizes them.
+ */
 export interface FrozenLimits extends ResolvedLimits {
   /** Absent in a memo written before attachment limits. */
   attachments?: AttachmentLimits;
+  /**
+   * Absent in a memo written before the policy was frozen, whose turn keeps
+   * the uncapped policy it planned its steps on.
+   */
+  compaction?: CompactionPolicy;
 }
 
 /**
- * Resolve `model`'s limits and its route's attachment limits: the body of
- * `freeze-model-limits`, in chat and stage turns alike.
+ * Resolve `model`'s limits, its route's attachment limits and the compaction
+ * policy they give: the body of `freeze-model-limits`, in chat and stage turns
+ * alike.
  */
 export function freezeLimits(
   model: string,
@@ -72,21 +81,24 @@ export function freezeLimits(
   rowLimits: Parameters<typeof resolveLimits>[1],
 ): FrozenLimits {
   const limits = resolveLimits(model, rowLimits);
-  return { ...limits, attachments: provider.attachmentLimits(limits.contextWindow) };
+  return {
+    ...limits,
+    attachments: provider.attachmentLimits(limits.contextWindow),
+    compaction: compactionPolicy(computeBudget(limits)),
+  };
 }
 
 /** What a turn derives from its frozen limits. */
 export function limitsPolicy(limits: FrozenLimits): {
   budget: number;
-  clearToolResults: ToolResultClearing;
+  compaction: CompactionPolicy;
   attachmentBudget: AttachmentBudget | null;
   maxViewBytes: number;
 } {
   const budget = computeBudget(limits);
   return {
     budget,
-    // Derived from the frozen limits, so every invocation sends the same intent.
-    clearToolResults: toolResultClearing(budget),
+    compaction: limits.compaction ?? uncappedCompactionPolicy(budget),
     attachmentBudget: limits.attachments ? attachmentBudget(limits.attachments) : null,
     maxViewBytes: limits.attachments
       ? viewBytesFor(limits.attachments.requestBytes)
@@ -119,8 +131,8 @@ export async function resolveTurnModel(
   const { provider, limits: rowLimits } = await resolveOrFail(resolveProvider, model);
   // Layered limits: row override → LiteLLM catalog → conservative
   // default. Durable: a catalog refresh landing between invocations
-  // swaps the in-process catalog, and `budget` decides which
-  // compaction steps the run plans.
+  // swaps the in-process catalog, and the budget and compaction policy
+  // decide which compaction steps the run plans.
   const limits = await stepRun("freeze-model-limits", async () =>
     freezeLimits(model, provider, rowLimits),
   );

@@ -1,9 +1,10 @@
 /**
  * Context window management — ephemeral compaction pipeline.
  *
- * Three strategies applied gentlest-first:
+ * Three strategies applied gentlest-first, at the thresholds of a
+ * {@link CompactionPolicy}:
  * 1. Clear old tool results (60% of the compaction budget) — an edit intent
- *    every request carries, which the adapter applies ({@link toolResultClearing})
+ *    every request carries, which the adapter applies
  * 2. Summarize conversation prefix (80% of the compaction budget)
  * 3. Truncate oldest messages (95% of budget)
  *
@@ -46,10 +47,10 @@ export interface ContextManagerDeps {
    */
   maxViewBytes: number;
   /**
-   * Strategy 1, which every count carries: the intent the turn's requests
-   * send, from {@link toolResultClearing}.
+   * Where each strategy fires. Its Strategy 1 intent, the one the turn's
+   * requests send, goes on every count.
    */
-  clearToolResults: ToolResultClearing;
+  policy: CompactionPolicy;
   /**
    * Make a summarization LLM call. Receives system prompt + messages to summarize.
    *
@@ -130,6 +131,7 @@ export function compactedView(result: CompactResult): TranscriptView {
 const CLEAR_THRESHOLD = 0.6;
 const SUMMARIZE_THRESHOLD = 0.8;
 const TRUNCATE_THRESHOLD = 0.95;
+const SKIP_COUNTING_THRESHOLD = 0.5;
 
 /**
  * The largest budget clearing, summarization and the skip-counting fast path
@@ -137,10 +139,6 @@ const TRUNCATE_THRESHOLD = 0.95;
  * window's hard limit (design/context-management.md → Compaction ceiling).
  */
 const COMPACTION_CEILING = 450_000;
-
-function compactionBudget(budget: number): number {
-  return Math.min(budget, COMPACTION_CEILING);
-}
 
 /** Tool results Strategy 1 leaves in place, newest first. */
 const DEFAULT_KEEP_TOOL_RESULTS = 5;
@@ -154,25 +152,65 @@ const DEFAULT_KEEP_TOOL_RESULTS = 5;
 const CLEAR_AT_LEAST = 0.1;
 
 /**
- * Strategy 1's edit intent for a turn with `budget` input tokens: once the
- * prompt passes 60% of the compaction budget, clear every tool result but the
- * last five, provided they free a tenth of it. The turn's counts, iterations
- * and degraded-reply synthesis carry it.
+ * Where a turn's compaction fires, in input tokens. `freeze-model-limits`
+ * computes it with the limits and memoizes it, so a turn keeps its thresholds
+ * across a deploy that moves them (design/crash-recovery.md → Turn inputs are
+ * frozen).
  */
-export function toolResultClearing(budget: number): ToolResultClearing {
-  const scale = compactionBudget(budget);
+export interface CompactionPolicy {
+  /**
+   * Strategy 1's edit intent, on the turn's counts, iterations and
+   * degraded-reply synthesis: once the prompt passes the trigger, clear every
+   * tool result but the last five, provided they free the minimum.
+   */
+  clearToolResults: ToolResultClearing;
+  /** Strategy 2 summarizes a prompt counted past this. */
+  summarizeAboveTokens: number;
+  /** Strategy 3 truncates a prompt counted past this. */
+  truncateAboveTokens: number;
+  /** {@link shouldSkipCounting} skips the count for an estimate under this. */
+  skipCountingBelowTokens: number;
+}
+
+/**
+ * The policy for a turn with `budget` input tokens: clearing, summarization
+ * and skip-counting at fractions of the compaction budget,
+ * `min(budget, 450K)`, and truncation at 95% of the budget.
+ */
+export function compactionPolicy(budget: number): CompactionPolicy {
+  return policyAt(budget, Math.min(budget, COMPACTION_CEILING));
+}
+
+/**
+ * The policy a `freeze-model-limits` memo written before the policy was
+ * frozen ran on: every fraction of the full budget.
+ */
+export function uncappedCompactionPolicy(budget: number): CompactionPolicy {
+  return policyAt(budget, budget);
+}
+
+/**
+ * Integer thresholds, rounded so an integer count compares as it would
+ * against the fraction itself: down for a `>` threshold, up for a `<` one.
+ */
+function policyAt(budget: number, compactionBudget: number): CompactionPolicy {
   return {
-    triggerTokens: Math.floor(scale * CLEAR_THRESHOLD),
-    keep: DEFAULT_KEEP_TOOL_RESULTS,
-    clearAtLeastTokens: Math.floor(scale * CLEAR_AT_LEAST),
+    clearToolResults: {
+      triggerTokens: Math.floor(compactionBudget * CLEAR_THRESHOLD),
+      keep: DEFAULT_KEEP_TOOL_RESULTS,
+      clearAtLeastTokens: Math.floor(compactionBudget * CLEAR_AT_LEAST),
+    },
+    summarizeAboveTokens: Math.floor(compactionBudget * SUMMARIZE_THRESHOLD),
+    truncateAboveTokens: Math.floor(budget * TRUNCATE_THRESHOLD),
+    skipCountingBelowTokens: Math.ceil(compactionBudget * SKIP_COUNTING_THRESHOLD),
   };
 }
 
 /**
  * Strategy 1's edit intent for a summarization fork with `budget` input
  * tokens: it clears only once the prompt passes the budget, so a prefix that
- * fits is summarized from the full tool results. It keeps what
- * {@link toolResultClearing} keeps, and clears only when the results it would
+ * fits is summarized from the full tool results. It keeps what a turn's
+ * {@link CompactionPolicy} keeps, and clears only when the results it would
  * clear hold at least a tenth of the fork's budget
  * (design/context-management.md → Strategy 2 → Cleared results in the fork).
  */
@@ -325,7 +363,7 @@ export async function compactMessages(
   deps: ContextManagerDeps,
   skipBudgetStrategies: boolean,
 ): Promise<CompactResult> {
-  const { countTokens, budget, summarize, clearToolResults, maxViewBytes } = deps;
+  const { countTokens, budget, summarize, policy, maxViewBytes } = deps;
   const threshold = Math.floor(maxViewBytes * SUMMARIZE_THRESHOLD);
   const bytes = (msgs: ReadonlyArray<Message>): number => requestBytes(system, msgs, tools);
   // Whether the view's size needs compaction: past the threshold, with a cut
@@ -364,7 +402,7 @@ export async function compactMessages(
           model: "",
           system,
           messages: msgs,
-          clearToolResults,
+          clearToolResults: policy.clearToolResults,
           countUpTo: budget,
           ...(tools && { tools }),
         });
@@ -372,8 +410,8 @@ export async function compactMessages(
   let tokens = await count(result);
   const tokensBefore = tokens;
 
-  // Strategy 2: Summarize conversation prefix at 80%, of the compaction budget or the request cap
-  if ((tokens === null || tokens > compactionBudget(budget) * SUMMARIZE_THRESHOLD) && summarize) {
+  // Strategy 2: Summarize conversation prefix past the policy's threshold or 80% of the request cap
+  if ((tokens === null || tokens > policy.summarizeAboveTokens) && summarize) {
     try {
       const summarized = await summarizePrefix(
         result,
@@ -394,12 +432,12 @@ export async function compactMessages(
   }
 
   // Strategy 3: on size, the first cut within the threshold, else the first
-  // within the cap; on 95% of the budget, one cut
+  // within the cap; past the policy's threshold, one cut
   const views = truncations(result);
   const cut = oversized(result)
     ? (views.find((view) => bytes(view) <= threshold) ??
       views.find((view) => bytes(view) <= maxViewBytes))
-    : tokens !== null && tokens > budget * TRUNCATE_THRESHOLD
+    : tokens !== null && tokens > policy.truncateAboveTokens
       ? views[1]
       : undefined;
   if (cut !== undefined && cut !== views[0]) {
@@ -455,13 +493,14 @@ function messageBytes(message: Message): number {
 
 /**
  * Fast-path check: should we skip the expensive countTokens call?
- * Returns true if the conversation is clearly under the compaction budget.
+ * Returns true if the conversation is clearly under the compaction budget:
+ * its estimate is under the policy's `skipCountingBelowTokens`, half of it.
  *
  * Starting input for the *next* turn is:
  *   prev input + prev output + new user content
  * because the assistant's reply is persisted into history. Leaving the output
  * term out biases the estimate low by one response — enough to slip past the
- * 50% threshold and skip counting when we shouldn't.
+ * threshold and skip counting when we shouldn't.
  *
  * `null` (no prior assistant row) or a negative sentinel (pre-migration /
  * row not carrying a real count) on either field means "unknown" → force a
@@ -471,12 +510,12 @@ export function shouldSkipCounting(
   lastInputTokens: number | null,
   lastOutputTokens: number | null,
   newContentChars: number,
-  budget: number,
+  policy: CompactionPolicy,
 ): boolean {
   if (lastInputTokens === null || lastInputTokens < 0) return false;
   if (lastOutputTokens === null || lastOutputTokens < 0) return false;
   const estimate = lastInputTokens + lastOutputTokens + Math.ceil(newContentChars / 4);
-  return estimate < compactionBudget(budget) * 0.5;
+  return estimate < policy.skipCountingBelowTokens;
 }
 
 // --- Internal strategies ---

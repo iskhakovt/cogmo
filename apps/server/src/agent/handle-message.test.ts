@@ -48,7 +48,7 @@ import { liveRegisterResult } from "../test/skills-fixtures.js";
 import type { StreamDeliveryError } from "../transport/delivery-router.js";
 import type { TransportStore } from "../transport/store/index.js";
 import { createAttachmentReader } from "./attachments/attachment-reader.js";
-import { toolResultClearing } from "./context.js";
+import { compactionPolicy } from "./context.js";
 import type { InboundContent } from "./conversation/inbound-content.js";
 import { loadTurnHistory } from "./conversation/load-turn-history.js";
 import { coreMemoryTools } from "./core-memory-tools.js";
@@ -1736,7 +1736,7 @@ describe("createHandleMessage", () => {
       runId: testRunId,
     });
 
-    const clearing = toolResultClearing(926_000);
+    const clearing = compactionPolicy(926_000).clearToolResults;
     const loopParams = expectDefined(
       vi.mocked(deps.runStreamingAgentLoop).mock.calls[0],
       "loop call",
@@ -4025,7 +4025,7 @@ describe("createHandleMessage", () => {
       tools: toolDefs,
       toolChoice: "none",
       temperature: 0,
-      clearToolResults: toolResultClearing(926_000),
+      clearToolResults: compactionPolicy(926_000).clearToolResults,
     });
 
     // The synthesized text was pushed onto the streaming delivery.

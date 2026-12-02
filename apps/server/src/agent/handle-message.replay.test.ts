@@ -1466,11 +1466,15 @@ describe("handle-message — replay equality", () => {
           },
         ]),
       }),
-      runStreamingAgentLoop,
+      runStreamingAgentLoop: vi.fn(runStreamingAgentLoop),
     });
-    const messageRequests = () =>
-      recorder.exchanges.filter((e) => new URL(e.request.url).pathname === "/v1/messages");
-    return { deps, messageRequests };
+    const requestsTo = (pathname: string) =>
+      recorder.exchanges.filter((e) => new URL(e.request.url).pathname === pathname);
+    return {
+      deps,
+      messageRequests: () => requestsTo("/v1/messages"),
+      countRequests: () => requestsTo("/v1/messages/count_tokens"),
+    };
   }
 
   /** Every step the turn plans before its second model call, in plan order. */
@@ -1496,24 +1500,14 @@ describe("handle-message — replay equality", () => {
   ];
 
   /**
-   * `llm-iter2`'s request body from a fresh run, after asserting a run that
-   * replays `stepIds` as the server returns them sends the same bytes.
+   * A run that replays `stepIds` as the server returns them, each result
+   * after `asMemoized`: keys sorted at every depth, strings untouched.
    */
-  async function replayedIter2(
+  async function replayRun(
     epoch: { configDigest: string } | null,
     stepIds: ReadonlyArray<string>,
-    asMemoized: (id: string, result: unknown) => unknown = (_id, result) => result,
-  ): Promise<string> {
-    const fresh = replayDeps(epoch);
-    await new InngestTestEngine({
-      function: createHandleMessage(fresh.deps),
-      events: [event],
-    }).execute();
-    const freshRequests = fresh.messageRequests();
-    expect(freshRequests).toHaveLength(2);
-
-    // Each earlier step's output as the server hands it back: keys sorted at
-    // every depth, strings untouched.
+    asMemoized: (id: string, result: unknown) => unknown,
+  ): Promise<ReturnType<typeof replayDeps>> {
     const source = replayDeps(epoch);
     const steps = [];
     for (const id of stepIds) {
@@ -1530,6 +1524,27 @@ describe("handle-message — replay equality", () => {
       events: [event],
       steps,
     }).execute();
+    return replayed;
+  }
+
+  /**
+   * `llm-iter2`'s request body from a fresh run, after asserting a run that
+   * replays `stepIds` as the server returns them sends the same bytes.
+   */
+  async function replayedIter2(
+    epoch: { configDigest: string } | null,
+    stepIds: ReadonlyArray<string>,
+    asMemoized: (id: string, result: unknown) => unknown = (_id, result) => result,
+  ): Promise<string> {
+    const fresh = replayDeps(epoch);
+    await new InngestTestEngine({
+      function: createHandleMessage(fresh.deps),
+      events: [event],
+    }).execute();
+    const freshRequests = fresh.messageRequests();
+    expect(freshRequests).toHaveLength(2);
+
+    const replayed = await replayRun(epoch, stepIds, asMemoized);
     const replayedRequests = replayed.messageRequests();
 
     // Only llm-iter2 ran: nothing before it re-executed.
@@ -1564,6 +1579,34 @@ describe("handle-message — replay equality", () => {
       if (id !== "freeze-model-limits") return result;
       const { attachments: _, ...limits } = z.record(z.string(), z.unknown()).parse(result);
       return limits;
+    });
+  });
+
+  it("replays a memo from before the compaction policy on the uncapped policy it planned with", async () => {
+    // 301,000 tokens: under the full budget's skip cutoff (463,000), so the
+    // turn planned no count, and past the ceiling's (225,000).
+    const replayed = await replayRun(
+      null,
+      STEPS_BEFORE_ITER2.filter((id) => id !== "count-tokens-1"),
+      (id, result) => {
+        if (id === "load-last-tokens") return { inputTokens: 300_000, outputTokens: 1_000 };
+        if (id !== "freeze-model-limits") return result;
+        const { compaction: _, ...limits } = z.record(z.string(), z.unknown()).parse(result);
+        return limits;
+      },
+    );
+
+    expect(replayed.countRequests()).toHaveLength(0);
+    expect(replayed.messageRequests()).toHaveLength(1);
+    const loopParams = expectDefined(
+      vi.mocked(replayed.deps.runStreamingAgentLoop).mock.calls[0],
+      "loop call",
+    )[0];
+    // claude-sonnet-4-6's budget is 926,000.
+    expect(loopParams.clearToolResults).toEqual({
+      triggerTokens: 555_600,
+      keep: 5,
+      clearAtLeastTokens: 92_600,
     });
   });
 
