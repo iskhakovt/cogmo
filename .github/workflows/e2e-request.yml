@@ -50,12 +50,13 @@ jobs:
           # Each pass takes the newest run on the head, so a reopen's run
           # replaces the one being waited for. It reads the filtered list and
           # the latest runs unfiltered, since the filtered list can lag a new
-          # run by minutes, and takes the highest run ID of either.
+          # run by minutes, and takes the highest run ID and attempt of either;
+          # on a tie, an unfinished status sorts above `completed`.
           while true; do
             filtered=$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs" \
               -f event=pull_request -f head_sha="$head" -f branch="$HEAD_REF" -F per_page=100 --jq "$newest")
             latest=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?per_page=30" --jq "$newest")
-            run=$(printf '%s\n%s\n' "$filtered" "$latest" | sort -n | tail -n 1)
+            run=$(printf '%s\n%s\n' "$filtered" "$latest" | sort -k1,1n -k2,2n | tail -n 1)
             if [ -z "$run" ]; then
               echo "No CI run on $head yet; the one that starts reads the label itself."
               exit 0
