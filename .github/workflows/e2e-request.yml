@@ -41,16 +41,21 @@ jobs:
           set -euo pipefail
           pr=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" \
             --jq '"\(.head.sha) \(.head.ref) \(.head.repo.full_name)"')
-          read -r head head_ref HEAD_REPO <<<"$pr"
-          export HEAD_REPO
+          read -r head HEAD_REF HEAD_REPO <<<"$pr"
+          export HEAD_SHA=$head HEAD_REF HEAD_REPO
+          # shellcheck disable=SC2016 # `$ENV` is jq's, not the shell's.
+          newest='[.workflow_runs[] | select(.event == "pull_request" and .head_sha == $ENV.HEAD_SHA
+              and .head_branch == $ENV.HEAD_REF and .head_repository.full_name == $ENV.HEAD_REPO)]
+            | max_by(.id) // empty | "\(.id) \(.run_attempt) \(.status) \(.conclusion)"'
           # Each pass takes the newest run on the head, so a reopen's run
-          # replaces the one being waited for.
+          # replaces the one being waited for. It reads the newest CI runs
+          # unfiltered first: the filtered list can lag a new run by minutes.
           while true; do
-            # shellcheck disable=SC2016 # `$ENV` is jq's, not the shell's.
-            run=$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs" \
-              -f event=pull_request -f head_sha="$head" -f branch="$head_ref" -F per_page=100 \
-              --jq '[.workflow_runs[] | select(.head_repository.full_name == $ENV.HEAD_REPO)]
-                | max_by(.id) // empty | "\(.id) \(.run_attempt) \(.status) \(.conclusion)"')
+            run=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?per_page=30" --jq "$newest")
+            if [ -z "$run" ]; then
+              run=$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs" \
+                -f event=pull_request -f head_sha="$head" -f branch="$HEAD_REF" -F per_page=100 --jq "$newest")
+            fi
             if [ -z "$run" ]; then
               echo "No CI run on $head yet; the one that starts reads the label itself."
               exit 0
