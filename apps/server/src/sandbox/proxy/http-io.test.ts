@@ -67,7 +67,7 @@ describe("writeRawAndDrain", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it("keeps a connection whose client is still reading the answer, however long it takes", async () => {
+  it("keeps a connection whose client is still reading the answer", async () => {
     const socket = readingSocket(4_000);
     writeRawAndDrain(socket, Buffer.alloc(3 * DRAIN_SLICE_BYTES, "x"));
 
@@ -76,5 +76,15 @@ describe("writeRawAndDrain", () => {
     await vi.advanceTimersByTimeAsync(1);
     expect(socket.writableFinished).toBe(true);
     expect(socket.destroyed).toBe(false);
+  });
+
+  it("closes a connection still being read 60 s after the write", async () => {
+    const socket = readingSocket(4_900);
+    writeRawAndDrain(socket, Buffer.alloc(13 * DRAIN_SLICE_BYTES, "x"));
+
+    await vi.advanceTimersByTimeAsync(59_999);
+    expect(socket.destroyed).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(socket.destroyed).toBe(true);
   });
 });

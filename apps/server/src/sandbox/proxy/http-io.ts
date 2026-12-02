@@ -94,53 +94,61 @@ const DRAIN_MS = 500;
 /** How long a relayed answer's connection waits on a client that has stopped reading it. */
 const DRAIN_STALL_MS = 5_000;
 
+/** How long a relayed answer's connection stays open at most. */
+const DRAIN_LIMIT_MS = 60_000;
+
 /**
- * The size of the pieces a relayed answer is written in: a socket's
- * `writableLength` falls only as whole writes complete, so the pieces are
- * what shows a client still reading.
+ * The size of the pieces a relayed answer is written in, one after the
+ * other, well under a Unix socket's buffer: a piece completes as the client
+ * reads, which is what shows a client still reading.
  */
-export const DRAIN_SLICE_BYTES = 64 * 1024;
+export const DRAIN_SLICE_BYTES = 16 * 1024;
 
 /**
  * Write a whole raw answer, end the socket, and close it once the answer is
- * flushed and the client has ended its side, `DRAIN_MS` after the flush, or
- * once the client has read none of the answer for `DRAIN_STALL_MS`.
- * Meanwhile whatever the client sends is read and dropped: a Unix socket
- * closed with bytes unread resets, which reaches a client after the answer
- * as an error (`ECONNRESET` to a reader, `EPIPE` to a writer still sending).
+ * flushed and the client has ended its side, `DRAIN_MS` after the flush, once
+ * no piece of the answer has been taken for `DRAIN_STALL_MS`, or
+ * `DRAIN_LIMIT_MS` after the write. Meanwhile whatever the client sends is
+ * read and dropped: a Unix socket closed with bytes unread resets, which
+ * reaches a client after the answer as an error (`ECONNRESET` to a reader,
+ * `EPIPE` to a writer still sending).
  */
 export function writeRawAndDrain(socket: Duplex, reply: Buffer): void {
   if (socket.destroyed) return;
-  let pending = 0;
-  let timer: NodeJS.Timeout | undefined;
+  let stall: NodeJS.Timeout | undefined;
+  let linger: NodeJS.Timeout | undefined;
+  const limit = setTimeout(() => socket.destroy(), DRAIN_LIMIT_MS);
   const watchStall = (): void => {
-    timer = setTimeout(() => {
-      if (socket.writableFinished) return;
-      if (socket.writableLength >= pending) {
-        socket.destroy();
-        return;
-      }
-      pending = socket.writableLength;
-      watchStall();
-    }, DRAIN_STALL_MS);
+    clearTimeout(stall);
+    stall = setTimeout(() => socket.destroy(), DRAIN_STALL_MS);
   };
-  socket.once("close", () => clearTimeout(timer));
-  for (let at = 0; at < reply.length; at += DRAIN_SLICE_BYTES) {
-    socket.write(reply.subarray(at, at + DRAIN_SLICE_BYTES));
-  }
-  socket.end(() => {
-    clearTimeout(timer);
+  socket.once("close", () => {
+    clearTimeout(stall);
+    clearTimeout(linger);
+    clearTimeout(limit);
+  });
+  const flushed = (): void => {
+    clearTimeout(stall);
+    clearTimeout(limit);
     if (socket.destroyed) return;
     if (socket.readableEnded) {
       socket.destroy();
       return;
     }
-    timer = setTimeout(() => socket.destroy(), DRAIN_MS);
-  });
-  if (!socket.writableFinished) {
-    pending = socket.writableLength;
+    linger = setTimeout(() => socket.destroy(), DRAIN_MS);
+  };
+  const writeFrom = (at: number): void => {
+    if (socket.destroyed) return;
+    if (at >= reply.length) {
+      socket.end(flushed);
+      return;
+    }
     watchStall();
-  }
+    socket.write(reply.subarray(at, at + DRAIN_SLICE_BYTES), (err) => {
+      if (err === null || err === undefined) writeFrom(at + DRAIN_SLICE_BYTES);
+    });
+  };
+  writeFrom(0);
   socket.once("end", () => {
     if (socket.writableFinished) socket.destroy();
   });
