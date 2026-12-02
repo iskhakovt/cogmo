@@ -22,6 +22,9 @@ import {
 /** Strategy 1's intent at a budget of 1,000 tokens. */
 const CLEARING: ToolResultClearing = { triggerTokens: 600, keep: 5, clearAtLeastTokens: 100 };
 
+/** A 1M-token window with a 128K output cap, less the 10K safety buffer. */
+const MILLION_WINDOW_BUDGET = 862_000;
+
 /** Helper: create a simple text message. */
 function msg(role: "user" | "assistant", text: string): Message {
   return { role, content: text };
@@ -210,6 +213,34 @@ describe("compactMessages", () => {
     expect(result.messages[0]?.content).toContain("Summary of old messages");
     // 1 summary + 6 kept = 7 messages
     expect(result.messages).toHaveLength(7);
+  });
+
+  it("summarizes past 360K on a budget above the ceiling, and truncates only at 95% of the budget", async () => {
+    const messages = R.range(0, 6).flatMap((i) => [
+      msg("user", `question ${i}`),
+      msg("assistant", `answer ${i}`),
+    ]);
+    // Past 80% and 95% of the 450K ceiling, under 80% of the budget, and the
+    // same after the summary.
+    const countTokens = vi.fn().mockResolvedValue(440_000);
+    const summarize = vi.fn().mockResolvedValue("Summary of old messages");
+
+    const result = await compactMessages(
+      "system",
+      messages,
+      undefined,
+      {
+        countTokens,
+        budget: MILLION_WINDOW_BUDGET,
+        clearToolResults: toolResultClearing(MILLION_WINDOW_BUDGET),
+        maxViewBytes: MAX_REQUEST_BYTES,
+        summarize,
+      },
+      false,
+    );
+
+    expect(summarize).toHaveBeenCalledOnce();
+    expect(result.event?.strategies).toEqual(["summarize"]);
   });
 
   // Locks the contract documented on `ContextManagerDeps.summarize`. The
@@ -1204,6 +1235,14 @@ describe("toolResultClearing", () => {
       clearAtLeastTokens: 20_000,
     });
   });
+
+  it("scales with the 450K ceiling on a budget above it", () => {
+    expect(toolResultClearing(MILLION_WINDOW_BUDGET)).toEqual({
+      triggerTokens: 270_000,
+      keep: 5,
+      clearAtLeastTokens: 45_000,
+    });
+  });
 });
 
 describe("snapToPairBoundary", () => {
@@ -1441,6 +1480,12 @@ describe("shouldSkipCounting", () => {
   it("returns true just under the 50% boundary", () => {
     // 40_000 + 10_000 + 199_996/4 = 99_999 < 100_000 → skip
     expect(shouldSkipCounting(40_000, 10_000, 199_996, 200_000)).toBe(true);
+  });
+
+  it("measures against 50% of the 450K ceiling on a budget above it", () => {
+    // 215_000 + 10_000 = 225_000: at half the ceiling, under half the budget.
+    expect(shouldSkipCounting(215_000, 10_000, 0, MILLION_WINDOW_BUDGET)).toBe(false);
+    expect(shouldSkipCounting(214_999, 10_000, 0, MILLION_WINDOW_BUDGET)).toBe(true);
   });
 
   it("returns false when either value is the pre-migration -1 sentinel", () => {

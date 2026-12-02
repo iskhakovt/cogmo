@@ -2,9 +2,9 @@
  * Context window management — ephemeral compaction pipeline.
  *
  * Three strategies applied gentlest-first:
- * 1. Clear old tool results (60% of budget) — an edit intent every request
- *    carries, which the adapter applies ({@link toolResultClearing})
- * 2. Summarize conversation prefix (80% of budget)
+ * 1. Clear old tool results (60% of the compaction budget) — an edit intent
+ *    every request carries, which the adapter applies ({@link toolResultClearing})
+ * 2. Summarize conversation prefix (80% of the compaction budget)
  * 3. Truncate oldest messages (95% of budget)
  *
  * See design/context-management.md for full design.
@@ -131,28 +131,42 @@ const CLEAR_THRESHOLD = 0.6;
 const SUMMARIZE_THRESHOLD = 0.8;
 const TRUNCATE_THRESHOLD = 0.95;
 
+/**
+ * The largest budget clearing, summarization and the skip-counting fast path
+ * scale with, so on a larger window they fire at 270K and 360K tokens.
+ * Truncation and the counts keep the full budget, the window's hard limit
+ * (design/context-management.md → Compaction ceiling).
+ */
+const COMPACTION_CEILING = 450_000;
+
+/** The budget clearing, summarization and the skip-counting fast path take fractions of. */
+function compactionBudget(budget: number): number {
+  return Math.min(budget, COMPACTION_CEILING);
+}
+
 /** Tool results Strategy 1 leaves in place, newest first. */
 const DEFAULT_KEEP_TOOL_RESULTS = 5;
 
 /**
- * The least a clearing must free, as a fraction of the budget: half the room
- * between the clearing and summarization thresholds, since a clearing writes
- * the cache again from the first result it clears (see
+ * The least a clearing must free, as a fraction of the compaction budget: half
+ * the room between the clearing and summarization thresholds, since a clearing
+ * writes the cache again from the first result it clears (see
  * design/context-management.md → Strategy 1).
  */
 const CLEAR_AT_LEAST = 0.1;
 
 /**
  * Strategy 1's edit intent for a turn with `budget` input tokens: once the
- * prompt passes 60% of the budget, clear every tool result but the last five,
- * provided they free a tenth of it. The turn's counts, iterations and
- * degraded-reply synthesis carry it.
+ * prompt passes 60% of the compaction budget, clear every tool result but the
+ * last five, provided they free a tenth of it. The turn's counts, iterations
+ * and degraded-reply synthesis carry it.
  */
 export function toolResultClearing(budget: number): ToolResultClearing {
+  const scale = compactionBudget(budget);
   return {
-    triggerTokens: Math.floor(budget * CLEAR_THRESHOLD),
+    triggerTokens: Math.floor(scale * CLEAR_THRESHOLD),
     keep: DEFAULT_KEEP_TOOL_RESULTS,
-    clearAtLeastTokens: Math.floor(budget * CLEAR_AT_LEAST),
+    clearAtLeastTokens: Math.floor(scale * CLEAR_AT_LEAST),
   };
 }
 
@@ -359,8 +373,8 @@ export async function compactMessages(
   let tokens = await count(result);
   const tokensBefore = tokens;
 
-  // Strategy 2: Summarize conversation prefix at 80%, of the budget or the request cap
-  if ((tokens === null || tokens > budget * SUMMARIZE_THRESHOLD) && summarize) {
+  // Strategy 2: Summarize conversation prefix at 80%, of the compaction budget or the request cap
+  if ((tokens === null || tokens > compactionBudget(budget) * SUMMARIZE_THRESHOLD) && summarize) {
     try {
       const summarized = await summarizePrefix(
         result,
@@ -442,7 +456,7 @@ function messageBytes(message: Message): number {
 
 /**
  * Fast-path check: should we skip the expensive countTokens call?
- * Returns true if the conversation is clearly under budget.
+ * Returns true if the conversation is clearly under the compaction budget.
  *
  * Starting input for the *next* turn is:
  *   prev input + prev output + new user content
@@ -463,7 +477,7 @@ export function shouldSkipCounting(
   if (lastInputTokens === null || lastInputTokens < 0) return false;
   if (lastOutputTokens === null || lastOutputTokens < 0) return false;
   const estimate = lastInputTokens + lastOutputTokens + Math.ceil(newContentChars / 4);
-  return estimate < budget * 0.5;
+  return estimate < compactionBudget(budget) * 0.5;
 }
 
 // --- Internal strategies ---
