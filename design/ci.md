@@ -18,7 +18,7 @@ What the GitHub Actions setup must guarantee, how GitHub evaluates the merge gat
 | R10 | **Flakes are explained, not retried** (`.agents/rules/testing.md`). A failure on code that also passed is surfaced and tracked. | Partly: nothing retries, but a flake is noticed only by whoever reruns it |
 | R11 | **Gate latency** under 10 min at p90. | Not met: median 8.7 min, p90 12.3 min |
 
-Open: Sysbox E2E, Container E2E in the target layout, runs path-filtered on PRs but sits outside the gate, so its failure doesn't block a merge. Either it joins R1 or it stays advisory by decision. Either way it becomes Container E2E with sysbox's removal (todo.md): its suites run under `runc` on a rootless daemon ([sandbox.md → Runtime](sandbox.md#runtime-confirmed)) with `COGMO_TEST_HOST_ADDRESS` set, without which the Claude CLI suite skips.
+Open: Sysbox E2E runs path-filtered on PRs but sits outside the gate, so its failure doesn't block a merge. Either it joins R1 or it stays advisory by decision. Either way it becomes Container E2E with sysbox's removal (todo.md): its suites run under `runc` on a rootless daemon ([sandbox.md → Runtime](sandbox.md#runtime-confirmed)) with `COGMO_TEST_HOST_ADDRESS` set, without which the Claude CLI suite skips.
 
 ## Gate semantics `[confirmed]`
 
