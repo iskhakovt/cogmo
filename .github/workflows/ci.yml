@@ -452,8 +452,8 @@ jobs:
           path: apps/server/test-results/junit.xml
           reporter: java-junit
 
-  # Every push to main, and every run on a PR that carries the `e2e` label
-  # (see `changes`); most PRs don't touch what E2E exercises. CI never removes
+  # Every push to main, and every run on a PR that changes code and carries the
+  # `e2e` label (see `changes`); most PRs don't touch what E2E exercises. CI never removes
   # the label (design/ci.md → Target layout item 1). e2e-request.yml finds this
   # job by its name.
   e2e:

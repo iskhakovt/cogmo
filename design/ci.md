@@ -53,7 +53,7 @@ Consequences:
 Measured on the 150 PRs merged between 2026-10-21 and 2026-11-26, and on `main`'s last 100 commits:
 
 - **Volume.** 4.2 PRs merge a day, 27% of them Dependabot's.
-- **Runs per merged head.** 1.05 for agent PRs, 2.24 for Dependabot's: Dependabot adds `dependencies` and an ecosystem label to every PR.
+- **Runs per merged head.** 1.05 for agent PRs, 2.24 for Dependabot's: Dependabot added `dependencies` and an ecosystem label to every PR, and CI then ran on each label.
 - **Latency.** The gate takes a median 8.7 min and 12.3 min at p90, from run start to `Required Checks`.
   - Unit Tests is the critical path: median 8.4 min, p90 11.7.
   - Integration takes 3.5 min, web 0.8, and typecheck + lint + knip 0.7.
@@ -90,14 +90,14 @@ Keep the shape: one `ci.yml`, path filtering inside it, one aggregator. It is th
 1. **Labels start no CI run; E2E is requested by rerun (R3, R4, R6).** `[confirmed]`
    - **Triggers.** `ci.yml` runs on `opened`, `synchronize`, `reopened` and push to `main`.
    - **Concurrency.** The concurrency group stays per ref. A `reopened` run and a rerun attempt (`github.run_attempt > 1`) each get a group of their own, so a rerun for an older head can't cancel the run for a newer one.
-   - **Live reads.** A rerun keeps its event payload, so CI reads the labels, the title and the body from the API.
-     - `changes` reads the PR's labels from the API and fails when the read fails (R2).
-     - PR Title reads the title from the API, as Schema ⇒ design doc reads the body.
+   - **Live reads.** A rerun keeps its event payload, so CI reads from the API:
+     - `changes` reads the PR's labels and fails when the read fails (R2);
+     - PR Title reads the title, as Schema ⇒ design doc reads the body.
    - **The label stays until removed.** While a PR carries `e2e`, every CI run on it includes E2E, and whoever added the label removes it. CI doesn't remove it: a removal can race a newer push's run reading the labels, and a rerun of a Dependabot run lacks the write access. E2E was requested on 6 merged PRs in 36 days, so the extra E2E runs are few.
    - **`e2e-request.yml`** runs on `labeled`. Its job runs only for the `e2e` label, in a concurrency group keyed on the PR and the label name, so a newer `e2e` request replaces a pending one; each re-reads the head, so nothing is lost. The job:
      - does nothing if the PR's head SHA has no `pull_request` CI run yet, because that run's `changes` reads the label itself;
      - otherwise waits for the newest such run (by run ID) to finish. It never cancels it, since a cancel is asynchronous and races the rerun;
-     - then reads the head and the newest run again. It does nothing if the head moved or a newer push cancelled the run, because the new push's run reads the label itself. If a newer run started on the same head (a reopen), it waits for that one instead;
+     - then reads the head and the newest run again. It does nothing if the PR closed or lost the label, or if the head moved or a newer push cancelled the run, because the new push's run reads the label itself. If a newer run started on the same head (a reopen), it waits for that one instead;
      - stops if the run's newest attempt ran E2E;
      - reruns every job if the run passed. If the run failed, it reruns nothing and fails, so the failure gets investigated, not rerun away (R10). Its message says to push a fix or use "Re-run all jobs", since "Re-run failed jobs" keeps the earlier label read.
    - **Other labels,** Dependabot's included, run that workflow's skipped job and nothing in CI.
@@ -133,16 +133,12 @@ Keep the shape: one `ci.yml`, path filtering inside it, one aggregator. It is th
 
 One PR per slice, each verified on its own runs:
 
-1. **Labels out of CI** (layout items 1 and 7). This supersedes #840.
-   - First confirm that `GITHUB_TOKEN` with `actions: write` may rerun a run. If it can't, an E2E request takes two steps: add the label, then "Re-run all jobs" on the newest CI run.
-   - Verify on the PR:
-     - a throwaway label starts no CI run and leaves the PR mergeable;
-     - `e2e` reruns CI with E2E and gates the merge;
-     - `e2e` added mid-run waits, then reruns;
-     - `e2e` on a failed run reruns nothing;
-     - a push while the request waits leaves it doing nothing, and the push's run includes E2E;
-     - a non-`e2e` label added while a request is pending leaves it pending.
-   - CONTRIBUTING's E2E row and the dependency-sweep skill (`.agents/skills/dependency-sweep/SKILL.md`) change with this slice: the label no longer clears itself after a pass.
+1. **Labels out of CI** (layout items 1 and 7) `[confirmed]`. Verified on #853:
+   - a label other than `e2e` starts no CI run, and a request already waiting keeps waiting;
+   - `e2e` added mid-run waits for the run;
+   - `e2e` on a passed run reruns it through `GITHUB_TOKEN` with `actions: write`, and the rerun runs E2E and holds the gate until it ends;
+   - `e2e` on a failed run reruns nothing and fails the request;
+   - a push while a request waits leaves it doing nothing, and the push's run includes E2E.
 2. **Composite setup** (2). A pure refactor; check names don't change.
 3. **Unit shards** (3). Check that "Re-run failed jobs" after a failed shard merges all three, then measure gate latency over a week of PRs against R11.
 4. **Workflow linting** (4), after fixing what zizmor reports on today's workflows.
