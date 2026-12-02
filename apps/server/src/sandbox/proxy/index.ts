@@ -5,14 +5,17 @@ import { join } from "node:path";
 import { addAbortSignal, type Duplex } from "node:stream";
 import { type Result, ResultAsync } from "neverthrow";
 import { match } from "ts-pattern";
+import { z } from "zod";
 import { logger } from "../../logger.js";
 import { describeError } from "../../util/describe-error.js";
+import { ResourceLimitsSchema } from "../types.js";
 import {
-  cachedOnSuccess,
   daemonLookups,
   fetchHostPlatform,
   fetchRootless,
   refLookups,
+  type SharedRead,
+  sharedUntilFailure,
 } from "./daemon-lookups.js";
 import { type ExecIdRegistry, ExecIds } from "./exec-ids.js";
 import { forward, pipeUpgrade, respondInternalError, type Upstream } from "./forward.js";
@@ -35,13 +38,7 @@ import {
 } from "./plan.js";
 import { malformed, type ProxyRejection, unavailable } from "./rejection.js";
 import { classify } from "./router.js";
-import type {
-  ContainerRows,
-  HostPlatform,
-  LookupFailure,
-  ProxyOptions,
-  TaskScope,
-} from "./types.js";
+import type { ContainerRows, HostPlatform, ProxyOptions, TaskScope } from "./types.js";
 
 export type {
   ContainerRows,
@@ -146,18 +143,20 @@ export class CogmoSocketProxy {
   #tasks = new Map<string, TaskSocket>();
   /** Live task scopes — looked up per-request so `registerTask` updates take effect immediately. */
   #scopes = new Map<string, TaskScope>();
+  /** Ends the shared daemon reads below on `close`. */
+  #lookups = new AbortController();
   /**
-   * The daemon's Os/Arch, read once it is first needed: the host's platform
-   * cannot change while this process runs. A failed read is retried by the
-   * next create that names a platform.
+   * The daemon's Os/Arch, read once it is first needed, concurrent creates
+   * sharing the read: the host's platform cannot change while this process
+   * runs. A failed read is retried by the next create that names a platform.
    */
-  #hostPlatform: (signal: AbortSignal) => Promise<Result<HostPlatform, LookupFailure>>;
+  #hostPlatform: SharedRead<HostPlatform>;
   /**
    * Whether the daemon runs rootless, read once a create first publishes a
    * port: the daemon behind a socket path keeps its mode, since a rootless
    * one listens on its own user's socket. A failed read is retried.
    */
-  #rootless: (signal: AbortSignal) => Promise<Result<boolean, LookupFailure>>;
+  #rootless: SharedRead<boolean>;
   #containerRows: ContainerRows;
   #closed = false;
 
@@ -166,8 +165,9 @@ export class CogmoSocketProxy {
     this.#socketDir = opts.socketDir;
     this.#containerRows = opts.containerRows;
     const socketPath = this.#hostDockerSocket;
-    this.#hostPlatform = cachedOnSuccess((signal) => fetchHostPlatform(socketPath, signal));
-    this.#rootless = cachedOnSuccess((signal) => fetchRootless(socketPath, signal));
+    const { signal } = this.#lookups;
+    this.#hostPlatform = sharedUntilFailure(() => fetchHostPlatform(socketPath, signal));
+    this.#rootless = sharedUntilFailure(() => fetchRootless(socketPath, signal));
     this.#httpServer = http.createServer();
     this.#httpServer.maxHeadersCount = MAX_HEADERS;
     this.#httpServer.on("request", (req, res) => this.#handleRequest(req, res));
@@ -211,13 +211,23 @@ export class CogmoSocketProxy {
    * doesn't disrupt connections in flight). Returns the same path either
    * way so callers can store it once at first register.
    *
-   * Rejects if the socket can't be bound, and with the abort reason when
-   * `unregisterTask` or `close` runs before the bind completes.
+   * Rejects if the scope's resource limits fail `ResourceLimitsSchema`, which
+   * keeps every nano-CPU count the policy derives a safe integer; if the
+   * socket can't be bound; and with the abort reason when `unregisterTask` or
+   * `close` runs before the bind completes.
    */
   async registerTask(scope: TaskScope): Promise<string> {
     if (this.#closed) throw new Error("proxy is closed");
+    const limits = ResourceLimitsSchema.safeParse(scope.resourceLimits);
+    if (!limits.success) {
+      throw new Error(
+        `task ${scope.taskId} has invalid resource limits: ${z.prettifyError(limits.error)}`,
+      );
+    }
     const { taskId } = scope;
-    this.#scopes.set(taskId, scope);
+    // The checked copy: a caller changing its scope afterwards can't move
+    // the limit outside the range the policy's arithmetic relies on.
+    this.#scopes.set(taskId, { ...scope, resourceLimits: limits.data });
 
     let task = this.#tasks.get(taskId);
     if (!task) {
@@ -256,6 +266,7 @@ export class CogmoSocketProxy {
     if (this.#closed) return;
     this.#closed = true;
     const closed = new Error("proxy is closed");
+    this.#lookups.abort(closed);
     for (const task of this.#tasks.values()) task.controller.abort(closed);
     await Promise.all([...this.#tasks.keys()].map((taskId) => this.unregisterTask(taskId)));
     await new Promise<void>((resolve) => this.#httpServer.close(() => resolve()));
@@ -503,8 +514,8 @@ export class CogmoSocketProxy {
       createLookups: daemonLookups({
         socketPath: this.#hostDockerSocket,
         signal: connection.signal,
-        hostPlatform: this.#hostPlatform,
-        rootless: this.#rootless,
+        hostPlatform: this.#hostPlatform.read,
+        rootless: this.#rootless.read,
       }),
       readBody: () => readBody(req, MAX_BUFFERED_BODY_BYTES),
       recordExec: (execId) => connection.execIds.add(execId),

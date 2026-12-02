@@ -13,7 +13,7 @@ import { denied, type ProxyRejection } from "./rejection.js";
 
 /** The daemon's CFS period when `CpuPeriod` is absent, in microseconds. */
 const DEFAULT_CPU_PERIOD = 100_000;
-const NANOS_PER_CPU = 1_000_000_000;
+const NANOS_PER_CPU = 1_000_000_000n;
 
 /** CPU as one quantity, in exactly one of the daemon's two forms. */
 type CpuFields = { NanoCpus: number } | { CpuQuota: number; CpuPeriod?: number };
@@ -59,11 +59,14 @@ function capped(
 
 /**
  * The daemon refuses `NanoCpus` beside `CpuQuota`, so both together are
- * denied. With neither, `NanoCpus` is injected and a lone `CpuPeriod`
- * dropped, since a period means nothing without a quota.
+ * denied. With neither, `NanoCpus` is injected, rounded down to whole
+ * nano-CPUs, and a lone `CpuPeriod` dropped, since a period means nothing
+ * without a quota. A request is compared with the limit's exact value.
+ * `registerTask` holds the limit to `ResourceLimitsSchema`'s range, so the
+ * injected count is a safe integer.
  */
 function cpuQuantity(host: ResourceRequest, cpus: number): Result<CpuFields, ProxyRejection> {
-  const limit = BigInt(Math.round(cpus * NANOS_PER_CPU));
+  const limit = exactRatio(cpus);
   const nano = present(host.NanoCpus);
   const quota = present(host.CpuQuota);
   const period = present(host.CpuPeriod);
@@ -71,29 +74,56 @@ function cpuQuantity(host: ResourceRequest, cpus: number): Result<CpuFields, Pro
   if (nano !== undefined && quota !== undefined) {
     return err(denied("HostConfig.NanoCpus together with HostConfig.CpuQuota"));
   }
-  if (quota !== undefined) return quotaWithin(quota, period, limit);
-  if (nano === undefined) return ok({ NanoCpus: Number(limit) });
+  if (quota !== undefined) return quotaWithin(quota, period, cpus, limit);
+  if (nano === undefined) {
+    return ok({ NanoCpus: Number((limit.numerator * NANOS_PER_CPU) / limit.denominator) });
+  }
   if (nano < 0) return err(denied(`HostConfig.NanoCpus ${nano}`));
-  if (BigInt(nano) > limit) {
-    return err(denied(`HostConfig.NanoCpus ${nano} above the task's limit of ${limit}`));
+  if (BigInt(nano) * limit.denominator > limit.numerator * NANOS_PER_CPU) {
+    return err(denied(`HostConfig.NanoCpus ${nano} above the task's limit of ${cpus} CPUs`));
   }
   return ok({ NanoCpus: nano });
 }
 
-/** `quota / period` CPUs against the limit in nano-CPUs, compared exactly. */
+/** `quota / period` CPUs against the limit. */
 function quotaWithin(
   quota: number,
   period: number | undefined,
-  limit: bigint,
+  cpus: number,
+  limit: Ratio,
 ): Result<CpuFields, ProxyRejection> {
   if (quota < 0) return err(denied(`HostConfig.CpuQuota ${quota} (unlimited)`));
-  const effective = BigInt(period ?? DEFAULT_CPU_PERIOD);
-  if (BigInt(quota) * BigInt(NANOS_PER_CPU) > limit * effective) {
+  const effective = period ?? DEFAULT_CPU_PERIOD;
+  if (BigInt(quota) * limit.denominator > limit.numerator * BigInt(effective)) {
     return err(
-      denied(`HostConfig.CpuQuota ${quota} per period ${effective} above the task's CPU limit`),
+      denied(
+        `HostConfig.CpuQuota ${quota} per period ${effective} above the task's limit of ${cpus} CPUs`,
+      ),
     );
   }
   return ok(period === undefined ? { CpuQuota: quota } : { CpuQuota: quota, CpuPeriod: period });
+}
+
+interface Ratio {
+  numerator: bigint;
+  denominator: bigint;
+}
+
+/**
+ * A finite, non-negative double's exact value: its significand over a power
+ * of two, read from the IEEE 754 bits.
+ */
+function exactRatio(value: number): Ratio {
+  const view = new DataView(new ArrayBuffer(8));
+  view.setFloat64(0, value);
+  const bits = view.getBigUint64(0);
+  const biased = Number((bits >> 52n) & 0x7ffn);
+  const fraction = bits & ((1n << 52n) - 1n);
+  const significand = biased === 0 ? fraction : fraction | (1n << 52n);
+  const exponent = Math.max(biased, 1) - 1075;
+  return exponent >= 0
+    ? { numerator: significand << BigInt(exponent), denominator: 1n }
+    : { numerator: significand, denominator: 1n << BigInt(-exponent) };
 }
 
 /** Swap equal to memory: no swap beyond the memory limit. */

@@ -2,9 +2,9 @@
  * `DaemonLookups` and `RefLookups` over the host Docker socket: the image
  * inspect, the daemon's platform and the address published ports bind to,
  * which the create policy needs, and the container and network inspects
- * that resolve a ref to its full id. Every failure is a value. A lookup is
- * bound to the task's abort signal, so a teardown ends it with the task's
- * other daemon connections.
+ * that resolve a ref to its full id. Every failure is a value. A per-request
+ * lookup is bound to the task's abort signal, so a teardown ends it with the
+ * task's other daemon connections.
  */
 
 import * as http from "node:http";
@@ -100,19 +100,73 @@ export function refLookups(args: { socketPath: string; signal: AbortSignal }): R
   };
 }
 
+/** A caller waiting on a shared read. */
+interface Waiter<T> {
+  settle(loaded: Result<T, LookupFailure>): void;
+  fail(cause: unknown): void;
+}
+
+export interface SharedRead<T> {
+  read(signal: AbortSignal): Promise<Result<T, LookupFailure>>;
+  /** How many callers wait on the read in flight. */
+  waiting(): number;
+}
+
 /**
- * `load`, memoized once it succeeds. A failure is not kept, so the next
- * call tries again.
+ * `load`, run once and shared: concurrent callers wait on the same read,
+ * and a success is kept. A failure is dropped once it settles, so the next
+ * call reads again. The read is not bound to any caller's signal, since
+ * other callers wait on it. A caller whose signal aborts, the loader's own
+ * start included, is answered `unavailable` and leaves the waiters at once,
+ * so a read that never settles holds no aborted caller.
  */
-export function cachedOnSuccess<T>(
-  load: (signal: AbortSignal) => Promise<Result<T, LookupFailure>>,
-): (signal: AbortSignal) => Promise<Result<T, LookupFailure>> {
-  let cached: T | undefined;
-  return async (signal) => {
-    if (cached !== undefined) return ok(cached);
-    const loaded = await load(signal);
-    if (loaded.isOk()) cached = loaded.value;
-    return loaded;
+export function sharedUntilFailure<T>(
+  load: () => Promise<Result<T, LookupFailure>>,
+): SharedRead<T> {
+  let kept: Result<T, LookupFailure> | undefined;
+  let inFlight: Set<Waiter<T>> | undefined;
+  const begin = (waiters: Set<Waiter<T>>) => {
+    Promise.try(load).then(
+      (loaded) => {
+        if (loaded.isOk()) kept = loaded;
+        inFlight = undefined;
+        for (const waiter of waiters) waiter.settle(loaded);
+      },
+      (cause: unknown) => {
+        inFlight = undefined;
+        for (const waiter of waiters) waiter.fail(cause);
+      },
+    );
+  };
+  return {
+    read: (signal) => {
+      if (kept !== undefined) return Promise.resolve(kept);
+      const aborted = () => err(unavailable(`the daemon lookup: ${describeError(signal.reason)}`));
+      if (signal.aborted) return Promise.resolve(aborted());
+      return new Promise((resolve, reject) => {
+        const starts = inFlight === undefined;
+        inFlight ??= new Set();
+        const waiters = inFlight;
+        const onAbort = () => {
+          waiters.delete(waiter);
+          resolve(aborted());
+        };
+        const waiter: Waiter<T> = {
+          settle: (loaded) => {
+            signal.removeEventListener("abort", onAbort);
+            resolve(loaded);
+          },
+          fail: (cause) => {
+            signal.removeEventListener("abort", onAbort);
+            reject(cause);
+          },
+        };
+        waiters.add(waiter);
+        signal.addEventListener("abort", onAbort, { once: true });
+        if (starts) begin(waiters);
+      });
+    },
+    waiting: () => inFlight?.size ?? 0,
   };
 }
 
