@@ -6,8 +6,10 @@ import { logger } from "../logger.js";
 import { expectDefined } from "../test/assertions.js";
 import {
   type CompactionEvent,
+  type CompactionPolicy,
   type ContextManagerDeps,
   compactedView,
+  compactionPolicy,
   compactMessages,
   extractSummaryText,
   rewroteWithoutSummary,
@@ -15,12 +17,15 @@ import {
   shouldSkipCounting,
   snapToPairBoundary,
   summarizationRequest,
-  toolResultClearing,
   truncations,
+  uncappedCompactionPolicy,
 } from "./context.js";
 
-/** Strategy 1's intent at a budget of 1,000 tokens. */
+/** `compactionPolicy(1000).clearToolResults`. */
 const CLEARING: ToolResultClearing = { triggerTokens: 600, keep: 5, clearAtLeastTokens: 100 };
+
+/** A 1M-token window with a 128K output cap, less the 10K safety buffer. */
+const MILLION_WINDOW_BUDGET = 862_000;
 
 /** Helper: create a simple text message. */
 function msg(role: "user" | "assistant", text: string): Message {
@@ -57,7 +62,7 @@ describe("compactMessages", () => {
       {
         countTokens: vi.fn().mockResolvedValue(100),
         budget: 1000,
-        clearToolResults: CLEARING,
+        policy: compactionPolicy(1000),
         maxViewBytes: MAX_REQUEST_BYTES,
       },
       false,
@@ -87,7 +92,7 @@ describe("compactMessages", () => {
       {
         countTokens,
         budget: 1000,
-        clearToolResults: CLEARING,
+        policy: compactionPolicy(1000),
         maxViewBytes: MAX_REQUEST_BYTES,
         summarize: vi.fn(),
       },
@@ -121,7 +126,7 @@ describe("compactMessages", () => {
       {
         countTokens,
         budget: 1000,
-        clearToolResults: CLEARING,
+        policy: compactionPolicy(1000),
         maxViewBytes: MAX_REQUEST_BYTES,
         summarize: vi.fn().mockResolvedValue("a summary"),
       },
@@ -154,7 +159,7 @@ describe("compactMessages", () => {
       {
         countTokens,
         budget: 1000,
-        clearToolResults: CLEARING,
+        policy: compactionPolicy(1000),
         maxViewBytes: MAX_REQUEST_BYTES,
         summarize,
       },
@@ -193,7 +198,7 @@ describe("compactMessages", () => {
       {
         countTokens,
         budget: 1000,
-        clearToolResults: CLEARING,
+        policy: compactionPolicy(1000),
         maxViewBytes: MAX_REQUEST_BYTES,
         summarize,
       },
@@ -210,6 +215,67 @@ describe("compactMessages", () => {
     expect(result.messages[0]?.content).toContain("Summary of old messages");
     // 1 summary + 6 kept = 7 messages
     expect(result.messages).toHaveLength(7);
+  });
+
+  describe("on a budget above the 450K ceiling", () => {
+    const messages = R.range(0, 6).flatMap((i) => [
+      msg("user", `question ${i}`),
+      msg("assistant", `answer ${i}`),
+    ]);
+
+    const capped = compactionPolicy(MILLION_WINDOW_BUDGET);
+
+    async function compactWithCounts(counts: ReadonlyArray<number>, policy: CompactionPolicy) {
+      const countTokens = vi.fn();
+      for (const count of counts) countTokens.mockResolvedValueOnce(count);
+      const summarize = vi.fn().mockResolvedValue("Summary of old messages");
+      const result = await compactMessages(
+        "system",
+        messages,
+        undefined,
+        {
+          countTokens,
+          budget: MILLION_WINDOW_BUDGET,
+          policy,
+          maxViewBytes: MAX_REQUEST_BYTES,
+          summarize,
+        },
+        false,
+      );
+      return { result, countTokens, summarize };
+    }
+
+    it("summarizes past 80% of the ceiling, and not at it", async () => {
+      const at = await compactWithCounts([360_000], capped);
+      expect(at.summarize).not.toHaveBeenCalled();
+
+      const past = await compactWithCounts([360_001, 100_000], capped);
+      expect(past.result.event?.strategies).toEqual(["summarize"]);
+    });
+
+    it("truncates past 95% of the budget, and not at it", async () => {
+      const at = await compactWithCounts([818_900, 818_900], capped);
+      expect(at.result.event?.strategies).toEqual(["summarize"]);
+
+      const past = await compactWithCounts([818_901, 818_901, 100_000], capped);
+      expect(past.result.event?.strategies).toEqual(["summarize", "truncate"]);
+    });
+
+    it("summarizes past 80% of the full budget on the uncapped policy", async () => {
+      const uncapped = uncappedCompactionPolicy(MILLION_WINDOW_BUDGET);
+      const at = await compactWithCounts([689_600], uncapped);
+      expect(at.summarize).not.toHaveBeenCalled();
+
+      const past = await compactWithCounts([689_601, 100_000], uncapped);
+      expect(past.result.event?.strategies).toEqual(["summarize"]);
+    });
+
+    it("counts up to the full budget", async () => {
+      const { countTokens } = await compactWithCounts([100_000], capped);
+      expect(countTokens).toHaveBeenCalledWith(
+        expect.objectContaining({ countUpTo: MILLION_WINDOW_BUDGET }),
+      );
+    });
   });
 
   // Locks the contract documented on `ContextManagerDeps.summarize`. The
@@ -243,7 +309,7 @@ describe("compactMessages", () => {
       {
         countTokens,
         budget: 1000,
-        clearToolResults: CLEARING,
+        policy: compactionPolicy(1000),
         maxViewBytes: MAX_REQUEST_BYTES,
         summarize,
       },
@@ -282,7 +348,7 @@ describe("compactMessages", () => {
       {
         countTokens,
         budget: 1000,
-        clearToolResults: CLEARING,
+        policy: compactionPolicy(1000),
         maxViewBytes: MAX_REQUEST_BYTES,
         summarize,
       },
@@ -315,7 +381,7 @@ describe("compactMessages", () => {
       {
         countTokens,
         budget: 1000,
-        clearToolResults: CLEARING,
+        policy: compactionPolicy(1000),
         maxViewBytes: MAX_REQUEST_BYTES,
       },
       false,
@@ -357,7 +423,7 @@ describe("compactMessages", () => {
       {
         countTokens,
         budget: 1000,
-        clearToolResults: CLEARING,
+        policy: compactionPolicy(1000),
         maxViewBytes: MAX_REQUEST_BYTES,
         summarize: vi.fn().mockResolvedValue("   "),
       },
@@ -391,7 +457,7 @@ describe("compactMessages", () => {
       {
         countTokens,
         budget: 1000,
-        clearToolResults: CLEARING,
+        policy: compactionPolicy(1000),
         maxViewBytes: MAX_REQUEST_BYTES,
         summarize: vi.fn().mockResolvedValue("summary"),
       },
@@ -440,7 +506,7 @@ describe("compactMessages", () => {
           {
             countTokens,
             budget: 1_000_000,
-            clearToolResults: CLEARING,
+            policy: compactionPolicy(1_000_000),
             maxViewBytes,
             summarize,
           },
@@ -474,7 +540,7 @@ describe("compactMessages", () => {
         {
           countTokens,
           budget: 1_000_000,
-          clearToolResults: CLEARING,
+          policy: compactionPolicy(1_000_000),
           maxViewBytes,
           summarize: vi.fn().mockRejectedValue(new Error("413 request_too_large")),
         },
@@ -514,7 +580,7 @@ describe("compactMessages", () => {
       return {
         countTokens: vi.fn().mockResolvedValue(100),
         budget: 1_000_000,
-        clearToolResults: CLEARING,
+        policy: compactionPolicy(1_000_000),
         maxViewBytes: MAX_REQUEST_BYTES,
         ...overrides,
       };
@@ -846,7 +912,7 @@ describe("compactMessages", () => {
           {
             countTokens,
             budget: 1_000_000,
-            clearToolResults: CLEARING,
+            policy: compactionPolicy(1_000_000),
             maxViewBytes: MAX_REQUEST_BYTES,
             summarize,
           },
@@ -883,7 +949,7 @@ describe("compactMessages", () => {
           {
             countTokens: vi.fn().mockResolvedValue(990),
             budget: 1000,
-            clearToolResults: CLEARING,
+            policy: compactionPolicy(1000),
             maxViewBytes: MAX_REQUEST_BYTES,
           },
           false,
@@ -906,7 +972,7 @@ describe("compactMessages", () => {
         {
           countTokens: vi.fn().mockResolvedValue(990),
           budget: 1000,
-          clearToolResults: CLEARING,
+          policy: compactionPolicy(1000),
           maxViewBytes: MAX_REQUEST_BYTES,
         },
         false,
@@ -927,7 +993,7 @@ describe("compactMessages", () => {
           // Past 95% of the budget: truncation fires on tokens.
           countTokens: vi.fn().mockResolvedValue(990),
           budget: 1000,
-          clearToolResults: CLEARING,
+          policy: compactionPolicy(1000),
           maxViewBytes: MAX_REQUEST_BYTES,
         },
         false,
@@ -952,7 +1018,7 @@ describe("compactMessages", () => {
         {
           countTokens: vi.fn().mockResolvedValue(100),
           budget: 1_000_000,
-          clearToolResults: CLEARING,
+          policy: compactionPolicy(1_000_000),
           maxViewBytes,
         },
         false,
@@ -978,7 +1044,7 @@ describe("compactMessages", () => {
         {
           countTokens: vi.fn().mockResolvedValue(100),
           budget: 1_000_000,
-          clearToolResults: CLEARING,
+          policy: compactionPolicy(1_000_000),
           maxViewBytes,
           summarize,
         },
@@ -1004,7 +1070,7 @@ describe("compactMessages", () => {
         {
           countTokens: vi.fn().mockResolvedValue(100),
           budget: 1_000_000,
-          clearToolResults: CLEARING,
+          policy: compactionPolicy(1_000_000),
           maxViewBytes,
           summarize,
         },
@@ -1036,7 +1102,7 @@ describe("compactMessages", () => {
         {
           countTokens: vi.fn().mockResolvedValue(100),
           budget: 1000,
-          clearToolResults: CLEARING,
+          policy: compactionPolicy(1000),
           maxViewBytes: MAX_REQUEST_BYTES,
         },
         skip,
@@ -1057,7 +1123,7 @@ describe("compactMessages", () => {
       {
         countTokens,
         budget: 1000,
-        clearToolResults: CLEARING,
+        policy: compactionPolicy(1000),
         maxViewBytes: MAX_REQUEST_BYTES,
       },
       false,
@@ -1072,7 +1138,12 @@ describe("compactMessages", () => {
       "system",
       [msg("user", "hello"), msg("assistant", "hi")],
       undefined,
-      { countTokens, budget: 1000, clearToolResults: CLEARING, maxViewBytes: MAX_REQUEST_BYTES },
+      {
+        countTokens,
+        budget: 1000,
+        policy: compactionPolicy(1000),
+        maxViewBytes: MAX_REQUEST_BYTES,
+      },
       true,
     );
 
@@ -1196,12 +1267,33 @@ describe("compactedView", () => {
   });
 });
 
-describe("toolResultClearing", () => {
-  it("clears past 60% of the budget, keeps five results, and frees at least a tenth", () => {
-    expect(toolResultClearing(200_000)).toEqual({
-      triggerTokens: 120_000,
-      keep: 5,
-      clearAtLeastTokens: 20_000,
+describe("compactionPolicy", () => {
+  it("takes its fractions of the budget below the 450K ceiling", () => {
+    expect(compactionPolicy(1000)).toEqual({
+      clearToolResults: CLEARING,
+      summarizeAboveTokens: 800,
+      truncateAboveTokens: 950,
+      skipCountingBelowTokens: 500,
+    });
+  });
+
+  it("takes clearing, summarization and skip-counting from the ceiling on a budget above it", () => {
+    expect(compactionPolicy(MILLION_WINDOW_BUDGET)).toEqual({
+      clearToolResults: { triggerTokens: 270_000, keep: 5, clearAtLeastTokens: 45_000 },
+      summarizeAboveTokens: 360_000,
+      truncateAboveTokens: 818_900,
+      skipCountingBelowTokens: 225_000,
+    });
+  });
+});
+
+describe("uncappedCompactionPolicy", () => {
+  it("takes every fraction of the full budget", () => {
+    expect(uncappedCompactionPolicy(MILLION_WINDOW_BUDGET)).toEqual({
+      clearToolResults: { triggerTokens: 517_200, keep: 5, clearAtLeastTokens: 86_200 },
+      summarizeAboveTokens: 689_600,
+      truncateAboveTokens: 818_900,
+      skipCountingBelowTokens: 431_000,
     });
   });
 });
@@ -1355,7 +1447,7 @@ describe("compactMessages — pair-aware", () => {
       {
         countTokens,
         budget: 1000,
-        clearToolResults: CLEARING,
+        policy: compactionPolicy(1000),
         maxViewBytes: MAX_REQUEST_BYTES,
       },
       false,
@@ -1388,7 +1480,7 @@ describe("compactMessages — pair-aware", () => {
       {
         countTokens,
         budget: 1000,
-        clearToolResults: CLEARING,
+        policy: compactionPolicy(1000),
         maxViewBytes: MAX_REQUEST_BYTES,
         summarize: vi.fn().mockResolvedValue("summary of old conversation"),
       },
@@ -1403,21 +1495,21 @@ describe("compactMessages — pair-aware", () => {
 
 describe("shouldSkipCounting", () => {
   it("returns false when no prior usage data", () => {
-    expect(shouldSkipCounting(null, null, 100, 200_000)).toBe(false);
+    expect(shouldSkipCounting(null, null, 100, compactionPolicy(200_000))).toBe(false);
   });
 
   it("returns false when only input is known", () => {
     // Missing output = unknown — force count.
-    expect(shouldSkipCounting(10_000, null, 400, 200_000)).toBe(false);
+    expect(shouldSkipCounting(10_000, null, 400, compactionPolicy(200_000))).toBe(false);
   });
 
   it("returns false when only output is known", () => {
-    expect(shouldSkipCounting(null, 500, 400, 200_000)).toBe(false);
+    expect(shouldSkipCounting(null, 500, 400, compactionPolicy(200_000))).toBe(false);
   });
 
   it("returns true when clearly under budget", () => {
     // 10_000 + 500 + 400/4 = 10_600, budget * 0.5 = 100_000
-    expect(shouldSkipCounting(10_000, 500, 400, 200_000)).toBe(true);
+    expect(shouldSkipCounting(10_000, 500, 400, compactionPolicy(200_000))).toBe(true);
   });
 
   it("returns false when the output term alone pushes past the 50% threshold", () => {
@@ -1425,29 +1517,45 @@ describe("shouldSkipCounting", () => {
     // With output:            90_000 + 20_000 + 100 = 110_100 ≥ 100_000 → do NOT skip.
     // This is the regression the fix guards against — one response worth of
     // tokens that the old estimator ignored.
-    expect(shouldSkipCounting(90_000, 20_000, 400, 200_000)).toBe(false);
+    expect(shouldSkipCounting(90_000, 20_000, 400, compactionPolicy(200_000))).toBe(false);
   });
 
   it("returns false when estimate is near budget", () => {
     // 90_000 + 0 + 40_000/4 = 100_000, budget * 0.5 = 100_000 → strict < → not skipped
-    expect(shouldSkipCounting(90_000, 0, 40_000, 200_000)).toBe(false);
+    expect(shouldSkipCounting(90_000, 0, 40_000, compactionPolicy(200_000))).toBe(false);
   });
 
   it("returns false at exactly the 50% boundary", () => {
     // 40_000 + 10_000 + 200_000/4 = 100_000 = budget * 0.5 → strict < → not skipped
-    expect(shouldSkipCounting(40_000, 10_000, 200_000, 200_000)).toBe(false);
+    expect(shouldSkipCounting(40_000, 10_000, 200_000, compactionPolicy(200_000))).toBe(false);
   });
 
   it("returns true just under the 50% boundary", () => {
     // 40_000 + 10_000 + 199_996/4 = 99_999 < 100_000 → skip
-    expect(shouldSkipCounting(40_000, 10_000, 199_996, 200_000)).toBe(true);
+    expect(shouldSkipCounting(40_000, 10_000, 199_996, compactionPolicy(200_000))).toBe(true);
+  });
+
+  it("compares an estimate against half an odd budget as against the fraction itself", () => {
+    // Half of 1,001 is 500.5: 500 is under it, 501 is not.
+    expect(shouldSkipCounting(500, 0, 0, compactionPolicy(1001))).toBe(true);
+    expect(shouldSkipCounting(501, 0, 0, compactionPolicy(1001))).toBe(false);
+  });
+
+  it("measures against 50% of the 450K ceiling on a budget above it", () => {
+    // 215_000 + 10_000 = 225_000: at half the ceiling, under half the budget.
+    expect(shouldSkipCounting(215_000, 10_000, 0, compactionPolicy(MILLION_WINDOW_BUDGET))).toBe(
+      false,
+    );
+    expect(shouldSkipCounting(214_999, 10_000, 0, compactionPolicy(MILLION_WINDOW_BUDGET))).toBe(
+      true,
+    );
   });
 
   it("returns false when either value is the pre-migration -1 sentinel", () => {
     // -1 on either field means "unknown" — force a real count.
-    expect(shouldSkipCounting(-1, 500, 400, 200_000)).toBe(false);
-    expect(shouldSkipCounting(10_000, -1, 400, 200_000)).toBe(false);
-    expect(shouldSkipCounting(-1, -1, 400, 200_000)).toBe(false);
+    expect(shouldSkipCounting(-1, 500, 400, compactionPolicy(200_000))).toBe(false);
+    expect(shouldSkipCounting(10_000, -1, 400, compactionPolicy(200_000))).toBe(false);
+    expect(shouldSkipCounting(-1, -1, 400, compactionPolicy(200_000))).toBe(false);
   });
 });
 
@@ -1476,7 +1584,7 @@ describe("the summarized count", () => {
       {
         countTokens: vi.fn().mockResolvedValue(900),
         budget: 1000,
-        clearToolResults: CLEARING,
+        policy: compactionPolicy(1000),
         maxViewBytes: MAX_REQUEST_BYTES,
         summarize,
       },
@@ -1498,7 +1606,7 @@ describe("prefix veto", () => {
     return {
       countTokens: vi.fn().mockResolvedValue(900),
       budget: 1000,
-      clearToolResults: CLEARING,
+      policy: compactionPolicy(1000),
       maxViewBytes: MAX_REQUEST_BYTES,
       summarize,
     };

@@ -286,10 +286,14 @@ export function mockAgentStore(overrides?: Partial<AgentStore>): AgentStore {
     getEvolutionEvent: vi.fn().mockResolvedValue(undefined),
     listUndiscoveredTurns: vi.fn().mockResolvedValue([]),
     insertTurnObservations: vi.fn().mockResolvedValue(undefined),
-    listPendingTurns: vi.fn().mockResolvedValue([]),
+    listOpenTurns: vi.fn().mockResolvedValue([]),
     getTurnObservation: vi.fn().mockResolvedValue(undefined),
     transitionPendingTurn: vi.fn().mockResolvedValue({ kind: "transitioned" }),
     recordTurnAttempt: vi.fn().mockResolvedValue({ kind: "transitioned" }),
+    transitionExtractedTurn: vi.fn().mockResolvedValue({ kind: "transitioned" }),
+    releaseHeldTurns: vi.fn().mockResolvedValue(0),
+    listHeldExtractedTurns: vi.fn().mockResolvedValue([]),
+    releaseHeldExtractedTurns: vi.fn().mockResolvedValue(0),
     // --- Admin (Chunk 3) ---
     listProfiles: vi.fn().mockResolvedValue([]),
     getProfileOwner: vi.fn().mockResolvedValue(null),
@@ -662,6 +666,7 @@ export function mockAdapter(overrides?: Partial<Adapter>): Adapter {
   return {
     deliver: vi.fn().mockResolvedValue(undefined),
     stop: vi.fn().mockResolvedValue(undefined),
+    liveness: () => null,
     ...overrides,
   };
 }
@@ -968,6 +973,7 @@ export function mockStreamHandle(overrides?: Partial<StreamHandle>): StreamHandl
 export function mockStreamingAdapter(overrides?: Partial<StreamingAdapter>): StreamingAdapter {
   return {
     stop: vi.fn().mockResolvedValue(undefined),
+    liveness: () => null,
     openStream: vi.fn().mockResolvedValue(mockStreamHandle()),
     ...overrides,
   };

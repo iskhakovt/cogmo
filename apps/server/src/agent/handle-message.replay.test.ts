@@ -37,6 +37,7 @@ import type {
   ContentFrame,
   InputTransformation,
   ToolDefinition,
+  ToolResultClearing,
 } from "../llm/types.js";
 import { agentIterations, memoryRecallFailures, promptServerMismatches } from "../metrics.js";
 import type { SkillRunner } from "../skills/runner.js";
@@ -67,6 +68,7 @@ import {
 import { createWireRecorder } from "../test/wire-recorder.js";
 import { canonicalKeyOrder } from "../util/canonical-key-order.js";
 import { createAttachmentReader } from "./attachments/attachment-reader.js";
+import type { CompactionPolicy } from "./context.js";
 import type { HandleMessageDeps } from "./handle-message.js";
 import { createHandleMessage } from "./handle-message.js";
 import { runStreamingAgentLoop } from "./loop.js";
@@ -278,7 +280,7 @@ describe("handle-message — crash recovery / step replay", () => {
     //     a prefix to summarize
     // Then we cache `summarize-prefix-outcome` and assert provider.chat is never
     // called for the summarization round trip.
-    const countTokens = vi.fn().mockResolvedValue(800_000); // claude-sonnet-4-6 budget is 926_000; 800_000 > 80%
+    const countTokens = vi.fn().mockResolvedValue(800_000); // past 80% of the 450_000 compaction budget
     const chat = vi.fn().mockResolvedValue({
       content: [{ type: "text", text: "fresh summary" }],
       stopReason: "end_turn",
@@ -1466,11 +1468,15 @@ describe("handle-message — replay equality", () => {
           },
         ]),
       }),
-      runStreamingAgentLoop,
+      runStreamingAgentLoop: vi.fn(runStreamingAgentLoop),
     });
-    const messageRequests = () =>
-      recorder.exchanges.filter((e) => new URL(e.request.url).pathname === "/v1/messages");
-    return { deps, messageRequests };
+    const requestsTo = (pathname: string) =>
+      recorder.exchanges.filter((e) => new URL(e.request.url).pathname === pathname);
+    return {
+      deps,
+      messageRequests: () => requestsTo("/v1/messages"),
+      countRequests: () => requestsTo("/v1/messages/count_tokens"),
+    };
   }
 
   /** Every step the turn plans before its second model call, in plan order. */
@@ -1496,6 +1502,34 @@ describe("handle-message — replay equality", () => {
   ];
 
   /**
+   * A run that replays `stepIds` as the server returns them, each result
+   * after `asMemoized`: keys sorted at every depth, strings untouched.
+   */
+  async function replayRun(
+    epoch: { configDigest: string } | null,
+    stepIds: ReadonlyArray<string>,
+    asMemoized: (id: string, result: unknown) => unknown,
+  ): Promise<ReturnType<typeof replayDeps> & { result: unknown }> {
+    const source = replayDeps(epoch);
+    const steps = [];
+    for (const id of stepIds) {
+      const { result } = await new InngestTestEngine({
+        function: createHandleMessage(source.deps),
+        events: [event],
+      }).executeStep(id);
+      steps.push({ id, handler: () => canonicalKeyOrder(asMemoized(id, result)) });
+    }
+
+    const replayed = replayDeps(epoch);
+    const { result } = await new InngestTestEngine({
+      function: createHandleMessage(replayed.deps),
+      events: [event],
+      steps,
+    }).execute();
+    return { ...replayed, result };
+  }
+
+  /**
    * `llm-iter2`'s request body from a fresh run, after asserting a run that
    * replays `stepIds` as the server returns them sends the same bytes.
    */
@@ -1512,24 +1546,7 @@ describe("handle-message — replay equality", () => {
     const freshRequests = fresh.messageRequests();
     expect(freshRequests).toHaveLength(2);
 
-    // Each earlier step's output as the server hands it back: keys sorted at
-    // every depth, strings untouched.
-    const source = replayDeps(epoch);
-    const steps = [];
-    for (const id of stepIds) {
-      const { result } = await new InngestTestEngine({
-        function: createHandleMessage(source.deps),
-        events: [event],
-      }).executeStep(id);
-      steps.push({ id, handler: () => canonicalKeyOrder(asMemoized(id, result)) });
-    }
-
-    const replayed = replayDeps(epoch);
-    await new InngestTestEngine({
-      function: createHandleMessage(replayed.deps),
-      events: [event],
-      steps,
-    }).execute();
+    const replayed = await replayRun(epoch, stepIds, asMemoized);
     const replayedRequests = replayed.messageRequests();
 
     // Only llm-iter2 ran: nothing before it re-executed.
@@ -1564,6 +1581,57 @@ describe("handle-message — replay equality", () => {
       if (id !== "freeze-model-limits") return result;
       const { attachments: _, ...limits } = z.record(z.string(), z.unknown()).parse(result);
       return limits;
+    });
+  });
+
+  /**
+   * The clearing intent of a turn replayed up to `llm-iter2` without a count:
+   * `freeze-model-limits` memoized `compaction` (none, as an older memo) and
+   * `load-last-tokens` memoized `lastInputTokens`.
+   */
+  async function replayedWithoutCount(
+    compaction: CompactionPolicy | null,
+    lastInputTokens: number,
+  ): Promise<ToolResultClearing | undefined> {
+    const replayed = await replayRun(
+      null,
+      STEPS_BEFORE_ITER2.filter((id) => id !== "count-tokens-1"),
+      (id, result) => {
+        if (id === "load-last-tokens") return { inputTokens: lastInputTokens, outputTokens: 1_000 };
+        if (id !== "freeze-model-limits") return result;
+        const { compaction: _, ...limits } = z.record(z.string(), z.unknown()).parse(result);
+        return compaction === null ? limits : { ...limits, compaction };
+      },
+    );
+
+    expect(replayed.result).toMatchObject({ status: "processed" });
+    expect(replayed.countRequests()).toHaveLength(0);
+    expect(replayed.messageRequests()).toHaveLength(1);
+    return expectDefined(
+      vi.mocked(replayed.deps.runStreamingAgentLoop).mock.calls[0],
+      "loop call",
+    )[0].clearToolResults;
+  }
+
+  it("replays the compaction policy its memo froze, not the one this build computes", async () => {
+    // claude-sonnet-4-6's budget is 926,000: at 501,000 tokens this build
+    // counts, past both its skip cutoffs (225,000, and 463,000 uncapped).
+    const frozen: CompactionPolicy = {
+      clearToolResults: { triggerTokens: 400_000, keep: 3, clearAtLeastTokens: 50_000 },
+      summarizeAboveTokens: 700_000,
+      truncateAboveTokens: 850_000,
+      skipCountingBelowTokens: 600_000,
+    };
+    expect(await replayedWithoutCount(frozen, 500_000)).toEqual(frozen.clearToolResults);
+  });
+
+  it("replays a memo from before the compaction policy on the uncapped policy it planned with", async () => {
+    // 301,000 tokens: under the full budget's skip cutoff (463,000), so the
+    // turn planned no count, and past the ceiling's (225,000).
+    expect(await replayedWithoutCount(null, 300_000)).toEqual({
+      triggerTokens: 555_600,
+      keep: 5,
+      clearAtLeastTokens: 92_600,
     });
   });
 
