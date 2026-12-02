@@ -48,14 +48,14 @@ jobs:
               and .head_branch == $ENV.HEAD_REF and .head_repository.full_name == $ENV.HEAD_REPO)]
             | max_by(.id) // empty | "\(.id) \(.run_attempt) \(.status) \(.conclusion)"'
           # Each pass takes the newest run on the head, so a reopen's run
-          # replaces the one being waited for. It reads the newest CI runs
-          # unfiltered first: the filtered list can lag a new run by minutes.
+          # replaces the one being waited for. It reads the filtered list and
+          # the latest runs unfiltered, since the filtered list can lag a new
+          # run by minutes, and takes the highest run ID of either.
           while true; do
-            run=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?per_page=30" --jq "$newest")
-            if [ -z "$run" ]; then
-              run=$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs" \
-                -f event=pull_request -f head_sha="$head" -f branch="$HEAD_REF" -F per_page=100 --jq "$newest")
-            fi
+            filtered=$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs" \
+              -f event=pull_request -f head_sha="$head" -f branch="$HEAD_REF" -F per_page=100 --jq "$newest")
+            latest=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?per_page=30" --jq "$newest")
+            run=$(printf '%s\n%s\n' "$filtered" "$latest" | sort -n | tail -n 1)
             if [ -z "$run" ]; then
               echo "No CI run on $head yet; the one that starts reads the label itself."
               exit 0
