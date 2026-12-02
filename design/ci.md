@@ -11,7 +11,7 @@ What the GitHub Actions setup must guarantee, how GitHub evaluates the merge gat
 | R3 | **A CI run is a full evaluation of its commit.** The gate reads only the newest CI run (Gate semantics), so the CI workflow can't hold a run that tests less than the suite. | Met, by running the full suite on every event |
 | R4 | **No duplicate runs.** A CI run starts only for a push, an open or a reopen. An E2E request reruns the newest run instead of starting one. | Met: labels start no CI run; `e2e-request.yml` reruns the newest one |
 | R5 | **Doc-only PRs pass in about a minute.** | Met: `changes` path filter |
-| R6 | **E2E** runs on every push to `main`. On a PR that changes code it runs on request, without a new commit, and a requested E2E that fails blocks the merge. | Met: the `e2e` label, read live by every CI run |
+| R6 | **E2E** runs on every push to `main`. On a PR that changes code it runs on request, without a new commit, and a requested E2E that fails blocks the merge. | Met once the request's rerun starts: the `e2e` label, read live by every CI run (Target layout item 1 → Residuals) |
 | R7 | **Release only from a green `main` HEAD.** | Met: `release.yml` waits up to 5 min for every non-Codecov check on HEAD; `skip_ci_check` overrides |
 | R8 | **Deterministic and secret-free.** PR CI makes no live provider calls and needs no secret beyond optional Docker Hub pull auth, so Dependabot and fork PRs pass. | Met: record/replay fixtures ([testing.md](testing.md)) |
 | R9 | **Supply chain.** Actions pinned to SHAs, `permissions: {}` by default, workflow linting, dependency review, CodeQL, the weekly audit, the 7-day release-age soak. | Met except workflow linting: no actionlint or zizmor |
@@ -97,7 +97,7 @@ Keep the shape: one `ci.yml`, path filtering inside it, one aggregator. It is th
    - **`e2e-request.yml`** runs on `labeled`. Its job runs only for the `e2e` label, in a concurrency group keyed on the PR and the label name, so a newer `e2e` request replaces a pending one; each re-reads the head, so nothing is lost. The job:
      - does nothing if the PR's head SHA has no `pull_request` CI run yet, because that run's `changes` reads the label itself;
      - otherwise waits for the newest such run (by run ID) to finish. It never cancels it, since a cancel is asynchronous and races the rerun;
-     - then reads the head and the newest run again. It does nothing if the PR closed or lost the label, or if the head moved or a newer push cancelled the run, because the new push's run reads the label itself. If a newer run started on the same head (a reopen), it waits for that one instead;
+     - then reads the head and the newest run again. It does nothing if the PR closed or lost the label. It also does nothing if the head moved or a newer push cancelled the run, because the new push's run reads the label itself. If a newer run started on the same head (a reopen), it waits for that one instead;
      - stops if the run's newest attempt ran E2E;
      - reruns every job if the run passed. If the run failed, it reruns nothing and fails, so the failure gets investigated, not rerun away (R10). Its message says to push a fix or use "Re-run all jobs", since "Re-run failed jobs" keeps the earlier label read.
    - **Other labels,** Dependabot's included, run that workflow's skipped job and nothing in CI.

@@ -2,7 +2,7 @@ name: E2E Request
 
 # Adding the `e2e` label to a PR requests E2E on its head (design/ci.md →
 # Target layout item 1). Labels start no CI run, so this workflow reruns the
-# newest one, whose `changes` job reads the label, so the rerun includes E2E
+# newest one; its `changes` job reads the label, and the rerun includes E2E
 # when the PR changes code. Other labels skip the job.
 #
 # A request isn't a gate: until the rerun starts, the earlier green

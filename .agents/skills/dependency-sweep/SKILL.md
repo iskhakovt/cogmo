@@ -113,8 +113,9 @@ has bitten: deleting a directory left a `COPY` in the root `Dockerfile`
 pointing at nothing, and only the label-gated e2e job builds the image. After
 any change to root files, `Dockerfile`, `.dockerignore`, or a workspace
 manifest, either build the image locally or add the `e2e` label to the PR and
-watch the CI rerun it starts. The label stays until you remove it, and every
-CI run on the PR includes e2e while it does.
+watch the CI rerun it starts once the PR's run is green; a failed run gets no
+rerun. Don't merge before the rerun starts. The label stays until you remove
+it, and every CI run on the PR includes e2e while it does.
 
 On NixOS the browser-driven web tests need `nix develop` — Playwright's
 prebuilt `chrome-headless-shell` is missing 22 shared libraries otherwise.
