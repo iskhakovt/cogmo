@@ -78,58 +78,67 @@ interface Waiter<T> {
   fail(cause: unknown): void;
 }
 
+export interface SharedRead<T> {
+  read(signal: AbortSignal): Promise<Result<T, LookupFailure>>;
+  /** How many callers wait on the read in flight. */
+  waiting(): number;
+}
+
 /**
  * `load`, run once and shared: concurrent callers wait on the same read,
  * and a success is kept. A failure is dropped once it settles, so the next
  * call reads again. The read is not bound to any caller's signal, since
- * other callers wait on it. A caller whose signal aborts is answered
- * `unavailable` and removed from the read's waiters at once, so a read that
- * never settles holds no aborted caller.
+ * other callers wait on it. A caller whose signal aborts, the loader's own
+ * start included, is answered `unavailable` and leaves the waiters at once,
+ * so a read that never settles holds no aborted caller.
  */
 export function sharedUntilFailure<T>(
   load: () => Promise<Result<T, LookupFailure>>,
-): (signal: AbortSignal) => Promise<Result<T, LookupFailure>> {
+): SharedRead<T> {
   let kept: Result<T, LookupFailure> | undefined;
-  let waiters: Set<Waiter<T>> | undefined;
-  const start = (): Set<Waiter<T>> => {
-    const reading = new Set<Waiter<T>>();
-    load().then(
+  let inFlight: Set<Waiter<T>> | undefined;
+  const begin = (waiters: Set<Waiter<T>>) => {
+    Promise.try(load).then(
       (loaded) => {
         if (loaded.isOk()) kept = loaded;
-        waiters = undefined;
-        for (const waiter of reading) waiter.settle(loaded);
+        inFlight = undefined;
+        for (const waiter of waiters) waiter.settle(loaded);
       },
       (cause: unknown) => {
-        waiters = undefined;
-        for (const waiter of reading) waiter.fail(cause);
+        inFlight = undefined;
+        for (const waiter of waiters) waiter.fail(cause);
       },
     );
-    return reading;
   };
-  return (signal) => {
-    if (kept !== undefined) return Promise.resolve(kept);
-    const aborted = () => err(unavailable(`the daemon lookup: ${describeError(signal.reason)}`));
-    if (signal.aborted) return Promise.resolve(aborted());
-    waiters ??= start();
-    const reading = waiters;
-    return new Promise((resolve, reject) => {
-      const onAbort = () => {
-        reading.delete(waiter);
-        resolve(aborted());
-      };
-      const waiter: Waiter<T> = {
-        settle: (loaded) => {
-          signal.removeEventListener("abort", onAbort);
-          resolve(loaded);
-        },
-        fail: (cause) => {
-          signal.removeEventListener("abort", onAbort);
-          reject(cause);
-        },
-      };
-      reading.add(waiter);
-      signal.addEventListener("abort", onAbort, { once: true });
-    });
+  return {
+    read: (signal) => {
+      if (kept !== undefined) return Promise.resolve(kept);
+      const aborted = () => err(unavailable(`the daemon lookup: ${describeError(signal.reason)}`));
+      if (signal.aborted) return Promise.resolve(aborted());
+      return new Promise((resolve, reject) => {
+        const starts = inFlight === undefined;
+        inFlight ??= new Set();
+        const waiters = inFlight;
+        const onAbort = () => {
+          waiters.delete(waiter);
+          resolve(aborted());
+        };
+        const waiter: Waiter<T> = {
+          settle: (loaded) => {
+            signal.removeEventListener("abort", onAbort);
+            resolve(loaded);
+          },
+          fail: (cause) => {
+            signal.removeEventListener("abort", onAbort);
+            reject(cause);
+          },
+        };
+        waiters.add(waiter);
+        signal.addEventListener("abort", onAbort, { once: true });
+        if (starts) begin(waiters);
+      });
+    },
+    waiting: () => inFlight?.size ?? 0,
   };
 }
 

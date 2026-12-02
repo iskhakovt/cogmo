@@ -745,12 +745,29 @@ describe("create policy: resources", () => {
     expect(forwarded().HostConfig.NanoCpus).toBe(500_000_000);
   });
 
-  it("injects the double below a limit whose nano-CPUs no double holds", async () => {
-    // 9007200000000003 nano-CPUs; the nearest double above it is ...004.
+  it.each([
+    0,
+    -1,
+    1_000_000.0000000001,
+    9007200.000000004,
+    Number.MAX_VALUE,
+    Number.POSITIVE_INFINITY,
+    Number.NaN,
+  ])("refuses to register a task with a CPU limit of %d", async (cpus) => {
+    await expect(
+      proxy.registerTask({
+        ...SCOPE,
+        taskId: "019d0000-0000-7000-8000-0000000000c9",
+        resourceLimits: { ...SCOPE.resourceLimits, cpus },
+      }),
+    ).rejects.toThrow("resource limits");
+  });
+
+  it("injects the exact nano-CPUs of a large limit in range", async () => {
     const task = await proxy.registerTask({
       ...SCOPE,
-      taskId: "019d0000-0000-7000-8000-0000000000c9",
-      resourceLimits: { ...SCOPE.resourceLimits, cpus: 9007200.000000004 },
+      taskId: "019d0000-0000-7000-8000-0000000000ca",
+      resourceLimits: { ...SCOPE.resourceLimits, cpus: 999_999.9999999999 },
     });
     const r = await requestOverSocket(task, {
       method: "POST",
@@ -759,7 +776,8 @@ describe("create policy: resources", () => {
     });
 
     expect(r.status, r.body).toBe(201);
-    expect(forwarded().HostConfig.NanoCpus).toBe(9_007_200_000_000_002);
+    const [only] = creates();
+    expect(expectDefined(only, "create").body).toMatch(/"NanoCpus":999999999999999[,}]/);
   });
 
   it("denies NanoCpus with CpuQuota", async () => {
