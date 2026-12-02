@@ -305,7 +305,7 @@ Topology 2 — nested `dockerd` inside the task container — is deferred. Only 
 
 ### Runtime `[confirmed]`
 
-Task containers run under `runc` on a rootless Docker daemon; `SANDBOX_RUNTIME=runc` turns the sandbox on. Nothing refuses a daemon running as root yet. A planned boot check (todo.md) has the Local-Docker backend refuse a daemon whose `/info` `SecurityOptions` lacks `name=rootless`, unless `SANDBOX_ALLOW_ROOTFUL_DAEMON=true`, which the integration tier sets for CI's rootful Docker.
+The supported configuration runs task containers under `runc` on a rootless Docker daemon; `SANDBOX_RUNTIME=runc` turns the sandbox on. `sysbox` is still accepted until its removal (todo.md). Nothing refuses a daemon running as root yet. A planned boot check (todo.md) has the Local-Docker backend refuse a daemon whose `/info` `SecurityOptions` lacks `name=rootless`, unless `SANDBOX_ALLOW_ROOTFUL_DAEMON=true`, which the integration tier sets for CI's rootful Docker.
 
 The daemon's user namespace is the boundary. Root in a task container maps to the daemon's host user, so a container escape lands on that user rather than host root; a kernel exploit can still reach host root. That user owns the daemon, and through it the app container and its secrets. Every container on the daemon shares one uid mapping, so a task's uid 1000 is the app's host uid too. [Hardening](#hardening-proposed) narrows this.
 
