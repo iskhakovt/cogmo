@@ -6,12 +6,12 @@ Sandbox infrastructure. Any Cogmo feature needing isolated execution uses this m
 
 Run arbitrary commands and downstream tooling in isolated environments. Two backend families share one abstraction:
 
-- **Local-Docker** — task containers run directly against the host's Docker daemon, with a Cogmo proxy injecting policy at every container create. Userns boundary via sysbox. Suited to hosts that have Docker + sysbox installed.
+- **Local-Docker** — task containers run directly against the host's Docker daemon, with a Cogmo proxy injecting policy at every container create. Userns boundary via a rootless daemon ([Runtime](#runtime-confirmed)).
 - **Managed cloud** (Daytona) — task containers run in a third-party sandbox provider. Provider owns isolation and lifecycle; Cogmo drives via the provider's API.
 
 Both paths offer:
 
-- **Strong isolation by default** — userns on the local backend (sysbox), VM-class on managed backends.
+- **Strong isolation by default** — userns on the local backend (rootless daemon), VM-class on managed backends.
 - **One abstraction for downstream code** — the orchestrator, coding tool, and skills runner code against `SandboxClient` / `SandboxSession`, not against a specific provider.
 - **Per-consumer images** — coding-delegation runs `cogmo/devbase` (with `claude-code` baked in); skills container-tier runs `python:3.14-slim` (or a Cogmo-baked successor) by manifest. Image is per-session, not per-backend.
 
@@ -276,7 +276,7 @@ Hard transport differences (how working-tree material moves into the sandbox) li
 | `workingTreeTransport` | `bind-mount` | `git-remote` |
 | `depsCacheSharing` | `shared-volume` | `per-sandbox` |
 | `noNetworkSessions` | `true` (`NetworkMode: none`) | `false`: a Tier 1 or 2 organisation's policy overrides `networkBlockAll` |
-| Userns isolation | sysbox (default) | provider-owned |
+| Userns isolation | rootless daemon | provider-owned |
 | Cogmo cgroup parent | yes | n/a |
 | Cogmo Docker proxy | yes | n/a |
 | `ensureImagePresent` | dockerode inspect + pull | `snapshot.get` + `snapshot.create` to ensure a named snapshot is ACTIVE; `create()` then references the snapshot |
@@ -291,29 +291,51 @@ Selected at deploy time via `SANDBOX_BACKEND` env var with values `local-docker`
 
 ## Local-Docker Backend
 
-The local-Docker backend runs task containers as siblings on the host's Docker daemon, with a Cogmo-managed proxy injecting policy on every `POST /containers/create`. **Ubuntu 22.04 LTS or newer** is the supported deployment OS — sysbox ships first-class `.deb` packages for it and the kernel feature set is exercised widely there.
+The local-Docker backend runs task containers as siblings on the host's Docker daemon, with a Cogmo-managed proxy injecting policy on every `POST /containers/create`. The daemon runs rootless, on cgroup v2 with the systemd cgroup driver, which rootless Docker needs to apply resource limits.
 
 ### Topology `[confirmed]`
 
 Host daemon runs normally. Cogmo adds:
 
-1. **Container supervisor** — creates task containers directly against the host daemon with `HostConfig.Runtime = "sysbox-runc"` by default.
+1. **Container supervisor** — creates task containers directly against the host daemon with the configured `HostConfig.Runtime` ([Runtime](#runtime-confirmed)).
 2. **Docker API proxy** — per task container, Cogmo allocates a Unix socket at `${SANDBOX_PROXY_SOCKET_DIR}/<task-id>.sock` (default `/var/lib/cogmo/sockets/`, image-provisioned and chowned to the runtime user), mounted into the task container at `/var/run/docker.sock`.
-3. **Sibling-container spawn model** — when the task container (or its tooling) calls the proxy to create a child, the child is a *sibling* on the host daemon, not a truly nested container. The parent relationship lives in Docker labels, and also in Cogmo's DB once the proxy inserts child rows (Proxy Design → Authorization boundary `[proposed]`). The proxy injects `HostConfig.Runtime = "sysbox-runc"` on children by default so every container in the tree is userns-isolated.
+3. **Sibling-container spawn model** — when the task container (or its tooling) calls the proxy to create a child, the child is a *sibling* on the host daemon, not a truly nested container. The parent relationship lives in Docker labels, and also in Cogmo's DB once the proxy inserts child rows (Proxy Design → Authorization boundary `[proposed]`). The proxy sets each child's `HostConfig.Runtime` to the task's, so every container in the tree runs under the same runtime.
 
 Topology 2 — nested `dockerd` inside the task container — is deferred. Only added if a specific use case requires a private daemon (rare for personal scale).
 
-### Runtime Selection `[confirmed]`
+### Runtime `[confirmed]`
 
-**Default:** `sysbox-runc`. Selected via `SANDBOX_RUNTIME` env var with values `sysbox` (default) or `runc`. No silent fallback — if `SANDBOX_RUNTIME=sysbox` and the runtime isn't registered on the host, Cogmo refuses to start a task. Explicit configuration over magic.
+Task containers run under `runc` on a rootless Docker daemon. `SANDBOX_RUNTIME=runc` turns the sandbox on, and Cogmo refuses to start a task when the daemon doesn't register the runtime.
 
-**Per-task escape hatch:** `coding_tasks.allow_privileged_runc = true` drops back to plain `runc` for that task. Reserved for workloads that break under sysbox (direct device access, certain kernel caps). Expected usage: rare.
+The daemon's user namespace is the boundary. Root in a task container maps to the daemon's host user, so an escape from the namespaces reaches that user, never host root. That user owns the daemon, and through it the app container and its secrets. Every container on the daemon shares one uid mapping, so a task's uid 1000 is the app's host uid too. [Hardening](#hardening-proposed) narrows this.
 
-**Reason this is the default:** userns isolation is cheap insurance for Cogmo-edits-Cogmo scenarios. One-time install cost, consistent policy across every container in the tree. See [decisions.md](decisions.md) for the full comparison against pure-runc.
+Sysbox is not supported. It needs a daemon running as root, and its fixes land slowly: the Ubuntu 25.04+ AppArmor break ([nestybox/sysbox#947](https://github.com/nestybox/sysbox/issues/947)) has had a known fix since 2025-07 and missed three releases. Removing its code paths is tracked in todo.md, with `coding_tasks.allow_privileged_runc` and the Authorization boundary's `SYSBOX_` env rule and `SYS_NICE` clause.
 
 #### Dev machine
 
-No parity. Coding delegation is a prod/staging feature — local `pnpm dev` does not start the sandbox module and does not need sysbox installed. Developers working on sandbox code run it against a local VM or a dedicated Ubuntu host. Unit tests use plain Docker with no runtime injection.
+No parity. Coding delegation is a prod/staging feature — local `pnpm dev` does not start the sandbox module. Developers working on sandbox code run it against a rootless Docker daemon. Unit tests use plain Docker with no runtime injection.
+
+#### Alternatives
+
+Evaluated 2026-12-02 on the production host (no KVM, rootless Docker 29.9.3, gVisor 20260406).
+
+| Option | Verdict | Why |
+|-|-|-|
+| gVisor (`runsc`) on the rootless daemon | Blocked upstream | runsc can't create cgroups through systemd under a rootless engine (`systemd error: Permission denied`, [google/gvisor#11543](https://github.com/google/gvisor/issues/11543)). It starts only with `--ignore-cgroups`, which leaves memory and PID limits unenforced. It reaches the proxy socket only with `--host-uds=open`. Overhead measured on the systrap platform: 2–15× on file-heavy work (`git status`, a file walk), ~4× per process spawn, ~2.7× on a TypeScript typecheck, ~460 ms per sandbox start. Revisit when rootless runsc enforces cgroups. |
+| gVisor on a daemon running as root | Rejected | The standard deployment, and limits work, but a bypass of the proxy then reaches host root instead of the daemon's user. |
+| VM per task (Kata, Firecracker) | Not pursued | Needs KVM, a guest's memory per task, and a new transport for the proxy, since a host Unix socket doesn't cross into a guest. One VM per worker host ([Worker split](#worker-split-proposed)) is the cheaper shape. |
+
+#### Hardening `[proposed]`
+
+In order of cost:
+
+1. **Create fields both engines honour.** `no-new-privileges` on every container the supervisor creates and every proxied child, and capabilities dropped to what tasks use. The default seccomp profile stays, since it denies a container the new user namespace many kernel exploits start from.
+2. **A uid range per container.** Rootless Podman with `userns = "auto"` gives each container its own slice of the user's subordinate ids, so container root maps to an id that owns nothing, not to the engine's user. Bind mounts take `:idmap` so the worktree keeps its ownership. Podman's Docker-compatible API hands `HostConfig.UsernsMode` to its `--userns` parser; untested. A spike decides whether the deployment moves to Podman: Cogmo targets one engine. The fallback is a second rootless Docker daemon, owned by another host user, for tasks only.
+3. **[Worker split](#worker-split-proposed).**
+
+### Worker split `[proposed]`
+
+Core (agent loop, transport, database, secrets) runs apart from the workers that run untrusted code (coding tasks, the skills container tier, untrusted MCP servers), on another host or host user, so a worker escape reaches no secret. A worker dials in as a connector ([connectors.md → Coding on a connector](connectors.md#coding-on-a-connector-proposed)) and runs containers on its own daemon; core holds no Docker socket. A worker host can be another machine or one VM on the same machine: a VM boundary without a VM per task, since the proxy runs inside the VM with the worker. Needs its own design: what crosses the wire (credentials, the worktree, skill `ctx` calls) and how the skills pool and the MCP runner become worker jobs.
 
 ### Data Model `[confirmed]`
 
@@ -1049,7 +1071,7 @@ src/sandbox/
   mark-container-running.ts, mark-container-exited.ts, reap-container.ts, kill-and-remove-container.ts
                                — one use case per container transition
   reaper.ts                    — TTL + orphan + stale passes (Inngest cron)
-  runtime.ts                   — sysbox detection + runtime selection
+  runtime.ts                   — runtime selection + boot check
   askpass.ts
   cgroup-parent.ts
   proxy/
@@ -1086,7 +1108,7 @@ The Daytona backend in-tree alongside Local-Docker. If the provider list grows, 
 | [CpuID/dockerd-ci-proxy](https://github.com/CpuID/dockerd-ci-proxy) | Label injection on create, self-identification pattern. Archived, tiny. |
 | [Tecnativa/docker-socket-proxy](https://github.com/Tecnativa/docker-socket-proxy) | Endpoint category allowlist defaults. |
 | [wollomatic/socket-proxy](https://github.com/wollomatic/socket-proxy) | Regex-based policy config as user-facing surface. |
-| [nestybox/sysbox](https://github.com/nestybox/sysbox) | Runtime itself — installation, limitations, compatibility notes. |
+| [gVisor rootless guide](https://gvisor.dev/docs/user_guide/rootless/) | The runtime upgrade path, and what blocks it on a rootless daemon ([google/gvisor#11543](https://github.com/google/gvisor/issues/11543)). |
 
 ### Daytona Backend `[proposed]`
 
@@ -1097,6 +1119,6 @@ The Daytona backend in-tree alongside Local-Docker. If the provider list grows, 
 
 ## Open Questions
 
-- **Whether to support topology 2** for the Local-Docker backend (nested `dockerd` inside sysbox task container). Use case not yet concrete; keep as future escalation.
+- **Whether to support topology 2** for the Local-Docker backend (nested `dockerd` inside the task container). Use case not yet concrete; keep as future escalation.
 - **Whether to add a third backend** (E2B, Modal, Cloudflare Containers) before the Daytona path proves out under real workload. The abstraction is designed to absorb it; not justified by a current need.
 - **Whether to adopt Inngest sandboxes as a backend** `[research]`. The SDK's experimental `step.sandbox` runs only on Inngest Cloud, on a paid plan: only the dev server forwards it there ([`cloudsandboxes.go`](https://github.com/inngest/inngest/blob/6a6416a0463c09cae59fb57722f779b4db28b7bc/cmd/internal/cloudsandboxes/cloudsandboxes.go)), and self-hosted `inngest start` doesn't serve it. It offers sandbox operations as memoized steps and an in-sandbox `inngest-tool` CLI that calls back into function-defined tools, at the cost of a Cloud account beside the self-hosted server and a sandbox provider tied to the orchestrator vendor. Its program shims need the static `inngest-tool` binary the SDK bundles, which the cogmo image drops (`Dockerfile`); `INNGEST_SANDBOX_TOOL` can point the SDK at a copy shipped another way.
