@@ -114,7 +114,7 @@ Keep the shape: one `ci.yml`, path filtering inside it, one aggregator. It is th
 4. **Workflow linting (R9).** A `workflows` job, gated on `.github/**` changes, runs actionlint and zizmor. Checkouts zizmor flags set `persist-credentials: false`. `actions.lock` follows once `gh actions-lock` reaches 1.0.
 5. **Flake visibility (R10).** Every unit and integration JUnit report goes to Codecov Test Analytics, failed attempts included. A flagged test gets a todo entry and a root cause; nothing retries.
 6. **Container E2E in the gate (open).**
-   - `sysbox-e2e.yml` becomes Container E2E, running its suites under `runc` on a rootless daemon ([sandbox.md → Runtime](sandbox.md#runtime-confirmed)), and a reusable workflow (`workflow_call`, plus `workflow_dispatch` for manual runs, since CI takes none). CI calls it behind a `changes` output computed from today's paths plus `ci.yml`, on PRs and on `main` alike.
+   - `sysbox-e2e.yml` becomes Container E2E, running its suites under `runc` on a rootless daemon ([sandbox.md → Runtime](sandbox.md#runtime-confirmed)) with `COGMO_TEST_HOST_ADDRESS` set, without which the Claude CLI suite skips, and a reusable workflow (`workflow_call`, plus `workflow_dispatch` for manual runs, since CI takes none). CI calls it behind a `changes` output computed from today's paths plus `ci.yml`, on PRs and on `main` alike.
    - The calling job is in the aggregator's `needs:` and an allowed skip.
 7. **Dependabot.** The `labels: []` entries go.
 
