@@ -305,22 +305,22 @@ Topology 2 — nested `dockerd` inside the task container — is deferred. Only 
 
 ### Runtime `[confirmed]`
 
-Task containers run under `runc` on a rootless Docker daemon; `SANDBOX_RUNTIME=runc` turns the sandbox on.
+Task containers run under `runc` on a rootless Docker daemon; `SANDBOX_RUNTIME=runc` turns the sandbox on. At boot the Local-Docker backend refuses a daemon whose `/info` `SecurityOptions` lacks `name=rootless`, unless `SANDBOX_ALLOW_ROOTFUL_DAEMON=true`, meant for CI's rootful Docker (todo.md).
 
 The daemon's user namespace is the boundary. Root in a task container maps to the daemon's host user, so a container escape lands on that user rather than host root; a kernel exploit can still reach host root. That user owns the daemon, and through it the app container and its secrets. Every container on the daemon shares one uid mapping, so a task's uid 1000 is the app's host uid too. [Hardening](#hardening-proposed) narrows this.
 
 #### Dev machine
 
-Local `pnpm dev` leaves the sandbox off unless `SANDBOX_RUNTIME` is set. Sandbox code is developed against a rootless Docker daemon.
+Local `pnpm dev` leaves the Local-Docker sandbox off unless `SANDBOX_RUNTIME` is set. Sandbox code is developed against a rootless Docker daemon.
 
 #### Alternatives
 
-Tested 2026-12-02 on the production host (no KVM, rootless Docker 29.9.3, gVisor 20260406); the timings and flag results are from that host.
+Tested 2026-12-02 with rootless Docker 29.9.3 and gVisor 20260406; the timings and flag results are from that run.
 
 | Option | Verdict | Why |
 |-|-|-|
 | Sysbox | Dropped | Needs a daemon running as root, and upstream fixes lag: the Ubuntu 25.04+ AppArmor break ([nestybox/sysbox#947](https://github.com/nestybox/sysbox/issues/947)) has had only a host-profile workaround since 2025-07. Its code paths await removal (todo.md). |
-| gVisor (`runsc`) on the rootless daemon | Blocked upstream | runsc can't create cgroups through systemd under a rootless engine: `systemd error: Permission denied` on this host, the same systemd path [google/gvisor#11543](https://github.com/google/gvisor/issues/11543) reports failing under rootless Podman. It starts only with `--ignore-cgroups`, which leaves memory and PID limits unenforced. It reaches the proxy socket only with `--host-uds=open`. Overhead measured on the systrap platform: 2–15× on file-heavy work (`git status`, a file walk), ~4× per process spawn, ~2.7× on a TypeScript typecheck, ~460 ms per sandbox start. Revisit when rootless runsc enforces cgroups. |
+| gVisor (`runsc`) on the rootless daemon | Blocked upstream | runsc can't create cgroups through systemd under a rootless engine: `systemd error: Permission denied` in that run, the same systemd path [google/gvisor#11543](https://github.com/google/gvisor/issues/11543) reports failing under rootless Podman. It starts only with `--ignore-cgroups`, which leaves memory and PID limits unenforced. It reaches the proxy socket only with `--host-uds=open`. Overhead measured on the systrap platform: 2–15× on file-heavy work (`git status`, a file walk), ~4× per process spawn, ~2.7× on a TypeScript typecheck, ~460 ms per sandbox start. Revisit when rootless runsc enforces cgroups. |
 | gVisor on a daemon running as root | Rejected | Limits work, but a proxy bypass reaches host root instead of the daemon's user. |
 | VM per task (Kata, Firecracker) | Not pursued | Needs KVM, a guest's memory per task, and a new transport for the proxy, since a host Unix socket doesn't cross into a guest. One VM per worker host ([Worker split](#worker-split-proposed)) is the cheaper shape. |
 
@@ -329,12 +329,14 @@ Tested 2026-12-02 on the production host (no KVM, rootless Docker 29.9.3, gVisor
 In order of cost:
 
 1. **Create fields Docker and Podman both honour.** `no-new-privileges` on every container the supervisor creates and every proxied child, and capabilities dropped to what tasks use. The default seccomp profile stays, since it denies a container the new user namespace many kernel exploits start from.
-2. **A uid range per container.** Rootless Podman with `userns = "auto"` gives each container its own slice of the user's subordinate ids, so container root maps to an id that owns nothing, not to the engine's user. Bind mounts take `:idmap` so the worktree keeps its ownership. A spike decides whether the deployment moves to Podman: Cogmo targets one engine. The fallback is a second rootless Docker daemon, owned by another host user, for tasks only.
+2. **A uid range per container.** Rootless Podman with `userns = "auto"` gives each container its own slice of the user's subordinate ids, so container root maps to an id that owns nothing, not to the engine's user. Bind mounts would take `:idmap` to keep the worktree's ownership. A spike decides whether Podman becomes the supported engine: Cogmo targets one. The fallback is a second rootless Docker daemon, owned by another host user, for tasks only.
 3. **[Worker split](#worker-split-proposed).**
 
 ### Worker split `[proposed]`
 
-Core (agent loop, transport, database, secrets) runs apart from the workers that run untrusted code (coding tasks, the skills container tier, untrusted MCP servers), on another host or host user, so a worker escape reaches the worker's own credentials, not core's. A worker dials in as a connector ([connectors.md → Coding on a connector](connectors.md#coding-on-a-connector-proposed)) and runs containers on its own daemon; core holds no Docker socket. A worker host can be another machine or one VM on the same machine: a VM boundary without a VM per task, since the proxy runs inside the VM with the worker. Across hosts it replaces [Deployment Topology](#deployment-topology-proposed)'s split-hosts transport: the whole local backend (supervisor, proxy, daemon) moves to the worker. Needs its own design: what crosses the wire (credentials, the worktree, skill `ctx` calls) and how the skills pool and the MCP runner become worker jobs.
+Core (agent loop, transport, database, secrets) runs apart from the workers that run untrusted code (coding tasks, the skills container tier, untrusted MCP servers), on another host or host user, so a worker escape reaches the worker's own credentials, not core's.
+
+A worker dials in as a connector ([connectors.md → Coding on a connector](connectors.md#coding-on-a-connector-proposed)) and runs containers on its own daemon; core holds no Docker socket. A worker host can be another machine or one VM on the same machine: a VM boundary without a VM per task, since the proxy runs inside the VM with the worker. Across hosts it replaces [Deployment Topology](#deployment-topology-proposed)'s split-hosts transport: the whole local backend (supervisor, proxy, daemon) moves to the worker. Needs its own design: what crosses the wire (credentials, the worktree, skill `ctx` calls) and how the skills pool and the MCP runner become worker jobs.
 
 ### Data Model `[confirmed]`
 

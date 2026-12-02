@@ -61,7 +61,7 @@ Skills execute in one of two sandboxes, chosen by skill metadata. No middle grou
 
 ### Alternatives for the container tier
 
-The container tier runs on the sandbox's runtime, `runc` on a rootless daemon ([sandbox.md → Runtime](sandbox.md#runtime-confirmed)), so one runtime serves coding and skills. A microVM (Firecracker) is deferred: its separate kernel answers a skill that escapes the namespaces container-tier isolation rests on ([Cross-skill leakage](#cross-skill-leakage-in-a-shared-worker)), and it costs 128 MB of guest RAM per instance and a new toolchain (firecracker-containerd, rootfs images, virtio-fs, TAP networking). It is revisited if the trust boundary widens (a public skill library, third-party skills triggered remotely).
+On Local-Docker the container tier runs on the sandbox's runtime, `runc` on a rootless daemon ([sandbox.md → Runtime](sandbox.md#runtime-confirmed)), so one runtime serves coding and skills. A microVM (Firecracker) is deferred: its separate kernel answers a skill that escapes the namespaces container-tier isolation rests on ([Cross-skill leakage](#cross-skill-leakage-in-a-shared-worker)), and it costs 128 MB of guest RAM per instance and a new toolchain (firecracker-containerd, rootfs images, virtio-fs, TAP networking). It is revisited if the trust boundary widens (a public skill library, third-party skills triggered remotely).
 
 ### Resource budgets `[proposed]`
 
@@ -2021,7 +2021,7 @@ What the shared surfaces mean for the risk rules is in [Risk tiers without a hum
 
 - **microVM per task** — a separate kernel, at the highest overhead ([Alternatives for the container tier](#alternatives-for-the-container-tier)).
 - **Worker-per-skill-identity** — pool keyed by `(tier, skill_name)`. Skill X and Y never share a worker.
-- **Recycle every task** — a fresh container per invocation: 1–2 s, and the warm pool's benefit is gone.
+- **Recycle every task** — a fresh container per invocation: 1–2 s on Local-Docker, and the warm pool's benefit is gone.
 
 ### Secret exposure and egress control `[proposed]`
 
@@ -2842,7 +2842,7 @@ Where a section specifies a choice, the row links it; a rationale appears only w
 |-|-|-|
 | Language | Python only | Models write it better for script-shaped tasks, and the libraries a skill reaches for are Python-first ([Language](#language-python-confirmed)) |
 | Runtime tiers | WASM (Pyodide) + container | A middle tier would need its own dispatcher and state model ([Execution](#execution-two-tiers-confirmed)) |
-| Container runtime | The sandbox's: `runc` on a rootless daemon | One runtime for coding and skills; sysbox needs a daemon running as root ([sandbox.md → Runtime](sandbox.md#runtime-confirmed)) |
+| Container runtime | On Local-Docker, the sandbox's: `runc` on a rootless daemon | One runtime for coding and skills; sysbox needs a daemon running as root ([sandbox.md → Runtime](sandbox.md#runtime-confirmed)) |
 | microVM (Firecracker) | Deferred | Namespaces carry container-tier isolation at personal scale; a separate kernel waits until the trust boundary widens ([Alternatives for the container tier](#alternatives-for-the-container-tier)) |
 | Warm pool | Reusable workers, the pool built on the first container-tier invocation | A 1–2 s start on every invocation is user-visible; with `min = 0` by default only the first invocation after an idle period pays it ([Warm pool](#warm-pool-confirmed)) |
 | Storage | A git-backed library in a user-owned local bare repo, mirrored to a required remote | Diffs, rollback and audit; the local repo is authoritative for `register`, the remote is the off-host copy ([Repo location](#repo-location)) |
