@@ -996,6 +996,20 @@ describe("streams and relays", () => {
     client.socket.destroy();
   });
 
+  it("ends and releases a client's connection when the daemon cuts a relayed stream short", async () => {
+    h.daemon.setResponder((req, res, raw) => {
+      if (!req.url.startsWith("/distribution/")) return API(req, res, raw);
+      res.writeHead(200, { "content-type": "application/json", "content-length": "1000" });
+      res.write('{"Descriptor":', () => res.destroy());
+    });
+    const client = await halfOpenClient();
+
+    client.socket.write("GET /distribution/alpine/json HTTP/1.1\r\nHost: docker\r\n\r\n");
+
+    await resolvesWithin(client.ended, SETTLE_MS, "the proxy to end the connection");
+    await expectReleasedAfter(client, /^HTTP\/1\.1 200 OK\r\n[\s\S]*\r\n\r\n\{"Descriptor":$/);
+  });
+
   it("answers a container list the daemon resets mid-reply once, with a 502", async () => {
     await h.daemon.close();
     // A paused socket reads nothing, so closing it with the request unread
@@ -1018,7 +1032,7 @@ describe("streams and relays", () => {
 
       expect(client.received().match(/HTTP\/1\.1 \d{3} /g)).toEqual(["HTTP/1.1 502 "]);
       expect(client.received()).toMatch(rawAnswer(502));
-      expect(client.received()).toContain("Cogmo proxy upstream error");
+      expect(client.received()).toContain("Cogmo proxy: the daemon's reply ended early");
       expect(log.warn.mock.calls.filter(([, msg]) => msg === "upstream error")).toHaveLength(1);
       expect(log.error).not.toHaveBeenCalled();
       client.socket.destroy();
