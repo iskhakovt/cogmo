@@ -46,6 +46,7 @@ jobs:
           # Each pass takes the newest run on the head, so a reopen's run
           # replaces the one being waited for.
           while true; do
+            # shellcheck disable=SC2016 # `$ENV` is jq's, not the shell's.
             run=$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs" \
               -f event=pull_request -f head_sha="$head" -f branch="$head_ref" -F per_page=100 \
               --jq '[.workflow_runs[] | select(.head_repository.full_name == $ENV.HEAD_REPO)]
