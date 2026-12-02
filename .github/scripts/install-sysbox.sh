@@ -4,13 +4,9 @@
 # bumping sysbox is "edit version + recompute SHA"; runtime registration
 # is the postcondition that gates the rest of the sysbox-e2e workflow.
 #
-# v0.7.1 is genuine upstream Nestybox — `nestybox/sysbox` carries the
-# `v0.7.1` git tag and GitHub Release (2026-07-31; containerd 2.x support
-# on kernel 6.8+, sysbox-fs deadlock and nil-deref fixes, grpc HTTP/2
-# flood-protection bump). The `.deb` itself is served from
-# `downloads.nestybox.com/sysbox/releases/v0.7.1/`, which redirects to
-# Nestybox's own GCS bucket (`storage.googleapis.com/sysbox-releases/`);
-# GitHub Releases carry the notes, not the amd64 package.
+# v0.7.2 is upstream Nestybox's release (2026-11-23). Its amd64 `.deb` is an
+# asset of the `nestybox/sysbox` GitHub Release, and SYSBOX_SHA256 is the
+# checksum its release notes publish.
 #
 # The `sysbox-ce` postinst stops Docker, registers `sysbox-runc`, then
 # restarts Docker. On busy runners, `sysbox-mgr` (a `Wants=` dep of
@@ -24,9 +20,9 @@
 
 set -euo pipefail
 
-readonly SYSBOX_VERSION="0.7.1"
-readonly SYSBOX_URL="https://downloads.nestybox.com/sysbox/releases/v${SYSBOX_VERSION}/sysbox-ce_${SYSBOX_VERSION}-0.linux_amd64.deb"
-readonly SYSBOX_SHA256="9d6d5484f980d0a17f86c492c1262015c2afb66280bdb97215b79fde6a0261c5"
+readonly SYSBOX_VERSION="0.7.2"
+readonly SYSBOX_URL="https://github.com/nestybox/sysbox/releases/download/v${SYSBOX_VERSION}/sysbox-ce_${SYSBOX_VERSION}.linux_amd64.deb"
+readonly SYSBOX_SHA256="50cde0e1124c2f028792ca66ab6b3949730ec38768dca1ef93d669802275ddd9"
 
 echo "::group::Download + install sysbox-ce ${SYSBOX_VERSION}"
 curl -fsSL "${SYSBOX_URL}" -o /tmp/sysbox.deb
