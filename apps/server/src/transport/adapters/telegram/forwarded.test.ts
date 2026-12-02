@@ -1,5 +1,5 @@
 import { Api, Composer, Context } from "grammy";
-import type { MessageOrigin, UserFromGetMe } from "grammy/types";
+import type { BotFullInfo, MessageOrigin } from "grammy/types";
 import { describe, expect, it, vi } from "vitest";
 import { commandComposer, inboundTextBlock, othersOrigin } from "./forwarded.js";
 
@@ -7,18 +7,21 @@ const DATE = 1700000000;
 const SENT_AT = "2023-11-14T22:13:20.000Z";
 
 describe("commandComposer", () => {
-  const me: UserFromGetMe = {
+  const me: BotFullInfo = {
     id: 1,
     is_bot: true,
     first_name: "Cogmo",
     username: "cogmo_bot",
     can_join_groups: false,
     can_read_all_group_messages: false,
+    supports_guest_queries: false,
     supports_inline_queries: false,
+    needs_inline_query_location: false,
     can_connect_to_business: false,
     has_main_web_app: false,
     has_topics_enabled: false,
     allows_users_to_create_topics: false,
+    has_topic_sidebar: false,
     can_manage_bots: false,
     supports_join_request_queries: false,
   };
