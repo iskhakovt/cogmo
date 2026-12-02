@@ -11,7 +11,7 @@ Run arbitrary commands and downstream tooling in isolated environments. Two back
 
 Both paths offer:
 
-- **Strong isolation by default** — userns on the local backend (rootless daemon), VM-class on managed backends.
+- **Strong isolation in the supported configuration** — userns on the local backend (a rootless daemon, not yet enforced at boot: [Runtime](#runtime-confirmed)), VM-class on managed backends.
 - **One abstraction for downstream code** — the orchestrator, coding tool, and skills runner code against `SandboxClient` / `SandboxSession`, not against a specific provider.
 - **Per-consumer images** — coding-delegation runs `cogmo/devbase` (with `claude-code` baked in); skills container-tier runs `python:3.14-slim` (or a Cogmo-baked successor) by manifest. Image is per-session, not per-backend.
 
@@ -291,7 +291,7 @@ Selected at deploy time via `SANDBOX_BACKEND` env var with values `local-docker`
 
 ## Local-Docker Backend
 
-The local-Docker backend runs task containers as siblings on the host's Docker daemon, with a Cogmo-managed proxy injecting policy on every `POST /containers/create`. The daemon runs rootless, on cgroup v2 with the systemd cgroup driver, which rootless Docker needs to apply resource limits.
+The local-Docker backend runs task containers as siblings on the host's Docker daemon, with a Cogmo-managed proxy injecting policy on every `POST /containers/create`. The supported daemon runs rootless, on cgroup v2 with the systemd cgroup driver, which rootless Docker needs to apply resource limits.
 
 ### Topology `[confirmed]`
 
