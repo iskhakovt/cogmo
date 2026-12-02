@@ -108,7 +108,7 @@ export function redis(network: StartedNetwork) {
     .withStartupTimeout(30_000);
 }
 
-const INNGEST_IMAGE = "mirror.gcr.io/inngest/inngest:v1.52.0";
+const INNGEST_IMAGE = "mirror.gcr.io/inngest/inngest:v1.53.0";
 
 /** `appUrl` pointing at the host must come from `exposeHostPort()` — there is no
  * `host.docker.internal` mapping on these containers. */
@@ -152,7 +152,7 @@ export function inngestKeyed(opts: { eventKey: string; signingKey: string }) {
  * Gitea's own registry, off the Docker Hub rate-limit budget.
  */
 export function gitea() {
-  return new GenericContainer("docker.gitea.com/gitea:28.3.0")
+  return new GenericContainer("docker.gitea.com/gitea:28.4.0")
     .withExposedPorts(3000)
     .withEnvironment({ GITEA__security__INSTALL_LOCK: "true" })
     .withWaitStrategy(Wait.forHttp("/api/v1/version", 3000))
@@ -177,7 +177,7 @@ export const S3_TEST_SECRET_KEY = "cogmo-test-s3-secret";
 /** S3-compatible object store. Serves `/data`, the image's default volume. */
 export function rustfs(network: StartedNetwork) {
   return new GenericContainer(
-    "mirror.gcr.io/rustfs/rustfs:1.0.5@sha256:b81d16a90ee25bd9511280127ca1471788c6e874cf0f0da759645f46b2dc1d74",
+    "mirror.gcr.io/rustfs/rustfs:1.0.6@sha256:ee717072290bec9b11abfc0365f8310b00df1cd9b3639943edae47bdef05044a",
   )
     .withNetwork(network)
     .withNetworkAliases("rustfs")
