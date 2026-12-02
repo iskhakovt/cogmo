@@ -55,6 +55,14 @@ budget = contextWindow - maxOutputTokens - safetyBuffer
 
 `safetyBuffer` accounts for estimation errors and provider overhead (Anthropic adds internal system tokens). ~10K tokens — Claude Code uses ~13K.
 
+### Compaction ceiling `[confirmed]`
+
+Clearing, summarization and the skip-counting fast path take their fractions of the **compaction budget**, `min(budget, 450K)`. Truncation and the counts' `countUpTo` keep the budget. On a 1M-token window with a 128K output cap the budget is about 862K, so clearing's trigger is 270K tokens and summarization's is 360K, where 60% and 80% of the budget would be 517K and 690K. A budget under 450K, which covers every window up to 400K, is unaffected.
+
+Quality falls as a prompt grows ([Problem](#problem)), and every request resends the whole prompt: on Opus 5.5 a 690K prompt costs about $0.14 read from the cache and $5.50 rewritten after an hour's gap, twice what 360K costs. Claude Code's default compacts current native 1M-window models near 367K, a window Anthropic tunes per model for cost and performance. Hindsight and core memory make the earlier summary safer here than there ([Our Advantages](#our-advantages)). Truncation guards the window's hard limit, not quality, so the ceiling leaves it at 95% of the budget. The 450K is tunable from the compaction logs ([Observability](#observability)). `freeze-model-limits` memoizes the token thresholds the ceiling and the fractions give (`compactionPolicy`), so a change to either reaches only turns that run that step after it ([crash-recovery.md](crash-recovery.md#handle-message-durability-map-confirmed) → Turn inputs are frozen).
+
+A retained tail that alone passes the summarization trigger summarizes again on each turn that moves a message out of the tail, rewriting the cache each time, until the large message leaves the tail. That holds at any budget; on a 1M window the ceiling makes it reachable past 360K rather than 690K. A guard is tracked in `todo.md`.
+
 ## Persistence Model
 
 Compaction never rewrites the database, which retains the full, unmodified conversation history. Strategy 1 is an edit intent on the request, Strategy 3 cuts the view in memory, and only Strategy 2's summary is stored ([Durable summaries](#durable-summaries-confirmed)).
@@ -99,7 +107,7 @@ The table is **append-only**. Re-compaction inserts a new row summarizing the pr
 
 It picks the same split the budget-triggered path would (`DEFAULT_KEEP_TURNS`), renders that prefix through the one renderer and sends it with the summarization fork's Strategy 1 intent, triggered at the fork's budget, so a prefix that fits is summarized from the full tool results ([Strategy 2](#strategy-2-summarize-trigger-80) → Cleared results in the fork). Outside a turn there is no frozen tool table, so it sends no tools and strips every thinking block from its request ([prompt-caching.md](prompt-caching.md#sources-and-fixes) → source (h)). A prefix whose messages alone pass the summarization model's window, or whose bytes pass the request cap, fails as `compaction_failed`. `[proposed]` Its attachments: [Strategy 2](#strategy-2-summarize-trigger-80) → Images.
 
-Because there is no budget gate, the manual path carries a floor the automatic one does not need: below `MIN_MESSAGES_TO_COMPACT` **real messages** outside the retain window it returns `too_short` rather than paying for a call. Reaching 80% of the window on that few messages means they are individually enormous and worth summarizing; asking by hand on a short conversation is not. The floor counts messages rather than compaction-view entries, so a re-compaction can't clear it on the strength of the previous summary occupying a slot.
+Because there is no budget gate, the manual path carries a floor the automatic one does not need: below `MIN_MESSAGES_TO_COMPACT` **real messages** outside the retain window it returns `too_short` rather than paying for a call. Reaching the summarization trigger on that few messages means they are individually enormous and worth summarizing; asking by hand on a short conversation is not. The floor counts messages rather than compaction-view entries, so a re-compaction can't clear it on the strength of the previous summary occupying a slot.
 
 Outcomes: `too_short` (nothing outside the retain window, or too little to be worth a call), `nothing_new`, `empty_summary` (the model returned no text — nothing is stored), `truncated`, or the message counts. `nothing_new` also covers an already-compacted conversation, where the only thing outside the window is the stored summary — reporting that as `too_short` would tell someone their 500-message conversation is short. `truncated` is a dead end rather than a retry: the response hit its output cap, re-running feeds the same prefix into the same cap, and the input cap tracked in `todo.md` is what would let that span be compacted at all. `nothing_new` covers both ways a concurrent turn can win the race: taking the same cutoff, where the conflict arm keeps its text, or a wider one, where this row is written but coverage-ordered reads will never return it. The driver re-reads after the write, in a **separate** transaction — under REPEATABLE READ a snapshot is taken at a transaction's first statement, so a read sharing the insert's transaction would be blind to anything committed after it.
 
@@ -111,7 +119,7 @@ A `/compact` racing an in-flight turn is safe by construction: the turn froze it
 
 ## Strategy Pipeline
 
-Three strategies, applied in order from gentlest to most aggressive. Each has a trigger threshold expressed as a fraction of the budget.
+Three strategies, applied in order from gentlest to most aggressive. Each has a trigger threshold expressed as a fraction of the [compaction budget](#compaction-ceiling-confirmed), truncation's of the budget.
 
 ### Strategy 0: Same-Tool Supersession `[trigger: count-based]`
 
@@ -121,7 +129,7 @@ Retired, and kept as the open append-only alternative. It compacts the middle re
 
 Each time a cluster crosses its trigger, Strategy 0 rewrites a `tool_result` that later thinking blocks are bound to: a 400 where preserved thinking is enforced. It has no server-side form, and its only append-only form rewrites the span before an epoch's opening row, where a summary is about to replace those clusters anyway. Its benefit is an unmeasured argument that same-tool results dilute attention on the user's request, and Strategy 1 and Class D's volume-cluster trigger ([agent-resilience.md](agent-resilience.md#volume-cluster-trigger-confirmed)) bound the volume. Decision: retire it from turns and from `/compact`. Alternative left open: the append-only form.
 
-The volume consequence is largest on 1M-window models. There Strategy 1 fires only past ~500k tokens, so a run of repeated reads stays verbatim far longer than Strategy 0 would have left it. If that shows up as lost quality, the lever is a lower Strategy 1 trigger (the server default is 100k tokens), not reviving Strategy 0.
+The volume consequence is largest on 1M-window models. There Strategy 1 fires only past 270k tokens ([Compaction ceiling](#compaction-ceiling-confirmed)), so a run of repeated reads stays verbatim far longer than Strategy 0 would have left it. If that shows up as lost quality, the lever is a lower Strategy 1 trigger (the server default is 100k tokens), not reviving Strategy 0.
 
 ### Strategy 1: Clear Tool Results `[trigger: 60%]`
 
@@ -137,11 +145,11 @@ Replace old `tool_result` content with a placeholder. The OpenAI-compatible adap
 
 **Where it runs** `[confirmed]`. As a request-level edit intent on `ChatParams`, which leaves the transcript alone; each adapter maps the intent, as with the cache intent.
 
-`toolResultClearing(budget)` (`src/agent/context.ts`) builds the turn's intent, and the requests of a chat or stage turn carry it: the counts, each loop iteration and its in-step replay, and the degraded-reply synthesis. It derives from the frozen model limits, so every invocation sends the same intent. The summarization fork, `/compact`'s included, carries its own, triggered at the fork's budget ([Strategy 2](#strategy-2-summarize-trigger-80) → Cleared results in the fork). A fork is its own request: the trigger is evaluated on the fork's prompt, and `keep` keeps the last five results the fork sends, so a fork reads its history cleared by its own evaluation of the rule, not exactly as the turn's requests read it.
+The turn's intent is its compaction policy's `clearToolResults` (`compactionPolicy` in `src/agent/context.ts`), and the requests of a chat or stage turn carry it: the counts, each loop iteration and its in-step replay, and the degraded-reply synthesis. `freeze-model-limits` memoizes it with the model limits, so every invocation sends the same intent. The summarization fork, `/compact`'s included, carries its own, triggered at the fork's budget ([Strategy 2](#strategy-2-summarize-trigger-80) → Cleared results in the fork). A fork is its own request: the trigger is evaluated on the fork's prompt, and `keep` keeps the last five results the fork sends, so a fork reads its history cleared by its own evaluation of the rule, not exactly as the turn's requests read it.
 
-- **Anthropic.** The adapter sends server-side `clear_tool_uses_20250919` (beta `context-management-2025-06-27`) on every request to Anthropic's API that carries the intent, which keeps the beta set constant. Its trigger is this threshold in input tokens, `keep` is 5 tool uses, and `clear_at_least` is a tenth of the budget: a clearing writes the cache again from the first result it clears, so it has to buy at least half the room between the clearing and summarization thresholds (the docs' example asks a sixth of its trigger, the same ratio). The client keeps sending the full history, and the preserved-thinking check compares what was sent, so thinking stays valid. Clearing also runs between a turn's iterations.
+- **Anthropic.** The adapter sends server-side `clear_tool_uses_20250919` (beta `context-management-2025-06-27`) on every request to Anthropic's API that carries the intent, which keeps the beta set constant. Its trigger is this threshold in input tokens, `keep` is 5 tool uses, and `clear_at_least` is a tenth of the [compaction budget](#compaction-ceiling-confirmed): a clearing writes the cache again from the first result it clears, so it has to buy at least half the room between the clearing and summarization thresholds (the docs' example asks a sixth of its trigger, the same ratio). The client keeps sending the full history, and the preserved-thinking check compares what was sent, so thinking stays valid. Clearing also runs between a turn's iterations.
 - **Token counting.** `countTokens` applies the same intent on every adapter and returns the count after clearing, which is what compaction compares with its thresholds and logs. The Anthropic endpoint clears as a message does; the adapters that clear on the wire count the body they send.
-- **OpenAI-compatible, and Anthropic-compatible third-party endpoints.** The adapter applies the same rule to the wire body, `[Cleared — call tool again if needed]` in place of each cleared result: past the trigger, by a local cl100k estimate, every result but the last five, provided they hold at least `clear_at_least` tokens (`src/llm/tool-result-clearing.ts`). The caller's messages stay as they are. OpenAI-compatible routes replay no reasoning, so the moving cleared set costs cache only. A third-party Anthropic endpoint gets no request controls ([prompt-caching.md](prompt-caching.md#server-side-controls-confirmed)), and its cleared set moves within a turn too: each iteration re-evaluates the rule, so a new result clears the sixth-newest, and on such a route that enforces preserved thinking the moved set is a history edit mid-turn. The decision encodes on the request's own thread, lazily: once the request's JSON bytes plus its attachments' estimates (each image at the estimate above, each document at 85) pass the trigger, it reads the prompt a slice (8,192 characters) at a time until the sum passes the trigger, then the results it would clear until they pass `clear_at_least`. It remembers each slice's count, so a result both passes read is encoded once, and the counts of the first 4,096 pieces of long runs, so a repeated rule, indent or run of one character is encoded once. It encodes at most about 70% of the budget plus a slice a pass, and its time depends on how the text breaks into pieces. At a 926k-token budget, on 16 MB in one message, it takes 0.5 s on English prose or base64, 1.2 s on CJK with punctuation, 1.3 s on CJK without, and 2.2 s on lines of random ACGT. The OpenAI-compatible count reads on from the decision's memory and stops once past the budget (`countUpTo`): 0.8 s, 2.0 s, 2.2 s and 3.8 s on the same texts. A long run the pre-tokenizer keeps whole (letters with the character before them, punctuation or whitespace) is encoded 64 UTF-8 bytes at a time, since byte-pair merging is quadratic in a piece. A seam costs a token where tokens merge across it: at most 0.3% on prose in English, German, Finnish, Chinese and Japanese, on code and on a test log, and 5–12% on text made mostly of long rules or indents. Longer pieces cut the drift but cost more a byte: one 128-byte piece of random letters takes 0.7 ms, two of 64 bytes 0.4 ms.
+- **OpenAI-compatible, and Anthropic-compatible third-party endpoints.** The adapter applies the same rule to the wire body, `[Cleared — call tool again if needed]` in place of each cleared result: past the trigger, by a local cl100k estimate, every result but the last five, provided they hold at least `clear_at_least` tokens (`src/llm/tool-result-clearing.ts`). The caller's messages stay as they are. OpenAI-compatible routes replay no reasoning, so the moving cleared set costs cache only. A third-party Anthropic endpoint gets no request controls ([prompt-caching.md](prompt-caching.md#server-side-controls-confirmed)), and its cleared set moves within a turn too: each iteration re-evaluates the rule, so a new result clears the sixth-newest, and on such a route that enforces preserved thinking the moved set is a history edit mid-turn. The decision encodes on the request's own thread, lazily: once the request's JSON bytes plus its attachments' estimates (each image at the estimate above, each document at 85) pass the trigger, it reads the prompt a slice (8,192 characters) at a time until the sum passes the trigger, then the results it would clear until they pass `clear_at_least`. It remembers each slice's count, so a result both passes read is encoded once, and the counts of the first 4,096 pieces of long runs, so a repeated rule, indent or run of one character is encoded once. It encodes at most about 70% of the compaction budget plus a slice a pass, and its time depends on how the text breaks into pieces. At a 555k trigger, about twice the most the ceiling allows, on 16 MB in one message, it takes 0.5 s on English prose or base64, 1.2 s on CJK with punctuation, 1.3 s on CJK without, and 2.2 s on lines of random ACGT. The OpenAI-compatible count reads on from the decision's memory and stops once past a 926k-token budget (`countUpTo`): 0.8 s, 2.0 s, 2.2 s and 3.8 s on the same texts. A long run the pre-tokenizer keeps whole (letters with the character before them, punctuation or whitespace) is encoded 64 UTF-8 bytes at a time, since byte-pair merging is quadratic in a piece. A seam costs a token where tokens merge across it: at most 0.3% on prose in English, German, Finnish, Chinese and Japanese, on code and on a test log, and 5–12% on text made mostly of long rules or indents. Longer pieces cut the drift but cost more a byte: one 128-byte piece of random letters takes 0.7 ms, two of 64 bytes 0.4 ms.
 
 ### Strategy 2: Summarize `[trigger: 80%]`
 
@@ -168,7 +176,7 @@ The summarization call receives the system prompt (or at minimum the core memory
 
 **Cost:** One LLM call per compaction (~$0.50 at Sonnet pricing for 150K tokens, ~$0.10 at Haiku pricing).
 
-**KV cache impact:** Compaction invalidates the conversation portion of the cache — equivalent to ~21 follow-up turns at cached rates. This is why the trigger is high (80%): compact infrequently but significantly.
+**KV cache impact:** Compaction invalidates the conversation portion of the cache — equivalent to ~21 follow-up turns at cached rates. This is why the trigger is high (80% of the [compaction budget](#compaction-ceiling-confirmed)): compact infrequently but significantly.
 
 **Iterative compaction:** On subsequent compactions, the conversation starts with the previous summary message + newer turns. The summarization re-summarizes everything (previous summary + accumulated turns) into a fresh summary. Quality degrades compoundingly — Factory.ai data shows multi-session retention drops to ~37% after multiple compactions. Mitigation: the summarization prompt explicitly instructs verbatim preservation of key details, and Hindsight provides a recovery path for facts that drift out of the summary over time.
 
@@ -213,8 +221,9 @@ Anthropic requires every `tool_result` block (on a user message) to have a match
 ```
 cutoff = attachmentCutoff(epoch, refSizes, limits)           # [proposed] before counting: fits attachments to their budget
 messages = render(rows, cutoff)                              # [proposed] attachments up to the cutoff as placeholders
-edit = clearToolResults(trigger = budget * 0.60, keep = 5,  # Strategy 1: an intent every request carries
-                        clearAtLeast = budget * 0.10)
+B = min(budget, 450_000)                                     # the compaction budget
+edit = clearToolResults(trigger = B * 0.60, keep = 5,       # Strategy 1: an intent every request carries
+                        clearAtLeast = B * 0.10)
 C = MAX_VIEW_BYTES                                           # the smallest route cap, less the wire's overhead
 T = C * 0.80
 cuts(m) = [m, truncate(m), ...]                              # each lighter than all before it, until a cut changes nothing
@@ -224,7 +233,7 @@ count(m) = oversized(m) ? none : countTokens(system, m, tools, edit)   # after c
 
 tokens = count(messages)
 
-if tokens is none or tokens > budget * 0.80:
+if tokens is none or tokens > B * 0.80:
   messages = summarize(messages, keep=6)
   tokens = count(messages)
 
@@ -238,13 +247,13 @@ if bytes(messages) > C: warn                                 # no cut fits it
 
 `[proposed]` The attachment cutoff comes first, so no count sends a view over the request cap ([prompt-caching.md](prompt-caching.md#sources-and-fixes) → source (d)). Every request carries Strategy 1's intent, the count included, and the adapter clears ([Where it runs](#strategy-1-clear-tool-results-trigger-60)). Strategy 0 is retired ([Retirement](#retirement-confirmed)).
 
-**Skip-counting fast path.** `compactMessages` accepts a `skipBudgetStrategies` flag. When the caller has already decided via `shouldSkipCounting` that the turn is comfortably under the context budget, it passes `true`, and `compactMessages` returns the view unchanged without the `provider.countTokens` round-trip, unless the view passes the [size trigger](#strategy-2-summarize-trigger-80). Otherwise it counts once, and again after a summary or a truncation; a view the size trigger compacts isn't counted. Each count asks for tokens up to the budget (`countUpTo`), past which compaction tells none apart, and the OpenAI-compatible count stops there.
+**Skip-counting fast path.** `compactMessages` accepts a `skipBudgetStrategies` flag. When the caller has already decided via `shouldSkipCounting` that the turn is comfortably under the compaction budget, it passes `true`, and `compactMessages` returns the view unchanged without the `provider.countTokens` round-trip, unless the view passes the [size trigger](#strategy-2-summarize-trigger-80). Otherwise it counts once, and again after a summary or a truncation; a view the size trigger compacts isn't counted. Each count asks for tokens up to the budget (`countUpTo`), past which compaction tells none apart, and the OpenAI-compatible count stops there.
 
 ## Fast Path: Usage Tracking
 
 Calling `countTokens` every turn adds latency. Optimization: persist both `inputTokens` and `outputTokens` from each LLM response on the assistant message row.
 
-Before the next turn, estimate: `lastInputTokens + lastOutputTokens + newContentEstimate`. If clearly under budget (< 50%), skip `countTokens` entirely. Only long conversations pay the counting cost.
+Before the next turn, estimate: `lastInputTokens + lastOutputTokens + newContentEstimate`. If clearly under the compaction budget (< 50%), skip `countTokens` entirely. Only long conversations pay the counting cost.
 
 Both terms matter. The starting input for turn `N+1` is turn `N`'s input **plus** turn `N`'s output — the assistant's reply is persisted into history and becomes part of next turn's context. Tracking input alone underestimates by one response worth of tokens, which is enough to slip past the 50% threshold and skip counting when the conversation is actually close to the limit.
 
@@ -291,12 +300,12 @@ Tool-result clearing happens in the provider, per request; Anthropic reports eac
 
 | System | Primary Strategy | Trigger | Notes |
 |--------|-----------------|---------|-------|
-| Claude Code | Summarization (9-section prompt) | ~89% | Re-reads recently accessed files post-compaction |
+| Claude Code | Summarization (9-section prompt) | ~367K by default on current native 1M windows; the window's limit otherwise | Re-reads recently accessed files post-compaction |
 | Codex CLI | Summarization | ~90% | Retains ~20K recent tokens alongside summary |
 | Gemini CLI | Summarization (2 LLM passes) | 50% | Conservative; XML state_snapshot format |
 | Cursor | Summarization + file offloading | When full | Writes large tool outputs to files instead of context |
 | Microsoft Agent Framework | Composable pipeline | Configurable | Same layered pattern as ours |
-| Anthropic API | Server-side compaction/clearing | Configurable | `compact_20260112`, `clear_tool_uses_20250919` |
+| Anthropic API | Server-side compaction/clearing | Compaction 150K, clearing 100K by default; configurable | `compact_20260112`, `clear_tool_uses_20250919` |
 | Letta/MemGPT | Agent-directed memory tiers | ~70% | Core/recall/archival — agent manages via tool calls |
 
 Our approach matches the Microsoft Agent Framework pattern (composable pipeline, gentlest-first) with domain-specific advantages (Hindsight integration, core memory blocks).
