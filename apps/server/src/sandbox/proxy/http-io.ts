@@ -91,30 +91,46 @@ function writeRawAndDestroy(socket: Duplex, reply: Buffer): void {
  */
 const DRAIN_MS = 500;
 
-/** How long a relayed answer's connection stays open at most, flushed or not. */
-const DRAIN_LIMIT_MS = 5_000;
+/** How long a relayed answer's connection waits on a client that has stopped reading it. */
+const DRAIN_STALL_MS = 5_000;
 
 /**
  * Write a whole raw answer, end the socket, and close it once the answer is
  * flushed and the client has ended its side, `DRAIN_MS` after the flush, or
- * `DRAIN_LIMIT_MS` after the write for a client that never reads it.
+ * once the client has read none of the answer for `DRAIN_STALL_MS`.
  * Meanwhile whatever the client sends is read and dropped: a Unix socket
  * closed with bytes unread resets, which reaches a client after the answer
  * as an error (`ECONNRESET` to a reader, `EPIPE` to a writer still sending).
  */
 export function writeRawAndDrain(socket: Duplex, reply: Buffer): void {
-  const timers: NodeJS.Timeout[] = [setTimeout(() => socket.destroy(), DRAIN_LIMIT_MS)];
-  socket.once("close", () => {
-    for (const timer of timers) clearTimeout(timer);
-  });
+  if (socket.destroyed) return;
+  let pending = 0;
+  let timer: NodeJS.Timeout | undefined;
+  const watchStall = (): void => {
+    timer = setTimeout(() => {
+      if (socket.writableFinished) return;
+      if (socket.writableLength >= pending) {
+        socket.destroy();
+        return;
+      }
+      pending = socket.writableLength;
+      watchStall();
+    }, DRAIN_STALL_MS);
+  };
+  socket.once("close", () => clearTimeout(timer));
   socket.end(reply, () => {
+    clearTimeout(timer);
     if (socket.destroyed) return;
     if (socket.readableEnded) {
       socket.destroy();
       return;
     }
-    timers.push(setTimeout(() => socket.destroy(), DRAIN_MS));
+    timer = setTimeout(() => socket.destroy(), DRAIN_MS);
   });
+  if (!socket.writableFinished) {
+    pending = socket.writableLength;
+    watchStall();
+  }
   socket.once("end", () => {
     if (socket.writableFinished) socket.destroy();
   });

@@ -10,6 +10,16 @@ function unreadSocket(): Duplex {
   });
 }
 
+/** A socket whose peer reads each write once `afterMs` has passed. */
+function readingSocket(afterMs: number): Duplex {
+  return new Duplex({
+    read() {},
+    write(_chunk, _encoding, callback) {
+      setTimeout(callback, afterMs);
+    },
+  });
+}
+
 describe("writeRawAndDrain", () => {
   beforeEach(() => {
     vi.useFakeTimers();
@@ -19,7 +29,7 @@ describe("writeRawAndDrain", () => {
     vi.useRealTimers();
   });
 
-  it("closes a connection whose client never reads the answer 5 s after the write", async () => {
+  it("closes a connection whose client has read none of the answer for 5 s", async () => {
     const socket = unreadSocket();
     writeRawAndDrain(socket, Buffer.from("HTTP/1.1 404 Not Found\r\n\r\n"));
 
@@ -35,6 +45,25 @@ describe("writeRawAndDrain", () => {
 
     socket.destroy();
     await vi.advanceTimersByTimeAsync(0);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("relays an answer its client reads within 5 s, then closes 500 ms after the flush with no timer left", async () => {
+    const socket = readingSocket(4_900);
+    writeRawAndDrain(socket, Buffer.from("HTTP/1.1 404 Not Found\r\n\r\n"));
+
+    await vi.advanceTimersByTimeAsync(4_900);
+    expect(socket.writableFinished).toBe(true);
+    expect(socket.destroyed).toBe(false);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(socket.destroyed).toBe(true);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("does nothing on a connection already closed", () => {
+    const socket = unreadSocket();
+    socket.destroy();
+    writeRawAndDrain(socket, Buffer.from("HTTP/1.1 404 Not Found\r\n\r\n"));
     expect(vi.getTimerCount()).toBe(0);
   });
 });
