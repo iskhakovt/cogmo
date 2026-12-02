@@ -591,8 +591,8 @@ A create cut off by step 4 leaves either a rowless container, which the orphan p
   - `[proposed]` (slice 4) when the daemon answers an upgrade with 404, none of the client's following bytes are forwarded and both connections end;
   - `[confirmed]` an upgrade to an unowned exec or container returns 404, and an owned `/attach` or `/attach/ws` upgrade is replayed under the full id, a WebSocket handshake reaching the daemon with its `Upgrade` and `Sec-WebSocket-*` headers and the daemon's `Upgrade: websocket` and `Sec-WebSocket-Accept` reaching the client; an unowned `/attach/ws` gets 404 before any forwarding;
   - `[confirmed]` exec start without `Upgrade` is handled as a normal request, with `Upgrade` and `Connection` stripped;
-  - an exec start whose JSON body comes with `Upgrade: tcp` reaches the daemon whole, and the bytes after it wait for the `101`;
-  - an upgrade with a chunked body, or with the wrong `Upgrade` value for its route, is rejected;
+  - `[proposed]` (slice 4) the bytes after the JSON body of an exec start that comes with `Upgrade: tcp` wait for the `101`;
+  - `[proposed]` (slice 4) an upgrade with a chunked body, or with the wrong `Upgrade` value for its route, is rejected;
   - `[confirmed]` starting an exec this socket did not create returns 404, and a socket keeps at most 4096 exec ids, forgetting the oldest first (`exec-ids.test.ts`).
 - Child rows, with the store on PGlite:
   - a create yields a `starting` row with the scope's lineage;
