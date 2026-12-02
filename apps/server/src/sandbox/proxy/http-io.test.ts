@@ -87,4 +87,26 @@ describe("writeRawAndDrain", () => {
     await vi.advanceTimersByTimeAsync(1);
     expect(socket.destroyed).toBe(true);
   });
+
+  it("keeps a connection whose client is still sending, then closes it at once when the client has ended its side", async () => {
+    const socket = unreadSocket();
+    writeRawAndDrain(socket, Buffer.from("HTTP/1.1 404 Not Found\r\n\r\n"));
+
+    await vi.advanceTimersByTimeAsync(4_000);
+    socket.push("more of the client's body");
+    await vi.advanceTimersByTimeAsync(4_000);
+    expect(socket.destroyed).toBe(false);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(socket.destroyed).toBe(true);
+  });
+
+  it("closes the connection as soon as the answer is flushed when the client has ended its side", async () => {
+    const socket = readingSocket(1_000);
+    writeRawAndDrain(socket, Buffer.from("HTTP/1.1 404 Not Found\r\n\r\n"));
+    socket.push(null);
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(socket.destroyed).toBe(true);
+    expect(vi.getTimerCount()).toBe(0);
+  });
 });
