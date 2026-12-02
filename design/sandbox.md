@@ -1072,7 +1072,7 @@ src/sandbox/
   mark-container-running.ts, mark-container-exited.ts, reap-container.ts, kill-and-remove-container.ts
                                — one use case per container transition
   reaper.ts                    — TTL + orphan + stale passes (Inngest cron)
-  runtime.ts                   — runtime selection + boot check
+  runtime.ts                   — runtime selection + availability check
   askpass.ts
   cgroup-parent.ts
   proxy/
