@@ -1,6 +1,6 @@
 import { createServer } from "node:http";
 import { type ApiClientOptions, Bot, GrammyError, HttpError } from "grammy";
-import type { UserFromGetMe } from "grammy/types";
+import type { BotFullInfo } from "grammy/types";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
   channelError,
@@ -12,18 +12,21 @@ import {
 /** Shaped like a Bot API token (numeric id, colon, URL-safe base64), but not one. */
 const TOKEN = "123456:AAsecret-tok_en";
 
-const BOT_INFO: UserFromGetMe = {
+const BOT_INFO: BotFullInfo = {
   id: 1,
   is_bot: true,
   first_name: "cogmo",
   username: "cogmo_bot",
   can_join_groups: false,
   can_read_all_group_messages: false,
+  supports_guest_queries: false,
   supports_inline_queries: false,
+  needs_inline_query_location: false,
   can_connect_to_business: false,
   has_main_web_app: false,
   has_topics_enabled: false,
   allows_users_to_create_topics: false,
+  has_topic_sidebar: false,
   can_manage_bots: false,
   supports_join_request_queries: false,
 };
