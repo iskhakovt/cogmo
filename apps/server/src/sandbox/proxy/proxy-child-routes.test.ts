@@ -321,12 +321,17 @@ describe("a cut-off answer to a child's start, restart or removal", () => {
     return { release: () => release.resolve() };
   }
 
+  // A 204 carries no body: Node's parser ends the reply at its headers,
+  // whatever Content-Length says, so these cases show the row moving on a
+  // 204 whose connection then drops, not when the write happens. Every
+  // status that moves a start's or restart's row (204, 304) is bodiless;
+  // the 404 to a DELETE below is the case that holds a body open.
   it.each([
     ["POST", `/containers/${CHILD.name}/start`, "started"],
     ["POST", `/containers/${CHILD.name}/restart`, "started"],
     ["DELETE", `/containers/${CHILD.name}`, "removed"],
   ] as const)(
-    "moves the row on the status line of a 204 to %s %s, while its body is still open",
+    "moves the row on a 204 to %s %s whose connection then drops",
     async (method, path, write) => {
       const daemon = holdBodyAfter(
         "HTTP/1.1 204 No Content\r\nContent-Length: 10\r\n\r\nabc",
@@ -425,6 +430,21 @@ describe("a child's removal", () => {
 
       expect(r.status, r.body).toBe(404);
       expect(h.children.removed).not.toHaveBeenCalled();
+    });
+
+    it("writes nothing and forwards nothing when the inspect of a live child's full id answers 400", async () => {
+      h.daemon.setResponder((req, res, raw) =>
+        req.method === "GET" && req.url.startsWith(`/containers/${CHILD.id}/json`)
+          ? respondJson(res, 400, { message: "bad parameter" })
+          : API(req, res, raw),
+      );
+
+      const r = await h.send("DELETE", `/containers/${CHILD.id}`);
+
+      expect(r.status, r.body).toBe(404);
+      expect(message(r)).toBe(`No such container: ${CHILD.id}`);
+      expect(h.children.removed).not.toHaveBeenCalled();
+      expect(deletes()).toEqual([]);
     });
 
     it("writes nothing for a ref that is not a full id, which the row does not record", async () => {

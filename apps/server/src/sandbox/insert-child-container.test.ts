@@ -495,9 +495,9 @@ describe("insertChildContainer", () => {
       ).toBe("starting");
     });
 
-    it("leaves a late row starting for the stale pass while the daemon is still removing its container", async () => {
+    it("leaves a late row starting for the stale pass, with no retry, while the daemon is still removing its container", async () => {
       const { docker, container } = stubDocker();
-      container.remove.mockRejectedValue(
+      container.remove.mockRejectedValueOnce(
         Object.assign(new Error("removal of container is already in progress"), {
           statusCode: 409,
         }),
@@ -512,27 +512,10 @@ describe("insertChildContainer", () => {
           expect.stringContaining("still being removed"),
         ),
       );
-      expect(container.remove).toHaveBeenCalledTimes(2);
+      expect(container.remove).toHaveBeenCalledTimes(1);
       expect(
         (await tx((trx) => store.getContainerByDockerId(trx, "child-container")))?.status,
       ).toBe("starting");
-    });
-
-    it("takes a late row exited once the retried removal finds its container gone", async () => {
-      const { docker, container } = stubDocker();
-      container.remove
-        .mockRejectedValueOnce(Object.assign(new Error("removal in progress"), { statusCode: 409 }))
-        .mockRejectedValueOnce(Object.assign(new Error("no such container"), { statusCode: 404 }));
-      const child = await childOf();
-
-      await insertCutOffMidway({ runInTx: tx, docker }, child);
-
-      await vi.waitFor(async () =>
-        expect(
-          (await tx((trx) => store.getContainerByDockerId(trx, "child-container")))?.status,
-        ).toBe("exited"),
-      );
-      expect(container.remove).toHaveBeenCalledTimes(2);
     });
 
     it("leaves a late row to the stale pass, and logs it, when its exited write fails", async () => {

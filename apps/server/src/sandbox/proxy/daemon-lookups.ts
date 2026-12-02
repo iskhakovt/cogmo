@@ -192,6 +192,7 @@ async function bridgeGateway(
  * The full id an inspect resolves a ref to. A 404, or the 400 the daemon
  * gives an ambiguous id prefix, is `not_found` in the daemon's 404 wording:
  * a ref that does not name exactly one object is answered as a missing one.
+ * The failure carries which status it was.
  */
 async function resolveRef(
   socketPath: string,
@@ -202,7 +203,9 @@ async function resolveRef(
   const reply = await getJson(socketPath, path, signal);
   return reply.andThen((answer): Result<string, ResolveFailure> => {
     const { status } = answer;
-    if (status === 404 || status === 400) return err(notFound(wording.missing));
+    if (status === 404 || status === 400) {
+      return err({ ...notFound(wording.missing), daemonStatus: status });
+    }
     const parsed = InspectIdSchema.safeParse(jsonOf(answer));
     return status === 200 && parsed.success
       ? ok(parsed.data.Id)

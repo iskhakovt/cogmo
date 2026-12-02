@@ -36,7 +36,9 @@ interface InsertChildContainerDeps {
  * A create already cut off when this runs inserts nothing. A cut-off
  * insert that commits later is taken out of the live states: its
  * row moves to `exited` once the container is gone, the removal retried if
- * it did not finish, so the row holds no place under the child cap.
+ * the daemon refused it, so the row holds no place under the child cap; a
+ * row whose container the daemon is still removing is left to the stale
+ * pass.
  * Any other throw, a column's schema refusing the row among them, is a bug
  * and is rethrown, its container's removal under way all the same.
  */
@@ -120,11 +122,11 @@ function inBackground(child: ChildRecord, work: Promise<unknown>): void {
 /**
  * Remove a cut-off create's container, and take a row its insert commits
  * after the cut-off out of the live states: `exited` once the container is
- * gone, the removal retried first if it did not finish. A row whose
- * container the daemon is still removing (a 409) stays `starting` for the
- * stale pass to mark once the daemon lists it no more; one whose removal
- * the daemon still refuses stays `starting`, logged, until the cascade or
- * the TTL pass reaps it.
+ * gone, the removal retried first if the daemon refused it. A row whose
+ * container the daemon is still removing (a 409) stays `starting`, with no
+ * retry, for the stale pass to mark once the daemon lists it no more; one
+ * whose removal the daemon refuses again stays `starting`, logged, until
+ * the cascade or the TTL pass reaps it.
  */
 async function settleCutOff(
   deps: InsertChildContainerDeps,
@@ -148,8 +150,8 @@ async function settleCutOff(
         "a child row committed after its create was cut off",
       );
       const retried = await match(removed)
-        .with("gone", async (): Promise<RowlessRemoval> => "gone")
-        .with("removing", "refused", () => removeRowless(deps.docker, child.dockerId))
+        .with("gone", "removing", async (outcome): Promise<RowlessRemoval> => outcome)
+        .with("refused", () => removeRowless(deps.docker, child.dockerId))
         .exhaustive();
       await match(retried)
         .with("gone", () => exitLateRow(deps, row))

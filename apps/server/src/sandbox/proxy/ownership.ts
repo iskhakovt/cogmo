@@ -101,7 +101,7 @@ export type RemovalTarget =
 
 /**
  * The owned container a removal's `ref` resolves to, as `ownedContainer`
- * finds it, or, when the daemon has no container by that ref, the live
+ * finds it, or, when the daemon answers the inspect 404, the live
  * child whose row records `ref` as its full id: a `--rm` child that
  * removed itself. Only a full id names a gone child; the daemon resolves a
  * name or an id prefix, which the row does not record.
@@ -120,8 +120,8 @@ export async function ownedRemovalTarget(
   }
   const rejection = resolved.error;
   const gone = match(rejection)
-    .with({ kind: "not_found" }, () => goneChild(owned.value, target.ref))
-    .with({ kind: "unavailable" }, () => undefined)
+    .with({ kind: "not_found", daemonStatus: 404 }, () => goneChild(owned.value, target.ref))
+    .with({ kind: "not_found", daemonStatus: 400 }, { kind: "unavailable" }, () => undefined)
     .exhaustive();
   return gone === undefined ? err(rejection) : ok({ kind: "gone", row: gone, rejection });
 }
