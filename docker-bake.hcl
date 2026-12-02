@@ -47,10 +47,10 @@ variable "UV_DIGEST" {
 // Match package.json packageManager. The digest is ghcr.io/pnpm/pnpm's
 // index for that version.
 variable "PNPM_VERSION" {
-  default = "12.20.0"
+  default = "12.23.0"
 }
 variable "PNPM_DIGEST" {
-  default = "sha256:6999b0d11d81065126ef0a226705b9d22eb9b552830d782505043d280c46ff00"
+  default = "sha256:349c846c6c9dab76b2f6fbf4b2df14d5a8c9b2a0fce92fc7e5c2eec3f437e801"
 }
 variable "NPM_VERSION" {
   default = "12.2.2"
