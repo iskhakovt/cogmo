@@ -4,9 +4,8 @@
 # bumping sysbox is "edit version + recompute SHA"; runtime registration
 # is the postcondition that gates the rest of the sysbox-e2e workflow.
 #
-# v0.7.2 is upstream Nestybox's release (2026-11-23). Its amd64 `.deb` is an
-# asset of the `nestybox/sysbox` GitHub Release, and SYSBOX_SHA256 is the
-# checksum its release notes publish.
+# The amd64 `.deb` is an asset of the `nestybox/sysbox` GitHub Release, and
+# SYSBOX_SHA256 is the checksum its release notes publish.
 #
 # The `sysbox-ce` postinst stops Docker, registers `sysbox-runc`, then
 # restarts Docker. On busy runners, `sysbox-mgr` (a `Wants=` dep of
