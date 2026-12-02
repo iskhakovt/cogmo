@@ -421,6 +421,24 @@ def test_pyrefly_types_ctx_against_cogmo_ctx(toolchain: Toolchain) -> None:
     assert _findings(reply) == [("pyrefly", 17, 22, "missing-attribute Object of class `Ctx` has no attribute `web`")]
 
 
+def test_a_pyrefly_warning_beside_an_error_is_no_finding(toolchain: Toolchain) -> None:
+    # Calling a deprecated function is a warning, which pyrefly's JSON lists once an error fails the check.
+    body = (
+        "from warnings import deprecated\n\n\n"
+        '@deprecated("use g")\n'
+        "def f() -> int:\n"
+        "    return 1\n\n\n"
+        "def g() -> str:\n"
+        "    return f()\n"
+    )
+
+    reply = _check(body, toolchain)
+
+    assert _findings(reply) == [
+        ("pyrefly", 10, 12, "bad-return Returned type `int` is not assignable to declared return type `str`"),
+    ]
+
+
 @pytest.mark.parametrize(
     ("script", "error"),
     [

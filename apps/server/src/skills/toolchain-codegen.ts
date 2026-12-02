@@ -36,10 +36,10 @@ const TOOLCHAIN_ENTRIES = ["pyproject.toml", "uv.lock", "CLAUDE.md", ".gitignore
  * `RUNTIME_PACKAGES`.
  */
 const TOOL_PINS: Readonly<Record<string, string>> = {
-  pyrefly: "1.4.1",
+  pyrefly: "1.5.0",
   pytest: "9.2.0",
   "pytest-asyncio": "1.5.0",
-  ruff: "0.17.5",
+  ruff: "0.17.6",
 };
 
 /**
@@ -152,6 +152,9 @@ export function renderToolchainPyproject(pins: ToolchainPins): string {
     "[tool.pyrefly]",
     'search-path = [".cogmo"]',
     'enabled-ignores = ["pyrefly"]',
+    // Its JSON lists warnings beside the errors once any error fails the
+    // check, and register reports each entry as a finding.
+    'min-severity = "error"',
     "",
     "[tool.pyrefly.errors]",
     "unused-ignore = true",
