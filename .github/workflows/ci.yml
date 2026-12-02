@@ -5,17 +5,16 @@ on:
     branches: [main]
   # No `labeled`: the merge gate reads `Required Checks` from the newest CI run
   # on the head (design/ci.md → Gate semantics), so a label must not start one.
-  # The `e2e` label reruns the newest run instead (e2e-request.yml), and every
-  # job reads what a rerun can change, the labels and the title, from the API:
-  # a rerun keeps its event payload.
+  # The `e2e` label reruns the newest run instead (e2e-request.yml). A rerun
+  # keeps its event payload, so `changes`, PR Title and Schema ⇒ design doc
+  # read the labels, title and body from the API.
   pull_request:
     types: [opened, synchronize, reopened]
 
 # A push to a PR cancels the run for the commit it replaced. A `reopened` run
-# and a rerun attempt each get a group of their own and neither cancel nor are
-# cancelled: a rerun for an older head would otherwise cancel the run for a
-# newer one, and a cancelled run still reports a failed `Required Checks` on
-# its commit.
+# and a rerun attempt get groups of their own, so a rerun for an older head
+# can't cancel a newer head's run, and a reopen can't cancel a run on its own
+# commit and leave a failed `Required Checks` there.
 concurrency:
   group: ci-${{ github.ref }}${{ (github.event.action == 'reopened' || github.run_attempt != '1') && format('-{0}-{1}', github.run_id, github.run_attempt) || '' }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
@@ -62,7 +61,7 @@ jobs:
           PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
           set -euo pipefail
-          e2e=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq 'any(.labels[]; .name == "e2e")')
+          e2e=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq 'any(.labels[]; .name | ascii_downcase == "e2e")')
           echo "e2e=$e2e" >> "$GITHUB_OUTPUT"
       - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
         if: github.event_name == 'pull_request'
@@ -93,7 +92,6 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 26
-      # The title is read from the API, so a rerun after editing it sees the edit.
       - name: Validate Conventional Commits format
         env:
           GH_TOKEN: ${{ github.token }}
@@ -455,10 +453,9 @@ jobs:
           reporter: java-junit
 
   # Every push to main, and every run on a PR that carries the `e2e` label
-  # (see `changes`); most PRs don't touch what E2E exercises. The label stays
-  # until whoever added it removes it: a removal from CI would race a newer
-  # push's label read, and a rerun of a Dependabot run can't write.
-  # e2e-request.yml finds this job by its name.
+  # (see `changes`); most PRs don't touch what E2E exercises. CI never removes
+  # the label (design/ci.md → Target layout item 1). e2e-request.yml finds this
+  # job by its name.
   e2e:
     name: E2E Tests
     needs: [changes]

@@ -26,39 +26,40 @@ jobs:
     name: Rerun CI with E2E
     if: github.event.label.name == 'e2e'
     runs-on: ubuntu-latest
-    # Waits for the CI run in flight, which reaches its gate in 12 min at p90.
+    # Waits for the CI run in flight to complete.
     timeout-minutes: 45
     permissions:
       actions: write
       pull-requests: read
     steps:
+      # Never cancels a run: a cancel is asynchronous and races the rerun.
       - name: Rerun the newest CI run on the head
         env:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
-        # Nothing here cancels a run: a cancel is asynchronous and races the
-        # rerun. A run that starts after the label was added reads it itself,
-        # so the request does nothing when there is no run yet or the head
-        # moves. Each pass takes the newest run on the head, so a run a reopen
-        # starts on the same head replaces the one being waited for.
         run: |
           set -euo pipefail
-          pr_head() {
-            gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq .head.sha
-          }
-          head=$(pr_head)
+          pr=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" \
+            --jq '"\(.head.sha) \(.head.ref) \(.head.repo.full_name)"')
+          read -r head head_ref HEAD_REPO <<<"$pr"
+          export HEAD_REPO
+          # Each pass takes the newest run on the head, so a reopen's run
+          # replaces the one being waited for.
           while true; do
-            run=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?event=pull_request&head_sha=$head&per_page=100" \
-              --jq '.workflow_runs | max_by(.id) // empty | "\(.id) \(.status) \(.conclusion)"')
+            run=$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs" \
+              -f event=pull_request -f head_sha="$head" -f branch="$head_ref" -F per_page=100 \
+              --jq '[.workflow_runs[] | select(.head_repository.full_name == $ENV.HEAD_REPO)]
+                | max_by(.id) // empty | "\(.id) \(.run_attempt) \(.status) \(.conclusion)"')
             if [ -z "$run" ]; then
               echo "No CI run on $head yet; the one that starts reads the label itself."
               exit 0
             fi
-            read -r run_id status conclusion <<<"$run"
+            read -r run_id attempt status conclusion <<<"$run"
             # Read after the run: a push moves the head before it cancels the
             # run it replaces.
-            if [ "$(pr_head)" != "$head" ]; then
-              echo "The head moved from $head; the CI run for the new head reads the label itself."
+            current=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq .head.sha)
+            if [ "$current" != "$head" ]; then
+              echo "The head moved to $current; its CI run reads the label itself."
               exit 0
             fi
             if [ "$status" = completed ]; then
@@ -68,8 +69,7 @@ jobs:
             sleep 30
           done
           run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$run_id"
-          # The jobs of the run's newest attempt.
-          e2e=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/jobs?per_page=100" \
+          e2e=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/attempts/$attempt/jobs?per_page=100" \
             --jq '.jobs[] | select(.name == "E2E Tests") | .conclusion')
           if [ -n "$e2e" ] && [ "$e2e" != skipped ]; then
             echo "CI run $run_id already ran E2E ($e2e): $run_url"
@@ -81,4 +81,4 @@ jobs:
             exit 1
           fi
           gh api --method POST "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/rerun" --silent
-          echo "Rerunning CI run $run_id with E2E: $run_url"
+          echo "Rerunning CI run $run_id, which runs E2E if the PR changes code: $run_url"

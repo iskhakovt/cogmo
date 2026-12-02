@@ -57,7 +57,7 @@ Measured on the 150 PRs merged between 2026-10-21 and 2026-11-26, and on `main`'
 - **Latency.** The gate takes a median 8.7 min and 12.3 min at p90, from run start to `Required Checks`.
   - Unit Tests is the critical path: median 8.4 min, p90 11.7.
   - Integration takes 3.5 min, web 0.8, and typecheck + lint + knip 0.7.
-- **Concurrency.** A code PR's CI run is 13 jobs (14 with E2E). CodeQL adds 3, Dependency Review 1 and, on matching paths, Sysbox 1. They all draw on the account's 20 concurrent jobs on the Free plan, along with overlapping label runs and parallel agent PRs.
+- **Concurrency.** A code PR's CI run is 13 jobs (14 with E2E). CodeQL adds 3, Dependency Review 1 and, on matching paths, Sysbox 1. They all draw on the account's 20 concurrent jobs on the Free plan, along with parallel agent PRs.
 - **E2E on request.** 6 merged PRs in 36 days.
 - **Flakes.** 2 of the 31 heads with several runs had runs that disagreed on identical code (#669 E2E, #779 Unit Tests). #823 and #826 (2026-11-24) did the same, and reruns hid it.
 - **`main`.** One failed push run in 100 commits (#748, Unit Tests).
@@ -90,7 +90,7 @@ Keep the shape: one `ci.yml`, path filtering inside it, one aggregator. It is th
 1. **Labels start no CI run; E2E is requested by rerun (R3, R4, R6).** `[confirmed]`
    - **Triggers.** `ci.yml` runs on `opened`, `synchronize`, `reopened` and push to `main`.
    - **Concurrency.** The concurrency group stays per ref. A `reopened` run and a rerun attempt (`github.run_attempt > 1`) each get a group of their own, so a rerun for an older head can't cancel the run for a newer one.
-   - **Live reads.** A rerun keeps its event payload, so CI reads nothing from it that can change on the same commit.
+   - **Live reads.** A rerun keeps its event payload, so CI reads the labels, the title and the body from the API.
      - `changes` reads the PR's labels from the API and fails when the read fails (R2).
      - PR Title reads the title from the API, as Schema ⇒ design doc reads the body.
    - **The label stays until removed.** While a PR carries `e2e`, every CI run on it includes E2E, and whoever added the label removes it. CI doesn't remove it: a removal can race a newer push's run reading the labels, and a rerun of a Dependabot run lacks the write access. E2E was requested on 6 merged PRs in 36 days, so the extra E2E runs are few.
