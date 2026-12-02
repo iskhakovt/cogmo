@@ -1,8 +1,14 @@
+import { setFlagsFromString } from "node:v8";
+import { runInNewContext } from "node:vm";
 import { err, ok, type Result } from "neverthrow";
 import { describe, expect, it, vi } from "vitest";
+import { z } from "zod";
 import { sharedUntilFailure } from "./daemon-lookups.js";
 import { unavailable } from "./rejection.js";
 import type { LookupFailure } from "./types.js";
+
+setFlagsFromString("--expose-gc");
+const gc = z.function().parse(runInNewContext("gc"));
 
 /** A load whose result the test settles, and how many times it ran. */
 function heldLoad() {
@@ -60,5 +66,24 @@ describe("sharedUntilFailure", () => {
     for (const resolve of settle) resolve(ok("linux/amd64"));
     expect((await kept)._unsafeUnwrap()).toBe("linux/amd64");
     expect(load).toHaveBeenCalledOnce();
+  });
+
+  it("lets go of an aborted caller while the shared load is still pending", async () => {
+    const { load, settle } = heldLoad();
+    const read = sharedUntilFailure(load);
+    const abandon = async () => {
+      const aborting = new AbortController();
+      const waiting = read(aborting.signal);
+      aborting.abort(new Error("task socket unregistered"));
+      expect((await waiting).isErr()).toBe(true);
+      return new WeakRef(aborting.signal);
+    };
+
+    const signal = await abandon();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    gc();
+
+    expect(signal.deref()).toBeUndefined();
+    expect(settle).toHaveLength(1);
   });
 });

@@ -20,6 +20,28 @@ import { TESTCONTAINERS_CREATE_REQUEST } from "../../test/testcontainers-create-
 import { CogmoSocketProxy } from "./index.js";
 import type { TaskScope } from "./types.js";
 
+/** How many times creates have asked for the daemon's platform and rootless mode. */
+const reached = vi.hoisted(() => ({ hostPlatform: 0, rootless: 0 }));
+
+vi.mock(import("./daemon-lookups.js"), async (original) => {
+  const actual = await original();
+  return {
+    ...actual,
+    daemonLookups: (args) =>
+      actual.daemonLookups({
+        ...args,
+        hostPlatform: (signal) => {
+          reached.hostPlatform += 1;
+          return args.hostPlatform(signal);
+        },
+        rootless: (signal) => {
+          reached.rootless += 1;
+          return args.rootless(signal);
+        },
+      }),
+  };
+});
+
 const GIB = 1024 ** 3;
 const ALPINE_ID = `sha256:${"a".repeat(64)}`;
 const POSTGRES_ID = `sha256:${"b".repeat(64)}`;
@@ -723,6 +745,23 @@ describe("create policy: resources", () => {
     expect(forwarded().HostConfig.NanoCpus).toBe(500_000_000);
   });
 
+  it("injects the double below a limit whose nano-CPUs no double holds", async () => {
+    // 9007200000000003 nano-CPUs; the nearest double above it is ...004.
+    const task = await proxy.registerTask({
+      ...SCOPE,
+      taskId: "019d0000-0000-7000-8000-0000000000c9",
+      resourceLimits: { ...SCOPE.resourceLimits, cpus: 9007200.000000004 },
+    });
+    const r = await requestOverSocket(task, {
+      method: "POST",
+      path: "/containers/create",
+      body: JSON.stringify({ Image: "alpine" }),
+    });
+
+    expect(r.status, r.body).toBe(201);
+    expect(forwarded().HostConfig.NanoCpus).toBe(9_007_200_000_000_002);
+  });
+
   it("denies NanoCpus with CpuQuota", async () => {
     const r = await create(
       { Image: "alpine", HostConfig: { NanoCpus: 1_000_000_000, CpuQuota: 50_000 } },
@@ -1417,11 +1456,21 @@ describe("create policy: daemon lookups", () => {
   );
 
   it("shares one GET /version and one GET /info between concurrent first creates", async () => {
-    const held: Array<() => void> = [];
+    // Each read is held until both creates have asked for it.
+    const held = { version: [] as Array<() => void>, info: [] as Array<() => void> };
+    const open = { version: false, info: false };
     daemon.setResponder((req, res, raw) => {
-      if (isVersion(req) || isInfo(req)) held.push(() => AMD64_API(req, res, raw));
-      else AMD64_API(req, res, raw);
+      const kind = isVersion(req) ? "version" : isInfo(req) ? "info" : undefined;
+      const reply = () => AMD64_API(req, res, raw);
+      if (kind === undefined || open[kind]) reply();
+      else held[kind].push(reply);
     });
+    const release = (kind: "version" | "info") => {
+      open[kind] = true;
+      for (const reply of held[kind].splice(0)) reply();
+    };
+    reached.hostPlatform = 0;
+    reached.rootless = 0;
     const publishing = {
       Image: "alpine",
       HostConfig: { PortBindings: { "80/tcp": [{ HostPort: "0" }] } },
@@ -1431,21 +1480,35 @@ describe("create policy: daemon lookups", () => {
       create(publishing, "?platform=linux"),
       create(publishing, "?platform=linux"),
     ]);
-    // Each stage waits for a held read, then gives the other create time to
-    // reach its own before releasing.
-    const releaseAfterBoth = async () => {
-      await vi.waitFor(() => expect(held.length).toBeGreaterThan(0));
-      await new Promise((resolve) => setTimeout(resolve, 100));
-      for (const reply of held.splice(0)) reply();
-    };
-    await releaseAfterBoth();
-    await vi.waitFor(() => expect(daemon.requests().filter(isInspect)).toHaveLength(2));
-    await releaseAfterBoth();
+    await vi.waitFor(() => expect(reached.hostPlatform).toBe(2));
+    await vi.waitFor(() => expect(held.version.length).toBeGreaterThan(0));
+    release("version");
+    await vi.waitFor(() => expect(reached.rootless).toBe(2));
+    await vi.waitFor(() => expect(held.info.length).toBeGreaterThan(0));
+    release("info");
     const statuses = (await both).map((r) => r.status);
 
     expect(statuses).toEqual([201, 201]);
     expect(daemon.requests().filter(isVersion)).toHaveLength(1);
     expect(daemon.requests().filter(isInfo)).toHaveLength(1);
+  });
+
+  it("ends a pending shared read on close", async () => {
+    let readClosed = false;
+    daemon.setResponder((req, res, raw) => {
+      if (!isVersion(req)) return AMD64_API(req, res, raw);
+      res.on("close", () => {
+        readClosed = true;
+      });
+    });
+
+    const pending = create({ Image: "alpine" }, "?platform=linux").catch(() => undefined);
+    await vi.waitFor(() => expect(daemon.requests().filter(isVersion)).toHaveLength(1));
+    await proxy.close();
+    await pending;
+
+    await vi.waitFor(() => expect(readClosed).toBe(true));
+    expect(creates()).toEqual([]);
   });
 
   it("answers a plain-text 404 from the image inspect as not_found", async () => {

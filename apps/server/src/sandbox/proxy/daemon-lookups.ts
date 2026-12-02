@@ -72,42 +72,65 @@ export function daemonLookups(args: {
   };
 }
 
+/** A caller waiting on a shared read. */
+interface Waiter<T> {
+  settle(loaded: Result<T, LookupFailure>): void;
+  fail(cause: unknown): void;
+}
+
 /**
  * `load`, run once and shared: concurrent callers wait on the same read,
  * and a success is kept. A failure is dropped once it settles, so the next
  * call reads again. The read is not bound to any caller's signal, since
- * other callers wait on it; a caller whose signal aborts stops waiting.
+ * other callers wait on it. A caller whose signal aborts is answered
+ * `unavailable` and removed from the read's waiters at once, so a read that
+ * never settles holds no aborted caller.
  */
 export function sharedUntilFailure<T>(
   load: () => Promise<Result<T, LookupFailure>>,
 ): (signal: AbortSignal) => Promise<Result<T, LookupFailure>> {
-  let pending: Promise<Result<T, LookupFailure>> | undefined;
-  return (signal) => {
-    if (pending === undefined) {
-      const loading = load();
-      const forget = () => {
-        if (pending === loading) pending = undefined;
-      };
-      pending = loading;
-      loading.then((loaded) => {
-        if (loaded.isErr()) forget();
-      }, forget);
-    }
-    return untilAborted(pending, signal);
+  let kept: Result<T, LookupFailure> | undefined;
+  let waiters: Set<Waiter<T>> | undefined;
+  const start = (): Set<Waiter<T>> => {
+    const reading = new Set<Waiter<T>>();
+    load().then(
+      (loaded) => {
+        if (loaded.isOk()) kept = loaded;
+        waiters = undefined;
+        for (const waiter of reading) waiter.settle(loaded);
+      },
+      (cause: unknown) => {
+        waiters = undefined;
+        for (const waiter of reading) waiter.fail(cause);
+      },
+    );
+    return reading;
   };
-}
-
-function untilAborted<T>(
-  loading: Promise<Result<T, LookupFailure>>,
-  signal: AbortSignal,
-): Promise<Result<T, LookupFailure>> {
-  const aborted = () => err(unavailable(`the daemon lookup: ${describeError(signal.reason)}`));
-  if (signal.aborted) return Promise.resolve(aborted());
-  return new Promise((resolve, reject) => {
-    const onAbort = () => resolve(aborted());
-    signal.addEventListener("abort", onAbort, { once: true });
-    loading.then(resolve, reject).finally(() => signal.removeEventListener("abort", onAbort));
-  });
+  return (signal) => {
+    if (kept !== undefined) return Promise.resolve(kept);
+    const aborted = () => err(unavailable(`the daemon lookup: ${describeError(signal.reason)}`));
+    if (signal.aborted) return Promise.resolve(aborted());
+    waiters ??= start();
+    const reading = waiters;
+    return new Promise((resolve, reject) => {
+      const onAbort = () => {
+        reading.delete(waiter);
+        resolve(aborted());
+      };
+      const waiter: Waiter<T> = {
+        settle: (loaded) => {
+          signal.removeEventListener("abort", onAbort);
+          resolve(loaded);
+        },
+        fail: (cause) => {
+          signal.removeEventListener("abort", onAbort);
+          reject(cause);
+        },
+      };
+      reading.add(waiter);
+      signal.addEventListener("abort", onAbort, { once: true });
+    });
+  };
 }
 
 export async function fetchHostPlatform(

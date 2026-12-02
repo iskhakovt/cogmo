@@ -74,7 +74,7 @@ function cpuQuantity(host: ResourceRequest, cpus: number): Result<CpuFields, Pro
   }
   if (quota !== undefined) return quotaWithin(quota, period, cpus, limit);
   if (nano === undefined) {
-    return ok({ NanoCpus: Number((limit.numerator * NANOS_PER_CPU) / limit.denominator) });
+    return ok({ NanoCpus: doubleAtMost((limit.numerator * NANOS_PER_CPU) / limit.denominator) });
   }
   if (nano < 0) return err(denied(`HostConfig.NanoCpus ${nano}`));
   if (BigInt(nano) * limit.denominator > limit.numerator * NANOS_PER_CPU) {
@@ -122,6 +122,20 @@ function exactRatio(value: number): Ratio {
   return exponent >= 0
     ? { numerator: significand << BigInt(exponent), denominator: 1n }
     : { numerator: significand, denominator: 1n << BigInt(-exponent) };
+}
+
+/**
+ * The largest double at most `value`, which is non-negative. Above 2^53 the
+ * nearest double can lie above `value`; then the next double below it is
+ * the answer.
+ */
+function doubleAtMost(value: bigint): number {
+  const nearest = Number(value);
+  if (BigInt(nearest) <= value) return nearest;
+  const view = new DataView(new ArrayBuffer(8));
+  view.setFloat64(0, nearest);
+  view.setBigUint64(0, view.getBigUint64(0) - 1n);
+  return view.getFloat64(0);
 }
 
 /** Swap equal to memory: no swap beyond the memory limit. */
