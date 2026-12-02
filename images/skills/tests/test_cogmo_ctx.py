@@ -101,5 +101,5 @@ _METHODS = [
 
 @pytest.mark.parametrize("method", _METHODS, ids=lambda method: method.__qualname__)
 def test_a_methods_annotations_evaluate(method: Callable[..., object]) -> None:
-    # A method's annotations evaluate in its class's scope, where another method's name shadows a builtin's.
+    # Annotations evaluate in the class's scope, where a method's name, its own included, shadows a builtin's.
     get_type_hints(method)
