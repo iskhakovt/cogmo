@@ -15,9 +15,9 @@
  * protocol its row names: an upgrade is raw-piped once its checks pass and
  * the daemon has switched, and a request without `Upgrade` goes through
  * `http.request` as any other route does, so a request pipelined after it
- * is classified on its own. A container
- * **create** is a request whose daemon answer the proxy reads and records
- * before it answers, bound to neither the client nor the task's sockets.
+ * is classified on its own. A container **create** is a request whose
+ * daemon answer the proxy reads and records before it answers, bound to
+ * neither the client nor the task's sockets.
  */
 
 import { match } from "ts-pattern";

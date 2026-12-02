@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import * as http from "node:http";
 import * as net from "node:net";
 import { ResultAsync } from "neverthrow";
 import { describe, expect, it, vi } from "vitest";
@@ -114,6 +115,47 @@ function upgradeWith(id: string, headers: string, body: string): string {
 
 function upgradeStart(id: string, body: string): string {
   return upgradeWith(id, "", body);
+}
+
+/** A detached exec start's body, padded to `size` bytes. */
+function paddedStart(size: number): string {
+  const frame = JSON.stringify({ Detach: true, pad: "" });
+  return JSON.stringify({ Detach: true, pad: "x".repeat(size - frame.length) });
+}
+
+/**
+ * A detached exec start asking to upgrade over `http.request`, as dockerode
+ * sends one, followed on its connection by `after`. Resolves once the
+ * connection closes, with each answer (status and body) and each error the
+ * client saw.
+ */
+function nodeUpgradeClient(id: string, after: Buffer): Promise<string[]> {
+  const body = '{"Detach":true}';
+  const seen: string[] = [];
+  return new Promise((resolve) => {
+    const req = http.request({
+      socketPath: h.socket,
+      agent: false,
+      method: "POST",
+      path: `/exec/${id}/start`,
+      headers: {
+        Connection: "Upgrade",
+        Upgrade: "tcp",
+        "Content-Type": "application/json",
+        "Content-Length": Buffer.byteLength(body),
+      },
+    });
+    req.on("error", (e) => seen.push(`error ${e.message}`));
+    req.once("socket", (socket) => socket.once("close", () => resolve(seen)));
+    req.on("response", (res) => {
+      let got = "";
+      res.on("data", (c: Buffer) => {
+        got += c.toString("utf8");
+      });
+      res.on("end", () => seen.push(`${res.statusCode} ${got}`));
+    });
+    req.end(body, () => req.socket?.write(after));
+  });
 }
 
 const SIBLING_KILL =
@@ -443,6 +485,37 @@ describe("an upgrade the daemon refuses", () => {
     client.socket.destroy();
   });
 
+  it("ends its connection with no error to a Node client that sent 1 MiB after the body", async () => {
+    const id = await createExec();
+
+    const seen = await resolvesWithin(
+      nodeUpgradeClient(id, Buffer.alloc(1024 * 1024, "y")),
+      SETTLE_MS,
+      "the client's connection to close",
+    );
+
+    expect(seen).toEqual(["200 {}"]);
+  });
+
+  it("ends its connection, not resets it, to a raw client that sent 200 KiB after the body", async () => {
+    const id = await createExec();
+    const socket = net.createConnection({ path: h.socket });
+    const errors: string[] = [];
+    socket.on("error", (e) => errors.push(e.message));
+    let received = "";
+    socket.on("data", (c: Buffer) => {
+      received += c.toString("latin1");
+    });
+    const closed = new Promise<void>((resolve) => socket.once("close", () => resolve()));
+    await new Promise<void>((resolve) => socket.once("connect", () => resolve()));
+
+    socket.write(`${upgradeStart(id, '{"Detach":true}')}${"y".repeat(200 * 1024)}`);
+
+    await resolvesWithin(closed, SETTLE_MS, "the connection to close");
+    expect(received).toMatch(/^HTTP\/1\.1 200 [\s\S]*\r\n\r\n\{\}$/);
+    expect(errors).toEqual([]);
+  });
+
   it("forwards an upgrade that switches, its body with it", async () => {
     const id = await createExec();
     const body = '{"Detach":false,"Tty":false}';
@@ -474,15 +547,23 @@ describe("the checks on an upgrade", () => {
 
   // 100 headers reach the proxy, which refuses them; Node's parser fails the 101st.
   it.each([100, 101])(
-    "answers 431 to an upgrade with %i headers, reaching nothing",
+    "answers 431 to an upgrade with %i headers, logging it and reaching nothing",
     async (count) => {
       const id = await createExec();
       const before = h.daemon.started();
+      log.info.mockClear();
 
       const reply = await h.rawExchange(upgradeWith(id, `${fillerHeaders(count - 5)}\r\n`, ""));
 
       expect(reply).toMatch(/^HTTP\/1\.1 431 /);
       expect(h.daemon.started()).toEqual(before);
+      expect(log.info).toHaveBeenCalledWith(
+        expect.objectContaining({
+          taskId: TASK_ID,
+          rejection: { kind: "headers_too_large", limit: 100 },
+        }),
+        "proxy request rejected",
+      );
     },
   );
 
@@ -564,17 +645,32 @@ describe("the checks on an upgrade", () => {
     },
   );
 
-  it("answers 413 to an upgrade body over 1 MiB, reaching nothing", async () => {
+  it("forwards an upgrade body of exactly 1 MiB", async () => {
+    const id = await createExec();
+    const body = paddedStart(1024 * 1024);
+
+    const reply = await resolvesWithin(
+      h.rawExchange(upgradeWith(id, "", body)),
+      SETTLE_MS,
+      "the proxy to answer",
+    );
+
+    expect(reply).toMatch(/^HTTP\/1\.1 200 /);
+    const start = expectDefined(
+      h.daemon.requests().find((r) => r.url === `/exec/${id}/start`),
+      "the upgrade",
+    );
+    expect(start.body).toBe(body);
+  });
+
+  it("answers 413 to an upgrade body one byte over 1 MiB, reaching nothing", async () => {
     const id = await createExec();
     const before = h.daemon.started();
     const client = await rawClient();
     log.info.mockClear();
 
-    client.socket.write(
-      upgradeWith(id, "", JSON.stringify({ Detach: false, pad: "x".repeat(2 * 1024 * 1024) })),
-    );
+    client.socket.write(upgradeWith(id, "", paddedStart(1024 * 1024 + 1)));
 
-    // The client is still writing, so the answer, not a close, is what it sees.
     await vi.waitFor(() => expect(client.received()).toMatch(/^HTTP\/1\.1 413 /), {
       timeout: SETTLE_MS,
     });
@@ -1021,6 +1117,79 @@ describe("a daemon refusal the proxy relays", () => {
     }
   });
 
+  it("closes both connections, relaying nothing, when the task is torn down while a refusal with no framing is held", async () => {
+    const id = await createExec();
+    await h.daemon.close();
+    const daemonSide = Promise.withResolvers<net.Socket>();
+    const server = net.createServer((socket) => {
+      socket.on("error", () => {});
+      socket.once("data", () => {
+        socket.write("HTTP/1.1 400 Bad Request\r\n\r\nnot websocket protocol");
+        daemonSide.resolve(socket);
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(h.daemon.socketPath, resolve));
+    try {
+      const client = await halfOpenClient();
+      client.socket.write(upgradeRequest("POST", `/exec/${id}/start`));
+      const daemon = await resolvesWithin(daemonSide.promise, SETTLE_MS, "the daemon to answer");
+      const daemonClosed = new Promise<void>((resolve) => daemon.once("close", () => resolve()));
+      await settle(200);
+
+      await resolvesWithin(h.proxy.unregisterTask(TASK_ID), SETTLE_MS, "the teardown to finish");
+
+      await resolvesWithin(
+        Promise.race([client.ended, client.closed]),
+        SETTLE_MS,
+        "the client connection to close",
+      );
+      await resolvesWithin(daemonClosed, SETTLE_MS, "the daemon connection to close");
+      expect(client.received()).toBe("");
+      client.socket.destroy();
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  it("answers 502 to a 101 that does not say Connection: Upgrade, closing the daemon's connection and logging it", async () => {
+    const id = await createExec();
+    await h.daemon.close();
+    const daemonClosed = Promise.withResolvers<void>();
+    // Stays open: only the proxy's close ends the connection.
+    const server = net.createServer((socket) => {
+      socket.on("error", () => {});
+      socket.once("close", () => daemonClosed.resolve());
+      socket.once("data", () =>
+        socket.write(
+          "HTTP/1.1 101 UPGRADED\r\nContent-Type: application/vnd.docker.raw-stream\r\n" +
+            "Upgrade: tcp\r\n\r\nstream output",
+        ),
+      );
+    });
+    await new Promise<void>((resolve) => server.listen(h.daemon.socketPath, resolve));
+    log.info.mockClear();
+    try {
+      const reply = await resolvesWithin(
+        h.rawExchange(upgradeRequest("POST", `/exec/${id}/start`)),
+        SETTLE_MS,
+        "the proxy to answer",
+      );
+
+      expect(reply).toMatch(rawAnswer(502));
+      expect(log.info).toHaveBeenCalledWith(
+        {
+          taskId: TASK_ID,
+          path: `/exec/${id}/start`,
+          rejection: expect.objectContaining({ kind: "daemon_failed" }),
+        },
+        "proxy request rejected",
+      );
+      await resolvesWithin(daemonClosed.promise, SETTLE_MS, "the daemon connection to close");
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
   it("relays a refusal with no framing, read to the daemon's close", async () => {
     const id = await createExec();
     const close = await answeringWith("HTTP/1.1 400 Bad Request\r\n\r\nnot websocket protocol");
@@ -1063,8 +1232,7 @@ describe("a daemon refusal the proxy relays", () => {
     const id = await createExec();
     const size = 16 * 1024 * 1024;
     // Printable ASCII that varies along the body, so the answer read as text is the same bytes.
-    const body = Buffer.alloc(size);
-    for (let i = 0; i < size; i += 1) body[i] = 33 + ((i * 7 + (i >> 10)) % 94);
+    const body = Buffer.from(new Uint8Array(size).map((_, i) => 33 + ((i * 7 + (i >> 10)) % 94)));
     const close = await answeringWith(
       Buffer.concat([
         Buffer.from(`HTTP/1.1 404 Not Found\r\nContent-Length: ${size}\r\n\r\n`),
@@ -1556,6 +1724,10 @@ describe("streams and relays", () => {
         rejection: expect.objectContaining({ kind: "daemon_failed" }),
       },
       "proxy request rejected",
+    );
+    expect(log.warn).toHaveBeenCalledWith(
+      { err: expect.any(String), taskId: TASK_ID, path: `/exec/${id}/start` },
+      "upstream stream error",
     );
   });
 

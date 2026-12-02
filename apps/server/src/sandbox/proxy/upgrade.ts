@@ -188,8 +188,15 @@ function forwardChecked(
       ),
     )
     .catch((cause: unknown) => {
+      // A bug, logged and answered 500, unless the task's teardown is under
+      // way, when it can surface anywhere; a client gone, or one the
+      // teardown closes, gets no answer.
       if (!upstream.signal.aborted) {
         log.error({ err: cause, taskId: scope.taskId, path: pathOf(req) }, "proxy upgrade failed");
+      }
+      if (upstream.signal.aborted || clientSocket.destroyed) {
+        clientSocket.destroy();
+        return;
       }
       writeRawStatusAndDestroy(clientSocket, 500, `Cogmo proxy: ${describeError(cause)}`);
     });

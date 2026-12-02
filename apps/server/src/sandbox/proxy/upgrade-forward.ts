@@ -21,7 +21,7 @@ import {
   rawResponseHead,
   rebuiltResponseHeaders,
   upgradeRequestHeaders,
-  writeRawAndDestroy,
+  writeRawAndDrain,
 } from "./http-io.js";
 import { daemonFailed, type ProxyRejection } from "./rejection.js";
 
@@ -78,21 +78,29 @@ export function forwardUpgrade(
   outgoing.on("upgrade", (reply, daemon, daemonHead) => {
     answered = true;
     openStream(
-      req,
-      clientSocket,
+      { req, clientSocket, taskId: task.taskId },
       { reply, daemon, daemonHead, clientHead: upgrade.head },
       upstream,
     );
   });
   outgoing.on("response", (reply) => {
     answered = true;
+    // A `101` without `Connection: Upgrade` arrives here: Node's client has
+    // not switched, so there is no stream to hand the client.
+    if ((reply.statusCode ?? 0) < 200) {
+      answerable(
+        daemonFailed(`Cogmo proxy: the daemon answered ${reply.statusCode} without switching`),
+      );
+      outgoing.destroy();
+      return;
+    }
     relayRefusal({ req, clientSocket, outgoing, taskId: task.taskId }, reply, answerable);
   });
   // Until then nothing has reached the client, which gets a 502 for a
   // failed dial, a reset, a clean close or an answer that is not HTTP.
   outgoing.on("error", (cause) => {
     if (cause === clientGone) return;
-    warnUpstream(req, cause);
+    warnUpstream(req, task.taskId, cause);
     if (answered) return;
     answerable(daemonFailed(`Cogmo proxy upstream error: ${cause.message}`));
   });
@@ -112,10 +120,16 @@ interface Switched {
   clientHead: Buffer;
 }
 
+/** The client side of an upgrade the daemon answered. */
+interface Answered {
+  req: http.IncomingMessage;
+  clientSocket: Duplex;
+  taskId: string;
+}
+
 /** The daemon switched: relay its `101`, release the held bytes, and pipe both ways. */
 function openStream(
-  req: http.IncomingMessage,
-  clientSocket: Duplex,
+  { req, clientSocket, taskId }: Answered,
   { reply, daemon, daemonHead, clientHead }: Switched,
   upstream: Upstream,
 ): void {
@@ -123,7 +137,7 @@ function openStream(
   // request's signal, so it is bound to the task's again.
   addAbortSignal(upstream.signal, daemon);
   daemon.on("error", (cause) => {
-    warnUpstream(req, cause);
+    warnUpstream(req, taskId, cause);
     clientSocket.destroy(cause);
   });
   clientSocket.once("close", () => daemon.destroy());
@@ -152,17 +166,15 @@ function openStream(
 }
 
 /** An upgrade the daemon answered without switching, and the connections it ends. */
-interface RefusedUpgrade {
-  req: http.IncomingMessage;
-  clientSocket: Duplex;
+interface RefusedUpgrade extends Answered {
   outgoing: http.ClientRequest;
-  taskId: string;
 }
 
 /**
  * The daemon answered without switching: its answer, read whole, goes to
  * the client framed by its length with `Connection: close`, and both
- * connections end. A daemon that kept its connection open would otherwise
+ * connections end, the client's once it has read what the client still
+ * sends (`writeRawAndDrain`). A daemon that kept its connection open would otherwise
  * parse the client's next bytes as a request nobody checked. An answer
  * with no framing is read to the daemon's close, so from a daemon that
  * ignores `close` it waits until the task's teardown.
@@ -173,7 +185,7 @@ function relayRefusal(
   reject: (rejection: ProxyRejection) => void,
 ): void {
   readReply(reply)
-    .match((body) => writeRawAndDestroy(clientSocket, refusalAnswer(reply, body)), reject)
+    .match((body) => writeRawAndDrain(clientSocket, refusalAnswer(reply, body)), reject)
     // The daemon connection ends once its answer is read, whether or not it would close of itself.
     .then(() => outgoing.destroy())
     .catch((cause: unknown) => {
@@ -198,8 +210,8 @@ function refusalAnswer(reply: http.IncomingMessage, body: Buffer): Buffer {
   ]);
 }
 
-function warnUpstream(req: http.IncomingMessage, cause: Error): void {
+function warnUpstream(req: http.IncomingMessage, taskId: string, cause: Error): void {
   if (!isAbortError(cause)) {
-    log.warn({ err: cause.message, path: pathOf(req) }, "upstream stream error");
+    log.warn({ err: cause.message, taskId, path: pathOf(req) }, "upstream stream error");
   }
 }

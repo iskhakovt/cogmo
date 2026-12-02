@@ -80,8 +80,37 @@ export function writeRawStatusAndDestroy(socket: Duplex, status: number, message
  * stays open while the client keeps its side open, so the socket is
  * released once the answer is flushed.
  */
-export function writeRawAndDestroy(socket: Duplex, reply: Buffer): void {
+function writeRawAndDestroy(socket: Duplex, reply: Buffer): void {
   socket.end(reply, () => socket.destroy());
+}
+
+/**
+ * How long a relayed answer's connection reads what the client still sends
+ * once the answer is flushed, before it closes; Go's HTTP server, the
+ * daemon's, lingers as long after an answer that closes.
+ */
+const DRAIN_MS = 500;
+
+/**
+ * Write a whole raw answer, end the socket, and close it once the answer is
+ * flushed and the client has ended its side, or `DRAIN_MS` after the flush.
+ * Meanwhile whatever the client sends is read and dropped: a Unix socket
+ * closed with bytes unread resets, which reaches a client after the answer
+ * as an error (`ECONNRESET` to a reader, `EPIPE` to a writer still sending).
+ */
+export function writeRawAndDrain(socket: Duplex, reply: Buffer): void {
+  socket.end(reply, () => {
+    if (socket.readableEnded) {
+      socket.destroy();
+      return;
+    }
+    const drained = setTimeout(() => socket.destroy(), DRAIN_MS);
+    socket.once("close", () => clearTimeout(drained));
+  });
+  socket.once("end", () => {
+    if (socket.writableFinished) socket.destroy();
+  });
+  socket.resume();
 }
 
 /**
