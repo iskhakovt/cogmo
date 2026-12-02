@@ -172,7 +172,8 @@ export function toolResultClearing(budget: number): ToolResultClearing {
  * Strategy 1's edit intent for a summarization fork with `budget` input
  * tokens: it clears only once the prompt passes the budget, so a prefix that
  * fits is summarized from the full tool results. It keeps what
- * {@link toolResultClearing} keeps and frees a tenth of the fork's budget
+ * {@link toolResultClearing} keeps, and clears only when the results it would
+ * clear hold at least a tenth of the fork's budget
  * (design/context-management.md → Strategy 2 → Cleared results in the fork).
  */
 function summarizationClearing(budget: number): ToolResultClearing {

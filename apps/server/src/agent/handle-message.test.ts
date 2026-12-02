@@ -1673,9 +1673,9 @@ describe("createHandleMessage", () => {
   });
 
   it("runs compaction when countTokens reports over threshold", async () => {
-    // First call: over the summarization trigger (80% of the 450_000
-    // compaction budget = 360_000). Second call (after the summary): under.
-    const countTokens = vi.fn().mockResolvedValueOnce(600_000).mockResolvedValueOnce(50_000);
+    // Past the summarization trigger (80% of the 450_000 compaction budget =
+    // 360_000); the one-message history leaves nothing to summarize.
+    const countTokens = vi.fn().mockResolvedValueOnce(600_000);
     const deps = mockDeps({
       resolveProvider: mockResolver(mockProvider({ countTokens })),
       agentStore: mockAgentStore({

@@ -61,7 +61,7 @@ Clearing, summarization and the skip-counting fast path take their fractions of 
 
 Quality falls as a prompt grows ([Problem](#problem)), and every request resends the whole prompt: on Opus 5.5 a 690K prompt costs about $0.14 read from the cache and $5.50 rewritten after an hour's gap, twice what 360K costs. Claude Code's default compacts current native 1M-window models near 367K, a window Anthropic tunes per model for cost and performance. Hindsight and core memory make the earlier summary safer here than there ([Our Advantages](#our-advantages)). Truncation guards the window's hard limit, not quality, so the ceiling leaves it at 95% of the budget. The 450K is tunable from the compaction logs ([Observability](#observability)).
 
-A retained tail that alone passes the summarization trigger summarizes again on every turn, storing a summary and rewriting the cache each time, until the large message leaves the tail. That holds at any budget; on a 1M window the ceiling makes it reachable at 360K instead of 690K. A guard is tracked in `todo.md`.
+A retained tail that alone passes the summarization trigger summarizes again on each turn that moves a message out of the tail, storing a summary and rewriting the cache each time, until the large message leaves the tail. That holds at any budget; on a 1M window the ceiling makes it reachable past 360K rather than 690K. A guard is tracked in `todo.md`.
 
 ## Persistence Model
 
