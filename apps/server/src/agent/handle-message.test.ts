@@ -48,7 +48,7 @@ import { liveRegisterResult } from "../test/skills-fixtures.js";
 import type { StreamDeliveryError } from "../transport/delivery-router.js";
 import type { TransportStore } from "../transport/store/index.js";
 import { createAttachmentReader } from "./attachments/attachment-reader.js";
-import { toolResultClearing } from "./context.js";
+import { compactionPolicy } from "./context.js";
 import type { InboundContent } from "./conversation/inbound-content.js";
 import { loadTurnHistory } from "./conversation/load-turn-history.js";
 import { coreMemoryTools } from "./core-memory-tools.js";
@@ -1673,9 +1673,9 @@ describe("createHandleMessage", () => {
   });
 
   it("runs compaction when countTokens reports over threshold", async () => {
-    // countTokens returns over 60% of budget (926_000 * 0.6 ≈ 555_600)
-    // First call: over threshold. Second call (after clearing): under.
-    const countTokens = vi.fn().mockResolvedValueOnce(600_000).mockResolvedValueOnce(50_000);
+    // Past the summarization trigger (80% of the 450_000 compaction budget =
+    // 360_000); the one-message history leaves nothing to summarize.
+    const countTokens = vi.fn().mockResolvedValueOnce(600_000);
     const deps = mockDeps({
       resolveProvider: mockResolver(mockProvider({ countTokens })),
       agentStore: mockAgentStore({
@@ -1736,7 +1736,7 @@ describe("createHandleMessage", () => {
       runId: testRunId,
     });
 
-    const clearing = toolResultClearing(926_000);
+    const clearing = compactionPolicy(926_000).clearToolResults;
     const loopParams = expectDefined(
       vi.mocked(deps.runStreamingAgentLoop).mock.calls[0],
       "loop call",
@@ -1749,7 +1749,7 @@ describe("createHandleMessage", () => {
     // The system prompt and frozen tools the view was counted with, tool
     // calls disabled, and the summarization model's intent: past the fork's
     // budget, with its 16,000-token output cap, rather than 60% of the
-    // turn's budget.
+    // turn's compaction budget.
     const toolDefs = loopParams.tools.definitions();
     expect(toolDefs.map((t) => t.name)).toContain("read_file");
     expect(expectDefined(chat.mock.calls[0], "summarization call")[0]).toMatchObject({
@@ -1805,7 +1805,7 @@ describe("createHandleMessage", () => {
   });
 
   it("pushes status event through delivery when summarization runs", async () => {
-    // Over 80% of budget (926_000 * 0.8 ≈ 740_800) → triggers summarization
+    // Over 80% of the compaction budget (450_000 * 0.8 = 360_000) → triggers summarization
     const countTokens = vi
       .fn()
       .mockResolvedValueOnce(800_000) // after clearing: over 80%
@@ -2410,8 +2410,8 @@ describe("createHandleMessage", () => {
     });
 
     it("reuses the turn provider for summarization when summarization_model matches", async () => {
-      // Threshold: budget * 0.8 ≈ 740_800 for the claude-sonnet-4-6 budget;
-      // 800_000 > 80% triggers summarization.
+      // Threshold: 80% of the 450_000 compaction budget = 360_000;
+      // 800_000 triggers summarization.
       const countTokens = vi
         .fn()
         .mockResolvedValueOnce(800_000)
@@ -2603,7 +2603,8 @@ describe("createHandleMessage", () => {
       });
 
       // 100,000 − 4,096 − the 10,000 safety buffer: the small model's
-      // budget, where the turn's would trigger at 60% of 926,000.
+      // budget, where the turn's would trigger at 270,000, 60% of its
+      // 450,000 compaction budget.
       expect(summaryChat).toHaveBeenCalledWith(
         expect.objectContaining({
           maxTokens: 4096,
@@ -4024,7 +4025,7 @@ describe("createHandleMessage", () => {
       tools: toolDefs,
       toolChoice: "none",
       temperature: 0,
-      clearToolResults: toolResultClearing(926_000),
+      clearToolResults: compactionPolicy(926_000).clearToolResults,
     });
 
     // The synthesized text was pushed onto the streaming delivery.
@@ -4752,8 +4753,8 @@ describe("durable conversation summaries", () => {
   /**
    * Deps whose compaction pipeline reaches Strategy 2: the fast path is off
    * (`getLastTokens` past the threshold), the count reports above 80% of the
-   * claude-sonnet-4-6 budget (926_000), and the history is longer than the
-   * retain window.
+   * 450_000 compaction budget, and the history is longer than the retain
+   * window.
    */
   function summarizingDeps(
     overrides: { messages?: ReturnType<typeof rows>; text?: string; stopReason?: StopReason } = {},

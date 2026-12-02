@@ -32,8 +32,8 @@ export interface CompactConversationDeps {
  * Messages a manual compaction must be able to collapse before it is worth an
  * LLM call. Below this the summary would stand in for a turn or two, saving no
  * tokens while paraphrasing away detail the raw messages still carry — the
- * budget-triggered path has no such floor because reaching 80% of the window on
- * that few messages means they are individually enormous.
+ * budget-triggered path has no such floor because reaching the summarization
+ * trigger on that few messages means they are individually enormous.
  */
 const MIN_MESSAGES_TO_COMPACT = 4;
 
