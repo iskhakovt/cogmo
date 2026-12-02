@@ -1,6 +1,6 @@
 import { Duplex } from "node:stream";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { writeRawAndDrain } from "./http-io.js";
+import { DRAIN_SLICE_BYTES, writeRawAndDrain } from "./http-io.js";
 
 /** A socket whose peer never reads, so a write to it never flushes. */
 function unreadSocket(): Duplex {
@@ -65,5 +65,16 @@ describe("writeRawAndDrain", () => {
     socket.destroy();
     writeRawAndDrain(socket, Buffer.from("HTTP/1.1 404 Not Found\r\n\r\n"));
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("keeps a connection whose client is still reading the answer, however long it takes", async () => {
+    const socket = readingSocket(4_000);
+    writeRawAndDrain(socket, Buffer.alloc(3 * DRAIN_SLICE_BYTES, "x"));
+
+    await vi.advanceTimersByTimeAsync(11_999);
+    expect(socket.destroyed).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(socket.writableFinished).toBe(true);
+    expect(socket.destroyed).toBe(false);
   });
 });

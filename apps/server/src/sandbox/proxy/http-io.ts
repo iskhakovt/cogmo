@@ -95,6 +95,13 @@ const DRAIN_MS = 500;
 const DRAIN_STALL_MS = 5_000;
 
 /**
+ * The size of the pieces a relayed answer is written in: a socket's
+ * `writableLength` falls only as whole writes complete, so the pieces are
+ * what shows a client still reading.
+ */
+export const DRAIN_SLICE_BYTES = 64 * 1024;
+
+/**
  * Write a whole raw answer, end the socket, and close it once the answer is
  * flushed and the client has ended its side, `DRAIN_MS` after the flush, or
  * once the client has read none of the answer for `DRAIN_STALL_MS`.
@@ -118,7 +125,10 @@ export function writeRawAndDrain(socket: Duplex, reply: Buffer): void {
     }, DRAIN_STALL_MS);
   };
   socket.once("close", () => clearTimeout(timer));
-  socket.end(reply, () => {
+  for (let at = 0; at < reply.length; at += DRAIN_SLICE_BYTES) {
+    socket.write(reply.subarray(at, at + DRAIN_SLICE_BYTES));
+  }
+  socket.end(() => {
     clearTimeout(timer);
     if (socket.destroyed) return;
     if (socket.readableEnded) {
