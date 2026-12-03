@@ -1,7 +1,8 @@
 import { ok, Result, ResultAsync } from "neverthrow";
+import { match } from "ts-pattern";
 import type { Transactor } from "../db/index.js";
 import { logger } from "../logger.js";
-import type { DockerFacade } from "./docker-facade.js";
+import { type DockerFacade, statusCodeOf } from "./docker-facade.js";
 import type { StoreFailed, TaskNetworkRow } from "./proxy/index.js";
 import type { SandboxStore } from "./store/index.js";
 import { storeTx } from "./store-failure.js";
@@ -44,7 +45,10 @@ export async function reconcileTaskNetworks(
     (cause) => cause,
   );
   if (listed.isErr()) {
-    log.warn({ err: listed.error }, "network reconcile listing failed; counting every row");
+    log.warn(
+      { err: listed.error, statusCode: statusCodeOf(listed.error) },
+      "network reconcile listing failed; counting every row",
+    );
     return ok(networks);
   }
   const onDaemon = new Set(listed.value.map((network) => network.Id));
@@ -56,8 +60,14 @@ export async function reconcileTaskNetworks(
         (tx) => deps.store.transitionNetworkStatus(tx, { id: network.id, reason: "gone" }),
         (cause): StoreFailed => ({ kind: "store_failed", cause }),
       );
-      return reaped.map(() => {
-        log.info({ dockerId: network.dockerId }, "network missing from the daemon; row gone");
+      return reaped.map((transition) => {
+        match(transition)
+          .with({ kind: "transitioned" }, () =>
+            log.info({ dockerId: network.dockerId }, "network missing from the daemon; row gone"),
+          )
+          // Another path reaped the row first; either way it no longer counts.
+          .with({ kind: "stale" }, () => undefined)
+          .exhaustive();
         return [];
       });
     }),

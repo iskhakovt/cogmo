@@ -33,9 +33,6 @@ import type {
 } from "./types.js";
 
 /** The daemon's answers to a start that leaves the container running: started, or already running. */
-/** A task holds at most this many live children (design/sandbox.md → Proxy Design → Caps and cost). */
-const MAX_LIVE_CHILDREN = 16;
-
 const STARTED_STATUSES: ReadonlySet<number> = new Set([204, 304]);
 const RESTARTED_STATUS = 204;
 
@@ -59,6 +56,9 @@ const REMOVAL_CAUSES: ReadonlyMap<number, ChildRemovalCause> = new Map([
  * are set) and the daemon reads as nothing.
  */
 const EmptyStartBodySchema = z.union([z.null(), z.strictObject({})]);
+
+/** A task holds at most this many live children (design/sandbox.md → Proxy Design → Caps and cost). */
+const MAX_LIVE_CHILDREN = 16;
 
 /** The form values moby's `httputils.BoolValue` reads as false, after trimming and lower-casing. */
 const FALSE_FORM_VALUES: ReadonlySet<string> = new Set(["", "0", "no", "false", "none"]);

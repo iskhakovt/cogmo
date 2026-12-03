@@ -172,4 +172,39 @@ describe("reconcileTaskNetworks", () => {
       ),
     ).rejects.toBe(bug);
   });
+
+  it("logs a row gone only when this call moved it", async () => {
+    const rows = await rowsOf(["aaaa1"]);
+    const row = expectDefined(rows[0], "the row");
+    await tx((trx) =>
+      store.transitionNetworkStatus(trx, { id: row.id, reason: "removed_by_task" }),
+    );
+
+    const kept = expectOk(
+      await reconcileTaskNetworks(
+        { store, runInTx: tx, docker: daemonListing([]) },
+        { networks: rows, signal: NO_SIGNAL },
+      ),
+    );
+
+    expect(kept).toEqual([]);
+    expect(log.info).not.toHaveBeenCalled();
+    expect(await statusOf(row)).toEqual({ status: "reaped", reapedReason: "removed_by_task" });
+  });
+
+  it("logs a failed listing with the daemon's status", async () => {
+    const rows = await rowsOf(["aaaa1"]);
+    const docker = mock<DockerFacade>();
+    docker.listNetworks.mockRejectedValue(Object.assign(new Error("boom"), { statusCode: 500 }));
+
+    await reconcileTaskNetworks(
+      { store, runInTx: tx, docker },
+      { networks: rows, signal: NO_SIGNAL },
+    );
+
+    expect(log.warn).toHaveBeenCalledWith(
+      expect.objectContaining({ statusCode: 500 }),
+      "network reconcile listing failed; counting every row",
+    );
+  });
 });

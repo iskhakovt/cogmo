@@ -25,12 +25,13 @@ interface InsertTaskNetworkDeps {
  *
  * An insert the store or its driver fails, or one cut off, leaves the
  * daemon holding a network no row records, so the network is removed in
- * the background, with one remove, and the answer does not wait for it. A
- * removal the daemon refuses is logged, and the orphan pass removes the
- * rowless network once its grace window has passed. A cut-off insert that
- * commits later leaves a `created` row over a removed network, which the
- * next ownership inspect or `DELETE` of its id, or the TTL pass's or the
- * cascade's lookup by id, moves to `gone`. Any other throw, a column's
+ * the background, with a listing by its id and one remove, and the answer
+ * does not wait for it. A removal the daemon refuses is logged, and the
+ * orphan pass removes the rowless network once its grace window has
+ * passed. A cut-off insert that commits later leaves a `created` row over a
+ * removed network, which the next ownership inspect or `DELETE` of its id,
+ * the at-cap reconcile, or the TTL pass's or the cascade's lookup by id,
+ * moves to `gone`. Any other throw, a column's
  * schema refusing the row among them, is a bug and is rethrown, the
  * network's removal under way all the same.
  */
@@ -93,11 +94,14 @@ async function removeRowless(docker: DockerFacade, dockerId: string): Promise<vo
         .exhaustive(),
     (failure) =>
       log.warn(
-        {
-          err: failure.error,
-          dockerId,
-          ...(failure.kind === "daemon_failed" && { statusCode: failure.statusCode }),
-        },
+        match(failure)
+          .with({ kind: "daemon_failed" }, ({ error, statusCode }) => ({
+            err: error,
+            statusCode,
+            dockerId,
+          }))
+          .with({ kind: "store_failed" }, ({ error }) => ({ err: error, dockerId }))
+          .exhaustive(),
         "removing the rowless network failed; the orphan pass removes it",
       ),
   );

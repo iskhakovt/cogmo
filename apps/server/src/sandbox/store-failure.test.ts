@@ -1,6 +1,7 @@
 import { DrizzleQueryError } from "drizzle-orm";
 import { describe, expect, it } from "vitest";
-import { isStoreFailure } from "./store-failure.js";
+import type { Transactor } from "../db/index.js";
+import { isStoreFailure, storeTx } from "./store-failure.js";
 
 function coded(code: string): Error {
   return Object.assign(new Error(code), { code });
@@ -31,5 +32,34 @@ describe("isStoreFailure", () => {
     ["null", null, false],
   ])("%s → %s", (_label, cause, expected) => {
     expect(isStoreFailure(cause)).toBe(expected);
+  });
+});
+
+describe("storeTx", () => {
+  const failed = (cause: unknown) => ({ kind: "failed" as const, cause });
+
+  it("returns the transaction's value", async () => {
+    const FAKE_TX = { __mockTx: true } as never;
+    const runInTx: Transactor = (cb) => cb(FAKE_TX);
+
+    const result = await storeTx(runInTx, async () => 7, failed);
+
+    expect(result._unsafeUnwrap()).toBe(7);
+  });
+
+  it("maps a store failure to the caller's value", async () => {
+    const cause = coded("ECONNRESET");
+    const runInTx: Transactor = () => Promise.reject(cause);
+
+    const result = await storeTx(runInTx, async () => 7, failed);
+
+    expect(result._unsafeUnwrapErr()).toEqual({ kind: "failed", cause });
+  });
+
+  it("rethrows a throw that is not the store's, as a bug", async () => {
+    const bug = new TypeError("not a function");
+    const runInTx: Transactor = () => Promise.reject(bug);
+
+    await expect(storeTx(runInTx, async () => 7, failed)).rejects.toBe(bug);
   });
 });

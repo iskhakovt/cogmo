@@ -211,11 +211,11 @@ export interface TaskNetworks {
   /** `created → reaped`; a row another path reaped first is left as it is. */
   reaped(network: TaskNetworkRow, cause: NetworkRemovalCause): ResultAsync<void, StoreFailed>;
   /**
-   * The rows whose network the daemon still has, inspected by exact id. One
-   * it answers 404 for moves to `gone`: a row whose insert committed after
-   * its create was cut off, over a network already removed. One whose
-   * inspect fails otherwise, takes over 5 seconds, or is cut off by
-   * `signal`, the task socket's, still counts.
+   * The rows whose network the daemon still has, from one listing by the
+   * rows' ids, bounded by 5 seconds and by `signal`, the task socket's. A
+   * row counts only when a listed network has its exact id, since the
+   * daemon's `id` filter matches prefixes; one with none moves to `gone`. A
+   * listing that fails, times out or is cut off counts every row.
    */
   reconcile(
     networks: ReadonlyArray<TaskNetworkRow>,

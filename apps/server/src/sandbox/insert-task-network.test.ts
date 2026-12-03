@@ -175,4 +175,27 @@ describe("insertTaskNetwork", () => {
     await new Promise((resolve) => setTimeout(resolve, 10));
     expect(network.remove).not.toHaveBeenCalled();
   });
+
+  it("logs a network the daemon refuses to remove as in use, for the orphan pass", async () => {
+    const { docker, network } = stubDocker();
+    network.remove.mockRejectedValue(
+      Object.assign(new Error("active endpoints"), { statusCode: 403 }),
+    );
+    const cutOff = new AbortController();
+    cutOff.abort(new Error("deadline"));
+
+    const inserted = await insertTaskNetwork(
+      { store, runInTx: tx, docker },
+      await recordOf("net-f"),
+      cutOff.signal,
+    );
+
+    expect(inserted._unsafeUnwrapErr()).toEqual({ kind: "cut_off" });
+    await vi.waitFor(() =>
+      expect(log.warn).toHaveBeenCalledWith(
+        { dockerId: "net-f" },
+        "the rowless network is in use; the orphan pass removes it",
+      ),
+    );
+  });
 });
