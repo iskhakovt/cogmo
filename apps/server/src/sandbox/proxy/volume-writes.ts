@@ -46,7 +46,7 @@ interface VolumeWritesDeps {
 export function volumeWrites(
   deps: VolumeWritesDeps,
   scope: Pick<TaskScope, "taskId" | "instanceId">,
-): Pick<VolumeContext, "volumeRows" | "volumeReaped" | "recordVolume"> {
+): Pick<VolumeContext, "volumeRows" | "volumeReaped" | "recordVolume" | "discardPending"> {
   const { volumes } = deps;
   const { taskId, instanceId } = scope;
   return {
@@ -55,6 +55,7 @@ export function volumeWrites(
         log.warn({ err: cause, taskId }, "proxy volume ownership read failed");
         return unavailable("the volume ownership read failed");
       }),
+    discardPending: (name) => deps.pendingDiscards.hidden(name),
     recordVolume: (volume, answered, cutOff, disposal) =>
       recordVolume(deps, volume, answered, cutOff, disposal),
     volumeReaped: async (row, cause) =>

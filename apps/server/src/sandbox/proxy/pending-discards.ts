@@ -6,7 +6,9 @@
  * discard has run. A named create of a watched name that a store read
  * found, through a row the unnamed create's insert committed, marks it
  * returned under the name's lock, and the discard, which checks under the
- * same lock, then keeps the volume. One instance serves every task socket
+ * same lock, then keeps the volume. Until then the volume is the discard's,
+ * not the task's: its client got no row, so ownership and the list leave it
+ * out (`hidden`), and nothing the task is shown can disappear. One instance serves every task socket
  * of the proxy: unnamed volume names are the daemon's random ids, so one
  * task's never collides with another's.
  */
@@ -22,6 +24,12 @@ export class PendingDiscards {
   returned(name: string): void {
     const entry = this.#pending.get(name);
     if (entry !== undefined) entry.returned = true;
+  }
+
+  /** Whether `name` is watched and no named create has returned it: a volume the discard may still remove. */
+  hidden(name: string): boolean {
+    const entry = this.#pending.get(name);
+    return entry !== undefined && !entry.returned;
   }
 
   /** Stop watching `name`; whether a named create returned it meanwhile. */

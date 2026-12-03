@@ -7,7 +7,9 @@
  * A name the task does not own, another task's volume, Cogmo's or a missing
  * one, gets the daemon's 404 wording, and so does an inspect answered for
  * a volume of another name. An inspect 404 for a name the task has a row
- * of moves that row to `reaped` (`gone`). A request whose client has gone,
+ * of moves that row to `reaped` (`gone`). An unnamed create's volume whose
+ * discard is pending is not owned, though its row may have committed: its
+ * client got no row, and the discard may yet remove it. A request whose client has gone,
  * or whose task is torn down, by the time its row read returns sends no
  * inspect; one that goes while the inspect runs aborts it.
  *
@@ -31,6 +33,8 @@ export interface VolumeOwnershipLookups {
   volumeReaped(row: TaskVolumeRow, cause: VolumeRemovalCause): Promise<void>;
   /** Aborts once the request's client has gone or the task is torn down. */
   requestSignal: AbortSignal;
+  /** Whether `name` is an unnamed create's volume whose discard is pending, which the task does not own yet. */
+  discardPending(name: string): boolean;
 }
 
 export interface OwnedVolume {
@@ -63,7 +67,7 @@ export async function ownedVolume(
   const rows = await lookups.volumeRows();
   if (rows.isErr()) return err(rows.error);
   const row = rows.value.find((r) => r.dockerId === name);
-  if (row === undefined) return err(noSuchVolume(name));
+  if (row === undefined || lookups.discardPending(name)) return err(noSuchVolume(name));
   // Bound to the request: a client gone, or a task torn down, gets no inspect, and so no `gone` write.
   const inspected = await lookups.refs.inspectVolume(
     name,

@@ -246,18 +246,21 @@ export function planVolumeRoute(
   });
 }
 
-/** `GET /volumes`, its answer cut to the task's volumes. */
+/** `GET /volumes`, its answer cut to the task's volumes, a volume whose discard is pending left out. */
 export async function planVolumeList(
   path: string,
   query: URLSearchParams,
-  ctx: Pick<VolumeContext, "volumeRows">,
+  ctx: Pick<VolumeContext, "volumeRows" | "discardPending">,
 ): Promise<Result<Forward, ProxyRejection>> {
   const rows = await ctx.volumeRows();
   return rows.map(
-    (volumes): Forward => ({
+    (owned): Forward => ({
       path: withQuery(path, query),
       body: { kind: "piped" },
-      response: { kind: "volume_list", volumes },
+      response: {
+        kind: "volume_list",
+        volumes: owned.filter((row) => !ctx.discardPending(row.dockerId)),
+      },
     }),
   );
 }
