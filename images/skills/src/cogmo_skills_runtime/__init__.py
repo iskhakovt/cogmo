@@ -8,7 +8,7 @@ Two modules carry the runtime, and `abi` names the skill venvs:
 - `runner`: per-task runner; compiles + runs the skill, emits one
   `task_result`. Task processes execute `runner._main(...)` directly.
 
-The TS host (`src/skills/worker-sysbox/worker.ts`) spawns this package
+The TS host (`src/skills/worker-container/worker.ts`) spawns this package
 via `python3 -I -u -m cogmo_skills_runtime`. See `design/skills.md` ->
 "Warm pool" for the protocol contract.
 

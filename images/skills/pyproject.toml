@@ -1,6 +1,6 @@
 # cogmo-skills-runtime — the python supervisor + runner that runs inside
 # `cogmo-skills:<version>`. Hosts the JSON-RPC bridge to the Cogmo TS
-# host (`src/skills/worker-sysbox/worker.ts`); workers spawn this via
+# host (`src/skills/worker-container/worker.ts`); workers spawn this via
 # `python3 -I -u -m cogmo_skills_runtime`.
 #
 # Production depends on pydantic alone, which skills share. Dev group

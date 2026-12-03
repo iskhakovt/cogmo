@@ -135,7 +135,7 @@ Keys don't close every route — see `deploy.md` → Securing internal services.
 
 **Already lazy** (verified during the audit):
 - `mcpRegistry.start()` — declared as a no-op; MCP connections happen on first tool call via the connection pool.
-- Skill warm pool (`SysboxWorkerPool.create`) — pool is constructed lazily inside `SkillRunnerImpl` on the first container-tier invocation, so the eager `min` worker spawn never blocks boot.
+- Skill warm pool (`ContainerWorkerPool.create`) — pool is constructed lazily inside `SkillRunnerImpl` on the first container-tier invocation, so the eager `min` worker spawn never blocks boot.
 - Daytona snapshot warming — Daytona's runner caches the first-pull derived snapshot itself; cold pulls measured at 15–30 s in May 2026 and rare enough to leave on the first-task path. Pre-creating explicit snapshots is an open `[proposed]` lever; see `design/sandbox.md`.
 
 **Principle.** Block on what the first request needs and what a healthy dependency answers in well under a second; a dependency that is down or undecided holds boot for about one probe deadline before boot fails. Defer the rest with a `Promise<void>` that logs on both fulfilment and rejection (structured, includes the subsystem label) and clears any in-flight cache on rejection so the next caller retries instead of inheriting a poisoned state. Never silently swallow a deferred failure — operators read logs to discover state.

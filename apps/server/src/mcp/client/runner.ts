@@ -7,9 +7,9 @@ import { type McpConnection, SdkMcpConnection } from "./client.js";
 import { createTransport } from "./transport.js";
 
 /**
- * Spawns an MCP server in some execution environment (host, sysbox, …) and
+ * Spawns an MCP server in some execution environment (host, container, …) and
  * returns a connection. Phase A ships only `HostRunner`. Phase B introduces
- * `SysboxRunner` for `untrusted` servers; the registry will route based on
+ * `ContainerRunner` for `untrusted` servers; the registry will route based on
  * a code-level trust allowlist.
  */
 export interface Runner {

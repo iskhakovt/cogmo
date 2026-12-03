@@ -157,7 +157,7 @@ The suite skips unless the Daytona cassette exists or `RECORD=1` runs with `DAYT
 
 - Not a regression test for the `claude` CLI. In replay its output is the cassette, so a change in the CLI shows only when a re-record breaks the orchestrator's contract with it.
 - Not a perf benchmark. No duration threshold.
-- One stdlib-only skill. The deps path is not composed here: `runner.sysbox.integration.test.ts` covers a container-tier skill populating its venv from a lockfile.
+- One stdlib-only skill. The deps path is not composed here: `runner.container.integration.test.ts` covers a container-tier skill populating its venv from a lockfile.
 
 ## Coverage Patterns `[confirmed]`
 

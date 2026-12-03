@@ -35,7 +35,7 @@ import type { SchemaImportError } from "./schema-import.js";
 import { DrizzleSkillStore, type SkillRunIdentity, type SkillStore } from "./store/index.js";
 import { skillDeploys } from "./store/schema.js";
 import type { SkillInputs } from "./types.js";
-import type { ContainerSchemaImporter } from "./worker-sysbox/schema-import.js";
+import type { ContainerSchemaImporter } from "./worker-container/schema-import.js";
 import type { WasmPackagesError, WasmSchemaImporter } from "./worker-wasm/wasm.js";
 
 const execFileP = promisify(execFile);

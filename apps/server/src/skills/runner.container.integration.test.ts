@@ -29,8 +29,8 @@ import { hashLockfileContents } from "./deps.js";
 import type { SkillRunAs, SkillRunServices } from "./run-as.js";
 import { SkillRunnerImpl } from "./runner.js";
 import { DrizzleSkillStore } from "./store/index.js";
-import { makeSandboxCpythonChecks } from "./worker-sysbox/check-session.js";
-import { makeSandboxSchemaImporter } from "./worker-sysbox/schema-import.js";
+import { makeSandboxCpythonChecks } from "./worker-container/check-session.js";
+import { makeSandboxSchemaImporter } from "./worker-container/schema-import.js";
 
 function stubSecrets(): SecretsStore {
   return mock<SecretsStore>();

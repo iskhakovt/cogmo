@@ -22,7 +22,7 @@ import type { SandboxRuntime } from "../sandbox/runtime.js";
 import { storeChildContainers } from "../sandbox/store-child-containers.js";
 import { storeContainerRows } from "../sandbox/store-container-rows.js";
 import { LOCAL_DOCKER_CAPABILITIES } from "../sandbox/supervisor.js";
-import { DEFAULT_RESOURCE_LIMITS as SKILLS_DEFAULT_RESOURCE_LIMITS } from "../skills/worker-sysbox/host.js";
+import { DEFAULT_RESOURCE_LIMITS as SKILLS_DEFAULT_RESOURCE_LIMITS } from "../skills/worker-container/host.js";
 import { describeError } from "../util/describe-error.js";
 import { checkDirWritable } from "./checks.js";
 import { DEFAULT_CODING_RESOURCE_LIMITS } from "./limits.js";
