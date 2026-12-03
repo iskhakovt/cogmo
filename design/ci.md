@@ -9,16 +9,16 @@ What the GitHub Actions setup must guarantee, how GitHub evaluates the merge gat
 | R1 | **One required check.** `Required Checks` aggregates every CI job, so a job joins the gate through `needs:`, never through a ruleset edit. | Met |
 | R2 | **Fail closed.** A job that errors, is cancelled, or is skipped outside an allowed case fails the gate. A broken path filter fails the run; it never skips it. | Met: alls-green, and `changes` is not an allowed skip |
 | R3 | **A CI run is a full evaluation of its commit.** The gate reads only the newest CI run (Gate semantics), so the CI workflow can't hold a run that tests less than the suite. | Met, by running the full suite on every event |
-| R4 | **No duplicate runs.** A CI run starts only for a push, an open or a reopen. An E2E request reruns the newest run instead of starting one. | Not met: each label starts a full run, so a Dependabot PR runs CI two or three times |
+| R4 | **No duplicate runs.** A CI run starts only for a push, an open or a reopen. An E2E request reruns the newest run instead of starting one. | Met: labels start no CI run; `e2e-request.yml` reruns the newest one |
 | R5 | **Doc-only PRs pass in about a minute.** | Met: `changes` path filter |
-| R6 | **E2E** runs on every push to `main`. On a PR that changes code it runs on request, without a new commit, and a requested E2E that fails blocks the merge. | Met: the `e2e` label |
+| R6 | **E2E** runs on every push to `main`. On a PR that changes code it runs on request, without a new commit, and a requested E2E that fails blocks the merge. | Met once the request's rerun starts: the `e2e` label, read live by every CI run (Target layout item 1 → Residuals) |
 | R7 | **Release only from a green `main` HEAD.** | Met: `release.yml` waits up to 5 min for every non-Codecov check on HEAD; `skip_ci_check` overrides |
 | R8 | **Deterministic and secret-free.** PR CI makes no live provider calls and needs no secret beyond optional Docker Hub pull auth, so Dependabot and fork PRs pass. | Met: record/replay fixtures ([testing.md](testing.md)) |
 | R9 | **Supply chain.** Actions pinned to SHAs, `permissions: {}` by default, workflow linting, dependency review, CodeQL, the weekly audit, the 7-day release-age soak. | Met except workflow linting: no actionlint or zizmor |
 | R10 | **Flakes are explained, not retried** (`.agents/rules/testing.md`). A failure on code that also passed is surfaced and tracked. | Partly: nothing retries, but a flake is noticed only by whoever reruns it |
 | R11 | **Gate latency** under 10 min at p90. | Not met: median 8.7 min, p90 12.3 min |
 
-Open: Sysbox E2E runs path-filtered on PRs but sits outside the gate, so its failure doesn't block a merge. Either it joins R1 or it stays advisory by decision.
+Open: Sysbox E2E runs path-filtered on PRs but sits outside the gate, so its failure doesn't block a merge. Either it joins R1 or it stays advisory by decision. Either way it becomes Container E2E with sysbox's removal (todo.md): its suites run under `runc` on a rootless daemon ([sandbox.md → Runtime](sandbox.md#runtime-confirmed)) with `COGMO_TEST_HOST_ADDRESS` set, without which the Claude CLI suite skips.
 
 ## Gate semantics `[confirmed]`
 
@@ -40,7 +40,8 @@ Consequences:
 
 | Workflow | Runs on | In the gate | Does |
 |-|-|-|-|
-| CI (`ci.yml`) | PR opened, synchronize, reopened, labeled; push to `main` | Yes, as `Required Checks` | Change detection, PR title, schema ⇒ design doc, typecheck + lint + knip, connector contract, hadolint, skills runtime (Python), unit, web, integration; E2E on `main` and on the `e2e` label |
+| CI (`ci.yml`) | PR opened, synchronize, reopened; push to `main` | Yes, as `Required Checks` | Change detection, PR title, schema ⇒ design doc, typecheck + lint + knip, connector contract, hadolint, skills runtime (Python), unit, web, integration; E2E on `main` and while a PR carries the `e2e` label |
+| E2E Request (`e2e-request.yml`) | PR labeled | No | On the `e2e` label, waits for the newest CI run on the head and reruns it if it passed (Target layout item 1) |
 | Sysbox E2E | PR and push to `main`, path-filtered; dispatch | No | The supervisor's sysbox tests on a sysbox-installed runner |
 | CodeQL | PR to `main`, push to `main`, weekly | No | Static analysis |
 | Dependency Review | PR | No | Flags vulnerable new dependencies |
@@ -52,11 +53,11 @@ Consequences:
 Measured on the 150 PRs merged between 2026-10-21 and 2026-11-26, and on `main`'s last 100 commits:
 
 - **Volume.** 4.2 PRs merge a day, 27% of them Dependabot's.
-- **Runs per merged head.** 1.05 for agent PRs, 2.24 for Dependabot's: Dependabot adds `dependencies` and an ecosystem label to every PR.
+- **Runs per merged head.** 1.05 for agent PRs, 2.24 for Dependabot's: Dependabot added `dependencies` and an ecosystem label to every PR, and CI then ran on each label.
 - **Latency.** The gate takes a median 8.7 min and 12.3 min at p90, from run start to `Required Checks`.
   - Unit Tests is the critical path: median 8.4 min, p90 11.7.
   - Integration takes 3.5 min, web 0.8, and typecheck + lint + knip 0.7.
-- **Concurrency.** A code PR's CI run is 13 jobs (14 with E2E). CodeQL adds 3, Dependency Review 1 and, on matching paths, Sysbox 1. They all draw on the account's 20 concurrent jobs on the Free plan, along with overlapping label runs and parallel agent PRs.
+- **Concurrency.** A code PR's CI run is 13 jobs (14 with E2E). CodeQL adds 3, Dependency Review 1 and, on matching paths, Sysbox 1. They all draw on the account's 20 concurrent jobs on the Free plan, along with parallel agent PRs.
 - **E2E on request.** 6 merged PRs in 36 days.
 - **Flakes.** 2 of the 31 heads with several runs had runs that disagreed on identical code (#669 E2E, #779 Unit Tests). #823 and #826 (2026-11-24) did the same, and reruns hid it.
 - **`main`.** One failed push run in 100 commits (#748, Unit Tests).
@@ -86,17 +87,17 @@ Researched November 2026; sources under References.
 
 Keep the shape: one `ci.yml`, path filtering inside it, one aggregator. It is the established layout, and on a user-owned repo with no merge queue it is the one that meets R1–R3. Change what misses a requirement:
 
-1. **Labels start no CI run; E2E is requested by rerun (R3, R4, R6).**
+1. **Labels start no CI run; E2E is requested by rerun (R3, R4, R6).** `[confirmed]`
    - **Triggers.** `ci.yml` runs on `opened`, `synchronize`, `reopened` and push to `main`.
    - **Concurrency.** The concurrency group stays per ref. A `reopened` run and a rerun attempt (`github.run_attempt > 1`) each get a group of their own, so a rerun for an older head can't cancel the run for a newer one.
-   - **Live reads.** A rerun keeps its event payload, so CI reads nothing from it that can change on the same commit.
-     - `changes` reads the PR's labels from the API and fails when the read fails (R2).
-     - PR Title reads the title from the API, as Schema ⇒ design doc reads the body.
+   - **Live reads.** A rerun keeps its event payload, so CI reads from the API:
+     - `changes` reads the PR's labels and fails when the read fails (R2);
+     - PR Title reads the title, as Schema ⇒ design doc reads the body.
    - **The label stays until removed.** While a PR carries `e2e`, every CI run on it includes E2E, and whoever added the label removes it. CI doesn't remove it: a removal can race a newer push's run reading the labels, and a rerun of a Dependabot run lacks the write access. E2E was requested on 6 merged PRs in 36 days, so the extra E2E runs are few.
    - **`e2e-request.yml`** runs on `labeled`. Its job runs only for the `e2e` label, in a concurrency group keyed on the PR and the label name, so a newer `e2e` request replaces a pending one; each re-reads the head, so nothing is lost. The job:
      - does nothing if the PR's head SHA has no `pull_request` CI run yet, because that run's `changes` reads the label itself;
      - otherwise waits for the newest such run (by run ID) to finish. It never cancels it, since a cancel is asynchronous and races the rerun;
-     - then reads the head and the newest run again. It does nothing if the head moved or a newer push cancelled the run, because the new push's run reads the label itself. If a newer run started on the same head (a reopen), it waits for that one instead;
+     - then reads the head and the newest run again. It does nothing if the PR closed or lost the label. It also does nothing if the head moved or a newer push cancelled the run, because the new push's run reads the label itself. If a newer run started on the same head (a reopen), it waits for that one instead;
      - stops if the run's newest attempt ran E2E;
      - reruns every job if the run passed. If the run failed, it reruns nothing and fails, so the failure gets investigated, not rerun away (R10). Its message says to push a fix or use "Re-run all jobs", since "Re-run failed jobs" keeps the earlier label read.
    - **Other labels,** Dependabot's included, run that workflow's skipped job and nothing in CI.
@@ -110,19 +111,19 @@ Keep the shape: one `ci.yml`, path filtering inside it, one aggregator. It is th
      - Artifact names carry the shard and `github.run_attempt`. The job takes each shard's newest blob across the run's attempts, so after "Re-run failed jobs" it merges the passing shards' earlier blobs with the rerun's.
      - It fails when a shard has no blob. A rerun shard that dies before uploading leaves its earlier blob in the report, but that shard's failure still fails the gate.
      - The merge job is in the aggregator's `needs:`, and it and the shards are allowed skips, so a doc-only PR still passes.
-   - **Job budget.** The three hadolint matrix jobs fold into one, so the shards and their merge job add one job net: 14 per run (15 with E2E) for a code PR that touches neither `.github/` nor the Sysbox paths.
+   - **Job budget.** The three hadolint matrix jobs fold into one, so the shards and their merge job add one job net: 14 per run (15 with E2E) for a code PR that touches neither `.github/` nor the Container E2E paths.
 4. **Workflow linting (R9).** A `workflows` job, gated on `.github/**` changes, runs actionlint and zizmor. Checkouts zizmor flags set `persist-credentials: false`. `actions.lock` follows once `gh actions-lock` reaches 1.0.
 5. **Flake visibility (R10).** Every unit and integration JUnit report goes to Codecov Test Analytics, failed attempts included. A flagged test gets a todo entry and a root cause; nothing retries.
-6. **Sysbox E2E in the gate (open).**
-   - `sysbox-e2e.yml` becomes a reusable workflow (`workflow_call`, plus `workflow_dispatch` for manual runs, since CI takes none). CI calls it behind a `changes` output computed from today's paths plus `ci.yml`, on PRs and on `main` alike.
+6. **Container E2E in the gate (open).**
+   - Container E2E becomes a reusable workflow (`workflow_call`, plus `workflow_dispatch` for manual runs, since CI takes none). CI calls it behind a `changes` output computed from today's paths plus `ci.yml`, on PRs and on `main` alike.
    - The calling job is in the aggregator's `needs:` and an allowed skip.
-7. **Dependabot.** The `labels: []` entries go.
+7. **Dependabot.** The `labels: []` entries go. `[confirmed]`
 
 ## Not adopted `[proposed]`
 
 - **Merge queue.** It needs an organization-owned repo. Moving cogmo to an organization changes the GHCR image path and the deploy pins. At 4.2 merges a day, with `main` green on 99 of 100 commits, the push run on `main` and the release gate cover post-merge breakage.
 - **Separate required workflows.** See Best practice → Path filters.
-- **CI split into reusable workflows.** Only Sysbox (layout item 6) has a second caller. Publish already is a reusable workflow, called by Release.
+- **CI split into reusable workflows.** Only Container E2E (layout item 6) has a second caller. Publish already is a reusable workflow, called by Release.
 - **Retries,** of jobs or tests (R10, Best practice → Flakes).
 - **ChatOps `/e2e`.** See Best practice → On-demand jobs; a label plus a rerun avoids the risk.
 - **Affected-only runs.** See Best practice → Speed.
@@ -132,21 +133,17 @@ Keep the shape: one `ci.yml`, path filtering inside it, one aggregator. It is th
 
 One PR per slice, each verified on its own runs:
 
-1. **Labels out of CI** (layout items 1 and 7). This supersedes #840.
-   - First confirm that `GITHUB_TOKEN` with `actions: write` may rerun a run. If it can't, an E2E request takes two steps: add the label, then "Re-run all jobs" on the newest CI run.
-   - Verify on the PR:
-     - a throwaway label starts no CI run and leaves the PR mergeable;
-     - `e2e` reruns CI with E2E and gates the merge;
-     - `e2e` added mid-run waits, then reruns;
-     - `e2e` on a failed run reruns nothing;
-     - a push while the request waits leaves it doing nothing, and the push's run includes E2E;
-     - a non-`e2e` label added while a request is pending leaves it pending.
-   - CONTRIBUTING's E2E row and the dependency-sweep skill (`.agents/skills/dependency-sweep/SKILL.md`) change with this slice: the label no longer clears itself after a pass.
+1. **Labels out of CI** (layout items 1 and 7) `[confirmed]`. Verified on #853:
+   - a label other than `e2e` starts no CI run, and a request already waiting keeps waiting;
+   - `e2e` added mid-run waits for the run;
+   - `e2e` on a passed run reruns it through `GITHUB_TOKEN` with `actions: write`, and the rerun runs E2E and holds the gate until it ends;
+   - `e2e` on a failed run reruns nothing and fails the request;
+   - a push while a request waits leaves it doing nothing, and the push's run includes E2E.
 2. **Composite setup** (2). A pure refactor; check names don't change.
 3. **Unit shards** (3). Check that "Re-run failed jobs" after a failed shard merges all three, then measure gate latency over a week of PRs against R11.
 4. **Workflow linting** (4), after fixing what zizmor reports on today's workflows.
 5. **Flake visibility** (5), after confirming uploads work from Dependabot PRs, which get no repository secrets.
-6. **Sysbox in the gate** (6), if decided.
+6. **Container E2E in the gate** (6), if decided.
 
 ## References
 
