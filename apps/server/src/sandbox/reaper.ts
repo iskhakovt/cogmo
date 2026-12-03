@@ -11,7 +11,7 @@ import { reapContainer, reapDiscoveredContainer } from "./reap-container.js";
 import { reapDiscoveredNetwork, reapNetwork } from "./reap-network.js";
 import {
   boundedDaemonCall,
-  type DiscoveredReapOutcome,
+  countRemoved,
   logReapError,
   REAPER_LOCK_WAIT_MS,
   type ReapObjectError,
@@ -267,7 +267,7 @@ async function reapExpiredNetworks(deps: ReaperDeps, now: Date): Promise<number>
       (o) =>
         match(o)
           .with({ kind: "reaped" }, () => 1)
-          .with({ kind: "stale" }, () => 0)
+          .with({ kind: "gone" }, { kind: "stale" }, () => 0)
           .with({ kind: "in_use" }, () => {
             log.info(
               { dockerId: row.dockerId },
@@ -377,7 +377,7 @@ async function reapOrphanNetwork(
     reason: "dead_instance",
   });
   return outcome.match(
-    (o) => countDiscovered(o, network.Id, "network"),
+    (o) => countRemoved(o, network.Id, "reaper orphan pass: network in use, retrying next tick"),
     (e) => uncounted(e, network.Id, "reaper orphan pass: network reap failed"),
   );
 }
@@ -440,7 +440,7 @@ async function reapOrphanVolume(
       match(o)
         .with({ kind: "left" }, { kind: "gone" }, () => 0)
         .with({ kind: "removed" }, { kind: "in_use" }, (d) =>
-          countDiscovered(d, volume.Name, "volume"),
+          countRemoved(d, volume.Name, "reaper orphan pass: volume in use, retrying next tick"),
         )
         .exhaustive(),
     (e) => uncounted(e, volume.Name, "reaper orphan pass: volume reap failed"),
@@ -459,20 +459,6 @@ async function readLiveInstanceIds(
 }
 
 /** The orphan pass counts each daemon object it removed. */
-function countDiscovered(
-  outcome: DiscoveredReapOutcome,
-  id: string,
-  kind: "network" | "volume",
-): number {
-  return match(outcome)
-    .with({ kind: "removed" }, () => 1)
-    .with({ kind: "in_use" }, () => {
-      log.info({ id, kind }, "reaper orphan pass: object in use, retrying next tick");
-      return 0;
-    })
-    .exhaustive();
-}
-
 /** A failed reap counts nothing; it is logged and retried next tick. */
 function uncounted(e: ReapObjectError, id: string, msg: string): 0 {
   logReapError(e, id, msg);

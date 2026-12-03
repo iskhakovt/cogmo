@@ -1,3 +1,4 @@
+import type Docker from "dockerode";
 import { sql } from "drizzle-orm";
 import { err } from "neverthrow";
 import { match } from "ts-pattern";
@@ -79,6 +80,8 @@ function fakeDocker(
     volumes?: DockerSideVolume[];
     /** What a volume's inspect answers instead of its listing, as after an out-of-band replace; `gone` is a 404. */
     reinspect?: Map<string, DockerSideVolume | "gone">;
+    /** Networks whose id no network has any longer, for the reap's lookup by id. */
+    absentNetworks?: ReadonlySet<string>;
     failNetworkRemove?: Map<string, number>;
     failVolumeRemove?: Map<string, number>;
     /** Runs before a network remove is recorded — another path finishing the row mid-pass. */
@@ -118,7 +121,14 @@ function fakeDocker(
         removeCalls.push(id);
       }),
     }),
-    listNetworks: vi.fn(async () => opts.networks ?? []),
+    listNetworks: vi.fn(async (listing?: Docker.NetworkListOptions) => {
+      // A reap's lookup by id finds the network unless the test made it absent.
+      const byId = typeof listing?.filters === "object" ? listing.filters.id : undefined;
+      if (byId === undefined) return opts.networks ?? [];
+      return byId
+        .filter((id) => !opts.absentNetworks?.has(id))
+        .map((id) => ({ Id: id, Created: "2026-04-27T11:00:00Z", Labels: labels() }));
+    }),
     listVolumes: vi.fn(async () => ({ Volumes: opts.volumes ?? [], Warnings: [] })),
     getNetwork: (id: string) => ({
       remove: vi.fn(async () => {
@@ -1197,6 +1207,22 @@ describe("runReap — network and volume transitions", () => {
 
     expect(result.networksReaped).toBe(0);
     expect((await tx((trx) => store.getNetwork(trx, id)))?.status).toBe("created");
+  });
+
+  it("TTL pass: a network no network has the id of any longer is moved to gone, and nothing named its id is removed", async () => {
+    const id = await insertNetwork({ dockerId: "net-vanished", ttlMs: -1000 });
+    const { docker, networkRemoveCalls } = fakeDocker({
+      absentNetworks: new Set(["net-vanished"]),
+    });
+
+    const result = await reap(docker);
+
+    expect(networkRemoveCalls).toEqual([]);
+    expect(result.networksReaped).toBe(0);
+    expect(await tx((trx) => store.getNetwork(trx, id))).toMatchObject({
+      status: "reaped",
+      reapedReason: "gone",
+    });
   });
 
   it("TTL pass: a network already gone from the daemon is reaped, its 404 counting as removed", async () => {

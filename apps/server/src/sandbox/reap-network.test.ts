@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { mock } from "vitest-mock-extended";
 import type { Transactor } from "../db/index.js";
-import type { DockerFacade, DockerNetwork } from "./docker-facade.js";
+import type { DockerFacade, DockerNetwork, ListedNetwork } from "./docker-facade.js";
 import { reapDiscoveredNetwork, reapNetwork } from "./reap-network.js";
 import type { NetworkRow, SandboxStore } from "./store/index.js";
 
@@ -19,11 +19,23 @@ function storeError(): Error {
   return Object.assign(new Error("terminating connection"), { code: "57P01" });
 }
 
-function setup(remove: () => Promise<unknown>) {
+function listed(id: string): ListedNetwork {
+  return { Id: id, Created: "2026-04-27T11:00:00Z", Labels: {} };
+}
+
+/**
+ * A daemon whose network `net-1` removes as `remove` does. Its listing by id
+ * answers `lookup`, `net-1` itself by default.
+ */
+function setup(
+  remove: () => Promise<unknown>,
+  lookup: () => Promise<ListedNetwork[]> = async () => [listed("net-1")],
+) {
   const network = mock<DockerNetwork>();
   network.remove.mockImplementation(remove);
   const docker = mock<DockerFacade>();
   docker.getNetwork.mockReturnValue(network);
+  docker.listNetworks.mockImplementation(lookup);
   const store = mock<SandboxStore>();
   store.transitionNetworkStatus.mockResolvedValue({ kind: "transitioned" });
   return { deps: { docker, store, runInTx: fakeRunInTx }, docker, network, store };
@@ -59,6 +71,49 @@ describe("reapNetwork", () => {
       id: "row-n",
       reason: "ttl_expired",
     });
+  });
+
+  it("looks the network up by its exact id under a bounded signal before removing it", async () => {
+    const { deps, docker, network } = setup(async () => undefined);
+
+    await reapNetwork(deps, { id: "row-n", dockerId: "net-1", reason: "cascade" });
+
+    expect(docker.listNetworks).toHaveBeenCalledWith({
+      filters: { id: ["net-1"] },
+      abortSignal: expect.any(AbortSignal),
+    });
+    expect(network.remove).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ["no network has its id", async () => []],
+    ["only a network whose id it prefixes", async () => [listed("net-1-other")]],
+  ])("moves the row to gone and removes nothing when %s", async (_label, lookup) => {
+    const { deps, docker, store } = setup(async () => undefined, lookup);
+
+    const result = await reapNetwork(deps, { id: "row-n", dockerId: "net-1", reason: "cascade" });
+
+    expect(result._unsafeUnwrap()).toEqual({ kind: "gone" });
+    expect(docker.getNetwork).not.toHaveBeenCalled();
+    expect(store.transitionNetworkStatus).toHaveBeenCalledWith(expect.anything(), {
+      id: "row-n",
+      reason: "gone",
+    });
+  });
+
+  it("returns daemon_failed when the lookup fails, removing nothing", async () => {
+    const { deps, docker, store } = setup(
+      async () => undefined,
+      async () => {
+        throw daemonError(500);
+      },
+    );
+
+    const result = await reapNetwork(deps, { id: "row-n", dockerId: "net-1", reason: "cascade" });
+
+    expect(result._unsafeUnwrapErr()).toMatchObject({ kind: "daemon_failed", op: "inspect" });
+    expect(docker.getNetwork).not.toHaveBeenCalled();
+    expect(store.transitionNetworkStatus).not.toHaveBeenCalled();
   });
 
   it("counts a 404 as removed", async () => {
@@ -152,6 +207,23 @@ describe("reapDiscoveredNetwork", () => {
       id: "row-n",
       reason: "crash_reconcile",
     });
+  });
+
+  it("removes nothing when the listed network no longer has its id", async () => {
+    const { deps, docker, store } = setup(
+      async () => undefined,
+      async () => [],
+    );
+
+    const result = await reapDiscoveredNetwork(deps, {
+      dockerId: "net-1",
+      row: undefined,
+      reason: "dead_instance",
+    });
+
+    expect(result._unsafeUnwrap()).toEqual({ kind: "removed" });
+    expect(docker.getNetwork).not.toHaveBeenCalled();
+    expect(store.transitionNetworkStatus).not.toHaveBeenCalled();
   });
 
   it("returns in_use on a 403", async () => {

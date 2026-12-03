@@ -2512,6 +2512,11 @@ describe("LocalDockerSandboxClient — networks and volumes", () => {
     container.remove.mockImplementation(async () => {
       order.push("container");
     });
+    // A reap's lookup by id finds every network; a test's own listing replaces this.
+    docker.listNetworks.mockImplementation(async (listing) => {
+      const byId = typeof listing?.filters === "object" ? listing.filters.id : undefined;
+      return (byId ?? []).map((id) => ({ Id: id, Created: new Date(0).toISOString(), Labels: {} }));
+    });
     docker.getNetwork.mockImplementation((id: string) => {
       const network = mock<ReturnType<DockerFacade["getNetwork"]>>();
       network.remove.mockImplementation(async () => {

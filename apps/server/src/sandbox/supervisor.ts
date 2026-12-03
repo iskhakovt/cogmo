@@ -37,7 +37,7 @@ import {
 import { reapDiscoveredNetwork, reapNetwork } from "./reap-network.js";
 import {
   boundedDaemonCall,
-  type DiscoveredReapOutcome,
+  countRemoved,
   logReapError,
   REAPER_LOCK_WAIT_MS,
   storeCall,
@@ -641,7 +641,7 @@ export class LocalDockerSandboxClient implements SandboxClient<LocalDockerSessio
       outcome.match(
         (o) =>
           match(o)
-            .with({ kind: "reaped" }, { kind: "stale" }, () => undefined)
+            .with({ kind: "reaped" }, { kind: "gone" }, { kind: "stale" }, () => undefined)
             .with({ kind: "in_use" }, () =>
               log.warn({ taskId, dockerId: row.dockerId }, "cascade: network still in use"),
             )
@@ -703,7 +703,7 @@ export class LocalDockerSandboxClient implements SandboxClient<LocalDockerSessio
         reason: "crash_reconcile",
       });
       removed += outcome.match(
-        (o) => countReconciled(o, network.Id),
+        (o) => countRemoved(o, network.Id, RECONCILE_IN_USE),
         (e) => {
           logReapError(e, network.Id, "reconcile: network reap failed");
           return 0;
@@ -757,7 +757,9 @@ export class LocalDockerSandboxClient implements SandboxClient<LocalDockerSessio
         (o) =>
           match(o)
             .with({ kind: "left" }, { kind: "gone" }, () => 0)
-            .with({ kind: "removed" }, { kind: "in_use" }, (d) => countReconciled(d, volume.Name))
+            .with({ kind: "removed" }, { kind: "in_use" }, (d) =>
+              countRemoved(d, volume.Name, RECONCILE_IN_USE),
+            )
             .exhaustive(),
         (e) => {
           logReapError(e, volume.Name, "reconcile: volume reap failed");
@@ -1032,15 +1034,7 @@ function sinkWritable(sink: ExecSink, stream: ExecStreamName): Writable {
 }
 
 /** Reconcile counts each daemon object it removed. */
-function countReconciled(outcome: DiscoveredReapOutcome, id: string): number {
-  return match(outcome)
-    .with({ kind: "removed" }, () => 1)
-    .with({ kind: "in_use" }, () => {
-      log.info({ id }, "reconcile: object in use, leaving it to the orphan pass");
-      return 0;
-    })
-    .exhaustive();
-}
+const RECONCILE_IN_USE = "reconcile: object in use, leaving it to the orphan pass";
 
 /** The proxy registration a `create` got: the socket path it mounts, and so releases. */
 interface ProxyRegistration {
