@@ -76,7 +76,9 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         # Bump conventional-changelog-conventionalcommits with
         # release-notes-generator: 10.x needs conventional-changelog-writer@9,
-        # and the generator still ships writer 8.
+        # and the generator still ships writer 8. semantic-release 26 depends
+        # on prereleases of commit-analyzer (14) and release-notes-generator
+        # (15); take it once both are stable.
         run: |
           set -euo pipefail
           npx --yes \
