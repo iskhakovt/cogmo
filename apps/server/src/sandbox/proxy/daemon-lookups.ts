@@ -46,6 +46,13 @@ const ImageInspectSchema = z.object({
  */
 const ROOTLESS_PUBLISH_ADDRESS = "127.0.0.1";
 
+/**
+ * How long a network ref's resolve may take before it is `unavailable`, as
+ * the network cap's listing is bounded: a wedged daemon then holds a
+ * network request for this long, not for ever.
+ */
+const NETWORK_RESOLVE_TIMEOUT_MS = 5_000;
+
 const VersionSchema = z.object({ Os: z.string().min(1), Arch: z.string().min(1) });
 
 const InfoSchema = z.object({ SecurityOptions: z.array(z.string()).nullable().optional() });
@@ -106,11 +113,23 @@ export function refLookups(args: { socketPath: string; signal: AbortSignal }): R
         missing: `No such container: ${ref}`,
         what: `the container inspect for ${ref}`,
       }),
-    resolveNetwork: (ref) =>
-      resolveRef(socketPath, `/networks/${encodePath(ref)}`, signal, {
-        missing: `network ${ref} not found`,
-        what: `the network inspect for ${ref}`,
-      }),
+    resolveNetwork: async (ref) => {
+      const deadline = new AbortController();
+      const timer = setTimeout(
+        () => deadline.abort(new Error("the daemon did not answer the network inspect in time")),
+        NETWORK_RESOLVE_TIMEOUT_MS,
+      );
+      try {
+        return await resolveRef(
+          socketPath,
+          `/networks/${encodePath(ref)}`,
+          AbortSignal.any([signal, deadline.signal]),
+          { missing: `network ${ref} not found`, what: `the network inspect for ${ref}` },
+        );
+      } finally {
+        clearTimeout(timer);
+      }
+    },
     inspectVolume: (name, versionPrefix, requestSignal) =>
       inspectVolume(
         socketPath,

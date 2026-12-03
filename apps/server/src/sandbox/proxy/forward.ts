@@ -64,6 +64,11 @@ export interface Forward {
   /** The client's body as it came, a JSON body the proxy rebuilt, or none at all. */
   body: { kind: "piped" } | { kind: "json"; bytes: Buffer } | { kind: "none" };
   response: ResponseRelay;
+  /**
+   * How long the daemon may take to send its status line before the request
+   * is aborted and answered `daemon_failed`; unbounded when absent.
+   */
+  deadlineMs?: number;
 }
 
 export type ResponseRelay =
@@ -114,19 +119,26 @@ export function forward(
     .exhaustive();
   // Once the daemon has answered, the relay of its reply answers the client.
   let replied = false;
+  const deadline = new AbortController();
   const outgoing = http.request(
     {
       socketPath: upstream.socketPath,
       method: req.method,
       path: plan.path,
       headers,
-      signal: upstream.signal,
+      signal: AbortSignal.any([upstream.signal, deadline.signal]),
     },
     (reply) => {
       replied = true;
+      clearTimeout(timer);
       relay(req, reply, res, plan.response).then(resolve);
     },
   );
+  const timer =
+    plan.deadlineMs === undefined
+      ? undefined
+      : setTimeout(() => deadline.abort(new Error("the deadline passed")), plan.deadlineMs);
+  outgoing.once("close", () => clearTimeout(timer));
   // The proxy's own close of the daemon request, for a client that hung up:
   // not an upstream failure, and there is no one left to answer.
   const hungUp = new Error("the client hung up");
@@ -136,6 +148,11 @@ export function forward(
     // whole, which the relay answers `daemon_failed`.
     if (!replied) resolve();
     if (cause === hungUp) return;
+    if (deadline.signal.aborted && !replied) {
+      log.warn({ path: pathOf(req) }, "the daemon did not answer in time");
+      respondDaemonFailed(res, new Error("the daemon did not answer in time"));
+      return;
+    }
     if (!isAbortError(cause)) log.warn({ err: cause.message, path: pathOf(req) }, "upstream error");
     if (replied) return;
     respondDaemonFailed(res, cause);

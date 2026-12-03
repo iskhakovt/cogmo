@@ -1,5 +1,6 @@
 import { ok, Result, ResultAsync } from "neverthrow";
 import { match } from "ts-pattern";
+import { z } from "zod";
 import type { Transactor } from "../db/index.js";
 import { logger } from "../logger.js";
 import { type DockerFacade, statusCodeOf } from "./docker-facade.js";
@@ -16,6 +17,13 @@ const log = logger.child({ component: "sandbox" });
  */
 const LIST_TIMEOUT_MS = 5_000;
 
+/**
+ * The listing as the reconcile reads it: each entry a network with a full
+ * id. A reply of any other shape cannot say which rows are gone, so it
+ * counts as a failed listing.
+ */
+const ListingSchema = z.array(z.looseObject({ Id: z.string().regex(/^[0-9a-f]{64}$/) }));
+
 interface ReconcileTaskNetworksDeps {
   store: SandboxStore;
   runInTx: Transactor;
@@ -29,8 +37,9 @@ interface ReconcileTaskNetworksDeps {
  * filter matches prefixes, a row counts only when a listed network has its
  * exact id. A row with none moves to `gone`: a row whose insert committed
  * after its create was cut off, over a network already removed, or one
- * removed out of band. A listing that fails, takes over 5 seconds, or is
- * cut off by `signal`, the task's, counts every row.
+ * removed out of band. A listing that fails, takes over 5 seconds, is cut
+ * off by `signal`, the task's, or is not a list of networks with full ids,
+ * counts every row.
  */
 export async function reconcileTaskNetworks(
   deps: ReconcileTaskNetworksDeps,
@@ -51,7 +60,15 @@ export async function reconcileTaskNetworks(
     );
     return ok(networks);
   }
-  const onDaemon = new Set(listed.value.map((network) => network.Id));
+  const parsed = ListingSchema.safeParse(listed.value);
+  if (!parsed.success) {
+    log.warn(
+      { err: parsed.error },
+      "network reconcile listing is not a list of networks; counting every row",
+    );
+    return ok(networks);
+  }
+  const onDaemon = new Set(parsed.data.map((network) => network.Id));
   const verdicts = await Promise.all(
     networks.map(async (network): Promise<Result<TaskNetworkRow[], StoreFailed>> => {
       if (onDaemon.has(network.dockerId)) return ok([network]);

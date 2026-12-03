@@ -1,8 +1,8 @@
 import * as net from "node:net";
 import { errAsync, okAsync } from "neverthrow";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
-import { expectDefined } from "../../test/assertions.js";
+import { expectDefined, resolvesWithin } from "../../test/assertions.js";
 import {
   COMPOSE_NETWORK_LABELS,
   COMPOSE_UP_NETWORK_REQUESTS,
@@ -537,6 +537,60 @@ describe("network remove", () => {
     await vi.waitFor(() =>
       expect(h.networks.reaped).toHaveBeenCalledWith(OWN_NETWORK_ROW, "removed_by_task"),
     );
+  });
+});
+
+describe("network daemon bounds", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  /** Hold every request `matches` names unanswered; the rest go to the fake API. */
+  function holding(matches: (method: string, url: string) => boolean): () => number {
+    let held = 0;
+    h.daemon.setResponder((req, res, raw) => {
+      if (!matches(req.method ?? "", req.url ?? "")) return API(req, res, raw);
+      held += 1;
+    });
+    return () => held;
+  }
+
+  it("answers unavailable to a network ref the daemon does not resolve within 5 seconds", async () => {
+    const held = holding((method, url) => method === "GET" && url === "/networks/own-net");
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    let sent: ReturnType<typeof h.send>;
+    try {
+      sent = h.send("GET", "/networks/own-net");
+      await vi.waitFor(() => expect(held()).toBe(1));
+      await vi.advanceTimersByTimeAsync(5_000);
+    } finally {
+      vi.useRealTimers();
+    }
+
+    const r = await resolvesWithin(sent, 2_500, "the inspect's answer");
+
+    expect(r.status, r.body).toBe(503);
+    expect(h.networks.reaped).not.toHaveBeenCalled();
+  });
+
+  it("answers 502 to an owned network DELETE the daemon does not answer within 30 seconds, writing nothing", async () => {
+    const held = holding((method) => method === "DELETE");
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    let sent: ReturnType<typeof h.send>;
+    try {
+      sent = h.send("DELETE", "/networks/own-net");
+      await vi.waitFor(() => expect(held()).toBe(1));
+      await vi.advanceTimersByTimeAsync(29_999);
+      expect(h.received()).toContain(`DELETE /networks/${OWN_NETWORK.id}`);
+      await vi.advanceTimersByTimeAsync(1);
+    } finally {
+      vi.useRealTimers();
+    }
+
+    const r = await resolvesWithin(sent, 2_500, "the DELETE's answer");
+
+    expect(r.status, r.body).toBe(502);
+    expect(h.networks.reaped).not.toHaveBeenCalled();
   });
 });
 
