@@ -1175,7 +1175,7 @@ Recommended: A, with no release dispatched between the sysbox removal's merge an
 ### Open decisions
 
 - **Release packaging**, above.
-- **Where slice 1's suite runs.** It replays on every PR through `DaytonaMock`. On Local-Docker it needs `cogmo-devbase:test`, which only `sysbox-e2e.yml` bakes, and the merge gate doesn't read that workflow (design/ci.md → Target layout item 6). Either the integration tier bakes devbase, at a build per PR, or the composed seam leaves the gate until that workflow joins it and the integration project excludes the file, since it collects every `*.integration.test.ts` (`vitest.config.ts`).
+- **Where slice 1's suite runs.** It replays on every PR through `DaytonaMock`. On Local-Docker it needs `cogmo-devbase:test`, which only `sysbox-e2e.yml` bakes, and the merge gate doesn't read that workflow (design/ci.md → Target layout item 6). Either the integration tier bakes devbase, at a build per PR, or the composed seam leaves the gate until that workflow joins it, and the suite moves to a Vitest project of its own that the workflow runs: the integration project collects every `*.integration.test.ts` (`vitest.config.ts`), and the workflow selects files within that project, so excluding the file there would skip it in both.
 
 ## Daytona Backend `[confirmed]`
 
