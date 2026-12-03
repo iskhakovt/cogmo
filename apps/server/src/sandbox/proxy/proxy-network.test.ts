@@ -592,6 +592,71 @@ describe("network daemon bounds", () => {
     expect(r.status, r.body).toBe(502);
     expect(h.networks.reaped).not.toHaveBeenCalled();
   });
+
+  /** Answer every request `matches` names with `status` and a body that never comes. */
+  function stalling(
+    status: number,
+    matches: (method: string, url: string) => boolean,
+  ): () => number {
+    let held = 0;
+    h.daemon.setResponder((req, res, raw) => {
+      if (!matches(req.method ?? "", req.url ?? "")) return API(req, res, raw);
+      held += 1;
+      res.writeHead(status, { "content-type": "application/json", "content-length": "64" });
+      res.flushHeaders();
+    });
+    return () => held;
+  }
+
+  it.each([
+    [403, undefined],
+    [404, "gone"],
+  ] as const)(
+    "answers 502 to a DELETE whose %i body stalls past 30 seconds, its row following the status",
+    async (status, cause) => {
+      const held = stalling(status, (method) => method === "DELETE");
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      let sent: ReturnType<typeof h.send>;
+      try {
+        sent = h.send("DELETE", "/networks/own-net");
+        await vi.waitFor(() => expect(held()).toBe(1));
+        await vi.advanceTimersByTimeAsync(30_000);
+      } finally {
+        vi.useRealTimers();
+      }
+
+      const r = await resolvesWithin(sent, 2_500, "the DELETE's answer");
+
+      expect(r.status, r.body).toBe(502);
+      if (cause === undefined) expect(h.networks.reaped).not.toHaveBeenCalled();
+      else expect(h.networks.reaped).toHaveBeenCalledWith(OWN_NETWORK_ROW, cause);
+    },
+  );
+
+  it("leaves a forward with no deadline waiting on a stalled body", async () => {
+    const held = stalling(
+      200,
+      (method, url) => method === "GET" && url === `/networks/${OWN_NETWORK.id}`,
+    );
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    let answered = false;
+    try {
+      // The harness's teardown resets the still-open request after the test.
+      h.send("GET", "/networks/own-net").then(
+        () => {
+          answered = true;
+        },
+        () => undefined,
+      );
+      await vi.waitFor(() => expect(held()).toBe(1));
+      await vi.advanceTimersByTimeAsync(60_000);
+    } finally {
+      vi.useRealTimers();
+    }
+    await new Promise((resolve) => setTimeout(resolve, 50));
+
+    expect(answered).toBe(false);
+  });
 });
 
 describe("network list", () => {
