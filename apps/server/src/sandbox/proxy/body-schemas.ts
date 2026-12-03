@@ -12,7 +12,6 @@
  */
 
 import { z } from "zod";
-import { isZero } from "./key-rules.js";
 
 function optional<T extends z.ZodType>(schema: T) {
   return schema.nullable().optional();
@@ -66,8 +65,18 @@ const TmpfsOptions = z.strictObject({
 
 const VolumeOptions = z.strictObject({ NoCopy: Bool, Subpath: Str });
 
-/** Zero in any form the zero rule reads as unset (`isZero`). */
-const ZeroValue = z.unknown().refine((value) => isZero("", value), "not a zero value");
+/**
+ * A flat zero: `null`, `false`, `0`, `""`, `[]` or `{}`. Nested values are
+ * not read, so a deep object costs nothing to reject.
+ */
+const ZeroValue = z.union([
+  z.null(),
+  z.literal(false),
+  z.literal(0),
+  z.literal(""),
+  z.array(z.never()),
+  z.strictObject({}),
+]);
 
 /**
  * A field only some mount types carry: its own shape, or zero in any form,

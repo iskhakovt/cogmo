@@ -569,6 +569,19 @@ describe("container create mounting a volume", () => {
     ]);
   });
 
+  it("answers 400 to a mount field holding a deeply nested object, which is no zero", async () => {
+    const depth = 100_000;
+    const nested = `${'{"a":'.repeat(depth)}0${"}".repeat(depth)}`;
+    const mount = `{"Type":"tmpfs","Target":"/scratch","Source":${nested}}`;
+    const r = await h.send(
+      "POST",
+      "/containers/create",
+      `{"Image":"alpine:3","HostConfig":{"Mounts":[${mount}]}}`,
+    );
+
+    h.expectRejected(r, 400, []);
+  });
+
   it.each([
     ["a volume mount's Source", { Type: "volume", Source: false, Target: "/d" }],
     ["a volume mount's VolumeOptions", { Type: "volume", Source: "own-vol", VolumeOptions: [] }],
