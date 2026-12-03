@@ -89,8 +89,8 @@ Additive-only writes. Never fail a write. Hindsight consolidates each `retain()`
 | Orchestration | Inngest (self-hosted) | Go binary (Connect via WebSocket) |
 | Interfaces | Channel adapters (`AdapterModule` contract) | Table-driven: direct (Inngest events), Telegram (long polling), Web UI (oRPC + SSE from the in-process server, [web-ui.md](web-ui.md)) |
 | MCP integrations | MCP client SDK | Per-integration MCP servers |
-| Skills runtime | Pyodide workers and sysbox containers ([skills.md](skills.md)) | Worker threads in main process; sibling containers |
-| Sandbox | sysbox containers behind a Docker API proxy, or remote Daytona sandboxes ([sandbox.md](sandbox.md)) | Sibling containers reaped by `sandbox-reaper`; Daytona on its own API |
+| Skills runtime | Pyodide workers and containers ([skills.md](skills.md)) | Worker threads in main process; sibling containers |
+| Sandbox | containers on a rootless Docker daemon behind a Docker API proxy, or remote Daytona sandboxes ([sandbox.md](sandbox.md)) | Sibling containers reaped by `sandbox-reaper`; Daytona on its own API |
 | Coding delegation | `coding-task-*` functions driving `claude -p` ([coding-delegation.md](coding-delegation.md)) | CLI subprocess inside a sandbox container |
 | Pipelines | `pipeline-stage-runner` and gate functions ([pipelines.md](pipelines.md)) | Durable steps in main process |
 

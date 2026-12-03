@@ -47,13 +47,13 @@ variable "UV_DIGEST" {
 // Match package.json packageManager. The digest is ghcr.io/pnpm/pnpm's
 // index for that version.
 variable "PNPM_VERSION" {
-  default = "12.20.0"
+  default = "12.23.0"
 }
 variable "PNPM_DIGEST" {
-  default = "sha256:6999b0d11d81065126ef0a226705b9d22eb9b552830d782505043d280c46ff00"
+  default = "sha256:349c846c6c9dab76b2f6fbf4b2df14d5a8c9b2a0fce92fc7e5c2eec3f437e801"
 }
 variable "NPM_VERSION" {
-  default = "12.2.2"
+  default = "12.2.3"
 }
 // Coupled to the claude.ts stream-json parser — bump with it, and check the
 // CLI still exits at its `result` with a background command left running
@@ -61,7 +61,7 @@ variable "NPM_VERSION" {
 // `stable` dist-tag, not `latest`: `latest` and `next` are the same build,
 // so following it puts the sandbox CLI ahead of the stable rollout.
 variable "CLAUDE_CODE_VERSION" {
-  default = "2.1.311"
+  default = "2.1.331"
 }
 
 // Default group builds every image — used by publish.yml on release.

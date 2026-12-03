@@ -6,12 +6,12 @@ Sandbox infrastructure. Any Cogmo feature needing isolated execution uses this m
 
 Run arbitrary commands and downstream tooling in isolated environments. Two backend families share one abstraction:
 
-- **Local-Docker** — task containers run directly against the host's Docker daemon, with a Cogmo proxy injecting policy at every container create. Userns boundary via sysbox. Suited to hosts that have Docker + sysbox installed.
+- **Local-Docker** — task containers run directly against the host's Docker daemon, with a Cogmo proxy injecting policy at every container create. Userns boundary via a rootless daemon ([Runtime](#runtime-confirmed)).
 - **Managed cloud** (Daytona) — task containers run in a third-party sandbox provider. Provider owns isolation and lifecycle; Cogmo drives via the provider's API.
 
 Both paths offer:
 
-- **Strong isolation by default** — userns on the local backend (sysbox), VM-class on managed backends.
+- **Strong isolation in the supported configuration** — userns on the local backend (a rootless daemon, not yet enforced at boot: [Runtime](#runtime-confirmed)), VM-class on managed backends.
 - **One abstraction for downstream code** — the orchestrator, coding tool, and skills runner code against `SandboxClient` / `SandboxSession`, not against a specific provider.
 - **Per-consumer images** — coding-delegation runs `cogmo/devbase` (with `claude-code` baked in); skills container-tier runs `python:3.14-slim` (or a Cogmo-baked successor) by manifest. Image is per-session, not per-backend.
 
@@ -274,7 +274,7 @@ Hard transport differences (how working-tree material moves into the sandbox) li
 | `workingTreeTransport` | `bind-mount` | `git-remote` |
 | `depsCacheSharing` | `shared-volume` | `per-sandbox` |
 | `noNetworkSessions` | `true` (`NetworkMode: none`) | `false`: a Tier 1 or 2 organisation's policy overrides `networkBlockAll` |
-| Userns isolation | sysbox (default) | provider-owned |
+| Userns isolation | rootless daemon | provider-owned |
 | Cogmo cgroup parent | yes | n/a |
 | Cogmo Docker proxy | yes | n/a |
 | `ensureImagePresent` | dockerode inspect + pull | `snapshot.get` + `snapshot.create` to ensure a named snapshot is ACTIVE; `create()` then references the snapshot |
@@ -289,29 +289,52 @@ Selected at deploy time via `SANDBOX_BACKEND` env var with values `local-docker`
 
 ## Local-Docker Backend
 
-The local-Docker backend runs task containers as siblings on the host's Docker daemon, with a Cogmo-managed proxy injecting policy on every `POST /containers/create`. **Ubuntu 22.04 LTS or newer** is the supported deployment OS — sysbox ships first-class `.deb` packages for it and the kernel feature set is exercised widely there.
+The local-Docker backend runs task containers as siblings on the host's Docker daemon, with a Cogmo-managed proxy injecting policy on every `POST /containers/create`. The supported daemon runs rootless, on cgroup v2 with the systemd cgroup driver, which rootless Docker needs to apply resource limits.
 
 ### Topology `[confirmed]`
 
 Host daemon runs normally. Cogmo adds:
 
-1. **Container supervisor** — creates task containers directly against the host daemon with `HostConfig.Runtime = "sysbox-runc"` by default.
+1. **Container supervisor** — creates task containers directly against the host daemon with the configured `HostConfig.Runtime` ([Runtime](#runtime-confirmed)).
 2. **Docker API proxy** — per task container, Cogmo allocates a Unix socket at `${SANDBOX_PROXY_SOCKET_DIR}/<task-id>-<generation>.sock` (default `/var/lib/cogmo/sockets/`, image-provisioned and chowned to the runtime user), mounted into the task container at `/var/run/docker.sock`.
-3. **Sibling-container spawn model** — when the task container (or its tooling) calls the proxy to create a child, the child is a *sibling* on the host daemon, not a truly nested container. The parent relationship lives in Docker labels, and in Cogmo's DB, where the proxy inserts each child's row (Proxy Design → Child containers). The proxy injects `HostConfig.Runtime = "sysbox-runc"` on children by default so every container in the tree is userns-isolated.
+3. **Sibling-container spawn model** — when the task container (or its tooling) calls the proxy to create a child, the child is a *sibling* on the host daemon, not a truly nested container. The parent relationship lives in Docker labels, and in Cogmo's DB, where the proxy inserts each child's row (Proxy Design → Child containers). The proxy sets each child's `HostConfig.Runtime` to the task's, so every container in the tree runs under the same runtime.
 
 Topology 2 — nested `dockerd` inside the task container — is deferred. Only added if a specific use case requires a private daemon (rare for personal scale).
 
-### Runtime Selection `[confirmed]`
+### Runtime `[confirmed]`
 
-**Default:** `sysbox-runc`. Selected via `SANDBOX_RUNTIME` env var with values `sysbox` (default) or `runc`. No silent fallback — if `SANDBOX_RUNTIME=sysbox` and the runtime isn't registered on the host, Cogmo refuses to start a task. Explicit configuration over magic.
+The supported configuration runs task containers under `runc` on a rootless Docker daemon; `SANDBOX_RUNTIME=runc` turns the sandbox on. `sysbox`, and the per-task `allow_privileged_runc` override that forces `runc`, stay until sysbox's removal (todo.md). Nothing refuses a daemon running as root yet. A planned boot check (todo.md) has the Local-Docker backend refuse a daemon whose `/info` `SecurityOptions` lacks `name=rootless`, unless `SANDBOX_ALLOW_ROOTFUL_DAEMON=true`, which the integration tier sets for CI's rootful Docker.
 
-**Per-task escape hatch:** `coding_tasks.allow_privileged_runc = true` drops back to plain `runc` for that task. Reserved for workloads that break under sysbox (direct device access, certain kernel caps). Expected usage: rare.
-
-**Reason this is the default:** userns isolation is cheap insurance for Cogmo-edits-Cogmo scenarios. One-time install cost, consistent policy across every container in the tree. See [decisions.md](decisions.md) for the full comparison against pure-runc.
+The daemon's user namespace is the boundary. Root in a task container maps to the daemon's host user, so a container escape lands on that user rather than host root; a kernel exploit can still reach host root. That user owns the daemon, and through it the app container and its secrets. Every container on the daemon shares one uid mapping, so a task's uid 1000 is the app's host uid too while the app runs as its image's uid 1000. [Hardening](#hardening-proposed) narrows this.
 
 #### Dev machine
 
-No parity. Coding delegation is a prod/staging feature — local `pnpm dev` does not start the sandbox module and does not need sysbox installed. Developers working on sandbox code run it against a local VM or a dedicated Ubuntu host. Unit tests use plain Docker with no runtime injection.
+Local `pnpm dev` leaves the Local-Docker sandbox off unless `SANDBOX_RUNTIME` is set. Sandbox code is developed against a rootless Docker daemon.
+
+#### Alternatives
+
+Tested 2026-12-02 with gVisor release-20260406 on a rootless Docker daemon; the timings and flag results are from that run.
+
+| Option | Verdict | Why |
+|-|-|-|
+| Sysbox | Dropped | Needs a daemon running as root, and upstream fixes lag: the Ubuntu 25.04+ AppArmor break ([nestybox/sysbox#947](https://github.com/nestybox/sysbox/issues/947)) has had only a host-profile workaround since 2025-07. Its code paths await removal (todo.md). |
+| gVisor (`runsc`) on the rootless daemon | Blocked upstream | runsc can't create cgroups through systemd under a rootless engine: `systemd error: Permission denied`, the same systemd path [google/gvisor#11543](https://github.com/google/gvisor/issues/11543) reports failing under rootless Podman. It starts only with `--ignore-cgroups`, which leaves memory and PID limits unenforced. It reaches the proxy socket only with `--host-uds=open`. Overhead measured on the systrap platform: 2–15× on file-heavy work (`git status`, a file walk), ~4× per process spawn, ~2.7× on a TypeScript typecheck, ~460 ms per sandbox start. Revisit when rootless runsc enforces cgroups. |
+| gVisor on a daemon running as root | Rejected | Limits work, but a proxy bypass reaches host root instead of the daemon's user. |
+| VM per task (Kata, Firecracker) | Not pursued | Needs KVM, a guest's memory per task, and a new transport for the proxy, since a host Unix socket doesn't cross into a guest. One VM per worker host ([Worker split](#worker-split-proposed)) is the cheaper shape. |
+
+#### Hardening `[proposed]`
+
+In order of cost:
+
+1. **Create fields Docker and Podman both honour.** `no-new-privileges` on every container the supervisor creates and every proxied child, and capabilities dropped to what tasks use. The default seccomp profile stays, since it denies a container the new user namespace many kernel exploits start from.
+2. **A uid range per container.** Rootless Podman with `userns = "auto"` gives each container its own slice of the user's subordinate ids, so container root maps to an id that owns nothing, not to the engine's user. Bind mounts would take `:idmap` to keep the worktree's ownership. A spike decides whether Podman becomes the supported engine: Cogmo targets one. The fallback is a second rootless Docker daemon, owned by another host user, for tasks only.
+3. **[Worker split](#worker-split-proposed).**
+
+### Worker split `[proposed]`
+
+Core (agent loop, transport, database, secrets) runs apart from the workers that run untrusted code (coding tasks, the skills container tier, untrusted MCP servers), on another host or host user, so a worker escape reaches the worker's own credentials, not core's.
+
+A worker dials in as a connector ([connectors.md → Coding on a connector](connectors.md#coding-on-a-connector-proposed)) and runs containers on its own daemon; core holds no Docker socket. A worker host can be another machine or one VM on the same machine: a VM boundary without a VM per task, since the proxy runs inside the VM with the worker. Across hosts it replaces [Deployment Topology](#deployment-topology-proposed)'s split-hosts transport: the whole local backend (supervisor, proxy, daemon) moves to the worker. Needs its own design: what crosses the wire (credentials, the worktree, skill `ctx` calls) and how the skills pool and the MCP runner become worker jobs.
 
 ### Data Model `[confirmed]`
 
@@ -440,7 +463,7 @@ Slices 1 to 4 are built: the create and exec policies, the create query policy a
 | Meta | `GET`/`HEAD /_ping`, `GET /version`, `GET /info` | forward |
 | Create | `POST /containers/create` | create policy, forward, child row |
 | Read | `GET /containers/{id}/json`, `/top`, `/logs`, `/stats`, `/changes`, `/export`; `GET`/`HEAD /containers/{id}/archive`; `POST /containers/{id}/wait`, `/resize` | owned, any depth |
-| Write | `PUT /containers/{id}/archive` | Owned, depth ≥ 1 only. The depth-0 container's `/workspace` is a host bind, and the daemon extracts as host root with the tar's modes, so a write there could plant root-owned setuid files in the host worktree. testcontainers copies only into children |
+| Write | `PUT /containers/{id}/archive` | Owned, depth ≥ 1 only. The depth-0 container's `/workspace` is a host bind, and the daemon extracts as container root with the tar's modes, so a write there could plant setuid files owned by container root in the host worktree: the daemon's user on a rootless daemon, host root on a rootful one without `userns-remap`. testcontainers copies only into children |
 | Lifecycle | `POST /containers/{id}/start`, `/stop`, `/restart`, `/kill`, `/pause`, `/unpause`, `/rename`; `DELETE /containers/{id}` | Owned, depth ≥ 1 only. The depth-0 container's lifecycle belongs to Cogmo (`denied`). A `start` with no body, `null` or `{}` (the Ruby docker-api client, dockerode with options) is forwarded with no body; any other body, whitespace alone included, is `denied`: a body is the pre-1.24 `HostConfig`, which the daemon refuses past seven bytes. A `restart` is forwarded with no body, whatever it carried, since the daemon reads only its query. A `start`, `restart`, `stop` or `kill` forwards only the query keys the daemon documents for it (Lifecycle query keys, below); `pause`, `unpause`, `rename` and `DELETE` keep their query. A `DELETE` whose `link` is true, read as moby's `httputils.BoolValue` reads the key's first value (trimmed, lower-cased; empty, `0`, `no`, `false` and `none` are false), is `denied`, since the daemon then removes a legacy link and leaves the container; docker-py's `link=False` is forwarded. A `DELETE` goes with `v=true`. A `start` answered 204 or 304, a `restart` answered 204 and a `DELETE` answered 204, or 404 for a child already gone, move the child's row (Child containers) |
 | Exec | `POST /containers/{id}/exec` (exec policy; `{id}` spans segments, as the daemon's `{name:.*}` route does, since a legacy link names a container `/parent/alias`); `POST /exec/{id}/start`, `/resize`; `GET /exec/{id}/json` | Create needs an owned container, at any depth. The other three routes need an exec created through this task's socket |
 | Attach | `POST /containers/{id}/attach`, `GET /containers/{id}/attach/ws` | owned, any depth |
@@ -475,7 +498,7 @@ Slices 1 to 4 are built: the create and exec policies, the create query policy a
 | `HostConfig.MemorySwap` | `null` or `0` (the CLI's default) is set to the effective `Memory`. Any other value must equal it, so `MemorySwap: -1` (unlimited swap) is `denied` |
 | `HostConfig.OomScoreAdj` | ≥ 0 |
 | `HostConfig.Ulimits` | `nofile` and `nproc` only |
-| `HostConfig.CapAdd` | Docker's default set (`AUDIT_WRITE`, `CHOWN`, `DAC_OVERRIDE`, `FOWNER`, `FSETID`, `KILL`, `MKNOD`, `NET_BIND_SERVICE`, `NET_RAW`, `SETFCAP`, `SETGID`, `SETPCAP`, `SETUID`, `SYS_CHROOT`), plus `IPC_LOCK`, plus `SYS_NICE` when the task's runtime is `sysbox-runc`. Under `runc` (`allow_privileged_runc`), `SYS_NICE` is `denied`, because the real capability allows `SCHED_FIFO`, which the CFS quota does not throttle. Names are compared after upper-casing and stripping a leading `CAP_`. `ALL`, and anything else, is `denied` |
+| `HostConfig.CapAdd` | Docker's default set (`AUDIT_WRITE`, `CHOWN`, `DAC_OVERRIDE`, `FOWNER`, `FSETID`, `KILL`, `MKNOD`, `NET_BIND_SERVICE`, `NET_RAW`, `SETFCAP`, `SETGID`, `SETPCAP`, `SETUID`, `SYS_CHROOT`), plus `IPC_LOCK`, plus `SYS_NICE` when the task's runtime is `sysbox-runc`. Under `runc`, `SYS_NICE` is `denied`, because the real capability allows `SCHED_FIFO`, which the CFS quota does not throttle. Names are compared after upper-casing and stripping a leading `CAP_`. `ALL`, and anything else, is `denied` |
 | `HostConfig.CapDrop`, `GroupAdd`, `Init`, `ReadonlyRootfs`, `AutoRemove`, `ExtraHosts`, `Dns`, `DnsOptions`, `DnsSearch`, `ConsoleSize` | allowed |
 | `HostConfig.SecurityOpt` | `no-new-privileges`, `no-new-privileges:true` or `no-new-privileges=true` only |
 | `HostConfig.RestartPolicy` | `Name` is `""`, `no` or `on-failure`. `MaximumRetryCount` is allowed |
@@ -913,7 +936,7 @@ Siblings in our topology are separate cgroups under the host root by default, so
 
 Outcome of the deferred enforcement: the task's total budget would be a hard ceiling enforced by the kernel. Individual child limits become advisory — a child asking for 4 CPU when the task has 4 still works, it just competes with siblings via normal fair-share scheduling. No policy code in the proxy, no sum-of-sibling bookkeeping, no admission race conditions.
 
-Matches how Kubernetes pod-level cgroups enforce pod resource limits under the hood. Requires cgroupv2 on the host — Ubuntu 22.04+ default, consistent with our deployment OS choice.
+Matches how Kubernetes pod-level cgroups enforce pod resource limits under the hood. Requires cgroup v2 with the systemd driver ([Local-Docker Backend](#local-docker-backend)).
 
 **Deployment target:** Linux + systemd. Cgroupfs fallback for non-systemd hosts is out of scope; document linux-with-systemd as the supported config.
 
@@ -930,7 +953,7 @@ Default shipping configuration. `cogmo serve` boots the proxy as a module on its
 Two processes sharing the image:
 
 - `cogmo serve` — main orchestrator. No docker daemon access.
-- `cogmo sandbox-proxy` — socket proxy. Holds `docker` group membership. Owns the proxy-socket directory (`${SANDBOX_PROXY_SOCKET_DIR}`).
+- `cogmo sandbox-proxy` — socket proxy. Holds the daemon socket. Owns the proxy-socket directory (`${SANDBOX_PROXY_SOCKET_DIR}`).
 
 Industry-standard separation (every reference proxy runs this way — see Reference Implementations below). Extracted when an in-process crash first disrupts a live task. `[proposed]` The volume name lock (Network and volume state machine) is in memory, shared by the proxy and the reaper in one process, so an extracted proxy needs a lock both processes take.
 
@@ -1123,7 +1146,7 @@ src/sandbox/
   insert-child-container.ts, mark-child-running.ts, mark-child-exited.ts, reconcile-child-containers.ts
                                — one use case per container transition
   reaper.ts                    — TTL + orphan + stale passes (Inngest cron)
-  runtime.ts                   — sysbox detection + runtime selection
+  runtime.ts                   — runtime selection + availability check
   askpass.ts
   cgroup-parent.ts
   store-container-rows.ts      — storeContainerRows: the proxy's ContainerRows over the store
@@ -1185,7 +1208,7 @@ The Daytona backend in-tree alongside Local-Docker. If the provider list grows, 
 | [CpuID/dockerd-ci-proxy](https://github.com/CpuID/dockerd-ci-proxy) | Label injection on create, self-identification pattern. Archived, tiny. |
 | [Tecnativa/docker-socket-proxy](https://github.com/Tecnativa/docker-socket-proxy) | Endpoint category allowlist defaults. |
 | [wollomatic/socket-proxy](https://github.com/wollomatic/socket-proxy) | Regex-based policy config as user-facing surface. |
-| [nestybox/sysbox](https://github.com/nestybox/sysbox) | Runtime itself — installation, limitations, compatibility notes. |
+| [gVisor rootless guide](https://gvisor.dev/docs/user_guide/rootless/) | The runtime upgrade path, and what blocks it on a rootless daemon ([google/gvisor#11543](https://github.com/google/gvisor/issues/11543)). |
 
 ### Daytona Backend `[proposed]`
 
@@ -1196,6 +1219,6 @@ The Daytona backend in-tree alongside Local-Docker. If the provider list grows, 
 
 ## Open Questions
 
-- **Whether to support topology 2** for the Local-Docker backend (nested `dockerd` inside sysbox task container). Use case not yet concrete; keep as future escalation.
+- **Whether to support topology 2** for the Local-Docker backend (nested `dockerd` inside the task container). Use case not yet concrete; keep as future escalation.
 - **Whether to add a third backend** (E2B, Modal, Cloudflare Containers) before the Daytona path proves out under real workload. The abstraction is designed to absorb it; not justified by a current need.
 - **Whether to adopt Inngest sandboxes as a backend** `[research]`. The SDK's experimental `step.sandbox` runs only on Inngest Cloud, on a paid plan: only the dev server forwards it there ([`cloudsandboxes.go`](https://github.com/inngest/inngest/blob/6a6416a0463c09cae59fb57722f779b4db28b7bc/cmd/internal/cloudsandboxes/cloudsandboxes.go)), and self-hosted `inngest start` doesn't serve it. It offers sandbox operations as memoized steps and an in-sandbox `inngest-tool` CLI that calls back into function-defined tools, at the cost of a Cloud account beside the self-hosted server and a sandbox provider tied to the orchestrator vendor. Its program shims need the static `inngest-tool` binary the SDK bundles, which the cogmo image drops (`Dockerfile`); `INNGEST_SANDBOX_TOOL` can point the SDK at a copy shipped another way.

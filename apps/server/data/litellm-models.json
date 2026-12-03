@@ -519,6 +519,38 @@
     "contextWindow": 922000,
     "maxOutputTokens": 64000
   },
+  "azure_ai/gpt-6.2-astra": {
+    "contextWindow": 922000,
+    "maxOutputTokens": 64000
+  },
+  "azure_ai/gpt-6.2-sol": {
+    "contextWindow": 922000,
+    "maxOutputTokens": 64000
+  },
+  "azure_ai/gpt-5.6-sol": {
+    "contextWindow": 922000,
+    "maxOutputTokens": 64000
+  },
+  "azure_ai/gpt-5.6-sol-2026-07-09": {
+    "contextWindow": 922000,
+    "maxOutputTokens": 64000
+  },
+  "azure_ai/gpt-5.6-terra": {
+    "contextWindow": 922000,
+    "maxOutputTokens": 64000
+  },
+  "azure_ai/gpt-5.6-terra-2026-07-09": {
+    "contextWindow": 922000,
+    "maxOutputTokens": 64000
+  },
+  "azure_ai/gpt-5.6-luna": {
+    "contextWindow": 922000,
+    "maxOutputTokens": 64000
+  },
+  "azure_ai/gpt-5.6-luna-2026-07-09": {
+    "contextWindow": 922000,
+    "maxOutputTokens": 64000
+  },
   "azure_ai/gpt-5.5": {
     "contextWindow": 922000,
     "maxOutputTokens": 64000
@@ -4280,8 +4312,8 @@
     "maxOutputTokens": 64000
   },
   "chatgpt/gpt-5.3-codex": {
-    "contextWindow": 128000,
-    "maxOutputTokens": 32000
+    "contextWindow": 272000,
+    "maxOutputTokens": 64000
   },
   "chatgpt/gpt-5.3-codex-spark": {
     "contextWindow": 128000,
@@ -4296,20 +4328,20 @@
     "maxOutputTokens": 32000
   },
   "chatgpt/gpt-5.2-codex": {
-    "contextWindow": 128000,
-    "maxOutputTokens": 32000
+    "contextWindow": 272000,
+    "maxOutputTokens": 64000
   },
   "chatgpt/gpt-5.2": {
-    "contextWindow": 128000,
-    "maxOutputTokens": 32000
+    "contextWindow": 272000,
+    "maxOutputTokens": 64000
   },
   "chatgpt/gpt-5.1-codex-max": {
-    "contextWindow": 128000,
-    "maxOutputTokens": 32000
+    "contextWindow": 272000,
+    "maxOutputTokens": 64000
   },
   "chatgpt/gpt-5.1-codex-mini": {
-    "contextWindow": 128000,
-    "maxOutputTokens": 32000
+    "contextWindow": 272000,
+    "maxOutputTokens": 64000
   },
   "gigachat/GigaChat-2": {
     "contextWindow": 128000,
@@ -4668,7 +4700,7 @@
     "maxOutputTokens": 64000
   },
   "chat-latest": {
-    "contextWindow": 400000,
+    "contextWindow": 272000,
     "maxOutputTokens": 64000
   },
   "gpt-5.5": {
@@ -5159,7 +5191,23 @@
     "contextWindow": 524288,
     "maxOutputTokens": 64000
   },
+  "inferenceapis/MiniMaxAI/MiniMax-M3.1-Flash": {
+    "contextWindow": 1048576,
+    "maxOutputTokens": 64000
+  },
+  "inferenceapis/moonshotai/Kimi-K2.6": {
+    "contextWindow": 262144,
+    "maxOutputTokens": 64000
+  },
   "inferenceapis/moonshotai/Kimi-K2.7-Code": {
+    "contextWindow": 262144,
+    "maxOutputTokens": 64000
+  },
+  "inferenceapis/moonshotai/Kimi-K3.1-Pro": {
+    "contextWindow": 1048576,
+    "maxOutputTokens": 64000
+  },
+  "inferenceapis/nvidia/NVIDIA-Nemotron-3.5-Super-VL": {
     "contextWindow": 262144,
     "maxOutputTokens": 64000
   },
@@ -6455,6 +6503,26 @@
     "contextWindow": 65536,
     "maxOutputTokens": 8192
   },
+  "resetdata/deepseek/deepseek-v4-flash": {
+    "contextWindow": 1048576,
+    "maxOutputTokens": 64000
+  },
+  "resetdata/google/gemma-4-26b-a4b-it": {
+    "contextWindow": 262144,
+    "maxOutputTokens": 8192
+  },
+  "resetdata/qwen/qwen3-coder-30b-a3b-instruct": {
+    "contextWindow": 262144,
+    "maxOutputTokens": 64000
+  },
+  "resetdata/qwen/qwen3.8-27b": {
+    "contextWindow": 262144,
+    "maxOutputTokens": 32768
+  },
+  "resetdata/zai/glm-5.3": {
+    "contextWindow": 524288,
+    "maxOutputTokens": 32768
+  },
   "rerank-v4.0-fast": {
     "contextWindow": 32768,
     "maxOutputTokens": 8192
@@ -6470,6 +6538,10 @@
   "rerank-v5.0-pro": {
     "contextWindow": 32768,
     "maxOutputTokens": 8192
+  },
+  "nvidia_nim/minimaxai/minimax-m3.1-flash": {
+    "contextWindow": 1048576,
+    "maxOutputTokens": 64000
   },
   "sambanova/MiniMax-M2.7": {
     "contextWindow": 196608,
@@ -6660,7 +6732,7 @@
     "maxOutputTokens": 64000
   },
   "together_ai/deepseek-ai/DeepSeek-V4.1-Flash": {
-    "contextWindow": 1048576,
+    "contextWindow": 1000000,
     "maxOutputTokens": 64000
   },
   "together_ai/deepseek-ai/DeepSeek-V4-Pro-0813": {
@@ -7482,6 +7554,10 @@
   "vertex_ai/lyria-3-pro-preview": {
     "contextWindow": 131072,
     "maxOutputTokens": 8192
+  },
+  "vertex_ai/meta/muse-ember-1.0": {
+    "contextWindow": 1048576,
+    "maxOutputTokens": 64000
   },
   "vertex_ai/meta/llama-3.1-405b-instruct-maas": {
     "contextWindow": 128000,
@@ -9028,7 +9104,7 @@
     "maxOutputTokens": 8192
   },
   "gemini/gemini-2.5-flash-native-audio-preview-09-2025": {
-    "contextWindow": 1048576,
+    "contextWindow": 131072,
     "maxOutputTokens": 8192
   },
   "gemini/gemini-2.5-flash-native-audio-preview-12-2025": {
@@ -9116,6 +9192,30 @@
     "maxOutputTokens": 64000
   },
   "global.openai.gpt-daybreak-blue-5.6-sol": {
+    "contextWindow": 922000,
+    "maxOutputTokens": 64000
+  },
+  "bedrock_mantle/openai.gpt-daybreak-blue-6-sol": {
+    "contextWindow": 922000,
+    "maxOutputTokens": 64000
+  },
+  "us.openai.gpt-daybreak-blue-6-sol": {
+    "contextWindow": 922000,
+    "maxOutputTokens": 64000
+  },
+  "global.openai.gpt-daybreak-blue-6-sol": {
+    "contextWindow": 922000,
+    "maxOutputTokens": 64000
+  },
+  "bedrock_mantle/openai.gpt-daybreak-blue-6-luna": {
+    "contextWindow": 922000,
+    "maxOutputTokens": 64000
+  },
+  "us.openai.gpt-daybreak-blue-6-luna": {
+    "contextWindow": 922000,
+    "maxOutputTokens": 64000
+  },
+  "global.openai.gpt-daybreak-blue-6-luna": {
     "contextWindow": 922000,
     "maxOutputTokens": 64000
   },
@@ -10363,6 +10463,14 @@
     "contextWindow": 131072,
     "maxOutputTokens": 16384
   },
+  "groq/meta-models/muse-spark-open": {
+    "contextWindow": 131072,
+    "maxOutputTokens": 32768
+  },
+  "groq/minimaxai/minimax-m2.7": {
+    "contextWindow": 196608,
+    "maxOutputTokens": 49152
+  },
   "mistral/mistral-medium-3.5": {
     "contextWindow": 262144,
     "maxOutputTokens": 64000
@@ -11375,6 +11483,10 @@
     "contextWindow": 1048576,
     "maxOutputTokens": 64000
   },
+  "aiand/deepseek-ai/deepseek-v4-pro-0813": {
+    "contextWindow": 1048576,
+    "maxOutputTokens": 64000
+  },
   "aiand/deepseek-ai/deepseek-v4.1-flash": {
     "contextWindow": 1048576,
     "maxOutputTokens": 64000
@@ -11396,6 +11508,10 @@
     "maxOutputTokens": 64000
   },
   "aiand/moonshotai/kimi-k3": {
+    "contextWindow": 1048576,
+    "maxOutputTokens": 64000
+  },
+  "aiand/moonshotai/kimi-k3.1-pro": {
     "contextWindow": 1048576,
     "maxOutputTokens": 64000
   },
@@ -11719,6 +11835,202 @@
     "contextWindow": 1000000,
     "maxOutputTokens": 64000
   },
+  "perplexity_orchestrator/anthropic/claude-fable-5-2": {
+    "contextWindow": 1000000,
+    "maxOutputTokens": 64000
+  },
+  "perplexity_orchestrator/anthropic/claude-fable-5-1": {
+    "contextWindow": 1000000,
+    "maxOutputTokens": 64000
+  },
+  "perplexity_orchestrator/anthropic/claude-fable-5": {
+    "contextWindow": 1000000,
+    "maxOutputTokens": 64000
+  },
+  "perplexity_orchestrator/anthropic/claude-opus-5-5": {
+    "contextWindow": 1000000,
+    "maxOutputTokens": 64000
+  },
+  "perplexity_orchestrator/anthropic/claude-opus-5": {
+    "contextWindow": 1000000,
+    "maxOutputTokens": 64000
+  },
+  "perplexity_orchestrator/anthropic/claude-sonnet-5-5": {
+    "contextWindow": 1000000,
+    "maxOutputTokens": 64000
+  },
+  "perplexity_orchestrator/anthropic/claude-sonnet-5": {
+    "contextWindow": 1000000,
+    "maxOutputTokens": 64000
+  },
+  "perplexity_orchestrator/anthropic/claude-haiku-5-5": {
+    "contextWindow": 1000000,
+    "maxOutputTokens": 64000
+  },
+  "perplexity_orchestrator/anthropic/claude-opus-4-8": {
+    "contextWindow": 1000000,
+    "maxOutputTokens": 64000
+  },
+  "perplexity_orchestrator/anthropic/claude-opus-4-7": {
+    "contextWindow": 1000000,
+    "maxOutputTokens": 64000
+  },
+  "perplexity_orchestrator/anthropic/claude-opus-4-6": {
+    "contextWindow": 1000000,
+    "maxOutputTokens": 64000
+  },
+  "perplexity_orchestrator/anthropic/claude-opus-4-5": {
+    "contextWindow": 200000,
+    "maxOutputTokens": 50000
+  },
+  "perplexity_orchestrator/anthropic/claude-sonnet-4-6": {
+    "contextWindow": 1000000,
+    "maxOutputTokens": 64000
+  },
+  "perplexity_orchestrator/anthropic/claude-sonnet-4-5": {
+    "contextWindow": 200000,
+    "maxOutputTokens": 50000
+  },
+  "perplexity_orchestrator/anthropic/claude-haiku-4-5": {
+    "contextWindow": 200000,
+    "maxOutputTokens": 50000
+  },
+  "perplexity_orchestrator/openai/gpt-6.2-astra": {
+    "contextWindow": 872000,
+    "maxOutputTokens": 64000
+  },
+  "perplexity_orchestrator/openai/gpt-6.2-sol": {
+    "contextWindow": 872000,
+    "maxOutputTokens": 64000
+  },
+  "perplexity_orchestrator/openai/gpt-6.1-sol": {
+    "contextWindow": 922000,
+    "maxOutputTokens": 64000
+  },
+  "perplexity_orchestrator/openai/gpt-6.1-terra": {
+    "contextWindow": 922000,
+    "maxOutputTokens": 64000
+  },
+  "perplexity_orchestrator/openai/gpt-6-astra": {
+    "contextWindow": 922000,
+    "maxOutputTokens": 64000
+  },
+  "perplexity_orchestrator/openai/gpt-6-sol": {
+    "contextWindow": 922000,
+    "maxOutputTokens": 64000
+  },
+  "perplexity_orchestrator/openai/gpt-6-luna": {
+    "contextWindow": 922000,
+    "maxOutputTokens": 64000
+  },
+  "perplexity_orchestrator/openai/gpt-5.6-sol": {
+    "contextWindow": 922000,
+    "maxOutputTokens": 64000
+  },
+  "perplexity_orchestrator/openai/gpt-5.6-terra": {
+    "contextWindow": 922000,
+    "maxOutputTokens": 64000
+  },
+  "perplexity_orchestrator/openai/gpt-5.6-luna": {
+    "contextWindow": 272000,
+    "maxOutputTokens": 64000
+  },
+  "perplexity_orchestrator/openai/gpt-5.5": {
+    "contextWindow": 272000,
+    "maxOutputTokens": 64000
+  },
+  "perplexity_orchestrator/openai/gpt-5.4": {
+    "contextWindow": 272000,
+    "maxOutputTokens": 64000
+  },
+  "perplexity_orchestrator/openai/gpt-5.4-mini": {
+    "contextWindow": 272000,
+    "maxOutputTokens": 64000
+  },
+  "perplexity_orchestrator/openai/gpt-5.4-nano": {
+    "contextWindow": 272000,
+    "maxOutputTokens": 64000
+  },
+  "perplexity_orchestrator/openai/gpt-5.3-codex": {
+    "contextWindow": 272000,
+    "maxOutputTokens": 64000
+  },
+  "perplexity_orchestrator/openai/gpt-5.2": {
+    "contextWindow": 272000,
+    "maxOutputTokens": 64000
+  },
+  "perplexity_orchestrator/openai/gpt-5.1": {
+    "contextWindow": 272000,
+    "maxOutputTokens": 64000
+  },
+  "perplexity_orchestrator/openai/gpt-5": {
+    "contextWindow": 272000,
+    "maxOutputTokens": 64000
+  },
+  "perplexity_orchestrator/openai/gpt-5-mini": {
+    "contextWindow": 272000,
+    "maxOutputTokens": 64000
+  },
+  "perplexity_orchestrator/openai/gpt-5-nano": {
+    "contextWindow": 272000,
+    "maxOutputTokens": 64000
+  },
+  "perplexity_orchestrator/google/gemini-4-neon": {
+    "contextWindow": 1048576,
+    "maxOutputTokens": 64000
+  },
+  "perplexity_orchestrator/google/gemini-4-hydrogen": {
+    "contextWindow": 1048576,
+    "maxOutputTokens": 64000
+  },
+  "perplexity_orchestrator/google/gemini-3.8-flash": {
+    "contextWindow": 1048576,
+    "maxOutputTokens": 64000
+  },
+  "perplexity_orchestrator/google/gemini-3.7-flash": {
+    "contextWindow": 1048576,
+    "maxOutputTokens": 64000
+  },
+  "perplexity_orchestrator/google/gemini-3.6-flash": {
+    "contextWindow": 1048576,
+    "maxOutputTokens": 64000
+  },
+  "perplexity_orchestrator/google/gemini-3.5-flash": {
+    "contextWindow": 1000000,
+    "maxOutputTokens": 64000
+  },
+  "perplexity_orchestrator/google/gemini-3.5-flash-lite": {
+    "contextWindow": 1048576,
+    "maxOutputTokens": 64000
+  },
+  "perplexity_orchestrator/xai/grok-4.7": {
+    "contextWindow": 500000,
+    "maxOutputTokens": 64000
+  },
+  "perplexity_orchestrator/xai/grok-4.6": {
+    "contextWindow": 500000,
+    "maxOutputTokens": 64000
+  },
+  "perplexity_orchestrator/xai/grok-4.5": {
+    "contextWindow": 500000,
+    "maxOutputTokens": 64000
+  },
+  "perplexity_orchestrator/perplexity/glm-5.3": {
+    "contextWindow": 1000000,
+    "maxOutputTokens": 64000
+  },
+  "perplexity_orchestrator/perplexity/glm-5.3-flash": {
+    "contextWindow": 1000000,
+    "maxOutputTokens": 64000
+  },
+  "perplexity_orchestrator/perplexity/deepseek-v4-pro-0813": {
+    "contextWindow": 1048576,
+    "maxOutputTokens": 64000
+  },
+  "perplexity_orchestrator/perplexity/kimi-k3": {
+    "contextWindow": 1048576,
+    "maxOutputTokens": 64000
+  },
   "us-gov.anthropic.claude-sonnet-5-5": {
     "contextWindow": 1000000,
     "maxOutputTokens": 64000
@@ -12008,7 +12320,7 @@
     "maxOutputTokens": 64000
   },
   "together_ai/deepseek-ai/DeepSeek-V4.1-Flash-1017": {
-    "contextWindow": 1048576,
+    "contextWindow": 1000000,
     "maxOutputTokens": 64000
   },
   "fireworks_ai/accounts/fireworks/models/minimax-m3p1-flash": {
@@ -12016,6 +12328,10 @@
     "maxOutputTokens": 64000
   },
   "fireworks_ai/accounts/fireworks/models/deepseek-v4p1-flash-1017-us": {
+    "contextWindow": 1048576,
+    "maxOutputTokens": 64000
+  },
+  "fireworks_ai/accounts/fireworks/routers/deepseek-v4p1-flash-1017-us": {
     "contextWindow": 1048576,
     "maxOutputTokens": 64000
   },
@@ -12704,6 +13020,10 @@
     "maxOutputTokens": 64000
   },
   "fireworks_ai/accounts/fireworks/routers/deepseek-v4p1-flash-1017-spot": {
+    "contextWindow": 1048576,
+    "maxOutputTokens": 64000
+  },
+  "fireworks_ai/accounts/fireworks/routers/deepseek-v4p1-flash-1017-flex": {
     "contextWindow": 1048576,
     "maxOutputTokens": 64000
   },
@@ -13529,6 +13849,10 @@
   },
   "azure/apac/gpt-6.2-sol": {
     "contextWindow": 922000,
+    "maxOutputTokens": 64000
+  },
+  "azure_ai/kimi-k3.1-pro": {
+    "contextWindow": 1000000,
     "maxOutputTokens": 64000
   },
   "global.openai.gpt-6.2-astra": {
@@ -16407,6 +16731,182 @@
     "contextWindow": 200000,
     "maxOutputTokens": 50000
   },
+  "gemini/genie-4": {
+    "contextWindow": 1048576,
+    "maxOutputTokens": 64000
+  },
+  "together_ai/tencent/Hy4": {
+    "contextWindow": 1048576,
+    "maxOutputTokens": 64000
+  },
+  "fireworks_ai/accounts/fireworks/routers/kimi-k3p1-pro-us": {
+    "contextWindow": 1048576,
+    "maxOutputTokens": 64000
+  },
+  "vertex_ai/gemini-4-neon-cyber-permissive": {
+    "contextWindow": 1048576,
+    "maxOutputTokens": 64000
+  },
+  "together_ai/deepseek-ai/DeepSeek-V4.1-Flash-1017-fast": {
+    "contextWindow": 1000000,
+    "maxOutputTokens": 64000
+  },
+  "gpt-6.2-astra-healthcare": {
+    "contextWindow": 922000,
+    "maxOutputTokens": 64000
+  },
+  "gpt-6.2-sol-healthcare": {
+    "contextWindow": 922000,
+    "maxOutputTokens": 64000
+  },
+  "gpt-6-astra-healthcare": {
+    "contextWindow": 922000,
+    "maxOutputTokens": 64000
+  },
+  "gpt-6.1-sol-healthcare": {
+    "contextWindow": 922000,
+    "maxOutputTokens": 64000
+  },
+  "huawei_maas/glm-5.3": {
+    "contextWindow": 1000000,
+    "maxOutputTokens": 64000
+  },
+  "huawei_maas/glm-5.2": {
+    "contextWindow": 1000000,
+    "maxOutputTokens": 64000
+  },
+  "huawei_maas/deepseek-v4.1-flash-1017": {
+    "contextWindow": 1000000,
+    "maxOutputTokens": 64000
+  },
+  "huawei_maas/deepseek-v4.1-flash": {
+    "contextWindow": 1000000,
+    "maxOutputTokens": 64000
+  },
+  "us-gov.openai.gpt-5.6-cyber": {
+    "contextWindow": 922000,
+    "maxOutputTokens": 64000
+  },
+  "xai/grok-4.7-latest": {
+    "contextWindow": 500000,
+    "maxOutputTokens": 64000
+  },
+  "xai/grok-4.6-latest": {
+    "contextWindow": 500000,
+    "maxOutputTokens": 64000
+  },
+  "fireworks_ai/accounts/fireworks/routers/glm-5p3-flex": {
+    "contextWindow": 1048576,
+    "maxOutputTokens": 64000
+  },
+  "fireworks_ai/accounts/fireworks/routers/glm-5p3-flash-flex": {
+    "contextWindow": 1048576,
+    "maxOutputTokens": 64000
+  },
+  "fireworks_ai/accounts/fireworks/models/glm-5p3-spot": {
+    "contextWindow": 1048576,
+    "maxOutputTokens": 64000
+  },
+  "fireworks_ai/accounts/fireworks/routers/kimi-k3p1-pro-ultrafast": {
+    "contextWindow": 1048576,
+    "maxOutputTokens": 64000
+  },
+  "databricks/databricks-gemini-nano-banana-2-1": {
+    "contextWindow": 131072,
+    "maxOutputTokens": 32768
+  },
+  "databricks/system.ai.gemini-4-neon": {
+    "contextWindow": 1048576,
+    "maxOutputTokens": 64000
+  },
+  "databricks/databricks-kimi-k3-1-pro-fast": {
+    "contextWindow": 1048576,
+    "maxOutputTokens": 64000
+  },
+  "global.amazon.ergo-1.0": {
+    "contextWindow": 868928,
+    "maxOutputTokens": 64000
+  },
+  "us.amazon.ergo-1.0": {
+    "contextWindow": 868928,
+    "maxOutputTokens": 64000
+  },
+  "us.openai.gpt-6-cyber": {
+    "contextWindow": 922000,
+    "maxOutputTokens": 64000
+  },
+  "global.openai.gpt-6-cyber": {
+    "contextWindow": 922000,
+    "maxOutputTokens": 64000
+  },
+  "bedrock_mantle/openai.gpt-6-cyber": {
+    "contextWindow": 922000,
+    "maxOutputTokens": 64000
+  },
+  "openrouter/z-ai/glm-5.4": {
+    "contextWindow": 1048576,
+    "maxOutputTokens": 64000
+  },
+  "openrouter/amazon/ergo-1.0": {
+    "contextWindow": 1048568,
+    "maxOutputTokens": 64000
+  },
+  "openrouter/scaledown/toolcall:free": {
+    "contextWindow": 1000000,
+    "maxOutputTokens": 64000
+  },
+  "openrouter/~google/gemini-hydrogen-latest": {
+    "contextWindow": 1048576,
+    "maxOutputTokens": 64000
+  },
+  "openrouter/~google/gemini-carbon-latest": {
+    "contextWindow": 1048576,
+    "maxOutputTokens": 64000
+  },
+  "openrouter/~google/gemini-neon-latest": {
+    "contextWindow": 1048576,
+    "maxOutputTokens": 64000
+  },
+  "openrouter/~moonshotai/kimi-pro-latest": {
+    "contextWindow": 1048576,
+    "maxOutputTokens": 64000
+  },
+  "openrouter/stepfun/step-5": {
+    "contextWindow": 1000000,
+    "maxOutputTokens": 64000
+  },
+  "openrouter/inclusionai/lingsante-3.1-air-vl": {
+    "contextWindow": 131072,
+    "maxOutputTokens": 32768
+  },
+  "openrouter/inclusionai/ling-3.2-air": {
+    "contextWindow": 262144,
+    "maxOutputTokens": 32768
+  },
+  "openrouter/upstage/solar-mini-4-5": {
+    "contextWindow": 524288,
+    "maxOutputTokens": 64000
+  },
+  "openrouter/upstage/solar-pro-4-contributor": {
+    "contextWindow": 524288,
+    "maxOutputTokens": 64000
+  },
+  "openrouter/xiaomi/mimo-v2.6-flash-mopd": {
+    "contextWindow": 1048576,
+    "maxOutputTokens": 32768
+  },
+  "openrouter/thinkingmachines/inkling-2-mini": {
+    "contextWindow": 1048576,
+    "maxOutputTokens": 64000
+  },
+  "openrouter/radixark/daisyrose-27b": {
+    "contextWindow": 262144,
+    "maxOutputTokens": 64000
+  },
+  "openrouter/mistralai/pixtral-large-2502": {
+    "contextWindow": 128000,
+    "maxOutputTokens": 32000
+  },
   "openrouter/google/gemini-4-neon": {
     "contextWindow": 1048576,
     "maxOutputTokens": 64000
@@ -16455,10 +16955,6 @@
     "contextWindow": 1000000,
     "maxOutputTokens": 64000
   },
-  "openrouter/inclusionai/ling-3.2-flash:free": {
-    "contextWindow": 1048576,
-    "maxOutputTokens": 64000
-  },
   "openrouter/google/gemini-4-hydrogen": {
     "contextWindow": 1048576,
     "maxOutputTokens": 64000
@@ -16481,10 +16977,6 @@
   },
   "openrouter/google/gemini-4-carbon:batch": {
     "contextWindow": 1048576,
-    "maxOutputTokens": 64000
-  },
-  "openrouter/nex-agi/nex-n2.6": {
-    "contextWindow": 262144,
     "maxOutputTokens": 64000
   },
   "openrouter/thinkingmachines/inkling-2-small": {
@@ -16543,10 +17035,6 @@
     "contextWindow": 1048576,
     "maxOutputTokens": 64000
   },
-  "openrouter/particle-ai/particle-1:free": {
-    "contextWindow": 1048576,
-    "maxOutputTokens": 64000
-  },
   "openrouter/openai/gpt-6.1-terra-pro": {
     "contextWindow": 1050000,
     "maxOutputTokens": 64000
@@ -16599,35 +17087,19 @@
     "contextWindow": 262144,
     "maxOutputTokens": 64000
   },
-  "openrouter/moondream/moondream3-preview": {
-    "contextWindow": 32000,
-    "maxOutputTokens": 4096
-  },
-  "openrouter/moondream/moondream3.1-9b-a2b": {
-    "contextWindow": 32000,
-    "maxOutputTokens": 4096
-  },
   "openrouter/meta/muse-spark-open": {
     "contextWindow": 1048576,
     "maxOutputTokens": 64000
   },
   "openrouter/nvidia/nemotron-3.5-super-vl": {
-    "contextWindow": 262144,
+    "contextWindow": 1048576,
     "maxOutputTokens": 64000
   },
   "openrouter/nvidia/nemotron-3.5-super-vl:free": {
     "contextWindow": 1000000,
     "maxOutputTokens": 64000
   },
-  "openrouter/unbiased/pareto-26.10": {
-    "contextWindow": 1048576,
-    "maxOutputTokens": 64000
-  },
   "openrouter/~unbiased/pareto-latest": {
-    "contextWindow": 1048576,
-    "maxOutputTokens": 64000
-  },
-  "openrouter/unbiased/pareto-26.9": {
     "contextWindow": 262144,
     "maxOutputTokens": 64000
   },
@@ -16656,8 +17128,8 @@
     "maxOutputTokens": 64000
   },
   "openrouter/stepfun/step-5-preview": {
-    "contextWindow": 1000000,
-    "maxOutputTokens": 64000
+    "contextWindow": 262144,
+    "maxOutputTokens": 32768
   },
   "openrouter/anthropic/claude-haiku-5.5": {
     "contextWindow": 1000000,
@@ -16676,10 +17148,6 @@
     "maxOutputTokens": 64000
   },
   "openrouter/inclusionai/ling-3.1-flash": {
-    "contextWindow": 1000000,
-    "maxOutputTokens": 64000
-  },
-  "openrouter/unbiased/pareto-26.10-preview": {
     "contextWindow": 1048576,
     "maxOutputTokens": 64000
   },
@@ -16863,14 +17331,6 @@
     "contextWindow": 1048576,
     "maxOutputTokens": 64000
   },
-  "openrouter/nex-agi/nex-n2.5-mini": {
-    "contextWindow": 262144,
-    "maxOutputTokens": 64000
-  },
-  "openrouter/nex-agi/nex-n2.5-pro": {
-    "contextWindow": 262144,
-    "maxOutputTokens": 64000
-  },
   "openrouter/openai/gpt-6-astra": {
     "contextWindow": 1050000,
     "maxOutputTokens": 64000
@@ -16936,11 +17396,11 @@
     "maxOutputTokens": 64000
   },
   "openrouter/z-ai/glm-5.3-flash": {
-    "contextWindow": 1048575,
+    "contextWindow": 1048576,
     "maxOutputTokens": 64000
   },
   "openrouter/z-ai/glm-5.3-flash:batch": {
-    "contextWindow": 1048576,
+    "contextWindow": 1048575,
     "maxOutputTokens": 64000
   },
   "openrouter/meta/muse-spark-1.2-contributor": {
@@ -16948,7 +17408,7 @@
     "maxOutputTokens": 64000
   },
   "openrouter/deepseek/deepseek-v4-flash-vision-exp": {
-    "contextWindow": 1048575,
+    "contextWindow": 1048576,
     "maxOutputTokens": 64000
   },
   "openrouter/~z-ai/glm-latest": {
@@ -16960,7 +17420,7 @@
     "maxOutputTokens": 64000
   },
   "openrouter/z-ai/glm-5.3:batch": {
-    "contextWindow": 1048576,
+    "contextWindow": 1048575,
     "maxOutputTokens": 64000
   },
   "openrouter/qwen/qwen3.8-27b": {
@@ -16969,10 +17429,6 @@
   },
   "openrouter/qwen/qwen3.8-27b:batch": {
     "contextWindow": 262144,
-    "maxOutputTokens": 64000
-  },
-  "openrouter/dots-studio/dots-3-note-preview:free": {
-    "contextWindow": 512000,
     "maxOutputTokens": 64000
   },
   "openrouter/google/gemini-3.7-flash": {
@@ -17004,7 +17460,7 @@
     "maxOutputTokens": 64000
   },
   "openrouter/nvidia/nemotron-3.5-lightning": {
-    "contextWindow": 262144,
+    "contextWindow": 1048576,
     "maxOutputTokens": 64000
   },
   "openrouter/nvidia/nemotron-3.5-lightning:free": {
@@ -17026,10 +17482,6 @@
   "openrouter/meta/muse-glimmer-30b:batch": {
     "contextWindow": 131072,
     "maxOutputTokens": 16384
-  },
-  "openrouter/inclusionai/ling-3.0-tiny": {
-    "contextWindow": 262144,
-    "maxOutputTokens": 64000
   },
   "openrouter/meta/muse-spark-1.2": {
     "contextWindow": 1048576,
@@ -17085,10 +17537,6 @@
   },
   "openrouter/google/gemini-3.5-flash-lite:batch": {
     "contextWindow": 1048576,
-    "maxOutputTokens": 64000
-  },
-  "openrouter/meituan/longcat-2.0": {
-    "contextWindow": 1048756,
     "maxOutputTokens": 64000
   },
   "openrouter/thinkingmachines/inkling": {
@@ -17199,15 +17647,7 @@
     "contextWindow": 65536,
     "maxOutputTokens": 16384
   },
-  "openrouter/cohere/north-mini-code:free": {
-    "contextWindow": 256000,
-    "maxOutputTokens": 64000
-  },
   "openrouter/z-ai/glm-5.2": {
-    "contextWindow": 1048576,
-    "maxOutputTokens": 64000
-  },
-  "openrouter/z-ai/glm-5.2:batch": {
     "contextWindow": 1048576,
     "maxOutputTokens": 64000
   },
@@ -17227,13 +17667,9 @@
     "contextWindow": 1000000,
     "maxOutputTokens": 64000
   },
-  "openrouter/nvidia/nemotron-3.5-content-safety": {
-    "contextWindow": 131072,
-    "maxOutputTokens": 32768
-  },
   "openrouter/nvidia/nemotron-3-ultra-550b-a55b": {
     "contextWindow": 262144,
-    "maxOutputTokens": 16384
+    "maxOutputTokens": 64000
   },
   "openrouter/nvidia/nemotron-3-ultra-550b-a55b:free": {
     "contextWindow": 1000000,
@@ -17269,10 +17705,6 @@
   },
   "openrouter/qwen/qwen3.7-max": {
     "contextWindow": 1000000,
-    "maxOutputTokens": 64000
-  },
-  "openrouter/x-ai/grok-build-0.1": {
-    "contextWindow": 256000,
     "maxOutputTokens": 64000
   },
   "openrouter/google/gemini-3.5-flash": {
@@ -17383,18 +17815,6 @@
     "contextWindow": 1048576,
     "maxOutputTokens": 64000
   },
-  "openrouter/tencent/hy3-preview": {
-    "contextWindow": 262144,
-    "maxOutputTokens": 64000
-  },
-  "openrouter/xiaomi/mimo-v2.5-pro": {
-    "contextWindow": 262144,
-    "maxOutputTokens": 64000
-  },
-  "openrouter/xiaomi/mimo-v2.5": {
-    "contextWindow": 1000000,
-    "maxOutputTokens": 64000
-  },
   "openrouter/openai/gpt-5.4-image-2": {
     "contextWindow": 272000,
     "maxOutputTokens": 64000
@@ -17416,8 +17836,8 @@
     "maxOutputTokens": 64000
   },
   "openrouter/z-ai/glm-5.1": {
-    "contextWindow": 204800,
-    "maxOutputTokens": 51200
+    "contextWindow": 202752,
+    "maxOutputTokens": 50688
   },
   "openrouter/google/gemma-4-26b-a4b-it": {
     "contextWindow": 262144,
@@ -17487,6 +17907,10 @@
     "contextWindow": 262144,
     "maxOutputTokens": 64000
   },
+  "openrouter/mistralai/mistral-small-2603:batch": {
+    "contextWindow": 262144,
+    "maxOutputTokens": 64000
+  },
   "openrouter/z-ai/glm-5-turbo": {
     "contextWindow": 202752,
     "maxOutputTokens": 50688
@@ -17501,7 +17925,7 @@
   },
   "openrouter/qwen/qwen3.5-9b": {
     "contextWindow": 262144,
-    "maxOutputTokens": 64000
+    "maxOutputTokens": 40960
   },
   "openrouter/openai/gpt-5.4-pro": {
     "contextWindow": 1050000,
@@ -17584,8 +18008,8 @@
     "maxOutputTokens": 64000
   },
   "openrouter/minimax/minimax-m2.5": {
-    "contextWindow": 196608,
-    "maxOutputTokens": 49152
+    "contextWindow": 65536,
+    "maxOutputTokens": 16384
   },
   "openrouter/z-ai/glm-5": {
     "contextWindow": 202752,
@@ -17691,11 +18115,19 @@
     "contextWindow": 262144,
     "maxOutputTokens": 64000
   },
+  "openrouter/mistralai/ministral-8b-2512:batch": {
+    "contextWindow": 262144,
+    "maxOutputTokens": 64000
+  },
   "openrouter/mistralai/ministral-3b-2512": {
     "contextWindow": 131072,
     "maxOutputTokens": 32768
   },
   "openrouter/mistralai/mistral-large-2512": {
+    "contextWindow": 262144,
+    "maxOutputTokens": 64000
+  },
+  "openrouter/mistralai/mistral-large-2512:batch": {
     "contextWindow": 262144,
     "maxOutputTokens": 64000
   },
@@ -17731,10 +18163,6 @@
     "contextWindow": 400000,
     "maxOutputTokens": 64000
   },
-  "openrouter/moonshotai/kimi-k2-thinking": {
-    "contextWindow": 262144,
-    "maxOutputTokens": 64000
-  },
   "openrouter/amazon/nova-premier-v1": {
     "contextWindow": 1000000,
     "maxOutputTokens": 32000
@@ -17750,10 +18178,6 @@
   "openrouter/openai/gpt-oss-safeguard-20b": {
     "contextWindow": 131072,
     "maxOutputTokens": 32768
-  },
-  "openrouter/openai/gpt-5-image-mini": {
-    "contextWindow": 400000,
-    "maxOutputTokens": 64000
   },
   "openrouter/anthropic/claude-haiku-4.5": {
     "contextWindow": 200000,
@@ -17792,10 +18216,6 @@
     "maxOutputTokens": 50688
   },
   "openrouter/anthropic/claude-sonnet-4.5": {
-    "contextWindow": 1000000,
-    "maxOutputTokens": 64000
-  },
-  "openrouter/anthropic/claude-sonnet-4.5:batch": {
     "contextWindow": 1000000,
     "maxOutputTokens": 64000
   },
@@ -17838,10 +18258,6 @@
   "openrouter/deepseek/deepseek-chat-v3.1": {
     "contextWindow": 163840,
     "maxOutputTokens": 40960
-  },
-  "openrouter/mistralai/mistral-medium-3.1": {
-    "contextWindow": 131072,
-    "maxOutputTokens": 32768
   },
   "openrouter/z-ai/glm-4.5v": {
     "contextWindow": 65536,
@@ -17899,6 +18315,10 @@
     "contextWindow": 256000,
     "maxOutputTokens": 64000
   },
+  "openrouter/mistralai/codestral-2508:batch": {
+    "contextWindow": 256000,
+    "maxOutputTokens": 64000
+  },
   "openrouter/qwen/qwen3-coder-30b-a3b-instruct": {
     "contextWindow": 262144,
     "maxOutputTokens": 64000
@@ -17914,10 +18334,6 @@
   "openrouter/z-ai/glm-4.5-air": {
     "contextWindow": 131072,
     "maxOutputTokens": 32768
-  },
-  "openrouter/qwen/qwen3-235b-a22b-thinking-2507": {
-    "contextWindow": 128000,
-    "maxOutputTokens": 16384
   },
   "openrouter/qwen/qwen3-coder": {
     "contextWindow": 262144,
@@ -17935,13 +18351,13 @@
     "contextWindow": 131072,
     "maxOutputTokens": 32768
   },
-  "openrouter/moonshotai/kimi-k2": {
-    "contextWindow": 131072,
-    "maxOutputTokens": 32768
-  },
   "openrouter/cognitivecomputations/dolphin-mistral-24b-venice-edition": {
     "contextWindow": 128000,
     "maxOutputTokens": 8192
+  },
+  "openrouter/tngtech/deepseek-r1t2-chimera": {
+    "contextWindow": 131072,
+    "maxOutputTokens": 32768
   },
   "openrouter/morph/morph-v3-large": {
     "contextWindow": 262144,
@@ -17963,14 +18379,6 @@
     "contextWindow": 128000,
     "maxOutputTokens": 16384
   },
-  "openrouter/google/gemini-2.5-flash": {
-    "contextWindow": 1048576,
-    "maxOutputTokens": 64000
-  },
-  "openrouter/google/gemini-2.5-pro": {
-    "contextWindow": 1048576,
-    "maxOutputTokens": 64000
-  },
   "openrouter/openai/o3-pro": {
     "contextWindow": 200000,
     "maxOutputTokens": 50000
@@ -17980,12 +18388,8 @@
     "maxOutputTokens": 64000
   },
   "openrouter/deepseek/deepseek-r1-0528": {
-    "contextWindow": 128000,
-    "maxOutputTokens": 32000
-  },
-  "openrouter/mistralai/mistral-medium-3": {
-    "contextWindow": 131072,
-    "maxOutputTokens": 32768
+    "contextWindow": 163840,
+    "maxOutputTokens": 40960
   },
   "openrouter/meta-llama/llama-guard-4-12b": {
     "contextWindow": 163840,
@@ -18011,10 +18415,6 @@
     "contextWindow": 200000,
     "maxOutputTokens": 50000
   },
-  "openrouter/openai/o4-mini:batch": {
-    "contextWindow": 200000,
-    "maxOutputTokens": 50000
-  },
   "openrouter/openai/gpt-4.1": {
     "contextWindow": 1047576,
     "maxOutputTokens": 32768
@@ -18035,10 +18435,6 @@
     "contextWindow": 1047576,
     "maxOutputTokens": 64000
   },
-  "openrouter/openai/gpt-4.1-nano:batch": {
-    "contextWindow": 1047576,
-    "maxOutputTokens": 32768
-  },
   "openrouter/meta-llama/llama-4-maverick": {
     "contextWindow": 524288,
     "maxOutputTokens": 32768
@@ -18048,8 +18444,8 @@
     "maxOutputTokens": 16384
   },
   "openrouter/deepseek/deepseek-chat-v3-0324": {
-    "contextWindow": 128000,
-    "maxOutputTokens": 32000
+    "contextWindow": 163840,
+    "maxOutputTokens": 40960
   },
   "openrouter/mistralai/mistral-small-3.1-24b-instruct": {
     "contextWindow": 128000,
@@ -18073,7 +18469,7 @@
   },
   "openrouter/google/gemma-3-27b-it": {
     "contextWindow": 131072,
-    "maxOutputTokens": 16384
+    "maxOutputTokens": 32768
   },
   "openrouter/thedrummer/skyfall-36b-v2": {
     "contextWindow": 32768,
@@ -18107,10 +18503,6 @@
     "contextWindow": 1000000,
     "maxOutputTokens": 32768
   },
-  "openrouter/openai/o3-mini:batch": {
-    "contextWindow": 200000,
-    "maxOutputTokens": 50000
-  },
   "openrouter/mistralai/mistral-small-24b-instruct-2501": {
     "contextWindow": 32768,
     "maxOutputTokens": 8192
@@ -18132,8 +18524,8 @@
     "maxOutputTokens": 4000
   },
   "openrouter/meta-llama/llama-3.3-70b-instruct": {
-    "contextWindow": 128000,
-    "maxOutputTokens": 32000
+    "contextWindow": 131072,
+    "maxOutputTokens": 32768
   },
   "openrouter/amazon/nova-lite-v1": {
     "contextWindow": 300000,
@@ -18167,13 +18559,9 @@
     "contextWindow": 32768,
     "maxOutputTokens": 4096
   },
-  "openrouter/meta-llama/llama-3.2-1b-instruct": {
-    "contextWindow": 60000,
-    "maxOutputTokens": 15000
-  },
   "openrouter/meta-llama/llama-3.2-3b-instruct": {
-    "contextWindow": 80000,
-    "maxOutputTokens": 20000
+    "contextWindow": 131072,
+    "maxOutputTokens": 32768
   },
   "openrouter/qwen/qwen-2.5-72b-instruct": {
     "contextWindow": 32768,
@@ -18187,10 +18575,6 @@
     "contextWindow": 128000,
     "maxOutputTokens": 4000
   },
-  "openrouter/sao10k/l3.1-euryale-70b": {
-    "contextWindow": 131072,
-    "maxOutputTokens": 16384
-  },
   "openrouter/openai/gpt-4o-2024-08-06": {
     "contextWindow": 128000,
     "maxOutputTokens": 16384
@@ -18201,7 +18585,7 @@
   },
   "openrouter/meta-llama/llama-3.1-8b-instruct": {
     "contextWindow": 131072,
-    "maxOutputTokens": 16384
+    "maxOutputTokens": 32768
   },
   "openrouter/mistralai/mistral-nemo": {
     "contextWindow": 131072,
@@ -18234,10 +18618,6 @@
   "openrouter/mistralai/mixtral-8x22b-instruct": {
     "contextWindow": 65536,
     "maxOutputTokens": 16384
-  },
-  "openrouter/openai/gpt-4-turbo:batch": {
-    "contextWindow": 128000,
-    "maxOutputTokens": 4096
   },
   "openrouter/mistralai/mistral-large": {
     "contextWindow": 128000,
