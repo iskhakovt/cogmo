@@ -598,6 +598,30 @@ describe("a volume row insert past the create's deadline", () => {
     }
   });
 
+  it("keeps the volume a named create returned before the pending discard took the name", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const name = unnamedVolume(1);
+    const written = holdRecord(() => errAsync({ kind: "record_failed" }));
+    try {
+      expect((await cutOffCreate({})).status).toBe(502);
+    } finally {
+      vi.useRealTimers();
+    }
+    // The cut-off insert committed: a list shows the name, and a create of it is exempt.
+    h.volumes.forTask.mockReturnValue(okAsync([{ ...OWN_VOLUME_ROW, dockerId: name }]));
+
+    expect((await create({ Name: name })).status).toBe(201);
+    written.resolve();
+    await vi.waitFor(() =>
+      expect(log.info).toHaveBeenCalledWith(
+        { dockerId: name },
+        expect.stringContaining("returned by a named create"),
+      ),
+    );
+
+    expect(h.volumes.discard).not.toHaveBeenCalled();
+  });
+
   it("serialises an exempt re-create of the discarded name behind the discard", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const name = unnamedVolume(1);

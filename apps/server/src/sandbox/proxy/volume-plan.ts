@@ -31,7 +31,7 @@ import { type CreatedVolume, createdVolume } from "./response-filters.js";
 import type { VolumeRoute } from "./router.js";
 import type { TaskScope, TaskVolumeRow, VolumeRecord, VolumeRemovalCause } from "./types.js";
 import { applyVolumeCreatePolicy } from "./volume-create-policy.js";
-import { ownedVolume, type VolumeOwnershipLookups } from "./volume-ownership.js";
+import { ownedVolume, requestEnded, type VolumeOwnershipLookups } from "./volume-ownership.js";
 
 /** A task holds at most this many volumes: its rows, plus its creates admitted and not yet counted as rows. */
 const MAX_VOLUMES = 8;
@@ -92,8 +92,6 @@ export interface VolumeContext extends OwnershipLookups, VolumeOwnershipLookups 
     cutOff: AbortSignal,
     disposal: VolumeDisposal,
   ): VolumeRecording;
-  /** Aborts once the request's client has gone or the task is torn down. */
-  requestSignal: AbortSignal;
   /** Forward a checked request, cut off after `timeoutMs`; resolves once its exchange has ended. */
   send(plan: Forward, timeoutMs: number): Promise<void>;
   /** Forward an admitted volume create; resolves once it is answered. */
@@ -203,7 +201,7 @@ async function admitVolume(
 ): Promise<Result<CreateAdmission, ProxyRejection>> {
   const rows = await ctx.volumeRows();
   if (rows.isErr()) return err(rows.error);
-  if (ctx.requestSignal.aborted) return err(ended(name));
+  if (ctx.requestSignal.aborted) return err(requestEnded(name));
   if (name !== null && rows.value.some((row) => row.dockerId === name)) {
     return ctx.volumeCreates.admit().map((admission) => {
       admission.named(name);
@@ -298,7 +296,9 @@ async function underLock<T>(
     [name],
     { waitMs: LOCK_WAIT_MS, within: null, signal: ctx.requestSignal },
     (held) =>
-      ctx.requestSignal.aborted ? Promise.resolve(err<T, ProxyRejection>(ended(name))) : fn(held),
+      ctx.requestSignal.aborted
+        ? Promise.resolve(err<T, ProxyRejection>(requestEnded(name)))
+        : fn(held),
   );
   return locked.match(
     (result) => result,
@@ -308,16 +308,7 @@ async function underLock<T>(
         .with({ kind: "timed_out" }, ({ name: busy }) =>
           err(unavailable(`the volume ${busy} is busy; retry`)),
         )
-        .with({ kind: "aborted" }, () => err(ended(name)))
+        .with({ kind: "aborted" }, () => err(requestEnded(name)))
         .exhaustive(),
-  );
-}
-
-/** A request whose client has gone, or whose task is torn down, before it was sent. */
-function ended(name: string | null): ProxyRejection {
-  return unavailable(
-    name === null
-      ? "the volume create ended before it was sent"
-      : `the request for volume ${name} ended before it was sent`,
   );
 }

@@ -8,7 +8,7 @@
  * winner's row.
  */
 
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/postgres-js";
 import postgres from "postgres";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
@@ -149,5 +149,19 @@ describe("insertOrSupersedeVolume against a concurrent create (real Postgres)", 
 
     expect(first.kind).toBe("new");
     expect(second).toEqual({ kind: "recovered", row: first.row });
+  });
+
+  it("infers the partial index under a generic plan, as a prepared statement's sixth run uses", async () => {
+    const runInTx = transactor(drizzle(observerSql, { schema }));
+    const params = record("generic-plan", TASK_ID);
+
+    const kinds = await runInTx(async (trx) => {
+      await trx.execute(sql`SET LOCAL plan_cache_mode = force_generic_plan`);
+      const first = await store.insertOrRecoverVolume(trx, params);
+      const second = await store.insertOrRecoverVolume(trx, params);
+      return [first.kind, second.kind];
+    });
+
+    expect(kinds).toEqual(["new", "recovered"]);
   });
 });

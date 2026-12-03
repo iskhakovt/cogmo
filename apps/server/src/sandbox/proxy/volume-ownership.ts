@@ -7,7 +7,9 @@
  * A name the task does not own, another task's volume, Cogmo's or a missing
  * one, gets the daemon's 404 wording, and so does an inspect answered for
  * a volume of another name. An inspect 404 for a name the task has a row
- * of moves that row to `reaped` (`gone`).
+ * of moves that row to `reaped` (`gone`). A request whose client has gone,
+ * or whose task is torn down, by the time its row read returns sends no
+ * inspect; one that goes while the inspect runs aborts it.
  *
  * The check runs under the name's lock, which its caller holds: the row it
  * reads and the `gone` it writes cannot interleave with a create, a `DELETE`
@@ -17,7 +19,7 @@
 import { err, ok, type Result } from "neverthrow";
 import { match } from "ts-pattern";
 import type { HeldNames } from "../volume-name-lock.js";
-import { notFound, type ProxyRejection } from "./rejection.js";
+import { notFound, type ProxyRejection, unavailable } from "./rejection.js";
 import { labelsName } from "./response-filters.js";
 import type { RefLookups, TaskVolumeRow, VolumeRemovalCause } from "./types.js";
 
@@ -27,12 +29,23 @@ export interface VolumeOwnershipLookups {
   refs: RefLookups;
   /** Move a task volume's row to `reaped`; a failed write is logged, not answered. */
   volumeReaped(row: TaskVolumeRow, cause: VolumeRemovalCause): Promise<void>;
+  /** Aborts once the request's client has gone or the task is torn down. */
+  requestSignal: AbortSignal;
 }
 
 export interface OwnedVolume {
   row: TaskVolumeRow;
   /** The daemon's inspect of the volume. */
   inspect: Readonly<Record<string, unknown>>;
+}
+
+/** A volume request whose client has gone, or whose task is torn down, before it was sent. */
+export function requestEnded(name: string | null): ProxyRejection {
+  return unavailable(
+    name === null
+      ? "the volume create ended before it was sent"
+      : `the request for volume ${name} ended before it was sent`,
+  );
 }
 
 /** The daemon's 404 wording for a volume. */
@@ -51,7 +64,12 @@ export async function ownedVolume(
   if (rows.isErr()) return err(rows.error);
   const row = rows.value.find((r) => r.dockerId === name);
   if (row === undefined) return err(noSuchVolume(name));
-  const inspected = await lookups.refs.inspectVolume(name, args.versionPrefix);
+  // Bound to the request: a client gone, or a task torn down, gets no inspect, and so no `gone` write.
+  const inspected = await lookups.refs.inspectVolume(
+    name,
+    args.versionPrefix,
+    lookups.requestSignal,
+  );
   if (inspected.isErr()) return err(inspected.error);
   return match(inspected.value)
     .returnType<Promise<Result<OwnedVolume, ProxyRejection>>>()

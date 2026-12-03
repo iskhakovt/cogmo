@@ -4,6 +4,7 @@ import { single } from "../../db/helpers.js";
 import type { Transaction } from "../../db/index.js";
 import type { ContainerLabels, ResourceLimits } from "../types.js";
 import {
+  CREATED_VOLUME,
   cogmoInstances,
   type containerReapedReason,
   containers,
@@ -566,7 +567,7 @@ export class DrizzleSandboxStore implements SandboxStore {
       .values({ ...volumeValues(params), status: "created" })
       .onConflictDoUpdate({
         target: volumes.dockerId,
-        targetWhere: eq(volumes.status, "created"),
+        targetWhere: CREATED_VOLUME,
         set: { dockerId: params.dockerId },
       })
       .returning({ ...getTableColumns(volumes), inserted: sql<boolean>`(xmax = 0)` });

@@ -111,8 +111,13 @@ export function refLookups(args: { socketPath: string; signal: AbortSignal }): R
         missing: `network ${ref} not found`,
         what: `the network inspect for ${ref}`,
       }),
-    inspectVolume: (name, versionPrefix) =>
-      inspectVolume(socketPath, name, `${versionPrefix}/volumes/${encodePath(name)}`, signal),
+    inspectVolume: (name, versionPrefix, requestSignal) =>
+      inspectVolume(
+        socketPath,
+        name,
+        `${versionPrefix}/volumes/${encodePath(name)}`,
+        AbortSignal.any([signal, requestSignal]),
+      ),
   };
 }
 
