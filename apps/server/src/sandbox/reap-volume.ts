@@ -100,7 +100,8 @@ async function reapCreatedVolume(
  * name's lock (`held`), taken after the listing. Under it, the name's
  * `created` row is looked up and the volume re-inspected:
  *
- * - a 404 transitions that row under `reason`, removing nothing;
+ * - a 404 moves that row to `gone`, removing nothing: the pass lists live
+ *   instances' volumes too, so the pass's reason would misname it;
  * - a volume no longer `cogmo.managed`, or no longer labelled with the
  *   listing's `listedInstance`, was replaced since the listing and is left;
  * - a row whose task or instance the labels do not name is `superseded`,
@@ -129,7 +130,7 @@ export async function reapListedVolume(
     .returnType<Promise<Result<ListedVolumeOutcome, ReapObjectError>>>()
     .with({ kind: "gone" }, async () => {
       if (stored === undefined) return ok({ kind: "gone" });
-      return (await transition(deps, stored, args.reason)).map(() => ({ kind: "gone" }));
+      return (await transition(deps, stored, "gone")).map(() => ({ kind: "gone" }));
     })
     .with({ kind: "present" }, async ({ volume }) => {
       if (!stillListed(volume, args.listedInstance)) return ok({ kind: "left" });

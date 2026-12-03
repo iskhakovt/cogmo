@@ -341,7 +341,7 @@ describe("reapListedVolume", () => {
     expect(store.transitionVolumeStatus).not.toHaveBeenCalled();
   });
 
-  it("transitions a created row under the pass's reason when the re-inspect 404s, removing nothing", async () => {
+  it("transitions a created row to gone when the re-inspect 404s, removing nothing", async () => {
     const { deps, volume, store } = setup({
       inspect: async () => {
         throw daemonError(404);
@@ -354,7 +354,7 @@ describe("reapListedVolume", () => {
     expect(volume.remove).not.toHaveBeenCalled();
     expect(store.transitionVolumeStatus).toHaveBeenCalledWith(expect.anything(), {
       id: "row-v",
-      reason: "dead_instance",
+      reason: "gone",
     });
   });
 

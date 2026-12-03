@@ -44,7 +44,7 @@ import {
 } from "./reap-sandbox-object.js";
 import { reapListedVolume, reapVolume } from "./reap-volume.js";
 import { assertRuntimeAvailable, dockerRuntimeName, type SandboxRuntime } from "./runtime.js";
-import type { ContainerRow, SandboxStore } from "./store/index.js";
+import { type ContainerRow, isCreatedObject, type SandboxStore } from "./store/index.js";
 import type { ContainerLabels } from "./types.js";
 import type { VolumeNameLock } from "./volume-name-lock.js";
 
@@ -73,7 +73,7 @@ interface CreateOptions {
   runtime: SandboxRuntime;
   /** The current Cogmo instance id. Stamped into every container's `cogmo.instance` label. */
   instanceId: string;
-  /** The process's volume name lock, shared with the proxy and the reaper. */
+  /** The process's volume name lock, shared by the Local-Docker client and the reaper. */
   volumeNameLock: VolumeNameLock;
   /**
    * Optional socket proxy. When provided, every session created with
@@ -543,6 +543,9 @@ export class LocalDockerSandboxClient implements SandboxClient<LocalDockerSessio
       // Cascade order: deepest first, so a parent isn't reaped while a
       // child still depends on it.
       const ordered = [...rows].sort((a, b) => b.depth - a.depth);
+      // The first container the daemon refused stops the containers' cascade;
+      // the networks and volumes are reaped all the same.
+      let refused: { error: unknown } | undefined;
       for (const row of ordered) {
         if (row.status === "reaped") continue;
         const reaped = await reapContainer(this.#reapDeps(), {
@@ -551,11 +554,18 @@ export class LocalDockerSandboxClient implements SandboxClient<LocalDockerSessio
           reason: "cascade",
           at: new Date(),
         });
-        // `deleteByTaskId` is the `SandboxClient` boundary, whose contract is
-        // a rejection; the daemon's error is rethrown as it came, once, here.
-        if (reaped.isErr()) throw reaped.error.error;
+        if (reaped.isErr()) {
+          refused = { error: reaped.error.error };
+          break;
+        }
       }
-      await this.#cascadeNetworksAndVolumes(taskId);
+      const unread = await this.#cascadeNetworksAndVolumes(taskId);
+      // `deleteByTaskId` is the `SandboxClient` boundary, whose contract is
+      // a rejection; the daemon's error is rethrown as it came, once, here.
+      if (refused !== undefined) throw refused.error;
+      if (unread.length > 0) {
+        throw new Error(`cascade: task ${taskId}'s ${unread.join(" and ")} rows unread`);
+      }
     } finally {
       // Wipe per-task askpass material. Idempotent — a missing directory
       // is a no-op. Failure is logged inside `cleanupAskpass`; we never
@@ -608,15 +618,21 @@ export class LocalDockerSandboxClient implements SandboxClient<LocalDockerSessio
    * instances, after the task's containers. A volume waits for its name's
    * lock however long its holder takes. `in_use` and an `Err` leave the row
    * `created` and are logged: a row of this instance is the TTL pass's then.
+   * A failed read of one kind's rows is logged, the other kind is still
+   * reaped, and the kinds left unread are returned for the caller to reject.
    */
-  async #cascadeNetworksAndVolumes(taskId: string): Promise<void> {
+  async #cascadeNetworksAndVolumes(taskId: string): Promise<Array<"network" | "volume">> {
+    const unread: Array<"network" | "volume"> = [];
     const deps = this.#reapDeps();
     const networks = await storeCall(this.#runInTx, (tx) =>
       this.#store.listNetworksForTask(tx, taskId),
     );
-    if (networks.isErr()) logReapError(networks.error, taskId, "cascade: network rows unread");
+    if (networks.isErr()) {
+      logReapError(networks.error, taskId, "cascade: network rows unread");
+      unread.push("network");
+    }
     for (const row of networks.unwrapOr([])) {
-      if (row.status !== "created") continue;
+      if (!isCreatedObject(row)) continue;
       const outcome = await reapNetwork(deps, {
         id: row.id,
         dockerId: row.dockerId,
@@ -636,9 +652,12 @@ export class LocalDockerSandboxClient implements SandboxClient<LocalDockerSessio
     const volumes = await storeCall(this.#runInTx, (tx) =>
       this.#store.listVolumesForTask(tx, taskId),
     );
-    if (volumes.isErr()) logReapError(volumes.error, taskId, "cascade: volume rows unread");
+    if (volumes.isErr()) {
+      logReapError(volumes.error, taskId, "cascade: volume rows unread");
+      unread.push("volume");
+    }
     for (const row of volumes.unwrapOr([])) {
-      if (row.status !== "created") continue;
+      if (!isCreatedObject(row)) continue;
       const locked = await this.#volumeNameLock.withName(row.dockerId, { waitMs: null }, (held) =>
         reapVolume(deps, { id: row.id, dockerId: row.dockerId, reason: "cascade", held }),
       );
@@ -655,6 +674,7 @@ export class LocalDockerSandboxClient implements SandboxClient<LocalDockerSessio
         (e) => logReapError(e, row.dockerId, "cascade: volume reap failed"),
       );
     }
+    return unread;
   }
 
   /** Reconcile's networks: each labelled with a target instance is removed and its row reaped. */
@@ -712,7 +732,7 @@ export class LocalDockerSandboxClient implements SandboxClient<LocalDockerSessio
       return stamped !== undefined && reapTargets.has(stamped);
     };
     let removed = 0;
-    for (const volume of listed.value.Volumes) {
+    for (const volume of listed.value.Volumes ?? []) {
       if (!targeted(volume.Labels)) continue;
       const locked = await this.#volumeNameLock.withName(
         volume.Name,

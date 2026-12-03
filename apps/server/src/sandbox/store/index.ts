@@ -129,6 +129,13 @@ export interface VolumeRow {
   createdAt: Date;
 }
 
+/** A network or volume row whose object the DB still expects to find on the daemon. */
+export function isCreatedObject<R extends NetworkRow | VolumeRow>(
+  row: R,
+): row is R & { status: "created" } {
+  return row.status === "created";
+}
+
 export interface SandboxObjectInsert {
   dockerId: string;
   parentId: string | null;

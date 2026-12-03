@@ -1138,9 +1138,10 @@ describe("runReap — network and volume transitions", () => {
       ],
     });
 
-    await reap(docker);
+    const result = await reap(docker);
 
     expect(volumeRemoveCalls).toEqual([]);
+    expect(result.volumesReaped).toBe(0);
     expect(await tx((trx) => store.getVolume(trx, id))).toMatchObject({
       status: "reaped",
       reapedReason: "superseded",
@@ -1429,5 +1430,61 @@ describe("runReap — network and volume transitions", () => {
 
     expect(volumeRemoveCalls).toEqual(["vol-expired"]);
     expect((await tx((trx) => store.getVolume(trx, id)))?.status).toBe("reaped");
+  });
+
+  it("TTL pass: a failed read of the instance's volume rows is logged, and the orphan pass still runs", async () => {
+    const dead = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 97 }));
+    await tx((trx) => store.closeInstance(trx, dead.id));
+    const { docker, volumeRemoveCalls } = fakeDocker({
+      volumes: [
+        {
+          Name: "vol-dead-after",
+          CreatedAt: rfc3339Ago(1_000),
+          Labels: { ...labels(), "cogmo.instance": dead.id },
+        },
+      ],
+    });
+    const read = vi.spyOn(store, "listVolumesForInstance");
+    read.mockRejectedValueOnce(Object.assign(new Error("connection lost"), { code: "57P01" }));
+
+    try {
+      const result = await reap(docker);
+      expect(result.volumesReaped).toBe(0);
+      expect(result.orphansReaped).toBe(1);
+    } finally {
+      read.mockRestore();
+    }
+
+    expect(volumeRemoveCalls).toEqual(["vol-dead-after"]);
+  });
+
+  it("orphan pass: judges listed networks and volumes against the instances live after their listing", async () => {
+    // An instance boots (a deploy overlap) after the container pass read the
+    // live set, and creates a network and a volume before they are listed.
+    const networks: DockerSideNetwork[] = [];
+    const volumes: DockerSideVolume[] = [];
+    const { docker, networkRemoveCalls, volumeRemoveCalls } = fakeDocker({ networks, volumes });
+    const listNetworks = vi.mocked(docker.listNetworks);
+    listNetworks.mockImplementation(async () => {
+      const booted = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 98 }));
+      const bootedLabels = { ...labels(), "cogmo.instance": booted.id };
+      networks.push({ Id: "net-booted", Created: rfc3339Ago(1_000), Labels: bootedLabels });
+      volumes.push({ Name: "vol-booted", CreatedAt: rfc3339Ago(1_000), Labels: bootedLabels });
+      return networks;
+    });
+
+    await reap(docker);
+
+    expect(networkRemoveCalls).toEqual([]);
+    expect(volumeRemoveCalls).toEqual([]);
+  });
+
+  it("orphan pass: a volume listing whose Volumes is null lists none, and the tick finishes", async () => {
+    const { docker } = fakeDocker();
+    vi.mocked(docker.listVolumes).mockResolvedValue({ Volumes: null });
+
+    const result = await reap(docker);
+
+    expect(result.orphansReaped).toBe(0);
   });
 });

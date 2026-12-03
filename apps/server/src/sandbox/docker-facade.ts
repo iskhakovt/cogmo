@@ -138,6 +138,7 @@ export interface DockerFacade {
   getNetwork(id: string): DockerNetwork;
   getVolume(name: string): DockerVolume;
   listNetworks(opts?: Docker.NetworkListOptions): Promise<ListedNetwork[]>;
-  listVolumes(opts?: Docker.VolumeListOptions): Promise<{ Volumes: ListedVolume[] }>;
+  /** `Volumes` is `null` when the daemon has none to list. */
+  listVolumes(opts?: Docker.VolumeListOptions): Promise<{ Volumes: ListedVolume[] | null }>;
   modem: DockerModem;
 }

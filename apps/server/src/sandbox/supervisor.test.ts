@@ -2539,7 +2539,7 @@ describe("LocalDockerSandboxClient — networks and volumes", () => {
         throw Object.assign(new Error(`refused ${statusCode}`), { statusCode });
       }
     };
-    return { docker, order };
+    return { docker, container, order };
   }
 
   function objectLabels(instanceId: string): Record<string, string> {
@@ -2798,6 +2798,99 @@ describe("LocalDockerSandboxClient — networks and volumes", () => {
       });
     },
   );
+
+  async function taskWithObjects(instanceId: string) {
+    await tx((trx) =>
+      store.insertContainer(trx, {
+        dockerId: "docker-task",
+        parentId: null,
+        rootTaskId: TASK_ID,
+        depth: 0,
+        image: "alpine",
+        runtime: "runc",
+        labels: objectLabels(instanceId),
+        resourceLimits: RESOURCE_LIMITS,
+        ttlExpiresAt: new Date(Date.now() + 60_000),
+        instanceId,
+      }),
+    );
+    const net = await tx((trx) => store.insertNetwork(trx, objectRow("net-task", instanceId)));
+    const vol = await tx((trx) => store.insertVolume(trx, objectRow("vol-task", instanceId)));
+    return { net, vol };
+  }
+
+  it("the cascade reaps the networks and volumes after a container it failed to remove, then rejects with the daemon's error", async () => {
+    const inst = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 1 }));
+    const { docker, container, order } = objectDaemon([
+      { Name: "vol-task", Labels: objectLabels(inst.id) },
+    ]);
+    const refused = Object.assign(new Error("remove refused"), { statusCode: 500 });
+    container.remove.mockRejectedValue(refused);
+    const { net, vol } = await taskWithObjects(inst.id);
+    const sandbox = await LocalDockerSandboxClient.create({
+      volumeNameLock: new InMemoryVolumeNameLock(),
+      docker,
+      store,
+      runInTx: tx,
+      runtime: "runc",
+      instanceId: inst.id,
+    });
+
+    await expect(sandbox.deleteByTaskId(TASK_ID)).rejects.toBe(refused);
+
+    expect(order).toEqual(["network:net-task", "volume:vol-task"]);
+    expect((await tx((trx) => store.getNetwork(trx, net.id)))?.status).toBe("reaped");
+    expect((await tx((trx) => store.getVolume(trx, vol.id)))?.status).toBe("reaped");
+  });
+
+  it.each([
+    ["network", "listNetworksForTask", "volume:vol-task"],
+    ["volume", "listVolumesForTask", "network:net-task"],
+  ] as const)(
+    "the cascade logs a failed read of the task's %s rows, reaps the other kind, then rejects",
+    async (_kind, read, reaped) => {
+      const inst = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 1 }));
+      const { docker, order } = objectDaemon([{ Name: "vol-task", Labels: objectLabels(inst.id) }]);
+      await taskWithObjects(inst.id);
+      const failing = vi.spyOn(store, read);
+      failing.mockRejectedValueOnce(Object.assign(new Error("connection lost"), { code: "57P01" }));
+      const sandbox = await LocalDockerSandboxClient.create({
+        volumeNameLock: new InMemoryVolumeNameLock(),
+        docker,
+        store,
+        runInTx: tx,
+        runtime: "runc",
+        instanceId: inst.id,
+      });
+
+      try {
+        await expect(sandbox.deleteByTaskId(TASK_ID)).rejects.toThrow();
+      } finally {
+        failing.mockRestore();
+      }
+
+      expect(order).toEqual(["container", reaped]);
+    },
+  );
+
+  it("reconcile takes a volume listing whose Volumes is null as none and still closes its instances", async () => {
+    const stale = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 1 }));
+    const current = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 2 }));
+    const { docker } = objectDaemon([]);
+    docker.listVolumes.mockResolvedValue({ Volumes: null });
+    const sandbox = await LocalDockerSandboxClient.create({
+      docker,
+      store,
+      runInTx: tx,
+      runtime: "runc",
+      instanceId: current.id,
+      volumeNameLock: new InMemoryVolumeNameLock(),
+    });
+
+    await sandbox.reconcileCrashedInstances(current.id);
+
+    expect((await tx((trx) => store.getInstance(trx, stale.id)))?.stoppedAt).toBeInstanceOf(Date);
+  });
 
   it.each([
     ["networks", "volume:vol-stale"],

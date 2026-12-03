@@ -25,6 +25,7 @@ import {
 } from "./reap-volume.js";
 import {
   type ContainerTransitionResult,
+  isCreatedObject,
   isLiveContainer,
   type SandboxStore,
 } from "./store/index.js";
@@ -93,7 +94,7 @@ export interface ReaperDeps {
   store: SandboxStore;
   runInTx: Transactor;
   instanceId: string;
-  /** The process's volume name lock, shared with the proxy. */
+  /** The process's volume name lock, shared by the Local-Docker client and the reaper. */
   volumeNameLock: VolumeNameLock;
   /** Override for tests. Defaults to `() => new Date()`. */
   now?: () => Date;
@@ -221,8 +222,8 @@ export async function runReap(deps: ReaperDeps): Promise<ReapResult> {
   result.volumesReaped = await reapExpiredVolumes(deps, now);
 
   // 5. Networks and volumes — orphan pass, after the containers' one.
-  result.orphansReaped += await reapOrphanNetworks(deps, liveInstanceIds, now);
-  result.orphansReaped += await reapOrphanVolumes(deps, liveInstanceIds, now);
+  result.orphansReaped += await reapOrphanNetworks(deps, now);
+  result.orphansReaped += await reapOrphanVolumes(deps, now);
 
   return result;
 }
@@ -256,7 +257,7 @@ async function reapExpiredNetworks(deps: ReaperDeps, now: Date): Promise<number>
     return uncounted(listed.error, deps.instanceId, "reaper ttl pass: network rows unread");
   let reaped = 0;
   for (const row of listed.value) {
-    if (row.status !== "created" || row.ttlExpiresAt.getTime() >= now.getTime()) continue;
+    if (!isCreatedObject(row) || row.ttlExpiresAt.getTime() >= now.getTime()) continue;
     const outcome = await reapNetwork(deps, {
       id: row.id,
       dockerId: row.dockerId,
@@ -294,7 +295,7 @@ async function reapExpiredVolumes(deps: ReaperDeps, now: Date): Promise<number> 
     return uncounted(listed.error, deps.instanceId, "reaper ttl pass: volume rows unread");
   let reaped = 0;
   for (const row of listed.value) {
-    if (row.status !== "created" || row.ttlExpiresAt.getTime() >= now.getTime()) continue;
+    if (!isCreatedObject(row) || row.ttlExpiresAt.getTime() >= now.getTime()) continue;
     const locked = await deps.volumeNameLock.withName(
       row.dockerId,
       { waitMs: REAPER_LOCK_WAIT_MS },
@@ -314,8 +315,8 @@ function countVolumeReap(
   return locked.value.match(
     (o) =>
       match(o)
-        .with({ kind: "reaped" }, { kind: "superseded" }, () => 1)
-        .with({ kind: "stale" }, () => 0)
+        .with({ kind: "reaped" }, () => 1)
+        .with({ kind: "superseded" }, { kind: "stale" }, () => 0)
         .with({ kind: "in_use" }, () => {
           log.info({ name }, "reaper ttl pass: volume in use, retrying next tick");
           return 0;
@@ -329,11 +330,7 @@ function countVolumeReap(
  * Every listed `cogmo.managed` network that is an orphan, removed and its
  * row reaped (`dead_instance`). Counts each network removed.
  */
-async function reapOrphanNetworks(
-  deps: ReaperDeps,
-  liveInstanceIds: ReadonlySet<string>,
-  now: Date,
-): Promise<number> {
+async function reapOrphanNetworks(deps: ReaperDeps, now: Date): Promise<number> {
   const listed = await boundedDaemonCall((abortSignal) =>
     deps.docker.listNetworks({ filters: MANAGED_FILTER, abortSignal }),
   );
@@ -341,6 +338,10 @@ async function reapOrphanNetworks(
     log.warn({ err: listed.error.error }, "reaper orphan pass: docker.listNetworks failed");
     return 0;
   }
+  const live = await readLiveInstanceIds(deps);
+  if (live.isErr())
+    return uncounted(live.error, deps.instanceId, "reaper orphan pass: live instances unread");
+  const liveInstanceIds = live.value;
   let removed = 0;
   for (const network of listed.value) {
     removed += await reapOrphanNetwork(deps, network, liveInstanceIds, now);
@@ -387,11 +388,7 @@ async function reapOrphanNetwork(
  * `created` row reaped (`dead_instance`). A busy name is left to the next
  * tick. Counts each volume removed.
  */
-async function reapOrphanVolumes(
-  deps: ReaperDeps,
-  liveInstanceIds: ReadonlySet<string>,
-  now: Date,
-): Promise<number> {
+async function reapOrphanVolumes(deps: ReaperDeps, now: Date): Promise<number> {
   const listed = await boundedDaemonCall((abortSignal) =>
     deps.docker.listVolumes({ filters: MANAGED_FILTER, abortSignal }),
   );
@@ -399,8 +396,12 @@ async function reapOrphanVolumes(
     log.warn({ err: listed.error.error }, "reaper orphan pass: docker.listVolumes failed");
     return 0;
   }
+  const live = await readLiveInstanceIds(deps);
+  if (live.isErr())
+    return uncounted(live.error, deps.instanceId, "reaper orphan pass: live instances unread");
+  const liveInstanceIds = live.value;
   let removed = 0;
-  for (const volume of listed.value.Volumes) {
+  for (const volume of listed.value.Volumes ?? []) {
     removed += await reapOrphanVolume(deps, volume, liveInstanceIds, now);
   }
   return removed;
@@ -444,6 +445,17 @@ async function reapOrphanVolume(
         .exhaustive(),
     (e) => uncounted(e, volume.Name, "reaper orphan pass: volume reap failed"),
   );
+}
+
+/**
+ * The instances live now. Read after each listing, so an instance that
+ * booted before its objects were listed is live to the pass that judges them.
+ */
+async function readLiveInstanceIds(
+  deps: ReaperDeps,
+): Promise<Result<ReadonlySet<string>, ReapObjectError>> {
+  const read = await storeCall(deps.runInTx, (tx) => deps.store.listLiveInstances(tx));
+  return read.map((instances) => new Set(instances.map((i) => i.id)));
 }
 
 /** The orphan pass counts each daemon object it removed. */

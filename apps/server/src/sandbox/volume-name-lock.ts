@@ -6,7 +6,11 @@ export interface NameLockTimedOut {
   name: string;
 }
 
-/** Proof that a call runs under a volume name's lock: only `withName` hands one out. */
+/**
+ * The name `withName` holds, handed to its holder. Unbranded, so it marks
+ * intent rather than proving it: the reap use cases that take one check it
+ * names the volume they reap.
+ */
 export interface HeldName {
   readonly name: string;
 }
