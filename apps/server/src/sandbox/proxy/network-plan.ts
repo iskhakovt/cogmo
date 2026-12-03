@@ -23,6 +23,15 @@ import type { NetworkRecord, NetworkRemovalCause, TaskNetworkRow, TaskScope } fr
 /** A task holds at most this many networks: its rows, plus its creates admitted and not yet counted as rows. */
 const MAX_NETWORKS = 8;
 
+/**
+ * How long the daemon may take to answer a network removal, as a reaper's
+ * daemon call may. One that passes it is answered `daemon_failed` and
+ * writes nothing: the row stays `created`, over a network that may be gone,
+ * for the next ownership inspect, the at-cap reconcile, the TTL pass or the
+ * cascade.
+ */
+const NETWORK_REMOVE_DEADLINE_MS = 30_000;
+
 /** The daemon's answers to a network removal that leave no network: removed, or already gone. */
 const REMOVAL_CAUSES: ReadonlyMap<number, NetworkRemovalCause> = new Map([
   [204, "removed_by_task"],
@@ -134,6 +143,7 @@ export async function planNetworkRoute(
       ok<Forward, ProxyRejection>({
         path,
         body: { kind: "none" },
+        deadlineMs: NETWORK_REMOVE_DEADLINE_MS,
         response: {
           kind: "row_transition",
           settle: async (status) => {

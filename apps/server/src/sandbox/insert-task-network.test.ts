@@ -176,7 +176,7 @@ describe("insertTaskNetwork", () => {
     expect(network.remove).not.toHaveBeenCalled();
   });
 
-  it("logs a network the daemon refuses to remove as in use, for the orphan pass", async () => {
+  it("logs a network the daemon refuses to remove as in use", async () => {
     const { docker, network } = stubDocker();
     network.remove.mockRejectedValue(
       Object.assign(new Error("active endpoints"), { statusCode: 403 }),
@@ -194,8 +194,39 @@ describe("insertTaskNetwork", () => {
     await vi.waitFor(() =>
       expect(log.warn).toHaveBeenCalledWith(
         { dockerId: "net-f" },
-        "the rowless network is in use; the orphan pass removes it",
+        "the daemon refused the rowless network's removal as in use",
       ),
+    );
+  });
+
+  it("leaves a late-committing row created over the network when the removal is refused", async () => {
+    const { docker, network } = stubDocker();
+    network.remove.mockRejectedValue(
+      Object.assign(new Error("active endpoints"), { statusCode: 403 }),
+    );
+    const record = await recordOf("net-g");
+    const held = Promise.withResolvers<void>();
+    const gated: Transactor = async (cb) => {
+      await held.promise;
+      return tx(cb);
+    };
+    const cutOff = new AbortController();
+
+    const inserting = insertTaskNetwork({ store, runInTx: gated, docker }, record, cutOff.signal);
+    cutOff.abort(new Error("the socket was torn down"));
+    const inserted = await inserting;
+    held.resolve();
+
+    expect(inserted._unsafeUnwrapErr()).toEqual({ kind: "cut_off" });
+    await vi.waitFor(async () =>
+      expect(await tx((trx) => store.getNetworkByDockerId(trx, "net-g"))).toMatchObject({
+        status: "created",
+      }),
+    );
+    await vi.waitFor(() => expect(network.remove).toHaveBeenCalledTimes(1));
+    expect(log.warn).toHaveBeenCalledWith(
+      { dockerId: "net-g" },
+      "the daemon refused the rowless network's removal as in use",
     );
   });
 });

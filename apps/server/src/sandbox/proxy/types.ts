@@ -215,7 +215,8 @@ export interface TaskNetworks {
    * rows' ids, bounded by 5 seconds and by `signal`, the task socket's. A
    * row counts only when a listed network has its exact id, since the
    * daemon's `id` filter matches prefixes; one with none moves to `gone`. A
-   * listing that fails, times out or is cut off counts every row.
+   * listing that fails, times out, is cut off or is not a list of networks
+   * with full ids counts every row.
    */
   reconcile(
     networks: ReadonlyArray<TaskNetworkRow>,
