@@ -305,7 +305,7 @@ describe("LocalDockerSandboxClient — proxy wiring", () => {
   ] satisfies ReadonlyArray<{
     kind: string;
     spec: Omit<SessionSpec, "taskId" | "image" | "resourceLimits" | "expiresAt">;
-  }>)("creates a $kind session with no-new-privileges and no capabilities", async ({ spec }) => {
+  }>)("creates a $kind session with no-new-privileges and CapDrop ALL", async ({ spec }) => {
     const inst = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 1 }));
     const { docker, calls } = fakeDocker({ dockerId: "docker-hardened" });
     const { proxy } = fakeProxy();

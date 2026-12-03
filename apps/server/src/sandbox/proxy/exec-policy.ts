@@ -26,7 +26,8 @@ export function applyExecPolicy(raw: Buffer): Result<ExecBody, ProxyRejection> {
  * one of its children. On the task's own container any non-empty `User` is
  * denied, whatever it names: the proxy cannot resolve a name or uid inside
  * the container, which is created with `CapDrop: ["ALL"]` and
- * `no-new-privileges` (design/sandbox.md → Hardening).
+ * `no-new-privileges` (design/sandbox.md → Hardening), so naming a user
+ * would be the task's one way to run there as another.
  */
 export function execBodyFor(
   body: ExecBody,
