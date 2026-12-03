@@ -31,9 +31,9 @@ interface InsertTaskNetworkDeps {
  * passed. A cut-off insert that commits later leaves a `created` row over a
  * removed network, which the next ownership inspect or `DELETE` of its id,
  * the at-cap reconcile, or the TTL pass's or the cascade's lookup by id,
- * moves to `gone`. Any other throw, a column's
- * schema refusing the row among them, is a bug and is rethrown, the
- * network's removal under way all the same.
+ * moves to `gone`. Any other throw, a column's schema refusing the row
+ * among them, is a bug and is rethrown, the network's removal under way
+ * all the same.
  */
 export async function insertTaskNetwork(
   deps: InsertTaskNetworkDeps,
