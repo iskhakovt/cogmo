@@ -501,6 +501,8 @@ describe("image pulls", () => {
     ["a bracketed IPv6 literal", "[::1]:5000/x"],
     ["a loopback alias", "localhost.localdomain:5000/x"],
     ["an IPv6 loopback alias", "ip6-localhost:5000/x"],
+    ["a Fedora loopback alias", "localhost4.localdomain4:5000/x"],
+    ["a *.localhost.localdomain name", "foo.localhost.localdomain/x"],
     ["localhost with two trailing dots", "localhost..:5000/x"],
   ])("denies a pull from %s, reaching nothing", async (_label, image) => {
     const r = await h.send("POST", `/images/create?fromImage=${encodeURIComponent(image)}&tag=3`);

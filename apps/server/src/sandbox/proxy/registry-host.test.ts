@@ -40,6 +40,15 @@ describe("checkRegistryHost", () => {
     ["ip6-localhost with a port", "ip6-localhost:5000/x", "ip6-localhost:5000"],
     ["ip6-localhost with a trailing dot", "IP6-Localhost./x", "IP6-Localhost."],
     ["ip6-loopback with a port", "ip6-loopback:5000/x", "ip6-loopback:5000"],
+    ["localhost4 with a port", "localhost4:5000/x", "localhost4:5000"],
+    ["localhost6 with a port", "localhost6:5000/x", "localhost6:5000"],
+    ["localhost4.localdomain4", "localhost4.localdomain4/x", "localhost4.localdomain4"],
+    ["uppercase localhost6.localdomain6", "LOCALHOST6.localdomain6./x", "LOCALHOST6.localdomain6."],
+    [
+      "a *.localhost.localdomain name",
+      "foo.localhost.localdomain:5000/x",
+      "foo.localhost.localdomain:5000",
+    ],
     ["localhost with two trailing dots", "localhost..:5000/x", "localhost..:5000"],
     ["a dotted quad with two trailing dots", "127.0.0.1../x", "127.0.0.1.."],
     ["a *.localhost name with two trailing dots", "a.localhost..:5000/x", "a.localhost..:5000"],
@@ -78,7 +87,26 @@ describe("checkRegistryHost", () => {
     ["a .localdomain name other than localhost", "registry.localdomain/x"],
     ["a name that starts with localdomain", "localdomain.example.com/x"],
     ["ip6-localhost as a later label", "ip6-localhost.example.com/x"],
+    ["localhost4 as a later label", "localhost4.example.com/x"],
+    ["a bare alias, a Docker Hub namespace", "localhost4/x"],
+    ["a .localdomain4 name other than localhost4", "registry.localdomain4/x"],
   ])("allows %s", (_label, reference) => {
     expect(checkRegistryHost(reference).isOk()).toBe(true);
+  });
+
+  it("denies a registry host over 255 characters without naming it", () => {
+    expect(checkRegistryHost(`${"a.".repeat(128)}io/x`)._unsafeUnwrapErr()).toEqual({
+      kind: "denied",
+      message: "A registry host over 255 characters is not allowed by the Cogmo proxy",
+    });
+  });
+
+  it("answers a host of 50000 dots and a letter in linear time", () => {
+    const started = performance.now();
+
+    const result = checkRegistryHost(`${".".repeat(50_000)}a/x`);
+
+    expect(performance.now() - started).toBeLessThan(50);
+    expect(result.isErr()).toBe(true);
   });
 });

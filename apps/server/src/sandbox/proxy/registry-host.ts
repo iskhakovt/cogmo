@@ -1,11 +1,12 @@
 /**
  * The registry-host rule for a pull's `fromImage` and a distribution
  * lookup's name (design/sandbox.md → Proxy Design → Route table, Images).
- * A registry host that is `localhost`, a `*.localhost` name, one of the
- * standard loopback aliases in `/etc/hosts` or an IP literal is denied: the
- * daemon trusts the host's loopback as an insecure registry by default, and
- * an address literal reaches the LAN. A name that resolves there through
- * DNS is outside this rule (design/sandbox.md → Residuals).
+ * A registry host that is `localhost`, a `*.localhost` name, a stock
+ * loopback alias or an IP literal is denied: the daemon trusts the host's
+ * loopback as an insecure registry by default, and an address literal
+ * reaches the LAN. A host over 255 characters is denied before any parsing.
+ * A name that resolves to loopback or the LAN through DNS is outside this
+ * rule (design/sandbox.md → Residuals).
  *
  * The host is derived as distribution/reference's `splitDockerDomain` does:
  * the reference's first `/`-separated component is a registry host when it
@@ -22,14 +23,22 @@ import { err, ok, type Result } from "neverthrow";
 import { denied, type ProxyRejection } from "./rejection.js";
 
 /**
- * The loopback aliases of a stock `/etc/hosts`. Only `localhost.localdomain`
- * of `*.localdomain` is denied: other names under it are site-assigned.
+ * The loopback aliases of a stock Debian or Fedora `/etc/hosts`. Of
+ * `*.localdomain`, only `localhost.localdomain` and the names under it,
+ * which nss-myhostname resolves to loopback, are denied: other names under
+ * it are site-assigned.
  */
 const LOOPBACK_ALIASES: ReadonlySet<string> = new Set([
   "localhost.localdomain",
+  "localhost4",
+  "localhost4.localdomain4",
+  "localhost6",
+  "localhost6.localdomain6",
   "ip6-localhost",
   "ip6-loopback",
 ]);
+
+const MAX_HOST_LENGTH = 255;
 
 /** One `inet_aton` part: hex (`0x`), octal (leading `0`) or decimal. */
 const INET_PART = /^(?:0x[0-9a-f]+|0[0-7]*|[1-9][0-9]*)$/;
@@ -37,8 +46,11 @@ const INET_PART = /^(?:0x[0-9a-f]+|0[0-7]*|[1-9][0-9]*)$/;
 /** `denied` when `reference` names a local or IP-literal registry host. */
 export function checkRegistryHost(reference: string): Result<void, ProxyRejection> {
   const domain = registryDomain(reference);
-  if (domain === null || !isLocalOrAddress(domain)) return ok(undefined);
-  return err(denied(`The registry host ${domain}`));
+  if (domain === null) return ok(undefined);
+  if (domain.length > MAX_HOST_LENGTH) {
+    return err(denied(`A registry host over ${MAX_HOST_LENGTH} characters`));
+  }
+  return isLocalOrAddress(domain) ? err(denied(`The registry host ${domain}`)) : ok(undefined);
 }
 
 /** The registry host and port as written, or `null` for a Docker Hub image. */
@@ -58,13 +70,21 @@ function isLocalOrAddress(domain: string): boolean {
   if (domain.startsWith("[")) return true;
   const colon = domain.indexOf(":");
   if (colon !== -1 && domain.indexOf(":", colon + 1) !== -1) return true;
-  const host = (colon === -1 ? domain : domain.slice(0, colon)).toLowerCase().replace(/\.+$/, "");
+  const host = withoutTrailingDots((colon === -1 ? domain : domain.slice(0, colon)).toLowerCase());
   return (
     host === "localhost" ||
     host.endsWith(".localhost") ||
+    host.endsWith(".localhost.localdomain") ||
     LOOPBACK_ALIASES.has(host) ||
     isInetAtonAddress(host)
   );
+}
+
+/** An index walk: `/\.+$/` backtracks quadratically on a run of dots a task controls. */
+function withoutTrailingDots(host: string): string {
+  let end = host.length;
+  while (end > 0 && host[end - 1] === ".") end -= 1;
+  return host.slice(0, end);
 }
 
 /**
