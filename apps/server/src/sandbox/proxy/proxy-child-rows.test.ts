@@ -43,7 +43,7 @@ import { LocalDockerSandboxClient } from "../supervisor.js";
 import type { ResourceLimits } from "../types.js";
 import { InMemoryVolumeNameLock } from "../volume-name-lock.js";
 import { CogmoSocketProxy } from "./index.js";
-import type { ChildContainers, TaskScope } from "./types.js";
+import type { ChildContainers, TaskScope, TaskVolumes } from "./types.js";
 
 const TASK_ID = "019d0000-0000-7000-8000-00000000aaaa";
 const IMAGE = "alpine:3";
@@ -99,6 +99,8 @@ let createGate: Promise<void>;
 let childWriteGate: Promise<void>;
 /** Holds each insert's result once the insert has committed, until it resolves. */
 let recordGate: Promise<void>;
+/** Holds each volume record until it resolves, before its transaction opens. */
+let volumeRecordGate: Promise<void>;
 /** How many of the next child writes fail as a lost connection would. */
 let failingWrites: number;
 
@@ -151,6 +153,7 @@ beforeEach(async () => {
   createGate = Promise.resolve();
   childWriteGate = Promise.resolve();
   recordGate = Promise.resolve();
+  volumeRecordGate = Promise.resolve();
   failingWrites = 0;
   baseDir = await mkdtemp(join(tmpdir(), "cogmo-proxy-child-rows-"));
   daemon = await startFakeDockerDaemon(join(baseDir, "docker.sock"), childDaemon());
@@ -177,7 +180,7 @@ beforeEach(async () => {
       runInTx: tx,
       docker: new Docker({ socketPath: daemon.socketPath }),
     }),
-    taskVolumes: storeTaskVolumes({ store, runInTx: tx }),
+    taskVolumes: gatedVolumeRecords(storeTaskVolumes({ store, runInTx: tx })),
     volumeNameLock: new InMemoryVolumeNameLock(),
     skillsDepsVolume: "cogmo-skills-deps-cache",
   });
@@ -199,6 +202,15 @@ function gatedRecords(children: ChildContainers): ChildContainers {
       children
         .record(child, cutOff)
         .andThen((recorded) => ResultAsync.fromSafePromise(recordGate.then(() => recorded))),
+  };
+}
+
+/** `volumes`, each record held at `volumeRecordGate` before it reaches the store. */
+function gatedVolumeRecords(volumes: TaskVolumes): TaskVolumes {
+  return {
+    ...volumes,
+    record: (volume, answered) =>
+      ResultAsync.fromSafePromise(volumeRecordGate).andThen(() => volumes.record(volume, answered)),
   };
 }
 
@@ -960,5 +972,41 @@ describe("volume rows", () => {
     expect(await tx((trx) => store.getVolume(trx, expectDefined(live[0], "row").id))).toMatchObject(
       { status: "reaped", reapedReason: "removed_by_task" },
     );
+  });
+});
+
+describe("a volume row insert past the create's deadline", () => {
+  it("answers 502 at the deadline, removes nothing, and leaves the late row correct", async () => {
+    const held = Promise.withResolvers<void>();
+    volumeRecordGate = held.promise;
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    let creating: Promise<SocketResponse>;
+    try {
+      creating = send("POST", "/volumes/create", JSON.stringify({ Name: "late" }));
+      while (!received().includes("POST /volumes/create")) {
+        await new Promise((resolve) => setImmediate(resolve));
+      }
+      await new Promise((resolve) => setImmediate(resolve));
+      await vi.advanceTimersByTimeAsync(60_000);
+    } finally {
+      vi.useRealTimers();
+    }
+    try {
+      expect((await creating).status).toBe(502);
+      expect(await tx((trx) => store.getVolumeByDockerId(trx, "late"))).toBeUndefined();
+    } finally {
+      held.resolve();
+    }
+
+    await vi.waitFor(async () =>
+      expect(await tx((trx) => store.getVolumeByDockerId(trx, "late"))).toMatchObject({
+        status: "created",
+        rootTaskId: TASK_ID,
+        instanceId: scope.instanceId,
+        parentId: expectDefined(scope.anchor, "anchor").rowId,
+        depth: 1,
+      }),
+    );
+    expect(received().some((line) => line.startsWith("DELETE /volumes"))).toBe(false);
   });
 });

@@ -46,8 +46,7 @@ export function storeTaskVolumes(deps: StoreTaskVolumesDeps): TaskVolumes {
             }),
           ),
       ),
-    record: (volume, answered, cutOff) =>
-      new ResultAsync(recordTaskVolume(deps, volume, answered, cutOff)),
+    record: (volume, answered) => new ResultAsync(recordTaskVolume(deps, volume, answered)),
     // A row another path reaped first is `stale`, which leaves nothing to write.
     reaped: (volume, cause) =>
       new ResultAsync(
@@ -58,23 +57,12 @@ export function storeTaskVolumes(deps: StoreTaskVolumesDeps): TaskVolumes {
   };
 }
 
-/**
- * Record a created volume unless `cutOff` has aborted first. The insert is
- * not raced against the cut-off: it runs under the volume name's lock,
- * which a pending store call keeps until it settles. A create cut off while
- * it ran is answered as cut off, and the row it committed stands, since its
- * volume is kept.
- */
+/** Record a created volume through `insertOrSupersedeVolume`, its failures logged. */
 async function recordTaskVolume(
   deps: StoreTaskVolumesDeps,
   volume: VolumeRecord,
   answered: Readonly<Record<string, string>>,
-  cutOff: AbortSignal,
 ): Promise<Result<void, VolumeRecordFailed>> {
-  if (cutOff.aborted) {
-    log.warn({ dockerId: volume.dockerId }, "volume create cut off before its row insert");
-    return err({ kind: "cut_off" });
-  }
   const outcome = await insertOrSupersedeVolume(deps, { volume, answered });
   if (outcome.isErr()) {
     log.error({ err: outcome.error.cause, dockerId: volume.dockerId }, "volume row insert failed");
@@ -90,11 +78,7 @@ async function recordTaskVolume(
       log.info({ dockerId: volume.dockerId }, "volume create named a previous instance's volume");
       return err({ kind: "other_instance" });
     })
-    .with({ kind: "inserted" }, { kind: "existing" }, { kind: "superseded" }, () => {
-      if (!cutOff.aborted) return ok(undefined);
-      log.warn({ dockerId: volume.dockerId }, "volume create cut off during its row insert");
-      return err({ kind: "cut_off" });
-    })
+    .with({ kind: "inserted" }, { kind: "existing" }, { kind: "superseded" }, () => ok(undefined))
     .exhaustive();
 }
 

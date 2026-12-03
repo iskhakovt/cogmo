@@ -471,6 +471,7 @@ export class CogmoSocketProxy {
       },
       volumeLock: this.#volumeLock,
       skillsDepsVolume: this.#skillsDepsVolume,
+      requestSignal: AbortSignal.any([task.signal, clientGone(req, res)]),
       send: async (plan, timeoutMs) => {
         const bounded = boundedSignal(task.signal, timeoutMs);
         try {
@@ -498,6 +499,18 @@ export class CogmoSocketProxy {
       ...volumeWrites(this.#volumes, scope),
     };
   }
+}
+
+/** Aborts once the request's client has gone before its answer was complete. */
+function clientGone(req: http.IncomingMessage, res: http.ServerResponse): AbortSignal {
+  const gone = new AbortController();
+  if (res.destroyed || req.socket.destroyed) gone.abort();
+  else {
+    res.once("close", () => {
+      if (!res.writableFinished) gone.abort();
+    });
+  }
+  return gone.signal;
 }
 
 /** A volume request's answer once its plan ran: the inspect it checked, or nothing, as its plan sent it. */

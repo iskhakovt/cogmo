@@ -112,7 +112,7 @@ export function refLookups(args: { socketPath: string; signal: AbortSignal }): R
         what: `the network inspect for ${ref}`,
       }),
     inspectVolume: (name, versionPrefix) =>
-      inspectVolume(socketPath, `${versionPrefix}/volumes/${encodePath(name)}`, signal),
+      inspectVolume(socketPath, name, `${versionPrefix}/volumes/${encodePath(name)}`, signal),
   };
 }
 
@@ -283,9 +283,13 @@ async function resolveRef(
   });
 }
 
-/** A volume inspect, cut off after `VOLUME_INSPECT_TIMEOUT_MS` or by `signal`. */
+/**
+ * The inspect of volume `name`, cut off after `VOLUME_INSPECT_TIMEOUT_MS`
+ * or by `signal`. A volume under another `Name` is `misnamed`.
+ */
 async function inspectVolume(
   socketPath: string,
+  name: string,
   path: string,
   signal: AbortSignal,
 ): Promise<Result<VolumeInspected, Extract<ProxyRejection, { kind: "unavailable" }>>> {
@@ -296,9 +300,12 @@ async function inspectVolume(
       const { status } = answer;
       if (status === 404) return ok({ kind: "missing" as const });
       const parsed = VolumeInspectSchema.safeParse(jsonOf(answer));
-      return status === 200 && parsed.success
+      if (status !== 200 || !parsed.success) {
+        return err(unavailable(`the volume inspect ${path} answered ${answered(answer)}`));
+      }
+      return parsed.data.Name === name
         ? ok({ kind: "present" as const, labels: parsed.data.Labels ?? {}, inspect: parsed.data })
-        : err(unavailable(`the volume inspect ${path} answered ${answered(answer)}`));
+        : ok({ kind: "misnamed" as const });
     });
   } finally {
     bounded.clear();

@@ -5,8 +5,9 @@
  * and `cogmo.instance` labels, read by an inspect, name the row's task and
  * instance: a volume name can be reused, so the row alone does not decide.
  * A name the task does not own, another task's volume, Cogmo's or a missing
- * one, gets the daemon's 404 wording. An inspect 404 for a name the task
- * has a row of moves that row to `reaped` (`gone`).
+ * one, gets the daemon's 404 wording, and so does an inspect answered for
+ * a volume of another name. An inspect 404 for a name the task has a row
+ * of moves that row to `reaped` (`gone`).
  *
  * The check runs under the name's lock, which its caller holds: the row it
  * reads and the `gone` it writes cannot interleave with a create, a `DELETE`
@@ -35,7 +36,7 @@ export interface OwnedVolume {
 }
 
 /** The daemon's 404 wording for a volume. */
-export function noSuchVolume(name: string): Extract<ProxyRejection, { kind: "not_found" }> {
+function noSuchVolume(name: string): Extract<ProxyRejection, { kind: "not_found" }> {
   return notFound(`get ${name}: no such volume`);
 }
 
@@ -58,6 +59,7 @@ export async function ownedVolume(
       await lookups.volumeReaped(row, "gone");
       return err(noSuchVolume(name));
     })
+    .with({ kind: "misnamed" }, async () => err(noSuchVolume(name)))
     .with({ kind: "present" }, async ({ labels, inspect }) =>
       labelsName(labels, row) ? ok({ row, inspect }) : err(noSuchVolume(name)),
     )

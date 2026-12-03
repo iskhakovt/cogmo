@@ -2,6 +2,7 @@ import * as net from "node:net";
 import { errAsync, okAsync, ResultAsync } from "neverthrow";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
+import { expectDefined } from "../../test/assertions.js";
 import {
   COMPOSE_DOWN_VOLUME_REQUESTS,
   COMPOSE_UP_VOLUME_REQUESTS,
@@ -170,6 +171,63 @@ describe("volume inspect", () => {
 
     expect(r.status, r.body).toBe(503);
     expect(await isFree("own-vol")).toBe(true);
+  });
+});
+
+const CREATE_OWN = JSON.stringify({ Name: "own-vol" });
+
+describe("volume name lock and the request's end", () => {
+  it("answers 404 to an inspect the daemon answers for a volume of another name, writing nothing", async () => {
+    h.daemon.setResponder((req, res, raw) =>
+      req.method === "GET" && req.url === "/volumes/own-vol"
+        ? respondJson(res, 200, { Name: "other-vol", Labels: OWN_VOLUME.labels })
+        : volumes(req, res, raw),
+    );
+
+    const r = await h.send("GET", "/volumes/own-vol");
+
+    expect(r.status, r.body).toBe(404);
+    expect(r.body).not.toContain("other-vol");
+    expect(h.volumes.reaped).not.toHaveBeenCalled();
+  });
+
+  it("releases the name of an inspect the task's teardown cuts off", async () => {
+    h.daemon.setResponder(() => {});
+    const sent = h.send("GET", "/volumes/own-vol").catch(() => null);
+    await vi.waitFor(() => expect(h.daemon.started()).toEqual(["GET /volumes/own-vol"]));
+    expect(await isFree("own-vol")).toBe(false);
+
+    await h.proxy.unregisterTask(TASK_ID);
+    await sent;
+
+    await vi.waitFor(async () => expect(await isFree("own-vol")).toBe(true));
+    expect(h.volumes.reaped).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["an inspect", "GET /volumes/own-vol HTTP/1.1\r\nHost: docker\r\n\r\n"],
+    [
+      "a named create",
+      `POST /volumes/create HTTP/1.1\r\nHost: docker\r\nContent-Type: application/json\r\nContent-Length: ${CREATE_OWN.length}\r\n\r\n${CREATE_OWN}`,
+    ],
+  ])("leaves the name's queue once %s's client hangs up, sending nothing", async (_l, request) => {
+    const held = holdName("own-vol");
+    const withNames = vi.spyOn(h.volumeLock, "withNames");
+    const client = net.createConnection({ path: h.socket });
+    client.on("error", () => {});
+    client.write(request);
+    await vi.waitFor(() => expect(withNames).toHaveBeenCalledTimes(1));
+    const waited = expectDefined(withNames.mock.results[0], "the request's wait").value;
+
+    client.destroy();
+
+    expect(await waited).toEqual(
+      expect.objectContaining({ error: { kind: "aborted", name: "own-vol" } }),
+    );
+    held.release();
+    await held.held;
+    expect(h.received()).toEqual([]);
+    expect(h.volumes.forTask).not.toHaveBeenCalled();
   });
 });
 

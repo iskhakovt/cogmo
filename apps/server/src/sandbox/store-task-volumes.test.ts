@@ -12,7 +12,6 @@ vi.mock("../logger.js", () => ({ logger: { child: () => log } }));
 const TASK_ID = "019d0000-0000-7000-8000-000000000001";
 const OTHER_TASK_ID = "019d0000-0000-7000-8000-000000000002";
 const TTL = new Date("2026-12-01T00:00:00.000Z");
-const NO_CUT_OFF = new AbortController().signal;
 
 let db: Database;
 let tx: Transactor;
@@ -79,7 +78,7 @@ describe("storeTaskVolumes", () => {
     const volumes = storeTaskVolumes({ store, runInTx: tx });
     const record = await recordOf(await newInstance(), "vol-a", TASK_ID);
 
-    expectOk(await volumes.record(record, labelsOf(record), NO_CUT_OFF));
+    expectOk(await volumes.record(record, labelsOf(record)));
 
     const row = expectDefined(
       await tx((trx) => store.getVolumeByDockerId(trx, "vol-a")),
@@ -91,9 +90,9 @@ describe("storeTaskVolumes", () => {
   it("records the task's own existing volume as done, adding no row", async () => {
     const volumes = storeTaskVolumes({ store, runInTx: tx });
     const record = await recordOf(await newInstance(), "vol-a", TASK_ID);
-    expectOk(await volumes.record(record, labelsOf(record), NO_CUT_OFF));
+    expectOk(await volumes.record(record, labelsOf(record)));
 
-    expectOk(await volumes.record(record, labelsOf(record), NO_CUT_OFF));
+    expectOk(await volumes.record(record, labelsOf(record)));
 
     expect(await tx((trx) => store.listVolumesForTask(trx, TASK_ID))).toHaveLength(1);
   });
@@ -110,7 +109,7 @@ describe("storeTaskVolumes", () => {
       const volumes = storeTaskVolumes({ store, runInTx: tx });
       const record = await recordOf(await newInstance(), "vol-b", TASK_ID);
 
-      const recorded = await volumes.record(record, answered(record), NO_CUT_OFF);
+      const recorded = await volumes.record(record, answered(record));
 
       expect(recorded._unsafeUnwrapErr()).toEqual({ kind });
       expect(await tx((trx) => store.getVolumeByDockerId(trx, "vol-b"))).toBeUndefined();
@@ -121,7 +120,7 @@ describe("storeTaskVolumes", () => {
     const volumes = storeTaskVolumes({ store, runInTx: connectionReset });
     const record = await recordOf(await newInstance(), "vol-c", TASK_ID);
 
-    const recorded = await volumes.record(record, labelsOf(record), NO_CUT_OFF);
+    const recorded = await volumes.record(record, labelsOf(record));
 
     expect(recorded._unsafeUnwrapErr()).toEqual({ kind: "record_failed" });
   });
@@ -136,40 +135,7 @@ describe("storeTaskVolumes", () => {
     });
     const record = await recordOf(await newInstance(), "vol-c", TASK_ID);
 
-    await expect(volumes.record(record, labelsOf(record), NO_CUT_OFF)).rejects.toBe(bug);
-  });
-
-  it("answers cut_off for a create cut off before its insert, inserting nothing", async () => {
-    const volumes = storeTaskVolumes({ store, runInTx: tx });
-    const record = await recordOf(await newInstance(), "vol-d", TASK_ID);
-    const cutOff = new AbortController();
-    cutOff.abort(new Error("deadline"));
-
-    const recorded = await volumes.record(record, labelsOf(record), cutOff.signal);
-
-    expect(recorded._unsafeUnwrapErr()).toEqual({ kind: "cut_off" });
-    expect(await tx((trx) => store.getVolumeByDockerId(trx, "vol-d"))).toBeUndefined();
-  });
-
-  it("answers cut_off for a create cut off during its insert, keeping the row it committed", async () => {
-    const record = await recordOf(await newInstance(), "vol-e", TASK_ID);
-    const held = Promise.withResolvers<void>();
-    const gated: Transactor = async (cb) => {
-      await held.promise;
-      return tx(cb);
-    };
-    const volumes = storeTaskVolumes({ store, runInTx: gated });
-    const cutOff = new AbortController();
-
-    const recording = volumes.record(record, labelsOf(record), cutOff.signal);
-    cutOff.abort(new Error("the socket was torn down"));
-    held.resolve();
-    const recorded = await recording;
-
-    expect(recorded._unsafeUnwrapErr()).toEqual({ kind: "cut_off" });
-    expect(await tx((trx) => store.getVolumeByDockerId(trx, "vol-e"))).toMatchObject({
-      status: "created",
-    });
+    await expect(volumes.record(record, labelsOf(record))).rejects.toBe(bug);
   });
 
   it("lists only the task's created rows of this instance", async () => {

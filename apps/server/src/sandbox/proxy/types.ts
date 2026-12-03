@@ -270,16 +270,14 @@ export type VolumeRemovalCause = "removed_by_task" | "gone";
 /**
  * Why a volume's 201 got no row of the task: it names a volume without the
  * task's `cogmo.root_task` (`foreign`), or one labelled with the task and
- * another instance (`other_instance`), both with no write; the insert
- * failed; or the create was cut off, before the insert, or while it ran,
- * when a row it committed stands. Nothing is removed in any case: the 201
- * may name a volume the task already had.
+ * another instance (`other_instance`), both with no write; or the insert
+ * failed. Nothing is removed in any case: the 201 may name a volume the
+ * task already had.
  */
 export type VolumeRecordFailed =
   | { kind: "foreign" }
   | { kind: "other_instance" }
-  | { kind: "record_failed" }
-  | { kind: "cut_off" };
+  | { kind: "record_failed" };
 
 /**
  * The `volumes` rows a task's requests read and write, over the sandbox
@@ -292,14 +290,13 @@ export interface TaskVolumes {
     instanceId: string,
   ): ResultAsync<ReadonlyArray<TaskVolumeRow>, StoreFailed>;
   /**
-   * Record the volume a 201 named, whose labels are `answered`, unless
-   * `cutOff` has aborted first: inserted, the task's own live row found,
-   * or another task's or instance's row of the name superseded.
+   * Record the volume a 201 named, whose labels are `answered`: inserted,
+   * the task's own live row found, or another task's or instance's row of
+   * the name superseded. A throw is a bug.
    */
   record(
     volume: VolumeRecord,
     answered: Readonly<Record<string, string>>,
-    cutOff: AbortSignal,
   ): ResultAsync<void, VolumeRecordFailed>;
   /** `created → reaped`; a row another path reaped first is left as it is. */
   reaped(volume: TaskVolumeRow, cause: VolumeRemovalCause): ResultAsync<void, StoreFailed>;
@@ -366,7 +363,10 @@ export interface RefLookups {
   ): Promise<Result<VolumeInspected, Extract<ProxyRejection, { kind: "unavailable" }>>>;
 }
 
-/** A volume inspect's answer: the volume, with its labels, or none by that name. */
+/**
+ * A volume inspect's answer: the volume, with its labels; none by that
+ * name; or a volume under another name, which nothing owns.
+ */
 export type VolumeInspected =
   | {
       kind: "present";
@@ -374,4 +374,5 @@ export type VolumeInspected =
       /** The daemon's answer, which an owned inspect is answered with. */
       inspect: Readonly<Record<string, unknown>>;
     }
-  | { kind: "missing" };
+  | { kind: "missing" }
+  | { kind: "misnamed" };

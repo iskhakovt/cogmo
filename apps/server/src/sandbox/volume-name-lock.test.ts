@@ -117,7 +117,7 @@ describe("InMemoryVolumeNameLock", () => {
     const lock = new InMemoryVolumeNameLock();
     const held = await lock.withNames(
       ["b", "a", "b"],
-      { waitMs: 0, within: null },
+      { waitMs: 0, within: null, signal: null },
       async ({ names }) => {
         expect(await isFree(lock, "a")).toBe(false);
         expect(await isFree(lock, "b")).toBe(false);
@@ -136,7 +136,7 @@ describe("InMemoryVolumeNameLock", () => {
     const running = lock.withName("a", { waitMs: null }, () => first.until);
     const fn = vi.fn(async () => {});
 
-    const waiting = lock.withNames(["b", "a"], { waitMs: null, within: null }, fn);
+    const waiting = lock.withNames(["b", "a"], { waitMs: null, within: null, signal: null }, fn);
     await Promise.resolve();
 
     expect(await isFree(lock, "b")).toBe(true);
@@ -148,11 +148,18 @@ describe("InMemoryVolumeNameLock", () => {
   it("runs a nested holder under the names its caller holds, taking only the others", async () => {
     const lock = new InMemoryVolumeNameLock();
 
-    const result = await lock.withNames(["data"], { waitMs: 0, within: null }, (outer) =>
-      lock.withNames(["data", "logs"], { waitMs: 0, within: outer }, async (inner) => {
-        expect(await isFree(lock, "logs")).toBe(false);
-        return [...inner.names];
-      }),
+    const result = await lock.withNames(
+      ["data"],
+      { waitMs: 0, within: null, signal: null },
+      (outer) =>
+        lock.withNames(
+          ["data", "logs"],
+          { waitMs: 0, within: outer, signal: null },
+          async (inner) => {
+            expect(await isFree(lock, "logs")).toBe(false);
+            return [...inner.names];
+          },
+        ),
     );
 
     expect(result._unsafeUnwrap()._unsafeUnwrap()).toEqual(["data", "logs"]);
@@ -167,7 +174,7 @@ describe("InMemoryVolumeNameLock", () => {
     const running = lock.withName("b", { waitMs: null }, () => first.until);
     const fn = vi.fn(async () => {});
 
-    const waiting = lock.withNames(["a", "b"], { waitMs: 5_000, within: null }, fn);
+    const waiting = lock.withNames(["a", "b"], { waitMs: 5_000, within: null, signal: null }, fn);
     await vi.advanceTimersByTimeAsync(5_000);
 
     expect((await waiting)._unsafeUnwrapErr()).toEqual({ kind: "timed_out", name: "b" });
@@ -181,12 +188,64 @@ describe("InMemoryVolumeNameLock", () => {
     const lock = new InMemoryVolumeNameLock();
 
     await expect(
-      lock.withNames(["a", "b"], { waitMs: null, within: null }, async () => {
+      lock.withNames(["a", "b"], { waitMs: null, within: null, signal: null }, async () => {
         throw new Error("store down");
       }),
     ).rejects.toThrow("store down");
 
     expect(await isFree(lock, "a")).toBe(true);
     expect(await isFree(lock, "b")).toBe(true);
+  });
+
+  it("hands a nested holder its caller's names along with its own", async () => {
+    const lock = new InMemoryVolumeNameLock();
+
+    const result = await lock.withNames(
+      ["data", "logs"],
+      { waitMs: 0, within: null, signal: null },
+      (outer) =>
+        lock.withNames(["cache"], { waitMs: 0, within: outer, signal: null }, async (inner) =>
+          [...inner.names].sort(),
+        ),
+    );
+
+    expect(result._unsafeUnwrap()._unsafeUnwrap()).toEqual(["cache", "data", "logs"]);
+  });
+
+  it("leaves the queue at once when its signal aborts, releasing the names it took and running nothing", async () => {
+    const lock = new InMemoryVolumeNameLock();
+    const first = holder();
+    const running = lock.withName("b", { waitMs: null }, () => first.until);
+    const fn = vi.fn(async () => {});
+    const abort = new AbortController();
+
+    const waiting = lock.withNames(
+      ["a", "b"],
+      { waitMs: null, within: null, signal: abort.signal },
+      fn,
+    );
+    await Promise.resolve();
+    abort.abort();
+
+    expect((await waiting)._unsafeUnwrapErr()).toEqual({ kind: "aborted", name: "b" });
+    expect(fn).not.toHaveBeenCalled();
+    expect(await isFree(lock, "a")).toBe(true);
+    first.release();
+    await running;
+    expect(await isFree(lock, "b")).toBe(true);
+  });
+
+  it("takes nothing for a signal already aborted, even on a free name", async () => {
+    const lock = new InMemoryVolumeNameLock();
+    const fn = vi.fn(async () => {});
+
+    const locked = await lock.withNames(
+      ["a"],
+      { waitMs: null, within: null, signal: AbortSignal.abort() },
+      fn,
+    );
+
+    expect(locked._unsafeUnwrapErr()).toEqual({ kind: "aborted", name: "a" });
+    expect(fn).not.toHaveBeenCalled();
   });
 });

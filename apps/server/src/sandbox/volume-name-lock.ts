@@ -1,11 +1,18 @@
 import { err, ok, type Result } from "neverthrow";
 import * as R from "remeda";
+import { match } from "ts-pattern";
 
 /** `waitMs` passed with the name still held. */
 export interface NameLockTimedOut {
   kind: "timed_out";
   name: string;
 }
+
+/** Why `withNames` ran nothing: a name stayed held past `waitMs`, or `signal` aborted while it waited. */
+export type NameLockFailed = NameLockTimedOut | { kind: "aborted"; name: string };
+
+/** How one name's wait ended. */
+type Acquired = "granted" | "timed_out" | "aborted";
 
 /**
  * The name `withName` holds, handed to its holder. Unbranded, so it marks
@@ -48,14 +55,16 @@ export interface VolumeNameLock {
    * name order, so two holders of overlapping names never wait on each
    * other in a cycle. Each name is waited for up to `waitMs` while the
    * earlier ones are held; one that times out releases those and runs
-   * nothing. Names `within` holds are not taken again. Every name taken is
-   * released once `fn` settles, a throw included, which is rethrown.
+   * nothing, as does one whose `signal` aborts while it waits. Names
+   * `within` holds are not taken again, and `fn` gets them with its own.
+   * Every name taken is released once `fn` settles, a throw included,
+   * which is rethrown.
    */
   withNames<T>(
     names: Iterable<string>,
-    opts: { waitMs: number | null; within: HeldNames | null },
+    opts: { waitMs: number | null; within: HeldNames | null; signal: AbortSignal | null },
     fn: (held: HeldNames) => Promise<T>,
-  ): Promise<Result<T, NameLockTimedOut>>;
+  ): Promise<Result<T, NameLockFailed>>;
 }
 
 export class InMemoryVolumeNameLock implements VolumeNameLock {
@@ -67,52 +76,70 @@ export class InMemoryVolumeNameLock implements VolumeNameLock {
     opts: { waitMs: number | null },
     fn: (held: HeldName) => Promise<T>,
   ): Promise<Result<T, NameLockTimedOut>> {
-    return this.withNames([name], { waitMs: opts.waitMs, within: null }, () => fn({ name }));
+    return this.withNames([name], { waitMs: opts.waitMs, within: null, signal: null }, () =>
+      fn({ name }),
+    ).then((locked) =>
+      locked.mapErr((failed) =>
+        match(failed)
+          .returnType<NameLockTimedOut>()
+          .with({ kind: "timed_out" }, (timedOut) => timedOut)
+          .with({ kind: "aborted" }, () => {
+            throw new Error(`volume name lock: ${name} aborted with no signal`);
+          })
+          .exhaustive(),
+      ),
+    );
   }
 
   async withNames<T>(
     names: Iterable<string>,
-    opts: { waitMs: number | null; within: HeldNames | null },
+    opts: { waitMs: number | null; within: HeldNames | null; signal: AbortSignal | null },
     fn: (held: HeldNames) => Promise<T>,
-  ): Promise<Result<T, NameLockTimedOut>> {
+  ): Promise<Result<T, NameLockFailed>> {
     const wanted = R.sortBy(R.unique([...names]), R.identity());
+    const enclosing = opts.within?.names ?? new Set<string>();
     const taken: string[] = [];
     // Sequential by design: each name is taken only once the earlier ones are held.
     for (const name of wanted) {
-      if (opts.within?.names.has(name) === true) continue;
-      if (!(await this.#acquire(name, opts.waitMs))) {
+      if (enclosing.has(name)) continue;
+      const acquired = await this.#acquire(name, opts.waitMs, opts.signal);
+      if (acquired !== "granted") {
         this.#releaseAll(taken);
-        return err({ kind: "timed_out", name });
+        return err({ kind: acquired, name });
       }
       taken.push(name);
     }
     try {
-      return ok(await fn({ names: new Set(wanted) }));
+      return ok(await fn({ names: new Set([...wanted, ...enclosing]) }));
     } finally {
       this.#releaseAll(taken);
     }
   }
 
-  /** Resolves `true` once `name` is this caller's, or `false` when `waitMs` passes first. */
-  #acquire(name: string, waitMs: number | null): Promise<boolean> {
+  /** Resolves once `name` is this caller's, `waitMs` has passed, or `signal` has aborted, whichever is first. */
+  #acquire(name: string, waitMs: number | null, signal: AbortSignal | null): Promise<Acquired> {
+    if (signal?.aborted === true) return Promise.resolve("aborted");
     const waiters = this.#entries.get(name);
     if (waiters === undefined) {
       this.#entries.set(name, []);
-      return Promise.resolve(true);
+      return Promise.resolve("granted");
     }
     return new Promise((resolve) => {
       let timer: NodeJS.Timeout | undefined;
-      const grant = (): void => {
+      const settle = (acquired: Acquired): void => {
         if (timer !== undefined) clearTimeout(timer);
-        resolve(true);
+        signal?.removeEventListener("abort", onAbort);
+        resolve(acquired);
       };
+      const grant = (): void => settle("granted");
+      const leave = (acquired: Acquired): void => {
+        waiters.splice(waiters.indexOf(grant), 1);
+        settle(acquired);
+      };
+      const onAbort = (): void => leave("aborted");
       waiters.push(grant);
-      if (waitMs !== null) {
-        timer = setTimeout(() => {
-          waiters.splice(waiters.indexOf(grant), 1);
-          resolve(false);
-        }, waitMs);
-      }
+      signal?.addEventListener("abort", onAbort, { once: true });
+      if (waitMs !== null) timer = setTimeout(() => leave("timed_out"), waitMs);
     });
   }
 

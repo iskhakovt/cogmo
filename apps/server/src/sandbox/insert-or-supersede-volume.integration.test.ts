@@ -139,4 +139,15 @@ describe("insertOrSupersedeVolume against a concurrent create (real Postgres)", 
     );
     expect(old).toMatchObject({ status: "reaped", reapedReason: "superseded" });
   });
+
+  it("tells the insert arm from the conflict arm by xmax on the real driver", async () => {
+    const runInTx = transactor(drizzle(observerSql, { schema }));
+    const params = record("arms", TASK_ID);
+
+    const first = await runInTx((trx) => store.insertOrRecoverVolume(trx, params));
+    const second = await runInTx((trx) => store.insertOrRecoverVolume(trx, params));
+
+    expect(first.kind).toBe("new");
+    expect(second).toEqual({ kind: "recovered", row: first.row });
+  });
 });

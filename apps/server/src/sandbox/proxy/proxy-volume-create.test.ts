@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import * as net from "node:net";
 import { errAsync, okAsync, ResultAsync } from "neverthrow";
 import { describe, expect, it, vi } from "vitest";
 import { expectDefined } from "../../test/assertions.js";
@@ -98,7 +99,6 @@ describe("volume create", () => {
         instanceId: SCOPE.instanceId,
       },
       COGMO_LABELS,
-      expect.any(AbortSignal),
     );
   });
 
@@ -113,7 +113,6 @@ describe("volume create", () => {
     expect(h.volumes.record).toHaveBeenCalledWith(
       expect.objectContaining({ dockerId: unnamedVolume(1) }),
       COGMO_LABELS,
-      expect.any(AbortSignal),
     );
   });
 
@@ -132,7 +131,6 @@ describe("volume create", () => {
     expect(h.volumes.record).toHaveBeenCalledWith(
       expect.objectContaining({ dockerId: "capproj_data" }),
       { ...COMPOSE_VOLUME_LABELS, ...COGMO_LABELS },
-      expect.any(AbortSignal),
     );
   });
 
@@ -198,7 +196,6 @@ describe("volume create", () => {
     ["foreign", 403],
     ["other_instance", 503],
     ["record_failed", 500],
-    ["cut_off", 502],
   ])("answers a %s record with %i, removing nothing", async (kind, status) => {
     h.volumes.record.mockReturnValue(errAsync({ kind }));
 
@@ -218,6 +215,7 @@ describe("volume create", () => {
     const r = await create({ Name: "v" });
 
     expect(r.status, r.body).toBe(502);
+    expect(message(r)).toContain("names volume other, not v");
     expect(h.volumes.record).not.toHaveBeenCalled();
   });
 
@@ -254,7 +252,6 @@ describe("volume create", () => {
     expect(h.volumes.record).toHaveBeenCalledWith(
       expect.objectContaining({ dockerId: SIBLING_VOLUME.name }),
       SIBLING_VOLUME.labels,
-      expect.any(AbortSignal),
     );
   });
 });
@@ -287,7 +284,6 @@ describe("volume cap", () => {
     expect(h.volumes.record).toHaveBeenCalledWith(
       expect.objectContaining({ dockerId: OWN_VOLUME.name }),
       OWN_VOLUME.labels,
-      expect.any(AbortSignal),
     );
   });
 
@@ -433,5 +429,97 @@ describe("teardown and volume creates", () => {
 
     expect((await sent).status).toBe(201);
     expect(h.volumes.record).toHaveBeenCalledTimes(1);
+  });
+
+  it("answers unavailable to a create its policy refuses once teardown has begun", async () => {
+    const { answer } = holdingCreates();
+    const first = create({ Name: "first" });
+    await vi.waitFor(() => expect(h.daemon.started()).toContain("POST /volumes/create"));
+    const body = JSON.stringify({ Name: "second", Driver: "nfs" });
+    const client = net.createConnection({ path: h.socket });
+    client.on("error", () => {});
+    let reply = "";
+    client.on("data", (chunk: Buffer) => {
+      reply += chunk.toString("latin1");
+    });
+    client.write(
+      `POST /volumes/create HTTP/1.1\r\nHost: docker\r\nContent-Type: application/json\r\nContent-Length: ${body.length}\r\n\r\n`,
+    );
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    const teardown = h.proxy.unregisterTask(TASK_ID);
+    client.write(body);
+    await vi.waitFor(() => expect(reply).toMatch(/^HTTP\/1\.1 \d{3}/));
+    answer.resolve();
+    await teardown;
+    await first;
+    client.destroy();
+
+    expect(reply).toMatch(/^HTTP\/1\.1 503/);
+    expect(h.daemon.started()).toEqual(["POST /volumes/create"]);
+  });
+});
+
+describe("a volume row insert past the create's deadline", () => {
+  /** Resolve once `ready` holds, polling on the check phase, which fake timers leave alone. */
+  async function until(ready: () => boolean): Promise<void> {
+    while (!ready()) await new Promise((resolve) => setImmediate(resolve));
+  }
+
+  it.each([
+    ["an unnamed", {}],
+    ["a named", { Name: "v" }],
+  ])(
+    "answers %s create 502 at 60 seconds and releases its admission, removing nothing",
+    async (_l, body) => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        h.volumes.forTask.mockReturnValue(okAsync(rows(7)));
+        const written = Promise.withResolvers<void>();
+        h.volumes.record.mockReturnValueOnce(ResultAsync.fromSafePromise(written.promise));
+        let answered = false;
+        const sent = create(body).finally(() => {
+          answered = true;
+        });
+        await until(() => h.volumes.record.mock.calls.length === 1);
+
+        await vi.advanceTimersByTimeAsync(59_999);
+        expect(answered).toBe(false);
+        await vi.advanceTimersByTimeAsync(1);
+        const r = await sent;
+
+        expect(r.status, r.body).toBe(502);
+        expect(message(r)).toContain("cut off");
+        expect((await create({ Name: "next" })).status).toBe(201);
+        expect(h.received().filter((line) => line.startsWith("DELETE"))).toEqual([]);
+        written.resolve();
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it("holds a named create's name until its cut-off store call settles", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const written = Promise.withResolvers<void>();
+    try {
+      h.volumes.record.mockReturnValueOnce(ResultAsync.fromSafePromise(written.promise));
+      const sent = create({ Name: "v" });
+      await until(() => h.volumes.record.mock.calls.length === 1);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect((await sent).status).toBe(502);
+    } finally {
+      vi.useRealTimers();
+    }
+
+    expect((await h.volumeLock.withName("v", { waitMs: 20 }, async () => "free")).isErr()).toBe(
+      true,
+    );
+    written.resolve();
+    await vi.waitFor(async () =>
+      expect((await h.volumeLock.withName("v", { waitMs: 0 }, async () => "free")).isOk()).toBe(
+        true,
+      ),
+    );
   });
 });

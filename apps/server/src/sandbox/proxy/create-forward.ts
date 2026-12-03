@@ -10,12 +10,13 @@
  * sockets. A client that hangs up still gets its object a row. The create
  * is cut off by its 60-second deadline, and by `upstream.signal`, which
  * teardown fires once it has waited for creates in flight: either aborts an
- * unanswered daemon request, or an unwritten row, whose object is then
- * removed.
+ * unanswered daemon request, or an unwritten row. A container or network
+ * whose row was cut off is removed; a volume is kept
+ * (`volume-writes.ts`).
  */
 
 import * as http from "node:http";
-import type { Result } from "neverthrow";
+import { err, ok, type Result } from "neverthrow";
 import { match } from "ts-pattern";
 import { logger } from "../../logger.js";
 import { describeError } from "../../util/describe-error.js";
@@ -44,7 +45,8 @@ const MAX_CREATED_REPLY_BYTES = 1024 * 1024;
 /**
  * How long a create may take, the daemon's answer and the object's row
  * insert included, before it is answered 502: an unanswered daemon request
- * is aborted, and a row not written in time has its object removed. So a
+ * is aborted, and a container or network whose row is not written in time
+ * is removed, while a volume is kept (`volume-writes.ts`). So a
  * wedged create cannot hold its admission, a place under its cap, or a
  * teardown's wait for ever, and no create answers 201 for an object the
  * orphan pass removed as rowless: the bound sits inside that pass's
@@ -64,8 +66,11 @@ export interface CreateForward<C extends CreatedObject> {
   path: string;
   /** The body the create policy rebuilt. */
   body: Buffer;
-  /** The object a 201's body names, or `null` for one that names none. */
-  created(reply: Buffer): C | null;
+  /**
+   * The object a 201's body names, or why the proxy does not accept it,
+   * worded to follow "the daemon's answer to the create".
+   */
+  created(reply: Buffer): Result<C, string>;
   /**
    * Record the object a 201 named unless `cutOff` aborts first. A rejection
    * once the record failed or was cut off.
@@ -76,9 +81,9 @@ export interface CreateForward<C extends CreatedObject> {
 }
 
 /** The object a container or network create's 201 names by its 64-character hex `Id`. */
-export function createdById(reply: Buffer): CreatedObject | null {
+export function createdById(reply: Buffer): Result<CreatedObject, string> {
   const dockerId = createdId(reply);
-  return dockerId === null ? null : { dockerId };
+  return dockerId === null ? err("names no id") : ok({ dockerId });
 }
 
 /**
@@ -153,7 +158,7 @@ export function forwardCreate<C extends CreatedObject>(
 
 /**
  * The daemon's answer, once a 201's object has its row. A 201 that cannot
- * be read, or names no object, is `daemon_failed`: the daemon may hold an
+ * be read, or that the proxy does not accept, is `daemon_failed`: the daemon may hold an
  * object nothing can name, which the orphan pass removes once its grace
  * window has passed.
  */
@@ -180,14 +185,18 @@ async function readCreateReply<C extends CreatedObject>(
     body: read.value,
   };
   if (status !== 201) return relayed;
-  const created = plan.created(read.value);
-  if (created === null) {
-    log.warn({ path: pathOf(req) }, "the daemon's create reply names no object");
+  const accepted = plan.created(read.value);
+  if (accepted.isErr()) {
+    log.warn(
+      { path: pathOf(req), reason: accepted.error },
+      "the proxy does not accept the daemon's create reply",
+    );
     return {
       kind: "reject",
-      rejection: daemonFailed("Cogmo proxy: the daemon's answer to the create names no id"),
+      rejection: daemonFailed(`Cogmo proxy: the daemon's answer to the create ${accepted.error}`),
     };
   }
+  const created = accepted.value;
   plan.admission.named(created.dockerId);
   const recorded = await plan.record(created, cutOff);
   return recorded.match(
