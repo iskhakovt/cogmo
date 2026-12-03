@@ -756,8 +756,8 @@ export class LocalDockerSandboxClient implements SandboxClient<LocalDockerSessio
       removed += locked.value.match(
         (o) =>
           match(o)
-            .with({ kind: "left" }, { kind: "gone" }, () => 0)
-            .with({ kind: "removed" }, { kind: "in_use" }, (d) =>
+            .with({ kind: "left" }, () => 0)
+            .with({ kind: "removed" }, { kind: "gone" }, { kind: "in_use" }, (d) =>
               countRemoved(d, volume.Name, RECONCILE_IN_USE),
             )
             .exhaustive(),

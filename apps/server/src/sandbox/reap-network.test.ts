@@ -23,14 +23,13 @@ function listed(id: string): ListedNetwork {
   return { Id: id, Created: "2026-04-27T11:00:00Z", Labels: {} };
 }
 
-/**
- * A daemon whose network `net-1` removes as `remove` does. Its listing by id
- * answers `lookup`, `net-1` itself by default.
- */
-function setup(
-  remove: () => Promise<unknown>,
-  lookup: () => Promise<ListedNetwork[]> = async () => [listed("net-1")],
-) {
+/** A daemon whose network `net-1` is listed by its id and removes as `remove` does. */
+function setup(remove: () => Promise<unknown>) {
+  return setupWithLookup(remove, async () => [listed("net-1")]);
+}
+
+/** As `setup`, with the listing by id answering `lookup`. */
+function setupWithLookup(remove: () => Promise<unknown>, lookup: () => Promise<ListedNetwork[]>) {
   const network = mock<DockerNetwork>();
   network.remove.mockImplementation(remove);
   const docker = mock<DockerFacade>();
@@ -89,7 +88,7 @@ describe("reapNetwork", () => {
     ["no network has its id", async () => []],
     ["only a network whose id it prefixes", async () => [listed("net-1-other")]],
   ])("moves the row to gone and removes nothing when %s", async (_label, lookup) => {
-    const { deps, docker, store } = setup(async () => undefined, lookup);
+    const { deps, docker, store } = setupWithLookup(async () => undefined, lookup);
 
     const result = await reapNetwork(deps, { id: "row-n", dockerId: "net-1", reason: "cascade" });
 
@@ -102,7 +101,7 @@ describe("reapNetwork", () => {
   });
 
   it("returns daemon_failed when the lookup fails, removing nothing", async () => {
-    const { deps, docker, store } = setup(
+    const { deps, docker, store } = setupWithLookup(
       async () => undefined,
       async () => {
         throw daemonError(500);
@@ -116,8 +115,8 @@ describe("reapNetwork", () => {
     expect(store.transitionNetworkStatus).not.toHaveBeenCalled();
   });
 
-  it("returns stale when another path reaped the row before its gone transition", async () => {
-    const { deps, docker, store } = setup(
+  it("returns gone when another path reaped the row before its gone transition", async () => {
+    const { deps, docker, store } = setupWithLookup(
       async () => undefined,
       async () => [],
     );
@@ -125,12 +124,12 @@ describe("reapNetwork", () => {
 
     const result = await reapNetwork(deps, { id: "row-n", dockerId: "net-1", reason: "cascade" });
 
-    expect(result._unsafeUnwrap()).toEqual({ kind: "stale", status: "reaped" });
+    expect(result._unsafeUnwrap()).toEqual({ kind: "gone" });
     expect(docker.getNetwork).not.toHaveBeenCalled();
   });
 
   it("returns store_failed when the gone transition fails in the store", async () => {
-    const { deps, docker, store } = setup(
+    const { deps, docker, store } = setupWithLookup(
       async () => undefined,
       async () => [],
     );
@@ -236,7 +235,7 @@ describe("reapDiscoveredNetwork", () => {
   });
 
   it("returns gone and removes nothing when the listed network no longer has its id", async () => {
-    const { deps, docker, store } = setup(
+    const { deps, docker, store } = setupWithLookup(
       async () => undefined,
       async () => [],
     );
@@ -253,7 +252,7 @@ describe("reapDiscoveredNetwork", () => {
   });
 
   it("moves a row whose network no longer has its id to gone, removing nothing", async () => {
-    const { deps, docker, store } = setup(
+    const { deps, docker, store } = setupWithLookup(
       async () => undefined,
       async () => [],
     );
@@ -270,6 +269,23 @@ describe("reapDiscoveredNetwork", () => {
       id: "row-n",
       reason: "gone",
     });
+  });
+
+  it("returns gone, not removed, when another path reaped the row of an absent network first", async () => {
+    const { deps, docker, store } = setupWithLookup(
+      async () => undefined,
+      async () => [],
+    );
+    store.transitionNetworkStatus.mockResolvedValue({ kind: "stale", status: "reaped" });
+
+    const result = await reapDiscoveredNetwork(deps, {
+      dockerId: "net-1",
+      row: ROW,
+      reason: "dead_instance",
+    });
+
+    expect(result._unsafeUnwrap()).toEqual({ kind: "gone" });
+    expect(docker.getNetwork).not.toHaveBeenCalled();
   });
 
   it("returns in_use on a 403", async () => {

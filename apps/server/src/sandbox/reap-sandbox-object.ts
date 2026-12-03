@@ -38,21 +38,22 @@ export type ReapObjectError =
   | { kind: "store_failed"; error: unknown };
 
 /**
- * What a reap of a daemon object found by listing did: removed it, now or
- * already, or the daemon refused because it is in use.
+ * What a reap of a daemon object found by listing did: removed it (the
+ * remove's 404 included), found it no longer there under its id or name
+ * when it got to it (`gone`; any row moved to `gone`), or was refused
+ * because the object is in use.
  */
-export type DiscoveredReapOutcome = { kind: "removed" } | { kind: "in_use" };
+export type DiscoveredReapOutcome = { kind: "removed" } | { kind: "gone" } | { kind: "in_use" };
+
+/** What a remove of a daemon object did: removed it, its 404 included, or was refused as in use. */
+export type RemoveOutcome = Exclude<DiscoveredReapOutcome, { kind: "gone" }>;
 
 /**
  * A daemon object a listing found counts 1 once removed, and 0 when it was
  * gone by the time it was reaped, or the daemon refused it as in use, which
  * is logged with `inUseMsg`.
  */
-export function countRemoved(
-  outcome: DiscoveredReapOutcome | { kind: "gone" },
-  id: string,
-  inUseMsg: string,
-): 0 | 1 {
+export function countRemoved(outcome: DiscoveredReapOutcome, id: string, inUseMsg: string): 0 | 1 {
   return match(outcome)
     .returnType<0 | 1>()
     .with({ kind: "removed" }, () => 1)

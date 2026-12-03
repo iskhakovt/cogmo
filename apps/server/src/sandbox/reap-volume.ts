@@ -8,6 +8,7 @@ import {
   type DiscoveredReapOutcome,
   type ReapObjectError,
   type ReapSandboxObjectDeps,
+  type RemoveOutcome,
   storeCall,
 } from "./reap-sandbox-object.js";
 import type {
@@ -31,9 +32,8 @@ export type ReapVolumeOutcome =
 
 /** What a listed volume came to under its lock. */
 export type ListedVolumeOutcome =
+  /** `gone`: the re-inspect 404'd, and the name's `created` row, if any, moved to `gone`. */
   | DiscoveredReapOutcome
-  /** The re-inspect 404'd: nothing was removed, and the name's `created` row, if any, transitioned. */
-  | { kind: "gone" }
   /** The re-inspected volume no longer qualifies; nothing was removed. */
   | { kind: "left" };
 
@@ -235,15 +235,15 @@ async function inspectVolume(
 async function removeVolume(
   docker: DockerFacade,
   name: string,
-): Promise<Result<DiscoveredReapOutcome, ReapObjectError>> {
+): Promise<Result<RemoveOutcome, ReapObjectError>> {
   const removed = await boundedDaemonCall((abortSignal) =>
     docker.getVolume(name).remove({ abortSignal }),
   );
   return removed.match(
-    (): Result<DiscoveredReapOutcome, ReapObjectError> => ok({ kind: "removed" }),
+    (): Result<RemoveOutcome, ReapObjectError> => ok({ kind: "removed" }),
     ({ statusCode, error }) =>
       match(statusCode)
-        .returnType<Result<DiscoveredReapOutcome, ReapObjectError>>()
+        .returnType<Result<RemoveOutcome, ReapObjectError>>()
         .with(404, () => ok({ kind: "removed" }))
         .with(409, () => ok({ kind: "in_use" }))
         .otherwise(() => err({ kind: "daemon_failed", op: "remove", statusCode, error })),

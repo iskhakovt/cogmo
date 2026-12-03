@@ -438,8 +438,8 @@ async function reapOrphanVolume(
   return locked.value.match(
     (o: ListedVolumeOutcome) =>
       match(o)
-        .with({ kind: "left" }, { kind: "gone" }, () => 0)
-        .with({ kind: "removed" }, { kind: "in_use" }, (d) =>
+        .with({ kind: "left" }, () => 0)
+        .with({ kind: "removed" }, { kind: "gone" }, { kind: "in_use" }, (d) =>
           countRemoved(d, volume.Name, "reaper orphan pass: volume in use, retrying next tick"),
         )
         .exhaustive(),

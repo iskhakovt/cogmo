@@ -1409,6 +1409,33 @@ describe("runReap — network and volume transitions", () => {
     expect(networkRemoveCalls).toEqual(["net-reaped-row"]);
   });
 
+  it("orphan pass: a listed network no longer there by its id counts 0, is not removed, and its row moves to gone", async () => {
+    const dead = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 99 }));
+    await tx((trx) => store.closeInstance(trx, dead.id));
+    const deadLabels = { ...labels(), "cogmo.instance": dead.id };
+    const id = await insertNetwork({
+      dockerId: "net-absent-row",
+      ttlMs: 60_000,
+      instanceId: dead.id,
+    });
+    const { docker, networkRemoveCalls } = fakeDocker({
+      networks: [
+        { Id: "net-absent-rowless", Created: rfc3339Ago(1_000), Labels: deadLabels },
+        { Id: "net-absent-row", Created: rfc3339Ago(1_000), Labels: deadLabels },
+      ],
+      absentNetworks: new Set(["net-absent-rowless", "net-absent-row"]),
+    });
+
+    const result = await reap(docker);
+
+    expect(result.orphansReaped).toBe(0);
+    expect(networkRemoveCalls).toEqual([]);
+    expect(await tx((trx) => store.getNetwork(trx, id))).toMatchObject({
+      status: "reaped",
+      reapedReason: "gone",
+    });
+  });
+
   it("orphan pass: a failed network listing is logged, and the volumes are still reaped", async () => {
     const dead = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 95 }));
     await tx((trx) => store.closeInstance(trx, dead.id));

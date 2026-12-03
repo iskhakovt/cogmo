@@ -7,6 +7,7 @@ import {
   type DiscoveredReapOutcome,
   type ReapObjectError,
   type ReapSandboxObjectDeps,
+  type RemoveOutcome,
   storeCall,
 } from "./reap-sandbox-object.js";
 import type { NetworkReapedReason, NetworkRow, PassReapedReason } from "./store/index.js";
@@ -15,9 +16,9 @@ const log = logger.child({ component: "sandbox" });
 
 export type ReapNetworkOutcome =
   | { kind: "reaped" }
-  /** No network has the row's id: the row moved to `gone`, and nothing was removed. */
+  /** No network has the row's id: nothing was removed, and the row is `reaped`, by this call (`gone`) or another path. */
   | { kind: "gone" }
-  /** Another path reaped the row while this one removed the network. */
+  /** Another path reaped the row while this one removed the network; never after a lookup that found none. */
   | { kind: "stale"; status: "reaped" }
   /** The daemon's 403: the network has active endpoints. The row stays `created`. */
   | { kind: "in_use" };
@@ -38,20 +39,19 @@ export async function reapNetwork(
 ): Promise<Result<ReapNetworkOutcome, ReapObjectError>> {
   const removed = await removeNetworkById(deps.docker, args.dockerId);
   if (removed.isErr()) return err(removed.error);
-  return match(removed.value)
-    .returnType<Promise<Result<ReapNetworkOutcome, ReapObjectError>>>()
-    .with({ kind: "in_use" }, async (inUse) => ok(inUse))
-    .with({ kind: "absent" }, async () =>
-      (await transition(deps, { ...args, reason: "gone" })).map((outcome) =>
-        match(outcome)
-          .returnType<ReapNetworkOutcome>()
-          .with({ kind: "reaped" }, () => ({ kind: "gone" }))
-          .with({ kind: "stale" }, (stale) => stale)
-          .exhaustive(),
-      ),
-    )
-    .with({ kind: "removed" }, () => transition(deps, args))
-    .exhaustive();
+  return (
+    match(removed.value)
+      .returnType<Promise<Result<ReapNetworkOutcome, ReapObjectError>>>()
+      .with({ kind: "in_use" }, async (inUse) => ok(inUse))
+      // `gone` whether this call or another path reaped the row: nothing was removed.
+      .with({ kind: "absent" }, async () =>
+        (await transition(deps, { ...args, reason: "gone" })).map(
+          (): ReapNetworkOutcome => ({ kind: "gone" }),
+        ),
+      )
+      .with({ kind: "removed" }, () => transition(deps, args))
+      .exhaustive()
+  );
 }
 
 async function transition(
@@ -74,24 +74,19 @@ async function transition(
 }
 
 /**
- * What a reap of a listed network did: removed it, found no network with its
- * id any longer (`gone`, its row moved to `gone`), or was refused as in use.
- */
-export type DiscoveredNetworkOutcome = DiscoveredReapOutcome | { kind: "gone" };
-
-/**
  * Reap a network found by listing the daemon. With no row (a create whose
- * insert failed), only the network is left to remove.
+ * insert failed), only the network is left to remove. A network no longer
+ * there by its id is `gone`, any row moved to `gone`.
  */
 export async function reapDiscoveredNetwork(
   deps: ReapSandboxObjectDeps,
   args: { dockerId: string; row: NetworkRow | undefined; reason: PassReapedReason },
-): Promise<Result<DiscoveredNetworkOutcome, ReapObjectError>> {
+): Promise<Result<DiscoveredReapOutcome, ReapObjectError>> {
   if (args.row === undefined) {
     const removed = await removeNetworkById(deps.docker, args.dockerId);
     return removed.map((outcome) =>
       match(outcome)
-        .returnType<DiscoveredNetworkOutcome>()
+        .returnType<DiscoveredReapOutcome>()
         .with({ kind: "removed" }, { kind: "in_use" }, (o) => o)
         .with({ kind: "absent" }, () => ({ kind: "gone" }))
         .exhaustive(),
@@ -104,14 +99,14 @@ export async function reapDiscoveredNetwork(
   });
   return reaped.map((outcome) =>
     match(outcome)
-      .returnType<DiscoveredNetworkOutcome>()
+      .returnType<DiscoveredReapOutcome>()
       .with({ kind: "reaped" }, { kind: "stale" }, () => ({ kind: "removed" }))
       .with({ kind: "gone" }, { kind: "in_use" }, (o) => o)
       .exhaustive(),
   );
 }
 
-type RemoveById = DiscoveredReapOutcome | { kind: "absent" };
+type RemoveById = RemoveOutcome | { kind: "absent" };
 
 /**
  * Remove the network whose id is exactly `dockerId`, `absent` when none is.

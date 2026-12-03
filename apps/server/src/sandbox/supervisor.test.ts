@@ -2711,6 +2711,42 @@ describe("LocalDockerSandboxClient — networks and volumes", () => {
     expect((await tx((trx) => store.getInstance(trx, stale.id)))?.stoppedAt).toBeInstanceOf(Date);
   });
 
+  it("reconcile counts a listed network no longer there by its id as 0, removes nothing and moves its row to gone", async () => {
+    const stale = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 1 }));
+    const current = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 2 }));
+    const { docker, order } = objectDaemon([]);
+    const listing = [
+      {
+        Id: "net-absent-rowless",
+        Created: new Date().toISOString(),
+        Labels: objectLabels(stale.id),
+      },
+      { Id: "net-absent-row", Created: new Date().toISOString(), Labels: objectLabels(stale.id) },
+    ];
+    // Both are listed, and neither is there by its id by the time it is reaped.
+    docker.listNetworks.mockImplementation(async (opts) =>
+      typeof opts?.filters === "object" && opts.filters.id !== undefined ? [] : listing,
+    );
+    const net = await tx((trx) => store.insertNetwork(trx, objectRow("net-absent-row", stale.id)));
+    const sandbox = await LocalDockerSandboxClient.create({
+      docker,
+      store,
+      runInTx: tx,
+      runtime: "runc",
+      instanceId: current.id,
+      volumeNameLock: new InMemoryVolumeNameLock(),
+    });
+
+    const result = await sandbox.reconcileCrashedInstances(current.id);
+
+    expect(result.orphansReaped).toBe(0);
+    expect(order).toEqual([]);
+    expect(await tx((trx) => store.getNetwork(trx, net.id))).toMatchObject({
+      status: "reaped",
+      reapedReason: "gone",
+    });
+  });
+
   it("reconcile leaves a listed volume whose re-inspect is no longer managed", async () => {
     const stale = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 1 }));
     const current = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 2 }));
