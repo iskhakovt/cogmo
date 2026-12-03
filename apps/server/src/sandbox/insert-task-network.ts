@@ -1,0 +1,96 @@
+import { err, ok, type Result } from "neverthrow";
+import { match } from "ts-pattern";
+import type { Transactor } from "../db/index.js";
+import { logger } from "../logger.js";
+import type { DockerFacade } from "./docker-facade.js";
+import type { ChildRecordFailed, NetworkRecord } from "./proxy/index.js";
+import { raceCutOff } from "./race-cut-off.js";
+import { boundedDaemonCall } from "./reap-sandbox-object.js";
+import type { NetworkRow, SandboxStore } from "./store/index.js";
+import { isStoreFailure } from "./store-failure.js";
+
+const log = logger.child({ component: "sandbox" });
+
+interface InsertTaskNetworkDeps {
+  store: SandboxStore;
+  runInTx: Transactor;
+  docker: DockerFacade;
+}
+
+/**
+ * Insert the `networks` row of a network the daemon created through the
+ * proxy, in `created` (design/sandbox.md → Network and volume state
+ * machine), before the proxy answers the task, unless `cutOff` aborts
+ * first: the create's deadline, or its socket's teardown.
+ *
+ * An insert the store or its driver fails, or one cut off, leaves the
+ * daemon holding a network no row records, so the network is removed in
+ * the background, with one remove, and the answer does not wait for it. A
+ * removal the daemon refuses is logged, and the orphan pass removes the
+ * rowless network once its grace window has passed. A cut-off insert that
+ * commits later leaves a `created` row over a removed network, which the
+ * next ownership inspect or `DELETE` of its id, or the TTL pass's or the
+ * cascade's lookup by id, moves to `gone`. Any other throw, a column's
+ * schema refusing the row among them, is a bug and is rethrown, the
+ * network's removal under way all the same.
+ */
+export async function insertTaskNetwork(
+  deps: InsertTaskNetworkDeps,
+  network: NetworkRecord,
+  cutOff: AbortSignal,
+): Promise<Result<NetworkRow, ChildRecordFailed>> {
+  if (cutOff.aborted) {
+    log.warn({ dockerId: network.dockerId }, "network create cut off before its row insert");
+    inBackground(network, removeRowless(deps.docker, network.dockerId));
+    return err({ kind: "cut_off" });
+  }
+  const inserting = deps.runInTx((tx) =>
+    deps.store.insertNetwork(tx, { ...network, labels: { ...network.labels } }),
+  );
+  const outcome = await raceCutOff(inserting, cutOff);
+  return match(outcome)
+    .returnType<Result<NetworkRow, ChildRecordFailed>>()
+    .with({ kind: "inserted" }, ({ row }) => {
+      log.debug({ dockerId: network.dockerId, rowId: row.id }, "task network recorded");
+      return ok(row);
+    })
+    .with({ kind: "failed" }, ({ cause }) => {
+      inBackground(network, removeRowless(deps.docker, network.dockerId));
+      if (!isStoreFailure(cause)) throw cause;
+      log.error({ err: cause, dockerId: network.dockerId }, "network row insert failed, removing");
+      return err({ kind: "record_failed" });
+    })
+    .with({ kind: "cut_off" }, () => {
+      log.warn({ dockerId: network.dockerId }, "network row insert cut off, removing");
+      inBackground(network, removeRowless(deps.docker, network.dockerId));
+      return err({ kind: "cut_off" });
+    })
+    .exhaustive();
+}
+
+/** Work left to finish after the answer; it settles its expected failures itself, so a rejection is a bug. */
+function inBackground(network: NetworkRecord, work: Promise<void>): void {
+  work.catch((cause: unknown) =>
+    log.error({ err: cause, dockerId: network.dockerId }, "removing a rowless network threw"),
+  );
+}
+
+/**
+ * Remove a network no row records, by the id its create's 201 named; a 404
+ * means it is gone already. A refusal is logged for the orphan pass.
+ */
+async function removeRowless(docker: DockerFacade, dockerId: string): Promise<void> {
+  const removed = await boundedDaemonCall((abortSignal) =>
+    docker.getNetwork(dockerId).remove({ abortSignal }),
+  );
+  removed.match(
+    () => undefined,
+    ({ statusCode, error }) => {
+      if (statusCode === 404) return;
+      log.warn(
+        { err: error, statusCode, dockerId },
+        "removing the rowless network failed; the orphan pass removes it",
+      );
+    },
+  );
+}

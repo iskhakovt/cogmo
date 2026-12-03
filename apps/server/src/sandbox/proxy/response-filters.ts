@@ -1,8 +1,11 @@
 /**
- * What the proxy reads from a daemon response: the id a container or exec
- * create names, and the filters that keep a task to its own objects
- * (design/sandbox.md → Proxy Design → Route table, Lists and Events). A
- * container list keeps the containers whose rows the task owns. An event
+ * What the proxy reads from a daemon response: the id a container, network
+ * or exec create names, and the filters that keep a task to its own objects
+ * (design/sandbox.md → Proxy Design → Route table, Lists, Networks and
+ * Events). A container list keeps the containers whose rows the task owns.
+ * A network list keeps the networks whose rows the task owns, and `bridge`,
+ * and every network object returned keeps only the task's own containers
+ * among its `Containers`. An event
  * stream keeps the lines of the task's own container, by `Actor.ID`, and of
  * its children, whose `Actor.Attributes["cogmo.parent"]` is that
  * container's id: the daemon copies a container's labels into its events,
@@ -33,6 +36,22 @@ const PARENT_ATTRIBUTE = "cogmo.parent";
 
 const ContainerListSchema = z.array(z.looseObject({ Id: z.string() }));
 
+/**
+ * A network as the daemon lists or inspects it. `Containers` is keyed by
+ * container id; a list leaves it empty or out.
+ */
+const NetworkSchema = z.looseObject({
+  Id: z.string(),
+  Name: z.string(),
+  Containers: z.record(z.string(), z.unknown()).nullable().optional(),
+});
+
+/**
+ * The default network's name. The daemon refuses to create a network under
+ * a predefined name, so in a list it names `bridge` and nothing else.
+ */
+const BRIDGE_NAME = "bridge";
+
 /** A container or exec create's 201 names the daemon's 64-character hex id. */
 const CreatedSchema = z.object({ Id: z.string().regex(/^[0-9a-f]{64}$/) });
 
@@ -55,8 +74,46 @@ export function filterContainerList(
 }
 
 /**
- * The id a 201 to `POST /containers/create` or `POST /containers/{id}/exec`
- * names, or `null` for a body that names none.
+ * The `GET /networks` reply with only the task's networks and `bridge`, each
+ * cut to the task's containers, re-serialised.
+ */
+export function filterNetworkList(
+  raw: Buffer,
+  owned: { networks: ReadonlySet<string>; containers: ReadonlySet<string> },
+): Result<Buffer, ProxyRejection> {
+  const parsed = z.array(NetworkSchema).safeParse(parseJson(raw.toString("utf8")));
+  if (!parsed.success) return err(unavailable("the daemon's network list is not a JSON list"));
+  const kept = parsed.data
+    .filter((network) => owned.networks.has(network.Id) || network.Name === BRIDGE_NAME)
+    .map((network) => withOwnedContainers(network, owned.containers));
+  return ok(Buffer.from(JSON.stringify(kept), "utf8"));
+}
+
+/** A `GET /networks/{id}` reply with its `Containers` cut to the task's, re-serialised. */
+export function cutNetworkContainers(
+  raw: Buffer,
+  containers: ReadonlySet<string>,
+): Result<Buffer, ProxyRejection> {
+  const parsed = NetworkSchema.safeParse(parseJson(raw.toString("utf8")));
+  if (!parsed.success) return err(unavailable("the daemon's network inspect is not a network"));
+  return ok(Buffer.from(JSON.stringify(withOwnedContainers(parsed.data, containers)), "utf8"));
+}
+
+function withOwnedContainers<N extends z.output<typeof NetworkSchema>>(
+  network: N,
+  containers: ReadonlySet<string>,
+): N {
+  const attached = network.Containers;
+  if (attached === null || attached === undefined) return network;
+  return {
+    ...network,
+    Containers: Object.fromEntries(Object.entries(attached).filter(([id]) => containers.has(id))),
+  };
+}
+
+/**
+ * The id a 201 to `POST /containers/create`, `POST /networks/create` or
+ * `POST /containers/{id}/exec` names, or `null` for a body that names none.
  */
 export function createdId(body: Buffer): string | null {
   const parsed = CreatedSchema.safeParse(parseJson(body.toString("utf8")));

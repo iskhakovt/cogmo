@@ -6,6 +6,7 @@ import type { DockerFacade } from "./docker-facade.js";
 import { killAndRemoveContainer } from "./kill-and-remove-container.js";
 import { markChildExited } from "./mark-child-exited.js";
 import type { ChildRecord, ChildRecordFailed } from "./proxy/index.js";
+import { raceCutOff } from "./race-cut-off.js";
 import type { ContainerRow, SandboxStore } from "./store/index.js";
 import { isStoreFailure } from "./store-failure.js";
 
@@ -80,36 +81,6 @@ export async function insertChildContainer(
       return err<ContainerRow, ChildRecordFailed>({ kind: "cut_off" });
     })
     .exhaustive();
-}
-
-type InsertOutcome =
-  | { kind: "inserted"; row: ContainerRow }
-  | { kind: "failed"; cause: unknown }
-  | { kind: "cut_off" };
-
-/**
- * The insert's outcome, or the cut-off's, whichever comes first; the abort
- * listener goes with the race. `cutOff` has not aborted yet: the caller
- * answers a create already cut off without inserting.
- */
-async function raceCutOff(
-  inserting: Promise<ContainerRow>,
-  cutOff: AbortSignal,
-): Promise<InsertOutcome> {
-  const settled = inserting.then(
-    (row): InsertOutcome => ({ kind: "inserted", row }),
-    (cause: unknown): InsertOutcome => ({ kind: "failed", cause }),
-  );
-  let onAbort = () => {};
-  const passed = new Promise<InsertOutcome>((resolve) => {
-    onAbort = () => resolve({ kind: "cut_off" });
-    cutOff.addEventListener("abort", onAbort, { once: true });
-  });
-  try {
-    return await Promise.race([settled, passed]);
-  } finally {
-    cutOff.removeEventListener("abort", onAbort);
-  }
 }
 
 /** Work left to finish after the answer; it settles its expected failures itself, so a rejection is a bug. */

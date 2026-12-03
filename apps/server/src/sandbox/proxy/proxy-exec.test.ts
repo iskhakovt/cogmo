@@ -18,7 +18,7 @@ import {
   startFakeDockerDaemon,
 } from "../../test/fake-docker-daemon.js";
 import { CogmoSocketProxy } from "./index.js";
-import type { ChildContainers, ContainerRows, TaskScope } from "./types.js";
+import type { ChildContainers, ContainerRows, TaskNetworks, TaskScope } from "./types.js";
 
 const log = vi.hoisted(() => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }));
 vi.mock("../../logger.js", () => ({ logger: { child: () => log } }));
@@ -89,6 +89,7 @@ beforeEach(async () => {
     containerRows,
     // An exec names no create, start or removal.
     childContainers: mock<ChildContainers>(),
+    taskNetworks: mock<TaskNetworks>(),
   });
   socket = await proxy.registerTask(SCOPE);
 });

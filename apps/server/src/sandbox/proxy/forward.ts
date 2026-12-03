@@ -6,8 +6,8 @@
  *
  * A normal forward goes through `http.request` without the hop-by-hop
  * headers, and its response streams back: whole, filtered to the task's
- * objects, read for the exec id it creates, or held until a child's row
- * has followed it. Every request but an upgrade is a normal forward, so
+ * objects, read for the exec id it creates, or held until a child's or a
+ * network's row has followed it. Every request but an upgrade is a normal forward, so
  * the client connection stays under Node's parser and a request pipelined
  * after one is classified on its own; an upgrade goes through
  * `upgrade-forward.ts`.
@@ -31,14 +31,21 @@ import {
   respondRejection,
 } from "./http-io.js";
 import { daemonFailed, type ProxyRejection } from "./rejection.js";
-import { createdId, filterContainerList, taskEventFilter } from "./response-filters.js";
+import {
+  createdId,
+  cutNetworkContainers,
+  filterContainerList,
+  filterNetworkList,
+  taskEventFilter,
+} from "./response-filters.js";
 
 const log = logger.child({ component: "sandbox.proxy" });
 
 /**
- * Bound on a daemon reply the proxy reads whole: a container list, an exec
- * create's `{"Id": …}`, a container create's refusal, or an upgrade's
- * refusal. A list of a few thousand containers stays well under it.
+ * Bound on a daemon reply the proxy reads whole: a container or network
+ * list, a network inspect, an exec create's `{"Id": …}`, a create's
+ * refusal, or an upgrade's refusal. A list of a few thousand containers
+ * stays well under it.
  */
 export const MAX_BUFFERED_REPLY_BYTES = 16 * 1024 * 1024;
 
@@ -61,16 +68,23 @@ export type ResponseRelay =
   | { kind: "piped" }
   /** Keep only the containers whose ids the task owns. */
   | { kind: "container_list"; owned: ReadonlySet<string> }
+  /**
+   * Keep only the networks whose ids the task owns, and `bridge`, each with
+   * its `Containers` cut to the containers the task owns.
+   */
+  | { kind: "network_list"; networks: ReadonlySet<string>; containers: ReadonlySet<string> }
+  /** Cut the inspected network's `Containers` to the containers the task owns. */
+  | { kind: "network_inspect"; containers: ReadonlySet<string> }
   /** Keep only the event lines of the task's own container and its children. */
   | { kind: "events"; taskContainerId: string }
   /** Record the `Id` of a 201, the exec the task may then start. */
   | { kind: "exec_created"; record: (execId: string) => void }
   /**
-   * Follow the daemon's `status` in the child's row as soon as its status
-   * line arrives, whether or not the body then does, and answer once the
-   * row has followed it; a rejection replaces the daemon's answer.
+   * Follow the daemon's `status` in a child's or a network's row as soon as
+   * its status line arrives, whether or not the body then does, and answer
+   * once the row has followed it; a rejection replaces the daemon's answer.
    */
-  | { kind: "child_transition"; settle: (status: number) => Promise<Result<void, ProxyRejection>> };
+  | { kind: "row_transition"; settle: (status: number) => Promise<Result<void, ProxyRejection>> };
 
 export function forward(
   req: http.IncomingMessage,
@@ -114,7 +128,8 @@ export function forward(
   });
   // A client that hangs up before its answer is complete, even before the
   // daemon has answered at all (a `wait`), closes the daemon request with
-  // it; a child's start, restart or removal goes on, since its row follows the answer.
+  // it; a child's start, restart or removal, and a network's removal, go on,
+  // since a row follows the answer.
   if (boundToClient(plan.response)) {
     res.once("close", () => {
       if (!res.writableFinished) outgoing.destroy(hungUp);
@@ -137,7 +152,7 @@ function relay(
   res: http.ServerResponse,
   how: ResponseRelay,
 ): void {
-  // A client that is gone gets nothing, but a child's row still follows the answer.
+  // A client that is gone gets nothing, but a row still follows the answer.
   if (res.destroyed && boundToClient(how)) {
     reply.resume();
     return;
@@ -168,6 +183,20 @@ function relay(
         read.andThen((body) => (status === 200 ? filterContainerList(body, owned) : ok(body))),
       ),
     )
+    .with({ kind: "network_list" }, ({ networks, containers }) =>
+      relayBuffered(reply, res, (read) =>
+        read.andThen((body) =>
+          status === 200 ? filterNetworkList(body, { networks, containers }) : ok(body),
+        ),
+      ),
+    )
+    .with({ kind: "network_inspect" }, ({ containers }) =>
+      relayBuffered(reply, res, (read) =>
+        read.andThen((body) =>
+          status === 200 ? cutNetworkContainers(body, containers) : ok(body),
+        ),
+      ),
+    )
     .with({ kind: "exec_created" }, ({ record }) =>
       relayBuffered(reply, res, (read) =>
         read.map((body) => {
@@ -177,7 +206,7 @@ function relay(
         }),
       ),
     )
-    .with({ kind: "child_transition" }, ({ settle }) =>
+    .with({ kind: "row_transition" }, ({ settle }) =>
       // The row write follows the status line and does not wait for the
       // body, so a reply cut short after it still moves the row.
       relayBuffered(reply, res, (read) => new ResultAsync(settle(status)).andThen(() => read)),
@@ -213,7 +242,7 @@ function relayBuffered(
 ): void {
   const relayed = answer(readReply(reply)).match(
     (body) => {
-      // A client that hung up while a child's row was written gets nothing.
+      // A client that hung up while a row was written gets nothing.
       if (res.destroyed) return;
       res.writeHead(reply.statusCode ?? 502, rebuiltResponseHeaders(reply.headers, body.length));
       res.end(body);
@@ -247,12 +276,13 @@ export function readReply(reply: http.IncomingMessage): ResultAsync<Buffer, Prox
   );
 }
 
-/** Whether a forward ends with its client: all but a child's start, restart or removal. */
+/** Whether a forward ends with its client: all but one whose answer a row follows. */
 function boundToClient(how: ResponseRelay): boolean {
   return match(how)
     .with({ kind: "piped" }, { kind: "container_list" }, { kind: "events" }, () => true)
+    .with({ kind: "network_list" }, { kind: "network_inspect" }, () => true)
     .with({ kind: "exec_created" }, () => true)
-    .with({ kind: "child_transition" }, () => false)
+    .with({ kind: "row_transition" }, () => false)
     .exhaustive();
 }
 

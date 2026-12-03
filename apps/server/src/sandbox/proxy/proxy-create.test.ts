@@ -21,7 +21,7 @@ import {
 } from "../../test/fake-docker-daemon.js";
 import { TESTCONTAINERS_CREATE_REQUEST } from "../../test/testcontainers-create-request.js";
 import { CogmoSocketProxy } from "./index.js";
-import type { ChildContainers, ContainerRows, TaskScope } from "./types.js";
+import type { ChildContainers, ContainerRows, TaskNetworks, TaskScope } from "./types.js";
 
 /** How many times creates have asked for the daemon's platform and rootless mode. */
 const reached = vi.hoisted(() => ({ hostPlatform: 0, rootless: 0 }));
@@ -129,6 +129,7 @@ beforeEach(async () => {
     hostDockerSocket: daemon.socketPath,
     containerRows,
     childContainers,
+    taskNetworks: mock<TaskNetworks>(),
   });
   socket = await proxy.registerTask(SCOPE);
 });

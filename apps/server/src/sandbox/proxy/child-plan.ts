@@ -174,7 +174,7 @@ export async function planChildStart(
       ),
       body: { kind: "none" },
       response: {
-        kind: "child_transition",
+        kind: "row_transition",
         settle: async (status) =>
           STARTED_STATUSES.has(status) ? ctx.childStarted(child, target.ref) : ok(undefined),
       },
@@ -202,7 +202,7 @@ export async function planChildRestart(
       ),
       body: { kind: "none" },
       response: {
-        kind: "child_transition",
+        kind: "row_transition",
         settle: async (status) =>
           status === RESTARTED_STATUS ? ctx.childStarted(child, target.ref) : ok(undefined),
       },
@@ -255,7 +255,7 @@ function removalForward(
     ),
     body: { kind: "none" },
     response: {
-      kind: "child_transition",
+      kind: "row_transition",
       settle: async (status) => {
         const cause = REMOVAL_CAUSES.get(status);
         if (cause !== undefined) await ctx.childRemoved(child, cause);

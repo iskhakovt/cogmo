@@ -17,6 +17,7 @@ import { runReap } from "./reaper.js";
 import { DrizzleSandboxStore } from "./store/index.js";
 import { storeChildContainers } from "./store-child-containers.js";
 import { storeContainerRows } from "./store-container-rows.js";
+import { storeTaskNetworks } from "./store-task-networks.js";
 import type { ResourceLimits } from "./types.js";
 import { InMemoryVolumeNameLock } from "./volume-name-lock.js";
 
@@ -492,6 +493,7 @@ describe("LocalDockerSandboxClient with the socket proxy (real Docker, runc runt
       hostDockerSocket: daemonSocketPath(),
       containerRows: storeContainerRows({ store, runInTx: tx }),
       childContainers: storeChildContainers({ store, runInTx: tx, docker }),
+      taskNetworks: storeTaskNetworks({ store, runInTx: tx, docker }),
     });
     const sandbox = await LocalDockerSandboxClient.create({
       volumeNameLock: new InMemoryVolumeNameLock(),

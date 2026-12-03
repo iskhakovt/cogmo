@@ -10,6 +10,7 @@ import { createHash } from "node:crypto";
 import * as http from "node:http";
 import type { Duplex } from "node:stream";
 import { match } from "ts-pattern";
+import { z } from "zod";
 
 export interface FakeDaemonRequest {
   method: string;
@@ -311,6 +312,10 @@ export interface FakeNetwork {
   /** The full 64-character hex id. */
   id: string;
   name: string;
+  /** The network's labels; none when absent. */
+  labels?: Readonly<Record<string, string>>;
+  /** The attached containers' endpoints, by container id; none when absent. */
+  containers?: Readonly<Record<string, { Name: string }>>;
 }
 
 /** The daemon's default `bridge` network. */
@@ -337,8 +342,11 @@ type Resolved<T> = { kind: "found"; item: T } | { kind: "missing" } | { kind: "a
 /**
  * Answers `GET /version`, `GET /info`, `GET /images/{name}/json` (404 for an
  * unknown image), `GET /containers/json`, `GET /containers/{ref}/json`,
- * `GET /networks` and `GET /volumes` (empty), `GET /networks/{ref}`,
- * `POST /containers/create` (201 with a fresh
+ * `GET /networks` (the networks whose labels match every `label` filter),
+ * `GET /volumes` (empty), `GET` and `DELETE /networks/{ref}` (a `DELETE`
+ * 403 while the network has containers, as the daemon answers one with
+ * active endpoints), `POST /networks/create` (201 with a fresh network id
+ * and no labels), `POST /containers/create` (201 with a fresh
  * container id) and `POST /containers/{ref}/exec` (201 with a fresh exec id). A container or
  * network ref resolves as the daemon resolves it: full id, then name, then
  * unique id prefix; an ambiguous prefix gets the daemon's 400 and an unknown
@@ -348,6 +356,7 @@ type Resolved<T> = { kind: "found"; item: T } | { kind: "missing" } | { kind: "a
 export function dockerApi(opts: DockerApiOptions): FakeDaemonResponder {
   let execs = 0;
   let creates = 0;
+  let networkCreates = 0;
   return (req, res) => {
     const path = decodedPath(req.url);
     if (path === null) {
@@ -406,9 +415,21 @@ export function dockerApi(opts: DockerApiOptions): FakeDaemonResponder {
       });
       return;
     }
-    // No fake network carries a Cogmo label, so the reaper's label-filtered lists come back empty.
     if (req.method === "GET" && path === "/networks") {
-      respondJson(res, 200, []);
+      const wanted = labelFilters(req.url);
+      respondJson(
+        res,
+        200,
+        opts.networks
+          .filter((n) => wanted.every((label) => hasLabel(n.labels ?? {}, label)))
+          .map(networkBody),
+      );
+      return;
+    }
+    if (req.method === "POST" && path === "/networks/create") {
+      networkCreates += 1;
+      const id = createHash("sha256").update(`network-${networkCreates}`).digest("hex");
+      respondJson(res, 201, { Id: id, Warning: "" });
       return;
     }
     if (req.method === "GET" && path === "/volumes") {
@@ -424,8 +445,7 @@ export function dockerApi(opts: DockerApiOptions): FakeDaemonResponder {
         found: (n) => [
           200,
           {
-            Id: n.id,
-            Name: n.name,
+            ...networkBody(n),
             IPAM: {
               Config:
                 n.name === "bridge"
@@ -434,6 +454,21 @@ export function dockerApi(opts: DockerApiOptions): FakeDaemonResponder {
             },
           },
         ],
+      });
+      return;
+    }
+    if (req.method === "DELETE" && network?.[1] !== undefined) {
+      const ref = network[1];
+      answerResolved(res, resolveRef(opts.networks, ref), {
+        missing: `network ${ref} not found`,
+        ambiguous: ref,
+        found: (n) =>
+          Object.keys(n.containers ?? {}).length > 0
+            ? [
+                403,
+                { message: `error while removing network: network ${n.name} has active endpoints` },
+              ]
+            : [204, null],
       });
       return;
     }
@@ -458,6 +493,30 @@ export function dockerApi(opts: DockerApiOptions): FakeDaemonResponder {
     }
     respondJson(res, 200, {});
   };
+}
+
+/** A network as the daemon lists and inspects it. */
+function networkBody(n: FakeNetwork): Record<string, unknown> {
+  return { Id: n.id, Name: n.name, Labels: n.labels ?? {}, Containers: n.containers ?? {} };
+}
+
+/** The `label` filters of a list's `filters` query, each `key` or `key=value`. */
+function labelFilters(url: string): ReadonlyArray<string> {
+  const filters = new URL(url, "http://docker").searchParams.get("filters");
+  if (filters === null) return [];
+  const label = LabelFiltersSchema.parse(JSON.parse(filters)).label;
+  if (label === undefined) return [];
+  return Array.isArray(label) ? label : Object.keys(label);
+}
+
+/** The daemon reads a filter as a list (dockerode) or as a map of values to `true` (the CLI). */
+const LabelFiltersSchema = z.looseObject({
+  label: z.union([z.array(z.string()), z.record(z.string(), z.boolean())]).optional(),
+});
+
+function hasLabel(labels: Readonly<Record<string, string>>, filter: string): boolean {
+  const at = filter.indexOf("=");
+  return at === -1 ? filter in labels : labels[filter.slice(0, at)] === filter.slice(at + 1);
 }
 
 /** The path without its query and version prefix, percent-decoded as the daemon decodes it. */
@@ -502,6 +561,11 @@ function answerResolved<T>(
     )
     .with({ kind: "found" }, ({ item }) => {
       const [status, body] = answers.found(item);
+      if (status === 204) {
+        res.writeHead(204);
+        res.end();
+        return;
+      }
       respondJson(res, status, body);
     })
     .exhaustive();

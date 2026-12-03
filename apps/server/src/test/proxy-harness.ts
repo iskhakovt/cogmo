@@ -23,6 +23,8 @@ import type {
   ChildContainers,
   ContainerRows,
   TaskContainerRow,
+  TaskNetworkRow,
+  TaskNetworks,
   TaskScope,
 } from "../sandbox/proxy/types.js";
 import { expectDefined } from "./assertions.js";
@@ -87,7 +89,10 @@ export const RECORDED_BRIDGE: FakeNetwork = {
   id: "8410490959e2f636b23cdb92ee4452b0e991c0ac62ff8f4011291227641c721c",
   name: "bridge",
 };
+/** A sibling task's network: on the daemon, owned by no row of this task. */
 export const TASK_NETWORK: FakeNetwork = { id: containerId("5e"), name: "task-net" };
+/** A network the task created, with a row. */
+export const OWN_NETWORK: FakeNetwork = { id: containerId("5a"), name: "own-net" };
 export const HOST_NETWORK: FakeNetwork = { id: containerId("6f"), name: "host" };
 
 export const OWN_ROW: TaskContainerRow = {
@@ -124,6 +129,11 @@ const RECORDED_ROW: TaskContainerRow = {
   parentId: OWN_ROW.id,
   depth: 1,
   status: "running",
+};
+
+export const OWN_NETWORK_ROW: TaskNetworkRow = {
+  id: "019d0000-0000-7000-8000-00000000e001",
+  dockerId: OWN_NETWORK.id,
 };
 
 /** The task's rows that are not `reaped`, as its store read returns them. */
@@ -165,7 +175,7 @@ export function api(networks: ReadonlyArray<FakeNetwork>): FakeDaemonResponder {
   });
 }
 
-export const API = api([BRIDGE_NETWORK, TASK_NETWORK, HOST_NETWORK]);
+export const API = api([BRIDGE_NETWORK, TASK_NETWORK, HOST_NETWORK, OWN_NETWORK]);
 
 export interface ProxyHarness {
   readonly daemon: FakeDockerDaemon;
@@ -174,6 +184,8 @@ export interface ProxyHarness {
   readonly rows: MockProxy<ContainerRows>;
   /** Records each child, and finds each started child's row moved to `running`. */
   readonly children: MockProxy<ChildContainers>;
+  /** Returns `OWN_NETWORK_ROW` for the task on its instance; records and reaps as done. */
+  readonly networks: MockProxy<TaskNetworks>;
   /** The task's socket. */
   readonly socket: string;
   send(
@@ -202,6 +214,7 @@ interface Running {
   proxy: CogmoSocketProxy;
   rows: MockProxy<ContainerRows>;
   children: MockProxy<ChildContainers>;
+  networks: MockProxy<TaskNetworks>;
   socket: string;
 }
 
@@ -222,14 +235,21 @@ export function useProxyHarness(): ProxyHarness {
     children.removed.mockReturnValue(okAsync(undefined));
     // The daemon has every child the rows name.
     children.reconcile.mockImplementation((live) => okAsync(live));
+    const networks = mock<TaskNetworks>();
+    networks.forTask.mockImplementation((taskId, instanceId) =>
+      okAsync(taskId === TASK_ID && instanceId === SCOPE.instanceId ? [OWN_NETWORK_ROW] : []),
+    );
+    networks.record.mockReturnValue(okAsync(undefined));
+    networks.reaped.mockReturnValue(okAsync(undefined));
     const proxy = await CogmoSocketProxy.create({
       socketDir: join(baseDir, "sockets"),
       hostDockerSocket: daemon.socketPath,
       containerRows: rows,
       childContainers: children,
+      taskNetworks: networks,
     });
     const socket = await proxy.registerTask(SCOPE);
-    running = { baseDir, daemon, proxy, rows, children, socket };
+    running = { baseDir, daemon, proxy, rows, children, networks, socket };
   });
 
   afterEach(async () => {
@@ -257,6 +277,9 @@ export function useProxyHarness(): ProxyHarness {
     },
     get children() {
       return current().children;
+    },
+    get networks() {
+      return current().networks;
     },
     get socket() {
       return current().socket;
