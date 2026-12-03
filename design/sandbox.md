@@ -1122,7 +1122,7 @@ Slice 2 adds these steps to deploy.md:
 4. Stop the process.
 5. Set up the Local-Docker backend (deploy.md → Sandbox backend), or leave `SANDBOX_RUNTIME` unset. Remove `SANDBOX_BACKEND=daytona`, `DAYTONA_API_URL`, `DAYTONA_ORGANIZATION_ID` and `COGMO_DAYTONA_API_KEY`.
 6. Upgrade. A refused start names the tasks still open, such as one delegated after step 1: start the previous version with its configuration, and repeat from step 1 for them.
-7. Once the new version has started, delete this deployment's sandboxes at Daytona (their `cogmo.task` label is one of its task ids) and the `cogmo-*` snapshots no other deployment in the organization uses, and revoke the Daytona API key there.
+7. Once the new version has started, clean up at Daytona and revoke the Daytona API key there. In an organization only this deployment uses, delete every sandbox labelled `cogmo.task` and every `cogmo-*` snapshot. In a shared one, delete the sandboxes whose `cogmo.task` is one of this deployment's task ids, and leave the snapshots and any other sandbox to the organization's owner: a snapshot records no deployment, and a register session labels its sandbox with a random id.
 
 A rollback runs the previous version on Local-Docker. Restoring `SANDBOX_BACKEND=daytona` is not a supported rollback: a task admitted on Local-Docker holds a host-path assignment whose work no `cogmo/run/<task-id>` branch carries, and the previous version has no probe to refuse it.
 
@@ -1147,7 +1147,7 @@ A claim or an advance is a conditional UPDATE inside a step, so a run that passe
 | `DAYTONA_API_URL`, `DAYTONA_ORGANIZATION_ID` or `COGMO_DAYTONA_API_KEY` still set; the `daytona_api_key` row | Ignored by the sandbox | Nothing in the sandbox reads them; a provider named `daytona` keeps reading its key. |
 | The operator skips step 7 | The key valid, and sandboxes and snapshots stored, at Daytona | **Residual:** Cogmo can't reach the account. |
 | Rollback to the previous version, keeping Local-Docker | It starts as before, as far as this removal goes | Slices 2–5 write nothing to the database or the skills repo; a migration the same release carries for another change is that change's to reverse. |
-| `SANDBOX_BACKEND=daytona` restored on the previous version | Unsupported | **Residual:** a task admitted on Local-Docker ends `failed` on Daytona. A run that memoized a Local-Docker state hands it to Daytona's `resume`, which finds no sandbox id; a fresh sandbox clones a run branch nothing pushed; or, where `allocate-worktree` runs again and pushes its base, the task plans and executes there until execute's push rejects its host-path assignment. After step 7 the key is also revoked, and a new one entered through `cogmo setup` overwrites the key of a provider named `daytona`, which shares the row. |
+| `SANDBOX_BACKEND=daytona` restored on the previous version | Unsupported | **Residual:** a task admitted on Local-Docker can't finish on Daytona. A run that memoized a Local-Docker state hands it to Daytona's `resume`, which finds no sandbox id, and a fresh sandbox clones a run branch nothing pushed; either ends the task `failed`. Where `allocate-worktree` runs again and pushes its base, the task plans and parks at `awaiting_approval`, and once approved, execute's push rejects its host-path assignment and the task ends `failed`. After step 7 the key is also revoked, and a new one entered through `cogmo setup` overwrites the key of a provider named `daytona`, which shares the row. |
 
 ### Release packaging `[proposed]`
 
