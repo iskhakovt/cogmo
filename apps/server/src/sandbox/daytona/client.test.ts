@@ -575,11 +575,6 @@ describe("DaytonaSandboxClient", () => {
         /git-remote/,
       ],
       ["homeVolume", { homeVolume: { volumeName: "v" } } as Partial<SessionSpec>, /auto-persists/],
-      [
-        "allowPrivilegedRunc",
-        { allowPrivilegedRunc: true } as Partial<SessionSpec>,
-        /Local-Docker-specific/,
-      ],
     ])("rejects %s as backend-incompatible", async (_label, override, msg) => {
       const client = await makeClient();
       await expect(client.create({ ...BASE_SPEC, ...override })).rejects.toThrow(msg);

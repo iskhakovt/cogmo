@@ -36,8 +36,6 @@ const execFileP = promisify(execFile);
 const GIT_IMAGE =
   "mirror.gcr.io/alpine/git:v2.52.0@sha256:4a0e72d49596a1f5d3701aeedafdadc5c0da4062be4657c7bdc4017387f591cc";
 
-// Same rationale as supervisor.integration.test.ts: runc so dev machines
-// don't need sysbox; the sysbox-specific path runs on GHA.
 const RUNTIME = "runc";
 
 const RESOURCE_LIMITS: ResourceLimits = {
@@ -49,7 +47,7 @@ const RESOURCE_LIMITS: ResourceLimits = {
 // The container execs as the image's default user (root here) while the
 // bind-mounted tree is owned by the host test uid, which trips git's
 // CVE-2022-24765 ownership check before anything else runs. Production
-// alignment of uids is the deployment's job (sysbox id-maps bind mounts);
+// alignment of uids is the deployment's job (deploy.md → Bind-mount permissions);
 // this test pins the gitdir-resolution contract, not ownership, so it
 // declares /workspace safe via config env.
 const GIT_ENV = {

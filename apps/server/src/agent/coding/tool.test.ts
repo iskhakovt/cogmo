@@ -57,7 +57,7 @@ describe("delegate_coding tool", () => {
     );
     expect(result._unsafeUnwrapErr().message).toBe(
       "Coding delegation is unavailable — the sandbox module is not initialized. " +
-        "Set SANDBOX_RUNTIME (sysbox in prod, runc for dev/CI) and restart Cogmo.",
+        "Set SANDBOX_RUNTIME=runc and restart Cogmo.",
     );
   });
 

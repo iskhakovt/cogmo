@@ -159,7 +159,7 @@ export function taskImage(repo: CodingRepoRow, devbaseImage: string): string {
  */
 export function taskSessionSpec(args: {
   sandbox: Pick<SandboxClient, "capabilities">;
-  task: Pick<CodingTaskRow, "id" | "allowPrivilegedRunc">;
+  task: Pick<CodingTaskRow, "id">;
   repo: CodingRepoRow;
   assignment: WorktreeAssignment;
   identityPat: string | undefined;
@@ -190,7 +190,6 @@ export function taskSessionSpec(args: {
     image: args.image,
     resourceLimits: args.resourceLimits,
     expiresAt: new Date(Date.now() + args.taskTtlMs),
-    allowPrivilegedRunc: args.task.allowPrivilegedRunc,
     env: {
       ...args.env,
       ...(args.assignment.baseSha !== undefined && {

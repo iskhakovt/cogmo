@@ -13,7 +13,7 @@
  * address the containers can reach (its LAN or tailnet address).
  * Replay (CI default): free. Image-presence gate: run
  * `VERSION=test docker buildx bake --load devbase` locally, or rely on
- * the sysbox-e2e workflow's bake step in CI.
+ * the Container E2E workflow's bake step in CI.
  */
 
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -209,7 +209,6 @@ function makeTask(taskId: string): CodingTaskRow {
     },
     sessionId: null,
     containerId: null,
-    allowPrivilegedRunc: false,
     plan: null,
     planApprovedAt: null,
     prMetadata: null,

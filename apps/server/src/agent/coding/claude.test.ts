@@ -104,7 +104,6 @@ const task: CodingTaskRow = {
   worktreeAssignment: { type: "host-path", branch: "cogmo/abc", worktreePath: "/worktrees/abc" },
   sessionId: null,
   containerId: null,
-  allowPrivilegedRunc: false,
   plan: null,
   planApprovedAt: null,
   prMetadata: null,

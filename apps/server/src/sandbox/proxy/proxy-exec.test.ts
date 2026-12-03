@@ -27,7 +27,7 @@ const SCOPE: TaskScope = {
   taskId: "019d0000-0000-7000-8000-00000000aaaa",
   anchor: { rowId: "019d0000-0000-7000-8000-00000000bbbb", dockerId: `ab${"0".repeat(62)}` },
   parentDepth: 0,
-  runtime: "sysbox-runc",
+  runtime: "runc",
   cgroupParent: "cogmo-task-abc.slice",
   instanceId: "019d0000-0000-7000-8000-0000000000ff",
   resourceLimits: { cpus: 2, memory_bytes: 1024 ** 3, pids: 256 },
@@ -209,14 +209,6 @@ describe("exec policy", () => {
     await expectRejected(r, 400);
   });
 
-  it("names a refused SYSBOX_ variable without its value", async () => {
-    const r = await exec({ Cmd: ["id"], Env: ["SYSBOX_FOO=s3cret-value"] }, "/containers/abc/exec");
-
-    await expectRejected(r, 403);
-    expect(message(r)).toContain("SYSBOX_FOO");
-    expect(r.body).not.toContain("s3cret-value");
-  });
-
   it("logs a rejected request's path without its query", async () => {
     const r = await exec(
       { Cmd: ["id"], Privileged: true },
@@ -261,11 +253,12 @@ describe("exec policy", () => {
     expect(forwardedBody()).toEqual({ Cmd: ["id"], WorkingDir: "/" });
   });
 
-  it.each(["SYSBOX_IGNORE_SYSFS=1", "sysbox_x=1"])("denies the env entry %s", async (entry) => {
-    const r = await exec({ Cmd: ["id"], Env: [entry] }, "/containers/abc/exec");
+  it("forwards Env as sent, whatever its names", async () => {
+    const env = ["A=1", "SYSBOX_IGNORE_SYSFS=1", "sysbox_x=1"];
+    const r = await exec({ Cmd: ["id"], Env: env }, "/containers/abc/exec");
 
-    await expectRejected(r, 403);
-    expect(message(r)).toContain("SYSBOX_");
+    expect(r.status, r.body).toBe(201);
+    expect(forwardedBody()).toEqual({ Cmd: ["id"], Env: env });
   });
 
   it.each([

@@ -41,7 +41,6 @@ function task(overrides: Partial<CodingTaskRow> = {}): CodingTaskRow {
     },
     sessionId: null,
     containerId: null,
-    allowPrivilegedRunc: false,
     plan: null,
     planApprovedAt: null,
     prMetadata: null,

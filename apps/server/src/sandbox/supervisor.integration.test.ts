@@ -8,6 +8,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { z } from "zod";
 import type { Transactor } from "../db/index.js";
 import { expectDefined } from "../test/assertions.js";
+import { daemonSocketPath } from "../test/daemon-socket.js";
 import { requestOverSocket } from "../test/fake-docker-daemon.js";
 import { createTestDatabase } from "../test/pglite.js";
 import { sessionNetwork } from "../test/session-network.js";
@@ -27,8 +28,6 @@ const TEST_IMAGE =
 const DASH_IMAGE =
   "mirror.gcr.io/library/debian:trixie-slim@sha256:a99cfc517144bc59b1978475ec53b46ecabec7e43635402ee5b77cc54cd1b20a";
 
-// Slice 1 integration runs against runc (no sysbox required on dev machines).
-// Sysbox-specific path is exercised in slice 1.0h on GHA ubuntu-24.04.
 const RUNTIME = "runc";
 
 const RESOURCE_LIMITS: ResourceLimits = {
@@ -120,15 +119,6 @@ async function bootSandbox(): Promise<{ sandbox: LocalDockerSandboxClient; insta
   });
   sandboxes.push(sandbox);
   return { sandbox, instanceId: inst.id };
-}
-
-/** The daemon socket dockerode dials: `DOCKER_HOST`'s, or Docker's default. */
-function daemonSocketPath(): string {
-  const host = process.env.DOCKER_HOST;
-  if (host === undefined || host === "") return "/var/run/docker.sock";
-  if (!host.startsWith("unix://"))
-    throw new Error(`a Unix-socket DOCKER_HOST is needed, not ${host}`);
-  return host.slice("unix://".length);
 }
 
 /**

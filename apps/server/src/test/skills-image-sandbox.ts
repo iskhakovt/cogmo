@@ -8,19 +8,18 @@ import { createTestDatabase } from "./pglite.js";
 
 /**
  * The skills image this commit builds, as `VERSION=test docker buildx bake
- * --load skills` tags it: what the sysbox-e2e workflow loads before its tests.
+ * --load skills` tags it: what the Container E2E workflow loads before its tests.
  */
 export const SKILLS_TEST_IMAGE = "ghcr.io/iskhakovt/cogmo-skills:test";
 
 /**
  * The runtime `SANDBOX_RUNTIME` names, under which the skills image's
- * integration files run: `sysbox` in the sysbox-e2e workflow, `runc` on a
+ * integration files run: `runc`, in the Container E2E workflow and on a
  * rootless dev host. Undefined when it is unset, as in the main integration
  * job, which builds no skills image, so those files skip.
  */
 export function skillsImageRuntime(): SandboxRuntime | undefined {
-  const value = process.env.SANDBOX_RUNTIME;
-  return value === "sysbox" || value === "runc" ? value : undefined;
+  return process.env.SANDBOX_RUNTIME === "runc" ? "runc" : undefined;
 }
 
 /** A Local-Docker client on the skills image, and what stops it. */

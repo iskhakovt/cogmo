@@ -481,7 +481,6 @@ async function seedTask(opts?: {
       goal: "integration test fixture goal",
       triggerSource: "user",
       backend: "claude",
-      allowPrivilegedRunc: false,
     }),
   );
 
@@ -718,7 +717,6 @@ async function seedTaskGitRemote(): Promise<{ taskId: string; branch: string; ru
       goal: "git-remote integration fixture goal",
       triggerSource: "user",
       backend: "claude",
-      allowPrivilegedRunc: false,
     }),
   );
 

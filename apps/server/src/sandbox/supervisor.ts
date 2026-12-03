@@ -33,7 +33,7 @@ import {
   reapContainer,
   reapDiscoveredContainer,
 } from "./reap-container.js";
-import { assertRuntimeAvailable, dockerRuntimeName, type SandboxRuntime } from "./runtime.js";
+import { assertRuntimeAvailable, type SandboxRuntime } from "./runtime.js";
 import type { ContainerRow, SandboxStore } from "./store/index.js";
 import type { ContainerLabels } from "./types.js";
 
@@ -100,9 +100,10 @@ const DOCKER_SOCKET_TARGET = "/var/run/docker.sock";
 
 /**
  * Local-Docker backend. Spawns task containers as siblings on the host
- * Docker daemon with `HostConfig.Runtime = "sysbox-runc"` by default.
- * Slice-3 features (proxy, cgroup parent, askpass) wired in optionally;
- * the reaper runs as a separate Inngest cron, not on this client.
+ * Docker daemon under `HostConfig.Runtime = "runc"`, the daemon running
+ * rootless (design/sandbox.md → Runtime). Slice-3 features (proxy, cgroup
+ * parent, askpass) wired in optionally; the reaper runs as a separate
+ * Inngest cron, not on this client.
  */
 export class LocalDockerSandboxClient implements SandboxClient<LocalDockerSessionState> {
   readonly backendId = "local-docker";
@@ -133,7 +134,7 @@ export class LocalDockerSandboxClient implements SandboxClient<LocalDockerSessio
 
   async healthCheck(): Promise<{ ok: true; runtime: string }> {
     await assertRuntimeAvailable(this.#docker, this.#runtime);
-    return { ok: true, runtime: dockerRuntimeName(this.#runtime) };
+    return { ok: true, runtime: this.#runtime };
   }
 
   /**
@@ -209,9 +210,7 @@ export class LocalDockerSandboxClient implements SandboxClient<LocalDockerSessio
   }
 
   async create(spec: SessionSpec): Promise<SandboxSession<LocalDockerSessionState>> {
-    const runtime: "sysbox-runc" | "runc" = spec.allowPrivilegedRunc
-      ? "runc"
-      : (dockerRuntimeName(this.#runtime) as "sysbox-runc" | "runc");
+    const runtime = this.#runtime;
     const labels: ContainerLabels = {
       [LABEL_MANAGED]: "true",
       [LABEL_INSTANCE]: this.#instanceId,

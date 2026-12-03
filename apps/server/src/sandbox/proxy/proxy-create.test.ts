@@ -48,14 +48,14 @@ vi.mock(import("./daemon-lookups.js"), async (original) => {
 const GIB = 1024 ** 3;
 const ALPINE_ID = `sha256:${"a".repeat(64)}`;
 const POSTGRES_ID = `sha256:${"b".repeat(64)}`;
-const SYSBOX_IMAGE_ID = `sha256:${"c".repeat(64)}`;
+const TUNED_IMAGE_ID = `sha256:${"c".repeat(64)}`;
 const POSTGRES_ALPINE_ID = `sha256:${"d".repeat(64)}`;
 const GATEWAY = "172.17.0.1";
 
 const IMAGES: ReadonlyMap<string, FakeImage> = new Map([
   ["alpine", { id: ALPINE_ID, env: ["PATH=/usr/local/sbin:/usr/local/bin:/usr/bin"] }],
   ["mirror.gcr.io/pgvector/pgvector:pg18", { id: POSTGRES_ID, env: ["PGDATA=/var/lib/pg"] }],
-  ["sysbox-tuned", { id: SYSBOX_IMAGE_ID, env: ["Sysbox_Honor_Caps=TRUE"] }],
+  ["tuned", { id: TUNED_IMAGE_ID, env: ["SYSBOX_HONOR_CAPS=TRUE"] }],
   ["postgres:18-alpine", { id: POSTGRES_ALPINE_ID, env: ["PGDATA=/var/lib/pg"] }],
 ]);
 
@@ -66,7 +66,7 @@ const SCOPE: TaskScope = {
   taskId: "019d0000-0000-7000-8000-00000000aaaa",
   anchor: ANCHOR,
   parentDepth: 0,
-  runtime: "sysbox-runc",
+  runtime: "runc",
   cgroupParent: "cogmo-task-abc.slice",
   instanceId: "019d0000-0000-7000-8000-0000000000ff",
   resourceLimits: { cpus: 2, memory_bytes: GIB, pids: 256 },
@@ -399,18 +399,8 @@ describe("create policy: labels and env", () => {
     });
   });
 
-  it.each(["SYSBOX_IGNORE_SYSFS=1", "sysbox_honor_caps=TRUE", "Sysbox_X"])(
-    "denies the env entry %s",
-    async (entry) => {
-      const r = await create({ Image: "alpine", Env: ["A=1", entry] }, "");
-
-      await expectRejected(r, 403);
-      expect(message(r)).toContain("SYSBOX_");
-    },
-  );
-
-  it("forwards an env without SYSBOX_ entries", async () => {
-    const env = ["A=1", "MY_SYSBOX_NOTE=1", "B"];
+  it("forwards Env as sent, whatever its names", async () => {
+    const env = ["A=1", "SYSBOX_IGNORE_SYSFS=1", "sysbox_honor_caps=TRUE", "B"];
     const r = await create({ Image: "alpine", Env: env }, "");
 
     expect(r.status, r.body).toBe(201);
@@ -418,8 +408,13 @@ describe("create policy: labels and env", () => {
   });
 });
 
-/** Every Linux capability outside Docker's defaults, `IPC_LOCK` and `SYS_NICE`. */
+/**
+ * Every Linux capability outside Docker's defaults and `IPC_LOCK`. `SYS_NICE`
+ * is among them: it allows `SCHED_FIFO`, which the CFS quota does not throttle.
+ */
 const DENIED_CAPS = [
+  "SYS_NICE",
+  "cap_sys_nice",
   "DAC_READ_SEARCH",
   "LINUX_IMMUTABLE",
   "NET_BROADCAST",
@@ -469,7 +464,6 @@ const ALLOWED_CAPS = [
   "SYS_CHROOT",
   "IPC_LOCK",
   "cap_ipc_lock",
-  "SYS_NICE",
 ];
 
 describe("create policy: capabilities", () => {
@@ -480,59 +474,11 @@ describe("create policy: capabilities", () => {
     expect(message(r)).toContain(cap);
   });
 
-  it.each(ALLOWED_CAPS)("allows CapAdd %s under sysbox-runc", async (cap) => {
+  it.each(ALLOWED_CAPS)("allows CapAdd %s", async (cap) => {
     const r = await create({ Image: "alpine", HostConfig: { CapAdd: [cap] } }, "");
 
     expect(r.status, r.body).toBe(201);
     expect(forwarded().HostConfig.CapAdd).toEqual([cap]);
-  });
-
-  it("denies SYS_NICE under runc", async () => {
-    const runc = await proxy.registerTask({
-      ...SCOPE,
-      taskId: "019d0000-0000-7000-8000-0000000000c3",
-      runtime: "runc",
-    });
-    const r = await requestOverSocket(runc, {
-      method: "POST",
-      path: "/containers/create",
-      body: JSON.stringify({ Image: "alpine", HostConfig: { CapAdd: ["SYS_NICE"] } }),
-    });
-
-    await expectRejected(r, 403);
-    expect(message(r)).toContain("SYS_NICE");
-  });
-
-  it("allows Docker's defaults and IPC_LOCK under runc", async () => {
-    const runc = await proxy.registerTask({
-      ...SCOPE,
-      taskId: "019d0000-0000-7000-8000-0000000000c7",
-      runtime: "runc",
-    });
-    const r = await requestOverSocket(runc, {
-      method: "POST",
-      path: "/containers/create",
-      body: JSON.stringify({ Image: "alpine", HostConfig: { CapAdd: ["CHOWN", "cap_ipc_lock"] } }),
-    });
-
-    expect(r.status, r.body).toBe(201);
-    expect(forwarded().HostConfig.CapAdd).toEqual(["CHOWN", "cap_ipc_lock"]);
-  });
-
-  it("forwards the scope's runtime, runc included", async () => {
-    const runc = await proxy.registerTask({
-      ...SCOPE,
-      taskId: "019d0000-0000-7000-8000-0000000000c4",
-      runtime: "runc",
-    });
-    const r = await requestOverSocket(runc, {
-      method: "POST",
-      path: "/containers/create",
-      body: JSON.stringify({ Image: "alpine", HostConfig: { Runtime: "sysbox-runc" } }),
-    });
-
-    expect(r.status, r.body).toBe(201);
-    expect(forwarded().HostConfig.Runtime).toBe("runc");
   });
 
   it("labels a child one deeper than its parent", async () => {
@@ -974,13 +920,13 @@ describe("create policy: host options with value rules", () => {
 
   it("overwrites Runtime and CgroupParent from the scope", async () => {
     const r = await create(
-      { Image: "alpine", HostConfig: { Runtime: "runc", CgroupParent: "/elsewhere" } },
+      { Image: "alpine", HostConfig: { Runtime: "runsc", CgroupParent: "/elsewhere" } },
       "",
     );
 
     expect(r.status, r.body).toBe(201);
     expect(forwarded().HostConfig).toMatchObject({
-      Runtime: "sysbox-runc",
+      Runtime: "runc",
       CgroupParent: "cogmo-task-abc.slice",
     });
   });
@@ -1188,12 +1134,11 @@ describe("create policy: the image", () => {
     expect(creates()).toEqual([]);
   });
 
-  it("denies an image whose Config.Env has a SYSBOX_ key, without a create", async () => {
-    const r = await create({ Image: "sysbox-tuned" }, "");
+  it("forwards an image whatever its Config.Env names", async () => {
+    const r = await create({ Image: "tuned" }, "");
 
-    expect(r.status, r.body).toBe(403);
-    expect(message(r)).toContain("SYSBOX_");
-    expect(creates()).toEqual([]);
+    expect(r.status, r.body).toBe(201);
+    expect(forwarded().Image).toBe(TUNED_IMAGE_ID);
   });
 
   it.each([
@@ -1282,7 +1227,7 @@ describe("create policy: the query", () => {
       HostConfig: {
         AutoRemove: false,
         PortBindings: { "5432/tcp": [{ HostIp: GATEWAY, HostPort: "0" }] },
-        Runtime: "sysbox-runc",
+        Runtime: "runc",
         CgroupParent: "cogmo-task-abc.slice",
         Memory: GIB,
         MemorySwap: GIB,
@@ -1357,7 +1302,7 @@ describe("create policy: the Docker CLI", () => {
         MemoryReservation: 0,
         MemorySwappiness: -1,
         Ulimits: null,
-        Runtime: "sysbox-runc",
+        Runtime: "runc",
         CgroupParent: "cogmo-task-abc.slice",
         Memory: GIB,
         MemorySwap: GIB,

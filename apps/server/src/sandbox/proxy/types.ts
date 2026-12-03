@@ -1,4 +1,5 @@
 import type { Result, ResultAsync } from "neverthrow";
+import type { SandboxRuntime } from "../runtime.js";
 import type { ResourceLimits } from "../types.js";
 import type { ProxyRejection } from "./rejection.js";
 
@@ -21,7 +22,7 @@ export interface TaskScope {
   /** Depth of the parent container (0 for the task container itself). */
   parentDepth: number;
   /** OCI runtime injected onto every `POST /containers/create`. */
-  runtime: "sysbox-runc" | "runc";
+  runtime: SandboxRuntime;
   /** systemd slice or cgroupfs path written to `HostConfig.CgroupParent`. */
   cgroupParent: string;
   /** Cogmo instance id — written into `cogmo.instance`. */
@@ -90,7 +91,7 @@ export interface ChildRecord {
   depth: number;
   /** The image as the task named it. */
   image: string;
-  runtime: "sysbox-runc" | "runc";
+  runtime: SandboxRuntime;
   /** The Cogmo labels the create policy injected. */
   labels: Readonly<Record<string, string>>;
   /** The limits the create policy injected or capped. */
@@ -163,8 +164,6 @@ export interface ChildContainers {
 export interface ImageFacts {
   /** The image's content-addressed id, forwarded in place of the name asked for. */
   id: string;
-  /** `Config.Env`: image `ENV` merges into the container's OCI env. */
-  env: ReadonlyArray<string>;
 }
 
 /** The daemon's own platform, from `GET /version`. */

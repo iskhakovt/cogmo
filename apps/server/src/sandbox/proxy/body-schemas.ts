@@ -4,7 +4,7 @@
  * (design/sandbox.md → Proxy Design → Create policy, Exec policy, Route
  * table). A field listed here is read and kept; `key-rules.ts` drops or
  * denies any other. Value rules beyond the shape live in
- * `create-fields.ts`, `resources.ts` and `sysbox-env.ts`.
+ * `create-fields.ts` and `resources.ts`.
  *
  * Every field is nullable, as Go's decoder reads `null` as "not set", and
  * every number an integer in the safe range, as the daemon's are `int64`.

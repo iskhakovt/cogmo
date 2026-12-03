@@ -15,7 +15,7 @@ import { makeSandboxCpythonChecks } from "./check-session.js";
  *
  * Pins what replay cannot show: the tools' positions on a non-ASCII line, and
  * the import check reading a real wheel's `RECORD`. The dependency case
- * installs from PyPI, as the sysbox suite's do.
+ * installs from PyPI, as the runner suite's do.
  */
 
 const RUNTIME = skillsImageRuntime();

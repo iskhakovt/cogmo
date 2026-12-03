@@ -15,8 +15,8 @@ const log = logger.child({ component: "sandbox.factory" });
  * on `SANDBOX_BACKEND` env (default `local-docker`) and constructs the
  * matching deps; the factory just dispatches.
  *
- * Local-Docker requires the host stack (Docker daemon, sysbox runtime,
- * proxy, askpass bind-mount root). Daytona requires a SecretsStore so
+ * Local-Docker requires the host stack (a rootless Docker daemon, the
+ * proxy, the askpass bind-mount root). Daytona requires a SecretsStore so
  * the API key (stored as `daytona_api_key`) can be decrypted at boot;
  * the SDK URL defaults to Daytona Cloud.
  */

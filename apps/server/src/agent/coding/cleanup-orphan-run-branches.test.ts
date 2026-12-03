@@ -76,7 +76,6 @@ async function insertTaskWithStatus(
       goal: "x",
       triggerSource: "user",
       backend: "claude",
-      allowPrivilegedRunc: false,
     }),
   );
   if (status !== "queued") await parkCodingTaskAt(tx, store, t.id, status);

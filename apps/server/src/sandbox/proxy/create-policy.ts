@@ -25,7 +25,6 @@ import { parseBody } from "./key-rules.js";
 import { isHostPlatform } from "./platform.js";
 import { denied, type ProxyRejection } from "./rejection.js";
 import { effectiveLimits, limitResources, type ResourceFields } from "./resources.js";
-import { checkSysboxEnv } from "./sysbox-env.js";
 import type { DaemonLookups, ImageFacts, TaskAnchor, TaskScope } from "./types.js";
 
 /**
@@ -70,14 +69,13 @@ export function applyContainerCreatePolicy(
   const query = forwardedQuery(request.query);
   return parseBody(request.body, CreateBodySchema)
     .andThen((body) =>
-      checkCreateFields(body, scope)
+      checkCreateFields(body)
         .andThen(() => limitResources(body.HostConfig ?? {}, scope.resourceLimits))
         .map((resources) => ({ body, resources })),
     )
     .asyncAndThen(({ body, resources }) =>
       new ResultAsync(checkPlatform(query.get("platform"), lookups))
         .andThen(() => new ResultAsync(lookups.inspectImage(body.Image)))
-        .andThen((image) => checkSysboxEnv(image.env, "the image's Config.Env").map(() => image))
         .andThen((image) =>
           new ResultAsync(publishAddressFor(body, lookups)).map((address) => ({
             rebuilt: rebuild(body, { image, resources, address, scope, anchor }),

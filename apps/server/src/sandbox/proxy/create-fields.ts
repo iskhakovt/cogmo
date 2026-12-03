@@ -9,10 +9,8 @@
  */
 
 import { err, ok, Result } from "neverthrow";
-import { match } from "ts-pattern";
 import type { CreateBody, CreateHostConfig, CreatePortBindings } from "./body-schemas.js";
 import { denied, type ProxyRejection } from "./rejection.js";
-import { checkSysboxEnv } from "./sysbox-env.js";
 import type { TaskAnchor, TaskScope } from "./types.js";
 
 /** Docker's default capability set (moby `oci/caps.DefaultCapabilities`). */
@@ -33,12 +31,11 @@ const DOCKER_DEFAULT_CAPS = [
   "SYS_CHROOT",
 ] as const;
 
-const CAPS_UNDER_RUNC: ReadonlySet<string> = new Set([...DOCKER_DEFAULT_CAPS, "IPC_LOCK"]);
 /**
- * `SYS_NICE` only under sysbox-runc, where it is namespaced. Under runc it is
- * the real capability, and `SCHED_FIFO` escapes the CFS quota.
+ * Docker's defaults and `IPC_LOCK`. Not `SYS_NICE`: under runc it is the real
+ * capability, and `SCHED_FIFO` escapes the CFS quota.
  */
-const CAPS_UNDER_SYSBOX: ReadonlySet<string> = new Set([...CAPS_UNDER_RUNC, "SYS_NICE"]);
+const ALLOWED_CAPS: ReadonlySet<string> = new Set([...DOCKER_DEFAULT_CAPS, "IPC_LOCK"]);
 
 const SECURITY_OPTS: ReadonlySet<string> = new Set([
   "no-new-privileges",
@@ -57,14 +54,10 @@ const HOST_PORTS: ReadonlySet<string> = new Set(["", "0"]);
 const COGMO_LABEL_PREFIX = "cogmo.";
 
 /** Every rule on the create's config and `HostConfig` fields other than resources. */
-export function checkCreateFields(
-  body: CreateBody,
-  scope: Pick<TaskScope, "runtime">,
-): Result<void, ProxyRejection> {
+export function checkCreateFields(body: CreateBody): Result<void, ProxyRejection> {
   const host = body.HostConfig ?? {};
   return Result.combine([
-    checkSysboxEnv(body.Env, "Env"),
-    checkCapAdd(host.CapAdd, scope.runtime),
+    checkCapAdd(host.CapAdd),
     memberOf("HostConfig.SecurityOpt", host.SecurityOpt ?? [], SECURITY_OPTS),
     memberOf("HostConfig.RestartPolicy.Name", [host.RestartPolicy?.Name], RESTART_POLICIES),
     memberOf("HostConfig.IpcMode", [host.IpcMode], IPC_MODES),
@@ -144,20 +137,15 @@ export function bindPublishedPorts(
 
 /**
  * Names are compared upper-cased with a leading `CAP_` stripped, as the
- * daemon normalizes them. `ALL` is not in either set.
+ * daemon normalizes them. `ALL` is not in the set.
  */
-function checkCapAdd(
-  caps: ReadonlyArray<string> | null | undefined,
-  runtime: TaskScope["runtime"],
-): Result<void, ProxyRejection> {
-  const allowed = match(runtime)
-    .with("sysbox-runc", () => CAPS_UNDER_SYSBOX)
-    .with("runc", () => CAPS_UNDER_RUNC)
-    .exhaustive();
-  const refused = (caps ?? []).find((cap) => !allowed.has(cap.toUpperCase().replace(/^CAP_/, "")));
+function checkCapAdd(caps: ReadonlyArray<string> | null | undefined): Result<void, ProxyRejection> {
+  const refused = (caps ?? []).find(
+    (cap) => !ALLOWED_CAPS.has(cap.toUpperCase().replace(/^CAP_/, "")),
+  );
   return refused === undefined
     ? ok(undefined)
-    : err(denied(`HostConfig.CapAdd ${JSON.stringify(refused)} under ${runtime}`));
+    : err(denied(`HostConfig.CapAdd ${JSON.stringify(refused)}`));
 }
 
 /** A `Binds` entry mounts a host path or a named volume, and a task owns neither. */

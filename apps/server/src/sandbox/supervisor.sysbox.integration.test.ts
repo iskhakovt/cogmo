@@ -14,18 +14,17 @@ import { LABEL_INSTANCE, LABEL_MANAGED } from "./supervisor.js";
 import type { ResourceLimits } from "./types.js";
 
 /**
- * Sysbox-runtime e2e — proves the supervisor actually creates `sysbox-runc`
- * containers in an environment where sysbox is registered, and that the
- * runtime delivers its core promise (userns isolation: container root maps
- * to a non-root host uid).
+ * The supervisor in the supported configuration, `runc` on a rootless daemon
+ * (design/sandbox.md → Runtime): its containers run under `runc`, and the
+ * daemon's user namespace maps container root to a non-root host uid.
  *
- * Gated by SANDBOX_RUNTIME=sysbox env. Skipped on dev machines that don't
- * have sysbox installed; runs in the GHA `sysbox-e2e` job which installs
- * sysbox 0.7.1 via .deb on `ubuntu-24.04`. The runc-flavoured supervisor
- * tests in `supervisor.integration.test.ts` cover the rest of the lifecycle.
+ * Runs when `SANDBOX_RUNTIME=runc`, as the Container E2E workflow sets it on
+ * its rootless daemon; the main integration job leaves it unset, so this file
+ * skips there. `supervisor.integration.test.ts` covers the rest of the
+ * lifecycle on any daemon.
  */
 
-const SHOULD_RUN = process.env.SANDBOX_RUNTIME === "sysbox";
+const SHOULD_RUN = process.env.SANDBOX_RUNTIME === "runc";
 const TEST_IMAGE =
   "mirror.gcr.io/library/alpine:3.24.2@sha256:294b683cb724975bec92580e1e685676bd4b50bda910ddb8c51d4cabeaec77e6";
 const RESOURCE_LIMITS: ResourceLimits = {
@@ -48,7 +47,7 @@ beforeAll(async () => {
   ({ tx, close } = await createTestDatabase());
   store = new DrizzleSandboxStore();
   docker = new Docker();
-  workspaceTmp = mkdtempSync(join(tmpdir(), "cogmo-sysbox-it-"));
+  workspaceTmp = mkdtempSync(join(tmpdir(), "cogmo-container-it-"));
 
   const stream = await docker.pull(TEST_IMAGE);
   await new Promise<void>((resolve, reject) => {
@@ -87,8 +86,8 @@ function uniqueName(prefix: string): string {
   return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 }
 
-describe.skipIf(!SHOULD_RUN)("LocalDockerSandboxClient (sysbox runtime, GHA only)", () => {
-  it("creates a sysbox-runc container and inspects with the right runtime", async () => {
+describe.skipIf(!SHOULD_RUN)("LocalDockerSandboxClient (runc on a rootless daemon)", () => {
+  it("creates a runc container and inspects with the right runtime", async () => {
     const inst = await tx((trx) =>
       store.insertInstance(trx, { host: "test-host", pid: process.pid }),
     );
@@ -97,7 +96,7 @@ describe.skipIf(!SHOULD_RUN)("LocalDockerSandboxClient (sysbox runtime, GHA only
       docker,
       store,
       runInTx: tx,
-      runtime: "sysbox",
+      runtime: "runc",
       instanceId: inst.id,
     });
     sandboxes.push(sandbox);
@@ -118,7 +117,7 @@ describe.skipIf(!SHOULD_RUN)("LocalDockerSandboxClient (sysbox runtime, GHA only
     });
 
     const inspected = await docker.getContainer(handle.state.dockerId).inspect();
-    expect(inspected.HostConfig.Runtime).toBe("sysbox-runc");
+    expect(inspected.HostConfig.Runtime).toBe("runc");
     expect(inspected.Config.Labels?.[LABEL_INSTANCE]).toBe(inst.id);
 
     await sandbox.deleteByTaskId(taskId);
@@ -133,7 +132,7 @@ describe.skipIf(!SHOULD_RUN)("LocalDockerSandboxClient (sysbox runtime, GHA only
       docker,
       store,
       runInTx: tx,
-      runtime: "sysbox",
+      runtime: "runc",
       instanceId: inst.id,
     });
     sandboxes.push(sandbox);
@@ -158,11 +157,10 @@ describe.skipIf(!SHOULD_RUN)("LocalDockerSandboxClient (sysbox runtime, GHA only
   });
 
   it("delivers userns isolation — container root maps to a non-root host uid", async () => {
-    // Sysbox's defining property: the container sees uid 0 inside, but on
-    // the host it's a remapped uid (typically 100000+ from a sysbox-managed
-    // subuid range). We verify by running `id -u` inside (returns 0) and
-    // separately reading the rootfs ownership from the host (would be uid 0
-    // under runc, remapped under sysbox).
+    // The rootless daemon's defining property: the container sees uid 0
+    // inside, and the daemon's user namespace maps it to the daemon's
+    // non-root host user. `id -u` inside returns 0, and the container's
+    // `/proc/self/uid_map` names the host uid it maps to.
     const inst = await tx((trx) =>
       store.insertInstance(trx, { host: "test-host", pid: process.pid }),
     );
@@ -171,7 +169,7 @@ describe.skipIf(!SHOULD_RUN)("LocalDockerSandboxClient (sysbox runtime, GHA only
       docker,
       store,
       runInTx: tx,
-      runtime: "sysbox",
+      runtime: "runc",
       instanceId: inst.id,
     });
     sandboxes.push(sandbox);
@@ -198,11 +196,10 @@ describe.skipIf(!SHOULD_RUN)("LocalDockerSandboxClient (sysbox runtime, GHA only
     expect(inResult.exitCode).toBe(0);
     expect(inOut.trim()).toBe("0");
 
-    // Inside the container, /proc/self/uid_map reports the userns mapping.
-    // Sysbox-style mapping looks like `         0      <hostuid>      <range>`
-    // — the second column is the *host-side* uid for inner uid 0. Anything
-    // other than `0` proves userns remapping is in effect. Under plain runc
-    // (without userns-remap on the daemon) we'd see `0 0 4294967295`.
+    // Inside the container, /proc/self/uid_map reports the userns mapping:
+    // `0 <hostuid> <range>`, the second column the host-side uid for inner
+    // uid 0. Anything other than `0` proves the remapping is in effect. A
+    // daemon running as root, without userns-remap, shows `0 0 4294967295`.
     const mapExec = await handle.execStreaming(["cat", "/proc/self/uid_map"]);
     const mapOut = await readToEnd(mapExec.stdout);
     await mapExec.wait();

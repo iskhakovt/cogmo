@@ -138,7 +138,6 @@ export interface InsertTaskParams {
   triggerSource: CodingTriggerSource;
   triggerRef?: string | null;
   backend: CodingBackend;
-  allowPrivilegedRunc: boolean;
 }
 
 /**
@@ -167,7 +166,6 @@ export interface CodingTaskRow {
   worktreeAssignment: WorktreeAssignment | null;
   sessionId: string | null;
   containerId: string | null;
-  allowPrivilegedRunc: boolean;
   plan: string | null;
   planApprovedAt: Date | null;
   /** PR state, atomic — null until 4.0g's PR step populates it. */
@@ -548,7 +546,6 @@ function taskValues(params: InsertTaskParams) {
     triggerSource: params.triggerSource,
     triggerRef: params.triggerRef ?? null,
     backend: params.backend,
-    allowPrivilegedRunc: params.allowPrivilegedRunc,
     status: "queued" as const,
   };
 }
