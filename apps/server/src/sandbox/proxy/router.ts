@@ -16,9 +16,10 @@
  * protocol its row names: an upgrade is raw-piped once its checks pass and
  * the daemon has switched, and a request without `Upgrade` goes through
  * `http.request` as any other route does, so a request pipelined after it
- * is classified on its own. A container or network **create** is a
+ * is classified on its own. A container, network or volume **create** is a
  * request whose daemon answer the proxy reads and records before it
- * answers, bound to neither the client nor the task's sockets.
+ * answers, bound to neither the client nor the task's sockets. A **volume**
+ * route is checked and sent under its name's lock.
  */
 
 import { match } from "ts-pattern";
@@ -52,11 +53,21 @@ export interface ExecTarget {
   suffix: string;
 }
 
-/** What a create makes: a container or a network, each under its own policy and cap. */
-export type CreateObject = "container" | "network";
+/** What a create makes: a container, a network or a volume, each under its own policy and cap. */
+export type CreateObject = "container" | "network" | "volume";
+
+/**
+ * `GET` or `DELETE /volumes/{name}` of a volume the task owns, checked and
+ * sent under the name's lock.
+ */
+export interface VolumeRoute {
+  name: string;
+  op: "inspect" | "remove";
+  versionPrefix: string;
+}
 
 export type RequestRoute =
-  /** Forwarded without an ownership check: the meta routes, and image and volume routes until their policies land. */
+  /** Forwarded without an ownership check: the meta routes, and the image routes until their policy lands. */
   | { kind: "plain"; path: string }
   | { kind: "container"; target: ContainerTarget }
   /** A child's `start`, whose row follows the daemon's answer. */
@@ -76,6 +87,8 @@ export type RequestRoute =
   | { kind: "network_list"; path: string }
   /** `GET` or `DELETE /networks/{id}` of a network the task owns, or `bridge`. */
   | { kind: "network"; ref: string; op: "inspect" | "remove"; versionPrefix: string }
+  /** `GET /volumes`, its response filtered to the task's volumes. */
+  | { kind: "volume_list"; path: string }
   | { kind: "events"; path: string }
   | {
       kind: "network_endpoint";
@@ -98,13 +111,15 @@ export type Classified =
   | { kind: "reject"; rejection: ProxyRejection }
   | { kind: "request"; route: RequestRoute; query: URLSearchParams }
   | { kind: "stream"; route: StreamRoute; upgrade: UpgradeProtocol; query: URLSearchParams }
-  /** `POST /containers/create` or `POST /networks/create`. */
+  | { kind: "volume"; route: VolumeRoute; query: URLSearchParams }
+  /** `POST /containers/create`, `POST /networks/create` or `POST /volumes/create`. */
   | { kind: "create"; object: CreateObject; versionPrefix: string; query: URLSearchParams };
 
 type Outcome =
   | { kind: "reject"; rejection: ProxyRejection }
   | { kind: "request"; route: RequestRoute }
   | { kind: "stream"; route: StreamRoute; upgrade: UpgradeProtocol }
+  | { kind: "volume"; route: VolumeRoute }
   | { kind: "create"; object: CreateObject; versionPrefix: string };
 
 interface Row {
@@ -275,14 +290,18 @@ const ROWS: ReadonlyArray<Row> = [
   networkEndpointRow("disconnect"),
   networkRow("DELETE", "remove"),
   // Volumes
-  plainRow("GET", /^\/volumes$/),
-  plainRow("GET", /^\/volumes\/(.+)$/),
-  plainRow("POST", /^\/volumes\/create$/),
   {
-    method: "DELETE",
-    pattern: /^\/volumes\/(.+)$/,
-    outcome: () => ({ kind: "reject", rejection: denied("DELETE /volumes/{name}") }),
+    method: "GET",
+    pattern: /^\/volumes$/,
+    outcome: (_, v, r) => request({ kind: "volume_list", path: canonical(v, r) }),
   },
+  volumeRow("GET", "inspect"),
+  {
+    method: "POST",
+    pattern: /^\/volumes\/create$/,
+    outcome: (_, v) => ({ kind: "create", object: "volume", versionPrefix: v }),
+  },
+  volumeRow("DELETE", "remove"),
 ];
 
 /** Classify a request by the first row its method and canonical route match. */
@@ -303,6 +322,7 @@ export function classify(method: string, rawTarget: string): Classified {
       upgrade,
       query,
     }))
+    .with({ kind: "volume" }, ({ route: r }) => ({ kind: "volume" as const, route: r, query }))
     .with({ kind: "create" }, ({ object, versionPrefix: v }) => ({
       kind: "create" as const,
       object,
@@ -317,6 +337,17 @@ function networkRow(method: string, op: "inspect" | "remove"): Row {
     method,
     pattern: /^\/networks\/(.+)$/,
     outcome: (g, versionPrefix) => request({ kind: "network", ref: nth(g, 0), op, versionPrefix }),
+  };
+}
+
+function volumeRow(method: string, op: "inspect" | "remove"): Row {
+  return {
+    method,
+    pattern: /^\/volumes\/(.+)$/,
+    outcome: (g, versionPrefix) => ({
+      kind: "volume",
+      route: { name: nth(g, 0), op, versionPrefix },
+    }),
   };
 }
 

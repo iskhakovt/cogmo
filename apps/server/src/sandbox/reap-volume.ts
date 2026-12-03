@@ -207,7 +207,10 @@ function reapOutcome(
 }
 
 /** Whether the volume's labels name the row's task and instance. */
-function labelsMatch(row: VolumeRow, volume: VolumeInspect): boolean {
+export function labelsMatch(
+  row: Pick<VolumeRow, "rootTaskId" | "instanceId">,
+  volume: VolumeInspect,
+): boolean {
   return (
     volume.Labels?.[LABEL_ROOT_TASK] === row.rootTaskId &&
     volume.Labels?.[LABEL_INSTANCE] === row.instanceId
@@ -216,7 +219,12 @@ function labelsMatch(row: VolumeRow, volume: VolumeInspect): boolean {
 
 type Inspected = { kind: "present"; volume: VolumeInspect } | { kind: "gone" };
 
-async function inspectVolume(
+/**
+ * The volume of exactly `name`, or `gone` on a 404. An inspect answered
+ * with a volume of another name is `daemon_failed`: nothing is removed or
+ * written, and the next pass retries.
+ */
+export async function inspectVolume(
   docker: DockerFacade,
   name: string,
 ): Promise<Result<Inspected, ReapObjectError>> {
@@ -224,7 +232,15 @@ async function inspectVolume(
     docker.getVolume(name).inspect({ abortSignal }),
   );
   return inspected.match(
-    (volume): Result<Inspected, ReapObjectError> => ok({ kind: "present", volume }),
+    (volume): Result<Inspected, ReapObjectError> => {
+      if (volume.Name === name) return ok({ kind: "present", volume });
+      return err({
+        kind: "daemon_failed",
+        op: "inspect",
+        statusCode: 200,
+        error: new Error(`the inspect of volume ${name} named volume ${volume.Name}`),
+      });
+    },
     ({ statusCode, error }) =>
       statusCode === 404
         ? ok({ kind: "gone" })
@@ -232,7 +248,8 @@ async function inspectVolume(
   );
 }
 
-async function removeVolume(
+/** Remove a volume by its exact name: a 404 counts as removed, and a 409 is `in_use`. */
+export async function removeVolume(
   docker: DockerFacade,
   name: string,
 ): Promise<Result<RemoveOutcome, ReapObjectError>> {

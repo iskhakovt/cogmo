@@ -2,7 +2,7 @@ import * as http from "node:http";
 import * as net from "node:net";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
-import { forwardCreate } from "./create-forward.js";
+import { createdById, forwardCreate } from "./create-forward.js";
 import type { CreateAdmission } from "./in-flight-creates.js";
 
 afterEach(() => {
@@ -21,6 +21,7 @@ describe("forwardCreate", () => {
       // Node refuses a path with a space before any connection is made.
       path: "/containers/create bad",
       body: Buffer.from("{}"),
+      created: createdById,
       record: vi.fn(),
       admission: mock<CreateAdmission>(),
     };

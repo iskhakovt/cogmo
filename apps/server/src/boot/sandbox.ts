@@ -22,6 +22,7 @@ import type { SandboxRuntime } from "../sandbox/runtime.js";
 import { storeChildContainers } from "../sandbox/store-child-containers.js";
 import { storeContainerRows } from "../sandbox/store-container-rows.js";
 import { storeTaskNetworks } from "../sandbox/store-task-networks.js";
+import { storeTaskVolumes } from "../sandbox/store-task-volumes.js";
 import { LOCAL_DOCKER_CAPABILITIES } from "../sandbox/supervisor.js";
 import { InMemoryVolumeNameLock } from "../sandbox/volume-name-lock.js";
 import { DEFAULT_RESOURCE_LIMITS as SKILLS_DEFAULT_RESOURCE_LIMITS } from "../skills/worker-sysbox/host.js";
@@ -197,6 +198,9 @@ async function bootstrapLocalDocker(core: CoreDeps, runtime: SandboxRuntime): Pr
       docker,
     }),
     taskNetworks: storeTaskNetworks({ store: core.sandboxStore, runInTx: core.runInTx, docker }),
+    taskVolumes: storeTaskVolumes({ store: core.sandboxStore, runInTx: core.runInTx, docker }),
+    volumeNameLock,
+    skillsDepsVolume: env.COGMO_SKILLS_DEPS_VOLUME,
   });
   const localDocker = await createSandboxBackend({
     backend: "local-docker",

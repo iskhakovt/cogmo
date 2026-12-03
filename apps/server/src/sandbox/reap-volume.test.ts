@@ -112,6 +112,18 @@ describe("reapVolume", () => {
     });
   });
 
+  it("returns daemon_failed for an inspect naming another volume, removing and writing nothing", async () => {
+    const { deps, volume, store } = setup({
+      inspect: async () => ({ ...inspected(OWN_LABELS), Name: "data-other" }),
+    });
+
+    const result = await reapVolume(deps, ARGS);
+
+    expect(result._unsafeUnwrapErr()).toMatchObject({ kind: "daemon_failed", op: "inspect" });
+    expect(volume.remove).not.toHaveBeenCalled();
+    expect(store.transitionVolumeStatus).not.toHaveBeenCalled();
+  });
+
   it.each([
     ["another task", { ...OWN_LABELS, "cogmo.root_task": OTHER_TASK }],
     ["another instance", { ...OWN_LABELS, "cogmo.instance": OTHER_TASK }],
@@ -356,6 +368,18 @@ describe("reapListedVolume", () => {
       id: "row-v",
       reason: "gone",
     });
+  });
+
+  it("returns daemon_failed for a re-inspect naming another volume, removing and writing nothing", async () => {
+    const { deps, volume, store } = setup({
+      inspect: async () => ({ ...inspected(OWN_LABELS), Name: "data-other" }),
+    });
+
+    const result = await reapListedVolume(deps, { ...LISTED, qualifies: () => true });
+
+    expect(result._unsafeUnwrapErr()).toMatchObject({ kind: "daemon_failed", op: "inspect" });
+    expect(volume.remove).not.toHaveBeenCalled();
+    expect(store.transitionVolumeStatus).not.toHaveBeenCalled();
   });
 
   it("supersedes a row whose task or instance the re-inspected labels do not name, then judges the volume as rowless", async () => {

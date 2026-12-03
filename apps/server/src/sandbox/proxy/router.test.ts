@@ -29,7 +29,7 @@ describe("router.classify", () => {
       ["POST", "/containers/prune"],
       ["GET", "/system/df"],
       ["PUT", "/volumes/v1"],
-      ["DELETE", "/volumes/v1"],
+      ["POST", "/volumes/prune"],
       ["GET", "/foo"],
     ])("denies %s %s", (method, path) => {
       expect(rejectedStatus(method, path)).toBe(403);
@@ -249,9 +249,6 @@ describe("router.classify", () => {
       ["GET", "/images/alpine:3/json", "/images/alpine:3/json"],
       ["GET", "/images/a%3Fb/history", "/images/a%3Fb/history"],
       ["GET", "/distribution/alpine/json", "/distribution/alpine/json"],
-      ["GET", "/volumes", "/volumes"],
-      ["GET", "/volumes/v1", "/volumes/v1"],
-      ["POST", "/volumes/create", "/volumes/create"],
     ])("forwards %s %s under %s", (method, path, forwarded) => {
       const r = classify(method, path);
       assertKind(r, "request");
@@ -281,6 +278,36 @@ describe("router.classify", () => {
         op,
         versionPrefix: path.startsWith("/v1.56") ? "/v1.56" : "",
       });
+    });
+
+    it.each([
+      ["/volumes", "/volumes"],
+      ["/v1.56/volumes?filters=x", "/v1.56/volumes"],
+    ])("GET %s is the filtered volume list under %s", (path, forwarded) => {
+      const r = classify("GET", path);
+      assertKind(r, "request");
+      expect(r.route).toEqual({ kind: "volume_list", path: forwarded });
+    });
+
+    it.each([
+      ["GET", "/volumes/v1", "inspect", "v1"],
+      ["GET", "/v1.56/volumes/capproj_data", "inspect", "capproj_data"],
+      ["DELETE", "/v1.56/volumes/capproj_data?force=1", "remove", "capproj_data"],
+      ["DELETE", "/volumes/a%2Fb", "remove", "a/b"],
+    ])("%s %s is a volume %s of %j", (method, path, op, name) => {
+      const r = classify(method, path);
+      assertKind(r, "volume");
+      expect(r.route).toEqual({
+        name,
+        op,
+        versionPrefix: path.startsWith("/v1.56") ? "/v1.56" : "",
+      });
+    });
+
+    it("POST /volumes/create is a volume create", () => {
+      const r = classify("POST", "/v1.56/volumes/create");
+      assertKind(r, "create");
+      expect(r).toMatchObject({ object: "volume", versionPrefix: "/v1.56" });
     });
 
     it("POST /images/create goes to its query policy", () => {

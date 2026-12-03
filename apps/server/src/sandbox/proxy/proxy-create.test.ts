@@ -20,8 +20,15 @@ import {
   startFakeDockerDaemon,
 } from "../../test/fake-docker-daemon.js";
 import { TESTCONTAINERS_CREATE_REQUEST } from "../../test/testcontainers-create-request.js";
+import { InMemoryVolumeNameLock } from "../volume-name-lock.js";
 import { CogmoSocketProxy } from "./index.js";
-import type { ChildContainers, ContainerRows, TaskNetworks, TaskScope } from "./types.js";
+import type {
+  ChildContainers,
+  ContainerRows,
+  TaskNetworks,
+  TaskScope,
+  TaskVolumes,
+} from "./types.js";
 
 /** How many times creates have asked for the daemon's platform and rootless mode. */
 const reached = vi.hoisted(() => ({ hostPlatform: 0, rootless: 0 }));
@@ -87,6 +94,7 @@ function createApi(daemon: { arch: string; rootless: boolean }): FakeDaemonRespo
     images: IMAGES,
     containers: [],
     networks: [BRIDGE_NETWORK],
+    volumes: [],
     bridgeGateway: GATEWAY,
     ...daemon,
   });
@@ -130,6 +138,9 @@ beforeEach(async () => {
     containerRows,
     childContainers,
     taskNetworks: mock<TaskNetworks>(),
+    taskVolumes: mock<TaskVolumes>(),
+    volumeNameLock: new InMemoryVolumeNameLock(),
+    skillsDepsVolume: "cogmo-skills-deps-cache",
   });
   socket = await proxy.registerTask(SCOPE);
 });

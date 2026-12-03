@@ -1,9 +1,10 @@
-import { and, asc, desc, eq, inArray, isNull, ne, sql } from "drizzle-orm";
+import { and, asc, desc, eq, getTableColumns, inArray, isNull, ne, sql } from "drizzle-orm";
 import { match } from "ts-pattern";
 import { single } from "../../db/helpers.js";
 import type { Transaction } from "../../db/index.js";
 import type { ContainerLabels, ResourceLimits } from "../types.js";
 import {
+  CREATED_VOLUME,
   cogmoInstances,
   type containerReapedReason,
   containers,
@@ -259,8 +260,21 @@ export interface SandboxStore {
 
   // --- Volumes ---
 
-  /** Insert a volume row, status starts at 'created'. Called by the proxy on `POST /volumes/create`. */
+  /** Insert a volume row, status starts at 'created'. */
   insertVolume(tx: Transaction, params: SandboxObjectInsert): Promise<VolumeRow>;
+
+  /**
+   * Insert a volume row in `created`, or return the name's live row when it
+   * has one (`recovered`), whoever it belongs to: an `ON CONFLICT` on the
+   * partial unique index over live names, with a no-op SET
+   * (`.agents/rules/inngest.md`). Under REPEATABLE READ, a conflict with a
+   * row committed after the snapshot raises `40001`, which the transactor
+   * retries.
+   */
+  insertOrRecoverVolume(
+    tx: Transaction,
+    params: SandboxObjectInsert,
+  ): Promise<{ kind: "new" | "recovered"; row: VolumeRow }>;
 
   /** As `transitionNetworkStatus`, for a volume row. */
   transitionVolumeStatus(
@@ -562,19 +576,28 @@ export class DrizzleSandboxStore implements SandboxStore {
     const row = single(
       await tx
         .insert(volumes)
-        .values({
-          dockerId: params.dockerId,
-          parentId: params.parentId,
-          rootTaskId: params.rootTaskId,
-          depth: params.depth,
-          labels: params.labels,
-          status: "created",
-          ttlExpiresAt: params.ttlExpiresAt,
-          instanceId: params.instanceId,
-        })
+        .values({ ...volumeValues(params), status: "created" })
         .returning(),
     );
     return row;
+  }
+
+  async insertOrRecoverVolume(
+    tx: Transaction,
+    params: SandboxObjectInsert,
+  ): Promise<{ kind: "new" | "recovered"; row: VolumeRow }> {
+    // Keyed insert: see `.agents/rules/inngest.md`.
+    const rows = await tx
+      .insert(volumes)
+      .values({ ...volumeValues(params), status: "created" })
+      .onConflictDoUpdate({
+        target: volumes.dockerId,
+        targetWhere: CREATED_VOLUME,
+        set: { dockerId: params.dockerId },
+      })
+      .returning({ ...getTableColumns(volumes), inserted: sql<boolean>`(xmax = 0)` });
+    const { inserted, ...row } = single(rows);
+    return { kind: inserted ? "new" : "recovered", row };
   }
 
   async transitionVolumeStatus(
@@ -648,4 +671,16 @@ function staleOrThrow(
       throw new Error(`transition: ${table} row ${id} is created but the UPDATE matched nothing`);
     })
     .exhaustive();
+}
+
+function volumeValues(params: SandboxObjectInsert) {
+  return {
+    dockerId: params.dockerId,
+    parentId: params.parentId,
+    rootTaskId: params.rootTaskId,
+    depth: params.depth,
+    labels: params.labels,
+    ttlExpiresAt: params.ttlExpiresAt,
+    instanceId: params.instanceId,
+  };
 }

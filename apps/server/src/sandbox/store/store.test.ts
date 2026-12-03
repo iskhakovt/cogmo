@@ -795,6 +795,35 @@ describe("DrizzleSandboxStore", () => {
       ).toBe("uq_volumes_docker_id_created");
     });
 
+    it("insertOrRecoverVolume inserts a new name and recovers the live row of a taken one", async () => {
+      const instanceId = await seedInstance();
+      const first = await tx((trx) =>
+        store.insertOrRecoverVolume(trx, volumeInsert(instanceId, "kept")),
+      );
+      const second = await tx((trx) =>
+        store.insertOrRecoverVolume(trx, {
+          ...volumeInsert(instanceId, "kept"),
+          rootTaskId: "019d0000-0000-7000-8000-0000000000ee",
+        }),
+      );
+
+      expect(first.kind).toBe("new");
+      expect(second).toEqual({ kind: "recovered", row: first.row });
+    });
+
+    it("insertOrRecoverVolume inserts over a reaped row of the name", async () => {
+      const instanceId = await seedInstance();
+      const old = await tx((trx) => store.insertVolume(trx, volumeInsert(instanceId, "again")));
+      await tx((trx) => store.transitionVolumeStatus(trx, { id: old.id, reason: "gone" }));
+
+      const fresh = await tx((trx) =>
+        store.insertOrRecoverVolume(trx, volumeInsert(instanceId, "again")),
+      );
+
+      expect(fresh.kind).toBe("new");
+      expect(fresh.row.id).not.toBe(old.id);
+    });
+
     it("a reaped volume name can be created again, and only the live row is its row", async () => {
       const instanceId = await seedInstance();
       const old = await tx((trx) =>

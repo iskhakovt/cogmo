@@ -63,6 +63,8 @@ export interface TaskSocket {
   readonly creates: CreateTracker;
   /** The network creates admitted on the socket, counted against their own cap. */
   readonly networkCreates: CreateTracker;
+  /** The volume creates admitted on the socket, counted against their own cap. */
+  readonly volumeCreates: CreateTracker;
 }
 
 interface Registration extends TaskSocket {
@@ -252,20 +254,19 @@ export class TaskSockets implements TaskSocketRegistry {
   /**
    * One registration's teardown: it stops serving and admits no more
    * creates; stops accepting; waits up to `settleMs` for the creates
-   * admitted, containers and networks alike; then ends every connection,
-   * and any create still in flight with them.
+   * admitted, of containers, networks and volumes alike; then ends every
+   * connection, and any create still in flight with them.
    */
   #retire(task: Registration, settleMs: number): Promise<void> {
     task.state = { kind: "retiring" };
-    task.creates.stopAdmitting();
-    task.networkCreates.stopAdmitting();
+    for (const tracker of trackers(task)) tracker.stopAdmitting();
     const torn = (async () => {
       const server = await task.listening.catch(() => null);
       const listenerClosed =
         server === null
           ? Promise.resolve()
           : new Promise<void>((resolve) => server.close(() => resolve()));
-      await Promise.all([task.creates.settled(settleMs), task.networkCreates.settled(settleMs)]);
+      await Promise.all(trackers(task).map((tracker) => tracker.settled(settleMs)));
       abortTask(task, new Error("task socket unregistered"));
       await listenerClosed;
       await rm(task.socketPath, { force: true });
@@ -319,6 +320,7 @@ export class TaskSockets implements TaskSocketRegistry {
       execIds: new ExecIds(),
       creates: new InFlightCreates(),
       networkCreates: new InFlightCreates(),
+      volumeCreates: new InFlightCreates(),
     };
     this.#tasks.set(taskId, task);
     return task;
@@ -347,8 +349,12 @@ function keepingAnchor(state: TaskSocketState, scope: TaskScope): TaskScope {
 /** End every connection of a registration, and the creates in flight on it. A second abort is a no-op. */
 function abortTask(task: Registration, reason: Error): void {
   task.controller.abort(reason);
-  task.creates.abort(reason);
-  task.networkCreates.abort(reason);
+  for (const tracker of trackers(task)) tracker.abort(reason);
+}
+
+/** The socket's trackers, one per kind of create. */
+function trackers(task: TaskSocket): ReadonlyArray<CreateTracker> {
+  return [task.creates, task.networkCreates, task.volumeCreates];
 }
 
 /** The socket's tracker of `object` creates. */
@@ -356,5 +362,6 @@ export function trackerOf(task: TaskSocket, object: CreateObject): CreateTracker
   return match(object)
     .with("container", () => task.creates)
     .with("network", () => task.networkCreates)
+    .with("volume", () => task.volumeCreates)
     .exhaustive();
 }

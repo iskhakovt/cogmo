@@ -1,21 +1,22 @@
 /**
- * Sending a checked container or network create to the daemon, and
+ * Sending a checked container, network or volume create to the daemon, and
  * recording the object it makes before answering (design/sandbox.md → Proxy
  * Design → Child containers, Network and volume policy). The daemon's
- * answer is read whole: on a 201 the proxy reads the object's `Id` and
- * inserts its row, and only then answers the client, so every later request
+ * answer is read whole: on a 201 the proxy reads the object it names and
+ * records its row, and only then answers the client, so every later request
  * on the object finds the row it is owned by.
  *
  * The create is bound to neither the client's connection nor the task's
  * sockets. A client that hangs up still gets its object a row. The create
  * is cut off by its 60-second deadline, and by `upstream.signal`, which
  * teardown fires once it has waited for creates in flight: either aborts an
- * unanswered daemon request, or an unwritten row, whose object is then
- * removed.
+ * unanswered daemon request, or an unwritten row. A container or network
+ * whose row was cut off is removed, as is an unnamed create's volume; a
+ * named create's volume is kept (`volume-writes.ts`).
  */
 
 import * as http from "node:http";
-import type { Result } from "neverthrow";
+import { err, ok, type Result } from "neverthrow";
 import { match } from "ts-pattern";
 import { logger } from "../../logger.js";
 import { describeError } from "../../util/describe-error.js";
@@ -44,29 +45,50 @@ const MAX_CREATED_REPLY_BYTES = 1024 * 1024;
 /**
  * How long a create may take, the daemon's answer and the object's row
  * insert included, before it is answered 502: an unanswered daemon request
- * is aborted, and a row not written in time has its object removed. So a
- * wedged create cannot hold its admission, a place under its cap, or a
- * teardown's wait for ever, and no create answers 201 for an object the
- * orphan pass removed as rowless: the bound sits inside that pass's
- * 2-minute grace. A container's image is already inspected, so the daemon
- * only lays out the object, which takes well under a second.
+ * is aborted, and a container, network or unnamed create's volume whose row
+ * is not written in time is removed, while a named create's volume is kept
+ * (`volume-writes.ts`). So a wedged create cannot hold a teardown's wait,
+ * or a container or network create its admission, for ever, and no create
+ * answers 201 for an object the orphan pass removed as rowless: the bound
+ * sits inside that pass's 2-minute grace. A container's image is already
+ * inspected, so the daemon only lays out the object, which takes well under
+ * a second.
  */
 const CREATE_DEADLINE_MS = 60_000;
 
-/** A checked container or network create. */
-export interface CreateForward {
+/** What a create's 201 names: the object's docker id, a container's or network's id or a volume's name. */
+export interface CreatedObject {
+  dockerId: string;
+}
+
+/** A checked container, network or volume create. */
+export interface CreateForward<C extends CreatedObject> {
   /** The canonical path with the query keys the daemon reads. */
   path: string;
   /** The body the create policy rebuilt. */
   body: Buffer;
   /**
-   * Insert the row of the object a 201 names unless `cutOff` aborts first.
-   * A rejection once the insert failed or was cut off, the object's
-   * removal under way in the background.
+   * The object a 201's body names, or why the proxy does not accept it,
+   * worded to follow "the daemon's answer to the create".
    */
-  record(dockerId: string, cutOff: AbortSignal): Promise<Result<void, ProxyRejection>>;
-  /** The create's admission, held from its checks to its answer. */
+  created(reply: Buffer): Result<C, string>;
+  /**
+   * Record the object a 201 named, answered at the latest when `cutOff`
+   * aborts: a rejection once the record failed or was cut off.
+   */
+  record(created: C, cutOff: AbortSignal): Promise<Result<void, ProxyRejection>>;
+  /**
+   * The create's admission, held from its checks to its answer; a volume
+   * create's, until its record, and an unnamed create's discard, settle,
+   * past a cut-off that answered first.
+   */
   admission: CreateAdmission;
+}
+
+/** The object a container or network create's 201 names by its 64-character hex `Id`. */
+export function createdById(reply: Buffer): Result<CreatedObject, string> {
+  const dockerId = createdId(reply);
+  return dockerId === null ? err("names no id") : ok({ dockerId });
 }
 
 /**
@@ -79,11 +101,11 @@ type CreateAnswer =
   | { kind: "internal_error"; message: string };
 
 /** Send the create; resolves once the object's row is recorded, or the create has failed, and the client answered. */
-export function forwardCreate(
+export function forwardCreate<C extends CreatedObject>(
   req: http.IncomingMessage,
   res: http.ServerResponse,
   upstream: Upstream,
-  plan: CreateForward,
+  plan: CreateForward<C>,
 ): Promise<void> {
   const { promise, resolve } = Promise.withResolvers<void>();
   const deadline = new AbortController();
@@ -141,14 +163,14 @@ export function forwardCreate(
 
 /**
  * The daemon's answer, once a 201's object has its row. A 201 that cannot
- * be read, or names no object, is `daemon_failed`: the daemon may hold an
- * object nothing can name, which the orphan pass removes once its grace
- * window has passed.
+ * be read, or that the proxy does not accept, is `daemon_failed`: the
+ * daemon may hold an object nothing can name, which the orphan pass removes
+ * once its grace window has passed.
  */
-async function readCreateReply(
+async function readCreateReply<C extends CreatedObject>(
   req: http.IncomingMessage,
   reply: http.IncomingMessage,
-  plan: CreateForward,
+  plan: CreateForward<C>,
   cutOff: AbortSignal,
 ): Promise<CreateAnswer> {
   const status = reply.statusCode ?? 502;
@@ -168,16 +190,20 @@ async function readCreateReply(
     body: read.value,
   };
   if (status !== 201) return relayed;
-  const dockerId = createdId(read.value);
-  if (dockerId === null) {
-    log.warn({ path: pathOf(req) }, "the daemon's create reply names no object");
+  const accepted = plan.created(read.value);
+  if (accepted.isErr()) {
+    log.warn(
+      { path: pathOf(req), reason: accepted.error },
+      "the proxy does not accept the daemon's create reply",
+    );
     return {
       kind: "reject",
-      rejection: daemonFailed("Cogmo proxy: the daemon's answer to the create names no id"),
+      rejection: daemonFailed(`Cogmo proxy: the daemon's answer to the create ${accepted.error}`),
     };
   }
-  plan.admission.named(dockerId);
-  const recorded = await plan.record(dockerId, cutOff);
+  const created = accepted.value;
+  plan.admission.named(created.dockerId);
+  const recorded = await plan.record(created, cutOff);
   return recorded.match(
     (): CreateAnswer => relayed,
     (rejection): CreateAnswer => ({ kind: "reject", rejection }),

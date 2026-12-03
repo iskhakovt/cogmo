@@ -1,5 +1,6 @@
 import type { Result, ResultAsync } from "neverthrow";
 import type { ResourceLimits } from "../types.js";
+import type { HeldName, VolumeNameLock } from "../volume-name-lock.js";
 import type { ProxyRejection } from "./rejection.js";
 
 /**
@@ -51,6 +52,15 @@ export interface ProxyOptions {
   childContainers: ChildContainers;
   /** The store's `networks` rows, which decide what networks a task owns, and their writes. */
   taskNetworks: TaskNetworks;
+  /** The store's `volumes` rows, which decide what volumes a task owns, and their writes. */
+  taskVolumes: TaskVolumes;
+  /** The process's volume name lock, which the reaper holds too. */
+  volumeNameLock: VolumeNameLock;
+  /**
+   * The skills deps cache's volume name (`COGMO_SKILLS_DEPS_VOLUME`), which a
+   * task may not create, whatever its prefix.
+   */
+  skillsDepsVolume: string;
 }
 
 /** A `containers` row that carries a task's `root_task_id` and is not `reaped`. */
@@ -224,6 +234,84 @@ export interface TaskNetworks {
   ): ResultAsync<ReadonlyArray<TaskNetworkRow>, StoreFailed>;
 }
 
+/**
+ * A `volumes` row of the task and this instance that is `created`. The
+ * task owns its volume only while the volume's labels name the row's task
+ * and instance too, since a volume name can be reused (design/sandbox.md →
+ * Proxy Design → Ownership).
+ */
+export interface TaskVolumeRow {
+  readonly id: string;
+  /** The volume's name. */
+  readonly dockerId: string;
+  readonly rootTaskId: string;
+  readonly instanceId: string;
+}
+
+/**
+ * A task volume's row, inserted in `created` once the daemon has answered
+ * 201 to its create with this task's and this instance's labels.
+ */
+export interface VolumeRecord {
+  /** The volume's name, as the 201 names it. */
+  dockerId: string;
+  /** The task's depth-0 row. */
+  parentId: string;
+  rootTaskId: string;
+  depth: number;
+  /** The Cogmo labels the volume policy injected. */
+  labels: Readonly<Record<string, string>>;
+  ttlExpiresAt: Date;
+  instanceId: string;
+}
+
+/** Why a task volume's row moves to `reaped` through the proxy. */
+export type VolumeRemovalCause = "removed_by_task" | "gone";
+
+/**
+ * Why a volume's 201 got no row of the task: it names a volume without the
+ * task's `cogmo.root_task` (`foreign`), or one labelled with the task and
+ * another instance (`other_instance`), both with no write; or the insert
+ * failed. Nothing is removed in any case: the 201 may name a volume the
+ * task already had.
+ */
+export type VolumeRecordFailed =
+  | { kind: "foreign" }
+  | { kind: "other_instance" }
+  | { kind: "record_failed" };
+
+/**
+ * The `volumes` rows a task's requests read and write, over the sandbox
+ * store; the proxy never reaches it itself.
+ */
+export interface TaskVolumes {
+  /** The task's `created` rows of this instance. */
+  forTask(
+    taskId: string,
+    instanceId: string,
+  ): ResultAsync<ReadonlyArray<TaskVolumeRow>, StoreFailed>;
+  /**
+   * Record the volume a 201 named, whose labels are `answered`: inserted,
+   * the task's own live row found, or another task's or instance's row of
+   * the name superseded. Resolves to the name's row. A throw is a bug.
+   */
+  record(
+    volume: VolumeRecord,
+    answered: Readonly<Record<string, string>>,
+  ): ResultAsync<TaskVolumeRow, VolumeRecordFailed>;
+  /**
+   * Discard an unnamed create's volume, whose name its client never
+   * learned, under the name's lock (`held`), once its insert has settled:
+   * removed, and the task's row of the name moved to `reaped` as `gone`,
+   * only while the volume's labels name the task and instance. Whatever it
+   * leaves (labels of another, a refusal, a failed call) is logged, for the
+   * orphan pass or, with a row, the TTL pass or the cascade.
+   */
+  discard(held: HeldName, volume: VolumeRecord): Promise<void>;
+  /** `created → reaped`; a row another path reaped first is left as it is. */
+  reaped(volume: TaskVolumeRow, cause: VolumeRemovalCause): ResultAsync<void, StoreFailed>;
+}
+
 /** What the create policy reads from an image inspect. */
 export interface ImageFacts {
   /** The image's content-addressed id, forwarded in place of the name asked for. */
@@ -275,4 +363,27 @@ export interface RefLookups {
   resolveContainer(ref: string): Promise<Result<string, ResolveFailure>>;
   /** `GET /networks/{ref}`: a full id, a name or a unique id prefix. */
   resolveNetwork(ref: string): Promise<Result<string, ResolveFailure>>;
+  /**
+   * `GET /volumes/{name}` under the request's version prefix, bounded by 5
+   * seconds and cut off by `signal`; `unavailable` when it failed.
+   */
+  inspectVolume(
+    name: string,
+    versionPrefix: string,
+    signal: AbortSignal,
+  ): Promise<Result<VolumeInspected, Extract<ProxyRejection, { kind: "unavailable" }>>>;
 }
+
+/**
+ * A volume inspect's answer: the volume, with its labels; none by that
+ * name; or a volume under another name, which nothing owns.
+ */
+export type VolumeInspected =
+  | {
+      kind: "present";
+      labels: Readonly<Record<string, string>>;
+      /** The daemon's answer, which an owned inspect is answered with. */
+      inspect: Readonly<Record<string, unknown>>;
+    }
+  | { kind: "missing" }
+  | { kind: "misnamed" };
