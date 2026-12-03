@@ -13,6 +13,7 @@ import { err, ok, type Result } from "neverthrow";
 import { match } from "ts-pattern";
 import { z } from "zod";
 import { describeError } from "../../util/describe-error.js";
+import { isRootlessDaemon } from "../runtime.js";
 import { malformed, notFound, type ProxyRejection, unavailable } from "./rejection.js";
 import { encodePath } from "./request-path.js";
 import type {
@@ -196,7 +197,7 @@ export async function fetchRootless(
     const body = jsonOf(answer);
     const parsed = InfoSchema.safeParse(body);
     return status === 200 && parsed.success
-      ? ok((parsed.data.SecurityOptions ?? []).includes("name=rootless"))
+      ? ok(isRootlessDaemon(parsed.data.SecurityOptions))
       : err(unavailable(`GET /info answered ${answered(answer)}`));
   });
 }

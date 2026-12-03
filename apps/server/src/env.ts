@@ -346,6 +346,16 @@ export const env = createEnv({
      */
     SANDBOX_HOST_DOCKER_SOCKET: z.string().default("/var/run/docker.sock"),
     /**
+     * Lets the Local-Docker sandbox start on a Docker daemon running as root,
+     * which it otherwise refuses: a task container that escapes such a daemon
+     * reaches host root (design/sandbox.md → Runtime). Same `"true" | "1"`
+     * semantics as `INNGEST_DEV`.
+     */
+    SANDBOX_ALLOW_ROOTFUL_DAEMON: z
+      .string()
+      .optional()
+      .transform((v) => v === "true" || v === "1"),
+    /**
      * Host root for per-task git-askpass material. Each task gets
      * `${SANDBOX_ASKPASS_DIR}/<task-id>/` provisioned with a helper script,
      * the bot account's PAT, and the SSH signing key — bind-mounted into

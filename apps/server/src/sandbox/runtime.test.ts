@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { assertRuntimeAvailable, dockerRuntimeName } from "./runtime.js";
+import { assertRuntimeAvailable, dockerRuntimeName, isRootlessDaemon } from "./runtime.js";
 
 function fakeDocker(runtimes: Record<string, unknown>) {
   return {
@@ -13,6 +13,19 @@ describe("dockerRuntimeName", () => {
   });
   it("maps runc → runc", () => {
     expect(dockerRuntimeName("runc")).toBe("runc");
+  });
+});
+
+describe("isRootlessDaemon", () => {
+  it.each([
+    { options: ["name=seccomp,profile=builtin", "name=rootless", "name=cgroupns"], rootless: true },
+    { options: ["name=seccomp,profile=builtin", "name=cgroupns"], rootless: false },
+    { options: [], rootless: false },
+    // A daemon that reports no options is read as rootful, so the boot check fails closed.
+    { options: null, rootless: false },
+    { options: undefined, rootless: false },
+  ])("reads $options as rootless: $rootless", ({ options, rootless }) => {
+    expect(isRootlessDaemon(options)).toBe(rootless);
   });
 });
 

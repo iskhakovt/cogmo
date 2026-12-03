@@ -28,13 +28,15 @@ import type { Duplex } from "node:stream";
 import type Docker from "dockerode";
 
 /**
- * Narrow shape capturing only what `assertRuntimeAvailable` reads from
- * `docker.info()` — the registered runtimes map. Dockerode's own
- * `info()` returns `Promise<any>`; declaring our slice here removes the
- * `info as { Runtimes?: ... }` cast at the call site.
+ * Narrow shape capturing only what Cogmo reads from `docker.info()`: the
+ * registered runtimes map (`assertRuntimeAvailable`) and the security
+ * options that say whether the daemon runs rootless (`isRootlessDaemon`).
+ * Dockerode's own `info()` returns `Promise<any>`; declaring our slice here
+ * removes the `info as { Runtimes?: ... }` cast at the call site.
  */
 export interface DockerInfo {
   Runtimes?: Record<string, unknown>;
+  SecurityOptions?: ReadonlyArray<string> | null;
 }
 
 /**

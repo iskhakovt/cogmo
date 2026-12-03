@@ -1,6 +1,11 @@
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { match } from "ts-pattern";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
 import type { Database, Transactor } from "../db/index.js";
+import type { env } from "../env.js";
 import { logger } from "../logger.js";
 import { DAYTONA_API_KEY_SECRET } from "../sandbox/daytona/auth.js";
 import { DAYTONA_CAPABILITIES } from "../sandbox/daytona/client.js";
@@ -12,8 +17,109 @@ import { LOCAL_DOCKER_CAPABILITIES } from "../sandbox/supervisor.js";
 import { deriveMasterKey, generateMasterKey, parseMasterKey } from "../secrets/encryption.js";
 import { DrizzleSecretsStore } from "../secrets/store/index.js";
 import { expectDefined } from "../test/assertions.js";
+import {
+  type FakeDockerDaemon,
+  respondJson,
+  startFakeDockerDaemon,
+} from "../test/fake-docker-daemon.js";
 import { createTestDatabase, truncateAll } from "../test/pglite.js";
-import { bootstrapCliSandbox, scheduleReconcileCrashedInstances } from "./sandbox.js";
+import {
+  bootstrapCliSandbox,
+  bootstrapSandbox,
+  scheduleReconcileCrashedInstances,
+} from "./sandbox.js";
+import { type CoreDeps, NO_SANDBOX } from "./stages.js";
+
+/** The `env` keys a test sets; every other key reads the real `env`. */
+const envOverrides = vi.hoisted(() => new Map<string, unknown>());
+vi.mock("../env.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../env.js")>();
+  return {
+    ...actual,
+    env: new Proxy(actual.env, {
+      get: (target, key, receiver) =>
+        typeof key === "string" && envOverrides.has(key)
+          ? envOverrides.get(key)
+          : Reflect.get(target, key, receiver),
+    }),
+  };
+});
+
+function overrideEnv(values: Partial<typeof env>): void {
+  for (const [key, value] of Object.entries(values)) envOverrides.set(key, value);
+}
+
+/** Stage 2's Daytona client, which would otherwise call Daytona's API. */
+const daytonaCreate = vi.hoisted(() => vi.fn<() => Promise<SandboxClient>>());
+vi.mock("../sandbox/daytona/index.js", () => ({
+  DaytonaSandboxClient: { create: daytonaCreate },
+}));
+
+/**
+ * How the fake daemon answers `GET /info`: with `name=rootless` among its
+ * `SecurityOptions`, without it, or with a 500.
+ */
+let daemonMode: "rootless" | "rootful" | "unreadable" = "rootless";
+let daemon: FakeDockerDaemon;
+let scratch: string;
+let db: Database;
+let tx: Transactor;
+let closeDb: () => Promise<void>;
+let core: Parameters<typeof bootstrapCliSandbox>[0];
+
+beforeAll(async () => {
+  scratch = await mkdtemp(join(tmpdir(), "cogmo-boot-sandbox-"));
+  daemon = await startFakeDockerDaemon(join(scratch, "docker.sock"), (req, res) => {
+    const path = new URL(req.url, "http://daemon").pathname;
+    if (req.method === "GET" && path === "/info") {
+      const info = (securityOptions: ReadonlyArray<string>) =>
+        respondJson(res, 200, {
+          Runtimes: { runc: { path: "runc" } },
+          SecurityOptions: ["name=seccomp,profile=builtin", ...securityOptions],
+        });
+      match(daemonMode)
+        .with("rootless", () => info(["name=rootless"]))
+        .with("rootful", () => info([]))
+        .with("unreadable", () => respondJson(res, 500, { message: "daemon error" }))
+        .exhaustive();
+      return;
+    }
+    if (req.method === "GET" && path === "/containers/json") {
+      respondJson(res, 200, []);
+      return;
+    }
+    respondJson(res, 404, { message: `page not found: ${req.method} ${path}` });
+  });
+  ({ db, tx, close: closeDb } = await createTestDatabase());
+  const key = deriveMasterKey(parseMasterKey(generateMasterKey()), "cogmo/secrets-at-rest/v1");
+  core = {
+    runInTx: tx,
+    sandboxStore: new DrizzleSandboxStore(),
+    secretsStore: new DrizzleSecretsStore(key),
+  };
+});
+
+beforeEach(() => {
+  daemonMode = "rootless";
+  // dockerode reads DOCKER_HOST when a client is constructed.
+  vi.stubEnv("DOCKER_HOST", `unix://${daemon.socketPath}`);
+});
+
+afterEach(async () => {
+  vi.unstubAllEnvs();
+  envOverrides.clear();
+  await truncateAll(db);
+});
+
+afterAll(async () => {
+  await closeDb();
+  await daemon.close();
+  await rm(scratch, { recursive: true, force: true });
+});
+
+async function instances() {
+  return db.select().from(cogmoInstances);
+}
 
 describe("scheduleReconcileCrashedInstances", () => {
   it("logs a warn with backendLabel + orphansReaped when reconcile returns a non-zero count", async () => {
@@ -88,39 +194,115 @@ describe("scheduleReconcileCrashedInstances", () => {
   });
 });
 
-describe("bootstrapCliSandbox", () => {
-  let db: Database;
-  let tx: Transactor;
-  let closeDb: () => Promise<void>;
-  let core: Parameters<typeof bootstrapCliSandbox>[0];
+describe("bootstrapSandbox", () => {
+  /** `cogmo serve`'s core: stage 2 reads only the transactor and these two stores. */
+  function serveCore(): CoreDeps {
+    return Object.assign(mock<CoreDeps>(), core);
+  }
 
-  beforeAll(async () => {
-    ({ db, tx, close: closeDb } = await createTestDatabase());
-    const key = deriveMasterKey(parseMasterKey(generateMasterKey()), "cogmo/secrets-at-rest/v1");
-    core = {
-      runInTx: tx,
-      sandboxStore: new DrizzleSandboxStore(),
-      secretsStore: new DrizzleSecretsStore(key),
+  function localDockerEnv(): Partial<typeof env> {
+    return {
+      SANDBOX_BACKEND: "local-docker",
+      SANDBOX_RUNTIME: "runc",
+      SANDBOX_ALLOW_ROOTFUL_DAEMON: false,
+      SANDBOX_ASKPASS_DIR: join(scratch, "askpass"),
+      SANDBOX_PROXY_SOCKET_DIR: join(scratch, "sockets"),
+      SANDBOX_HOST_DOCKER_SOCKET: daemon.socketPath,
     };
+  }
+
+  it("refuses a Docker daemon running as root, naming the flag, before inserting its instance row", async () => {
+    daemonMode = "rootful";
+    overrideEnv(localDockerEnv());
+
+    await expect(bootstrapSandbox(serveCore())).rejects.toThrow(
+      /SANDBOX_ALLOW_ROOTFUL_DAEMON=true/,
+    );
+    expect(await instances()).toEqual([]);
   });
 
-  afterEach(async () => {
-    await truncateAll(db);
+  it("fails boot on a daemon whose /info can't be read, before inserting its instance row", async () => {
+    daemonMode = "unreadable";
+    overrideEnv(localDockerEnv());
+
+    await expect(bootstrapSandbox(serveCore())).rejects.toThrow("daemon error");
+    expect(await instances()).toEqual([]);
   });
 
-  afterAll(async () => {
-    await closeDb();
+  it("boots on a rootless daemon without the rootful warning", async () => {
+    overrideEnv(localDockerEnv());
+    const warn = vi.spyOn(logger, "warn");
+    try {
+      const deps = await bootstrapSandbox(serveCore());
+
+      expect(deps.sandbox?.backendId).toBe("local-docker");
+      expect(deps.sandboxInstanceId).toBe(expectDefined((await instances())[0], "instance row").id);
+      expect(warn).not.toHaveBeenCalledWith(
+        expect.stringContaining("SANDBOX_ALLOW_ROOTFUL_DAEMON"),
+      );
+    } finally {
+      warn.mockRestore();
+    }
   });
 
+  it("boots on a rootful daemon under SANDBOX_ALLOW_ROOTFUL_DAEMON, and warns", async () => {
+    daemonMode = "rootful";
+    overrideEnv({ ...localDockerEnv(), SANDBOX_ALLOW_ROOTFUL_DAEMON: true });
+    const warn = vi.spyOn(logger, "warn");
+    try {
+      const deps = await bootstrapSandbox(serveCore());
+
+      expect(deps.sandbox?.backendId).toBe("local-docker");
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining("SANDBOX_ALLOW_ROOTFUL_DAEMON"));
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("leaves the sandbox off without SANDBOX_RUNTIME, reading no daemon", async () => {
+    daemonMode = "rootful";
+    overrideEnv({ ...localDockerEnv(), SANDBOX_RUNTIME: undefined });
+    const seen = daemon.requests().length;
+
+    expect(await bootstrapSandbox(serveCore())).toEqual(NO_SANDBOX);
+    expect(daemon.requests().slice(seen)).toEqual([]);
+  });
+
+  it("boots Daytona without reading the Docker daemon", async () => {
+    daemonMode = "rootful";
+    await tx((trx) =>
+      core.secretsStore.putSecret(trx, { name: DAYTONA_API_KEY_SECRET, plaintext: "dtn-key" }),
+    );
+    overrideEnv({
+      ...localDockerEnv(),
+      SANDBOX_BACKEND: "daytona",
+      DAYTONA_API_URL: "https://daytona.test/api",
+    });
+    const client = mock<SandboxClient>({ backendId: "daytona" });
+    client.reconcileCrashedInstances.mockResolvedValue({ orphansReaped: 0 });
+    daytonaCreate.mockResolvedValue(client);
+    const seen = daemon.requests().length;
+
+    const deps = await bootstrapSandbox(serveCore());
+
+    expect(deps.sandbox).toBe(client);
+    expect(daytonaCreate).toHaveBeenCalledTimes(1);
+    expect(daemon.requests().slice(seen)).toEqual([]);
+  });
+});
+
+describe("bootstrapCliSandbox", () => {
   const LOCAL_DOCKER = {
     SANDBOX_BACKEND: "local-docker",
     SANDBOX_RUNTIME: "runc",
+    SANDBOX_ALLOW_ROOTFUL_DAEMON: false,
     DAYTONA_API_URL: undefined,
     DAYTONA_ORGANIZATION_ID: undefined,
   } as const;
   const DAYTONA = {
     SANDBOX_BACKEND: "daytona",
     SANDBOX_RUNTIME: undefined,
+    SANDBOX_ALLOW_ROOTFUL_DAEMON: false,
     DAYTONA_API_URL: "https://daytona.test/api",
     DAYTONA_ORGANIZATION_ID: undefined,
   } as const;
@@ -153,10 +335,6 @@ describe("bootstrapCliSandbox", () => {
 
   function backendBuilding(client: SandboxClient) {
     return vi.fn<(opts: SandboxBackendOptions) => Promise<SandboxClient>>(async () => client);
-  }
-
-  async function instances() {
-    return db.select().from(cogmoInstances);
   }
 
   it.each([
@@ -309,6 +487,51 @@ describe("bootstrapCliSandbox", () => {
     const open = (await instances()).filter((i) => i.stoppedAt === null);
     expect(open).toHaveLength(1);
     expect(createBackend).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    // A rootful daemon is refused with the flag that allows one.
+    { mode: "rootful", error: /SANDBOX_ALLOW_ROOTFUL_DAEMON=true/ },
+    { mode: "unreadable", error: /daemon error/ },
+  ] as const)(
+    "builds no client and inserts no instance row when the daemon is $mode",
+    async ({ mode, error }) => {
+      daemonMode = mode;
+      const createBackend = backendBuilding(mock<SandboxClient>());
+      const cli = await bootstrapCliSandbox(core, {
+        config: LOCAL_DOCKER,
+        createBackend,
+        signals: fakeSignals().signals,
+      });
+
+      await expect(expectDefined(cli.sandbox, "the CLI's sandbox").create(SPEC)).rejects.toThrow(
+        error,
+      );
+      expect(createBackend).not.toHaveBeenCalled();
+      expect(await instances()).toEqual([]);
+      await cli.close();
+    },
+  );
+
+  it("builds on a rootful daemon under SANDBOX_ALLOW_ROOTFUL_DAEMON, and warns", async () => {
+    daemonMode = "rootful";
+    const warn = vi.spyOn(logger, "warn");
+    try {
+      const createBackend = backendBuilding(mock<SandboxClient>());
+      const cli = await bootstrapCliSandbox(core, {
+        config: { ...LOCAL_DOCKER, SANDBOX_ALLOW_ROOTFUL_DAEMON: true },
+        createBackend,
+        signals: fakeSignals().signals,
+      });
+
+      await expectDefined(cli.sandbox, "the CLI's sandbox").ensureImagePresent("cogmo-skills:test");
+
+      expect(createBackend).toHaveBeenCalledTimes(1);
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining("SANDBOX_ALLOW_ROOTFUL_DAEMON"));
+      await cli.close();
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it("logs an instance row it cannot close, and resolves", async () => {

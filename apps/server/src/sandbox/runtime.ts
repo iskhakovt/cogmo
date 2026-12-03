@@ -1,10 +1,15 @@
-import type { DockerFacade } from "./docker-facade.js";
+import type { DockerFacade, DockerInfo } from "./docker-facade.js";
 
 export type SandboxRuntime = "sysbox" | "runc";
 
 /** Maps the env-level `SANDBOX_RUNTIME` ("sysbox" | "runc") to the actual Docker runtime name. */
 export function dockerRuntimeName(r: SandboxRuntime): "sysbox-runc" | "runc" {
   return r === "sysbox" ? "sysbox-runc" : "runc";
+}
+
+/** Whether a daemon runs rootless: `name=rootless` among its `GET /info` `SecurityOptions`. */
+export function isRootlessDaemon(securityOptions: DockerInfo["SecurityOptions"]): boolean {
+  return (securityOptions ?? []).includes("name=rootless");
 }
 
 /**
