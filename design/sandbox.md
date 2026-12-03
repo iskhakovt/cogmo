@@ -1117,7 +1117,7 @@ Stopping the previous version's process is the admission fence; the drain needs 
 Slice 2 adds these steps to deploy.md:
 
 1. On the last version that has the backend, let every coding task finish, or cancel it with `cogmo coding cancel <task-id>`.
-2. Wait until Inngest shows no run of `coding-task-start`, `coding-task-execute`, `coding-task-verify` or `coding-auto-register-skill`, and no `cogmo skills register` is running: a cancel ends the row, and its run goes on to its next transition, and a register stopped mid-check leaves its Daytona sandbox behind.
+2. Wait until Inngest shows no run of `coding-task-start`, `coding-task-execute` or `coding-task-verify`, and no skill registration is in progress, whether from `coding-auto-register-skill`, `cogmo skills register`, or the `register_skill` tool in a conversation or pipeline stage: a cancel ends the row, and its run goes on to its next transition, and a registration stopped mid-check leaves its Daytona sandbox behind.
 3. Fetch any work worth keeping from failed and cancelled tasks' `cogmo/run/<task-id>` branches. A `git-remote` task has no host worktree, and its run deletes its Daytona sandbox as the task ends, so what it never pushed goes with it, as on any build: let a task whose unpushed work matters finish rather than cancel it.
 4. Stop the process, then check Inngest again as in step 2. A run of those functions that started after step 2, still running or ended, means a task was admitted late: start the previous version and repeat from step 1.
 5. Set up the Local-Docker backend (deploy.md → Sandbox backend), or leave `SANDBOX_RUNTIME` unset. Remove `SANDBOX_BACKEND=daytona`, `DAYTONA_API_URL`, `DAYTONA_ORGANIZATION_ID` and `COGMO_DAYTONA_API_KEY`.
