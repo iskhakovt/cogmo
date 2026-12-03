@@ -7,25 +7,25 @@ describe("SANDBOX_RUNTIME", () => {
     vi.restoreAllMocks();
   });
 
-  /** The issues `createEnv` reports when `env.ts` is evaluated afresh under `value`. */
-  async function parseIssues(value: string): Promise<string> {
+  /** `env.ts` evaluated afresh under `value`, and what `createEnv` reports to `console.error`. */
+  function loadEnv(value: string) {
     vi.stubEnv("SANDBOX_RUNTIME", value);
     vi.resetModules();
     const reported = vi.spyOn(console, "error").mockImplementation(() => {});
-    try {
-      await import("./env.js");
-    } catch {
-      // `createEnv` throws after reporting the issues to `console.error`.
-    }
-    return JSON.stringify(reported.mock.calls);
+    return { loaded: import("./env.js"), reported };
   }
 
   it("accepts runc", async () => {
-    expect(await parseIssues("runc")).not.toContain("SANDBOX_RUNTIME");
+    const { env } = await loadEnv("runc").loaded;
+
+    expect(env.SANDBOX_RUNTIME).toBe("runc");
   });
 
   it("refuses sysbox", async () => {
-    expect(await parseIssues("sysbox")).toContain("SANDBOX_RUNTIME");
+    const { loaded, reported } = loadEnv("sysbox");
+
+    await expect(loaded).rejects.toThrow();
+    expect(JSON.stringify(reported.mock.calls)).toContain("SANDBOX_RUNTIME");
   });
 });
 
