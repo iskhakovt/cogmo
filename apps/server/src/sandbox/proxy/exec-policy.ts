@@ -3,8 +3,8 @@
  * Design → Exec policy): the body is rebuilt from the allowlisted fields
  * under the same key rules as a create, and a `SYSBOX_` env entry is denied.
  * `Privileged` is not on the allowlist, so it is dropped when `false` and
- * denied otherwise. An exec into the task's own container runs as that
- * container's user, so one that names a `User` there is denied.
+ * denied otherwise. An exec into the task's own container that names a
+ * non-empty `User` is denied, so it runs as that container's user.
  */
 
 import { err, ok, type Result } from "neverthrow";
@@ -23,9 +23,9 @@ export function applyExecPolicy(raw: Buffer): Result<ExecBody, ProxyRejection> {
 
 /**
  * The body to forward for an exec into `target`, the task's own container or
- * one of its children. On the task's own container any `User` is denied,
- * whatever it names: the proxy cannot resolve a name or uid inside the
- * container, and that container runs without capabilities and with
+ * one of its children. On the task's own container any non-empty `User` is
+ * denied, whatever it names: the proxy cannot resolve a name or uid inside
+ * the container, which is created with `CapDrop: ["ALL"]` and
  * `no-new-privileges` so that nothing in it becomes another user.
  */
 export function execBodyFor(

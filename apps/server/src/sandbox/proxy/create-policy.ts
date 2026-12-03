@@ -3,7 +3,7 @@
  * Design → Create policy). It builds a new body rather than patching the
  * one it received: the allowlisted fields as sent, the Cogmo labels, the
  * scope's runtime and cgroup parent, the task's resource limits,
- * `no-new-privileges` and the child's capabilities, the inspected image id,
+ * `no-new-privileges` and the child's capability fields, the inspected image id,
  * the published ports bound to the daemon's publish address, and the
  * networks it names rewritten to the task's full ids.
  *

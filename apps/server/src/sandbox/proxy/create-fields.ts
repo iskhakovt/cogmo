@@ -14,7 +14,8 @@ import { checkSysboxEnv } from "./sysbox-env.js";
 import type { TaskAnchor, TaskScope } from "./types.js";
 
 /**
- * The capabilities a child starts with: Docker's default set without
+ * The child set, the default a child's capability fields are rebuilt from:
+ * Docker's default set without
  * `AUDIT_WRITE`, `MKNOD`, `NET_RAW`, `SETFCAP` and `SETPCAP`. The images
  * testcontainers starts use `CHOWN`, `SETUID` and `SETGID` to drop from root
  * to their own user (postgres) and `SYS_CHROOT` for sshd's privilege
@@ -190,7 +191,7 @@ interface ChildPrivileges {
 /**
  * The privilege fields a child is created with, in place of those it sent,
  * which `checkCreateFields` has passed: `no-new-privileges`, and the
- * capabilities the daemon would give the child with `CHILD_CAPS` as its
+ * capability list the daemon would compute with `CHILD_CAPS` as its
  * default set, written as a drop of `ALL` and that list. As moby's
  * `TweakCapabilities` computes it, a drop of `ALL` keeps only the adds, and
  * otherwise the drops come off the default set before the adds go on. The
