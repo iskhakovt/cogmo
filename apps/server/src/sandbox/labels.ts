@@ -12,4 +12,4 @@ export const LABEL_ROOT_TASK = "cogmo.root_task";
  * the daemon reads it, so no caller can change it: dockerode types an object
  * filter's lists as mutable arrays.
  */
-export const MANAGED_FILTER: string = JSON.stringify({ label: [`${LABEL_MANAGED}=true`] });
+export const MANAGED_FILTER = JSON.stringify({ label: [`${LABEL_MANAGED}=true`] });

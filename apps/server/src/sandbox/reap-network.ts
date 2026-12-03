@@ -74,21 +74,26 @@ async function transition(
 }
 
 /**
+ * What a reap of a listed network did: removed it, found no network with its
+ * id any longer (`gone`, its row moved to `gone`), or was refused as in use.
+ */
+export type DiscoveredNetworkOutcome = DiscoveredReapOutcome | { kind: "gone" };
+
+/**
  * Reap a network found by listing the daemon. With no row (a create whose
- * insert failed), only the network is left to remove. A network no longer
- * there by its id counts as removed, as a 404 does.
+ * insert failed), only the network is left to remove.
  */
 export async function reapDiscoveredNetwork(
   deps: ReapSandboxObjectDeps,
   args: { dockerId: string; row: NetworkRow | undefined; reason: PassReapedReason },
-): Promise<Result<DiscoveredReapOutcome, ReapObjectError>> {
+): Promise<Result<DiscoveredNetworkOutcome, ReapObjectError>> {
   if (args.row === undefined) {
     const removed = await removeNetworkById(deps.docker, args.dockerId);
     return removed.map((outcome) =>
       match(outcome)
-        .returnType<DiscoveredReapOutcome>()
-        .with({ kind: "removed" }, { kind: "absent" }, () => ({ kind: "removed" }))
-        .with({ kind: "in_use" }, (inUse) => inUse)
+        .returnType<DiscoveredNetworkOutcome>()
+        .with({ kind: "removed" }, { kind: "in_use" }, (o) => o)
+        .with({ kind: "absent" }, () => ({ kind: "gone" }))
         .exhaustive(),
     );
   }
@@ -99,9 +104,9 @@ export async function reapDiscoveredNetwork(
   });
   return reaped.map((outcome) =>
     match(outcome)
-      .returnType<DiscoveredReapOutcome>()
-      .with({ kind: "reaped" }, { kind: "gone" }, { kind: "stale" }, () => ({ kind: "removed" }))
-      .with({ kind: "in_use" }, (inUse) => inUse)
+      .returnType<DiscoveredNetworkOutcome>()
+      .with({ kind: "reaped" }, { kind: "stale" }, () => ({ kind: "removed" }))
+      .with({ kind: "gone" }, { kind: "in_use" }, (o) => o)
       .exhaustive(),
   );
 }
@@ -123,7 +128,7 @@ async function removeNetworkById(
   );
   if (listed.isErr()) {
     const { statusCode, error } = listed.error;
-    return err({ kind: "daemon_failed", op: "inspect", statusCode, error });
+    return err({ kind: "daemon_failed", op: "list", statusCode, error });
   }
   if (!listed.value.some((network) => network.Id === dockerId)) return ok({ kind: "absent" });
   const removed = await boundedDaemonCall((abortSignal) =>

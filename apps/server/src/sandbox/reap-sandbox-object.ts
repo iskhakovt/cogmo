@@ -31,7 +31,7 @@ export interface ReapSandboxObjectDeps {
 export type ReapObjectError =
   | {
       kind: "daemon_failed";
-      op: "inspect" | "remove";
+      op: "list" | "inspect" | "remove";
       statusCode: number | undefined;
       error: unknown;
     }
@@ -44,13 +44,19 @@ export type ReapObjectError =
 export type DiscoveredReapOutcome = { kind: "removed" } | { kind: "in_use" };
 
 /**
- * A daemon object a listing found counts 1 once removed, and 0 when the
- * daemon refused it as in use, which is logged with `inUseMsg`.
+ * A daemon object a listing found counts 1 once removed, and 0 when it was
+ * gone by the time it was reaped, or the daemon refused it as in use, which
+ * is logged with `inUseMsg`.
  */
-export function countRemoved(outcome: DiscoveredReapOutcome, id: string, inUseMsg: string): 0 | 1 {
+export function countRemoved(
+  outcome: DiscoveredReapOutcome | { kind: "gone" },
+  id: string,
+  inUseMsg: string,
+): 0 | 1 {
   return match(outcome)
     .returnType<0 | 1>()
     .with({ kind: "removed" }, () => 1)
+    .with({ kind: "gone" }, () => 0)
     .with({ kind: "in_use" }, () => {
       log.info({ id }, inUseMsg);
       return 0;

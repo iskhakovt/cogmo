@@ -1033,7 +1033,7 @@ function sinkWritable(sink: ExecSink, stream: ExecStreamName): Writable {
   });
 }
 
-/** Reconcile counts each daemon object it removed. */
+/** What reconcile logs for an object the daemon refuses to remove as in use. */
 const RECONCILE_IN_USE = "reconcile: object in use, leaving it to the orphan pass";
 
 /** The proxy registration a `create` got: the socket path it mounts, and so releases. */

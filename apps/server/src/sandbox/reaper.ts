@@ -458,7 +458,6 @@ async function readLiveInstanceIds(
   return read.map((instances) => new Set(instances.map((i) => i.id)));
 }
 
-/** The orphan pass counts each daemon object it removed. */
 /** A failed reap counts nothing; it is logged and retried next tick. */
 function uncounted(e: ReapObjectError, id: string, msg: string): 0 {
   logReapError(e, id, msg);

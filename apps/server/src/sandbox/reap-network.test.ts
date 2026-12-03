@@ -111,9 +111,35 @@ describe("reapNetwork", () => {
 
     const result = await reapNetwork(deps, { id: "row-n", dockerId: "net-1", reason: "cascade" });
 
-    expect(result._unsafeUnwrapErr()).toMatchObject({ kind: "daemon_failed", op: "inspect" });
+    expect(result._unsafeUnwrapErr()).toMatchObject({ kind: "daemon_failed", op: "list" });
     expect(docker.getNetwork).not.toHaveBeenCalled();
     expect(store.transitionNetworkStatus).not.toHaveBeenCalled();
+  });
+
+  it("returns stale when another path reaped the row before its gone transition", async () => {
+    const { deps, docker, store } = setup(
+      async () => undefined,
+      async () => [],
+    );
+    store.transitionNetworkStatus.mockResolvedValue({ kind: "stale", status: "reaped" });
+
+    const result = await reapNetwork(deps, { id: "row-n", dockerId: "net-1", reason: "cascade" });
+
+    expect(result._unsafeUnwrap()).toEqual({ kind: "stale", status: "reaped" });
+    expect(docker.getNetwork).not.toHaveBeenCalled();
+  });
+
+  it("returns store_failed when the gone transition fails in the store", async () => {
+    const { deps, docker, store } = setup(
+      async () => undefined,
+      async () => [],
+    );
+    store.transitionNetworkStatus.mockRejectedValue(storeError());
+
+    const result = await reapNetwork(deps, { id: "row-n", dockerId: "net-1", reason: "cascade" });
+
+    expect(result._unsafeUnwrapErr()).toMatchObject({ kind: "store_failed" });
+    expect(docker.getNetwork).not.toHaveBeenCalled();
   });
 
   it("counts a 404 as removed", async () => {
@@ -209,7 +235,7 @@ describe("reapDiscoveredNetwork", () => {
     });
   });
 
-  it("removes nothing when the listed network no longer has its id", async () => {
+  it("returns gone and removes nothing when the listed network no longer has its id", async () => {
     const { deps, docker, store } = setup(
       async () => undefined,
       async () => [],
@@ -221,9 +247,29 @@ describe("reapDiscoveredNetwork", () => {
       reason: "dead_instance",
     });
 
-    expect(result._unsafeUnwrap()).toEqual({ kind: "removed" });
+    expect(result._unsafeUnwrap()).toEqual({ kind: "gone" });
     expect(docker.getNetwork).not.toHaveBeenCalled();
     expect(store.transitionNetworkStatus).not.toHaveBeenCalled();
+  });
+
+  it("moves a row whose network no longer has its id to gone, removing nothing", async () => {
+    const { deps, docker, store } = setup(
+      async () => undefined,
+      async () => [],
+    );
+
+    const result = await reapDiscoveredNetwork(deps, {
+      dockerId: "net-1",
+      row: ROW,
+      reason: "dead_instance",
+    });
+
+    expect(result._unsafeUnwrap()).toEqual({ kind: "gone" });
+    expect(docker.getNetwork).not.toHaveBeenCalled();
+    expect(store.transitionNetworkStatus).toHaveBeenCalledWith(expect.anything(), {
+      id: "row-n",
+      reason: "gone",
+    });
   });
 
   it("returns in_use on a 403", async () => {
