@@ -65,8 +65,11 @@ export interface Forward {
   body: { kind: "piped" } | { kind: "json"; bytes: Buffer } | { kind: "none" };
   response: ResponseRelay;
   /**
-   * How long the daemon may take to send its status line before the request
-   * is aborted and answered `daemon_failed`; unbounded when absent.
+   * How long the daemon may take to send its whole reply, status line and
+   * body, before the request is aborted; unbounded when absent. Cut off
+   * before the status line, or during a body read whole, the client gets
+   * `daemon_failed`; cut off mid-stream, its response ends. A row write
+   * the status decides still follows the status.
    */
   deadlineMs?: number;
 }
@@ -130,15 +133,21 @@ export function forward(
     },
     (reply) => {
       replied = true;
-      clearTimeout(timer);
       relay(req, reply, res, plan.response).then(resolve);
     },
   );
+  // The request closes once the reply's body is done or its connection is,
+  // so the deadline runs on through a body the relay reads whole; it also
+  // closes with neither a reply nor an error, as after a `101`.
+  outgoing.once("close", () => clearTimeout(timer));
   const timer =
     plan.deadlineMs === undefined
       ? undefined
-      : setTimeout(() => deadline.abort(new Error("the deadline passed")), plan.deadlineMs);
-  outgoing.once("close", () => clearTimeout(timer));
+      : setTimeout(() => {
+          if (replied)
+            log.warn({ path: pathOf(req) }, "the daemon did not finish its reply in time");
+          deadline.abort(new Error("the deadline passed"));
+        }, plan.deadlineMs);
   // The proxy's own close of the daemon request, for a client that hung up:
   // not an upstream failure, and there is no one left to answer.
   const hungUp = new Error("the client hung up");

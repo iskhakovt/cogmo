@@ -28,13 +28,15 @@ interface InsertTaskNetworkDeps {
  * the background, with a listing by its id and one remove, and the answer
  * does not wait for it. A removal the daemon refuses is logged, and the
  * orphan pass removes the rowless network once its grace window has
- * passed. A cut-off insert that commits later leaves a `created` row over a
+ * passed, retrying on a later tick while the daemon refuses it as in use.
+ * A cut-off insert that commits later leaves a `created` row over a
  * removed network, which the next ownership inspect or `DELETE` of its id,
  * the at-cap reconcile, or the TTL pass's or the cascade's lookup by id,
  * moves to `gone`. A late commit whose removal the daemon refused leaves a
- * `created` row over a live network, which the orphan pass skips since it
- * has a row: the task owns it, and it counts toward the cap until the
- * task's `DELETE`, the TTL pass or the cascade removes it. Any other throw, a column's schema refusing the row
+ * `created` row over a live network: the task owns it, and it counts
+ * toward the cap until the task's `DELETE`, the TTL pass or the cascade
+ * removes it. The row shields it from the orphan pass only while its
+ * instance is live. Any other throw, a column's schema refusing the row
  * among them, is a bug and is rethrown, the network's removal under way
  * all the same.
  */
@@ -83,9 +85,10 @@ function inBackground(network: NetworkRecord, work: Promise<void>): void {
  * Remove a network no row records, by the exact id its create's 201 named:
  * looked up first, so a bare-id remove cannot fall back to a network named
  * that id. One already gone needs nothing; a refusal is logged. The orphan
- * pass removes a refused network once its grace window has passed, unless
- * a late-committing insert has given it a row, which leaves it to the
- * task, the TTL pass or the cascade.
+ * pass removes a refused network once its grace window has passed, and
+ * retries on a later tick while the daemon refuses it as in use; a
+ * late-committing insert's row shields it from that pass while the row's
+ * instance is live, leaving it to the task, the TTL pass or the cascade.
  */
 async function removeRowless(docker: DockerFacade, dockerId: string): Promise<void> {
   const removed = await removeNetworkById(docker, dockerId);
