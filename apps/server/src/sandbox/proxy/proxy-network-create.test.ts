@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
-import { errAsync, okAsync } from "neverthrow";
+import * as net from "node:net";
+import { errAsync, ok, okAsync, ResultAsync } from "neverthrow";
 import { describe, expect, it, vi } from "vitest";
 import { expectDefined } from "../../test/assertions.js";
 import {
@@ -18,7 +19,7 @@ import {
   TASK_ID,
   useProxyHarness,
 } from "../../test/proxy-harness.js";
-import type { TaskNetworkRow } from "./types.js";
+import type { StoreFailed, TaskNetworkRow } from "./types.js";
 
 const h = useProxyHarness();
 
@@ -249,6 +250,37 @@ describe("network create", () => {
   });
 });
 
+describe("network create the daemon does not answer", () => {
+  it("answers 502 at its 60-second deadline, ending its admission and leaving no timer", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      h.daemon.setResponder((req, res, raw) => {
+        if (!req.url.endsWith("/networks/create")) API(req, res, raw);
+      });
+      let answered = false;
+      const sent = create({ Name: "slow" }).finally(() => {
+        answered = true;
+      });
+      await vi.waitFor(() => expect(posted()).toEqual(["POST /networks/create"]), {
+        interval: 0,
+      });
+
+      await vi.advanceTimersByTimeAsync(59_999);
+      expect(answered).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+
+      expect((await sent).status).toBe(502);
+      expect(h.networks.record).not.toHaveBeenCalled();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+    const started = Date.now();
+    await h.proxy.unregisterTask(TASK_ID);
+    expect(Date.now() - started).toBeLessThan(1_000);
+  });
+});
+
 describe("network cap", () => {
   it("forwards the 8th network", async () => {
     h.networks.forTask.mockReturnValue(okAsync(rows(7)));
@@ -338,6 +370,35 @@ describe("network cap", () => {
     const r = await create({ Name: "n" });
 
     h.expectRejected(r, 503, []);
+  });
+});
+
+describe("a network create whose client is gone during its checks", () => {
+  it("sends nothing", async () => {
+    const rowsRead = Promise.withResolvers<void>();
+    h.networks.forTask.mockReturnValueOnce(
+      new ResultAsync(
+        rowsRead.promise.then(() => ok<ReadonlyArray<TaskNetworkRow>, StoreFailed>([])),
+      ),
+    );
+    const body = JSON.stringify({ Name: "n" });
+    const client = net.createConnection({ path: h.socket });
+    client.on("error", () => {});
+    client.write(
+      `POST /networks/create HTTP/1.1\r\nHost: docker\r\nContent-Type: application/json\r\nContent-Length: ${body.length}\r\n\r\n${body}`,
+    );
+    await vi.waitFor(() => expect(h.networks.forTask).toHaveBeenCalledTimes(1));
+
+    client.destroy();
+    await new Promise((resolve) => client.once("close", resolve));
+    rowsRead.resolve();
+    // A turn of the event loop admits the create, its last read done; teardown
+    // then waits for it, so any send has been made by the time it returns.
+    await new Promise((resolve) => setImmediate(resolve));
+    await h.proxy.unregisterTask(TASK_ID);
+
+    expect(posted()).toEqual([]);
+    expect(h.networks.record).not.toHaveBeenCalled();
   });
 });
 

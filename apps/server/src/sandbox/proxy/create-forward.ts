@@ -6,8 +6,9 @@
  * records its row, and only then answers the client, so every later request
  * on the object finds the row it is owned by.
  *
- * The create is bound to neither the client's connection nor the task's
- * sockets. A client that hangs up still gets its object a row. The create
+ * A create is not sent once its client is gone. Once sent, it is bound to
+ * neither the client's connection nor the task's sockets: a client that
+ * hangs up then still gets its object a row. The create
  * is cut off by its 60-second deadline, and by `upstream.signal`, which
  * teardown fires once it has waited for creates in flight: either aborts an
  * unanswered daemon request, or an unwritten row. A container or network
@@ -56,6 +57,25 @@ const MAX_CREATED_REPLY_BYTES = 1024 * 1024;
  */
 const CREATE_DEADLINE_MS = 60_000;
 
+/**
+ * Run `fn` with the create's deadline, a signal that aborts once
+ * `CREATE_DEADLINE_MS` has passed; the timer is cleared once `fn` settles.
+ */
+export async function underCreateDeadline<T>(
+  fn: (deadline: AbortSignal) => Promise<T>,
+): Promise<T> {
+  const deadline = new AbortController();
+  const timer = setTimeout(
+    () => deadline.abort(new Error("the create did not finish in time")),
+    CREATE_DEADLINE_MS,
+  );
+  try {
+    return await fn(deadline.signal);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /** What a create's 201 names: the object's docker id, a container's or network's id or a volume's name. */
 export interface CreatedObject {
   dockerId: string;
@@ -100,20 +120,29 @@ type CreateAnswer =
   | { kind: "reject"; rejection: ProxyRejection }
   | { kind: "internal_error"; message: string };
 
-/** Send the create; resolves once the object's row is recorded, or the create has failed, and the client answered. */
+/**
+ * Send the create, cut off once `deadline` (`underCreateDeadline`) aborts;
+ * resolves once the object's row is recorded, or the create has failed,
+ * and the client answered. A create whose client is gone before it is
+ * sent is not sent; one whose client goes after goes on and records its
+ * row.
+ */
 export function forwardCreate<C extends CreatedObject>(
   req: http.IncomingMessage,
   res: http.ServerResponse,
   upstream: Upstream,
   plan: CreateForward<C>,
+  deadline: AbortSignal,
 ): Promise<void> {
   const { promise, resolve } = Promise.withResolvers<void>();
-  const deadline = new AbortController();
+  if (res.destroyed || req.socket.destroyed) {
+    resolve();
+    return promise;
+  }
   let answered = false;
   const answer = (outcome: CreateAnswer) => {
     if (answered) return;
     answered = true;
-    clearTimeout(timer);
     // A client that hung up, or a connection teardown destroyed, gets nothing.
     if (!res.headersSent && !res.destroyed) send(res, outcome);
     resolve();
@@ -126,28 +155,22 @@ export function forwardCreate<C extends CreatedObject>(
       method: "POST",
       path: plan.path,
       headers: jsonRequestHeaders(req, plan.body),
-      signal: AbortSignal.any([upstream.signal, deadline.signal]),
+      signal: AbortSignal.any([upstream.signal, deadline]),
     },
     (reply) => {
       replied = true;
       // The row insert is cut off by the deadline, and by the socket's
       // teardown, whose abort reaches the create through `upstream.signal`.
-      const cutOff = AbortSignal.any([deadline.signal, upstream.signal]);
+      const cutOff = AbortSignal.any([deadline, upstream.signal]);
       readCreateReply(req, reply, plan, cutOff).then(answer, (cause: unknown) => {
         log.error({ err: cause, path: pathOf(req) }, "recording a created object failed");
         answer({ kind: "internal_error", message: `Cogmo proxy: ${describeError(cause)}` });
       });
     },
   );
-  // Armed once the request is built, so one Node refuses as it builds it
-  // (a throw the admission's caller answers 500) leaves no timer behind.
-  const timer = setTimeout(
-    () => deadline.abort(new Error("the daemon did not answer the create in time")),
-    CREATE_DEADLINE_MS,
-  );
   outgoing.on("error", (cause) => {
     if (replied) return;
-    if (deadline.signal.aborted) {
+    if (deadline.aborted) {
       log.warn({ path: pathOf(req) }, "the daemon did not answer a create in time");
     } else if (!isAbortError(cause)) {
       log.warn({ err: cause.message, path: pathOf(req) }, "upstream error");

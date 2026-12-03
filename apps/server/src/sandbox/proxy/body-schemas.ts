@@ -4,8 +4,8 @@
  * and `POST /volumes/create` bodies, as Zod schemas (design/sandbox.md → Proxy Design →
  * Create policy, Exec policy, Network and volume policy, Route table). A
  * field listed here is read and kept; `key-rules.ts` drops or denies any
- * other. Value rules beyond the shape live in
- * `create-fields.ts`, `resources.ts` and `sysbox-env.ts`.
+ * other. Value rules beyond the shape live in `create-fields.ts`,
+ * `create-sources.ts`, `resources.ts` and `sysbox-env.ts`.
  *
  * Every field is nullable, as Go's decoder reads `null` as "not set", and
  * every number an integer in the safe range, as the daemon's are `int64`.
@@ -63,13 +63,72 @@ const TmpfsOptions = z.strictObject({
   Options: optional(z.array(z.array(z.string()))),
 });
 
+const VolumeOptions = z.strictObject({ NoCopy: Bool, Subpath: Str });
+
+/**
+ * A flat zero: `null`, `false`, `0`, `""`, `[]` or `{}`. Nested values are
+ * not read, so a deep object costs nothing to reject.
+ */
+const ZeroValue = z.union([
+  z.null(),
+  z.literal(false),
+  z.literal(0),
+  z.literal(""),
+  z.array(z.never()),
+  z.strictObject({}),
+]);
+
+/**
+ * A field only some mount types carry: its own shape, or zero in any form,
+ * since a mount of another type may send it as zero, which
+ * `create-sources.ts` drops. A mount of the field's own type is held to
+ * the shape there (`MOUNT_SCHEMAS`).
+ */
+function mountTypeField<T extends z.ZodType>(schema: T) {
+  return z.union([schema, ZeroValue]).optional();
+}
+
+/**
+ * The fields of a tmpfs mount and of a volume mount; which of them a mount
+ * of each type may set is decided in `create-sources.ts`.
+ */
 const Mount = z.strictObject({
   Type: z.string(),
+  Source: mountTypeField(z.string()),
   Target: Str,
   ReadOnly: Bool,
-  Consistency: Str,
-  TmpfsOptions: optional(TmpfsOptions),
+  Consistency: mountTypeField(z.string()),
+  TmpfsOptions: mountTypeField(TmpfsOptions),
+  VolumeOptions: mountTypeField(VolumeOptions),
 });
+
+export type CreateMount = z.output<typeof Mount>;
+
+/** The fields a mount of each type may set, with their shapes. */
+export const MOUNT_SCHEMAS = {
+  tmpfs: z.strictObject({
+    Type: z.literal("tmpfs"),
+    Target: Str,
+    ReadOnly: Bool,
+    Consistency: Str,
+    TmpfsOptions: optional(TmpfsOptions),
+  }),
+  volume: z.strictObject({
+    Type: z.literal("volume"),
+    Source: Str,
+    Target: Str,
+    ReadOnly: Bool,
+    VolumeOptions: optional(VolumeOptions),
+  }),
+};
+
+/** A mount with only its type's fields, each of its shape. */
+export type CheckedMount =
+  | z.output<(typeof MOUNT_SCHEMAS)["tmpfs"]>
+  | z.output<(typeof MOUNT_SCHEMAS)["volume"]>;
+
+/** Every field a mount may carry, of any type. */
+export const MOUNT_FIELD_NAMES: ReadonlyArray<keyof CreateMount> = Mount.keyof().options;
 
 const EndpointSettings = z.strictObject({ Aliases: Strings });
 

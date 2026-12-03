@@ -35,20 +35,22 @@ export interface CreateCap<Row extends { readonly dockerId: string }> {
 
 /**
  * Admit a create if the task has room for one more, reconciling first when
- * it would not. Once the socket's teardown has begun, the answer is
- * `unavailable` whether or not there is room, as it is for any request.
+ * it would not, named `name` from its admission (`CreateTracker.admit`).
+ * Once the socket's teardown has begun, the answer is `unavailable` whether
+ * or not there is room, as it is for any request.
  */
 export async function admitWithinCap<Row extends { readonly dockerId: string }>(
   counted: ReadonlyArray<Row>,
   cap: CreateCap<Row>,
+  name: string | null,
 ): Promise<Result<CreateAdmission, ProxyRejection>> {
-  if (hasRoom(counted, cap)) return cap.creates.admit();
+  if (hasRoom(counted, cap)) return cap.creates.admit(name);
   const admitting = cap.creates.admitting();
   if (admitting.isErr()) return err(admitting.error);
   const reconciled = await cap.reconcile(counted);
   return reconciled.andThen((rows) =>
     hasRoom(rows, cap)
-      ? cap.creates.admit()
+      ? cap.creates.admit(name)
       : cap.creates.admitting().andThen(() => err(denied(cap.denial))),
   );
 }

@@ -99,6 +99,11 @@ export interface TaskSocketRegistry {
    * object is not among `counted`.
    */
   admittedBeyond(taskId: string, object: CreateObject, counted: ReadonlySet<string>): number;
+  /**
+   * The names of the task's creates of `object` admitted and not yet
+   * settled that have been named, on its serving and retiring sockets.
+   */
+  admittedNames(taskId: string, object: CreateObject): ReadonlySet<string>;
   /** Tear every socket down at once; a second call resolves with the first. */
   closeAll(): Promise<void>;
 }
@@ -182,10 +187,22 @@ export class TaskSockets implements TaskSocketRegistry {
   }
 
   admittedBeyond(taskId: string, object: CreateObject, counted: ReadonlySet<string>): number {
+    return R.sumBy(this.#registrationsOf(taskId), (task) =>
+      trackerOf(task, object).admittedBeyond(counted),
+    );
+  }
+
+  admittedNames(taskId: string, object: CreateObject): ReadonlySet<string> {
+    return new Set(
+      this.#registrationsOf(taskId).flatMap((task) => [...trackerOf(task, object).admittedNames()]),
+    );
+  }
+
+  /** The task's serving registration, if any, and its retiring ones. */
+  #registrationsOf(taskId: string): Registration[] {
     const serving = this.#tasks.get(taskId);
     const retiring = [...this.#retiring.keys()].filter((task) => task.taskId === taskId);
-    const registrations = serving === undefined ? retiring : [serving, ...retiring];
-    return R.sumBy(registrations, (task) => trackerOf(task, object).admittedBeyond(counted));
+    return serving === undefined ? retiring : [serving, ...retiring];
   }
 
   /**

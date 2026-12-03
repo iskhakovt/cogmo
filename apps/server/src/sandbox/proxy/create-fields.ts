@@ -1,11 +1,8 @@
 /**
  * Value rules for the allowlisted fields of a container create that are not
- * resources (design/sandbox.md → Proxy Design → Create policy). Each check
- * names the first value it refuses.
- *
- * A task owns no networks or volumes, so every named-volume mount is
- * denied and only `default`, `bridge` and `none` networks are accepted
- * (design/sandbox.md → Slices, item 5 adds owned ones).
+ * resources, networks or mounts (design/sandbox.md → Proxy Design → Create
+ * policy; networks and mounts are `create-sources.ts`'s). Each check names
+ * the first value it refuses.
  */
 
 import { err, ok, Result } from "neverthrow";
@@ -48,10 +45,7 @@ const SECURITY_OPTS: ReadonlySet<string> = new Set([
 const RESTART_POLICIES: ReadonlySet<string> = new Set(["", "no", "on-failure"]);
 const IPC_MODES: ReadonlySet<string> = new Set(["", "private", "none", "shareable"]);
 const CGROUPNS_MODES: ReadonlySet<string> = new Set(["", "private"]);
-const NETWORK_MODES: ReadonlySet<string> = new Set(["", "default", "bridge", "none"]);
-const ENDPOINT_NETWORKS: ReadonlySet<string> = new Set(["default", "bridge", "none"]);
 const ULIMITS: ReadonlySet<string> = new Set(["nofile", "nproc"]);
-const MOUNT_TYPES: ReadonlySet<string> = new Set(["tmpfs"]);
 const HOST_PORTS: ReadonlySet<string> = new Set(["", "0"]);
 
 const COGMO_LABEL_PREFIX = "cogmo.";
@@ -69,23 +63,11 @@ export function checkCreateFields(
     memberOf("HostConfig.RestartPolicy.Name", [host.RestartPolicy?.Name], RESTART_POLICIES),
     memberOf("HostConfig.IpcMode", [host.IpcMode], IPC_MODES),
     memberOf("HostConfig.CgroupnsMode", [host.CgroupnsMode], CGROUPNS_MODES),
-    memberOf("HostConfig.NetworkMode", [host.NetworkMode], NETWORK_MODES),
-    memberOf(
-      "NetworkingConfig.EndpointsConfig network",
-      Object.keys(body.NetworkingConfig?.EndpointsConfig ?? {}),
-      ENDPOINT_NETWORKS,
-    ),
     memberOf(
       "HostConfig.Ulimits Name",
       (host.Ulimits ?? []).map((u) => u.Name),
       ULIMITS,
     ),
-    memberOf(
-      "HostConfig.Mounts Type",
-      (host.Mounts ?? []).map((m) => m.Type),
-      MOUNT_TYPES,
-    ),
-    checkBinds(host.Binds),
     memberOf(
       "HostConfig.PortBindings HostPort",
       portBindingList(host.PortBindings).map((b) => b.HostPort),
@@ -158,14 +140,6 @@ function checkCapAdd(
   return refused === undefined
     ? ok(undefined)
     : err(denied(`HostConfig.CapAdd ${JSON.stringify(refused)} under ${runtime}`));
-}
-
-/** A `Binds` entry mounts a host path or a named volume, and a task owns neither. */
-function checkBinds(binds: ReadonlyArray<string> | null | undefined): Result<void, ProxyRejection> {
-  const bind = (binds ?? [])[0];
-  return bind === undefined
-    ? ok(undefined)
-    : err(denied(`HostConfig.Binds entry ${JSON.stringify(bind)}`));
 }
 
 function memberOf(

@@ -52,7 +52,7 @@ export function parseBody<S extends z.ZodType>(
  * are all zero. The Docker CLI sends `Devices` and the `Blkio*` device lists
  * as `[]`.
  */
-function isZero(key: string, value: unknown): boolean {
+export function isZero(key: string, value: unknown): boolean {
   if (value === null || value === false || value === 0 || value === "") return true;
   if (Array.isArray(value)) return value.length === 0 && !EMPTY_LIST_SETS.has(key.toLowerCase());
   return isJsonObject(value) && Object.entries(value).every(([k, v]) => isZero(k, v));
@@ -83,6 +83,11 @@ function fold(
   path: string,
 ): Result<unknown, ProxyRejection> {
   const inner = unwrap(schema);
+  if (inner instanceof z.ZodUnion) {
+    // A value folds against the union's member of its own kind, if it has one.
+    const member = inner.options.find((option) => foldsAs(unwrap(option), value));
+    return member === undefined ? ok(value) : fold(value, member, path);
+  }
   if (inner instanceof z.ZodObject && isJsonObject(value)) {
     return foldStruct(value, inner.shape, path);
   }
@@ -93,6 +98,12 @@ function fold(
     return Result.combine(value.map((item, i) => fold(item, inner.element, `${path}[${i}]`)));
   }
   return ok(value);
+}
+
+/** Whether `fold` descends into `value` under `schema`: an object under a struct or a map, a list under a list. */
+function foldsAs(schema: z.core.$ZodType, value: unknown): boolean {
+  if (schema instanceof z.ZodObject || schema instanceof z.ZodRecord) return isJsonObject(value);
+  return schema instanceof z.ZodArray && Array.isArray(value);
 }
 
 function unwrap(schema: z.core.$ZodType): z.core.$ZodType {
@@ -154,7 +165,8 @@ function join(path: string, key: string): string {
   return path === "" ? key : `${path}.${key}`;
 }
 
-function describeIssues(error: z.ZodError): string {
+/** A schema's issues, each by its path, naming no value: a value can hold a secret. */
+export function describeIssues(error: z.ZodError): string {
   return error.issues
     .map((issue) => `${issue.path.map(String).join(".") || "body"}: ${issue.message}`)
     .join("; ");

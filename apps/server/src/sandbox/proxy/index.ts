@@ -10,7 +10,7 @@ import { ResourceLimitsSchema } from "../types.js";
 import type { VolumeNameLock } from "../volume-name-lock.js";
 import { planContainerCreate } from "./child-plan.js";
 import { childWrites } from "./child-writes.js";
-import { forwardCreate } from "./create-forward.js";
+import { forwardCreate, underCreateDeadline } from "./create-forward.js";
 import {
   daemonLookups,
   fetchHostPlatform,
@@ -341,15 +341,19 @@ export class CogmoSocketProxy {
         const ctx = this.#requestContext(req, res, scope, connection);
         this.#serve(req, res, scope, upstream.signal, async () =>
           match(object)
-            .with("container", "network", async (sent) =>
-              (
-                await match(sent)
-                  .with("container", () => planContainerCreate(versionPrefix, query, ctx))
-                  .with("network", () => planNetworkCreate(versionPrefix, query, ctx))
-                  .exhaustive()
-              ).map(
-                (plan) => () => plan.admission.run(() => forwardCreate(req, res, creating, plan)),
+            .with("network", async () =>
+              (await planNetworkCreate(versionPrefix, query, ctx)).map(
+                (plan) => () =>
+                  plan.admission.run(() =>
+                    underCreateDeadline((deadline) =>
+                      forwardCreate(req, res, creating, plan, deadline),
+                    ),
+                  ),
               ),
+            )
+            // A container create is sent by its plan, under the name locks of the volumes it mounts.
+            .with("container", async () =>
+              (await planContainerCreate(versionPrefix, query, ctx)).map(() => () => undefined),
             )
             // A volume create is sent by its plan, under its name's lock.
             .with("volume", async () =>
@@ -458,24 +462,26 @@ export class CogmoSocketProxy {
       recordExec: (execId) => connection.task.execIds.add(execId),
       // Admitted on this socket; counted across every socket of the task.
       creates: {
-        admit: () => connection.task.creates.admit(),
+        admit: (name) => connection.task.creates.admit(name),
         admitting: () => connection.task.creates.admitting(),
         admittedBeyond: (counted) =>
           this.#sockets.admittedBeyond(scope.taskId, "container", counted),
       },
       networkCreates: {
-        admit: () => connection.task.networkCreates.admit(),
+        admit: (name) => connection.task.networkCreates.admit(name),
         admitting: () => connection.task.networkCreates.admitting(),
         admittedBeyond: (counted) => this.#sockets.admittedBeyond(scope.taskId, "network", counted),
       },
       volumeCreates: {
-        admit: () => task.volumeCreates.admit(),
+        admit: (name) => task.volumeCreates.admit(name),
         admitting: () => task.volumeCreates.admitting(),
         admittedBeyond: (counted) => this.#sockets.admittedBeyond(scope.taskId, "volume", counted),
       },
+      volumesCreating: () => this.#sockets.admittedNames(scope.taskId, "volume"),
       volumeLock: this.#volumeLock,
       skillsDepsVolume: this.#skillsDepsVolume,
-      // Built on first read, by a volume plan, so other routes add no listener.
+      // Built on first read, by a plan that waits for a volume name's lock, so
+      // other routes add no listener.
       get requestSignal() {
         requestSignal ??= AbortSignal.any([task.signal, clientGone(req, res)]);
         return requestSignal;
@@ -493,12 +499,25 @@ export class CogmoSocketProxy {
           bounded.clear();
         }
       },
+      sendContainerCreate: (plan) =>
+        underCreateDeadline((deadline) =>
+          forwardCreate(
+            req,
+            res,
+            { socketPath: this.#hostDockerSocket, signal: task.creates.signal },
+            plan,
+            deadline,
+          ),
+        ),
       sendCreate: (plan) =>
-        forwardCreate(
-          req,
-          res,
-          { socketPath: this.#hostDockerSocket, signal: task.volumeCreates.signal },
-          plan,
+        underCreateDeadline((deadline) =>
+          forwardCreate(
+            req,
+            res,
+            { socketPath: this.#hostDockerSocket, signal: task.volumeCreates.signal },
+            plan,
+            deadline,
+          ),
         ),
       ...childWrites(this.#children, scope.taskId, connection.task.signal),
       ...networkWrites(this.#networks, scope, connection.task.signal),
