@@ -105,10 +105,11 @@ export interface VolumeContext extends OwnershipLookups, VolumeOwnershipLookups 
  * 201 gets. Its admission, and a named create's lock from its cap read,
  * last until its record, and an unnamed create's discard, settle, past a
  * cut-off that answered the client first, so a late row cannot land past
- * the cap or under a name another request holds. A create naming a row the task already has is
- * exempt from the cap and counts zero, since the daemon answers it with the
- * existing volume. Once the socket's teardown has begun, a create its
- * checks refuse is `unavailable`, as one they pass is.
+ * the cap or under a name another request holds. A create naming a row
+ * the task already has is exempt from the cap and counts zero, since the
+ * daemon answers it with the existing volume. Once the socket's teardown
+ * has begun, a create its checks refuse is `unavailable`, as one they pass
+ * is.
  */
 export async function planVolumeCreate(
   versionPrefix: string,
