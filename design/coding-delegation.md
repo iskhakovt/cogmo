@@ -984,7 +984,7 @@ During execute phase. **The sandbox container is the security boundary.** There 
 **External reach.** What can actually escape the sandbox today:
 - **`git push` / `gh` writes** — bounded by the PAT's GitHub scope. Mitigation: provision the bot account with write access only to repos in `coding_repos`.
 - **Outbound HTTP** — the container has network egress. Cost surface (API spend), not safety surface.
-- **`docker run` via the proxy** — child containers inherit the proxy policy (no privileged, no host-net, no host-path; `no-new-privileges` and capabilities from a fixed allowlist); same cap as the parent.
+- **`docker run` via the proxy** — child containers inherit the proxy policy (no privileged, no host-net, no host-path; `no-new-privileges`, and under `runc` capabilities from a fixed allowlist); same cap as the parent.
 
 No deny list, no auto-approve, no decision log, no Telegram inline keyboard, no `coding_tool_decisions` table. The user sees `tool_call` / `tool_result` events render in the task's progress stream — observability without runtime pause-points.
 
