@@ -159,9 +159,10 @@ describe("allocateWorktree output inside a task container (real Docker, runc)", 
     });
 
     try {
-      // The session's root has no capabilities, so only the tree's owner
-      // writes into it: the host test uid as the container sees it, itself
-      // under a rootful daemon and 0 under a rootless one.
+      // The session's root has no capabilities, so the tree's mode applies to
+      // it, and the git and write execs run as the tree's owner: the host test
+      // uid as the container sees it, itself under a rootful daemon and 0
+      // under a rootless one.
       const owner = await session.exec(["stat", "-c", "%u:%g", "/workspace"]);
       expect(owner.exitCode).toBe(0);
       const user = owner.stdout.trim();
