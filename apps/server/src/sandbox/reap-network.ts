@@ -9,7 +9,7 @@ import {
   type ReapSandboxObjectDeps,
   storeCall,
 } from "./reap-sandbox-object.js";
-import type { NetworkReapedReason, NetworkRow } from "./store/index.js";
+import type { NetworkRow, PassReapedReason } from "./store/index.js";
 
 const log = logger.child({ component: "sandbox" });
 
@@ -29,7 +29,7 @@ export type ReapNetworkOutcome =
  */
 export async function reapNetwork(
   deps: ReapSandboxObjectDeps,
-  args: { id: string; dockerId: string; reason: NetworkReapedReason },
+  args: { id: string; dockerId: string; reason: PassReapedReason },
 ): Promise<Result<ReapNetworkOutcome, ReapObjectError>> {
   const removed = await removeNetwork(deps.docker, args.dockerId);
   if (removed.isErr()) return err(removed.error);
@@ -42,7 +42,7 @@ export async function reapNetwork(
 
 async function transitionReaped(
   deps: ReapSandboxObjectDeps,
-  args: { id: string; dockerId: string; reason: NetworkReapedReason },
+  args: { id: string; dockerId: string; reason: PassReapedReason },
 ): Promise<Result<ReapNetworkOutcome, ReapObjectError>> {
   const transition = await storeCall(deps.runInTx, (tx) =>
     deps.store.transitionNetworkStatus(tx, { id: args.id, reason: args.reason }),
@@ -65,7 +65,7 @@ async function transitionReaped(
  */
 export async function reapDiscoveredNetwork(
   deps: ReapSandboxObjectDeps,
-  args: { dockerId: string; row: NetworkRow | undefined; reason: NetworkReapedReason },
+  args: { dockerId: string; row: NetworkRow | undefined; reason: PassReapedReason },
 ): Promise<Result<DiscoveredReapOutcome, ReapObjectError>> {
   if (args.row === undefined) return removeNetwork(deps.docker, args.dockerId);
   const reaped = await reapNetwork(deps, {

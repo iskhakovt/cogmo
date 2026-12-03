@@ -77,6 +77,8 @@ function fakeDocker(
     networks?: DockerSideNetwork[];
     /** The daemon's volumes, which `listVolumes` lists and `getVolume(name).inspect` reads; a name not here is a 404. */
     volumes?: DockerSideVolume[];
+    /** What a volume's inspect answers instead of its listing, as after an out-of-band replace; `gone` is a 404. */
+    reinspect?: Map<string, DockerSideVolume | "gone">;
     failNetworkRemove?: Map<string, number>;
     failVolumeRemove?: Map<string, number>;
     /** Runs before a network remove is recorded — another path finishing the row mid-pass. */
@@ -130,7 +132,13 @@ function fakeDocker(
     }),
     getVolume: (name: string) => ({
       inspect: vi.fn(async () => {
-        const found = (opts.volumes ?? []).find((v) => v.Name === name);
+        const replaced = opts.reinspect?.get(name);
+        const found =
+          replaced === undefined
+            ? (opts.volumes ?? []).find((v) => v.Name === name)
+            : replaced === "gone"
+              ? undefined
+              : replaced;
         if (found === undefined || volumeRemoveCalls.includes(name)) {
           throw Object.assign(new Error("no such volume"), { statusCode: 404 });
         }
@@ -179,8 +187,19 @@ function createdAgo(ms: number): number {
 const LONG_AGO = createdAgo(60 * 60_000);
 
 /** One tick with this file's store, instance and clock. */
-function reap(docker: DockerFacade, volumeNameLock: VolumeNameLock = new InMemoryVolumeNameLock()) {
+function reap(docker: DockerFacade, opts: { volumeNameLock?: VolumeNameLock } = {}) {
+  const volumeNameLock = opts.volumeNameLock ?? new InMemoryVolumeNameLock();
   return runReap({ docker, store, runInTx: tx, instanceId, volumeNameLock, now: NOW });
+}
+
+/** A daemon whose container listing fails and whose every other call succeeds empty. */
+function listingDownDocker(): DockerFacade {
+  const docker = mock<DockerFacade>();
+  docker.listContainers.mockRejectedValue(new Error("daemon down"));
+  docker.getContainer.mockReturnValue(mock<ReturnType<DockerFacade["getContainer"]>>());
+  docker.listNetworks.mockResolvedValue([]);
+  docker.listVolumes.mockResolvedValue({ Volumes: [] });
+  return docker;
 }
 
 async function insertContainer(opts: {
@@ -748,20 +767,7 @@ describe("runReap — networks + volumes", () => {
 describe("runReap — resilience", () => {
   it("survives a docker.listContainers failure (orphan pass logs and continues)", async () => {
     await insertContainer({ dockerId: "c-x", ttlMs: -1000, status: "running" });
-    const docker = {
-      listContainers: vi.fn(async () => {
-        throw new Error("daemon down");
-      }),
-      getContainer: () => ({
-        kill: vi.fn(),
-        remove: vi.fn(),
-      }),
-      listNetworks: vi.fn(async () => []),
-      listVolumes: vi.fn(async () => ({ Volumes: [] })),
-      getNetwork: () => ({ remove: vi.fn() }) as any,
-      getVolume: () => ({ remove: vi.fn() }) as any,
-    };
-    const result = await reap(docker as any);
+    const result = await reap(listingDownDocker());
     // TTL pass still ran (it doesn't depend on listContainers).
     expect(result.ttlReaped).toBe(1);
     // Orphan pass got 0 (listContainers threw, dockerContainers is empty).
@@ -790,17 +796,7 @@ describe("runReap — resilience", () => {
       ttlMs: 60_000,
       status: "starting",
     });
-    const docker = {
-      listContainers: vi.fn(async () => {
-        throw new Error("daemon down");
-      }),
-      getContainer: () => ({ kill: vi.fn(), remove: vi.fn() }),
-      listNetworks: vi.fn(async () => []),
-      listVolumes: vi.fn(async () => ({ Volumes: [] })),
-      getNetwork: () => ({ remove: vi.fn() }) as any,
-      getVolume: () => ({ remove: vi.fn() }) as any,
-    };
-    const result = await reap(docker as any);
+    const result = await reap(listingDownDocker());
     expect(result.staleMarked).toBe(0);
     expect((await tx((trx) => store.getContainer(trx, aliveA)))?.status).toBe("running");
     expect((await tx((trx) => store.getContainer(trx, aliveB)))?.status).toBe("starting");
@@ -1174,18 +1170,24 @@ describe("runReap — network and volume transitions", () => {
     });
   });
 
-  it("orphan pass: removes a rowless volume of the live instance only once its CreatedAt is past the grace window", async () => {
+  it("orphan pass: removes a rowless volume of the live instance only once its re-inspected CreatedAt is past the grace window", async () => {
+    // The listing is stale: `vol-fresh` was replaced under its name since, so
+    // only the re-inspect's CreatedAt is inside the window.
     const { docker, volumeRemoveCalls } = fakeDocker({
       volumes: [
-        { Name: "vol-fresh", CreatedAt: rfc3339Ago(119_000), Labels: labels() },
+        { Name: "vol-fresh", CreatedAt: rfc3339Ago(60 * 60_000), Labels: labels() },
         { Name: "vol-old", CreatedAt: rfc3339Ago(120_000), Labels: labels() },
       ],
+      reinspect: new Map([
+        ["vol-fresh", { Name: "vol-fresh", CreatedAt: rfc3339Ago(119_000), Labels: labels() }],
+      ]),
     });
 
     await reap(docker);
 
     expect(volumeRemoveCalls).toEqual(["vol-old"]);
   });
+
   it("TTL pass: a network the daemon refuses as in use stays created, uncounted, for the next tick", async () => {
     const id = await insertNetwork({ dockerId: "net-busy", ttlMs: -1000 });
     const { docker } = fakeDocker({ failNetworkRemove: new Map([["net-busy", 403]]) });
@@ -1215,15 +1217,11 @@ describe("runReap — network and volume transitions", () => {
       volumes: [{ Name: "vol-busy", CreatedAt: rfc3339Ago(60 * 60_000), Labels: labels() }],
     });
     const busy = mock<VolumeNameLock>();
-    busy.withNames.mockResolvedValue(err({ kind: "timed_out", name: "vol-busy" }));
+    busy.withName.mockResolvedValue(err({ kind: "timed_out", name: "vol-busy" }));
 
-    const result = await reap(docker, busy);
+    const result = await reap(docker, { volumeNameLock: busy });
 
-    expect(busy.withNames).toHaveBeenCalledWith(
-      ["vol-busy"],
-      { waitMs: 5_000 },
-      expect.any(Function),
-    );
+    expect(busy.withName).toHaveBeenCalledWith("vol-busy", { waitMs: 5_000 }, expect.any(Function));
     expect(result.volumesReaped).toBe(0);
     expect(volumeRemoveCalls).toEqual([]);
     expect((await tx((trx) => store.getVolume(trx, id)))?.status).toBe("created");
@@ -1324,5 +1322,112 @@ describe("runReap — network and volume transitions", () => {
     const [first, second] = await Promise.all([reap(docker), reap(docker)]);
 
     expect(first.networksReaped + second.networksReaped).toBe(1);
+  });
+
+  it("orphan pass: leaves a dead instance's listed volume that the re-inspect finds replaced by an unmanaged one", async () => {
+    const dead = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 93 }));
+    await tx((trx) => store.closeInstance(trx, dead.id));
+    const { docker, volumeRemoveCalls } = fakeDocker({
+      volumes: [
+        {
+          Name: "vol-replaced",
+          CreatedAt: rfc3339Ago(60 * 60_000),
+          Labels: { ...labels(), "cogmo.instance": dead.id },
+        },
+      ],
+      reinspect: new Map([
+        [
+          "vol-replaced",
+          { Name: "vol-replaced", CreatedAt: rfc3339Ago(60 * 60_000), Labels: null },
+        ],
+      ]),
+    });
+
+    await reap(docker);
+
+    expect(volumeRemoveCalls).toEqual([]);
+  });
+
+  it("orphan pass: a network row lookup the store fails is logged, and later networks are still reaped", async () => {
+    const dead = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 94 }));
+    await tx((trx) => store.closeInstance(trx, dead.id));
+    const deadLabels = { ...labels(), "cogmo.instance": dead.id };
+    const { docker, networkRemoveCalls } = fakeDocker({
+      networks: [
+        { Id: "net-lookup-fails", Created: rfc3339Ago(1_000), Labels: deadLabels },
+        { Id: "net-next", Created: rfc3339Ago(1_000), Labels: deadLabels },
+      ],
+    });
+    const lookup = vi.spyOn(store, "getNetworkByDockerId");
+    lookup.mockRejectedValueOnce(Object.assign(new Error("connection lost"), { code: "57P01" }));
+
+    try {
+      await reap(docker);
+    } finally {
+      lookup.mockRestore();
+    }
+
+    expect(networkRemoveCalls).toEqual(["net-next"]);
+  });
+
+  it("orphan pass: a reaped network row is not its row", async () => {
+    const id = await insertNetwork({ dockerId: "net-reaped-row", ttlMs: 60_000 });
+    await tx((trx) => store.transitionNetworkStatus(trx, { id, reason: "removed_by_task" }));
+    const { docker, networkRemoveCalls } = fakeDocker({
+      networks: [{ Id: "net-reaped-row", Created: rfc3339Ago(120_000), Labels: labels() }],
+    });
+
+    await reap(docker);
+
+    expect(networkRemoveCalls).toEqual(["net-reaped-row"]);
+  });
+
+  it("orphan pass: a failed network listing is logged, and the volumes are still reaped", async () => {
+    const dead = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 95 }));
+    await tx((trx) => store.closeInstance(trx, dead.id));
+    const deadLabels = { ...labels(), "cogmo.instance": dead.id };
+    const { docker, volumeRemoveCalls } = fakeDocker({
+      volumes: [{ Name: "vol-after", CreatedAt: rfc3339Ago(1_000), Labels: deadLabels }],
+    });
+    vi.mocked(docker.listNetworks).mockRejectedValue(new Error("daemon down"));
+
+    const result = await reap(docker);
+
+    expect(volumeRemoveCalls).toEqual(["vol-after"]);
+    expect(result.orphansReaped).toBe(1);
+  });
+
+  it("orphan pass: a failed volume listing is logged, and the networks are still reaped", async () => {
+    const dead = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 96 }));
+    await tx((trx) => store.closeInstance(trx, dead.id));
+    const deadLabels = { ...labels(), "cogmo.instance": dead.id };
+    const { docker, networkRemoveCalls } = fakeDocker({
+      networks: [{ Id: "net-before", Created: rfc3339Ago(1_000), Labels: deadLabels }],
+    });
+    vi.mocked(docker.listVolumes).mockRejectedValue(new Error("daemon down"));
+
+    const result = await reap(docker);
+
+    expect(networkRemoveCalls).toEqual(["net-before"]);
+    expect(result.orphansReaped).toBe(1);
+  });
+
+  it("TTL pass: a failed read of the instance's network rows is logged, and its volumes are still reaped", async () => {
+    const id = await insertVolume({ dockerId: "vol-expired", ttlMs: -1000 });
+    const { docker, volumeRemoveCalls } = fakeDocker({
+      volumes: [{ Name: "vol-expired", CreatedAt: rfc3339Ago(60 * 60_000), Labels: labels() }],
+    });
+    const read = vi.spyOn(store, "listNetworksForInstance");
+    read.mockRejectedValueOnce(Object.assign(new Error("connection lost"), { code: "57P01" }));
+
+    try {
+      const result = await reap(docker);
+      expect(result.volumesReaped).toBe(1);
+    } finally {
+      read.mockRestore();
+    }
+
+    expect(volumeRemoveCalls).toEqual(["vol-expired"]);
+    expect((await tx((trx) => store.getVolume(trx, id)))?.status).toBe("reaped");
   });
 });

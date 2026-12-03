@@ -1,16 +1,17 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
 import type { Transactor } from "../db/index.js";
 import type { DockerFacade, DockerVolume, VolumeInspect } from "./docker-facade.js";
 import { reapListedVolume, reapVolume } from "./reap-volume.js";
 import type { SandboxStore, VolumeRow } from "./store/index.js";
+import type { HeldName } from "./volume-name-lock.js";
 
 const FAKE_TX = { __mockTx: true } as never;
 const fakeRunInTx: Transactor = (cb) => cb(FAKE_TX);
 const TASK_ID = "019d0000-0000-7000-8000-000000000001";
 const INSTANCE_ID = "019d0000-0000-7000-8000-000000000002";
 const OTHER_TASK = "019d0000-0000-7000-8000-0000000000ff";
-const HELD: ReadonlySet<string> = new Set(["data"]);
+const HELD: HeldName = { name: "data" };
 
 function daemonError(statusCode: number): Error {
   return Object.assign(new Error(`daemon ${statusCode}`), { statusCode });
@@ -30,9 +31,9 @@ function row(status: VolumeRow["status"]): VolumeRow {
     labels: {},
     status,
     reapedReason: status === "reaped" ? "cascade" : null,
-    ttlExpiresAt: new Date(),
+    ttlExpiresAt: new Date("2026-04-27T12:00:00Z"),
     instanceId: INSTANCE_ID,
-    createdAt: new Date(),
+    createdAt: new Date("2026-04-27T11:00:00Z"),
   };
 }
 
@@ -40,7 +41,11 @@ function inspected(labels: Record<string, string> | null): VolumeInspect {
   return { Name: "data", Labels: labels, CreatedAt: "2026-04-27T11:00:00Z" };
 }
 
-const OWN_LABELS = { "cogmo.root_task": TASK_ID, "cogmo.instance": INSTANCE_ID };
+const OWN_LABELS = {
+  "cogmo.managed": "true",
+  "cogmo.root_task": TASK_ID,
+  "cogmo.instance": INSTANCE_ID,
+};
 
 /** A daemon whose volume `data` inspects as `inspect` resolves or rejects, and removes as `remove` does. */
 function setup(opts: {
@@ -200,12 +205,19 @@ describe("reapVolume", () => {
   it("throws when called without the name's lock", async () => {
     const { deps } = setup({ inspect: async () => inspected(OWN_LABELS) });
 
-    await expect(reapVolume(deps, { ...ARGS, held: new Set() })).rejects.toThrow("name lock");
+    await expect(reapVolume(deps, { ...ARGS, held: { name: "logs" } })).rejects.toThrow(
+      "logs's lock",
+    );
   });
 });
 
 describe("reapListedVolume", () => {
-  const LISTED = { name: "data", reason: "dead_instance", held: HELD } as const;
+  const LISTED = {
+    name: "data",
+    listedInstance: INSTANCE_ID,
+    reason: "dead_instance",
+    held: HELD,
+  } as const;
 
   it("removes a volume that still qualifies on its re-inspect and reaps its created row", async () => {
     const { deps, volume, store } = setup({ inspect: async () => inspected(OWN_LABELS) });
@@ -242,25 +254,77 @@ describe("reapListedVolume", () => {
     expect(store.transitionVolumeStatus).not.toHaveBeenCalled();
   });
 
-  it("leaves a volume that no longer qualifies, or is gone, with nothing removed", async () => {
-    const leftover = setup({ inspect: async () => inspected(OWN_LABELS) });
-    expect(
-      (
-        await reapListedVolume(leftover.deps, { ...LISTED, qualifies: () => false })
-      )._unsafeUnwrap(),
-    ).toEqual({ kind: "left" });
-    expect(leftover.volume.remove).not.toHaveBeenCalled();
+  it("leaves a volume that no longer qualifies, with nothing removed or written", async () => {
+    const { deps, volume, store } = setup({ inspect: async () => inspected(OWN_LABELS) });
 
-    const gone = setup({
+    const result = await reapListedVolume(deps, { ...LISTED, qualifies: () => false });
+
+    expect(result._unsafeUnwrap()).toEqual({ kind: "left" });
+    expect(volume.remove).not.toHaveBeenCalled();
+    expect(store.transitionVolumeStatus).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["no longer cogmo.managed", { ...OWN_LABELS, "cogmo.managed": "false" }],
+    ["unlabelled", null],
+    ["labelled with another instance", { ...OWN_LABELS, "cogmo.instance": OTHER_TASK }],
+  ])(
+    "leaves a volume replaced since the listing (%s) without judging it",
+    async (_label, labels) => {
+      const { deps, volume, store } = setup({ inspect: async () => inspected(labels) });
+      const qualifies = vi.fn(() => true);
+
+      const result = await reapListedVolume(deps, { ...LISTED, qualifies });
+
+      expect(result._unsafeUnwrap()).toEqual({ kind: "left" });
+      expect(qualifies).not.toHaveBeenCalled();
+      expect(volume.remove).not.toHaveBeenCalled();
+      expect(store.transitionVolumeStatus).not.toHaveBeenCalled();
+    },
+  );
+
+  it("returns gone with no write when the re-inspect 404s and no row holds the name", async () => {
+    const { deps, volume, store } = setup({
       inspect: async () => {
         throw daemonError(404);
       },
+      stored: undefined,
     });
-    expect(
-      (await reapListedVolume(gone.deps, { ...LISTED, qualifies: () => true }))._unsafeUnwrap(),
-    ).toEqual({ kind: "left" });
-    expect(gone.volume.remove).not.toHaveBeenCalled();
-    expect(gone.store.transitionVolumeStatus).not.toHaveBeenCalled();
+
+    const result = await reapListedVolume(deps, { ...LISTED, qualifies: () => true });
+
+    expect(result._unsafeUnwrap()).toEqual({ kind: "gone" });
+    expect(volume.remove).not.toHaveBeenCalled();
+    expect(store.transitionVolumeStatus).not.toHaveBeenCalled();
+  });
+
+  it("returns store_failed when the row lookup fails, inspecting nothing", async () => {
+    const { deps, volume, store } = setup({ inspect: async () => inspected(OWN_LABELS) });
+    store.getVolumeByDockerId.mockRejectedValue(storeError());
+
+    const result = await reapListedVolume(deps, { ...LISTED, qualifies: () => true });
+
+    expect(result._unsafeUnwrapErr()).toMatchObject({ kind: "store_failed" });
+    expect(volume.inspect).not.toHaveBeenCalled();
+    expect(volume.remove).not.toHaveBeenCalled();
+  });
+
+  it("returns daemon_failed when the re-inspect fails other than 404, leaving the row", async () => {
+    const { deps, volume, store } = setup({
+      inspect: async () => {
+        throw daemonError(500);
+      },
+    });
+
+    const result = await reapListedVolume(deps, { ...LISTED, qualifies: () => true });
+
+    expect(result._unsafeUnwrapErr()).toMatchObject({
+      kind: "daemon_failed",
+      op: "inspect",
+      statusCode: 500,
+    });
+    expect(volume.remove).not.toHaveBeenCalled();
+    expect(store.transitionVolumeStatus).not.toHaveBeenCalled();
   });
 
   it("returns in_use on a 409, leaving the row", async () => {
@@ -275,5 +339,46 @@ describe("reapListedVolume", () => {
 
     expect(result._unsafeUnwrap()).toEqual({ kind: "in_use" });
     expect(store.transitionVolumeStatus).not.toHaveBeenCalled();
+  });
+
+  it("transitions a created row under the pass's reason when the re-inspect 404s, removing nothing", async () => {
+    const { deps, volume, store } = setup({
+      inspect: async () => {
+        throw daemonError(404);
+      },
+    });
+
+    const result = await reapListedVolume(deps, { ...LISTED, qualifies: () => true });
+
+    expect(result._unsafeUnwrap()).toEqual({ kind: "gone" });
+    expect(volume.remove).not.toHaveBeenCalled();
+    expect(store.transitionVolumeStatus).toHaveBeenCalledWith(expect.anything(), {
+      id: "row-v",
+      reason: "dead_instance",
+    });
+  });
+
+  it("supersedes a row whose task or instance the re-inspected labels do not name, then judges the volume as rowless", async () => {
+    const { deps, volume, store } = setup({
+      inspect: async () => inspected({ ...OWN_LABELS, "cogmo.root_task": OTHER_TASK }),
+    });
+    const rows: Array<VolumeRow | undefined> = [];
+
+    const result = await reapListedVolume(deps, {
+      ...LISTED,
+      qualifies: (_v, r) => {
+        rows.push(r);
+        return true;
+      },
+    });
+
+    expect(result._unsafeUnwrap()).toEqual({ kind: "removed" });
+    expect(rows).toEqual([undefined]);
+    expect(volume.remove).toHaveBeenCalledTimes(1);
+    expect(store.transitionVolumeStatus).toHaveBeenCalledTimes(1);
+    expect(store.transitionVolumeStatus).toHaveBeenCalledWith(expect.anything(), {
+      id: "row-v",
+      reason: "superseded",
+    });
   });
 });

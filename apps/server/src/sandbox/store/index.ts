@@ -49,6 +49,12 @@ export type SandboxObjectReapedReason = (typeof sandboxObjectReapedReason.enumVa
 /** A network id is never reused, so no network is `superseded`. */
 export type NetworkReapedReason = Exclude<SandboxObjectReapedReason, "superseded">;
 
+/** Why a reaper pass or the cascade reaps a network or volume. */
+export type PassReapedReason = Extract<
+  SandboxObjectReapedReason,
+  "ttl_expired" | "cascade" | "dead_instance" | "crash_reconcile"
+>;
+
 /**
  * A `created → reaped` transition of a network or volume row
  * (design/sandbox.md → Network and volume state machine). `stale` means the
@@ -226,7 +232,7 @@ export interface SandboxStore {
   /** Load a network by Cogmo id. */
   getNetwork(tx: Transaction, id: string): Promise<NetworkRow | undefined>;
 
-  /** Load a network by Docker id (the daemon's network id). */
+  /** Load the `created` network row of a Docker network id. */
   getNetworkByDockerId(tx: Transaction, dockerId: string): Promise<NetworkRow | undefined>;
 
   /** List every network for an instance. Used by crash recovery. */
@@ -485,7 +491,11 @@ export class DrizzleSandboxStore implements SandboxStore {
   }
 
   async getNetworkByDockerId(tx: Transaction, dockerId: string): Promise<NetworkRow | undefined> {
-    const rows = await tx.select().from(networks).where(eq(networks.dockerId, dockerId)).limit(1);
+    const rows = await tx
+      .select()
+      .from(networks)
+      .where(and(eq(networks.dockerId, dockerId), eq(networks.status, "created")))
+      .limit(1);
     return rows[0];
   }
 

@@ -5,7 +5,7 @@ import { match } from "ts-pattern";
 import type { Transactor } from "../db/index.js";
 import { logger } from "../logger.js";
 import type { DockerFacade, ListedNetwork, ListedVolume } from "./docker-facade.js";
-import { LABEL_INSTANCE, LABEL_MANAGED } from "./labels.js";
+import { LABEL_INSTANCE, MANAGED_FILTER } from "./labels.js";
 import { markContainerExited } from "./mark-container-exited.js";
 import { reapContainer, reapDiscoveredContainer } from "./reap-container.js";
 import { reapDiscoveredNetwork, reapNetwork } from "./reap-network.js";
@@ -13,7 +13,9 @@ import {
   boundedDaemonCall,
   type DiscoveredReapOutcome,
   logReapError,
+  REAPER_LOCK_WAIT_MS,
   type ReapObjectError,
+  storeCall,
 } from "./reap-sandbox-object.js";
 import {
   type ListedVolumeOutcome,
@@ -26,7 +28,7 @@ import {
   isLiveContainer,
   type SandboxStore,
 } from "./store/index.js";
-import type { NameLockFailure, VolumeNameLock } from "./volume-name-lock.js";
+import type { NameLockTimedOut, VolumeNameLock } from "./volume-name-lock.js";
 
 const log = logger.child({ component: "sandbox.reaper" });
 
@@ -36,12 +38,6 @@ const log = logger.child({ component: "sandbox.reaper" });
  * its row insert, in the supervisor or the proxy, is one round trip.
  */
 const ROWLESS_GRACE_MS = 2 * 60_000;
-
-/** How long the TTL and orphan passes wait for a busy volume name before leaving it to their next tick. */
-const REAPER_LOCK_WAIT_MS = 5_000;
-
-/** The daemon listing filter for every object Cogmo manages. */
-const MANAGED_FILTER = { label: [`${LABEL_MANAGED}=true`] };
 
 /** What the orphan and stale passes read of a listed container. */
 type ListedContainer = Pick<Docker.ContainerInfo, "Id" | "Labels" | "Created">;
@@ -157,7 +153,7 @@ export async function runReap(deps: ReaperDeps): Promise<ReapResult> {
   try {
     dockerContainers = await deps.docker.listContainers({
       all: true,
-      filters: { label: [`${LABEL_MANAGED}=true`] },
+      filters: MANAGED_FILTER,
     });
     dockerListOk = true;
   } catch (err) {
@@ -253,9 +249,13 @@ function isOrphan(object: Discovered, liveInstanceIds: ReadonlySet<string>, now:
 
 /** This instance's expired `created` network rows, each reaped; counts the transitions made. */
 async function reapExpiredNetworks(deps: ReaperDeps, now: Date): Promise<number> {
-  const rows = await deps.runInTx((tx) => deps.store.listNetworksForInstance(tx, deps.instanceId));
+  const listed = await storeCall(deps.runInTx, (tx) =>
+    deps.store.listNetworksForInstance(tx, deps.instanceId),
+  );
+  if (listed.isErr())
+    return uncounted(listed.error, deps.instanceId, "reaper ttl pass: network rows unread");
   let reaped = 0;
-  for (const row of rows) {
+  for (const row of listed.value) {
     if (row.status !== "created" || row.ttlExpiresAt.getTime() >= now.getTime()) continue;
     const outcome = await reapNetwork(deps, {
       id: row.id,
@@ -287,12 +287,16 @@ async function reapExpiredNetworks(deps: ReaperDeps, now: Date): Promise<number>
  * transitions made.
  */
 async function reapExpiredVolumes(deps: ReaperDeps, now: Date): Promise<number> {
-  const rows = await deps.runInTx((tx) => deps.store.listVolumesForInstance(tx, deps.instanceId));
+  const listed = await storeCall(deps.runInTx, (tx) =>
+    deps.store.listVolumesForInstance(tx, deps.instanceId),
+  );
+  if (listed.isErr())
+    return uncounted(listed.error, deps.instanceId, "reaper ttl pass: volume rows unread");
   let reaped = 0;
-  for (const row of rows) {
+  for (const row of listed.value) {
     if (row.status !== "created" || row.ttlExpiresAt.getTime() >= now.getTime()) continue;
-    const locked = await deps.volumeNameLock.withNames(
-      [row.dockerId],
+    const locked = await deps.volumeNameLock.withName(
+      row.dockerId,
       { waitMs: REAPER_LOCK_WAIT_MS },
       (held) =>
         reapVolume(deps, { id: row.id, dockerId: row.dockerId, reason: "ttl_expired", held }),
@@ -303,7 +307,7 @@ async function reapExpiredVolumes(deps: ReaperDeps, now: Date): Promise<number> 
 }
 
 function countVolumeReap(
-  locked: Result<Result<ReapVolumeOutcome, ReapObjectError>, NameLockFailure>,
+  locked: Result<Result<ReapVolumeOutcome, ReapObjectError>, NameLockTimedOut>,
   name: string,
 ): number {
   if (locked.isErr()) return logBusy(locked.error, "reaper ttl pass");
@@ -350,7 +354,12 @@ async function reapOrphanNetwork(
   liveInstanceIds: ReadonlySet<string>,
   now: Date,
 ): Promise<number> {
-  const row = await deps.runInTx((tx) => deps.store.getNetworkByDockerId(tx, network.Id));
+  const read = await storeCall(deps.runInTx, (tx) =>
+    deps.store.getNetworkByDockerId(tx, network.Id),
+  );
+  if (read.isErr())
+    return uncounted(read.error, network.Id, "reaper orphan pass: network row unread");
+  const row = read.value;
   const orphan = isOrphan(
     {
       stamped: network.Labels?.[LABEL_INSTANCE],
@@ -403,12 +412,13 @@ async function reapOrphanVolume(
   liveInstanceIds: ReadonlySet<string>,
   now: Date,
 ): Promise<number> {
-  const locked = await deps.volumeNameLock.withNames(
-    [volume.Name],
+  const locked = await deps.volumeNameLock.withName(
+    volume.Name,
     { waitMs: REAPER_LOCK_WAIT_MS },
     (held) =>
       reapListedVolume(deps, {
         name: volume.Name,
+        listedInstance: volume.Labels?.[LABEL_INSTANCE],
         reason: "dead_instance",
         held,
         qualifies: (inspected, row) =>
@@ -427,7 +437,7 @@ async function reapOrphanVolume(
   return locked.value.match(
     (o: ListedVolumeOutcome) =>
       match(o)
-        .with({ kind: "left" }, () => 0)
+        .with({ kind: "left" }, { kind: "gone" }, () => 0)
         .with({ kind: "removed" }, { kind: "in_use" }, (d) =>
           countDiscovered(d, volume.Name, "volume"),
         )
@@ -458,7 +468,7 @@ function uncounted(e: ReapObjectError, id: string, msg: string): 0 {
 }
 
 /** A name busy for the whole wait is the next tick's. */
-function logBusy(failure: NameLockFailure, pass: string): 0 {
+function logBusy(failure: NameLockTimedOut, pass: string): 0 {
   log.info(
     { name: failure.name, reason: failure.kind },
     `${pass}: volume name busy, retrying next tick`,

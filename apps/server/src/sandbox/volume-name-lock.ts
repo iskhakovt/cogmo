@@ -1,132 +1,82 @@
 import { err, ok, type Result } from "neverthrow";
 
-/** Why a holder did not get a name. */
-export type NameLockFailure =
-  /** `waitMs` passed with the name still held. */
-  | { kind: "timed_out"; name: string }
-  /** The caller's signal aborted before the name was granted. */
-  | { kind: "aborted"; name: string };
+/** `waitMs` passed with the name still held. */
+export interface NameLockTimedOut {
+  kind: "timed_out";
+  name: string;
+}
 
-export interface NameLockOptions {
-  /** How long to wait for each name; `null` waits until it is granted or `signal` aborts. */
-  waitMs: number | null;
-  signal?: AbortSignal;
-  /**
-   * The names the caller already holds: a check nested inside a holder's work
-   * runs under the caller's lock and does not take those names again.
-   */
-  held?: ReadonlySet<string>;
+/** Proof that a call runs under a volume name's lock: only `withName` hands one out. */
+export interface HeldName {
+  readonly name: string;
 }
 
 /**
  * The volume name lock (design/sandbox.md → Network and volume state
  * machine → Volume name lock): a keyed FIFO mutex, one key per volume name,
  * that serialises every path that reads what a name holds and then writes
- * on it. One instance per process, shared by the proxy and the reaper.
+ * on it. One instance per process.
  */
 export interface VolumeNameLock {
   /**
-   * Run `fn` holding every distinct name in `names`, taken one at a time in
-   * name order, each waiting up to `opts.waitMs`; a name in `opts.held` is
-   * not taken again. Every name taken is released once `fn` settles, a throw
-   * included, which is rethrown; and, should a later name fail, the earlier
-   * ones at once. `fn` gets every name it runs under, the held ones included.
+   * Run `fn` holding `name`, waiting up to `waitMs` for it (`null`: until it
+   * is granted). Waiters are served in arrival order. The name is released
+   * once `fn` settles, a throw included, which is rethrown.
    */
-  withNames<T>(
-    names: readonly string[],
-    opts: NameLockOptions,
-    fn: (held: ReadonlySet<string>) => Promise<T>,
-  ): Promise<Result<T, NameLockFailure>>;
-
-  /** How many names are held or waited for; an idle name has no entry. */
-  readonly size: number;
-}
-
-/** A waiter for a held name; `grant` hands it the name. */
-interface Waiter {
-  grant(): void;
+  withName<T>(
+    name: string,
+    opts: { waitMs: number | null },
+    fn: (held: HeldName) => Promise<T>,
+  ): Promise<Result<T, NameLockTimedOut>>;
 }
 
 export class InMemoryVolumeNameLock implements VolumeNameLock {
   /** A name's entry exists exactly while it is held; its waiters queue in arrival order. */
-  #entries = new Map<string, Waiter[]>();
+  #entries = new Map<string, Array<() => void>>();
 
-  get size(): number {
-    return this.#entries.size;
-  }
-
-  async withNames<T>(
-    names: readonly string[],
-    opts: NameLockOptions,
-    fn: (held: ReadonlySet<string>) => Promise<T>,
-  ): Promise<Result<T, NameLockFailure>> {
-    const inherited = opts.held ?? new Set<string>();
-    const toTake = [...new Set(names)].filter((name) => !inherited.has(name)).sort();
-    const releases: Array<() => void> = [];
-    const releaseAll = (): void => {
-      for (const release of [...releases].reverse()) release();
-    };
-    for (const name of toTake) {
-      const taken = await this.#acquire(name, opts);
-      if (taken.isErr()) {
-        releaseAll();
-        return err(taken.error);
-      }
-      releases.push(taken.value);
-    }
+  async withName<T>(
+    name: string,
+    opts: { waitMs: number | null },
+    fn: (held: HeldName) => Promise<T>,
+  ): Promise<Result<T, NameLockTimedOut>> {
+    const granted = await this.#acquire(name, opts.waitMs);
+    if (!granted) return err({ kind: "timed_out", name });
     try {
-      return ok(await fn(new Set([...inherited, ...toTake])));
+      return ok(await fn({ name }));
     } finally {
-      releaseAll();
+      this.#release(name);
     }
   }
 
-  #acquire(name: string, opts: NameLockOptions): Promise<Result<() => void, NameLockFailure>> {
+  /** Resolves `true` once `name` is this caller's, or `false` when `waitMs` passes first. */
+  #acquire(name: string, waitMs: number | null): Promise<boolean> {
     const waiters = this.#entries.get(name);
     if (waiters === undefined) {
       this.#entries.set(name, []);
-      return Promise.resolve(ok(this.#releaser(name)));
+      return Promise.resolve(true);
     }
-    const { signal, waitMs } = opts;
-    if (signal?.aborted) return Promise.resolve(err({ kind: "aborted", name }));
     return new Promise((resolve) => {
       let timer: NodeJS.Timeout | undefined;
-      const leave = (failure: NameLockFailure): void => {
-        const at = waiters.indexOf(waiter);
-        if (at >= 0) waiters.splice(at, 1);
-        settle();
-        resolve(err(failure));
-      };
-      const onAbort = (): void => leave({ kind: "aborted", name });
-      const settle = (): void => {
+      const grant = (): void => {
         if (timer !== undefined) clearTimeout(timer);
-        signal?.removeEventListener("abort", onAbort);
+        resolve(true);
       };
-      const waiter: Waiter = {
-        grant: () => {
-          settle();
-          resolve(ok(this.#releaser(name)));
-        },
-      };
-      waiters.push(waiter);
-      if (waitMs !== null) timer = setTimeout(() => leave({ kind: "timed_out", name }), waitMs);
-      signal?.addEventListener("abort", onAbort, { once: true });
+      waiters.push(grant);
+      if (waitMs !== null) {
+        timer = setTimeout(() => {
+          waiters.splice(waiters.indexOf(grant), 1);
+          resolve(false);
+        }, waitMs);
+      }
     });
   }
 
-  /** Hands the name to its first waiter, or drops its entry; a second call does nothing. */
-  #releaser(name: string): () => void {
-    let released = false;
-    return () => {
-      if (released) return;
-      released = true;
-      const waiters = this.#entries.get(name);
-      if (waiters === undefined) {
-        throw new Error(`volume name lock: ${name} released with no entry`);
-      }
-      const next = waiters.shift();
-      if (next === undefined) this.#entries.delete(name);
-      else next.grant();
-    };
+  /** Hands the name to its first waiter, or drops its entry when none waits. */
+  #release(name: string): void {
+    const waiters = this.#entries.get(name);
+    if (waiters === undefined) throw new Error(`volume name lock: ${name} released with no entry`);
+    const next = waiters.shift();
+    if (next === undefined) this.#entries.delete(name);
+    else next();
   }
 }

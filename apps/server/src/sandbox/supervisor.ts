@@ -26,7 +26,7 @@ import type {
 } from "./index.js";
 import { DEPS_CACHE_VOLUME_TARGET, LocalDockerSessionStateSchema } from "./index.js";
 import { killAndRemoveContainer } from "./kill-and-remove-container.js";
-import { LABEL_INSTANCE, LABEL_MANAGED, LABEL_ROOT_TASK } from "./labels.js";
+import { LABEL_INSTANCE, LABEL_MANAGED, LABEL_ROOT_TASK, MANAGED_FILTER } from "./labels.js";
 import { markContainerRunning } from "./mark-container-running.js";
 import type { CogmoSocketProxy } from "./proxy/index.js";
 import {
@@ -39,6 +39,8 @@ import {
   boundedDaemonCall,
   type DiscoveredReapOutcome,
   logReapError,
+  REAPER_LOCK_WAIT_MS,
+  storeCall,
 } from "./reap-sandbox-object.js";
 import { reapListedVolume, reapVolume } from "./reap-volume.js";
 import { assertRuntimeAvailable, dockerRuntimeName, type SandboxRuntime } from "./runtime.js";
@@ -184,7 +186,7 @@ export class LocalDockerSandboxClient implements SandboxClient<LocalDockerSessio
     if (reapTargets.size === 0) return { orphansReaped: 0 };
     const containers = await this.#docker.listContainers({
       all: true,
-      filters: { label: [`${LABEL_MANAGED}=true`] },
+      filters: MANAGED_FILTER,
     });
     let reaped = 0;
     for (const c of containers) {
@@ -609,8 +611,11 @@ export class LocalDockerSandboxClient implements SandboxClient<LocalDockerSessio
    */
   async #cascadeNetworksAndVolumes(taskId: string): Promise<void> {
     const deps = this.#reapDeps();
-    const networks = await this.#runInTx((tx) => this.#store.listNetworksForTask(tx, taskId));
-    for (const row of networks) {
+    const networks = await storeCall(this.#runInTx, (tx) =>
+      this.#store.listNetworksForTask(tx, taskId),
+    );
+    if (networks.isErr()) logReapError(networks.error, taskId, "cascade: network rows unread");
+    for (const row of networks.unwrapOr([])) {
       if (row.status !== "created") continue;
       const outcome = await reapNetwork(deps, {
         id: row.id,
@@ -628,15 +633,16 @@ export class LocalDockerSandboxClient implements SandboxClient<LocalDockerSessio
         (e) => logReapError(e, row.dockerId, "cascade: network reap failed"),
       );
     }
-    const volumes = await this.#runInTx((tx) => this.#store.listVolumesForTask(tx, taskId));
-    for (const row of volumes) {
+    const volumes = await storeCall(this.#runInTx, (tx) =>
+      this.#store.listVolumesForTask(tx, taskId),
+    );
+    if (volumes.isErr()) logReapError(volumes.error, taskId, "cascade: volume rows unread");
+    for (const row of volumes.unwrapOr([])) {
       if (row.status !== "created") continue;
-      const locked = await this.#volumeNameLock.withNames(
-        [row.dockerId],
-        { waitMs: null },
-        (held) => reapVolume(deps, { id: row.id, dockerId: row.dockerId, reason: "cascade", held }),
+      const locked = await this.#volumeNameLock.withName(row.dockerId, { waitMs: null }, (held) =>
+        reapVolume(deps, { id: row.id, dockerId: row.dockerId, reason: "cascade", held }),
       );
-      // With no wait bound and no signal the lock is always granted.
+      // With no wait bound the lock is always granted.
       if (locked.isErr()) throw new Error(`cascade: volume name lock refused ${row.dockerId}`);
       locked.value.match(
         (o) =>
@@ -654,7 +660,7 @@ export class LocalDockerSandboxClient implements SandboxClient<LocalDockerSessio
   /** Reconcile's networks: each labelled with a target instance is removed and its row reaped. */
   async #reconcileNetworks(reapTargets: ReadonlySet<string>): Promise<number> {
     const listed = await boundedDaemonCall((abortSignal) =>
-      this.#docker.listNetworks({ filters: { label: [`${LABEL_MANAGED}=true`] }, abortSignal }),
+      this.#docker.listNetworks({ filters: MANAGED_FILTER, abortSignal }),
     );
     if (listed.isErr()) {
       log.warn({ err: listed.error.error }, "reconcile: docker.listNetworks failed");
@@ -664,10 +670,16 @@ export class LocalDockerSandboxClient implements SandboxClient<LocalDockerSessio
     for (const network of listed.value) {
       const stamped = network.Labels?.[LABEL_INSTANCE];
       if (stamped === undefined || !reapTargets.has(stamped)) continue;
-      const row = await this.#runInTx((tx) => this.#store.getNetworkByDockerId(tx, network.Id));
+      const read = await storeCall(this.#runInTx, (tx) =>
+        this.#store.getNetworkByDockerId(tx, network.Id),
+      );
+      if (read.isErr()) {
+        logReapError(read.error, network.Id, "reconcile: network row unread");
+        continue;
+      }
       const outcome = await reapDiscoveredNetwork(this.#reapDeps(), {
         dockerId: network.Id,
-        row,
+        row: read.value,
         reason: "crash_reconcile",
       });
       removed += outcome.match(
@@ -689,7 +701,7 @@ export class LocalDockerSandboxClient implements SandboxClient<LocalDockerSessio
    */
   async #reconcileVolumes(reapTargets: ReadonlySet<string>): Promise<number> {
     const listed = await boundedDaemonCall((abortSignal) =>
-      this.#docker.listVolumes({ filters: { label: [`${LABEL_MANAGED}=true`] }, abortSignal }),
+      this.#docker.listVolumes({ filters: MANAGED_FILTER, abortSignal }),
     );
     if (listed.isErr()) {
       log.warn({ err: listed.error.error }, "reconcile: docker.listVolumes failed");
@@ -702,12 +714,13 @@ export class LocalDockerSandboxClient implements SandboxClient<LocalDockerSessio
     let removed = 0;
     for (const volume of listed.value.Volumes) {
       if (!targeted(volume.Labels)) continue;
-      const locked = await this.#volumeNameLock.withNames(
-        [volume.Name],
-        { waitMs: RECONCILE_LOCK_WAIT_MS },
+      const locked = await this.#volumeNameLock.withName(
+        volume.Name,
+        { waitMs: REAPER_LOCK_WAIT_MS },
         (held) =>
           reapListedVolume(this.#reapDeps(), {
             name: volume.Name,
+            listedInstance: volume.Labels?.[LABEL_INSTANCE],
             reason: "crash_reconcile",
             held,
             qualifies: (inspected) => targeted(inspected.Labels),
@@ -723,7 +736,7 @@ export class LocalDockerSandboxClient implements SandboxClient<LocalDockerSessio
       removed += locked.value.match(
         (o) =>
           match(o)
-            .with({ kind: "left" }, () => 0)
+            .with({ kind: "left" }, { kind: "gone" }, () => 0)
             .with({ kind: "removed" }, { kind: "in_use" }, (d) => countReconciled(d, volume.Name))
             .exhaustive(),
         (e) => {
@@ -997,9 +1010,6 @@ function sinkWritable(sink: ExecSink, stream: ExecStreamName): Writable {
     },
   });
 }
-
-/** How long reconcile waits for a busy volume name before leaving it to the orphan pass. */
-const RECONCILE_LOCK_WAIT_MS = 5_000;
 
 /** Reconcile counts each daemon object it removed. */
 function countReconciled(outcome: DiscoveredReapOutcome, id: string): number {

@@ -2,7 +2,7 @@ import { err, ok, type Result } from "neverthrow";
 import { match } from "ts-pattern";
 import { logger } from "../logger.js";
 import type { DockerFacade, VolumeInspect } from "./docker-facade.js";
-import { LABEL_INSTANCE, LABEL_ROOT_TASK } from "./labels.js";
+import { LABEL_INSTANCE, LABEL_MANAGED, LABEL_ROOT_TASK } from "./labels.js";
 import {
   boundedDaemonCall,
   type DiscoveredReapOutcome,
@@ -11,16 +11,14 @@ import {
   storeCall,
 } from "./reap-sandbox-object.js";
 import type {
-  NetworkReapedReason,
+  PassReapedReason,
   SandboxObjectReapedReason,
   SandboxObjectTransitionResult,
   VolumeRow,
 } from "./store/index.js";
+import type { HeldName } from "./volume-name-lock.js";
 
 const log = logger.child({ component: "sandbox" });
-
-/** Why a pass reaps a volume: every reason a pass writes; `superseded` is decided here. */
-type VolumeReapReason = NetworkReapedReason;
 
 export type ReapVolumeOutcome =
   | { kind: "reaped" }
@@ -34,12 +32,14 @@ export type ReapVolumeOutcome =
 /** What a listed volume came to under its lock. */
 export type ListedVolumeOutcome =
   | DiscoveredReapOutcome
-  /** The volume no longer qualifies on its re-inspect, or is gone; nothing was removed. */
+  /** The re-inspect 404'd: nothing was removed, and the name's `created` row, if any, transitioned. */
+  | { kind: "gone" }
+  /** The re-inspected volume no longer qualifies; nothing was removed. */
   | { kind: "left" };
 
 /**
- * Reap a volume row (design/sandbox.md → Network and volume state machine).
- * The caller holds the name's lock (`held`). Under it, the row is re-read
+ * Reap a volume row (design/sandbox.md → Network and volume state machine)
+ * under its name's lock (`held`). Under it, the row is re-read
  * and the reap goes on only while it is `created`; the volume is then
  * inspected. A 404 transitions the row with nothing removed by name. Labels
  * that match the row (`cogmo.root_task`, `cogmo.instance`) have the volume
@@ -49,7 +49,7 @@ export type ListedVolumeOutcome =
  */
 export async function reapVolume(
   deps: ReapSandboxObjectDeps,
-  args: { id: string; dockerId: string; reason: VolumeReapReason; held: ReadonlySet<string> },
+  args: { id: string; dockerId: string; reason: PassReapedReason; held: HeldName },
 ): Promise<Result<ReapVolumeOutcome, ReapObjectError>> {
   assertHeld(args.held, args.dockerId);
   const read = await storeCall(deps.runInTx, (tx) => deps.store.getVolume(tx, args.id));
@@ -67,7 +67,7 @@ export async function reapVolume(
 async function reapCreatedVolume(
   deps: ReapSandboxObjectDeps,
   row: VolumeRow,
-  reason: VolumeReapReason,
+  reason: PassReapedReason,
 ): Promise<Result<ReapVolumeOutcome, ReapObjectError>> {
   const inspected = await inspectVolume(deps.docker, row.dockerId);
   if (inspected.isErr()) return err(inspected.error);
@@ -96,32 +96,46 @@ async function reapCreatedVolume(
 }
 
 /**
- * The orphan pass's and reconcile's reap of a volume they listed. The caller
- * holds the name's lock (`held`), taken after its listing; under it, the
- * name's `created` row is looked up and the volume re-inspected, and
- * `qualifies` judges the re-inspected volume (its labels, its `CreatedAt`)
- * and the row. A volume that still qualifies is removed, a 404 counting as
- * removed, and its row, if it has one, moves to `reaped` under `reason`.
+ * The orphan pass's and reconcile's reap of a volume they listed, under its
+ * name's lock (`held`), taken after the listing. Under it, the name's
+ * `created` row is looked up and the volume re-inspected:
+ *
+ * - a 404 transitions that row under `reason`, removing nothing;
+ * - a volume no longer `cogmo.managed`, or no longer labelled with the
+ *   listing's `listedInstance`, was replaced since the listing and is left;
+ * - a row whose task or instance the labels do not name is `superseded`,
+ *   and the volume is judged as rowless;
+ * - `qualifies` then judges the re-inspected volume (its labels, its
+ *   `CreatedAt`) and its row. One that qualifies is removed, a 404 counting
+ *   as removed, and its row moves to `reaped` under `reason`.
  */
 export async function reapListedVolume(
   deps: ReapSandboxObjectDeps,
   args: {
     name: string;
-    reason: VolumeReapReason;
-    held: ReadonlySet<string>;
+    listedInstance: string | undefined;
+    reason: PassReapedReason;
+    held: HeldName;
     qualifies: (volume: VolumeInspect, row: VolumeRow | undefined) => boolean;
   },
 ): Promise<Result<ListedVolumeOutcome, ReapObjectError>> {
   assertHeld(args.held, args.name);
   const read = await storeCall(deps.runInTx, (tx) => deps.store.getVolumeByDockerId(tx, args.name));
   if (read.isErr()) return err(read.error);
-  const row = read.value;
+  const stored = read.value;
   const inspected = await inspectVolume(deps.docker, args.name);
   if (inspected.isErr()) return err(inspected.error);
   return match(inspected.value)
     .returnType<Promise<Result<ListedVolumeOutcome, ReapObjectError>>>()
-    .with({ kind: "gone" }, async () => ok({ kind: "left" }))
+    .with({ kind: "gone" }, async () => {
+      if (stored === undefined) return ok({ kind: "gone" });
+      return (await transition(deps, stored, args.reason)).map(() => ({ kind: "gone" }));
+    })
     .with({ kind: "present" }, async ({ volume }) => {
+      if (!stillListed(volume, args.listedInstance)) return ok({ kind: "left" });
+      const current = await currentRow(deps, stored, volume);
+      if (current.isErr()) return err(current.error);
+      const row = current.value;
       if (!args.qualifies(volume, row)) return ok({ kind: "left" });
       const removed = await removeVolume(deps.docker, args.name);
       if (removed.isErr()) return err(removed.error);
@@ -137,6 +151,26 @@ export async function reapListedVolume(
         .exhaustive();
     })
     .exhaustive();
+}
+
+/** Whether the re-inspected volume is still the managed object the listing named. */
+function stillListed(volume: VolumeInspect, listedInstance: string | undefined): boolean {
+  return (
+    volume.Labels?.[LABEL_MANAGED] === "true" && volume.Labels[LABEL_INSTANCE] === listedInstance
+  );
+}
+
+/**
+ * The name's row, if it is still the volume's: a `created` row whose task or
+ * instance the volume's labels do not name is `superseded`, leaving none.
+ */
+async function currentRow(
+  deps: ReapSandboxObjectDeps,
+  stored: VolumeRow | undefined,
+  volume: VolumeInspect,
+): Promise<Result<VolumeRow | undefined, ReapObjectError>> {
+  if (stored === undefined || labelsMatch(stored, volume)) return ok(stored);
+  return (await transition(deps, stored, "superseded")).map(() => undefined);
 }
 
 /** Move the row `created → reaped`; `stale` when another path made the transition first. */
@@ -215,6 +249,6 @@ async function removeVolume(
   );
 }
 
-function assertHeld(held: ReadonlySet<string>, name: string): void {
-  if (!held.has(name)) throw new Error(`volume ${name} reaped without its name lock`);
+function assertHeld(held: HeldName, name: string): void {
+  if (held.name !== name) throw new Error(`volume ${name} reaped under ${held.name}'s lock`);
 }

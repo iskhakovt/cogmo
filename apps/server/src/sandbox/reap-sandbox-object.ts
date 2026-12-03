@@ -8,6 +8,12 @@ import { isStoreFailure } from "./store-failure.js";
 
 const log = logger.child({ component: "sandbox" });
 
+/**
+ * How long a reaper pass (TTL, orphan, reconcile) waits for a busy volume
+ * name before leaving it to a later pass. The cascade waits without a bound.
+ */
+export const REAPER_LOCK_WAIT_MS = 5_000;
+
 /** How long each reaper call to the daemon on a network or volume may take. */
 const REAPER_DAEMON_CALL_MS = 30_000;
 

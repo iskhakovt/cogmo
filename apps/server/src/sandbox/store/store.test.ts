@@ -72,6 +72,15 @@ async function insertTaskContainer(opts: {
   return row.id;
 }
 
+/** The constraint `statement` violated, asserting it was rejected with SQLSTATE `code`. */
+async function violatedConstraint(statement: Promise<unknown>, code: string): Promise<string> {
+  const error = await statement.then(
+    () => null,
+    (e: unknown) => e,
+  );
+  return constraintNameOf(expectDefined(findPgErrorByCode(error, [code]), `pg error ${code}`));
+}
+
 describe("DrizzleSandboxStore", () => {
   describe("instances", () => {
     it("closeInstance keeps a stopped_at another path already set", async () => {
@@ -618,14 +627,17 @@ describe("DrizzleSandboxStore", () => {
           instanceId,
         }),
       );
-      await expect(
-        db.execute(
-          sql`UPDATE networks SET status = ${status}, reaped_reason = ${reason} WHERE id = ${row.id}`,
+      expect(
+        await violatedConstraint(
+          db.execute(
+            sql`UPDATE networks SET status = ${status}, reaped_reason = ${reason} WHERE id = ${row.id}`,
+          ),
+          "23514",
         ),
-      ).rejects.toThrow();
+      ).toBe("chk_networks_reaped_reason");
     });
 
-    it("getNetworkByDockerId returns the row", async () => {
+    it("getNetworkByDockerId returns the created row, and no reaped one", async () => {
       const instanceId = await seedInstance();
       await tx((trx) =>
         store.insertNetwork(trx, {
@@ -640,6 +652,11 @@ describe("DrizzleSandboxStore", () => {
       );
       const row = await tx((trx) => store.getNetworkByDockerId(trx, "lookup-net"));
       expect(row?.dockerId).toBe("lookup-net");
+
+      await tx((trx) =>
+        store.transitionNetworkStatus(trx, { id: expectDefined(row, "row").id, reason: "gone" }),
+      );
+      expect(await tx((trx) => store.getNetworkByDockerId(trx, "lookup-net"))).toBeUndefined();
     });
 
     it("listNetworksForTask returns rows depth DESC", async () => {
@@ -740,9 +757,12 @@ describe("DrizzleSandboxStore", () => {
     it("the partial index rejects a second created row of one volume name", async () => {
       const instanceId = await seedInstance();
       await tx((trx) => store.insertVolume(trx, volumeInsert(instanceId, "dup-vol")));
-      await expect(
-        tx((trx) => store.insertVolume(trx, volumeInsert(instanceId, "dup-vol"))),
-      ).rejects.toThrow();
+      expect(
+        await violatedConstraint(
+          tx((trx) => store.insertVolume(trx, volumeInsert(instanceId, "dup-vol"))),
+          "23505",
+        ),
+      ).toBe("uq_volumes_docker_id_created");
     });
 
     it("a reaped volume name can be created again, and only the live row is its row", async () => {
@@ -771,11 +791,14 @@ describe("DrizzleSandboxStore", () => {
     ] as const)("the CHECK rejects %s", async (_label, status, reason) => {
       const instanceId = await seedInstance();
       const row = await tx((trx) => store.insertVolume(trx, volumeInsert(instanceId, "vol-check")));
-      await expect(
-        db.execute(
-          sql`UPDATE volumes SET status = ${status}, reaped_reason = ${reason} WHERE id = ${row.id}`,
+      expect(
+        await violatedConstraint(
+          db.execute(
+            sql`UPDATE volumes SET status = ${status}, reaped_reason = ${reason} WHERE id = ${row.id}`,
+          ),
+          "23514",
         ),
-      ).rejects.toThrow();
+      ).toBe("chk_volumes_reaped_reason");
     });
 
     it("transitionVolumeStatus moves created → reaped with its reason, and a second writer is stale", async () => {

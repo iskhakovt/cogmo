@@ -2498,9 +2498,14 @@ describe("LocalDockerSandboxClient — networks and volumes", () => {
 
   /**
    * A daemon holding `volumes`, whose network and volume calls, and container
-   * removals, are logged in `order` in the sequence they reach it.
+   * removals, are logged in `order` in the sequence they reach it. A removal
+   * named in `failRemove` (`network:<id>` or `volume:<name>`) is refused
+   * with its status code instead.
    */
-  function objectDaemon(volumes: Array<{ Name: string; Labels: Record<string, string> }>) {
+  function objectDaemon(
+    volumes: Array<{ Name: string; Labels: Record<string, string> }>,
+    failRemove: ReadonlyMap<string, number> = new Map(),
+  ) {
     const { docker, container } = mockDockerFacade();
     const order: string[] = [];
     container.kill.mockResolvedValue(undefined);
@@ -2510,6 +2515,7 @@ describe("LocalDockerSandboxClient — networks and volumes", () => {
     docker.getNetwork.mockImplementation((id: string) => {
       const network = mock<ReturnType<DockerFacade["getNetwork"]>>();
       network.remove.mockImplementation(async () => {
+        refuse(`network:${id}`);
         order.push(`network:${id}`);
       });
       return network;
@@ -2522,10 +2528,17 @@ describe("LocalDockerSandboxClient — networks and volumes", () => {
         return { ...found, CreatedAt: new Date(0).toISOString() };
       });
       volume.remove.mockImplementation(async () => {
+        refuse(`volume:${name}`);
         order.push(`volume:${name}`);
       });
       return volume;
     });
+    const refuse = (key: string): void => {
+      const statusCode = failRemove.get(key);
+      if (statusCode !== undefined) {
+        throw Object.assign(new Error(`refused ${statusCode}`), { statusCode });
+      }
+    };
     return { docker, order };
   }
 
@@ -2638,7 +2651,7 @@ describe("LocalDockerSandboxClient — networks and volumes", () => {
     const vol = await tx((trx) => store.insertVolume(trx, objectRow("vol-held", inst.id)));
     const volumeNameLock = new InMemoryVolumeNameLock();
     const holding = Promise.withResolvers<void>();
-    const held = volumeNameLock.withNames(["vol-held"], { waitMs: 0 }, async () => {
+    const held = volumeNameLock.withName("vol-held", { waitMs: 0 }, async () => {
       // The holder, a proxy `DELETE`, reaps the row before it releases.
       await holding.promise;
       await tx((trx) =>
@@ -2675,7 +2688,7 @@ describe("LocalDockerSandboxClient — networks and volumes", () => {
       Volumes: [{ Name: "vol-busy", Labels: objectLabels(stale.id) }],
     });
     const busy = mock<VolumeNameLock>();
-    busy.withNames.mockResolvedValue(err({ kind: "timed_out", name: "vol-busy" }));
+    busy.withName.mockResolvedValue(err({ kind: "timed_out", name: "vol-busy" }));
     const sandbox = await LocalDockerSandboxClient.create({
       docker,
       store,
@@ -2687,13 +2700,138 @@ describe("LocalDockerSandboxClient — networks and volumes", () => {
 
     const result = await sandbox.reconcileCrashedInstances(current.id);
 
-    expect(busy.withNames).toHaveBeenCalledWith(
-      ["vol-busy"],
-      { waitMs: 5_000 },
-      expect.any(Function),
-    );
+    expect(busy.withName).toHaveBeenCalledWith("vol-busy", { waitMs: 5_000 }, expect.any(Function));
     expect(order).toEqual([]);
     expect(result.orphansReaped).toBe(0);
     expect((await tx((trx) => store.getInstance(trx, stale.id)))?.stoppedAt).toBeInstanceOf(Date);
   });
+
+  it("reconcile leaves a listed volume whose re-inspect is no longer managed", async () => {
+    const stale = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 1 }));
+    const current = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 2 }));
+    // The re-inspect finds the name holding a volume without `cogmo.managed`.
+    const { docker, order } = objectDaemon([
+      { Name: "vol-replaced", Labels: { [LABEL_INSTANCE]: stale.id } },
+    ]);
+    docker.listVolumes.mockResolvedValue({
+      Volumes: [{ Name: "vol-replaced", Labels: objectLabels(stale.id) }],
+    });
+    const sandbox = await LocalDockerSandboxClient.create({
+      docker,
+      store,
+      runInTx: tx,
+      runtime: "runc",
+      instanceId: current.id,
+      volumeNameLock: new InMemoryVolumeNameLock(),
+    });
+
+    await sandbox.reconcileCrashedInstances(current.id);
+
+    expect(order).toEqual([]);
+  });
+
+  it("reconcile logs a network row lookup the store fails, reaps the next network and still closes its instances", async () => {
+    const stale = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 1 }));
+    const current = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 2 }));
+    const { docker, order } = objectDaemon([]);
+    docker.listNetworks.mockResolvedValue([
+      { Id: "net-lookup-fails", Created: new Date().toISOString(), Labels: objectLabels(stale.id) },
+      { Id: "net-next", Created: new Date().toISOString(), Labels: objectLabels(stale.id) },
+    ]);
+    const lookup = vi.spyOn(store, "getNetworkByDockerId");
+    lookup.mockRejectedValueOnce(Object.assign(new Error("connection lost"), { code: "57P01" }));
+    const sandbox = await LocalDockerSandboxClient.create({
+      docker,
+      store,
+      runInTx: tx,
+      runtime: "runc",
+      instanceId: current.id,
+      volumeNameLock: new InMemoryVolumeNameLock(),
+    });
+
+    try {
+      await sandbox.reconcileCrashedInstances(current.id);
+    } finally {
+      lookup.mockRestore();
+    }
+
+    expect(order).toEqual(["network:net-next"]);
+    expect((await tx((trx) => store.getInstance(trx, stale.id)))?.stoppedAt).toBeInstanceOf(Date);
+  });
+
+  it.each([
+    ["a network in use", "network:net-task", 403],
+    ["a network remove failing", "network:net-task", 500],
+    ["a volume in use", "volume:vol-task", 409],
+    ["a volume remove failing", "volume:vol-task", 500],
+  ])(
+    "the cascade leaves %s created and goes on to the rest",
+    async (_label, refused, statusCode) => {
+      const inst = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 1 }));
+      const { docker, order } = objectDaemon(
+        [{ Name: "vol-task", Labels: objectLabels(inst.id) }],
+        new Map([[refused, statusCode]]),
+      );
+      const net = await tx((trx) => store.insertNetwork(trx, objectRow("net-task", inst.id)));
+      const vol = await tx((trx) => store.insertVolume(trx, objectRow("vol-task", inst.id)));
+      const sandbox = await LocalDockerSandboxClient.create({
+        volumeNameLock: new InMemoryVolumeNameLock(),
+        docker,
+        store,
+        runInTx: tx,
+        runtime: "runc",
+        instanceId: inst.id,
+      });
+
+      await sandbox.deleteByTaskId(TASK_ID);
+
+      expect(order).toEqual(
+        ["network:net-task", "volume:vol-task"].filter((call) => call !== refused),
+      );
+      const statuses = {
+        "network:net-task": (await tx((trx) => store.getNetwork(trx, net.id)))?.status,
+        "volume:vol-task": (await tx((trx) => store.getVolume(trx, vol.id)))?.status,
+      };
+      expect(statuses).toEqual({
+        "network:net-task": refused === "network:net-task" ? "created" : "reaped",
+        "volume:vol-task": refused === "volume:vol-task" ? "created" : "reaped",
+      });
+    },
+  );
+
+  it.each([
+    ["networks", "volume:vol-stale"],
+    ["volumes", "network:net-stale"],
+  ])(
+    "reconcile logs a failed %s listing, reaps the rest and still closes its instances",
+    async (failing, reaped) => {
+      const stale = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 1 }));
+      const current = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 2 }));
+      const { docker, order } = objectDaemon([
+        { Name: "vol-stale", Labels: objectLabels(stale.id) },
+      ]);
+      docker.listNetworks.mockResolvedValue([
+        { Id: "net-stale", Created: new Date().toISOString(), Labels: objectLabels(stale.id) },
+      ]);
+      docker.listVolumes.mockResolvedValue({
+        Volumes: [{ Name: "vol-stale", Labels: objectLabels(stale.id) }],
+      });
+      if (failing === "networks") docker.listNetworks.mockRejectedValue(new Error("daemon down"));
+      else docker.listVolumes.mockRejectedValue(new Error("daemon down"));
+      const sandbox = await LocalDockerSandboxClient.create({
+        docker,
+        store,
+        runInTx: tx,
+        runtime: "runc",
+        instanceId: current.id,
+        volumeNameLock: new InMemoryVolumeNameLock(),
+      });
+
+      const result = await sandbox.reconcileCrashedInstances(current.id);
+
+      expect(order).toEqual([reaped]);
+      expect(result.orphansReaped).toBe(1);
+      expect((await tx((trx) => store.getInstance(trx, stale.id)))?.stoppedAt).toBeInstanceOf(Date);
+    },
+  );
 });
