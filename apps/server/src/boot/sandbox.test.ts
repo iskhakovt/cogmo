@@ -759,7 +759,7 @@ describe("bootstrapCliSandbox", () => {
   });
 
   it.each<{ name: string; mode: DaemonMode; error: RegExp }>([
-    // A rootful daemon is refused with the flag that allows one.
+    // A rootful daemon is refused, naming the flag that allows one.
     { name: "rootful", mode: "rootful", error: /SANDBOX_ALLOW_ROOTFUL_DAEMON=true/ },
     { name: "unreadable", mode: "unreadable", error: /\(DOCKER_HOST\).*daemon error/s },
     {

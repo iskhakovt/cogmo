@@ -29,8 +29,7 @@ import type Docker from "dockerode";
 
 /**
  * What `assertRuntimeAvailable` reads from `docker.info()`, which dockerode
- * types as `Promise<any>`: the registered runtimes map. The rootless check
- * validates the body with a schema (`rootlessFromInfo`).
+ * types as `Promise<any>`: the registered runtimes map.
  */
 export interface DockerInfo {
   Runtimes?: Record<string, unknown>;

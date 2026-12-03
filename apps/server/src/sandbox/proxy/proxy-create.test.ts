@@ -1498,6 +1498,7 @@ describe("create policy: daemon lookups", () => {
     ["GET /networks/bridge fails", failing(isBridge, 404, { message: "no such network" }), ""],
     ["GET /info fails", failing(isInfo, 500, { message: "boom" }), ""],
     ["GET /info is unreadable", failing(isInfo, 200, { SecurityOptions: "rootless" }), ""],
+    ["GET /info has no SecurityOptions", failing(isInfo, 200, { Runtimes: {} }), ""],
   ])("answers 503 when %s, without a create", async (_label, responder, query) => {
     daemon.setResponder(responder);
 
