@@ -13,7 +13,14 @@ export const ContainerLabelsSchema = z.record(z.string(), z.string());
 export type ContainerLabels = z.infer<typeof ContainerLabelsSchema>;
 
 /**
- * Resource caps. `cpus` is fractional CPUs (1.5 = 1.5 cores); `memory_bytes`
+ * The most CPUs a limit may name. Every nano-CPU count up to it is a safe
+ * integer (1e15 < 2^53), so a limit converts to `NanoCpus` exactly.
+ */
+const MAX_CPUS = 1_000_000;
+
+/**
+ * Resource caps. `cpus` is fractional CPUs (1.5 = 1.5 cores), at most
+ * `MAX_CPUS`; `memory_bytes`
  * and `pids` map to Docker `HostConfig.Memory` and `HostConfig.PidsLimit` on
  * the local backend.
  *
@@ -22,7 +29,7 @@ export type ContainerLabels = z.infer<typeof ContainerLabelsSchema>;
  * backend's default (Daytona Cloud: 3 GiB).
  */
 export const ResourceLimitsSchema = z.object({
-  cpus: z.number().positive(),
+  cpus: z.number().positive().max(MAX_CPUS),
   memory_bytes: z.number().int().positive(),
   pids: z.number().int().positive(),
   disk_bytes: z.number().int().positive().optional(),

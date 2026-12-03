@@ -11,7 +11,7 @@ Replaces the prior inline `[proposed]` MCP section in [integrations.md](../integ
 | Phase | Scope | Marker |
 |-|-|-|
 | A — core | stdio transport, host runner, schema pinning, profile globs, budget, secrets injection, `/mcp` admin commands | `[confirmed]` |
-| B — security | sysbox runner for `untrusted`, egress allowlist | `[proposed]` |
+| B — security | container runner for `untrusted`, egress allowlist | `[proposed]` |
 | C — remote | Streamable-HTTP transport, manual-token auth via `SecretRef` headers, explicit `terminateSession` on close | `[confirmed]` |
 | D — auth | OAuth 2.1 + DCR + refresh persistence | `[research]` |
 | E — eval | Resources / prompts | `[research]` |
@@ -43,7 +43,7 @@ src/mcp/
     client.ts            # thin wrapper over @modelcontextprotocol/sdk Client
     pool-state.ts        # per-server pool entry as a pure state machine
     pool.ts              # process-scoped connection pool: drives the machine, carries out its effects
-    runner.ts            # subprocess runner — host or sysbox
+    runner.ts            # subprocess runner — host or container
   registry.ts            # McpRegistry: facade consumed by handle-message
   adapter.ts             # McpToolAdapter: ToolSpec → MCP callTool
   approval.ts            # tool-schema hash pinning, approval state machine
@@ -282,7 +282,7 @@ Reuse `Sandbox.createTaskContainer()` ([sandbox.md](../sandbox.md)) for stdio se
 - Default-deny egress; per-server allowlist (e.g. `api.github.com:443`).
 - CPU / memory caps.
 
-Trusted servers run on the host (~100ms cold start vs ~1s for sysbox).
+Trusted servers run on the host (~100ms cold start vs ~1s for a container).
 
 HTTP transports go through the Node `fetch` — no subprocess to sandbox. Defense is auth + URL allowlist only.
 

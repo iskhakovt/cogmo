@@ -185,7 +185,7 @@ Cogmo delegates heavy coding tasks (and evolution-driven code changes) to `claud
 ### P2 — breadth + hardening
 
 - [ ] Codex backend — second `CodingBackend` impl behind same interface
-- [ ] Proxy policy enforcement — deny `Privileged`, `NetworkMode=host`, out-of-scope binds, dangerous caps; runtime injection; registry allowlist
+- [ ] Proxy authorization boundary — the create and exec allowlist, container and exec ownership, child container rows and upgraded streams are built (slices 1–4); image/network/volume policies (slice 5) and a registry allowlist remain
 - [ ] Devcontainer parsing — honour `.devcontainer/devcontainer.json` via devcontainer CLI
 - [ ] Vault socket for credentials — disk-based `.git-credentials` replaced with per-task Unix socket helper
 - [ ] GitHub App migration — installation tokens with ~1h expiry
@@ -207,14 +207,14 @@ These items came out of the testing retrospective on PRs #76/#78/#80/#86 (resolv
 - [ ] **Coding orchestrator under real Inngest** — the integration tier runs a real Inngest dev server over connect (the chat pipeline, coding reconcile and pipeline-run tests use it), but the coding orchestrator's integration tests still use a `stepRun` shim that bypasses Inngest's re-execution semantics. Under real Inngest, exercise: orchestrator step boundaries under retry (verify orchestrator idempotent retries, tool-gate `step.waitForEvent` 7-day timeout, plan-approval timeout); `runCodingTask` durable boundaries; cross-event-handler flow on real `step.sendEvent`. Blocks slice C audit-invariant integration tests and the Inngest distributed-transaction tests (retrospective common-pattern #10).
 - [ ] **Reaper actual-Docker integration** — testcontainers-backed test that creates real containers, lets TTL expire, runs `runReap`, asserts containers are gone from Docker AND DB rows are marked `reaped`. Slice G item.
 - [ ] **Container teardown on task failure (real Docker)** — task fails during plan/execute → orchestrator's failure cascade → container actually stopped via Docker API (not just `stopTask()` mocked). Slice G item.
-- [ ] **Cgroup parent enforcement (sysbox)** — spawn a memory-hog workload inside a task container with a 128 MB limit; expect OOM kill; verify the kernel enforces at the slice level. e2e GHA job already installs sysbox 0.7.2.
-- [ ] **Sysbox + buildx siblings** — inside a sysbox task container, run `docker buildx build`; verify a buildkitd sibling appears with correct `cogmo.*` labels and the proxy's HTTP/1.1 upgrade handler proxies the gRPC-over-HTTP/2 traffic. Covers the slice 3 `/session` upgrade path end-to-end.
-- [ ] **Full delegate→PR e2e** — single test exercising the full flow: real Inngest + real Postgres + real Docker + sysbox + Claude Code CLI + Gitea (or GitHub test repo). Today each phase has its own integration test; nothing covers all four phases as one flow.
+- [ ] **Cgroup parent enforcement** — spawn a memory-hog workload inside a task container with a 128 MB limit; expect OOM kill; verify the kernel enforces at the slice level on the rootless daemon.
+- [ ] **Buildx siblings** — inside a task container, run `docker buildx build`; verify a buildkitd sibling appears with correct `cogmo.*` labels and the proxy's HTTP/1.1 upgrade handler proxies the gRPC-over-HTTP/2 traffic. Covers the slice 3 `/session` upgrade path end-to-end.
+- [ ] **Full delegate→PR e2e** — single test exercising the full flow: real Inngest + real Postgres + real Docker + Claude Code CLI + Gitea (or GitHub test repo). Today each phase has its own integration test; nothing covers all four phases as one flow.
 - [ ] **Octokit real-API smoke** — at minimum, validate the `pulls.create` request payload shape against octokit's schema locally (without a real API call). Optionally a manual job against a test-org repo with a stored PAT.
 - [ ] **Telegram message delivery integration** — real Telegram Test DC + tgintegration (TypeScript/mtcute), validate progress-message editing, plan-approval keyboard tap, permission-prompt round-trip. Already noted as `p3` in `todo.md`.
 - [ ] **PR-open → Telegram audit invariant** — cross-module test asserting `status === pr_open` produces `coding/task/pr-opened` event AND a Telegram message reaches the conversation's session.
 - [ ] **Setup wizard e2e** — fake-tty test running `cogmo setup` with scripted input, asserting config is written correctly.
-- [ ] **Version-pinning canaries** — explicit tests that octokit, dockerode, sysbox image tag, Claude CLI flag set haven't drifted. Pin versions in fixtures and assert the CLI/API surface our code uses still exists. Currently a runtime regression would only surface in an integration test.
+- [ ] **Version-pinning canaries** — explicit tests that octokit, dockerode, Claude CLI flag set haven't drifted. Pin versions in fixtures and assert the CLI/API surface our code uses still exists. Currently a runtime regression would only surface in an integration test.
 
 ## Phase 7: Web UI
 

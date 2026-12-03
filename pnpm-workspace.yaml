@@ -47,6 +47,7 @@ overrides:
   "qs@>=6 <6.16.0": ">=6.16.0 <7" # GHSA-x5fp-wj9c-mxmx, GHSA-4mjr-xmp4-gh2g (moderate) via express, body-parser
   "seroval@>=1 <1.6.11": ">=1.6.11 <2" # GHSA-97r2-qh9m-474h, -wp97-x4hv-qvhp, -7rv5-mrxv-xcr9 (high), -f86p-h4j2-7qgj, -9wx9-5pv9-3349 (moderate) via @tanstack/router-core
   "systeminformation@>=5 <5.33.16": ">=5.33.16 <6" # GHSA-3f7j-7jwc-fxfj (high), -7648-jmwf-vw7j (moderate), -4vjg-vx72-qq4g (low) via inngest, @opentelemetry/instrumentation-host-metrics
+  "tar@>=7 <7.5.24": ">=7.5.24 <8" # GHSA-ph3c-p786-j4rp (high) via @daytona/sdk
   # Not a floor: @types/ssh2 alone asks for @types/node ^18. With that second
   # copy in the tree, a package taking any @types/node (`*`) binds to whichever
   # copy the resolver reuses, and Dependabot's re-resolution picks 18. One copy
@@ -75,6 +76,8 @@ minimumReleaseAgeExclude:
   # hindsight-api image pins in apps/server/dev/containers.ts and
   # cogmo.hindsightCompat.
   - "@vectorize-io/hindsight-client"
+  # The tar floor's patch, 7 days old on 2026-12-03.
+  - "tar@7.5.24"
 
 # Keeps pnpm-lock.yaml a single YAML document. Under the default `download`,
 # pnpm 12 prepends an environment document recording itself, and GitHub's

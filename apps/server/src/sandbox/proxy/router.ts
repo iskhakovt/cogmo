@@ -1,170 +1,336 @@
 /**
- * Endpoint classification for the Docker socket proxy.
+ * The route table (design/sandbox.md → Proxy Design → Route table). Pure:
+ * given a method and request target, it names the route and what its
+ * checks need, or the rejection. The first matching row wins, and a path
+ * no row matches is `denied`, so a route the daemon adds later stays
+ * closed until it is listed.
  *
- * Pure module — given a method + path, decides what to do. Three outcomes:
+ * The patterns mirror the daemon's router (`daemon/server/router/*` in
+ * moby): a `{name:.*}` there spans segments, so `(.+)` here does too. A
+ * legacy link names a container `/parent/alias`, and an exec id or image
+ * name may hold a `/`.
  *
- * - **deny** — wholesale block. Returns 403 to the caller.
- * - **policy** — buffer the request body and run policy mutation. Currently
- *   `POST /containers/create` only.
- * - **hijack** — the endpoint upgrades to a raw bidirectional stream
- *   (`/exec/{id}/start`, `/containers/{id}/attach`, `/events`, `/build`,
- *   `/session`, log follow). Caller pipes the upgraded sockets in both
- *   directions and stays out of the way.
- * - **forward** — plain HTTP/1.1 round-trip to the upstream daemon socket,
- *   no body inspection.
- *
- * References for the endpoint set:
- *   buildkite/sockguard, CpuID/dockerd-ci-proxy, Tecnativa/docker-socket-proxy.
+ * A **request** route goes through `http.request`, its response streaming
+ * back. A **stream** route, exec start or attach, may be upgraded to the
+ * protocol its row names: an upgrade is raw-piped once its checks pass and
+ * the daemon has switched, and a request without `Upgrade` goes through
+ * `http.request` as any other route does, so a request pipelined after it
+ * is classified on its own. A container **create** is a request whose
+ * daemon answer the proxy reads and records before it answers, bound to
+ * neither the client nor the task's sockets.
  */
 
-export type RouteOutcome =
-  | { kind: "deny"; status: number; reason: string }
-  | { kind: "policy"; subject: "container_create" }
-  | { kind: "hijack" }
-  | { kind: "forward" };
-
-const EXEC_START_RE = /^\/(?:v[\d.]+\/)?exec\/[^/]+\/start(\?|$)/;
+import { match } from "ts-pattern";
+import { denied, type ProxyRejection } from "./rejection.js";
+import { encodePath, parseTarget } from "./request-path.js";
 
 /**
- * Endpoints whose response is a stream that long-polls or upgrades.
- * `/events` is the live container event feed; `/distribution/.../json`
- * is the registry-distribution metadata fetch. `/build` and `/session`
- * are denied wholesale (see `DENY_PREFIXES`) so they don't appear here.
+ * Whether a container route accepts the task's own depth-0 container.
+ * Lifecycle routes and archive writes need a child: the task container's
+ * lifecycle is Cogmo's, and its `/workspace` is a host bind.
  */
-const STREAMING_GET_RE = /^\/(?:v[\d.]+\/)?(?:events|distribution\/[^/]+\/json)(\?|$)/;
+export type DepthRule = "any" | "child";
+
+export interface ContainerTarget {
+  /** The ref as sent: a full id, a unique id prefix or a name. */
+  ref: string;
+  versionPrefix: string;
+  /** The route after the container id: `/json`, `/archive`, or `""` for a `DELETE`. */
+  suffix: string;
+  depth: DepthRule;
+  /** The route class, `POST /containers/{id}/stop`, for a rejection message. */
+  route: string;
+}
+
+export interface ExecTarget {
+  /** The exec id as sent. */
+  id: string;
+  versionPrefix: string;
+  /** `/start`, `/resize` or `/json`. */
+  suffix: string;
+}
+
+export type RequestRoute =
+  /** Forwarded without an ownership check: the meta routes, and image, network and volume routes until their policies land. */
+  | { kind: "plain"; path: string }
+  | { kind: "container"; target: ContainerTarget }
+  /** A child's `start`, whose row follows the daemon's answer. */
+  | { kind: "child_start"; target: ContainerTarget }
+  /** A child's `restart`, whose row follows the daemon's answer as a start's does. */
+  | { kind: "child_restart"; target: ContainerTarget }
+  /** A child's `DELETE`, whose row follows the daemon's answer. */
+  | { kind: "child_remove"; target: ContainerTarget }
+  /** A child's `stop` or `kill`, forwarded with only the query keys the daemon documents for it. */
+  | { kind: "child_signal"; target: ContainerTarget; keys: ReadonlySet<string> }
+  /** `POST /images/create`, under its query policy. */
+  | { kind: "image_create"; versionPrefix: string }
+  | { kind: "exec_create"; ref: string; versionPrefix: string }
+  | { kind: "exec"; target: ExecTarget }
+  | { kind: "container_list"; path: string }
+  | { kind: "events"; path: string }
+  | {
+      kind: "network_endpoint";
+      network: string;
+      op: "connect" | "disconnect";
+      versionPrefix: string;
+    };
+
+export type StreamRoute =
+  | { kind: "container"; target: ContainerTarget }
+  | { kind: "exec"; target: ExecTarget };
 
 /**
- * Endpoint families denied wholesale.
- *
- * - `/swarm`, `/plugins`, `/nodes` — admin surfaces an unprivileged
- *   container has no business touching.
- * - `/build`, `/session` — image production. `/build` lets in-container
- *   code build arbitrary images and push via `--push` / auth headers;
- *   `/session` is BuildKit's gRPC channel which does the same. Until
- *   we have a registry allowlist + BuildKit gRPC inspection (P3 in
- *   `design/sandbox.md`), block both. Local in-container `docker
- *   build` against testcontainers patterns still works because the
- *   common case there is `/containers/create` against a pre-built
- *   image, not `/build`.
- * - `/auth` — populates the daemon's registry-credential cache; a
- *   subsequent `/images/create` (pull) with private images, or any
- *   future `/build --push` if the deny above were ever lifted, would
- *   ride on those creds. Block at the source.
+ * The `Upgrade` protocol a stream route's upgrade must name: Docker's raw
+ * stream for exec start and `/attach`, a WebSocket for `/attach/ws`.
  */
-const DENY_PREFIXES: readonly string[] = [
-  "/swarm",
-  "/plugins",
-  "/nodes",
-  "/build",
-  "/session",
-  "/auth",
+export type UpgradeProtocol = "tcp" | "websocket";
+
+export type Classified =
+  | { kind: "reject"; rejection: ProxyRejection }
+  | { kind: "request"; route: RequestRoute; query: URLSearchParams }
+  | { kind: "stream"; route: StreamRoute; upgrade: UpgradeProtocol; query: URLSearchParams }
+  /** `POST /containers/create`. */
+  | { kind: "create"; versionPrefix: string; query: URLSearchParams };
+
+type Outcome =
+  | { kind: "reject"; rejection: ProxyRejection }
+  | { kind: "request"; route: RequestRoute }
+  | { kind: "stream"; route: StreamRoute; upgrade: UpgradeProtocol }
+  | { kind: "create"; versionPrefix: string };
+
+interface Row {
+  method: string;
+  pattern: RegExp;
+  outcome: (groups: ReadonlyArray<string>, versionPrefix: string, route: string) => Outcome;
+}
+
+const LIFECYCLE_ACTIONS = "pause|unpause|rename";
+
+/** The query keys the daemon reads on a `stop` and on a `kill`; no other key is forwarded. */
+const STOP_KEYS: ReadonlySet<string> = new Set(["t", "signal"]);
+const KILL_KEYS: ReadonlySet<string> = new Set(["signal"]);
+
+/** A row forwarded under its canonical path with no ownership check. */
+function plainRow(method: string, pattern: RegExp): Row {
+  return {
+    method,
+    pattern,
+    outcome: (_, v, r) => request({ kind: "plain", path: canonical(v, r) }),
+  };
+}
+
+/** A container route that accepts any owned container, the task's own included. */
+function readRow(method: string, pattern: RegExp): Row {
+  return {
+    method,
+    pattern,
+    outcome: (g, v) => request({ kind: "container", target: container(method, "any", g, v) }),
+  };
+}
+
+/** Rows in the daemon's own order within each method. */
+const ROWS: ReadonlyArray<Row> = [
+  // Meta
+  plainRow("GET", /^\/_ping$/),
+  plainRow("HEAD", /^\/_ping$/),
+  plainRow("GET", /^\/version$/),
+  plainRow("GET", /^\/info$/),
+  {
+    method: "GET",
+    pattern: /^\/events$/,
+    outcome: (_, v, r) => request({ kind: "events", path: canonical(v, r) }),
+  },
+  // Containers
+  readRow("HEAD", /^\/containers\/(.+)\/(archive)$/),
+  {
+    method: "GET",
+    pattern: /^\/containers\/json$/,
+    outcome: (_, v, r) => request({ kind: "container_list", path: canonical(v, r) }),
+  },
+  readRow("GET", /^\/containers\/(.+)\/(export|changes|json|top|logs|stats|archive)$/),
+  {
+    method: "GET",
+    pattern: /^\/containers\/(.+)\/(attach\/ws)$/,
+    outcome: (g, v) =>
+      stream({ kind: "container", target: container("GET", "any", g, v) }, "websocket"),
+  },
+  {
+    method: "GET",
+    pattern: /^\/exec\/(.+)\/(json)$/,
+    outcome: (g, v) => request({ kind: "exec", target: exec(g, v) }),
+  },
+  {
+    method: "POST",
+    pattern: /^\/containers\/create$/,
+    outcome: (_, v) => ({ kind: "create", versionPrefix: v }),
+  },
+  {
+    method: "POST",
+    pattern: /^\/containers\/(.+)\/(start)$/,
+    outcome: (g, v) => request({ kind: "child_start", target: container("POST", "child", g, v) }),
+  },
+  {
+    method: "POST",
+    pattern: /^\/containers\/(.+)\/(restart)$/,
+    outcome: (g, v) => request({ kind: "child_restart", target: container("POST", "child", g, v) }),
+  },
+  {
+    method: "POST",
+    pattern: /^\/containers\/(.+)\/(stop)$/,
+    outcome: (g, v) =>
+      request({ kind: "child_signal", target: container("POST", "child", g, v), keys: STOP_KEYS }),
+  },
+  {
+    method: "POST",
+    pattern: /^\/containers\/(.+)\/(kill)$/,
+    outcome: (g, v) =>
+      request({ kind: "child_signal", target: container("POST", "child", g, v), keys: KILL_KEYS }),
+  },
+  {
+    method: "POST",
+    pattern: new RegExp(`^/containers/(.+)/(${LIFECYCLE_ACTIONS})$`),
+    outcome: (g, v) => request({ kind: "container", target: container("POST", "child", g, v) }),
+  },
+  readRow("POST", /^\/containers\/(.+)\/(wait|resize)$/),
+  {
+    method: "POST",
+    pattern: /^\/containers\/(.+)\/(attach)$/,
+    outcome: (g, v) => stream({ kind: "container", target: container("POST", "any", g, v) }, "tcp"),
+  },
+  {
+    method: "POST",
+    pattern: /^\/containers\/(.+)\/exec$/,
+    outcome: (g, v) => request({ kind: "exec_create", ref: nth(g, 0), versionPrefix: v }),
+  },
+  {
+    method: "POST",
+    pattern: /^\/exec\/(.+)\/(start)$/,
+    outcome: (g, v) => stream({ kind: "exec", target: exec(g, v) }, "tcp"),
+  },
+  {
+    method: "POST",
+    pattern: /^\/exec\/(.+)\/(resize)$/,
+    outcome: (g, v) => request({ kind: "exec", target: exec(g, v) }),
+  },
+  {
+    method: "PUT",
+    pattern: /^\/containers\/(.+)\/(archive)$/,
+    outcome: (g, v) => request({ kind: "container", target: container("PUT", "child", g, v) }),
+  },
+  // The daemon's checkpoint router, registered ahead of the container
+  // router, takes this path with single-segment `{name}` and `{checkpoint}`.
+  {
+    method: "DELETE",
+    pattern: /^\/containers\/[^/]+\/checkpoints\/[^/]+$/,
+    outcome: () => ({
+      kind: "reject",
+      rejection: denied("DELETE /containers/{id}/checkpoints/{checkpoint}"),
+    }),
+  },
+  {
+    method: "DELETE",
+    pattern: /^\/containers\/(.+)$/,
+    outcome: (g, v) =>
+      request({ kind: "child_remove", target: container("DELETE", "child", g, v) }),
+  },
+  // Images
+  plainRow("GET", /^\/images\/json$/),
+  plainRow("GET", /^\/images\/(.+)\/(history|json)$/),
+  {
+    method: "POST",
+    pattern: /^\/images\/create$/,
+    outcome: (_, v) => request({ kind: "image_create", versionPrefix: v }),
+  },
+  plainRow("GET", /^\/distribution\/(.+)\/json$/),
+  // Networks
+  plainRow("GET", /^\/networks$/),
+  plainRow("GET", /^\/networks\/(.+)$/),
+  plainRow("POST", /^\/networks\/create$/),
+  networkEndpointRow("connect"),
+  networkEndpointRow("disconnect"),
+  plainRow("DELETE", /^\/networks\/(.+)$/),
+  // Volumes
+  plainRow("GET", /^\/volumes$/),
+  plainRow("GET", /^\/volumes\/(.+)$/),
+  plainRow("POST", /^\/volumes\/create$/),
+  {
+    method: "DELETE",
+    pattern: /^\/volumes\/(.+)$/,
+    outcome: () => ({ kind: "reject", rejection: denied("DELETE /volumes/{name}") }),
+  },
 ];
 
-/**
- * Classify a request. Strips the optional `/v1.NN/` API-version prefix before
- * matching so callers can use either prefixed (`/v1.43/containers/create`) or
- * unprefixed (`/containers/create`) paths interchangeably. Canonicalises
- * percent-encoded characters and collapses redundant slashes/dot-segments
- * before any prefix match — otherwise `/v1.43/swarm%2Finit` or `/swarm/./x`
- * would slip past the deny check on raw-string compares.
- */
-export function classify(method: string, rawPath: string): RouteOutcome {
-  const path = canonicalisePath(stripQuery(rawPath));
+/** Classify a request by the first row its method and canonical route match. */
+export function classify(method: string, rawTarget: string): Classified {
+  const parsed = parseTarget(rawTarget);
+  if (parsed.isErr()) return { kind: "reject", rejection: parsed.error };
+  const { versionPrefix, route, query } = parsed.value;
   const upper = method.toUpperCase();
-
-  for (const prefix of DENY_PREFIXES) {
-    if (matchesPrefix(path, prefix)) {
-      return { kind: "deny", status: 403, reason: `${prefix}/* is blocked by Cogmo proxy` };
-    }
-  }
-
-  // POST /containers/create — body inspection + label/runtime/cgroup injection.
-  if (upper === "POST" && pathMatches(path, "/containers/create")) {
-    return { kind: "policy", subject: "container_create" };
-  }
-
-  // Hijacked: `/exec/{id}/start` upgrades to raw bytes once Docker accepts.
-  if (upper === "POST" && EXEC_START_RE.test(path)) {
-    return { kind: "hijack" };
-  }
-
-  // `/containers/{id}/attach` — same hijack mechanism as exec/start.
-  if (upper === "POST" && /\/(?:v[\d.]+\/)?containers\/[^/]+\/attach$/.test(path)) {
-    return { kind: "hijack" };
-  }
-
-  // GET /containers/{id}/logs?follow=1 — long-polled stream. Without follow,
-  // it's a normal short response; classify them both as hijack so the same
-  // pipe handler covers both (it works equally well for short responses).
-  if (upper === "GET" && /\/(?:v[\d.]+\/)?containers\/[^/]+\/logs$/.test(path)) {
-    return { kind: "hijack" };
-  }
-
-  if (upper === "GET" && STREAMING_GET_RE.test(path)) {
-    return { kind: "hijack" };
-  }
-
-  // Pass-through everything else: `/_ping`, `/version`, `/info`,
-  // `/containers/json`, `/containers/{id}/json`, `/images/*`,
-  // `/networks/*` (with policy on `POST /networks/create` etc.
-  // layered in later sub-PRs), `/volumes/*`, `/system/df`, …
-  // The other /containers/{id}/<action> calls flow through too — slice
-  // 3 doesn't authz them yet (the per-task socket itself is the
-  // boundary; the docker-id ownership map lands in a follow-up).
-  return { kind: "forward" };
+  const row = ROWS.find((r) => r.method === upper && r.pattern.test(route));
+  if (row === undefined) return { kind: "reject", rejection: denied(`${upper} ${route}`) };
+  const groups = row.pattern.exec(route)?.slice(1) ?? [];
+  return match(row.outcome(groups, versionPrefix, route))
+    .with({ kind: "reject" }, (outcome) => outcome)
+    .with({ kind: "request" }, ({ route: r }) => ({ kind: "request" as const, route: r, query }))
+    .with({ kind: "stream" }, ({ route: r, upgrade }) => ({
+      kind: "stream" as const,
+      route: r,
+      upgrade,
+      query,
+    }))
+    .with({ kind: "create" }, ({ versionPrefix: v }) => ({
+      kind: "create" as const,
+      versionPrefix: v,
+      query,
+    }))
+    .exhaustive();
 }
 
-function stripQuery(rawPath: string): string {
-  const q = rawPath.indexOf("?");
-  return q === -1 ? rawPath : rawPath.slice(0, q);
+function networkEndpointRow(op: "connect" | "disconnect"): Row {
+  return {
+    method: "POST",
+    pattern: new RegExp(`^/networks/(.+)/${op}$`),
+    outcome: (g, versionPrefix) =>
+      request({ kind: "network_endpoint", network: nth(g, 0), op, versionPrefix }),
+  };
 }
 
-/**
- * Canonicalise a path before classification:
- *   1. percent-decode (handles `%2F`, `%5C`, `%2E` etc. — Docker decodes
- *      these on its end, so encoded variants of `/swarm` or `/etc` would
- *      otherwise route differently here than they execute on the daemon)
- *   2. collapse `\` to `/` (Windows-style path separators)
- *   3. collapse `//+` runs to `/`
- *   4. resolve `.` / `..` segments against the path root, stopping at `/`
- *
- * Malformed encoding (`%XX` with non-hex) is treated as opaque — keep the
- * raw bytes; the classifier still falls through to `forward` and the
- * daemon will reject. We don't try to be lenient here.
- */
-function canonicalisePath(p: string): string {
-  let decoded: string;
-  try {
-    decoded = decodeURIComponent(p);
-  } catch {
-    decoded = p;
-  }
-  // Backslash → slash; multiple slashes → one.
-  let normalised = decoded.replace(/\\/g, "/").replace(/\/+/g, "/");
-  if (!normalised.startsWith("/")) normalised = `/${normalised}`;
-
-  // Resolve `.` / `..` segments. Bounded — segment count == slash count + 1.
-  const segments = normalised.split("/");
-  const out: string[] = [];
-  for (const seg of segments) {
-    if (seg === "" || seg === ".") continue;
-    if (seg === "..") {
-      out.pop();
-      continue;
-    }
-    out.push(seg);
-  }
-  return `/${out.join("/")}`;
+function canonical(versionPrefix: string, route: string): string {
+  return `${versionPrefix}${encodePath(route)}`;
 }
 
-/** True if `path` equals or starts with `prefix` (segment-aware). */
-function matchesPrefix(path: string, prefix: string): boolean {
-  // Strip optional API version prefix.
-  const stripped = path.replace(/^\/v[\d.]+/, "");
-  return stripped === prefix || stripped.startsWith(`${prefix}/`);
+function container(
+  method: string,
+  depth: DepthRule,
+  groups: ReadonlyArray<string>,
+  versionPrefix: string,
+): ContainerTarget {
+  const action = groups[1];
+  const suffix = action === undefined ? "" : `/${action}`;
+  return {
+    ref: nth(groups, 0),
+    versionPrefix,
+    suffix,
+    depth,
+    route: `${method} /containers/{id}${suffix}`,
+  };
 }
 
-function pathMatches(path: string, target: string): boolean {
-  const stripped = path.replace(/^\/v[\d.]+/, "");
-  return stripped === target;
+function exec(groups: ReadonlyArray<string>, versionPrefix: string): ExecTarget {
+  return { id: nth(groups, 0), versionPrefix, suffix: `/${nth(groups, 1)}` };
+}
+
+/** A capture group the row's pattern always has. */
+function nth(groups: ReadonlyArray<string>, index: number): string {
+  const group = groups[index];
+  if (group === undefined) throw new Error(`route pattern has no capture group ${index}`);
+  return group;
+}
+
+function request(route: RequestRoute): Outcome {
+  return { kind: "request", route };
+}
+
+function stream(route: StreamRoute, upgrade: UpgradeProtocol): Outcome {
+  return { kind: "stream", route, upgrade };
 }
