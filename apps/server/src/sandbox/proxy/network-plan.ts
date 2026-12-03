@@ -81,12 +81,16 @@ async function planCreate(
   if (owned.isErr()) return err(owned.error);
   const rows = await ctx.networkRows();
   if (rows.isErr()) return err(rows.error);
-  const admitted = await admitWithinCap(rows.value, {
-    max: MAX_NETWORKS,
-    denial: `a network create past the task's ${MAX_NETWORKS} networks`,
-    creates: ctx.networkCreates,
-    reconcile: (networks) => ctx.reconcileNetworks(networks),
-  });
+  const admitted = await admitWithinCap(
+    rows.value,
+    {
+      max: MAX_NETWORKS,
+      denial: `a network create past the task's ${MAX_NETWORKS} networks`,
+      creates: ctx.networkCreates,
+      reconcile: (networks) => ctx.reconcileNetworks(networks),
+    },
+    null,
+  );
   return admitted.map((admission) => {
     const network: Omit<NetworkRecord, "dockerId"> = {
       parentId: owned.value.task.id,

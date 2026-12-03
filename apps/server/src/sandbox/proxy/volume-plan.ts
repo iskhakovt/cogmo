@@ -205,24 +205,21 @@ async function admitVolume(
   if (rows.isErr()) return err(rows.error);
   if (ctx.requestSignal.aborted) return err(ended(name));
   if (name !== null && rows.value.some((row) => row.dockerId === name)) {
-    return ctx.volumeCreates.admit().map((admission) => {
-      admission.named(name);
-      return admission;
-    });
+    return ctx.volumeCreates.admit(name);
   }
-  const admitted = await admitWithinCap(rows.value, {
-    max: MAX_VOLUMES,
-    denial: `a volume create past the task's ${MAX_VOLUMES} volumes`,
-    creates: ctx.volumeCreates,
-    reconcile: async (counted) => ok(counted),
-  });
-  // Named at once, as its 201 must name it: a container create of the task
-  // mounting the name waits for its lock rather than refusing it unrowed.
-  // It still counts under the cap until its row is among the rows read.
-  return admitted.map((admission) => {
-    if (name !== null) admission.named(name);
-    return admission;
-  });
+  // Named from its admission, as its 201 must name it: a container create of
+  // the task mounting the name waits for its lock rather than refusing it
+  // unrowed. It still counts under the cap until its row is among the rows read.
+  return admitWithinCap(
+    rows.value,
+    {
+      max: MAX_VOLUMES,
+      denial: `a volume create past the task's ${MAX_VOLUMES} volumes`,
+      creates: ctx.volumeCreates,
+      reconcile: async (counted) => ok(counted),
+    },
+    name,
+  );
 }
 
 /**

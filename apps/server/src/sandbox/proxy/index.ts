@@ -459,18 +459,18 @@ export class CogmoSocketProxy {
       recordExec: (execId) => connection.task.execIds.add(execId),
       // Admitted on this socket; counted across every socket of the task.
       creates: {
-        admit: () => connection.task.creates.admit(),
+        admit: (name) => connection.task.creates.admit(name),
         admitting: () => connection.task.creates.admitting(),
         admittedBeyond: (counted) =>
           this.#sockets.admittedBeyond(scope.taskId, "container", counted),
       },
       networkCreates: {
-        admit: () => connection.task.networkCreates.admit(),
+        admit: (name) => connection.task.networkCreates.admit(name),
         admitting: () => connection.task.networkCreates.admitting(),
         admittedBeyond: (counted) => this.#sockets.admittedBeyond(scope.taskId, "network", counted),
       },
       volumeCreates: {
-        admit: () => task.volumeCreates.admit(),
+        admit: (name) => task.volumeCreates.admit(name),
         admitting: () => task.volumeCreates.admitting(),
         admittedBeyond: (counted) => this.#sockets.admittedBeyond(scope.taskId, "volume", counted),
       },

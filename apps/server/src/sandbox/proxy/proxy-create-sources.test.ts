@@ -14,6 +14,7 @@ import {
   BRIDGE_NETWORK,
   dockerApi,
   type FakeDaemonResponder,
+  requestOverSocket,
   respondJson,
 } from "../../test/fake-docker-daemon.js";
 import {
@@ -28,6 +29,7 @@ import {
   OWN_VOLUME,
   OWN_VOLUME_ROW,
   SCOPE,
+  SIBLING_SCOPE,
   TASK_ID,
   TASK_ROWS,
   TASK_VOLUME_ROWS,
@@ -633,6 +635,40 @@ describe("container create under its sources' name locks", () => {
     expect(lookups()).toEqual([]);
     held.release();
     await held.held;
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("leaves no timer behind once its checks find a source it does not own", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+
+    const r = await create({ HostConfig: { Binds: ["reused-vol:/data"] } });
+
+    expect(r.status, r.body).toBe(404);
+    expect(lookups()).toEqual(["GET /volumes/reused-vol"]);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("leaves no timer behind once its client hangs up while it waits for a source", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const held = holdName("own-vol");
+    const withNames = vi.spyOn(h.volumeLock, "withNames");
+    const body = JSON.stringify({ Image: "alpine:3", HostConfig: { Binds: ["own-vol:/data"] } });
+    const client = net.createConnection({ path: h.socket });
+    client.on("error", () => {});
+    client.write(
+      `POST /containers/create HTTP/1.1\r\nHost: docker\r\nContent-Type: application/json\r\nContent-Length: ${body.length}\r\n\r\n${body}`,
+    );
+    await until(() => withNames.mock.calls.length === 1);
+    const waited = expectDefined(withNames.mock.results[0], "the create's wait").value;
+
+    client.destroy();
+    await waited;
+    // A turn of the event loop, so the create's plan finishes after its wait.
+    await new Promise((resolve) => setImmediate(resolve));
+
+    expect(vi.getTimerCount()).toBe(0);
+    held.release();
+    await held.held;
   });
 
   it("serves a create once its source's holder releases it", async () => {
@@ -813,6 +849,28 @@ describe("container create under its sources' name locks", () => {
     await sent;
 
     expect(await isFree("own-vol")).toBe(true);
+  });
+});
+
+describe("container create mounting another task's volume create in flight", () => {
+  it("answers 404 at once to a source another task is creating, taking no lock", async () => {
+    const volumeCreated = holdVolumeCreates();
+    const sibling = await h.proxy.registerTask(SIBLING_SCOPE);
+    const theirs = requestOverSocket(sibling, {
+      method: "POST",
+      path: "/volumes/create",
+      body: JSON.stringify({ Name: "new-vol" }),
+    });
+    await vi.waitFor(() => expect(h.received()).toContain("POST /volumes/create"));
+    const withNames = vi.spyOn(h.volumeLock, "withNames");
+
+    const r = await create({ HostConfig: { Binds: ["new-vol:/data"] } });
+
+    expect(r.status, r.body).toBe(404);
+    expect(message(r)).toBe("get new-vol: no such volume");
+    expect(withNames).not.toHaveBeenCalled();
+    volumeCreated();
+    expect((await theirs).status).toBe(201);
   });
 });
 

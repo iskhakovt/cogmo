@@ -82,10 +82,10 @@ export async function ownsVolumes(
  * `not_found` for the first of `names` the task neither has a `created`
  * row of nor is creating, with no inspect and no lock: a check before a
  * caller locks the names, so it locks only names of the task's rows and
- * of its own creates in flight. `creating`, the names of the task's volume
- * creates admitted and not yet settled, is read before the rows, so a
- * create that commits its row and settles during the read is seen by one
- * of the two. The caller reads the rows again under the lock.
+ * of the task's volume creates in flight. `creating`, the names of the
+ * task's volume creates admitted and not yet settled, is read before the
+ * rows, so a create that commits its row and settles during the read is
+ * seen by one of the two. The caller reads the rows again under the lock.
  */
 export async function hasVolumeRows(
   lookups: Pick<VolumeOwnershipLookups, "volumeRows">,

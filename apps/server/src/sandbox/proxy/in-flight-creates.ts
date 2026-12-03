@@ -2,10 +2,11 @@
  * The container creates admitted on one task socket (design/sandbox.md →
  * Proxy Design → Child containers). A create is admitted once its checks
  * have passed and the child cap has room, in the same synchronous step as
- * the cap's count, and stays admitted until its child is recorded and the
- * client answered; a volume create, until its record settles, which may
- * be after a cut-off answered the client, and its discard of an unnamed
- * create's volume. While admitted it counts as a live child, until a store
+ * the cap's count, and named in that step when its object's name is known
+ * before the daemon answers (a named volume create's). It stays admitted
+ * until its child is recorded and the client answered; a volume create,
+ * until its record settles, which may be after a cut-off answered the
+ * client, and its discard of an unnamed create's volume. While admitted it counts as a live child, until a store
  * read returns its child's row, which counts in its place, so concurrent
  * creates cannot each land past the cap; and teardown waits for it, so a
  * child the daemon has created gets its row before the cascade lists the
@@ -27,7 +28,10 @@ import { type ProxyRejection, unavailable } from "./rejection.js";
 export interface CreateAdmission {
   /** Run the create; the admission ends once `work` settles, whether it resolves or rejects. */
   run<T>(work: () => Promise<T>): Promise<T>;
-  /** Name the child the daemon created, whose row then counts in the admission's place. */
+  /**
+   * Name the object the create makes, as its 201 will name it; once its row
+   * is among the rows read, the row counts in the admission's place.
+   */
   named(dockerId: string): void;
 }
 
@@ -41,8 +45,12 @@ export interface CreateTracker {
   admittedBeyond(counted: ReadonlySet<string>): number;
   /** The names of the creates admitted and not yet settled that have been named. */
   admittedNames(): ReadonlySet<string>;
-  /** Admit a create whose checks passed; `unavailable` once teardown has begun. */
-  admit(): Result<CreateAdmission, ProxyRejection>;
+  /**
+   * Admit a create whose checks passed, named `name` from its admission
+   * when the object's name is known before the daemon answers (a named
+   * volume create's); `unavailable` once teardown has begun.
+   */
+  admit(name: string | null): Result<CreateAdmission, ProxyRejection>;
   /** `unavailable` once teardown has begun, as `admit` would answer. */
   admitting(): Result<void, ProxyRejection>;
   /** Admit no more creates: teardown has begun. */
@@ -92,13 +100,13 @@ export class InFlightCreates implements CreateTracker {
       .exhaustive();
   }
 
-  admit(): Result<CreateAdmission, ProxyRejection> {
-    return this.admitting().map(() => this.#admitOne());
+  admit(name: string | null): Result<CreateAdmission, ProxyRejection> {
+    return this.admitting().map(() => this.#admitOne(name));
   }
 
-  #admitOne(): CreateAdmission {
+  #admitOne(name: string | null): CreateAdmission {
     const { promise, resolve } = Promise.withResolvers<void>();
-    const entry: Admitted = { settled: promise, dockerId: null };
+    const entry: Admitted = { settled: promise, dockerId: name };
     this.#pending.add(entry);
     const end = () => {
       this.#pending.delete(entry);

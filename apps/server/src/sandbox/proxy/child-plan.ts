@@ -65,6 +65,13 @@ const EmptyStartBodySchema = z.union([z.null(), z.strictObject({})]);
 /** A task holds at most this many live children (design/sandbox.md → Proxy Design → Caps and cost). */
 const MAX_LIVE_CHILDREN = 16;
 
+/**
+ * The bound on a container create's volume-source checks after admission:
+ * its lock waits, its rows re-read and its inspects. Short of the create's
+ * 60-second deadline, which starts once the checks pass.
+ */
+const SOURCE_CHECKS_MS = 30_000;
+
 /** The form values moby's `httputils.BoolValue` reads as false, after trimming and lower-casing. */
 const FALSE_FORM_VALUES: ReadonlySet<string> = new Set(["", "0", "no", "false", "none"]);
 
@@ -114,11 +121,10 @@ export interface ChildContext
  * holds their names' locks from after its admission, waiting at most 5
  * seconds for each, through the check that the task owns each and until
  * the create is answered (design/sandbox.md → Volume name lock). Those
- * waits and checks are bounded by 30 seconds, and a create whose checks
- * that bound ends, or whose client has gone or task is torn down before
- * they pass, sends nothing; once sent, the create has its 60-second
- * deadline. Once the socket's teardown has
- * begun, a create its checks refuse is `unavailable`, as one they pass is
+ * checks are bounded by 30 seconds; if the bound ends them, or the client
+ * goes or the task is torn down first, nothing is sent. Once sent, the
+ * create has its 60-second deadline. Once the socket's teardown has begun,
+ * a create its checks refuse is `unavailable`, as one they pass is
  * (Teardown order).
  */
 export async function planContainerCreate(
@@ -167,12 +173,16 @@ async function planCreate(
   // that settled while this one inspected its image is counted as its row.
   const owned = await ownedContainers(ctx);
   if (owned.isErr()) return err(owned.error);
-  const admitted = await admitWithinCap(owned.value.liveChildren, {
-    max: MAX_LIVE_CHILDREN,
-    denial: `a container create past the task's ${MAX_LIVE_CHILDREN} live children`,
-    creates: ctx.creates,
-    reconcile: (children) => ctx.reconcileChildren(children),
-  });
+  const admitted = await admitWithinCap(
+    owned.value.liveChildren,
+    {
+      max: MAX_LIVE_CHILDREN,
+      denial: `a container create past the task's ${MAX_LIVE_CHILDREN} live children`,
+      creates: ctx.creates,
+      reconcile: (children) => ctx.reconcileChildren(children),
+    },
+    null,
+  );
   if (admitted.isErr()) return err(admitted.error);
   const admission = admitted.value;
   const child: Omit<ChildRecord, "dockerId"> = {
@@ -213,7 +223,6 @@ async function planCreate(
             ended,
           });
           if (owned.isErr()) return err(owned.error);
-          checks.clear();
           await ctx.sendContainerCreate(forward);
           return ok(undefined);
         },
@@ -229,13 +238,6 @@ async function planCreate(
     }
   });
 }
-
-/**
- * The bound on a container create's volume-source checks after admission:
- * its lock waits, its rows re-read and its inspects. Short of the create's
- * 60-second deadline, which starts once the checks pass.
- */
-const SOURCE_CHECKS_MS = 30_000;
 
 /** The task's depth-0 container, which a child's labels and row name; none before its row exists. */
 function anchorOf(scope: TaskScope): Result<TaskAnchor, ProxyRejection> {
