@@ -133,17 +133,10 @@ function proxyDaemon(socketPath: string): SandboxDaemon {
 
 /**
  * Refuse a Docker daemon running as root unless `allowRootful`, which warns
- * instead. A container that escapes a rootless daemon lands on the daemon's
- * user, one that escapes a rootful daemon on host root (design/sandbox.md →
- * Runtime). Every daemon is checked: two settings reaching the same daemon
- * read the same answer. Each read ends at the boot probe deadline, so a
- * daemon that never answers fails boot instead of holding it. The deadline
- * holds over a transport that ignores the read's signal, as dockerode's SSH
- * agent does while `docker system dial-stdio` is unanswered: the read is
- * abandoned and its outcome dropped. A daemon whose mode can't be read is
- * refused whatever `allowRootful` says: the flag accepts a daemon known to
- * run as root, not one nothing is known about. Runs before the backend
- * inserts its instance row.
+ * instead (design/sandbox.md → Runtime). Each read ends at the boot probe
+ * deadline, even over a transport that ignores its signal (`abortable`). A
+ * daemon whose mode can't be read is refused whatever `allowRootful` says.
+ * Runs before the backend inserts its instance row.
  */
 async function checkRootlessDaemons(
   daemons: ReadonlyArray<SandboxDaemon>,
