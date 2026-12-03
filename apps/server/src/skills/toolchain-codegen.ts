@@ -152,8 +152,8 @@ export function renderToolchainPyproject(pins: ToolchainPins): string {
     "[tool.pyrefly]",
     'search-path = [".cogmo"]',
     'enabled-ignores = ["pyrefly"]',
-    // pyrefly's JSON lists warnings beside the errors once any error fails the
-    // check, and register reports each entry as a finding.
+    // pyrefly's JSON lists warnings beside the errors, and register reports
+    // each entry as a finding once an error fails the check.
     'min-severity = "error"',
     "",
     "[tool.pyrefly.errors]",
