@@ -74,6 +74,10 @@ echo "::group::Rootless daemon"
 # --force: the setup tool refuses to install while a rootful daemon answers
 # on /var/run/docker.sock, and the runner's keeps serving the image builds.
 dockerd-rootless-setuptool.sh install --force
+# The setup tool makes its `rootless` context the CLI's current one. The image
+# builds stay on the rootful daemon, so the CLI goes back to it and the suites
+# reach the rootless one through DOCKER_HOST.
+docker context use default
 info="$(DOCKER_HOST="$docker_host" docker info --format '{{json .}}')"
 jq '{SecurityOptions, CgroupDriver, CgroupVersion, CpuCfsQuota, MemoryLimit, PidsLimit, Runtimes: (.Runtimes | keys)}' <<<"$info"
 jq -e '

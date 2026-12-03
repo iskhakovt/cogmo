@@ -120,10 +120,19 @@ jobs:
       # the job tested less than it exists to.
       - name: Fail on a skipped test
         run: |
-          if grep -q '<skipped' apps/server/test-results/junit.xml; then
-            echo "::error::a container suite skipped a test; see the test results"
-            exit 1
-          fi
+          python3 - <<'PY'
+          import sys
+          import xml.etree.ElementTree as ET
+          root = ET.parse("apps/server/test-results/junit.xml").getroot()
+          skipped = [
+              f"{case.get('classname')} > {case.get('name')}"
+              for case in root.iter("testcase")
+              if case.find("skipped") is not None
+          ]
+          if skipped:
+              print("::error::container suites skipped tests:", *skipped, sep="\n")
+              sys.exit(1)
+          PY
 
       - uses: dorny/test-reporter@d1b5dff021aa968b288b02285a8bf47471c5928a # v3.2.0
         if: always()
