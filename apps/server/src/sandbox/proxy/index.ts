@@ -30,6 +30,8 @@ import {
   respondRejection,
   writeRawRejectionAndDestroy,
 } from "./http-io.js";
+import { planNetworkCreate } from "./network-plan.js";
+import { networkWrites } from "./network-writes.js";
 import {
   planRequest,
   planStream,
@@ -39,13 +41,14 @@ import {
 } from "./plan.js";
 import { type ProxyRejection, unavailable } from "./rejection.js";
 import { classify } from "./router.js";
-import { type NotServing, type TaskSocket, TaskSockets } from "./task-sockets.js";
+import { type NotServing, type TaskSocket, TaskSockets, trackerOf } from "./task-sockets.js";
 import type {
   ChildContainers,
   ContainerRows,
   HostPlatform,
   ProxyOptions,
   TaskAnchor,
+  TaskNetworks,
   TaskScope,
 } from "./types.js";
 import { handleUpgrade, type UpgradeConnection } from "./upgrade.js";
@@ -55,12 +58,15 @@ export type {
   ChildContainers,
   ChildExitCause,
   ChildRecord,
-  ChildRecordFailed,
   ChildStartOutcome,
   ContainerRows,
+  NetworkRecord,
   ProxyOptions,
+  RecordFailed,
   StoreFailed,
   TaskContainerRow,
+  TaskNetworkRow,
+  TaskNetworks,
   TaskScope,
 } from "./types.js";
 
@@ -125,6 +131,7 @@ export class CogmoSocketProxy {
   #rootless: SharedRead<boolean>;
   #containerRows: ContainerRows;
   #children: ChildContainers;
+  #networks: TaskNetworks;
 
   private constructor(opts: ProxyOptions) {
     this.#hostDockerSocket = opts.hostDockerSocket ?? DEFAULT_HOST_DOCKER_SOCKET;
@@ -137,6 +144,7 @@ export class CogmoSocketProxy {
     });
     this.#containerRows = opts.containerRows;
     this.#children = opts.childContainers;
+    this.#networks = opts.taskNetworks;
     const socketPath = this.#hostDockerSocket;
     const { signal } = this.#lookups;
     this.#hostPlatform = sharedUntilFailure(() => fetchHostPlatform(socketPath, signal));
@@ -296,21 +304,21 @@ export class CogmoSocketProxy {
           ),
         ),
       )
-      .with({ kind: "create" }, ({ versionPrefix, query }) => {
+      .with({ kind: "create" }, ({ object, versionPrefix, query }) => {
         // Admitted once its checks pass, and bound from there to neither the
         // client nor the task's connections: teardown waits for it, then
-        // aborts it with `creates.signal`.
+        // aborts it with its tracker's signal.
         const creating: Upstream = {
           socketPath: this.#hostDockerSocket,
-          signal: connection.task.creates.signal,
+          signal: trackerOf(connection.task, object).signal,
         };
+        const ctx = this.#requestContext(req, scope, connection);
         this.#serve(req, res, scope, upstream.signal, async () =>
           (
-            await planContainerCreate(
-              versionPrefix,
-              query,
-              this.#requestContext(req, scope, connection),
-            )
+            await match(object)
+              .with("container", () => planContainerCreate(versionPrefix, query, ctx))
+              .with("network", () => planNetworkCreate(versionPrefix, query, ctx))
+              .exhaustive()
           ).map((plan) => () => plan.admission.run(() => forwardCreate(req, res, creating, plan))),
         );
       })
@@ -411,9 +419,16 @@ export class CogmoSocketProxy {
       creates: {
         admit: () => connection.task.creates.admit(),
         admitting: () => connection.task.creates.admitting(),
-        admittedBeyond: (counted) => this.#sockets.admittedBeyond(scope.taskId, counted),
+        admittedBeyond: (counted) =>
+          this.#sockets.admittedBeyond(scope.taskId, "container", counted),
+      },
+      networkCreates: {
+        admit: () => connection.task.networkCreates.admit(),
+        admitting: () => connection.task.networkCreates.admitting(),
+        admittedBeyond: (counted) => this.#sockets.admittedBeyond(scope.taskId, "network", counted),
       },
       ...childWrites(this.#children, scope.taskId, connection.task.signal),
+      ...networkWrites(this.#networks, scope, connection.task.signal),
     };
   }
 }

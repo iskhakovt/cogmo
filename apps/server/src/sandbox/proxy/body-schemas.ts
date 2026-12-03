@@ -1,9 +1,10 @@
 /**
- * The allowlist for `POST /containers/create`, `POST /containers/{id}/exec`
- * and `POST /networks/{id}/connect` and `/disconnect` bodies, as Zod schemas
- * (design/sandbox.md → Proxy Design → Create policy, Exec policy, Route
- * table). A field listed here is read and kept; `key-rules.ts` drops or
- * denies any other. Value rules beyond the shape live in
+ * The allowlist for `POST /containers/create`, `POST /containers/{id}/exec`,
+ * `POST /networks/create` and `POST /networks/{id}/connect` and
+ * `/disconnect` bodies, as Zod schemas (design/sandbox.md → Proxy Design →
+ * Create policy, Exec policy, Network and volume policy, Route table). A
+ * field listed here is read and kept; `key-rules.ts` drops or denies any
+ * other. Value rules beyond the shape live in
  * `create-fields.ts`, `resources.ts` and `sysbox-env.ts`.
  *
  * Every field is nullable, as Go's decoder reads `null` as "not set", and
@@ -174,3 +175,32 @@ export const NetworkDisconnectBodySchema = z.strictObject({
   Container: z.string().min(1),
   Force: Bool,
 });
+
+/**
+ * `IPAM` is read so the policy can tell the default from a custom one; only
+ * the default passes (`network-create-policy.ts`).
+ */
+const Ipam = z.strictObject({
+  Driver: Str,
+  Config: optional(z.array(z.unknown())),
+  Options: optional(z.record(z.string(), z.string())),
+});
+
+/**
+ * `CheckDuplicate`, which the daemon ignores from API 1.44 on, is read and
+ * dropped. `EnableIPv4` and `EnableIPv6` are read so that an explicit
+ * `false`, which disables the family where absence means the daemon's
+ * default, reaches the daemon.
+ */
+export const NetworkCreateBodySchema = z.strictObject({
+  Name: z.string().min(1),
+  Driver: Str,
+  IPAM: optional(Ipam),
+  Internal: Bool,
+  EnableIPv4: Bool,
+  EnableIPv6: Bool,
+  Labels: optional(z.record(z.string(), z.string())),
+  CheckDuplicate: Replaced,
+});
+
+export type NetworkCreateBody = z.output<typeof NetworkCreateBodySchema>;

@@ -49,6 +49,8 @@ export interface ProxyOptions {
   containerRows: ContainerRows;
   /** The writes that follow a child's create, start and removal. */
   childContainers: ChildContainers;
+  /** The store's `networks` rows, which decide what networks a task owns, and their writes. */
+  taskNetworks: TaskNetworks;
 }
 
 /** A `containers` row that carries a task's `root_task_id` and is not `reaped`. */
@@ -100,12 +102,13 @@ export interface ChildRecord {
 }
 
 /**
- * The child's row was not written: the insert failed, or the create was
- * cut off first, by its deadline or its socket's teardown. Either way its
- * container's removal is under way in the background, and what the daemon
- * refuses is left to the orphan pass; the use case has logged why.
+ * A created object's row, a child's or a network's, was not written: the
+ * insert failed, or the create was cut off first, by its deadline or its
+ * socket's teardown. Either way the object's removal is under way in the
+ * background, and what the daemon refuses is left to the orphan pass; the
+ * use case has logged why.
  */
-export type ChildRecordFailed = { kind: "record_failed" } | { kind: "cut_off" };
+export type RecordFailed = { kind: "record_failed" } | { kind: "cut_off" };
 
 /**
  * Whether a child's start stands. `started` covers a row moved to
@@ -138,7 +141,7 @@ export interface ChildContainers {
    * answers at once and removes the container in the background, with its
    * anonymous volumes.
    */
-  record(child: ChildRecord, cutOff: AbortSignal): ResultAsync<void, ChildRecordFailed>;
+  record(child: ChildRecord, cutOff: AbortSignal): ResultAsync<void, RecordFailed>;
   /** `starting → running` once the daemon has started or restarted the child. */
   started(child: TaskContainerRow): ResultAsync<ChildStartOutcome, StoreFailed>;
   /**
@@ -157,6 +160,68 @@ export interface ChildContainers {
     children: ReadonlyArray<TaskContainerRow>,
     signal: AbortSignal,
   ): ResultAsync<ReadonlyArray<TaskContainerRow>, StoreFailed>;
+}
+
+/**
+ * A `networks` row the task owns: its `root_task_id` is the task's, its
+ * `instance_id` this process's, and it is `created` (design/sandbox.md →
+ * Proxy Design → Ownership).
+ */
+export interface TaskNetworkRow {
+  readonly id: string;
+  /** The network's full id, which is never reused. */
+  readonly dockerId: string;
+}
+
+/**
+ * A task network's row, inserted in `created` once the daemon has answered
+ * 201 to its create (design/sandbox.md → Network and volume state machine).
+ */
+export interface NetworkRecord {
+  dockerId: string;
+  /** The task's depth-0 row. */
+  parentId: string;
+  rootTaskId: string;
+  depth: number;
+  /** The Cogmo labels the network policy injected. */
+  labels: Readonly<Record<string, string>>;
+  ttlExpiresAt: Date;
+  instanceId: string;
+}
+
+/** Why a task network's row moves to `reaped` through the proxy. */
+export type NetworkRemovalCause = "removed_by_task" | "gone";
+
+/**
+ * The `networks` rows a task's requests read and write, over the sandbox
+ * store and the daemon; the proxy never reaches either itself.
+ */
+export interface TaskNetworks {
+  /** The task's `created` rows of this instance. */
+  forTask(
+    taskId: string,
+    instanceId: string,
+  ): ResultAsync<ReadonlyArray<TaskNetworkRow>, StoreFailed>;
+  /**
+   * Insert the network's row unless `cutOff` aborts first. A failed insert,
+   * or one cut off, answers at once and removes the network in the
+   * background.
+   */
+  record(network: NetworkRecord, cutOff: AbortSignal): ResultAsync<void, RecordFailed>;
+  /** `created → reaped`; a row another path reaped first is left as it is. */
+  reaped(network: TaskNetworkRow, cause: NetworkRemovalCause): ResultAsync<void, StoreFailed>;
+  /**
+   * The rows whose network the daemon still has, from one listing by the
+   * rows' ids, bounded by 5 seconds and by `signal`, the task socket's. A
+   * row counts only when a listed network has its exact id, since the
+   * daemon's `id` filter matches prefixes; one with none moves to `gone`. A
+   * listing that fails, times out, is cut off or is not a list of networks
+   * with full ids counts every row.
+   */
+  reconcile(
+    networks: ReadonlyArray<TaskNetworkRow>,
+    signal: AbortSignal,
+  ): ResultAsync<ReadonlyArray<TaskNetworkRow>, StoreFailed>;
 }
 
 /** What the create policy reads from an image inspect. */

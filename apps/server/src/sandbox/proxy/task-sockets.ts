@@ -26,6 +26,7 @@ import { match, P } from "ts-pattern";
 import { logger } from "../../logger.js";
 import { type ExecIdRegistry, ExecIds } from "./exec-ids.js";
 import { type CreateTracker, InFlightCreates } from "./in-flight-creates.js";
+import type { CreateObject } from "./router.js";
 import type { TaskAnchor, TaskScope } from "./types.js";
 
 const log = logger.child({ component: "sandbox.proxy" });
@@ -60,6 +61,8 @@ export interface TaskSocket {
   readonly execIds: ExecIdRegistry;
   /** The container creates admitted on the socket. */
   readonly creates: CreateTracker;
+  /** The network creates admitted on the socket, counted against their own cap. */
+  readonly networkCreates: CreateTracker;
 }
 
 interface Registration extends TaskSocket {
@@ -89,8 +92,11 @@ export interface TaskSocketRegistry {
   unregister(taskId: string): Promise<void>;
   /** Tear down the registration `register` answered `socketPath` for, if it still serves; nothing otherwise. */
   release(taskId: string, socketPath: string): Promise<void>;
-  /** The creates admitted on any of the task's sockets whose child is not among `counted`. */
-  admittedBeyond(taskId: string, counted: ReadonlySet<string>): number;
+  /**
+   * The creates of `object` admitted on any of the task's sockets whose
+   * object is not among `counted`.
+   */
+  admittedBeyond(taskId: string, object: CreateObject, counted: ReadonlySet<string>): number;
   /** Tear every socket down at once; a second call resolves with the first. */
   closeAll(): Promise<void>;
 }
@@ -173,11 +179,11 @@ export class TaskSockets implements TaskSocketRegistry {
       .exhaustive();
   }
 
-  admittedBeyond(taskId: string, counted: ReadonlySet<string>): number {
+  admittedBeyond(taskId: string, object: CreateObject, counted: ReadonlySet<string>): number {
     const serving = this.#tasks.get(taskId);
     const retiring = [...this.#retiring.keys()].filter((task) => task.taskId === taskId);
     const registrations = serving === undefined ? retiring : [serving, ...retiring];
-    return R.sumBy(registrations, (task) => task.creates.admittedBeyond(counted));
+    return R.sumBy(registrations, (task) => trackerOf(task, object).admittedBeyond(counted));
   }
 
   /**
@@ -246,19 +252,20 @@ export class TaskSockets implements TaskSocketRegistry {
   /**
    * One registration's teardown: it stops serving and admits no more
    * creates; stops accepting; waits up to `settleMs` for the creates
-   * admitted; then ends every connection, and any create still in flight
-   * with them.
+   * admitted, containers and networks alike; then ends every connection,
+   * and any create still in flight with them.
    */
   #retire(task: Registration, settleMs: number): Promise<void> {
     task.state = { kind: "retiring" };
     task.creates.stopAdmitting();
+    task.networkCreates.stopAdmitting();
     const torn = (async () => {
       const server = await task.listening.catch(() => null);
       const listenerClosed =
         server === null
           ? Promise.resolve()
           : new Promise<void>((resolve) => server.close(() => resolve()));
-      await task.creates.settled(settleMs);
+      await Promise.all([task.creates.settled(settleMs), task.networkCreates.settled(settleMs)]);
       abortTask(task, new Error("task socket unregistered"));
       await listenerClosed;
       await rm(task.socketPath, { force: true });
@@ -311,6 +318,7 @@ export class TaskSockets implements TaskSocketRegistry {
       listening,
       execIds: new ExecIds(),
       creates: new InFlightCreates(),
+      networkCreates: new InFlightCreates(),
     };
     this.#tasks.set(taskId, task);
     return task;
@@ -340,4 +348,13 @@ function keepingAnchor(state: TaskSocketState, scope: TaskScope): TaskScope {
 function abortTask(task: Registration, reason: Error): void {
   task.controller.abort(reason);
   task.creates.abort(reason);
+  task.networkCreates.abort(reason);
+}
+
+/** The socket's tracker of `object` creates. */
+export function trackerOf(task: TaskSocket, object: CreateObject): CreateTracker {
+  return match(object)
+    .with("container", () => task.creates)
+    .with("network", () => task.networkCreates)
+    .exhaustive();
 }

@@ -8,10 +8,11 @@
 import { err, ok, type Result } from "neverthrow";
 import { match, P } from "ts-pattern";
 import { z } from "zod";
-import { admitWithinCap, type ChildCapContext } from "./child-cap.js";
+import { admitWithinCap } from "./create-cap.js";
 import type { CreateForward } from "./create-forward.js";
 import { applyContainerCreatePolicy } from "./create-policy.js";
 import type { Forward } from "./forward.js";
+import type { CreateTracker } from "./in-flight-creates.js";
 import { parseJson } from "./key-rules.js";
 import {
   type OwnershipLookups,
@@ -56,11 +57,23 @@ const REMOVAL_CAUSES: ReadonlyMap<number, ChildRemovalCause> = new Map([
  */
 const EmptyStartBodySchema = z.union([z.null(), z.strictObject({})]);
 
+/** A task holds at most this many live children (design/sandbox.md → Proxy Design → Caps and cost). */
+const MAX_LIVE_CHILDREN = 16;
+
 /** The form values moby's `httputils.BoolValue` reads as false, after trimming and lower-casing. */
 const FALSE_FORM_VALUES: ReadonlySet<string> = new Set(["", "0", "no", "false", "none"]);
 
-export interface ChildContext extends OwnershipLookups, ChildCapContext {
+export interface ChildContext extends OwnershipLookups {
   scope: TaskScope;
+  /**
+   * The task's admitted container creates: `admittedBeyond` counts every
+   * socket's, and `admit` and `admitting` answer for this socket's.
+   */
+  creates: Pick<CreateTracker, "admittedBeyond" | "admit" | "admitting">;
+  /** The live children the daemon still has; one it no longer has moves to `exited`. */
+  reconcileChildren(
+    children: ReadonlyArray<TaskContainerRow>,
+  ): Promise<Result<ReadonlyArray<TaskContainerRow>, ProxyRejection>>;
   /** The daemon reads the container create policy needs. */
   createLookups: DaemonLookups;
   /** The request body, bounded; read only by a route with a body policy. */
@@ -118,7 +131,12 @@ async function planCreate(
   // that settled while this one inspected its image is counted as its row.
   const owned = await ownedContainers(ctx);
   if (owned.isErr()) return err(owned.error);
-  const admitted = await admitWithinCap(owned.value.liveChildren, ctx);
+  const admitted = await admitWithinCap(owned.value.liveChildren, {
+    max: MAX_LIVE_CHILDREN,
+    denial: `a container create past the task's ${MAX_LIVE_CHILDREN} live children`,
+    creates: ctx.creates,
+    reconcile: (children) => ctx.reconcileChildren(children),
+  });
   return admitted.map((admission) => {
     const child: Omit<ChildRecord, "dockerId"> = {
       ...created.value.child,
@@ -174,7 +192,7 @@ export async function planChildStart(
       ),
       body: { kind: "none" },
       response: {
-        kind: "child_transition",
+        kind: "row_transition",
         settle: async (status) =>
           STARTED_STATUSES.has(status) ? ctx.childStarted(child, target.ref) : ok(undefined),
       },
@@ -202,7 +220,7 @@ export async function planChildRestart(
       ),
       body: { kind: "none" },
       response: {
-        kind: "child_transition",
+        kind: "row_transition",
         settle: async (status) =>
           status === RESTARTED_STATUS ? ctx.childStarted(child, target.ref) : ok(undefined),
       },
@@ -255,7 +273,7 @@ function removalForward(
     ),
     body: { kind: "none" },
     response: {
-      kind: "child_transition",
+      kind: "row_transition",
       settle: async (status) => {
         const cause = REMOVAL_CAUSES.get(status);
         if (cause !== undefined) await ctx.childRemoved(child, cause);

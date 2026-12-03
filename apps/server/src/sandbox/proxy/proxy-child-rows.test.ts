@@ -37,6 +37,7 @@ import { runReap } from "../reaper.js";
 import { DrizzleSandboxStore } from "../store/index.js";
 import { storeChildContainers } from "../store-child-containers.js";
 import { storeContainerRows } from "../store-container-rows.js";
+import { storeTaskNetworks } from "../store-task-networks.js";
 import { LocalDockerSandboxClient } from "../supervisor.js";
 import type { ResourceLimits } from "../types.js";
 import { InMemoryVolumeNameLock } from "../volume-name-lock.js";
@@ -170,6 +171,11 @@ beforeEach(async () => {
         docker: new Docker({ socketPath: daemon.socketPath }),
       }),
     ),
+    taskNetworks: storeTaskNetworks({
+      store,
+      runInTx: tx,
+      docker: new Docker({ socketPath: daemon.socketPath }),
+    }),
   });
   socket = await proxy.registerTask(scope);
 });

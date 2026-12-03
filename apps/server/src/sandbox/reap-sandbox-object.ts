@@ -4,7 +4,7 @@ import type { Transaction, Transactor } from "../db/index.js";
 import { logger } from "../logger.js";
 import { type DockerFacade, statusCodeOf } from "./docker-facade.js";
 import type { SandboxStore } from "./store/index.js";
-import { isStoreFailure } from "./store-failure.js";
+import { storeTx } from "./store-failure.js";
 
 const log = logger.child({ component: "sandbox" });
 
@@ -90,12 +90,7 @@ export async function storeCall<T>(
   runInTx: Transactor,
   body: (tx: Transaction) => Promise<T>,
 ): Promise<Result<T, ReapObjectError>> {
-  try {
-    return ok(await runInTx(body));
-  } catch (error) {
-    if (!isStoreFailure(error)) throw error;
-    return err({ kind: "store_failed", error });
-  }
+  return storeTx(runInTx, body, (error) => ({ kind: "store_failed", error }));
 }
 
 /** Log a reap that left its row `created`, for the next pass to retry. */

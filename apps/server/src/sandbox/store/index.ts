@@ -248,6 +248,15 @@ export interface SandboxStore {
   /** List networks in a root-task scope, ordered by depth DESC for cascade teardown. */
   listNetworksForTask(tx: Transaction, rootTaskId: string): Promise<readonly NetworkRow[]>;
 
+  /**
+   * The `created` networks of a root task on one instance: the rows the task
+   * owns there, which the proxy reads on every network request.
+   */
+  listCreatedNetworksForTask(
+    tx: Transaction,
+    params: { rootTaskId: string; instanceId: string },
+  ): Promise<readonly NetworkRow[]>;
+
   // --- Volumes ---
 
   /** Insert a volume row, status starts at 'created'. Called by the proxy on `POST /volumes/create`. */
@@ -529,6 +538,22 @@ export class DrizzleSandboxStore implements SandboxStore {
       .from(networks)
       .where(eq(networks.rootTaskId, rootTaskId))
       .orderBy(desc(networks.depth));
+  }
+
+  async listCreatedNetworksForTask(
+    tx: Transaction,
+    params: { rootTaskId: string; instanceId: string },
+  ): Promise<readonly NetworkRow[]> {
+    return tx
+      .select()
+      .from(networks)
+      .where(
+        and(
+          eq(networks.rootTaskId, params.rootTaskId),
+          eq(networks.instanceId, params.instanceId),
+          eq(networks.status, "created"),
+        ),
+      );
   }
 
   // --- Volumes ---

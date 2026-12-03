@@ -19,6 +19,7 @@ import { LABEL_INSTANCE, LABEL_MANAGED } from "../sandbox/labels.js";
 import { DrizzleSandboxStore } from "../sandbox/store/index.js";
 import { storeChildContainers } from "../sandbox/store-child-containers.js";
 import { storeContainerRows } from "../sandbox/store-container-rows.js";
+import { storeTaskNetworks } from "../sandbox/store-task-networks.js";
 import { InMemoryVolumeNameLock } from "../sandbox/volume-name-lock.js";
 import type { SecretsStore } from "../secrets/store/index.js";
 import { assertStatus, expectDefined } from "../test/assertions.js";
@@ -121,6 +122,7 @@ beforeAll(async () => {
     hostDockerSocket: "/var/run/docker.sock",
     containerRows: storeContainerRows({ store: agentStore, runInTx: tx }),
     childContainers: storeChildContainers({ store: agentStore, runInTx: tx, docker }),
+    taskNetworks: storeTaskNetworks({ store: agentStore, runInTx: tx, docker }),
   });
 
   // Sweep any `cogmo-skills-test-deps-*` volumes left behind by prior
