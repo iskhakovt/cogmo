@@ -5,6 +5,7 @@ import type { Transactor } from "../db/index.js";
 import { createSandboxBackend } from "./factory.js";
 import type { CogmoSocketProxy } from "./proxy/index.js";
 import type { SandboxStore } from "./store/index.js";
+import { InMemoryVolumeNameLock } from "./volume-name-lock.js";
 
 // The factory thinly dispatches to either `LocalDockerSandboxClient.create`
 // or `DaytonaSandboxClient.create`. We mock both at the module boundary
@@ -40,6 +41,7 @@ describe("createSandboxBackend", () => {
       const store = mock<SandboxStore>();
       const runInTx: Transactor = vi.fn();
       const proxy = mock<CogmoSocketProxy>();
+      const volumeNameLock = new InMemoryVolumeNameLock();
       await createSandboxBackend({
         backend: "local-docker",
         docker,
@@ -47,6 +49,7 @@ describe("createSandboxBackend", () => {
         runInTx,
         runtime: "runc",
         instanceId: "inst-1",
+        volumeNameLock,
         proxy,
         askpassBaseDir: "/var/lib/cogmo/askpass",
       });
@@ -58,6 +61,7 @@ describe("createSandboxBackend", () => {
         runInTx,
         runtime: "runc",
         instanceId: "inst-1",
+        volumeNameLock,
         proxy,
         askpassBaseDir: "/var/lib/cogmo/askpass",
       });
@@ -75,6 +79,7 @@ describe("createSandboxBackend", () => {
         runInTx,
         runtime: "runc",
         instanceId: "inst-2",
+        volumeNameLock: new InMemoryVolumeNameLock(),
       });
       const callArg = localDockerCreate.mock.calls[0]?.[0] as Record<string, unknown>;
       // exactOptionalPropertyTypes: undefined is NOT the same as

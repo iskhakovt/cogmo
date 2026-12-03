@@ -12,12 +12,13 @@ import { requestOverSocket } from "../test/fake-docker-daemon.js";
 import { createTestDatabase } from "../test/pglite.js";
 import { sessionNetwork } from "../test/session-network.js";
 import { CogmoSocketProxy, LocalDockerSandboxClient } from "./index.js";
+import { LABEL_INSTANCE, LABEL_MANAGED, LABEL_ROOT_TASK } from "./labels.js";
 import { runReap } from "./reaper.js";
 import { DrizzleSandboxStore } from "./store/index.js";
 import { storeChildContainers } from "./store-child-containers.js";
 import { storeContainerRows } from "./store-container-rows.js";
-import { LABEL_INSTANCE, LABEL_MANAGED, LABEL_ROOT_TASK } from "./supervisor.js";
 import type { ResourceLimits } from "./types.js";
+import { InMemoryVolumeNameLock } from "./volume-name-lock.js";
 
 // Tiny image with /bin/sleep + sh + echo. Pulled once, cached on the host.
 const TEST_IMAGE =
@@ -112,6 +113,7 @@ async function bootSandbox(): Promise<{ sandbox: LocalDockerSandboxClient; insta
   );
   testFileInstanceIds.push(inst.id);
   const sandbox = await LocalDockerSandboxClient.create({
+    volumeNameLock: new InMemoryVolumeNameLock(),
     docker,
     store,
     runInTx: tx,
@@ -132,19 +134,24 @@ function daemonSocketPath(): string {
 }
 
 /**
- * `docker`, listing only the containers labelled with `instanceId`: a
- * reaper tick here would otherwise take the containers of every other
+ * `docker`, listing only the containers, networks and volumes labelled with
+ * `instanceId`: a reaper tick here would otherwise take those of every other
  * file and session on the daemon for orphans of this file's database.
  */
 function listingOnly(docker: Docker, instanceId: string): Docker {
+  const filters = { label: [`${LABEL_MANAGED}=true`, `${LABEL_INSTANCE}=${instanceId}`] };
   return new Proxy(docker, {
     get(target, key, receiver) {
-      if (key !== "listContainers") return Reflect.get(target, key, receiver);
-      return (opts: Docker.ContainerListOptions) =>
-        target.listContainers({
-          ...opts,
-          filters: { label: [`${LABEL_MANAGED}=true`, `${LABEL_INSTANCE}=${instanceId}`] },
-        });
+      if (key === "listContainers") {
+        return (opts: Docker.ContainerListOptions) => target.listContainers({ ...opts, filters });
+      }
+      if (key === "listNetworks") {
+        return (opts: Docker.NetworkListOptions) => target.listNetworks({ ...opts, filters });
+      }
+      if (key === "listVolumes") {
+        return (opts: Docker.VolumeListOptions) => target.listVolumes({ ...opts, filters });
+      }
+      return Reflect.get(target, key, receiver);
     },
   });
 }
@@ -483,6 +490,7 @@ describe("LocalDockerSandboxClient with the socket proxy (real Docker, runc runt
       childContainers: storeChildContainers({ store, runInTx: tx, docker }),
     });
     const sandbox = await LocalDockerSandboxClient.create({
+      volumeNameLock: new InMemoryVolumeNameLock(),
       docker,
       store,
       runInTx: tx,
@@ -533,6 +541,7 @@ describe("LocalDockerSandboxClient with the socket proxy (real Docker, runc runt
       expect(child.HostConfig.Memory).toBe(RESOURCE_LIMITS.memory_bytes);
 
       const tick = await runReap({
+        volumeNameLock: new InMemoryVolumeNameLock(),
         docker: listingOnly(docker, instance.id),
         store,
         runInTx: tx,

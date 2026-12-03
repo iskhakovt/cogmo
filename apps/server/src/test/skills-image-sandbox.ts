@@ -1,9 +1,10 @@
 import { hostname } from "node:os";
 import Docker from "dockerode";
 import { LocalDockerSandboxClient } from "../sandbox/index.js";
+import { LABEL_INSTANCE, LABEL_MANAGED } from "../sandbox/labels.js";
 import type { SandboxRuntime } from "../sandbox/runtime.js";
 import { DrizzleSandboxStore } from "../sandbox/store/index.js";
-import { LABEL_INSTANCE, LABEL_MANAGED } from "../sandbox/supervisor.js";
+import { InMemoryVolumeNameLock } from "../sandbox/volume-name-lock.js";
 import { createTestDatabase } from "./pglite.js";
 
 /**
@@ -53,6 +54,7 @@ export async function startSkillsImageSandbox(
     store.insertInstance(trx, { host: hostname(), pid: process.pid }),
   );
   const sandbox = await LocalDockerSandboxClient.create({
+    volumeNameLock: new InMemoryVolumeNameLock(),
     docker,
     store,
     runInTx: tx,

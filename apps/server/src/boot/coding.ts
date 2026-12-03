@@ -148,7 +148,7 @@ export function createCodingRuntime(
     // Sandbox reaper — runs every minute, kills TTL-expired containers,
     // discovers orphans tagged with dead instance ids, marks stale DB
     // rows exited. See `src/sandbox/reaper.ts`.
-    if (sandbox.sandboxDocker && sandbox.sandboxInstanceId) {
+    if (sandbox.sandboxDocker && sandbox.sandboxInstanceId && sandbox.sandboxVolumeNameLock) {
       codingFunctions.push(
         createSandboxReaper(
           {
@@ -156,6 +156,7 @@ export function createCodingRuntime(
             store: core.sandboxStore,
             runInTx: core.runInTx,
             instanceId: sandbox.sandboxInstanceId,
+            volumeNameLock: sandbox.sandboxVolumeNameLock,
           },
           inngest,
         ),

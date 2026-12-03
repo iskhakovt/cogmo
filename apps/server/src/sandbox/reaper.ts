@@ -1,18 +1,32 @@
 import type Docker from "dockerode";
 import type { Inngest } from "inngest";
+import type { Result } from "neverthrow";
 import { match } from "ts-pattern";
 import type { Transactor } from "../db/index.js";
 import { logger } from "../logger.js";
-import { statusCodeOf } from "./docker-facade.js";
+import type { DockerFacade, ListedNetwork, ListedVolume } from "./docker-facade.js";
+import { LABEL_INSTANCE, LABEL_MANAGED } from "./labels.js";
 import { markContainerExited } from "./mark-container-exited.js";
 import { reapContainer, reapDiscoveredContainer } from "./reap-container.js";
+import { reapDiscoveredNetwork, reapNetwork } from "./reap-network.js";
 import {
-  type ContainerRow,
+  boundedDaemonCall,
+  type DiscoveredReapOutcome,
+  logReapError,
+  type ReapObjectError,
+} from "./reap-sandbox-object.js";
+import {
+  type ListedVolumeOutcome,
+  type ReapVolumeOutcome,
+  reapListedVolume,
+  reapVolume,
+} from "./reap-volume.js";
+import {
   type ContainerTransitionResult,
   isLiveContainer,
   type SandboxStore,
 } from "./store/index.js";
-import { LABEL_INSTANCE, LABEL_MANAGED } from "./supervisor.js";
+import type { NameLockFailure, VolumeNameLock } from "./volume-name-lock.js";
 
 const log = logger.child({ component: "sandbox.reaper" });
 
@@ -22,6 +36,12 @@ const log = logger.child({ component: "sandbox.reaper" });
  * its row insert, in the supervisor or the proxy, is one round trip.
  */
 const ROWLESS_GRACE_MS = 2 * 60_000;
+
+/** How long the TTL and orphan passes wait for a busy volume name before leaving it to their next tick. */
+const REAPER_LOCK_WAIT_MS = 5_000;
+
+/** The daemon listing filter for every object Cogmo manages. */
+const MANAGED_FILTER = { label: [`${LABEL_MANAGED}=true`] };
 
 /** What the orphan and stale passes read of a listed container. */
 type ListedContainer = Pick<Docker.ContainerInfo, "Id" | "Labels" | "Created">;
@@ -52,6 +72,13 @@ type ListedContainer = Pick<Docker.ContainerInfo, "Id" | "Labels" | "Created">;
  *    daemon never reported one) so admission accounting frees the
  *    slot.
  *
+ * Networks and volumes follow the containers, so endpoints and mounts are
+ * gone first (design/sandbox.md → Network and volume state machine): the
+ * TTL pass reaps this instance's expired `created` rows through
+ * `reapNetwork` and `reapVolume`, and the orphan pass lists `cogmo.managed`
+ * networks and volumes as it lists containers. A volume is reaped under its
+ * name's lock, tried for 5 seconds; a busy name waits for the next tick.
+ *
  * Every status write is a conditional transition from the status the
  * pass read (design/sandbox.md → Container state machine), so a row a
  * cascade or an overlapping tick finished first is left as it is and
@@ -66,10 +93,12 @@ type ListedContainer = Pick<Docker.ContainerInfo, "Id" | "Labels" | "Created">;
  * runs, not the live containers of a peer instance.
  */
 export interface ReaperDeps {
-  docker: Docker;
+  docker: DockerFacade;
   store: SandboxStore;
   runInTx: Transactor;
   instanceId: string;
+  /** The process's volume name lock, shared with the proxy. */
+  volumeNameLock: VolumeNameLock;
   /** Override for tests. Defaults to `() => new Date()`. */
   now?: () => Date;
 }
@@ -140,7 +169,16 @@ export async function runReap(deps: ReaperDeps): Promise<ReapResult> {
   );
   for (const c of dockerContainers) {
     const dbRow = await deps.runInTx((tx) => deps.store.getContainerByDockerId(tx, c.Id));
-    if (!isOrphan(c, dbRow, liveInstanceIds, now)) continue;
+    const orphan = isOrphan(
+      {
+        stamped: c.Labels?.[LABEL_INSTANCE],
+        hasRow: dbRow !== undefined,
+        createdMs: c.Created * 1000,
+      },
+      liveInstanceIds,
+      now,
+    );
+    if (!orphan) continue;
     // Counted per daemon object: the listing proved it existed, whatever
     // its row says.
     const outcome = await reapDiscoveredContainer(deps, {
@@ -182,69 +220,250 @@ export async function runReap(deps: ReaperDeps): Promise<ReapResult> {
     }
   }
 
-  // 4. Networks + volumes — TTL pass for the current instance
-  const ourNetworks = await deps.runInTx((tx) =>
-    deps.store.listNetworksForInstance(tx, deps.instanceId),
-  );
-  for (const net of ourNetworks) {
-    if (net.status !== "created") continue;
-    if (net.ttlExpiresAt.getTime() >= now.getTime()) continue;
-    try {
-      await deps.docker
-        .getNetwork(net.dockerId)
-        .remove()
-        .catch((err: unknown) => {
-          if (statusCodeOf(err) !== 404) throw err;
-        });
-      await deps.runInTx((tx) =>
-        deps.store.updateNetworkStatus(tx, { id: net.id, status: "reaped" }),
-      );
-      result.networksReaped += 1;
-    } catch (err) {
-      log.warn({ err, dockerId: net.dockerId }, "reaper networks pass: remove failed");
-    }
-  }
+  // 4. Networks and volumes — TTL pass for the current instance, after its containers.
+  result.networksReaped = await reapExpiredNetworks(deps, now);
+  result.volumesReaped = await reapExpiredVolumes(deps, now);
 
-  const ourVolumes = await deps.runInTx((tx) =>
-    deps.store.listVolumesForInstance(tx, deps.instanceId),
-  );
-  for (const vol of ourVolumes) {
-    if (vol.status !== "created") continue;
-    if (vol.ttlExpiresAt.getTime() >= now.getTime()) continue;
-    try {
-      await deps.docker
-        .getVolume(vol.dockerId)
-        .remove()
-        .catch((err: unknown) => {
-          if (statusCodeOf(err) !== 404) throw err;
-        });
-      await deps.runInTx((tx) =>
-        deps.store.updateVolumeStatus(tx, { id: vol.id, status: "reaped" }),
-      );
-      result.volumesReaped += 1;
-    } catch (err) {
-      log.warn({ err, dockerId: vol.dockerId }, "reaper volumes pass: remove failed");
-    }
-  }
+  // 5. Networks and volumes — orphan pass, after the containers' one.
+  result.orphansReaped += await reapOrphanNetworks(deps, liveInstanceIds, now);
+  result.orphansReaped += await reapOrphanVolumes(deps, liveInstanceIds, now);
 
   return result;
 }
 
+/** What the orphan pass judges of a daemon object. */
+interface Discovered {
+  /** The object's `cogmo.instance` label. */
+  stamped: string | undefined;
+  /** Whether a row records the object. */
+  hasRow: boolean;
+  /** The daemon's create time; `NaN` when it sent none it could parse, which never passes the grace window. */
+  createdMs: number;
+}
+
 /**
  * An orphan has no instance label, or one naming an instance that is not
- * live, or no row once the grace window has passed. The daemon's `Created`
- * is in seconds.
+ * live, or no row once the grace window has passed.
  */
-function isOrphan(
-  c: ListedContainer,
-  row: ContainerRow | undefined,
+function isOrphan(object: Discovered, liveInstanceIds: ReadonlySet<string>, now: Date): boolean {
+  if (object.stamped === undefined || !liveInstanceIds.has(object.stamped)) return true;
+  if (object.hasRow) return false;
+  return now.getTime() - object.createdMs >= ROWLESS_GRACE_MS;
+}
+
+/** This instance's expired `created` network rows, each reaped; counts the transitions made. */
+async function reapExpiredNetworks(deps: ReaperDeps, now: Date): Promise<number> {
+  const rows = await deps.runInTx((tx) => deps.store.listNetworksForInstance(tx, deps.instanceId));
+  let reaped = 0;
+  for (const row of rows) {
+    if (row.status !== "created" || row.ttlExpiresAt.getTime() >= now.getTime()) continue;
+    const outcome = await reapNetwork(deps, {
+      id: row.id,
+      dockerId: row.dockerId,
+      reason: "ttl_expired",
+    });
+    reaped += outcome.match(
+      (o) =>
+        match(o)
+          .with({ kind: "reaped" }, () => 1)
+          .with({ kind: "stale" }, () => 0)
+          .with({ kind: "in_use" }, () => {
+            log.info(
+              { dockerId: row.dockerId },
+              "reaper ttl pass: network in use, retrying next tick",
+            );
+            return 0;
+          })
+          .exhaustive(),
+      (e) => uncounted(e, row.dockerId, "reaper ttl pass: network reap failed"),
+    );
+  }
+  return reaped;
+}
+
+/**
+ * This instance's expired `created` volume rows, each reaped under its
+ * name's lock; a busy name is left to the next tick. Counts the
+ * transitions made.
+ */
+async function reapExpiredVolumes(deps: ReaperDeps, now: Date): Promise<number> {
+  const rows = await deps.runInTx((tx) => deps.store.listVolumesForInstance(tx, deps.instanceId));
+  let reaped = 0;
+  for (const row of rows) {
+    if (row.status !== "created" || row.ttlExpiresAt.getTime() >= now.getTime()) continue;
+    const locked = await deps.volumeNameLock.withNames(
+      [row.dockerId],
+      { waitMs: REAPER_LOCK_WAIT_MS },
+      (held) =>
+        reapVolume(deps, { id: row.id, dockerId: row.dockerId, reason: "ttl_expired", held }),
+    );
+    reaped += countVolumeReap(locked, row.dockerId);
+  }
+  return reaped;
+}
+
+function countVolumeReap(
+  locked: Result<Result<ReapVolumeOutcome, ReapObjectError>, NameLockFailure>,
+  name: string,
+): number {
+  if (locked.isErr()) return logBusy(locked.error, "reaper ttl pass");
+  return locked.value.match(
+    (o) =>
+      match(o)
+        .with({ kind: "reaped" }, { kind: "superseded" }, () => 1)
+        .with({ kind: "stale" }, () => 0)
+        .with({ kind: "in_use" }, () => {
+          log.info({ name }, "reaper ttl pass: volume in use, retrying next tick");
+          return 0;
+        })
+        .exhaustive(),
+    (e) => uncounted(e, name, "reaper ttl pass: volume reap failed"),
+  );
+}
+
+/**
+ * Every listed `cogmo.managed` network that is an orphan, removed and its
+ * row reaped (`dead_instance`). Counts each network removed.
+ */
+async function reapOrphanNetworks(
+  deps: ReaperDeps,
   liveInstanceIds: ReadonlySet<string>,
   now: Date,
-): boolean {
-  const stamped = c.Labels?.[LABEL_INSTANCE];
-  if (stamped === undefined || !liveInstanceIds.has(stamped)) return true;
-  if (row !== undefined) return false;
-  return now.getTime() - c.Created * 1000 >= ROWLESS_GRACE_MS;
+): Promise<number> {
+  const listed = await boundedDaemonCall((abortSignal) =>
+    deps.docker.listNetworks({ filters: MANAGED_FILTER, abortSignal }),
+  );
+  if (listed.isErr()) {
+    log.warn({ err: listed.error.error }, "reaper orphan pass: docker.listNetworks failed");
+    return 0;
+  }
+  let removed = 0;
+  for (const network of listed.value) {
+    removed += await reapOrphanNetwork(deps, network, liveInstanceIds, now);
+  }
+  return removed;
+}
+
+async function reapOrphanNetwork(
+  deps: ReaperDeps,
+  network: ListedNetwork,
+  liveInstanceIds: ReadonlySet<string>,
+  now: Date,
+): Promise<number> {
+  const row = await deps.runInTx((tx) => deps.store.getNetworkByDockerId(tx, network.Id));
+  const orphan = isOrphan(
+    {
+      stamped: network.Labels?.[LABEL_INSTANCE],
+      hasRow: row !== undefined,
+      createdMs: Date.parse(network.Created),
+    },
+    liveInstanceIds,
+    now,
+  );
+  if (!orphan) return 0;
+  const outcome = await reapDiscoveredNetwork(deps, {
+    dockerId: network.Id,
+    row,
+    reason: "dead_instance",
+  });
+  return outcome.match(
+    (o) => countDiscovered(o, network.Id, "network"),
+    (e) => uncounted(e, network.Id, "reaper orphan pass: network reap failed"),
+  );
+}
+
+/**
+ * Every listed `cogmo.managed` volume that is an orphan, judged under its
+ * name's lock by its re-inspected labels and `CreatedAt`, removed and its
+ * `created` row reaped (`dead_instance`). A busy name is left to the next
+ * tick. Counts each volume removed.
+ */
+async function reapOrphanVolumes(
+  deps: ReaperDeps,
+  liveInstanceIds: ReadonlySet<string>,
+  now: Date,
+): Promise<number> {
+  const listed = await boundedDaemonCall((abortSignal) =>
+    deps.docker.listVolumes({ filters: MANAGED_FILTER, abortSignal }),
+  );
+  if (listed.isErr()) {
+    log.warn({ err: listed.error.error }, "reaper orphan pass: docker.listVolumes failed");
+    return 0;
+  }
+  let removed = 0;
+  for (const volume of listed.value.Volumes) {
+    removed += await reapOrphanVolume(deps, volume, liveInstanceIds, now);
+  }
+  return removed;
+}
+
+async function reapOrphanVolume(
+  deps: ReaperDeps,
+  volume: ListedVolume,
+  liveInstanceIds: ReadonlySet<string>,
+  now: Date,
+): Promise<number> {
+  const locked = await deps.volumeNameLock.withNames(
+    [volume.Name],
+    { waitMs: REAPER_LOCK_WAIT_MS },
+    (held) =>
+      reapListedVolume(deps, {
+        name: volume.Name,
+        reason: "dead_instance",
+        held,
+        qualifies: (inspected, row) =>
+          isOrphan(
+            {
+              stamped: inspected.Labels?.[LABEL_INSTANCE],
+              hasRow: row !== undefined,
+              createdMs: Date.parse(inspected.CreatedAt ?? ""),
+            },
+            liveInstanceIds,
+            now,
+          ),
+      }),
+  );
+  if (locked.isErr()) return logBusy(locked.error, "reaper orphan pass");
+  return locked.value.match(
+    (o: ListedVolumeOutcome) =>
+      match(o)
+        .with({ kind: "left" }, () => 0)
+        .with({ kind: "removed" }, { kind: "in_use" }, (d) =>
+          countDiscovered(d, volume.Name, "volume"),
+        )
+        .exhaustive(),
+    (e) => uncounted(e, volume.Name, "reaper orphan pass: volume reap failed"),
+  );
+}
+
+/** The orphan pass counts each daemon object it removed. */
+function countDiscovered(
+  outcome: DiscoveredReapOutcome,
+  id: string,
+  kind: "network" | "volume",
+): number {
+  return match(outcome)
+    .with({ kind: "removed" }, () => 1)
+    .with({ kind: "in_use" }, () => {
+      log.info({ id, kind }, "reaper orphan pass: object in use, retrying next tick");
+      return 0;
+    })
+    .exhaustive();
+}
+
+/** A failed reap counts nothing; it is logged and retried next tick. */
+function uncounted(e: ReapObjectError, id: string, msg: string): 0 {
+  logReapError(e, id, msg);
+  return 0;
+}
+
+/** A name busy for the whole wait is the next tick's. */
+function logBusy(failure: NameLockFailure, pass: string): 0 {
+  log.info(
+    { name: failure.name, reason: failure.kind },
+    `${pass}: volume name busy, retrying next tick`,
+  );
+  return 0;
 }
 
 /** A DB-driven pass counts the rows it finished; a row another path finished is its count. */

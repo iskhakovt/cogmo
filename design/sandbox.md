@@ -345,7 +345,7 @@ containers (
 
 No exit code: Cogmo never observes one. A reap removes the container before anything inspects it, and a container the stale pass finds missing from the daemon took its exit code with it.
 
-`networks` and `volumes` have the same lineage columns and a `created | reaped` status. They hold the objects the proxy creates for a task (Proxy Design → Authorization boundary `[proposed]`), and nothing inserts them until then. `[proposed]` Both tables carry `reaped_reason sandbox_object_reaped_reason`, tied to the status by a CHECK, and `volumes.docker_id` is unique among `created` rows only, through a partial unique index (Network and volume state machine).
+`networks` and `volumes` have the same lineage columns and a `created | reaped` status. They hold the objects the proxy creates for a task (Proxy Design → Authorization boundary `[proposed]`), and nothing inserts them until then. `[confirmed]` Both tables carry `reaped_reason sandbox_object_reaped_reason`, tied to the status by a CHECK, and `volumes.docker_id` is unique among `created` rows only, through a partial unique index (Network and volume state machine).
 
 `parent_id` + `root_task_id` + `depth` computed at insert time from the parent row. No recursive CTE in the hot path.
 
@@ -630,14 +630,14 @@ A second `unregisterTask` for the task, or one during `close`, joins the teardow
   - the name lock: an ownership inspect's 404 waits for a create of the name that would return `existing`, an exempt create waits for a `DELETE` of the name and is then counted, a container create holds its volume sources until the daemon answers, and `reapVolume` waits for a create of the name that would adopt the row;
   - a container create naming one volume twice (`-v data:/a -v data:/b`, or through `Binds` and `Mounts`) takes its lock once, and its nested ownership check runs under it without deadlocking; an unnamed volume create takes no lock;
   - the lock is released after a store failure, a daemon timeout, a cut-off and a client hang-up before the send, waiters get it in order, and a request that waits 5 seconds for a lock is 503; a network or volume `DELETE` whose client hangs up after the send still writes its row, and only then releases;
-  - after 5 seconds on a busy name, the TTL and orphan passes leave it to their next tick and reconcile to the orphan pass, while the cascade waits for it; one that gets the lock re-reads its row and re-inspects the volume, leaving a row no longer `created`, or a volume whose labels no longer match, with nothing removed, and the orphan pass judges the grace window by the re-inspected `CreatedAt`;
+  - `[confirmed]` after 5 seconds on a busy name, the TTL and orphan passes leave it to their next tick and reconcile to the orphan pass, while the cascade waits for it; one that gets the lock re-reads its row and re-inspects the volume, leaving a row no longer `created`, or a volume whose labels no longer match, with nothing removed, and the orphan pass judges the grace window by the re-inspected `CreatedAt`;
   - a proxy `DELETE` answered 204 moves the row to `removed_by_task`, and one answered 404, or an ownership inspect answered 404 for a row's exact `docker_id`, moves it to `gone` and answers the 404; a 404 on a name with no `created` row moves nothing;
   - the 9th network and the 9th volume are denied, counting creates admitted and not yet answered; a volume create naming an owned row's name is admitted at the cap, and an unnamed one is not;
-  - the cascade removes a task's networks and volumes after its containers, a network with an attached child included;
-  - the orphan pass and reconcile reap networks and volumes of a dead or closed instance at once, and a rowless one of a live instance only once the grace window has passed by its RFC 3339 `Created` or `CreatedAt`; a `reaped` row of the same volume name does not count as its row;
-  - `reapNetwork` returns `in_use` on a 403 and counts a 404 as removed; `reapVolume` supersedes without removing when the volume's labels do not match its row, transitions without removing on an inspect 404, and returns `in_use` on a 409;
-  - every transition is a conditional UPDATE that returns `stale` on a second writer;
-  - a store test: the CHECK rejects a `reaped` row without a reason and a `created` row with one, the partial index rejects a second `created` row of one volume name, and a reaped volume name can be created again.
+  - `[confirmed]` the cascade removes a task's networks and volumes after its containers; `[proposed]` a network with an attached child included;
+  - `[confirmed]` the orphan pass and reconcile reap networks and volumes of a dead or closed instance at once, and a rowless one of a live instance only once the grace window has passed by its RFC 3339 `Created` or `CreatedAt`; a `reaped` row of the same volume name does not count as its row;
+  - `[confirmed]` `reapNetwork` returns `in_use` on a 403 and counts a 404 as removed; `reapVolume` supersedes without removing when the volume's labels do not match its row, transitions without removing on an inspect 404, and returns `in_use` on a 409;
+  - `[confirmed]` every transition is a conditional UPDATE that returns `stale` on a second writer;
+  - `[confirmed]` a store test: the CHECK rejects a `reaped` row without a reason and a `created` row with one, the partial index rejects a second `created` row of one volume name, and a reaped volume name can be created again.
 - `[confirmed]` One integration test in `supervisor.integration.test.ts` creates a child through a real task socket. It asserts that the next reaper tick leaves the child running and that the cascade removes it.
 
 **Slices.** The spec ships in this order, one PR per slice, tracked in `todo.md`. As each slice lands, its part of "Enforced today" is removed and its part of this section becomes `[confirmed]`. Every route a slice does not touch keeps today's behaviour until a later slice does.
@@ -666,7 +666,7 @@ Root-task cascade (not on cron — triggered by task completion/failure): once t
 
 Every status write is a conditional transition from the status the pass read (Container state machine below), so a row a cascade or an overlapping tick finished first is left as it is. The TTL and stale passes count only the transitions they made; the orphan pass counts each daemon object it removed, so two overlapping passes over one dead-instance object each count it, with one transition between them.
 
-Networks and volumes have a TTL pass of their own, whose update is unconditional today. `[proposed]` (slice 5) Every pass and the cascade reap networks and volumes through the conditional transitions, and in the order, of the Network and volume state machine.
+Every pass and the cascade reap networks and volumes after their containers, through the conditional transitions of the Network and volume state machine.
 
 ### Lifecycle `[confirmed]`
 
@@ -876,7 +876,7 @@ At boot, `reconcileCrashedInstances` runs in the background:
 2. It lists the containers labelled `cogmo.managed=true`. Each one labelled with another open instance row in this database is killed and removed, and its row, if it has one, moves to `reaped` (`crash_reconcile`).
 3. It closes those instance rows, so the orphan pass retries anything reconcile could not kill. `[proposed]` It removes each closed instance's egress socket directory, `${SANDBOX_PROXY_SOCKET_DIR}/egress/<instanceId>/`, and the orphan pass removes any it finds for a closed instance ([skills.md → Session socket](skills.md#session-socket)). A container from a gracefully stopped instance, whose row is already closed, is left to the orphan pass.
 
-Networks and volumes are not reconciled. `[proposed]` (slice 5) Reconcile also lists `cogmo.managed` networks and volumes, removes each labelled with another open instance, and moves its `created` row, if it has one, to `reaped` (`crash_reconcile`) (Network and volume state machine). The proxy runs in the same process, so a proxy crash is a process crash and this pass covers it. An extracted proxy (Deployment Topology) would have to rebuild its socket map from the live depth-0 rows.
+Reconcile also lists `cogmo.managed` networks and volumes, removes each labelled with another open instance, and moves its `created` row, if it has one, to `reaped` (`crash_reconcile`) (Network and volume state machine). The proxy runs in the same process, so a proxy crash is a process crash and this pass covers it. An extracted proxy (Deployment Topology) would have to rebuild its socket map from the live depth-0 rows.
 
 ### Networks, Volumes, Images `[confirmed]`
 
@@ -1115,6 +1115,7 @@ The Daytona backend does not run the Cogmo Docker socket proxy, the systemd cgro
 src/sandbox/
   index.ts                     — public API: SandboxClient, SandboxSession, options, capabilities
   types.ts                     — shared schemas (labels, resource limits)
+  labels.ts                    — the `cogmo.*` label keys
   factory.ts                   — selects backend from SANDBOX_BACKEND env
   supervisor.ts                — LocalDockerSandboxClient: container lifecycle, socket allocation, reconcile
   exec.ts, exec-run.ts, exec-state.ts — exec lifecycle (pure transition table + driver)
@@ -1122,6 +1123,10 @@ src/sandbox/
   mark-container-running.ts, mark-container-exited.ts, reap-container.ts, kill-and-remove-container.ts,
   insert-child-container.ts, mark-child-running.ts, mark-child-exited.ts, reconcile-child-containers.ts
                                — one use case per container transition
+  reap-network.ts, reap-volume.ts, reap-sandbox-object.ts
+                               — network and volume reaps (Network and volume state machine)
+  volume-name-lock.ts          — the volume name lock, one per process
+  store-failure.ts             — tells a store or driver failure from a bug
   reaper.ts                    — TTL + orphan + stale passes (Inngest cron)
   runtime.ts                   — sysbox detection + runtime selection
   askpass.ts

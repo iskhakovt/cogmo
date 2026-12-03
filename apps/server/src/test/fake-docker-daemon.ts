@@ -337,7 +337,8 @@ type Resolved<T> = { kind: "found"; item: T } | { kind: "missing" } | { kind: "a
 /**
  * Answers `GET /version`, `GET /info`, `GET /images/{name}/json` (404 for an
  * unknown image), `GET /containers/json`, `GET /containers/{ref}/json`,
- * `GET /networks/{ref}`, `POST /containers/create` (201 with a fresh
+ * `GET /networks` and `GET /volumes` (empty), `GET /networks/{ref}`,
+ * `POST /containers/create` (201 with a fresh
  * container id) and `POST /containers/{ref}/exec` (201 with a fresh exec id). A container or
  * network ref resolves as the daemon resolves it: full id, then name, then
  * unique id prefix; an ambiguous prefix gets the daemon's 400 and an unknown
@@ -403,6 +404,15 @@ export function dockerApi(opts: DockerApiOptions): FakeDaemonResponder {
         ambiguous: ref,
         found: (c) => [200, { Id: c.id, Name: `/${c.name}`, Config: { Labels: c.labels } }],
       });
+      return;
+    }
+    // No fake network carries a Cogmo label, so the reaper's label-filtered lists come back empty.
+    if (req.method === "GET" && path === "/networks") {
+      respondJson(res, 200, []);
+      return;
+    }
+    if (req.method === "GET" && path === "/volumes") {
+      respondJson(res, 200, { Volumes: [], Warnings: [] });
       return;
     }
     const network = /^\/networks\/(.+)$/.exec(path);

@@ -39,6 +39,7 @@ import { storeChildContainers } from "../store-child-containers.js";
 import { storeContainerRows } from "../store-container-rows.js";
 import { LocalDockerSandboxClient } from "../supervisor.js";
 import type { ResourceLimits } from "../types.js";
+import { InMemoryVolumeNameLock } from "../volume-name-lock.js";
 import { CogmoSocketProxy } from "./index.js";
 import type { ChildContainers, TaskScope } from "./types.js";
 
@@ -838,6 +839,7 @@ describe("a failed insert at the cap", () => {
 describe("two teardowns of one task", () => {
   it("both wait for a create the daemon has answered before either cascade lists the task's rows", async () => {
     const sandbox = await LocalDockerSandboxClient.create({
+      volumeNameLock: new InMemoryVolumeNameLock(),
       docker: new Docker({ socketPath: daemon.socketPath }),
       store,
       runInTx: tx,
@@ -874,6 +876,7 @@ describe("two teardowns of one task", () => {
 describe("a create outliving the teardown's wait", () => {
   it("removes its child once the teardown aborts the held insert, and takes the late row exited", async () => {
     const sandbox = await LocalDockerSandboxClient.create({
+      volumeNameLock: new InMemoryVolumeNameLock(),
       docker: new Docker({ socketPath: daemon.socketPath }),
       store,
       runInTx: tx,
@@ -915,6 +918,7 @@ describe("a create outliving the teardown's wait", () => {
     await vi.waitFor(async () => expect((await rowOf(child))?.status).toBe("exited"));
 
     const tick = await runReap({
+      volumeNameLock: new InMemoryVolumeNameLock(),
       docker: new Docker({ socketPath: daemon.socketPath }),
       store,
       runInTx: tx,

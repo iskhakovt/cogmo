@@ -1,0 +1,81 @@
+import { err, ok, type Result } from "neverthrow";
+import { match } from "ts-pattern";
+import type { Transaction, Transactor } from "../db/index.js";
+import { logger } from "../logger.js";
+import { type DockerFacade, statusCodeOf } from "./docker-facade.js";
+import type { SandboxStore } from "./store/index.js";
+import { isStoreFailure } from "./store-failure.js";
+
+const log = logger.child({ component: "sandbox" });
+
+/** How long each reaper call to the daemon on a network or volume may take. */
+const REAPER_DAEMON_CALL_MS = 30_000;
+
+export interface ReapSandboxObjectDeps {
+  docker: DockerFacade;
+  store: SandboxStore;
+  runInTx: Transactor;
+}
+
+/**
+ * Why a network or volume reap failed, leaving its row `created`: the daemon
+ * refused a call, or did not answer within its bound (`statusCode`
+ * undefined), or the store or its driver failed a read or the transition.
+ */
+export type ReapObjectError =
+  | {
+      kind: "daemon_failed";
+      op: "inspect" | "remove";
+      statusCode: number | undefined;
+      error: unknown;
+    }
+  | { kind: "store_failed"; error: unknown };
+
+/**
+ * What a reap of a daemon object found by listing did: removed it, now or
+ * already, or the daemon refused because it is in use.
+ */
+export type DiscoveredReapOutcome = { kind: "removed" } | { kind: "in_use" };
+
+/** A daemon call's failure, with the status the daemon answered, if any. */
+export interface DaemonCallFailure {
+  statusCode: number | undefined;
+  error: unknown;
+}
+
+/** Run one reaper daemon call, cut off after `REAPER_DAEMON_CALL_MS`. */
+export async function boundedDaemonCall<T>(
+  call: (abortSignal: AbortSignal) => Promise<T>,
+): Promise<Result<T, DaemonCallFailure>> {
+  try {
+    return ok(await call(AbortSignal.timeout(REAPER_DAEMON_CALL_MS)));
+  } catch (error) {
+    return err({ statusCode: statusCodeOf(error), error });
+  }
+}
+
+/**
+ * Run one transaction. A failure the store or its driver raised is a
+ * `store_failed` value; anything else is a bug and is rethrown.
+ */
+export async function storeCall<T>(
+  runInTx: Transactor,
+  body: (tx: Transaction) => Promise<T>,
+): Promise<Result<T, ReapObjectError>> {
+  try {
+    return ok(await runInTx(body));
+  } catch (error) {
+    if (!isStoreFailure(error)) throw error;
+    return err({ kind: "store_failed", error });
+  }
+}
+
+/** Log a reap that left its row `created`, for the next pass to retry. */
+export function logReapError(e: ReapObjectError, id: string, msg: string): void {
+  match(e)
+    .with({ kind: "daemon_failed" }, ({ error, op, statusCode }) =>
+      log.warn({ err: error, op, statusCode, id }, msg),
+    )
+    .with({ kind: "store_failed" }, ({ error }) => log.warn({ err: error, id }, msg))
+    .exhaustive();
+}

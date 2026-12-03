@@ -1,12 +1,15 @@
-import type Docker from "dockerode";
 import { sql } from "drizzle-orm";
+import { err } from "neverthrow";
 import { match } from "ts-pattern";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { mock } from "vitest-mock-extended";
 import type { Database, Transactor } from "../db/index.js";
 import { createTestDatabase, truncateAll } from "../test/pglite.js";
+import type { DockerFacade } from "./docker-facade.js";
 import { runReap } from "./reaper.js";
 import { type ContainerTransition, DrizzleSandboxStore } from "./store/index.js";
 import type { ContainerLabels, ResourceLimits } from "./types.js";
+import { InMemoryVolumeNameLock, type VolumeNameLock } from "./volume-name-lock.js";
 
 const RESOURCE_LIMITS: ResourceLimits = {
   cpus: 0.5,
@@ -71,9 +74,16 @@ function fakeDocker(
     onKill?: (id: string) => Promise<void>;
     /** Runs before `listContainers` answers — same purpose, between the TTL read and the stale pass. */
     onList?: () => Promise<void>;
+    networks?: DockerSideNetwork[];
+    /** The daemon's volumes, which `listVolumes` lists and `getVolume(name).inspect` reads; a name not here is a 404. */
+    volumes?: DockerSideVolume[];
+    failNetworkRemove?: Map<string, number>;
+    failVolumeRemove?: Map<string, number>;
+    /** Runs before a network remove is recorded — another path finishing the row mid-pass. */
+    onNetworkRemove?: (id: string) => Promise<void>;
   } = {},
 ): {
-  docker: Docker;
+  docker: DockerFacade;
   killCalls: string[];
   removeCalls: string[];
   networkRemoveCalls: string[];
@@ -106,14 +116,32 @@ function fakeDocker(
         removeCalls.push(id);
       }),
     }),
+    listNetworks: vi.fn(async () => opts.networks ?? []),
+    listVolumes: vi.fn(async () => ({ Volumes: opts.volumes ?? [], Warnings: [] })),
     getNetwork: (id: string) => ({
       remove: vi.fn(async () => {
+        await opts.onNetworkRemove?.(id);
+        const code = opts.failNetworkRemove?.get(id);
+        if (code !== undefined) {
+          throw Object.assign(new Error("nope"), { statusCode: code });
+        }
         networkRemoveCalls.push(id);
       }),
     }),
-    getVolume: (id: string) => ({
+    getVolume: (name: string) => ({
+      inspect: vi.fn(async () => {
+        const found = (opts.volumes ?? []).find((v) => v.Name === name);
+        if (found === undefined || volumeRemoveCalls.includes(name)) {
+          throw Object.assign(new Error("no such volume"), { statusCode: 404 });
+        }
+        return found;
+      }),
       remove: vi.fn(async () => {
-        volumeRemoveCalls.push(id);
+        const code = opts.failVolumeRemove?.get(name);
+        if (code !== undefined) {
+          throw Object.assign(new Error("nope"), { statusCode: code });
+        }
+        volumeRemoveCalls.push(name);
       }),
     }),
   };
@@ -126,6 +154,20 @@ function fakeDocker(
   };
 }
 
+interface DockerSideNetwork {
+  Id: string;
+  /** The daemon's create time, RFC 3339. */
+  Created: string;
+  Labels?: Record<string, string>;
+}
+
+interface DockerSideVolume {
+  Name: string;
+  /** The daemon's create time, RFC 3339. */
+  CreatedAt: string;
+  Labels: Record<string, string> | null;
+}
+
 const NOW = () => new Date("2026-04-27T12:00:00Z");
 
 /** A daemon `Created` time, in Unix seconds, `ms` before the fake `NOW`. */
@@ -135,6 +177,11 @@ function createdAgo(ms: number): number {
 
 /** Created an hour before the fake `NOW`: past any grace window. */
 const LONG_AGO = createdAgo(60 * 60_000);
+
+/** One tick with this file's store, instance and clock. */
+function reap(docker: DockerFacade, volumeNameLock: VolumeNameLock = new InMemoryVolumeNameLock()) {
+  return runReap({ docker, store, runInTx: tx, instanceId, volumeNameLock, now: NOW });
+}
 
 async function insertContainer(opts: {
   dockerId: string;
@@ -189,7 +236,7 @@ describe("runReap — TTL pass", () => {
       status: "running",
     });
 
-    const result = await runReap({ docker, store, runInTx: tx, instanceId, now: NOW });
+    const result = await reap(docker);
     expect(result.ttlReaped).toBe(1);
     expect(killCalls).toEqual(["c1"]);
     expect(removeCalls).toEqual(["c1"]);
@@ -212,7 +259,7 @@ describe("runReap — TTL pass", () => {
       ttlMs: -1000,
       status: "running",
     });
-    const result = await runReap({ docker, store, runInTx: tx, instanceId, now: NOW });
+    const result = await reap(docker);
     expect(result.ttlReaped).toBe(1);
     expect(removeCalls).toEqual(["c-gone"]);
     expect((await tx((trx) => store.getContainer(trx, cogmoId)))?.status).toBe("reaped");
@@ -233,7 +280,7 @@ describe("runReap — TTL pass", () => {
       ttlMs: -1000,
       status: "running",
     });
-    const result = await runReap({ docker, store, runInTx: tx, instanceId, now: NOW });
+    const result = await reap(docker);
     expect(result.ttlReaped).toBe(1);
     expect(killCalls).toEqual(["c-rm-race"]);
     expect((await tx((trx) => store.getContainer(trx, cogmoId)))?.status).toBe("reaped");
@@ -244,7 +291,7 @@ describe("runReap — TTL pass", () => {
       containers: [{ Id: "c-fresh", Created: LONG_AGO, Labels: labels() }],
     });
     await insertContainer({ dockerId: "c-fresh", ttlMs: 60_000, status: "running" });
-    const result = await runReap({ docker, store, runInTx: tx, instanceId, now: NOW });
+    const result = await reap(docker);
     expect(result.ttlReaped).toBe(0);
     expect(killCalls).toEqual([]);
   });
@@ -269,7 +316,7 @@ describe("runReap — TTL pass", () => {
       depth: 1,
       parentId,
     });
-    const result = await runReap({ docker, store, runInTx: tx, instanceId, now: NOW });
+    const result = await reap(docker);
     expect(result.ttlReaped).toBe(2);
     expect(killCalls).toEqual(["child", "parent"]);
   });
@@ -283,7 +330,7 @@ describe("runReap — TTL pass", () => {
       ttlMs: -10_000,
       status: "reaped",
     });
-    const result = await runReap({ docker, store, runInTx: tx, instanceId, now: NOW });
+    const result = await reap(docker);
     expect(result.ttlReaped).toBe(0);
     expect(killCalls).toEqual([]);
   });
@@ -302,7 +349,7 @@ describe("runReap — TTL pass", () => {
     const { docker, killCalls } = fakeDocker({
       containers: [{ Id: "c-boundary", Created: LONG_AGO, Labels: labels() }],
     });
-    const result = await runReap({ docker, store, runInTx: tx, instanceId, now: NOW });
+    const result = await reap(docker);
     expect(result.ttlReaped).toBe(0);
     expect(killCalls).toEqual([]);
     expect((await tx((trx) => store.getContainer(trx, cogmoId)))?.status).toBe("running");
@@ -323,7 +370,7 @@ describe("runReap — orphan pass", () => {
       ],
     });
     // No DB row for c-orphan — purely Docker-side discovery.
-    const result = await runReap({ docker, store, runInTx: tx, instanceId, now: NOW });
+    const result = await reap(docker);
     expect(result.orphansReaped).toBe(1);
     expect(killCalls).toEqual(["c-orphan"]);
     expect(removeCalls).toEqual(["c-orphan"]);
@@ -339,7 +386,7 @@ describe("runReap — orphan pass", () => {
         },
       ],
     });
-    const result = await runReap({ docker, store, runInTx: tx, instanceId, now: NOW });
+    const result = await reap(docker);
     expect(result.orphansReaped).toBe(1);
     expect(killCalls).toEqual(["c-bare"]);
   });
@@ -349,7 +396,7 @@ describe("runReap — orphan pass", () => {
       containers: [{ Id: "c-no-db", Created: LONG_AGO, Labels: labels() }],
     });
     // No insertContainer for c-no-db.
-    const result = await runReap({ docker, store, runInTx: tx, instanceId, now: NOW });
+    const result = await reap(docker);
     expect(result.orphansReaped).toBe(1);
     expect(killCalls).toEqual(["c-no-db"]);
   });
@@ -358,7 +405,7 @@ describe("runReap — orphan pass", () => {
     const { docker, killCalls } = fakeDocker({
       containers: [{ Id: "c-inserting", Created: createdAgo(119_000), Labels: labels() }],
     });
-    const result = await runReap({ docker, store, runInTx: tx, instanceId, now: NOW });
+    const result = await reap(docker);
     expect(result.orphansReaped).toBe(0);
     expect(killCalls).toEqual([]);
   });
@@ -367,7 +414,7 @@ describe("runReap — orphan pass", () => {
     const { docker, killCalls } = fakeDocker({
       containers: [{ Id: "c-rowless", Created: createdAgo(120_000), Labels: labels() }],
     });
-    const result = await runReap({ docker, store, runInTx: tx, instanceId, now: NOW });
+    const result = await reap(docker);
     expect(result.orphansReaped).toBe(1);
     expect(killCalls).toEqual(["c-rowless"]);
   });
@@ -384,7 +431,7 @@ describe("runReap — orphan pass", () => {
         },
       ],
     });
-    const result = await runReap({ docker, store, runInTx: tx, instanceId, now: NOW });
+    const result = await reap(docker);
     expect(result.orphansReaped).toBe(1);
     expect(killCalls).toEqual(["c-fresh-dead"]);
   });
@@ -402,7 +449,7 @@ describe("runReap — orphan pass", () => {
         },
       ],
     });
-    const result = await runReap({ docker, store, runInTx: tx, instanceId, now: NOW });
+    const result = await reap(docker);
     expect(result.orphansReaped).toBe(0);
     expect(killCalls).toEqual([]);
   });
@@ -412,7 +459,7 @@ describe("runReap — orphan pass", () => {
       containers: [{ Id: "c-good", Created: LONG_AGO, Labels: labels() }],
     });
     await insertContainer({ dockerId: "c-good", ttlMs: 60_000, status: "running" });
-    const result = await runReap({ docker, store, runInTx: tx, instanceId, now: NOW });
+    const result = await reap(docker);
     expect(result.orphansReaped).toBe(0);
     expect(killCalls).toEqual([]);
   });
@@ -435,7 +482,7 @@ describe("runReap — orphan pass", () => {
         },
       ],
     });
-    const result = await runReap({ docker, store, runInTx: tx, instanceId, now: NOW });
+    const result = await reap(docker);
     expect(result.orphansReaped).toBe(1);
     const row = await tx((trx) => store.getContainer(trx, cogmoId));
     expect(row?.status).toBe("reaped");
@@ -451,7 +498,7 @@ describe("runReap — stale DB pass", () => {
       status: "running",
     });
     const { docker } = fakeDocker({ containers: [] });
-    const result = await runReap({ docker, store, runInTx: tx, instanceId, now: NOW });
+    const result = await reap(docker);
     expect(result.staleMarked).toBe(1);
     expect((await tx((trx) => store.getContainer(trx, cogmoId)))?.status).toBe("exited");
   });
@@ -461,7 +508,7 @@ describe("runReap — stale DB pass", () => {
     const { docker } = fakeDocker({
       containers: [{ Id: "c-double", Created: LONG_AGO, Labels: labels() }],
     });
-    const result = await runReap({ docker, store, runInTx: tx, instanceId, now: NOW });
+    const result = await reap(docker);
     expect(result.ttlReaped).toBe(1);
     expect(result.staleMarked).toBe(0);
   });
@@ -486,7 +533,7 @@ describe("runReap — a row another path already finished", () => {
       containers: [{ Id: "c-raced", Created: LONG_AGO, Labels: labels() }],
       onKill: () => reapedElsewhere(cogmoId),
     });
-    const result = await runReap({ docker, store, runInTx: tx, instanceId, now: NOW });
+    const result = await reap(docker);
     expect(result.ttlReaped).toBe(0);
     const row = await tx((trx) => store.getContainer(trx, cogmoId));
     expect(row?.status).toBe("reaped");
@@ -509,7 +556,7 @@ describe("runReap — a row another path already finished", () => {
       },
     });
 
-    const result = await runReap({ docker, store, runInTx: tx, instanceId, now: NOW });
+    const result = await reap(docker);
 
     expect(result.ttlReaped).toBe(1);
     const row = await tx((trx) => store.getContainer(trx, cogmoId));
@@ -535,7 +582,7 @@ describe("runReap — a row another path already finished", () => {
       },
     });
 
-    const result = await runReap({ docker, store, runInTx: tx, instanceId, now: NOW });
+    const result = await reap(docker);
 
     expect(result.ttlReaped).toBe(1);
     const row = await tx((trx) => store.getContainer(trx, cogmoId));
@@ -552,7 +599,7 @@ describe("runReap — a row another path already finished", () => {
     // The cascade removed the container and marked the row before the orphan
     // pass listed the daemon, so the listing no longer has it.
     const { docker } = fakeDocker({ containers: [], onList: () => reapedElsewhere(cogmoId) });
-    const result = await runReap({ docker, store, runInTx: tx, instanceId, now: NOW });
+    const result = await reap(docker);
     expect(result.staleMarked).toBe(0);
     const row = await tx((trx) => store.getContainer(trx, cogmoId));
     expect(row?.status).toBe("reaped");
@@ -580,7 +627,7 @@ describe("runReap — a row another path moved forward", () => {
         );
       },
     });
-    const result = await runReap({ docker, store, runInTx: tx, instanceId, now: NOW });
+    const result = await reap(docker);
     expect(result.ttlReaped).toBe(1);
     expect((await tx((trx) => store.getContainer(trx, cogmoId)))?.status).toBe("reaped");
   });
@@ -608,12 +655,12 @@ describe("runReap — a row another path moved forward", () => {
       },
     });
 
-    const first = await runReap({ docker, store, runInTx: tx, instanceId, now: NOW });
+    const first = await reap(docker);
 
     expect(first.staleMarked).toBe(0);
     expect((await tx((trx) => store.getContainer(trx, cogmoId)))?.status).toBe("running");
 
-    const second = await runReap({ docker, store, runInTx: tx, instanceId, now: NOW });
+    const second = await reap(docker);
 
     expect(second.staleMarked).toBe(1);
     expect((await tx((trx) => store.getContainer(trx, cogmoId)))?.status).toBe("exited");
@@ -634,7 +681,7 @@ describe("runReap — networks + volumes", () => {
       }),
     );
     const { docker, networkRemoveCalls } = fakeDocker();
-    const result = await runReap({ docker, store, runInTx: tx, instanceId, now: NOW });
+    const result = await reap(docker);
     expect(result.networksReaped).toBe(1);
     expect(networkRemoveCalls).toEqual(["net-old"]);
     expect((await tx((trx) => store.getNetwork(trx, net.id)))?.status).toBe("reaped");
@@ -652,8 +699,10 @@ describe("runReap — networks + volumes", () => {
         instanceId,
       }),
     );
-    const { docker, volumeRemoveCalls } = fakeDocker();
-    const result = await runReap({ docker, store, runInTx: tx, instanceId, now: NOW });
+    const { docker, volumeRemoveCalls } = fakeDocker({
+      volumes: [{ Name: "vol-old", CreatedAt: NOW().toISOString(), Labels: labels() }],
+    });
+    const result = await reap(docker);
     expect(result.volumesReaped).toBe(1);
     expect(volumeRemoveCalls).toEqual(["vol-old"]);
     expect((await tx((trx) => store.getVolume(trx, vol.id)))?.status).toBe("reaped");
@@ -671,9 +720,9 @@ describe("runReap — networks + volumes", () => {
         instanceId,
       }),
     );
-    await tx((trx) => store.updateNetworkStatus(trx, { id: net.id, status: "reaped" }));
+    await tx((trx) => store.transitionNetworkStatus(trx, { id: net.id, reason: "cascade" }));
     const { docker, networkRemoveCalls } = fakeDocker();
-    const result = await runReap({ docker, store, runInTx: tx, instanceId, now: NOW });
+    const result = await reap(docker);
     expect(result.networksReaped).toBe(0);
     expect(networkRemoveCalls).toEqual([]);
   });
@@ -691,7 +740,7 @@ describe("runReap — networks + volumes", () => {
       }),
     );
     const { docker } = fakeDocker();
-    const result = await runReap({ docker, store, runInTx: tx, instanceId, now: NOW });
+    const result = await reap(docker);
     expect(result.networksReaped).toBe(0);
   });
 });
@@ -707,16 +756,12 @@ describe("runReap — resilience", () => {
         kill: vi.fn(),
         remove: vi.fn(),
       }),
+      listNetworks: vi.fn(async () => []),
+      listVolumes: vi.fn(async () => ({ Volumes: [] })),
       getNetwork: () => ({ remove: vi.fn() }) as any,
       getVolume: () => ({ remove: vi.fn() }) as any,
     };
-    const result = await runReap({
-      docker: docker as any,
-      store,
-      runInTx: tx,
-      instanceId,
-      now: NOW,
-    });
+    const result = await reap(docker as any);
     // TTL pass still ran (it doesn't depend on listContainers).
     expect(result.ttlReaped).toBe(1);
     // Orphan pass got 0 (listContainers threw, dockerContainers is empty).
@@ -750,16 +795,12 @@ describe("runReap — resilience", () => {
         throw new Error("daemon down");
       }),
       getContainer: () => ({ kill: vi.fn(), remove: vi.fn() }),
+      listNetworks: vi.fn(async () => []),
+      listVolumes: vi.fn(async () => ({ Volumes: [] })),
       getNetwork: () => ({ remove: vi.fn() }) as any,
       getVolume: () => ({ remove: vi.fn() }) as any,
     };
-    const result = await runReap({
-      docker: docker as any,
-      store,
-      runInTx: tx,
-      instanceId,
-      now: NOW,
-    });
+    const result = await reap(docker as any);
     expect(result.staleMarked).toBe(0);
     expect((await tx((trx) => store.getContainer(trx, aliveA)))?.status).toBe("running");
     expect((await tx((trx) => store.getContainer(trx, aliveB)))?.status).toBe("starting");
@@ -843,7 +884,7 @@ describe("runReap — the next tick after a failure", () => {
       .exhaustive();
     const { docker } = fakeDocker({ containers: listed });
 
-    await runReap({ docker, store, runInTx: tx, instanceId, now: NOW });
+    await reap(docker);
 
     expect(await tx((trx) => store.getContainer(trx, id))).toMatchObject(expected);
   });
@@ -869,7 +910,7 @@ describe("runReap — the next tick after a failure", () => {
       ],
     });
 
-    const result = await runReap({ docker, store, runInTx: tx, instanceId, now: NOW });
+    const result = await reap(docker);
 
     expect(result.orphansReaped).toBe(1);
     expect(killCalls).toEqual(["c-reconcile-failed"]);
@@ -894,7 +935,7 @@ describe("runReap — the next tick after a failure", () => {
       ],
     });
 
-    const result = await runReap({ docker, store, runInTx: tx, instanceId, now: NOW });
+    const result = await reap(docker);
 
     expect(result.orphansReaped).toBe(1);
     expect(killCalls).toEqual(["c-rowless-handoff"]);
@@ -924,10 +965,7 @@ describe("runReap — the next tick after a failure", () => {
     });
     const transition = vi.spyOn(store, "transitionContainerStatus");
 
-    const [first, second] = await Promise.all([
-      runReap({ docker, store, runInTx: tx, instanceId, now: NOW }),
-      runReap({ docker, store, runInTx: tx, instanceId, now: NOW }),
-    ]);
+    const [first, second] = await Promise.all([reap(docker), reap(docker)]);
 
     const outcomes = await Promise.all(transition.mock.results.map((r) => r.value));
     transition.mockRestore();
@@ -973,10 +1011,7 @@ describe("runReap — concurrent invocation", () => {
     const idA = await insertContainer({ dockerId: "c-a", ttlMs: -1000, status: "running" });
     const idB = await insertContainer({ dockerId: "c-b", ttlMs: -2000, status: "running" });
 
-    const [r1, r2] = await Promise.all([
-      runReap({ docker, store, runInTx: tx, instanceId, now: NOW }),
-      runReap({ docker, store, runInTx: tx, instanceId, now: NOW }),
-    ]);
+    const [r1, r2] = await Promise.all([reap(docker), reap(docker)]);
 
     // Terminal DB state is identical to a single-run terminal state: the
     // second writer's transition finds the row already `reaped` and
@@ -1010,7 +1045,7 @@ describe("runReap — concurrent invocation", () => {
       status: "running",
     });
 
-    const r1 = await runReap({ docker, store, runInTx: tx, instanceId, now: NOW });
+    const r1 = await reap(docker);
     expect(r1.ttlReaped).toBe(1);
     expect(killCalls).toEqual(["c-seq"]);
 
@@ -1021,7 +1056,7 @@ describe("runReap — concurrent invocation", () => {
     // reaped row, which counts as "DB row present + live instance"
     // → not an orphan. The stale-DB pass also skips it because the
     // row is no longer running. Strict no-op.
-    const r2 = await runReap({ docker, store, runInTx: tx, instanceId, now: NOW });
+    const r2 = await reap(docker);
     expect(r2.ttlReaped).toBe(0);
     expect(r2.staleMarked).toBe(0);
     expect(r2.orphansReaped).toBe(0);
@@ -1029,5 +1064,265 @@ describe("runReap — concurrent invocation", () => {
     // the daemon.
     expect(killCalls).toEqual(["c-seq"]);
     expect((await tx((trx) => store.getContainer(trx, cogmoId)))?.status).toBe("reaped");
+  });
+});
+
+describe("runReap — network and volume transitions", () => {
+  /** RFC 3339, `ms` before the fake `NOW`. */
+  function rfc3339Ago(ms: number): string {
+    return new Date(NOW().getTime() - ms).toISOString();
+  }
+
+  async function insertNetwork(opts: {
+    dockerId: string;
+    ttlMs: number;
+    instanceId?: string;
+  }): Promise<string> {
+    const row = await tx((trx) =>
+      store.insertNetwork(trx, {
+        dockerId: opts.dockerId,
+        parentId: null,
+        rootTaskId: TASK_ID,
+        depth: 1,
+        labels: labels(),
+        ttlExpiresAt: new Date(NOW().getTime() + opts.ttlMs),
+        instanceId: opts.instanceId ?? instanceId,
+      }),
+    );
+    return row.id;
+  }
+
+  async function insertVolume(opts: {
+    dockerId: string;
+    ttlMs: number;
+    instanceId?: string;
+  }): Promise<string> {
+    const row = await tx((trx) =>
+      store.insertVolume(trx, {
+        dockerId: opts.dockerId,
+        parentId: null,
+        rootTaskId: TASK_ID,
+        depth: 1,
+        labels: labels(),
+        ttlExpiresAt: new Date(NOW().getTime() + opts.ttlMs),
+        instanceId: opts.instanceId ?? instanceId,
+      }),
+    );
+    return row.id;
+  }
+
+  it("TTL pass: a network row another path reaped during the remove is stale and not counted", async () => {
+    const id = await insertNetwork({ dockerId: "net-raced", ttlMs: -1000 });
+    const { docker } = fakeDocker({
+      onNetworkRemove: async () => {
+        await db.execute(
+          sql`UPDATE networks SET status = 'reaped', reaped_reason = 'cascade' WHERE id = ${id}`,
+        );
+      },
+    });
+
+    const result = await reap(docker);
+
+    expect(result.networksReaped).toBe(0);
+    expect(await tx((trx) => store.getNetwork(trx, id))).toMatchObject({
+      status: "reaped",
+      reapedReason: "cascade",
+    });
+  });
+
+  it("TTL pass: a volume whose labels name another task is superseded, not removed", async () => {
+    const id = await insertVolume({ dockerId: "vol-reused", ttlMs: -1000 });
+    const { docker, volumeRemoveCalls } = fakeDocker({
+      volumes: [
+        {
+          Name: "vol-reused",
+          CreatedAt: rfc3339Ago(60_000),
+          Labels: { ...labels(), "cogmo.root_task": "019d0000-0000-7000-8000-0000000000ff" },
+        },
+      ],
+    });
+
+    await reap(docker);
+
+    expect(volumeRemoveCalls).toEqual([]);
+    expect(await tx((trx) => store.getVolume(trx, id))).toMatchObject({
+      status: "reaped",
+      reapedReason: "superseded",
+    });
+  });
+
+  it("orphan pass: removes a network labelled with a dead instance and moves its row to dead_instance", async () => {
+    const dead = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 90 }));
+    await tx((trx) => store.closeInstance(trx, dead.id));
+    const id = await insertNetwork({ dockerId: "net-dead", ttlMs: 60_000, instanceId: dead.id });
+    const { docker, networkRemoveCalls } = fakeDocker({
+      networks: [
+        {
+          Id: "net-dead",
+          Created: rfc3339Ago(1_000),
+          Labels: { ...labels(), "cogmo.instance": dead.id },
+        },
+      ],
+    });
+
+    await reap(docker);
+
+    expect(networkRemoveCalls).toEqual(["net-dead"]);
+    expect(await tx((trx) => store.getNetwork(trx, id))).toMatchObject({
+      status: "reaped",
+      reapedReason: "dead_instance",
+    });
+  });
+
+  it("orphan pass: removes a rowless volume of the live instance only once its CreatedAt is past the grace window", async () => {
+    const { docker, volumeRemoveCalls } = fakeDocker({
+      volumes: [
+        { Name: "vol-fresh", CreatedAt: rfc3339Ago(119_000), Labels: labels() },
+        { Name: "vol-old", CreatedAt: rfc3339Ago(120_000), Labels: labels() },
+      ],
+    });
+
+    await reap(docker);
+
+    expect(volumeRemoveCalls).toEqual(["vol-old"]);
+  });
+  it("TTL pass: a network the daemon refuses as in use stays created, uncounted, for the next tick", async () => {
+    const id = await insertNetwork({ dockerId: "net-busy", ttlMs: -1000 });
+    const { docker } = fakeDocker({ failNetworkRemove: new Map([["net-busy", 403]]) });
+
+    const result = await reap(docker);
+
+    expect(result.networksReaped).toBe(0);
+    expect((await tx((trx) => store.getNetwork(trx, id)))?.status).toBe("created");
+  });
+
+  it("TTL pass: a network already gone from the daemon is reaped, its 404 counting as removed", async () => {
+    const id = await insertNetwork({ dockerId: "net-gone", ttlMs: -1000 });
+    const { docker } = fakeDocker({ failNetworkRemove: new Map([["net-gone", 404]]) });
+
+    const result = await reap(docker);
+
+    expect(result.networksReaped).toBe(1);
+    expect(await tx((trx) => store.getNetwork(trx, id))).toMatchObject({
+      status: "reaped",
+      reapedReason: "ttl_expired",
+    });
+  });
+
+  it("TTL and orphan passes leave a volume whose name stays busy to the next tick", async () => {
+    const id = await insertVolume({ dockerId: "vol-busy", ttlMs: -1000 });
+    const { docker, volumeRemoveCalls } = fakeDocker({
+      volumes: [{ Name: "vol-busy", CreatedAt: rfc3339Ago(60 * 60_000), Labels: labels() }],
+    });
+    const busy = mock<VolumeNameLock>();
+    busy.withNames.mockResolvedValue(err({ kind: "timed_out", name: "vol-busy" }));
+
+    const result = await reap(docker, busy);
+
+    expect(busy.withNames).toHaveBeenCalledWith(
+      ["vol-busy"],
+      { waitMs: 5_000 },
+      expect.any(Function),
+    );
+    expect(result.volumesReaped).toBe(0);
+    expect(volumeRemoveCalls).toEqual([]);
+    expect((await tx((trx) => store.getVolume(trx, id)))?.status).toBe("created");
+  });
+
+  it("TTL pass: an expired volume of another instance is not this pass's", async () => {
+    const other = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 91 }));
+    const id = await insertVolume({ dockerId: "vol-other", ttlMs: -1000, instanceId: other.id });
+    const { docker, volumeRemoveCalls } = fakeDocker({
+      volumes: [
+        {
+          Name: "vol-other",
+          CreatedAt: rfc3339Ago(60 * 60_000),
+          Labels: { ...labels(), "cogmo.instance": other.id },
+        },
+      ],
+    });
+
+    await reap(docker);
+
+    expect(volumeRemoveCalls).toEqual([]);
+    expect((await tx((trx) => store.getVolume(trx, id)))?.status).toBe("created");
+  });
+
+  it("orphan pass: a reaped row of the same volume name is not its row", async () => {
+    const old = await insertVolume({ dockerId: "compose_data", ttlMs: 60_000 });
+    await tx((trx) => store.transitionVolumeStatus(trx, { id: old, reason: "removed_by_task" }));
+    const { docker, volumeRemoveCalls } = fakeDocker({
+      volumes: [{ Name: "compose_data", CreatedAt: rfc3339Ago(120_000), Labels: labels() }],
+    });
+
+    const result = await reap(docker);
+
+    expect(volumeRemoveCalls).toEqual(["compose_data"]);
+    expect(result.orphansReaped).toBe(1);
+  });
+
+  it("orphan pass: leaves a volume of the live instance that has a created row", async () => {
+    await insertVolume({ dockerId: "vol-owned", ttlMs: 60_000 });
+    const { docker, volumeRemoveCalls } = fakeDocker({
+      volumes: [{ Name: "vol-owned", CreatedAt: rfc3339Ago(60 * 60_000), Labels: labels() }],
+    });
+
+    await reap(docker);
+
+    expect(volumeRemoveCalls).toEqual([]);
+  });
+
+  it("orphan pass: a rowless network of the live instance waits out the grace window by its RFC 3339 Created", async () => {
+    const { docker, networkRemoveCalls } = fakeDocker({
+      networks: [
+        { Id: "net-fresh", Created: rfc3339Ago(119_000), Labels: labels() },
+        { Id: "net-old", Created: rfc3339Ago(120_000), Labels: labels() },
+      ],
+    });
+
+    const result = await reap(docker);
+
+    expect(networkRemoveCalls).toEqual(["net-old"]);
+    expect(result.orphansReaped).toBe(1);
+  });
+
+  it("orphan pass: removes a volume of a dead instance at once and reaps its row", async () => {
+    const dead = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 92 }));
+    await tx((trx) => store.closeInstance(trx, dead.id));
+    const id = await insertVolume({ dockerId: "vol-dead", ttlMs: 60_000, instanceId: dead.id });
+    const { docker, volumeRemoveCalls } = fakeDocker({
+      volumes: [
+        {
+          Name: "vol-dead",
+          CreatedAt: rfc3339Ago(1_000),
+          Labels: { ...labels(), "cogmo.instance": dead.id },
+        },
+      ],
+    });
+
+    await reap(docker);
+
+    expect(volumeRemoveCalls).toEqual(["vol-dead"]);
+    expect(await tx((trx) => store.getVolume(trx, id))).toMatchObject({
+      status: "reaped",
+      reapedReason: "dead_instance",
+    });
+  });
+
+  it("two overlapping passes over one expired network make one transition between them", async () => {
+    await insertNetwork({ dockerId: "net-twice", ttlMs: -1000 });
+    const bothRemoving = Promise.withResolvers<void>();
+    let removing = 0;
+    const { docker } = fakeDocker({
+      onNetworkRemove: async () => {
+        removing += 1;
+        if (removing === 2) bothRemoving.resolve();
+        await bothRemoving.promise;
+      },
+    });
+
+    const [first, second] = await Promise.all([reap(docker), reap(docker)]);
+
+    expect(first.networksReaped + second.networksReaped).toBe(1);
   });
 });
