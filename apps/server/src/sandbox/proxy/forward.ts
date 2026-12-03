@@ -120,11 +120,13 @@ export function forward(
     },
     (reply) => {
       replied = true;
-      // The deadline runs on through the body, which the relay may read whole.
-      reply.once("close", () => clearTimeout(timer));
       relay(req, reply, res, plan.response);
     },
   );
+  // The request closes once the reply's body is done or its connection is,
+  // so the deadline runs on through a body the relay reads whole; it also
+  // closes with neither a reply nor an error, as after a `101`.
+  outgoing.once("close", () => clearTimeout(timer));
   const timer =
     plan.deadlineMs === undefined
       ? undefined
@@ -137,7 +139,6 @@ export function forward(
   // not an upstream failure, and there is no one left to answer.
   const hungUp = new Error("the client hung up");
   outgoing.on("error", (cause) => {
-    if (!replied) clearTimeout(timer);
     if (cause === hungUp) return;
     if (deadline.signal.aborted && !replied) {
       log.warn({ path: pathOf(req) }, "the daemon did not answer in time");

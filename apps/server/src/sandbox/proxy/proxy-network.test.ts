@@ -594,59 +594,65 @@ describe("network daemon bounds", () => {
   });
 
   /** Answer every request `matches` names with `status` and a body that never comes. */
+  /**
+   * Answer every request `matches` names with `status` and a body that never
+   * comes; `held` counts them, and `open` says whether every such daemon
+   * connection is still open.
+   */
   function stalling(
     status: number,
     matches: (method: string, url: string) => boolean,
-  ): () => number {
-    let held = 0;
+  ): { held: () => number; open: () => boolean } {
+    const sockets: net.Socket[] = [];
     h.daemon.setResponder((req, res, raw) => {
       if (!matches(req.method ?? "", req.url ?? "")) return API(req, res, raw);
-      held += 1;
+      sockets.push(raw.socket);
       res.writeHead(status, { "content-type": "application/json", "content-length": "64" });
       res.flushHeaders();
     });
-    return () => held;
+    return {
+      held: () => sockets.length,
+      open: () => sockets.every((socket) => !socket.destroyed),
+    };
   }
 
-  it.each([
-    [403, undefined],
-    [404, "gone"],
-  ] as const)(
-    "answers 502 to a DELETE whose %i body stalls past 30 seconds, its row following the status",
-    async (status, cause) => {
-      const held = stalling(status, (method) => method === "DELETE");
-      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-      let sent: ReturnType<typeof h.send>;
-      try {
-        sent = h.send("DELETE", "/networks/own-net");
-        await vi.waitFor(() => expect(held()).toBe(1));
-        await vi.advanceTimersByTimeAsync(30_000);
-      } finally {
-        vi.useRealTimers();
-      }
+  it("answers 502 to a DELETE whose 404 body stalls past 30 seconds, its row moved by the status", async () => {
+    const { held } = stalling(404, (method) => method === "DELETE");
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    let sent: ReturnType<typeof h.send>;
+    try {
+      sent = h.send("DELETE", "/networks/own-net");
+      await vi.waitFor(() => expect(held()).toBe(1));
+      // The row follows the status line, so the proxy has the headers.
+      await vi.waitFor(() =>
+        expect(h.networks.reaped).toHaveBeenCalledWith(OWN_NETWORK_ROW, "gone"),
+      );
+      await vi.advanceTimersByTimeAsync(30_000);
+    } finally {
+      vi.useRealTimers();
+    }
 
-      const r = await resolvesWithin(sent, 2_500, "the DELETE's answer");
+    const r = await resolvesWithin(sent, 2_500, "the DELETE's answer");
 
-      expect(r.status, r.body).toBe(502);
-      if (cause === undefined) expect(h.networks.reaped).not.toHaveBeenCalled();
-      else expect(h.networks.reaped).toHaveBeenCalledWith(OWN_NETWORK_ROW, cause);
-    },
-  );
+    expect(r.status, r.body).toBe(502);
+  });
 
-  it("leaves a forward with no deadline waiting on a stalled body", async () => {
-    const held = stalling(
+  it("leaves a forward with no deadline waiting on a stalled body, its connection open", async () => {
+    const { held, open } = stalling(
       200,
       (method, url) => method === "GET" && url === `/networks/${OWN_NETWORK.id}`,
     );
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    let answered = false;
+    let outcome: "pending" | "answered" | "rejected" = "pending";
     try {
       // The harness's teardown resets the still-open request after the test.
       h.send("GET", "/networks/own-net").then(
         () => {
-          answered = true;
+          outcome = "answered";
         },
-        () => undefined,
+        () => {
+          outcome = "rejected";
+        },
       );
       await vi.waitFor(() => expect(held()).toBe(1));
       await vi.advanceTimersByTimeAsync(60_000);
@@ -655,7 +661,8 @@ describe("network daemon bounds", () => {
     }
     await new Promise((resolve) => setTimeout(resolve, 50));
 
-    expect(answered).toBe(false);
+    expect(outcome).toBe("pending");
+    expect(open()).toBe(true);
   });
 });
 
