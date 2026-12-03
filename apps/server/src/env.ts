@@ -346,10 +346,11 @@ export const env = createEnv({
      */
     SANDBOX_HOST_DOCKER_SOCKET: z.string().default("/var/run/docker.sock"),
     /**
-     * Lets the Local-Docker sandbox start on a Docker daemon running as root,
-     * which it otherwise refuses: a task container that escapes such a daemon
-     * reaches host root (design/sandbox.md → Runtime). Same `"true" | "1"`
-     * semantics as `INNGEST_DEV`.
+     * Lets the Local-Docker sandbox start on a Docker daemon running as root
+     * (the task containers' or the proxy's), which it otherwise refuses: a
+     * container that escapes such a daemon reaches host root
+     * (design/sandbox.md → Runtime). Same `"true" | "1"` semantics as
+     * `INNGEST_DEV`.
      */
     SANDBOX_ALLOW_ROOTFUL_DAEMON: z
       .string()

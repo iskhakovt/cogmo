@@ -56,20 +56,24 @@ vi.mock("../sandbox/daytona/index.js", () => ({
 }));
 
 /**
- * How the fake daemon answers `GET /info`: with `name=rootless` among its
+ * How a fake daemon answers `GET /info`: with `name=rootless` among its
  * `SecurityOptions`, without it, or with a 500.
  */
-let daemonMode: "rootless" | "rootful" | "unreadable" = "rootless";
-let daemon: FakeDockerDaemon;
+type DaemonMode = "rootless" | "rootful" | "unreadable";
+/** The daemon task containers run on, which `DOCKER_HOST` names. */
+let taskDaemonMode: DaemonMode = "rootless";
+let taskDaemon: FakeDockerDaemon;
+/** The daemon serve's proxy forwards to, which `SANDBOX_HOST_DOCKER_SOCKET` names. */
+let proxyDaemonMode: DaemonMode = "rootless";
+let proxyDaemon: FakeDockerDaemon;
 let scratch: string;
 let db: Database;
 let tx: Transactor;
 let closeDb: () => Promise<void>;
 let core: Parameters<typeof bootstrapCliSandbox>[0];
 
-beforeAll(async () => {
-  scratch = await mkdtemp(join(tmpdir(), "cogmo-boot-sandbox-"));
-  daemon = await startFakeDockerDaemon(join(scratch, "docker.sock"), (req, res) => {
+function startDaemon(socket: string, mode: () => DaemonMode): Promise<FakeDockerDaemon> {
+  return startFakeDockerDaemon(join(scratch, socket), (req, res) => {
     const path = new URL(req.url, "http://daemon").pathname;
     if (req.method === "GET" && path === "/info") {
       const info = (securityOptions: ReadonlyArray<string>) =>
@@ -77,7 +81,7 @@ beforeAll(async () => {
           Runtimes: { runc: { path: "runc" } },
           SecurityOptions: ["name=seccomp,profile=builtin", ...securityOptions],
         });
-      match(daemonMode)
+      match(mode())
         .with("rootless", () => info(["name=rootless"]))
         .with("rootful", () => info([]))
         .with("unreadable", () => respondJson(res, 500, { message: "daemon error" }))
@@ -90,6 +94,12 @@ beforeAll(async () => {
     }
     respondJson(res, 404, { message: `page not found: ${req.method} ${path}` });
   });
+}
+
+beforeAll(async () => {
+  scratch = await mkdtemp(join(tmpdir(), "cogmo-boot-sandbox-"));
+  taskDaemon = await startDaemon("task.sock", () => taskDaemonMode);
+  proxyDaemon = await startDaemon("proxy.sock", () => proxyDaemonMode);
   ({ db, tx, close: closeDb } = await createTestDatabase());
   const key = deriveMasterKey(parseMasterKey(generateMasterKey()), "cogmo/secrets-at-rest/v1");
   core = {
@@ -100,9 +110,10 @@ beforeAll(async () => {
 });
 
 beforeEach(() => {
-  daemonMode = "rootless";
+  taskDaemonMode = "rootless";
+  proxyDaemonMode = "rootless";
   // dockerode reads DOCKER_HOST when a client is constructed.
-  vi.stubEnv("DOCKER_HOST", `unix://${daemon.socketPath}`);
+  vi.stubEnv("DOCKER_HOST", `unix://${taskDaemon.socketPath}`);
 });
 
 afterEach(async () => {
@@ -113,7 +124,7 @@ afterEach(async () => {
 
 afterAll(async () => {
   await closeDb();
-  await daemon.close();
+  await Promise.all([taskDaemon.close(), proxyDaemon.close()]);
   await rm(scratch, { recursive: true, force: true });
 });
 
@@ -207,29 +218,49 @@ describe("bootstrapSandbox", () => {
       SANDBOX_ALLOW_ROOTFUL_DAEMON: false,
       SANDBOX_ASKPASS_DIR: join(scratch, "askpass"),
       SANDBOX_PROXY_SOCKET_DIR: join(scratch, "sockets"),
-      SANDBOX_HOST_DOCKER_SOCKET: daemon.socketPath,
+      SANDBOX_HOST_DOCKER_SOCKET: proxyDaemon.socketPath,
     };
   }
 
-  it("refuses a Docker daemon running as root, naming the flag, before inserting its instance row", async () => {
-    daemonMode = "rootful";
-    overrideEnv(localDockerEnv());
+  /** How many requests each daemon has received so far. */
+  function requestCounts() {
+    return { task: taskDaemon.requests().length, proxy: proxyDaemon.requests().length };
+  }
 
-    await expect(bootstrapSandbox(serveCore())).rejects.toThrow(
-      /SANDBOX_ALLOW_ROOTFUL_DAEMON=true/,
-    );
-    expect(await instances()).toEqual([]);
-  });
+  it.each([
+    {
+      daemon: "the task daemon",
+      modes: { task: "rootful", proxy: "rootless" },
+      error: /\(DOCKER_HOST\).*SANDBOX_ALLOW_ROOTFUL_DAEMON=true/s,
+    },
+    {
+      daemon: "the proxy's daemon",
+      modes: { task: "rootless", proxy: "rootful" },
+      error: /\(SANDBOX_HOST_DOCKER_SOCKET=.*SANDBOX_ALLOW_ROOTFUL_DAEMON=true/s,
+    },
+    {
+      daemon: "the task daemon's unreadable /info",
+      modes: { task: "unreadable", proxy: "rootless" },
+      error: /daemon error/,
+    },
+    {
+      daemon: "the proxy daemon's unreadable /info",
+      modes: { task: "rootless", proxy: "unreadable" },
+      error: /daemon error/,
+    },
+  ] as const)(
+    "fails boot on $daemon, before inserting its instance row",
+    async ({ modes, error }) => {
+      taskDaemonMode = modes.task;
+      proxyDaemonMode = modes.proxy;
+      overrideEnv(localDockerEnv());
 
-  it("fails boot on a daemon whose /info can't be read, before inserting its instance row", async () => {
-    daemonMode = "unreadable";
-    overrideEnv(localDockerEnv());
+      await expect(bootstrapSandbox(serveCore())).rejects.toThrow(error);
+      expect(await instances()).toEqual([]);
+    },
+  );
 
-    await expect(bootstrapSandbox(serveCore())).rejects.toThrow("daemon error");
-    expect(await instances()).toEqual([]);
-  });
-
-  it("boots on a rootless daemon without the rootful warning", async () => {
+  it("boots on rootless daemons without the rootful warning", async () => {
     overrideEnv(localDockerEnv());
     const warn = vi.spyOn(logger, "warn");
     try {
@@ -237,7 +268,7 @@ describe("bootstrapSandbox", () => {
 
       expect(deps.sandbox?.backendId).toBe("local-docker");
       expect(deps.sandboxInstanceId).toBe(expectDefined((await instances())[0], "instance row").id);
-      expect(warn).not.toHaveBeenCalledWith(
+      expect(warn.mock.calls.flat()).not.toContainEqual(
         expect.stringContaining("SANDBOX_ALLOW_ROOTFUL_DAEMON"),
       );
     } finally {
@@ -245,31 +276,63 @@ describe("bootstrapSandbox", () => {
     }
   });
 
-  it("boots on a rootful daemon under SANDBOX_ALLOW_ROOTFUL_DAEMON, and warns", async () => {
-    daemonMode = "rootful";
-    overrideEnv({ ...localDockerEnv(), SANDBOX_ALLOW_ROOTFUL_DAEMON: true });
-    const warn = vi.spyOn(logger, "warn");
-    try {
-      const deps = await bootstrapSandbox(serveCore());
+  it.each([
+    {
+      rootful: "the task daemon",
+      modes: { task: "rootful", proxy: "rootless" },
+      named: ["(DOCKER_HOST)"],
+    },
+    {
+      rootful: "the proxy's daemon",
+      modes: { task: "rootless", proxy: "rootful" },
+      named: ["(SANDBOX_HOST_DOCKER_SOCKET="],
+    },
+    {
+      rootful: "both daemons",
+      modes: { task: "rootful", proxy: "rootful" },
+      named: ["(DOCKER_HOST)", "(SANDBOX_HOST_DOCKER_SOCKET="],
+    },
+  ] as const)(
+    "boots with $rootful rootful under SANDBOX_ALLOW_ROOTFUL_DAEMON, warning once and naming it",
+    async ({ modes, named }) => {
+      taskDaemonMode = modes.task;
+      proxyDaemonMode = modes.proxy;
+      overrideEnv({ ...localDockerEnv(), SANDBOX_ALLOW_ROOTFUL_DAEMON: true });
+      const warn = vi.spyOn(logger, "warn");
+      try {
+        const deps = await bootstrapSandbox(serveCore());
 
-      expect(deps.sandbox?.backendId).toBe("local-docker");
-      expect(warn).toHaveBeenCalledWith(expect.stringContaining("SANDBOX_ALLOW_ROOTFUL_DAEMON"));
-    } finally {
-      warn.mockRestore();
-    }
-  });
+        expect(deps.sandbox?.backendId).toBe("local-docker");
+        const warnings = warn.mock.calls.filter((call) =>
+          call.some(
+            (arg) => typeof arg === "string" && arg.includes("SANDBOX_ALLOW_ROOTFUL_DAEMON"),
+          ),
+        );
+        expect(warnings).toEqual([
+          [
+            { rootfulDaemons: named.map((setting) => expect.stringContaining(setting)) },
+            expect.stringContaining("SANDBOX_ALLOW_ROOTFUL_DAEMON"),
+          ],
+        ]);
+      } finally {
+        warn.mockRestore();
+      }
+    },
+  );
 
   it("leaves the sandbox off without SANDBOX_RUNTIME, reading no daemon", async () => {
-    daemonMode = "rootful";
+    taskDaemonMode = "rootful";
+    proxyDaemonMode = "rootful";
     overrideEnv({ ...localDockerEnv(), SANDBOX_RUNTIME: undefined });
-    const seen = daemon.requests().length;
+    const seen = requestCounts();
 
     expect(await bootstrapSandbox(serveCore())).toEqual(NO_SANDBOX);
-    expect(daemon.requests().slice(seen)).toEqual([]);
+    expect(requestCounts()).toEqual(seen);
   });
 
-  it("boots Daytona without reading the Docker daemon", async () => {
-    daemonMode = "rootful";
+  it("boots Daytona without reading either Docker daemon", async () => {
+    taskDaemonMode = "rootful";
+    proxyDaemonMode = "rootful";
     await tx((trx) =>
       core.secretsStore.putSecret(trx, { name: DAYTONA_API_KEY_SECRET, plaintext: "dtn-key" }),
     );
@@ -281,13 +344,13 @@ describe("bootstrapSandbox", () => {
     const client = mock<SandboxClient>({ backendId: "daytona" });
     client.reconcileCrashedInstances.mockResolvedValue({ orphansReaped: 0 });
     daytonaCreate.mockResolvedValue(client);
-    const seen = daemon.requests().length;
+    const seen = requestCounts();
 
     const deps = await bootstrapSandbox(serveCore());
 
     expect(deps.sandbox).toBe(client);
     expect(daytonaCreate).toHaveBeenCalledTimes(1);
-    expect(daemon.requests().slice(seen)).toEqual([]);
+    expect(requestCounts()).toEqual(seen);
   });
 });
 
@@ -496,7 +559,7 @@ describe("bootstrapCliSandbox", () => {
   ] as const)(
     "builds no client and inserts no instance row when the daemon is $mode",
     async ({ mode, error }) => {
-      daemonMode = mode;
+      taskDaemonMode = mode;
       const createBackend = backendBuilding(mock<SandboxClient>());
       const cli = await bootstrapCliSandbox(core, {
         config: LOCAL_DOCKER,
@@ -514,7 +577,7 @@ describe("bootstrapCliSandbox", () => {
   );
 
   it("builds on a rootful daemon under SANDBOX_ALLOW_ROOTFUL_DAEMON, and warns", async () => {
-    daemonMode = "rootful";
+    taskDaemonMode = "rootful";
     const warn = vi.spyOn(logger, "warn");
     try {
       const createBackend = backendBuilding(mock<SandboxClient>());
@@ -527,7 +590,10 @@ describe("bootstrapCliSandbox", () => {
       await expectDefined(cli.sandbox, "the CLI's sandbox").ensureImagePresent("cogmo-skills:test");
 
       expect(createBackend).toHaveBeenCalledTimes(1);
-      expect(warn).toHaveBeenCalledWith(expect.stringContaining("SANDBOX_ALLOW_ROOTFUL_DAEMON"));
+      expect(warn).toHaveBeenCalledWith(
+        { rootfulDaemons: [expect.stringContaining("(DOCKER_HOST)")] },
+        expect.stringContaining("SANDBOX_ALLOW_ROOTFUL_DAEMON"),
+      );
       await cli.close();
     } finally {
       warn.mockRestore();

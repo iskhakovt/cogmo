@@ -86,28 +86,48 @@ async function selectSandboxBackend(
     .exhaustive();
 }
 
+/** A Docker daemon the sandbox runs containers on. */
+interface SandboxDaemon {
+  /** The daemon's role and the setting that selects it, as the boot error and warning name it. */
+  name: string;
+  docker: Pick<DockerFacade, "info">;
+}
+
+/** The daemon task containers run on: the one dockerode reaches from `DOCKER_HOST`. */
+function taskDaemon(docker: Pick<DockerFacade, "info">): SandboxDaemon {
+  return { name: "the daemon task containers run on (DOCKER_HOST)", docker };
+}
+
 /**
  * Refuse a Docker daemon running as root unless `allowRootful`, which warns
  * instead. A container that escapes a rootless daemon lands on the daemon's
  * user, one that escapes a rootful daemon on host root (design/sandbox.md →
- * Runtime). Runs before the backend inserts its instance row.
+ * Runtime). Every daemon is checked: two settings reaching the same daemon
+ * read the same answer. Runs before the backend inserts its instance row.
  */
-async function checkRootlessDaemon(
-  docker: Pick<DockerFacade, "info">,
+async function checkRootlessDaemons(
+  daemons: ReadonlyArray<SandboxDaemon>,
   allowRootful: boolean,
 ): Promise<void> {
-  const { SecurityOptions } = await docker.info();
-  if (isRootlessDaemon(SecurityOptions)) return;
+  const read = await Promise.all(
+    daemons.map(async ({ name, docker }) => ({
+      name,
+      rootless: isRootlessDaemon((await docker.info()).SecurityOptions),
+    })),
+  );
+  const rootful = read.filter((daemon) => !daemon.rootless).map((daemon) => daemon.name);
+  if (rootful.length === 0) return;
   if (!allowRootful) {
     throw new BootCheckError(
-      "The Docker daemon runs as root (no name=rootless among its /info SecurityOptions), " +
-        "so a task container that escapes it reaches host root. Run the sandbox on a rootless " +
-        "daemon, or set SANDBOX_ALLOW_ROOTFUL_DAEMON=true to accept a rootful one.",
+      "Docker daemon running as root (no name=rootless among its /info SecurityOptions): " +
+        `${rootful.join("; ")}. A container that escapes one reaches host root. Run the sandbox ` +
+        "on a rootless daemon, or set SANDBOX_ALLOW_ROOTFUL_DAEMON=true to accept a rootful one.",
     );
   }
   logger.warn(
+    { rootfulDaemons: rootful },
     "SANDBOX_ALLOW_ROOTFUL_DAEMON: the sandbox runs on a Docker daemon running as root, " +
-      "where a task container that escapes reaches host root",
+      "where a container that escapes reaches host root",
   );
 }
 
@@ -225,7 +245,18 @@ async function bootstrapLocalDocker(
     checkDirWritable(env.SANDBOX_ASKPASS_DIR, "SANDBOX_ASKPASS_DIR"),
   ]);
   const docker = new Docker();
-  await checkRootlessDaemon(docker, allowRootfulDaemon);
+  // The proxy forwards children to its own socket, which may reach another
+  // daemon than `DOCKER_HOST` does.
+  await checkRootlessDaemons(
+    [
+      taskDaemon(docker),
+      {
+        name: `the daemon the proxy forwards to (SANDBOX_HOST_DOCKER_SOCKET=${env.SANDBOX_HOST_DOCKER_SOCKET})`,
+        docker: new Docker({ socketPath: env.SANDBOX_HOST_DOCKER_SOCKET }),
+      },
+    ],
+    allowRootfulDaemon,
+  );
   const instance = await core.runInTx((trx) =>
     core.sandboxStore.insertInstance(trx, { host: hostname(), pid: process.pid }),
   );
@@ -418,7 +449,8 @@ function localDockerCliSandbox(
   };
   const sandbox = lazySessionSandbox("local-docker", LOCAL_DOCKER_CAPABILITIES, async () => {
     const docker = new Docker();
-    await checkRootlessDaemon(docker, allowRootfulDaemon);
+    // No proxy: the CLI's sessions mount no Docker socket.
+    await checkRootlessDaemons([taskDaemon(docker)], allowRootfulDaemon);
     const instance = await core.runInTx((tx) =>
       core.sandboxStore.insertInstance(tx, { host: hostname(), pid: process.pid }),
     );
