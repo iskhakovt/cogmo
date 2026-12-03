@@ -31,6 +31,18 @@ describe("checkRegistryHost", () => {
     ["an unbracketed IPv6", "::1/x", "::1"],
     ["a reference with a digest", `localhost:5000/x@sha256:${"0".repeat(64)}`, "localhost:5000"],
     ["a reference with a tag and digest", "127.1/a/b:3@sha256:abc", "127.1"],
+    [
+      "localhost.localdomain with a port",
+      "localhost.localdomain:5000/x",
+      "localhost.localdomain:5000",
+    ],
+    ["uppercase localhost.localdomain", "LOCALHOST.LocalDomain./x", "LOCALHOST.LocalDomain."],
+    ["ip6-localhost with a port", "ip6-localhost:5000/x", "ip6-localhost:5000"],
+    ["ip6-localhost with a trailing dot", "IP6-Localhost./x", "IP6-Localhost."],
+    ["ip6-loopback with a port", "ip6-loopback:5000/x", "ip6-loopback:5000"],
+    ["localhost with two trailing dots", "localhost..:5000/x", "localhost..:5000"],
+    ["a dotted quad with two trailing dots", "127.0.0.1../x", "127.0.0.1.."],
+    ["a *.localhost name with two trailing dots", "a.localhost..:5000/x", "a.localhost..:5000"],
   ])("denies %s", (_label, reference, host) => {
     expect(checkRegistryHost(reference)._unsafeUnwrapErr()).toEqual({
       kind: "denied",
@@ -63,6 +75,9 @@ describe("checkRegistryHost", () => {
     ["a bare hex prefix", "0x.1/x"],
     ["an empty part", "127..1/x"],
     ["a sign", "+1.2.3.4/x"],
+    ["a .localdomain name other than localhost", "registry.localdomain/x"],
+    ["a name that starts with localdomain", "localdomain.example.com/x"],
+    ["ip6-localhost as a later label", "ip6-localhost.example.com/x"],
   ])("allows %s", (_label, reference) => {
     expect(checkRegistryHost(reference).isOk()).toBe(true);
   });

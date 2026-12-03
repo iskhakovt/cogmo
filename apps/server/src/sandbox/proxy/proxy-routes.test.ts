@@ -499,6 +499,9 @@ describe("image pulls", () => {
     ["a hex IPv4 literal", "0x7f.1/x"],
     ["a public IPv4 literal", "8.8.8.8/x"],
     ["a bracketed IPv6 literal", "[::1]:5000/x"],
+    ["a loopback alias", "localhost.localdomain:5000/x"],
+    ["an IPv6 loopback alias", "ip6-localhost:5000/x"],
+    ["localhost with two trailing dots", "localhost..:5000/x"],
   ])("denies a pull from %s, reaching nothing", async (_label, image) => {
     const r = await h.send("POST", `/images/create?fromImage=${encodeURIComponent(image)}&tag=3`);
 
@@ -512,6 +515,7 @@ describe("image pulls", () => {
     "my-registry.example.com:5000/x",
     "localhostfoo.com/x",
     "1.2.3.4.example.com/x",
+    "localdomain.example.com/x",
     "localhost",
   ])("forwards a pull of %s", async (image) => {
     const r = await h.send("POST", `/images/create?fromImage=${encodeURIComponent(image)}`);

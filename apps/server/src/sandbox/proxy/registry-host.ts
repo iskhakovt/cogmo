@@ -1,9 +1,11 @@
 /**
  * The registry-host rule for a pull's `fromImage` and a distribution
  * lookup's name (design/sandbox.md → Proxy Design → Route table, Images).
- * A registry host that is `localhost`, a `*.localhost` name or an IP
- * literal is denied: the daemon trusts the host's loopback as an insecure
- * registry by default, and an address literal reaches the LAN.
+ * A registry host that is `localhost`, a `*.localhost` name, one of the
+ * standard loopback aliases in `/etc/hosts` or an IP literal is denied: the
+ * daemon trusts the host's loopback as an insecure registry by default, and
+ * an address literal reaches the LAN. A name that resolves there through
+ * DNS is outside this rule (design/sandbox.md → Residuals).
  *
  * The host is derived as distribution/reference's `splitDockerDomain` does:
  * the reference's first `/`-separated component is a registry host when it
@@ -11,14 +13,23 @@
  * the image is on Docker Hub. A tag or digest follows the path, never the
  * host, so a separate `tag` cannot move the pull to another registry.
  *
- * Hostnames compare case-insensitively, after an optional port and one
- * trailing dot are dropped. The reference grammar rejects a trailing dot,
- * so the daemon refuses such a name anyway; the rule denies it rather than
- * depend on that, since a resolver reads `localhost.` as `localhost`.
+ * Hostnames compare case-insensitively, after an optional port and any
+ * trailing dots are dropped, since a resolver reads `localhost.` as
+ * `localhost` even though the reference grammar rejects it.
  */
 
 import { err, ok, type Result } from "neverthrow";
 import { denied, type ProxyRejection } from "./rejection.js";
+
+/**
+ * The loopback aliases of a stock `/etc/hosts`. Only `localhost.localdomain`
+ * of `*.localdomain` is denied: other names under it are site-assigned.
+ */
+const LOOPBACK_ALIASES: ReadonlySet<string> = new Set([
+  "localhost.localdomain",
+  "ip6-localhost",
+  "ip6-loopback",
+]);
 
 /** One `inet_aton` part: hex (`0x`), octal (leading `0`) or decimal. */
 const INET_PART = /^(?:0x[0-9a-f]+|0[0-7]*|[1-9][0-9]*)$/;
@@ -40,15 +51,20 @@ function registryDomain(reference: string): string | null {
 }
 
 /**
- * Any bracketed host is an IPv6 literal, a zone or port after it or not;
+ * Any bracketed host is an IPv6 literal, with or without a zone or port;
  * a host with more than one `:` is an unbracketed one.
  */
 function isLocalOrAddress(domain: string): boolean {
   if (domain.startsWith("[")) return true;
   const colon = domain.indexOf(":");
   if (colon !== -1 && domain.indexOf(":", colon + 1) !== -1) return true;
-  const host = (colon === -1 ? domain : domain.slice(0, colon)).toLowerCase().replace(/\.$/, "");
-  return host === "localhost" || host.endsWith(".localhost") || isInetAtonAddress(host);
+  const host = (colon === -1 ? domain : domain.slice(0, colon)).toLowerCase().replace(/\.+$/, "");
+  return (
+    host === "localhost" ||
+    host.endsWith(".localhost") ||
+    LOOPBACK_ALIASES.has(host) ||
+    isInetAtonAddress(host)
+  );
 }
 
 /**
