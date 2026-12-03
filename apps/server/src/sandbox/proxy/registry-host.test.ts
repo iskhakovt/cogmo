@@ -1,0 +1,69 @@
+import { describe, expect, it } from "vitest";
+import { checkRegistryHost } from "./registry-host.js";
+
+describe("checkRegistryHost", () => {
+  it.each([
+    ["localhost", "localhost/x", "localhost"],
+    ["localhost with a port", "localhost:5000/x", "localhost:5000"],
+    ["uppercase localhost", "LOCALHOST/x", "LOCALHOST"],
+    ["mixed-case localhost", "Localhost/x", "Localhost"],
+    ["a *.localhost name", "registry.localhost/x", "registry.localhost"],
+    ["a mixed-case *.localhost name", "Foo.LocalHost:5000/x", "Foo.LocalHost:5000"],
+    ["localhost with a trailing dot", "localhost./x", "localhost."],
+    ["a *.localhost name with a trailing dot", "a.localhost.:5000/x", "a.localhost.:5000"],
+    ["a dotted-quad loopback", "127.0.0.1/x", "127.0.0.1"],
+    ["a dotted quad with a port", "127.0.0.1:5000/x:3", "127.0.0.1:5000"],
+    ["a public dotted quad", "8.8.8.8/x", "8.8.8.8"],
+    ["a private dotted quad", "192.168.1.10:5000/x", "192.168.1.10:5000"],
+    ["a dotted quad with a trailing dot", "10.0.0.1./x", "10.0.0.1."],
+    ["two parts", "127.1/x", "127.1"],
+    ["three parts", "10.0.1/x", "10.0.1"],
+    ["one decimal number with a port", "2130706433:5000/x", "2130706433:5000"],
+    ["one hex number with a port", "0x7f000001:5000/x", "0x7f000001:5000"],
+    ["a hex first part", "0x7f.1/x", "0x7f.1"],
+    ["an uppercase hex prefix", "0X7F.1/x", "0X7F.1"],
+    ["octal parts", "0177.0.0.01/x", "0177.0.0.01"],
+    ["a zero first part", "0.0.0.0/x", "0.0.0.0"],
+    ["the largest two-part form", "1.16777215/x", "1.16777215"],
+    ["a bracketed IPv6 loopback", "[::1]/x", "[::1]"],
+    ["a bracketed IPv6 with a port", "[::1]:5000/x", "[::1]:5000"],
+    ["a bracketed IPv6 with a zone", "[fe80::1%eth0]:5000/x", "[fe80::1%eth0]:5000"],
+    ["an unbracketed IPv6", "::1/x", "::1"],
+    ["a reference with a digest", `localhost:5000/x@sha256:${"0".repeat(64)}`, "localhost:5000"],
+    ["a reference with a tag and digest", "127.1/a/b:3@sha256:abc", "127.1"],
+  ])("denies %s", (_label, reference, host) => {
+    expect(checkRegistryHost(reference)._unsafeUnwrapErr()).toEqual({
+      kind: "denied",
+      message: `The registry host ${host} is not allowed by the Cogmo proxy`,
+    });
+  });
+
+  it.each([
+    ["a bare name", "alpine"],
+    ["a name with a tag", "alpine:3"],
+    ["a Docker Hub path", "library/alpine:3"],
+    ["docker.io", "docker.io/library/alpine"],
+    ["ghcr.io", "ghcr.io/x/y"],
+    ["a registry with a port", "my-registry.example.com:5000/x"],
+    ["bare localhost, a Docker Hub image", "localhost"],
+    ["localhost with a tag, a Docker Hub image", "localhost:5000"],
+    ["localhost as a later path component", "docker.io/localhost/x"],
+    ["a name that starts with localhost", "localhostfoo.com/x"],
+    ["a name that ends with localhost but not .localhost", "notlocalhost/x"],
+    ["a .localhost suffix on another label", "localhost.example.com/x"],
+    ["a dotted quad followed by labels", "1.2.3.4.example.com/x"],
+    ["a hex-looking first label", "0x7f.example/x"],
+    ["a single number, a Docker Hub namespace", "2130706433/x"],
+    ["five numeric parts", "1.2.3.4.5/x"],
+    ["a part over 255", "256.0.0.1/x"],
+    ["a last part over its bytes", "1.2.3.256/x"],
+    ["a two-part form over its bytes", "1.16777216/x"],
+    ["a decimal over 32 bits", "4294967296:5000/x"],
+    ["an octal part with 8", "08.0.0.1/x"],
+    ["a bare hex prefix", "0x.1/x"],
+    ["an empty part", "127..1/x"],
+    ["a sign", "+1.2.3.4/x"],
+  ])("allows %s", (_label, reference) => {
+    expect(checkRegistryHost(reference).isOk()).toBe(true);
+  });
+});
