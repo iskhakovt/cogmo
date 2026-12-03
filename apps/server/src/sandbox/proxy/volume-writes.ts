@@ -18,7 +18,7 @@
  * cascade moves it.
  */
 
-import { err, type Result } from "neverthrow";
+import { err, ok, type Result } from "neverthrow";
 import { match } from "ts-pattern";
 import { logger } from "../../logger.js";
 import { raceCutOff } from "../race-cut-off.js";
@@ -83,7 +83,8 @@ const DISCARD_LOCK_WAIT_MS = 5_000;
  * aborts, whichever is first. `settled` follows the store call itself and,
  * for a `discard` volume left with no answered row, its discard. A throw
  * from the store is a bug: rethrown through `answer` before the cut-off,
- * and logged after it.
+ * and logged after it. A throw from the discard is a bug too, logged, since
+ * the client has its answer; `settled` never rejects.
  */
 function recordVolume(
   deps: VolumeWritesDeps,
@@ -166,11 +167,15 @@ async function dispose(
   await match(disposal)
     .with({ kind: "keep" }, async () => undefined)
     .with({ kind: "discard" }, async () => {
-      const locked = await deps.volumeLock.withName(
-        volume.dockerId,
-        { waitMs: DISCARD_LOCK_WAIT_MS },
-        (held) => deps.volumes.discard(held, volume),
-      );
+      const locked = await deps.volumeLock
+        .withName(volume.dockerId, { waitMs: DISCARD_LOCK_WAIT_MS }, (held) =>
+          deps.volumes.discard(held, volume),
+        )
+        // A throw is a bug; the client has its answer, so it is logged here, the name released.
+        .catch((cause: unknown) => {
+          log.error({ err: cause, dockerId: volume.dockerId }, "discarding a volume threw");
+          return ok(undefined);
+        });
       locked.mapErr(() =>
         log.warn(
           { dockerId: volume.dockerId },

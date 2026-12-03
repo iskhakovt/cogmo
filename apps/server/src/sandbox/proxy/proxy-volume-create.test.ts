@@ -26,6 +26,9 @@ import {
 } from "../../test/proxy-harness.js";
 import type { TaskVolumeRow, VolumeRecordFailed } from "./types.js";
 
+const log = vi.hoisted(() => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }));
+vi.mock("../../logger.js", () => ({ logger: { child: () => log } }));
+
 const h = useProxyHarness();
 
 /** The labels the policy injects on a volume of the task. */
@@ -563,6 +566,35 @@ describe("a volume row insert past the create's deadline", () => {
       expect((await create({ Name: "next" })).status).toBe(201);
     } finally {
       vi.useRealTimers();
+    }
+  });
+
+  it("logs a discard that throws after the 502 and ends the admission, leaving no rejection", async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (cause: unknown) => unhandled.push(cause);
+    process.on("unhandledRejection", onUnhandled);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      h.volumes.forTask.mockReturnValue(okAsync(rows(7)));
+      const bug = new TypeError("a bug in the discard");
+      h.volumes.discard.mockRejectedValue(bug);
+      const written = holdRecord(() => errAsync({ kind: "record_failed" }));
+
+      expect((await cutOffCreate({})).status).toBe(502);
+      written.resolve();
+      await until(() => log.error.mock.calls.length > 0);
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(log.error).toHaveBeenCalledWith(
+        expect.objectContaining({ err: bug }),
+        expect.stringContaining("discarding a volume threw"),
+      );
+      expect((await create({ Name: "next" })).status).toBe(201);
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(unhandled).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+      process.off("unhandledRejection", onUnhandled);
     }
   });
 

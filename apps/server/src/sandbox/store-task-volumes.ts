@@ -31,9 +31,12 @@ interface StoreTaskVolumesDeps {
  * (design/sandbox.md → Network and volume state machine). A task owns its
  * `created` rows of this instance, once the volume's labels match. A failed
  * store call is a `store_failed` value, `record_failed` for a record, which
- * removes nothing: the 201 may name a volume the task already had. Only an
- * unnamed create cut off before its row was written, or whose insert failed,
- * has its volume removed, through `discard`.
+ * removes nothing, since the 201 may name a volume the task already had.
+ * An unnamed create's volume, whose name its client never learned, is
+ * removed through `discard` once its insert has settled, when the create
+ * was cut off or its insert failed, unless the 201 named a volume of
+ * another task or instance: `volume-writes.ts` decides, and holds the
+ * name's lock.
  */
 export function storeTaskVolumes(deps: StoreTaskVolumesDeps): TaskVolumes {
   return {

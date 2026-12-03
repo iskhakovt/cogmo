@@ -89,14 +89,47 @@ describe("discardUnnamedVolume", () => {
     ["another task", { ...OWN_LABELS, "cogmo.root_task": OTHER }],
     ["another instance", { ...OWN_LABELS, "cogmo.instance": OTHER }],
     ["no labels", null],
-  ])("keeps a volume labelled for %s, writing nothing", async (_l, labels) => {
+  ])("keeps a volume labelled for %s and supersedes the task's row", async (_l, labels) => {
     const { deps, volume, store } = setup({ inspect: present(labels), stored: row(TASK_ID) });
 
     expect((await discardUnnamedVolume(deps, ARGS))._unsafeUnwrap()).toEqual({
       kind: "not_owned",
     });
     expect(volume.remove).not.toHaveBeenCalled();
+    expect(store.transitionVolumeStatus).toHaveBeenCalledWith(expect.anything(), {
+      id: "row-v",
+      reason: "superseded",
+    });
+  });
+
+  it("keeps a volume labelled for another task with no row of the task, writing nothing", async () => {
+    const { deps, volume, store } = setup({
+      inspect: present({ ...OWN_LABELS, "cogmo.root_task": OTHER }),
+      stored: row(OTHER),
+    });
+
+    expect((await discardUnnamedVolume(deps, ARGS))._unsafeUnwrap()).toEqual({
+      kind: "not_owned",
+    });
+    expect(volume.remove).not.toHaveBeenCalled();
     expect(store.transitionVolumeStatus).not.toHaveBeenCalled();
+  });
+
+  it("returns store_failed when the row's transition fails, the volume already removed", async () => {
+    const { deps, volume, store } = setup({ inspect: present(OWN_LABELS), stored: row(TASK_ID) });
+    store.transitionVolumeStatus.mockRejectedValue(
+      Object.assign(new Error("terminating connection"), { code: "57P01" }),
+    );
+
+    expect((await discardUnnamedVolume(deps, ARGS))._unsafeUnwrapErr().kind).toBe("store_failed");
+    expect(volume.remove).toHaveBeenCalled();
+  });
+
+  it("answers removed when another path reaped the row first", async () => {
+    const { deps, store } = setup({ inspect: present(OWN_LABELS), stored: row(TASK_ID) });
+    store.transitionVolumeStatus.mockResolvedValue({ kind: "stale", status: "reaped" });
+
+    expect((await discardUnnamedVolume(deps, ARGS))._unsafeUnwrap()).toEqual({ kind: "removed" });
   });
 
   it("moves the row to gone on an inspect 404, removing nothing", async () => {

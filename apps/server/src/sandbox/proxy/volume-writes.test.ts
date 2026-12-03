@@ -275,14 +275,18 @@ describe("recordVolume", () => {
       }
     });
 
-    it("releases its name when the discard throws", async () => {
+    it("logs a discard that throws, settles, and releases its name", async () => {
       const w = writes();
       const bug = new TypeError("a bug");
       w.volumes.discard.mockRejectedValue(bug);
 
       const recording = w.recordVolume(VOLUME, ANSWERED, AbortSignal.abort(), DISCARD);
 
-      await expect(recording.settled).rejects.toBe(bug);
+      await expect(recording.settled).resolves.toBeUndefined();
+      expect(log.error).toHaveBeenCalledWith(
+        { err: bug, dockerId: "v" },
+        expect.stringContaining("discarding a volume threw"),
+      );
       expect(await isFree(w.volumeLock, "v")).toBe(true);
     });
   });

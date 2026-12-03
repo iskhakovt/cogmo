@@ -247,7 +247,7 @@ describe("storeTaskVolumes", () => {
       });
     });
 
-    it("keeps a volume labelled for another task, writing nothing, and logs it", async () => {
+    it("keeps a volume labelled for another task, supersedes the task's row, and logs it", async () => {
       const record = await recordOf(await newInstance(), "vol-z", TASK_ID);
       const committed = await tx((trx) => store.insertVolume(trx, record));
       const { volumes, volume } = withDaemon({
@@ -258,7 +258,8 @@ describe("storeTaskVolumes", () => {
 
       expect(volume.remove).not.toHaveBeenCalled();
       expect(await tx((trx) => store.getVolume(trx, committed.id))).toMatchObject({
-        status: "created",
+        status: "reaped",
+        reapedReason: "superseded",
       });
       expect(log.warn).toHaveBeenCalledWith(
         { dockerId: "vol-z" },
