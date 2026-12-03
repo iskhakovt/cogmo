@@ -594,7 +594,7 @@ A second `unregisterTask` for the task, or one during `close`, joins the teardow
   - every `CapAdd` value outside the allowlist, Docker's defaults outside the child set among them, plus `ALL` and `cap_sys_admin`, is denied;
   - `SYS_NICE` is allowed under `sysbox-runc` and denied under `runc`;
   - a child's capabilities reach the daemon as a `CapDrop` of `ALL` followed by its own drops, canonical and once each, and the effective `CapAdd`, for no lists, a drop of `ALL` with and without adds, drops off the child set and a drop added back; a drop the daemon refuses (`""`, `" CHOWN"`, `CAP_ALL`, an unknown name) is denied; `SecurityOpt` reaches it as `["no-new-privileges"]` whether absent or in any of its on forms, and a form that turns it off is denied;
-  - an exec into the task's own container naming any `User` (`root`, `0`, `0:0`, a uid, a name, a blank) is denied before it reaches the daemon, and an empty or `null` one is forwarded, as is any `User` on a child;
+  - an exec into the task's own container naming any `User` (`root`, `0`, `0:0`, a uid, a name, a blank) is denied before the exec create reaches the daemon, and an empty or `null` one is forwarded, as is any `User` on a child;
   - each resource cap absent or `0` (injected), at the limit (allowed), negative (`denied`) and above the limit (`denied`);
   - `MemorySwap` absent or `0` (set to `Memory`), equal (allowed), and `-1` with `Memory: 0` (`denied`);
   - `CpuQuota` with and without `CpuPeriod`, `CpuPeriod` alone, `NanoCpus` with `CpuQuota` (`denied`), and `NanoCpus` injected only when neither form is present;
