@@ -1088,7 +1088,7 @@ This reuses the whole coding-delegation pipeline (sandbox, plan gate for user tr
 - `/etc/claude-code/CLAUDE.md` — managed-policy memory file containing Cogmo's non-negotiable invariants (see [Prompt Construction → Injected context](#injected-context)). Baked into the image so the repo cannot override or remove it.
 - Non-root user `vscode`, uid 1000 (the rootless daemon's user namespace maps it)
 
-A task can't install system packages: on Local-Docker its container has no capabilities and runs under `no-new-privileges`, so `sudo` and `apt-get` fail (under `sysbox-runc`, only for an image that runs as non-root; [sandbox.md → Hardening](sandbox.md#hardening-proposed)). Until devcontainer parsing lands (progress.md), every task runs `COGMO_DEVBASE_IMAGE`, so a deployment whose repos need more packages sets it to an image that has them.
+On Local-Docker under `runc` a task can't install system packages: its container has no capabilities and runs under `no-new-privileges`, so `sudo` and `apt-get` fail ([sandbox.md → Hardening](sandbox.md#hardening-proposed)). Until devcontainer parsing lands (progress.md), every task runs `COGMO_DEVBASE_IMAGE`, so a deployment whose repos need more packages sets it to an image that has them.
 
 Images are pinned versions in Cogmo's deployment; updates happen via image rebuilds, not in-container installs. Managed-policy memory updates = image rebuild, same cadence as toolchain updates. The toolchain pins (`claude`, npm, pnpm, uv) live in `docker-bake.hcl` alone: the Dockerfile declares its ARGs without defaults, and `docker-bake.integration.test.ts` holds the two to each other as `docker buildx bake --print` resolves them.
 
