@@ -18,7 +18,7 @@ What the GitHub Actions setup must guarantee, how GitHub evaluates the merge gat
 | R10 | **Flakes are explained, not retried** (`.agents/rules/testing.md`). A failure on code that also passed is surfaced and tracked. | Partly: nothing retries, but a flake is noticed only by whoever reruns it |
 | R11 | **Gate latency** under 10 min at p90. | Not met: median 8.7 min, p90 12.3 min |
 
-Open: Sysbox E2E runs path-filtered on PRs but sits outside the gate, so its failure doesn't block a merge. Either it joins R1 or it stays advisory by decision.
+Open: Sysbox E2E runs path-filtered on PRs but sits outside the gate, so its failure doesn't block a merge. Either it joins R1 or it stays advisory by decision. Either way it becomes Container E2E with sysbox's removal (todo.md): its suites run under `runc` on a rootless daemon ([sandbox.md → Runtime](sandbox.md#runtime-confirmed)) with `COGMO_TEST_HOST_ADDRESS` set, without which the Claude CLI suite skips.
 
 ## Gate semantics `[confirmed]`
 
@@ -110,11 +110,11 @@ Keep the shape: one `ci.yml`, path filtering inside it, one aggregator. It is th
      - Artifact names carry the shard and `github.run_attempt`. The job takes each shard's newest blob across the run's attempts, so after "Re-run failed jobs" it merges the passing shards' earlier blobs with the rerun's.
      - It fails when a shard has no blob. A rerun shard that dies before uploading leaves its earlier blob in the report, but that shard's failure still fails the gate.
      - The merge job is in the aggregator's `needs:`, and it and the shards are allowed skips, so a doc-only PR still passes.
-   - **Job budget.** The three hadolint matrix jobs fold into one, so the shards and their merge job add one job net: 14 per run (15 with E2E) for a code PR that touches neither `.github/` nor the Sysbox paths.
+   - **Job budget.** The three hadolint matrix jobs fold into one, so the shards and their merge job add one job net: 14 per run (15 with E2E) for a code PR that touches neither `.github/` nor the Container E2E paths.
 4. **Workflow linting (R9).** A `workflows` job, gated on `.github/**` changes, runs actionlint and zizmor. Checkouts zizmor flags set `persist-credentials: false`. `actions.lock` follows once `gh actions-lock` reaches 1.0.
 5. **Flake visibility (R10).** Every unit and integration JUnit report goes to Codecov Test Analytics, failed attempts included. A flagged test gets a todo entry and a root cause; nothing retries.
-6. **Sysbox E2E in the gate (open).**
-   - `sysbox-e2e.yml` becomes a reusable workflow (`workflow_call`, plus `workflow_dispatch` for manual runs, since CI takes none). CI calls it behind a `changes` output computed from today's paths plus `ci.yml`, on PRs and on `main` alike.
+6. **Container E2E in the gate (open).**
+   - Container E2E becomes a reusable workflow (`workflow_call`, plus `workflow_dispatch` for manual runs, since CI takes none). CI calls it behind a `changes` output computed from today's paths plus `ci.yml`, on PRs and on `main` alike.
    - The calling job is in the aggregator's `needs:` and an allowed skip.
 7. **Dependabot.** The `labels: []` entries go.
 
@@ -122,7 +122,7 @@ Keep the shape: one `ci.yml`, path filtering inside it, one aggregator. It is th
 
 - **Merge queue.** It needs an organization-owned repo. Moving cogmo to an organization changes the GHCR image path and the deploy pins. At 4.2 merges a day, with `main` green on 99 of 100 commits, the push run on `main` and the release gate cover post-merge breakage.
 - **Separate required workflows.** See Best practice → Path filters.
-- **CI split into reusable workflows.** Only Sysbox (layout item 6) has a second caller. Publish already is a reusable workflow, called by Release.
+- **CI split into reusable workflows.** Only Container E2E (layout item 6) has a second caller. Publish already is a reusable workflow, called by Release.
 - **Retries,** of jobs or tests (R10, Best practice → Flakes).
 - **ChatOps `/e2e`.** See Best practice → On-demand jobs; a label plus a rerun avoids the risk.
 - **Affected-only runs.** See Best practice → Speed.
@@ -146,7 +146,7 @@ One PR per slice, each verified on its own runs:
 3. **Unit shards** (3). Check that "Re-run failed jobs" after a failed shard merges all three, then measure gate latency over a week of PRs against R11.
 4. **Workflow linting** (4), after fixing what zizmor reports on today's workflows.
 5. **Flake visibility** (5), after confirming uploads work from Dependabot PRs, which get no repository secrets.
-6. **Sysbox in the gate** (6), if decided.
+6. **Container E2E in the gate** (6), if decided.
 
 ## References
 

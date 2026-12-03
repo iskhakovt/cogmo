@@ -205,11 +205,11 @@ Required by `serve`, which checks the bucket at boot. With `S3_ENDPOINT` unset t
 | Variable | Default | Purpose |
 |-|-|-|
 | `SANDBOX_BACKEND` | `local-docker` | `local-docker` or `daytona`. `local-docker` needs `SANDBOX_RUNTIME` set; `daytona` needs `daytona_api_key` in the encrypted `secrets` table (seeded via `cogmo setup`). |
-| `SANDBOX_RUNTIME` | — | OCI runtime for sandbox containers. `sysbox` in production, `runc` in dev / CI. When unset the sandbox module doesn't initialize and coding-delegation features fail with a clear error on first use. Only consulted when `SANDBOX_BACKEND=local-docker`. |
+| `SANDBOX_RUNTIME` | — | OCI runtime for sandbox containers: `runc`, on a rootless Docker daemon ([design/sandbox.md → Runtime](design/sandbox.md#runtime-confirmed)); `sysbox` is still accepted until its removal. When unset the sandbox module doesn't initialize and coding-delegation features fail with a clear error on first use. Only consulted when `SANDBOX_BACKEND=local-docker`. |
 | `DAYTONA_API_URL` | `https://app.daytona.io/api` | Daytona Cloud or self-hosted base URL. Only consulted when `SANDBOX_BACKEND=daytona`. |
 | `DAYTONA_ORGANIZATION_ID` | — | Daytona organization id. Only needed when the API key is scoped to multiple orgs and the default isn't the right one. |
 | `SANDBOX_PROXY_SOCKET_DIR` | `/var/lib/cogmo/sockets` | Host directory for per-task Docker proxy sockets. Each task container gets `<dir>/<taskId>-<generation>.sock` bind-mounted at `/var/run/docker.sock`, the generation a counter the Cogmo process keeps, so child-container creation flows through the proxy (label injection, runtime override, deny rules). Created at boot if missing. |
-| `SANDBOX_HOST_DOCKER_SOCKET` | `/var/run/docker.sock` | Host Docker socket the proxy forwards to. Override only for rootless Docker / snap / unusual installs. |
+| `SANDBOX_HOST_DOCKER_SOCKET` | `/var/run/docker.sock` | Host Docker socket the proxy forwards to. Override when the rootless daemon's socket is mounted elsewhere. |
 | `SANDBOX_ASKPASS_DIR` | `/var/lib/cogmo/askpass` | Host root for per-task git-askpass material (PAT, SSH signing key, helper script). Bind-mounted at `/tmp/cogmo-askpass` per task; wiped on task stop. |
 
 #### Coding delegation
@@ -226,12 +226,12 @@ See [`design/coding-delegation.md`](design/coding-delegation.md) for the full li
 
 #### Skills runtime
 
-See [`design/skills.md`](design/skills.md) for two-tier (Pyodide + sysbox) execution and warm-pool sizing.
+See [`design/skills.md`](design/skills.md) for two-tier (Pyodide + container) execution and warm-pool sizing.
 
 | Variable | Default | Purpose |
 |-|-|-|
 | `COGMO_SKILLS_PATH` | `/var/lib/cogmo/skills` | Host path of the bare git repo backing the skill library. **Authoritative — losing it means losing every registered skill.** Bind-mount this for persistence. |
-| `COGMO_SKILLS_IMAGE` | `ghcr.io/iskhakovt/cogmo-skills:<VERSION>` | Base image for container-tier (sysbox) skill workers. Same matched-version semantics as `COGMO_DEVBASE_IMAGE`. Don't pin it below the cogmo release: the host runs modules from the image's `cogmo_skills_runtime`. Container-tier worker creation refuses an image speaking an older supervisor protocol, and the deps reaper fails against one without `cogmo_skills_runtime.abi`. |
+| `COGMO_SKILLS_IMAGE` | `ghcr.io/iskhakovt/cogmo-skills:<VERSION>` | Base image for container-tier skill workers. Same matched-version semantics as `COGMO_DEVBASE_IMAGE`. Don't pin it below the cogmo release: the host runs modules from the image's `cogmo_skills_runtime`. Container-tier worker creation refuses an image speaking an older supervisor protocol, and the deps reaper fails against one without `cogmo_skills_runtime.abi`. |
 | `COGMO_SKILLS_POOL_MIN` | `0` | Always-warm container-tier worker count. With the default `0` the pool is lazy-constructed on first container-tier invocation and drops back to zero idle workers after `COGMO_SKILLS_POOL_IDLE_SHUTDOWN_MS`. First invoke per idle period pays a cold start (~1-2 s on Local-Docker, ~30 s warm-snapshot or 60-120 s first-build on Daytona). Set `1` for steady-state ~300 ms interactive latency at the cost of one always-running worker. |
 | `COGMO_SKILLS_POOL_IDLE_SHUTDOWN_MS` | `1800000` (30 min) | Idle threshold before warm container-tier workers above `COGMO_SKILLS_POOL_MIN` are torn down. Daytona deployments should set lower (e.g. `300000` = 5 min) to release the billable sandbox sooner. Sweep cadence is fixed at 60 s. |
 | `COGMO_SKILLS_DEPS_VOLUME` | `cogmo-skills-deps-cache` | Local-Docker named volume holding the shared per-lockfile-hash skill virtualenv cache. Mounted at `/skill-venvs` on every container-tier worker; cross-worker dep dedup falls out for free. **Ignored on Daytona backends** — Daytona Volumes are mountpoint-s3 FUSE mounts that lack hardlinks + rename + O_RDWR-on-existing-files, the POSIX ops uv's cache requires; each Daytona sandbox uses container-local `/skill-venvs` instead (cold populate per worker, amortised across the worker's lifetime). The default suits single-tenant single-host deployments. **Multi-instance Local-Docker deployments must override**: two Cogmos on the same host using the default name share one cache, making a compromised skill in one a poisoning vector for the others. Scope per-deployment (`...-staging` / `...-prod`) when running multiple Cogmos on shared infra. See `design/skills.md` -> Cache layout + Security posture. |
