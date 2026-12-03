@@ -4,7 +4,7 @@
  * under the same key rules as a create, and a `SYSBOX_` env entry is denied.
  * `Privileged` is not on the allowlist, so it is dropped when `false` and
  * denied otherwise. An exec into the task's own container that names a
- * non-empty `User` is denied, so it runs as that container's user.
+ * non-empty `User` is denied, so the exec runs as that container's user.
  */
 
 import { err, ok, type Result } from "neverthrow";
@@ -26,7 +26,7 @@ export function applyExecPolicy(raw: Buffer): Result<ExecBody, ProxyRejection> {
  * one of its children. On the task's own container any non-empty `User` is
  * denied, whatever it names: the proxy cannot resolve a name or uid inside
  * the container, which is created with `CapDrop: ["ALL"]` and
- * `no-new-privileges` so that nothing in it becomes another user.
+ * `no-new-privileges` (design/sandbox.md → Hardening).
  */
 export function execBodyFor(
   body: ExecBody,

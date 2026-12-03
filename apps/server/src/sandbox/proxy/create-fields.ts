@@ -14,9 +14,9 @@ import { checkSysboxEnv } from "./sysbox-env.js";
 import type { TaskAnchor, TaskScope } from "./types.js";
 
 /**
- * The child set, the default a child's capability fields are rebuilt from:
- * Docker's default set without
- * `AUDIT_WRITE`, `MKNOD`, `NET_RAW`, `SETFCAP` and `SETPCAP`. The images
+ * The child set, the default a child's capability fields are rebuilt from.
+ * It is Docker's default set without `AUDIT_WRITE`, `MKNOD`, `NET_RAW`,
+ * `SETFCAP` and `SETPCAP`. The images
  * testcontainers starts use `CHOWN`, `SETUID` and `SETGID` to drop from root
  * to their own user (postgres) and `SYS_CHROOT` for sshd's privilege
  * separation (the port forwarder).

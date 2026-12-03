@@ -430,7 +430,7 @@ describe("create policy: labels and env", () => {
   });
 });
 
-/** The capabilities a child starts with. */
+/** The child set, the default a child's `CapAdd` is computed from. */
 const CHILD_CAPS = [
   "CHOWN",
   "DAC_OVERRIDE",
@@ -566,7 +566,7 @@ describe("create policy: capabilities", () => {
   });
 
   // The child's own drops follow `ALL`, canonical, so the daemon still
-  // validates them; with `ALL` among the drops it grants exactly the adds.
+  // validates them; with `ALL` among the drops its capability list is exactly the adds.
   it.each([
     ["no CapAdd or CapDrop", {}, ["ALL"], CHILD_CAPS],
     ["null lists", { CapAdd: null, CapDrop: null }, ["ALL"], CHILD_CAPS],
