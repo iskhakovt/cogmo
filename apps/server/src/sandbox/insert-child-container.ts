@@ -7,6 +7,7 @@ import type { DockerFacade } from "./docker-facade.js";
 import { killAndRemoveContainer } from "./kill-and-remove-container.js";
 import { markChildExited } from "./mark-child-exited.js";
 import type { ChildRecord, ChildRecordFailed } from "./proxy/index.js";
+import { OCI_RUNTIME } from "./runtime.js";
 import type { ContainerRow, SandboxStore } from "./store/index.js";
 
 const log = logger.child({ component: "sandbox" });
@@ -53,7 +54,11 @@ export async function insertChildContainer(
     return err({ kind: "cut_off" });
   }
   const inserting = deps.runInTx((tx) =>
-    deps.store.insertContainer(tx, { ...child, labels: { ...child.labels } }),
+    deps.store.insertContainer(tx, {
+      ...child,
+      runtime: OCI_RUNTIME,
+      labels: { ...child.labels },
+    }),
   );
   const outcome = await raceCutOff(inserting, cutOff);
   return match(outcome)

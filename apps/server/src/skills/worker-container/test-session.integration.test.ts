@@ -3,7 +3,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
   SKILLS_TEST_IMAGE,
   type SkillsImageSandbox,
-  skillsImageRuntime,
+  skillsImageSuitesRun,
   startSkillsImageSandbox,
 } from "../../test/skills-image-sandbox.js";
 import { hashLockfileContents } from "../deps.js";
@@ -12,8 +12,8 @@ import { makeSandboxSkillTests } from "./test-session.js";
 
 /**
  * Register's run of a skill's tests against the skills image this commit
- * builds, in Local-Docker sessions under `SANDBOX_RUNTIME`
- * (`skillsImageRuntime`).
+ * builds, in Local-Docker sessions when `SANDBOX_RUNTIME` is set
+ * (`skillsImageSuitesRun`).
  *
  * Pins what replay cannot show: the image's pytest under the toolchain's
  * configuration, the session's missing network interface, and a dependency
@@ -21,7 +21,7 @@ import { makeSandboxSkillTests } from "./test-session.js";
  * volume, which installs from PyPI as the CPython checks' suite does.
  */
 
-const RUNTIME = skillsImageRuntime();
+const RUNS = skillsImageSuitesRun();
 
 const IDNA_LOCKFILE = `idna==3.10 \\
     --hash=sha256:12f65c9b470abda6dc35cf8e63cc574b1c52b11df2c86030af0ac09b01b13ea9 \\
@@ -34,8 +34,8 @@ const BODY = 'async def run(inputs, ctx):\n    return {"x": inputs["x"] + 1}\n';
 let skillsImage: SkillsImageSandbox;
 
 beforeAll(async () => {
-  if (RUNTIME === undefined) return;
-  skillsImage = await startSkillsImageSandbox(RUNTIME);
+  if (!RUNS) return;
+  skillsImage = await startSkillsImageSandbox();
 }, 120_000);
 
 afterAll(async () => {
@@ -50,7 +50,7 @@ function tests(depsCacheVolumeName: string | undefined) {
   });
 }
 
-describe.skipIf(RUNTIME === undefined)("register's tests in the skills image", () => {
+describe.skipIf(!RUNS)("register's tests in the skills image", () => {
   it("passes a suite under the toolchain's configuration, counting its tests", async () => {
     const ran = await tests(undefined).run({
       files: {

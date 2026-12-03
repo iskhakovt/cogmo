@@ -18,7 +18,7 @@ import {
   type SandboxClient,
   type SessionSandbox,
 } from "../sandbox/index.js";
-import type { SandboxRuntime } from "../sandbox/runtime.js";
+import { OCI_RUNTIME } from "../sandbox/runtime.js";
 import { storeChildContainers } from "../sandbox/store-child-containers.js";
 import { storeContainerRows } from "../sandbox/store-container-rows.js";
 import { LOCAL_DOCKER_CAPABILITIES } from "../sandbox/supervisor.js";
@@ -38,7 +38,7 @@ type SandboxConfig = Pick<
 /** The backend stage 2's selection picks, or why it picks none. */
 type SandboxBackendChoice =
   | { backend: "none"; reason: "runtime_unset" | "daytona_key_absent" }
-  | { backend: "local-docker"; runtime: SandboxRuntime }
+  | { backend: "local-docker" }
   | { backend: "daytona"; apiKey: string };
 
 /**
@@ -55,7 +55,7 @@ async function selectSandboxBackend(
     .returnType<Promise<SandboxBackendChoice>>()
     .with("local-docker", async () =>
       config.SANDBOX_RUNTIME
-        ? { backend: "local-docker", runtime: config.SANDBOX_RUNTIME }
+        ? { backend: "local-docker" }
         : { backend: "none", reason: "runtime_unset" },
     )
     .with("daytona", async () => {
@@ -162,13 +162,13 @@ export async function bootstrapSandbox(
         .exhaustive();
       return NO_SANDBOX;
     })
-    .with({ backend: "local-docker" }, ({ runtime }) => bootstrapLocalDocker(core, runtime))
+    .with({ backend: "local-docker" }, () => bootstrapLocalDocker(core))
     .with({ backend: "daytona" }, ({ apiKey }) => bootstrapDaytona(apiKey))
     .exhaustive();
 }
 
 /** Stage 2 on Local-Docker: the instance row, the socket proxy, and the crash reconcile. */
-async function bootstrapLocalDocker(core: CoreDeps, runtime: SandboxRuntime): Promise<SandboxDeps> {
+async function bootstrapLocalDocker(core: CoreDeps): Promise<SandboxDeps> {
   // Fail-fast: both dirs receive per-task writes (proxy sockets,
   // askpass material) and a permission problem on either surfaces as
   // a generic EACCES on the first task otherwise. Askpass is also
@@ -198,7 +198,6 @@ async function bootstrapLocalDocker(core: CoreDeps, runtime: SandboxRuntime): Pr
     docker,
     store: core.sandboxStore,
     runInTx: core.runInTx,
-    runtime,
     instanceId: instance.id,
     proxy,
     askpassBaseDir: env.SANDBOX_ASKPASS_DIR,
@@ -207,7 +206,7 @@ async function bootstrapLocalDocker(core: CoreDeps, runtime: SandboxRuntime): Pr
   scheduleReconcileCrashedInstances(localDocker, instance.id);
   logger.info(
     {
-      runtime,
+      runtime: OCI_RUNTIME,
       instanceId: instance.id,
       proxySocketDir: env.SANDBOX_PROXY_SOCKET_DIR,
     },
@@ -308,7 +307,7 @@ export async function bootstrapCliSandbox(
   return match(await selectSandboxBackend(core, opts.config))
     .returnType<CliSandbox>()
     .with({ backend: "none" }, () => ({ sandbox: null, close: async () => {} }))
-    .with({ backend: "local-docker" }, ({ runtime }) => localDockerCliSandbox(core, runtime, opts))
+    .with({ backend: "local-docker" }, () => localDockerCliSandbox(core, opts))
     .with({ backend: "daytona" }, ({ apiKey }) => ({
       sandbox: lazySessionSandbox("daytona", DAYTONA_CAPABILITIES, () =>
         opts.createBackend({
@@ -334,7 +333,6 @@ export async function bootstrapCliSandbox(
  */
 function localDockerCliSandbox(
   core: Pick<CoreDeps, "runInTx" | "sandboxStore">,
-  runtime: SandboxRuntime,
   opts: CliSandboxOptions,
 ): CliSandbox {
   /** The open instance row, and the close every caller awaits once one starts. */
@@ -381,7 +379,6 @@ function localDockerCliSandbox(
         docker: new Docker(),
         store: core.sandboxStore,
         runInTx: core.runInTx,
-        runtime,
         instanceId: instance.id,
       });
     } catch (e) {

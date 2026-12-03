@@ -31,7 +31,7 @@ beforeEach(() => {
 
 describe("createSandboxBackend", () => {
   describe("local-docker", () => {
-    it("threads docker / store / runInTx / runtime / instanceId / proxy / askpassBaseDir", async () => {
+    it("threads docker / store / runInTx / instanceId / proxy / askpassBaseDir", async () => {
       localDockerCreate.mockResolvedValue({ backendId: "local-docker" });
       // mock<T>() returns a typed Proxy that satisfies the deps interface
       // without casts. The factory dispatch test never invokes any of these
@@ -45,7 +45,6 @@ describe("createSandboxBackend", () => {
         docker,
         store,
         runInTx,
-        runtime: "runc",
         instanceId: "inst-1",
         proxy,
         askpassBaseDir: "/var/lib/cogmo/askpass",
@@ -56,7 +55,6 @@ describe("createSandboxBackend", () => {
         docker,
         store,
         runInTx,
-        runtime: "runc",
         instanceId: "inst-1",
         proxy,
         askpassBaseDir: "/var/lib/cogmo/askpass",
@@ -73,7 +71,6 @@ describe("createSandboxBackend", () => {
         docker: mock<Docker>(),
         store: mock<SandboxStore>(),
         runInTx,
-        runtime: "runc",
         instanceId: "inst-2",
       });
       const callArg = localDockerCreate.mock.calls[0]?.[0] as Record<string, unknown>;

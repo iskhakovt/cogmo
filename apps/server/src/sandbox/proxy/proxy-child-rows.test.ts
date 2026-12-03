@@ -127,7 +127,6 @@ beforeEach(async () => {
     taskId: TASK_ID,
     anchor: { rowId: own.id, dockerId: OWN_DOCKER_ID },
     parentDepth: 0,
-    runtime: "runc",
     cgroupParent: "cogmo-task-abc.slice",
     instanceId: instance.id,
     resourceLimits: LIMITS,
@@ -841,7 +840,6 @@ describe("two teardowns of one task", () => {
       docker: new Docker({ socketPath: daemon.socketPath }),
       store,
       runInTx: tx,
-      runtime: "runc",
       instanceId: scope.instanceId,
       proxy,
     });
@@ -877,7 +875,6 @@ describe("a create outliving the teardown's wait", () => {
       docker: new Docker({ socketPath: daemon.socketPath }),
       store,
       runInTx: tx,
-      runtime: "runc",
       instanceId: scope.instanceId,
       proxy,
     });

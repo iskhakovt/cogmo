@@ -1,7 +1,6 @@
 import { hostname } from "node:os";
 import Docker from "dockerode";
 import { LocalDockerSandboxClient } from "../sandbox/index.js";
-import type { SandboxRuntime } from "../sandbox/runtime.js";
 import { DrizzleSandboxStore } from "../sandbox/store/index.js";
 import { LABEL_INSTANCE, LABEL_MANAGED } from "../sandbox/supervisor.js";
 import { createTestDatabase } from "./pglite.js";
@@ -13,13 +12,13 @@ import { createTestDatabase } from "./pglite.js";
 export const SKILLS_TEST_IMAGE = "ghcr.io/iskhakovt/cogmo-skills:test";
 
 /**
- * The runtime `SANDBOX_RUNTIME` names, under which the skills image's
- * integration files run: `runc`, in the Container E2E workflow and on a
- * rootless dev host. Undefined when it is unset, as in the main integration
- * job, which builds no skills image, so those files skip.
+ * Whether the skills image's integration files run: when `SANDBOX_RUNTIME`
+ * turns the Local-Docker sandbox on, in the Container E2E workflow and on a
+ * rootless dev host. It is unset in the main integration job, which builds no
+ * skills image, so those files skip.
  */
-export function skillsImageRuntime(): SandboxRuntime | undefined {
-  return process.env.SANDBOX_RUNTIME === "runc" ? "runc" : undefined;
+export function skillsImageSuitesRun(): boolean {
+  return process.env.SANDBOX_RUNTIME === "runc";
 }
 
 /** A Local-Docker client on the skills image, and what stops it. */
@@ -35,9 +34,7 @@ export interface SkillsImageSandbox {
  * no session mounts a Docker socket; its instance row in a PGlite database of
  * its own. Throws when the skills image is not loaded.
  */
-export async function startSkillsImageSandbox(
-  runtime: SandboxRuntime,
-): Promise<SkillsImageSandbox> {
+export async function startSkillsImageSandbox(): Promise<SkillsImageSandbox> {
   const docker = new Docker();
   try {
     await docker.getImage(SKILLS_TEST_IMAGE).inspect();
@@ -55,7 +52,6 @@ export async function startSkillsImageSandbox(
     docker,
     store,
     runInTx: tx,
-    runtime,
     instanceId: instance.id,
   });
   return {

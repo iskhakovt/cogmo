@@ -96,7 +96,6 @@ describe.skipIf(!SHOULD_RUN)("LocalDockerSandboxClient (runc on a rootless daemo
       docker,
       store,
       runInTx: tx,
-      runtime: "runc",
       instanceId: inst.id,
     });
     sandboxes.push(sandbox);
@@ -132,7 +131,6 @@ describe.skipIf(!SHOULD_RUN)("LocalDockerSandboxClient (runc on a rootless daemo
       docker,
       store,
       runInTx: tx,
-      runtime: "runc",
       instanceId: inst.id,
     });
     sandboxes.push(sandbox);
@@ -169,7 +167,6 @@ describe.skipIf(!SHOULD_RUN)("LocalDockerSandboxClient (runc on a rootless daemo
       docker,
       store,
       runInTx: tx,
-      runtime: "runc",
       instanceId: inst.id,
     });
     sandboxes.push(sandbox);

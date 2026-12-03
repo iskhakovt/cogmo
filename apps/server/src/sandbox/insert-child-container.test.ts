@@ -104,7 +104,6 @@ async function childOf(): Promise<ChildRecord> {
     rootTaskId: TASK_ID,
     depth: 1,
     image: "postgres:18-alpine",
-    runtime: "runc",
     labels: { "cogmo.managed": "true", "cogmo.depth": "1" },
     resourceLimits: { cpus: 0.25, memory_bytes: 128 * 1024 * 1024, pids: 32 },
     ttlExpiresAt: TTL,
@@ -121,7 +120,13 @@ describe("insertChildContainer", () => {
 
     expect(inserted.isOk()).toBe(true);
     const row = await tx((trx) => store.getContainerByDockerId(trx, "child-container"));
-    expect(row).toMatchObject({ ...child, status: "starting", startedAt: null, exitedAt: null });
+    expect(row).toMatchObject({
+      ...child,
+      runtime: "runc",
+      status: "starting",
+      startedAt: null,
+      exitedAt: null,
+    });
     expect(container.remove).not.toHaveBeenCalled();
   });
 

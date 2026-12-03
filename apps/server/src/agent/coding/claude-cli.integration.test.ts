@@ -167,7 +167,6 @@ async function bootSandbox(): Promise<{ sandbox: LocalDockerSandboxClient; insta
     docker,
     store,
     runInTx: tx,
-    runtime: "runc",
     instanceId: inst.id,
   });
   sandboxes.push(sandbox);

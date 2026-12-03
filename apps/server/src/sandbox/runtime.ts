@@ -1,23 +1,24 @@
 import type { DockerFacade } from "./docker-facade.js";
 
-/** `SANDBOX_RUNTIME`, which is also the Docker runtime's name. */
-export type SandboxRuntime = "runc";
+/**
+ * The OCI runtime every Local-Docker container runs under, task containers
+ * and their children alike: their `HostConfig.Runtime`, and the
+ * `containers.runtime` their rows record (design/sandbox.md → Runtime).
+ */
+export const OCI_RUNTIME = "runc";
 
 /**
- * Confirm the configured runtime is registered on the host Docker daemon.
+ * Confirm {@link OCI_RUNTIME} is registered on the host Docker daemon.
  * Throws — never falls back. The caller surfaces this at startup so
  * misconfiguration fails loudly.
  */
-export async function assertRuntimeAvailable(
-  docker: DockerFacade,
-  runtime: SandboxRuntime,
-): Promise<void> {
+export async function assertRuntimeAvailable(docker: DockerFacade): Promise<void> {
   const info = await docker.info();
   const runtimes = info.Runtimes ?? {};
-  if (!(runtime in runtimes)) {
+  if (!(OCI_RUNTIME in runtimes)) {
     const registered = Object.keys(runtimes).join(", ") || "<none>";
     throw new Error(
-      `SANDBOX_RUNTIME=${runtime} requires Docker runtime '${runtime}' to be registered, ` +
+      `The sandbox requires Docker runtime '${OCI_RUNTIME}' to be registered, ` +
         `but the daemon only knows: ${registered}. The sandbox runs on a rootless Docker ` +
         `daemon, which registers runc by default (design/sandbox.md → Runtime).`,
     );

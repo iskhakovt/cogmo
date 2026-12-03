@@ -28,8 +28,6 @@ const TEST_IMAGE =
 const DASH_IMAGE =
   "mirror.gcr.io/library/debian:trixie-slim@sha256:a99cfc517144bc59b1978475ec53b46ecabec7e43635402ee5b77cc54cd1b20a";
 
-const RUNTIME = "runc";
-
 const RESOURCE_LIMITS: ResourceLimits = {
   cpus: 0.5,
   memory_bytes: 256 * 1024 * 1024,
@@ -114,7 +112,6 @@ async function bootSandbox(): Promise<{ sandbox: LocalDockerSandboxClient; insta
     docker,
     store,
     runInTx: tx,
-    runtime: RUNTIME,
     instanceId: inst.id,
   });
   sandboxes.push(sandbox);
@@ -232,7 +229,7 @@ for (const { sh, image, taskDigit } of SHELLS) {
 }
 
 describe("LocalDockerSandboxClient (real Docker, runc runtime)", () => {
-  it("healthCheck passes when the configured runtime is registered", async () => {
+  it("healthCheck passes when runc is registered", async () => {
     const { sandbox } = await bootSandbox();
     const result = await sandbox.healthCheck();
     expect(result.ok).toBe(true);
@@ -476,7 +473,6 @@ describe("LocalDockerSandboxClient with the socket proxy (real Docker, runc runt
       docker,
       store,
       runInTx: tx,
-      runtime: RUNTIME,
       instanceId: instance.id,
       proxy,
     });

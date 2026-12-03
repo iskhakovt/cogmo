@@ -221,7 +221,6 @@ describe("bootstrapCliSandbox", () => {
       docker: expect.anything(),
       store: core.sandboxStore,
       runInTx: tx,
-      runtime: "runc",
       instanceId: expectDefined(row, "instance row").id,
     });
     expect(client.create).toHaveBeenCalledWith(SPEC);

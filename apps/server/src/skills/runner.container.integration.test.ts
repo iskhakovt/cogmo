@@ -144,7 +144,6 @@ beforeAll(async () => {
     docker,
     store: agentStore,
     runInTx: tx,
-    runtime: "runc",
     instanceId: instance.id,
     proxy,
     askpassBaseDir: "/tmp/cogmo-test-skills-askpass",

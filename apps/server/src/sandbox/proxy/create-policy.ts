@@ -2,7 +2,7 @@
  * The policy for `POST /containers/create` (design/sandbox.md → Proxy
  * Design → Create policy). It builds a new body rather than patching the
  * one it received: the allowlisted fields as sent, the Cogmo labels, the
- * scope's runtime and cgroup parent, the task's resource limits, the
+ * OCI runtime, the scope's cgroup parent, the task's resource limits, the
  * inspected image id and the published ports bound to the daemon's publish
  * address.
  *
@@ -12,6 +12,7 @@
 
 import { err, ok, type Result, ResultAsync } from "neverthrow";
 import * as R from "remeda";
+import { OCI_RUNTIME } from "../runtime.js";
 import type { ResourceLimits } from "../types.js";
 import { type CreateBody, CreateBodySchema } from "./body-schemas.js";
 import {
@@ -156,7 +157,7 @@ function rebuild(
         PortBindings:
           bindings === null || address === null ? bindings : bindPublishedPorts(bindings, address),
       }),
-      Runtime: scope.runtime,
+      Runtime: OCI_RUNTIME,
       CgroupParent: scope.cgroupParent,
       ...resources,
     },

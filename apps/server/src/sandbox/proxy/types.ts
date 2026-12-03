@@ -1,5 +1,4 @@
 import type { Result, ResultAsync } from "neverthrow";
-import type { SandboxRuntime } from "../runtime.js";
 import type { ResourceLimits } from "../types.js";
 import type { ProxyRejection } from "./rejection.js";
 
@@ -21,8 +20,6 @@ export interface TaskScope {
   anchor: TaskAnchor | null;
   /** Depth of the parent container (0 for the task container itself). */
   parentDepth: number;
-  /** OCI runtime injected onto every `POST /containers/create`. */
-  runtime: SandboxRuntime;
   /** systemd slice or cgroupfs path written to `HostConfig.CgroupParent`. */
   cgroupParent: string;
   /** Cogmo instance id — written into `cogmo.instance`. */
@@ -91,7 +88,6 @@ export interface ChildRecord {
   depth: number;
   /** The image as the task named it. */
   image: string;
-  runtime: SandboxRuntime;
   /** The Cogmo labels the create policy injected. */
   labels: Readonly<Record<string, string>>;
   /** The limits the create policy injected or capped. */

@@ -66,7 +66,6 @@ const SCOPE: TaskScope = {
   taskId: "019d0000-0000-7000-8000-00000000aaaa",
   anchor: ANCHOR,
   parentDepth: 0,
-  runtime: "runc",
   cgroupParent: "cogmo-task-abc.slice",
   instanceId: "019d0000-0000-7000-8000-0000000000ff",
   resourceLimits: { cpus: 2, memory_bytes: GIB, pids: 256 },
@@ -918,7 +917,7 @@ describe("create policy: host options with value rules", () => {
     expect(message(r)).toContain(named);
   });
 
-  it("overwrites Runtime and CgroupParent from the scope", async () => {
+  it("overwrites Runtime with runc and CgroupParent from the scope", async () => {
     const r = await create(
       { Image: "alpine", HostConfig: { Runtime: "runsc", CgroupParent: "/elsewhere" } },
       "",

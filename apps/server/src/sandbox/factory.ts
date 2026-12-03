@@ -4,7 +4,6 @@ import { DaytonaSandboxClient } from "./daytona/index.js";
 import type { DockerFacade } from "./docker-facade.js";
 import type { SandboxClient } from "./index.js";
 import type { CogmoSocketProxy } from "./proxy/index.js";
-import type { SandboxRuntime } from "./runtime.js";
 import type { SandboxStore } from "./store/index.js";
 import { LocalDockerSandboxClient } from "./supervisor.js";
 
@@ -26,7 +25,6 @@ export type SandboxBackendOptions =
       docker: DockerFacade;
       store: SandboxStore;
       runInTx: Transactor;
-      runtime: SandboxRuntime;
       instanceId: string;
       proxy?: CogmoSocketProxy;
       askpassBaseDir?: string;
@@ -56,7 +54,6 @@ export async function createSandboxBackend(opts: SandboxBackendOptions): Promise
       docker: opts.docker,
       store: opts.store,
       runInTx: opts.runInTx,
-      runtime: opts.runtime,
       instanceId: opts.instanceId,
       ...(opts.proxy && { proxy: opts.proxy }),
       ...(opts.askpassBaseDir && { askpassBaseDir: opts.askpassBaseDir }),

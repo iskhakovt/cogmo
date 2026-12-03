@@ -27,7 +27,6 @@ const SCOPE: TaskScope = {
   taskId: "019d0000-0000-7000-8000-00000000aaaa",
   anchor: { rowId: "019d0000-0000-7000-8000-00000000bbbb", dockerId: `ab${"0".repeat(62)}` },
   parentDepth: 0,
-  runtime: "runc",
   cgroupParent: "cogmo-task-abc.slice",
   instanceId: "019d0000-0000-7000-8000-0000000000ff",
   resourceLimits: { cpus: 2, memory_bytes: 1024 ** 3, pids: 256 },

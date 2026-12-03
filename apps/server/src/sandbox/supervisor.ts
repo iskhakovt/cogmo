@@ -33,7 +33,7 @@ import {
   reapContainer,
   reapDiscoveredContainer,
 } from "./reap-container.js";
-import { assertRuntimeAvailable, type SandboxRuntime } from "./runtime.js";
+import { assertRuntimeAvailable, OCI_RUNTIME } from "./runtime.js";
 import type { ContainerRow, SandboxStore } from "./store/index.js";
 import type { ContainerLabels } from "./types.js";
 
@@ -63,7 +63,6 @@ interface CreateOptions {
   docker: DockerFacade;
   store: SandboxStore;
   runInTx: Transactor;
-  runtime: SandboxRuntime;
   /** The current Cogmo instance id. Stamped into every container's `cogmo.instance` label. */
   instanceId: string;
   /**
@@ -100,7 +99,7 @@ const DOCKER_SOCKET_TARGET = "/var/run/docker.sock";
 
 /**
  * Local-Docker backend. Spawns task containers as siblings on the host
- * Docker daemon under `HostConfig.Runtime = "runc"`, the daemon running
+ * Docker daemon under {@link OCI_RUNTIME}, the daemon running
  * rootless (design/sandbox.md → Runtime). Slice-3 features (proxy, cgroup
  * parent, askpass) wired in optionally; the reaper runs as a separate
  * Inngest cron, not on this client.
@@ -112,7 +111,6 @@ export class LocalDockerSandboxClient implements SandboxClient<LocalDockerSessio
   #docker: DockerFacade;
   #store: SandboxStore;
   #runInTx: Transactor;
-  #runtime: SandboxRuntime;
   #instanceId: string;
   #proxy?: CogmoSocketProxy;
   #askpassBaseDir?: string;
@@ -121,20 +119,19 @@ export class LocalDockerSandboxClient implements SandboxClient<LocalDockerSessio
     this.#docker = opts.docker;
     this.#store = opts.store;
     this.#runInTx = opts.runInTx;
-    this.#runtime = opts.runtime;
     this.#instanceId = opts.instanceId;
     if (opts.proxy) this.#proxy = opts.proxy;
     if (opts.askpassBaseDir) this.#askpassBaseDir = opts.askpassBaseDir;
   }
 
   static async create(opts: CreateOptions): Promise<LocalDockerSandboxClient> {
-    await assertRuntimeAvailable(opts.docker, opts.runtime);
+    await assertRuntimeAvailable(opts.docker);
     return new LocalDockerSandboxClient(opts);
   }
 
   async healthCheck(): Promise<{ ok: true; runtime: string }> {
-    await assertRuntimeAvailable(this.#docker, this.#runtime);
-    return { ok: true, runtime: this.#runtime };
+    await assertRuntimeAvailable(this.#docker);
+    return { ok: true, runtime: OCI_RUNTIME };
   }
 
   /**
@@ -210,7 +207,6 @@ export class LocalDockerSandboxClient implements SandboxClient<LocalDockerSessio
   }
 
   async create(spec: SessionSpec): Promise<SandboxSession<LocalDockerSessionState>> {
-    const runtime = this.#runtime;
     const labels: ContainerLabels = {
       [LABEL_MANAGED]: "true",
       [LABEL_INSTANCE]: this.#instanceId,
@@ -244,7 +240,6 @@ export class LocalDockerSandboxClient implements SandboxClient<LocalDockerSessio
             taskId: spec.taskId,
             anchor: null,
             parentDepth: 0,
-            runtime,
             cgroupParent,
             instanceId: this.#instanceId,
             resourceLimits: spec.resourceLimits,
@@ -329,7 +324,7 @@ export class LocalDockerSandboxClient implements SandboxClient<LocalDockerSessio
         ...(envList && { Env: envList }),
         Labels: labels,
         HostConfig: {
-          Runtime: runtime,
+          Runtime: OCI_RUNTIME,
           CgroupParent: cgroupParent,
           Binds: binds,
           Mounts: mounts,
@@ -354,7 +349,7 @@ export class LocalDockerSandboxClient implements SandboxClient<LocalDockerSessio
           rootTaskId: spec.taskId,
           depth: 0,
           image: spec.image,
-          runtime,
+          runtime: OCI_RUNTIME,
           labels,
           resourceLimits: spec.resourceLimits,
           ttlExpiresAt: spec.expiresAt,

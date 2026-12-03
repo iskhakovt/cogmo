@@ -32,8 +32,8 @@ const DOCKER_DEFAULT_CAPS = [
 ] as const;
 
 /**
- * Docker's defaults and `IPC_LOCK`. Not `SYS_NICE`: under runc it is the real
- * capability, and `SCHED_FIFO` escapes the CFS quota.
+ * Docker's defaults and `IPC_LOCK`. Not `SYS_NICE`: it allows `SCHED_FIFO`,
+ * which the CFS quota does not throttle.
  */
 const ALLOWED_CAPS: ReadonlySet<string> = new Set([...DOCKER_DEFAULT_CAPS, "IPC_LOCK"]);
 
