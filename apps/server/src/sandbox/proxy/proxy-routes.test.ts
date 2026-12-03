@@ -533,6 +533,8 @@ describe("image pulls", () => {
     ["a *.localhost name", "/v1.44/distribution/registry.localhost/team/x:3/json"],
     ["an IPv4 literal", "/distribution/127.0.0.1/x/json"],
     ["an encoded bracketed IPv6 literal", "/distribution/%5B::1%5D:5000%2Fx/json"],
+    ["a loopback alias", "/distribution/ip6-loopback:5000/x/json"],
+    ["a host over 255 characters", `/distribution/${"a.".repeat(128)}io/x/json`],
   ])("denies a distribution lookup on %s, reaching nothing", async (_label, path) => {
     const r = await h.send("GET", path);
 

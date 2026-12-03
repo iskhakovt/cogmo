@@ -94,19 +94,26 @@ describe("checkRegistryHost", () => {
     expect(checkRegistryHost(reference).isOk()).toBe(true);
   });
 
-  it("denies a registry host over 255 characters without naming it", () => {
-    expect(checkRegistryHost(`${"a.".repeat(128)}io/x`)._unsafeUnwrapErr()).toEqual({
+  it.each([
+    ["a 255-character host", `${"a.".repeat(127)}a/x`],
+    ["a 253-character host with a port", `${"a.".repeat(126)}a:5000/x`],
+    ["a dot run under the cap after a public host", `registry.example.com${".".repeat(200)}/x`],
+  ])("allows %s, decided by the host rules", (_label, reference) => {
+    expect(checkRegistryHost(reference).isOk()).toBe(true);
+  });
+
+  it("denies localhost behind a dot run under the cap", () => {
+    expect(checkRegistryHost(`localhost${".".repeat(200)}:5000/x`).isErr()).toBe(true);
+  });
+
+  it.each([
+    ["a 256-character host", `${"a.".repeat(127)}ab/x`],
+    ["a 256-character host with a port", `${"a.".repeat(127)}ab:5000/x`],
+    ["a run of 50000 dots and a letter", `${".".repeat(50_000)}a/x`],
+  ])("denies %s by its length, without naming it", (_label, reference) => {
+    expect(checkRegistryHost(reference)._unsafeUnwrapErr()).toEqual({
       kind: "denied",
       message: "A registry host over 255 characters is not allowed by the Cogmo proxy",
     });
-  });
-
-  it("answers a host of 50000 dots and a letter in linear time", () => {
-    const started = performance.now();
-
-    const result = checkRegistryHost(`${".".repeat(50_000)}a/x`);
-
-    expect(performance.now() - started).toBeLessThan(50);
-    expect(result.isErr()).toBe(true);
   });
 });

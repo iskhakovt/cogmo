@@ -4,7 +4,8 @@
  * A registry host that is `localhost`, a `*.localhost` name, a stock
  * loopback alias or an IP literal is denied: the daemon trusts the host's
  * loopback as an insecure registry by default, and an address literal
- * reaches the LAN. A host over 255 characters is denied before any parsing.
+ * reaches the LAN. A host over 255 characters, port aside, is denied before
+ * it is classified.
  * A name that resolves to loopback or the LAN through DNS is outside this
  * rule (design/sandbox.md → Residuals).
  *
@@ -47,10 +48,14 @@ const INET_PART = /^(?:0x[0-9a-f]+|0[0-7]*|[1-9][0-9]*)$/;
 export function checkRegistryHost(reference: string): Result<void, ProxyRejection> {
   const domain = registryDomain(reference);
   if (domain === null) return ok(undefined);
-  if (domain.length > MAX_HOST_LENGTH) {
+  const colon = domain.indexOf(":");
+  const host = colon === -1 ? domain : domain.slice(0, colon);
+  if (host.length > MAX_HOST_LENGTH) {
     return err(denied(`A registry host over ${MAX_HOST_LENGTH} characters`));
   }
-  return isLocalOrAddress(domain) ? err(denied(`The registry host ${domain}`)) : ok(undefined);
+  return isLocalOrAddress(domain, host)
+    ? err(denied(`The registry host ${domain}`))
+    : ok(undefined);
 }
 
 /** The registry host and port as written, or `null` for a Docker Hub image. */
@@ -63,24 +68,24 @@ function registryDomain(reference: string): string | null {
 }
 
 /**
- * Any bracketed host is an IPv6 literal, with or without a zone or port;
- * a host with more than one `:` is an unbracketed one.
+ * `host` is `domain` up to its first `:`. Any bracketed host is an IPv6
+ * literal, with or without a zone or port; a domain with more than one `:`
+ * is an unbracketed one.
  */
-function isLocalOrAddress(domain: string): boolean {
+function isLocalOrAddress(domain: string, host: string): boolean {
   if (domain.startsWith("[")) return true;
-  const colon = domain.indexOf(":");
-  if (colon !== -1 && domain.indexOf(":", colon + 1) !== -1) return true;
-  const host = withoutTrailingDots((colon === -1 ? domain : domain.slice(0, colon)).toLowerCase());
+  if (domain.indexOf(":", host.length + 1) !== -1) return true;
+  const name = withoutTrailingDots(host.toLowerCase());
   return (
-    host === "localhost" ||
-    host.endsWith(".localhost") ||
-    host.endsWith(".localhost.localdomain") ||
-    LOOPBACK_ALIASES.has(host) ||
-    isInetAtonAddress(host)
+    name === "localhost" ||
+    name.endsWith(".localhost") ||
+    name.endsWith(".localhost.localdomain") ||
+    LOOPBACK_ALIASES.has(name) ||
+    isInetAtonAddress(name)
   );
 }
 
-/** An index walk: `/\.+$/` backtracks quadratically on a run of dots a task controls. */
+/** `host` without its trailing dots, found by an index walk that is linear in their number. */
 function withoutTrailingDots(host: string): string {
   let end = host.length;
   while (end > 0 && host[end - 1] === ".") end -= 1;
