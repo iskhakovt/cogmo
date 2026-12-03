@@ -283,22 +283,33 @@ function removal(
   };
 }
 
-/**
- * Run `fn` holding `name`; `unavailable` once 5 seconds pass with the name
- * still held, or once the request's client has gone or its task is torn
- * down, whether while it waits or by the time it holds the name, so
- * nothing is sent for it.
- */
-async function underLock<T>(
+/** Run `fn` holding `name`, as `underNameLocks` does. */
+function underLock<T>(
   ctx: Pick<VolumeContext, "volumeLock" | "requestSignal">,
   name: string,
   fn: (held: HeldNames) => Promise<Result<T, ProxyRejection>>,
 ): Promise<Result<T, ProxyRejection>> {
+  return underNameLocks(ctx, [name], ended(name), fn);
+}
+
+/**
+ * Run `fn` holding every name of `names`, waiting at most 5 seconds for
+ * each; `unavailable` once 5 seconds pass with a name still held, and
+ * `ended` once the request's client has gone or its task is torn down,
+ * whether while it waits or by the time it holds the names, so nothing is
+ * sent for it.
+ */
+export async function underNameLocks<T>(
+  ctx: Pick<VolumeContext, "volumeLock" | "requestSignal">,
+  names: ReadonlyArray<string>,
+  ended: ProxyRejection,
+  fn: (held: HeldNames) => Promise<Result<T, ProxyRejection>>,
+): Promise<Result<T, ProxyRejection>> {
   const locked = await ctx.volumeLock.withNames(
-    [name],
+    names,
     { waitMs: LOCK_WAIT_MS, within: null, signal: ctx.requestSignal },
     (held) =>
-      ctx.requestSignal.aborted ? Promise.resolve(err<T, ProxyRejection>(ended(name))) : fn(held),
+      ctx.requestSignal.aborted ? Promise.resolve(err<T, ProxyRejection>(ended)) : fn(held),
   );
   return locked.match(
     (result) => result,
@@ -308,7 +319,7 @@ async function underLock<T>(
         .with({ kind: "timed_out" }, ({ name: busy }) =>
           err(unavailable(`the volume ${busy} is busy; retry`)),
         )
-        .with({ kind: "aborted" }, () => err(ended(name)))
+        .with({ kind: "aborted" }, () => err(ended))
         .exhaustive(),
   );
 }

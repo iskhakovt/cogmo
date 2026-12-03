@@ -25,7 +25,7 @@ import { type ProxyRejection, unavailable } from "./rejection.js";
 /** One admitted create. */
 export interface CreateAdmission {
   /** Run the create; the admission ends once `work` settles, whether it resolves or rejects. */
-  run(work: () => Promise<void>): Promise<void>;
+  run<T>(work: () => Promise<T>): Promise<T>;
   /** Name the child the daemon created, whose row then counts in the admission's place. */
   named(dockerId: string): void;
 }

@@ -45,11 +45,38 @@ export async function ownedVolume(
   lookups: VolumeOwnershipLookups,
   args: { name: string; versionPrefix: string; held: HeldNames },
 ): Promise<Result<OwnedVolume, ProxyRejection>> {
-  const { name } = args;
-  if (!args.held.names.has(name)) throw new Error(`volume ${name} checked outside its lock`);
   const rows = await lookups.volumeRows();
   if (rows.isErr()) return err(rows.error);
-  const row = rows.value.find((r) => r.dockerId === name);
+  return volumeAmong(lookups, rows.value, args);
+}
+
+/**
+ * Whether the task owns every volume `names` names, from one read of the
+ * rows and an inspect per name; the first it does not own is the answer
+ * otherwise. `held` must cover every name.
+ */
+export async function ownsVolumes(
+  lookups: VolumeOwnershipLookups,
+  args: { names: ReadonlyArray<string>; versionPrefix: string; held: HeldNames },
+): Promise<Result<void, ProxyRejection>> {
+  const rows = await lookups.volumeRows();
+  if (rows.isErr()) return err(rows.error);
+  // Sequential: each inspect is bounded on its own, and the first refusal ends them.
+  for (const name of args.names) {
+    const owned = await volumeAmong(lookups, rows.value, { ...args, name });
+    if (owned.isErr()) return err(owned.error);
+  }
+  return ok(undefined);
+}
+
+async function volumeAmong(
+  lookups: VolumeOwnershipLookups,
+  rows: ReadonlyArray<TaskVolumeRow>,
+  args: { name: string; versionPrefix: string; held: HeldNames },
+): Promise<Result<OwnedVolume, ProxyRejection>> {
+  const { name } = args;
+  if (!args.held.names.has(name)) throw new Error(`volume ${name} checked outside its lock`);
+  const row = rows.find((r) => r.dockerId === name);
   if (row === undefined) return err(noSuchVolume(name));
   const inspected = await lookups.refs.inspectVolume(name, args.versionPrefix);
   if (inspected.isErr()) return err(inspected.error);

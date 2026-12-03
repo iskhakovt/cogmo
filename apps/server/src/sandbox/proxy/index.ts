@@ -338,15 +338,14 @@ export class CogmoSocketProxy {
         const ctx = this.#requestContext(req, res, scope, connection);
         this.#serve(req, res, scope, upstream.signal, async () =>
           match(object)
-            .with("container", "network", async (sent) =>
-              (
-                await match(sent)
-                  .with("container", () => planContainerCreate(versionPrefix, query, ctx))
-                  .with("network", () => planNetworkCreate(versionPrefix, query, ctx))
-                  .exhaustive()
-              ).map(
+            .with("network", async () =>
+              (await planNetworkCreate(versionPrefix, query, ctx)).map(
                 (plan) => () => plan.admission.run(() => forwardCreate(req, res, creating, plan)),
               ),
+            )
+            // A container create is sent by its plan, under the name locks of the volumes it mounts.
+            .with("container", async () =>
+              (await planContainerCreate(versionPrefix, query, ctx)).map(() => () => undefined),
             )
             // A volume create is sent by its plan, under its name's lock.
             .with("volume", async () =>
@@ -490,6 +489,13 @@ export class CogmoSocketProxy {
           bounded.clear();
         }
       },
+      sendContainerCreate: (plan) =>
+        forwardCreate(
+          req,
+          res,
+          { socketPath: this.#hostDockerSocket, signal: task.creates.signal },
+          plan,
+        ),
       sendCreate: (plan) =>
         forwardCreate(
           req,

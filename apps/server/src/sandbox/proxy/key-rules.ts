@@ -52,7 +52,7 @@ export function parseBody<S extends z.ZodType>(
  * are all zero. The Docker CLI sends `Devices` and the `Blkio*` device lists
  * as `[]`.
  */
-function isZero(key: string, value: unknown): boolean {
+export function isZero(key: string, value: unknown): boolean {
   if (value === null || value === false || value === 0 || value === "") return true;
   if (Array.isArray(value)) return value.length === 0 && !EMPTY_LIST_SETS.has(key.toLowerCase());
   return isJsonObject(value) && Object.entries(value).every(([k, v]) => isZero(k, v));

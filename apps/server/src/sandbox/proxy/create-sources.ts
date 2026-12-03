@@ -1,0 +1,164 @@
+/**
+ * The networks and volumes a container create names (design/sandbox.md →
+ * Proxy Design → Create policy). These rules read the body only; the refs
+ * they collect are checked against the task's rows by the create's plan.
+ *
+ * `HostConfig.NetworkMode` and each `NetworkingConfig.EndpointsConfig` key
+ * is `default`, `bridge` or `none`, or a network ref the task must own;
+ * `host` and `container:<id>` modes are denied. A volume is mounted by name
+ * through a `Binds` entry `<name>:<path>[:<modes>]`, its modes only `rw`,
+ * `ro` and `nocopy`, or a `Mounts` entry of type `volume`; a tmpfs mount
+ * mounts nothing. Each mount keeps only its type's fields, a zero one of
+ * another type's dropped and a non-zero one denied.
+ */
+
+import { err, ok, Result } from "neverthrow";
+import * as R from "remeda";
+import { match } from "ts-pattern";
+import type { CreateBody, CreateMount } from "./body-schemas.js";
+import { isZero } from "./key-rules.js";
+import { denied, malformed, notFound, type ProxyRejection } from "./rejection.js";
+
+/** The networks every task may name; none of them is looked up. */
+const BUILTIN_NETWORKS: ReadonlySet<string> = new Set(["default", "bridge", "none"]);
+
+/**
+ * A volume name as the local driver accepts one (moby `volume/local`), so
+ * it is safe in a lookup path. Anything else, a host path included, is no
+ * volume of the task's.
+ */
+const VOLUME_NAME = /^[A-Za-z0-9][A-Za-z0-9_.-]+$/;
+
+const BIND_MODES: ReadonlySet<string> = new Set(["rw", "ro", "nocopy"]);
+
+/** The fields a mount of each type may set; `Type` is kept on every one. */
+const MOUNT_FIELDS = {
+  tmpfs: ["Target", "ReadOnly", "Consistency", "TmpfsOptions"],
+  volume: ["Source", "Target", "ReadOnly", "VolumeOptions"],
+} as const satisfies Record<string, ReadonlyArray<keyof CreateMount>>;
+
+const MOUNT_FIELD_NAMES = [
+  "Source",
+  "Target",
+  "ReadOnly",
+  "Consistency",
+  "TmpfsOptions",
+  "VolumeOptions",
+] as const satisfies ReadonlyArray<keyof CreateMount>;
+
+export interface CreateSources {
+  /** The network refs the task must own, each once, as sent. */
+  networks: ReadonlyArray<string>;
+  /** The distinct volume names the create mounts. */
+  volumes: ReadonlyArray<string>;
+  /** `HostConfig.Mounts`, each entry with only its type's fields. */
+  mounts: ReadonlyArray<CreateMount> | null | undefined;
+}
+
+export function createSources(body: CreateBody): Result<CreateSources, ProxyRejection> {
+  const host = body.HostConfig ?? {};
+  const networks = Result.combine([
+    networkMode(host.NetworkMode).map((ref) => (ref === null ? [] : [ref])),
+    ...Object.keys(body.NetworkingConfig?.EndpointsConfig ?? {}).map((key) =>
+      networkRef(key).map((ref) => (ref === null ? [] : [ref])),
+    ),
+  ]);
+  const binds = Result.combine((host.Binds ?? []).map(bindSource));
+  const mounts = Result.combine((host.Mounts ?? []).map((mount, i) => checkMount(mount, i)));
+  return Result.combine([networks, binds, mounts]).map(([refs, bound, checked]) => ({
+    networks: R.unique(refs.flat()),
+    volumes: R.unique([...bound, ...checked.flatMap(({ source }) => source ?? [])]),
+    mounts:
+      host.Mounts === null || host.Mounts === undefined
+        ? host.Mounts
+        : checked.map(({ mount }) => mount),
+  }));
+}
+
+/**
+ * `EndpointsConfig` with each key the task's network named rewritten to its
+ * full id (`ids`, by ref as sent); `malformed` when two keys name one
+ * network.
+ */
+export function rewriteEndpoints<V>(
+  endpoints: Readonly<Record<string, V>>,
+  ids: ReadonlyMap<string, string>,
+): Result<Record<string, V>, ProxyRejection> {
+  const entries = Object.entries(endpoints).map(
+    ([key, value]) => [ids.get(key) ?? key, value] as const,
+  );
+  const twice = Object.values(R.groupBy(entries, ([id]) => id)).find((group) => group.length > 1);
+  return twice === undefined
+    ? ok(Object.fromEntries(entries))
+    : err(
+        malformed(`NetworkingConfig.EndpointsConfig names network ${twice[0]?.[0]} more than once`),
+      );
+}
+
+/** The ref `NetworkMode` names, `null` for none (the default) or a built-in network. */
+function networkMode(mode: string | null | undefined): Result<string | null, ProxyRejection> {
+  if (mode === null || mode === undefined || mode === "") return ok(null);
+  if (mode === "host" || mode.startsWith("container:")) {
+    return err(denied(`HostConfig.NetworkMode ${JSON.stringify(mode)}`));
+  }
+  return networkRef(mode);
+}
+
+/**
+ * A network ref, or `null` for a built-in network. A ref with an empty,
+ * `.` or `..` segment would move the lookup to another path, and is
+ * `not_found` before any lookup.
+ */
+function networkRef(ref: string): Result<string | null, ProxyRejection> {
+  if (BUILTIN_NETWORKS.has(ref)) return ok(null);
+  const unclean = ref.split("/").some((s) => s === "" || s === "." || s === "..");
+  return unclean ? err(notFound(`network ${ref} not found`)) : ok(ref);
+}
+
+/** The volume a `Binds` entry mounts. */
+function bindSource(bind: string): Result<string, ProxyRejection> {
+  const refused = (why: string) =>
+    err(denied(`HostConfig.Binds entry ${JSON.stringify(bind)}: ${why}`));
+  const [source, target, modes, ...rest] = bind.split(":");
+  if (source === undefined || target === undefined || rest.length > 0) {
+    return refused("not <volume>:<path>[:<modes>]");
+  }
+  if (!VOLUME_NAME.test(source)) return refused("a host path or not a volume name");
+  const mode = modes?.split(",").find((m) => !BIND_MODES.has(m));
+  return mode === undefined ? ok(source) : refused(`mode ${JSON.stringify(mode)}`);
+}
+
+/** A mount with only its type's fields, and the volume it mounts. */
+function checkMount(
+  mount: CreateMount,
+  index: number,
+): Result<{ mount: CreateMount; source: string | null }, ProxyRejection> {
+  const path = `HostConfig.Mounts[${index}]`;
+  return match(mount.Type)
+    .with("tmpfs", "volume", (type) => {
+      const allowed: ReadonlySet<string> = new Set(MOUNT_FIELDS[type]);
+      const refused = MOUNT_FIELD_NAMES.find(
+        (field) =>
+          !allowed.has(field) && mount[field] !== undefined && !isZero(field, mount[field]),
+      );
+      if (refused !== undefined) return err(denied(`${path}.${refused} on a ${type} mount`));
+      const kept: CreateMount = { Type: type, ...R.pick(mount, MOUNT_FIELDS[type]) };
+      return type === "tmpfs"
+        ? ok({ mount: kept, source: null })
+        : volumeSource(mount.Source, path).map((source) => ({ mount: kept, source }));
+    })
+    .otherwise((type) => err(denied(`HostConfig.Mounts Type ${JSON.stringify(type)}`)));
+}
+
+/** A volume mount's `Source`, which must name a volume: with none, the daemon would create one. */
+function volumeSource(
+  source: string | null | undefined,
+  path: string,
+): Result<string, ProxyRejection> {
+  if (source === null || source === undefined || source === "") {
+    return err(denied(`${path} of type volume with no Source`));
+  }
+  return VOLUME_NAME.test(source)
+    ? ok(source)
+    : err(denied(`${path}.Source ${JSON.stringify(source)}: not a volume name`));
+}

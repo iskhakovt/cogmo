@@ -969,10 +969,7 @@ describe("create policy: host options with value rules", () => {
     ["RestartPolicy", { Name: "unless-stopped" }, "unless-stopped"],
     ["Binds", ["/etc:/host-etc"], "Binds"],
     ["Binds", ["/var/run/docker.sock:/var/run/docker.sock"], "Binds"],
-    ["Binds", ["cogmo-task-home-other:/home"], "Binds"],
-    ["Binds", ["myvol:/data:ro"], "Binds"],
     ["Mounts", [{ Type: "bind", Source: "/etc", Target: "/host-etc" }], "Mounts"],
-    ["Mounts", [{ Type: "volume", Source: "cogmo-task-home-other", Target: "/home" }], "Mounts"],
     ["Mounts", [{ Type: "volume", Target: "/anon" }], "volume"],
     ["Mounts", [{ Type: "image", Source: "alpine", Target: "/img" }], "Mounts"],
     ["Mounts", [{ Type: "npipe", Source: "x", Target: "/x" }], "Mounts"],
@@ -1006,15 +1003,12 @@ describe("create policy: networks", () => {
     expect(forwarded().HostConfig.NetworkMode).toBe(mode);
   });
 
-  it.each(["host", "container:sibling", "my-network", "Bridge"])(
-    "denies NetworkMode %j",
-    async (mode) => {
-      const r = await create({ Image: "alpine", HostConfig: { NetworkMode: mode } }, "");
+  it.each(["host", "container:sibling"])("denies NetworkMode %j", async (mode) => {
+    const r = await create({ Image: "alpine", HostConfig: { NetworkMode: mode } }, "");
 
-      await expectRejected(r, 403);
-      expect(message(r)).toContain("NetworkMode");
-    },
-  );
+    await expectRejected(r, 403);
+    expect(message(r)).toContain("NetworkMode");
+  });
 
   it.each(["default", "bridge", "none"])(
     "allows an EndpointsConfig key %s with Aliases",
@@ -1027,19 +1021,6 @@ describe("create policy: networks", () => {
 
       expect(r.status, r.body).toBe(201);
       expect(dig(forwarded(), ["NetworkingConfig", "EndpointsConfig"])).toEqual(endpoints);
-    },
-  );
-
-  it.each(["my-network", "host", "cogmo-other"])(
-    "denies an EndpointsConfig key %s",
-    async (key) => {
-      const r = await create(
-        { Image: "alpine", NetworkingConfig: { EndpointsConfig: { [key]: {} } } },
-        "",
-      );
-
-      await expectRejected(r, 403);
-      expect(message(r)).toContain(key);
     },
   );
 

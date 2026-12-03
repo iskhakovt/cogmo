@@ -43,16 +43,46 @@ export async function taskNetwork(
 ): Promise<Result<TaskNetwork, ProxyRejection>> {
   const rows = await lookups.networkRows();
   if (rows.isErr()) return err(rows.error);
+  return networkAmong(lookups, rows.value, ref);
+}
+
+/**
+ * The full id of each network `refs` names, by ref, when the task may use
+ * them all, from one read of the rows; the first ref it may not use is the
+ * answer otherwise.
+ */
+export async function taskNetworkIds(
+  lookups: NetworkOwnershipLookups,
+  refs: ReadonlyArray<string>,
+): Promise<Result<ReadonlyMap<string, string>, ProxyRejection>> {
+  if (refs.length === 0) return ok(new Map());
+  const rows = await lookups.networkRows();
+  if (rows.isErr()) return err(rows.error);
+  const ids = new Map<string, string>();
+  // Sequential: the first ref the task may not use ends the lookups.
+  for (const ref of refs) {
+    const network = await networkAmong(lookups, rows.value, ref);
+    if (network.isErr()) return err(network.error);
+    ids.set(ref, networkIdOf(network.value));
+  }
+  return ok(ids);
+}
+
+async function networkAmong(
+  lookups: NetworkOwnershipLookups,
+  rows: ReadonlyArray<TaskNetworkRow>,
+  ref: string,
+): Promise<Result<TaskNetwork, ProxyRejection>> {
   const resolved = await lookups.refs.resolveNetwork(ref);
   if (resolved.isErr()) {
     const failure = resolved.error;
     await match(failure)
-      .with({ kind: "not_found", daemonStatus: 404 }, () => goneRow(lookups, rows.value, ref))
+      .with({ kind: "not_found", daemonStatus: 404 }, () => goneRow(lookups, rows, ref))
       .with({ kind: "not_found", daemonStatus: 400 }, { kind: "unavailable" }, async () => {})
       .exhaustive();
     return err(failure);
   }
-  const row = rows.value.find((r) => r.dockerId === resolved.value);
+  const row = rows.find((r) => r.dockerId === resolved.value);
   if (row !== undefined) return ok({ kind: "owned", row });
   return bridgeOrNotFound(lookups.refs, ref, resolved.value);
 }

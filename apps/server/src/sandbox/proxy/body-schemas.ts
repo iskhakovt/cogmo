@@ -63,13 +63,23 @@ const TmpfsOptions = z.strictObject({
   Options: optional(z.array(z.array(z.string()))),
 });
 
+const VolumeOptions = z.strictObject({ NoCopy: Bool, Subpath: Str });
+
+/**
+ * The fields of a tmpfs mount and of a volume mount; which of them a mount
+ * of each type may set is decided in `create-sources.ts`.
+ */
 const Mount = z.strictObject({
   Type: z.string(),
+  Source: Str,
   Target: Str,
   ReadOnly: Bool,
   Consistency: Str,
   TmpfsOptions: optional(TmpfsOptions),
+  VolumeOptions: optional(VolumeOptions),
 });
+
+export type CreateMount = z.output<typeof Mount>;
 
 const EndpointSettings = z.strictObject({ Aliases: Strings });
 

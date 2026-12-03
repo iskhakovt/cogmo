@@ -185,7 +185,7 @@ Cogmo delegates heavy coding tasks (and evolution-driven code changes) to `claud
 ### P2 — breadth + hardening
 
 - [ ] Codex backend — second `CodingBackend` impl behind same interface
-- [ ] Proxy authorization boundary — the create and exec allowlist, container and exec ownership, child container rows, upgraded streams (slices 1–4), the network routes (slice 5c) and the volume routes (slice 5d) are built; the image registry-host rule, owned networks and volumes in the container create policy (slice 5e), and a registry allowlist remain
+- [ ] Proxy authorization boundary — the create and exec allowlist, container and exec ownership, child container rows, upgraded streams (slices 1–4), the network routes (slice 5c), the volume routes (slice 5d) and owned networks and volumes in the container create policy (slice 5e) are built; the image registry-host rule and a registry allowlist remain
 - [ ] Devcontainer parsing — honour `.devcontainer/devcontainer.json` via devcontainer CLI
 - [ ] Vault socket for credentials — disk-based `.git-credentials` replaced with per-task Unix socket helper
 - [ ] GitHub App migration — installation tokens with ~1h expiry

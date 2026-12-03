@@ -8,12 +8,14 @@
 import { err, ok, type Result } from "neverthrow";
 import { match, P } from "ts-pattern";
 import { z } from "zod";
+import type { VolumeNameLock } from "../volume-name-lock.js";
 import { admitWithinCap } from "./create-cap.js";
 import { type CreatedObject, type CreateForward, createdById } from "./create-forward.js";
 import { applyContainerCreatePolicy } from "./create-policy.js";
 import type { Forward } from "./forward.js";
 import type { CreateTracker } from "./in-flight-creates.js";
 import { parseJson } from "./key-rules.js";
+import type { NetworkOwnershipLookups } from "./network-ownership.js";
 import {
   type OwnershipLookups,
   ownedContainer,
@@ -31,6 +33,8 @@ import type {
   TaskContainerRow,
   TaskScope,
 } from "./types.js";
+import { ownsVolumes, type VolumeOwnershipLookups } from "./volume-ownership.js";
+import { underNameLocks } from "./volume-plan.js";
 
 /** The daemon's answers to a start that leaves the container running: started, or already running. */
 const STARTED_STATUSES: ReadonlySet<number> = new Set([204, 304]);
@@ -63,7 +67,10 @@ const MAX_LIVE_CHILDREN = 16;
 /** The form values moby's `httputils.BoolValue` reads as false, after trimming and lower-casing. */
 const FALSE_FORM_VALUES: ReadonlySet<string> = new Set(["", "0", "no", "false", "none"]);
 
-export interface ChildContext extends OwnershipLookups {
+export interface ChildContext
+  extends OwnershipLookups,
+    NetworkOwnershipLookups,
+    VolumeOwnershipLookups {
   scope: TaskScope;
   /**
    * The task's admitted container creates: `admittedBeyond` counts every
@@ -80,6 +87,11 @@ export interface ChildContext extends OwnershipLookups {
   readBody(): Promise<Result<Buffer, ProxyRejection>>;
   /** Insert a created child's row unless `cutOff` aborts first; a rejection once it failed or was cut off. */
   recordChild(child: ChildRecord, cutOff: AbortSignal): Promise<Result<void, ProxyRejection>>;
+  volumeLock: VolumeNameLock;
+  /** Aborts once the request's client has gone or the task is torn down. */
+  requestSignal: AbortSignal;
+  /** Forward an admitted container create; resolves once it is answered. */
+  sendContainerCreate(plan: CreateForward<CreatedObject>): Promise<void>;
   /**
    * Follow a child's start in its row. `not_found`, naming `ref`, when a
    * reap finished the row meanwhile and the container has been removed.
@@ -92,20 +104,24 @@ export interface ChildContext extends OwnershipLookups {
 /**
  * A create, under its policy and the child cap, with the row its 201 gets:
  * the task's depth-0 row as parent, the task's lineage and TTL, and the
- * limits the policy injected or capped. Once the socket's teardown has
- * begun, a create its checks refuse is `unavailable`, as one they pass is
- * (design/sandbox.md → Teardown order).
+ * limits the policy injected or capped. Sent here once admitted, and
+ * answered by the time this resolves; a rejection is the caller's to
+ * answer. A create that mounts volumes holds their names' locks from
+ * after its admission, waiting at most 5 seconds for each and leaving the
+ * queue once its client has gone or its task is torn down, through the
+ * check that the task owns each and until the create is answered (design/
+ * sandbox.md → Volume name lock). Once the socket's teardown has begun, a
+ * create its checks refuse is `unavailable`, as one they pass is (Teardown
+ * order).
  */
 export async function planContainerCreate(
   versionPrefix: string,
   query: URLSearchParams,
   ctx: ChildContext,
-): Promise<Result<CreateForward<CreatedObject>, ProxyRejection>> {
+): Promise<Result<void, ProxyRejection>> {
   const planned = await planCreate(versionPrefix, query, ctx);
   return planned.orElse((rejection) =>
-    ctx.creates
-      .admitting()
-      .andThen(() => err<CreateForward<CreatedObject>, ProxyRejection>(rejection)),
+    ctx.creates.admitting().andThen(() => err<void, ProxyRejection>(rejection)),
   );
 }
 
@@ -113,7 +129,7 @@ async function planCreate(
   versionPrefix: string,
   query: URLSearchParams,
   ctx: ChildContext,
-): Promise<Result<CreateForward<CreatedObject>, ProxyRejection>> {
+): Promise<Result<void, ProxyRejection>> {
   const { scope } = ctx;
   const anchor = anchorOf(scope);
   if (anchor.isErr()) return err(anchor.error);
@@ -127,6 +143,7 @@ async function planCreate(
     { body: body.value, query },
     { scope, anchor: anchor.value },
     ctx.createLookups,
+    ctx,
   );
   if (created.isErr()) return err(created.error);
   // The rows are read again for the cap, after those lookups: a create
@@ -139,23 +156,41 @@ async function planCreate(
     creates: ctx.creates,
     reconcile: (children) => ctx.reconcileChildren(children),
   });
-  return admitted.map((admission) => {
-    const child: Omit<ChildRecord, "dockerId"> = {
-      ...created.value.child,
-      parentId: owned.value.task.id,
-      rootTaskId: scope.taskId,
-      depth: scope.parentDepth + 1,
-      runtime: scope.runtime,
-      ttlExpiresAt: scope.ttlExpiresAt,
-      instanceId: scope.instanceId,
-    };
-    return {
-      path: withQuery(`${versionPrefix}/containers/create`, created.value.query),
-      body: created.value.body,
-      created: createdById,
-      record: ({ dockerId }, cutOff) => ctx.recordChild({ ...child, dockerId }, cutOff),
-      admission,
-    };
+  if (admitted.isErr()) return err(admitted.error);
+  const admission = admitted.value;
+  const child: Omit<ChildRecord, "dockerId"> = {
+    ...created.value.child,
+    parentId: owned.value.task.id,
+    rootTaskId: scope.taskId,
+    depth: scope.parentDepth + 1,
+    runtime: scope.runtime,
+    ttlExpiresAt: scope.ttlExpiresAt,
+    instanceId: scope.instanceId,
+  };
+  const forward: CreateForward<CreatedObject> = {
+    path: withQuery(`${versionPrefix}/containers/create`, created.value.query),
+    body: created.value.body,
+    created: createdById,
+    record: ({ dockerId }, cutOff) => ctx.recordChild({ ...child, dockerId }, cutOff),
+    admission,
+  };
+  const { volumes } = created.value;
+  return admission.run(async (): Promise<Result<void, ProxyRejection>> => {
+    if (volumes.length === 0) {
+      await ctx.sendContainerCreate(forward);
+      return ok(undefined);
+    }
+    return underNameLocks(
+      ctx,
+      volumes,
+      unavailable("the container create ended before it was sent"),
+      async (held) => {
+        const owned = await ownsVolumes(ctx, { names: volumes, versionPrefix, held });
+        if (owned.isErr()) return err(owned.error);
+        await ctx.sendContainerCreate(forward);
+        return ok(undefined);
+      },
+    );
   });
 }
 
