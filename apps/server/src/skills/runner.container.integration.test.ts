@@ -15,10 +15,11 @@ import {
   LocalDockerSandboxClient,
   type SandboxClient,
 } from "../sandbox/index.js";
+import { LABEL_INSTANCE, LABEL_MANAGED } from "../sandbox/labels.js";
 import { DrizzleSandboxStore } from "../sandbox/store/index.js";
 import { storeChildContainers } from "../sandbox/store-child-containers.js";
 import { storeContainerRows } from "../sandbox/store-container-rows.js";
-import { LABEL_INSTANCE, LABEL_MANAGED } from "../sandbox/supervisor.js";
+import { InMemoryVolumeNameLock } from "../sandbox/volume-name-lock.js";
 import type { SecretsStore } from "../secrets/store/index.js";
 import { assertStatus, expectDefined } from "../test/assertions.js";
 import { daemonSocketPath } from "../test/daemon-socket.js";
@@ -141,6 +142,7 @@ beforeAll(async () => {
   }
 
   sandbox = await LocalDockerSandboxClient.create({
+    volumeNameLock: new InMemoryVolumeNameLock(),
     docker,
     store: agentStore,
     runInTx: tx,

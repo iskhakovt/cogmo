@@ -8,6 +8,7 @@ import {
   pgTable,
   text,
   timestamp,
+  uniqueIndex,
   uuid,
 } from "drizzle-orm/pg-core";
 import { jsonbZod, pk, ts } from "../../db/helpers.js";
@@ -37,6 +38,19 @@ export const containerReapedReason = pgEnum("container_reaped_reason", [
 ]);
 export const networkStatus = pgEnum("network_status", ["created", "reaped"]);
 export const volumeStatus = pgEnum("volume_status", ["created", "reaped"]);
+/**
+ * Why a `networks` or `volumes` row is `reaped` (design/sandbox.md → Network
+ * and volume state machine). `superseded` occurs on volumes only.
+ */
+export const sandboxObjectReapedReason = pgEnum("sandbox_object_reaped_reason", [
+  "removed_by_task",
+  "gone",
+  "superseded",
+  "ttl_expired",
+  "cascade",
+  "dead_instance",
+  "crash_reconcile",
+]);
 
 // --- Tables ---
 
@@ -98,12 +112,12 @@ export const containers = pgTable(
 );
 
 /**
- * Docker networks Cogmo provisions, or that the proxy observes via
- * `POST /networks/create`. Same lineage shape as `containers`: parent is the
- * container that asked the daemon to create it (null if Cogmo created it
- * directly), `root_task_id` is the cascade scope, `instance_id` ties the row
- * to a Cogmo process for orphan reconcile. Status is binary — networks have
- * no "running" or "exited" notion at the daemon level.
+ * Docker networks the proxy creates for a task. Same lineage shape as
+ * `containers`: parent is the task's depth-0 row (lineage only),
+ * `root_task_id` is the cascade scope, `instance_id` ties the row to a Cogmo
+ * process for orphan reconcile. `created | reaped`, with `reaped_reason` set
+ * exactly when `reaped`. A network id is never reused, so `docker_id` is
+ * unique across every row.
  */
 export const networks = pgTable(
   "networks",
@@ -115,6 +129,7 @@ export const networks = pgTable(
     depth: integer("depth").notNull(),
     labels: jsonbZod("labels", ContainerLabelsSchema).notNull(),
     status: networkStatus("status").notNull(),
+    reapedReason: sandboxObjectReapedReason("reaped_reason"),
     ttlExpiresAt: timestamp("ttl_expires_at", { withTimezone: true }).notNull(),
     instanceId: uuid("instance_id")
       .notNull()
@@ -125,23 +140,29 @@ export const networks = pgTable(
     index("idx_networks_instance_id").on(t.instanceId),
     index("idx_networks_root_task_id").on(t.rootTaskId),
     index("idx_networks_status_ttl").on(t.status, t.ttlExpiresAt),
+    check(
+      "chk_networks_reaped_reason",
+      sql`(${t.status} = 'reaped') = (${t.reapedReason} IS NOT NULL)`,
+    ),
   ],
 );
 
 /**
- * Docker volumes — same shape as `networks`. Volume names are unique per
- * daemon, so `docker_id` here holds the volume name (Docker's identifier).
+ * Docker volumes — same shape as `networks`. `docker_id` holds the volume
+ * name, which can be reused once the volume is removed, so it is unique
+ * among `created` rows only.
  */
 export const volumes = pgTable(
   "volumes",
   {
     id: pk(),
-    dockerId: text("docker_id").notNull().unique(),
+    dockerId: text("docker_id").notNull(),
     parentId: uuid("parent_id").references(() => containers.id),
     rootTaskId: uuid("root_task_id").notNull(),
     depth: integer("depth").notNull(),
     labels: jsonbZod("labels", ContainerLabelsSchema).notNull(),
     status: volumeStatus("status").notNull(),
+    reapedReason: sandboxObjectReapedReason("reaped_reason"),
     ttlExpiresAt: timestamp("ttl_expires_at", { withTimezone: true }).notNull(),
     instanceId: uuid("instance_id")
       .notNull()
@@ -152,5 +173,10 @@ export const volumes = pgTable(
     index("idx_volumes_instance_id").on(t.instanceId),
     index("idx_volumes_root_task_id").on(t.rootTaskId),
     index("idx_volumes_status_ttl").on(t.status, t.ttlExpiresAt),
+    uniqueIndex("uq_volumes_docker_id_created").on(t.dockerId).where(sql`status = 'created'`),
+    check(
+      "chk_volumes_reaped_reason",
+      sql`(${t.status} = 'reaped') = (${t.reapedReason} IS NOT NULL)`,
+    ),
   ],
 );

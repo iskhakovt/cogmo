@@ -1,5 +1,5 @@
 {
-  "id": "2fe5773c-15bb-4584-9c29-d094386de7bc",
+  "id": "fba66e11-940b-4b50-845f-ac4ef0189f00",
   "prevId": "a25483e2-2e01-423f-a57f-e8541f51f025",
   "version": "7",
   "dialect": "postgresql",
@@ -178,6 +178,12 @@
           "type": "uuid",
           "primaryKey": false,
           "notNull": false
+        },
+        "allow_privileged_runc": {
+          "name": "allow_privileged_runc",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true
         },
         "plan": {
           "name": "plan",
@@ -3391,6 +3397,13 @@
           "primaryKey": false,
           "notNull": true
         },
+        "reaped_reason": {
+          "name": "reaped_reason",
+          "type": "sandbox_object_reaped_reason",
+          "typeSchema": "public",
+          "primaryKey": false,
+          "notNull": false
+        },
         "ttl_expires_at": {
           "name": "ttl_expires_at",
           "type": "timestamp with time zone",
@@ -3493,7 +3506,12 @@
         }
       },
       "policies": {},
-      "checkConstraints": {},
+      "checkConstraints": {
+        "chk_networks_reaped_reason": {
+          "name": "chk_networks_reaped_reason",
+          "value": "(\"networks\".\"status\" = 'reaped') = (\"networks\".\"reaped_reason\" IS NOT NULL)"
+        }
+      },
       "isRLSEnabled": false
     },
     "public.volumes": {
@@ -3543,6 +3561,13 @@
           "typeSchema": "public",
           "primaryKey": false,
           "notNull": true
+        },
+        "reaped_reason": {
+          "name": "reaped_reason",
+          "type": "sandbox_object_reaped_reason",
+          "typeSchema": "public",
+          "primaryKey": false,
+          "notNull": false
         },
         "ttl_expires_at": {
           "name": "ttl_expires_at",
@@ -3615,6 +3640,22 @@
           "concurrently": false,
           "method": "btree",
           "with": {}
+        },
+        "uq_volumes_docker_id_created": {
+          "name": "uq_volumes_docker_id_created",
+          "columns": [
+            {
+              "expression": "docker_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "where": "status = 'created'",
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
         }
       },
       "foreignKeys": {
@@ -3638,15 +3679,14 @@
         }
       },
       "compositePrimaryKeys": {},
-      "uniqueConstraints": {
-        "volumes_docker_id_unique": {
-          "name": "volumes_docker_id_unique",
-          "nullsNotDistinct": false,
-          "columns": ["docker_id"]
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "chk_volumes_reaped_reason": {
+          "name": "chk_volumes_reaped_reason",
+          "value": "(\"volumes\".\"status\" = 'reaped') = (\"volumes\".\"reaped_reason\" IS NOT NULL)"
         }
       },
-      "policies": {},
-      "checkConstraints": {},
       "isRLSEnabled": false
     },
     "public.secrets": {
@@ -5462,6 +5502,19 @@
       "name": "network_status",
       "schema": "public",
       "values": ["created", "reaped"]
+    },
+    "public.sandbox_object_reaped_reason": {
+      "name": "sandbox_object_reaped_reason",
+      "schema": "public",
+      "values": [
+        "removed_by_task",
+        "gone",
+        "superseded",
+        "ttl_expired",
+        "cascade",
+        "dead_instance",
+        "crash_reconcile"
+      ]
     },
     "public.volume_status": {
       "name": "volume_status",

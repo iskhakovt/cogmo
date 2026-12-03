@@ -9,6 +9,7 @@ import type { SandboxClient, SandboxSession, SessionSpec } from "../sandbox/inde
 import { DrizzleSandboxStore } from "../sandbox/store/index.js";
 import { cogmoInstances } from "../sandbox/store/schema.js";
 import { LOCAL_DOCKER_CAPABILITIES } from "../sandbox/supervisor.js";
+import { InMemoryVolumeNameLock } from "../sandbox/volume-name-lock.js";
 import { deriveMasterKey, generateMasterKey, parseMasterKey } from "../secrets/encryption.js";
 import { DrizzleSecretsStore } from "../secrets/store/index.js";
 import { expectDefined } from "../test/assertions.js";
@@ -222,6 +223,7 @@ describe("bootstrapCliSandbox", () => {
       store: core.sandboxStore,
       runInTx: tx,
       instanceId: expectDefined(row, "instance row").id,
+      volumeNameLock: expect.any(InMemoryVolumeNameLock),
     });
     expect(client.create).toHaveBeenCalledWith(SPEC);
     expect(client.delete).toHaveBeenCalledWith(session);
