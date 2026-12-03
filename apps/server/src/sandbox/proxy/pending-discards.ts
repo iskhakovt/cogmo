@@ -11,14 +11,17 @@
  * not the task's: its client got no row, so ownership and the list leave it
  * out (`hidden`), and nothing the task is shown can disappear. One instance
  * serves every task socket of the proxy: unnamed volume names are the
- * daemon's random ids, so one task's never collides with another's.
+ * daemon's random ids, so one task's never collides with another's. A name
+ * watched twice stays watched until both watches are released.
  */
 export class PendingDiscards {
-  #pending = new Map<string, { returned: boolean }>();
+  #pending = new Map<string, { watches: number; returned: boolean }>();
 
   /** Watch an unnamed create's volume from its 201. */
   watch(name: string): void {
-    this.#pending.set(name, { returned: false });
+    const entry = this.#pending.get(name);
+    if (entry === undefined) this.#pending.set(name, { watches: 1, returned: false });
+    else entry.watches += 1;
   }
 
   /** A named create answered 201 with `name`; a watched one is no longer the discard's to remove. */
@@ -38,8 +41,11 @@ export class PendingDiscards {
     return this.#pending.get(name)?.returned === true;
   }
 
-  /** Stop watching `name`, once its record answered with a row or its discard ended. */
+  /** Release one watch of `name`, once its record answered with a row or its discard ended. */
   release(name: string): void {
-    this.#pending.delete(name);
+    const entry = this.#pending.get(name);
+    if (entry === undefined) return;
+    entry.watches -= 1;
+    if (entry.watches === 0) this.#pending.delete(name);
   }
 }
