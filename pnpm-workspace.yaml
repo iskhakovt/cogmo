@@ -23,7 +23,7 @@ allowBuilds:
 # `minimumReleaseAgeExclude` entry.
 #
 # Both bounds are load-bearing: unbounded, `fast-uri >=3.1.6` resolves to 4.1.4
-# against ajv's `^3.0.1`, and a bare `<4.13.5` selector would drag a hono 3.x
+# against ajv's `^3.0.1`, and a bare `<4.13.16` selector would drag a hono 3.x
 # across a major. One major per entry — which does leave a sub-6 qs unpatched
 # against GHSA-4mjr-xmp4-gh2g (spans >=2.2.5); none is in the tree, and one
 # arriving wants investigating rather than a silent major bump. Two
@@ -36,18 +36,25 @@ allowBuilds:
 #   - archiver-utils' glob, which also brings minimatch 9: only its `file`
 #     helpers call glob (`glob.sync`, which glob 14's CommonJS build
 #     exports), and testcontainers' archiver calls none of them.
+# One floor crosses its parent's range within a major: engine.io-client
+# (socket.io-client, via @daytona/sdk) pins ws `~8.21.0`, and only 8.23.0 is
+# patched. 8.22 and 8.23 add options and fix bugs; the client API it uses is
+# unchanged.
 overrides:
   "@hono/node-server@>=2 <2.1.3": ">=2.1.3 <3" # GHSA-rmxm-3fg6-px4f (moderate) via @modelcontextprotocol/sdk
-  "@stryker-mutator/core>minimatch@<11.0.1": ">=11.0.1 <12" # GHSA-g3hv-75wg-m249 (moderate) via @stryker-mutator/core
-  "archiver-utils>glob@<14.0.3": ">=14.0.3 <15" # GHSA-3g3m-2fjr-6pw4 (moderate), and GHSA-g3hv-75wg-m249 (moderate) in the minimatch it bundles, via testcontainers
+  "@stryker-mutator/core>minimatch@<11.0.8": ">=11.0.8 <12" # GHSA-cf2h-pxjq-68xw (high), -g3hv-75wg-m249, -hqmv-qgp3-jx75, -c859-jr93-m5j4 (moderate) via @stryker-mutator/core
+  "archiver-utils>glob@<14.0.6": ">=14.0.6 <15" # GHSA-3g3m-2fjr-6pw4, -qxr8-q827-836c (moderate) via testcontainers
   "body-parser@>=2 <2.4.0": ">=2.4.0 <3" # GHSA-27r3-jxmh-p828 (high) via express
+  "cross-spawn@>=7 <7.1.1": ">=7.1.1 <8" # GHSA-ghv9-86vm-4v8m (critical), GHSA-w3gc-668g-rf8f (high), both Windows only, via @modelcontextprotocol/sdk, execa
   "fast-uri@>=3 <3.1.6": ">=3.1.6 <4" # GHSA-5jgf-p345-68v8, -f65p-4m7j-42xc, -fph4-wmhf-6fwf, -jqff-g426-hqxp (high) via ajv
   "follow-redirects@>=1 <1.16.2": ">=1.16.2 <2" # GHSA-mrwp-f3q8-3g9p (high) via @daytona/sdk, axios
-  "hono@>=4 <4.13.5": ">=4.13.5 <5" # GHSA-gqvv-2mrq-wpjv, -g6gw-c38x-mqfc, -crvj-82cr-hjcx (moderate) via @modelcontextprotocol/sdk, inngest
+  "hono@>=4 <4.13.16": ">=4.13.16 <5" # GHSA-gqvv-2mrq-wpjv, -g6gw-c38x-mqfc, -crvj-82cr-hjcx, -46wx-v44x-9hh2, -4m76-xfj5-7975, -h7mg-cq63-vhpq, -4h7h-rv7c-7m2v (moderate), -3gg2-335m-rxc6 (low) via @modelcontextprotocol/sdk, inngest
+  "minimatch@>=11 <11.0.8": ">=11.0.8 <12" # GHSA-cf2h-pxjq-68xw (high), -hqmv-qgp3-jx75, -c859-jr93-m5j4 (moderate) via glob
   "qs@>=6 <6.16.0": ">=6.16.0 <7" # GHSA-x5fp-wj9c-mxmx, GHSA-4mjr-xmp4-gh2g (moderate) via express, body-parser
   "seroval@>=1 <1.6.11": ">=1.6.11 <2" # GHSA-97r2-qh9m-474h, -wp97-x4hv-qvhp, -7rv5-mrxv-xcr9 (high), -f86p-h4j2-7qgj, -9wx9-5pv9-3349 (moderate) via @tanstack/router-core
   "systeminformation@>=5 <5.33.16": ">=5.33.16 <6" # GHSA-3f7j-7jwc-fxfj (high), -7648-jmwf-vw7j (moderate), -4vjg-vx72-qq4g (low) via inngest, @opentelemetry/instrumentation-host-metrics
   "tar@>=7 <7.5.24": ">=7.5.24 <8" # GHSA-ph3c-p786-j4rp (high) via @daytona/sdk
+  "ws@>=8 <8.23.0": ">=8.23.0 <9" # GHSA-37g9-w4hg-h9qr (high) via socket.io-client
   # Not a floor: @types/ssh2 alone asks for @types/node ^18. With that second
   # copy in the tree, a package taking any @types/node (`*`) binds to whichever
   # copy the resolver reuses, and Dependabot's re-resolution picks 18. One copy
@@ -76,6 +83,8 @@ minimumReleaseAgeExclude:
   # hindsight-api image pins in apps/server/dev/containers.ts and
   # cogmo.hindsightCompat.
   - "@vectorize-io/hindsight-client"
+  # The cross-spawn floor's patch, 7 days old on 2026-12-06.
+  - "cross-spawn@7.1.1"
   # The tar floor's patch, 7 days old on 2026-12-03.
   - "tar@7.5.24"
 

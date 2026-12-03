@@ -44,8 +44,8 @@ Read `design/` for the full picture. Key docs:
 | [connectors.md](design/connectors.md) | Out-of-process connectors over gRPC — dial-in sessions, idempotent jobs, coding on a connector, the Paseo connector |
 | [providers.md](design/providers.md) | Multi-provider LLM routing, `llm_providers` table, profile FK, provider dispatch |
 | [image-generation.md](design/image-generation.md) | Image gen via Vercel AI SDK, fal.ai provider, outbound delivery, why AI SDK for images but not text LLMs |
-| [sandbox.md](design/sandbox.md) | Container sandbox — sysbox-default runtime, Docker API proxy, lineage tracking, reaper |
-| [skills.md](design/skills.md) | Skill execution — Python, two-tier runtime (Pyodide WASM + sysbox), warm pool, git-backed library |
+| [sandbox.md](design/sandbox.md) | Container sandbox — runc on a rootless Docker daemon, Docker API proxy, lineage tracking, reaper |
+| [skills.md](design/skills.md) | Skill execution — Python, two-tier runtime (Pyodide WASM + container), warm pool, git-backed library |
 | [coding-delegation.md](design/coding-delegation.md) | Claude Code / Codex CLI subprocess delegation, worktree + draft-PR flow, autonomy gates |
 | [pipelines.md](design/pipelines.md) | User-defined pipelines — free text compiled to typed stage definitions, DB-backed runs, gates, bounded loops |
 | [agent-resilience.md](design/agent-resilience.md) | Failure taxonomy, in-loop repair, degraded reply, stuck-loop detection |
@@ -107,7 +107,7 @@ Other tracking docs:
 | `src/memory/` | Memory provider interface, Hindsight adapter | Memory access — provider abstraction, HTTP client |
 | `src/cli/` | `cogmo` operator commands — one cmd-ts command tree per command group, the shared runner (`run.ts`) and argument parsers (`args.ts`) | Transport edge — parses the command line and calls use-cases; a handler loads its own dependencies and resolves to the exit code. Domain modules never import from here. |
 | `src/mcp/` | MCP client — server registry, connections, tool approval, `mcp_servers` store | Domain logic — MCP servers as a tool source |
-| `src/skills/` | Skill library — git-backed repo, dispatcher, Pyodide and sysbox workers, `ctx` handler, cron, `skills` store | Domain logic — user skills and their runtime |
+| `src/skills/` | Skill library — git-backed repo, dispatcher, Pyodide and container workers, `ctx` handler, cron, `skills` store | Domain logic — user skills and their runtime |
 | `src/sandbox/` | Container sandbox — supervisor, Docker API proxy, Daytona backend, reaper, lineage store | Domain logic — isolated execution for coding and skills |
 | `src/voice/` | TTS/STT providers, voice-mode resolution | Domain logic — voice input and output |
 | `src/liveness/` | Check registry and its tick, `channelCheck` over an adapter's `liveness()`, the `cogmo.check.status` gauge and verdict log lines | Domain logic — work that fails by not happening, as a signal (design/liveness.md); imports only the `ChannelLiveness` contract from `transport/` |
