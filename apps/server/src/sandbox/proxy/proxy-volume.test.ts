@@ -255,6 +255,52 @@ describe("a volume request whose client hangs up under the name lock", () => {
     expect(h.received()).toEqual(["GET /volumes/own-vol", "DELETE /volumes/own-vol"]);
   });
 
+  it.each([
+    ["an inspect", "GET"],
+    ["a DELETE", "DELETE"],
+  ])(
+    "sends no ownership inspect, and writes no gone, for %s whose client hangs up during its row read",
+    async (_l, method) => {
+      const rowsRead = Promise.withResolvers<void>();
+      h.volumes.forTask.mockReturnValue(
+        ResultAsync.fromSafePromise(rowsRead.promise.then(() => [GONE_VOLUME_ROW])),
+      );
+      const client = net.createConnection({ path: h.socket });
+      client.on("error", () => {});
+      client.write(`${method} /volumes/gone-vol HTTP/1.1\r\nHost: docker\r\n\r\n`);
+      await vi.waitFor(() => expect(h.volumes.forTask).toHaveBeenCalled());
+
+      client.destroy();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      rowsRead.resolve();
+
+      await vi.waitFor(async () => expect(await isFree("gone-vol")).toBe(true));
+      expect(h.received()).toEqual([]);
+      expect(h.volumes.reaped).not.toHaveBeenCalled();
+    },
+  );
+
+  it("aborts the ownership inspect of a request whose client hangs up while it runs", async () => {
+    const inspecting = Promise.withResolvers<void>();
+    let aborted = false;
+    h.daemon.setResponder((req, res, raw) => {
+      if (req.method !== "GET") return volumes(req, res, raw);
+      inspecting.resolve();
+      res.on("close", () => {
+        aborted = !res.writableEnded;
+      });
+    });
+    const client = net.createConnection({ path: h.socket });
+    client.on("error", () => {});
+    client.write("GET /volumes/own-vol HTTP/1.1\r\nHost: docker\r\n\r\n");
+    await inspecting.promise;
+
+    client.destroy();
+
+    await vi.waitFor(() => expect(aborted).toBe(true));
+    await vi.waitFor(async () => expect(await isFree("own-vol")).toBe(true));
+  });
+
   it("sends nothing for a named create whose client hangs up after it holds the name", async () => {
     const rowsRead = Promise.withResolvers<void>();
     h.volumes.forTask.mockReturnValue(

@@ -32,7 +32,13 @@ function lookups(during: () => void): {
     return ok({ kind: "present", labels: LABELS, inspect: {} });
   });
   return {
-    lookups: { volumeRows: vi.fn(async () => ok(ROWS)), refs, volumeReaped: vi.fn() },
+    lookups: {
+      volumeRows: vi.fn(async () => ok(ROWS)),
+      refs,
+      volumeReaped: vi.fn(),
+      requestSignal: new AbortController().signal,
+      discardPending: () => false,
+    },
     refs,
   };
 }

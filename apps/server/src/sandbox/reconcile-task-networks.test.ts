@@ -33,6 +33,11 @@ afterAll(async () => {
 
 const NO_SIGNAL = new AbortController().signal;
 
+const ID_A = "a".repeat(64);
+const ID_B = "b".repeat(64);
+const ID_C = "c".repeat(64);
+const LIKE_C = `${"c".repeat(12)}${"d".repeat(52)}`;
+
 /** `created` rows of the task for `dockerIds`, under one depth-0 row. */
 async function rowsOf(dockerIds: ReadonlyArray<string>): Promise<TaskNetworkRow[]> {
   const instance = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 1 }));
@@ -86,9 +91,9 @@ async function statusOf(network: TaskNetworkRow): Promise<unknown> {
 
 describe("reconcileTaskNetworks", () => {
   it("keeps the rows the daemon lists by exact id and moves the rest to gone", async () => {
-    const rows = await rowsOf(["aaaa1", "bbbb1", "cccc1"]);
-    // `cccc` is what the daemon's prefix filter could match, not the row's id.
-    const docker = daemonListing(["aaaa1", "cccc"]);
+    const rows = await rowsOf([ID_A, ID_B, ID_C]);
+    // The daemon's id filter matches prefixes: a network whose id only starts like the row's.
+    const docker = daemonListing([ID_A, LIKE_C]);
 
     const kept = expectOk(
       await reconcileTaskNetworks(
@@ -97,9 +102,9 @@ describe("reconcileTaskNetworks", () => {
       ),
     );
 
-    expect(kept.map((row) => row.dockerId)).toEqual(["aaaa1"]);
+    expect(kept.map((row) => row.dockerId)).toEqual([ID_A]);
     expect(docker.listNetworks).toHaveBeenCalledWith(
-      expect.objectContaining({ filters: { id: ["aaaa1", "bbbb1", "cccc1"] } }),
+      expect.objectContaining({ filters: { id: [ID_A, ID_B, ID_C] } }),
     );
     const [a, b, c] = rows.map((row) => statusOf(row));
     expect(await a).toEqual({ status: "created", reapedReason: null });
@@ -108,7 +113,7 @@ describe("reconcileTaskNetworks", () => {
   });
 
   it("counts every row, writing nothing, when the listing fails", async () => {
-    const rows = await rowsOf(["aaaa1", "bbbb1"]);
+    const rows = await rowsOf([ID_A, ID_B]);
     const docker = mock<DockerFacade>();
     docker.listNetworks.mockRejectedValue(Object.assign(new Error("boom"), { statusCode: 500 }));
 
@@ -120,14 +125,14 @@ describe("reconcileTaskNetworks", () => {
     );
 
     expect(kept).toEqual(rows);
-    expect(await statusOf(expectDefined(rows[1], "bbbb1"))).toEqual({
+    expect(await statusOf(expectDefined(rows[1], ID_B))).toEqual({
       status: "created",
       reapedReason: null,
     });
   });
 
   it("counts every row when the task's signal cuts the listing off", async () => {
-    const rows = await rowsOf(["aaaa1"]);
+    const rows = await rowsOf([ID_A]);
     const docker = mock<DockerFacade>();
     docker.listNetworks.mockImplementation(
       (opts) =>
@@ -148,7 +153,7 @@ describe("reconcileTaskNetworks", () => {
   });
 
   it("is store_failed when a gone write fails", async () => {
-    const rows = await rowsOf(["aaaa1"]);
+    const rows = await rowsOf([ID_A]);
     const failing: Transactor = () =>
       Promise.reject(Object.assign(new Error("connection reset"), { code: "ECONNRESET" }));
 
@@ -161,7 +166,7 @@ describe("reconcileTaskNetworks", () => {
   });
 
   it("rejects with a write's throw that is not the store's, as a bug", async () => {
-    const rows = await rowsOf(["aaaa1"]);
+    const rows = await rowsOf([ID_A]);
     const bug = new TypeError("a bug in the transition");
     const throwing: Transactor = () => Promise.reject(bug);
 
@@ -174,7 +179,7 @@ describe("reconcileTaskNetworks", () => {
   });
 
   it("logs a row gone only when this call moved it", async () => {
-    const rows = await rowsOf(["aaaa1"]);
+    const rows = await rowsOf([ID_A]);
     const row = expectDefined(rows[0], "the row");
     await tx((trx) =>
       store.transitionNetworkStatus(trx, { id: row.id, reason: "removed_by_task" }),
@@ -193,7 +198,7 @@ describe("reconcileTaskNetworks", () => {
   });
 
   it("logs a failed listing with the daemon's status", async () => {
-    const rows = await rowsOf(["aaaa1"]);
+    const rows = await rowsOf([ID_A]);
     const docker = mock<DockerFacade>();
     docker.listNetworks.mockRejectedValue(Object.assign(new Error("boom"), { statusCode: 500 }));
 
@@ -206,5 +211,28 @@ describe("reconcileTaskNetworks", () => {
       expect.objectContaining({ statusCode: 500 }),
       "network reconcile listing failed; counting every row",
     );
+  });
+
+  it.each([
+    ["an entry with no Id", [{}]],
+    ["an entry whose Id is not a full id", [{ Id: "aaaa" }]],
+    ["a reply that is not a list", { message: "ok" }],
+  ])("counts every row, writing nothing, for a listing with %s", async (_label, reply) => {
+    const rows = await rowsOf([ID_A, ID_B]);
+    const docker = mock<DockerFacade>();
+    // The daemon's reply as it came, whatever its shape.
+    docker.listNetworks.mockResolvedValue(reply as unknown as ListedNetwork[]);
+
+    const kept = expectOk(
+      await reconcileTaskNetworks(
+        { store, runInTx: tx, docker },
+        { networks: rows, signal: NO_SIGNAL },
+      ),
+    );
+
+    expect(kept).toEqual(rows);
+    for (const row of rows) {
+      expect(await statusOf(row)).toEqual({ status: "created", reapedReason: null });
+    }
   });
 });

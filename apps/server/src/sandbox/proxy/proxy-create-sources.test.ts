@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import * as net from "node:net";
 import { errAsync, ok, okAsync, ResultAsync } from "neverthrow";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -42,6 +43,7 @@ import type {
   TaskContainerRow,
   TaskNetworkRow,
   TaskVolumeRow,
+  VolumeRecordFailed,
 } from "./types.js";
 
 const h = useProxyHarness();
@@ -976,6 +978,42 @@ describe("container create mounting another task's volume create in flight", () 
     expect(withNames).not.toHaveBeenCalled();
     volumeCreated();
     expect((await theirs).status).toBe(201);
+  });
+});
+
+describe("container create mounting a volume whose discard is pending", () => {
+  it("answers 404 to a source an unnamed create left with its insert pending, sending no inspect", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    // The name the fake daemon gives its first unnamed volume create.
+    const name = createHash("sha256").update("volume-1").digest("hex");
+    const written = Promise.withResolvers<void>();
+    h.volumes.record.mockReturnValueOnce(
+      new ResultAsync(
+        written.promise.then(() =>
+          errAsync<TaskVolumeRow, VolumeRecordFailed>({ kind: "record_failed" }),
+        ),
+      ),
+    );
+    try {
+      const cutOff = h.send("POST", "/volumes/create", "{}");
+      await until(() => h.volumes.record.mock.calls.length === 1);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect((await cutOff).status).toBe(502);
+    } finally {
+      vi.useRealTimers();
+    }
+    // The cut-off insert committed, so the task's rows name the volume.
+    h.volumes.forTask.mockReturnValue(
+      okAsync([...TASK_VOLUME_ROWS, { ...OWN_VOLUME_ROW, dockerId: name }]),
+    );
+
+    const r = await create({ HostConfig: { Binds: [`${name}:/data`] } });
+    written.resolve();
+
+    expect(r.status, r.body).toBe(404);
+    expect(message(r)).toBe(`get ${name}: no such volume`);
+    expect(lookups().filter((line) => line.includes(name))).toEqual([]);
+    expect(h.received().filter((line) => line.startsWith("POST /containers"))).toEqual([]);
   });
 });
 

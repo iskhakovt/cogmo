@@ -4,6 +4,7 @@ import { single } from "../../db/helpers.js";
 import type { Transaction } from "../../db/index.js";
 import type { ContainerLabels, ResourceLimits } from "../types.js";
 import {
+  CREATED_VOLUME,
   cogmoInstances,
   type containerReapedReason,
   containers,
@@ -247,6 +248,15 @@ export interface SandboxStore {
 
   /** List networks in a root-task scope, ordered by depth DESC for cascade teardown. */
   listNetworksForTask(tx: Transaction, rootTaskId: string): Promise<readonly NetworkRow[]>;
+
+  /**
+   * The `created` networks of a root task on one instance: the rows the task
+   * owns there, which the proxy reads on every network request.
+   */
+  listCreatedNetworksForTask(
+    tx: Transaction,
+    params: { rootTaskId: string; instanceId: string },
+  ): Promise<readonly NetworkRow[]>;
 
   // --- Volumes ---
 
@@ -544,6 +554,22 @@ export class DrizzleSandboxStore implements SandboxStore {
       .orderBy(desc(networks.depth));
   }
 
+  async listCreatedNetworksForTask(
+    tx: Transaction,
+    params: { rootTaskId: string; instanceId: string },
+  ): Promise<readonly NetworkRow[]> {
+    return tx
+      .select()
+      .from(networks)
+      .where(
+        and(
+          eq(networks.rootTaskId, params.rootTaskId),
+          eq(networks.instanceId, params.instanceId),
+          eq(networks.status, "created"),
+        ),
+      );
+  }
+
   // --- Volumes ---
 
   async insertVolume(tx: Transaction, params: SandboxObjectInsert): Promise<VolumeRow> {
@@ -566,7 +592,7 @@ export class DrizzleSandboxStore implements SandboxStore {
       .values({ ...volumeValues(params), status: "created" })
       .onConflictDoUpdate({
         target: volumes.dockerId,
-        targetWhere: eq(volumes.status, "created"),
+        targetWhere: CREATED_VOLUME,
         set: { dockerId: params.dockerId },
       })
       .returning({ ...getTableColumns(volumes), inserted: sql<boolean>`(xmax = 0)` });

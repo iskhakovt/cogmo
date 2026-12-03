@@ -34,6 +34,7 @@ import {
 } from "./http-io.js";
 import { planNetworkCreate } from "./network-plan.js";
 import { networkWrites } from "./network-writes.js";
+import { PendingDiscards } from "./pending-discards.js";
 import {
   planRequest,
   planStream,
@@ -144,6 +145,8 @@ export class CogmoSocketProxy {
   #volumes: TaskVolumes;
   /** The process's volume name lock, shared with the reaper. */
   #volumeLock: VolumeNameLock;
+  /** Unnamed volume creates whose discard is pending, across every task socket. */
+  #pendingDiscards = new PendingDiscards();
   #skillsDepsVolume: string;
 
   private constructor(opts: ProxyOptions) {
@@ -518,7 +521,14 @@ export class CogmoSocketProxy {
         ),
       ...childWrites(this.#children, scope.taskId, connection.task.signal),
       ...networkWrites(this.#networks, scope, connection.task.signal),
-      ...volumeWrites({ volumes: this.#volumes, volumeLock: this.#volumeLock }, scope),
+      ...volumeWrites(
+        {
+          volumes: this.#volumes,
+          volumeLock: this.#volumeLock,
+          pendingDiscards: this.#pendingDiscards,
+        },
+        scope,
+      ),
     };
   }
 }

@@ -7,7 +7,11 @@
  * A name the task does not own, another task's volume, Cogmo's or a missing
  * one, gets the daemon's 404 wording, and so does an inspect answered for
  * a volume of another name. An inspect 404 for a name the task has a row
- * of moves that row to `reaped` (`gone`).
+ * of moves that row to `reaped` (`gone`). An unnamed create's volume whose
+ * discard is pending is not owned, though its row may have committed: its
+ * client got no row, and the discard may yet remove it. A request whose client has gone,
+ * or whose task is torn down, by the time its row read returns sends no
+ * inspect; one that goes while the inspect runs aborts it.
  *
  * The check runs under the name's lock, which its caller holds: the row it
  * reads and the `gone` it writes cannot interleave with a create, a `DELETE`
@@ -17,7 +21,7 @@
 import { err, ok, type Result } from "neverthrow";
 import { match } from "ts-pattern";
 import type { HeldNames } from "../volume-name-lock.js";
-import { notFound, type ProxyRejection } from "./rejection.js";
+import { notFound, type ProxyRejection, unavailable } from "./rejection.js";
 import { labelsName } from "./response-filters.js";
 import type { RefLookups, TaskVolumeRow, VolumeRemovalCause } from "./types.js";
 
@@ -27,12 +31,25 @@ export interface VolumeOwnershipLookups {
   refs: RefLookups;
   /** Move a task volume's row to `reaped`; a failed write is logged, not answered. */
   volumeReaped(row: TaskVolumeRow, cause: VolumeRemovalCause): Promise<void>;
+  /** Aborts once the request's client has gone or the task is torn down. */
+  requestSignal: AbortSignal;
+  /** Whether `name` is an unnamed create's volume whose discard is pending, which the task does not own yet. */
+  discardPending(name: string): boolean;
 }
 
 export interface OwnedVolume {
   row: TaskVolumeRow;
   /** The daemon's inspect of the volume. */
   inspect: Readonly<Record<string, unknown>>;
+}
+
+/** A volume request whose client has gone, or whose task is torn down, before it was sent. */
+export function requestEnded(name: string | null): ProxyRejection {
+  return unavailable(
+    name === null
+      ? "the volume create ended before it was sent"
+      : `the request for volume ${name} ended before it was sent`,
+  );
 }
 
 /** The daemon's 404 wording for a volume. */
@@ -47,7 +64,7 @@ export async function ownedVolume(
 ): Promise<Result<OwnedVolume, ProxyRejection>> {
   const rows = await lookups.volumeRows();
   if (rows.isErr()) return err(rows.error);
-  return volumeAmong(lookups, rows.value, { ...args, signal: null });
+  return volumeAmong(lookups, rows.value, { ...args, signal: lookups.requestSignal });
 }
 
 /**
@@ -103,12 +120,13 @@ export async function hasVolumeRows(
 async function volumeAmong(
   lookups: VolumeOwnershipLookups,
   rows: ReadonlyArray<TaskVolumeRow>,
-  args: { name: string; versionPrefix: string; held: HeldNames; signal: AbortSignal | null },
+  args: { name: string; versionPrefix: string; held: HeldNames; signal: AbortSignal },
 ): Promise<Result<OwnedVolume, ProxyRejection>> {
   const { name } = args;
   if (!args.held.names.has(name)) throw new Error(`volume ${name} checked outside its lock`);
   const row = rows.find((r) => r.dockerId === name);
-  if (row === undefined) return err(noSuchVolume(name));
+  if (row === undefined || lookups.discardPending(name)) return err(noSuchVolume(name));
+  // Bound to `signal`: a request already ended sends no inspect, and so writes no `gone`.
   const inspected = await lookups.refs.inspectVolume(name, args.versionPrefix, args.signal);
   if (inspected.isErr()) return err(inspected.error);
   return match(inspected.value)

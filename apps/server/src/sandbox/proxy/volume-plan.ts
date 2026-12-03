@@ -31,7 +31,7 @@ import { type CreatedVolume, createdVolume } from "./response-filters.js";
 import type { VolumeRoute } from "./router.js";
 import type { TaskScope, TaskVolumeRow, VolumeRecord, VolumeRemovalCause } from "./types.js";
 import { applyVolumeCreatePolicy } from "./volume-create-policy.js";
-import { ownedVolume, type VolumeOwnershipLookups } from "./volume-ownership.js";
+import { ownedVolume, requestEnded, type VolumeOwnershipLookups } from "./volume-ownership.js";
 
 /** A task holds at most this many volumes: its rows, plus its creates admitted and not yet counted as rows. */
 const MAX_VOLUMES = 8;
@@ -92,8 +92,6 @@ export interface VolumeContext extends OwnershipLookups, VolumeOwnershipLookups 
     cutOff: AbortSignal,
     disposal: VolumeDisposal,
   ): VolumeRecording;
-  /** Aborts once the request's client has gone or the task is torn down. */
-  requestSignal: AbortSignal;
   /** Forward a checked request, cut off after `timeoutMs`; resolves once its exchange has ended. */
   send(plan: Forward, timeoutMs: number): Promise<void>;
   /** Forward an admitted volume create; resolves once it is answered. */
@@ -203,7 +201,7 @@ async function admitVolume(
 ): Promise<Result<CreateAdmission, ProxyRejection>> {
   const rows = await ctx.volumeRows();
   if (rows.isErr()) return err(rows.error);
-  if (ctx.requestSignal.aborted) return err(ended(name));
+  if (ctx.requestSignal.aborted) return err(requestEnded(name));
   if (name !== null && rows.value.some((row) => row.dockerId === name)) {
     return ctx.volumeCreates.admit(name);
   }
@@ -252,18 +250,21 @@ export function planVolumeRoute(
   });
 }
 
-/** `GET /volumes`, its answer cut to the task's volumes. */
+/** `GET /volumes`, its answer cut to the task's volumes, a volume whose discard is pending left out. */
 export async function planVolumeList(
   path: string,
   query: URLSearchParams,
-  ctx: Pick<VolumeContext, "volumeRows">,
+  ctx: Pick<VolumeContext, "volumeRows" | "discardPending">,
 ): Promise<Result<Forward, ProxyRejection>> {
   const rows = await ctx.volumeRows();
   return rows.map(
-    (volumes): Forward => ({
+    (owned): Forward => ({
       path: withQuery(path, query),
       body: { kind: "piped" },
-      response: { kind: "volume_list", volumes },
+      response: {
+        kind: "volume_list",
+        volumes: owned.filter((row) => !ctx.discardPending(row.dockerId)),
+      },
     }),
   );
 }
@@ -293,7 +294,7 @@ function underLock<T>(
   name: string,
   fn: (held: HeldNames) => Promise<Result<T, ProxyRejection>>,
 ): Promise<Result<T, ProxyRejection>> {
-  return underNameLocks(ctx, [name], ended(name), fn);
+  return underNameLocks(ctx, [name], requestEnded(name), fn);
 }
 
 /**
@@ -325,14 +326,5 @@ export async function underNameLocks<T>(
         )
         .with({ kind: "aborted" }, () => err(ended))
         .exhaustive(),
-  );
-}
-
-/** A request whose client has gone, or whose task is torn down, before it was sent. */
-function ended(name: string | null): ProxyRejection {
-  return unavailable(
-    name === null
-      ? "the volume create ended before it was sent"
-      : `the request for volume ${name} ended before it was sent`,
   );
 }

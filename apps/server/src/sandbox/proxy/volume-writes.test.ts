@@ -2,6 +2,7 @@ import { errAsync, okAsync, ResultAsync } from "neverthrow";
 import { describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
 import { InMemoryVolumeNameLock } from "../volume-name-lock.js";
+import { PendingDiscards } from "./pending-discards.js";
 import type { TaskVolumeRow, TaskVolumes, VolumeRecord, VolumeRecordFailed } from "./types.js";
 import type { VolumeDisposal } from "./volume-plan.js";
 import { volumeWrites } from "./volume-writes.js";
@@ -39,7 +40,13 @@ function writes() {
   const volumes = mock<TaskVolumes>();
   volumes.discard.mockResolvedValue(undefined);
   const volumeLock = new InMemoryVolumeNameLock();
-  return { volumes, volumeLock, ...volumeWrites({ volumes, volumeLock }, SCOPE) };
+  const pendingDiscards = new PendingDiscards();
+  return {
+    volumes,
+    volumeLock,
+    pendingDiscards,
+    ...volumeWrites({ volumes, volumeLock, pendingDiscards }, SCOPE),
+  };
 }
 
 /** Whether `promise` has settled once pending callbacks have run. */
@@ -268,6 +275,92 @@ describe("recordVolume", () => {
           { dockerId: "v" },
           expect.stringContaining("stayed busy"),
         );
+        release.resolve();
+        await holder;
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("keeps a volume a named create returned while its discard was pending", async () => {
+      const w = writes();
+      const { record, written } = held(() => errAsync({ kind: "record_failed" }));
+      w.volumes.record.mockReturnValueOnce(record).mockReturnValueOnce(okAsync(ROW));
+      const cutOff = new AbortController();
+      const unnamed = w.recordVolume(VOLUME, ANSWERED, cutOff.signal, DISCARD);
+      cutOff.abort(new Error("deadline"));
+      await unnamed.answer;
+
+      const named = w.recordVolume(VOLUME, ANSWERED, new AbortController().signal, KEEP);
+      expect((await named.answer).isOk()).toBe(true);
+      await named.settled;
+      written.resolve();
+      await unnamed.settled;
+
+      expect(w.volumes.discard).not.toHaveBeenCalled();
+      expect(w.pendingDiscards.wasReturned("v")).toBe(false);
+    });
+
+    it("discards a volume a named create was refused, and one answered for no pending discard", async () => {
+      const w = writes();
+      w.volumes.record.mockReturnValueOnce(errAsync({ kind: "foreign" }));
+      const named = w.recordVolume(VOLUME, ANSWERED, new AbortController().signal, KEEP);
+      await named.answer;
+
+      const unnamed = w.recordVolume(VOLUME, ANSWERED, AbortSignal.abort(), DISCARD);
+      await unnamed.settled;
+
+      expect(w.volumes.discard).toHaveBeenCalledTimes(1);
+    });
+
+    it("stops watching a volume its record answered with a row", async () => {
+      const w = writes();
+      w.volumes.record.mockReturnValue(okAsync(ROW));
+
+      const unnamed = w.recordVolume(VOLUME, ANSWERED, new AbortController().signal, DISCARD);
+      await unnamed.settled;
+
+      w.pendingDiscards.returned("v");
+      expect(w.pendingDiscards.wasReturned("v")).toBe(false);
+    });
+
+    it.each([
+      ["removes it", () => Promise.resolve()],
+      ["throws", () => Promise.reject(new TypeError("a bug"))],
+    ])(
+      "stays hidden while a discard that %s runs, and is released once it ends",
+      async (_, ends) => {
+        const w = writes();
+        const discarding = Promise.withResolvers<void>();
+        w.volumes.discard.mockReturnValue(discarding.promise.then(ends));
+
+        const recording = w.recordVolume(VOLUME, ANSWERED, AbortSignal.abort(), DISCARD);
+        await vi.waitFor(() => expect(w.volumes.discard).toHaveBeenCalledTimes(1));
+        expect(w.discardPending("v")).toBe(true);
+        discarding.resolve();
+        await recording.settled;
+
+        expect(w.discardPending("v")).toBe(false);
+        w.pendingDiscards.returned("v");
+        expect(w.pendingDiscards.wasReturned("v")).toBe(false);
+      },
+    );
+
+    it("releases a volume kept because its name stayed busy", async () => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        const w = writes();
+        const release = Promise.withResolvers<void>();
+        const holder = w.volumeLock.withName("v", { waitMs: 0 }, () => release.promise);
+        await new Promise((resolve) => setImmediate(resolve));
+
+        const recording = w.recordVolume(VOLUME, ANSWERED, AbortSignal.abort(), DISCARD);
+        await vi.advanceTimersByTimeAsync(4_999);
+        expect(w.discardPending("v")).toBe(true);
+        await vi.advanceTimersByTimeAsync(1);
+        await recording.settled;
+
+        expect(w.discardPending("v")).toBe(false);
         release.resolve();
         await holder;
       } finally {

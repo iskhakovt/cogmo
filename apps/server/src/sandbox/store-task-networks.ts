@@ -4,7 +4,7 @@ import type { DockerFacade } from "./docker-facade.js";
 import { insertTaskNetwork } from "./insert-task-network.js";
 import type { StoreFailed, TaskNetworkRow, TaskNetworks } from "./proxy/index.js";
 import { reconcileTaskNetworks } from "./reconcile-task-networks.js";
-import { isCreatedObject, type SandboxStore } from "./store/index.js";
+import type { SandboxStore } from "./store/index.js";
 import { storeTx } from "./store-failure.js";
 
 /**
@@ -23,13 +23,10 @@ export function storeTaskNetworks(deps: {
   return {
     forTask: (taskId, instanceId) =>
       new ResultAsync(
-        storeCall(deps.runInTx, (tx) => deps.store.listNetworksForTask(tx, taskId)),
-      ).map((rows) =>
-        rows
-          .filter(isCreatedObject)
-          .filter((row) => row.instanceId === instanceId)
-          .map((row): TaskNetworkRow => ({ id: row.id, dockerId: row.dockerId })),
-      ),
+        storeCall(deps.runInTx, (tx) =>
+          deps.store.listCreatedNetworksForTask(tx, { rootTaskId: taskId, instanceId }),
+        ),
+      ).map((rows) => rows.map((row): TaskNetworkRow => ({ id: row.id, dockerId: row.dockerId }))),
     record: (network, cutOff) =>
       new ResultAsync(insertTaskNetwork(deps, network, cutOff)).map(() => undefined),
     // A row another path reaped first is `stale`, which leaves nothing to write.

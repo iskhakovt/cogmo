@@ -598,6 +598,84 @@ describe("a volume row insert past the create's deadline", () => {
     }
   });
 
+  it("hides a volume whose discard is pending from inspect, DELETE and list, though its row committed", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const name = unnamedVolume(1);
+    const written = holdRecord(() => errAsync({ kind: "record_failed" }));
+    try {
+      expect((await cutOffCreate({})).status).toBe(502);
+    } finally {
+      vi.useRealTimers();
+    }
+    h.volumes.forTask.mockReturnValue(okAsync([{ ...OWN_VOLUME_ROW, dockerId: name }]));
+
+    const inspected = await h.send("GET", `/volumes/${name}`);
+    const removed = await h.send("DELETE", `/volumes/${name}`);
+    const listed = await h.send("GET", "/volumes");
+    written.resolve();
+    await vi.waitFor(() => expect(h.volumes.discard).toHaveBeenCalledTimes(1));
+
+    expect(inspected.status, inspected.body).toBe(404);
+    expect(removed.status, removed.body).toBe(404);
+    expect(listed.status, listed.body).toBe(200);
+    expect(listed.body).not.toContain(name);
+    expect(h.received().filter((line) => line.includes(name))).toEqual([]);
+    expect(h.volumes.reaped).not.toHaveBeenCalled();
+  });
+
+  it("keeps a volume out of the list while its discard runs, and shows a kept one once it ends", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const name = unnamedVolume(1);
+    const discarded = Promise.withResolvers<void>();
+    try {
+      h.volumes.discard.mockReturnValue(discarded.promise);
+      const written = holdRecord(() => okAsync({ ...OWN_VOLUME_ROW, dockerId: name }));
+      expect((await cutOffCreate({})).status).toBe(502);
+      written.resolve();
+      await until(() => h.volumes.discard.mock.calls.length === 1);
+    } finally {
+      vi.useRealTimers();
+    }
+    h.volumes.forTask.mockReturnValue(okAsync([{ ...OWN_VOLUME_ROW, dockerId: name }]));
+
+    const during = await h.send("GET", "/volumes");
+    discarded.resolve();
+    // The discard kept it (its labels named another task, say): visible once the discard ends.
+    await new Promise((resolve) => setImmediate(resolve));
+    const after = await h.send("GET", "/volumes");
+
+    expect(during.status, during.body).toBe(200);
+    expect(during.body).not.toContain(name);
+    expect(after.status, after.body).toBe(200);
+    expect(after.body).toContain(name);
+  });
+
+  it("keeps the volume a named create returned before the pending discard took the name", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const name = unnamedVolume(1);
+    const written = holdRecord(() => errAsync({ kind: "record_failed" }));
+    try {
+      expect((await cutOffCreate({})).status).toBe(502);
+    } finally {
+      vi.useRealTimers();
+    }
+    // The cut-off insert committed: a list shows the name, and a create of it is exempt.
+    h.volumes.forTask.mockReturnValue(okAsync([{ ...OWN_VOLUME_ROW, dockerId: name }]));
+
+    expect((await create({ Name: name })).status).toBe(201);
+    // Returned, so the task owns it while the discard is still pending.
+    expect((await h.send("GET", `/volumes/${name}`)).status).toBe(200);
+    written.resolve();
+    await vi.waitFor(() =>
+      expect(log.info).toHaveBeenCalledWith(
+        { dockerId: name },
+        expect.stringContaining("returned by a named create"),
+      ),
+    );
+
+    expect(h.volumes.discard).not.toHaveBeenCalled();
+  });
+
   it("serialises an exempt re-create of the discarded name behind the discard", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const name = unnamedVolume(1);

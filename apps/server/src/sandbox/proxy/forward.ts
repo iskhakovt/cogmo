@@ -64,6 +64,14 @@ export interface Forward {
   /** The client's body as it came, a JSON body the proxy rebuilt, or none at all. */
   body: { kind: "piped" } | { kind: "json"; bytes: Buffer } | { kind: "none" };
   response: ResponseRelay;
+  /**
+   * How long the daemon may take to send its whole reply, status line and
+   * body, before the request is aborted; unbounded when absent. Cut off
+   * before the status line, or during a body read whole, the client gets
+   * `daemon_failed`; cut off mid-stream, its response ends. A row write
+   * the status decides still follows the status.
+   */
+  deadlineMs?: number;
 }
 
 export type ResponseRelay =
@@ -114,19 +122,31 @@ export function forward(
     .exhaustive();
   // Once the daemon has answered, the relay of its reply answers the client.
   let replied = false;
+  const deadline = new AbortController();
   const outgoing = http.request(
     {
       socketPath: upstream.socketPath,
       method: req.method,
       path: plan.path,
       headers,
-      signal: upstream.signal,
+      signal: AbortSignal.any([upstream.signal, deadline.signal]),
     },
     (reply) => {
       replied = true;
       relay(req, reply, res, plan.response).then(resolve);
     },
   );
+  // The request closes once the reply's body is done or its connection is,
+  // so the deadline runs on through a body the relay reads whole.
+  outgoing.once("close", () => clearTimeout(timer));
+  const timer =
+    plan.deadlineMs === undefined
+      ? undefined
+      : setTimeout(() => {
+          if (replied)
+            log.warn({ path: pathOf(req) }, "the daemon did not finish its reply in time");
+          deadline.abort(new Error("the deadline passed"));
+        }, plan.deadlineMs);
   // The proxy's own close of the daemon request, for a client that hung up:
   // not an upstream failure, and there is no one left to answer.
   const hungUp = new Error("the client hung up");
@@ -136,6 +156,11 @@ export function forward(
     // whole, which the relay answers `daemon_failed`.
     if (!replied) resolve();
     if (cause === hungUp) return;
+    if (deadline.signal.aborted && !replied) {
+      log.warn({ path: pathOf(req) }, "the daemon did not answer in time");
+      respondDaemonFailed(res, new Error("the daemon did not answer in time"));
+      return;
+    }
     if (!isAbortError(cause)) log.warn({ err: cause.message, path: pathOf(req) }, "upstream error");
     if (replied) return;
     respondDaemonFailed(res, cause);

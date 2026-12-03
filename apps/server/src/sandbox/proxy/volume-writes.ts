@@ -23,6 +23,7 @@ import { match } from "ts-pattern";
 import { logger } from "../../logger.js";
 import { raceCutOff } from "../race-cut-off.js";
 import type { VolumeNameLock } from "../volume-name-lock.js";
+import type { PendingDiscards } from "./pending-discards.js";
 import {
   daemonFailed,
   denied,
@@ -38,13 +39,14 @@ const log = logger.child({ component: "sandbox.proxy" });
 interface VolumeWritesDeps {
   volumes: TaskVolumes;
   volumeLock: VolumeNameLock;
+  pendingDiscards: PendingDiscards;
 }
 
 /** The volume reads and writes of one task socket's requests, for the scope's task and instance. */
 export function volumeWrites(
   deps: VolumeWritesDeps,
   scope: Pick<TaskScope, "taskId" | "instanceId">,
-): Pick<VolumeContext, "volumeRows" | "volumeReaped" | "recordVolume"> {
+): Pick<VolumeContext, "volumeRows" | "volumeReaped" | "recordVolume" | "discardPending"> {
   const { volumes } = deps;
   const { taskId, instanceId } = scope;
   return {
@@ -53,6 +55,7 @@ export function volumeWrites(
         log.warn({ err: cause, taskId }, "proxy volume ownership read failed");
         return unavailable("the volume ownership read failed");
       }),
+    discardPending: (name) => deps.pendingDiscards.hidden(name),
     recordVolume: (volume, answered, cutOff, disposal) =>
       recordVolume(deps, volume, answered, cutOff, disposal),
     volumeReaped: async (row, cause) =>
@@ -94,6 +97,10 @@ function recordVolume(
   disposal: VolumeDisposal,
 ): VolumeRecording {
   const { dockerId } = volume;
+  match(disposal)
+    .with({ kind: "keep" }, () => undefined)
+    .with({ kind: "discard" }, () => deps.pendingDiscards.watch(dockerId))
+    .exhaustive();
   if (cutOff.aborted) {
     log.warn({ dockerId }, "volume create cut off before its row insert");
     return {
@@ -108,7 +115,17 @@ function recordVolume(
   const answer = raced.then((outcome) =>
     match(outcome)
       .returnType<Result<void, ProxyRejection>>()
-      .with({ kind: "inserted" }, ({ row }) => row.mapErr((failed) => rejectionOf(volume, failed)))
+      .with({ kind: "inserted" }, ({ row }) =>
+        row
+          // A named create's 201, under its name's lock, is one no pending discard may remove.
+          .map(() =>
+            match(disposal)
+              .with({ kind: "keep" }, () => deps.pendingDiscards.returned(dockerId))
+              .with({ kind: "discard" }, () => undefined)
+              .exhaustive(),
+          )
+          .mapErr((failed) => rejectionOf(volume, failed)),
+      )
       .with({ kind: "failed" }, ({ cause }) => {
         throw cause;
       })
@@ -134,8 +151,17 @@ function recordVolume(
       )
       .exhaustive();
     if (unanswered) await dispose(deps, volume, disposal);
+    else forget(deps, dockerId, disposal);
   });
   return { answer, settled };
+}
+
+/** Stop watching a `discard` volume its record answered with a row. */
+function forget(deps: VolumeWritesDeps, dockerId: string, disposal: VolumeDisposal): void {
+  match(disposal)
+    .with({ kind: "keep" }, () => undefined)
+    .with({ kind: "discard" }, () => deps.pendingDiscards.release(dockerId))
+    .exhaustive();
 }
 
 /**
@@ -156,8 +182,10 @@ function unrecorded(failed: VolumeRecordFailed): boolean {
  * insert has settled. A `keep` volume, a named create's, is left, with any
  * row its insert committed, which stands. A `discard` volume, an unnamed
  * create's, whose name its client never learned, is discarded under its
- * name's lock, waiting at most 5 seconds for it; a busy name leaves the
- * volume to the orphan pass, or with a row, to the TTL pass or the cascade.
+ * name's lock, waiting at most 5 seconds for it, unless a named create
+ * returned it meanwhile (`PendingDiscards`); a busy name leaves the volume
+ * to the orphan pass, or with a row, to the TTL pass or the cascade. The
+ * volume stays hidden until the discard ends, on every path.
  */
 async function dispose(
   deps: VolumeWritesDeps,
@@ -167,21 +195,33 @@ async function dispose(
   await match(disposal)
     .with({ kind: "keep" }, async () => undefined)
     .with({ kind: "discard" }, async () => {
-      const locked = await deps.volumeLock
-        .withName(volume.dockerId, { waitMs: DISCARD_LOCK_WAIT_MS }, (held) =>
-          deps.volumes.discard(held, volume),
-        )
-        // A throw is a bug; the client has its answer, so it is logged here, the name released.
-        .catch((cause: unknown) => {
-          log.error({ err: cause, dockerId: volume.dockerId }, "discarding a volume threw");
-          return ok(undefined);
+      try {
+        const locked = await deps.volumeLock
+          .withName(volume.dockerId, { waitMs: DISCARD_LOCK_WAIT_MS }, async (held) => {
+            if (deps.pendingDiscards.wasReturned(volume.dockerId)) {
+              log.info(
+                { dockerId: volume.dockerId },
+                "an unnamed create's volume was returned by a named create; it is kept",
+              );
+              return;
+            }
+            await deps.volumes.discard(held, volume);
+          })
+          // A throw is a bug; the client has its answer, so it is logged here, the name released.
+          .catch((cause: unknown) => {
+            log.error({ err: cause, dockerId: volume.dockerId }, "discarding a volume threw");
+            return ok(undefined);
+          });
+        locked.mapErr(() => {
+          log.warn(
+            { dockerId: volume.dockerId },
+            "an unnamed create's volume name stayed busy; it is kept",
+          );
         });
-      locked.mapErr(() =>
-        log.warn(
-          { dockerId: volume.dockerId },
-          "an unnamed create's volume name stayed busy; it is kept",
-        ),
-      );
+      } finally {
+        // Hidden until the discard ends, so a list never shows a volume the discard then removes.
+        deps.pendingDiscards.release(volume.dockerId);
+      }
     })
     .exhaustive();
 }
