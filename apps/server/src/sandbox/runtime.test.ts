@@ -23,9 +23,8 @@ describe("rootlessFromInfo", () => {
     { options: ["name=seccomp,profile=builtin", "name=rootless", "name=cgroupns"], rootless: true },
     { options: ["name=seccomp,profile=builtin", "name=cgroupns"], rootless: false },
     { options: [], rootless: false },
-    // A daemon that reports no options is read as rootful, so the boot check fails closed.
+    // Docker sends an empty list as null; a rootless daemon always lists name=rootless.
     { options: null, rootless: false },
-    { options: undefined, rootless: false },
   ])("reads $options as rootless: $rootless", ({ options, rootless }) => {
     expect(expectOk(rootlessFromInfo({ Runtimes: {}, SecurityOptions: options }))).toBe(rootless);
   });
@@ -42,6 +41,10 @@ describe("rootlessFromInfo", () => {
       info: { SecurityOptions: ["name=rootless", 1] },
       issue: /expected string, .* at SecurityOptions\.1$/,
     },
+    // Docker always sends the key.
+    { info: { Runtimes: {} }, issue: /expected array, received undefined at SecurityOptions$/ },
+    // dockerode's answer for a 200 whose body isn't JSON, or is JSON null.
+    { info: Buffer.from("null"), issue: /expected array, received undefined at SecurityOptions$/ },
     { info: null, issue: /expected object, received null$/ },
     { info: ["name=rootless"], issue: /expected object, received array$/ },
   ])("reads $info as malformed", ({ info, issue }) => {

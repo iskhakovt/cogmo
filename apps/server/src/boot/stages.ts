@@ -36,7 +36,7 @@ import type { startChannels } from "../transport/registry.js";
 import type { DrizzleTransportStore } from "../transport/store/index.js";
 import type { Transport } from "../transport/transport.js";
 import type { DrizzleWebSessionStore } from "../web/store/index.js";
-import type { HindsightCompat } from "./checks.js";
+import type { BootClock, HindsightCompat } from "./checks.js";
 
 /** What the wasm child reap reads about the host it runs on. */
 export interface WasmReapHost {
@@ -56,6 +56,8 @@ export interface WasmReapHost {
  * - `sandboxClientOverride` → read by `bootstrapSandbox` (skips env-driven
  *   backend selection so tests can wire `FakeDaytonaSandboxClient`
  *   without hitting Daytona Cloud or a self-hosted compose).
+ * - `bootClockOverride` → read by `bootstrapSandbox` (the deadline of its
+ *   Docker daemon reads).
  * - `skillCtxHttpOverride`, `wasmReapHostOverride` → read by
  *   `bootstrapSkillRunner` (the network skills reach through `ctx.http`, and
  *   the host `cogmo serve`'s wasm child reap reads).
@@ -106,6 +108,13 @@ export interface BootstrapOptions {
    * backend identity).
    */
   sandboxClientOverride?: SandboxClient;
+  /**
+   * The clock the sandbox stage's Docker daemon reads time out on. Used by
+   * tests to end a read that never answers without waiting out
+   * `BOOT_PROBE_DEADLINE_MS`; production wiring leaves this undefined for
+   * `systemBootClock`.
+   */
+  bootClockOverride?: BootClock;
   /**
    * The host `cogmo serve`'s wasm child reap reads. Used by tests to stand
    * in a non-Linux platform or an unreadable boot id; production wiring

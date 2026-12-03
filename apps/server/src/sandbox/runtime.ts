@@ -9,15 +9,20 @@ export function dockerRuntimeName(r: SandboxRuntime): "sysbox-runc" | "runc" {
   return r === "sysbox" ? "sysbox-runc" : "runc";
 }
 
+/**
+ * Docker always sends `SecurityOptions`, as `null` when the list is empty;
+ * a rootless daemon's list always holds `name=rootless`.
+ */
 const SecurityOptionsSchema = z.object({
-  SecurityOptions: z.array(z.string()).nullable().optional(),
+  SecurityOptions: z.array(z.string()).nullable(),
 });
 
 /**
  * Whether a daemon runs rootless, from its `GET /info` body: `name=rootless`
- * among its `SecurityOptions`. No options reads as rootful. A body whose
- * `SecurityOptions` aren't a list of strings says neither, so it is
- * `malformed`.
+ * among its `SecurityOptions`, where `null` is the empty list. A body
+ * without them as a list of strings or `null` says neither, so it is
+ * `malformed`: that includes the `Buffer` dockerode answers with for a body
+ * that isn't JSON, or is JSON `null`.
  */
 export function rootlessFromInfo(
   info: unknown,

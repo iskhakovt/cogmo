@@ -24,6 +24,7 @@ import {
   startFakeDockerDaemon,
 } from "../test/fake-docker-daemon.js";
 import { createTestDatabase, truncateAll } from "../test/pglite.js";
+import { BOOT_PROBE_DEADLINE_MS, systemBootClock } from "./checks.js";
 import {
   bootstrapCliSandbox,
   bootstrapSandbox,
@@ -58,10 +59,17 @@ vi.mock("../sandbox/daytona/index.js", () => ({
 
 /**
  * How a fake daemon answers `GET /info`: with `name=rootless` among its
- * `SecurityOptions`, without it, with a 500, or with `SecurityOptions` set
- * to a value that isn't a list of strings.
+ * `SecurityOptions`, without it, with a 500, not at all, with
+ * `SecurityOptions` set to a value that isn't a list of strings, or with a
+ * 200 carrying `body` as it is.
  */
-type DaemonMode = "rootless" | "rootful" | "unreadable" | { malformed: unknown };
+type DaemonMode =
+  | "rootless"
+  | "rootful"
+  | "unreadable"
+  | "silent"
+  | { malformed: unknown }
+  | { body: string };
 /** The daemon task containers run on, which `DOCKER_HOST` names. */
 let taskDaemonMode: DaemonMode = "rootless";
 let taskDaemon: FakeDockerDaemon;
@@ -91,6 +99,12 @@ function daemonApi(mode: () => DaemonMode) {
         .with("rootless", () => info(["name=seccomp,profile=builtin", "name=rootless"]))
         .with("rootful", () => info(["name=seccomp,profile=builtin"]))
         .with("unreadable", () => respondJson(res, 500, { message: "daemon error" }))
+        // The request stays open until the client gives up or the daemon closes.
+        .with("silent", () => undefined)
+        .with({ body: P.string }, ({ body }) => {
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(body);
+        })
         .with({ malformed: P._ }, ({ malformed }) => info(malformed))
         .exhaustive();
       return;
@@ -300,29 +314,89 @@ describe("bootstrapSandbox", () => {
     },
   );
 
-  // An /info whose SecurityOptions can't be read says nothing about the
-  // daemon, so the flag that accepts a rootful daemon doesn't accept it.
+  // An /info that can't be read says nothing about the daemon, so the flag
+  // that accepts a rootful daemon doesn't accept it.
   it.each(
     [
-      { daemon: "the task daemon", role: /\(DOCKER_HOST\)/ },
-      { daemon: "the proxy's daemon", role: /\(SANDBOX_HOST_DOCKER_SOCKET=/ },
+      {
+        daemon: "the task daemon",
+        role: String.raw`the daemon task containers run on \(DOCKER_HOST\)`,
+      },
+      {
+        daemon: "the proxy's daemon",
+        role: String.raw`the daemon the proxy forwards to \(SANDBOX_HOST_DOCKER_SOCKET=[^)]*\)`,
+      },
     ].flatMap(({ daemon, role }) =>
-      [{ shape: "name=rootless" }, { shape: { name: "rootless" } }, { shape: 1 }].flatMap(
-        ({ shape }) => [false, true].map((allowRootful) => ({ daemon, role, shape, allowRootful })),
+      [
+        { answer: 'SecurityOptions "name=rootless"', mode: { malformed: "name=rootless" } },
+        { answer: "SecurityOptions as an object", mode: { malformed: { name: "rootless" } } },
+        { answer: "SecurityOptions as a number", mode: { malformed: 1 } },
+        { answer: "no SecurityOptions", mode: { body: JSON.stringify({ Runtimes: {} }) } },
+        { answer: "a body that is not JSON", mode: { body: "not json" } },
+        { answer: "a JSON null", mode: { body: "null" } },
+      ].flatMap(({ answer, mode }) =>
+        [false, true].map((allowRootful) => ({ daemon, role, answer, mode, allowRootful })),
       ),
     ),
   )(
-    "fails boot on $daemon's SecurityOptions $shape, with SANDBOX_ALLOW_ROOTFUL_DAEMON=$allowRootful",
-    async ({ daemon, role, shape, allowRootful }) => {
-      const malformed: DaemonMode = { malformed: shape };
-      if (daemon === "the task daemon") taskDaemonMode = malformed;
-      else proxyDaemonMode = malformed;
+    "fails boot when $daemon answers /info with $answer, with SANDBOX_ALLOW_ROOTFUL_DAEMON=$allowRootful",
+    async ({ daemon, role, mode, allowRootful }) => {
+      if (daemon === "the task daemon") taskDaemonMode = mode;
+      else proxyDaemonMode = mode;
       overrideEnv({ ...localDockerEnv(), SANDBOX_ALLOW_ROOTFUL_DAEMON: allowRootful });
 
-      const boot = bootstrapSandbox(serveCore());
+      await expect(bootstrapSandbox(serveCore())).rejects.toThrow(
+        new RegExp(`Could not read whether a Docker daemon runs rootless: (.*; )?${role}: `),
+      );
+      expect(await instances()).toEqual([]);
+    },
+  );
 
-      await expect(boot).rejects.toThrow(role);
-      await expect(boot).rejects.toThrow(/SecurityOptions/);
+  it.each([
+    {
+      daemon: "the task daemon",
+      silent: () => taskDaemon,
+      role: String.raw`the daemon task containers run on \(DOCKER_HOST\)`,
+    },
+    {
+      daemon: "the proxy's daemon",
+      silent: () => proxyDaemon,
+      role: String.raw`the daemon the proxy forwards to \(SANDBOX_HOST_DOCKER_SOCKET=[^)]*\)`,
+    },
+  ])(
+    "fails boot naming $daemon when its /info never answers, at the boot probe deadline",
+    async ({ silent, role }) => {
+      if (silent() === taskDaemon) taskDaemonMode = "silent";
+      else proxyDaemonMode = "silent";
+      const deadlines: AbortController[] = [];
+      const timeout = vi.fn((_ms: number) => {
+        const deadline = new AbortController();
+        deadlines.push(deadline);
+        return deadline.signal;
+      });
+      // Not even the flag accepts a daemon whose mode is unknown.
+      overrideEnv({ ...localDockerEnv(), SANDBOX_ALLOW_ROOTFUL_DAEMON: true });
+      const seen = silent().requests().length;
+
+      const boot = bootstrapSandbox(serveCore(), {
+        bootClockOverride: { ...systemBootClock, timeout },
+      });
+      await vi.waitFor(() =>
+        expect(
+          silent()
+            .requests()
+            .slice(seen)
+            .map((r) => r.url),
+        ).toContain("/info"),
+      );
+      for (const deadline of deadlines) {
+        deadline.abort(new DOMException("the deadline passed", "TimeoutError"));
+      }
+
+      await expect(boot).rejects.toThrow(
+        new RegExp(`${role}: GET /info gave no answer within ${BOOT_PROBE_DEADLINE_MS / 1000}s`),
+      );
+      expect(timeout.mock.calls).toEqual([[BOOT_PROBE_DEADLINE_MS], [BOOT_PROBE_DEADLINE_MS]]);
       expect(await instances()).toEqual([]);
     },
   );
