@@ -3,12 +3,14 @@
  * Design → The forwarded request). The route both pulls (`fromImage`) and
  * imports (`fromSrc`), and an import writes any tarball under any name, so
  * a task could replace the image the next coding task or a salvage
- * container runs. Only a pull is forwarded: `fromImage` is required, `tag`
- * and `platform` go with it, the import keys are denied, and any other key
- * is dropped. Go reads the first value of a repeated key, and so does this.
+ * container runs. Only a pull is forwarded: `fromImage` is required and
+ * passes the registry-host rule (`registry-host.ts`), `tag` and `platform`
+ * go with it, the import keys are denied, and any other key is dropped. Go
+ * reads the first value of a repeated key, and so does this.
  */
 
-import { err, ok, type Result } from "neverthrow";
+import { err, type Result } from "neverthrow";
+import { checkRegistryHost } from "./registry-host.js";
 import { denied, type ProxyRejection } from "./rejection.js";
 
 const IMPORT_KEYS = ["fromSrc", "repo", "message", "changes"] as const;
@@ -24,12 +26,13 @@ export function imageCreateQuery(query: URLSearchParams): Result<URLSearchParams
   if (fromImage === null || fromImage === "") {
     return err(denied("POST /images/create without a fromImage"));
   }
-  return ok(
-    new URLSearchParams(
-      FORWARDED_KEYS.flatMap((key) => {
-        const value = query.get(key);
-        return value === null || value === "" ? [] : [[key, value]];
-      }),
-    ),
+  return checkRegistryHost(fromImage).map(
+    () =>
+      new URLSearchParams(
+        FORWARDED_KEYS.flatMap((key) => {
+          const value = query.get(key);
+          return value === null || value === "" ? [] : [[key, value]];
+        }),
+      ),
   );
 }
