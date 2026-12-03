@@ -340,9 +340,9 @@ export class LocalDockerSandboxClient implements SandboxClient<LocalDockerSessio
           NetworkMode: spec.network,
           AutoRemove: false,
           // Every session runs as its image's user and needs no capability.
-          // With no-new-privileges, neither sudo nor a setuid binary raises
-          // it, and the proxy refuses an exec into this container that names
-          // a `User` (design/sandbox.md → Runtime → Hardening).
+          // Under no-new-privileges neither sudo nor a setuid binary gains
+          // one, and the proxy refuses an exec into this container that
+          // names a `User` (design/sandbox.md → Runtime → Hardening).
           SecurityOpt: ["no-new-privileges"],
           CapDrop: ["ALL"],
         },
