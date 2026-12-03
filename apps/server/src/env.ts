@@ -341,8 +341,8 @@ export const env = createEnv({
      */
     SANDBOX_PROXY_SOCKET_DIR: z.string().default("/var/lib/cogmo/sockets"),
     /**
-     * Host Docker socket the proxy forwards to. Override only for unusual
-     * deployments (rootless docker, snap, etc.).
+     * Host Docker socket the proxy forwards to. Point it at the rootless
+     * daemon's socket when that isn't at the default path.
      */
     SANDBOX_HOST_DOCKER_SOCKET: z.string().default("/var/run/docker.sock"),
     /**

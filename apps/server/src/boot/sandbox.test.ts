@@ -1,7 +1,8 @@
 import { mkdtemp, rm } from "node:fs/promises";
+import * as http from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { match } from "ts-pattern";
+import { match, P } from "ts-pattern";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
 import type { Database, Transactor } from "../db/index.js";
@@ -57,9 +58,10 @@ vi.mock("../sandbox/daytona/index.js", () => ({
 
 /**
  * How a fake daemon answers `GET /info`: with `name=rootless` among its
- * `SecurityOptions`, without it, or with a 500.
+ * `SecurityOptions`, without it, with a 500, or with `SecurityOptions` set
+ * to a value that isn't a list of strings.
  */
-type DaemonMode = "rootless" | "rootful" | "unreadable";
+type DaemonMode = "rootless" | "rootful" | "unreadable" | { malformed: unknown };
 /** The daemon task containers run on, which `DOCKER_HOST` names. */
 let taskDaemonMode: DaemonMode = "rootless";
 let taskDaemon: FakeDockerDaemon;
@@ -72,19 +74,24 @@ let tx: Transactor;
 let closeDb: () => Promise<void>;
 let core: Parameters<typeof bootstrapCliSandbox>[0];
 
-function startDaemon(socket: string, mode: () => DaemonMode): Promise<FakeDockerDaemon> {
-  return startFakeDockerDaemon(join(scratch, socket), (req, res) => {
-    const path = new URL(req.url, "http://daemon").pathname;
+/** Answers `GET /info` as `mode` says, and the container list a crash reconcile reads. */
+function daemonApi(mode: () => DaemonMode) {
+  return (
+    req: { method?: string | undefined; url?: string | undefined },
+    res: http.ServerResponse,
+  ): void => {
+    const path = new URL(req.url ?? "/", "http://daemon").pathname;
     if (req.method === "GET" && path === "/info") {
-      const info = (securityOptions: ReadonlyArray<string>) =>
+      const info = (securityOptions: unknown) =>
         respondJson(res, 200, {
           Runtimes: { runc: { path: "runc" } },
-          SecurityOptions: ["name=seccomp,profile=builtin", ...securityOptions],
+          SecurityOptions: securityOptions,
         });
       match(mode())
-        .with("rootless", () => info(["name=rootless"]))
-        .with("rootful", () => info([]))
+        .with("rootless", () => info(["name=seccomp,profile=builtin", "name=rootless"]))
+        .with("rootful", () => info(["name=seccomp,profile=builtin"]))
         .with("unreadable", () => respondJson(res, 500, { message: "daemon error" }))
+        .with({ malformed: P._ }, ({ malformed }) => info(malformed))
         .exhaustive();
       return;
     }
@@ -93,7 +100,34 @@ function startDaemon(socket: string, mode: () => DaemonMode): Promise<FakeDocker
       return;
     }
     respondJson(res, 404, { message: `page not found: ${req.method} ${path}` });
+  };
+}
+
+function startDaemon(socket: string, mode: () => DaemonMode): Promise<FakeDockerDaemon> {
+  return startFakeDockerDaemon(join(scratch, socket), daemonApi(mode));
+}
+
+/** A daemon on loopback TCP, which `DOCKER_HOST=tcp://…` reaches. */
+async function startTcpDaemon(mode: () => DaemonMode) {
+  const answer = daemonApi(mode);
+  const paths: string[] = [];
+  const server = http.createServer((req, res) => {
+    paths.push(new URL(req.url ?? "/", "http://daemon").pathname);
+    answer(req, res);
   });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  if (address === null || typeof address === "string") throw new Error("no TCP port");
+  return {
+    dockerHost: `tcp://127.0.0.1:${address.port}`,
+    /** The path of every request received so far. */
+    paths: (): ReadonlyArray<string> => [...paths],
+    close: () =>
+      new Promise<void>((resolve) => {
+        server.closeAllConnections();
+        server.close(() => resolve());
+      }),
+  };
 }
 
 beforeAll(async () => {
@@ -241,12 +275,18 @@ describe("bootstrapSandbox", () => {
     {
       daemon: "the task daemon's unreadable /info",
       modes: { task: "unreadable", proxy: "rootless" },
-      error: /daemon error/,
+      error: /\(DOCKER_HOST\).*daemon error/s,
     },
     {
       daemon: "the proxy daemon's unreadable /info",
       modes: { task: "rootless", proxy: "unreadable" },
-      error: /daemon error/,
+      error: /\(SANDBOX_HOST_DOCKER_SOCKET=.*GET \/info answered 500/s,
+    },
+    {
+      daemon: "both daemons' unreadable /info",
+      modes: { task: "unreadable", proxy: "unreadable" },
+      error:
+        /\(DOCKER_HOST\): .*daemon error.*; the daemon the proxy forwards to \(SANDBOX_HOST_DOCKER_SOCKET=.*answered 500/s,
     },
   ] as const)(
     "fails boot on $daemon, before inserting its instance row",
@@ -259,6 +299,57 @@ describe("bootstrapSandbox", () => {
       expect(await instances()).toEqual([]);
     },
   );
+
+  // An /info whose SecurityOptions can't be read says nothing about the
+  // daemon, so the flag that accepts a rootful daemon doesn't accept it.
+  it.each(
+    [
+      { daemon: "the task daemon", role: /\(DOCKER_HOST\)/ },
+      { daemon: "the proxy's daemon", role: /\(SANDBOX_HOST_DOCKER_SOCKET=/ },
+    ].flatMap(({ daemon, role }) =>
+      [{ shape: "name=rootless" }, { shape: { name: "rootless" } }, { shape: 1 }].flatMap(
+        ({ shape }) => [false, true].map((allowRootful) => ({ daemon, role, shape, allowRootful })),
+      ),
+    ),
+  )(
+    "fails boot on $daemon's SecurityOptions $shape, with SANDBOX_ALLOW_ROOTFUL_DAEMON=$allowRootful",
+    async ({ daemon, role, shape, allowRootful }) => {
+      const malformed: DaemonMode = { malformed: shape };
+      if (daemon === "the task daemon") taskDaemonMode = malformed;
+      else proxyDaemonMode = malformed;
+      overrideEnv({ ...localDockerEnv(), SANDBOX_ALLOW_ROOTFUL_DAEMON: allowRootful });
+
+      const boot = bootstrapSandbox(serveCore());
+
+      await expect(boot).rejects.toThrow(role);
+      await expect(boot).rejects.toThrow(/SecurityOptions/);
+      expect(await instances()).toEqual([]);
+    },
+  );
+
+  it("reads the proxy's daemon over its socket when DOCKER_HOST is TCP", async () => {
+    const tcpDaemon = await startTcpDaemon(() => "rootless");
+    try {
+      vi.stubEnv("DOCKER_HOST", tcpDaemon.dockerHost);
+      proxyDaemonMode = "rootful";
+      overrideEnv(localDockerEnv());
+      const seen = requestCounts();
+
+      await expect(bootstrapSandbox(serveCore())).rejects.toThrow(
+        /\(SANDBOX_HOST_DOCKER_SOCKET=.*SANDBOX_ALLOW_ROOTFUL_DAEMON=true/s,
+      );
+      expect(await instances()).toEqual([]);
+      expect(tcpDaemon.paths()).toContain("/info");
+      expect(
+        proxyDaemon
+          .requests()
+          .slice(seen.proxy)
+          .map((r) => r.url),
+      ).toEqual(["/info"]);
+    } finally {
+      await tcpDaemon.close();
+    }
+  });
 
   it("boots on rootless daemons without the rootful warning", async () => {
     overrideEnv(localDockerEnv());
@@ -552,12 +643,17 @@ describe("bootstrapCliSandbox", () => {
     expect(createBackend).toHaveBeenCalledTimes(2);
   });
 
-  it.each([
+  it.each<{ name: string; mode: DaemonMode; error: RegExp }>([
     // A rootful daemon is refused with the flag that allows one.
-    { mode: "rootful", error: /SANDBOX_ALLOW_ROOTFUL_DAEMON=true/ },
-    { mode: "unreadable", error: /daemon error/ },
-  ] as const)(
-    "builds no client and inserts no instance row when the daemon is $mode",
+    { name: "rootful", mode: "rootful", error: /SANDBOX_ALLOW_ROOTFUL_DAEMON=true/ },
+    { name: "unreadable", mode: "unreadable", error: /\(DOCKER_HOST\).*daemon error/s },
+    {
+      name: "malformed",
+      mode: { malformed: "name=rootless" },
+      error: /\(DOCKER_HOST\).*SecurityOptions/s,
+    },
+  ])(
+    "builds no client and inserts no instance row when the daemon is $name",
     async ({ mode, error }) => {
       taskDaemonMode = mode;
       const createBackend = backendBuilding(mock<SandboxClient>());

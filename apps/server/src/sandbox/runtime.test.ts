@@ -1,5 +1,7 @@
+import { err } from "neverthrow";
 import { describe, expect, it, vi } from "vitest";
-import { assertRuntimeAvailable, dockerRuntimeName, isRootlessDaemon } from "./runtime.js";
+import { expectOk } from "../test/assertions.js";
+import { assertRuntimeAvailable, dockerRuntimeName, rootlessFromInfo } from "./runtime.js";
 
 function fakeDocker(runtimes: Record<string, unknown>) {
   return {
@@ -16,7 +18,7 @@ describe("dockerRuntimeName", () => {
   });
 });
 
-describe("isRootlessDaemon", () => {
+describe("rootlessFromInfo", () => {
   it.each([
     { options: ["name=seccomp,profile=builtin", "name=rootless", "name=cgroupns"], rootless: true },
     { options: ["name=seccomp,profile=builtin", "name=cgroupns"], rootless: false },
@@ -25,7 +27,32 @@ describe("isRootlessDaemon", () => {
     { options: null, rootless: false },
     { options: undefined, rootless: false },
   ])("reads $options as rootless: $rootless", ({ options, rootless }) => {
-    expect(isRootlessDaemon(options)).toBe(rootless);
+    expect(expectOk(rootlessFromInfo({ Runtimes: {}, SecurityOptions: options }))).toBe(rootless);
+  });
+
+  it.each([
+    // A string would pass a substring match.
+    { info: { SecurityOptions: "name=rootless" }, issue: /expected array, .* at SecurityOptions$/ },
+    {
+      info: { SecurityOptions: { name: "rootless" } },
+      issue: /expected array, .* at SecurityOptions$/,
+    },
+    { info: { SecurityOptions: 1 }, issue: /expected array, .* at SecurityOptions$/ },
+    {
+      info: { SecurityOptions: ["name=rootless", 1] },
+      issue: /expected string, .* at SecurityOptions\.1$/,
+    },
+    { info: null, issue: /expected object, received null$/ },
+    { info: ["name=rootless"], issue: /expected object, received array$/ },
+  ])("reads $info as malformed", ({ info, issue }) => {
+    expect(rootlessFromInfo(info)).toEqual(
+      err({
+        kind: "malformed",
+        message: expect.stringMatching(
+          new RegExp(`^unreadable SecurityOptions: .*${issue.source}`),
+        ),
+      }),
+    );
   });
 });
 

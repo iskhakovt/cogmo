@@ -1,4 +1,6 @@
-import type { DockerFacade, DockerInfo } from "./docker-facade.js";
+import { err, ok, type Result } from "neverthrow";
+import { z } from "zod";
+import type { DockerFacade } from "./docker-facade.js";
 
 export type SandboxRuntime = "sysbox" | "runc";
 
@@ -7,9 +9,25 @@ export function dockerRuntimeName(r: SandboxRuntime): "sysbox-runc" | "runc" {
   return r === "sysbox" ? "sysbox-runc" : "runc";
 }
 
-/** Whether a daemon runs rootless: `name=rootless` among its `GET /info` `SecurityOptions`. */
-export function isRootlessDaemon(securityOptions: DockerInfo["SecurityOptions"]): boolean {
-  return (securityOptions ?? []).includes("name=rootless");
+const SecurityOptionsSchema = z.object({
+  SecurityOptions: z.array(z.string()).nullable().optional(),
+});
+
+/**
+ * Whether a daemon runs rootless, from its `GET /info` body: `name=rootless`
+ * among its `SecurityOptions`. No options reads as rootful. A body whose
+ * `SecurityOptions` aren't a list of strings says neither, so it is
+ * `malformed`.
+ */
+export function rootlessFromInfo(
+  info: unknown,
+): Result<boolean, { kind: "malformed"; message: string }> {
+  const parsed = SecurityOptionsSchema.safeParse(info);
+  if (parsed.success) return ok((parsed.data.SecurityOptions ?? []).includes("name=rootless"));
+  const issues = parsed.error.issues.map((issue) =>
+    issue.path.length === 0 ? issue.message : `${issue.message} at ${issue.path.join(".")}`,
+  );
+  return err({ kind: "malformed", message: `unreadable SecurityOptions: ${issues.join("; ")}` });
 }
 
 /**

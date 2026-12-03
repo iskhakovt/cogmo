@@ -6,6 +6,7 @@
 import { randomUUID } from "node:crypto";
 import { hostname } from "node:os";
 import Docker from "dockerode";
+import { Result, ResultAsync } from "neverthrow";
 import { match } from "ts-pattern";
 import { env } from "../env.js";
 import { logger } from "../logger.js";
@@ -19,7 +20,8 @@ import {
   type SandboxClient,
   type SessionSandbox,
 } from "../sandbox/index.js";
-import { isRootlessDaemon, type SandboxRuntime } from "../sandbox/runtime.js";
+import { fetchRootless } from "../sandbox/proxy/daemon-lookups.js";
+import { rootlessFromInfo, type SandboxRuntime } from "../sandbox/runtime.js";
 import { storeChildContainers } from "../sandbox/store-child-containers.js";
 import { storeContainerRows } from "../sandbox/store-container-rows.js";
 import { LOCAL_DOCKER_CAPABILITIES } from "../sandbox/supervisor.js";
@@ -90,12 +92,34 @@ async function selectSandboxBackend(
 interface SandboxDaemon {
   /** The daemon's role and the setting that selects it, as the boot error and warning name it. */
   name: string;
-  docker: Pick<DockerFacade, "info">;
+  /** Whether the daemon runs rootless, or why that couldn't be read. */
+  readRootless(): Promise<Result<boolean, string>>;
 }
 
 /** The daemon task containers run on: the one dockerode reaches from `DOCKER_HOST`. */
 function taskDaemon(docker: Pick<DockerFacade, "info">): SandboxDaemon {
-  return { name: "the daemon task containers run on (DOCKER_HOST)", docker };
+  return {
+    name: "the daemon task containers run on (DOCKER_HOST)",
+    readRootless: async () =>
+      ResultAsync.fromPromise(docker.info(), describeError).andThen((info) =>
+        rootlessFromInfo(info).mapErr(({ message }) => `GET /info answered 200 with ${message}`),
+      ),
+  };
+}
+
+/**
+ * The daemon the proxy forwards children to, read as the proxy reads it:
+ * over `SANDBOX_HOST_DOCKER_SOCKET` alone. dockerode would prefer a TCP
+ * `DOCKER_HOST` to a `socketPath`.
+ */
+function proxyDaemon(socketPath: string): SandboxDaemon {
+  return {
+    name: `the daemon the proxy forwards to (SANDBOX_HOST_DOCKER_SOCKET=${socketPath})`,
+    readRootless: async () =>
+      (await fetchRootless(socketPath, new AbortController().signal)).mapErr(
+        ({ message }) => message,
+      ),
+  };
 }
 
 /**
@@ -103,19 +127,29 @@ function taskDaemon(docker: Pick<DockerFacade, "info">): SandboxDaemon {
  * instead. A container that escapes a rootless daemon lands on the daemon's
  * user, one that escapes a rootful daemon on host root (design/sandbox.md →
  * Runtime). Every daemon is checked: two settings reaching the same daemon
- * read the same answer. Runs before the backend inserts its instance row.
+ * read the same answer. A daemon whose mode can't be read is refused
+ * whatever `allowRootful` says: the flag accepts a daemon known to run as
+ * root, not one nothing is known about. Runs before the backend inserts its
+ * instance row.
  */
 async function checkRootlessDaemons(
   daemons: ReadonlyArray<SandboxDaemon>,
   allowRootful: boolean,
 ): Promise<void> {
-  const read = await Promise.all(
-    daemons.map(async ({ name, docker }) => ({
-      name,
-      rootless: isRootlessDaemon((await docker.info()).SecurityOptions),
-    })),
+  const reads = await Promise.all(
+    daemons.map(async ({ name, readRootless }) =>
+      (await readRootless())
+        .map((rootless) => ({ name, rootless }))
+        .mapErr((reason) => `${name}: ${reason}`),
+    ),
   );
-  const rootful = read.filter((daemon) => !daemon.rootless).map((daemon) => daemon.name);
+  const read = Result.combineWithAllErrors(reads);
+  if (read.isErr()) {
+    throw new BootCheckError(
+      `Could not read whether a Docker daemon runs rootless: ${read.error.join("; ")}`,
+    );
+  }
+  const rootful = read.value.filter((daemon) => !daemon.rootless).map((daemon) => daemon.name);
   if (rootful.length === 0) return;
   if (!allowRootful) {
     throw new BootCheckError(
@@ -248,13 +282,7 @@ async function bootstrapLocalDocker(
   // The proxy forwards children to its own socket, which may reach another
   // daemon than `DOCKER_HOST` does.
   await checkRootlessDaemons(
-    [
-      taskDaemon(docker),
-      {
-        name: `the daemon the proxy forwards to (SANDBOX_HOST_DOCKER_SOCKET=${env.SANDBOX_HOST_DOCKER_SOCKET})`,
-        docker: new Docker({ socketPath: env.SANDBOX_HOST_DOCKER_SOCKET }),
-      },
-    ],
+    [taskDaemon(docker), proxyDaemon(env.SANDBOX_HOST_DOCKER_SOCKET)],
     allowRootfulDaemon,
   );
   const instance = await core.runInTx((trx) =>
