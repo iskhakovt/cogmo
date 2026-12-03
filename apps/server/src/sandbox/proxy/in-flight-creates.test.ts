@@ -53,6 +53,19 @@ describe("InFlightCreates", () => {
     expect(creates.admittedBeyond(new Set(["child-b"]))).toBe(2);
   });
 
+  it("names the admitted creates that have a name, until their work settles", async () => {
+    const creates = new InFlightCreates();
+    const named = expectOk(creates.admit());
+    expectOk(creates.admit());
+    expect(creates.admittedNames()).toEqual(new Set());
+
+    named.named("vol-a");
+    expect(creates.admittedNames()).toEqual(new Set(["vol-a"]));
+
+    await named.run(async () => {});
+    expect(creates.admittedNames()).toEqual(new Set());
+  });
+
   it("ends an admission whose work rejects, and passes the rejection on", async () => {
     const creates = new InFlightCreates();
 

@@ -102,6 +102,38 @@ function holdName(name: string): { release: () => void; held: Promise<unknown> }
   return { release: resolve, held };
 }
 
+/** The task's volume rows once its create of `new-vol` has committed its row. */
+const ROWS_WITH_NEW_VOL: ReadonlyArray<TaskVolumeRow> = [
+  ...TASK_VOLUME_ROWS,
+  { ...OWN_VOLUME_ROW, id: NEW_VOLUME_ROW_ID, dockerId: "new-vol" },
+];
+
+/**
+ * Answer the task's volume rows at once to a container create's row check,
+ * and its re-read under the locks only once the returned `resolve` is called.
+ */
+function pendingRowsReRead(): { resolve: () => void } {
+  const rows = Promise.withResolvers<void>();
+  h.volumes.forTask
+    .mockReturnValueOnce(okAsync(TASK_VOLUME_ROWS))
+    .mockReturnValueOnce(
+      new ResultAsync(
+        rows.promise.then(() => ok<ReadonlyArray<TaskVolumeRow>, StoreFailed>(TASK_VOLUME_ROWS)),
+      ),
+    );
+  return { resolve: () => rows.resolve() };
+}
+
+/** Hold the daemon's answers to volume creates until the returned release is called. */
+function holdVolumeCreates(): () => void {
+  const answer = Promise.withResolvers<void>();
+  h.daemon.setResponder((req, res, raw) => {
+    if (req.url !== "/volumes/create") return daemonApi(req, res, raw);
+    void answer.promise.then(() => daemonApi(req, res, raw));
+  });
+  return answer.resolve;
+}
+
 /** Hold the daemon's answers to container creates until the returned release is called. */
 function holdCreates(): () => void {
   const answer = Promise.withResolvers<void>();
@@ -329,27 +361,61 @@ describe("container create mounting a volume", () => {
     expect(await isFree(name)).toBe(true);
   });
 
-  it("waits for a rowless source whose name is held, and serves it once the holder's create commits its row", async () => {
+  it("answers 404 at once to a rowless source whose name another holds, taking no lock", async () => {
     const held = holdName("new-vol");
     const withNames = vi.spyOn(h.volumeLock, "withNames");
-    const sent = create({ HostConfig: { Binds: ["new-vol:/data"] } });
-    await vi.waitFor(() => expect(withNames).toHaveBeenCalledTimes(1));
 
-    // The holder, a named volume create, creates the volume and commits its row.
-    daemonApi = volumesApi([...DAEMON_VOLUMES, { ...OWN_VOLUME, name: "new-vol" }]);
-    h.daemon.setResponder(daemonApi);
-    h.volumes.forTask.mockReturnValue(
-      okAsync([
-        ...TASK_VOLUME_ROWS,
-        { ...OWN_VOLUME_ROW, id: NEW_VOLUME_ROW_ID, dockerId: "new-vol" },
-      ]),
-    );
+    const r = await create({ HostConfig: { Binds: ["own-vol:/a", "new-vol:/b"] } });
+
+    expect(r.status, r.body).toBe(404);
+    expect(message(r)).toBe("get new-vol: no such volume");
+    expect(withNames).not.toHaveBeenCalled();
+    expect(lookups()).toEqual([]);
     held.release();
     await held.held;
+  });
+
+  it("waits for a rowless source the task is creating, and serves it once that create commits its row", async () => {
+    const volumeCreated = holdVolumeCreates();
+    const volumeCreate = h.send("POST", "/volumes/create", JSON.stringify({ Name: "new-vol" }));
+    await vi.waitFor(() => expect(h.received()).toContain("POST /volumes/create"));
+    const withNames = vi.spyOn(h.volumeLock, "withNames");
+
+    const sent = create({ HostConfig: { Binds: ["new-vol:/data"] } });
+    await vi.waitFor(() => expect(withNames).toHaveBeenCalledTimes(1));
+    h.volumes.forTask.mockReturnValue(okAsync(ROWS_WITH_NEW_VOL));
+    volumeCreated();
+
+    expect((await volumeCreate).status).toBe(201);
+    const r = await sent;
+    expect(r.status, r.body).toBe(201);
+    expect(lookups()).toContain("GET /volumes/new-vol");
+  });
+
+  it("serves a rowless source whose create the task commits and settles during its row check", async () => {
+    const volumeCreated = holdVolumeCreates();
+    const volumeCreate = h.send("POST", "/volumes/create", JSON.stringify({ Name: "new-vol" }));
+    await vi.waitFor(() => expect(h.received()).toContain("POST /volumes/create"));
+    const checkRead = Promise.withResolvers<void>();
+    h.volumes.forTask
+      .mockReturnValueOnce(
+        new ResultAsync(
+          checkRead.promise.then(() =>
+            ok<ReadonlyArray<TaskVolumeRow>, StoreFailed>(TASK_VOLUME_ROWS),
+          ),
+        ),
+      )
+      .mockReturnValue(okAsync(ROWS_WITH_NEW_VOL));
+    const reads = h.volumes.forTask.mock.calls.length;
+
+    const sent = create({ HostConfig: { Binds: ["new-vol:/data"] } });
+    await vi.waitFor(() => expect(h.volumes.forTask.mock.calls.length).toBe(reads + 1));
+    volumeCreated();
+    expect((await volumeCreate).status).toBe(201);
+    checkRead.resolve();
 
     const r = await sent;
     expect(r.status, r.body).toBe(201);
-    expect(lookups()).toEqual(["GET /volumes/new-vol", "POST /containers/create"]);
   });
 
   it("denies a create mounting more than 16 distinct volumes before any volume lookup", async () => {
@@ -653,26 +719,42 @@ describe("container create under its sources' name locks", () => {
     inspected.resolve();
   });
 
-  it("answers unavailable once its checks pass the create's 60-second deadline, sending no create", async () => {
+  it("answers unavailable once its checks take 30 seconds, sending no create", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    const rows = Promise.withResolvers<void>();
-    h.volumes.forTask
-      .mockReturnValueOnce(okAsync(TASK_VOLUME_ROWS))
-      .mockReturnValueOnce(
-        new ResultAsync(
-          rows.promise.then(() => ok<ReadonlyArray<TaskVolumeRow>, StoreFailed>(TASK_VOLUME_ROWS)),
-        ),
-      );
+    const rows = pendingRowsReRead();
     const sent = create({ HostConfig: { Binds: ["own-vol:/data"] } });
     await until(() => h.volumes.forTask.mock.calls.length === 2);
 
-    await vi.advanceTimersByTimeAsync(60_000);
+    await vi.advanceTimersByTimeAsync(30_000);
     rows.resolve();
     const r = await sent;
 
     expect(r.status, r.body).toBe(503);
     expect(message(r)).toContain("did not finish in time");
     expect(lookups()).toEqual([]);
+    expect(await isFree("own-vol")).toBe(true);
+  });
+
+  it("gives the create its full 60-second deadline from the send, after checks that took 20 seconds", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const rows = pendingRowsReRead();
+    h.daemon.setResponder((req, res, raw) => {
+      if (!req.url.startsWith("/containers/create")) daemonApi(req, res, raw);
+    });
+    let answered = false;
+    const sent = create({ HostConfig: { Binds: ["own-vol:/data"] } }).finally(() => {
+      answered = true;
+    });
+    await until(() => h.volumes.forTask.mock.calls.length === 2);
+    await vi.advanceTimersByTimeAsync(20_000);
+    rows.resolve();
+    await until(() => h.received().includes("POST /containers/create"));
+
+    await vi.advanceTimersByTimeAsync(59_999);
+    expect(answered).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+
+    expect((await sent).status).toBe(502);
     expect(await isFree("own-vol")).toBe(true);
   });
 

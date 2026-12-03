@@ -19,6 +19,7 @@
  */
 
 import { err, ok, type Result } from "neverthrow";
+import * as R from "remeda";
 import { match } from "ts-pattern";
 import { type ProxyRejection, unavailable } from "./rejection.js";
 
@@ -38,6 +39,8 @@ export interface CreateTracker {
    * `counted`, the docker ids of the rows the cap already counts.
    */
   admittedBeyond(counted: ReadonlySet<string>): number;
+  /** The names of the creates admitted and not yet settled that have been named. */
+  admittedNames(): ReadonlySet<string>;
   /** Admit a create whose checks passed; `unavailable` once teardown has begun. */
   admit(): Result<CreateAdmission, ProxyRejection>;
   /** `unavailable` once teardown has begun, as `admit` would answer. */
@@ -71,6 +74,15 @@ export class InFlightCreates implements CreateTracker {
     return [...this.#pending].filter(
       (entry) => entry.dockerId === null || !counted.has(entry.dockerId),
     ).length;
+  }
+
+  admittedNames(): ReadonlySet<string> {
+    return new Set(
+      R.filter(
+        [...this.#pending].map((entry) => entry.dockerId),
+        R.isNonNullish,
+      ),
+    );
   }
 
   admitting(): Result<void, ProxyRejection> {

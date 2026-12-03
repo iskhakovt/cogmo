@@ -474,6 +474,7 @@ export class CogmoSocketProxy {
         admitting: () => task.volumeCreates.admitting(),
         admittedBeyond: (counted) => this.#sockets.admittedBeyond(scope.taskId, "volume", counted),
       },
+      volumesCreating: () => this.#sockets.admittedNames(scope.taskId, "volume"),
       volumeLock: this.#volumeLock,
       skillsDepsVolume: this.#skillsDepsVolume,
       // Built on first read, by a plan that waits for a volume name's lock, so
@@ -495,13 +496,15 @@ export class CogmoSocketProxy {
           bounded.clear();
         }
       },
-      sendContainerCreate: (plan, deadline) =>
-        forwardCreate(
-          req,
-          res,
-          { socketPath: this.#hostDockerSocket, signal: task.creates.signal },
-          plan,
-          deadline,
+      sendContainerCreate: (plan) =>
+        underCreateDeadline((deadline) =>
+          forwardCreate(
+            req,
+            res,
+            { socketPath: this.#hostDockerSocket, signal: task.creates.signal },
+            plan,
+            deadline,
+          ),
         ),
       sendCreate: (plan) =>
         underCreateDeadline((deadline) =>

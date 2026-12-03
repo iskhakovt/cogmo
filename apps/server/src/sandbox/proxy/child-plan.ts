@@ -10,14 +10,10 @@ import { match, P } from "ts-pattern";
 import { z } from "zod";
 import type { VolumeNameLock } from "../volume-name-lock.js";
 import { admitWithinCap } from "./create-cap.js";
-import {
-  type CreatedObject,
-  type CreateForward,
-  createdById,
-  underCreateDeadline,
-} from "./create-forward.js";
+import { type CreatedObject, type CreateForward, createdById } from "./create-forward.js";
 import { applyContainerCreatePolicy } from "./create-policy.js";
 import type { Forward } from "./forward.js";
+import { boundedSignal } from "./http-io.js";
 import type { CreateTracker } from "./in-flight-creates.js";
 import { parseJson } from "./key-rules.js";
 import type { NetworkOwnershipLookups } from "./network-ownership.js";
@@ -93,10 +89,12 @@ export interface ChildContext
   /** Insert a created child's row unless `cutOff` aborts first; a rejection once it failed or was cut off. */
   recordChild(child: ChildRecord, cutOff: AbortSignal): Promise<Result<void, ProxyRejection>>;
   volumeLock: VolumeNameLock;
+  /** The names of the task's volume creates admitted and not yet settled, on any of its sockets. */
+  volumesCreating(): ReadonlySet<string>;
   /** Aborts once the request's client has gone or the task is torn down. */
   requestSignal: AbortSignal;
-  /** Forward an admitted container create, cut off once `deadline` aborts; resolves once it is answered. */
-  sendContainerCreate(plan: CreateForward<CreatedObject>, deadline: AbortSignal): Promise<void>;
+  /** Forward an admitted container create; resolves once it is answered. */
+  sendContainerCreate(plan: CreateForward<CreatedObject>): Promise<void>;
   /**
    * Follow a child's start in its row. `not_found`, naming `ref`, when a
    * reap finished the row meanwhile and the container has been removed.
@@ -111,14 +109,15 @@ export interface ChildContext
  * the task's depth-0 row as parent, the task's lineage and TTL, and the
  * limits the policy injected or capped. Sent here once admitted, and
  * answered by the time this resolves; a rejection is the caller's to
- * answer. A volume source the task has no row of, and whose name no one
- * holds, is `not_found` before the cap and the locks. A create that mounts
- * volumes holds their names' locks from after its admission, waiting at
- * most 5 seconds for each, through the check that the task owns each and
- * until the create is answered (design/sandbox.md → Volume name lock). The
- * create's 60-second deadline starts at admission and bounds those waits
- * and checks too, and a create whose client has gone or whose task is torn
- * down before its checks pass sends nothing. Once the socket's teardown has
+ * answer. A volume source the task neither has a row of nor is creating
+ * is `not_found` before the cap and the locks. A create that mounts volumes
+ * holds their names' locks from after its admission, waiting at most 5
+ * seconds for each, through the check that the task owns each and until
+ * the create is answered (design/sandbox.md → Volume name lock). Those
+ * waits and checks are bounded by 30 seconds, and a create whose checks
+ * that bound ends, or whose client has gone or task is torn down before
+ * they pass, sends nothing; once sent, the create has its 60-second
+ * deadline. Once the socket's teardown has
  * begun, a create its checks refuse is `unavailable`, as one they pass is
  * (Teardown order).
  */
@@ -160,7 +159,7 @@ async function planCreate(
   if (volumes.length > 0) {
     const rowed = await hasVolumeRows(ctx, {
       names: volumes,
-      isHeld: (name) => ctx.volumeLock.isHeld(name),
+      creating: () => ctx.volumesCreating(),
     });
     if (rowed.isErr()) return err(rowed.error);
   }
@@ -192,17 +191,17 @@ async function planCreate(
     record: ({ dockerId }, cutOff) => ctx.recordChild({ ...child, dockerId }, cutOff),
     admission,
   };
-  return admission.run(() =>
-    underCreateDeadline(async (deadline): Promise<Result<void, ProxyRejection>> => {
-      if (volumes.length === 0) {
-        await ctx.sendContainerCreate(forward, deadline);
-        return ok(undefined);
-      }
-      // The client's going, the task's teardown and the deadline all end the checks.
-      const checks = AbortSignal.any([ctx.requestSignal, deadline]);
-      const ended = unavailable("the container create ended before it was sent");
+  return admission.run(async (): Promise<Result<void, ProxyRejection>> => {
+    if (volumes.length === 0) {
+      await ctx.sendContainerCreate(forward);
+      return ok(undefined);
+    }
+    // The client's going, the task's teardown and the checks' own bound end them.
+    const checks = boundedSignal(ctx.requestSignal, SOURCE_CHECKS_MS);
+    const ended = unavailable("the container create ended before it was sent");
+    try {
       const locked = await underNameLocks(
-        { volumeLock: ctx.volumeLock, requestSignal: checks },
+        { volumeLock: ctx.volumeLock, requestSignal: checks.signal },
         volumes,
         ended,
         async (held) => {
@@ -210,23 +209,33 @@ async function planCreate(
             names: volumes,
             versionPrefix,
             held,
-            signal: checks,
+            signal: checks.signal,
             ended,
           });
           if (owned.isErr()) return err(owned.error);
-          await ctx.sendContainerCreate(forward, deadline);
+          checks.clear();
+          await ctx.sendContainerCreate(forward);
           return ok(undefined);
         },
       );
       // Only the checks answer here: a create sent is answered by its forward.
       return locked.mapErr((rejection) =>
-        deadline.aborted
+        checks.signal.aborted && !ctx.requestSignal.aborted
           ? unavailable("the container create's volume checks did not finish in time; retry")
           : rejection,
       );
-    }),
-  );
+    } finally {
+      checks.clear();
+    }
+  });
 }
+
+/**
+ * The bound on a container create's volume-source checks after admission:
+ * its lock waits, its rows re-read and its inspects. Short of the create's
+ * 60-second deadline, which starts once the checks pass.
+ */
+const SOURCE_CHECKS_MS = 30_000;
 
 /** The task's depth-0 container, which a child's labels and row name; none before its row exists. */
 function anchorOf(scope: TaskScope): Result<TaskAnchor, ProxyRejection> {

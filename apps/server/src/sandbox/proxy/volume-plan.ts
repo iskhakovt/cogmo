@@ -210,11 +210,18 @@ async function admitVolume(
       return admission;
     });
   }
-  return admitWithinCap(rows.value, {
+  const admitted = await admitWithinCap(rows.value, {
     max: MAX_VOLUMES,
     denial: `a volume create past the task's ${MAX_VOLUMES} volumes`,
     creates: ctx.volumeCreates,
     reconcile: async (counted) => ok(counted),
+  });
+  // Named at once, as its 201 must name it: a container create of the task
+  // mounting the name waits for its lock rather than refusing it unrowed.
+  // It still counts under the cap until its row is among the rows read.
+  return admitted.map((admission) => {
+    if (name !== null) admission.named(name);
+    return admission;
   });
 }
 

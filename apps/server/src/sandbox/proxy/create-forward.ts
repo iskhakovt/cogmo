@@ -52,8 +52,7 @@ const MAX_CREATED_REPLY_BYTES = 1024 * 1024;
  * answers 201 for an object the orphan pass removed as rowless: the bound
  * sits inside that pass's 2-minute grace. A container's image is already
  * inspected, so the daemon only lays out the object, which takes well under
- * a second. A container create with volume sources starts it at admission,
- * so it bounds their lock waits and inspects as well.
+ * a second.
  */
 const CREATE_DEADLINE_MS = 60_000;
 

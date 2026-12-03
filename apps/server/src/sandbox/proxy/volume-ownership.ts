@@ -52,8 +52,8 @@ export async function ownedVolume(
 
 /**
  * Whether the task owns every volume `names` names, from one read of the
- * rows and an inspect per name; the first it does not own is the answer
- * otherwise, and `ended` is once `signal` aborts, which also cuts off an
+ * rows and an inspect per name. Otherwise the answer is the first name it
+ * does not own, or `ended` once `signal` aborts, which also cuts off an
  * inspect in flight. `held` must cover every name.
  */
 export async function ownsVolumes(
@@ -79,20 +79,23 @@ export async function ownsVolumes(
 }
 
 /**
- * `not_found` for the first of `names` the task has no `created` row of and
- * whose lock is free, with no inspect and no lock: a check before a caller
- * locks the names, so it locks none but the task's own. A rowless name
- * whose lock is held passes, since a create of the name may be about to
- * commit its row; the caller reads the rows again under the lock.
+ * `not_found` for the first of `names` the task neither has a `created`
+ * row of nor is creating, with no inspect and no lock: a check before a
+ * caller locks the names, so it locks only names of the task's rows and
+ * of its own creates in flight. `creating`, the names of the task's volume
+ * creates admitted and not yet settled, is read before the rows, so a
+ * create that commits its row and settles during the read is seen by one
+ * of the two. The caller reads the rows again under the lock.
  */
 export async function hasVolumeRows(
   lookups: Pick<VolumeOwnershipLookups, "volumeRows">,
-  args: { names: ReadonlyArray<string>; isHeld: (name: string) => boolean },
+  args: { names: ReadonlyArray<string>; creating: () => ReadonlySet<string> },
 ): Promise<Result<void, ProxyRejection>> {
+  const creating = args.creating();
   const rows = await lookups.volumeRows();
   if (rows.isErr()) return err(rows.error);
   const rowless = args.names.find(
-    (name) => !rows.value.some((row) => row.dockerId === name) && !args.isHeld(name),
+    (name) => !creating.has(name) && !rows.value.some((row) => row.dockerId === name),
   );
   return rowless === undefined ? ok(undefined) : err(noSuchVolume(rowless));
 }
