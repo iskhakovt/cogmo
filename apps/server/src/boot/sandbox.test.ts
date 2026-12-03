@@ -2,6 +2,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import * as http from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import Docker from "dockerode";
 import { match, P } from "ts-pattern";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
@@ -398,6 +399,46 @@ describe("bootstrapSandbox", () => {
       );
       expect(timeout.mock.calls).toEqual([[BOOT_PROBE_DEADLINE_MS], [BOOT_PROBE_DEADLINE_MS]]);
       expect(await instances()).toEqual([]);
+    },
+  );
+
+  // dockerode's SSH transport is such a read: it holds the request until
+  // `docker system dial-stdio` answers, whatever the signal does.
+  it.each([
+    { after: "never settles", settle: (_reject: (cause: Error) => void) => undefined },
+    {
+      after: "rejects after the deadline",
+      settle: (reject: (cause: Error) => void) => reject(new Error("socket hang up")),
+    },
+  ])(
+    "fails boot at the deadline when the task daemon's read ignores the abort and $after",
+    async ({ settle }) => {
+      let reject: (cause: Error) => void = () => {};
+      const info = vi.spyOn(Docker.prototype, "info").mockReturnValue(
+        new Promise((_resolve, rejectInfo) => {
+          reject = rejectInfo;
+        }),
+      );
+      try {
+        const deadline = new AbortController();
+        overrideEnv(localDockerEnv());
+
+        const boot = bootstrapSandbox(serveCore(), {
+          bootClockOverride: { ...systemBootClock, timeout: () => deadline.signal },
+        });
+        await vi.waitFor(() => expect(info).toHaveBeenCalledTimes(1));
+        deadline.abort(new DOMException("the deadline passed", "TimeoutError"));
+
+        await expect(boot).rejects.toThrow(
+          /the daemon task containers run on \(DOCKER_HOST\): GET \/info gave no answer/,
+        );
+        expect(await instances()).toEqual([]);
+        // The abandoned read settling later is no unhandled rejection: Vitest would fail the run.
+        settle(reject);
+        await new Promise((resolve) => setImmediate(resolve));
+      } finally {
+        info.mockRestore();
+      }
     },
   );
 

@@ -6,7 +6,7 @@
 import { randomUUID } from "node:crypto";
 import { hostname } from "node:os";
 import Docker from "dockerode";
-import { Result, ResultAsync } from "neverthrow";
+import { err, Result, ResultAsync } from "neverthrow";
 import { match } from "ts-pattern";
 import { env } from "../env.js";
 import { logger } from "../logger.js";
@@ -25,6 +25,7 @@ import { storeChildContainers } from "../sandbox/store-child-containers.js";
 import { storeContainerRows } from "../sandbox/store-container-rows.js";
 import { LOCAL_DOCKER_CAPABILITIES } from "../sandbox/supervisor.js";
 import { DEFAULT_RESOURCE_LIMITS as SKILLS_DEFAULT_RESOURCE_LIMITS } from "../skills/worker-sysbox/host.js";
+import { abortable } from "../util/abortable.js";
 import { describeError } from "../util/describe-error.js";
 import {
   BOOT_PROBE_DEADLINE_MS,
@@ -133,10 +134,13 @@ function proxyDaemon(socketPath: string): SandboxDaemon {
  * user, one that escapes a rootful daemon on host root (design/sandbox.md →
  * Runtime). Every daemon is checked: two settings reaching the same daemon
  * read the same answer. Each read ends at the boot probe deadline, so a
- * daemon that never answers fails boot instead of holding it. A daemon whose
- * mode can't be read is refused whatever `allowRootful` says: the flag
- * accepts a daemon known to run as root, not one nothing is known about.
- * Runs before the backend inserts its instance row.
+ * daemon that never answers fails boot instead of holding it. The deadline
+ * holds over a transport that ignores the read's signal, as dockerode's SSH
+ * agent does while `docker system dial-stdio` is unanswered: the read is
+ * abandoned and its outcome dropped. A daemon whose mode can't be read is
+ * refused whatever `allowRootful` says: the flag accepts a daemon known to
+ * run as root, not one nothing is known about. Runs before the backend
+ * inserts its instance row.
  */
 async function checkRootlessDaemons(
   daemons: ReadonlyArray<SandboxDaemon>,
@@ -147,9 +151,16 @@ async function checkRootlessDaemons(
   const reads = await Promise.all(
     daemons.map(async ({ name, readRootless }) => {
       const deadline = clock.timeout(BOOT_PROBE_DEADLINE_MS);
-      return (await readRootless(deadline))
+      const answer = await abortable(readRootless(deadline), deadline).catch(
+        (cause: unknown): Result<boolean, string> => {
+          // `readRootless` reports failures as values: anything else is a bug.
+          if (!deadline.aborted) throw cause;
+          return err(unanswered);
+        },
+      );
+      return answer
         .map((rootless) => ({ name, rootless }))
-        .mapErr((reason) => `${name}: ${deadline.aborted ? unanswered : reason}`);
+        .mapErr((reason) => `${name}: ${reason}`);
     }),
   );
   const read = Result.combineWithAllErrors(reads);
