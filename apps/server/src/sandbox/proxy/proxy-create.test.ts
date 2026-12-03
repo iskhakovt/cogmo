@@ -1486,17 +1486,43 @@ const isInfo = (req: FakeDaemonRequest) => req.url === "/info";
 
 describe("create policy: daemon lookups", () => {
   it.each([
-    ["the image inspect fails", failing(isInspect, 500, { message: "boom" }), ""],
-    ["the image inspect is unreadable", failing(isInspect, 200, { Config: {} }), ""],
-    ["GET /version fails", failing(isVersion, 500, { message: "boom" }), "?platform=linux"],
-    ["GET /version is unreadable", failing(isVersion, 200, { Os: "linux" }), "?platform=linux"],
+    [
+      "the image inspect fails",
+      failing(isInspect, 500, { message: "boom" }),
+      "",
+      "the image inspect for alpine answered",
+    ],
+    [
+      "the image inspect is unreadable",
+      failing(isInspect, 200, { Config: {} }),
+      "",
+      "the image inspect for alpine answered",
+    ],
+    [
+      "GET /version fails",
+      failing(isVersion, 500, { message: "boom" }),
+      "?platform=linux",
+      "GET /version answered",
+    ],
+    [
+      "GET /version is unreadable",
+      failing(isVersion, 200, { Os: "linux" }),
+      "?platform=linux",
+      "GET /version answered",
+    ],
     [
       "the bridge has no IPv4 gateway",
       failing(isBridge, 200, { IPAM: { Config: [{ Gateway: "fd00::1" }] } }),
       "",
+      "without an IPv4 gateway",
     ],
-    ["GET /networks/bridge fails", failing(isBridge, 404, { message: "no such network" }), ""],
-    ["GET /info fails", failing(isInfo, 500, { message: "boom" }), ""],
+    [
+      "GET /networks/bridge fails",
+      failing(isBridge, 404, { message: "no such network" }),
+      "",
+      "/networks/bridge answered",
+    ],
+    ["GET /info fails", failing(isInfo, 500, { message: "boom" }), "", "GET /info answered"],
     [
       "GET /info is unreadable",
       failing(isInfo, 200, { SecurityOptions: "rootless" }),
@@ -1509,7 +1535,7 @@ describe("create policy: daemon lookups", () => {
       "",
       "unreadable SecurityOptions",
     ],
-  ])("answers 503 when %s, without a create", async (_label, responder, query, cause = "") => {
+  ])("answers 503 when %s, without a create", async (_label, responder, query, cause) => {
     daemon.setResponder(responder);
 
     const r = await create(
