@@ -1122,7 +1122,7 @@ Slice 2 adds these steps to deploy.md:
 4. Stop the process.
 5. Set up the Local-Docker backend (deploy.md → Sandbox backend), or leave `SANDBOX_RUNTIME` unset. Remove `SANDBOX_BACKEND=daytona`, `DAYTONA_API_URL`, `DAYTONA_ORGANIZATION_ID` and `COGMO_DAYTONA_API_KEY`.
 6. Upgrade. A refused start names the tasks still open, such as one delegated after step 1: start the previous version with its configuration, and repeat from step 1 for them.
-7. Once the new version has started, clean up at Daytona and revoke the Daytona API key there. In an organization only this deployment uses, delete every sandbox labelled `cogmo.task` and every `cogmo-*` snapshot. In a shared one, delete the sandboxes whose `cogmo.task` is one of this deployment's task ids, and leave the snapshots and any other sandbox to the organization's owner: a snapshot records no deployment, and a register session labels its sandbox with a random id.
+7. Once the new version has started, clean up at Daytona, and revoke the Daytona API key there unless another deployment uses it. In an organization only this deployment uses, delete every sandbox labelled `cogmo.task` and every `cogmo-*` snapshot. In a shared one, delete the sandboxes whose `cogmo.task` is one of this deployment's task ids, and leave the snapshots and any other sandbox to the organization's owner: a snapshot records no deployment, and a register session labels its sandbox with a random id.
 
 A rollback runs the previous version on Local-Docker. Restoring `SANDBOX_BACKEND=daytona` is not a supported rollback: a task admitted on Local-Docker holds a host-path assignment whose work no `cogmo/run/<task-id>` branch carries, and the previous version has no probe to refuse it.
 
