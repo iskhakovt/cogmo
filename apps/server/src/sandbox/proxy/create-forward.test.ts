@@ -17,6 +17,7 @@ describe("forwardCreate", () => {
     req.url = "/containers/create";
     req.headers = { host: "docker" };
     const res = mock<http.ServerResponse>();
+    res.destroyed = false;
     const plan = {
       // Node refuses a path with a space before any connection is made.
       path: "/containers/create bad",

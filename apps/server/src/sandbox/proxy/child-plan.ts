@@ -201,6 +201,7 @@ async function planCreate(
     record: ({ dockerId }, cutOff) => ctx.recordChild({ ...child, dockerId }, cutOff),
     admission,
   };
+  const ended = unavailable("the container create ended before it was sent");
   return admission.run(async (): Promise<Result<void, ProxyRejection>> => {
     if (volumes.length === 0) {
       await ctx.sendContainerCreate(forward);
@@ -208,7 +209,6 @@ async function planCreate(
     }
     // The client's going, the task's teardown and the checks' own bound end them.
     const checks = boundedSignal(ctx.requestSignal, SOURCE_CHECKS_MS);
-    const ended = unavailable("the container create ended before it was sent");
     try {
       const locked = await underNameLocks(
         { volumeLock: ctx.volumeLock, requestSignal: checks.signal },
@@ -223,6 +223,8 @@ async function planCreate(
             ended,
           });
           if (owned.isErr()) return err(owned.error);
+          // The checks have passed: only the create's own deadline bounds the send.
+          checks.clear();
           await ctx.sendContainerCreate(forward);
           return ok(undefined);
         },

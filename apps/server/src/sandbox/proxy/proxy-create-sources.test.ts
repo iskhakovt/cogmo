@@ -223,6 +223,20 @@ describe("container create naming a network", () => {
     expect(h.received()).not.toContain("POST /containers/create");
   });
 
+  it.each([
+    ["NetworkMode", { HostConfig: { NetworkMode: "net\ud800" } }],
+    ["an EndpointsConfig key", { NetworkingConfig: { EndpointsConfig: { "net\ud800": {} } } }],
+  ])(
+    "answers 404 to a network ref in %s that is not well-formed text, before any lookup",
+    async (_l, body) => {
+      const r = await create(body);
+
+      expect(r.status, r.body).toBe(404);
+      expect(lookups()).toEqual([]);
+      expect(h.networks.forTask).not.toHaveBeenCalled();
+    },
+  );
+
   it("answers 404 to a network ref with a dot segment before any network lookup", async () => {
     const r = await create({ HostConfig: { NetworkMode: `x/../${OWN_NETWORK.name}` } });
 
@@ -527,6 +541,44 @@ describe("container create mounting a volume", () => {
     },
   );
 
+  it.each([
+    ["Source", false],
+    ["Source", 0],
+    ["VolumeOptions", false],
+    ["VolumeOptions", []],
+  ])("drops a tmpfs mount's %s given as the zero %j", async (field, zero) => {
+    const r = await create({
+      HostConfig: { Mounts: [{ Type: "tmpfs", Target: "/scratch", [field]: zero }] },
+    });
+
+    expect(r.status, r.body).toBe(201);
+    expect(forwarded().HostConfig.Mounts).toEqual([{ Type: "tmpfs", Target: "/scratch" }]);
+  });
+
+  it.each([
+    ["Consistency", false],
+    ["TmpfsOptions", 0],
+  ])("drops a volume mount's %s given as the zero %j", async (field, zero) => {
+    const r = await create({
+      HostConfig: { Mounts: [{ Type: "volume", Source: "own-vol", Target: "/d", [field]: zero }] },
+    });
+
+    expect(r.status, r.body).toBe(201);
+    expect(forwarded().HostConfig.Mounts).toEqual([
+      { Type: "volume", Source: "own-vol", Target: "/d" },
+    ]);
+  });
+
+  it.each([
+    ["a volume mount's Source", { Type: "volume", Source: false, Target: "/d" }],
+    ["a volume mount's VolumeOptions", { Type: "volume", Source: "own-vol", VolumeOptions: [] }],
+    ["a tmpfs mount's TmpfsOptions", { Type: "tmpfs", Target: "/d", TmpfsOptions: "big" }],
+  ])("answers 400 to %s of the wrong type, before any lookup", async (_l, mount) => {
+    const r = await create({ HostConfig: { Mounts: [mount] } });
+
+    h.expectRejected(r, 400, []);
+  });
+
   it("denies a volume mount with no Source, which the daemon would create", async () => {
     const r = await create({ HostConfig: { Mounts: [{ Type: "volume", Target: "/anon" }] } });
 
@@ -571,9 +623,11 @@ describe("container create mounting a volume", () => {
     expect(await isFree("own-vol")).toBe(true);
   });
 
-  it("ends its admission with a source refused, so teardown has no create to wait for", async () => {
-    const r = await create({ HostConfig: { Binds: ["sibling-vol:/data"] } });
+  it("ends its admission with a source refused under its lock, so teardown has no create to wait for", async () => {
+    const withNames = vi.spyOn(h.volumeLock, "withNames");
+    const r = await create({ HostConfig: { Binds: ["reused-vol:/data"] } });
     expect(r.status, r.body).toBe(404);
+    expect(withNames).toHaveBeenCalledTimes(1);
 
     const started = Date.now();
     await h.proxy.unregisterTask(TASK_ID);
@@ -616,6 +670,19 @@ describe("container create under its sources' name locks", () => {
 
     expect((await sent).status).toBe(201);
     expect(await isFree("own-vol")).toBe(true);
+  });
+
+  it("clears its checks' bound once they pass, leaving only the create's deadline armed while the daemon answers", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const release = holdCreates();
+    const sent = create({ HostConfig: { Binds: ["own-vol:/data"] } });
+    await until(() => h.received().includes("POST /containers/create"));
+
+    expect(vi.getTimerCount()).toBe(1);
+
+    release();
+    expect((await sent).status).toBe(201);
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it("answers unavailable after waiting 5 seconds for a held source, sending no create", async () => {
@@ -792,6 +859,31 @@ describe("container create under its sources' name locks", () => {
 
     expect((await sent).status).toBe(502);
     expect(await isFree("own-vol")).toBe(true);
+  });
+
+  it("sends nothing for a create mounting no volume once its client hangs up during the image inspect", async () => {
+    const inspected = Promise.withResolvers<void>();
+    h.daemon.setResponder((req, res, raw) => {
+      if (req.url !== "/images/alpine:3/json") return daemonApi(req, res, raw);
+      void inspected.promise.then(() => daemonApi(req, res, raw));
+    });
+    const body = JSON.stringify({ Image: "alpine:3" });
+    const client = net.createConnection({ path: h.socket });
+    client.on("error", () => {});
+    client.write(
+      `POST /containers/create HTTP/1.1\r\nHost: docker\r\nContent-Type: application/json\r\nContent-Length: ${body.length}\r\n\r\n${body}`,
+    );
+    await vi.waitFor(() => expect(h.received()).toEqual([IMAGE_INSPECT]));
+
+    client.destroy();
+    await new Promise((resolve) => client.once("close", resolve));
+    inspected.resolve();
+    // Teardown waits for every admitted create, so any send has been made by then.
+    await vi.waitFor(() => expect(h.rows.forTask).toHaveBeenCalledTimes(2));
+    await h.proxy.unregisterTask(TASK_ID);
+
+    expect(h.received()).toEqual([IMAGE_INSPECT]);
+    expect(h.children.record).not.toHaveBeenCalled();
   });
 
   it("leaves the source's queue once its client hangs up, sending nothing", async () => {

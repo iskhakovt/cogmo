@@ -16,7 +16,7 @@
 import { err, ok, type Result, ResultAsync } from "neverthrow";
 import * as R from "remeda";
 import type { ResourceLimits } from "../types.js";
-import { type CreateBody, CreateBodySchema, type CreateMount } from "./body-schemas.js";
+import { type CheckedMount, type CreateBody, CreateBodySchema } from "./body-schemas.js";
 import {
   bindPublishedPorts,
   checkCreateFields,
@@ -204,7 +204,7 @@ function rebuild(
     scope: TaskScope;
     anchor: TaskAnchor;
     networks: RewrittenNetworks;
-    mounts: ReadonlyArray<CreateMount> | null | undefined;
+    mounts: ReadonlyArray<CheckedMount> | null | undefined;
   },
 ): Record<string, unknown> {
   const { image, resources, address, scope, anchor, networks, mounts } = parts;

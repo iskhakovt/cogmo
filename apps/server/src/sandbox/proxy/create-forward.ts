@@ -6,8 +6,9 @@
  * records its row, and only then answers the client, so every later request
  * on the object finds the row it is owned by.
  *
- * The create is bound to neither the client's connection nor the task's
- * sockets. A client that hangs up still gets its object a row. The create
+ * A create is not sent once its client is gone. Once sent, it is bound to
+ * neither the client's connection nor the task's sockets: a client that
+ * hangs up then still gets its object a row. The create
  * is cut off by its 60-second deadline, and by `upstream.signal`, which
  * teardown fires once it has waited for creates in flight: either aborts an
  * unanswered daemon request, or an unwritten row. A container or network
@@ -122,7 +123,9 @@ type CreateAnswer =
 /**
  * Send the create, cut off once `deadline` (`underCreateDeadline`) aborts;
  * resolves once the object's row is recorded, or the create has failed,
- * and the client answered.
+ * and the client answered. A create whose client is gone before it is
+ * sent is not sent; one whose client goes after goes on and records its
+ * row.
  */
 export function forwardCreate<C extends CreatedObject>(
   req: http.IncomingMessage,
@@ -132,6 +135,10 @@ export function forwardCreate<C extends CreatedObject>(
   deadline: AbortSignal,
 ): Promise<void> {
   const { promise, resolve } = Promise.withResolvers<void>();
+  if (res.destroyed || req.socket.destroyed) {
+    resolve();
+    return promise;
+  }
   let answered = false;
   const answer = (outcome: CreateAnswer) => {
     if (answered) return;

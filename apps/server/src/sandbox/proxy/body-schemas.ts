@@ -12,6 +12,7 @@
  */
 
 import { z } from "zod";
+import { isZero } from "./key-rules.js";
 
 function optional<T extends z.ZodType>(schema: T) {
   return schema.nullable().optional();
@@ -65,21 +66,57 @@ const TmpfsOptions = z.strictObject({
 
 const VolumeOptions = z.strictObject({ NoCopy: Bool, Subpath: Str });
 
+/** Zero in any form the zero rule reads as unset (`isZero`). */
+const ZeroValue = z.unknown().refine((value) => isZero("", value), "not a zero value");
+
+/**
+ * A field only some mount types carry: its own shape, or zero in any form,
+ * since a mount of another type may send it as zero, which
+ * `create-sources.ts` drops. A mount of the field's own type is held to
+ * the shape there (`MOUNT_SCHEMAS`).
+ */
+function mountTypeField<T extends z.ZodType>(schema: T) {
+  return z.union([schema, ZeroValue]).optional();
+}
+
 /**
  * The fields of a tmpfs mount and of a volume mount; which of them a mount
  * of each type may set is decided in `create-sources.ts`.
  */
 const Mount = z.strictObject({
   Type: z.string(),
-  Source: Str,
+  Source: mountTypeField(z.string()),
   Target: Str,
   ReadOnly: Bool,
-  Consistency: Str,
-  TmpfsOptions: optional(TmpfsOptions),
-  VolumeOptions: optional(VolumeOptions),
+  Consistency: mountTypeField(z.string()),
+  TmpfsOptions: mountTypeField(TmpfsOptions),
+  VolumeOptions: mountTypeField(VolumeOptions),
 });
 
 export type CreateMount = z.output<typeof Mount>;
+
+/** The fields a mount of each type may set, with their shapes. */
+export const MOUNT_SCHEMAS = {
+  tmpfs: z.strictObject({
+    Type: z.literal("tmpfs"),
+    Target: Str,
+    ReadOnly: Bool,
+    Consistency: Str,
+    TmpfsOptions: optional(TmpfsOptions),
+  }),
+  volume: z.strictObject({
+    Type: z.literal("volume"),
+    Source: Str,
+    Target: Str,
+    ReadOnly: Bool,
+    VolumeOptions: optional(VolumeOptions),
+  }),
+};
+
+/** A mount with only its type's fields, each of its shape. */
+export type CheckedMount =
+  | z.output<(typeof MOUNT_SCHEMAS)["tmpfs"]>
+  | z.output<(typeof MOUNT_SCHEMAS)["volume"]>;
 
 /** Every field a mount may carry, of any type. */
 export const MOUNT_FIELD_NAMES: ReadonlyArray<keyof CreateMount> = Mount.keyof().options;

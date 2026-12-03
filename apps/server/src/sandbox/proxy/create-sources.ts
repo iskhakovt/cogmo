@@ -16,8 +16,15 @@
 import { err, ok, Result } from "neverthrow";
 import * as R from "remeda";
 import { match } from "ts-pattern";
-import { type CreateBody, type CreateMount, MOUNT_FIELD_NAMES } from "./body-schemas.js";
-import { isZero } from "./key-rules.js";
+import type { z } from "zod";
+import {
+  type CheckedMount,
+  type CreateBody,
+  type CreateMount,
+  MOUNT_FIELD_NAMES,
+  MOUNT_SCHEMAS,
+} from "./body-schemas.js";
+import { describeIssues, isZero } from "./key-rules.js";
 import { networkIdOf, type TaskNetwork } from "./network-ownership.js";
 import { denied, malformed, notFound, type ProxyRejection } from "./rejection.js";
 
@@ -42,19 +49,13 @@ const VOLUME_NAME = /^[A-Za-z0-9][A-Za-z0-9_.-]+$/;
 
 const BIND_MODES: ReadonlySet<string> = new Set(["rw", "ro", "nocopy"]);
 
-/** The fields a mount of each type may set. */
-const MOUNT_FIELDS = {
-  tmpfs: ["Type", "Target", "ReadOnly", "Consistency", "TmpfsOptions"],
-  volume: ["Type", "Source", "Target", "ReadOnly", "VolumeOptions"],
-} as const satisfies Record<string, ReadonlyArray<keyof CreateMount>>;
-
 export interface CreateSources {
   /** The network refs the task must own, each once, as sent. */
   networks: ReadonlyArray<string>;
   /** The distinct volume names the create mounts. */
   volumes: ReadonlyArray<string>;
   /** `HostConfig.Mounts`, each entry with only its type's fields. */
-  mounts: ReadonlyArray<CreateMount> | null | undefined;
+  mounts: ReadonlyArray<CheckedMount> | null | undefined;
 }
 
 export function createSources(body: CreateBody): Result<CreateSources, ProxyRejection> {
@@ -141,11 +142,13 @@ function networkMode(mode: string | null | undefined): Result<string | null, Pro
 
 /**
  * A network ref, or `null` for a built-in network. A ref with an empty,
- * `.` or `..` segment would move the lookup to another path, and is
- * `not_found` before any lookup.
+ * `.` or `..` segment would move the lookup to another path, and one that
+ * is not well-formed text cannot go into it; both are `not_found` before
+ * any lookup.
  */
 function networkRef(ref: string): Result<string | null, ProxyRejection> {
   if (BUILTIN_NETWORKS.has(ref)) return ok(null);
+  if (!ref.isWellFormed()) return err(notFound(`network ${ref} not found`));
   const unclean = ref.split("/").some((s) => s === "" || s === "." || s === "..");
   return unclean ? err(notFound(`network ${ref} not found`)) : ok(ref);
 }
@@ -163,28 +166,54 @@ function bindSource(bind: string): Result<string, ProxyRejection> {
   return mode === undefined ? ok(source) : refused(`mode ${JSON.stringify(mode)}`);
 }
 
-/** A mount with only its type's fields, and the volume it mounts. */
+/**
+ * A mount with only its type's fields, each held to its shape, and the
+ * volume it mounts. Another type's field is dropped when zero, in any form,
+ * and denied otherwise.
+ */
 function checkMount(
   mount: CreateMount,
   index: number,
-): Result<{ mount: CreateMount; source: string | null }, ProxyRejection> {
+): Result<{ mount: CheckedMount; source: string | null }, ProxyRejection> {
   const path = `HostConfig.Mounts[${index}]`;
+  const ownFields = (
+    type: keyof typeof MOUNT_SCHEMAS,
+  ): Result<Partial<CreateMount>, ProxyRejection> => {
+    const allowed: ReadonlySet<string> = new Set(MOUNT_SCHEMAS[type].keyof().options);
+    const refused = MOUNT_FIELD_NAMES.find(
+      (field) => !allowed.has(field) && mount[field] !== undefined && !isZero(field, mount[field]),
+    );
+    if (refused !== undefined) return err(denied(`${path}.${refused} on a ${type} mount`));
+    return ok(R.pickBy(mount, (_value, field) => allowed.has(field)));
+  };
   return match(mount.Type)
-    .with("tmpfs", "volume", (type) => {
-      const allowed: ReadonlySet<string> = new Set(MOUNT_FIELDS[type]);
-      const refused = MOUNT_FIELD_NAMES.find(
-        (field) =>
-          !allowed.has(field) && mount[field] !== undefined && !isZero(field, mount[field]),
-      );
-      if (refused !== undefined) return err(denied(`${path}.${refused} on a ${type} mount`));
-      const kept: CreateMount = R.pick(mount, MOUNT_FIELDS[type]);
-      return type === "tmpfs"
-        ? ok({ mount: kept, source: null })
-        : checkSubpath(mount.VolumeOptions?.Subpath, path)
-            .andThen(() => volumeSource(mount.Source, path))
-            .map((source) => ({ mount: kept, source }));
-    })
+    .with("tmpfs", (type) =>
+      ownFields(type)
+        .andThen((own) => shaped(MOUNT_SCHEMAS.tmpfs, own, path))
+        .map((kept) => ({ mount: kept, source: null })),
+    )
+    .with("volume", (type) =>
+      ownFields(type)
+        .andThen((own) => shaped(MOUNT_SCHEMAS.volume, own, path))
+        .andThen((kept) =>
+          checkSubpath(kept.VolumeOptions?.Subpath, path)
+            .andThen(() => volumeSource(kept.Source, path))
+            .map((source) => ({ mount: kept, source })),
+        ),
+    )
     .otherwise((type) => err(denied(`HostConfig.Mounts Type ${JSON.stringify(type)}`)));
+}
+
+/** `fields` held to a mount type's shape; `malformed` naming the field otherwise. */
+function shaped<S extends z.ZodType>(
+  schema: S,
+  fields: unknown,
+  path: string,
+): Result<z.output<S>, ProxyRejection> {
+  const parsed = schema.safeParse(fields);
+  return parsed.success
+    ? ok(parsed.data)
+    : err(malformed(`${path}: ${describeIssues(parsed.error)}`));
 }
 
 /** A volume mount's `Source`, which must name a volume: with none, the daemon would create one. */
