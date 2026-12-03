@@ -1,0 +1,133 @@
+name: Container E2E
+
+# The suites that run task containers on Docker: the sandbox supervisor, the
+# skills container tier and its dependency stack, and the Claude CLI in the
+# devbase image. They run under runc on a rootless daemon, as the sandbox does
+# (design/sandbox.md → Runtime), against the skills and devbase images this
+# commit builds. Path-filtered to changes that could affect them.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "apps/server/src/sandbox/**"
+      - "apps/server/src/agent/coding/**"
+      - "apps/server/src/skills/**"
+      - "images/skills/**"
+      - "images/devbase/**"
+      - "docker-bake.hcl"
+      - ".github/workflows/container-e2e.yml"
+      - ".github/scripts/setup-rootless-docker.sh"
+      - "package.json"
+      - "pnpm-lock.yaml"
+  pull_request:
+    paths:
+      - "apps/server/src/sandbox/**"
+      - "apps/server/src/agent/coding/**"
+      - "apps/server/src/skills/**"
+      - "images/skills/**"
+      - "images/devbase/**"
+      - "docker-bake.hcl"
+      - ".github/workflows/container-e2e.yml"
+      - ".github/scripts/setup-rootless-docker.sh"
+      - "package.json"
+      - "pnpm-lock.yaml"
+  workflow_dispatch:
+
+concurrency:
+  group: container-e2e-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+permissions: {}
+
+jobs:
+  container-e2e:
+    name: Container suites
+    # Pinned: setup-rootless-docker.sh relies on 24.04's apparmor package
+    # profiling the packaged rootlesskit.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      checks: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Start a rootless Docker daemon
+        id: rootless
+        run: ./.github/scripts/setup-rootless-docker.sh
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 26
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+
+      - name: Log into Docker Hub
+        if: env.DOCKERHUB_USERNAME != ''
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      # Bake `cogmo-skills` and `cogmo-devbase` on the runner's rootful daemon,
+      # so the suites run against the images this commit would publish, not
+      # `python:3.14-slim` from Docker Hub or whatever Claude Code CLI is on
+      # PATH. `cache-from` shares the GHA cache `publish.yml` fills on release.
+      # `VERSION=test` tags them as the suites' image constants expect.
+      - name: Build cogmo-skills + cogmo-devbase
+        uses: docker/bake-action@59cb1203cd42bcefd40a1b6d73b589e48c86040e # v7.5.0
+        env:
+          VERSION: test
+        with:
+          source: .
+          files: ./docker-bake.hcl
+          targets: skills,devbase
+          load: true
+
+      - name: Move the images to the rootless daemon
+        env:
+          ROOTLESS_DOCKER_HOST: ${{ steps.rootless.outputs.docker-host }}
+        run: |
+          set -euo pipefail
+          images=(ghcr.io/iskhakovt/cogmo-skills:test ghcr.io/iskhakovt/cogmo-devbase:test)
+          docker save "${images[@]}" | DOCKER_HOST="$ROOTLESS_DOCKER_HOST" docker load
+          docker image rm "${images[@]}"
+
+      - name: Run the container suites
+        env:
+          DOCKER_HOST: ${{ steps.rootless.outputs.docker-host }}
+          COGMO_TEST_HOST_ADDRESS: ${{ steps.rootless.outputs.host-address }}
+          SANDBOX_RUNTIME: runc
+          TESTCONTAINERS_RYUK_DISABLED: "true"
+        run: |
+          pnpm test:integration \
+            src/sandbox/supervisor.container.integration.test.ts \
+            src/skills/runner.container.integration.test.ts \
+            src/skills/deps.container.integration.test.ts \
+            src/skills/worker-container/check-session.integration.test.ts \
+            src/skills/worker-container/test-session.integration.test.ts \
+            src/agent/coding/claude-cli.integration.test.ts
+
+      # Every suite here skips when its environment is missing: a skip means
+      # the job tested less than it exists to.
+      - name: Fail on a skipped test
+        run: |
+          if grep -q '<skipped' apps/server/test-results/junit.xml; then
+            echo "::error::a container suite skipped a test; see the test results"
+            exit 1
+          fi
+
+      - uses: dorny/test-reporter@d1b5dff021aa968b288b02285a8bf47471c5928a # v3.2.0
+        if: always()
+        with:
+          name: Container E2E Test Results
+          path: apps/server/test-results/junit.xml
+          reporter: java-junit
