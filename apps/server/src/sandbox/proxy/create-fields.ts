@@ -211,15 +211,18 @@ interface ChildPrivileges {
  * capabilities the daemon would give the child with `CHILD_CAPS` as its
  * default set, written as a drop of `ALL` and that list. As moby's
  * `TweakCapabilities` computes it, a drop of `ALL` keeps only the adds, and
- * otherwise the drops come off the default set before the adds go on.
+ * otherwise the drops come off the default set before the adds go on. The
+ * child's own drops follow `ALL`, canonical, so the daemon still refuses one
+ * its environment lacks; with `ALL` among the drops they change nothing else.
  */
 export function childPrivileges(host: CreateHostConfig): ChildPrivileges {
-  const drops = new Set((host.CapDrop ?? []).map(capName));
-  const kept = drops.has("ALL") ? [] : CHILD_CAPS.filter((cap) => !drops.has(cap));
+  const drops = (host.CapDrop ?? []).map(capName).filter(R.isNonNullish);
+  const dropped = new Set(drops);
+  const kept = dropped.has("ALL") ? [] : CHILD_CAPS.filter((cap) => !dropped.has(cap));
   const adds = (host.CapAdd ?? []).map(capName).filter(R.isNonNullish);
   return {
     SecurityOpt: ["no-new-privileges"],
-    CapDrop: ["ALL"],
+    CapDrop: [...new Set(["ALL", ...drops])],
     CapAdd: [...new Set([...kept, ...adds])],
   };
 }

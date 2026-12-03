@@ -553,36 +553,46 @@ describe("create policy: capabilities", () => {
     expect(forwarded().Labels["cogmo.depth"]).toBe("2");
   });
 
+  // The child's own drops follow `ALL`, canonical, so the daemon still
+  // validates them; with `ALL` among the drops it grants exactly the adds.
   it.each([
-    ["no CapAdd or CapDrop", {}, CHILD_CAPS],
-    ["null lists", { CapAdd: null, CapDrop: null }, CHILD_CAPS],
+    ["no CapAdd or CapDrop", {}, ["ALL"], CHILD_CAPS],
+    ["null lists", { CapAdd: null, CapDrop: null }, ["ALL"], CHILD_CAPS],
     [
       "drops, in any case and with CAP_",
       { CapDrop: ["NET_BIND_SERVICE", "cap_kill", "SYS_ADMIN"] },
+      ["ALL", "NET_BIND_SERVICE", "KILL", "SYS_ADMIN"],
       ["CHOWN", "DAC_OVERRIDE", "FOWNER", "FSETID", "SETGID", "SETUID", "SYS_CHROOT"],
     ],
     [
       "CapDrop ALL with adds",
       { CapDrop: ["ALL"], CapAdd: ["NET_BIND_SERVICE"] },
+      ["ALL"],
       ["NET_BIND_SERVICE"],
     ],
-    ["CapDrop all alone", { CapDrop: ["all"] }, []],
+    ["CapDrop all alone", { CapDrop: ["all"] }, ["ALL"], []],
+    ["ALL after a drop, twice", { CapDrop: ["kill", "ALL", "KILL", "all"] }, ["ALL", "KILL"], []],
     [
       "a drop added back",
       { CapDrop: ["CHOWN"], CapAdd: ["CHOWN"] },
+      ["ALL", "CHOWN"],
       CHILD_CAPS.slice(1).concat("CHOWN"),
     ],
-    ["IPC_LOCK added", { CapAdd: ["IPC_LOCK", "CHOWN"] }, [...CHILD_CAPS, "IPC_LOCK"]],
-  ])("rebuilds %s as CapDrop ALL and the effective CapAdd", async (_label, caps, effective) => {
-    const r = await create({ Image: "alpine", HostConfig: caps }, "");
+    ["IPC_LOCK added", { CapAdd: ["IPC_LOCK", "CHOWN"] }, ["ALL"], [...CHILD_CAPS, "IPC_LOCK"]],
+  ])(
+    "rebuilds %s as CapDrop ALL, the drops, and the effective CapAdd",
+    async (_label, caps, drops, effective) => {
+      const r = await create({ Image: "alpine", HostConfig: caps }, "");
 
-    expect(r.status, r.body).toBe(201);
-    expect(forwarded().HostConfig).toMatchObject({ CapDrop: ["ALL"], CapAdd: effective });
-  });
+      expect(r.status, r.body).toBe(201);
+      expect(forwarded().HostConfig).toMatchObject({ CapDrop: drops, CapAdd: effective });
+    },
+  );
 
-  // The daemon answers each of these 400 (`unknown capability`); a name outside
-  // ASCII is also refused, where the daemon's case mapping and JavaScript's differ.
-  it.each(["", " CHOWN", "CAP_ALL", "BOGUS", "ſetuid"])("denies CapDrop %j", async (cap) => {
+  // The daemon answers the first four 400 (`unknown capability`). It reads
+  // `ſetuid` as `SETUID`, since Go upper-cases `ſ` to `S`, but Cogmo's rule is
+  // ASCII-only, as JavaScript's case mapping differs from Go's outside it.
+  it.each(["", " CHOWN", "CAP_ALL", "BOGUS", "\u017Fetuid"])("denies CapDrop %j", async (cap) => {
     const r = await create({ Image: "alpine", HostConfig: { CapDrop: ["KILL", cap] } }, "");
 
     await expectRejected(r, 403);
@@ -590,14 +600,14 @@ describe("create policy: capabilities", () => {
   });
 
   it.each([
-    ["all", []],
-    ["chown", CHILD_CAPS.slice(1)],
-    ["CAP_CHOWN", CHILD_CAPS.slice(1)],
-  ])("accepts CapDrop %j", async (cap, effective) => {
+    ["all", ["ALL"], []],
+    ["chown", ["ALL", "CHOWN"], CHILD_CAPS.slice(1)],
+    ["CAP_CHOWN", ["ALL", "CHOWN"], CHILD_CAPS.slice(1)],
+  ])("accepts CapDrop %j", async (cap, drops, effective) => {
     const r = await create({ Image: "alpine", HostConfig: { CapDrop: [cap] } }, "");
 
     expect(r.status, r.body).toBe(201);
-    expect(forwarded().HostConfig).toMatchObject({ CapDrop: ["ALL"], CapAdd: effective });
+    expect(forwarded().HostConfig).toMatchObject({ CapDrop: drops, CapAdd: effective });
   });
 });
 
