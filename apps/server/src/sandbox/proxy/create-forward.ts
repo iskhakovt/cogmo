@@ -11,8 +11,8 @@
  * is cut off by its 60-second deadline, and by `upstream.signal`, which
  * teardown fires once it has waited for creates in flight: either aborts an
  * unanswered daemon request, or an unwritten row. A container or network
- * whose row was cut off is removed; a volume is kept
- * (`volume-writes.ts`).
+ * whose row was cut off is removed, as is an unnamed create's volume; a
+ * named create's volume is kept (`volume-writes.ts`).
  */
 
 import * as http from "node:http";
@@ -45,13 +45,14 @@ const MAX_CREATED_REPLY_BYTES = 1024 * 1024;
 /**
  * How long a create may take, the daemon's answer and the object's row
  * insert included, before it is answered 502: an unanswered daemon request
- * is aborted, and a container or network whose row is not written in time
- * is removed, while a volume is kept (`volume-writes.ts`). So a
- * wedged create cannot hold its admission, a place under its cap, or a
- * teardown's wait for ever, and no create answers 201 for an object the
- * orphan pass removed as rowless: the bound sits inside that pass's
- * 2-minute grace. A container's image is already inspected, so the daemon
- * only lays out the object, which takes well under a second.
+ * is aborted, and a container, network or unnamed create's volume whose row
+ * is not written in time is removed, while a named create's volume is kept
+ * (`volume-writes.ts`). So a wedged create cannot hold a teardown's wait,
+ * or a container or network create its admission, for ever, and no create
+ * answers 201 for an object the orphan pass removed as rowless: the bound
+ * sits inside that pass's 2-minute grace. A container's image is already
+ * inspected, so the daemon only lays out the object, which takes well under
+ * a second.
  */
 const CREATE_DEADLINE_MS = 60_000;
 
@@ -72,8 +73,8 @@ export interface CreateForward<C extends CreatedObject> {
    */
   created(reply: Buffer): Result<C, string>;
   /**
-   * Record the object a 201 named unless `cutOff` aborts first. A rejection
-   * once the record failed or was cut off.
+   * Record the object a 201 named, answered at the latest when `cutOff`
+   * aborts: a rejection once the record failed or was cut off.
    */
   record(created: C, cutOff: AbortSignal): Promise<Result<void, ProxyRejection>>;
   /** The create's admission, held from its checks to its answer. */
@@ -158,9 +159,9 @@ export function forwardCreate<C extends CreatedObject>(
 
 /**
  * The daemon's answer, once a 201's object has its row. A 201 that cannot
- * be read, or that the proxy does not accept, is `daemon_failed`: the daemon may hold an
- * object nothing can name, which the orphan pass removes once its grace
- * window has passed.
+ * be read, or that the proxy does not accept, is `daemon_failed`: the
+ * daemon may hold an object nothing can name, which the orphan pass removes
+ * once its grace window has passed.
  */
 async function readCreateReply<C extends CreatedObject>(
   req: http.IncomingMessage,

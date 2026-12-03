@@ -124,7 +124,7 @@ beforeAll(async () => {
     containerRows: storeContainerRows({ store: agentStore, runInTx: tx }),
     childContainers: storeChildContainers({ store: agentStore, runInTx: tx, docker }),
     taskNetworks: storeTaskNetworks({ store: agentStore, runInTx: tx, docker }),
-    taskVolumes: storeTaskVolumes({ store: agentStore, runInTx: tx }),
+    taskVolumes: storeTaskVolumes({ store: agentStore, runInTx: tx, docker }),
     volumeNameLock: new InMemoryVolumeNameLock(),
     skillsDepsVolume: "cogmo-skills-deps-cache",
   });

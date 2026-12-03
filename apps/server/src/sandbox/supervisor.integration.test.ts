@@ -495,7 +495,7 @@ describe("LocalDockerSandboxClient with the socket proxy (real Docker, runc runt
       containerRows: storeContainerRows({ store, runInTx: tx }),
       childContainers: storeChildContainers({ store, runInTx: tx, docker }),
       taskNetworks: storeTaskNetworks({ store, runInTx: tx, docker }),
-      taskVolumes: storeTaskVolumes({ store, runInTx: tx }),
+      taskVolumes: storeTaskVolumes({ store, runInTx: tx, docker }),
       volumeNameLock: new InMemoryVolumeNameLock(),
       skillsDepsVolume: "cogmo-skills-deps-cache",
     });

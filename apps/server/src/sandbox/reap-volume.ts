@@ -216,6 +216,10 @@ function labelsMatch(row: VolumeRow, volume: VolumeInspect): boolean {
 
 type Inspected = { kind: "present"; volume: VolumeInspect } | { kind: "gone" };
 
+/**
+ * The volume of exactly `name`. An inspect answered with a volume of another
+ * name finds none under it, so it is `gone`, and nothing is removed by name.
+ */
 async function inspectVolume(
   docker: DockerFacade,
   name: string,
@@ -224,7 +228,11 @@ async function inspectVolume(
     docker.getVolume(name).inspect({ abortSignal }),
   );
   return inspected.match(
-    (volume): Result<Inspected, ReapObjectError> => ok({ kind: "present", volume }),
+    (volume): Result<Inspected, ReapObjectError> => {
+      if (volume.Name === name) return ok({ kind: "present", volume });
+      log.warn({ name, inspected: volume.Name }, "a volume inspect named another volume");
+      return ok({ kind: "gone" });
+    },
     ({ statusCode, error }) =>
       statusCode === 404
         ? ok({ kind: "gone" })
@@ -232,7 +240,8 @@ async function inspectVolume(
   );
 }
 
-async function removeVolume(
+/** Remove a volume by its exact name: a 404 counts as removed, and a 409 is `in_use`. */
+export async function removeVolume(
   docker: DockerFacade,
   name: string,
 ): Promise<Result<RemoveOutcome, ReapObjectError>> {

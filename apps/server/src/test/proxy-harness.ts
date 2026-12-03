@@ -6,7 +6,8 @@
  * own, and the volumes in `DAEMON_VOLUMES`; the fake `ContainerRows` returns
  * the rows each task's store read would, the fake `ChildContainers` records
  * every child write as done, and the fake `TaskVolumes` returns the task's
- * volume rows and records every volume write as done. The volume name lock
+ * volume rows, records every volume write as done, and removes any volume
+ * it is asked to. The volume name lock
  * is a real one, which a test can hold.
  *
  * `useProxyHarness()` registers the `beforeEach` and `afterEach` that start
@@ -193,6 +194,8 @@ export const OWN_VOLUME_ROW = volumeRow("0e001", OWN_VOLUME.name);
 export const REUSED_VOLUME_ROW = volumeRow("0e002", REUSED_VOLUME.name);
 /** A row whose volume the daemon no longer has. */
 export const GONE_VOLUME_ROW = volumeRow("0e003", "gone-vol");
+/** The id of the row the fake `TaskVolumes` answers a record with. */
+export const RECORDED_VOLUME_ROW_ID = volumeRow("0e004", "recorded").id;
 
 /** The task's `created` volume rows of this instance, as its store read returns them. */
 export const TASK_VOLUME_ROWS: ReadonlyArray<TaskVolumeRow> = [
@@ -333,7 +336,15 @@ export function useProxyHarness(): ProxyHarness {
     volumes.forTask.mockImplementation((taskId, instanceId) =>
       okAsync(taskId === TASK_ID && instanceId === SCOPE.instanceId ? TASK_VOLUME_ROWS : []),
     );
-    volumes.record.mockReturnValue(okAsync(undefined));
+    volumes.record.mockImplementation((volume) =>
+      okAsync({
+        id: RECORDED_VOLUME_ROW_ID,
+        dockerId: volume.dockerId,
+        rootTaskId: volume.rootTaskId,
+        instanceId: volume.instanceId,
+      }),
+    );
+    volumes.removeUnkept.mockResolvedValue({ kind: "removed" });
     volumes.reaped.mockReturnValue(okAsync(undefined));
     const volumeLock = new InMemoryVolumeNameLock();
     const proxy = await CogmoSocketProxy.create({

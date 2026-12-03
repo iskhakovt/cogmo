@@ -175,6 +175,7 @@ describe("volume inspect", () => {
 });
 
 const CREATE_OWN = JSON.stringify({ Name: "own-vol" });
+const CREATE_V = JSON.stringify({ Name: "v" });
 
 describe("volume name lock and the request's end", () => {
   it("answers 404 to an inspect the daemon answers for a volume of another name, writing nothing", async () => {
@@ -228,6 +229,50 @@ describe("volume name lock and the request's end", () => {
     await held.held;
     expect(h.received()).toEqual([]);
     expect(h.volumes.forTask).not.toHaveBeenCalled();
+  });
+});
+
+describe("a volume request whose client hangs up under the name lock", () => {
+  it("sends nothing for a request queued behind another's, once its client hangs up", async () => {
+    const answer = Promise.withResolvers<void>();
+    h.daemon.setResponder((req, res, raw) => {
+      if (req.method !== "DELETE") return volumes(req, res, raw);
+      void answer.promise.then(() => volumes(req, res, raw));
+    });
+    const first = h.send("DELETE", "/volumes/own-vol");
+    await vi.waitFor(() => expect(h.received()).toContain("DELETE /volumes/own-vol"));
+    const queued = net.createConnection({ path: h.socket });
+    queued.on("error", () => {});
+    queued.write("DELETE /volumes/own-vol HTTP/1.1\r\nHost: docker\r\n\r\n");
+    await new Promise((resolve) => setTimeout(resolve, 50));
+
+    queued.destroy();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    answer.resolve();
+    expect((await first).status).toBe(204);
+    await vi.waitFor(async () => expect(await isFree("own-vol")).toBe(true));
+
+    expect(h.received()).toEqual(["GET /volumes/own-vol", "DELETE /volumes/own-vol"]);
+  });
+
+  it("sends nothing for a named create whose client hangs up after it holds the name", async () => {
+    const rowsRead = Promise.withResolvers<void>();
+    h.volumes.forTask.mockReturnValue(
+      ResultAsync.fromSafePromise(rowsRead.promise.then(() => [OWN_VOLUME_ROW])),
+    );
+    const client = net.createConnection({ path: h.socket });
+    client.on("error", () => {});
+    client.write(
+      `POST /volumes/create HTTP/1.1\r\nHost: docker\r\nContent-Type: application/json\r\nContent-Length: ${CREATE_V.length}\r\n\r\n${CREATE_V}`,
+    );
+    await vi.waitFor(() => expect(h.volumes.forTask).toHaveBeenCalled());
+
+    client.destroy();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    rowsRead.resolve();
+
+    await vi.waitFor(async () => expect(await isFree("v")).toBe(true));
+    expect(h.received().filter((line) => line.startsWith("POST"))).toEqual([]);
   });
 });
 

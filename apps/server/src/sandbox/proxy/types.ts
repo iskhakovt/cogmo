@@ -264,6 +264,9 @@ export interface VolumeRecord {
   instanceId: string;
 }
 
+/** What `TaskVolumes.removeUnkept` did: removed the volume, or left it, the refusal logged. */
+export type VolumeRemoval = { kind: "removed" } | { kind: "kept" };
+
 /** Why a task volume's row moves to `reaped` through the proxy. */
 export type VolumeRemovalCause = "removed_by_task" | "gone";
 
@@ -292,12 +295,19 @@ export interface TaskVolumes {
   /**
    * Record the volume a 201 named, whose labels are `answered`: inserted,
    * the task's own live row found, or another task's or instance's row of
-   * the name superseded. A throw is a bug.
+   * the name superseded. Resolves to the name's row. A throw is a bug.
    */
   record(
     volume: VolumeRecord,
     answered: Readonly<Record<string, string>>,
-  ): ResultAsync<void, VolumeRecordFailed>;
+  ): ResultAsync<TaskVolumeRow, VolumeRecordFailed>;
+  /**
+   * Remove an unnamed create's volume, which no row of the task keeps, by
+   * the exact name its 201 named; a 404 counts as removed. A refusal or a
+   * failed call is logged and `kept`, for the orphan pass or, once a row
+   * records it, the TTL pass or the cascade.
+   */
+  removeUnkept(name: string): Promise<VolumeRemoval>;
   /** `created → reaped`; a row another path reaped first is left as it is. */
   reaped(volume: TaskVolumeRow, cause: VolumeRemovalCause): ResultAsync<void, StoreFailed>;
 }

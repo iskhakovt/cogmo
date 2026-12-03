@@ -77,6 +77,7 @@ export type {
   TaskVolumes,
   VolumeRecord,
   VolumeRecordFailed,
+  VolumeRemoval,
 } from "./types.js";
 
 const log = logger.child({ component: "sandbox.proxy" });
@@ -441,6 +442,7 @@ export class CogmoSocketProxy {
     connection: ConnectionTask,
   ): RequestContext {
     const { task } = connection;
+    let requestSignal: AbortSignal | undefined;
     return {
       ...this.#streamContext(connection, scope),
       scope,
@@ -471,7 +473,11 @@ export class CogmoSocketProxy {
       },
       volumeLock: this.#volumeLock,
       skillsDepsVolume: this.#skillsDepsVolume,
-      requestSignal: AbortSignal.any([task.signal, clientGone(req, res)]),
+      // Built on first read, by a volume plan, so other routes add no listener.
+      get requestSignal() {
+        requestSignal ??= AbortSignal.any([task.signal, clientGone(req, res)]);
+        return requestSignal;
+      },
       send: async (plan, timeoutMs) => {
         const bounded = boundedSignal(task.signal, timeoutMs);
         try {
@@ -486,13 +492,11 @@ export class CogmoSocketProxy {
         }
       },
       sendCreate: (plan) =>
-        plan.admission.run(() =>
-          forwardCreate(
-            req,
-            res,
-            { socketPath: this.#hostDockerSocket, signal: task.volumeCreates.signal },
-            plan,
-          ),
+        forwardCreate(
+          req,
+          res,
+          { socketPath: this.#hostDockerSocket, signal: task.volumeCreates.signal },
+          plan,
         ),
       ...childWrites(this.#children, scope.taskId, connection.task.signal),
       ...networkWrites(this.#networks, scope, connection.task.signal),

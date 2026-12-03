@@ -8,15 +8,17 @@
  * task's under another instance; a failed insert is `record_failed`; and
  * none of them removes the volume, since the 201 may name one the task
  * already had. The insert is raced against the create's cut-off, its
- * deadline or its socket's teardown: one cut off is `daemon_failed`, and a
- * row it commits later stands, since its volume is kept. A failed
- * transition is logged and the daemon's own answer
- * stands, the row left `created` until an inspect or `DELETE` of its name,
- * the TTL pass or the cascade moves it.
+ * deadline or its socket's teardown: one cut off is `daemon_failed`. A
+ * named create's volume is kept, and a row its insert commits later
+ * stands. An unnamed create's is removed, since its client never learned
+ * the name, and a late row moves to `reaped` once it is. A failed
+ * transition is logged and the daemon's own answer stands, the row left
+ * `created` until an inspect or `DELETE` of its name, the TTL pass or the
+ * cascade moves it.
  */
 
 import { err, type Result } from "neverthrow";
-import { match } from "ts-pattern";
+import { match, P } from "ts-pattern";
 import { logger } from "../../logger.js";
 import { raceCutOff } from "../race-cut-off.js";
 import {
@@ -26,8 +28,14 @@ import {
   recordFailed,
   unavailable,
 } from "./rejection.js";
-import type { TaskScope, TaskVolumes, VolumeRecord, VolumeRecordFailed } from "./types.js";
-import type { VolumeContext, VolumeRecording } from "./volume-plan.js";
+import type {
+  TaskScope,
+  TaskVolumeRow,
+  TaskVolumes,
+  VolumeRecord,
+  VolumeRecordFailed,
+} from "./types.js";
+import type { VolumeContext, VolumeCutOff, VolumeRecording } from "./volume-plan.js";
 
 const log = logger.child({ component: "sandbox.proxy" });
 
@@ -43,7 +51,8 @@ export function volumeWrites(
         log.warn({ err: cause, taskId }, "proxy volume ownership read failed");
         return unavailable("the volume ownership read failed");
       }),
-    recordVolume: (volume, answered, cutOff) => recordVolume(volumes, volume, answered, cutOff),
+    recordVolume: (volume, answered, cutOff, whenCutOff) =>
+      recordVolume(volumes, volume, answered, cutOff, whenCutOff),
     volumeReaped: async (row, cause) =>
       (await volumes.reaped(row, cause)).match(
         () => undefined,
@@ -57,53 +66,106 @@ export function volumeWrites(
   };
 }
 
-const CUT_OFF = daemonFailed("Cogmo proxy: the create was cut off before its row was written");
+const CUT_OFF_BEFORE = daemonFailed(
+  "Cogmo proxy: the create was cut off before its row was written",
+);
+const CUT_OFF_DURING = daemonFailed(
+  "Cogmo proxy: the create was cut off while its row was being written",
+);
 
 /**
  * Record a created volume, answered once its insert settles or `cutOff`
- * aborts, whichever is first; `settled` follows the store call itself. A
- * throw from the store is a bug: rethrown through `answer` before the
- * cut-off, and logged after it.
+ * aborts, whichever is first. `settled` follows the store call itself and,
+ * for a create cut off, what `discard` does with its volume. A throw from
+ * the store is a bug: rethrown through `answer` before the cut-off, and
+ * logged after it.
  */
 function recordVolume(
   volumes: TaskVolumes,
   volume: VolumeRecord,
   answered: Readonly<Record<string, string>>,
   cutOff: AbortSignal,
+  whenCutOff: VolumeCutOff,
 ): VolumeRecording {
+  const { dockerId } = volume;
   if (cutOff.aborted) {
-    log.warn({ dockerId: volume.dockerId }, "volume create cut off before its row insert");
-    return { answer: Promise.resolve(err(CUT_OFF)), settled: Promise.resolve() };
+    log.warn({ dockerId }, "volume create cut off before its row insert");
+    return {
+      answer: Promise.resolve(err(CUT_OFF_BEFORE)),
+      settled: discard(volumes, dockerId, Promise.resolve(null), whenCutOff),
+    };
   }
-  const inserting: Promise<Result<void, VolumeRecordFailed>> = Promise.resolve(
+  const inserting: Promise<Result<TaskVolumeRow, VolumeRecordFailed>> = Promise.resolve(
     volumes.record(volume, answered),
   );
-  const answer = raceCutOff(inserting, cutOff).then((outcome) =>
+  const raced = raceCutOff(inserting, cutOff);
+  const answer = raced.then((outcome) =>
     match(outcome)
       .returnType<Result<void, ProxyRejection>>()
-      .with({ kind: "inserted" }, ({ row }) => row.mapErr((failed) => rejectionOf(volume, failed)))
+      .with({ kind: "inserted" }, ({ row }) =>
+        row.map(() => undefined).mapErr((failed) => rejectionOf(volume, failed)),
+      )
       .with({ kind: "failed" }, ({ cause }) => {
         throw cause;
       })
       .with({ kind: "cut_off" }, () => {
-        log.warn({ dockerId: volume.dockerId }, "volume create cut off during its row insert");
-        void inserting.catch((cause: unknown) =>
-          log.error(
-            { err: cause, dockerId: volume.dockerId },
-            "volume row insert threw after its cut-off",
-          ),
-        );
-        return err(CUT_OFF);
+        log.warn({ dockerId }, "volume create cut off during its row insert");
+        return err(CUT_OFF_DURING);
       })
       .exhaustive(),
   );
-  return {
-    answer,
-    settled: inserting.then(
-      () => undefined,
-      () => undefined,
-    ),
-  };
+  const settled = raced.then((outcome) =>
+    match(outcome)
+      .returnType<Promise<void>>()
+      .with({ kind: P.union("inserted", "failed") }, async () => undefined)
+      .with({ kind: "cut_off" }, () =>
+        discard(
+          volumes,
+          dockerId,
+          inserting.catch((cause: unknown) => {
+            log.error({ err: cause, dockerId }, "volume row insert threw after its cut-off");
+            return null;
+          }),
+          whenCutOff,
+        ),
+      )
+      .exhaustive(),
+  );
+  return { answer, settled };
+}
+
+/**
+ * A cut-off create's volume, once its insert has settled (`late`, `null`
+ * for none or a throw). A `keep` volume is left, with any row its insert
+ * commits, which stands. A `remove` volume, an unnamed create's, whose name
+ * the client never learned, is removed by that name, and a row its insert
+ * commits moves to `reaped` as `gone` once the volume is removed. A removal
+ * the daemon refuses leaves the volume to the orphan pass, and with a row,
+ * to the TTL pass or the cascade.
+ */
+async function discard(
+  volumes: TaskVolumes,
+  dockerId: string,
+  late: Promise<Result<TaskVolumeRow, VolumeRecordFailed> | null>,
+  whenCutOff: VolumeCutOff,
+): Promise<void> {
+  await match(whenCutOff)
+    .with("keep", async () => {
+      await late;
+    })
+    .with("remove", async () => {
+      const [removal, row] = await Promise.all([volumes.removeUnkept(dockerId), late]);
+      if (row === null || row.isErr()) return;
+      await match(removal)
+        .with({ kind: "kept" }, async () => undefined)
+        .with({ kind: "removed" }, async () =>
+          (await volumes.reaped(row.value, "gone")).mapErr(({ cause }) =>
+            log.warn({ err: cause, dockerId }, "a cut-off volume's late row could not be reaped"),
+          ),
+        )
+        .exhaustive();
+    })
+    .exhaustive();
 }
 
 function rejectionOf(volume: VolumeRecord, failed: VolumeRecordFailed): ProxyRejection {

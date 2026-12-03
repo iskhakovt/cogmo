@@ -112,6 +112,21 @@ describe("reapVolume", () => {
     });
   });
 
+  it("treats an inspect naming another volume as gone, removing nothing", async () => {
+    const { deps, volume, store } = setup({
+      inspect: async () => ({ ...inspected(OWN_LABELS), Name: "data-other" }),
+    });
+
+    const result = await reapVolume(deps, ARGS);
+
+    expect(result._unsafeUnwrap()).toEqual({ kind: "reaped" });
+    expect(volume.remove).not.toHaveBeenCalled();
+    expect(store.transitionVolumeStatus).toHaveBeenCalledWith(expect.anything(), {
+      id: "row-v",
+      reason: "ttl_expired",
+    });
+  });
+
   it.each([
     ["another task", { ...OWN_LABELS, "cogmo.root_task": OTHER_TASK }],
     ["another instance", { ...OWN_LABELS, "cogmo.instance": OTHER_TASK }],
@@ -346,6 +361,21 @@ describe("reapListedVolume", () => {
       inspect: async () => {
         throw daemonError(404);
       },
+    });
+
+    const result = await reapListedVolume(deps, { ...LISTED, qualifies: () => true });
+
+    expect(result._unsafeUnwrap()).toEqual({ kind: "gone" });
+    expect(volume.remove).not.toHaveBeenCalled();
+    expect(store.transitionVolumeStatus).toHaveBeenCalledWith(expect.anything(), {
+      id: "row-v",
+      reason: "gone",
+    });
+  });
+
+  it("treats a re-inspect naming another volume as gone, removing nothing", async () => {
+    const { deps, volume, store } = setup({
+      inspect: async () => ({ ...inspected(OWN_LABELS), Name: "data-other" }),
     });
 
     const result = await reapListedVolume(deps, { ...LISTED, qualifies: () => true });

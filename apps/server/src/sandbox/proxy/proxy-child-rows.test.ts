@@ -180,7 +180,13 @@ beforeEach(async () => {
       runInTx: tx,
       docker: new Docker({ socketPath: daemon.socketPath }),
     }),
-    taskVolumes: gatedVolumeRecords(storeTaskVolumes({ store, runInTx: tx })),
+    taskVolumes: gatedVolumeRecords(
+      storeTaskVolumes({
+        store,
+        runInTx: tx,
+        docker: new Docker({ socketPath: daemon.socketPath }),
+      }),
+    ),
     volumeNameLock: new InMemoryVolumeNameLock(),
     skillsDepsVolume: "cogmo-skills-deps-cache",
   });
@@ -976,23 +982,46 @@ describe("volume rows", () => {
 });
 
 describe("a volume row insert past the create's deadline", () => {
-  it("answers 502 at the deadline, removes nothing, and leaves the late row correct", async () => {
-    const held = Promise.withResolvers<void>();
-    volumeRecordGate = held.promise;
+  /** Send a volume create whose row insert is held past its 60-second deadline; resolves to its answer. */
+  async function cutOffCreate(body: unknown, held: Promise<void>): Promise<SocketResponse> {
+    volumeRecordGate = held;
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    let creating: Promise<SocketResponse>;
     try {
-      creating = send("POST", "/volumes/create", JSON.stringify({ Name: "late" }));
+      const creating = send("POST", "/volumes/create", JSON.stringify(body));
       while (!received().includes("POST /volumes/create")) {
         await new Promise((resolve) => setImmediate(resolve));
       }
       await new Promise((resolve) => setImmediate(resolve));
       await vi.advanceTimersByTimeAsync(60_000);
+      return await creating;
     } finally {
       vi.useRealTimers();
     }
+  }
+
+  it("removes an unnamed create's volume, and reaps its late row as gone", async () => {
+    const held = Promise.withResolvers<void>();
     try {
-      expect((await creating).status).toBe(502);
+      expect((await cutOffCreate({}, held.promise)).status).toBe(502);
+      await vi.waitFor(() =>
+        expect(received().filter((line) => line.startsWith("DELETE /volumes/"))).toHaveLength(1),
+      );
+    } finally {
+      held.resolve();
+    }
+
+    await vi.waitFor(async () => {
+      const [row] = await tx((trx) => store.listVolumesForTask(trx, TASK_ID));
+      expect(row).toMatchObject({ status: "reaped", reapedReason: "gone" });
+    });
+    const [row] = await tx((trx) => store.listVolumesForTask(trx, TASK_ID));
+    expect(received()).toContain(`DELETE /volumes/${expectDefined(row, "late row").dockerId}`);
+  });
+
+  it("answers a named create 502 at the deadline, removes nothing, and leaves the late row correct", async () => {
+    const held = Promise.withResolvers<void>();
+    try {
+      expect((await cutOffCreate({ Name: "late" }, held.promise)).status).toBe(502);
       expect(await tx((trx) => store.getVolumeByDockerId(trx, "late"))).toBeUndefined();
     } finally {
       held.resolve();

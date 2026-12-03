@@ -198,7 +198,7 @@ async function bootstrapLocalDocker(core: CoreDeps, runtime: SandboxRuntime): Pr
       docker,
     }),
     taskNetworks: storeTaskNetworks({ store: core.sandboxStore, runInTx: core.runInTx, docker }),
-    taskVolumes: storeTaskVolumes({ store: core.sandboxStore, runInTx: core.runInTx }),
+    taskVolumes: storeTaskVolumes({ store: core.sandboxStore, runInTx: core.runInTx, docker }),
     volumeNameLock,
     skillsDepsVolume: env.COGMO_SKILLS_DEPS_VOLUME,
   });

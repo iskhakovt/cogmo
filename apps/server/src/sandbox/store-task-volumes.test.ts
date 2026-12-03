@@ -1,7 +1,9 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { mock } from "vitest-mock-extended";
 import type { Database, Transactor } from "../db/index.js";
 import { expectDefined, expectOk } from "../test/assertions.js";
 import { createTestDatabase, truncateAll } from "../test/pglite.js";
+import type { DockerFacade, DockerVolume } from "./docker-facade.js";
 import type { VolumeRecord } from "./proxy/index.js";
 import { DrizzleSandboxStore } from "./store/index.js";
 import { storeTaskVolumes } from "./store-task-volumes.js";
@@ -75,26 +77,33 @@ const connectionReset: Transactor = async () => {
 
 describe("storeTaskVolumes", () => {
   it("records a volume's row in created with its lineage and labels", async () => {
-    const volumes = storeTaskVolumes({ store, runInTx: tx });
+    const volumes = storeTaskVolumes({ store, runInTx: tx, docker: mock<DockerFacade>() });
     const record = await recordOf(await newInstance(), "vol-a", TASK_ID);
 
-    expectOk(await volumes.record(record, labelsOf(record)));
+    const recorded = expectOk(await volumes.record(record, labelsOf(record)));
 
     const row = expectDefined(
       await tx((trx) => store.getVolumeByDockerId(trx, "vol-a")),
       "the volume row",
     );
     expect(row).toMatchObject({ ...record, status: "created", reapedReason: null });
+    expect(recorded).toEqual({
+      id: row.id,
+      dockerId: "vol-a",
+      rootTaskId: TASK_ID,
+      instanceId: record.instanceId,
+    });
   });
 
   it("records the task's own existing volume as done, adding no row", async () => {
-    const volumes = storeTaskVolumes({ store, runInTx: tx });
+    const volumes = storeTaskVolumes({ store, runInTx: tx, docker: mock<DockerFacade>() });
     const record = await recordOf(await newInstance(), "vol-a", TASK_ID);
-    expectOk(await volumes.record(record, labelsOf(record)));
+    const first = expectOk(await volumes.record(record, labelsOf(record)));
 
-    expectOk(await volumes.record(record, labelsOf(record)));
+    const again = expectOk(await volumes.record(record, labelsOf(record)));
 
     expect(await tx((trx) => store.listVolumesForTask(trx, TASK_ID))).toHaveLength(1);
+    expect(again).toEqual(first);
   });
 
   it.each([
@@ -106,7 +115,7 @@ describe("storeTaskVolumes", () => {
   ] as const)(
     "answers %s for a 201 not labelled for the task here, writing nothing",
     async (kind, answered) => {
-      const volumes = storeTaskVolumes({ store, runInTx: tx });
+      const volumes = storeTaskVolumes({ store, runInTx: tx, docker: mock<DockerFacade>() });
       const record = await recordOf(await newInstance(), "vol-b", TASK_ID);
 
       const recorded = await volumes.record(record, answered(record));
@@ -117,7 +126,11 @@ describe("storeTaskVolumes", () => {
   );
 
   it("answers record_failed when the store fails the insert", async () => {
-    const volumes = storeTaskVolumes({ store, runInTx: connectionReset });
+    const volumes = storeTaskVolumes({
+      store,
+      runInTx: connectionReset,
+      docker: mock<DockerFacade>(),
+    });
     const record = await recordOf(await newInstance(), "vol-c", TASK_ID);
 
     const recorded = await volumes.record(record, labelsOf(record));
@@ -132,6 +145,7 @@ describe("storeTaskVolumes", () => {
       runInTx: async () => {
         throw bug;
       },
+      docker: mock<DockerFacade>(),
     });
     const record = await recordOf(await newInstance(), "vol-c", TASK_ID);
 
@@ -139,7 +153,7 @@ describe("storeTaskVolumes", () => {
   });
 
   it("lists only the task's created rows of this instance", async () => {
-    const volumes = storeTaskVolumes({ store, runInTx: tx });
+    const volumes = storeTaskVolumes({ store, runInTx: tx, docker: mock<DockerFacade>() });
     const instanceId = await newInstance();
     const otherInstance = await newInstance();
     const inserted = await Promise.all(
@@ -164,7 +178,7 @@ describe("storeTaskVolumes", () => {
   it.each(["removed_by_task", "gone"] as const)(
     "moves a row to reaped (%s), and leaves one another path reaped first",
     async (cause) => {
-      const volumes = storeTaskVolumes({ store, runInTx: tx });
+      const volumes = storeTaskVolumes({ store, runInTx: tx, docker: mock<DockerFacade>() });
       const record = await recordOf(await newInstance(), "vol-f", TASK_ID);
       const inserted = await tx((trx) => store.insertVolume(trx, record));
 
@@ -177,7 +191,11 @@ describe("storeTaskVolumes", () => {
   );
 
   it("answers store_failed for a failed read or transition", async () => {
-    const volumes = storeTaskVolumes({ store, runInTx: connectionReset });
+    const volumes = storeTaskVolumes({
+      store,
+      runInTx: connectionReset,
+      docker: mock<DockerFacade>(),
+    });
 
     const read = await volumes.forTask(TASK_ID, "x");
     const written = await volumes.reaped(
@@ -192,5 +210,47 @@ describe("storeTaskVolumes", () => {
 
     expect(read._unsafeUnwrapErr().kind).toBe("store_failed");
     expect(written._unsafeUnwrapErr().kind).toBe("store_failed");
+  });
+
+  describe("removeUnkept", () => {
+    function daemonError(statusCode: number): Error {
+      return Object.assign(new Error(`daemon ${statusCode}`), { statusCode });
+    }
+
+    function withRemove(remove: () => Promise<unknown>) {
+      const volume = mock<DockerVolume>();
+      volume.remove.mockImplementation(remove);
+      const docker = mock<DockerFacade>();
+      docker.getVolume.mockReturnValue(volume);
+      return { volumes: storeTaskVolumes({ store, runInTx: tx, docker }), docker, volume };
+    }
+
+    it.each([
+      ["a 204", async () => undefined],
+      [
+        "a 404",
+        async () => {
+          throw daemonError(404);
+        },
+      ],
+    ])("answers removed for %s, removing by the exact name", async (_l, remove) => {
+      const { volumes, docker, volume } = withRemove(remove);
+
+      expect(await volumes.removeUnkept("vol-z")).toEqual({ kind: "removed" });
+      expect(docker.getVolume).toHaveBeenCalledWith("vol-z");
+      expect(volume.remove).toHaveBeenCalledWith({ abortSignal: expect.any(AbortSignal) });
+    });
+
+    it.each([
+      [409, "in use"],
+      [500, "removing the cut-off volume failed"],
+    ])("answers kept for a %s, logged", async (status, logged) => {
+      const { volumes } = withRemove(async () => {
+        throw daemonError(status);
+      });
+
+      expect(await volumes.removeUnkept("vol-z")).toEqual({ kind: "kept" });
+      expect(log.warn).toHaveBeenCalledWith(expect.anything(), expect.stringContaining(logged));
+    });
   });
 });

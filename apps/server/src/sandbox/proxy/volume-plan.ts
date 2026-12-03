@@ -8,14 +8,17 @@
  * (Network and volume state machine → Volume name lock), waiting at most 5
  * seconds for it, and leaving the queue once the client has gone or the
  * task is torn down. They send their request while they hold it: the lock
- * spans the create's cap read until its row's store call settles, and the
- * removal's ownership check through its row's transition. An inspect is answered with the
- * ownership check's own inspect, so what the task reads is what was checked.
- * A create with no `Name`, which the daemon names fresh, takes no lock.
+ * spans the create's cap read until its insert's store call settles, and
+ * the removal's ownership check through its row's transition. A request
+ * whose client has gone or whose task is torn down by the time it would
+ * send sends nothing. An inspect is answered with the ownership check's own
+ * inspect, so what the task reads is what was checked. A create with no
+ * `Name`, which the daemon names fresh, takes no lock.
  */
 
 import { err, ok, type Result } from "neverthrow";
 import { match } from "ts-pattern";
+import { logger } from "../../logger.js";
 import type { HeldNames, VolumeNameLock } from "../volume-name-lock.js";
 import { admitWithinCap } from "./create-cap.js";
 import type { CreateForward } from "./create-forward.js";
@@ -33,6 +36,8 @@ import { ownedVolume, type VolumeOwnershipLookups } from "./volume-ownership.js"
 /** A task holds at most this many volumes: its rows, plus its creates admitted and not yet counted as rows. */
 const MAX_VOLUMES = 8;
 
+const log = logger.child({ component: "sandbox.proxy" });
+
 /** How long a request waits for a volume name's lock before it is `unavailable`. */
 const LOCK_WAIT_MS = 5_000;
 
@@ -48,12 +53,19 @@ const REMOVAL_CAUSES: ReadonlyMap<number, VolumeRemovalCause> = new Map([
 /**
  * A created volume's record: `answer`, once its insert settles or the
  * create is cut off, whichever is first, and `settled`, once the store
- * call itself has.
+ * call itself has, and a cut-off create's volume has been dealt with.
  */
 export interface VolumeRecording {
   answer: Promise<Result<void, ProxyRejection>>;
   settled: Promise<void>;
 }
+
+/**
+ * What a create cut off before its row was written does with its volume: a
+ * named create's is kept, and an unnamed create's, whose name its client
+ * never learned, is removed.
+ */
+export type VolumeCutOff = "keep" | "remove";
 
 /** How a volume request ended once its checks passed: sent, or answered with the inspect it checked. */
 export type VolumePlanned =
@@ -77,23 +89,25 @@ export interface VolumeContext extends OwnershipLookups, VolumeOwnershipLookups 
     volume: VolumeRecord,
     answered: Readonly<Record<string, string>>,
     cutOff: AbortSignal,
+    whenCutOff: VolumeCutOff,
   ): VolumeRecording;
   /** Aborts once the request's client has gone or the task is torn down. */
   requestSignal: AbortSignal;
   /** Forward a checked request, cut off after `timeoutMs`; resolves once its exchange has ended. */
   send(plan: Forward, timeoutMs: number): Promise<void>;
-  /** Run an admitted volume create; resolves once it is answered. */
+  /** Forward an admitted volume create; resolves once it is answered. */
   sendCreate(plan: CreateForward<CreatedVolume>): Promise<void>;
 }
 
 /**
  * A volume create, under its policy and the volume cap, with the row its
- * 201 gets. A named create holds the name's lock from its cap read until
- * its row's store call settles, past a cut-off that answered the client
- * first; one naming a row the task already has is exempt from the
- * cap and counts zero, since the daemon answers it with the existing
- * volume. Once the socket's teardown has begun, a create its checks refuse
- * is `unavailable`, as one they pass is.
+ * 201 gets. Its admission, and a named create's lock from its cap read,
+ * last until its insert's store call settles, past a cut-off that answered
+ * the client first, so a late row cannot land past the cap or under a name
+ * another request holds. A create naming a row the task already has is
+ * exempt from the cap and counts zero, since the daemon answers it with the
+ * existing volume. Once the socket's teardown has begun, a create its
+ * checks refuse is `unavailable`, as one they pass is.
  */
 export async function planVolumeCreate(
   versionPrefix: string,
@@ -130,30 +144,37 @@ async function planCreate(
   };
   const send = async (admission: CreateAdmission, name: string | null) => {
     const settles: Promise<void>[] = [];
-    await ctx.sendCreate({
-      path: withQuery(`${versionPrefix}/volumes/create`, query),
-      body: policy.value.body,
-      // A named create's 201 names the volume asked for, the one whose lock is held.
-      created: (reply) => {
-        const created = createdVolume(reply);
-        if (created === null) return err("names no volume");
-        if (name !== null && created.dockerId !== name) {
-          return err(`names volume ${created.dockerId}, not ${name}`);
-        }
-        return ok(created);
-      },
-      record: (created, cutOff) => {
-        const recording = ctx.recordVolume(
-          { ...volume, dockerId: created.dockerId },
-          created.labels,
-          cutOff,
-        );
-        settles.push(recording.settled);
-        return recording.answer;
-      },
-      admission,
+    await admission.run(async () => {
+      await ctx.sendCreate({
+        path: withQuery(`${versionPrefix}/volumes/create`, query),
+        body: policy.value.body,
+        // A named create's 201 names the volume asked for, the one whose lock is held.
+        created: (reply) => {
+          const created = createdVolume(reply);
+          if (created === null) return err("names no volume");
+          if (name !== null && created.dockerId !== name) {
+            log.warn(
+              { asked: name, named: created.dockerId },
+              "a volume create named another volume",
+            );
+            return err(`names another volume than ${name}`);
+          }
+          return ok(created);
+        },
+        record: (created, cutOff) => {
+          const recording = ctx.recordVolume(
+            { ...volume, dockerId: created.dockerId },
+            created.labels,
+            cutOff,
+            name === null ? "remove" : "keep",
+          );
+          settles.push(recording.settled);
+          return recording.answer;
+        },
+        admission,
+      });
+      await Promise.all(settles);
     });
-    await Promise.all(settles);
     return ok<VolumePlanned, ProxyRejection>({ kind: "sent" });
   };
   const { name } = policy.value;
@@ -180,6 +201,7 @@ async function admitVolume(
 ): Promise<Result<CreateAdmission, ProxyRejection>> {
   const rows = await ctx.volumeRows();
   if (rows.isErr()) return err(rows.error);
+  if (ctx.requestSignal.aborted) return err(ended(name));
   if (name !== null && rows.value.some((row) => row.dockerId === name)) {
     return ctx.volumeCreates.admit().map((admission) => {
       admission.named(name);
@@ -270,12 +292,11 @@ async function underLock<T>(
   name: string,
   fn: (held: HeldNames) => Promise<Result<T, ProxyRejection>>,
 ): Promise<Result<T, ProxyRejection>> {
-  const ended = unavailable(`the request for volume ${name} ended before it was sent`);
   const locked = await ctx.volumeLock.withNames(
     [name],
     { waitMs: LOCK_WAIT_MS, within: null, signal: ctx.requestSignal },
     (held) =>
-      ctx.requestSignal.aborted ? Promise.resolve(err<T, ProxyRejection>(ended)) : fn(held),
+      ctx.requestSignal.aborted ? Promise.resolve(err<T, ProxyRejection>(ended(name))) : fn(held),
   );
   return locked.match(
     (result) => result,
@@ -285,7 +306,16 @@ async function underLock<T>(
         .with({ kind: "timed_out" }, ({ name: busy }) =>
           err(unavailable(`the volume ${busy} is busy; retry`)),
         )
-        .with({ kind: "aborted" }, () => err(ended))
+        .with({ kind: "aborted" }, () => err(ended(name)))
         .exhaustive(),
+  );
+}
+
+/** A request whose client has gone, or whose task is torn down, before it was sent. */
+function ended(name: string | null): ProxyRejection {
+  return unavailable(
+    name === null
+      ? "the volume create ended before it was sent"
+      : `the request for volume ${name} ended before it was sent`,
   );
 }

@@ -209,13 +209,14 @@ describe("volume create", () => {
     h.daemon.setResponder((req, res, raw) => {
       if (req.method !== "POST") return volumesApi(DAEMON_VOLUMES)(req, res, raw);
       res.writeHead(201, { "content-type": "application/json" });
-      res.end(JSON.stringify({ Name: "other", Labels: COGMO_LABELS }));
+      res.end(JSON.stringify({ Name: "elsewhere-vol", Labels: COGMO_LABELS }));
     });
 
     const r = await create({ Name: "v" });
 
     expect(r.status, r.body).toBe(502);
-    expect(message(r)).toContain("names volume other, not v");
+    expect(message(r)).toContain("names another volume than v");
+    expect(r.body).not.toContain("elsewhere-vol");
     expect(h.volumes.record).not.toHaveBeenCalled();
   });
 
@@ -398,7 +399,9 @@ describe("volume create under the name lock", () => {
 
   it("holds its name until its row is written", async () => {
     const written = Promise.withResolvers<void>();
-    h.volumes.record.mockImplementation(() => ResultAsync.fromSafePromise(written.promise));
+    h.volumes.record.mockImplementation(() =>
+      ResultAsync.fromSafePromise(written.promise.then(() => OWN_VOLUME_ROW)),
+    );
     const sent = create({ Name: "v" });
     await vi.waitFor(() => expect(h.volumes.record).toHaveBeenCalled());
 
@@ -466,52 +469,78 @@ describe("a volume row insert past the create's deadline", () => {
     while (!ready()) await new Promise((resolve) => setImmediate(resolve));
   }
 
+  /** A record held until `written` resolves, then answering as `late` does. */
+  function holdRecord(late: () => ResultAsync<TaskVolumeRow, VolumeRecordFailed>) {
+    const written = Promise.withResolvers<void>();
+    h.volumes.record.mockReturnValueOnce(new ResultAsync(written.promise.then(() => late())));
+    return written;
+  }
+
+  /** Send `body`, and answer it once its record has hung for 60 seconds. */
+  async function cutOffCreate(body: unknown): Promise<Awaited<ReturnType<typeof create>>> {
+    let answered = false;
+    const sent = create(body).finally(() => {
+      answered = true;
+    });
+    await until(() => h.volumes.record.mock.calls.length === 1);
+    await vi.advanceTimersByTimeAsync(59_999);
+    expect(answered).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    return sent;
+  }
+
   it.each([
     ["an unnamed", {}],
     ["a named", { Name: "v" }],
   ])(
-    "answers %s create 502 at 60 seconds and releases its admission, removing nothing",
+    "answers %s create 502 at 60 seconds, counting it under the cap until its insert settles",
     async (_l, body) => {
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       try {
         h.volumes.forTask.mockReturnValue(okAsync(rows(7)));
-        const written = Promise.withResolvers<void>();
-        h.volumes.record.mockReturnValueOnce(ResultAsync.fromSafePromise(written.promise));
-        let answered = false;
-        const sent = create(body).finally(() => {
-          answered = true;
-        });
-        await until(() => h.volumes.record.mock.calls.length === 1);
+        const written = holdRecord(() => errAsync({ kind: "record_failed" }));
 
-        await vi.advanceTimersByTimeAsync(59_999);
-        expect(answered).toBe(false);
-        await vi.advanceTimersByTimeAsync(1);
-        const r = await sent;
+        const r = await cutOffCreate(body);
 
         expect(r.status, r.body).toBe(502);
-        expect(message(r)).toContain("cut off");
-        expect((await create({ Name: "next" })).status).toBe(201);
-        expect(h.received().filter((line) => line.startsWith("DELETE"))).toEqual([]);
+        expect(message(r)).toContain("cut off while its row was being written");
+        expect((await create({ Name: "next" })).status).toBe(403);
         written.resolve();
+        await vi.advanceTimersByTimeAsync(0);
+        expect((await create({ Name: "next" })).status).toBe(201);
       } finally {
         vi.useRealTimers();
       }
     },
   );
 
-  it("holds a named create's name until its cut-off store call settles", async () => {
+  it("removes an unnamed create's volume at the cut-off, and reaps its late row as gone", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    const written = Promise.withResolvers<void>();
     try {
-      h.volumes.record.mockReturnValueOnce(ResultAsync.fromSafePromise(written.promise));
-      const sent = create({ Name: "v" });
-      await until(() => h.volumes.record.mock.calls.length === 1);
-      await vi.advanceTimersByTimeAsync(60_000);
-      expect((await sent).status).toBe(502);
+      const name = unnamedVolume(1);
+      const late: TaskVolumeRow = { ...OWN_VOLUME_ROW, dockerId: name };
+      const written = holdRecord(() => okAsync(late));
+
+      expect((await cutOffCreate({})).status).toBe(502);
+      expect(h.volumes.removeUnkept).toHaveBeenCalledWith(name);
+      expect(h.volumes.reaped).not.toHaveBeenCalled();
+      written.resolve();
+      await until(() => h.volumes.reaped.mock.calls.length === 1);
+
+      expect(h.volumes.reaped).toHaveBeenCalledWith(late, "gone");
     } finally {
       vi.useRealTimers();
     }
+  });
 
+  it("keeps a named create's volume and its late row, holding its name until its insert settles", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const written = holdRecord(() => okAsync({ ...OWN_VOLUME_ROW, dockerId: "v" }));
+    try {
+      expect((await cutOffCreate({ Name: "v" })).status).toBe(502);
+    } finally {
+      vi.useRealTimers();
+    }
     expect((await h.volumeLock.withName("v", { waitMs: 20 }, async () => "free")).isErr()).toBe(
       true,
     );
@@ -521,5 +550,9 @@ describe("a volume row insert past the create's deadline", () => {
         true,
       ),
     );
+
+    expect(h.volumes.removeUnkept).not.toHaveBeenCalled();
+    expect(h.volumes.reaped).not.toHaveBeenCalled();
+    expect(h.received().filter((line) => line.startsWith("DELETE"))).toEqual([]);
   });
 });

@@ -12,7 +12,7 @@ export interface NameLockTimedOut {
 export type NameLockFailed = NameLockTimedOut | { kind: "aborted"; name: string };
 
 /** How one name's wait ended. */
-type Acquired = "granted" | "timed_out" | "aborted";
+type Acquired = { kind: "granted" } | { kind: "timed_out" } | { kind: "aborted" };
 
 /**
  * The name `withName` holds, handed to its holder. Unbranded, so it marks
@@ -102,10 +102,14 @@ export class InMemoryVolumeNameLock implements VolumeNameLock {
     // Sequential by design: each name is taken only once the earlier ones are held.
     for (const name of wanted) {
       if (enclosing.has(name)) continue;
-      const acquired = await this.#acquire(name, opts.waitMs, opts.signal);
-      if (acquired !== "granted") {
+      const failed = match(await this.#acquire(name, opts.waitMs, opts.signal))
+        .returnType<NameLockFailed | null>()
+        .with({ kind: "granted" }, () => null)
+        .with({ kind: "timed_out" }, { kind: "aborted" }, ({ kind }) => ({ kind, name }))
+        .exhaustive();
+      if (failed !== null) {
         this.#releaseAll(taken);
-        return err({ kind: acquired, name });
+        return err(failed);
       }
       taken.push(name);
     }
@@ -118,11 +122,11 @@ export class InMemoryVolumeNameLock implements VolumeNameLock {
 
   /** Resolves once `name` is this caller's, `waitMs` has passed, or `signal` has aborted, whichever is first. */
   #acquire(name: string, waitMs: number | null, signal: AbortSignal | null): Promise<Acquired> {
-    if (signal?.aborted === true) return Promise.resolve("aborted");
+    if (signal?.aborted === true) return Promise.resolve({ kind: "aborted" });
     const waiters = this.#entries.get(name);
     if (waiters === undefined) {
       this.#entries.set(name, []);
-      return Promise.resolve("granted");
+      return Promise.resolve({ kind: "granted" });
     }
     return new Promise((resolve) => {
       let timer: NodeJS.Timeout | undefined;
@@ -131,15 +135,15 @@ export class InMemoryVolumeNameLock implements VolumeNameLock {
         signal?.removeEventListener("abort", onAbort);
         resolve(acquired);
       };
-      const grant = (): void => settle("granted");
+      const grant = (): void => settle({ kind: "granted" });
       const leave = (acquired: Acquired): void => {
         waiters.splice(waiters.indexOf(grant), 1);
         settle(acquired);
       };
-      const onAbort = (): void => leave("aborted");
+      const onAbort = (): void => leave({ kind: "aborted" });
       waiters.push(grant);
       signal?.addEventListener("abort", onAbort, { once: true });
-      if (waitMs !== null) timer = setTimeout(() => leave("timed_out"), waitMs);
+      if (waitMs !== null) timer = setTimeout(() => leave({ kind: "timed_out" }), waitMs);
     });
   }
 
