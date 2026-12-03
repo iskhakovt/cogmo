@@ -101,7 +101,7 @@ describe("network create", () => {
     });
   });
 
-  it("forwards testcontainers-node 12's network create, its zero flags dropped", async () => {
+  it("forwards testcontainers-node 12's network create, its other zero flags dropped", async () => {
     const labels = { "org.testcontainers": "true", "org.testcontainers.session-id": "abc" };
 
     const r = await create({
@@ -120,9 +120,23 @@ describe("network create", () => {
       Name: "3f0b8a4e-0d8c-4a3c-9a49-5d1f0e7c2b11",
       Driver: "bridge",
       Internal: false,
+      EnableIPv6: false,
       Labels: { ...labels, ...COGMO_LABELS },
     });
   });
+
+  it.each(["EnableIPv4", "EnableIPv6"])(
+    "forwards an explicit %s false, which disables the family, and leaves it out when absent",
+    async (field) => {
+      const r = await create({ Name: "n", [field]: false });
+
+      expect(r.status, r.body).toBe(201);
+      expect(forwardedBody()).toEqual({ Name: "n", [field]: false, Labels: COGMO_LABELS });
+
+      expect((await create({ Name: "m" })).status).toBe(201);
+      expect(forwardedBody()).toEqual({ Name: "m", Labels: COGMO_LABELS });
+    },
+  );
 
   it("replaces a caller's cogmo labels, in any case, and drops CheckDuplicate", async () => {
     const r = await create({
@@ -142,6 +156,7 @@ describe("network create", () => {
     ["an IPAM subnet", { IPAM: { Driver: "default", Config: [{ Subnet: "10.9.0.0/16" }] } }],
     ["IPAM options", { IPAM: { Options: { foo: "bar" } } }],
     ["EnableIPv6", { EnableIPv6: true }],
+    ["EnableIPv4", { EnableIPv4: true }],
     ["Attachable", { Attachable: true }],
     ["Ingress", { Ingress: true }],
     ["ConfigOnly", { ConfigOnly: true }],
@@ -156,6 +171,9 @@ describe("network create", () => {
   it.each([
     ["a full lower-case id", "a".repeat(64)],
     ["another network's id", OWN.id],
+    ["an id prefix", "a".repeat(63)],
+    ["a short id prefix", OWN.id.slice(0, 12)],
+    ["one hex digit", "c"],
   ])("denies a Name that is %s", async (_label, name) => {
     const r = await create({ Name: name });
 
@@ -163,8 +181,12 @@ describe("network create", () => {
     expect(message(r)).toContain("Name");
   });
 
-  it("forwards a Name of 63 hex characters", async () => {
-    const r = await create({ Name: "a".repeat(63) });
+  it.each([
+    ["upper-case hex", "ABC123"],
+    ["hex past 64 characters", "a".repeat(65)],
+    ["hex with a non-hex character", "cafe-net"],
+  ])("forwards a Name of %s", async (_label, name) => {
+    const r = await create({ Name: name });
 
     expect(r.status, r.body).toBe(201);
   });
@@ -193,6 +215,15 @@ describe("network create", () => {
 
     expect(r.status, r.body).toBe(503);
     expect(posted()).toEqual([]);
+  });
+
+  it("answers unavailable once the task's row is reaped, its anchor still set, forwarding nothing", async () => {
+    h.rows.forTask.mockReturnValue(okAsync([]));
+
+    const r = await create({ Name: "n" });
+
+    h.expectRejected(r, 503, []);
+    expect(h.networks.record).not.toHaveBeenCalled();
   });
 
   it("answers record_failed when the network's row cannot be written", async () => {
@@ -234,6 +265,36 @@ describe("network cap", () => {
 
     h.expectRejected(r, 403, []);
     expect(message(r)).toContain("8");
+  });
+
+  it("forwards a create at the cap once the reconcile finds a counted network gone", async () => {
+    const counted = rows(8);
+    h.networks.forTask.mockReturnValue(okAsync(counted));
+    h.networks.reconcile.mockReturnValue(okAsync(counted.slice(1)));
+
+    const r = await create({ Name: "n" });
+
+    expect(r.status, r.body).toBe(201);
+    expect(h.networks.reconcile).toHaveBeenCalledWith(counted, expect.any(AbortSignal));
+  });
+
+  it("does not reconcile below the cap", async () => {
+    h.networks.forTask.mockReturnValue(okAsync(rows(7)));
+
+    await create({ Name: "n" });
+
+    expect(h.networks.reconcile).not.toHaveBeenCalled();
+  });
+
+  it("answers unavailable when the reconcile fails, forwarding nothing", async () => {
+    h.networks.forTask.mockReturnValue(okAsync(rows(8)));
+    h.networks.reconcile.mockReturnValue(
+      errAsync({ kind: "store_failed", cause: new Error("db") }),
+    );
+
+    const r = await create({ Name: "n" });
+
+    h.expectRejected(r, 503, []);
   });
 
   it("counts a create admitted and not yet answered", async () => {

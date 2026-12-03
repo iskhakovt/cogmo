@@ -58,11 +58,11 @@ export type {
   ChildContainers,
   ChildExitCause,
   ChildRecord,
-  ChildRecordFailed,
   ChildStartOutcome,
   ContainerRows,
   NetworkRecord,
   ProxyOptions,
+  RecordFailed,
   StoreFailed,
   TaskContainerRow,
   TaskNetworkRow,
@@ -428,7 +428,7 @@ export class CogmoSocketProxy {
         admittedBeyond: (counted) => this.#sockets.admittedBeyond(scope.taskId, "network", counted),
       },
       ...childWrites(this.#children, scope.taskId, connection.task.signal),
-      ...networkWrites(this.#networks, scope),
+      ...networkWrites(this.#networks, scope, connection.task.signal),
     };
   }
 }

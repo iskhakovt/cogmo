@@ -241,6 +241,8 @@ export function useProxyHarness(): ProxyHarness {
     );
     networks.record.mockReturnValue(okAsync(undefined));
     networks.reaped.mockReturnValue(okAsync(undefined));
+    // The daemon has every network the rows name.
+    networks.reconcile.mockImplementation((rows) => okAsync(rows));
     const proxy = await CogmoSocketProxy.create({
       socketDir: join(baseDir, "sockets"),
       hostDockerSocket: daemon.socketPath,

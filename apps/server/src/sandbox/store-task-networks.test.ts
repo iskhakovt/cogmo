@@ -1,5 +1,6 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
+import { z } from "zod";
 import type { Database, Transactor } from "../db/index.js";
 import { expectDefined, expectOk } from "../test/assertions.js";
 import { createTestDatabase, truncateAll } from "../test/pglite.js";
@@ -37,16 +38,25 @@ function stubDocker(): { docker: DockerFacade; network: ReturnType<typeof mock<D
   network.remove.mockResolvedValue(undefined);
   const docker = mock<DockerFacade>();
   docker.getNetwork.mockReturnValue(network);
+  // The daemon has a network under every id the lookup asks for.
+  docker.listNetworks.mockImplementation(async (opts) =>
+    listedIds(opts?.filters).map((Id) => ({ Id, Created: "", Labels: {} })),
+  );
   return { docker, network };
 }
 
 const NO_CUT_OFF = new AbortController().signal;
 
+function listedIds(filters: unknown): string[] {
+  const parsed = z.object({ id: z.array(z.string()) }).safeParse(filters);
+  return parsed.success ? parsed.data.id : [];
+}
+
 /** A record of `dockerId` under a fresh depth-0 row of `taskId`, on `instanceId`. */
 async function recordOf(
   instanceId: string,
   dockerId: string,
-  taskId = TASK_ID,
+  taskId: string,
 ): Promise<NetworkRecord> {
   const parent = await tx((trx) =>
     store.insertContainer(trx, {
@@ -82,7 +92,7 @@ describe("storeTaskNetworks", () => {
   it("records a network's row in created with its lineage and labels", async () => {
     const { docker } = stubDocker();
     const networks = storeTaskNetworks({ store, runInTx: tx, docker });
-    const record = await recordOf(await newInstance(), "net-a");
+    const record = await recordOf(await newInstance(), "net-a", TASK_ID);
 
     expectOk(await networks.record(record, NO_CUT_OFF));
 
@@ -98,13 +108,13 @@ describe("storeTaskNetworks", () => {
     const networks = storeTaskNetworks({ store, runInTx: tx, docker });
     const instanceId = await newInstance();
     const otherInstance = await newInstance();
-    const own = await recordOf(instanceId, "own");
-    const reaped = await recordOf(instanceId, "reaped");
+    const own = await recordOf(instanceId, "own", TASK_ID);
+    const reaped = await recordOf(instanceId, "reaped", TASK_ID);
     await Promise.all(
       [
         own,
         reaped,
-        await recordOf(otherInstance, "other-instance"),
+        await recordOf(otherInstance, "other-instance", TASK_ID),
         await recordOf(instanceId, "other-task", OTHER_TASK_ID),
       ].map((r) => tx((trx) => store.insertNetwork(trx, r))),
     );
@@ -126,7 +136,7 @@ describe("storeTaskNetworks", () => {
     async (cause) => {
       const { docker } = stubDocker();
       const networks = storeTaskNetworks({ store, runInTx: tx, docker });
-      const record = await recordOf(await newInstance(), "net-b");
+      const record = await recordOf(await newInstance(), "net-b", TASK_ID);
       const inserted = await tx((trx) => store.insertNetwork(trx, record));
 
       expectOk(await networks.reaped(inserted, cause));
@@ -145,7 +155,7 @@ describe("storeTaskNetworks", () => {
     const networks = storeTaskNetworks({ store, runInTx: failing, docker });
 
     const recorded = await networks.record(
-      await recordOf(await newInstance(), "net-c"),
+      await recordOf(await newInstance(), "net-c", TASK_ID),
       NO_CUT_OFF,
     );
 
@@ -161,7 +171,7 @@ describe("storeTaskNetworks", () => {
     cutOff.abort(new Error("deadline"));
 
     const recorded = await networks.record(
-      await recordOf(await newInstance(), "net-d"),
+      await recordOf(await newInstance(), "net-d", TASK_ID),
       cutOff.signal,
     );
 
@@ -179,7 +189,7 @@ describe("storeTaskNetworks", () => {
     const networks = storeTaskNetworks({ store, runInTx: failing, docker });
 
     const recorded = await networks.record(
-      await recordOf(await newInstance(), "net-e"),
+      await recordOf(await newInstance(), "net-e", TASK_ID),
       NO_CUT_OFF,
     );
 
@@ -190,6 +200,17 @@ describe("storeTaskNetworks", () => {
         expect.stringContaining("orphan pass"),
       ),
     );
+  });
+
+  it("rejects with a read's throw that is not the store's, as a bug", async () => {
+    const { docker } = stubDocker();
+    const bug = new TypeError("a bug in the query");
+    const throwing: Transactor = async () => {
+      throw bug;
+    };
+    const networks = storeTaskNetworks({ store, runInTx: throwing, docker });
+
+    await expect(networks.forTask(TASK_ID, "x")).rejects.toBe(bug);
   });
 
   it("answers store_failed for a failed read or transition", async () => {

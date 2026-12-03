@@ -3,9 +3,9 @@ import { match } from "ts-pattern";
 import type { Transactor } from "../db/index.js";
 import { logger } from "../logger.js";
 import type { DockerFacade } from "./docker-facade.js";
-import type { ChildRecordFailed, NetworkRecord } from "./proxy/index.js";
+import type { NetworkRecord, RecordFailed } from "./proxy/index.js";
 import { raceCutOff } from "./race-cut-off.js";
-import { boundedDaemonCall } from "./reap-sandbox-object.js";
+import { removeNetworkById } from "./reap-network.js";
 import type { NetworkRow, SandboxStore } from "./store/index.js";
 import { isStoreFailure } from "./store-failure.js";
 
@@ -38,7 +38,7 @@ export async function insertTaskNetwork(
   deps: InsertTaskNetworkDeps,
   network: NetworkRecord,
   cutOff: AbortSignal,
-): Promise<Result<NetworkRow, ChildRecordFailed>> {
+): Promise<Result<NetworkRow, RecordFailed>> {
   if (cutOff.aborted) {
     log.warn({ dockerId: network.dockerId }, "network create cut off before its row insert");
     inBackground(network, removeRowless(deps.docker, network.dockerId));
@@ -49,7 +49,7 @@ export async function insertTaskNetwork(
   );
   const outcome = await raceCutOff(inserting, cutOff);
   return match(outcome)
-    .returnType<Result<NetworkRow, ChildRecordFailed>>()
+    .returnType<Result<NetworkRow, RecordFailed>>()
     .with({ kind: "inserted" }, ({ row }) => {
       log.debug({ dockerId: network.dockerId, rowId: row.id }, "task network recorded");
       return ok(row);
@@ -76,21 +76,29 @@ function inBackground(network: NetworkRecord, work: Promise<void>): void {
 }
 
 /**
- * Remove a network no row records, by the id its create's 201 named; a 404
- * means it is gone already. A refusal is logged for the orphan pass.
+ * Remove a network no row records, by the exact id its create's 201 named:
+ * looked up first, so a bare-id remove cannot fall back to a network named
+ * that id. One already gone needs nothing; a refusal is logged for the
+ * orphan pass.
  */
 async function removeRowless(docker: DockerFacade, dockerId: string): Promise<void> {
-  const removed = await boundedDaemonCall((abortSignal) =>
-    docker.getNetwork(dockerId).remove({ abortSignal }),
-  );
+  const removed = await removeNetworkById(docker, dockerId);
   removed.match(
-    () => undefined,
-    ({ statusCode, error }) => {
-      if (statusCode === 404) return;
+    (outcome) =>
+      match(outcome)
+        .with({ kind: "removed" }, { kind: "absent" }, () => undefined)
+        .with({ kind: "in_use" }, () =>
+          log.warn({ dockerId }, "the rowless network is in use; the orphan pass removes it"),
+        )
+        .exhaustive(),
+    (failure) =>
       log.warn(
-        { err: error, statusCode, dockerId },
+        {
+          err: failure.error,
+          dockerId,
+          ...(failure.kind === "daemon_failed" && { statusCode: failure.statusCode }),
+        },
         "removing the rowless network failed; the orphan pass removes it",
-      );
-    },
+      ),
   );
 }

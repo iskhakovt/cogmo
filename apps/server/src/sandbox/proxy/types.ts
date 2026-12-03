@@ -108,7 +108,7 @@ export interface ChildRecord {
  * background, and what the daemon refuses is left to the orphan pass; the
  * use case has logged why.
  */
-export type ChildRecordFailed = { kind: "record_failed" } | { kind: "cut_off" };
+export type RecordFailed = { kind: "record_failed" } | { kind: "cut_off" };
 
 /**
  * Whether a child's start stands. `started` covers a row moved to
@@ -141,7 +141,7 @@ export interface ChildContainers {
    * answers at once and removes the container in the background, with its
    * anonymous volumes.
    */
-  record(child: ChildRecord, cutOff: AbortSignal): ResultAsync<void, ChildRecordFailed>;
+  record(child: ChildRecord, cutOff: AbortSignal): ResultAsync<void, RecordFailed>;
   /** `starting → running` once the daemon has started or restarted the child. */
   started(child: TaskContainerRow): ResultAsync<ChildStartOutcome, StoreFailed>;
   /**
@@ -207,9 +207,20 @@ export interface TaskNetworks {
    * or one cut off, answers at once and removes the network in the
    * background.
    */
-  record(network: NetworkRecord, cutOff: AbortSignal): ResultAsync<void, ChildRecordFailed>;
+  record(network: NetworkRecord, cutOff: AbortSignal): ResultAsync<void, RecordFailed>;
   /** `created → reaped`; a row another path reaped first is left as it is. */
   reaped(network: TaskNetworkRow, cause: NetworkRemovalCause): ResultAsync<void, StoreFailed>;
+  /**
+   * The rows whose network the daemon still has, inspected by exact id. One
+   * it answers 404 for moves to `gone`: a row whose insert committed after
+   * its create was cut off, over a network already removed. One whose
+   * inspect fails otherwise, takes over 5 seconds, or is cut off by
+   * `signal`, the task socket's, still counts.
+   */
+  reconcile(
+    networks: ReadonlyArray<TaskNetworkRow>,
+    signal: AbortSignal,
+  ): ResultAsync<ReadonlyArray<TaskNetworkRow>, StoreFailed>;
 }
 
 /** What the create policy reads from an image inspect. */

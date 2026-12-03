@@ -9,6 +9,7 @@
 
 import { err, ok, type Result } from "neverthrow";
 import { match, P } from "ts-pattern";
+import { admitWithinCap } from "./create-cap.js";
 import type { CreateForward } from "./create-forward.js";
 import type { Forward } from "./forward.js";
 import type { CreateTracker } from "./in-flight-creates.js";
@@ -17,7 +18,7 @@ import { type NetworkOwnershipLookups, networkIdOf, taskNetwork } from "./networ
 import { type OwnershipLookups, ownedContainers } from "./ownership.js";
 import { denied, type ProxyRejection, unavailable } from "./rejection.js";
 import { withQuery } from "./request-path.js";
-import type { NetworkRecord, NetworkRemovalCause, TaskScope } from "./types.js";
+import type { NetworkRecord, NetworkRemovalCause, TaskNetworkRow, TaskScope } from "./types.js";
 
 /** A task holds at most this many networks: its rows, plus its creates admitted and not yet counted as rows. */
 const MAX_NETWORKS = 8;
@@ -39,11 +40,15 @@ export interface NetworkContext extends OwnershipLookups, NetworkOwnershipLookup
   networkCreates: Pick<CreateTracker, "admittedBeyond" | "admit" | "admitting">;
   /** Insert a created network's row unless `cutOff` aborts first; a rejection once it failed or was cut off. */
   recordNetwork(network: NetworkRecord, cutOff: AbortSignal): Promise<Result<void, ProxyRejection>>;
+  /** The rows whose network the daemon still has; one it no longer has moves to `gone`. */
+  reconcileNetworks(
+    networks: ReadonlyArray<TaskNetworkRow>,
+  ): Promise<Result<ReadonlyArray<TaskNetworkRow>, ProxyRejection>>;
 }
 
 /**
  * A network create, under its policy and the network cap, with the row its
- * 201 gets: the task's depth-0 row as parent, the task's lineage and TTL,
+ * 201 gets: the task's live depth-0 row as parent, the task's lineage and TTL,
  * and the labels the policy injected. Once the socket's teardown has begun,
  * a create its checks refuse is `unavailable`, as one they pass is.
  */
@@ -70,19 +75,19 @@ async function planCreate(
   if (body.isErr()) return err(body.error);
   const policy = applyNetworkCreatePolicy(body.value, scope, anchor);
   if (policy.isErr()) return err(policy.error);
+  const owned = await ownedContainers(ctx);
+  if (owned.isErr()) return err(owned.error);
   const rows = await ctx.networkRows();
   if (rows.isErr()) return err(rows.error);
-  // The count and the admission are one synchronous step, as the child cap's are.
-  const counted = new Set(rows.value.map((row) => row.dockerId));
-  const admitted =
-    rows.value.length + ctx.networkCreates.admittedBeyond(counted) < MAX_NETWORKS
-      ? ctx.networkCreates.admit()
-      : ctx.networkCreates
-          .admitting()
-          .andThen(() => err(denied(`a network create past the task's ${MAX_NETWORKS} networks`)));
+  const admitted = await admitWithinCap(rows.value, {
+    max: MAX_NETWORKS,
+    denial: `a network create past the task's ${MAX_NETWORKS} networks`,
+    creates: ctx.networkCreates,
+    reconcile: (networks) => ctx.reconcileNetworks(networks),
+  });
   return admitted.map((admission) => {
     const network: Omit<NetworkRecord, "dockerId"> = {
-      parentId: anchor.rowId,
+      parentId: owned.value.task.id,
       rootTaskId: scope.taskId,
       depth: scope.parentDepth + 1,
       labels: policy.value.labels,

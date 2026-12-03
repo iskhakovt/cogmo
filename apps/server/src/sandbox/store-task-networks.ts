@@ -1,11 +1,11 @@
-import { err, ok, type Result, ResultAsync } from "neverthrow";
-import * as R from "remeda";
+import { type Result, ResultAsync } from "neverthrow";
 import type { Transaction, Transactor } from "../db/index.js";
 import type { DockerFacade } from "./docker-facade.js";
 import { insertTaskNetwork } from "./insert-task-network.js";
 import type { StoreFailed, TaskNetworkRow, TaskNetworks } from "./proxy/index.js";
+import { reconcileTaskNetworks } from "./reconcile-task-networks.js";
 import { isCreatedObject, type SandboxStore } from "./store/index.js";
-import { isStoreFailure } from "./store-failure.js";
+import { storeTx } from "./store-failure.js";
 
 /**
  * `TaskNetworks` over the sandbox store and the daemon, which the socket
@@ -25,11 +25,10 @@ export function storeTaskNetworks(deps: {
       new ResultAsync(
         storeCall(deps.runInTx, (tx) => deps.store.listNetworksForTask(tx, taskId)),
       ).map((rows) =>
-        R.flatMap(rows, (row): TaskNetworkRow[] =>
-          isCreatedObject(row) && row.instanceId === instanceId
-            ? [{ id: row.id, dockerId: row.dockerId }]
-            : [],
-        ),
+        rows
+          .filter(isCreatedObject)
+          .filter((row) => row.instanceId === instanceId)
+          .map((row): TaskNetworkRow => ({ id: row.id, dockerId: row.dockerId })),
       ),
     record: (network, cutOff) =>
       new ResultAsync(insertTaskNetwork(deps, network, cutOff)).map(() => undefined),
@@ -40,18 +39,14 @@ export function storeTaskNetworks(deps: {
           deps.store.transitionNetworkStatus(tx, { id: network.id, reason: cause }),
         ),
       ).map(() => undefined),
+    reconcile: (networks, signal) =>
+      new ResultAsync(reconcileTaskNetworks(deps, { networks, signal })),
   };
 }
 
-/** One transaction; a store or driver failure is a value, and anything else a bug, rethrown. */
-async function storeCall<T>(
+function storeCall<T>(
   runInTx: Transactor,
   body: (tx: Transaction) => Promise<T>,
 ): Promise<Result<T, StoreFailed>> {
-  try {
-    return ok(await runInTx(body));
-  } catch (cause) {
-    if (!isStoreFailure(cause)) throw cause;
-    return err({ kind: "store_failed", cause });
-  }
+  return storeTx(runInTx, body, (cause): StoreFailed => ({ kind: "store_failed", cause }));
 }

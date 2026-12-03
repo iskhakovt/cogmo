@@ -5,7 +5,7 @@ import { logger } from "../logger.js";
 import type { DockerFacade } from "./docker-facade.js";
 import { killAndRemoveContainer } from "./kill-and-remove-container.js";
 import { markChildExited } from "./mark-child-exited.js";
-import type { ChildRecord, ChildRecordFailed } from "./proxy/index.js";
+import type { ChildRecord, RecordFailed } from "./proxy/index.js";
 import { raceCutOff } from "./race-cut-off.js";
 import type { ContainerRow, SandboxStore } from "./store/index.js";
 import { isStoreFailure } from "./store-failure.js";
@@ -47,7 +47,7 @@ export async function insertChildContainer(
   deps: InsertChildContainerDeps,
   child: ChildRecord,
   cutOff: AbortSignal,
-): Promise<Result<ContainerRow, ChildRecordFailed>> {
+): Promise<Result<ContainerRow, RecordFailed>> {
   if (cutOff.aborted) {
     log.warn({ dockerId: child.dockerId }, "child create cut off before its row insert, removing");
     inBackground(child, removeRowless(deps.docker, child.dockerId));
@@ -58,13 +58,10 @@ export async function insertChildContainer(
   );
   const outcome = await raceCutOff(inserting, cutOff);
   return match(outcome)
-    .with(
-      { kind: "inserted" },
-      async ({ row }): Promise<Result<ContainerRow, ChildRecordFailed>> => {
-        log.debug({ dockerId: child.dockerId, rowId: row.id }, "child container recorded");
-        return ok(row);
-      },
-    )
+    .with({ kind: "inserted" }, async ({ row }): Promise<Result<ContainerRow, RecordFailed>> => {
+      log.debug({ dockerId: child.dockerId, rowId: row.id }, "child container recorded");
+      return ok(row);
+    })
     .with({ kind: "failed" }, async ({ cause }) => {
       // The daemon holds a container no row records, whatever failed.
       inBackground(child, removeRowless(deps.docker, child.dockerId));
@@ -73,12 +70,12 @@ export async function insertChildContainer(
         { err: cause, dockerId: child.dockerId },
         "child container row insert failed, removing",
       );
-      return err<ContainerRow, ChildRecordFailed>({ kind: "record_failed" });
+      return err<ContainerRow, RecordFailed>({ kind: "record_failed" });
     })
     .with({ kind: "cut_off" }, async () => {
       log.warn({ dockerId: child.dockerId }, "child container row cut off, removing");
       inBackground(child, settleCutOff(deps, child, inserting));
-      return err<ContainerRow, ChildRecordFailed>({ kind: "cut_off" });
+      return err<ContainerRow, RecordFailed>({ kind: "cut_off" });
     })
     .exhaustive();
 }

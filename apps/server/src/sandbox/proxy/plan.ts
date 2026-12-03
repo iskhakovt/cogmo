@@ -3,8 +3,9 @@
  * its route class needs (design/sandbox.md → Proxy Design → Route table):
  * ownership of the container it names, an exec id created through this
  * task's socket, or a body policy; a child's create, start and removal are
- * planned in `child-plan.ts`, and the network routes in `network-plan.ts`. Each outcome other than a forward is a
- * `ProxyRejection`. The HTTP edge runs the plan.
+ * planned in `child-plan.ts`, and the network routes in `network-plan.ts`.
+ * Each outcome other than a forward is a `ProxyRejection`. The HTTP edge
+ * runs the plan.
  */
 
 import { err, ok, type Result } from "neverthrow";

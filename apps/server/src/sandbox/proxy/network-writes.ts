@@ -5,7 +5,10 @@
  * machine). A failed read is `unavailable`, since ownership cannot be
  * decided; a failed insert is `record_failed`, since its network is being
  * removed; a failed transition is logged and the daemon's own answer
- * stands, since the TTL pass and the cascade find the row again.
+ * stands, the row left `created` over a network the daemon no longer has,
+ * which the at-cap reconcile, the TTL pass and the cascade each move to
+ * `gone`; a failed reconcile is `unavailable`, since the cap cannot be
+ * decided.
  */
 
 import { match } from "ts-pattern";
@@ -16,11 +19,15 @@ import type { TaskNetworks, TaskScope } from "./types.js";
 
 const log = logger.child({ component: "sandbox.proxy" });
 
-/** The network reads and writes of one task socket's requests, for the scope's task and instance. */
+/**
+ * The network reads and writes of one task socket's requests, for the
+ * scope's task and instance; `signal` cuts off its cap reconciles.
+ */
 export function networkWrites(
   networks: TaskNetworks,
   scope: Pick<TaskScope, "taskId" | "instanceId">,
-): Pick<NetworkContext, "networkRows" | "networkReaped" | "recordNetwork"> {
+  signal: AbortSignal,
+): Pick<NetworkContext, "networkRows" | "networkReaped" | "recordNetwork" | "reconcileNetworks"> {
   const { taskId, instanceId } = scope;
   return {
     networkRows: async () =>
@@ -39,6 +46,11 @@ export function networkWrites(
           )
           .exhaustive(),
       ),
+    reconcileNetworks: async (counted) =>
+      networks.reconcile(counted, signal).mapErr(({ cause }): ProxyRejection => {
+        log.warn({ err: cause, taskId }, "network reconcile write failed");
+        return unavailable("the network reconcile failed");
+      }),
     networkReaped: async (row, cause) =>
       (await networks.reaped(row, cause)).match(
         () => undefined,

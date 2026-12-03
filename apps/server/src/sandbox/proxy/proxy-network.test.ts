@@ -428,6 +428,20 @@ describe("network inspect", () => {
 
     h.expectRejected(r, 503, []);
   });
+
+  it("answers unavailable to an inspect reply that is not a network, writing nothing", async () => {
+    h.daemon.setResponder((req, res, raw) => {
+      if (req.url !== `/networks/${OWN_NETWORK.id}`) return API(req, res, raw);
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end("[1, 2]");
+    });
+
+    const r = await h.send("GET", "/networks/own-net");
+
+    expect(r.status, r.body).toBe(503);
+    expect(r.body).not.toContain("[1, 2]");
+    expect(h.networks.reaped).not.toHaveBeenCalled();
+  });
 });
 
 describe("network remove", () => {
