@@ -72,6 +72,15 @@ async function insertTaskContainer(opts: {
   return row.id;
 }
 
+/** The constraint `statement` violated, asserting it was rejected with SQLSTATE `code`. */
+async function violatedConstraint(statement: Promise<unknown>, code: string): Promise<string> {
+  const error = await statement.then(
+    () => null,
+    (e: unknown) => e,
+  );
+  return constraintNameOf(expectDefined(findPgErrorByCode(error, [code]), `pg error ${code}`));
+}
+
 describe("DrizzleSandboxStore", () => {
   describe("instances", () => {
     it("closeInstance keeps a stopped_at another path already set", async () => {
@@ -561,7 +570,7 @@ describe("DrizzleSandboxStore", () => {
       ).rejects.toThrow();
     });
 
-    it("updateNetworkStatus marks reaped", async () => {
+    it("transitionNetworkStatus moves created → reaped with its reason, and a second writer is stale", async () => {
       const instanceId = await seedInstance();
       const row = await tx((trx) =>
         store.insertNetwork(trx, {
@@ -574,12 +583,61 @@ describe("DrizzleSandboxStore", () => {
           instanceId,
         }),
       );
-      await tx((trx) => store.updateNetworkStatus(trx, { id: row.id, status: "reaped" }));
-      const reloaded = await tx((trx) => store.getNetwork(trx, row.id));
-      expect(reloaded?.status).toBe("reaped");
+      expect(row.reapedReason).toBeNull();
+
+      const first = await tx((trx) =>
+        store.transitionNetworkStatus(trx, { id: row.id, reason: "ttl_expired" }),
+      );
+      const second = await tx((trx) =>
+        store.transitionNetworkStatus(trx, { id: row.id, reason: "cascade" }),
+      );
+
+      expect(first).toEqual({ kind: "transitioned" });
+      expect(second).toEqual({ kind: "stale", status: "reaped" });
+      expect(await tx((trx) => store.getNetwork(trx, row.id))).toMatchObject({
+        status: "reaped",
+        reapedReason: "ttl_expired",
+      });
     });
 
-    it("getNetworkByDockerId returns the row", async () => {
+    it("transitionNetworkStatus throws on a missing row", async () => {
+      await expect(
+        tx((trx) =>
+          store.transitionNetworkStatus(trx, {
+            id: "019d0000-0000-7000-8000-0000000000ee",
+            reason: "gone",
+          }),
+        ),
+      ).rejects.toThrow("no networks row");
+    });
+
+    it.each([
+      ["a reaped row without a reason", "reaped", null],
+      ["a created row with a reason", "created", "gone"],
+    ] as const)("the CHECK rejects %s", async (_label, status, reason) => {
+      const instanceId = await seedInstance();
+      const row = await tx((trx) =>
+        store.insertNetwork(trx, {
+          dockerId: "net-check",
+          parentId: null,
+          rootTaskId: TASK_ID,
+          depth: 0,
+          labels: labels(),
+          ttlExpiresAt: new Date(),
+          instanceId,
+        }),
+      );
+      expect(
+        await violatedConstraint(
+          db.execute(
+            sql`UPDATE networks SET status = ${status}, reaped_reason = ${reason} WHERE id = ${row.id}`,
+          ),
+          "23514",
+        ),
+      ).toBe("chk_networks_reaped_reason");
+    });
+
+    it("getNetworkByDockerId returns the created row, and no reaped one", async () => {
       const instanceId = await seedInstance();
       await tx((trx) =>
         store.insertNetwork(trx, {
@@ -594,6 +652,11 @@ describe("DrizzleSandboxStore", () => {
       );
       const row = await tx((trx) => store.getNetworkByDockerId(trx, "lookup-net"));
       expect(row?.dockerId).toBe("lookup-net");
+
+      await tx((trx) =>
+        store.transitionNetworkStatus(trx, { id: expectDefined(row, "row").id, reason: "gone" }),
+      );
+      expect(await tx((trx) => store.getNetworkByDockerId(trx, "lookup-net"))).toBeUndefined();
     });
 
     it("listNetworksForTask returns rows depth DESC", async () => {
@@ -624,6 +687,36 @@ describe("DrizzleSandboxStore", () => {
       );
       const rows = await tx((trx) => store.listNetworksForTask(trx, taskId));
       expect(rows.map((r) => r.dockerId)).toEqual(["n-child", "n-root"]);
+    });
+
+    it("listCreatedNetworksForTask returns only the task's created rows of the instance", async () => {
+      const instanceId = await seedInstance();
+      const otherInstance = (await tx((trx) => store.insertInstance(trx, { host: "b", pid: 2 })))
+        .id;
+      const taskId = "019d0000-0000-7000-8000-000000000021";
+      const insert = (dockerId: string, rootTaskId: string, instance: string) =>
+        tx((trx) =>
+          store.insertNetwork(trx, {
+            dockerId,
+            parentId: null,
+            rootTaskId,
+            depth: 0,
+            labels: labels(),
+            ttlExpiresAt: new Date(),
+            instanceId: instance,
+          }),
+        );
+      await insert("n-own", taskId, instanceId);
+      const reaped = await insert("n-reaped", taskId, instanceId);
+      await insert("n-other-instance", taskId, otherInstance);
+      await insert("n-other-task", TASK_ID, instanceId);
+      await tx((trx) => store.transitionNetworkStatus(trx, { id: reaped.id, reason: "gone" }));
+
+      const rows = await tx((trx) =>
+        store.listCreatedNetworksForTask(trx, { rootTaskId: taskId, instanceId }),
+      );
+
+      expect(rows.map((r) => r.dockerId)).toEqual(["n-own"]);
     });
 
     it("listNetworksForInstance scopes by instance", async () => {
@@ -679,32 +772,122 @@ describe("DrizzleSandboxStore", () => {
       expect(row.labels["cogmo.managed"]).toBe("true");
     });
 
-    it("enforces unique docker_id", async () => {
+    function volumeInsert(instanceId: string, dockerId: string) {
+      return {
+        dockerId,
+        parentId: null,
+        rootTaskId: TASK_ID,
+        depth: 0,
+        labels: labels(),
+        ttlExpiresAt: new Date(),
+        instanceId,
+      };
+    }
+
+    it("the partial index rejects a second created row of one volume name", async () => {
       const instanceId = await seedInstance();
-      await tx((trx) =>
-        store.insertVolume(trx, {
-          dockerId: "dup-vol",
-          parentId: null,
-          rootTaskId: TASK_ID,
-          depth: 0,
-          labels: labels(),
-          ttlExpiresAt: new Date(),
-          instanceId,
+      await tx((trx) => store.insertVolume(trx, volumeInsert(instanceId, "dup-vol")));
+      expect(
+        await violatedConstraint(
+          tx((trx) => store.insertVolume(trx, volumeInsert(instanceId, "dup-vol"))),
+          "23505",
+        ),
+      ).toBe("uq_volumes_docker_id_created");
+    });
+
+    it("insertOrRecoverVolume inserts a new name and recovers the live row of a taken one", async () => {
+      const instanceId = await seedInstance();
+      const first = await tx((trx) =>
+        store.insertOrRecoverVolume(trx, volumeInsert(instanceId, "kept")),
+      );
+      const second = await tx((trx) =>
+        store.insertOrRecoverVolume(trx, {
+          ...volumeInsert(instanceId, "kept"),
+          rootTaskId: "019d0000-0000-7000-8000-0000000000ee",
         }),
       );
+
+      expect(first.kind).toBe("new");
+      expect(second).toEqual({ kind: "recovered", row: first.row });
+    });
+
+    it("insertOrRecoverVolume inserts over a reaped row of the name", async () => {
+      const instanceId = await seedInstance();
+      const old = await tx((trx) => store.insertVolume(trx, volumeInsert(instanceId, "again")));
+      await tx((trx) => store.transitionVolumeStatus(trx, { id: old.id, reason: "gone" }));
+
+      const fresh = await tx((trx) =>
+        store.insertOrRecoverVolume(trx, volumeInsert(instanceId, "again")),
+      );
+
+      expect(fresh.kind).toBe("new");
+      expect(fresh.row.id).not.toBe(old.id);
+    });
+
+    it("a reaped volume name can be created again, and only the live row is its row", async () => {
+      const instanceId = await seedInstance();
+      const old = await tx((trx) =>
+        store.insertVolume(trx, volumeInsert(instanceId, "compose_data")),
+      );
+      await tx((trx) =>
+        store.transitionVolumeStatus(trx, { id: old.id, reason: "removed_by_task" }),
+      );
+      expect(await tx((trx) => store.getVolumeByDockerId(trx, "compose_data"))).toBeUndefined();
+
+      const fresh = await tx((trx) =>
+        store.insertVolume(trx, volumeInsert(instanceId, "compose_data")),
+      );
+
+      expect((await tx((trx) => store.getVolumeByDockerId(trx, "compose_data")))?.id).toBe(
+        fresh.id,
+      );
+      expect((await tx((trx) => store.getVolume(trx, old.id)))?.status).toBe("reaped");
+    });
+
+    it.each([
+      ["a reaped row without a reason", "reaped", null],
+      ["a created row with a reason", "created", "superseded"],
+    ] as const)("the CHECK rejects %s", async (_label, status, reason) => {
+      const instanceId = await seedInstance();
+      const row = await tx((trx) => store.insertVolume(trx, volumeInsert(instanceId, "vol-check")));
+      expect(
+        await violatedConstraint(
+          db.execute(
+            sql`UPDATE volumes SET status = ${status}, reaped_reason = ${reason} WHERE id = ${row.id}`,
+          ),
+          "23514",
+        ),
+      ).toBe("chk_volumes_reaped_reason");
+    });
+
+    it("transitionVolumeStatus moves created → reaped with its reason, and a second writer is stale", async () => {
+      const instanceId = await seedInstance();
+      const row = await tx((trx) => store.insertVolume(trx, volumeInsert(instanceId, "vol-t")));
+
+      const first = await tx((trx) =>
+        store.transitionVolumeStatus(trx, { id: row.id, reason: "superseded" }),
+      );
+      const second = await tx((trx) =>
+        store.transitionVolumeStatus(trx, { id: row.id, reason: "gone" }),
+      );
+
+      expect(first).toEqual({ kind: "transitioned" });
+      expect(second).toEqual({ kind: "stale", status: "reaped" });
+      expect(await tx((trx) => store.getVolume(trx, row.id))).toMatchObject({
+        status: "reaped",
+        reapedReason: "superseded",
+      });
+    });
+
+    it("transitionVolumeStatus throws on a missing row", async () => {
       await expect(
         tx((trx) =>
-          store.insertVolume(trx, {
-            dockerId: "dup-vol",
-            parentId: null,
-            rootTaskId: TASK_ID,
-            depth: 0,
-            labels: labels(),
-            ttlExpiresAt: new Date(),
-            instanceId,
+          store.transitionVolumeStatus(trx, {
+            id: "019d0000-0000-7000-8000-0000000000ef",
+            reason: "gone",
           }),
         ),
-      ).rejects.toThrow();
+      ).rejects.toThrow("no volumes row");
     });
 
     it("rejects malformed labels via raw SQL on read", async () => {
@@ -726,21 +909,9 @@ describe("DrizzleSandboxStore", () => {
       await expect(tx((trx) => store.getVolume(trx, row.id))).rejects.toThrow();
     });
 
-    it("updateVolumeStatus + lookups round-trip", async () => {
+    it("getVolumeByDockerId returns the created row of a name", async () => {
       const instanceId = await seedInstance();
-      const row = await tx((trx) =>
-        store.insertVolume(trx, {
-          dockerId: "v-1",
-          parentId: null,
-          rootTaskId: TASK_ID,
-          depth: 0,
-          labels: labels(),
-          ttlExpiresAt: new Date(),
-          instanceId,
-        }),
-      );
-      await tx((trx) => store.updateVolumeStatus(trx, { id: row.id, status: "reaped" }));
-      expect((await tx((trx) => store.getVolume(trx, row.id)))?.status).toBe("reaped");
+      const row = await tx((trx) => store.insertVolume(trx, volumeInsert(instanceId, "v-1")));
       expect((await tx((trx) => store.getVolumeByDockerId(trx, "v-1")))?.id).toBe(row.id);
     });
 

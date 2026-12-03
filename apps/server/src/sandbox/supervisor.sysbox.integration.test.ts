@@ -9,9 +9,10 @@ import type { Transactor } from "../db/index.js";
 import { createTestDatabase } from "../test/pglite.js";
 import { sessionNetwork } from "../test/session-network.js";
 import { LocalDockerSandboxClient } from "./index.js";
+import { LABEL_INSTANCE, LABEL_MANAGED } from "./labels.js";
 import { DrizzleSandboxStore } from "./store/index.js";
-import { LABEL_INSTANCE, LABEL_MANAGED } from "./supervisor.js";
 import type { ResourceLimits } from "./types.js";
+import { InMemoryVolumeNameLock } from "./volume-name-lock.js";
 
 /**
  * Sysbox-runtime e2e — proves the supervisor actually creates `sysbox-runc`
@@ -94,6 +95,7 @@ describe.skipIf(!SHOULD_RUN)("LocalDockerSandboxClient (sysbox runtime, GHA only
     );
     testFileInstanceIds.push(inst.id);
     const sandbox = await LocalDockerSandboxClient.create({
+      volumeNameLock: new InMemoryVolumeNameLock(),
       docker,
       store,
       runInTx: tx,
@@ -130,6 +132,7 @@ describe.skipIf(!SHOULD_RUN)("LocalDockerSandboxClient (sysbox runtime, GHA only
     );
     testFileInstanceIds.push(inst.id);
     const sandbox = await LocalDockerSandboxClient.create({
+      volumeNameLock: new InMemoryVolumeNameLock(),
       docker,
       store,
       runInTx: tx,
@@ -168,6 +171,7 @@ describe.skipIf(!SHOULD_RUN)("LocalDockerSandboxClient (sysbox runtime, GHA only
     );
     testFileInstanceIds.push(inst.id);
     const sandbox = await LocalDockerSandboxClient.create({
+      volumeNameLock: new InMemoryVolumeNameLock(),
       docker,
       store,
       runInTx: tx,

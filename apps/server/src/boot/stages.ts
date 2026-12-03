@@ -27,6 +27,7 @@ import type { DrizzleMcpStore } from "../mcp/store/index.js";
 import type { HindsightMemoryProvider } from "../memory/hindsight.js";
 import type { SandboxClient, SessionSandbox } from "../sandbox/index.js";
 import type { DrizzleSandboxStore } from "../sandbox/store/index.js";
+import type { VolumeNameLock } from "../sandbox/volume-name-lock.js";
 import type { DrizzleSecretsStore } from "../secrets/store/index.js";
 import type { SkillRunnerImpl, SkillRunnerOptions } from "../skills/runner.js";
 import type { DrizzleSkillStore } from "../skills/store/index.js";
@@ -216,6 +217,12 @@ export interface SandboxDeps {
   codingSandbox: SandboxClient | null;
   sandboxInstanceId: string | null;
   sandboxDocker: Docker | null;
+  /**
+   * The process's volume name lock (design/sandbox.md → Network and volume
+   * state machine → Volume name lock), shared by the Local-Docker client
+   * and the reaper; null with `sandboxDocker`.
+   */
+  sandboxVolumeNameLock: VolumeNameLock | null;
 }
 
 export const NO_SANDBOX: SandboxDeps = {
@@ -223,6 +230,7 @@ export const NO_SANDBOX: SandboxDeps = {
   codingSandbox: null,
   sandboxInstanceId: null,
   sandboxDocker: null,
+  sandboxVolumeNameLock: null,
 };
 
 /**

@@ -23,7 +23,10 @@ import { fetchRootless } from "../sandbox/proxy/daemon-lookups.js";
 import { rootlessFromInfo, type SandboxRuntime } from "../sandbox/runtime.js";
 import { storeChildContainers } from "../sandbox/store-child-containers.js";
 import { storeContainerRows } from "../sandbox/store-container-rows.js";
+import { storeTaskNetworks } from "../sandbox/store-task-networks.js";
+import { storeTaskVolumes } from "../sandbox/store-task-volumes.js";
 import { LOCAL_DOCKER_CAPABILITIES } from "../sandbox/supervisor.js";
+import { InMemoryVolumeNameLock } from "../sandbox/volume-name-lock.js";
 import { DEFAULT_RESOURCE_LIMITS as SKILLS_DEFAULT_RESOURCE_LIMITS } from "../skills/worker-sysbox/host.js";
 import { abortable } from "../util/abortable.js";
 import { describeError } from "../util/describe-error.js";
@@ -252,6 +255,7 @@ export async function bootstrapSandbox(
       codingSandbox: sandbox,
       sandboxInstanceId,
       sandboxDocker: null,
+      sandboxVolumeNameLock: null,
     };
   }
   // Both backends are coding-capable: local-docker via host-bind-mount
@@ -309,6 +313,7 @@ async function bootstrapLocalDocker(
     allowRootfulDaemon,
     clock,
   );
+  const volumeNameLock = new InMemoryVolumeNameLock();
   const instance = await core.runInTx((trx) =>
     core.sandboxStore.insertInstance(trx, { host: hostname(), pid: process.pid }),
   );
@@ -321,6 +326,10 @@ async function bootstrapLocalDocker(
       runInTx: core.runInTx,
       docker,
     }),
+    taskNetworks: storeTaskNetworks({ store: core.sandboxStore, runInTx: core.runInTx, docker }),
+    taskVolumes: storeTaskVolumes({ store: core.sandboxStore, runInTx: core.runInTx, docker }),
+    volumeNameLock,
+    skillsDepsVolume: env.COGMO_SKILLS_DEPS_VOLUME,
   });
   const localDocker = await createSandboxBackend({
     backend: "local-docker",
@@ -329,6 +338,7 @@ async function bootstrapLocalDocker(
     runInTx: core.runInTx,
     runtime,
     instanceId: instance.id,
+    volumeNameLock,
     proxy,
     askpassBaseDir: env.SANDBOX_ASKPASS_DIR,
   });
@@ -347,6 +357,7 @@ async function bootstrapLocalDocker(
     codingSandbox,
     sandboxInstanceId: instance.id,
     sandboxDocker: docker,
+    sandboxVolumeNameLock: volumeNameLock,
   };
 }
 
@@ -389,7 +400,13 @@ async function bootstrapDaytona(apiKey: string): Promise<SandboxDeps> {
     },
     "daytona sandbox initialized",
   );
-  return { sandbox, codingSandbox: sandbox, sandboxInstanceId, sandboxDocker: null };
+  return {
+    sandbox,
+    codingSandbox: sandbox,
+    sandboxInstanceId,
+    sandboxDocker: null,
+    sandboxVolumeNameLock: null,
+  };
 }
 
 /** The process whose `SIGINT` or `SIGTERM` closes the CLI sandbox's instance row. */
@@ -516,6 +533,8 @@ function localDockerCliSandbox(
         runInTx: core.runInTx,
         runtime,
         instanceId: instance.id,
+        // The CLI runs no proxy and no reaper, so its sessions' cascades are the lock's only holders.
+        volumeNameLock: new InMemoryVolumeNameLock(),
       });
     } catch (e) {
       // No container carries the row's id yet; the next attempt inserts its own.

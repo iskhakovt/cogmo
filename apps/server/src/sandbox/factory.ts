@@ -7,6 +7,7 @@ import type { CogmoSocketProxy } from "./proxy/index.js";
 import type { SandboxRuntime } from "./runtime.js";
 import type { SandboxStore } from "./store/index.js";
 import { LocalDockerSandboxClient } from "./supervisor.js";
+import type { VolumeNameLock } from "./volume-name-lock.js";
 
 const log = logger.child({ component: "sandbox.factory" });
 
@@ -28,6 +29,7 @@ export type SandboxBackendOptions =
       runInTx: Transactor;
       runtime: SandboxRuntime;
       instanceId: string;
+      volumeNameLock: VolumeNameLock;
       proxy?: CogmoSocketProxy;
       askpassBaseDir?: string;
     }
@@ -58,6 +60,7 @@ export async function createSandboxBackend(opts: SandboxBackendOptions): Promise
       runInTx: opts.runInTx,
       runtime: opts.runtime,
       instanceId: opts.instanceId,
+      volumeNameLock: opts.volumeNameLock,
       ...(opts.proxy && { proxy: opts.proxy }),
       ...(opts.askpassBaseDir && { askpassBaseDir: opts.askpassBaseDir }),
     });

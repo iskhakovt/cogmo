@@ -1,5 +1,6 @@
 import type { Result, ResultAsync } from "neverthrow";
 import type { ResourceLimits } from "../types.js";
+import type { HeldName, VolumeNameLock } from "../volume-name-lock.js";
 import type { ProxyRejection } from "./rejection.js";
 
 /**
@@ -49,6 +50,17 @@ export interface ProxyOptions {
   containerRows: ContainerRows;
   /** The writes that follow a child's create, start and removal. */
   childContainers: ChildContainers;
+  /** The store's `networks` rows, which decide what networks a task owns, and their writes. */
+  taskNetworks: TaskNetworks;
+  /** The store's `volumes` rows, which decide what volumes a task owns, and their writes. */
+  taskVolumes: TaskVolumes;
+  /** The process's volume name lock, which the reaper holds too. */
+  volumeNameLock: VolumeNameLock;
+  /**
+   * The skills deps cache's volume name (`COGMO_SKILLS_DEPS_VOLUME`), which a
+   * task may not create, whatever its prefix.
+   */
+  skillsDepsVolume: string;
 }
 
 /** A `containers` row that carries a task's `root_task_id` and is not `reaped`. */
@@ -100,12 +112,13 @@ export interface ChildRecord {
 }
 
 /**
- * The child's row was not written: the insert failed, or the create was
- * cut off first, by its deadline or its socket's teardown. Either way its
- * container's removal is under way in the background, and what the daemon
- * refuses is left to the orphan pass; the use case has logged why.
+ * A created object's row, a child's or a network's, was not written: the
+ * insert failed, or the create was cut off first, by its deadline or its
+ * socket's teardown. Either way the object's removal is under way in the
+ * background, and what the daemon refuses is left to the orphan pass; the
+ * use case has logged why.
  */
-export type ChildRecordFailed = { kind: "record_failed" } | { kind: "cut_off" };
+export type RecordFailed = { kind: "record_failed" } | { kind: "cut_off" };
 
 /**
  * Whether a child's start stands. `started` covers a row moved to
@@ -138,7 +151,7 @@ export interface ChildContainers {
    * answers at once and removes the container in the background, with its
    * anonymous volumes.
    */
-  record(child: ChildRecord, cutOff: AbortSignal): ResultAsync<void, ChildRecordFailed>;
+  record(child: ChildRecord, cutOff: AbortSignal): ResultAsync<void, RecordFailed>;
   /** `starting → running` once the daemon has started or restarted the child. */
   started(child: TaskContainerRow): ResultAsync<ChildStartOutcome, StoreFailed>;
   /**
@@ -157,6 +170,146 @@ export interface ChildContainers {
     children: ReadonlyArray<TaskContainerRow>,
     signal: AbortSignal,
   ): ResultAsync<ReadonlyArray<TaskContainerRow>, StoreFailed>;
+}
+
+/**
+ * A `networks` row the task owns: its `root_task_id` is the task's, its
+ * `instance_id` this process's, and it is `created` (design/sandbox.md →
+ * Proxy Design → Ownership).
+ */
+export interface TaskNetworkRow {
+  readonly id: string;
+  /** The network's full id, which is never reused. */
+  readonly dockerId: string;
+}
+
+/**
+ * A task network's row, inserted in `created` once the daemon has answered
+ * 201 to its create (design/sandbox.md → Network and volume state machine).
+ */
+export interface NetworkRecord {
+  dockerId: string;
+  /** The task's depth-0 row. */
+  parentId: string;
+  rootTaskId: string;
+  depth: number;
+  /** The Cogmo labels the network policy injected. */
+  labels: Readonly<Record<string, string>>;
+  ttlExpiresAt: Date;
+  instanceId: string;
+}
+
+/** Why a task network's row moves to `reaped` through the proxy. */
+export type NetworkRemovalCause = "removed_by_task" | "gone";
+
+/**
+ * The `networks` rows a task's requests read and write, over the sandbox
+ * store and the daemon; the proxy never reaches either itself.
+ */
+export interface TaskNetworks {
+  /** The task's `created` rows of this instance. */
+  forTask(
+    taskId: string,
+    instanceId: string,
+  ): ResultAsync<ReadonlyArray<TaskNetworkRow>, StoreFailed>;
+  /**
+   * Insert the network's row unless `cutOff` aborts first. A failed insert,
+   * or one cut off, answers at once and removes the network in the
+   * background.
+   */
+  record(network: NetworkRecord, cutOff: AbortSignal): ResultAsync<void, RecordFailed>;
+  /** `created → reaped`; a row another path reaped first is left as it is. */
+  reaped(network: TaskNetworkRow, cause: NetworkRemovalCause): ResultAsync<void, StoreFailed>;
+  /**
+   * The rows whose network the daemon still has, from one listing by the
+   * rows' ids, bounded by 5 seconds and by `signal`, the task socket's. A
+   * row counts only when a listed network has its exact id, since the
+   * daemon's `id` filter matches prefixes; one with none moves to `gone`. A
+   * listing that fails, times out, is cut off or is not a list of networks
+   * with full ids counts every row.
+   */
+  reconcile(
+    networks: ReadonlyArray<TaskNetworkRow>,
+    signal: AbortSignal,
+  ): ResultAsync<ReadonlyArray<TaskNetworkRow>, StoreFailed>;
+}
+
+/**
+ * A `volumes` row of the task and this instance that is `created`. The
+ * task owns its volume only while the volume's labels name the row's task
+ * and instance too, since a volume name can be reused (design/sandbox.md →
+ * Proxy Design → Ownership).
+ */
+export interface TaskVolumeRow {
+  readonly id: string;
+  /** The volume's name. */
+  readonly dockerId: string;
+  readonly rootTaskId: string;
+  readonly instanceId: string;
+}
+
+/**
+ * A task volume's row, inserted in `created` once the daemon has answered
+ * 201 to its create with this task's and this instance's labels.
+ */
+export interface VolumeRecord {
+  /** The volume's name, as the 201 names it. */
+  dockerId: string;
+  /** The task's depth-0 row. */
+  parentId: string;
+  rootTaskId: string;
+  depth: number;
+  /** The Cogmo labels the volume policy injected. */
+  labels: Readonly<Record<string, string>>;
+  ttlExpiresAt: Date;
+  instanceId: string;
+}
+
+/** Why a task volume's row moves to `reaped` through the proxy. */
+export type VolumeRemovalCause = "removed_by_task" | "gone";
+
+/**
+ * Why a volume's 201 got no row of the task: it names a volume without the
+ * task's `cogmo.root_task` (`foreign`), or one labelled with the task and
+ * another instance (`other_instance`), both with no write; or the insert
+ * failed. Nothing is removed in any case: the 201 may name a volume the
+ * task already had.
+ */
+export type VolumeRecordFailed =
+  | { kind: "foreign" }
+  | { kind: "other_instance" }
+  | { kind: "record_failed" };
+
+/**
+ * The `volumes` rows a task's requests read and write, over the sandbox
+ * store; the proxy never reaches it itself.
+ */
+export interface TaskVolumes {
+  /** The task's `created` rows of this instance. */
+  forTask(
+    taskId: string,
+    instanceId: string,
+  ): ResultAsync<ReadonlyArray<TaskVolumeRow>, StoreFailed>;
+  /**
+   * Record the volume a 201 named, whose labels are `answered`: inserted,
+   * the task's own live row found, or another task's or instance's row of
+   * the name superseded. Resolves to the name's row. A throw is a bug.
+   */
+  record(
+    volume: VolumeRecord,
+    answered: Readonly<Record<string, string>>,
+  ): ResultAsync<TaskVolumeRow, VolumeRecordFailed>;
+  /**
+   * Discard an unnamed create's volume, whose name its client never
+   * learned, under the name's lock (`held`), once its insert has settled:
+   * removed, and the task's row of the name moved to `reaped` as `gone`,
+   * only while the volume's labels name the task and instance. Whatever it
+   * leaves (labels of another, a refusal, a failed call) is logged, for the
+   * orphan pass or, with a row, the TTL pass or the cascade.
+   */
+  discard(held: HeldName, volume: VolumeRecord): Promise<void>;
+  /** `created → reaped`; a row another path reaped first is left as it is. */
+  reaped(volume: TaskVolumeRow, cause: VolumeRemovalCause): ResultAsync<void, StoreFailed>;
 }
 
 /** What the create policy reads from an image inspect. */
@@ -210,4 +363,27 @@ export interface RefLookups {
   resolveContainer(ref: string): Promise<Result<string, ResolveFailure>>;
   /** `GET /networks/{ref}`: a full id, a name or a unique id prefix. */
   resolveNetwork(ref: string): Promise<Result<string, ResolveFailure>>;
+  /**
+   * `GET /volumes/{name}` under the request's version prefix, bounded by 5
+   * seconds and cut off by `signal`; `unavailable` when it failed.
+   */
+  inspectVolume(
+    name: string,
+    versionPrefix: string,
+    signal: AbortSignal,
+  ): Promise<Result<VolumeInspected, Extract<ProxyRejection, { kind: "unavailable" }>>>;
 }
+
+/**
+ * A volume inspect's answer: the volume, with its labels; none by that
+ * name; or a volume under another name, which nothing owns.
+ */
+export type VolumeInspected =
+  | {
+      kind: "present";
+      labels: Readonly<Record<string, string>>;
+      /** The daemon's answer, which an owned inspect is answered with. */
+      inspect: Readonly<Record<string, unknown>>;
+    }
+  | { kind: "missing" }
+  | { kind: "misnamed" };

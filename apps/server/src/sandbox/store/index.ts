@@ -1,13 +1,15 @@
-import { and, asc, desc, eq, inArray, isNull, ne, sql } from "drizzle-orm";
+import { and, asc, desc, eq, getTableColumns, inArray, isNull, ne, sql } from "drizzle-orm";
 import { match } from "ts-pattern";
 import { single } from "../../db/helpers.js";
 import type { Transaction } from "../../db/index.js";
 import type { ContainerLabels, ResourceLimits } from "../types.js";
 import {
+  CREATED_VOLUME,
   cogmoInstances,
   type containerReapedReason,
   containers,
   networks,
+  type sandboxObjectReapedReason,
   volumes,
 } from "./schema.js";
 
@@ -41,6 +43,27 @@ export type ContainerTransitionResult =
   | { kind: "stale"; status: ContainerStatus };
 export type NetworkStatus = "created" | "reaped";
 export type VolumeStatus = "created" | "reaped";
+
+/** What a `reaped` network or volume row records as its reason: the `sandbox_object_reaped_reason` pgEnum. */
+export type SandboxObjectReapedReason = (typeof sandboxObjectReapedReason.enumValues)[number];
+
+/** A network id is never reused, so no network is `superseded`. */
+export type NetworkReapedReason = Exclude<SandboxObjectReapedReason, "superseded">;
+
+/** Why a reaper pass or the cascade reaps a network or volume. */
+export type PassReapedReason = Extract<
+  SandboxObjectReapedReason,
+  "ttl_expired" | "cascade" | "dead_instance" | "crash_reconcile"
+>;
+
+/**
+ * A `created → reaped` transition of a network or volume row
+ * (design/sandbox.md → Network and volume state machine). `stale` means the
+ * row is no longer `created`; `status` is what it holds.
+ */
+export type SandboxObjectTransitionResult =
+  | { kind: "transitioned" }
+  | { kind: "stale"; status: "reaped" };
 
 export interface CogmoInstance {
   id: string;
@@ -85,6 +108,8 @@ export interface NetworkRow {
   depth: number;
   labels: ContainerLabels;
   status: NetworkStatus;
+  /** Set exactly when `status` is `reaped` (`chk_networks_reaped_reason`). */
+  reapedReason: SandboxObjectReapedReason | null;
   ttlExpiresAt: Date;
   instanceId: string;
   createdAt: Date;
@@ -98,9 +123,18 @@ export interface VolumeRow {
   depth: number;
   labels: ContainerLabels;
   status: VolumeStatus;
+  /** Set exactly when `status` is `reaped` (`chk_volumes_reaped_reason`). */
+  reapedReason: SandboxObjectReapedReason | null;
   ttlExpiresAt: Date;
   instanceId: string;
   createdAt: Date;
+}
+
+/** A network or volume row whose object the DB still expects to find on the daemon. */
+export function isCreatedObject<R extends NetworkRow | VolumeRow>(
+  row: R,
+): row is R & { status: "created" } {
+  return row.status === "created";
 }
 
 export interface SandboxObjectInsert {
@@ -192,16 +226,21 @@ export interface SandboxStore {
   /** Insert a network row, status starts at 'created'. Called by the proxy on `POST /networks/create`. */
   insertNetwork(tx: Transaction, params: SandboxObjectInsert): Promise<NetworkRow>;
 
-  /** Update a network's status (mainly to mark it 'reaped'). */
-  updateNetworkStatus(
+  /**
+   * Move a network row `created → reaped` in one conditional UPDATE, writing
+   * `reason` to `reaped_reason`. `stale` means another path reaped it first.
+   * A missing row is an invariant violation and throws: callers hold a row
+   * they read, and rows are never deleted.
+   */
+  transitionNetworkStatus(
     tx: Transaction,
-    params: { id: string; status: NetworkStatus },
-  ): Promise<void>;
+    params: { id: string; reason: NetworkReapedReason },
+  ): Promise<SandboxObjectTransitionResult>;
 
   /** Load a network by Cogmo id. */
   getNetwork(tx: Transaction, id: string): Promise<NetworkRow | undefined>;
 
-  /** Load a network by Docker id (the daemon's network id). */
+  /** Load the `created` network row of a Docker network id. */
   getNetworkByDockerId(tx: Transaction, dockerId: string): Promise<NetworkRow | undefined>;
 
   /** List every network for an instance. Used by crash recovery. */
@@ -210,18 +249,46 @@ export interface SandboxStore {
   /** List networks in a root-task scope, ordered by depth DESC for cascade teardown. */
   listNetworksForTask(tx: Transaction, rootTaskId: string): Promise<readonly NetworkRow[]>;
 
+  /**
+   * The `created` networks of a root task on one instance: the rows the task
+   * owns there, which the proxy reads on every network request.
+   */
+  listCreatedNetworksForTask(
+    tx: Transaction,
+    params: { rootTaskId: string; instanceId: string },
+  ): Promise<readonly NetworkRow[]>;
+
   // --- Volumes ---
 
-  /** Insert a volume row, status starts at 'created'. Called by the proxy on `POST /volumes/create`. */
+  /** Insert a volume row, status starts at 'created'. */
   insertVolume(tx: Transaction, params: SandboxObjectInsert): Promise<VolumeRow>;
 
-  /** Update a volume's status (mainly to mark it 'reaped'). */
-  updateVolumeStatus(tx: Transaction, params: { id: string; status: VolumeStatus }): Promise<void>;
+  /**
+   * Insert a volume row in `created`, or return the name's live row when it
+   * has one (`recovered`), whoever it belongs to: an `ON CONFLICT` on the
+   * partial unique index over live names, with a no-op SET
+   * (`.agents/rules/inngest.md`). Under REPEATABLE READ, a conflict with a
+   * row committed after the snapshot raises `40001`, which the transactor
+   * retries.
+   */
+  insertOrRecoverVolume(
+    tx: Transaction,
+    params: SandboxObjectInsert,
+  ): Promise<{ kind: "new" | "recovered"; row: VolumeRow }>;
+
+  /** As `transitionNetworkStatus`, for a volume row. */
+  transitionVolumeStatus(
+    tx: Transaction,
+    params: { id: string; reason: SandboxObjectReapedReason },
+  ): Promise<SandboxObjectTransitionResult>;
 
   /** Load a volume by Cogmo id. */
   getVolume(tx: Transaction, id: string): Promise<VolumeRow | undefined>;
 
-  /** Load a volume by Docker id (the volume name). */
+  /**
+   * Load the `created` volume row of a name (Docker's volume id). A name can
+   * hold `reaped` rows besides, which are not its row.
+   */
   getVolumeByDockerId(tx: Transaction, dockerId: string): Promise<VolumeRow | undefined>;
 
   /** List every volume for an instance. Used by crash recovery. */
@@ -430,11 +497,22 @@ export class DrizzleSandboxStore implements SandboxStore {
     return row;
   }
 
-  async updateNetworkStatus(
+  async transitionNetworkStatus(
     tx: Transaction,
-    params: { id: string; status: NetworkStatus },
-  ): Promise<void> {
-    await tx.update(networks).set({ status: params.status }).where(eq(networks.id, params.id));
+    params: { id: string; reason: NetworkReapedReason },
+  ): Promise<SandboxObjectTransitionResult> {
+    const updated = await tx
+      .update(networks)
+      .set({ status: "reaped", reapedReason: params.reason })
+      .where(and(eq(networks.id, params.id), eq(networks.status, "created")))
+      .returning({ id: networks.id });
+    if (updated.length > 0) return { kind: "transitioned" };
+    const current = await tx
+      .select({ status: networks.status })
+      .from(networks)
+      .where(eq(networks.id, params.id))
+      .limit(1);
+    return staleOrThrow("networks", params.id, current[0]?.status);
   }
 
   async getNetwork(tx: Transaction, id: string): Promise<NetworkRow | undefined> {
@@ -443,7 +521,11 @@ export class DrizzleSandboxStore implements SandboxStore {
   }
 
   async getNetworkByDockerId(tx: Transaction, dockerId: string): Promise<NetworkRow | undefined> {
-    const rows = await tx.select().from(networks).where(eq(networks.dockerId, dockerId)).limit(1);
+    const rows = await tx
+      .select()
+      .from(networks)
+      .where(and(eq(networks.dockerId, dockerId), eq(networks.status, "created")))
+      .limit(1);
     return rows[0];
   }
 
@@ -472,32 +554,68 @@ export class DrizzleSandboxStore implements SandboxStore {
       .orderBy(desc(networks.depth));
   }
 
+  async listCreatedNetworksForTask(
+    tx: Transaction,
+    params: { rootTaskId: string; instanceId: string },
+  ): Promise<readonly NetworkRow[]> {
+    return tx
+      .select()
+      .from(networks)
+      .where(
+        and(
+          eq(networks.rootTaskId, params.rootTaskId),
+          eq(networks.instanceId, params.instanceId),
+          eq(networks.status, "created"),
+        ),
+      );
+  }
+
   // --- Volumes ---
 
   async insertVolume(tx: Transaction, params: SandboxObjectInsert): Promise<VolumeRow> {
     const row = single(
       await tx
         .insert(volumes)
-        .values({
-          dockerId: params.dockerId,
-          parentId: params.parentId,
-          rootTaskId: params.rootTaskId,
-          depth: params.depth,
-          labels: params.labels,
-          status: "created",
-          ttlExpiresAt: params.ttlExpiresAt,
-          instanceId: params.instanceId,
-        })
+        .values({ ...volumeValues(params), status: "created" })
         .returning(),
     );
     return row;
   }
 
-  async updateVolumeStatus(
+  async insertOrRecoverVolume(
     tx: Transaction,
-    params: { id: string; status: VolumeStatus },
-  ): Promise<void> {
-    await tx.update(volumes).set({ status: params.status }).where(eq(volumes.id, params.id));
+    params: SandboxObjectInsert,
+  ): Promise<{ kind: "new" | "recovered"; row: VolumeRow }> {
+    // Keyed insert: see `.agents/rules/inngest.md`.
+    const rows = await tx
+      .insert(volumes)
+      .values({ ...volumeValues(params), status: "created" })
+      .onConflictDoUpdate({
+        target: volumes.dockerId,
+        targetWhere: CREATED_VOLUME,
+        set: { dockerId: params.dockerId },
+      })
+      .returning({ ...getTableColumns(volumes), inserted: sql<boolean>`(xmax = 0)` });
+    const { inserted, ...row } = single(rows);
+    return { kind: inserted ? "new" : "recovered", row };
+  }
+
+  async transitionVolumeStatus(
+    tx: Transaction,
+    params: { id: string; reason: SandboxObjectReapedReason },
+  ): Promise<SandboxObjectTransitionResult> {
+    const updated = await tx
+      .update(volumes)
+      .set({ status: "reaped", reapedReason: params.reason })
+      .where(and(eq(volumes.id, params.id), eq(volumes.status, "created")))
+      .returning({ id: volumes.id });
+    if (updated.length > 0) return { kind: "transitioned" };
+    const current = await tx
+      .select({ status: volumes.status })
+      .from(volumes)
+      .where(eq(volumes.id, params.id))
+      .limit(1);
+    return staleOrThrow("volumes", params.id, current[0]?.status);
   }
 
   async getVolume(tx: Transaction, id: string): Promise<VolumeRow | undefined> {
@@ -506,7 +624,11 @@ export class DrizzleSandboxStore implements SandboxStore {
   }
 
   async getVolumeByDockerId(tx: Transaction, dockerId: string): Promise<VolumeRow | undefined> {
-    const rows = await tx.select().from(volumes).where(eq(volumes.dockerId, dockerId)).limit(1);
+    const rows = await tx
+      .select()
+      .from(volumes)
+      .where(and(eq(volumes.dockerId, dockerId), eq(volumes.status, "created")))
+      .limit(1);
     return rows[0];
   }
 
@@ -529,4 +651,36 @@ export class DrizzleSandboxStore implements SandboxStore {
       .where(eq(volumes.rootTaskId, rootTaskId))
       .orderBy(desc(volumes.depth));
   }
+}
+
+/**
+ * The outcome of a `created → reaped` UPDATE that matched no row: the row is
+ * already `reaped`, or missing, which no caller can reach.
+ */
+function staleOrThrow(
+  table: "networks" | "volumes",
+  id: string,
+  status: NetworkStatus | VolumeStatus | undefined,
+): SandboxObjectTransitionResult {
+  return match(status)
+    .with("reaped", (reaped) => ({ kind: "stale" as const, status: reaped }))
+    .with(undefined, () => {
+      throw new Error(`transition: no ${table} row with id ${id}`);
+    })
+    .with("created", () => {
+      throw new Error(`transition: ${table} row ${id} is created but the UPDATE matched nothing`);
+    })
+    .exhaustive();
+}
+
+function volumeValues(params: SandboxObjectInsert) {
+  return {
+    dockerId: params.dockerId,
+    parentId: params.parentId,
+    rootTaskId: params.rootTaskId,
+    depth: params.depth,
+    labels: params.labels,
+    ttlExpiresAt: params.ttlExpiresAt,
+    instanceId: params.instanceId,
+  };
 }

@@ -423,7 +423,7 @@ describe("a client gone during the checks", () => {
     expect(reached("/exec")).toEqual([]);
   });
 
-  it("still sends a container create", async () => {
+  it("does not send a container create", async () => {
     const body = JSON.stringify({ Image: "alpine:3" });
     await hangUpDuringLookup(
       "POST /containers/create HTTP/1.1\r\nHost: docker\r\n" +
@@ -431,7 +431,7 @@ describe("a client gone during the checks", () => {
       "/images/alpine:3/json",
     );
 
-    expect(reached("/containers/create")).toEqual(["POST /containers/create"]);
+    expect(reached("/containers/create")).toEqual([]);
   });
 });
 

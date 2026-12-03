@@ -151,6 +151,10 @@ describe("renderToolchainPyproject", () => {
     expect(rendered).toMatch(/^select = \[.*"RUF100", "RUF102".*\]$/m);
     expect(rendered).toContain("[tool.pyrefly.errors]\nunused-ignore = true\n");
   });
+
+  it("keeps pyrefly's report to errors", () => {
+    expect(rendered).toMatch(/^\[tool\.pyrefly\]\n(?:.+\n)*min-severity = "error"$/m);
+  });
 });
 
 describe("renderToolchainClaudeMd", () => {

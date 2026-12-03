@@ -6,6 +6,7 @@ container tier's relay pipe (`cogmo_skills_runtime.runner`), the wasm tier's
 so the skills image installs this file and the wasm child embeds it.
 """
 
+import builtins
 from collections.abc import Mapping, Sequence
 from typing import TypedDict
 
@@ -95,7 +96,7 @@ class _Files:
     async def write(self, path: str, content: str) -> None:
         return await self._b.call("files.write", {"path": path, "content": content})
 
-    async def list(self, prefix: str | None = None) -> list[FileEntry]:
+    async def list(self, prefix: str | None = None) -> builtins.list[FileEntry]:
         args: dict[str, object] = {}
         if prefix is not None:
             args["prefix"] = prefix
