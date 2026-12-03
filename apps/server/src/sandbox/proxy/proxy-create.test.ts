@@ -465,6 +465,8 @@ const DENIED_CAPS = [
   "CHECKPOINT_RESTORE",
   "ALL",
   "all",
+  "CAP_ALL",
+  "",
   "cap_sys_admin",
   "CAP_SYS_ADMIN",
   "Cap_Net_Admin",
@@ -573,6 +575,26 @@ describe("create policy: capabilities", () => {
     ["IPC_LOCK added", { CapAdd: ["IPC_LOCK", "CHOWN"] }, [...CHILD_CAPS, "IPC_LOCK"]],
   ])("rebuilds %s as CapDrop ALL and the effective CapAdd", async (_label, caps, effective) => {
     const r = await create({ Image: "alpine", HostConfig: caps }, "");
+
+    expect(r.status, r.body).toBe(201);
+    expect(forwarded().HostConfig).toMatchObject({ CapDrop: ["ALL"], CapAdd: effective });
+  });
+
+  // The daemon answers each of these 400 (`unknown capability`); a name outside
+  // ASCII is also refused, where the daemon's case mapping and JavaScript's differ.
+  it.each(["", " CHOWN", "CAP_ALL", "BOGUS", "ſetuid"])("denies CapDrop %j", async (cap) => {
+    const r = await create({ Image: "alpine", HostConfig: { CapDrop: ["KILL", cap] } }, "");
+
+    await expectRejected(r, 403);
+    expect(message(r)).toContain(`HostConfig.CapDrop ${JSON.stringify(cap)}`);
+  });
+
+  it.each([
+    ["all", []],
+    ["chown", CHILD_CAPS.slice(1)],
+    ["CAP_CHOWN", CHILD_CAPS.slice(1)],
+  ])("accepts CapDrop %j", async (cap, effective) => {
+    const r = await create({ Image: "alpine", HostConfig: { CapDrop: [cap] } }, "");
 
     expect(r.status, r.body).toBe(201);
     expect(forwarded().HostConfig).toMatchObject({ CapDrop: ["ALL"], CapAdd: effective });

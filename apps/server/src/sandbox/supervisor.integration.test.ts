@@ -3,6 +3,7 @@
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { PassThrough } from "node:stream";
 import Docker from "dockerode";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { z } from "zod";
@@ -578,6 +579,18 @@ describe("LocalDockerSandboxClient with the socket proxy (real Docker, runc runt
     return childId;
   }
 
+  /** What `cmd` prints to stdout, run by the daemon in `containerId` as the container's user. */
+  async function stdoutOf(containerId: string, cmd: string[]): Promise<string> {
+    const exec = await docker
+      .getContainer(containerId)
+      .exec({ Cmd: cmd, AttachStdout: true, AttachStderr: true });
+    const stream = await exec.start({ hijack: true, stdin: false });
+    const stdout = new PassThrough();
+    stream.on("end", () => stdout.end());
+    docker.modem.demuxStream(stream, stdout, new PassThrough());
+    return readToEnd(stdout);
+  }
+
   it("records a child created through a task socket, which a reaper tick leaves and the cascade removes", async () => {
     const taskId = "019d0000-0000-7000-8000-000000002222";
     await withProxiedSession(taskId, async ({ sandbox, instanceId, session, socket }) => {
@@ -616,7 +629,8 @@ describe("LocalDockerSandboxClient with the socket proxy (real Docker, runc runt
 
   it("creates a child with no-new-privileges and the child capability set", async () => {
     await withProxiedSession("019d0000-0000-7000-8000-000000004444", async ({ socket }) => {
-      const child = await docker.getContainer(await startChild(socket)).inspect();
+      const childId = await startChild(socket);
+      const child = await docker.getContainer(childId).inspect();
       expect(child.HostConfig.SecurityOpt).toEqual(["no-new-privileges"]);
       expect(child.HostConfig.CapDrop).toEqual(["ALL"]);
       // The daemon stores each added capability with a `CAP_` prefix.
@@ -632,6 +646,15 @@ describe("LocalDockerSandboxClient with the socket proxy (real Docker, runc runt
         "SETUID",
         "SYS_CHROOT",
       ]);
+      // The runtime applied them: a root process in the child holds exactly
+      // that set (bits 0, 1, 3-7, 10 and 18) and cannot gain more.
+      const status = await stdoutOf(childId, [
+        "grep",
+        "-E",
+        "^(CapEff|NoNewPrivs):",
+        "/proc/self/status",
+      ]);
+      expect(status).toBe("CapEff:\t00000000000404fb\nNoNewPrivs:\t1\n");
     });
   }, 60_000);
 
@@ -647,6 +670,10 @@ describe("LocalDockerSandboxClient with the socket proxy (real Docker, runc runt
           });
         const intoTask = await execAsRoot(session.state.dockerId);
         expect(intoTask.status, intoTask.body).toBe(403);
+        expect(JSON.parse(intoTask.body)).toEqual({
+          message:
+            'User "0" on an exec into the task\'s own container is not allowed by the Cogmo proxy',
+        });
         const intoChild = await execAsRoot(await startChild(socket));
         expect(intoChild.status, intoChild.body).toBe(201);
       },

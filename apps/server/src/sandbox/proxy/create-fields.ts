@@ -9,6 +9,7 @@
  */
 
 import { err, ok, Result } from "neverthrow";
+import * as R from "remeda";
 import { match } from "ts-pattern";
 import type { CreateBody, CreateHostConfig, CreatePortBindings } from "./body-schemas.js";
 import { denied, type ProxyRejection } from "./rejection.js";
@@ -16,11 +17,11 @@ import { checkSysboxEnv } from "./sysbox-env.js";
 import type { TaskAnchor, TaskScope } from "./types.js";
 
 /**
- * The capabilities a child starts with, in place of Docker's default set: what
- * the images testcontainers starts need to drop from root to their own user
- * (postgres: `CHOWN`, `SETUID`, `SETGID`) and to run sshd's privilege
- * separation (the port forwarder: `SYS_CHROOT`). Docker's `AUDIT_WRITE`,
- * `MKNOD`, `NET_RAW`, `SETFCAP` and `SETPCAP` are left out.
+ * The capabilities a child starts with: Docker's default set without
+ * `AUDIT_WRITE`, `MKNOD`, `NET_RAW`, `SETFCAP` and `SETPCAP`. The images
+ * testcontainers starts use `CHOWN`, `SETUID` and `SETGID` to drop from root
+ * to their own user (postgres) and `SYS_CHROOT` for sshd's privilege
+ * separation (the port forwarder).
  */
 const CHILD_CAPS = [
   "CHOWN",
@@ -44,6 +45,55 @@ const CAPS_UNDER_RUNC: ReadonlySet<string> = new Set([...CHILD_CAPS, "IPC_LOCK"]
  * the real capability, and `SCHED_FIFO` escapes the CFS quota.
  */
 const CAPS_UNDER_SYSBOX: ReadonlySet<string> = new Set([...CAPS_UNDER_RUNC, "SYS_NICE"]);
+
+/**
+ * Every capability the daemon knows, without its `CAP_` prefix: containerd's
+ * `cap.Known()`, which moby's `NormalizeLegacyCapabilities` checks names
+ * against.
+ */
+const KNOWN_CAPS: ReadonlySet<string> = new Set([
+  "CHOWN",
+  "DAC_OVERRIDE",
+  "DAC_READ_SEARCH",
+  "FOWNER",
+  "FSETID",
+  "KILL",
+  "SETGID",
+  "SETUID",
+  "SETPCAP",
+  "LINUX_IMMUTABLE",
+  "NET_BIND_SERVICE",
+  "NET_BROADCAST",
+  "NET_ADMIN",
+  "NET_RAW",
+  "IPC_LOCK",
+  "IPC_OWNER",
+  "SYS_MODULE",
+  "SYS_RAWIO",
+  "SYS_CHROOT",
+  "SYS_PTRACE",
+  "SYS_PACCT",
+  "SYS_ADMIN",
+  "SYS_BOOT",
+  "SYS_NICE",
+  "SYS_RESOURCE",
+  "SYS_TIME",
+  "SYS_TTY_CONFIG",
+  "MKNOD",
+  "LEASE",
+  "AUDIT_WRITE",
+  "AUDIT_CONTROL",
+  "SETFCAP",
+  "MAC_OVERRIDE",
+  "MAC_ADMIN",
+  "SYSLOG",
+  "WAKE_ALARM",
+  "BLOCK_SUSPEND",
+  "AUDIT_READ",
+  "PERFMON",
+  "BPF",
+  "CHECKPOINT_RESTORE",
+]);
 
 /** The forms that turn `no-new-privileges` on; any other, one that turns it off included, is denied. */
 const SECURITY_OPTS: ReadonlySet<string> = new Set([
@@ -71,6 +121,7 @@ export function checkCreateFields(
   return Result.combine([
     checkSysboxEnv(body.Env, "Env"),
     checkCapAdd(host.CapAdd, scope.runtime),
+    checkCapDrop(host.CapDrop),
     memberOf("HostConfig.SecurityOpt", host.SecurityOpt ?? [], SECURITY_OPTS),
     memberOf("HostConfig.RestartPolicy.Name", [host.RestartPolicy?.Name], RESTART_POLICIES),
     memberOf("HostConfig.IpcMode", [host.IpcMode], IPC_MODES),
@@ -165,16 +216,27 @@ interface ChildPrivileges {
 export function childPrivileges(host: CreateHostConfig): ChildPrivileges {
   const drops = new Set((host.CapDrop ?? []).map(capName));
   const kept = drops.has("ALL") ? [] : CHILD_CAPS.filter((cap) => !drops.has(cap));
+  const adds = (host.CapAdd ?? []).map(capName).filter(R.isNonNullish);
   return {
     SecurityOpt: ["no-new-privileges"],
     CapDrop: ["ALL"],
-    CapAdd: [...new Set([...kept, ...(host.CapAdd ?? []).map(capName)])],
+    CapAdd: [...new Set([...kept, ...adds])],
   };
 }
 
-/** A capability name as the daemon normalizes it: upper-cased, with a leading `CAP_` stripped. */
-function capName(cap: string): string {
-  return cap.toUpperCase().replace(/^CAP_/, "");
+/**
+ * A `CapAdd` or `CapDrop` entry as moby's `NormalizeLegacyCapabilities` reads
+ * it: upper-cased, then `ALL`, or a known capability with or without its
+ * `CAP_` prefix, returned without it. `null` for a name the daemon refuses
+ * (empty, padded, `CAP_ALL`, unknown), and for one outside ASCII, where Go's
+ * case mapping and JavaScript's differ.
+ */
+function capName(cap: string): string | null {
+  if (!/^[A-Za-z_]+$/.test(cap)) return null;
+  const upper = cap.toUpperCase();
+  if (upper === "ALL") return upper;
+  const name = upper.replace(/^CAP_/, "");
+  return KNOWN_CAPS.has(name) ? name : null;
 }
 
 /** `ALL` is not in either set. */
@@ -186,10 +248,23 @@ function checkCapAdd(
     .with("sysbox-runc", () => CAPS_UNDER_SYSBOX)
     .with("runc", () => CAPS_UNDER_RUNC)
     .exhaustive();
-  const refused = (caps ?? []).find((cap) => !allowed.has(capName(cap)));
+  const refused = (caps ?? []).find((cap) => !allowed.has(capName(cap) ?? ""));
   return refused === undefined
     ? ok(undefined)
     : err(denied(`HostConfig.CapAdd ${JSON.stringify(refused)} under ${runtime}`));
+}
+
+/**
+ * Any known capability or `ALL`. A name the daemon refuses is denied, since
+ * the rebuilt `CapDrop` would otherwise hide it from the daemon.
+ */
+function checkCapDrop(
+  caps: ReadonlyArray<string> | null | undefined,
+): Result<void, ProxyRejection> {
+  const refused = (caps ?? []).find((cap) => capName(cap) === null);
+  return refused === undefined
+    ? ok(undefined)
+    : err(denied(`HostConfig.CapDrop ${JSON.stringify(refused)}`));
 }
 
 /** A `Binds` entry mounts a host path or a named volume, and a task owns neither. */

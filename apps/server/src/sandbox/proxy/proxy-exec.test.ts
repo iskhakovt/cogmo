@@ -163,13 +163,17 @@ describe("exec policy", () => {
     expect(forwardedExec()).toEqual({ url: `/containers/${CLI_CHILD.id}/exec`, body });
   });
 
+  function userDenied(user: string): string {
+    return `User ${JSON.stringify(user)} on an exec into the task's own container is not allowed by the Cogmo proxy`;
+  }
+
   it.each(["root", "0", "0:0", "root:root", "1000", "vscode", " "])(
     "denies User %j on an exec into the task's own container",
     async (user) => {
       const r = await exec({ Cmd: ["id"], User: user }, "/containers/abc/exec");
 
       expect(r.status, r.body).toBe(403);
-      expect(message(r)).toContain("User");
+      expect(message(r)).toBe(userDenied(user));
       // Only the lookup that resolved the container reached the daemon.
       expect(daemon.requests().map((req) => req.url)).toEqual(["/containers/abc/json"]);
     },
@@ -179,6 +183,7 @@ describe("exec policy", () => {
     const r = await exec({ Cmd: ["id"], user: "root" }, "/containers/abc/exec");
 
     expect(r.status, r.body).toBe(403);
+    expect(message(r)).toBe(userDenied("root"));
   });
 
   it.each([
