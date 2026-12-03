@@ -191,7 +191,7 @@ interface ChildPrivileges {
  * The privilege fields a child is created with, in place of those it sent,
  * which `checkCreateFields` has passed: `no-new-privileges`, and the
  * capability list the daemon would compute with `CHILD_CAPS` as its
- * default set, written as a drop of `ALL` and that list. As moby's
+ * default set, written as a drop of `ALL` and that list, each name once. As moby's
  * `TweakCapabilities` computes it, a drop of `ALL` keeps only the adds, and
  * otherwise the drops come off the default set before the adds go on. The
  * child's own drops follow `ALL`, canonical, so the daemon still refuses one

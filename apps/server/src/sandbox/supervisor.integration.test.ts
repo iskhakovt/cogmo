@@ -61,8 +61,8 @@ beforeAll(async () => {
   store = new DrizzleSandboxStore();
   docker = new Docker();
   workspaceTmp = mkdtempSync(join(tmpdir(), "cogmo-sandbox-it-"));
-  // A session's root has no `DAC_OVERRIDE`, and under a rootful daemon it
-  // does not own this directory, so only the mode lets it in.
+  // A session's root has no `DAC_OVERRIDE`, so unless it owns this
+  // directory only the mode lets it in.
   chmodSync(workspaceTmp, 0o755);
   writeFileSync(join(workspaceTmp, "marker.txt"), "hello-from-host");
 
