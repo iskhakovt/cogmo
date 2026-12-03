@@ -2,7 +2,7 @@ import * as http from "node:http";
 import * as net from "node:net";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
-import { createdById, forwardCreate } from "./create-forward.js";
+import { createdById, forwardCreate, underCreateDeadline } from "./create-forward.js";
 import type { CreateAdmission } from "./in-flight-creates.js";
 
 afterEach(() => {
@@ -10,7 +10,7 @@ afterEach(() => {
 });
 
 describe("forwardCreate", () => {
-  it("arms no deadline timer for a daemon request that throws as it is built", () => {
+  it("leaves no deadline timer behind for a daemon request that throws as it is built", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const req = new http.IncomingMessage(new net.Socket());
     req.method = "POST";
@@ -26,14 +26,17 @@ describe("forwardCreate", () => {
       admission: mock<CreateAdmission>(),
     };
 
-    expect(() =>
-      forwardCreate(
-        req,
-        res,
-        { socketPath: "/nonexistent.sock", signal: new AbortController().signal },
-        plan,
+    await expect(
+      underCreateDeadline(async (deadline) =>
+        forwardCreate(
+          req,
+          res,
+          { socketPath: "/nonexistent.sock", signal: new AbortController().signal },
+          plan,
+          deadline,
+        ),
       ),
-    ).toThrow(/unescaped characters/i);
+    ).rejects.toThrow(/unescaped characters/i);
     expect(vi.getTimerCount()).toBe(0);
   });
 });

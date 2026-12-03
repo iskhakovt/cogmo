@@ -10,7 +10,12 @@ import { match, P } from "ts-pattern";
 import { z } from "zod";
 import type { VolumeNameLock } from "../volume-name-lock.js";
 import { admitWithinCap } from "./create-cap.js";
-import { type CreatedObject, type CreateForward, createdById } from "./create-forward.js";
+import {
+  type CreatedObject,
+  type CreateForward,
+  createdById,
+  underCreateDeadline,
+} from "./create-forward.js";
 import { applyContainerCreatePolicy } from "./create-policy.js";
 import type { Forward } from "./forward.js";
 import type { CreateTracker } from "./in-flight-creates.js";
@@ -90,8 +95,8 @@ export interface ChildContext
   volumeLock: VolumeNameLock;
   /** Aborts once the request's client has gone or the task is torn down. */
   requestSignal: AbortSignal;
-  /** Forward an admitted container create; resolves once it is answered. */
-  sendContainerCreate(plan: CreateForward<CreatedObject>): Promise<void>;
+  /** Forward an admitted container create, cut off once `deadline` aborts; resolves once it is answered. */
+  sendContainerCreate(plan: CreateForward<CreatedObject>, deadline: AbortSignal): Promise<void>;
   /**
    * Follow a child's start in its row. `not_found`, naming `ref`, when a
    * reap finished the row meanwhile and the container has been removed.
@@ -106,13 +111,16 @@ export interface ChildContext
  * the task's depth-0 row as parent, the task's lineage and TTL, and the
  * limits the policy injected or capped. Sent here once admitted, and
  * answered by the time this resolves; a rejection is the caller's to
- * answer. A create that mounts volumes holds their names' locks from
- * after its admission, waiting at most 5 seconds for each and leaving the
- * queue once its client has gone or its task is torn down, through the
- * check that the task owns each and until the create is answered (design/
- * sandbox.md → Volume name lock). Once the socket's teardown has begun, a
- * create its checks refuse is `unavailable`, as one they pass is (Teardown
- * order).
+ * answer. A volume source the task has no row of, and whose name no one
+ * holds, is `not_found` before the cap and the locks. A create that mounts
+ * volumes holds their names' locks from after its admission, waiting at
+ * most 5 seconds for each, through the check that the task owns each and
+ * until the create is answered (design/sandbox.md → Volume name lock). The
+ * create's 60-second deadline starts at admission and bounds those waits
+ * and checks too, and a create whose client has gone or whose task is torn
+ * down before its checks pass sends nothing. Once the socket's teardown has
+ * begun, a create its checks refuse is `unavailable`, as one they pass is
+ * (Teardown order).
  */
 export async function planContainerCreate(
   versionPrefix: string,
@@ -150,7 +158,10 @@ async function planCreate(
   // Before the cap and the name locks, so a create holds neither for a
   // volume the task has no row of.
   if (volumes.length > 0) {
-    const rowed = await hasVolumeRows(ctx, volumes);
+    const rowed = await hasVolumeRows(ctx, {
+      names: volumes,
+      isHeld: (name) => ctx.volumeLock.isHeld(name),
+    });
     if (rowed.isErr()) return err(rowed.error);
   }
   // The rows are read again for the cap, after those lookups: a create
@@ -181,21 +192,40 @@ async function planCreate(
     record: ({ dockerId }, cutOff) => ctx.recordChild({ ...child, dockerId }, cutOff),
     admission,
   };
-  const ended = unavailable("the container create ended before it was sent");
-  return admission.run(async (): Promise<Result<void, ProxyRejection>> => {
-    if (volumes.length === 0) {
-      await ctx.sendContainerCreate(forward);
-      return ok(undefined);
-    }
-    return underNameLocks(ctx, volumes, ended, async (held) => {
-      const owned = await ownsVolumes(ctx, { names: volumes, versionPrefix, held });
-      if (owned.isErr()) return err(owned.error);
-      // A client gone during the checks gets nothing sent, as one gone during the wait.
-      if (ctx.requestSignal.aborted) return err(ended);
-      await ctx.sendContainerCreate(forward);
-      return ok(undefined);
-    });
-  });
+  return admission.run(() =>
+    underCreateDeadline(async (deadline): Promise<Result<void, ProxyRejection>> => {
+      if (volumes.length === 0) {
+        await ctx.sendContainerCreate(forward, deadline);
+        return ok(undefined);
+      }
+      // The client's going, the task's teardown and the deadline all end the checks.
+      const checks = AbortSignal.any([ctx.requestSignal, deadline]);
+      const ended = unavailable("the container create ended before it was sent");
+      const locked = await underNameLocks(
+        { volumeLock: ctx.volumeLock, requestSignal: checks },
+        volumes,
+        ended,
+        async (held) => {
+          const owned = await ownsVolumes(ctx, {
+            names: volumes,
+            versionPrefix,
+            held,
+            signal: checks,
+            ended,
+          });
+          if (owned.isErr()) return err(owned.error);
+          await ctx.sendContainerCreate(forward, deadline);
+          return ok(undefined);
+        },
+      );
+      // Only the checks answer here: a create sent is answered by its forward.
+      return locked.mapErr((rejection) =>
+        deadline.aborted
+          ? unavailable("the container create's volume checks did not finish in time; retry")
+          : rejection,
+      );
+    }),
+  );
 }
 
 /** The task's depth-0 container, which a child's labels and row name; none before its row exists. */

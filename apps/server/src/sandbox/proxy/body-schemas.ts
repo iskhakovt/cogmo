@@ -82,7 +82,7 @@ const Mount = z.strictObject({
 export type CreateMount = z.output<typeof Mount>;
 
 /** Every field a mount may carry, of any type. */
-export const MOUNT_FIELD_NAMES = Mount.keyof().options;
+export const MOUNT_FIELD_NAMES: ReadonlyArray<keyof CreateMount> = Mount.keyof().options;
 
 const EndpointSettings = z.strictObject({ Aliases: Strings });
 

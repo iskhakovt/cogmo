@@ -24,11 +24,10 @@ import {
   publishesPorts,
   taskLabels,
 } from "./create-fields.js";
-import { createSources, rewriteEndpoints } from "./create-sources.js";
+import { createSources, forwardedRef, rewriteEndpoints } from "./create-sources.js";
 import { parseBody } from "./key-rules.js";
 import {
   type NetworkOwnershipLookups,
-  networkIdOf,
   type TaskNetwork,
   taskNetworksByRef,
 } from "./network-ownership.js";
@@ -188,17 +187,12 @@ function rewriteNetworks(
       ? ok(endpoints)
       : rewriteEndpoints(endpoints, named);
   return rewritten.map((EndpointsConfig) => ({
-    networkMode: mode === null || mode === undefined ? mode : idOf(named.get(mode), mode),
+    networkMode: mode === null || mode === undefined ? mode : forwardedRef(named.get(mode), mode),
     networkingConfig:
       networking === null || networking === undefined
         ? networking
         : { ...networking, EndpointsConfig },
   }));
-}
-
-/** The full id of a looked-up network, or `ref` as sent for a built-in one. */
-function idOf(network: TaskNetwork | undefined, ref: string): string {
-  return network === undefined ? ref : networkIdOf(network);
 }
 
 function rebuild(

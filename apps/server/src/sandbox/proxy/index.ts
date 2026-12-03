@@ -10,7 +10,7 @@ import { ResourceLimitsSchema } from "../types.js";
 import type { VolumeNameLock } from "../volume-name-lock.js";
 import { planContainerCreate } from "./child-plan.js";
 import { childWrites } from "./child-writes.js";
-import { forwardCreate } from "./create-forward.js";
+import { forwardCreate, underCreateDeadline } from "./create-forward.js";
 import {
   daemonLookups,
   fetchHostPlatform,
@@ -340,7 +340,12 @@ export class CogmoSocketProxy {
           match(object)
             .with("network", async () =>
               (await planNetworkCreate(versionPrefix, query, ctx)).map(
-                (plan) => () => plan.admission.run(() => forwardCreate(req, res, creating, plan)),
+                (plan) => () =>
+                  plan.admission.run(() =>
+                    underCreateDeadline((deadline) =>
+                      forwardCreate(req, res, creating, plan, deadline),
+                    ),
+                  ),
               ),
             )
             // A container create is sent by its plan, under the name locks of the volumes it mounts.
@@ -490,19 +495,23 @@ export class CogmoSocketProxy {
           bounded.clear();
         }
       },
-      sendContainerCreate: (plan) =>
+      sendContainerCreate: (plan, deadline) =>
         forwardCreate(
           req,
           res,
           { socketPath: this.#hostDockerSocket, signal: task.creates.signal },
           plan,
+          deadline,
         ),
       sendCreate: (plan) =>
-        forwardCreate(
-          req,
-          res,
-          { socketPath: this.#hostDockerSocket, signal: task.volumeCreates.signal },
-          plan,
+        underCreateDeadline((deadline) =>
+          forwardCreate(
+            req,
+            res,
+            { socketPath: this.#hostDockerSocket, signal: task.volumeCreates.signal },
+            plan,
+            deadline,
+          ),
         ),
       ...childWrites(this.#children, scope.taskId, connection.task.signal),
       ...networkWrites(this.#networks, scope, connection.task.signal),

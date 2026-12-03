@@ -47,53 +47,66 @@ export async function ownedVolume(
 ): Promise<Result<OwnedVolume, ProxyRejection>> {
   const rows = await lookups.volumeRows();
   if (rows.isErr()) return err(rows.error);
-  return volumeAmong(lookups, rows.value, args);
+  return volumeAmong(lookups, rows.value, { ...args, signal: null });
 }
 
 /**
  * Whether the task owns every volume `names` names, from one read of the
  * rows and an inspect per name; the first it does not own is the answer
- * otherwise. `held` must cover every name.
+ * otherwise, and `ended` is once `signal` aborts, which also cuts off an
+ * inspect in flight. `held` must cover every name.
  */
 export async function ownsVolumes(
   lookups: VolumeOwnershipLookups,
-  args: { names: ReadonlyArray<string>; versionPrefix: string; held: HeldNames },
+  args: {
+    names: ReadonlyArray<string>;
+    versionPrefix: string;
+    held: HeldNames;
+    signal: AbortSignal;
+    ended: ProxyRejection;
+  },
 ): Promise<Result<void, ProxyRejection>> {
+  const { signal, ended } = args;
   const rows = await lookups.volumeRows();
   if (rows.isErr()) return err(rows.error);
   // Sequential: each inspect is bounded on its own, and the first refusal ends them.
   for (const name of args.names) {
+    if (signal.aborted) return err(ended);
     const owned = await volumeAmong(lookups, rows.value, { ...args, name });
-    if (owned.isErr()) return err(owned.error);
+    if (owned.isErr()) return err(signal.aborted ? ended : owned.error);
   }
-  return ok(undefined);
+  return signal.aborted ? err(ended) : ok(undefined);
 }
 
 /**
- * `not_found` for the first of `names` the task has no `created` row of,
- * with no inspect and no lock: a check before a caller locks the names, so
- * it locks none but the task's own. The rows are read again under the lock.
+ * `not_found` for the first of `names` the task has no `created` row of and
+ * whose lock is free, with no inspect and no lock: a check before a caller
+ * locks the names, so it locks none but the task's own. A rowless name
+ * whose lock is held passes, since a create of the name may be about to
+ * commit its row; the caller reads the rows again under the lock.
  */
 export async function hasVolumeRows(
   lookups: Pick<VolumeOwnershipLookups, "volumeRows">,
-  names: ReadonlyArray<string>,
+  args: { names: ReadonlyArray<string>; isHeld: (name: string) => boolean },
 ): Promise<Result<void, ProxyRejection>> {
   const rows = await lookups.volumeRows();
   if (rows.isErr()) return err(rows.error);
-  const rowless = names.find((name) => !rows.value.some((row) => row.dockerId === name));
+  const rowless = args.names.find(
+    (name) => !rows.value.some((row) => row.dockerId === name) && !args.isHeld(name),
+  );
   return rowless === undefined ? ok(undefined) : err(noSuchVolume(rowless));
 }
 
 async function volumeAmong(
   lookups: VolumeOwnershipLookups,
   rows: ReadonlyArray<TaskVolumeRow>,
-  args: { name: string; versionPrefix: string; held: HeldNames },
+  args: { name: string; versionPrefix: string; held: HeldNames; signal: AbortSignal | null },
 ): Promise<Result<OwnedVolume, ProxyRejection>> {
   const { name } = args;
   if (!args.held.names.has(name)) throw new Error(`volume ${name} checked outside its lock`);
   const row = rows.find((r) => r.dockerId === name);
   if (row === undefined) return err(noSuchVolume(name));
-  const inspected = await lookups.refs.inspectVolume(name, args.versionPrefix);
+  const inspected = await lookups.refs.inspectVolume(name, args.versionPrefix, args.signal);
   if (inspected.isErr()) return err(inspected.error);
   return match(inspected.value)
     .returnType<Promise<Result<OwnedVolume, ProxyRejection>>>()

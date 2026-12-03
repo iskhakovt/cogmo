@@ -364,11 +364,12 @@ export interface RefLookups {
   resolveNetwork(ref: string): Promise<Result<string, ResolveFailure>>;
   /**
    * `GET /volumes/{name}` under the request's version prefix, bounded by 5
-   * seconds; `unavailable` when it failed.
+   * seconds and by `signal`, if any; `unavailable` when it failed.
    */
   inspectVolume(
     name: string,
     versionPrefix: string,
+    signal: AbortSignal | null,
   ): Promise<Result<VolumeInspected, Extract<ProxyRejection, { kind: "unavailable" }>>>;
 }
 

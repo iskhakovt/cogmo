@@ -68,7 +68,11 @@ export function createSources(body: CreateBody): Result<CreateSources, ProxyReje
   const binds = Result.combine((host.Binds ?? []).map(bindSource));
   const mounts = Result.combine((host.Mounts ?? []).map((mount, i) => checkMount(mount, i)));
   return Result.combine([networks, binds, mounts]).andThen(([refs, bound, checked]) => {
-    const volumes = R.unique([...bound, ...checked.flatMap(({ source }) => source ?? [])]);
+    const mounted = R.filter(
+      checked.map(({ source }) => source),
+      R.isNonNullish,
+    );
+    const volumes = R.unique([...bound, ...mounted]);
     if (volumes.length > MAX_VOLUME_SOURCES) {
       return err(denied(`a container create mounting more than ${MAX_VOLUME_SOURCES} volumes`));
     }
@@ -95,7 +99,7 @@ export function rewriteEndpoints<V>(
   const entries = Object.entries(endpoints).map(([key, value]) => {
     const network = networks.get(key);
     return {
-      key: network === undefined ? key : networkIdOf(network),
+      key: forwardedRef(network, key),
       network: networkNamed(key, network),
       value,
     };
@@ -110,6 +114,11 @@ export function rewriteEndpoints<V>(
           `NetworkingConfig.EndpointsConfig names network ${twice[0]?.network} more than once`,
         ),
       );
+}
+
+/** The full id of a looked-up network, or `ref` as sent for a built-in one. */
+export function forwardedRef(network: TaskNetwork | undefined, ref: string): string {
+  return network === undefined ? ref : networkIdOf(network);
 }
 
 /** The network an `EndpointsConfig` key names, `bridge` for every name of the default network. */
@@ -193,15 +202,15 @@ function volumeSource(
 
 /**
  * A volume mount's `Subpath`, which must stay inside the volume: relative,
- * with no empty or `..` segment. The daemon checks it too; this holds
- * whatever its check misses.
+ * with no `..` segment. The daemon checks it too; this holds whatever its
+ * check misses.
  */
 function checkSubpath(
   subpath: string | null | undefined,
   path: string,
 ): Result<void, ProxyRejection> {
   if (subpath === null || subpath === undefined || subpath === "") return ok(undefined);
-  const outside = subpath.split("/").some((s) => s === "" || s === "..");
+  const outside = subpath.startsWith("/") || subpath.split("/").includes("..");
   return outside
     ? err(denied(`${path}.VolumeOptions.Subpath ${JSON.stringify(subpath)}: not inside the volume`))
     : ok(undefined);

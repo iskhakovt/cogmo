@@ -30,6 +30,7 @@ import {
   SCOPE,
   TASK_ID,
   TASK_ROWS,
+  TASK_VOLUME_ROWS,
   useProxyHarness,
   volumesApi,
 } from "../../test/proxy-harness.js";
@@ -46,6 +47,8 @@ const h = useProxyHarness();
 const STORE_FAILED: StoreFailed = { kind: "store_failed", cause: new Error("db") };
 
 const IMAGE_INSPECT = "GET /images/alpine:3/json";
+
+const NEW_VOLUME_ROW_ID = "019d0000-0000-7000-8000-0000000e0009";
 
 /** The daemon's networks, containers and volumes as the harness starts them. */
 let daemonApi: FakeDaemonResponder;
@@ -227,6 +230,17 @@ describe("container create naming a network", () => {
     expect(h.networks.forTask).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ["NetworkMode", { HostConfig: { NetworkMode: "default" } }],
+    ["an EndpointsConfig key", { NetworkingConfig: { EndpointsConfig: { default: {} } } }],
+  ])("forwards default as %s with no network lookup", async (_l, body) => {
+    const r = await create(body);
+
+    expect(r.status, r.body).toBe(201);
+    expect(lookups()).toEqual(["POST /containers/create"]);
+    expect(h.networks.forTask).not.toHaveBeenCalled();
+  });
+
   it("forwards the bridge named by an id prefix, as testcontainers names it, as its full id", async () => {
     const prefix = BRIDGE_NETWORK.id.slice(0, 12);
 
@@ -315,16 +329,27 @@ describe("container create mounting a volume", () => {
     expect(await isFree(name)).toBe(true);
   });
 
-  it("answers 404 at once to a source it has no row of while another holds the name", async () => {
-    const held = holdName("sibling-vol");
+  it("waits for a rowless source whose name is held, and serves it once the holder's create commits its row", async () => {
+    const held = holdName("new-vol");
+    const withNames = vi.spyOn(h.volumeLock, "withNames");
+    const sent = create({ HostConfig: { Binds: ["new-vol:/data"] } });
+    await vi.waitFor(() => expect(withNames).toHaveBeenCalledTimes(1));
 
-    const r = await create({ HostConfig: { Binds: ["own-vol:/a", "sibling-vol:/b"] } });
-
-    expect(r.status, r.body).toBe(404);
-    expect(message(r)).toBe("get sibling-vol: no such volume");
-    expect(lookups()).toEqual([]);
+    // The holder, a named volume create, creates the volume and commits its row.
+    daemonApi = volumesApi([...DAEMON_VOLUMES, { ...OWN_VOLUME, name: "new-vol" }]);
+    h.daemon.setResponder(daemonApi);
+    h.volumes.forTask.mockReturnValue(
+      okAsync([
+        ...TASK_VOLUME_ROWS,
+        { ...OWN_VOLUME_ROW, id: NEW_VOLUME_ROW_ID, dockerId: "new-vol" },
+      ]),
+    );
     held.release();
     await held.held;
+
+    const r = await sent;
+    expect(r.status, r.body).toBe(201);
+    expect(lookups()).toEqual(["GET /volumes/new-vol", "POST /containers/create"]);
   });
 
   it("denies a create mounting more than 16 distinct volumes before any volume lookup", async () => {
@@ -393,7 +418,27 @@ describe("container create mounting a volume", () => {
     expect(message(r)).toContain(field);
   });
 
-  it.each(["/abs", "../up", "a/../../up", "a//b", "a/"])(
+  it.each(["a/", "a//b", "./a"])(
+    "forwards a volume mount's Subpath %s, which stays inside the volume",
+    async (subpath) => {
+      const r = await create({
+        HostConfig: {
+          Mounts: [
+            {
+              Type: "volume",
+              Source: "own-vol",
+              Target: "/d",
+              VolumeOptions: { Subpath: subpath },
+            },
+          ],
+        },
+      });
+
+      expect(r.status, r.body).toBe(201);
+    },
+  );
+
+  it.each(["/abs", "../up", "a/../../up", "a/.."])(
     "denies a volume mount's Subpath %s before any daemon lookup",
     async (subpath) => {
       const r = await create({
@@ -572,6 +617,63 @@ describe("container create under its sources' name locks", () => {
     await vi.waitFor(async () => expect(await isFree("own-vol")).toBe(true));
     expect(lookups()).toEqual(["GET /volumes/own-vol"]);
     expect(h.children.record).not.toHaveBeenCalled();
+  });
+
+  it("stops its checks once its client hangs up during the first of several inspects", async () => {
+    h.volumes.forTask.mockReturnValue(
+      okAsync([
+        ...TASK_VOLUME_ROWS,
+        { ...OWN_VOLUME_ROW, id: NEW_VOLUME_ROW_ID, dockerId: "own-vol2" },
+      ]),
+    );
+    const inspected = Promise.withResolvers<void>();
+    h.daemon.setResponder((req, res, raw) => {
+      if (req.url !== "/volumes/own-vol") return daemonApi(req, res, raw);
+      void inspected.promise.then(() => daemonApi(req, res, raw));
+    });
+    const body = JSON.stringify({
+      Image: "alpine:3",
+      HostConfig: { Binds: ["own-vol:/a", "own-vol2:/b"] },
+    });
+    const client = net.createConnection({ path: h.socket });
+    client.on("error", () => {});
+    client.write(
+      `POST /containers/create HTTP/1.1\r\nHost: docker\r\nContent-Type: application/json\r\nContent-Length: ${body.length}\r\n\r\n${body}`,
+    );
+    await vi.waitFor(() => expect(lookups()).toEqual(["GET /volumes/own-vol"]));
+
+    client.destroy();
+
+    await vi.waitFor(async () => {
+      expect(await isFree("own-vol")).toBe(true);
+      expect(await isFree("own-vol2")).toBe(true);
+    });
+    expect(lookups()).toEqual(["GET /volumes/own-vol"]);
+    expect(h.children.record).not.toHaveBeenCalled();
+    inspected.resolve();
+  });
+
+  it("answers unavailable once its checks pass the create's 60-second deadline, sending no create", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const rows = Promise.withResolvers<void>();
+    h.volumes.forTask
+      .mockReturnValueOnce(okAsync(TASK_VOLUME_ROWS))
+      .mockReturnValueOnce(
+        new ResultAsync(
+          rows.promise.then(() => ok<ReadonlyArray<TaskVolumeRow>, StoreFailed>(TASK_VOLUME_ROWS)),
+        ),
+      );
+    const sent = create({ HostConfig: { Binds: ["own-vol:/data"] } });
+    await until(() => h.volumes.forTask.mock.calls.length === 2);
+
+    await vi.advanceTimersByTimeAsync(60_000);
+    rows.resolve();
+    const r = await sent;
+
+    expect(r.status, r.body).toBe(503);
+    expect(message(r)).toContain("did not finish in time");
+    expect(lookups()).toEqual([]);
+    expect(await isFree("own-vol")).toBe(true);
   });
 
   it("leaves the source's queue once its client hangs up, sending nothing", async () => {

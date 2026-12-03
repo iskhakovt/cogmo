@@ -65,6 +65,8 @@ export interface VolumeNameLock {
     opts: { waitMs: number | null; within: HeldNames | null; signal: AbortSignal | null },
     fn: (held: HeldNames) => Promise<T>,
   ): Promise<Result<T, NameLockFailed>>;
+  /** Whether a holder has `name` now. A read only: the answer can change at the next await. */
+  isHeld(name: string): boolean;
 }
 
 export class InMemoryVolumeNameLock implements VolumeNameLock {
@@ -118,6 +120,10 @@ export class InMemoryVolumeNameLock implements VolumeNameLock {
     } finally {
       this.#releaseAll(taken);
     }
+  }
+
+  isHeld(name: string): boolean {
+    return this.#entries.has(name);
   }
 
   /** Resolves once `name` is this caller's, `waitMs` has passed, or `signal` has aborted, whichever is first. */
