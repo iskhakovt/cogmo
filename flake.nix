@@ -10,7 +10,7 @@
   # by setting the revision to `nixos-unstable`'s current head
   # (https://channels.nixos.org/nixos-unstable/git-revision) and running
   # `nix flake lock`; `nix flake update` alone re-locks the same revision.
-  inputs.nixpkgs.url = "github:NixOS/nixpkgs/04906337b6d53e8bb0eaf0470ae9f070a4d4eb55";
+  inputs.nixpkgs.url = "github:NixOS/nixpkgs/c555305170f8bdcc9d420912c04cdf3d6d61d08c";
 
   outputs =
     { self, nixpkgs }:
