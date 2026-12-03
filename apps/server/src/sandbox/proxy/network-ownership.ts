@@ -47,25 +47,25 @@ export async function taskNetwork(
 }
 
 /**
- * The full id of each network `refs` names, by ref, when the task may use
- * them all, from one read of the rows; the first ref it may not use is the
- * answer otherwise.
+ * The network each of `refs` names, by ref, when the task may use them all,
+ * from one read of the rows; the first ref it may not use is the answer
+ * otherwise.
  */
-export async function taskNetworkIds(
+export async function taskNetworksByRef(
   lookups: NetworkOwnershipLookups,
   refs: ReadonlyArray<string>,
-): Promise<Result<ReadonlyMap<string, string>, ProxyRejection>> {
+): Promise<Result<ReadonlyMap<string, TaskNetwork>, ProxyRejection>> {
   if (refs.length === 0) return ok(new Map());
   const rows = await lookups.networkRows();
   if (rows.isErr()) return err(rows.error);
-  const ids = new Map<string, string>();
+  const networks = new Map<string, TaskNetwork>();
   // Sequential: the first ref the task may not use ends the lookups.
   for (const ref of refs) {
     const network = await networkAmong(lookups, rows.value, ref);
     if (network.isErr()) return err(network.error);
-    ids.set(ref, networkIdOf(network.value));
+    networks.set(ref, network.value);
   }
-  return ok(ids);
+  return ok(networks);
 }
 
 async function networkAmong(

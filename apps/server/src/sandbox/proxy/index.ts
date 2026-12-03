@@ -471,7 +471,8 @@ export class CogmoSocketProxy {
       },
       volumeLock: this.#volumeLock,
       skillsDepsVolume: this.#skillsDepsVolume,
-      // Built on first read, by a volume plan, so other routes add no listener.
+      // Built on first read, by a plan that waits for a volume name's lock, so
+      // other routes add no listener.
       get requestSignal() {
         requestSignal ??= AbortSignal.any([task.signal, clientGone(req, res)]);
         return requestSignal;

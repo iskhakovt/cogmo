@@ -4,8 +4,8 @@
  * and `POST /volumes/create` bodies, as Zod schemas (design/sandbox.md → Proxy Design →
  * Create policy, Exec policy, Network and volume policy, Route table). A
  * field listed here is read and kept; `key-rules.ts` drops or denies any
- * other. Value rules beyond the shape live in
- * `create-fields.ts`, `resources.ts` and `sysbox-env.ts`.
+ * other. Value rules beyond the shape live in `create-fields.ts`,
+ * `create-sources.ts`, `resources.ts` and `sysbox-env.ts`.
  *
  * Every field is nullable, as Go's decoder reads `null` as "not set", and
  * every number an integer in the safe range, as the daemon's are `int64`.
@@ -80,6 +80,9 @@ const Mount = z.strictObject({
 });
 
 export type CreateMount = z.output<typeof Mount>;
+
+/** Every field a mount may carry, of any type. */
+export const MOUNT_FIELD_NAMES = Mount.keyof().options;
 
 const EndpointSettings = z.strictObject({ Aliases: Strings });
 

@@ -9,18 +9,29 @@
  * through a `Binds` entry `<name>:<path>[:<modes>]`, its modes only `rw`,
  * `ro` and `nocopy`, or a `Mounts` entry of type `volume`; a tmpfs mount
  * mounts nothing. Each mount keeps only its type's fields, a zero one of
- * another type's dropped and a non-zero one denied.
+ * another type's dropped and a non-zero one denied. A create mounts at most
+ * 16 distinct volumes.
  */
 
 import { err, ok, Result } from "neverthrow";
 import * as R from "remeda";
 import { match } from "ts-pattern";
-import type { CreateBody, CreateMount } from "./body-schemas.js";
+import { type CreateBody, type CreateMount, MOUNT_FIELD_NAMES } from "./body-schemas.js";
 import { isZero } from "./key-rules.js";
+import { networkIdOf, type TaskNetwork } from "./network-ownership.js";
 import { denied, malformed, notFound, type ProxyRejection } from "./rejection.js";
 
 /** The networks every task may name; none of them is looked up. */
 const BUILTIN_NETWORKS: ReadonlySet<string> = new Set(["default", "bridge", "none"]);
+
+/** The names the daemon reads as its default network, `bridge`. */
+const BRIDGE_NAMES: ReadonlySet<string> = new Set(["default", "bridge"]);
+
+/**
+ * The distinct volumes one create may mount. Each is locked and inspected
+ * while the create holds a cap slot, which bounds that work.
+ */
+const MAX_VOLUME_SOURCES = 16;
 
 /**
  * A volume name as the local driver accepts one (moby `volume/local`), so
@@ -31,20 +42,11 @@ const VOLUME_NAME = /^[A-Za-z0-9][A-Za-z0-9_.-]+$/;
 
 const BIND_MODES: ReadonlySet<string> = new Set(["rw", "ro", "nocopy"]);
 
-/** The fields a mount of each type may set; `Type` is kept on every one. */
+/** The fields a mount of each type may set. */
 const MOUNT_FIELDS = {
-  tmpfs: ["Target", "ReadOnly", "Consistency", "TmpfsOptions"],
-  volume: ["Source", "Target", "ReadOnly", "VolumeOptions"],
+  tmpfs: ["Type", "Target", "ReadOnly", "Consistency", "TmpfsOptions"],
+  volume: ["Type", "Source", "Target", "ReadOnly", "VolumeOptions"],
 } as const satisfies Record<string, ReadonlyArray<keyof CreateMount>>;
-
-const MOUNT_FIELD_NAMES = [
-  "Source",
-  "Target",
-  "ReadOnly",
-  "Consistency",
-  "TmpfsOptions",
-  "VolumeOptions",
-] as const satisfies ReadonlyArray<keyof CreateMount>;
 
 export interface CreateSources {
   /** The network refs the task must own, each once, as sent. */
@@ -65,34 +67,58 @@ export function createSources(body: CreateBody): Result<CreateSources, ProxyReje
   ]);
   const binds = Result.combine((host.Binds ?? []).map(bindSource));
   const mounts = Result.combine((host.Mounts ?? []).map((mount, i) => checkMount(mount, i)));
-  return Result.combine([networks, binds, mounts]).map(([refs, bound, checked]) => ({
-    networks: R.unique(refs.flat()),
-    volumes: R.unique([...bound, ...checked.flatMap(({ source }) => source ?? [])]),
-    mounts:
-      host.Mounts === null || host.Mounts === undefined
-        ? host.Mounts
-        : checked.map(({ mount }) => mount),
-  }));
+  return Result.combine([networks, binds, mounts]).andThen(([refs, bound, checked]) => {
+    const volumes = R.unique([...bound, ...checked.flatMap(({ source }) => source ?? [])]);
+    if (volumes.length > MAX_VOLUME_SOURCES) {
+      return err(denied(`a container create mounting more than ${MAX_VOLUME_SOURCES} volumes`));
+    }
+    return ok({
+      networks: R.unique(refs.flat()),
+      volumes,
+      mounts:
+        host.Mounts === null || host.Mounts === undefined
+          ? host.Mounts
+          : checked.map(({ mount }) => mount),
+    });
+  });
 }
 
 /**
- * `EndpointsConfig` with each key the task's network named rewritten to its
- * full id (`ids`, by ref as sent); `malformed` when two keys name one
- * network.
+ * `EndpointsConfig` with each key a looked-up network named rewritten to
+ * its full id (`networks`, by ref as sent); `malformed` when two keys name
+ * one network, `default`, `bridge` and the bridge's id all naming `bridge`.
  */
 export function rewriteEndpoints<V>(
   endpoints: Readonly<Record<string, V>>,
-  ids: ReadonlyMap<string, string>,
+  networks: ReadonlyMap<string, TaskNetwork>,
 ): Result<Record<string, V>, ProxyRejection> {
-  const entries = Object.entries(endpoints).map(
-    ([key, value]) => [ids.get(key) ?? key, value] as const,
+  const entries = Object.entries(endpoints).map(([key, value]) => {
+    const network = networks.get(key);
+    return {
+      key: network === undefined ? key : networkIdOf(network),
+      network: networkNamed(key, network),
+      value,
+    };
+  });
+  const twice = Object.values(R.groupBy(entries, ({ network }) => network)).find(
+    (group) => group.length > 1,
   );
-  const twice = Object.values(R.groupBy(entries, ([id]) => id)).find((group) => group.length > 1);
   return twice === undefined
-    ? ok(Object.fromEntries(entries))
+    ? ok(Object.fromEntries(entries.map(({ key, value }) => [key, value])))
     : err(
-        malformed(`NetworkingConfig.EndpointsConfig names network ${twice[0]?.[0]} more than once`),
+        malformed(
+          `NetworkingConfig.EndpointsConfig names network ${twice[0]?.network} more than once`,
+        ),
       );
+}
+
+/** The network an `EndpointsConfig` key names, `bridge` for every name of the default network. */
+function networkNamed(key: string, network: TaskNetwork | undefined): string {
+  if (network === undefined) return BRIDGE_NAMES.has(key) ? "bridge" : key;
+  return match(network)
+    .with({ kind: "owned" }, ({ row }) => row.dockerId)
+    .with({ kind: "bridge" }, () => "bridge")
+    .exhaustive();
 }
 
 /** The ref `NetworkMode` names, `null` for none (the default) or a built-in network. */
@@ -142,10 +168,12 @@ function checkMount(
           !allowed.has(field) && mount[field] !== undefined && !isZero(field, mount[field]),
       );
       if (refused !== undefined) return err(denied(`${path}.${refused} on a ${type} mount`));
-      const kept: CreateMount = { Type: type, ...R.pick(mount, MOUNT_FIELDS[type]) };
+      const kept: CreateMount = R.pick(mount, MOUNT_FIELDS[type]);
       return type === "tmpfs"
         ? ok({ mount: kept, source: null })
-        : volumeSource(mount.Source, path).map((source) => ({ mount: kept, source }));
+        : checkSubpath(mount.VolumeOptions?.Subpath, path)
+            .andThen(() => volumeSource(mount.Source, path))
+            .map((source) => ({ mount: kept, source }));
     })
     .otherwise((type) => err(denied(`HostConfig.Mounts Type ${JSON.stringify(type)}`)));
 }
@@ -161,4 +189,20 @@ function volumeSource(
   return VOLUME_NAME.test(source)
     ? ok(source)
     : err(denied(`${path}.Source ${JSON.stringify(source)}: not a volume name`));
+}
+
+/**
+ * A volume mount's `Subpath`, which must stay inside the volume: relative,
+ * with no empty or `..` segment. The daemon checks it too; this holds
+ * whatever its check misses.
+ */
+function checkSubpath(
+  subpath: string | null | undefined,
+  path: string,
+): Result<void, ProxyRejection> {
+  if (subpath === null || subpath === undefined || subpath === "") return ok(undefined);
+  const outside = subpath.split("/").some((s) => s === "" || s === "..");
+  return outside
+    ? err(denied(`${path}.VolumeOptions.Subpath ${JSON.stringify(subpath)}: not inside the volume`))
+    : ok(undefined);
 }

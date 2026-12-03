@@ -1263,8 +1263,12 @@ describe("runReap — network and volume transitions", () => {
     const created = Promise.withResolvers<void>();
     const create = volumeNameLock.withName("vol-adopted", { waitMs: 0 }, () => created.promise);
 
+    const withName = vi.spyOn(volumeNameLock, "withName");
+
     const tick = reap(docker, { volumeNameLock });
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    await vi.waitFor(() =>
+      expect(withName).toHaveBeenCalledWith("vol-adopted", { waitMs: 5_000 }, expect.any(Function)),
+    );
     expect(volumeRemoveCalls).toEqual([]);
     expect((await tx((trx) => store.getVolume(trx, id)))?.status).toBe("created");
 

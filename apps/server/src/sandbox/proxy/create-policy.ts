@@ -26,7 +26,12 @@ import {
 } from "./create-fields.js";
 import { createSources, rewriteEndpoints } from "./create-sources.js";
 import { parseBody } from "./key-rules.js";
-import { type NetworkOwnershipLookups, taskNetworkIds } from "./network-ownership.js";
+import {
+  type NetworkOwnershipLookups,
+  networkIdOf,
+  type TaskNetwork,
+  taskNetworksByRef,
+} from "./network-ownership.js";
 import { isHostPlatform } from "./platform.js";
 import { denied, type ProxyRejection } from "./rejection.js";
 import { effectiveLimits, limitResources, type ResourceFields } from "./resources.js";
@@ -95,8 +100,8 @@ export function applyContainerCreatePolicy(
         .andThen(() => new ResultAsync(lookups.inspectImage(body.Image)))
         .andThen((image) => checkSysboxEnv(image.env, "the image's Config.Env").map(() => image))
         .andThen((image) =>
-          new ResultAsync(taskNetworkIds(networks, sources.networks)).andThen((networkIds) =>
-            rewriteNetworks(body, networkIds).map((rewritten) => ({ image, rewritten })),
+          new ResultAsync(taskNetworksByRef(networks, sources.networks)).andThen((named) =>
+            rewriteNetworks(body, named).map((rewritten) => ({ image, rewritten })),
           ),
         )
         .andThen(({ image, rewritten }) =>
@@ -173,7 +178,7 @@ interface RewrittenNetworks {
 
 function rewriteNetworks(
   body: CreateBody,
-  ids: ReadonlyMap<string, string>,
+  named: ReadonlyMap<string, TaskNetwork>,
 ): Result<RewrittenNetworks, ProxyRejection> {
   const mode = body.HostConfig?.NetworkMode;
   const networking = body.NetworkingConfig;
@@ -181,14 +186,19 @@ function rewriteNetworks(
   const rewritten =
     endpoints === null || endpoints === undefined
       ? ok(endpoints)
-      : rewriteEndpoints(endpoints, ids);
+      : rewriteEndpoints(endpoints, named);
   return rewritten.map((EndpointsConfig) => ({
-    networkMode: mode === null || mode === undefined ? mode : (ids.get(mode) ?? mode),
+    networkMode: mode === null || mode === undefined ? mode : idOf(named.get(mode), mode),
     networkingConfig:
       networking === null || networking === undefined
         ? networking
         : { ...networking, EndpointsConfig },
   }));
+}
+
+/** The full id of a looked-up network, or `ref` as sent for a built-in one. */
+function idOf(network: TaskNetwork | undefined, ref: string): string {
+  return network === undefined ? ref : networkIdOf(network);
 }
 
 function rebuild(

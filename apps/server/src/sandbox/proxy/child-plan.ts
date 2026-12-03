@@ -33,7 +33,7 @@ import type {
   TaskContainerRow,
   TaskScope,
 } from "./types.js";
-import { ownsVolumes, type VolumeOwnershipLookups } from "./volume-ownership.js";
+import { hasVolumeRows, ownsVolumes, type VolumeOwnershipLookups } from "./volume-ownership.js";
 import { underNameLocks } from "./volume-plan.js";
 
 /** The daemon's answers to a start that leaves the container running: started, or already running. */
@@ -146,6 +146,13 @@ async function planCreate(
     ctx,
   );
   if (created.isErr()) return err(created.error);
+  const { volumes } = created.value;
+  // Before the cap and the name locks, so a create holds neither for a
+  // volume the task has no row of.
+  if (volumes.length > 0) {
+    const rowed = await hasVolumeRows(ctx, volumes);
+    if (rowed.isErr()) return err(rowed.error);
+  }
   // The rows are read again for the cap, after those lookups: a create
   // that settled while this one inspected its image is counted as its row.
   const owned = await ownedContainers(ctx);
@@ -174,23 +181,20 @@ async function planCreate(
     record: ({ dockerId }, cutOff) => ctx.recordChild({ ...child, dockerId }, cutOff),
     admission,
   };
-  const { volumes } = created.value;
+  const ended = unavailable("the container create ended before it was sent");
   return admission.run(async (): Promise<Result<void, ProxyRejection>> => {
     if (volumes.length === 0) {
       await ctx.sendContainerCreate(forward);
       return ok(undefined);
     }
-    return underNameLocks(
-      ctx,
-      volumes,
-      unavailable("the container create ended before it was sent"),
-      async (held) => {
-        const owned = await ownsVolumes(ctx, { names: volumes, versionPrefix, held });
-        if (owned.isErr()) return err(owned.error);
-        await ctx.sendContainerCreate(forward);
-        return ok(undefined);
-      },
-    );
+    return underNameLocks(ctx, volumes, ended, async (held) => {
+      const owned = await ownsVolumes(ctx, { names: volumes, versionPrefix, held });
+      if (owned.isErr()) return err(owned.error);
+      // A client gone during the checks gets nothing sent, as one gone during the wait.
+      if (ctx.requestSignal.aborted) return err(ended);
+      await ctx.sendContainerCreate(forward);
+      return ok(undefined);
+    });
   });
 }
 

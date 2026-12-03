@@ -69,6 +69,21 @@ export async function ownsVolumes(
   return ok(undefined);
 }
 
+/**
+ * `not_found` for the first of `names` the task has no `created` row of,
+ * with no inspect and no lock: a check before a caller locks the names, so
+ * it locks none but the task's own. The rows are read again under the lock.
+ */
+export async function hasVolumeRows(
+  lookups: Pick<VolumeOwnershipLookups, "volumeRows">,
+  names: ReadonlyArray<string>,
+): Promise<Result<void, ProxyRejection>> {
+  const rows = await lookups.volumeRows();
+  if (rows.isErr()) return err(rows.error);
+  const rowless = names.find((name) => !rows.value.some((row) => row.dockerId === name));
+  return rowless === undefined ? ok(undefined) : err(noSuchVolume(rowless));
+}
+
 async function volumeAmong(
   lookups: VolumeOwnershipLookups,
   rows: ReadonlyArray<TaskVolumeRow>,

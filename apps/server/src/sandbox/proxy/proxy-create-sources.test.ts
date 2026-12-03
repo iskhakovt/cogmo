@@ -1,5 +1,5 @@
 import * as net from "node:net";
-import { errAsync, okAsync } from "neverthrow";
+import { errAsync, ok, okAsync, ResultAsync } from "neverthrow";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { expectDefined } from "../../test/assertions.js";
@@ -33,7 +33,13 @@ import {
   useProxyHarness,
   volumesApi,
 } from "../../test/proxy-harness.js";
-import type { StoreFailed, TaskContainerRow, TaskNetworkRow, TaskVolumeRow } from "./types.js";
+import type {
+  RecordFailed,
+  StoreFailed,
+  TaskContainerRow,
+  TaskNetworkRow,
+  TaskVolumeRow,
+} from "./types.js";
 
 const h = useProxyHarness();
 
@@ -101,6 +107,11 @@ function holdCreates(): () => void {
     void answer.promise.then(() => daemonApi(req, res, raw));
   });
   return answer.resolve;
+}
+
+/** `n` Binds entries, each of a volume of its own. */
+function volumeBinds(n: number): string[] {
+  return Array.from({ length: n }, (_, i) => `vol${i}:/m${i}`);
 }
 
 describe("container create naming a network", () => {
@@ -209,11 +220,38 @@ describe("container create naming a network", () => {
   it("reads no network rows for a create naming only the built-in networks", async () => {
     const r = await create({
       HostConfig: { NetworkMode: "bridge" },
-      NetworkingConfig: { EndpointsConfig: { bridge: {}, none: {}, default: {} } },
+      NetworkingConfig: { EndpointsConfig: { bridge: {}, none: {} } },
     });
 
     expect(r.status, r.body).toBe(201);
     expect(h.networks.forTask).not.toHaveBeenCalled();
+  });
+
+  it("forwards the bridge named by an id prefix, as testcontainers names it, as its full id", async () => {
+    const prefix = BRIDGE_NETWORK.id.slice(0, 12);
+
+    const r = await create({
+      HostConfig: { NetworkMode: prefix },
+      NetworkingConfig: { EndpointsConfig: { [prefix]: {} } },
+    });
+
+    expect(r.status, r.body).toBe(201);
+    expect(forwarded().HostConfig.NetworkMode).toBe(BRIDGE_NETWORK.id);
+    expect(forwarded().NetworkingConfig).toEqual({ EndpointsConfig: { [BRIDGE_NETWORK.id]: {} } });
+  });
+
+  it.each([
+    ["the bridge's id prefix and bridge", [BRIDGE_NETWORK.id.slice(0, 12), "bridge"]],
+    ["the bridge's id and default", [BRIDGE_NETWORK.id, "default"]],
+    ["default and bridge", ["default", "bridge"]],
+  ])("answers 400 to EndpointsConfig keys naming the bridge twice, by %s", async (_l, keys) => {
+    const r = await create({
+      NetworkingConfig: { EndpointsConfig: Object.fromEntries(keys.map((k) => [k, {}])) },
+    });
+
+    expect(r.status, r.body).toBe(400);
+    expect(message(r)).toContain("network bridge more than once");
+    expect(h.received()).not.toContain("POST /containers/create");
   });
 });
 
@@ -266,12 +304,42 @@ describe("container create mounting a volume", () => {
     ["Cogmo's own volume", "cogmo-task-home-x", []],
     ["a row's name holding another task's volume", "reused-vol", ["GET /volumes/reused-vol"]],
   ])("answers 404 to a Binds source naming %s, sending no create", async (_l, name, inspected) => {
+    const withNames = vi.spyOn(h.volumeLock, "withNames");
+
     const r = await create({ HostConfig: { Binds: [`${name}:/data`] } });
 
     expect(r.status, r.body).toBe(404);
     expect(message(r)).toBe(`get ${name}: no such volume`);
     expect(lookups()).toEqual(inspected);
+    expect(withNames).toHaveBeenCalledTimes(inspected.length);
     expect(await isFree(name)).toBe(true);
+  });
+
+  it("answers 404 at once to a source it has no row of while another holds the name", async () => {
+    const held = holdName("sibling-vol");
+
+    const r = await create({ HostConfig: { Binds: ["own-vol:/a", "sibling-vol:/b"] } });
+
+    expect(r.status, r.body).toBe(404);
+    expect(message(r)).toBe("get sibling-vol: no such volume");
+    expect(lookups()).toEqual([]);
+    held.release();
+    await held.held;
+  });
+
+  it("denies a create mounting more than 16 distinct volumes before any volume lookup", async () => {
+    const r = await create({ HostConfig: { Binds: volumeBinds(17) } });
+
+    h.expectRejected(r, 403, []);
+    expect(message(r)).toContain("more than 16 volumes");
+    expect(h.volumes.forTask).not.toHaveBeenCalled();
+  });
+
+  it("checks a create mounting 16 distinct volumes, one of them twice", async () => {
+    const r = await create({ HostConfig: { Binds: [...volumeBinds(16), "vol0:/again"] } });
+
+    expect(r.status, r.body).toBe(404);
+    expect(message(r)).toBe("get vol0: no such volume");
   });
 
   it("answers 404 to a volume mount naming a volume the task does not own", async () => {
@@ -324,6 +392,27 @@ describe("container create mounting a volume", () => {
     h.expectRejected(r, 403, []);
     expect(message(r)).toContain(field);
   });
+
+  it.each(["/abs", "../up", "a/../../up", "a//b", "a/"])(
+    "denies a volume mount's Subpath %s before any daemon lookup",
+    async (subpath) => {
+      const r = await create({
+        HostConfig: {
+          Mounts: [
+            {
+              Type: "volume",
+              Source: "own-vol",
+              Target: "/d",
+              VolumeOptions: { Subpath: subpath },
+            },
+          ],
+        },
+      });
+
+      h.expectRejected(r, 403, []);
+      expect(message(r)).toContain("Subpath");
+    },
+  );
 
   it("denies a volume mount with no Source, which the daemon would create", async () => {
     const r = await create({ HostConfig: { Mounts: [{ Type: "volume", Target: "/anon" }] } });
@@ -437,13 +526,52 @@ describe("container create under its sources' name locks", () => {
 
   it("serves a create once its source's holder releases it", async () => {
     const held = holdName("own-vol");
+    const withNames = vi.spyOn(h.volumeLock, "withNames");
     const sent = create({ HostConfig: { Binds: ["own-vol:/data"] } });
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await vi.waitFor(() => expect(withNames).toHaveBeenCalledTimes(1));
     expect(lookups()).toEqual([]);
 
     held.release();
 
     expect((await sent).status).toBe(201);
+  });
+
+  it("holds its sources through the child row's insert after the daemon's 201", async () => {
+    const inserted = Promise.withResolvers<void>();
+    h.children.record.mockReturnValue(
+      new ResultAsync(inserted.promise.then(() => ok<void, RecordFailed>(undefined))),
+    );
+    const sent = create({ HostConfig: { Binds: ["own-vol:/data"] } });
+    await vi.waitFor(() => expect(h.children.record).toHaveBeenCalledTimes(1));
+    expect(await isFree("own-vol")).toBe(false);
+
+    inserted.resolve();
+
+    expect((await sent).status).toBe(201);
+    expect(await isFree("own-vol")).toBe(true);
+  });
+
+  it("sends nothing once its client hangs up during its sources' checks", async () => {
+    const inspected = Promise.withResolvers<void>();
+    h.daemon.setResponder((req, res, raw) => {
+      if (req.url !== "/volumes/own-vol") return daemonApi(req, res, raw);
+      void inspected.promise.then(() => daemonApi(req, res, raw));
+    });
+    const body = JSON.stringify({ Image: "alpine:3", HostConfig: { Binds: ["own-vol:/data"] } });
+    const client = net.createConnection({ path: h.socket });
+    client.on("error", () => {});
+    client.write(
+      `POST /containers/create HTTP/1.1\r\nHost: docker\r\nContent-Type: application/json\r\nContent-Length: ${body.length}\r\n\r\n${body}`,
+    );
+    await vi.waitFor(() => expect(lookups()).toEqual(["GET /volumes/own-vol"]));
+
+    client.destroy();
+    await new Promise((resolve) => client.once("close", resolve));
+    inspected.resolve();
+
+    await vi.waitFor(async () => expect(await isFree("own-vol")).toBe(true));
+    expect(lookups()).toEqual(["GET /volumes/own-vol"]);
+    expect(h.children.record).not.toHaveBeenCalled();
   });
 
   it("leaves the source's queue once its client hangs up, sending nothing", async () => {
@@ -466,7 +594,7 @@ describe("container create under its sources' name locks", () => {
     held.release();
     await held.held;
     expect(lookups()).toEqual([]);
-    expect(h.volumes.forTask).not.toHaveBeenCalled();
+    expect(h.volumes.forTask).toHaveBeenCalledTimes(1);
   });
 
   it("releases its sources when the create is cut off at its deadline before the daemon answers", async () => {
