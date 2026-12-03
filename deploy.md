@@ -94,19 +94,16 @@ The image pre-creates all five with `node:node` ownership. If you don't bind-mou
 
 ### Bind-mount permissions
 
-When you bind-mount a host directory over `/var/lib/cogmo`, the host directory's ownership shadows the in-image chown. The container process runs as **UID 1000**, so the host directory must be owned by UID 1000 (or be world-writable, which you don't want).
+When you bind-mount a host directory over `/var/lib/cogmo`, the host directory's ownership shadows the in-image chown. The container process runs as **UID 1000**, so the directory must be owned by the host UID that container UID 1000 maps to (or be world-writable, which you don't want).
+
+On a rootful daemon without `userns-remap`, container UIDs are host UIDs:
 
 ```bash
 # Once, before first start, on the host:
 sudo install -d -o 1000 -g 1000 /var/lib/cogmo
-
-docker run -d \
-  --stop-timeout 60 \
-  -v /var/lib/cogmo:/var/lib/cogmo \
-  ghcr.io/iskhakovt/cogmo:<version>
 ```
 
-On a rootless daemon, container UIDs map into the daemon user's subordinate range (`/etc/subuid`): container root is the daemon's user, and UID 1000 is the range's start plus 999. Create the directory as the daemon's user and chown it to the container UID from inside the daemon's user namespace:
+On a rootless daemon, container UIDs map into the daemon user's subordinate range (`/etc/subuid`): container root is the daemon's user, and UID 1000 is the range's start plus 999. Create the directory as the daemon's user and chown it from inside the daemon's user namespace:
 
 ```bash
 # Once, before first start, as the daemon's user:
@@ -114,7 +111,16 @@ sudo install -d -o "$(id -u)" -g "$(id -g)" /var/lib/cogmo
 docker run --rm -v /var/lib/cogmo:/d busybox chown 1000:1000 /d
 ```
 
-If UID 1000 collides with an existing user on your host, pick any free UID, chown the host directory to it (on a rootless daemon, with the command above), and pass `--user <uid>:<gid>` to `docker run` — the container will run under that UID instead of 1000. Coding task containers still run as UID 1000 over worktrees the app creates, so another app UID breaks their in-container git until the `safe.directory` guard in `todo.md` lands.
+Then start Cogmo:
+
+```bash
+docker run -d \
+  --stop-timeout 60 \
+  -v /var/lib/cogmo:/var/lib/cogmo \
+  ghcr.io/iskhakovt/cogmo:<version>
+```
+
+To run under another UID and GID, put them in place of `1000` in your setup above and pass `--user <uid>:<gid>` to `docker run`. A coding task works in clones the app creates, so its image's user must match the app's: `cogmo-devbase` runs as UID 1000, and a repo's devcontainer image may differ (`todo.md` tracks the in-container git ownership guard).
 
 **Podman convenience.** Podman supports a `:U` mount flag that recursively chowns the bind-mount source to the container UID on each start (`-v /var/lib/cogmo:/var/lib/cogmo:U`). Avoids the pre-chown step at the cost of a recursive `chown` every time the container starts; pick whichever you prefer.
 
