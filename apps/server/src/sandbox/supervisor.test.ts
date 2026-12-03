@@ -2537,7 +2537,6 @@ describe("LocalDockerSandboxClient — networks and volumes", () => {
       docker,
       store,
       runInTx: tx,
-      runtime: "runc",
       instanceId: inst.id,
     });
 
@@ -2578,7 +2577,6 @@ describe("LocalDockerSandboxClient — networks and volumes", () => {
       docker,
       store,
       runInTx: tx,
-      runtime: "runc",
       instanceId: current.id,
     });
 
@@ -2613,7 +2611,6 @@ describe("LocalDockerSandboxClient — networks and volumes", () => {
       docker,
       store,
       runInTx: tx,
-      runtime: "runc",
       instanceId: inst.id,
       volumeNameLock,
     });
@@ -2644,7 +2641,6 @@ describe("LocalDockerSandboxClient — networks and volumes", () => {
       docker,
       store,
       runInTx: tx,
-      runtime: "runc",
       instanceId: current.id,
       volumeNameLock: busy,
     });
@@ -2678,7 +2674,6 @@ describe("LocalDockerSandboxClient — networks and volumes", () => {
       docker,
       store,
       runInTx: tx,
-      runtime: "runc",
       instanceId: current.id,
       volumeNameLock: new InMemoryVolumeNameLock(),
     });
@@ -2707,7 +2702,6 @@ describe("LocalDockerSandboxClient — networks and volumes", () => {
       docker,
       store,
       runInTx: tx,
-      runtime: "runc",
       instanceId: current.id,
       volumeNameLock: new InMemoryVolumeNameLock(),
     });
@@ -2731,7 +2725,6 @@ describe("LocalDockerSandboxClient — networks and volumes", () => {
       docker,
       store,
       runInTx: tx,
-      runtime: "runc",
       instanceId: current.id,
       volumeNameLock: new InMemoryVolumeNameLock(),
     });
@@ -2766,7 +2759,6 @@ describe("LocalDockerSandboxClient — networks and volumes", () => {
         docker,
         store,
         runInTx: tx,
-        runtime: "runc",
         instanceId: inst.id,
       });
 
@@ -2819,7 +2811,6 @@ describe("LocalDockerSandboxClient — networks and volumes", () => {
       docker,
       store,
       runInTx: tx,
-      runtime: "runc",
       instanceId: inst.id,
     });
 
@@ -2846,7 +2837,6 @@ describe("LocalDockerSandboxClient — networks and volumes", () => {
         docker,
         store,
         runInTx: tx,
-        runtime: "runc",
         instanceId: inst.id,
       });
 
@@ -2869,7 +2859,6 @@ describe("LocalDockerSandboxClient — networks and volumes", () => {
       docker,
       store,
       runInTx: tx,
-      runtime: "runc",
       instanceId: current.id,
       volumeNameLock: new InMemoryVolumeNameLock(),
     });
@@ -2902,7 +2891,6 @@ describe("LocalDockerSandboxClient — networks and volumes", () => {
         docker,
         store,
         runInTx: tx,
-        runtime: "runc",
         instanceId: current.id,
         volumeNameLock: new InMemoryVolumeNameLock(),
       });
