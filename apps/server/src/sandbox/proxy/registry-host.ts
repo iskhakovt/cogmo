@@ -55,7 +55,11 @@ export function checkRegistryHost(reference: string): Result<void, ProxyRejectio
   const colon = domain.indexOf(":");
   const host = colon === -1 ? domain : domain.slice(0, colon);
   if (host.length > MAX_HOST_LENGTH || domain.length > MAX_DOMAIN_LENGTH) {
-    return err(denied(`A registry host over ${MAX_HOST_LENGTH} characters`));
+    return err(
+      denied(
+        `A registry host over ${MAX_HOST_LENGTH} characters, or ${MAX_DOMAIN_LENGTH} with its port,`,
+      ),
+    );
   }
   return isLocalOrAddress(domain, host)
     ? err(denied(`The registry host ${domain}`))

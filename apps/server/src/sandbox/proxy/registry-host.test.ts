@@ -97,6 +97,7 @@ describe("checkRegistryHost", () => {
   it.each([
     ["a 255-character host", `${"a.".repeat(127)}a/x`],
     ["a 253-character host with a port", `${"a.".repeat(126)}a:5000/x`],
+    ["a 255-character host with a five-digit port, 261 in all", `${"a.".repeat(127)}a:65535/x`],
     ["a dot run under the cap after a public host", `registry.example.com${".".repeat(200)}/x`],
   ])("allows %s, decided by the host rules", (_label, reference) => {
     expect(checkRegistryHost(reference).isOk()).toBe(true);
@@ -118,7 +119,8 @@ describe("checkRegistryHost", () => {
   ])("denies %s by its length, without naming it", (_label, reference) => {
     expect(checkRegistryHost(reference)._unsafeUnwrapErr()).toEqual({
       kind: "denied",
-      message: "A registry host over 255 characters is not allowed by the Cogmo proxy",
+      message:
+        "A registry host over 255 characters, or 261 with its port, is not allowed by the Cogmo proxy",
     });
   });
 });
