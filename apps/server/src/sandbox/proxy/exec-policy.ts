@@ -3,18 +3,41 @@
  * Design → Exec policy): the body is rebuilt from the allowlisted fields
  * under the same key rules as a create, and a `SYSBOX_` env entry is denied.
  * `Privileged` is not on the allowlist, so it is dropped when `false` and
- * denied otherwise.
+ * denied otherwise. An exec into the task's own container runs as that
+ * container's user, so one that names a `User` there is denied.
  */
 
-import type { Result } from "neverthrow";
-import { ExecBodySchema } from "./body-schemas.js";
+import { err, ok, type Result } from "neverthrow";
+import { match } from "ts-pattern";
+import { type ExecBody, ExecBodySchema } from "./body-schemas.js";
 import { parseBody } from "./key-rules.js";
-import type { ProxyRejection } from "./rejection.js";
+import { denied, type ProxyRejection } from "./rejection.js";
 import { checkSysboxEnv } from "./sysbox-env.js";
 
-/** The body to forward in place of `raw`. */
-export function applyExecPolicy(raw: Buffer): Result<Buffer, ProxyRejection> {
-  return parseBody(raw, ExecBodySchema)
-    .andThen((body) => checkSysboxEnv(body.Env, "Env").map(() => body))
-    .map((body) => Buffer.from(JSON.stringify(body), "utf8"));
+/** The body's checks that hold whichever container it names, run before any lookup. */
+export function applyExecPolicy(raw: Buffer): Result<ExecBody, ProxyRejection> {
+  return parseBody(raw, ExecBodySchema).andThen((body) =>
+    checkSysboxEnv(body.Env, "Env").map(() => body),
+  );
+}
+
+/**
+ * The body to forward for an exec into `target`, the task's own container or
+ * one of its children. On the task's own container any `User` is denied,
+ * whatever it names: the proxy cannot resolve a name or uid inside the
+ * container, and that container runs without capabilities and with
+ * `no-new-privileges` so that nothing in it becomes another user.
+ */
+export function execBodyFor(
+  body: ExecBody,
+  target: "task" | "child",
+): Result<Buffer, ProxyRejection> {
+  const user = body.User ?? "";
+  const refused = match(target)
+    .with("task", () => user !== "")
+    .with("child", () => false)
+    .exhaustive();
+  return refused
+    ? err(denied(`User ${JSON.stringify(user)} on an exec into the task's own container`))
+    : ok(Buffer.from(JSON.stringify(body), "utf8"));
 }

@@ -15,31 +15,37 @@ import { denied, type ProxyRejection } from "./rejection.js";
 import { checkSysboxEnv } from "./sysbox-env.js";
 import type { TaskAnchor, TaskScope } from "./types.js";
 
-/** Docker's default capability set (moby `oci/caps.DefaultCapabilities`). */
-const DOCKER_DEFAULT_CAPS = [
-  "AUDIT_WRITE",
+/**
+ * The capabilities a child starts with, in place of Docker's default set: what
+ * the images testcontainers starts need to drop from root to their own user
+ * (postgres: `CHOWN`, `SETUID`, `SETGID`) and to run sshd's privilege
+ * separation (the port forwarder: `SYS_CHROOT`). Docker's `AUDIT_WRITE`,
+ * `MKNOD`, `NET_RAW`, `SETFCAP` and `SETPCAP` are left out.
+ */
+const CHILD_CAPS = [
   "CHOWN",
   "DAC_OVERRIDE",
   "FOWNER",
   "FSETID",
   "KILL",
-  "MKNOD",
   "NET_BIND_SERVICE",
-  "NET_RAW",
-  "SETFCAP",
   "SETGID",
-  "SETPCAP",
   "SETUID",
   "SYS_CHROOT",
 ] as const;
 
-const CAPS_UNDER_RUNC: ReadonlySet<string> = new Set([...DOCKER_DEFAULT_CAPS, "IPC_LOCK"]);
+/**
+ * A child may also add `IPC_LOCK`, which testcontainers' Vault module asks
+ * for. Memory it locks is charged to the child's memory limit.
+ */
+const CAPS_UNDER_RUNC: ReadonlySet<string> = new Set([...CHILD_CAPS, "IPC_LOCK"]);
 /**
  * `SYS_NICE` only under sysbox-runc, where it is namespaced. Under runc it is
  * the real capability, and `SCHED_FIFO` escapes the CFS quota.
  */
 const CAPS_UNDER_SYSBOX: ReadonlySet<string> = new Set([...CAPS_UNDER_RUNC, "SYS_NICE"]);
 
+/** The forms that turn `no-new-privileges` on; any other, one that turns it off included, is denied. */
 const SECURITY_OPTS: ReadonlySet<string> = new Set([
   "no-new-privileges",
   "no-new-privileges:true",
@@ -142,10 +148,36 @@ export function bindPublishedPorts(
   );
 }
 
+interface ChildPrivileges {
+  SecurityOpt: string[];
+  CapDrop: string[];
+  CapAdd: string[];
+}
+
 /**
- * Names are compared upper-cased with a leading `CAP_` stripped, as the
- * daemon normalizes them. `ALL` is not in either set.
+ * The privilege fields a child is created with, in place of those it sent,
+ * which `checkCreateFields` has passed: `no-new-privileges`, and the
+ * capabilities the daemon would give the child with `CHILD_CAPS` as its
+ * default set, written as a drop of `ALL` and that list. As moby's
+ * `TweakCapabilities` computes it, a drop of `ALL` keeps only the adds, and
+ * otherwise the drops come off the default set before the adds go on.
  */
+export function childPrivileges(host: CreateHostConfig): ChildPrivileges {
+  const drops = new Set((host.CapDrop ?? []).map(capName));
+  const kept = drops.has("ALL") ? [] : CHILD_CAPS.filter((cap) => !drops.has(cap));
+  return {
+    SecurityOpt: ["no-new-privileges"],
+    CapDrop: ["ALL"],
+    CapAdd: [...new Set([...kept, ...(host.CapAdd ?? []).map(capName)])],
+  };
+}
+
+/** A capability name as the daemon normalizes it: upper-cased, with a leading `CAP_` stripped. */
+function capName(cap: string): string {
+  return cap.toUpperCase().replace(/^CAP_/, "");
+}
+
+/** `ALL` is not in either set. */
 function checkCapAdd(
   caps: ReadonlyArray<string> | null | undefined,
   runtime: TaskScope["runtime"],
@@ -154,7 +186,7 @@ function checkCapAdd(
     .with("sysbox-runc", () => CAPS_UNDER_SYSBOX)
     .with("runc", () => CAPS_UNDER_RUNC)
     .exhaustive();
-  const refused = (caps ?? []).find((cap) => !allowed.has(cap.toUpperCase().replace(/^CAP_/, "")));
+  const refused = (caps ?? []).find((cap) => !allowed.has(capName(cap)));
   return refused === undefined
     ? ok(undefined)
     : err(denied(`HostConfig.CapAdd ${JSON.stringify(refused)} under ${runtime}`));
