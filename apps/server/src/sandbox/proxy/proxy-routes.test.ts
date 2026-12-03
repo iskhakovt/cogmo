@@ -56,13 +56,6 @@ describe("route table", () => {
     ["GET", "/images/alpine:3/json"],
     ["GET", "/images/mirror.gcr.io/pgvector/pgvector:pg18/history"],
     ["POST", "/images/create?fromImage=alpine&tag=3"],
-    ["GET", "/networks"],
-    ["GET", "/networks/task-net"],
-    ["POST", "/networks/create"],
-    ["DELETE", "/networks/task-net"],
-    ["GET", "/volumes"],
-    ["GET", "/volumes/v1"],
-    ["POST", "/volumes/create"],
   ])("forwards %s %s", async (method, path) => {
     const r = await h.send(method, path);
 
@@ -98,7 +91,6 @@ describe("route table", () => {
     ["GET", "/images/alpine/get"],
     ["GET", "/images/get?names=alpine"],
     ["POST", "/images/load"],
-    ["DELETE", "/volumes/v1"],
     ["GET", "/images/search?term=alpine"],
     ["GET", "/images/alpine/attestations"],
     ["PUT", "/volumes/v1"],
@@ -487,6 +479,59 @@ describe("image pulls", () => {
     ["no query", ""],
   ])("denies %s, reaching nothing", async (_label, query) => {
     h.expectRejected(await h.send("POST", `/images/create${query}`), 403, []);
+  });
+
+  it.each([
+    ["localhost with a port", "localhost:5000/x"],
+    ["uppercase localhost", "LOCALHOST/x:3"],
+    ["a *.localhost name", "Foo.LocalHost/x"],
+    ["a loopback address with a port", `127.0.0.1:5000/x@sha256:${"0".repeat(64)}`],
+    ["a short-form IPv4 literal", "127.1/x"],
+    ["a single-number IPv4 literal with a port", "2130706433:5000/x"],
+    ["a hex IPv4 literal", "0x7f.1/x"],
+    ["a public IPv4 literal", "8.8.8.8/x"],
+    ["a bracketed IPv6 literal", "[::1]:5000/x"],
+    ["a loopback alias", "localhost.localdomain:5000/x"],
+    ["an IPv6 loopback alias", "ip6-localhost:5000/x"],
+    ["a Fedora loopback alias", "localhost4.localdomain4:5000/x"],
+    ["a *.localhost.localdomain name", "foo.localhost.localdomain/x"],
+    ["localhost with two trailing dots", "localhost..:5000/x"],
+  ])("denies a pull from %s, reaching nothing", async (_label, image) => {
+    const r = await h.send("POST", `/images/create?fromImage=${encodeURIComponent(image)}&tag=3`);
+
+    h.expectRejected(r, 403, []);
+    expect(message(r)).toMatch(/registry host/);
+  });
+
+  it.each([
+    "docker.io/library/alpine",
+    "ghcr.io/x/y",
+    "my-registry.example.com:5000/x",
+    "localhostfoo.com/x",
+    "1.2.3.4.example.com/x",
+    "localdomain.example.com/x",
+    "localhost",
+  ])("forwards a pull of %s", async (image) => {
+    const r = await h.send("POST", `/images/create?fromImage=${encodeURIComponent(image)}`);
+
+    expect(r.status, r.body).toBe(200);
+    expect(h.received()).toEqual([
+      `POST /images/create?${new URLSearchParams({ fromImage: image })}`,
+    ]);
+  });
+
+  it.each([
+    ["localhost with a port", "/distribution/localhost:5000/x/json"],
+    ["a *.localhost name", "/v1.44/distribution/registry.localhost/team/x:3/json"],
+    ["an IPv4 literal", "/distribution/127.0.0.1/x/json"],
+    ["an encoded bracketed IPv6 literal", "/distribution/%5B::1%5D:5000%2Fx/json"],
+    ["a loopback alias", "/distribution/ip6-loopback:5000/x/json"],
+    ["a host over 255 characters", `/distribution/${"a.".repeat(128)}io/x/json`],
+  ])("denies a distribution lookup on %s, reaching nothing", async (_label, path) => {
+    const r = await h.send("GET", path);
+
+    h.expectRejected(r, 403, []);
+    expect(message(r)).toMatch(/registry host/);
   });
 
   it("forwards the recorded testcontainers pull with its JSON body dropped", async () => {

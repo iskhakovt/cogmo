@@ -23,9 +23,10 @@ import Docker from "dockerode";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { Transactor } from "../../db/index.js";
 import { LocalDockerSandboxClient } from "../../sandbox/index.js";
+import { LABEL_INSTANCE, LABEL_MANAGED } from "../../sandbox/labels.js";
 import { DrizzleSandboxStore } from "../../sandbox/store/index.js";
-import { LABEL_INSTANCE, LABEL_MANAGED } from "../../sandbox/supervisor.js";
 import type { ResourceLimits } from "../../sandbox/types.js";
+import { InMemoryVolumeNameLock } from "../../sandbox/volume-name-lock.js";
 import { assertKind } from "../../test/assertions.js";
 import { fileLlmockUrl } from "../../test/integration-file.js";
 import { createTestDatabase } from "../../test/pglite.js";
@@ -164,6 +165,7 @@ async function bootSandbox(): Promise<{ sandbox: LocalDockerSandboxClient; insta
   );
   testFileInstanceIds.push(inst.id);
   const sandbox = await LocalDockerSandboxClient.create({
+    volumeNameLock: new InMemoryVolumeNameLock(),
     docker,
     store,
     runInTx: tx,

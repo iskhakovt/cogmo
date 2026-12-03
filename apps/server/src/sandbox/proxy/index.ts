@@ -7,9 +7,10 @@ import { z } from "zod";
 import { logger } from "../../logger.js";
 import { describeError } from "../../util/describe-error.js";
 import { ResourceLimitsSchema } from "../types.js";
+import type { VolumeNameLock } from "../volume-name-lock.js";
 import { planContainerCreate } from "./child-plan.js";
 import { childWrites } from "./child-writes.js";
-import { forwardCreate } from "./create-forward.js";
+import { forwardCreate, underCreateDeadline } from "./create-forward.js";
 import {
   daemonLookups,
   fetchHostPlatform,
@@ -21,6 +22,7 @@ import {
 import { forward, respondInternalError, type Upstream } from "./forward.js";
 import {
   atHeaderLimit,
+  boundedSignal,
   isAbortError,
   MAX_BUFFERED_BODY_BYTES,
   MAX_HEADERS,
@@ -30,6 +32,9 @@ import {
   respondRejection,
   writeRawRejectionAndDestroy,
 } from "./http-io.js";
+import { planNetworkCreate } from "./network-plan.js";
+import { networkWrites } from "./network-writes.js";
+import { PendingDiscards } from "./pending-discards.js";
 import {
   planRequest,
   planStream,
@@ -39,29 +44,40 @@ import {
 } from "./plan.js";
 import { type ProxyRejection, unavailable } from "./rejection.js";
 import { classify } from "./router.js";
-import { type NotServing, type TaskSocket, TaskSockets } from "./task-sockets.js";
+import { type NotServing, type TaskSocket, TaskSockets, trackerOf } from "./task-sockets.js";
 import type {
   ChildContainers,
   ContainerRows,
   HostPlatform,
   ProxyOptions,
   TaskAnchor,
+  TaskNetworks,
   TaskScope,
+  TaskVolumes,
 } from "./types.js";
 import { handleUpgrade, type UpgradeConnection } from "./upgrade.js";
+import { planVolumeCreate, planVolumeRoute, type VolumePlanned } from "./volume-plan.js";
+import { volumeWrites } from "./volume-writes.js";
 
 export type { NotServing } from "./task-sockets.js";
 export type {
   ChildContainers,
   ChildExitCause,
   ChildRecord,
-  ChildRecordFailed,
   ChildStartOutcome,
   ContainerRows,
+  NetworkRecord,
   ProxyOptions,
+  RecordFailed,
   StoreFailed,
   TaskContainerRow,
+  TaskNetworkRow,
+  TaskNetworks,
   TaskScope,
+  TaskVolumeRow,
+  TaskVolumes,
+  VolumeRecord,
+  VolumeRecordFailed,
 } from "./types.js";
 
 const log = logger.child({ component: "sandbox.proxy" });
@@ -125,6 +141,13 @@ export class CogmoSocketProxy {
   #rootless: SharedRead<boolean>;
   #containerRows: ContainerRows;
   #children: ChildContainers;
+  #networks: TaskNetworks;
+  #volumes: TaskVolumes;
+  /** The process's volume name lock, shared with the reaper. */
+  #volumeLock: VolumeNameLock;
+  /** Unnamed volume creates whose discard is pending, across every task socket. */
+  #pendingDiscards = new PendingDiscards();
+  #skillsDepsVolume: string;
 
   private constructor(opts: ProxyOptions) {
     this.#hostDockerSocket = opts.hostDockerSocket ?? DEFAULT_HOST_DOCKER_SOCKET;
@@ -137,6 +160,10 @@ export class CogmoSocketProxy {
     });
     this.#containerRows = opts.containerRows;
     this.#children = opts.childContainers;
+    this.#networks = opts.taskNetworks;
+    this.#volumes = opts.taskVolumes;
+    this.#volumeLock = opts.volumeNameLock;
+    this.#skillsDepsVolume = opts.skillsDepsVolume;
     const socketPath = this.#hostDockerSocket;
     const { signal } = this.#lookups;
     this.#hostPlatform = sharedUntilFailure(() => fetchHostPlatform(socketPath, signal));
@@ -284,9 +311,16 @@ export class CogmoSocketProxy {
       .with({ kind: "reject" }, ({ rejection }) => this.#reject(req, res, scope.taskId, rejection))
       .with({ kind: "request" }, ({ route, query }) =>
         this.#serve(req, res, scope, upstream.signal, async () =>
-          (await planRequest(route, query, this.#requestContext(req, scope, connection))).map(
+          (await planRequest(route, query, this.#requestContext(req, res, scope, connection))).map(
             (plan) => () => forward(req, res, upstream, plan),
           ),
+        ),
+      )
+      .with({ kind: "volume" }, ({ route, query }) =>
+        this.#serve(req, res, scope, upstream.signal, async () =>
+          (
+            await planVolumeRoute(route, query, this.#requestContext(req, res, scope, connection))
+          ).map((planned) => () => answerVolume(res, planned)),
         ),
       )
       .with({ kind: "stream" }, ({ route, query }) =>
@@ -296,22 +330,38 @@ export class CogmoSocketProxy {
           ),
         ),
       )
-      .with({ kind: "create" }, ({ versionPrefix, query }) => {
+      .with({ kind: "create" }, ({ object, versionPrefix, query }) => {
         // Admitted once its checks pass, and bound from there to neither the
         // client nor the task's connections: teardown waits for it, then
-        // aborts it with `creates.signal`.
+        // aborts it with its tracker's signal.
         const creating: Upstream = {
           socketPath: this.#hostDockerSocket,
-          signal: connection.task.creates.signal,
+          signal: trackerOf(connection.task, object).signal,
         };
+        const ctx = this.#requestContext(req, res, scope, connection);
         this.#serve(req, res, scope, upstream.signal, async () =>
-          (
-            await planContainerCreate(
-              versionPrefix,
-              query,
-              this.#requestContext(req, scope, connection),
+          match(object)
+            .with("network", async () =>
+              (await planNetworkCreate(versionPrefix, query, ctx)).map(
+                (plan) => () =>
+                  plan.admission.run(() =>
+                    underCreateDeadline((deadline) =>
+                      forwardCreate(req, res, creating, plan, deadline),
+                    ),
+                  ),
+              ),
             )
-          ).map((plan) => () => plan.admission.run(() => forwardCreate(req, res, creating, plan))),
+            // A container create is sent by its plan, under the name locks of the volumes it mounts.
+            .with("container", async () =>
+              (await planContainerCreate(versionPrefix, query, ctx)).map(() => () => undefined),
+            )
+            // A volume create is sent by its plan, under its name's lock.
+            .with("volume", async () =>
+              (await planVolumeCreate(versionPrefix, query, ctx)).map(
+                (planned) => () => answerVolume(res, planned),
+              ),
+            )
+            .exhaustive(),
         );
       })
       .exhaustive();
@@ -393,9 +443,12 @@ export class CogmoSocketProxy {
 
   #requestContext(
     req: http.IncomingMessage,
+    res: http.ServerResponse,
     scope: TaskScope,
     connection: ConnectionTask,
   ): RequestContext {
+    const { task } = connection;
+    let requestSignal: AbortSignal | undefined;
     return {
       ...this.#streamContext(connection, scope),
       scope,
@@ -409,11 +462,95 @@ export class CogmoSocketProxy {
       recordExec: (execId) => connection.task.execIds.add(execId),
       // Admitted on this socket; counted across every socket of the task.
       creates: {
-        admit: () => connection.task.creates.admit(),
+        admit: (name) => connection.task.creates.admit(name),
         admitting: () => connection.task.creates.admitting(),
-        admittedBeyond: (counted) => this.#sockets.admittedBeyond(scope.taskId, counted),
+        admittedBeyond: (counted) =>
+          this.#sockets.admittedBeyond(scope.taskId, "container", counted),
       },
+      networkCreates: {
+        admit: (name) => connection.task.networkCreates.admit(name),
+        admitting: () => connection.task.networkCreates.admitting(),
+        admittedBeyond: (counted) => this.#sockets.admittedBeyond(scope.taskId, "network", counted),
+      },
+      volumeCreates: {
+        admit: (name) => task.volumeCreates.admit(name),
+        admitting: () => task.volumeCreates.admitting(),
+        admittedBeyond: (counted) => this.#sockets.admittedBeyond(scope.taskId, "volume", counted),
+      },
+      volumesCreating: () => this.#sockets.admittedNames(scope.taskId, "volume"),
+      volumeLock: this.#volumeLock,
+      skillsDepsVolume: this.#skillsDepsVolume,
+      // Built on first read, by a plan that waits for a volume name's lock, so
+      // other routes add no listener.
+      get requestSignal() {
+        requestSignal ??= AbortSignal.any([task.signal, clientGone(req, res)]);
+        return requestSignal;
+      },
+      send: async (plan, timeoutMs) => {
+        const bounded = boundedSignal(task.signal, timeoutMs);
+        try {
+          await forward(
+            req,
+            res,
+            { socketPath: this.#hostDockerSocket, signal: bounded.signal },
+            plan,
+          );
+        } finally {
+          bounded.clear();
+        }
+      },
+      sendContainerCreate: (plan) =>
+        underCreateDeadline((deadline) =>
+          forwardCreate(
+            req,
+            res,
+            { socketPath: this.#hostDockerSocket, signal: task.creates.signal },
+            plan,
+            deadline,
+          ),
+        ),
+      sendCreate: (plan) =>
+        underCreateDeadline((deadline) =>
+          forwardCreate(
+            req,
+            res,
+            { socketPath: this.#hostDockerSocket, signal: task.volumeCreates.signal },
+            plan,
+            deadline,
+          ),
+        ),
       ...childWrites(this.#children, scope.taskId, connection.task.signal),
+      ...networkWrites(this.#networks, scope, connection.task.signal),
+      ...volumeWrites(
+        {
+          volumes: this.#volumes,
+          volumeLock: this.#volumeLock,
+          pendingDiscards: this.#pendingDiscards,
+        },
+        scope,
+      ),
     };
   }
+}
+
+/** Aborts once the request's client has gone before its answer was complete. */
+function clientGone(req: http.IncomingMessage, res: http.ServerResponse): AbortSignal {
+  const gone = new AbortController();
+  if (res.destroyed || req.socket.destroyed) gone.abort();
+  else {
+    res.once("close", () => {
+      if (!res.writableFinished) gone.abort();
+    });
+  }
+  return gone.signal;
+}
+
+/** A volume request's answer once its plan ran: the inspect it checked, or nothing, as its plan sent it. */
+function answerVolume(res: http.ServerResponse, planned: VolumePlanned): void {
+  match(planned)
+    .with({ kind: "sent" }, () => undefined)
+    .with({ kind: "inspected" }, ({ inspect }) => {
+      if (!res.destroyed) respondJson(res, 200, inspect);
+    })
+    .exhaustive();
 }

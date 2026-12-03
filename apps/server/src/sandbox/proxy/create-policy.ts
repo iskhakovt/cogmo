@@ -3,17 +3,21 @@
  * Design → Create policy). It builds a new body rather than patching the
  * one it received: the allowlisted fields as sent, the Cogmo labels, the
  * scope's runtime and cgroup parent, the task's resource limits,
- * `no-new-privileges` and the child's capabilities, the inspected image id
- * and the published ports bound to the daemon's publish address.
+ * `no-new-privileges` and the child's capabilities, the inspected image id,
+ * the published ports bound to the daemon's publish address, and the
+ * networks it names rewritten to the task's full ids.
  *
  * Every check on the body runs before any daemon lookup. The lookups go
- * through `DaemonLookups`, which the HTTP edge implements.
+ * through `DaemonLookups`, which the HTTP edge implements, and the network
+ * refs are resolved against the task's rows (`network-ownership.ts`). The
+ * volumes it mounts are checked by the create's plan, under their name
+ * locks.
  */
 
 import { err, ok, type Result, ResultAsync } from "neverthrow";
 import * as R from "remeda";
 import type { ResourceLimits } from "../types.js";
-import { type CreateBody, CreateBodySchema } from "./body-schemas.js";
+import { type CheckedMount, type CreateBody, CreateBodySchema } from "./body-schemas.js";
 import {
   bindPublishedPorts,
   checkCreateFields,
@@ -22,7 +26,13 @@ import {
   publishesPorts,
   taskLabels,
 } from "./create-fields.js";
+import { createSources, forwardedRef, rewriteEndpoints } from "./create-sources.js";
 import { parseBody } from "./key-rules.js";
+import {
+  type NetworkOwnershipLookups,
+  type TaskNetwork,
+  taskNetworksByRef,
+} from "./network-ownership.js";
 import { isHostPlatform } from "./platform.js";
 import { denied, type ProxyRejection } from "./rejection.js";
 import { effectiveLimits, limitResources, type ResourceFields } from "./resources.js";
@@ -50,12 +60,16 @@ const REPLACED_HOST_FIELDS = [
   "SecurityOpt",
   "CapAdd",
   "CapDrop",
+  "NetworkMode",
+  "Mounts",
 ] as const;
 
 interface CreatePolicyOutcome {
   /** The query keys the daemon reads, when non-empty. */
   query: URLSearchParams;
   body: Buffer;
+  /** The distinct volumes it mounts, which the task must own. */
+  volumes: ReadonlyArray<string>;
   /** What the child's row records of the create. */
   child: {
     /** The image as the task named it, not the inspected id the daemon gets. */
@@ -69,22 +83,43 @@ export function applyContainerCreatePolicy(
   request: { body: Buffer; query: URLSearchParams },
   task: { scope: TaskScope; anchor: TaskAnchor },
   lookups: DaemonLookups,
+  networks: NetworkOwnershipLookups,
 ): ResultAsync<CreatePolicyOutcome, ProxyRejection> {
   const { scope, anchor } = task;
   const query = forwardedQuery(request.query);
   return parseBody(request.body, CreateBodySchema)
     .andThen((body) =>
       checkCreateFields(body, scope)
-        .andThen(() => limitResources(body.HostConfig ?? {}, scope.resourceLimits))
-        .map((resources) => ({ body, resources })),
+        .andThen(() => createSources(body))
+        .andThen((sources) =>
+          limitResources(body.HostConfig ?? {}, scope.resourceLimits).map((resources) => ({
+            body,
+            sources,
+            resources,
+          })),
+        ),
     )
-    .asyncAndThen(({ body, resources }) =>
+    .asyncAndThen(({ body, sources, resources }) =>
       new ResultAsync(checkPlatform(query.get("platform"), lookups))
         .andThen(() => new ResultAsync(lookups.inspectImage(body.Image)))
         .andThen((image) => checkSysboxEnv(image.env, "the image's Config.Env").map(() => image))
         .andThen((image) =>
+          new ResultAsync(taskNetworksByRef(networks, sources.networks)).andThen((named) =>
+            rewriteNetworks(body, named).map((rewritten) => ({ image, rewritten })),
+          ),
+        )
+        .andThen(({ image, rewritten }) =>
           new ResultAsync(publishAddressFor(body, lookups)).map((address) => ({
-            rebuilt: rebuild(body, { image, resources, address, scope, anchor }),
+            rebuilt: rebuild(body, {
+              image,
+              resources,
+              address,
+              scope,
+              anchor,
+              networks: rewritten,
+              mounts: sources.mounts,
+            }),
+            volumes: sources.volumes,
             child: {
               image: body.Image,
               labels: cogmoLabels(scope, anchor),
@@ -93,9 +128,10 @@ export function applyContainerCreatePolicy(
           })),
         ),
     )
-    .map(({ rebuilt, child }) => ({
+    .map(({ rebuilt, volumes, child }) => ({
       query,
       body: Buffer.from(JSON.stringify(rebuilt), "utf8"),
+      volumes,
       child,
     }));
 }
@@ -138,6 +174,32 @@ async function publishAddressFor(
   return publishesPorts(body.HostConfig?.PortBindings) ? lookups.publishAddress() : ok(null);
 }
 
+/** The networks a create names, each of the task's rewritten to its full id. */
+interface RewrittenNetworks {
+  networkMode: string | null | undefined;
+  networkingConfig: CreateBody["NetworkingConfig"];
+}
+
+function rewriteNetworks(
+  body: CreateBody,
+  named: ReadonlyMap<string, TaskNetwork>,
+): Result<RewrittenNetworks, ProxyRejection> {
+  const mode = body.HostConfig?.NetworkMode;
+  const networking = body.NetworkingConfig;
+  const endpoints = networking?.EndpointsConfig;
+  const rewritten =
+    endpoints === null || endpoints === undefined
+      ? ok(endpoints)
+      : rewriteEndpoints(endpoints, named);
+  return rewritten.map((EndpointsConfig) => ({
+    networkMode: mode === null || mode === undefined ? mode : forwardedRef(named.get(mode), mode),
+    networkingConfig:
+      networking === null || networking === undefined
+        ? networking
+        : { ...networking, EndpointsConfig },
+  }));
+}
+
 function rebuild(
   body: CreateBody,
   parts: {
@@ -146,18 +208,25 @@ function rebuild(
     address: string | null;
     scope: TaskScope;
     anchor: TaskAnchor;
+    networks: RewrittenNetworks;
+    mounts: ReadonlyArray<CheckedMount> | null | undefined;
   },
 ): Record<string, unknown> {
-  const { image, resources, address, scope, anchor } = parts;
+  const { image, resources, address, scope, anchor, networks, mounts } = parts;
   const config = R.omit(body, ["name", "platform", "Image", "Labels", "HostConfig"]);
   const host = body.HostConfig ?? {};
   const bindings = host.PortBindings;
   return {
     ...config,
+    ...(networks.networkingConfig !== undefined && {
+      NetworkingConfig: networks.networkingConfig,
+    }),
     Image: image.id,
     Labels: taskLabels(body.Labels, scope, anchor),
     HostConfig: {
       ...R.omit(host, REPLACED_HOST_FIELDS),
+      ...(networks.networkMode !== undefined && { NetworkMode: networks.networkMode }),
+      ...(mounts !== undefined && { Mounts: mounts }),
       ...(bindings !== undefined && {
         PortBindings:
           bindings === null || address === null ? bindings : bindPublishedPorts(bindings, address),

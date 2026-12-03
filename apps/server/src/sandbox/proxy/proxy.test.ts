@@ -9,8 +9,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { type MockProxy, mock } from "vitest-mock-extended";
 import { z } from "zod";
 import { expectDefined, resolvesWithin } from "../../test/assertions.js";
+import { InMemoryVolumeNameLock } from "../volume-name-lock.js";
 import { CogmoSocketProxy } from "./index.js";
-import type { ChildContainers, ContainerRows, TaskScope } from "./types.js";
+import type {
+  ChildContainers,
+  ContainerRows,
+  TaskNetworks,
+  TaskScope,
+  TaskVolumes,
+} from "./types.js";
 
 // Subset of the Docker /containers/create body schema covering the fields
 // these tests assert on. `passthrough()` keeps all upstream fields visible
@@ -134,6 +141,10 @@ beforeEach(async () => {
     hostDockerSocket: upstreamSocketPath,
     containerRows,
     childContainers,
+    taskNetworks: mock<TaskNetworks>(),
+    taskVolumes: mock<TaskVolumes>(),
+    volumeNameLock: new InMemoryVolumeNameLock(),
+    skillsDepsVolume: "cogmo-skills-deps-cache",
   });
 });
 

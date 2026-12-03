@@ -1,4 +1,3 @@
-import { DrizzleQueryError } from "drizzle-orm";
 import { err, ok, type Result } from "neverthrow";
 import { match } from "ts-pattern";
 import type { Transactor } from "../db/index.js";
@@ -6,8 +5,10 @@ import { logger } from "../logger.js";
 import type { DockerFacade } from "./docker-facade.js";
 import { killAndRemoveContainer } from "./kill-and-remove-container.js";
 import { markChildExited } from "./mark-child-exited.js";
-import type { ChildRecord, ChildRecordFailed } from "./proxy/index.js";
+import type { ChildRecord, RecordFailed } from "./proxy/index.js";
+import { raceCutOff } from "./race-cut-off.js";
 import type { ContainerRow, SandboxStore } from "./store/index.js";
+import { isStoreFailure } from "./store-failure.js";
 
 const log = logger.child({ component: "sandbox" });
 
@@ -46,7 +47,7 @@ export async function insertChildContainer(
   deps: InsertChildContainerDeps,
   child: ChildRecord,
   cutOff: AbortSignal,
-): Promise<Result<ContainerRow, ChildRecordFailed>> {
+): Promise<Result<ContainerRow, RecordFailed>> {
   if (cutOff.aborted) {
     log.warn({ dockerId: child.dockerId }, "child create cut off before its row insert, removing");
     inBackground(child, removeRowless(deps.docker, child.dockerId));
@@ -57,13 +58,10 @@ export async function insertChildContainer(
   );
   const outcome = await raceCutOff(inserting, cutOff);
   return match(outcome)
-    .with(
-      { kind: "inserted" },
-      async ({ row }): Promise<Result<ContainerRow, ChildRecordFailed>> => {
-        log.debug({ dockerId: child.dockerId, rowId: row.id }, "child container recorded");
-        return ok(row);
-      },
-    )
+    .with({ kind: "inserted" }, async ({ row }): Promise<Result<ContainerRow, RecordFailed>> => {
+      log.debug({ dockerId: child.dockerId, rowId: row.id }, "child container recorded");
+      return ok(row);
+    })
     .with({ kind: "failed" }, async ({ cause }) => {
       // The daemon holds a container no row records, whatever failed.
       inBackground(child, removeRowless(deps.docker, child.dockerId));
@@ -72,44 +70,14 @@ export async function insertChildContainer(
         { err: cause, dockerId: child.dockerId },
         "child container row insert failed, removing",
       );
-      return err<ContainerRow, ChildRecordFailed>({ kind: "record_failed" });
+      return err<ContainerRow, RecordFailed>({ kind: "record_failed" });
     })
     .with({ kind: "cut_off" }, async () => {
       log.warn({ dockerId: child.dockerId }, "child container row cut off, removing");
       inBackground(child, settleCutOff(deps, child, inserting));
-      return err<ContainerRow, ChildRecordFailed>({ kind: "cut_off" });
+      return err<ContainerRow, RecordFailed>({ kind: "cut_off" });
     })
     .exhaustive();
-}
-
-type InsertOutcome =
-  | { kind: "inserted"; row: ContainerRow }
-  | { kind: "failed"; cause: unknown }
-  | { kind: "cut_off" };
-
-/**
- * The insert's outcome, or the cut-off's, whichever comes first; the abort
- * listener goes with the race. `cutOff` has not aborted yet: the caller
- * answers a create already cut off without inserting.
- */
-async function raceCutOff(
-  inserting: Promise<ContainerRow>,
-  cutOff: AbortSignal,
-): Promise<InsertOutcome> {
-  const settled = inserting.then(
-    (row): InsertOutcome => ({ kind: "inserted", row }),
-    (cause: unknown): InsertOutcome => ({ kind: "failed", cause }),
-  );
-  let onAbort = () => {};
-  const passed = new Promise<InsertOutcome>((resolve) => {
-    onAbort = () => resolve({ kind: "cut_off" });
-    cutOff.addEventListener("abort", onAbort, { once: true });
-  });
-  try {
-    return await Promise.race([settled, passed]);
-  } finally {
-    cutOff.removeEventListener("abort", onAbort);
-  }
 }
 
 /** Work left to finish after the answer; it settles its expected failures itself, so a rejection is a bug. */
@@ -224,57 +192,4 @@ async function removeRowless(docker: DockerFacade, dockerId: string): Promise<Ro
       return "refused";
     },
   );
-}
-
-/** How far down the `cause` chain a driver's error is worth looking for. */
-const MAX_CAUSE_DEPTH = 4;
-
-/**
- * A five-character SQLSTATE, which every Postgres error carries: its class,
- * the first two characters, starts with a digit or is one of the four
- * lettered classes (`F0`, `HV`, `P0`, `XX`), so a five-letter errno code
- * such as `EPERM` is not one.
- */
-const SQLSTATE = /^(?:[0-9][0-9A-Z]|F0|HV|P0|XX)[0-9A-Z]{3}$/;
-
-/**
- * The connection failures raised under these codes: postgres-js's
- * `CONNECT_TIMEOUT` (its `CONNECTION_*` codes are matched by prefix), and
- * those of Node's sockets and resolver under it.
- */
-const CONNECTION_CODES: ReadonlySet<string> = new Set([
-  "CONNECT_TIMEOUT",
-  "ECONNREFUSED",
-  "ECONNRESET",
-  "ETIMEDOUT",
-  "EPIPE",
-  "ENOTFOUND",
-  "EHOSTUNREACH",
-  "ENETUNREACH",
-  "EAI_AGAIN",
-]);
-
-/**
- * Whether the store or its driver raised `cause`: a statement Drizzle sent
- * (`DrizzleQueryError`), or, on it or down its `cause` chain, an error
- * carrying a SQLSTATE or a connection failure's code, as a transaction's
- * own `begin` or `commit` raises it. A Node `ERR_*` code marks a
- * programmer error, never the store's.
- */
-function isStoreFailure(cause: unknown): boolean {
-  let current: unknown = cause;
-  for (let depth = 0; depth < MAX_CAUSE_DEPTH; depth += 1) {
-    if (current instanceof DrizzleQueryError) return true;
-    if (typeof current !== "object" || current === null) return false;
-    if ("code" in current && typeof current.code === "string" && isStoreCode(current.code)) {
-      return true;
-    }
-    if (!("cause" in current)) return false;
-    current = current.cause;
-  }
-  return false;
-}
-
-function isStoreCode(code: string): boolean {
-  return SQLSTATE.test(code) || CONNECTION_CODES.has(code) || code.startsWith("CONNECTION_");
 }

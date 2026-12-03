@@ -8,7 +8,7 @@ afterEach(() => {
 
 /** Admit a create on `creates` and run `work` under it. */
 function runAdmitted(creates: InFlightCreates, work: Promise<void>): Promise<void> {
-  return expectOk(creates.admit()).run(() => work);
+  return expectOk(creates.admit(null)).run(() => work);
 }
 
 /** Whether `promise` has settled once timers and microtasks up to `ms` have run. */
@@ -31,7 +31,7 @@ describe("InFlightCreates", () => {
   it("counts a create from its admission until its work settles", async () => {
     const creates = new InFlightCreates();
     const work = Promise.withResolvers<void>();
-    const admission = expectOk(creates.admit());
+    const admission = expectOk(creates.admit(null));
     expect(creates.admittedBeyond(new Set())).toBe(1);
 
     const ran = admission.run(() => work.promise);
@@ -43,8 +43,8 @@ describe("InFlightCreates", () => {
 
   it("stops counting a create once its named child is among the rows counted", () => {
     const creates = new InFlightCreates();
-    const named = expectOk(creates.admit());
-    expectOk(creates.admit());
+    const named = expectOk(creates.admit(null));
+    expectOk(creates.admit(null));
 
     named.named("child-a");
 
@@ -53,11 +53,34 @@ describe("InFlightCreates", () => {
     expect(creates.admittedBeyond(new Set(["child-b"]))).toBe(2);
   });
 
+  it("names the admitted creates that have a name, until their work settles", async () => {
+    const creates = new InFlightCreates();
+    const named = expectOk(creates.admit(null));
+    expectOk(creates.admit(null));
+    expect(creates.admittedNames()).toEqual(new Set());
+
+    named.named("vol-a");
+    expect(creates.admittedNames()).toEqual(new Set(["vol-a"]));
+
+    await named.run(async () => {});
+    expect(creates.admittedNames()).toEqual(new Set());
+  });
+
+  it("names a create admitted with a name from its admission", () => {
+    const creates = new InFlightCreates();
+
+    expectOk(creates.admit("vol-a"));
+
+    expect(creates.admittedNames()).toEqual(new Set(["vol-a"]));
+    expect(creates.admittedBeyond(new Set())).toBe(1);
+    expect(creates.admittedBeyond(new Set(["vol-a"]))).toBe(0);
+  });
+
   it("ends an admission whose work rejects, and passes the rejection on", async () => {
     const creates = new InFlightCreates();
 
     await expect(
-      expectOk(creates.admit()).run(async () => {
+      expectOk(creates.admit(null)).run(async () => {
         throw new Error("a bug in the forward");
       }),
     ).rejects.toThrow("a bug in the forward");
@@ -83,7 +106,7 @@ describe("InFlightCreates", () => {
   it("waits for an admission whose work has not started yet", async () => {
     vi.useFakeTimers();
     const creates = new InFlightCreates();
-    expectOk(creates.admit());
+    expectOk(creates.admit(null));
 
     expect(await settledWithin(creates.settled(30_000), 29_999)).toBe(false);
   });
@@ -115,7 +138,7 @@ describe("InFlightCreates", () => {
 
     creates.stopAdmitting();
 
-    const admitted = creates.admit();
+    const admitted = creates.admit(null);
     expect(admitted.isErr() && admitted.error.kind).toBe("unavailable");
     expect(creates.admittedBeyond(new Set())).toBe(0);
   });

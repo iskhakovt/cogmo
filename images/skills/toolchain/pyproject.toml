@@ -9,15 +9,15 @@ dependencies = []
 [dependency-groups]
 dev = [
     "pydantic==2.12.5",
-    "pyrefly==1.4.1",
+    "pyrefly==1.5.0",
     "pytest==9.2.0",
     "pytest-asyncio==1.5.0",
-    "ruff==0.17.5",
+    "ruff==0.17.6",
 ]
 
 [tool.uv]
 package = false
-required-version = "==0.13.8"
+required-version = "==0.13.10"
 
 [tool.uv.pip]
 python-version = "3.14.10"
@@ -37,6 +37,7 @@ select = ["E", "F", "B", "BLE", "S", "ASYNC", "PGH004", "RUF100", "RUF102"]
 [tool.pyrefly]
 search-path = [".cogmo"]
 enabled-ignores = ["pyrefly"]
+min-severity = "error"
 
 [tool.pyrefly.errors]
 unused-ignore = true

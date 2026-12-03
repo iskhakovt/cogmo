@@ -3,7 +3,7 @@ import * as net from "node:net";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { expectDefined } from "../../test/assertions.js";
+import { expectDefined, expectOk } from "../../test/assertions.js";
 import { type TaskSocket, TaskSockets } from "./task-sockets.js";
 import type { TaskScope } from "./types.js";
 
@@ -50,6 +50,28 @@ async function connect(path: string): Promise<TaskSocket> {
 }
 
 describe("TaskSockets", () => {
+  it("names a task's volume creates in flight on its serving and retiring sockets, and no other task's", async () => {
+    const other: TaskScope = { ...SCOPE, taskId: "019d0000-0000-7000-8000-00000000bbbb" };
+    const settle = Promise.withResolvers<void>();
+    const admitNamed = (task: TaskSocket, name: string) =>
+      void expectOk(task.volumeCreates.admit(name)).run(() => settle.promise);
+    const retiringTask = await connect(await sockets.register(SCOPE));
+    admitNamed(retiringTask, "vol-retiring");
+    const tearingDown = sockets.unregister(SCOPE.taskId);
+    admitNamed(await connect(await sockets.register(SCOPE)), "vol-serving");
+    admitNamed(await connect(await sockets.register(other)), "vol-other");
+
+    expect(sockets.admittedNames(SCOPE.taskId, "volume")).toEqual(
+      new Set(["vol-retiring", "vol-serving"]),
+    );
+    expect(sockets.admittedNames(other.taskId, "volume")).toEqual(new Set(["vol-other"]));
+    expect(sockets.admittedNames(SCOPE.taskId, "container")).toEqual(new Set());
+
+    settle.resolve();
+    await tearingDown;
+    expect(sockets.admittedNames(SCOPE.taskId, "volume")).toEqual(new Set());
+  });
+
   it("binds each registration on a path of its own, which an upsert keeps", async () => {
     const first = await sockets.register(SCOPE);
     const upserted = await sockets.register({ ...SCOPE, anchor: { rowId: "r", dockerId: "d" } });

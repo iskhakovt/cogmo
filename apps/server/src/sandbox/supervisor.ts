@@ -26,6 +26,7 @@ import type {
 } from "./index.js";
 import { DEPS_CACHE_VOLUME_TARGET, LocalDockerSessionStateSchema } from "./index.js";
 import { killAndRemoveContainer } from "./kill-and-remove-container.js";
+import { LABEL_INSTANCE, LABEL_MANAGED, LABEL_ROOT_TASK, MANAGED_FILTER } from "./labels.js";
 import { markContainerRunning } from "./mark-container-running.js";
 import type { CogmoSocketProxy } from "./proxy/index.js";
 import {
@@ -33,9 +34,19 @@ import {
   reapContainer,
   reapDiscoveredContainer,
 } from "./reap-container.js";
+import { reapDiscoveredNetwork, reapNetwork } from "./reap-network.js";
+import {
+  boundedDaemonCall,
+  countRemoved,
+  logReapError,
+  REAPER_LOCK_WAIT_MS,
+  storeCall,
+} from "./reap-sandbox-object.js";
+import { reapListedVolume, reapVolume } from "./reap-volume.js";
 import { assertRuntimeAvailable, dockerRuntimeName, type SandboxRuntime } from "./runtime.js";
-import type { ContainerRow, SandboxStore } from "./store/index.js";
+import { type ContainerRow, isCreatedObject, type SandboxStore } from "./store/index.js";
 import type { ContainerLabels } from "./types.js";
+import type { VolumeNameLock } from "./volume-name-lock.js";
 
 // Dockerode's `Container.create` accepts `Mounts` typed as `MountSettings[]`.
 // We need the type alias to construct the spec without pulling in the full
@@ -44,10 +55,6 @@ type DockerodeMountSettings = Docker.MountSettings;
 
 const log = logger.child({ component: "sandbox" });
 
-/** Docker label constants — mirror the lineage tracking in `containers` rows. */
-export const LABEL_MANAGED = "cogmo.managed";
-export const LABEL_INSTANCE = "cogmo.instance";
-export const LABEL_ROOT_TASK = "cogmo.root_task";
 const LABEL_PARENT = "cogmo.parent";
 const LABEL_DEPTH = "cogmo.depth";
 
@@ -66,6 +73,8 @@ interface CreateOptions {
   runtime: SandboxRuntime;
   /** The current Cogmo instance id. Stamped into every container's `cogmo.instance` label. */
   instanceId: string;
+  /** The process's volume name lock, shared by the Local-Docker client and the reaper. */
+  volumeNameLock: VolumeNameLock;
   /**
    * Optional socket proxy. When provided, every session created with
    * `dockerSocket` gets its own per-task Unix socket bind-mounted at
@@ -113,6 +122,7 @@ export class LocalDockerSandboxClient implements SandboxClient<LocalDockerSessio
   #runInTx: Transactor;
   #runtime: SandboxRuntime;
   #instanceId: string;
+  #volumeNameLock: VolumeNameLock;
   #proxy?: CogmoSocketProxy;
   #askpassBaseDir?: string;
 
@@ -122,6 +132,7 @@ export class LocalDockerSandboxClient implements SandboxClient<LocalDockerSessio
     this.#runInTx = opts.runInTx;
     this.#runtime = opts.runtime;
     this.#instanceId = opts.instanceId;
+    this.#volumeNameLock = opts.volumeNameLock;
     if (opts.proxy) this.#proxy = opts.proxy;
     if (opts.askpassBaseDir) this.#askpassBaseDir = opts.askpassBaseDir;
   }
@@ -175,7 +186,7 @@ export class LocalDockerSandboxClient implements SandboxClient<LocalDockerSessio
     if (reapTargets.size === 0) return { orphansReaped: 0 };
     const containers = await this.#docker.listContainers({
       all: true,
-      filters: { label: [`${LABEL_MANAGED}=true`] },
+      filters: MANAGED_FILTER,
     });
     let reaped = 0;
     for (const c of containers) {
@@ -197,6 +208,9 @@ export class LocalDockerSandboxClient implements SandboxClient<LocalDockerSessio
         },
       );
     }
+    // Networks and volumes after the containers, so endpoints and mounts are gone first.
+    reaped += await this.#reconcileNetworks(reapTargets);
+    reaped += await this.#reconcileVolumes(reapTargets);
     // Close the instance rows this pass targeted. A crashed instance keeps
     // `stopped_at` NULL (shutdown leaves it open when a teardown did not
     // finish), and the reaper's orphan pass counts an open instance as live,
@@ -535,6 +549,9 @@ export class LocalDockerSandboxClient implements SandboxClient<LocalDockerSessio
       // Cascade order: deepest first, so a parent isn't reaped while a
       // child still depends on it.
       const ordered = [...rows].sort((a, b) => b.depth - a.depth);
+      // The first container the daemon refused stops the containers' cascade;
+      // the networks and volumes are reaped all the same.
+      let refused: { error: unknown } | undefined;
       for (const row of ordered) {
         if (row.status === "reaped") continue;
         const reaped = await reapContainer(this.#reapDeps(), {
@@ -543,9 +560,17 @@ export class LocalDockerSandboxClient implements SandboxClient<LocalDockerSessio
           reason: "cascade",
           at: new Date(),
         });
-        // `deleteByTaskId` is the `SandboxClient` boundary, whose contract is
-        // a rejection; the daemon's error is rethrown as it came, once, here.
-        if (reaped.isErr()) throw reaped.error.error;
+        if (reaped.isErr()) {
+          refused = { error: reaped.error.error };
+          break;
+        }
+      }
+      const unread = await this.#cascadeNetworksAndVolumes(taskId);
+      // `deleteByTaskId` is the `SandboxClient` boundary, whose contract is
+      // a rejection; the daemon's error is rethrown as it came, once, here.
+      if (refused !== undefined) throw refused.error;
+      if (unread.length > 0) {
+        throw new Error(`cascade: task ${taskId}'s ${unread.join(" and ")} rows unread`);
       }
     } finally {
       // Wipe per-task askpass material. Idempotent — a missing directory
@@ -592,6 +617,163 @@ export class LocalDockerSandboxClient implements SandboxClient<LocalDockerSessio
           "reaping a torn-down task's container failed",
         ),
     );
+  }
+
+  /**
+   * The cascade's networks and volumes, keyed on `root_task_id` across
+   * instances, after the task's containers. A volume waits for its name's
+   * lock however long its holder takes. `in_use` and an `Err` leave the row
+   * `created` and are logged: a row of this instance is the TTL pass's then.
+   * A failed read of one kind's rows is logged, the other kind is still
+   * reaped, and the kinds left unread are returned for the caller to reject.
+   */
+  async #cascadeNetworksAndVolumes(taskId: string): Promise<Array<"network" | "volume">> {
+    const unread: Array<"network" | "volume"> = [];
+    const deps = this.#reapDeps();
+    const networks = await storeCall(this.#runInTx, (tx) =>
+      this.#store.listNetworksForTask(tx, taskId),
+    );
+    if (networks.isErr()) {
+      logReapError(networks.error, taskId, "cascade: network rows unread");
+      unread.push("network");
+    }
+    for (const row of networks.unwrapOr([])) {
+      if (!isCreatedObject(row)) continue;
+      const outcome = await reapNetwork(deps, {
+        id: row.id,
+        dockerId: row.dockerId,
+        reason: "cascade",
+      });
+      outcome.match(
+        (o) =>
+          match(o)
+            .with({ kind: "reaped" }, { kind: "gone" }, { kind: "stale" }, () => undefined)
+            .with({ kind: "in_use" }, () =>
+              log.warn({ taskId, dockerId: row.dockerId }, "cascade: network still in use"),
+            )
+            .exhaustive(),
+        (e) => logReapError(e, row.dockerId, "cascade: network reap failed"),
+      );
+    }
+    const volumes = await storeCall(this.#runInTx, (tx) =>
+      this.#store.listVolumesForTask(tx, taskId),
+    );
+    if (volumes.isErr()) {
+      logReapError(volumes.error, taskId, "cascade: volume rows unread");
+      unread.push("volume");
+    }
+    for (const row of volumes.unwrapOr([])) {
+      if (!isCreatedObject(row)) continue;
+      const locked = await this.#volumeNameLock.withName(row.dockerId, { waitMs: null }, (held) =>
+        reapVolume(deps, { id: row.id, dockerId: row.dockerId, reason: "cascade", held }),
+      );
+      // With no wait bound the lock is always granted.
+      if (locked.isErr()) throw new Error(`cascade: volume name lock refused ${row.dockerId}`);
+      locked.value.match(
+        (o) =>
+          match(o)
+            .with({ kind: "reaped" }, { kind: "superseded" }, { kind: "stale" }, () => undefined)
+            .with({ kind: "in_use" }, () =>
+              log.warn({ taskId, dockerId: row.dockerId }, "cascade: volume still in use"),
+            )
+            .exhaustive(),
+        (e) => logReapError(e, row.dockerId, "cascade: volume reap failed"),
+      );
+    }
+    return unread;
+  }
+
+  /** Reconcile's networks: each labelled with a target instance is removed and its row reaped. */
+  async #reconcileNetworks(reapTargets: ReadonlySet<string>): Promise<number> {
+    const listed = await boundedDaemonCall((abortSignal) =>
+      this.#docker.listNetworks({ filters: MANAGED_FILTER, abortSignal }),
+    );
+    if (listed.isErr()) {
+      log.warn({ err: listed.error.error }, "reconcile: docker.listNetworks failed");
+      return 0;
+    }
+    let removed = 0;
+    for (const network of listed.value) {
+      const stamped = network.Labels?.[LABEL_INSTANCE];
+      if (stamped === undefined || !reapTargets.has(stamped)) continue;
+      const read = await storeCall(this.#runInTx, (tx) =>
+        this.#store.getNetworkByDockerId(tx, network.Id),
+      );
+      if (read.isErr()) {
+        logReapError(read.error, network.Id, "reconcile: network row unread");
+        continue;
+      }
+      const outcome = await reapDiscoveredNetwork(this.#reapDeps(), {
+        dockerId: network.Id,
+        row: read.value,
+        reason: "crash_reconcile",
+      });
+      removed += outcome.match(
+        (o) => countRemoved(o, network.Id, RECONCILE_IN_USE),
+        (e) => {
+          logReapError(e, network.Id, "reconcile: network reap failed");
+          return 0;
+        },
+      );
+    }
+    return removed;
+  }
+
+  /**
+   * Reconcile's volumes: each labelled with a target instance, revalidated
+   * under its name's lock by its re-inspected labels, is removed and its
+   * `created` row reaped. A name busy for 5 seconds is left to the orphan
+   * pass.
+   */
+  async #reconcileVolumes(reapTargets: ReadonlySet<string>): Promise<number> {
+    const listed = await boundedDaemonCall((abortSignal) =>
+      this.#docker.listVolumes({ filters: MANAGED_FILTER, abortSignal }),
+    );
+    if (listed.isErr()) {
+      log.warn({ err: listed.error.error }, "reconcile: docker.listVolumes failed");
+      return 0;
+    }
+    const targeted = (labels: Record<string, string> | null): boolean => {
+      const stamped = labels?.[LABEL_INSTANCE];
+      return stamped !== undefined && reapTargets.has(stamped);
+    };
+    let removed = 0;
+    for (const volume of listed.value.Volumes ?? []) {
+      if (!targeted(volume.Labels)) continue;
+      const locked = await this.#volumeNameLock.withName(
+        volume.Name,
+        { waitMs: REAPER_LOCK_WAIT_MS },
+        (held) =>
+          reapListedVolume(this.#reapDeps(), {
+            name: volume.Name,
+            listedInstance: volume.Labels?.[LABEL_INSTANCE],
+            reason: "crash_reconcile",
+            held,
+            qualifies: (inspected) => targeted(inspected.Labels),
+          }),
+      );
+      if (locked.isErr()) {
+        log.info(
+          { name: volume.Name },
+          "reconcile: volume name busy, leaving it to the orphan pass",
+        );
+        continue;
+      }
+      removed += locked.value.match(
+        (o) =>
+          match(o)
+            .with({ kind: "left" }, () => 0)
+            .with({ kind: "removed" }, { kind: "gone" }, { kind: "in_use" }, (d) =>
+              countRemoved(d, volume.Name, RECONCILE_IN_USE),
+            )
+            .exhaustive(),
+        (e) => {
+          logReapError(e, volume.Name, "reconcile: volume reap failed");
+          return 0;
+        },
+      );
+    }
+    return removed;
   }
 
   #reapDeps(): ReapContainerDeps {
@@ -856,6 +1038,9 @@ function sinkWritable(sink: ExecSink, stream: ExecStreamName): Writable {
     },
   });
 }
+
+/** What reconcile logs for an object the daemon refuses to remove as in use. */
+const RECONCILE_IN_USE = "reconcile: object in use, leaving it to the orphan pass";
 
 /** The proxy registration a `create` got: the socket path it mounts, and so releases. */
 interface ProxyRegistration {

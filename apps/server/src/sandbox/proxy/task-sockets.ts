@@ -26,6 +26,7 @@ import { match, P } from "ts-pattern";
 import { logger } from "../../logger.js";
 import { type ExecIdRegistry, ExecIds } from "./exec-ids.js";
 import { type CreateTracker, InFlightCreates } from "./in-flight-creates.js";
+import type { CreateObject } from "./router.js";
 import type { TaskAnchor, TaskScope } from "./types.js";
 
 const log = logger.child({ component: "sandbox.proxy" });
@@ -60,6 +61,10 @@ export interface TaskSocket {
   readonly execIds: ExecIdRegistry;
   /** The container creates admitted on the socket. */
   readonly creates: CreateTracker;
+  /** The network creates admitted on the socket, counted against their own cap. */
+  readonly networkCreates: CreateTracker;
+  /** The volume creates admitted on the socket, counted against their own cap. */
+  readonly volumeCreates: CreateTracker;
 }
 
 interface Registration extends TaskSocket {
@@ -89,8 +94,16 @@ export interface TaskSocketRegistry {
   unregister(taskId: string): Promise<void>;
   /** Tear down the registration `register` answered `socketPath` for, if it still serves; nothing otherwise. */
   release(taskId: string, socketPath: string): Promise<void>;
-  /** The creates admitted on any of the task's sockets whose child is not among `counted`. */
-  admittedBeyond(taskId: string, counted: ReadonlySet<string>): number;
+  /**
+   * The creates of `object` admitted on any of the task's sockets whose
+   * object is not among `counted`.
+   */
+  admittedBeyond(taskId: string, object: CreateObject, counted: ReadonlySet<string>): number;
+  /**
+   * The names of the task's creates of `object` admitted and not yet
+   * settled that have been named, on its serving and retiring sockets.
+   */
+  admittedNames(taskId: string, object: CreateObject): ReadonlySet<string>;
   /** Tear every socket down at once; a second call resolves with the first. */
   closeAll(): Promise<void>;
 }
@@ -173,11 +186,23 @@ export class TaskSockets implements TaskSocketRegistry {
       .exhaustive();
   }
 
-  admittedBeyond(taskId: string, counted: ReadonlySet<string>): number {
+  admittedBeyond(taskId: string, object: CreateObject, counted: ReadonlySet<string>): number {
+    return R.sumBy(this.#registrationsOf(taskId), (task) =>
+      trackerOf(task, object).admittedBeyond(counted),
+    );
+  }
+
+  admittedNames(taskId: string, object: CreateObject): ReadonlySet<string> {
+    return new Set(
+      this.#registrationsOf(taskId).flatMap((task) => [...trackerOf(task, object).admittedNames()]),
+    );
+  }
+
+  /** The task's serving registration, if any, and its retiring ones. */
+  #registrationsOf(taskId: string): Registration[] {
     const serving = this.#tasks.get(taskId);
     const retiring = [...this.#retiring.keys()].filter((task) => task.taskId === taskId);
-    const registrations = serving === undefined ? retiring : [serving, ...retiring];
-    return R.sumBy(registrations, (task) => task.creates.admittedBeyond(counted));
+    return serving === undefined ? retiring : [serving, ...retiring];
   }
 
   /**
@@ -246,19 +271,19 @@ export class TaskSockets implements TaskSocketRegistry {
   /**
    * One registration's teardown: it stops serving and admits no more
    * creates; stops accepting; waits up to `settleMs` for the creates
-   * admitted; then ends every connection, and any create still in flight
-   * with them.
+   * admitted, of containers, networks and volumes alike; then ends every
+   * connection, and any create still in flight with them.
    */
   #retire(task: Registration, settleMs: number): Promise<void> {
     task.state = { kind: "retiring" };
-    task.creates.stopAdmitting();
+    for (const tracker of trackers(task)) tracker.stopAdmitting();
     const torn = (async () => {
       const server = await task.listening.catch(() => null);
       const listenerClosed =
         server === null
           ? Promise.resolve()
           : new Promise<void>((resolve) => server.close(() => resolve()));
-      await task.creates.settled(settleMs);
+      await Promise.all(trackers(task).map((tracker) => tracker.settled(settleMs)));
       abortTask(task, new Error("task socket unregistered"));
       await listenerClosed;
       await rm(task.socketPath, { force: true });
@@ -311,6 +336,8 @@ export class TaskSockets implements TaskSocketRegistry {
       listening,
       execIds: new ExecIds(),
       creates: new InFlightCreates(),
+      networkCreates: new InFlightCreates(),
+      volumeCreates: new InFlightCreates(),
     };
     this.#tasks.set(taskId, task);
     return task;
@@ -339,5 +366,19 @@ function keepingAnchor(state: TaskSocketState, scope: TaskScope): TaskScope {
 /** End every connection of a registration, and the creates in flight on it. A second abort is a no-op. */
 function abortTask(task: Registration, reason: Error): void {
   task.controller.abort(reason);
-  task.creates.abort(reason);
+  for (const tracker of trackers(task)) tracker.abort(reason);
+}
+
+/** The socket's trackers, one per kind of create. */
+function trackers(task: TaskSocket): ReadonlyArray<CreateTracker> {
+  return [task.creates, task.networkCreates, task.volumeCreates];
+}
+
+/** The socket's tracker of `object` creates. */
+export function trackerOf(task: TaskSocket, object: CreateObject): CreateTracker {
+  return match(object)
+    .with("container", () => task.creates)
+    .with("network", () => task.networkCreates)
+    .with("volume", () => task.volumeCreates)
+    .exhaustive();
 }

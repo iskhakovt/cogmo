@@ -1,10 +1,14 @@
 /**
  * A `CogmoSocketProxy` in front of the shared fake daemon, for the proxy's
- * route, ownership and network tests. The daemon knows the task's own
- * container, a child of it, a salvage container that shares the task's
+ * route, ownership, network and volume tests. The daemon knows the task's
+ * own container, a child of it, a salvage container that shares the task's
  * `root_task_id` at depth 0, a sibling task's container and one of Cogmo's
- * own; the fake `ContainerRows` returns the rows each task's store read
- * would, and the fake `ChildContainers` records every child write as done.
+ * own, and the volumes in `DAEMON_VOLUMES`; the fake `ContainerRows` returns
+ * the rows each task's store read would, the fake `ChildContainers` records
+ * every child write as done, and the fake `TaskVolumes` returns the task's
+ * volume rows, records every volume write as done, and discards any volume
+ * it is asked to. The volume name lock
+ * is a real one, which a test can hold.
  *
  * `useProxyHarness()` registers the `beforeEach` and `afterEach` that start
  * and stop it, so a test file calls it once at the top level.
@@ -23,8 +27,13 @@ import type {
   ChildContainers,
   ContainerRows,
   TaskContainerRow,
+  TaskNetworkRow,
+  TaskNetworks,
   TaskScope,
+  TaskVolumeRow,
+  TaskVolumes,
 } from "../sandbox/proxy/types.js";
+import { InMemoryVolumeNameLock } from "../sandbox/volume-name-lock.js";
 import { expectDefined } from "./assertions.js";
 import {
   BRIDGE_NETWORK,
@@ -33,6 +42,7 @@ import {
   type FakeDaemonResponder,
   type FakeDockerDaemon,
   type FakeNetwork,
+  type FakeVolume,
   requestOverSocket,
   type SocketResponse,
   startFakeDockerDaemon,
@@ -87,7 +97,10 @@ export const RECORDED_BRIDGE: FakeNetwork = {
   id: "8410490959e2f636b23cdb92ee4452b0e991c0ac62ff8f4011291227641c721c",
   name: "bridge",
 };
+/** A sibling task's network: on the daemon, owned by no row of this task. */
 export const TASK_NETWORK: FakeNetwork = { id: containerId("5e"), name: "task-net" };
+/** A network the task created, with a row. */
+export const OWN_NETWORK: FakeNetwork = { id: containerId("5a"), name: "own-net" };
 export const HOST_NETWORK: FakeNetwork = { id: containerId("6f"), name: "host" };
 
 export const OWN_ROW: TaskContainerRow = {
@@ -126,6 +139,71 @@ const RECORDED_ROW: TaskContainerRow = {
   status: "running",
 };
 
+export const OWN_NETWORK_ROW: TaskNetworkRow = {
+  id: "019d0000-0000-7000-8000-00000000e001",
+  dockerId: OWN_NETWORK.id,
+};
+
+/** The configured skills deps cache volume, whose name has no `cogmo-` prefix here. */
+export const SKILLS_DEPS_VOLUME = "deps-cache";
+
+/** A volume of the task's, labelled for it and this instance, with a row. */
+export const OWN_VOLUME: FakeVolume = {
+  name: "own-vol",
+  labels: {
+    "cogmo.managed": "true",
+    "cogmo.root_task": TASK_ID,
+    "cogmo.instance": "019d0000-0000-7000-8000-0000000000ff",
+  },
+};
+/** A sibling task's volume, with no row of this task. */
+export const SIBLING_VOLUME: FakeVolume = {
+  name: "sibling-vol",
+  labels: {
+    "cogmo.managed": "true",
+    "cogmo.root_task": SIBLING_TASK_ID,
+    "cogmo.instance": "019d0000-0000-7000-8000-0000000000ff",
+  },
+};
+/** A name the task has a row of that now holds the sibling's volume. */
+export const REUSED_VOLUME: FakeVolume = { ...SIBLING_VOLUME, name: "reused-vol" };
+/** Cogmo's own volume. */
+export const COGMO_VOLUME: FakeVolume = {
+  name: "cogmo-task-home-x",
+  labels: { "cogmo.managed": "true" },
+};
+
+/** The volumes the harness's daemon starts with. A row's `gone-vol` is not among them. */
+export const DAEMON_VOLUMES: ReadonlyArray<FakeVolume> = [
+  OWN_VOLUME,
+  SIBLING_VOLUME,
+  REUSED_VOLUME,
+  COGMO_VOLUME,
+];
+
+function volumeRow(lead: string, name: string): TaskVolumeRow {
+  return {
+    id: `019d0000-0000-7000-8000-0000000${lead}`,
+    dockerId: name,
+    rootTaskId: TASK_ID,
+    instanceId: "019d0000-0000-7000-8000-0000000000ff",
+  };
+}
+
+export const OWN_VOLUME_ROW = volumeRow("0e001", OWN_VOLUME.name);
+export const REUSED_VOLUME_ROW = volumeRow("0e002", REUSED_VOLUME.name);
+/** A row whose volume the daemon no longer has. */
+export const GONE_VOLUME_ROW = volumeRow("0e003", "gone-vol");
+/** The id of the row the fake `TaskVolumes` answers a record with. */
+const RECORDED_VOLUME_ROW_ID = volumeRow("0e004", "recorded").id;
+
+/** The task's `created` volume rows of this instance, as its store read returns them. */
+export const TASK_VOLUME_ROWS: ReadonlyArray<TaskVolumeRow> = [
+  OWN_VOLUME_ROW,
+  REUSED_VOLUME_ROW,
+  GONE_VOLUME_ROW,
+];
+
 /** The task's rows that are not `reaped`, as its store read returns them. */
 export const TASK_ROWS: ReadonlyArray<TaskContainerRow> = [
   OWN_ROW,
@@ -153,19 +231,34 @@ export const SIBLING_SCOPE: TaskScope = {
 
 const ErrorSchema = z.object({ message: z.string() });
 
-/** The fake daemon with these containers and `networks`. */
+/** The fake daemon with these containers, `networks` and `DAEMON_VOLUMES`. */
 export function api(networks: ReadonlyArray<FakeNetwork>): FakeDaemonResponder {
+  return daemonApi(networks, DAEMON_VOLUMES);
+}
+
+const NETWORKS = [BRIDGE_NETWORK, TASK_NETWORK, HOST_NETWORK, OWN_NETWORK];
+
+/** The fake daemon with these containers and networks, starting with `volumes`, whose state is its own. */
+export function volumesApi(volumes: ReadonlyArray<FakeVolume>): FakeDaemonResponder {
+  return daemonApi(NETWORKS, volumes);
+}
+
+function daemonApi(
+  networks: ReadonlyArray<FakeNetwork>,
+  volumes: ReadonlyArray<FakeVolume>,
+): FakeDaemonResponder {
   return dockerApi({
     images: new Map([["alpine:3", { id: `sha256:${"a".repeat(64)}`, env: [] }]]),
     containers: [OWN, CHILD, SIBLING, COGMO_OWN, RECORDED, SALVAGE],
     networks,
+    volumes,
     arch: "amd64",
     bridgeGateway: "172.17.0.1",
     rootless: false,
   });
 }
 
-export const API = api([BRIDGE_NETWORK, TASK_NETWORK, HOST_NETWORK]);
+export const API = api(NETWORKS);
 
 export interface ProxyHarness {
   readonly daemon: FakeDockerDaemon;
@@ -174,6 +267,12 @@ export interface ProxyHarness {
   readonly rows: MockProxy<ContainerRows>;
   /** Records each child, and finds each started child's row moved to `running`. */
   readonly children: MockProxy<ChildContainers>;
+  /** Returns `OWN_NETWORK_ROW` for the task on its instance; records and reaps as done. */
+  readonly networks: MockProxy<TaskNetworks>;
+  /** Returns `TASK_VOLUME_ROWS` for the task on its instance; records and reaps as done. */
+  readonly volumes: MockProxy<TaskVolumes>;
+  /** The proxy's volume name lock. */
+  readonly volumeLock: InMemoryVolumeNameLock;
   /** The task's socket. */
   readonly socket: string;
   send(
@@ -202,6 +301,9 @@ interface Running {
   proxy: CogmoSocketProxy;
   rows: MockProxy<ContainerRows>;
   children: MockProxy<ChildContainers>;
+  networks: MockProxy<TaskNetworks>;
+  volumes: MockProxy<TaskVolumes>;
+  volumeLock: InMemoryVolumeNameLock;
   socket: string;
 }
 
@@ -211,7 +313,7 @@ export function useProxyHarness(): ProxyHarness {
 
   beforeEach(async () => {
     const baseDir = await mkdtemp(join(tmpdir(), "cogmo-proxy-harness-"));
-    const daemon = await startFakeDockerDaemon(join(baseDir, "docker.sock"), API);
+    const daemon = await startFakeDockerDaemon(join(baseDir, "docker.sock"), api(NETWORKS));
     const rows = mock<ContainerRows>();
     rows.forTask.mockImplementation((taskId) =>
       okAsync(taskId === TASK_ID ? TASK_ROWS : [SIBLING_ROW]),
@@ -222,14 +324,51 @@ export function useProxyHarness(): ProxyHarness {
     children.removed.mockReturnValue(okAsync(undefined));
     // The daemon has every child the rows name.
     children.reconcile.mockImplementation((live) => okAsync(live));
+    const networks = mock<TaskNetworks>();
+    networks.forTask.mockImplementation((taskId, instanceId) =>
+      okAsync(taskId === TASK_ID && instanceId === SCOPE.instanceId ? [OWN_NETWORK_ROW] : []),
+    );
+    networks.record.mockReturnValue(okAsync(undefined));
+    networks.reaped.mockReturnValue(okAsync(undefined));
+    // The daemon has every network the rows name.
+    networks.reconcile.mockImplementation((rows) => okAsync(rows));
+    const volumes = mock<TaskVolumes>();
+    volumes.forTask.mockImplementation((taskId, instanceId) =>
+      okAsync(taskId === TASK_ID && instanceId === SCOPE.instanceId ? TASK_VOLUME_ROWS : []),
+    );
+    volumes.record.mockImplementation((volume) =>
+      okAsync({
+        id: RECORDED_VOLUME_ROW_ID,
+        dockerId: volume.dockerId,
+        rootTaskId: volume.rootTaskId,
+        instanceId: volume.instanceId,
+      }),
+    );
+    volumes.discard.mockResolvedValue(undefined);
+    volumes.reaped.mockReturnValue(okAsync(undefined));
+    const volumeLock = new InMemoryVolumeNameLock();
     const proxy = await CogmoSocketProxy.create({
       socketDir: join(baseDir, "sockets"),
       hostDockerSocket: daemon.socketPath,
       containerRows: rows,
       childContainers: children,
+      taskNetworks: networks,
+      taskVolumes: volumes,
+      volumeNameLock: volumeLock,
+      skillsDepsVolume: SKILLS_DEPS_VOLUME,
     });
     const socket = await proxy.registerTask(SCOPE);
-    running = { baseDir, daemon, proxy, rows, children, socket };
+    running = {
+      baseDir,
+      daemon,
+      proxy,
+      rows,
+      children,
+      networks,
+      volumes,
+      volumeLock,
+      socket,
+    };
   });
 
   afterEach(async () => {
@@ -257,6 +396,15 @@ export function useProxyHarness(): ProxyHarness {
     },
     get children() {
       return current().children;
+    },
+    get networks() {
+      return current().networks;
+    },
+    get volumes() {
+      return current().volumes;
+    },
+    get volumeLock() {
+      return current().volumeLock;
     },
     get socket() {
       return current().socket;

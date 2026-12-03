@@ -89,6 +89,37 @@ export interface DockerModem {
   ): void;
 }
 
+/** A daemon call's options: the signal that cuts it off. */
+interface DaemonCallOptions {
+  abortSignal?: AbortSignal;
+}
+
+/** What the reaper reads of a listed network. `Created` is RFC 3339. */
+export type ListedNetwork = Pick<Docker.NetworkInspectInfo, "Id" | "Created" | "Labels">;
+
+/** What the reaper reads of a listed volume; the daemon sends `null` labels for an unlabelled one. */
+export interface ListedVolume {
+  Name: string;
+  Labels: Record<string, string> | null;
+}
+
+/**
+ * What the reaper reads of `GET /volumes/{name}`. `CreatedAt` is RFC 3339;
+ * dockerode's `VolumeInspectInfo` omits it, though the daemon always sends it.
+ */
+export interface VolumeInspect extends ListedVolume {
+  CreatedAt?: string;
+}
+
+export interface DockerNetwork {
+  remove(opts?: DaemonCallOptions): Promise<unknown>;
+}
+
+export interface DockerVolume {
+  inspect(opts?: DaemonCallOptions): Promise<VolumeInspect>;
+  remove(opts?: DaemonCallOptions): Promise<unknown>;
+}
+
 /** The HTTP status dockerode attaches to a daemon error, if the error carries one. */
 export function statusCodeOf(error: unknown): number | undefined {
   if (typeof error === "object" && error !== null && "statusCode" in error) {
@@ -104,5 +135,10 @@ export interface DockerFacade {
   pull(image: string): Promise<NodeJS.ReadableStream>;
   listContainers(opts?: Docker.ContainerListOptions): Promise<Docker.ContainerInfo[]>;
   createContainer(opts: Docker.ContainerCreateOptions): Promise<DockerContainer>;
+  getNetwork(id: string): DockerNetwork;
+  getVolume(name: string): DockerVolume;
+  listNetworks(opts?: Docker.NetworkListOptions): Promise<ListedNetwork[]>;
+  /** `Volumes` is `null` when the daemon has none to list. */
+  listVolumes(opts?: Docker.VolumeListOptions): Promise<{ Volumes: ListedVolume[] | null }>;
   modem: DockerModem;
 }

@@ -397,3 +397,22 @@ function cloneHeaders(h: http.IncomingHttpHeaders): Record<string, string | stri
 export function isAbortError(error: Error): boolean {
   return error.name === "AbortError";
 }
+
+/**
+ * `parent`, also aborted once `ms` has passed; `clear` drops the timer once
+ * the call it bounds has settled.
+ */
+export function boundedSignal(
+  parent: AbortSignal,
+  ms: number,
+): { signal: AbortSignal; clear: () => void } {
+  const timeout = new AbortController();
+  const timer = setTimeout(
+    () => timeout.abort(new Error(`the daemon did not answer within ${ms} ms`)),
+    ms,
+  );
+  return {
+    signal: AbortSignal.any([parent, timeout.signal]),
+    clear: () => clearTimeout(timer),
+  };
+}
