@@ -10,16 +10,25 @@ export interface DaemonError {
 }
 
 /**
- * Kill, then force-remove, a container; tolerant of the daemon having got
- * there first. 304/409/404 on kill and 409/404 on remove all mean "already
- * stopped, being removed, or gone" — the reaper and a cascade can race on
- * the same id. Anything else is a `DaemonError` for the caller to log or
- * surface.
+ * How a removal ended: the container is `gone`, removed now or already, or
+ * the daemon was already removing it (`removal_in_progress`, a 409), which
+ * it finishes on its own.
+ */
+export type ContainerRemoval = { kind: "gone" } | { kind: "removal_in_progress" };
+
+/**
+ * Kill, then force-remove, a container with its anonymous volumes (`v`);
+ * tolerant of the daemon having got there first. 304/409/404 on kill and
+ * 409/404 on remove all mean "already stopped, being removed, or gone" —
+ * the reaper and a cascade can race on the same id. Anything else is a
+ * `DaemonError` for the caller to log or surface. Every container removal
+ * Cogmo makes goes through here: the reaper, the cascade and the create
+ * rollbacks.
  */
 export async function killAndRemoveContainer(
   docker: DockerFacade,
   dockerId: string,
-): Promise<Result<void, DaemonError>> {
+): Promise<Result<ContainerRemoval, DaemonError>> {
   const c = docker.getContainer(dockerId);
   try {
     await c.kill({ signal: "SIGTERM" });
@@ -30,12 +39,11 @@ export async function killAndRemoveContainer(
     }
   }
   try {
-    await c.remove({ force: true });
+    await c.remove({ force: true, v: true });
   } catch (error) {
     const statusCode = statusCodeOf(error);
-    if (statusCode !== 404 && statusCode !== 409) {
-      return err({ kind: "daemon_error", op: "remove", statusCode, error });
-    }
+    if (statusCode === 409) return ok({ kind: "removal_in_progress" });
+    if (statusCode !== 404) return err({ kind: "daemon_error", op: "remove", statusCode, error });
   }
-  return ok(undefined);
+  return ok({ kind: "gone" });
 }

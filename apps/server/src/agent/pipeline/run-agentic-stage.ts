@@ -354,13 +354,12 @@ export async function runAgenticStage(
 
   const { provider, limits: rowLimits } = await resolveOrFail(deps.resolveProvider, ctx.model);
   // Frozen for the run: a catalog refresh can swap the in-process catalog
-  // between invocations, and the budget decides which compaction steps exist.
+  // between invocations, and the budget and compaction policy decide which
+  // compaction steps exist.
   const limits = await steps.stepRun("freeze-model-limits", async () =>
     freezeLimits(ctx.model, provider, rowLimits),
   );
-  // Strategy 1's intent is on the stage turn's counts and iterations; its
-  // summarization fork carries its own.
-  const { budget, clearToolResults, attachmentBudget, maxViewBytes } = limitsPolicy(limits);
+  const { budget, compaction, attachmentBudget, maxViewBytes } = limitsPolicy(limits);
 
   // Until one prefix per conversation, a stage's prefix is its own, so it
   // fixes its own attachment cutoff from none and stores nothing; an advance
@@ -403,7 +402,7 @@ export async function runAgenticStage(
     lastTokens?.inputTokens ?? null,
     lastTokens?.outputTokens ?? null,
     prompt.length + provisionalTurnContext.length,
-    budget,
+    compaction,
   );
 
   let summaryText: string | null = null;
@@ -421,7 +420,7 @@ export async function runAgenticStage(
         );
       },
       budget,
-      clearToolResults,
+      policy: compaction,
       maxViewBytes,
       canSummarizePrefix: (candidate) => summarizedSpan(turnHistory.messageIds, candidate) !== null,
       summarize: async (system, msgs) => {
@@ -563,7 +562,7 @@ export async function runAgenticStage(
       cache: turnCacheIntent(conversationId, "stage"),
       site: "stage",
       prefixViolation: deps.prefixViolation,
-      clearToolResults,
+      clearToolResults: compaction.clearToolResults,
       turnLogger: log,
     });
     result = match(looped)

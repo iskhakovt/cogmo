@@ -33,7 +33,7 @@ function deps(): {
   const order: string[] = [];
   killAndRemove.mockImplementation(async () => {
     order.push("kill+remove");
-    return ok(undefined);
+    return ok({ kind: "gone" as const });
   });
   const store = mock<SandboxStore>();
   store.transitionContainerStatus.mockImplementation(async () => {
