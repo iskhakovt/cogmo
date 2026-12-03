@@ -298,7 +298,7 @@ describe("recordVolume", () => {
       await unnamed.settled;
 
       expect(w.volumes.discard).not.toHaveBeenCalled();
-      expect(w.pendingDiscards.settle("v")).toBe(false);
+      expect(w.pendingDiscards.wasReturned("v")).toBe(false);
     });
 
     it("discards a volume a named create was refused, and one answered for no pending discard", async () => {
@@ -321,7 +321,51 @@ describe("recordVolume", () => {
       await unnamed.settled;
 
       w.pendingDiscards.returned("v");
-      expect(w.pendingDiscards.settle("v")).toBe(false);
+      expect(w.pendingDiscards.wasReturned("v")).toBe(false);
+    });
+
+    it.each([
+      ["removes it", () => Promise.resolve()],
+      ["throws", () => Promise.reject(new TypeError("a bug"))],
+    ])(
+      "stays hidden while a discard that %s runs, and is released once it ends",
+      async (_, ends) => {
+        const w = writes();
+        const discarding = Promise.withResolvers<void>();
+        w.volumes.discard.mockReturnValue(discarding.promise.then(ends));
+
+        const recording = w.recordVolume(VOLUME, ANSWERED, AbortSignal.abort(), DISCARD);
+        await vi.waitFor(() => expect(w.volumes.discard).toHaveBeenCalledTimes(1));
+        expect(w.discardPending("v")).toBe(true);
+        discarding.resolve();
+        await recording.settled;
+
+        expect(w.discardPending("v")).toBe(false);
+        w.pendingDiscards.returned("v");
+        expect(w.pendingDiscards.wasReturned("v")).toBe(false);
+      },
+    );
+
+    it("releases a volume kept because its name stayed busy", async () => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        const w = writes();
+        const release = Promise.withResolvers<void>();
+        const holder = w.volumeLock.withName("v", { waitMs: 0 }, () => release.promise);
+        await new Promise((resolve) => setImmediate(resolve));
+
+        const recording = w.recordVolume(VOLUME, ANSWERED, AbortSignal.abort(), DISCARD);
+        await vi.advanceTimersByTimeAsync(4_999);
+        expect(w.discardPending("v")).toBe(true);
+        await vi.advanceTimersByTimeAsync(1);
+        await recording.settled;
+
+        expect(w.discardPending("v")).toBe(false);
+        release.resolve();
+        await holder;
+      } finally {
+        vi.useRealTimers();
+      }
     });
 
     it("logs a discard that throws, settles, and releases its name", async () => {

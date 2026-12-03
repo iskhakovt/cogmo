@@ -3,14 +3,15 @@
  * whether a named create has since answered 201 with that volume
  * (design/sandbox.md → Proxy Design → Child containers). An unnamed create
  * is watched from its 201 until its record is answered with a row or its
- * discard has run. A named create of a watched name that a store read
- * found, through a row the unnamed create's insert committed, marks it
- * returned under the name's lock, and the discard, which checks under the
- * same lock, then keeps the volume. Until then the volume is the discard's,
+ * discard has ended, whatever the discard did. A named create of a watched
+ * name that a store read found, through a row the unnamed create's insert
+ * committed, marks it returned under the name's lock, and the discard,
+ * which checks under the same lock, then keeps the volume. Until a named
+ * create returns it or its watch is released, the volume is the discard's,
  * not the task's: its client got no row, so ownership and the list leave it
- * out (`hidden`), and nothing the task is shown can disappear. One instance serves every task socket
- * of the proxy: unnamed volume names are the daemon's random ids, so one
- * task's never collides with another's.
+ * out (`hidden`), and nothing the task is shown can disappear. One instance
+ * serves every task socket of the proxy: unnamed volume names are the
+ * daemon's random ids, so one task's never collides with another's.
  */
 export class PendingDiscards {
   #pending = new Map<string, { returned: boolean }>();
@@ -32,10 +33,13 @@ export class PendingDiscards {
     return entry !== undefined && !entry.returned;
   }
 
-  /** Stop watching `name`; whether a named create returned it meanwhile. */
-  settle(name: string): boolean {
-    const entry = this.#pending.get(name);
+  /** Whether a named create has returned the watched `name`; asked under the name's lock. */
+  wasReturned(name: string): boolean {
+    return this.#pending.get(name)?.returned === true;
+  }
+
+  /** Stop watching `name`, once its record answered with a row or its discard ended. */
+  release(name: string): void {
     this.#pending.delete(name);
-    return entry?.returned === true;
   }
 }

@@ -160,7 +160,7 @@ function recordVolume(
 function forget(deps: VolumeWritesDeps, dockerId: string, disposal: VolumeDisposal): void {
   match(disposal)
     .with({ kind: "keep" }, () => undefined)
-    .with({ kind: "discard" }, () => deps.pendingDiscards.settle(dockerId))
+    .with({ kind: "discard" }, () => deps.pendingDiscards.release(dockerId))
     .exhaustive();
 }
 
@@ -184,7 +184,8 @@ function unrecorded(failed: VolumeRecordFailed): boolean {
  * create's, whose name its client never learned, is discarded under its
  * name's lock, waiting at most 5 seconds for it, unless a named create
  * returned it meanwhile (`PendingDiscards`); a busy name leaves the volume
- * to the orphan pass, or with a row, to the TTL pass or the cascade.
+ * to the orphan pass, or with a row, to the TTL pass or the cascade. The
+ * volume stays hidden until the discard ends, on every path.
  */
 async function dispose(
   deps: VolumeWritesDeps,
@@ -194,29 +195,33 @@ async function dispose(
   await match(disposal)
     .with({ kind: "keep" }, async () => undefined)
     .with({ kind: "discard" }, async () => {
-      const locked = await deps.volumeLock
-        .withName(volume.dockerId, { waitMs: DISCARD_LOCK_WAIT_MS }, async (held) => {
-          if (deps.pendingDiscards.settle(volume.dockerId)) {
-            log.info(
-              { dockerId: volume.dockerId },
-              "an unnamed create's volume was returned by a named create; it is kept",
-            );
-            return;
-          }
-          await deps.volumes.discard(held, volume);
-        })
-        // A throw is a bug; the client has its answer, so it is logged here, the name released.
-        .catch((cause: unknown) => {
-          log.error({ err: cause, dockerId: volume.dockerId }, "discarding a volume threw");
-          return ok(undefined);
+      try {
+        const locked = await deps.volumeLock
+          .withName(volume.dockerId, { waitMs: DISCARD_LOCK_WAIT_MS }, async (held) => {
+            if (deps.pendingDiscards.wasReturned(volume.dockerId)) {
+              log.info(
+                { dockerId: volume.dockerId },
+                "an unnamed create's volume was returned by a named create; it is kept",
+              );
+              return;
+            }
+            await deps.volumes.discard(held, volume);
+          })
+          // A throw is a bug; the client has its answer, so it is logged here, the name released.
+          .catch((cause: unknown) => {
+            log.error({ err: cause, dockerId: volume.dockerId }, "discarding a volume threw");
+            return ok(undefined);
+          });
+        locked.mapErr(() => {
+          log.warn(
+            { dockerId: volume.dockerId },
+            "an unnamed create's volume name stayed busy; it is kept",
+          );
         });
-      locked.mapErr(() => {
-        deps.pendingDiscards.settle(volume.dockerId);
-        log.warn(
-          { dockerId: volume.dockerId },
-          "an unnamed create's volume name stayed busy; it is kept",
-        );
-      });
+      } finally {
+        // Hidden until the discard ends, so a list never shows a volume the discard then removes.
+        deps.pendingDiscards.release(volume.dockerId);
+      }
     })
     .exhaustive();
 }
