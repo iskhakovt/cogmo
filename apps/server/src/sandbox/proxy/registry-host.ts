@@ -4,8 +4,9 @@
  * A registry host that is `localhost`, a `*.localhost` name, a stock
  * loopback alias or an IP literal is denied: the daemon trusts the host's
  * loopback as an insecure registry by default, and an address literal
- * reaches the LAN. A host over 255 characters, port aside, is denied before
- * it is classified.
+ * reaches the LAN. A host over 255 characters, port aside, or a host and
+ * port over 261 (a `:` and five digits more), is denied before it is
+ * classified and without being named.
  * A name that resolves to loopback or the LAN through DNS is outside this
  * rule (design/sandbox.md → Residuals).
  *
@@ -41,6 +42,9 @@ const LOOPBACK_ALIASES: ReadonlySet<string> = new Set([
 
 const MAX_HOST_LENGTH = 255;
 
+/** A host of `MAX_HOST_LENGTH` with a `:` and a five-digit port. */
+const MAX_DOMAIN_LENGTH = MAX_HOST_LENGTH + 6;
+
 /** One `inet_aton` part: hex (`0x`), octal (leading `0`) or decimal. */
 const INET_PART = /^(?:0x[0-9a-f]+|0[0-7]*|[1-9][0-9]*)$/;
 
@@ -50,7 +54,7 @@ export function checkRegistryHost(reference: string): Result<void, ProxyRejectio
   if (domain === null) return ok(undefined);
   const colon = domain.indexOf(":");
   const host = colon === -1 ? domain : domain.slice(0, colon);
-  if (host.length > MAX_HOST_LENGTH) {
+  if (host.length > MAX_HOST_LENGTH || domain.length > MAX_DOMAIN_LENGTH) {
     return err(denied(`A registry host over ${MAX_HOST_LENGTH} characters`));
   }
   return isLocalOrAddress(domain, host)

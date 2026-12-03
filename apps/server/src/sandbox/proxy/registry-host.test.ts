@@ -103,13 +103,18 @@ describe("checkRegistryHost", () => {
   });
 
   it("denies localhost behind a dot run under the cap", () => {
-    expect(checkRegistryHost(`localhost${".".repeat(200)}:5000/x`).isErr()).toBe(true);
+    expect(checkRegistryHost(`localhost${".".repeat(200)}:5000/x`)._unsafeUnwrapErr()).toEqual({
+      kind: "denied",
+      message: `The registry host localhost${".".repeat(200)}:5000 is not allowed by the Cogmo proxy`,
+    });
   });
 
   it.each([
     ["a 256-character host", `${"a.".repeat(127)}ab/x`],
     ["a 256-character host with a port", `${"a.".repeat(127)}ab:5000/x`],
     ["a run of 50000 dots and a letter", `${".".repeat(50_000)}a/x`],
+    ["a short host with a long tail after its colon", `localhost:${":".repeat(15_000)}/x`],
+    ["a 255-character host with a six-digit port", `${"a.".repeat(127)}a:123456/x`],
   ])("denies %s by its length, without naming it", (_label, reference) => {
     expect(checkRegistryHost(reference)._unsafeUnwrapErr()).toEqual({
       kind: "denied",
