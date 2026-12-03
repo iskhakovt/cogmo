@@ -2,6 +2,7 @@ import { err, ok, type Result, ResultAsync } from "neverthrow";
 import { match } from "ts-pattern";
 import type { Transaction, Transactor } from "../db/index.js";
 import { logger } from "../logger.js";
+import { discardUnnamedVolume } from "./discard-unnamed-volume.js";
 import type { DockerFacade } from "./docker-facade.js";
 import { insertOrSupersedeVolume } from "./insert-or-supersede-volume.js";
 import type {
@@ -10,12 +11,11 @@ import type {
   TaskVolumes,
   VolumeRecord,
   VolumeRecordFailed,
-  VolumeRemoval,
 } from "./proxy/index.js";
 import { logReapError } from "./reap-sandbox-object.js";
-import { removeVolume } from "./reap-volume.js";
 import { isCreatedObject, type SandboxStore, type VolumeRow } from "./store/index.js";
 import { storeTx } from "./store-failure.js";
+import type { HeldName } from "./volume-name-lock.js";
 
 const log = logger.child({ component: "sandbox" });
 
@@ -32,8 +32,8 @@ interface StoreTaskVolumesDeps {
  * `created` rows of this instance, once the volume's labels match. A failed
  * store call is a `store_failed` value, `record_failed` for a record, which
  * removes nothing: the 201 may name a volume the task already had. Only an
- * unnamed create cut off before its row was written has its volume removed,
- * through `removeUnkept`.
+ * unnamed create cut off before its row was written, or whose insert failed,
+ * has its volume removed, through `discard`.
  */
 export function storeTaskVolumes(deps: StoreTaskVolumesDeps): TaskVolumes {
   return {
@@ -47,7 +47,7 @@ export function storeTaskVolumes(deps: StoreTaskVolumesDeps): TaskVolumes {
           .map(taskVolumeRow),
       ),
     record: (volume, answered) => new ResultAsync(recordTaskVolume(deps, volume, answered)),
-    removeUnkept: (name) => removeUnkept(deps.docker, name),
+    discard: (held, volume) => discard(deps, held, volume),
     // A row another path reaped first is `stale`, which leaves nothing to write.
     reaped: (volume, cause) =>
       new ResultAsync(
@@ -94,23 +94,28 @@ function taskVolumeRow(row: VolumeRow): TaskVolumeRow {
   };
 }
 
-/** Remove a volume by its exact name, a 404 counting as removed; a refusal is logged and `kept`. */
-async function removeUnkept(docker: DockerFacade, name: string): Promise<VolumeRemoval> {
-  const removed = await removeVolume(docker, name);
-  return removed.match(
+/** `discardUnnamedVolume`, its outcome logged: whatever it leaves is the orphan pass's, or the TTL pass's. */
+async function discard(
+  deps: StoreTaskVolumesDeps,
+  held: HeldName,
+  volume: VolumeRecord,
+): Promise<void> {
+  const { dockerId } = volume;
+  const discarded = await discardUnnamedVolume(deps, { held, volume });
+  discarded.match(
     (outcome) =>
       match(outcome)
-        .returnType<VolumeRemoval>()
-        .with({ kind: "removed" }, () => ({ kind: "removed" }))
-        .with({ kind: "in_use" }, () => {
-          log.warn({ dockerId: name }, "the cut-off volume is in use; it is kept");
-          return { kind: "kept" };
-        })
+        .with({ kind: "removed" }, { kind: "gone" }, () =>
+          log.info({ dockerId }, "an unnamed create's volume discarded"),
+        )
+        .with({ kind: "not_owned" }, () =>
+          log.warn({ dockerId }, "an unnamed create's volume is not the task's; it is kept"),
+        )
+        .with({ kind: "in_use" }, () =>
+          log.warn({ dockerId }, "an unnamed create's volume is in use; it is kept"),
+        )
         .exhaustive(),
-    (failure): VolumeRemoval => {
-      logReapError(failure, name, "removing the cut-off volume failed; it is kept");
-      return { kind: "kept" };
-    },
+    (failure) => logReapError(failure, dockerId, "discarding an unnamed create's volume failed"),
   );
 }
 

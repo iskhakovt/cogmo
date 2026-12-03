@@ -15,7 +15,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Docker from "dockerode";
 import { sql } from "drizzle-orm";
-import { ResultAsync } from "neverthrow";
+import { errAsync, okAsync, ResultAsync } from "neverthrow";
 import { match } from "ts-pattern";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
@@ -101,6 +101,8 @@ let childWriteGate: Promise<void>;
 let recordGate: Promise<void>;
 /** Holds each volume record until it resolves, before its transaction opens. */
 let volumeRecordGate: Promise<void>;
+/** Whether the next volume record commits its row and then answers `record_failed`, as a lost acknowledgement would. */
+let volumeAckLost: boolean;
 /** How many of the next child writes fail as a lost connection would. */
 let failingWrites: number;
 
@@ -154,6 +156,7 @@ beforeEach(async () => {
   childWriteGate = Promise.resolve();
   recordGate = Promise.resolve();
   volumeRecordGate = Promise.resolve();
+  volumeAckLost = false;
   failingWrites = 0;
   baseDir = await mkdtemp(join(tmpdir(), "cogmo-proxy-child-rows-"));
   daemon = await startFakeDockerDaemon(join(baseDir, "docker.sock"), childDaemon());
@@ -216,7 +219,13 @@ function gatedVolumeRecords(volumes: TaskVolumes): TaskVolumes {
   return {
     ...volumes,
     record: (volume, answered) =>
-      ResultAsync.fromSafePromise(volumeRecordGate).andThen(() => volumes.record(volume, answered)),
+      ResultAsync.fromSafePromise(volumeRecordGate)
+        .andThen(() => volumes.record(volume, answered))
+        .andThen((row) => {
+          if (!volumeAckLost) return okAsync(row);
+          volumeAckLost = false;
+          return errAsync({ kind: "record_failed" as const });
+        }),
   };
 }
 
@@ -981,6 +990,22 @@ describe("volume rows", () => {
   });
 });
 
+describe("an unnamed volume create whose insert commits and then fails", () => {
+  it("answers record_failed, removes the volume and reaps its committed row as gone", async () => {
+    volumeAckLost = true;
+
+    const r = await send("POST", "/volumes/create", JSON.stringify({}));
+
+    expect(r.status, r.body).toBe(500);
+    await vi.waitFor(async () => {
+      const [row] = await tx((trx) => store.listVolumesForTask(trx, TASK_ID));
+      expect(row).toMatchObject({ status: "reaped", reapedReason: "gone" });
+    });
+    const [row] = await tx((trx) => store.listVolumesForTask(trx, TASK_ID));
+    expect(received()).toContain(`DELETE /volumes/${expectDefined(row, "row").dockerId}`);
+  });
+});
+
 describe("a volume row insert past the create's deadline", () => {
   /** Send a volume create whose row insert is held past its 60-second deadline; resolves to its answer. */
   async function cutOffCreate(body: unknown, held: Promise<void>): Promise<SocketResponse> {
@@ -999,13 +1024,12 @@ describe("a volume row insert past the create's deadline", () => {
     }
   }
 
-  it("removes an unnamed create's volume, and reaps its late row as gone", async () => {
+  it("removes an unnamed create's volume once its late insert settles, and reaps its row as gone", async () => {
     const held = Promise.withResolvers<void>();
     try {
       expect((await cutOffCreate({}, held.promise)).status).toBe(502);
-      await vi.waitFor(() =>
-        expect(received().filter((line) => line.startsWith("DELETE /volumes/"))).toHaveLength(1),
-      );
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(received().filter((line) => line.startsWith("DELETE /volumes/"))).toEqual([]);
     } finally {
       held.resolve();
     }

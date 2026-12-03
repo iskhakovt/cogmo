@@ -53,7 +53,8 @@ const REMOVAL_CAUSES: ReadonlyMap<number, VolumeRemovalCause> = new Map([
 /**
  * A created volume's record: `answer`, once its insert settles or the
  * create is cut off, whichever is first, and `settled`, once the store
- * call itself has, and a cut-off create's volume has been dealt with.
+ * call itself has, and an unnamed create's volume its client got no row
+ * for has been discarded.
  */
 export interface VolumeRecording {
   answer: Promise<Result<void, ProxyRejection>>;
@@ -61,11 +62,11 @@ export interface VolumeRecording {
 }
 
 /**
- * What a create cut off before its row was written does with its volume: a
+ * What a create whose client got no recorded row does with its volume: a
  * named create's is kept, and an unnamed create's, whose name its client
- * never learned, is removed.
+ * never learned, is discarded.
  */
-export type VolumeCutOff = "keep" | "remove";
+export type VolumeDisposal = { kind: "keep" } | { kind: "discard" };
 
 /** How a volume request ended once its checks passed: sent, or answered with the inspect it checked. */
 export type VolumePlanned =
@@ -89,7 +90,7 @@ export interface VolumeContext extends OwnershipLookups, VolumeOwnershipLookups 
     volume: VolumeRecord,
     answered: Readonly<Record<string, string>>,
     cutOff: AbortSignal,
-    whenCutOff: VolumeCutOff,
+    disposal: VolumeDisposal,
   ): VolumeRecording;
   /** Aborts once the request's client has gone or the task is torn down. */
   requestSignal: AbortSignal;
@@ -166,7 +167,7 @@ async function planCreate(
             { ...volume, dockerId: created.dockerId },
             created.labels,
             cutOff,
-            name === null ? "remove" : "keep",
+            name === null ? { kind: "discard" } : { kind: "keep" },
           );
           settles.push(recording.settled);
           return recording.answer;

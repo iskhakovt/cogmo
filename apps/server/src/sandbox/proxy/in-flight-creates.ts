@@ -3,7 +3,9 @@
  * Proxy Design → Child containers). A create is admitted once its checks
  * have passed and the child cap has room, in the same synchronous step as
  * the cap's count, and stays admitted until its child is recorded and the
- * client answered. While admitted it counts as a live child, until a store
+ * client answered; a volume create, until its record settles, which may
+ * be after a cut-off answered the client, and its discard of an unnamed
+ * create's volume. While admitted it counts as a live child, until a store
  * read returns its child's row, which counts in its place, so concurrent
  * creates cannot each land past the cap; and teardown waits for it, so a
  * child the daemon has created gets its row before the cascade lists the

@@ -514,23 +514,82 @@ describe("a volume row insert past the create's deadline", () => {
     },
   );
 
-  it("removes an unnamed create's volume at the cut-off, and reaps its late row as gone", async () => {
+  it("discards an unnamed create's volume under its name's lock once its cut-off insert settles", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {
       const name = unnamedVolume(1);
-      const late: TaskVolumeRow = { ...OWN_VOLUME_ROW, dockerId: name };
-      const written = holdRecord(() => okAsync(late));
+      const written = holdRecord(() => okAsync({ ...OWN_VOLUME_ROW, dockerId: name }));
+      let lockHeld: boolean | undefined;
+      h.volumes.discard.mockImplementation(async (held) => {
+        let probed = false;
+        // A probe that waits runs once the discard releases the name.
+        void h.volumeLock.withName(held.name, { waitMs: null }, async () => {
+          probed = true;
+        });
+        await new Promise((resolve) => setImmediate(resolve));
+        lockHeld = !probed;
+      });
 
       expect((await cutOffCreate({})).status).toBe(502);
-      expect(h.volumes.removeUnkept).toHaveBeenCalledWith(name);
-      expect(h.volumes.reaped).not.toHaveBeenCalled();
+      expect(h.volumes.discard).not.toHaveBeenCalled();
       written.resolve();
-      await until(() => h.volumes.reaped.mock.calls.length === 1);
+      await until(() => lockHeld !== undefined);
 
-      expect(h.volumes.reaped).toHaveBeenCalledWith(late, "gone");
+      expect(h.volumes.discard).toHaveBeenCalledWith(
+        { name },
+        expect.objectContaining({ dockerId: name, rootTaskId: TASK_ID }),
+      );
+      expect(lockHeld).toBe(true);
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("counts an unnamed create under the cap until its discard finishes", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      h.volumes.forTask.mockReturnValue(okAsync(rows(7)));
+      const discarded = Promise.withResolvers<void>();
+      h.volumes.discard.mockReturnValue(discarded.promise);
+      const written = holdRecord(() => errAsync({ kind: "record_failed" }));
+
+      expect((await cutOffCreate({})).status).toBe(502);
+      written.resolve();
+      await until(() => h.volumes.discard.mock.calls.length === 1);
+      expect((await create({ Name: "next" })).status).toBe(403);
+      discarded.resolve();
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect((await create({ Name: "next" })).status).toBe(201);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("serialises an exempt re-create of the discarded name behind the discard", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const name = unnamedVolume(1);
+    const discarded = Promise.withResolvers<void>();
+    try {
+      h.volumes.discard.mockReturnValue(discarded.promise);
+      const written = holdRecord(() => okAsync({ ...OWN_VOLUME_ROW, dockerId: name }));
+      expect((await cutOffCreate({})).status).toBe(502);
+      written.resolve();
+      await until(() => h.volumes.discard.mock.calls.length === 1);
+    } finally {
+      vi.useRealTimers();
+    }
+    h.volumes.forTask.mockReturnValue(okAsync([{ ...OWN_VOLUME_ROW, dockerId: name }]));
+    h.volumes.forTask.mockClear();
+
+    const recreate = create({ Name: name });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(h.volumes.forTask).not.toHaveBeenCalled();
+    expect(posted()).toHaveLength(1);
+    discarded.resolve();
+
+    expect((await recreate).status).toBe(201);
+    expect(posted()).toHaveLength(2);
   });
 
   it("keeps a named create's volume and its late row, holding its name until its insert settles", async () => {
@@ -551,7 +610,7 @@ describe("a volume row insert past the create's deadline", () => {
       ),
     );
 
-    expect(h.volumes.removeUnkept).not.toHaveBeenCalled();
+    expect(h.volumes.discard).not.toHaveBeenCalled();
     expect(h.volumes.reaped).not.toHaveBeenCalled();
     expect(h.received().filter((line) => line.startsWith("DELETE"))).toEqual([]);
   });

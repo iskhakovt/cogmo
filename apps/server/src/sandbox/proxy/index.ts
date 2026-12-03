@@ -77,7 +77,6 @@ export type {
   TaskVolumes,
   VolumeRecord,
   VolumeRecordFailed,
-  VolumeRemoval,
 } from "./types.js";
 
 const log = logger.child({ component: "sandbox.proxy" });
@@ -500,7 +499,7 @@ export class CogmoSocketProxy {
         ),
       ...childWrites(this.#children, scope.taskId, connection.task.signal),
       ...networkWrites(this.#networks, scope, connection.task.signal),
-      ...volumeWrites(this.#volumes, scope),
+      ...volumeWrites({ volumes: this.#volumes, volumeLock: this.#volumeLock }, scope),
     };
   }
 }

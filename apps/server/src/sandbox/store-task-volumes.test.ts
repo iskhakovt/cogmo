@@ -212,44 +212,78 @@ describe("storeTaskVolumes", () => {
     expect(written._unsafeUnwrapErr().kind).toBe("store_failed");
   });
 
-  describe("removeUnkept", () => {
+  describe("discard", () => {
     function daemonError(statusCode: number): Error {
       return Object.assign(new Error(`daemon ${statusCode}`), { statusCode });
     }
 
-    function withRemove(remove: () => Promise<unknown>) {
+    /** A daemon whose volume inspects with `labels`, or as `inspect` rejects, and removes as `remove` does. */
+    function withDaemon(opts: {
+      labels: Record<string, string>;
+      inspect?: () => Promise<never>;
+      remove?: () => Promise<unknown>;
+    }) {
       const volume = mock<DockerVolume>();
-      volume.remove.mockImplementation(remove);
+      volume.inspect.mockImplementation(
+        opts.inspect ?? (async () => ({ Name: "vol-z", Labels: opts.labels })),
+      );
+      volume.remove.mockImplementation(opts.remove ?? (async () => undefined));
       const docker = mock<DockerFacade>();
       docker.getVolume.mockReturnValue(volume);
-      return { volumes: storeTaskVolumes({ store, runInTx: tx, docker }), docker, volume };
+      return { volumes: storeTaskVolumes({ store, runInTx: tx, docker }), volume };
     }
 
-    it.each([
-      ["a 204", async () => undefined],
-      [
-        "a 404",
-        async () => {
-          throw daemonError(404);
-        },
-      ],
-    ])("answers removed for %s, removing by the exact name", async (_l, remove) => {
-      const { volumes, docker, volume } = withRemove(remove);
+    it("removes the volume and reaps a row its insert committed though the record failed", async () => {
+      const record = await recordOf(await newInstance(), "vol-z", TASK_ID);
+      const committed = await tx((trx) => store.insertVolume(trx, record));
+      const { volumes, volume } = withDaemon({ labels: labelsOf(record) });
 
-      expect(await volumes.removeUnkept("vol-z")).toEqual({ kind: "removed" });
-      expect(docker.getVolume).toHaveBeenCalledWith("vol-z");
-      expect(volume.remove).toHaveBeenCalledWith({ abortSignal: expect.any(AbortSignal) });
+      await volumes.discard({ name: "vol-z" }, record);
+
+      expect(volume.remove).toHaveBeenCalled();
+      expect(await tx((trx) => store.getVolume(trx, committed.id))).toMatchObject({
+        status: "reaped",
+        reapedReason: "gone",
+      });
+    });
+
+    it("keeps a volume labelled for another task, writing nothing, and logs it", async () => {
+      const record = await recordOf(await newInstance(), "vol-z", TASK_ID);
+      const committed = await tx((trx) => store.insertVolume(trx, record));
+      const { volumes, volume } = withDaemon({
+        labels: { ...labelsOf(record), "cogmo.root_task": OTHER_TASK_ID },
+      });
+
+      await volumes.discard({ name: "vol-z" }, record);
+
+      expect(volume.remove).not.toHaveBeenCalled();
+      expect(await tx((trx) => store.getVolume(trx, committed.id))).toMatchObject({
+        status: "created",
+      });
+      expect(log.warn).toHaveBeenCalledWith(
+        { dockerId: "vol-z" },
+        expect.stringContaining("not the task's"),
+      );
     });
 
     it.each([
       [409, "in use"],
-      [500, "removing the cut-off volume failed"],
-    ])("answers kept for a %s, logged", async (status, logged) => {
-      const { volumes } = withRemove(async () => {
-        throw daemonError(status);
+      [500, "discarding an unnamed create's volume failed"],
+    ])("keeps the volume and its row on a remove %s, logged", async (status, logged) => {
+      const record = await recordOf(await newInstance(), "vol-z", TASK_ID);
+      const committed = await tx((trx) => store.insertVolume(trx, record));
+      const { volumes } = withDaemon({
+        labels: labelsOf(record),
+        remove: async () => {
+          throw daemonError(status);
+        },
       });
 
-      expect(await volumes.removeUnkept("vol-z")).toEqual({ kind: "kept" });
+      await volumes.discard({ name: "vol-z" }, record);
+
+      expect(await tx((trx) => store.getVolume(trx, committed.id))).toMatchObject({
+        status: "created",
+      });
       expect(log.warn).toHaveBeenCalledWith(expect.anything(), expect.stringContaining(logged));
     });
   });

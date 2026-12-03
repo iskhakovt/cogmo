@@ -112,19 +112,16 @@ describe("reapVolume", () => {
     });
   });
 
-  it("treats an inspect naming another volume as gone, removing nothing", async () => {
+  it("returns daemon_failed for an inspect naming another volume, removing and writing nothing", async () => {
     const { deps, volume, store } = setup({
       inspect: async () => ({ ...inspected(OWN_LABELS), Name: "data-other" }),
     });
 
     const result = await reapVolume(deps, ARGS);
 
-    expect(result._unsafeUnwrap()).toEqual({ kind: "reaped" });
+    expect(result._unsafeUnwrapErr()).toMatchObject({ kind: "daemon_failed", op: "inspect" });
     expect(volume.remove).not.toHaveBeenCalled();
-    expect(store.transitionVolumeStatus).toHaveBeenCalledWith(expect.anything(), {
-      id: "row-v",
-      reason: "ttl_expired",
-    });
+    expect(store.transitionVolumeStatus).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -373,19 +370,16 @@ describe("reapListedVolume", () => {
     });
   });
 
-  it("treats a re-inspect naming another volume as gone, removing nothing", async () => {
+  it("returns daemon_failed for a re-inspect naming another volume, removing and writing nothing", async () => {
     const { deps, volume, store } = setup({
       inspect: async () => ({ ...inspected(OWN_LABELS), Name: "data-other" }),
     });
 
     const result = await reapListedVolume(deps, { ...LISTED, qualifies: () => true });
 
-    expect(result._unsafeUnwrap()).toEqual({ kind: "gone" });
+    expect(result._unsafeUnwrapErr()).toMatchObject({ kind: "daemon_failed", op: "inspect" });
     expect(volume.remove).not.toHaveBeenCalled();
-    expect(store.transitionVolumeStatus).toHaveBeenCalledWith(expect.anything(), {
-      id: "row-v",
-      reason: "gone",
-    });
+    expect(store.transitionVolumeStatus).not.toHaveBeenCalled();
   });
 
   it("supersedes a row whose task or instance the re-inspected labels do not name, then judges the volume as rowless", async () => {

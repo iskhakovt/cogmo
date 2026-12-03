@@ -1,6 +1,6 @@
 import type { Result, ResultAsync } from "neverthrow";
 import type { ResourceLimits } from "../types.js";
-import type { VolumeNameLock } from "../volume-name-lock.js";
+import type { HeldName, VolumeNameLock } from "../volume-name-lock.js";
 import type { ProxyRejection } from "./rejection.js";
 
 /**
@@ -264,9 +264,6 @@ export interface VolumeRecord {
   instanceId: string;
 }
 
-/** What `TaskVolumes.removeUnkept` did: removed the volume, or left it, the refusal logged. */
-export type VolumeRemoval = { kind: "removed" } | { kind: "kept" };
-
 /** Why a task volume's row moves to `reaped` through the proxy. */
 export type VolumeRemovalCause = "removed_by_task" | "gone";
 
@@ -302,12 +299,14 @@ export interface TaskVolumes {
     answered: Readonly<Record<string, string>>,
   ): ResultAsync<TaskVolumeRow, VolumeRecordFailed>;
   /**
-   * Remove an unnamed create's volume, which no row of the task keeps, by
-   * the exact name its 201 named; a 404 counts as removed. A refusal or a
-   * failed call is logged and `kept`, for the orphan pass or, once a row
-   * records it, the TTL pass or the cascade.
+   * Discard an unnamed create's volume, whose name its client never
+   * learned, under the name's lock (`held`), once its insert has settled:
+   * removed, and the task's row of the name moved to `reaped` as `gone`,
+   * only while the volume's labels name the task and instance. Whatever it
+   * leaves (labels of another, a refusal, a failed call) is logged, for the
+   * orphan pass or, with a row, the TTL pass or the cascade.
    */
-  removeUnkept(name: string): Promise<VolumeRemoval>;
+  discard(held: HeldName, volume: VolumeRecord): Promise<void>;
   /** `created → reaped`; a row another path reaped first is left as it is. */
   reaped(volume: TaskVolumeRow, cause: VolumeRemovalCause): ResultAsync<void, StoreFailed>;
 }

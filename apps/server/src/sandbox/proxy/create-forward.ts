@@ -77,7 +77,10 @@ export interface CreateForward<C extends CreatedObject> {
    * aborts: a rejection once the record failed or was cut off.
    */
   record(created: C, cutOff: AbortSignal): Promise<Result<void, ProxyRejection>>;
-  /** The create's admission, held from its checks to its answer. */
+  /**
+   * The create's admission, held from its checks to its answer; a volume
+   * create's, until its record settles, past a cut-off that answered first.
+   */
   admission: CreateAdmission;
 }
 
