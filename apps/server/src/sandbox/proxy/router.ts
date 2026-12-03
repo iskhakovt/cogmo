@@ -8,7 +8,8 @@
  * The patterns mirror the daemon's router (`daemon/server/router/*` in
  * moby): a `{name:.*}` there spans segments, so `(.+)` here does too. A
  * legacy link names a container `/parent/alias`, and an exec id or image
- * name may hold a `/`.
+ * name may hold a `/`. A distribution lookup's name passes the
+ * registry-host rule (`registry-host.ts`) here.
  *
  * A **request** route goes through `http.request`, its response streaming
  * back. A **stream** route, exec start or attach, may be upgraded to the
@@ -21,6 +22,7 @@
  */
 
 import { match } from "ts-pattern";
+import { checkRegistryHost } from "./registry-host.js";
 import { denied, type ProxyRejection } from "./rejection.js";
 import { encodePath, parseTarget } from "./request-path.js";
 
@@ -248,7 +250,15 @@ const ROWS: ReadonlyArray<Row> = [
     pattern: /^\/images\/create$/,
     outcome: (_, v) => request({ kind: "image_create", versionPrefix: v }),
   },
-  plainRow("GET", /^\/distribution\/(.+)\/json$/),
+  {
+    method: "GET",
+    pattern: /^\/distribution\/(.+)\/json$/,
+    outcome: (g, v, r) =>
+      checkRegistryHost(nth(g, 0)).match(
+        (): Outcome => request({ kind: "plain", path: canonical(v, r) }),
+        (rejection): Outcome => ({ kind: "reject", rejection }),
+      ),
+  },
   // Networks
   {
     method: "GET",
