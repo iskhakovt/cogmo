@@ -134,7 +134,7 @@ async function planExecCreate(
     route: "POST /containers/{id}/exec",
   });
   return owned.andThen((container) =>
-    execBodyFor(body.value, container.id === ctx.anchor?.rowId ? "task" : "child").map(
+    execBodyFor(body.value, container.depth === 0 ? "task" : "child").map(
       (bytes): Forward => ({
         path: withQuery(`${target.versionPrefix}/containers/${container.dockerId}/exec`, query),
         body: { kind: "json", bytes },

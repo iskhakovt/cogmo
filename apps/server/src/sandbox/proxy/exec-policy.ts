@@ -32,12 +32,15 @@ export function execBodyFor(
   body: ExecBody,
   target: "task" | "child",
 ): Result<Buffer, ProxyRejection> {
-  const user = body.User ?? "";
-  const refused = match(target)
-    .with("task", () => user !== "")
-    .with("child", () => false)
+  return match<{ target: "task" | "child"; user: string }, Result<Buffer, ProxyRejection>>({
+    target,
+    user: body.User ?? "",
+  })
+    .with({ target: "task", user: "" }, { target: "child" }, () =>
+      ok(Buffer.from(JSON.stringify(body), "utf8")),
+    )
+    .with({ target: "task" }, ({ user }) =>
+      err(denied(`User ${JSON.stringify(user)} on an exec into the task's own container`)),
+    )
     .exhaustive();
-  return refused
-    ? err(denied(`User ${JSON.stringify(user)} on an exec into the task's own container`))
-    : ok(Buffer.from(JSON.stringify(body), "utf8"));
 }

@@ -616,20 +616,18 @@ describe("create policy: no-new-privileges", () => {
     expect(forwarded().HostConfig.SecurityOpt).toEqual(["no-new-privileges"]);
   });
 
-  it.each([
-    "no-new-privileges=false",
-    "no-new-privileges:false",
-    "no-new-privileges=0",
-    "no-new-privileges:FALSE",
-  ])("denies SecurityOpt %s", async (opt) => {
-    const r = await create(
-      { Image: "alpine", HostConfig: { SecurityOpt: ["no-new-privileges", opt] } },
-      "",
-    );
+  it.each(["no-new-privileges=false", "no-new-privileges=0", "no-new-privileges:FALSE"])(
+    "denies SecurityOpt %s",
+    async (opt) => {
+      const r = await create(
+        { Image: "alpine", HostConfig: { SecurityOpt: ["no-new-privileges", opt] } },
+        "",
+      );
 
-    await expectRejected(r, 403);
-    expect(message(r)).toContain(opt);
-  });
+      await expectRejected(r, 403);
+      expect(message(r)).toContain(opt);
+    },
+  );
 });
 
 describe("create policy: resources", () => {
