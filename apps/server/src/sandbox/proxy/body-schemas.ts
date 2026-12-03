@@ -1,7 +1,7 @@
 /**
  * The allowlist for `POST /containers/create`, `POST /containers/{id}/exec`,
- * `POST /networks/create` and `POST /networks/{id}/connect` and
- * `/disconnect` bodies, as Zod schemas (design/sandbox.md → Proxy Design →
+ * `POST /networks/create`, `POST /networks/{id}/connect` and `/disconnect`,
+ * and `POST /volumes/create` bodies, as Zod schemas (design/sandbox.md → Proxy Design →
  * Create policy, Exec policy, Network and volume policy, Route table). A
  * field listed here is read and kept; `key-rules.ts` drops or denies any
  * other. Value rules beyond the shape live in
@@ -204,3 +204,17 @@ export const NetworkCreateBodySchema = z.strictObject({
 });
 
 export type NetworkCreateBody = z.output<typeof NetworkCreateBodySchema>;
+
+/**
+ * `Name` and `Labels`, and `Driver`, which only the local driver passes
+ * (`volume-create-policy.ts`). `DriverOpts` and `ClusterVolumeSpec` are not
+ * listed, so either is dropped when zero and denied otherwise: the local
+ * driver's `o=bind` is a host bind mount.
+ */
+export const VolumeCreateBodySchema = z.strictObject({
+  Name: Str,
+  Driver: Str,
+  Labels: optional(z.record(z.string(), z.string())),
+});
+
+export type VolumeCreateBody = z.output<typeof VolumeCreateBodySchema>;

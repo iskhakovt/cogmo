@@ -108,7 +108,7 @@ function serveUpgrade(
   }
   match(classify(req.method ?? "GET", req.url ?? "/"))
     .with({ kind: "reject" }, ({ rejection }) => reject(rejection))
-    .with({ kind: "request" }, { kind: "create" }, () =>
+    .with({ kind: "request" }, { kind: "create" }, { kind: "volume" }, () =>
       reject(denied("upgrading a request other than exec start or attach")),
     )
     .with({ kind: "stream" }, ({ route, upgrade, query }) =>

@@ -1,10 +1,11 @@
 /**
  * `DaemonLookups` and `RefLookups` over the host Docker socket: the image
  * inspect, the daemon's platform and the address published ports bind to,
- * which the create policy needs, and the container and network inspects
- * that resolve a ref to its full id. Every failure is a value. A per-request
- * lookup is bound to the task's abort signal, so a teardown ends it with the
- * task's other daemon connections.
+ * which the create policy needs, the container and network inspects that
+ * resolve a ref to its full id, and the volume inspect that ownership reads
+ * a volume's labels from. Every failure is a value. A per-request lookup is
+ * bound to the task's abort signal, so a teardown ends it with the task's
+ * other daemon connections.
  */
 
 import * as http from "node:http";
@@ -13,6 +14,7 @@ import { err, ok, type Result } from "neverthrow";
 import { match } from "ts-pattern";
 import { z } from "zod";
 import { describeError } from "../../util/describe-error.js";
+import { boundedSignal } from "./http-io.js";
 import { malformed, notFound, type ProxyRejection, unavailable } from "./rejection.js";
 import { encodePath } from "./request-path.js";
 import type {
@@ -22,6 +24,7 @@ import type {
   LookupFailure,
   RefLookups,
   ResolveFailure,
+  VolumeInspected,
 } from "./types.js";
 
 /** An image's config, labels included, is the task's own data: bound it. */
@@ -48,6 +51,17 @@ const VersionSchema = z.object({ Os: z.string().min(1), Arch: z.string().min(1) 
 const InfoSchema = z.object({ SecurityOptions: z.array(z.string()).nullable().optional() });
 
 const DaemonErrorSchema = z.object({ message: z.string() });
+
+/**
+ * How long a volume inspect may take: it runs under the volume name's lock
+ * (design/sandbox.md → Volume name lock), which every holder bounds.
+ */
+const VOLUME_INSPECT_TIMEOUT_MS = 5_000;
+
+const VolumeInspectSchema = z.looseObject({
+  Name: z.string(),
+  Labels: z.record(z.string(), z.string()).nullable().optional(),
+});
 
 /** An inspect's `Id`: a full id, safe to put in a forwarded path. */
 const InspectIdSchema = z.object({ Id: z.string().regex(/^[0-9a-f]{64}$/) });
@@ -97,6 +111,8 @@ export function refLookups(args: { socketPath: string; signal: AbortSignal }): R
         missing: `network ${ref} not found`,
         what: `the network inspect for ${ref}`,
       }),
+    inspectVolume: (name, versionPrefix) =>
+      inspectVolume(socketPath, `${versionPrefix}/volumes/${encodePath(name)}`, signal),
   };
 }
 
@@ -265,6 +281,28 @@ async function resolveRef(
       ? ok(parsed.data.Id)
       : err(unavailable(`${wording.what} answered ${answered(answer)}`));
   });
+}
+
+/** A volume inspect, cut off after `VOLUME_INSPECT_TIMEOUT_MS` or by `signal`. */
+async function inspectVolume(
+  socketPath: string,
+  path: string,
+  signal: AbortSignal,
+): Promise<Result<VolumeInspected, Extract<ProxyRejection, { kind: "unavailable" }>>> {
+  const bounded = boundedSignal(signal, VOLUME_INSPECT_TIMEOUT_MS);
+  try {
+    const reply = await getJson(socketPath, path, bounded.signal);
+    return reply.andThen((answer) => {
+      const { status } = answer;
+      if (status === 404) return ok({ kind: "missing" as const });
+      const parsed = VolumeInspectSchema.safeParse(jsonOf(answer));
+      return status === 200 && parsed.success
+        ? ok({ kind: "present" as const, labels: parsed.data.Labels ?? {}, inspect: parsed.data })
+        : err(unavailable(`the volume inspect ${path} answered ${answered(answer)}`));
+    });
+  } finally {
+    bounded.clear();
+  }
 }
 
 function daemonReason(body: unknown): string {

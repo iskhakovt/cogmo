@@ -38,6 +38,7 @@ import { DrizzleSandboxStore } from "../store/index.js";
 import { storeChildContainers } from "../store-child-containers.js";
 import { storeContainerRows } from "../store-container-rows.js";
 import { storeTaskNetworks } from "../store-task-networks.js";
+import { storeTaskVolumes } from "../store-task-volumes.js";
 import { LocalDockerSandboxClient } from "../supervisor.js";
 import type { ResourceLimits } from "../types.js";
 import { InMemoryVolumeNameLock } from "../volume-name-lock.js";
@@ -176,6 +177,9 @@ beforeEach(async () => {
       runInTx: tx,
       docker: new Docker({ socketPath: daemon.socketPath }),
     }),
+    taskVolumes: storeTaskVolumes({ store, runInTx: tx }),
+    volumeNameLock: new InMemoryVolumeNameLock(),
+    skillsDepsVolume: "cogmo-skills-deps-cache",
   });
   socket = await proxy.registerTask(scope);
 });
@@ -205,6 +209,7 @@ function childDaemon(): FakeDaemonResponder {
     // Read on every request, so the children a create adds resolve.
     containers,
     networks: [BRIDGE_NETWORK],
+    volumes: [],
     arch: "amd64",
     bridgeGateway: "172.17.0.1",
     rootless: false,
@@ -933,5 +938,27 @@ describe("a create outliving the teardown's wait", () => {
     });
 
     expect(tick.staleMarked).toBe(0);
+  });
+});
+
+describe("volume rows", () => {
+  it("converges two concurrent creates of one volume name on one created row, removed by its DELETE", async () => {
+    const body = JSON.stringify({ Name: "data" });
+
+    const answers = await Promise.all([
+      send("POST", "/volumes/create", body),
+      send("POST", "/volumes/create", body),
+    ]);
+
+    expect(answers.map((r) => r.status)).toEqual([201, 201]);
+    const live = (await tx((trx) => store.listVolumesForTask(trx, TASK_ID))).filter(
+      (row) => row.status === "created",
+    );
+    expect(live.map((row) => row.dockerId)).toEqual(["data"]);
+
+    expect((await send("DELETE", "/volumes/data")).status).toBe(204);
+    expect(await tx((trx) => store.getVolume(trx, expectDefined(live[0], "row").id))).toMatchObject(
+      { status: "reaped", reapedReason: "removed_by_task" },
+    );
   });
 });

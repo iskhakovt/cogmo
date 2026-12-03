@@ -10,7 +10,7 @@
 import { err, ok, type Result } from "neverthrow";
 import { match, P } from "ts-pattern";
 import { admitWithinCap } from "./create-cap.js";
-import type { CreateForward } from "./create-forward.js";
+import { type CreatedObject, type CreateForward, createdById } from "./create-forward.js";
 import type { Forward } from "./forward.js";
 import type { CreateTracker } from "./in-flight-creates.js";
 import { applyNetworkCreatePolicy } from "./network-create-policy.js";
@@ -56,10 +56,12 @@ export async function planNetworkCreate(
   versionPrefix: string,
   query: URLSearchParams,
   ctx: NetworkContext,
-): Promise<Result<CreateForward, ProxyRejection>> {
+): Promise<Result<CreateForward<CreatedObject>, ProxyRejection>> {
   const planned = await planCreate(versionPrefix, query, ctx);
   return planned.orElse((rejection) =>
-    ctx.networkCreates.admitting().andThen(() => err<CreateForward, ProxyRejection>(rejection)),
+    ctx.networkCreates
+      .admitting()
+      .andThen(() => err<CreateForward<CreatedObject>, ProxyRejection>(rejection)),
   );
 }
 
@@ -67,7 +69,7 @@ async function planCreate(
   versionPrefix: string,
   query: URLSearchParams,
   ctx: NetworkContext,
-): Promise<Result<CreateForward, ProxyRejection>> {
+): Promise<Result<CreateForward<CreatedObject>, ProxyRejection>> {
   const { scope } = ctx;
   if (scope.anchor === null) return err(unavailable("the task container has no live row"));
   const anchor = scope.anchor;
@@ -97,7 +99,8 @@ async function planCreate(
     return {
       path: withQuery(`${versionPrefix}/networks/create`, query),
       body: policy.value.body,
-      record: (dockerId, cutOff) => ctx.recordNetwork({ ...network, dockerId }, cutOff),
+      created: createdById,
+      record: ({ dockerId }, cutOff) => ctx.recordNetwork({ ...network, dockerId }, cutOff),
       admission,
     };
   });

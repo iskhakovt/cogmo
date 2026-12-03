@@ -112,4 +112,81 @@ describe("InMemoryVolumeNameLock", () => {
     first.release();
     await running;
   });
+
+  it("takes several names in name order, once each, and releases them all", async () => {
+    const lock = new InMemoryVolumeNameLock();
+    const held = await lock.withNames(
+      ["b", "a", "b"],
+      { waitMs: 0, within: null },
+      async ({ names }) => {
+        expect(await isFree(lock, "a")).toBe(false);
+        expect(await isFree(lock, "b")).toBe(false);
+        return [...names];
+      },
+    );
+
+    expect(held._unsafeUnwrap()).toEqual(["a", "b"]);
+    expect(await isFree(lock, "a")).toBe(true);
+    expect(await isFree(lock, "b")).toBe(true);
+  });
+
+  it("waits for the earlier name holding none of the later ones, so crossing holders never deadlock", async () => {
+    const lock = new InMemoryVolumeNameLock();
+    const first = holder();
+    const running = lock.withName("a", { waitMs: null }, () => first.until);
+    const fn = vi.fn(async () => {});
+
+    const waiting = lock.withNames(["b", "a"], { waitMs: null, within: null }, fn);
+    await Promise.resolve();
+
+    expect(await isFree(lock, "b")).toBe(true);
+    first.release();
+    await Promise.all([running, waiting]);
+    expect(fn).toHaveBeenCalledOnce();
+  });
+
+  it("runs a nested holder under the names its caller holds, taking only the others", async () => {
+    const lock = new InMemoryVolumeNameLock();
+
+    const result = await lock.withNames(["data"], { waitMs: 0, within: null }, (outer) =>
+      lock.withNames(["data", "logs"], { waitMs: 0, within: outer }, async (inner) => {
+        expect(await isFree(lock, "logs")).toBe(false);
+        return [...inner.names];
+      }),
+    );
+
+    expect(result._unsafeUnwrap()._unsafeUnwrap()).toEqual(["data", "logs"]);
+    expect(await isFree(lock, "data")).toBe(true);
+    expect(await isFree(lock, "logs")).toBe(true);
+  });
+
+  it("times out on a later busy name, releasing the earlier ones it took and running nothing", async () => {
+    vi.useFakeTimers();
+    const lock = new InMemoryVolumeNameLock();
+    const first = holder();
+    const running = lock.withName("b", { waitMs: null }, () => first.until);
+    const fn = vi.fn(async () => {});
+
+    const waiting = lock.withNames(["a", "b"], { waitMs: 5_000, within: null }, fn);
+    await vi.advanceTimersByTimeAsync(5_000);
+
+    expect((await waiting)._unsafeUnwrapErr()).toEqual({ kind: "timed_out", name: "b" });
+    expect(fn).not.toHaveBeenCalled();
+    expect(await isFree(lock, "a")).toBe(true);
+    first.release();
+    await running;
+  });
+
+  it("releases every name it took when its holder throws", async () => {
+    const lock = new InMemoryVolumeNameLock();
+
+    await expect(
+      lock.withNames(["a", "b"], { waitMs: null, within: null }, async () => {
+        throw new Error("store down");
+      }),
+    ).rejects.toThrow("store down");
+
+    expect(await isFree(lock, "a")).toBe(true);
+    expect(await isFree(lock, "b")).toBe(true);
+  });
 });

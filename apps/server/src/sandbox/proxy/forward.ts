@@ -36,8 +36,10 @@ import {
   cutNetworkContainers,
   filterContainerList,
   filterNetworkList,
+  filterVolumeList,
   taskEventFilter,
 } from "./response-filters.js";
+import type { TaskVolumeRow } from "./types.js";
 
 const log = logger.child({ component: "sandbox.proxy" });
 
@@ -75,6 +77,8 @@ export type ResponseRelay =
   | { kind: "network_list"; networks: ReadonlySet<string>; containers: ReadonlySet<string> }
   /** Cut the inspected network's `Containers` to the containers the task owns. */
   | { kind: "network_inspect"; containers: ReadonlySet<string> }
+  /** Keep only the volumes the task owns: its rows' names, labelled with the row's task and instance. */
+  | { kind: "volume_list"; volumes: ReadonlyArray<TaskVolumeRow> }
   /** Keep only the event lines of the task's own container and its children. */
   | { kind: "events"; taskContainerId: string }
   /** Record the `Id` of a 201, the exec the task may then start. */
@@ -86,14 +90,23 @@ export type ResponseRelay =
    */
   | { kind: "row_transition"; settle: (status: number) => Promise<Result<void, ProxyRejection>> };
 
+/**
+ * Send the checked request and relay the daemon's answer. Resolves once the
+ * exchange has ended: answered, failed, abandoned for a client gone before
+ * the send, or, for an answer a row follows, once the row is written.
+ */
 export function forward(
   req: http.IncomingMessage,
   res: http.ServerResponse,
   upstream: Upstream,
   plan: Forward,
-): void {
+): Promise<void> {
+  const { promise, resolve } = Promise.withResolvers<void>();
   // A client that is gone before the request is sent gets none sent.
-  if (res.destroyed || req.socket.destroyed) return;
+  if (res.destroyed || req.socket.destroyed) {
+    resolve();
+    return promise;
+  }
   const headers = match(plan.body)
     .with({ kind: "piped" }, () => pipedRequestHeaders(req))
     .with({ kind: "json" }, ({ bytes }) => jsonRequestHeaders(req, bytes))
@@ -111,18 +124,19 @@ export function forward(
     },
     (reply) => {
       replied = true;
-      relay(req, reply, res, plan.response);
+      relay(req, reply, res, plan.response).then(resolve);
     },
   );
   // The proxy's own close of the daemon request, for a client that hung up:
   // not an upstream failure, and there is no one left to answer.
   const hungUp = new Error("the client hung up");
   outgoing.on("error", (cause) => {
+    // Once the daemon has answered, the relay owns the client's answer and
+    // the exchange's end: a failure mid-reply fails the read of a body read
+    // whole, which the relay answers `daemon_failed`.
+    if (!replied) resolve();
     if (cause === hungUp) return;
     if (!isAbortError(cause)) log.warn({ err: cause.message, path: pathOf(req) }, "upstream error");
-    // Once the daemon has answered, the relay owns the client's answer: a
-    // failure mid-reply fails the read of a body read whole, which the relay
-    // answers `daemon_failed`.
     if (replied) return;
     respondDaemonFailed(res, cause);
   });
@@ -144,74 +158,83 @@ export function forward(
       outgoing.end();
     })
     .exhaustive();
+  return promise;
 }
 
+/** Relay the daemon's answer; resolves once the relay has ended. */
 function relay(
   req: http.IncomingMessage,
   reply: http.IncomingMessage,
   res: http.ServerResponse,
   how: ResponseRelay,
-): void {
+): Promise<void> {
   // A client that is gone gets nothing, but a row still follows the answer.
   if (res.destroyed && boundToClient(how)) {
     reply.resume();
-    return;
+    return Promise.resolve();
   }
   const status = reply.statusCode ?? 502;
-  match(how)
-    // A streamed answer's headers go out at once, not with its first body
-    // byte: `docker run` blocks on a `wait`'s headers before it starts the
-    // container, and a quiet event stream sends no body for a long time.
-    .with({ kind: "piped" }, () => {
-      res.writeHead(status, relayedResponseHeaders(reply.headers));
-      res.flushHeaders();
-      relayStream(req, reply, res, new PassThrough());
-    })
-    .with({ kind: "events" }, ({ taskContainerId }) => {
-      if (status !== 200) {
+  return (
+    match(how)
+      .returnType<Promise<void>>()
+      // A streamed answer's headers go out at once, not with its first body
+      // byte: `docker run` blocks on a `wait`'s headers before it starts the
+      // container, and a quiet event stream sends no body for a long time.
+      .with({ kind: "piped" }, () => {
         res.writeHead(status, relayedResponseHeaders(reply.headers));
         res.flushHeaders();
-        relayStream(req, reply, res, new PassThrough());
-        return;
-      }
-      res.writeHead(status, rebuiltResponseHeaders(reply.headers, null));
-      res.flushHeaders();
-      relayStream(req, reply, res, taskEventFilter(taskContainerId));
-    })
-    .with({ kind: "container_list" }, ({ owned }) =>
-      relayBuffered(reply, res, (read) =>
-        read.andThen((body) => (status === 200 ? filterContainerList(body, owned) : ok(body))),
-      ),
-    )
-    .with({ kind: "network_list" }, ({ networks, containers }) =>
-      relayBuffered(reply, res, (read) =>
-        read.andThen((body) =>
-          status === 200 ? filterNetworkList(body, { networks, containers }) : ok(body),
+        return relayStream(req, reply, res, new PassThrough());
+      })
+      .with({ kind: "events" }, ({ taskContainerId }) => {
+        if (status !== 200) {
+          res.writeHead(status, relayedResponseHeaders(reply.headers));
+          res.flushHeaders();
+          return relayStream(req, reply, res, new PassThrough());
+        }
+        res.writeHead(status, rebuiltResponseHeaders(reply.headers, null));
+        res.flushHeaders();
+        return relayStream(req, reply, res, taskEventFilter(taskContainerId));
+      })
+      .with({ kind: "container_list" }, ({ owned }) =>
+        relayBuffered(reply, res, (read) =>
+          read.andThen((body) => (status === 200 ? filterContainerList(body, owned) : ok(body))),
         ),
-      ),
-    )
-    .with({ kind: "network_inspect" }, ({ containers }) =>
-      relayBuffered(reply, res, (read) =>
-        read.andThen((body) =>
-          status === 200 ? cutNetworkContainers(body, containers) : ok(body),
+      )
+      .with({ kind: "network_list" }, ({ networks, containers }) =>
+        relayBuffered(reply, res, (read) =>
+          read.andThen((body) =>
+            status === 200 ? filterNetworkList(body, { networks, containers }) : ok(body),
+          ),
         ),
-      ),
-    )
-    .with({ kind: "exec_created" }, ({ record }) =>
-      relayBuffered(reply, res, (read) =>
-        read.map((body) => {
-          const created = status === 201 ? createdId(body) : null;
-          if (created !== null) record(created);
-          return body;
-        }),
-      ),
-    )
-    .with({ kind: "row_transition" }, ({ settle }) =>
-      // The row write follows the status line and does not wait for the
-      // body, so a reply cut short after it still moves the row.
-      relayBuffered(reply, res, (read) => new ResultAsync(settle(status)).andThen(() => read)),
-    )
-    .exhaustive();
+      )
+      .with({ kind: "network_inspect" }, ({ containers }) =>
+        relayBuffered(reply, res, (read) =>
+          read.andThen((body) =>
+            status === 200 ? cutNetworkContainers(body, containers) : ok(body),
+          ),
+        ),
+      )
+      .with({ kind: "volume_list" }, ({ volumes }) =>
+        relayBuffered(reply, res, (read) =>
+          read.andThen((body) => (status === 200 ? filterVolumeList(body, volumes) : ok(body))),
+        ),
+      )
+      .with({ kind: "exec_created" }, ({ record }) =>
+        relayBuffered(reply, res, (read) =>
+          read.map((body) => {
+            const created = status === 201 ? createdId(body) : null;
+            if (created !== null) record(created);
+            return body;
+          }),
+        ),
+      )
+      .with({ kind: "row_transition" }, ({ settle }) =>
+        // The row write follows the status line and does not wait for the
+        // body, so a reply cut short after it still moves the row.
+        relayBuffered(reply, res, (read) => new ResultAsync(settle(status)).andThen(() => read)),
+      )
+      .exhaustive()
+  );
 }
 
 /**
@@ -223,11 +246,14 @@ function relayStream(
   reply: http.IncomingMessage,
   res: http.ServerResponse,
   through: Transform,
-): void {
-  pipeline(reply, through, res, (cause) => {
-    if (cause !== null && cause !== undefined && !isAbortError(cause)) {
-      log.debug({ err: cause.message, path: pathOf(req) }, "relayed stream ended early");
-    }
+): Promise<void> {
+  return new Promise((resolve) => {
+    pipeline(reply, through, res, (cause) => {
+      if (cause !== null && cause !== undefined && !isAbortError(cause)) {
+        log.debug({ err: cause.message, path: pathOf(req) }, "relayed stream ended early");
+      }
+      resolve();
+    });
   });
 }
 
@@ -239,7 +265,7 @@ function relayBuffered(
   reply: http.IncomingMessage,
   res: http.ServerResponse,
   answer: (read: ResultAsync<Buffer, ProxyRejection>) => ResultAsync<Buffer, ProxyRejection>,
-): void {
+): Promise<void> {
   const relayed = answer(readReply(reply)).match(
     (body) => {
       // A client that hung up while a row was written gets nothing.
@@ -252,7 +278,7 @@ function relayBuffered(
       respondRejection(res, rejection);
     },
   );
-  relayed.catch((cause: unknown) => {
+  return relayed.catch((cause: unknown) => {
     const aborted = cause instanceof Error && isAbortError(cause);
     if (!aborted) log.error({ err: cause }, "relaying a buffered daemon reply failed");
     res.destroy();
@@ -281,6 +307,7 @@ function boundToClient(how: ResponseRelay): boolean {
   return match(how)
     .with({ kind: "piped" }, { kind: "container_list" }, { kind: "events" }, () => true)
     .with({ kind: "network_list" }, { kind: "network_inspect" }, () => true)
+    .with({ kind: "volume_list" }, () => true)
     .with({ kind: "exec_created" }, () => true)
     .with({ kind: "row_transition" }, () => false)
     .exhaustive();

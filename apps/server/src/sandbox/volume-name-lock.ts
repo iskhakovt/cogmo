@@ -1,4 +1,5 @@
 import { err, ok, type Result } from "neverthrow";
+import * as R from "remeda";
 
 /** `waitMs` passed with the name still held. */
 export interface NameLockTimedOut {
@@ -13,6 +14,16 @@ export interface NameLockTimedOut {
  */
 export interface HeldName {
   readonly name: string;
+}
+
+/**
+ * The names `withNames` holds for its holder, the ones an enclosing holder
+ * held for it included. A check nested inside the holder's work passes it
+ * on as `within`, so it runs under the holder's lock and takes none of
+ * those names again.
+ */
+export interface HeldNames {
+  readonly names: ReadonlySet<string>;
 }
 
 /**
@@ -32,23 +43,53 @@ export interface VolumeNameLock {
     opts: { waitMs: number | null },
     fn: (held: HeldName) => Promise<T>,
   ): Promise<Result<T, NameLockTimedOut>>;
+  /**
+   * Run `fn` holding every distinct name of `names`, taken one at a time in
+   * name order, so two holders of overlapping names never wait on each
+   * other in a cycle. Each name is waited for up to `waitMs` while the
+   * earlier ones are held; one that times out releases those and runs
+   * nothing. Names `within` holds are not taken again. Every name taken is
+   * released once `fn` settles, a throw included, which is rethrown.
+   */
+  withNames<T>(
+    names: Iterable<string>,
+    opts: { waitMs: number | null; within: HeldNames | null },
+    fn: (held: HeldNames) => Promise<T>,
+  ): Promise<Result<T, NameLockTimedOut>>;
 }
 
 export class InMemoryVolumeNameLock implements VolumeNameLock {
   /** A name's entry exists exactly while it is held; its waiters queue in arrival order. */
   #entries = new Map<string, Array<() => void>>();
 
-  async withName<T>(
+  withName<T>(
     name: string,
     opts: { waitMs: number | null },
     fn: (held: HeldName) => Promise<T>,
   ): Promise<Result<T, NameLockTimedOut>> {
-    const granted = await this.#acquire(name, opts.waitMs);
-    if (!granted) return err({ kind: "timed_out", name });
+    return this.withNames([name], { waitMs: opts.waitMs, within: null }, () => fn({ name }));
+  }
+
+  async withNames<T>(
+    names: Iterable<string>,
+    opts: { waitMs: number | null; within: HeldNames | null },
+    fn: (held: HeldNames) => Promise<T>,
+  ): Promise<Result<T, NameLockTimedOut>> {
+    const wanted = R.sortBy(R.unique([...names]), R.identity());
+    const taken: string[] = [];
+    // Sequential by design: each name is taken only once the earlier ones are held.
+    for (const name of wanted) {
+      if (opts.within?.names.has(name) === true) continue;
+      if (!(await this.#acquire(name, opts.waitMs))) {
+        this.#releaseAll(taken);
+        return err({ kind: "timed_out", name });
+      }
+      taken.push(name);
+    }
     try {
-      return ok(await fn({ name }));
+      return ok(await fn({ names: new Set(wanted) }));
     } finally {
-      this.#release(name);
+      this.#releaseAll(taken);
     }
   }
 
@@ -73,6 +114,11 @@ export class InMemoryVolumeNameLock implements VolumeNameLock {
         }, waitMs);
       }
     });
+  }
+
+  /** Releases `taken` in reverse order. */
+  #releaseAll(taken: ReadonlyArray<string>): void {
+    for (const name of [...taken].reverse()) this.#release(name);
   }
 
   /** Hands the name to its first waiter, or drops its entry when none waits. */

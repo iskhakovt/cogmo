@@ -1,9 +1,9 @@
 /**
- * Sending a checked container or network create to the daemon, and
+ * Sending a checked container, network or volume create to the daemon, and
  * recording the object it makes before answering (design/sandbox.md → Proxy
  * Design → Child containers, Network and volume policy). The daemon's
- * answer is read whole: on a 201 the proxy reads the object's `Id` and
- * inserts its row, and only then answers the client, so every later request
+ * answer is read whole: on a 201 the proxy reads the object it names and
+ * records its row, and only then answers the client, so every later request
  * on the object finds the row it is owned by.
  *
  * The create is bound to neither the client's connection nor the task's
@@ -53,20 +53,32 @@ const MAX_CREATED_REPLY_BYTES = 1024 * 1024;
  */
 const CREATE_DEADLINE_MS = 60_000;
 
-/** A checked container or network create. */
-export interface CreateForward {
+/** What a create's 201 names: the object's docker id, a container's or network's id or a volume's name. */
+export interface CreatedObject {
+  dockerId: string;
+}
+
+/** A checked container, network or volume create. */
+export interface CreateForward<C extends CreatedObject> {
   /** The canonical path with the query keys the daemon reads. */
   path: string;
   /** The body the create policy rebuilt. */
   body: Buffer;
+  /** The object a 201's body names, or `null` for one that names none. */
+  created(reply: Buffer): C | null;
   /**
-   * Insert the row of the object a 201 names unless `cutOff` aborts first.
-   * A rejection once the insert failed or was cut off, the object's
-   * removal under way in the background.
+   * Record the object a 201 named unless `cutOff` aborts first. A rejection
+   * once the record failed or was cut off.
    */
-  record(dockerId: string, cutOff: AbortSignal): Promise<Result<void, ProxyRejection>>;
+  record(created: C, cutOff: AbortSignal): Promise<Result<void, ProxyRejection>>;
   /** The create's admission, held from its checks to its answer. */
   admission: CreateAdmission;
+}
+
+/** The object a container or network create's 201 names by its 64-character hex `Id`. */
+export function createdById(reply: Buffer): CreatedObject | null {
+  const dockerId = createdId(reply);
+  return dockerId === null ? null : { dockerId };
 }
 
 /**
@@ -79,11 +91,11 @@ type CreateAnswer =
   | { kind: "internal_error"; message: string };
 
 /** Send the create; resolves once the object's row is recorded, or the create has failed, and the client answered. */
-export function forwardCreate(
+export function forwardCreate<C extends CreatedObject>(
   req: http.IncomingMessage,
   res: http.ServerResponse,
   upstream: Upstream,
-  plan: CreateForward,
+  plan: CreateForward<C>,
 ): Promise<void> {
   const { promise, resolve } = Promise.withResolvers<void>();
   const deadline = new AbortController();
@@ -145,10 +157,10 @@ export function forwardCreate(
  * object nothing can name, which the orphan pass removes once its grace
  * window has passed.
  */
-async function readCreateReply(
+async function readCreateReply<C extends CreatedObject>(
   req: http.IncomingMessage,
   reply: http.IncomingMessage,
-  plan: CreateForward,
+  plan: CreateForward<C>,
   cutOff: AbortSignal,
 ): Promise<CreateAnswer> {
   const status = reply.statusCode ?? 502;
@@ -168,16 +180,16 @@ async function readCreateReply(
     body: read.value,
   };
   if (status !== 201) return relayed;
-  const dockerId = createdId(read.value);
-  if (dockerId === null) {
+  const created = plan.created(read.value);
+  if (created === null) {
     log.warn({ path: pathOf(req) }, "the daemon's create reply names no object");
     return {
       kind: "reject",
       rejection: daemonFailed("Cogmo proxy: the daemon's answer to the create names no id"),
     };
   }
-  plan.admission.named(dockerId);
-  const recorded = await plan.record(dockerId, cutOff);
+  plan.admission.named(created.dockerId);
+  const recorded = await plan.record(created, cutOff);
   return recorded.match(
     (): CreateAnswer => relayed,
     (rejection): CreateAnswer => ({ kind: "reject", rejection }),

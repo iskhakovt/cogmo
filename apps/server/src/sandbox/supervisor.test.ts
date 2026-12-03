@@ -20,6 +20,7 @@ import {
   CogmoSocketProxy,
   type ContainerRows,
   type TaskNetworks,
+  type TaskVolumes,
 } from "./proxy/index.js";
 import type { TaskAnchor, TaskScope } from "./proxy/types.js";
 import { DrizzleSandboxStore } from "./store/index.js";
@@ -1111,6 +1112,9 @@ describe("LocalDockerSandboxClient — container row transitions", () => {
       containerRows: mock<ContainerRows>(),
       childContainers: mock<ChildContainers>(),
       taskNetworks: mock<TaskNetworks>(),
+      taskVolumes: mock<TaskVolumes>(),
+      volumeNameLock: new InMemoryVolumeNameLock(),
+      skillsDepsVolume: "cogmo-skills-deps-cache",
     });
     // While the row insert is in flight, the task is torn down and another
     // create registers it again; then the insert fails.
@@ -1161,6 +1165,9 @@ describe("LocalDockerSandboxClient — container row transitions", () => {
       containerRows,
       childContainers: mock<ChildContainers>(),
       taskNetworks: mock<TaskNetworks>(),
+      taskVolumes: mock<TaskVolumes>(),
+      volumeNameLock: new InMemoryVolumeNameLock(),
+      skillsDepsVolume: "cogmo-skills-deps-cache",
     });
     // The row insert commits; before the anchor update the task is torn
     // down and another create registers it again.

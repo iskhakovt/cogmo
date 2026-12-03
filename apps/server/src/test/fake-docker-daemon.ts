@@ -318,6 +318,13 @@ export interface FakeNetwork {
   containers?: Readonly<Record<string, { Name: string }>>;
 }
 
+export interface FakeVolume {
+  name: string;
+  labels: Readonly<Record<string, string>>;
+  /** A container mounts it: a `DELETE` gets the daemon's 409. */
+  inUse?: boolean;
+}
+
 /** The daemon's default `bridge` network. */
 export const BRIDGE_NETWORK: Readonly<FakeNetwork> = { id: `b7${"0".repeat(62)}`, name: "bridge" };
 
@@ -328,6 +335,8 @@ export interface DockerApiOptions {
   containers: ReadonlyArray<FakeContainer>;
   /** Networks the daemon has; `bridge` is the one `bridgeGateway` belongs to. */
   networks: ReadonlyArray<FakeNetwork>;
+  /** Volumes the daemon starts with; creates and removals change them. */
+  volumes: ReadonlyArray<FakeVolume>;
   /** `GET /version` → `Arch`. */
   arch: string;
   /** `GET /networks/bridge` → the IPv4 gateway. */
@@ -343,11 +352,12 @@ type Resolved<T> = { kind: "found"; item: T } | { kind: "missing" } | { kind: "a
  * Answers `GET /version`, `GET /info`, `GET /images/{name}/json` (404 for an
  * unknown image), `GET /containers/json`, `GET /containers/{ref}/json`,
  * `GET /networks` (the networks whose labels match every `label` filter),
- * `GET /volumes` (empty), `GET` and `DELETE /networks/{ref}` (a `DELETE`
- * 403 while the network has containers, as the daemon answers one with
- * active endpoints), `POST /networks/create` (201 with a fresh network id
- * and no labels), `POST /containers/create` (201 with a fresh
- * container id) and `POST /containers/{ref}/exec` (201 with a fresh exec id). A container or
+ * `GET` and `DELETE /networks/{ref}` (a `DELETE` 403 while the network has
+ * containers, as the daemon answers one with active endpoints),
+ * `POST /networks/create` (201 with a fresh network id and no labels),
+ * `POST /containers/create` (201 with a fresh container id),
+ * `POST /containers/{ref}/exec` (201 with a fresh exec id), and the volume
+ * routes as `volumeApi` answers them. A container or
  * network ref resolves as the daemon resolves it: full id, then name, then
  * unique id prefix; an ambiguous prefix gets the daemon's 400 and an unknown
  * ref its 404. A path with an empty, `.` or `..` segment gets the 301 the
@@ -357,6 +367,7 @@ export function dockerApi(opts: DockerApiOptions): FakeDaemonResponder {
   let execs = 0;
   let creates = 0;
   let networkCreates = 0;
+  const volumes = volumeApi(opts.volumes);
   return (req, res) => {
     const path = decodedPath(req.url);
     if (path === null) {
@@ -432,10 +443,7 @@ export function dockerApi(opts: DockerApiOptions): FakeDaemonResponder {
       respondJson(res, 201, { Id: id, Warning: "" });
       return;
     }
-    if (req.method === "GET" && path === "/volumes") {
-      respondJson(res, 200, { Volumes: [], Warnings: [] });
-      return;
-    }
+    if (volumes(req, res, path)) return;
     const network = /^\/networks\/(.+)$/.exec(path);
     if (req.method === "GET" && network?.[1] !== undefined) {
       const ref = network[1];
@@ -492,6 +500,83 @@ export function dockerApi(opts: DockerApiOptions): FakeDaemonResponder {
       return;
     }
     respondJson(res, 200, {});
+  };
+}
+
+/**
+ * The volume routes as Docker 29.9.3 answers them: `GET /volumes` (the
+ * volumes whose labels match every `label` filter), `GET /volumes/{name}`
+ * (404 `get <name>: no such volume`), `POST /volumes/create` (201 with the
+ * volume, an unnamed one named fresh, and a name that exists answered with
+ * that volume and its original labels) and `DELETE /volumes/{name}` (204,
+ * 409 for a volume in use, 404 for a missing one, or 204 with `force`).
+ * Answers whether it took the request.
+ */
+function volumeApi(
+  initial: ReadonlyArray<FakeVolume>,
+): (req: FakeDaemonRequest, res: http.ServerResponse, path: string) => boolean {
+  const volumes = new Map(initial.map((v) => [v.name, v]));
+  let unnamed = 0;
+  return (req, res, path) => {
+    if (req.method === "GET" && path === "/volumes") {
+      const wanted = labelFilters(req.url);
+      respondJson(res, 200, {
+        Volumes: [...volumes.values()]
+          .filter((v) => wanted.every((label) => hasLabel(v.labels, label)))
+          .map(volumeBody),
+        Warnings: [],
+      });
+      return true;
+    }
+    if (req.method === "POST" && path === "/volumes/create") {
+      const body = VolumeCreateSchema.parse(JSON.parse(req.body));
+      unnamed += body.Name === undefined || body.Name === "" ? 1 : 0;
+      const name =
+        body.Name === undefined || body.Name === ""
+          ? createHash("sha256").update(`volume-${unnamed}`).digest("hex")
+          : body.Name;
+      const volume = volumes.get(name) ?? { name, labels: body.Labels ?? {} };
+      volumes.set(name, volume);
+      respondJson(res, 201, volumeBody(volume));
+      return true;
+    }
+    const named = /^\/volumes\/(.+)$/.exec(path)?.[1];
+    if (named === undefined) return false;
+    const volume = volumes.get(named);
+    if (req.method === "GET") {
+      if (volume === undefined) respondJson(res, 404, { message: `get ${named}: no such volume` });
+      else respondJson(res, 200, volumeBody(volume));
+      return true;
+    }
+    if (req.method !== "DELETE") return false;
+    const force = new URL(req.url, "http://docker").searchParams.get("force") === "1";
+    if (volume === undefined && !force) {
+      respondJson(res, 404, { message: `get ${named}: no such volume` });
+    } else if (volume?.inUse === true) {
+      respondJson(res, 409, { message: `remove ${named}: volume is in use` });
+    } else {
+      volumes.delete(named);
+      res.writeHead(204);
+      res.end();
+    }
+    return true;
+  };
+}
+
+const VolumeCreateSchema = z.looseObject({
+  Name: z.string().optional(),
+  Labels: z.record(z.string(), z.string()).optional(),
+});
+
+function volumeBody(v: FakeVolume): Record<string, unknown> {
+  return {
+    CreatedAt: "2026-12-03T00:00:00Z",
+    Driver: "local",
+    Labels: v.labels,
+    Mountpoint: `/var/lib/docker/volumes/${v.name}/_data`,
+    Name: v.name,
+    Options: null,
+    Scope: "local",
   };
 }
 

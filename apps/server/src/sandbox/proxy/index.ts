@@ -7,6 +7,7 @@ import { z } from "zod";
 import { logger } from "../../logger.js";
 import { describeError } from "../../util/describe-error.js";
 import { ResourceLimitsSchema } from "../types.js";
+import type { VolumeNameLock } from "../volume-name-lock.js";
 import { planContainerCreate } from "./child-plan.js";
 import { childWrites } from "./child-writes.js";
 import { forwardCreate } from "./create-forward.js";
@@ -21,6 +22,7 @@ import {
 import { forward, respondInternalError, type Upstream } from "./forward.js";
 import {
   atHeaderLimit,
+  boundedSignal,
   isAbortError,
   MAX_BUFFERED_BODY_BYTES,
   MAX_HEADERS,
@@ -50,8 +52,11 @@ import type {
   TaskAnchor,
   TaskNetworks,
   TaskScope,
+  TaskVolumes,
 } from "./types.js";
 import { handleUpgrade, type UpgradeConnection } from "./upgrade.js";
+import { planVolumeCreate, planVolumeRoute, type VolumePlanned } from "./volume-plan.js";
+import { volumeWrites } from "./volume-writes.js";
 
 export type { NotServing } from "./task-sockets.js";
 export type {
@@ -68,6 +73,10 @@ export type {
   TaskNetworkRow,
   TaskNetworks,
   TaskScope,
+  TaskVolumeRow,
+  TaskVolumes,
+  VolumeRecord,
+  VolumeRecordFailed,
 } from "./types.js";
 
 const log = logger.child({ component: "sandbox.proxy" });
@@ -132,6 +141,10 @@ export class CogmoSocketProxy {
   #containerRows: ContainerRows;
   #children: ChildContainers;
   #networks: TaskNetworks;
+  #volumes: TaskVolumes;
+  /** The process's volume name lock, shared with the reaper. */
+  #volumeLock: VolumeNameLock;
+  #skillsDepsVolume: string;
 
   private constructor(opts: ProxyOptions) {
     this.#hostDockerSocket = opts.hostDockerSocket ?? DEFAULT_HOST_DOCKER_SOCKET;
@@ -145,6 +158,9 @@ export class CogmoSocketProxy {
     this.#containerRows = opts.containerRows;
     this.#children = opts.childContainers;
     this.#networks = opts.taskNetworks;
+    this.#volumes = opts.taskVolumes;
+    this.#volumeLock = opts.volumeNameLock;
+    this.#skillsDepsVolume = opts.skillsDepsVolume;
     const socketPath = this.#hostDockerSocket;
     const { signal } = this.#lookups;
     this.#hostPlatform = sharedUntilFailure(() => fetchHostPlatform(socketPath, signal));
@@ -292,9 +308,16 @@ export class CogmoSocketProxy {
       .with({ kind: "reject" }, ({ rejection }) => this.#reject(req, res, scope.taskId, rejection))
       .with({ kind: "request" }, ({ route, query }) =>
         this.#serve(req, res, scope, upstream.signal, async () =>
-          (await planRequest(route, query, this.#requestContext(req, scope, connection))).map(
+          (await planRequest(route, query, this.#requestContext(req, res, scope, connection))).map(
             (plan) => () => forward(req, res, upstream, plan),
           ),
+        ),
+      )
+      .with({ kind: "volume" }, ({ route, query }) =>
+        this.#serve(req, res, scope, upstream.signal, async () =>
+          (
+            await planVolumeRoute(route, query, this.#requestContext(req, res, scope, connection))
+          ).map((planned) => () => answerVolume(res, planned)),
         ),
       )
       .with({ kind: "stream" }, ({ route, query }) =>
@@ -312,14 +335,26 @@ export class CogmoSocketProxy {
           socketPath: this.#hostDockerSocket,
           signal: trackerOf(connection.task, object).signal,
         };
-        const ctx = this.#requestContext(req, scope, connection);
+        const ctx = this.#requestContext(req, res, scope, connection);
         this.#serve(req, res, scope, upstream.signal, async () =>
-          (
-            await match(object)
-              .with("container", () => planContainerCreate(versionPrefix, query, ctx))
-              .with("network", () => planNetworkCreate(versionPrefix, query, ctx))
-              .exhaustive()
-          ).map((plan) => () => plan.admission.run(() => forwardCreate(req, res, creating, plan))),
+          match(object)
+            .with("container", "network", async (sent) =>
+              (
+                await match(sent)
+                  .with("container", () => planContainerCreate(versionPrefix, query, ctx))
+                  .with("network", () => planNetworkCreate(versionPrefix, query, ctx))
+                  .exhaustive()
+              ).map(
+                (plan) => () => plan.admission.run(() => forwardCreate(req, res, creating, plan)),
+              ),
+            )
+            // A volume create is sent by its plan, under its name's lock.
+            .with("volume", async () =>
+              (await planVolumeCreate(versionPrefix, query, ctx)).map(
+                (planned) => () => answerVolume(res, planned),
+              ),
+            )
+            .exhaustive(),
         );
       })
       .exhaustive();
@@ -401,9 +436,11 @@ export class CogmoSocketProxy {
 
   #requestContext(
     req: http.IncomingMessage,
+    res: http.ServerResponse,
     scope: TaskScope,
     connection: ConnectionTask,
   ): RequestContext {
+    const { task } = connection;
     return {
       ...this.#streamContext(connection, scope),
       scope,
@@ -427,8 +464,48 @@ export class CogmoSocketProxy {
         admitting: () => connection.task.networkCreates.admitting(),
         admittedBeyond: (counted) => this.#sockets.admittedBeyond(scope.taskId, "network", counted),
       },
+      volumeCreates: {
+        admit: () => task.volumeCreates.admit(),
+        admitting: () => task.volumeCreates.admitting(),
+        admittedBeyond: (counted) => this.#sockets.admittedBeyond(scope.taskId, "volume", counted),
+      },
+      volumeLock: this.#volumeLock,
+      skillsDepsVolume: this.#skillsDepsVolume,
+      send: async (plan, timeoutMs) => {
+        const bounded = boundedSignal(task.signal, timeoutMs);
+        try {
+          await forward(
+            req,
+            res,
+            { socketPath: this.#hostDockerSocket, signal: bounded.signal },
+            plan,
+          );
+        } finally {
+          bounded.clear();
+        }
+      },
+      sendCreate: (plan) =>
+        plan.admission.run(() =>
+          forwardCreate(
+            req,
+            res,
+            { socketPath: this.#hostDockerSocket, signal: task.volumeCreates.signal },
+            plan,
+          ),
+        ),
       ...childWrites(this.#children, scope.taskId, connection.task.signal),
       ...networkWrites(this.#networks, scope, connection.task.signal),
+      ...volumeWrites(this.#volumes, scope),
     };
   }
+}
+
+/** A volume request's answer once its plan ran: the inspect it checked, or nothing, as its plan sent it. */
+function answerVolume(res: http.ServerResponse, planned: VolumePlanned): void {
+  match(planned)
+    .with({ kind: "sent" }, () => undefined)
+    .with({ kind: "inspected" }, ({ inspect }) => {
+      if (!res.destroyed) respondJson(res, 200, inspect);
+    })
+    .exhaustive();
 }

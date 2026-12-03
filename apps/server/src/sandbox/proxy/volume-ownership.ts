@@ -1,0 +1,65 @@
+/**
+ * Volume ownership (design/sandbox.md → Proxy Design → Ownership). A task
+ * owns a volume when it has a `created` row of the name for this instance,
+ * read from the store on every request, and the volume's `cogmo.root_task`
+ * and `cogmo.instance` labels, read by an inspect, name the row's task and
+ * instance: a volume name can be reused, so the row alone does not decide.
+ * A name the task does not own, another task's volume, Cogmo's or a missing
+ * one, gets the daemon's 404 wording. An inspect 404 for a name the task
+ * has a row of moves that row to `reaped` (`gone`).
+ *
+ * The check runs under the name's lock, which its caller holds: the row it
+ * reads and the `gone` it writes cannot interleave with a create, a `DELETE`
+ * or a reap of the name.
+ */
+
+import { err, ok, type Result } from "neverthrow";
+import { match } from "ts-pattern";
+import type { HeldNames } from "../volume-name-lock.js";
+import { notFound, type ProxyRejection } from "./rejection.js";
+import { labelsName } from "./response-filters.js";
+import type { RefLookups, TaskVolumeRow, VolumeRemovalCause } from "./types.js";
+
+export interface VolumeOwnershipLookups {
+  /** The task's `created` volume rows of this instance; `unavailable` when the store read failed. */
+  volumeRows(): Promise<Result<ReadonlyArray<TaskVolumeRow>, ProxyRejection>>;
+  refs: RefLookups;
+  /** Move a task volume's row to `reaped`; a failed write is logged, not answered. */
+  volumeReaped(row: TaskVolumeRow, cause: VolumeRemovalCause): Promise<void>;
+}
+
+export interface OwnedVolume {
+  row: TaskVolumeRow;
+  /** The daemon's inspect of the volume. */
+  inspect: Readonly<Record<string, unknown>>;
+}
+
+/** The daemon's 404 wording for a volume. */
+export function noSuchVolume(name: string): Extract<ProxyRejection, { kind: "not_found" }> {
+  return notFound(`get ${name}: no such volume`);
+}
+
+/** The volume `name` names, when the task owns it; `held` must cover `name`. */
+export async function ownedVolume(
+  lookups: VolumeOwnershipLookups,
+  args: { name: string; versionPrefix: string; held: HeldNames },
+): Promise<Result<OwnedVolume, ProxyRejection>> {
+  const { name } = args;
+  if (!args.held.names.has(name)) throw new Error(`volume ${name} checked outside its lock`);
+  const rows = await lookups.volumeRows();
+  if (rows.isErr()) return err(rows.error);
+  const row = rows.value.find((r) => r.dockerId === name);
+  if (row === undefined) return err(noSuchVolume(name));
+  const inspected = await lookups.refs.inspectVolume(name, args.versionPrefix);
+  if (inspected.isErr()) return err(inspected.error);
+  return match(inspected.value)
+    .returnType<Promise<Result<OwnedVolume, ProxyRejection>>>()
+    .with({ kind: "missing" }, async () => {
+      await lookups.volumeReaped(row, "gone");
+      return err(noSuchVolume(name));
+    })
+    .with({ kind: "present" }, async ({ labels, inspect }) =>
+      labelsName(labels, row) ? ok({ row, inspect }) : err(noSuchVolume(name)),
+    )
+    .exhaustive();
+}

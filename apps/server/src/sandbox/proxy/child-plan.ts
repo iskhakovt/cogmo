@@ -9,7 +9,7 @@ import { err, ok, type Result } from "neverthrow";
 import { match, P } from "ts-pattern";
 import { z } from "zod";
 import { admitWithinCap } from "./create-cap.js";
-import type { CreateForward } from "./create-forward.js";
+import { type CreatedObject, type CreateForward, createdById } from "./create-forward.js";
 import { applyContainerCreatePolicy } from "./create-policy.js";
 import type { Forward } from "./forward.js";
 import type { CreateTracker } from "./in-flight-creates.js";
@@ -100,10 +100,12 @@ export async function planContainerCreate(
   versionPrefix: string,
   query: URLSearchParams,
   ctx: ChildContext,
-): Promise<Result<CreateForward, ProxyRejection>> {
+): Promise<Result<CreateForward<CreatedObject>, ProxyRejection>> {
   const planned = await planCreate(versionPrefix, query, ctx);
   return planned.orElse((rejection) =>
-    ctx.creates.admitting().andThen(() => err<CreateForward, ProxyRejection>(rejection)),
+    ctx.creates
+      .admitting()
+      .andThen(() => err<CreateForward<CreatedObject>, ProxyRejection>(rejection)),
   );
 }
 
@@ -111,7 +113,7 @@ async function planCreate(
   versionPrefix: string,
   query: URLSearchParams,
   ctx: ChildContext,
-): Promise<Result<CreateForward, ProxyRejection>> {
+): Promise<Result<CreateForward<CreatedObject>, ProxyRejection>> {
   const { scope } = ctx;
   const anchor = anchorOf(scope);
   if (anchor.isErr()) return err(anchor.error);
@@ -150,7 +152,8 @@ async function planCreate(
     return {
       path: withQuery(`${versionPrefix}/containers/create`, created.value.query),
       body: created.value.body,
-      record: (dockerId, cutOff) => ctx.recordChild({ ...child, dockerId }, cutOff),
+      created: createdById,
+      record: ({ dockerId }, cutOff) => ctx.recordChild({ ...child, dockerId }, cutOff),
       admission,
     };
   });

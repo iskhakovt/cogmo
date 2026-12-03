@@ -18,6 +18,7 @@ import { DrizzleSandboxStore } from "./store/index.js";
 import { storeChildContainers } from "./store-child-containers.js";
 import { storeContainerRows } from "./store-container-rows.js";
 import { storeTaskNetworks } from "./store-task-networks.js";
+import { storeTaskVolumes } from "./store-task-volumes.js";
 import type { ResourceLimits } from "./types.js";
 import { InMemoryVolumeNameLock } from "./volume-name-lock.js";
 
@@ -494,6 +495,9 @@ describe("LocalDockerSandboxClient with the socket proxy (real Docker, runc runt
       containerRows: storeContainerRows({ store, runInTx: tx }),
       childContainers: storeChildContainers({ store, runInTx: tx, docker }),
       taskNetworks: storeTaskNetworks({ store, runInTx: tx, docker }),
+      taskVolumes: storeTaskVolumes({ store, runInTx: tx }),
+      volumeNameLock: new InMemoryVolumeNameLock(),
+      skillsDepsVolume: "cogmo-skills-deps-cache",
     });
     const sandbox = await LocalDockerSandboxClient.create({
       volumeNameLock: new InMemoryVolumeNameLock(),
