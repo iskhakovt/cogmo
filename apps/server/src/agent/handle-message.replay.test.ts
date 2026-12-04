@@ -24,7 +24,7 @@
 import { InngestTestEngine } from "@inngest/test";
 import { ok } from "neverthrow";
 import * as R from "remeda";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
 import { z } from "zod";
 import { inngest } from "../inngest/client.js";
@@ -65,6 +65,7 @@ import {
   TEST_PREFIX_VIOLATION,
   turnContextSent,
 } from "../test/factories.js";
+import { type OtelHarness, setupOtelHarness } from "../test/otel-harness.js";
 import { createWireRecorder } from "../test/wire-recorder.js";
 import { canonicalKeyOrder } from "../util/canonical-key-order.js";
 import { createAttachmentReader } from "./attachments/attachment-reader.js";
@@ -2155,5 +2156,34 @@ describe("handle-message — core-memory scope frozen across re-invocations", ()
       expect.anything(),
       expect.objectContaining({ profileClass: null, key: "identity" }),
     );
+  });
+});
+
+describe("handle-message — trace join keys", () => {
+  let harness: OtelHarness;
+  beforeAll(() => {
+    harness = setupOtelHarness({ activeContext: true });
+  });
+  afterAll(async () => {
+    await harness.shutdown();
+  });
+
+  it("puts the conversation and run ids on every invocation's inngest.execution span", async () => {
+    const { ctx } = await new InngestTestEngine({
+      function: createHandleMessage(mockDeps()),
+      events: [event],
+    }).execute();
+
+    // One per invocation: the body re-runs at every step boundary. The test
+    // engine mints a run id per invocation; Inngest keeps one for the run.
+    const executions = harness.getSpans().filter((s) => s.name === "inngest.execution");
+    expect(executions.length).toBeGreaterThan(1);
+    expect(executions.map((s) => s.attributes["gen_ai.conversation.id"])).toEqual(
+      executions.map(() => "conv-1"),
+    );
+    expect(executions.map((s) => typeof s.attributes["cogmo.run_id"])).toEqual(
+      executions.map(() => "string"),
+    );
+    expect(executions.map((s) => s.attributes["cogmo.run_id"])).toContain(ctx.runId);
   });
 });

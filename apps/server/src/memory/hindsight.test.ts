@@ -1,5 +1,8 @@
+import { SpanStatusCode, trace } from "@opentelemetry/api";
 import { getEncoding } from "js-tiktoken";
-import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { expectDefined } from "../test/assertions.js";
+import { type OtelHarness, setupOtelHarness } from "../test/otel-harness.js";
 import { HindsightMemoryProvider } from "./hindsight.js";
 
 // Mock the hindsight client module — we don't want real HTTP calls.
@@ -475,5 +478,75 @@ describe("HindsightMemoryProvider", () => {
 
     expect(result.memories).toEqual([]);
     expect(mockRecallMemories).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("HindsightMemoryProvider retain spans", () => {
+  let harness: OtelHarness;
+  beforeAll(() => {
+    harness = setupOtelHarness({ activeContext: true });
+  });
+  afterAll(async () => {
+    await harness.shutdown();
+  });
+  beforeEach(async () => {
+    await harness.reset();
+  });
+
+  /** The one `memory.retain` span the call ended. */
+  function retainSpan() {
+    const spans = harness.getSpans().filter((s) => s.name === "memory.retain");
+    expect(spans).toHaveLength(1);
+    return expectDefined(spans[0], "memory.retain span");
+  }
+
+  /** Makes `client` record the span active when the provider calls it. */
+  function recordActiveSpan(client: typeof mockRetain): () => string | undefined {
+    let active: string | undefined;
+    client.mockImplementationOnce(async () => {
+      active = trace.getActiveSpan()?.spanContext().spanId;
+      return { success: true, bank_id: "test", items_count: 1, async: true };
+    });
+    return () => active;
+  }
+
+  it("retain calls Hindsight inside an active memory.retain span", async () => {
+    const provider = createProvider();
+    const activeInCall = recordActiveSpan(mockRetain);
+
+    await provider.retain("bank-1", "fact");
+
+    const span = retainSpan();
+    expect(span.attributes).toEqual({ "memory.provider": "hindsight" });
+    expect(activeInCall()).toBe(span.spanContext().spanId);
+  });
+
+  it("retainBatch calls Hindsight inside an active memory.retain span", async () => {
+    const provider = createProvider();
+    const activeInCall = recordActiveSpan(mockRetainBatch);
+
+    await provider.retainBatch("bank-1", [{ content: "fact one" }, { content: "fact two" }]);
+
+    const span = retainSpan();
+    expect(span.attributes).toEqual({ "memory.provider": "hindsight", "memory.count": 2 });
+    expect(span.status.code).toBe(SpanStatusCode.UNSET);
+    expect(activeInCall()).toBe(span.spanContext().spanId);
+  });
+
+  it("retainBatch marks its span failed and rethrows when Hindsight refuses", async () => {
+    vi.stubEnv("RETRY_DISABLED", "true");
+    onTestFinished(() => {
+      vi.unstubAllEnvs();
+    });
+    const provider = createProvider();
+    mockRetainBatch.mockRejectedValueOnce(new TypeError("fetch failed"));
+
+    await expect(provider.retainBatch("bank-1", [{ content: "fact" }])).rejects.toThrow(
+      "fetch failed",
+    );
+
+    const span = retainSpan();
+    expect(span.status.code).toBe(SpanStatusCode.ERROR);
+    expect(span.events.map((e) => e.name)).toEqual(["exception"]);
   });
 });

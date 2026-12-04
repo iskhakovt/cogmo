@@ -1,4 +1,5 @@
-import { metrics, trace } from "@opentelemetry/api";
+import { context, metrics, trace } from "@opentelemetry/api";
+import { AsyncLocalStorageContextManager } from "@opentelemetry/context-async-hooks";
 import {
   AggregationTemporality,
   InMemoryMetricExporter,
@@ -37,6 +38,11 @@ import { __resetMetricsForTests } from "../metrics.js";
  * `wrapExporter` puts an exporter wrapper between the span processor and the
  * in-memory exporter, so `getSpans()` returns what the wrapper exported —
  * how `otel.ts` wraps the OTLP exporter.
+ *
+ * `activeContext` registers the context manager the Node SDK registers, so
+ * `startActiveSpan` makes its span the active one across `await`s — what a
+ * test needs to see which span is active, or which span parents another.
+ * Without it, the API's no-op context manager leaves no span active.
  */
 export interface OtelHarness {
   getSpans(): ReadonlyArray<ReadableSpan>;
@@ -48,6 +54,7 @@ export interface OtelHarness {
 
 export function setupOtelHarness(opts?: {
   wrapExporter?: (exporter: SpanExporter) => SpanExporter;
+  activeContext?: boolean;
 }): OtelHarness {
   const spanExporter = new InMemorySpanExporter();
   let started = 0;
@@ -66,6 +73,9 @@ export function setupOtelHarness(opts?: {
     ],
   });
   trace.setGlobalTracerProvider(tracerProvider);
+  if (opts?.activeContext === true) {
+    context.setGlobalContextManager(new AsyncLocalStorageContextManager().enable());
+  }
 
   // DELTA temporality so collectMetrics() in each test returns only the
   // measurements made since the previous reset.
@@ -105,6 +115,7 @@ export function setupOtelHarness(opts?: {
     async shutdown() {
       trace.disable();
       metrics.disable();
+      context.disable();
       await tracerProvider.shutdown();
       await meterProvider.shutdown();
     },
