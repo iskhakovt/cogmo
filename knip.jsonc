@@ -18,7 +18,9 @@
         "src/test/contracts-parity.ts",
         // The wasm child, bundled by path (src/skills/worker-wasm/child-bundle.ts).
         "src/skills/worker-wasm/child-entry.ts",
-        "src/skills/worker-wasm/pyodide-worker.ts"
+        "src/skills/worker-wasm/pyodide-worker.ts",
+        // The probe process otel.test.ts bundles by path and preloads with otel.ts.
+        "src/test/otel-pino-probe.ts"
       ],
       "project": ["src/**/*.ts", "scripts/**/*.ts", "test/**/*.ts", "dev/**/*.ts"],
       "ignoreDependencies": [
