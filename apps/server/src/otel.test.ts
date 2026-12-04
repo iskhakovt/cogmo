@@ -164,6 +164,12 @@ describe("otel.ts preloaded with --import", () => {
     expect([...byDefault.received.keys()]).not.toContain("/v1/logs");
   });
 
+  it("registers its loader hook without a deprecation warning", () => {
+    probeLine(byDefault);
+
+    expect(byDefault.stderr).not.toContain("DEP0205");
+  });
+
   it("takes a blank OTEL_LOGS_EXPORTER list for no log export", () => {
     expect(probeLine(blankExporters)).toMatchObject({ trace_id: expect.any(String) });
 

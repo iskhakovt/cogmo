@@ -10,32 +10,33 @@
 // process lean (no extra ~10 MB RSS, no patching overhead) for users who
 // don't want telemetry.
 
-import { register } from "node:module";
-
 if (process.env.OTEL_EXPORTER_OTLP_ENDPOINT && process.env.OTEL_SDK_DISABLED !== "true") {
   // Instrumentations patch a package when it is loaded, and `require` is the
   // only loader they see without help. The app is ESM, so `import pino` goes
   // through Node's ESM loader, and pino is only patched — and log lines only
-  // gain `trace_id`/`span_id` — under OpenTelemetry's ESM loader hook. This
-  // registers it before anything the app imports is resolved, as the
-  // documented `--experimental-loader=@opentelemetry/instrumentation/hook.mjs`
-  // flag would, without changing the command line.
+  // gain `trace_id`/`span_id` — under import-in-the-middle's loader hook,
+  // which wraps the module for the instrumentation's `Hook()` to patch. This
+  // registers it in-thread with `module.registerHooks()`, before anything the
+  // app imports is resolved. The instrumentations import the same
+  // import-in-the-middle, deduplicated in the lockfile; with another copy
+  // their `Hook()` would never see the wrapped module.
   //
   // `include` limits the hook to the packages whose ESM imports an
-  // instrumentation below has to patch. Loading this app's whole graph took
-  // about 1.5 s and 50 MB of resident memory more with the list, the cost of
-  // the hook's loader thread, and 3 s and 120 MB more with every module
-  // wrapped. http and https stay out: the providers, Hindsight and Telegram
-  // are reached through fetch, which undici instrumentation sees without a
-  // hook, or through CommonJS `require`. A new instrumentation that patches a
-  // package imported from ESM adds the package here.
-  //
-  // Node 26 prints a one-time DEP0205 warning for `module.register()`.
-  // OpenTelemetry ships no hook for the in-thread `module.registerHooks()`
-  // it recommends.
-  register("@opentelemetry/instrumentation/hook.mjs", import.meta.url, {
-    data: { include: ["pino"] },
-  });
+  // instrumentation below has to patch; the in-thread hook reads only this
+  // list, not the instrumentations' own. Loading this app's whole graph took
+  // about 140 ms and 4 MB of resident memory more with it. http and https
+  // stay out: the providers, Hindsight and Telegram are reached through
+  // fetch, which undici instrumentation sees without a hook, or through
+  // CommonJS `require`. A new instrumentation that patches a package
+  // imported from ESM adds the package here.
+  const { register, supportsSyncHooks } = await import("import-in-the-middle/register-hooks.mjs");
+  if (supportsSyncHooks()) {
+    register({ include: ["pino"] });
+  } else {
+    console.warn(
+      `OTel: Node ${process.versions.node} can't run synchronous module hooks; log lines carry no trace ids`,
+    );
+  }
 
   // Opt into the GenAI semantic conventions before the SDK reads env.
   // The conventions are still Development stability — explicit opt-in
