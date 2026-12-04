@@ -458,7 +458,7 @@ Standard OTel env vars apply — Cogmo doesn't wrap them.
 | `OTEL_EXPORTER_OTLP_HEADERS` | as needed | For backends that require auth (Grafana Cloud, etc.). |
 | `OTEL_SDK_DISABLED` | optional | Set to `true` to force-off even when `OTEL_EXPORTER_OTLP_ENDPOINT` is set. Useful for one-off debugging. |
 | `OTEL_LOGS_EXPORTER` | optional | `otlp` also sends log lines to the OTLP endpoint, beside traces and metrics. Unset, it is `none`: lines keep `trace_id` / `span_id` and are not exported. |
-| `OTEL_NODE_RESOURCE_DETECTORS` | optional | Unset, `env,host,os,serviceinstance`: the SDK's detectors without `process`, whose `process.command_args` would export a command line's arguments, such as the API key `cogmo provider add` takes. |
+| `OTEL_NODE_RESOURCE_DETECTORS` | optional | Unset or blank, `serviceinstance,host,os,env`: the SDK's detectors in its order, without `process`, whose `process.command_args` would export a command line's arguments, such as the API key `cogmo provider add` takes. |
 
 ### Local: Grafana LGTM all-in-one
 

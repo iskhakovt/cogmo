@@ -62,9 +62,11 @@ if (process.env.OTEL_EXPORTER_OTLP_ENDPOINT && process.env.OTEL_SDK_DISABLED !==
 
   // The SDK's process detector puts the whole command line on every export's
   // resource, and `cogmo provider add` takes an API key as an argument. The
-  // default leaves that detector out; the others are the SDK's own.
-  if (!process.env.OTEL_NODE_RESOURCE_DETECTORS) {
-    process.env.OTEL_NODE_RESOURCE_DETECTORS = "env,host,os,serviceinstance";
+  // default leaves that detector out and keeps the SDK's order for the rest,
+  // in which `env` comes last, so `OTEL_RESOURCE_ATTRIBUTES` wins. The SDK
+  // reads a blank value as unset.
+  if (!process.env.OTEL_NODE_RESOURCE_DETECTORS?.trim()) {
+    process.env.OTEL_NODE_RESOURCE_DETECTORS = "serviceinstance,host,os,env";
   }
 
   const [

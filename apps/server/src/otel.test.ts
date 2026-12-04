@@ -16,8 +16,9 @@ import { expectDefined } from "./test/assertions.js";
  * process shows whether the ESM `import pino` is patched: an in-process
  * test has its modules loaded by Vitest before any hook could register.
  * Each run's OTLP endpoint is a local server that keeps every export it
- * receives. The probe runs as configured by default, with a blank list of
- * logs exporters, and with OTLP log export opted into.
+ * receives. The probe runs as configured by default, with blank lists of
+ * logs exporters and resource detectors, and with OTLP log export opted into
+ * and a `host.name` set.
  */
 
 /** The probe's synthetic Bot API token secret; never a real token. */
@@ -25,6 +26,9 @@ const FAKE_SECRET = "AAFake-TokenForTests_0123456789abcdef";
 
 /** A synthetic credential on the probe's command line, as `cogmo provider add` takes one. */
 const ARGV_SECRET = "sk-fake-argv-0123456789abcdef";
+
+/** An operator's `host.name`, which the resource keeps over the detected one. */
+const HOST_NAME = "probe-host-0a1b";
 
 /** A full bundle; generous so a loaded runner doesn't fail it on time. */
 const BUILD_TIMEOUT_MS = 120_000;
@@ -104,8 +108,8 @@ beforeAll(async () => {
 
   [byDefault, blankExporters, logsExported] = await Promise.all([
     runProbe({}),
-    runProbe({ OTEL_LOGS_EXPORTER: " , " }),
-    runProbe({ OTEL_LOGS_EXPORTER: "otlp" }),
+    runProbe({ OTEL_LOGS_EXPORTER: " , ", OTEL_NODE_RESOURCE_DETECTORS: " " }),
+    runProbe({ OTEL_LOGS_EXPORTER: "otlp", OTEL_RESOURCE_ATTRIBUTES: `host.name=${HOST_NAME}` }),
   ]);
 }, BUILD_TIMEOUT_MS);
 
@@ -170,9 +174,17 @@ describe("otel.ts preloaded with --import", () => {
 
   it("exports no command-line argument", () => {
     probeLine(logsExported);
+    probeLine(blankExporters);
 
     expect(exported(logsExported, "/v1/traces").includes(ARGV_SECRET)).toBe(false);
     expect(exported(logsExported, "/v1/logs").includes(ARGV_SECRET)).toBe(false);
+    expect(exported(blankExporters, "/v1/traces").includes(ARGV_SECRET)).toBe(false);
+  });
+
+  it("keeps the host.name OTEL_RESOURCE_ATTRIBUTES sets", () => {
+    probeLine(logsExported);
+
+    expect(exported(logsExported, "/v1/traces").includes(HOST_NAME)).toBe(true);
   });
 
   it("registers its loader hook without a deprecation warning", () => {
