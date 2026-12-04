@@ -40,7 +40,8 @@ sudo apt-get install -y -q --no-install-recommends \
 echo "::endgroup::"
 
 echo "::group::Subordinate ids"
-# Add a range past every existing one when the user has none.
+# Add a range past every existing one when the user has none. The daemon
+# needs a range of at least 65536 ids.
 for file in /etc/subuid /etc/subgid; do
   if ! grep -q "^${user}:" "$file"; then
     start="$(awk -F: 'BEGIN { m = 100000 } { e = $2 + $3; if (e > m) m = e } END { print m }' "$file")"
@@ -49,6 +50,10 @@ for file in /etc/subuid /etc/subgid; do
     sudo usermod "$flag" "${start}-$((start + 65535))" "$user"
   fi
   grep "^${user}:" "$file"
+  if ! awk -F: -v u="$user" '$1 == u && $3 >= 65536 { ok = 1 } END { exit !ok }' "$file"; then
+    echo "::error::$file gives $user no range of 65536 ids" >&2
+    exit 1
+  fi
 done
 echo "::endgroup::"
 

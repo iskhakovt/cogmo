@@ -740,7 +740,9 @@ describe("bootstrapCliSandbox", () => {
   it("closes the row of a client that did not build, and a retry inserts its own", async () => {
     const createBackend = vi
       .fn<(opts: SandboxBackendOptions) => Promise<SandboxClient>>()
-      .mockRejectedValueOnce(new Error("SANDBOX_RUNTIME=runc requires Docker runtime 'runc'"))
+      .mockRejectedValueOnce(
+        new Error("The sandbox requires Docker runtime 'runc' to be registered"),
+      )
       .mockResolvedValue(mock<SandboxClient>());
     const cli = await bootstrapCliSandbox(core, {
       config: LOCAL_DOCKER,
