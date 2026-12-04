@@ -224,6 +224,8 @@ export const ExecBodySchema = z.strictObject({
   Detach: Bool,
 });
 
+export type ExecBody = z.output<typeof ExecBodySchema>;
+
 /** `Container` is resolved and rewritten to its full id; `Aliases` is the only endpoint setting. */
 export const NetworkConnectBodySchema = z.strictObject({
   Container: z.string().min(1),

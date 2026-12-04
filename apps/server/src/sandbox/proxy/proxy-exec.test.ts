@@ -168,10 +168,53 @@ describe("exec policy", () => {
       ConsoleSize: [24, 80],
       Detach: true,
     };
-    const r = await exec(body, "/containers/abc/exec");
+    const r = await exec(body, "/containers/c1/exec");
 
     expect(r.status, r.body).toBe(201);
-    expect(forwardedExec()).toEqual({ url: `/containers/${TASK_CONTAINER.id}/exec`, body });
+    expect(forwardedExec()).toEqual({ url: `/containers/${CLI_CHILD.id}/exec`, body });
+  });
+
+  function userDenied(user: string): string {
+    return `User ${JSON.stringify(user)} on an exec into the task's own container is not allowed by the Cogmo proxy`;
+  }
+
+  it.each(["root", "0", "0:0", "root:root", "1000", "vscode", " "])(
+    "denies User %j on an exec into the task's own container",
+    async (user) => {
+      const r = await exec({ Cmd: ["id"], User: user }, "/containers/abc/exec");
+
+      expect(r.status, r.body).toBe(403);
+      expect(message(r)).toBe(userDenied(user));
+      // Only the lookup that resolved the container reached the daemon.
+      expect(daemon.requests().map((req) => req.url)).toEqual(["/containers/abc/json"]);
+    },
+  );
+
+  it("reads the case variant user on the task's own container", async () => {
+    const r = await exec({ Cmd: ["id"], user: "root" }, "/containers/abc/exec");
+
+    expect(r.status, r.body).toBe(403);
+    expect(message(r)).toBe(userDenied("root"));
+  });
+
+  it.each([
+    ["an empty User", { User: "" }],
+    ["a null User", { User: null }],
+  ])("forwards %s on an exec into the task's own container", async (_label, user) => {
+    const r = await exec({ Cmd: ["id"], ...user }, "/containers/abc/exec");
+
+    expect(r.status, r.body).toBe(201);
+    expect(forwardedExec()).toEqual({
+      url: `/containers/${TASK_CONTAINER.id}/exec`,
+      body: { Cmd: ["id"], ...user },
+    });
+  });
+
+  it("forwards User root on an exec into a child", async () => {
+    const r = await exec({ Cmd: ["id"], User: "root" }, "/containers/parent/alias/exec");
+
+    expect(r.status, r.body).toBe(201);
+    expect(forwardedBody()).toEqual({ Cmd: ["id"], User: "root" });
   });
 
   it.each([

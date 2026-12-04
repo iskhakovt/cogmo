@@ -6,34 +6,87 @@
  */
 
 import { err, ok, Result } from "neverthrow";
+import * as R from "remeda";
 import type { CreateBody, CreateHostConfig, CreatePortBindings } from "./body-schemas.js";
 import { denied, type ProxyRejection } from "./rejection.js";
 import type { TaskAnchor, TaskScope } from "./types.js";
 
-/** Docker's default capability set (moby `oci/caps.DefaultCapabilities`). */
-const DOCKER_DEFAULT_CAPS = [
-  "AUDIT_WRITE",
+/**
+ * The child set, the default a child's capability fields are rebuilt from.
+ * It is Docker's default set without `AUDIT_WRITE`, `MKNOD`, `NET_RAW`,
+ * `SETFCAP` and `SETPCAP`. The images testcontainers starts use `CHOWN`,
+ * `SETUID` and `SETGID` to drop from root to their own user (postgres) and
+ * `SYS_CHROOT` for sshd's privilege separation (the port forwarder).
+ */
+const CHILD_CAPS = [
   "CHOWN",
   "DAC_OVERRIDE",
   "FOWNER",
   "FSETID",
   "KILL",
-  "MKNOD",
   "NET_BIND_SERVICE",
-  "NET_RAW",
-  "SETFCAP",
   "SETGID",
-  "SETPCAP",
   "SETUID",
   "SYS_CHROOT",
 ] as const;
 
 /**
- * Docker's defaults and `IPC_LOCK`. Not `SYS_NICE`: it allows `SCHED_FIFO`,
- * which the CFS quota does not throttle.
+ * A child may also add `IPC_LOCK`, which testcontainers' Vault module asks
+ * for. Not `SYS_NICE`: it allows `SCHED_FIFO`, which the CFS quota does not
+ * throttle.
  */
-const ALLOWED_CAPS: ReadonlySet<string> = new Set([...DOCKER_DEFAULT_CAPS, "IPC_LOCK"]);
+const ALLOWED_CAPS: ReadonlySet<string> = new Set([...CHILD_CAPS, "IPC_LOCK"]);
 
+/**
+ * Every capability the daemon knows, without its `CAP_` prefix: containerd's
+ * `cap.Known()`, which moby's `NormalizeLegacyCapabilities` checks names
+ * against.
+ */
+const KNOWN_CAPS: ReadonlySet<string> = new Set([
+  "CHOWN",
+  "DAC_OVERRIDE",
+  "DAC_READ_SEARCH",
+  "FOWNER",
+  "FSETID",
+  "KILL",
+  "SETGID",
+  "SETUID",
+  "SETPCAP",
+  "LINUX_IMMUTABLE",
+  "NET_BIND_SERVICE",
+  "NET_BROADCAST",
+  "NET_ADMIN",
+  "NET_RAW",
+  "IPC_LOCK",
+  "IPC_OWNER",
+  "SYS_MODULE",
+  "SYS_RAWIO",
+  "SYS_CHROOT",
+  "SYS_PTRACE",
+  "SYS_PACCT",
+  "SYS_ADMIN",
+  "SYS_BOOT",
+  "SYS_NICE",
+  "SYS_RESOURCE",
+  "SYS_TIME",
+  "SYS_TTY_CONFIG",
+  "MKNOD",
+  "LEASE",
+  "AUDIT_WRITE",
+  "AUDIT_CONTROL",
+  "SETFCAP",
+  "MAC_OVERRIDE",
+  "MAC_ADMIN",
+  "SYSLOG",
+  "WAKE_ALARM",
+  "BLOCK_SUSPEND",
+  "AUDIT_READ",
+  "PERFMON",
+  "BPF",
+  "CHECKPOINT_RESTORE",
+]);
+
+/** The forms that turn `no-new-privileges` on; any other, one that turns it off included, is denied. */
 const SECURITY_OPTS: ReadonlySet<string> = new Set([
   "no-new-privileges",
   "no-new-privileges:true",
@@ -52,6 +105,7 @@ export function checkCreateFields(body: CreateBody): Result<void, ProxyRejection
   const host = body.HostConfig ?? {};
   return Result.combine([
     checkCapAdd(host.CapAdd),
+    checkCapDrop(host.CapDrop),
     memberOf("HostConfig.SecurityOpt", host.SecurityOpt ?? [], SECURITY_OPTS),
     memberOf("HostConfig.RestartPolicy.Name", [host.RestartPolicy?.Name], RESTART_POLICIES),
     memberOf("HostConfig.IpcMode", [host.IpcMode], IPC_MODES),
@@ -117,17 +171,69 @@ export function bindPublishedPorts(
   );
 }
 
+interface ChildPrivileges {
+  SecurityOpt: string[];
+  CapDrop: string[];
+  CapAdd: string[];
+}
+
 /**
- * Names are compared upper-cased with a leading `CAP_` stripped, as the
- * daemon normalizes them. `ALL` is not in the set.
+ * The privilege fields a child is created with, in place of those it sent,
+ * which `checkCreateFields` has passed: `no-new-privileges`, and the
+ * capability list the daemon would compute with `CHILD_CAPS` as its
+ * default set, written as a drop of `ALL` and that list, each name once.
+ * As moby's `TweakCapabilities` computes it, a drop of `ALL` keeps only the
+ * adds, and otherwise the drops come off the default set before the adds go
+ * on. The child's own drops follow `ALL`, canonical, so the daemon still
+ * refuses one its environment lacks; with `ALL` among the drops they change
+ * nothing else.
  */
+export function childPrivileges(host: CreateHostConfig): ChildPrivileges {
+  const drops = (host.CapDrop ?? []).map(capName).filter(R.isNonNullish);
+  const dropped = new Set(drops);
+  const kept = dropped.has("ALL") ? [] : CHILD_CAPS.filter((cap) => !dropped.has(cap));
+  const adds = (host.CapAdd ?? []).map(capName).filter(R.isNonNullish);
+  return {
+    SecurityOpt: ["no-new-privileges"],
+    CapDrop: [...new Set(["ALL", ...drops])],
+    CapAdd: [...new Set([...kept, ...adds])],
+  };
+}
+
+/**
+ * A `CapAdd` or `CapDrop` entry as moby's `NormalizeLegacyCapabilities` reads
+ * it: upper-cased, then `ALL`, or a known capability with or without its
+ * `CAP_` prefix, returned without it. `null` for a name the daemon refuses
+ * (empty, padded, `CAP_ALL`, unknown), and for one outside ASCII, where Go's
+ * case mapping and JavaScript's differ.
+ */
+function capName(cap: string): string | null {
+  if (!/^[A-Za-z_]+$/.test(cap)) return null;
+  const upper = cap.toUpperCase();
+  if (upper === "ALL") return upper;
+  const name = upper.replace(/^CAP_/, "");
+  return KNOWN_CAPS.has(name) ? name : null;
+}
+
+/** `ALL` is not in the set. */
 function checkCapAdd(caps: ReadonlyArray<string> | null | undefined): Result<void, ProxyRejection> {
-  const refused = (caps ?? []).find(
-    (cap) => !ALLOWED_CAPS.has(cap.toUpperCase().replace(/^CAP_/, "")),
-  );
+  const refused = (caps ?? []).find((cap) => !ALLOWED_CAPS.has(capName(cap) ?? ""));
   return refused === undefined
     ? ok(undefined)
     : err(denied(`HostConfig.CapAdd ${JSON.stringify(refused)}`));
+}
+
+/**
+ * Any known capability or `ALL`. A name the daemon refuses is denied, since
+ * the rebuilt `CapDrop` would otherwise hide it from the daemon.
+ */
+function checkCapDrop(
+  caps: ReadonlyArray<string> | null | undefined,
+): Result<void, ProxyRejection> {
+  const refused = (caps ?? []).find((cap) => capName(cap) === null);
+  return refused === undefined
+    ? ok(undefined)
+    : err(denied(`HostConfig.CapDrop ${JSON.stringify(refused)}`));
 }
 
 function memberOf(
