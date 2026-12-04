@@ -60,6 +60,13 @@ if (process.env.OTEL_EXPORTER_OTLP_ENDPOINT && process.env.OTEL_SDK_DISABLED !==
   }
   const sendLogs = logsExporters.length > 0 && !logsExporters.includes("none");
 
+  // The SDK's process detector puts the whole command line on every export's
+  // resource, and `cogmo provider add` takes an API key as an argument. The
+  // default leaves that detector out; the others are the SDK's own.
+  if (!process.env.OTEL_NODE_RESOURCE_DETECTORS) {
+    process.env.OTEL_NODE_RESOURCE_DETECTORS = "env,host,os,serviceinstance";
+  }
+
   const [
     { NodeSDK },
     { OTLPTraceExporter },

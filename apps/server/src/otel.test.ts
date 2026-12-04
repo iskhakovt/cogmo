@@ -23,6 +23,9 @@ import { expectDefined } from "./test/assertions.js";
 /** The probe's synthetic Bot API token secret; never a real token. */
 const FAKE_SECRET = "AAFake-TokenForTests_0123456789abcdef";
 
+/** A synthetic credential on the probe's command line, as `cogmo provider add` takes one. */
+const ARGV_SECRET = "sk-fake-argv-0123456789abcdef";
+
 /** A full bundle; generous so a loaded runner doesn't fail it on time. */
 const BUILD_TIMEOUT_MS = 120_000;
 
@@ -55,7 +58,8 @@ async function runProbe(env: Record<string, string>): Promise<ProbeRun> {
   const { port } = collector.address() as AddressInfo;
   try {
     const { code, stdout, stderr } = await new Promise<Omit<ProbeRun, "received">>((done, fail) => {
-      const child = spawn(process.execPath, ["--import", "./otel.js", "./otel-pino-probe.js"], {
+      const args = ["--import", "./otel.js", "./otel-pino-probe.js", ARGV_SECRET];
+      const child = spawn(process.execPath, args, {
         cwd: outDir,
         env: {
           NODE_ENV: "production",
@@ -162,6 +166,13 @@ describe("otel.ts preloaded with --import", () => {
     probeLine(byDefault);
 
     expect([...byDefault.received.keys()]).not.toContain("/v1/logs");
+  });
+
+  it("exports no command-line argument", () => {
+    probeLine(logsExported);
+
+    expect(exported(logsExported, "/v1/traces").includes(ARGV_SECRET)).toBe(false);
+    expect(exported(logsExported, "/v1/logs").includes(ARGV_SECRET)).toBe(false);
   });
 
   it("registers its loader hook without a deprecation warning", () => {

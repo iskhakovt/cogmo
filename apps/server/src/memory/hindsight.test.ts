@@ -1,4 +1,5 @@
 import { SpanStatusCode, trace } from "@opentelemetry/api";
+import { HindsightError } from "@vectorize-io/hindsight-client";
 import { getEncoding } from "js-tiktoken";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { expectDefined } from "../test/assertions.js";
@@ -22,9 +23,12 @@ const fakeSdkClient = { __sdkClient: true };
 const mockClientConstructor = vi.fn();
 const mockCreateConfig = vi.fn();
 
-vi.mock("@vectorize-io/hindsight-client", () => {
+vi.mock("@vectorize-io/hindsight-client", async (importOriginal) => {
+  const { HindsightError } =
+    await importOriginal<typeof import("@vectorize-io/hindsight-client")>();
   return {
     CLIENT_VERSION: "0.9.1",
+    HindsightError,
     HindsightClient: class {
       retain = mockRetain;
       retainBatch = mockRetainBatch;
@@ -547,6 +551,28 @@ describe("HindsightMemoryProvider retain spans", () => {
 
     const span = retainSpan();
     expect(span.status.code).toBe(SpanStatusCode.ERROR);
-    expect(span.events.map((e) => e.name)).toEqual(["exception"]);
+    expect(span.attributes["error.type"]).toBe("TypeError");
+  });
+
+  it("keeps the content Hindsight quotes in a rejection out of the retain span", async () => {
+    vi.stubEnv("RETRY_DISABLED", "true");
+    onTestFinished(() => {
+      vi.unstubAllEnvs();
+    });
+    const provider = createProvider();
+    const marker = "synthetic-rejected-fact-7f3a";
+    const detail = [
+      { type: "string_too_long", loc: ["body", "items", 0, "content"], input: marker },
+    ];
+    mockRetainBatch.mockRejectedValueOnce(
+      new HindsightError(`retainBatch failed: ${JSON.stringify(detail)}`, 422, detail),
+    );
+
+    await expect(provider.retainBatch("bank-1", [{ content: marker }])).rejects.toThrow(marker);
+
+    const span = retainSpan();
+    expect(span.status.code).toBe(SpanStatusCode.ERROR);
+    expect(span.attributes["error.type"]).toBe("422");
+    expect(JSON.stringify([span.attributes, span.events, span.status])).not.toContain(marker);
   });
 });

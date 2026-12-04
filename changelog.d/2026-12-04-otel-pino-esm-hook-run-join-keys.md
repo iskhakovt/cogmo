@@ -2,4 +2,6 @@ Pino log lines logged inside a span carry `trace_id`, `span_id` and `trace_flags
 
 `handle-message` sets `gen_ai.conversation.id` and `cogmo.run_id` (the Inngest run id) on the `inngest.execution` span of each invocation, so a run's traces, and a conversation's, are found by attribute. Ids only.
 
-`retainBatch` on the Hindsight memory provider runs under an active `memory.retain` span, as `retain` does, with `memory.count` set to the items it sends. The span parents the batch's requests to Hindsight, retries included, and records a failure as its error.
+`retainBatch` on the Hindsight memory provider runs under an active `memory.retain` span, as `retain` does, with `memory.count` set to the items it sends. The span parents the batch's requests to Hindsight, retries included. A failed retain marks its span with `error.type` (Hindsight's HTTP status, or the error's class) and no exception message, which can quote the content Hindsight rejected.
+
+With telemetry on, `OTEL_NODE_RESOURCE_DETECTORS` defaults to the SDK's detectors without `process`, so no export carries the command line's arguments, such as the API key `cogmo provider add` takes.

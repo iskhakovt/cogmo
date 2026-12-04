@@ -4,6 +4,7 @@ import {
   CLIENT_VERSION,
   type Client,
   type HindsightClient,
+  HindsightError,
   type MemoryItemInput,
   sdk,
 } from "@vectorize-io/hindsight-client";
@@ -82,6 +83,12 @@ const DetailErrorSchema = z.object({ detail: z.string() });
  * echoing the request path, which contains the bank id — stays an error rather
  * than a silently empty recall.
  */
+/** A failed call's `error.type`: Hindsight's HTTP status, or the error's class. */
+function errorType(err: unknown): string {
+  if (err instanceof HindsightError && err.statusCode !== undefined) return String(err.statusCode);
+  return err instanceof Error ? err.name : typeof err;
+}
+
 function isMissingBank(statusCode: number | undefined, error: unknown, bankId: string): boolean {
   if (statusCode !== 404) return false;
   const parsed = DetailErrorSchema.safeParse(error);
@@ -193,7 +200,9 @@ export class HindsightMemoryProvider implements MemoryProvider {
 
   /**
    * Run a retain under an active `memory.retain` span, so its requests to
-   * Hindsight, retries included, are the span's children.
+   * Hindsight, retries included, are the span's children. A failure marks
+   * the span with its `error.type` alone: Hindsight's error message can quote
+   * the content it rejected.
    */
   #retainSpan(attributes: Attributes, retain: () => Promise<unknown>): Promise<void> {
     return tracer.startActiveSpan(
@@ -203,7 +212,7 @@ export class HindsightMemoryProvider implements MemoryProvider {
         try {
           await retain();
         } catch (err) {
-          span.recordException(err instanceof Error ? err : new Error(String(err)));
+          span.setAttribute("error.type", errorType(err));
           span.setStatus({ code: SpanStatusCode.ERROR });
           throw err;
         } finally {

@@ -73,9 +73,10 @@ export function setupOtelHarness(opts?: {
     ],
   });
   trace.setGlobalTracerProvider(tracerProvider);
-  if (opts?.activeContext === true) {
+  // False when another context manager is already registered, which stays.
+  const ownsContext =
+    opts?.activeContext === true &&
     context.setGlobalContextManager(new AsyncLocalStorageContextManager().enable());
-  }
 
   // DELTA temporality so collectMetrics() in each test returns only the
   // measurements made since the previous reset.
@@ -115,7 +116,7 @@ export function setupOtelHarness(opts?: {
     async shutdown() {
       trace.disable();
       metrics.disable();
-      context.disable();
+      if (ownsContext) context.disable();
       await tracerProvider.shutdown();
       await meterProvider.shutdown();
     },
