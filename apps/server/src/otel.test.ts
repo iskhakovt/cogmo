@@ -16,8 +16,8 @@ import { expectDefined } from "./test/assertions.js";
  * process shows whether the ESM `import pino` is patched: an in-process
  * test has its modules loaded by Vitest before any hook could register.
  * Each run's OTLP endpoint is a local server that keeps every export it
- * receives. The probe runs twice: as configured by default, and with OTLP
- * log export opted into.
+ * receives. The probe runs as configured by default, with a blank list of
+ * logs exporters, and with OTLP log export opted into.
  */
 
 /** The probe's synthetic Bot API token secret; never a real token. */
@@ -36,6 +36,7 @@ interface ProbeRun {
 
 let outDir: string;
 let byDefault: ProbeRun;
+let blankExporters: ProbeRun;
 let logsExported: ProbeRun;
 
 /** Run the probe once against a fresh local OTLP endpoint, with `env` added to its environment. */
@@ -97,8 +98,9 @@ beforeAll(async () => {
   await symlink(resolve("node_modules"), join(outDir, "node_modules"), "dir");
   await writeFile(join(outDir, "package.json"), JSON.stringify({ type: "module" }));
 
-  [byDefault, logsExported] = await Promise.all([
+  [byDefault, blankExporters, logsExported] = await Promise.all([
     runProbe({}),
+    runProbe({ OTEL_LOGS_EXPORTER: " , " }),
     runProbe({ OTEL_LOGS_EXPORTER: "otlp" }),
   ]);
 }, BUILD_TIMEOUT_MS);
@@ -160,6 +162,12 @@ describe("otel.ts preloaded with --import", () => {
     probeLine(byDefault);
 
     expect([...byDefault.received.keys()]).not.toContain("/v1/logs");
+  });
+
+  it("takes a blank OTEL_LOGS_EXPORTER list for no log export", () => {
+    expect(probeLine(blankExporters)).toMatchObject({ trace_id: expect.any(String) });
+
+    expect([...blankExporters.received.keys()]).not.toContain("/v1/logs");
   });
 
   it("exports the line, redacted, with OTEL_LOGS_EXPORTER=otlp", () => {

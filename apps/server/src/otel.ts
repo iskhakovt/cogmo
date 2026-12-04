@@ -48,10 +48,16 @@ if (process.env.OTEL_EXPORTER_OTLP_ENDPOINT && process.env.OTEL_SDK_DISABLED !==
   // too is opt-in, with `OTEL_LOGS_EXPORTER=otlp`. A failed provider request
   // is logged with its whole payload, its URL and its headers, redacted only
   // for the names `llm/logging-fetch.ts` knows, so the collector gets logs
-  // only when asked.
-  if (!process.env.OTEL_LOGS_EXPORTER) {
+  // only when asked. The list is read as the SDK reads it, which takes a
+  // blank one for its default, `otlp`.
+  const logsExporters = (process.env.OTEL_LOGS_EXPORTER ?? "")
+    .split(",")
+    .map((name) => name.trim())
+    .filter((name) => name !== "");
+  if (logsExporters.length === 0) {
     process.env.OTEL_LOGS_EXPORTER = "none";
   }
+  const sendLogs = logsExporters.length > 0 && !logsExporters.includes("none");
 
   const [
     { NodeSDK },
@@ -88,7 +94,9 @@ if (process.env.OTEL_EXPORTER_OTLP_ENDPOINT && process.env.OTEL_SDK_DISABLED !==
     instrumentations: [
       new HttpInstrumentation(),
       new UndiciInstrumentation(),
-      new PinoInstrumentation(),
+      // With no logs exporter, a record goes nowhere: pino isn't handed the
+      // stream that parses each line into one.
+      new PinoInstrumentation({ disableLogSending: !sendLogs }),
     ],
   });
 
