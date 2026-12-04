@@ -107,33 +107,20 @@ jobs:
           COGMO_TEST_HOST_ADDRESS: ${{ steps.rootless.outputs.host-address }}
           SANDBOX_RUNTIME: runc
           TESTCONTAINERS_RYUK_DISABLED: "true"
-        # A rootless daemon can give two containers that start at once the same
-        # host port, and RootlessKit then refuses the second bind. The
-        # integration globalSetup starts its stack concurrently, so a run that
-        # fails that way before any test ran is retried, once.
         run: |
-          set -o pipefail
-          suites=(
-            src/sandbox/supervisor.container.integration.test.ts
-            src/skills/runner.container.integration.test.ts
-            src/skills/deps.container.integration.test.ts
-            src/skills/worker-container/check-session.integration.test.ts
-            src/skills/worker-container/test-session.integration.test.ts
+          pnpm test:integration \
+            src/sandbox/supervisor.container.integration.test.ts \
+            src/skills/runner.container.integration.test.ts \
+            src/skills/deps.container.integration.test.ts \
+            src/skills/worker-container/check-session.integration.test.ts \
+            src/skills/worker-container/test-session.integration.test.ts \
             src/agent/coding/claude-cli.integration.test.ts
-          )
-          log="$RUNNER_TEMP/container-suites.log"
-          junit=apps/server/test-results/junit.xml
-          for attempt in 1 2; do
-            pnpm test:integration "${suites[@]}" 2>&1 | tee "$log" && exit 0
-            status=$?
-            if [[ $attempt == 1 ]] &&
-              grep -q 'PortManager.AddPort().*address already in use' "$log" &&
-              ! grep -qs '<testcase' "$junit"; then
-              echo "::warning::RootlessKit refused a host port before any test ran; retrying"
-              continue
-            fi
-            exit "$status"
-          done
+
+      # The rootless daemon publishes its first port on 32768. When the suites
+      # fail, show what else holds it (todo.md).
+      - name: Show what holds port 32768
+        if: failure()
+        run: sudo ss -tanpu 'sport = :32768'
 
       # Every suite here skips when its environment is missing: a skip means
       # the job tested less than it exists to.

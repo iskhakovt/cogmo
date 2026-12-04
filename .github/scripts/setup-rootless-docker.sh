@@ -50,10 +50,8 @@ for file in /etc/subuid /etc/subgid; do
     sudo usermod "$flag" "${start}-$((start + 65535))" "$user"
   fi
   grep "^${user}:" "$file"
-  if ! awk -F: -v u="$user" '$1 == u && $3 >= 65536 { ok = 1 } END { exit !ok }' "$file"; then
-    echo "::error::$file gives $user no range of 65536 ids" >&2
-    exit 1
-  fi
+  awk -F: -v u="$user" '$1 == u && $3 + 0 >= 65536 { ok = 1 } END { exit !ok }' "$file" ||
+    fail "$file gives $user no range of 65536 ids"
 done
 echo "::endgroup::"
 
