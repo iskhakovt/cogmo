@@ -47,12 +47,8 @@ const RESOURCE_LIMITS: ResourceLimits = {
   pids: 64,
 };
 
-// The container execs as the image's default user (root here) while the
-// bind-mounted tree is owned by the host test uid, which trips git's
-// CVE-2022-24765 ownership check before anything else runs. Production
-// alignment of uids is the deployment's job (sysbox id-maps bind mounts);
-// this test pins the gitdir-resolution contract, not ownership, so it
-// declares /workspace safe via config env.
+// This test pins the gitdir-resolution contract, not git's CVE-2022-24765
+// ownership check, so it declares /workspace safe via config env.
 const GIT_ENV = {
   GIT_CONFIG_COUNT: "1",
   GIT_CONFIG_KEY_0: "safe.directory",
@@ -126,9 +122,11 @@ afterAll(async () => {
 
 async function gitInContainer(
   session: SandboxSession,
+  user: string,
   args: readonly string[],
 ): Promise<{ exitCode: number; stdout: string; stderr: string }> {
   const result = await session.exec(["git", ...args], {
+    user,
     workingDir: "/workspace",
     env: GIT_ENV,
     timeoutMs: 60_000,
@@ -161,14 +159,22 @@ describe("allocateWorktree output inside a task container (real Docker, runc)", 
     });
 
     try {
+      // The session's root has no capabilities, so the tree's mode applies to
+      // it, and the git and write execs run as the tree's owner: the host test
+      // uid as the container sees it, itself under a rootful daemon and 0
+      // under a rootless one.
+      const owner = await session.exec(["stat", "-c", "%u:%g", "/workspace"]);
+      expect(owner.exitCode).toBe(0);
+      const user = owner.stdout.trim();
+
       // The exact first command runCommitAndPush issues — the one that
       // failed with "fatal: not a git repository: <parent gitdir>" when
       // the tree was a linked worktree.
-      const status = await gitInContainer(session, ["status", "--porcelain"]);
+      const status = await gitInContainer(session, user, ["status", "--porcelain"]);
       expect(status.stderr).toBe("");
       expect(status.exitCode).toBe(0);
 
-      const branchOut = await gitInContainer(session, ["rev-parse", "--abbrev-ref", "HEAD"]);
+      const branchOut = await gitInContainer(session, user, ["rev-parse", "--abbrev-ref", "HEAD"]);
       expect(branchOut.exitCode).toBe(0);
       expect(branchOut.stdout.trim()).toBe(branch);
 
@@ -177,12 +183,12 @@ describe("allocateWorktree output inside a task container (real Docker, runc)", 
       // key material, out of scope for the gitdir contract).
       const write = await session.exec(
         ["/bin/sh", "-c", "echo 'edited in container' > change.txt"],
-        { workingDir: "/workspace", timeoutMs: 60_000, idleTimeoutMs: 30_000 },
+        { user, workingDir: "/workspace", timeoutMs: 60_000, idleTimeoutMs: 30_000 },
       );
       expect(write.exitCode).toBe(0);
-      const add = await gitInContainer(session, ["add", "-A"]);
+      const add = await gitInContainer(session, user, ["add", "-A"]);
       expect(add.exitCode).toBe(0);
-      const commit = await gitInContainer(session, [
+      const commit = await gitInContainer(session, user, [
         "-c",
         "user.email=bot@test",
         "-c",
@@ -207,19 +213,6 @@ describe("allocateWorktree output inside a task container (real Docker, runc)", 
       ]);
       expect(hostSubject.trim()).toBe("in-container commit");
     } finally {
-      // The image's root user owns whatever it wrote into the bind mount
-      // (objects, change.txt); hand it back to the mount root's owner so
-      // afterAll's rmSync can clean the temp dir. That owner is the host
-      // test uid as the container sees it: itself under rootful Docker, 0
-      // under rootless, where chowning to the host uid would map the files
-      // onto a subordinate uid the host user cannot delete.
-      await session
-        .exec(["/bin/sh", "-c", 'chown -R "$(stat -c %u:%g /workspace)" .'], {
-          workingDir: "/workspace",
-          timeoutMs: 60_000,
-          idleTimeoutMs: 30_000,
-        })
-        .catch(() => {});
       // Swallow teardown errors so a failure here can't replace an
       // assertion error from the try block (afterAll force-removes any
       // container this leaks).

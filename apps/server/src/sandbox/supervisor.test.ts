@@ -13,7 +13,7 @@ import { requestOverSocket } from "../test/fake-docker-daemon.js";
 import { createTestDatabase, truncateAll } from "../test/pglite.js";
 import type { DockerContainer, DockerFacade, DockerImage, ExecInspect } from "./docker-facade.js";
 import type { ExecOutcome } from "./exec-state.js";
-import { LocalDockerSandboxClient } from "./index.js";
+import { LocalDockerSandboxClient, type SessionSpec } from "./index.js";
 import { LABEL_INSTANCE, LABEL_MANAGED } from "./labels.js";
 import {
   type ChildContainers,
@@ -81,6 +81,9 @@ interface DockerCreateCallArgs {
     Memory?: number;
     PidsLimit?: number;
     NetworkMode?: string;
+    SecurityOpt?: string[];
+    CapAdd?: string[];
+    CapDrop?: string[];
     // StorageOpt is Docker's per-container disk quota knob (only honored by
     // some storage drivers). Tracked here so the "disk_bytes silently ignored
     // on local-docker" test can assert the supervisor never sets it.
@@ -270,6 +273,64 @@ describe("LocalDockerSandboxClient — proxy wiring", () => {
     // slice on demand and aborts here if systemd refuses (e.g. on a
     // non-systemd host).
     expect(create0.HostConfig?.CgroupParent).toBe(expectedSlice);
+  });
+
+  it.each([
+    {
+      kind: "coding task",
+      spec: {
+        worktree: { type: "host-path", hostPath: "/tmp/wt" },
+        homeVolume: { volumeName: "vol-task" },
+        network: "bridge",
+        dockerSocket: true,
+      },
+    },
+    {
+      kind: "skills worker",
+      spec: {
+        depsCacheVolume: { volumeName: "cogmo-skills-deps-cache" },
+        network: "bridge",
+        dockerSocket: false,
+      },
+    },
+    { kind: "one-shot", spec: { network: "none", dockerSocket: false } },
+    {
+      kind: "salvage",
+      spec: {
+        worktree: { type: "host-path", hostPath: "/tmp/wt" },
+        network: "bridge",
+        dockerSocket: false,
+      },
+    },
+  ] satisfies ReadonlyArray<{
+    kind: string;
+    spec: Omit<SessionSpec, "taskId" | "image" | "resourceLimits" | "expiresAt">;
+  }>)("creates a $kind session with no-new-privileges and CapDrop ALL", async ({ spec }) => {
+    const inst = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 1 }));
+    const { docker, calls } = fakeDocker({ dockerId: "docker-hardened" });
+    const { proxy } = fakeProxy();
+    const sandbox = await LocalDockerSandboxClient.create({
+      volumeNameLock: new InMemoryVolumeNameLock(),
+      docker,
+      store,
+      runInTx: tx,
+      runtime: "runc",
+      instanceId: inst.id,
+      proxy,
+    });
+
+    await sandbox.create({
+      ...spec,
+      taskId: "019d0000-0000-7000-8000-0000000000d9",
+      image: "alpine",
+      resourceLimits: RESOURCE_LIMITS,
+      expiresAt: new Date(Date.now() + 60_000),
+    });
+
+    const hostConfig = expectDefined(calls.create[0], "first create call").HostConfig;
+    expect(hostConfig?.SecurityOpt).toEqual(["no-new-privileges"]);
+    expect(hostConfig?.CapDrop).toEqual(["ALL"]);
+    expect(hostConfig?.CapAdd).toBeUndefined();
   });
 
   it("ignores ResourceLimits.disk_bytes — runc HostConfig has no native disk quota", async () => {

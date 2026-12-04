@@ -430,8 +430,26 @@ describe("create policy: labels and env", () => {
   });
 });
 
-/** Every Linux capability outside Docker's defaults, `IPC_LOCK` and `SYS_NICE`. */
+/** The child set, the default a child's `CapAdd` is computed from. */
+const CHILD_CAPS = [
+  "CHOWN",
+  "DAC_OVERRIDE",
+  "FOWNER",
+  "FSETID",
+  "KILL",
+  "NET_BIND_SERVICE",
+  "SETGID",
+  "SETUID",
+  "SYS_CHROOT",
+];
+
+/** Every Linux capability outside `CHILD_CAPS`, `IPC_LOCK` and `SYS_NICE`. */
 const DENIED_CAPS = [
+  "AUDIT_WRITE",
+  "MKNOD",
+  "NET_RAW",
+  "SETFCAP",
+  "SETPCAP",
   "DAC_READ_SEARCH",
   "LINUX_IMMUTABLE",
   "NET_BROADCAST",
@@ -459,30 +477,14 @@ const DENIED_CAPS = [
   "CHECKPOINT_RESTORE",
   "ALL",
   "all",
+  "CAP_ALL",
+  "",
   "cap_sys_admin",
   "CAP_SYS_ADMIN",
   "Cap_Net_Admin",
 ];
 
-const ALLOWED_CAPS = [
-  "AUDIT_WRITE",
-  "CHOWN",
-  "DAC_OVERRIDE",
-  "FOWNER",
-  "FSETID",
-  "KILL",
-  "MKNOD",
-  "NET_BIND_SERVICE",
-  "NET_RAW",
-  "SETFCAP",
-  "SETGID",
-  "SETPCAP",
-  "SETUID",
-  "SYS_CHROOT",
-  "IPC_LOCK",
-  "cap_ipc_lock",
-  "SYS_NICE",
-];
+const ALLOWED_CAPS = [...CHILD_CAPS, "cap_chown", "IPC_LOCK", "cap_ipc_lock", "SYS_NICE"];
 
 describe("create policy: capabilities", () => {
   it.each(DENIED_CAPS)("denies CapAdd %s", async (cap) => {
@@ -496,7 +498,7 @@ describe("create policy: capabilities", () => {
     const r = await create({ Image: "alpine", HostConfig: { CapAdd: [cap] } }, "");
 
     expect(r.status, r.body).toBe(201);
-    expect(forwarded().HostConfig.CapAdd).toEqual([cap]);
+    expect(forwarded().HostConfig.CapAdd).toContain(cap.toUpperCase().replace(/^CAP_/, ""));
   });
 
   it("denies SYS_NICE under runc", async () => {
@@ -515,7 +517,7 @@ describe("create policy: capabilities", () => {
     expect(message(r)).toContain("SYS_NICE");
   });
 
-  it("allows Docker's defaults and IPC_LOCK under runc", async () => {
+  it("allows the child set and IPC_LOCK under runc", async () => {
     const runc = await proxy.registerTask({
       ...SCOPE,
       taskId: "019d0000-0000-7000-8000-0000000000c7",
@@ -528,7 +530,7 @@ describe("create policy: capabilities", () => {
     });
 
     expect(r.status, r.body).toBe(201);
-    expect(forwarded().HostConfig.CapAdd).toEqual(["CHOWN", "cap_ipc_lock"]);
+    expect(forwarded().HostConfig.CapAdd).toEqual([...CHILD_CAPS, "IPC_LOCK"]);
   });
 
   it("forwards the scope's runtime, runc included", async () => {
@@ -563,12 +565,91 @@ describe("create policy: capabilities", () => {
     expect(forwarded().Labels["cogmo.depth"]).toBe("2");
   });
 
-  it("allows CapDrop of anything", async () => {
-    const r = await create({ Image: "alpine", HostConfig: { CapDrop: ["ALL"] } }, "");
+  // The child's own drops follow `ALL`, canonical, so the daemon still
+  // validates them; with `ALL` among the drops its capability list is exactly the adds.
+  it.each([
+    ["no CapAdd or CapDrop", {}, ["ALL"], CHILD_CAPS],
+    ["null lists", { CapAdd: null, CapDrop: null }, ["ALL"], CHILD_CAPS],
+    [
+      "drops, in any case and with CAP_",
+      { CapDrop: ["NET_BIND_SERVICE", "cap_kill", "SYS_ADMIN"] },
+      ["ALL", "NET_BIND_SERVICE", "KILL", "SYS_ADMIN"],
+      ["CHOWN", "DAC_OVERRIDE", "FOWNER", "FSETID", "SETGID", "SETUID", "SYS_CHROOT"],
+    ],
+    [
+      "CapDrop ALL with adds",
+      { CapDrop: ["ALL"], CapAdd: ["NET_BIND_SERVICE"] },
+      ["ALL"],
+      ["NET_BIND_SERVICE"],
+    ],
+    ["CapDrop all alone", { CapDrop: ["all"] }, ["ALL"], []],
+    ["ALL after a drop, twice", { CapDrop: ["kill", "ALL", "KILL", "all"] }, ["ALL", "KILL"], []],
+    [
+      "a drop added back",
+      { CapDrop: ["CHOWN"], CapAdd: ["CHOWN"] },
+      ["ALL", "CHOWN"],
+      CHILD_CAPS.slice(1).concat("CHOWN"),
+    ],
+    ["IPC_LOCK added", { CapAdd: ["IPC_LOCK", "CHOWN"] }, ["ALL"], [...CHILD_CAPS, "IPC_LOCK"]],
+  ])(
+    "rebuilds %s as CapDrop ALL, the drops, and the effective CapAdd",
+    async (_label, caps, drops, effective) => {
+      const r = await create({ Image: "alpine", HostConfig: caps }, "");
+
+      expect(r.status, r.body).toBe(201);
+      expect(forwarded().HostConfig).toMatchObject({ CapDrop: drops, CapAdd: effective });
+    },
+  );
+
+  // The daemon answers the first four 400 (`unknown capability`). It reads
+  // `ſetuid` as `SETUID`, since Go upper-cases `ſ` to `S`, but Cogmo's rule is
+  // ASCII-only, as JavaScript's case mapping differs from Go's outside it.
+  it.each(["", " CHOWN", "CAP_ALL", "BOGUS", "\u017Fetuid"])("denies CapDrop %j", async (cap) => {
+    const r = await create({ Image: "alpine", HostConfig: { CapDrop: ["KILL", cap] } }, "");
+
+    await expectRejected(r, 403);
+    expect(message(r)).toContain(`HostConfig.CapDrop ${JSON.stringify(cap)}`);
+  });
+
+  it.each([
+    ["all", ["ALL"], []],
+    ["chown", ["ALL", "CHOWN"], CHILD_CAPS.slice(1)],
+    ["CAP_CHOWN", ["ALL", "CHOWN"], CHILD_CAPS.slice(1)],
+  ])("accepts CapDrop %j", async (cap, drops, effective) => {
+    const r = await create({ Image: "alpine", HostConfig: { CapDrop: [cap] } }, "");
 
     expect(r.status, r.body).toBe(201);
-    expect(forwarded().HostConfig.CapDrop).toEqual(["ALL"]);
+    expect(forwarded().HostConfig).toMatchObject({ CapDrop: drops, CapAdd: effective });
   });
+});
+
+describe("create policy: no-new-privileges", () => {
+  it.each([
+    ["absent", {}],
+    ["null", { SecurityOpt: null }],
+    ["empty", { SecurityOpt: [] }],
+    ["bare", { SecurityOpt: ["no-new-privileges"] }],
+    ["with :true", { SecurityOpt: ["no-new-privileges:true"] }],
+    ["with =true, twice", { SecurityOpt: ["no-new-privileges=true", "no-new-privileges"] }],
+  ])("forwards SecurityOpt %s as no-new-privileges", async (_label, host) => {
+    const r = await create({ Image: "alpine", HostConfig: host }, "");
+
+    expect(r.status, r.body).toBe(201);
+    expect(forwarded().HostConfig.SecurityOpt).toEqual(["no-new-privileges"]);
+  });
+
+  it.each(["no-new-privileges=false", "no-new-privileges=0", "no-new-privileges:FALSE"])(
+    "denies SecurityOpt %s",
+    async (opt) => {
+      const r = await create(
+        { Image: "alpine", HostConfig: { SecurityOpt: ["no-new-privileges", opt] } },
+        "",
+      );
+
+      await expectRejected(r, 403);
+      expect(message(r)).toContain(opt);
+    },
+  );
 });
 
 describe("create policy: resources", () => {
@@ -917,7 +998,6 @@ describe("create policy: host options with value rules", () => {
         { Name: "nproc", Soft: 64, Hard: 64 },
       ],
     ],
-    ["SecurityOpt", ["no-new-privileges", "no-new-privileges:true", "no-new-privileges=true"]],
     ["RestartPolicy", { Name: "on-failure", MaximumRetryCount: 3 }],
     ["RestartPolicy", { Name: "no", MaximumRetryCount: 0 }],
     ["RestartPolicy", { Name: "", MaximumRetryCount: 0 }],
@@ -1275,6 +1355,9 @@ describe("create policy: the query", () => {
       HostConfig: {
         AutoRemove: false,
         PortBindings: { "5432/tcp": [{ HostIp: GATEWAY, HostPort: "0" }] },
+        SecurityOpt: ["no-new-privileges"],
+        CapDrop: ["ALL"],
+        CapAdd: CHILD_CAPS,
         Runtime: "sysbox-runc",
         CgroupParent: "cogmo-task-abc.slice",
         Memory: GIB,
@@ -1331,8 +1414,8 @@ describe("create policy: the Docker CLI", () => {
         RestartPolicy: { Name: "no", MaximumRetryCount: 0 },
         AutoRemove: false,
         ConsoleSize: [0, 0],
-        CapAdd: null,
-        CapDrop: null,
+        CapAdd: CHILD_CAPS,
+        CapDrop: ["ALL"],
         CgroupnsMode: "",
         Dns: null,
         DnsOptions: [],
@@ -1342,7 +1425,7 @@ describe("create policy: the Docker CLI", () => {
         IpcMode: "",
         OomScoreAdj: 0,
         ReadonlyRootfs: false,
-        SecurityOpt: null,
+        SecurityOpt: ["no-new-privileges"],
         ShmSize: 0,
         CpuShares: 0,
         CpusetCpus: "",
