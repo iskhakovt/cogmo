@@ -5,7 +5,7 @@ import { expectDefined } from "../test/assertions.js";
 import {
   SKILLS_TEST_IMAGE,
   type SkillsImageSandbox,
-  skillsImageRuntime,
+  skillsImageSuitesRun,
   startSkillsImageSandbox,
 } from "../test/skills-image-sandbox.js";
 import {
@@ -17,12 +17,12 @@ import {
 
 /**
  * The populate script in sessions of the skills image this commit builds,
- * under `SANDBOX_RUNTIME` (`skillsImageRuntime`): the messages the image's uv
+ * when `SANDBOX_RUNTIME` is set (`skillsImageSuitesRun`): the messages the image's uv
  * writes, which `isLockfileContentRefusal` reads. Its packages come from a
  * `file://` index the test writes in the session, so no case reaches PyPI.
  */
 
-const RUNTIME = skillsImageRuntime();
+const RUNS = skillsImageSuitesRun();
 
 const IDNA_LOCKFILE = `idna==3.10 \\
     --hash=sha256:12f65c9b470abda6dc35cf8e63cc574b1c52b11df2c86030af0ac09b01b13ea9 \\
@@ -67,15 +67,15 @@ for name, path in artefacts.items():
 let skillsImage: SkillsImageSandbox;
 
 beforeAll(async () => {
-  if (RUNTIME === undefined) return;
-  skillsImage = await startSkillsImageSandbox(RUNTIME);
+  if (!RUNS) return;
+  skillsImage = await startSkillsImageSandbox();
 }, 120_000);
 
 afterAll(async () => {
   await skillsImage?.stop();
 });
 
-describe.skipIf(RUNTIME === undefined)("the skills image's uv", () => {
+describe.skipIf(!RUNS)("the skills image's uv", () => {
   /** A session whose uv resolves from `index`, which the test writes packages to. */
   async function withIndexSession<T>(
     index: string,

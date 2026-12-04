@@ -1,6 +1,6 @@
 """Unit tests for the per-task runner.
 
-The runner is exercised end-to-end by the TS-side sysbox-e2e suite.
+The runner is exercised end-to-end by the TS-side Container E2E suites.
 These tests pin the JSON-RPC bridge and result-shape contracts in
 isolation — fake stdin/stdout streams, no fork, no docker.
 """
@@ -408,7 +408,7 @@ class TestRusage:
 
 class TestCtxBridge:
     """Direct unit tests on `_Bridge` — the call/deliver/fail correlation
-    logic is exercised end-to-end via the supervisor in sysbox-e2e, but
+    logic is exercised end-to-end via the supervisor in Container E2E, but
     these isolate the request-id matching contract.
     """
 

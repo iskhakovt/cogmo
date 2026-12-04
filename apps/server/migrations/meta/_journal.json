@@ -673,6 +673,13 @@
       "when": 1796260006346,
       "tag": "0095_sandbox_object_reaped_reason",
       "breakpoints": true
+    },
+    {
+      "idx": 96,
+      "version": "7",
+      "when": 1796308370694,
+      "tag": "0096_drop_coding_tasks_allow_privileged_runc",
+      "breakpoints": true
     }
   ]
 }

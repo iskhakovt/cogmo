@@ -1,5 +1,33 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { ConnectorLeaseSecondsSchema, ModelCatalogUrlSchema, ServiceUrlSchema } from "./env.js";
+
+describe("SANDBOX_RUNTIME", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.restoreAllMocks();
+  });
+
+  /** `env.ts` evaluated afresh under `value`, and what `createEnv` reports to `console.error`. */
+  function loadEnv(value: string) {
+    vi.stubEnv("SANDBOX_RUNTIME", value);
+    vi.resetModules();
+    const reported = vi.spyOn(console, "error").mockImplementation(() => {});
+    return { loaded: import("./env.js"), reported };
+  }
+
+  it("accepts runc", async () => {
+    const { env } = await loadEnv("runc").loaded;
+
+    expect(env.SANDBOX_RUNTIME).toBe("runc");
+  });
+
+  it("refuses sysbox", async () => {
+    const { loaded, reported } = loadEnv("sysbox");
+
+    await expect(loaded).rejects.toThrow();
+    expect(JSON.stringify(reported.mock.calls)).toContain("SANDBOX_RUNTIME");
+  });
+});
 
 describe("ServiceUrlSchema", () => {
   it.each([

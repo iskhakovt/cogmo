@@ -252,13 +252,13 @@ export const env = createEnv({
      */
     SANDBOX_BACKEND: z.enum(["local-docker", "daytona"]).default("local-docker"),
     /**
-     * OCI runtime for sandbox containers. Optional — when unset, the sandbox
+     * OCI runtime for sandbox containers: `runc`, on a rootless Docker daemon
+     * (design/sandbox.md → Runtime). Optional — when unset, the sandbox
      * module does not initialize (coding-delegation features fail with a
-     * clear error on first use). No silent fallback to `runc` — explicit
-     * configuration only. Prod = `sysbox`; dev/CI integration = `runc`.
-     * Only consulted when `SANDBOX_BACKEND=local-docker`.
+     * clear error on first use). Only consulted when
+     * `SANDBOX_BACKEND=local-docker`.
      */
-    SANDBOX_RUNTIME: z.enum(["sysbox", "runc"]).optional(),
+    SANDBOX_RUNTIME: z.enum(["runc"]).optional(),
     /**
      * Daytona Cloud / self-hosted API base URL. Default = Daytona Cloud
      * (`https://app.daytona.io/api`). Only consulted when
@@ -276,7 +276,7 @@ export const env = createEnv({
      * Override with the env var at deploy time to roll back to a specific build.
      */
     COGMO_DEVBASE_IMAGE: z.string().min(1).default(defaultDevbaseImage()),
-    /** Base image for container (sysbox) skill workers. Same model as devbase. */
+    /** Base image for container-tier skill workers. Same model as devbase. */
     COGMO_SKILLS_IMAGE: z.string().min(1).default(defaultSkillsImage()),
     /**
      * Always-warm container worker count. Default `0` — workers exist iff

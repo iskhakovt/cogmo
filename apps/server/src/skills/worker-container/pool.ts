@@ -16,15 +16,15 @@ import {
   transition,
 } from "./pool-state.js";
 import {
+  ContainerSkillWorker,
   type InvokeParams,
   type InvokeResult,
-  SysboxSkillWorker,
   type WorkerStatus,
 } from "./worker.js";
 
-const log = logger.child({ component: "skills.worker.sysbox.pool" });
+const log = logger.child({ component: "skills.worker.container.pool" });
 
-export interface SysboxWorkerPoolOptions {
+export interface ContainerWorkerPoolOptions {
   sandbox: SandboxClient;
   image: string;
   /** Optional per-skill overrides applied to every worker in the pool. */
@@ -76,7 +76,7 @@ export interface SysboxWorkerPoolOptions {
 
   /**
    * Test seam — replace the worker factory. Production wiring uses the
-   * default which calls `SysboxSkillWorker.create`.
+   * default which calls `ContainerSkillWorker.create`.
    */
   createWorker?: (opts: {
     workerId: string;
@@ -98,7 +98,7 @@ export interface SysboxWorkerPoolOptions {
 }
 
 /**
- * Minimal worker contract the pool depends on. `SysboxSkillWorker` is the
+ * Minimal worker contract the pool depends on. `ContainerSkillWorker` is the
  * production implementation; tests provide a fake by setting `createWorker`
  * in the pool options.
  */
@@ -147,12 +147,12 @@ export const DEFAULT_POOL_OPTIONS = {
   idleShutdownMs: 30 * 60 * 1000,
   idleSweepIntervalMs: 60 * 1000,
 } satisfies Pick<
-  SysboxWorkerPoolOptions,
+  ContainerWorkerPoolOptions,
   "min" | "max" | "recycleAfterTasks" | "recycleAfterMs" | "idleShutdownMs" | "idleSweepIntervalMs"
 >;
 
 /**
- * Pool of warm sysbox containers shared across skill invocations. See
+ * Pool of warm containers shared across skill invocations. See
  * `design/skills.md` `## Warm pool`.
  *
  * The shell around the pool machine (`pool-state.ts`): it feeds the machine
@@ -167,7 +167,7 @@ export const DEFAULT_POOL_OPTIONS = {
  * spawn and teardown, those already under way included, has finished.
  * Idempotent.
  */
-export class SysboxWorkerPool {
+export class ContainerWorkerPool {
   #sandbox: SandboxClient;
   #image: string;
   #resourceLimits: Partial<ResourceLimits> | undefined;
@@ -181,13 +181,13 @@ export class SysboxWorkerPool {
   /** Aborted by `dispose()`. Every worker is created with its signal. */
   #lifetime = new AbortController();
   #disposal: Promise<void> | undefined;
-  #createWorker: NonNullable<SysboxWorkerPoolOptions["createWorker"]>;
+  #createWorker: NonNullable<ContainerWorkerPoolOptions["createWorker"]>;
   #setInterval: (cb: () => void, ms: number) => unknown;
   #clearInterval: (handle: unknown) => void;
   #now: () => number;
   #sweepHandle: unknown = null;
 
-  private constructor(opts: SysboxWorkerPoolOptions) {
+  private constructor(opts: ContainerWorkerPoolOptions) {
     this.#sandbox = opts.sandbox;
     this.#image = opts.image;
     this.#resourceLimits = opts.resourceLimits;
@@ -200,7 +200,7 @@ export class SysboxWorkerPool {
       recycleAfterMs: opts.recycleAfterMs,
       idleShutdownMs: opts.idleShutdownMs,
     });
-    this.#createWorker = opts.createWorker ?? SysboxSkillWorker.create;
+    this.#createWorker = opts.createWorker ?? ContainerSkillWorker.create;
     this.#setInterval =
       opts.setInterval ??
       ((cb: () => void, ms: number): unknown => {
@@ -222,8 +222,8 @@ export class SysboxWorkerPool {
     }
   }
 
-  static async create(opts: SysboxWorkerPoolOptions): Promise<SysboxWorkerPool> {
-    const pool = new SysboxWorkerPool(opts);
+  static async create(opts: ContainerWorkerPoolOptions): Promise<ContainerWorkerPool> {
+    const pool = new ContainerWorkerPool(opts);
     // Spawn the always-warm `min` workers eagerly so first-invoke latency is
     // steady-state, not cold. A failed spawn fails boot — a misconfigured
     // pool (bad image, sandbox unreachable) should not lurk until the first
@@ -249,7 +249,7 @@ export class SysboxWorkerPool {
    */
   async invoke(params: InvokeParams): Promise<InvokeResult> {
     if (this.#state.phase === "disposed") {
-      throw new Error("SysboxWorkerPool: invoke after dispose");
+      throw new Error("ContainerWorkerPool: invoke after dispose");
     }
     const acquired = await this.#acquire();
     if (acquired.isErr()) {
@@ -297,7 +297,7 @@ export class SysboxWorkerPool {
   }
 
   async #dispose(): Promise<void> {
-    this.#lifetime.abort(new Error("SysboxWorkerPool: disposed"));
+    this.#lifetime.abort(new Error("ContainerWorkerPool: disposed"));
     if (this.#sweepHandle !== null) {
       this.#clearInterval(this.#sweepHandle);
       this.#sweepHandle = null;
@@ -442,7 +442,7 @@ export class SysboxWorkerPool {
 function describeRejection(rejection: Rejection): string {
   return match(rejection)
     .returnType<string>()
-    .with({ kind: "disposed" }, () => "SysboxWorkerPool: disposed before worker available")
+    .with({ kind: "disposed" }, () => "ContainerWorkerPool: disposed before worker available")
     .with({ kind: "crash_loop" }, () => "skills workers keep dying before their first task")
     .with({ kind: "spawn_failed" }, ({ error }) => describeError(error))
     .exhaustive();

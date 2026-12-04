@@ -565,11 +565,6 @@ export class DaytonaSandboxClient implements SandboxClient<DaytonaSessionState> 
         "DaytonaSandboxClient.create: SessionSpec.depsCacheVolume is unsupported — capability advertises depsCacheSharing: 'per-sandbox'. Each sandbox uses container-local /skill-venvs instead.",
       );
     }
-    if (spec.allowPrivilegedRunc) {
-      throw new Error(
-        "DaytonaSandboxClient.create: SessionSpec.allowPrivilegedRunc is Local-Docker-specific — Daytona uses the provider's runtime",
-      );
-    }
     // `networkBlockAll` binds only on Tier 3 and 4: a Tier 1 or 2
     // organisation's network policy overrides the sandbox's, so Daytona
     // cannot promise a session with no network. No skills session runs here

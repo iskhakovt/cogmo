@@ -119,7 +119,6 @@ async function seed(
       goal: "write a skill",
       triggerSource: "user",
       backend: "claude",
-      allowPrivilegedRunc: false,
     }),
   );
   await parkCodingTaskAt(tx, store, task.id, status);

@@ -43,12 +43,12 @@ import { createNdjsonTransport } from "./transport.js";
  */
 const SUPERVISOR_CMD = ["python3", "-I", "-u", "-m", "cogmo_skills_runtime"] as const;
 
-const log = logger.child({ component: "skills.worker.sysbox" });
+const log = logger.child({ component: "skills.worker.container" });
 
 /** A worker as the pool sees it: its channel's state, or `disposed` once its teardown has started. */
 export type WorkerStatus = "idle" | "busy" | "dead" | "disposed";
 
-export interface SysboxSkillWorkerOptions {
+export interface ContainerSkillWorkerOptions {
   /** Stable identifier — also doubles as the sandbox `taskId` for label/lineage. */
   workerId: string;
   sandbox: SandboxClient;
@@ -196,7 +196,7 @@ export type InvokeResult = TaskOutcome & {
 };
 
 /**
- * One sysbox container with a long-lived python supervisor process,
+ * One container with a long-lived python supervisor process,
  * reused across many skill tasks. Owns the underlying `SandboxSession`,
  * an `ExecStreamingHandle` running the supervisor, and the `Dispatcher`
  * that drives the supervisor's channel. The supervisor stays alive across
@@ -211,7 +211,7 @@ export type InvokeResult = TaskOutcome & {
  * `idle`; `busy` while leased or running a task; `dead`; `disposed` once
  * its teardown has started.
  */
-export class SysboxSkillWorker {
+export class ContainerSkillWorker {
   readonly workerId: string;
   /**
    * Resolves once the worker can run no further task: with `host` when it
@@ -254,7 +254,7 @@ export class SysboxSkillWorker {
    * An aborted `signal` stops creation at its next step, tearing down
    * whatever it had set up.
    */
-  static async create(opts: SysboxSkillWorkerOptions): Promise<SysboxSkillWorker> {
+  static async create(opts: ContainerSkillWorkerOptions): Promise<ContainerSkillWorker> {
     const resourceLimits: ResourceLimits = {
       cpus: opts.resourceLimits?.cpus ?? DEFAULT_RESOURCE_LIMITS.cpus,
       memory_bytes: opts.resourceLimits?.memory_bytes ?? DEFAULT_RESOURCE_LIMITS.memory_bytes,
@@ -345,7 +345,7 @@ export class SysboxSkillWorker {
     }
 
     log.debug({ workerId: opts.workerId, image: opts.image }, "skills worker spawned");
-    return new SysboxSkillWorker({
+    return new ContainerSkillWorker({
       workerId: opts.workerId,
       sandbox: opts.sandbox,
       session,
@@ -389,7 +389,7 @@ export class SysboxSkillWorker {
   async invoke(params: InvokeParams): Promise<InvokeResult> {
     const admission = this.#dispatcher.admission();
     if (admission.isErr()) {
-      throw new Error(`SysboxSkillWorker.invoke: ${admission.error}`);
+      throw new Error(`ContainerSkillWorker.invoke: ${admission.error}`);
     }
     const { wallClockS } = params;
 

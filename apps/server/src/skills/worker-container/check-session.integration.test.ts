@@ -3,7 +3,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
   SKILLS_TEST_IMAGE,
   type SkillsImageSandbox,
-  skillsImageRuntime,
+  skillsImageSuitesRun,
   startSkillsImageSandbox,
 } from "../../test/skills-image-sandbox.js";
 import { hashLockfileContents } from "../deps.js";
@@ -11,14 +11,14 @@ import { makeSandboxCpythonChecks } from "./check-session.js";
 
 /**
  * Register's CPython checks against the skills image this commit builds, in
- * Local-Docker sessions under `SANDBOX_RUNTIME` (`skillsImageRuntime`).
+ * Local-Docker sessions when `SANDBOX_RUNTIME` is set (`skillsImageSuitesRun`).
  *
  * Pins what replay cannot show: the tools' positions on a non-ASCII line, and
  * the import check reading a real wheel's `RECORD`. The dependency case
- * installs from PyPI, as the sysbox suite's do.
+ * installs from PyPI, as the runner suite's do.
  */
 
-const RUNTIME = skillsImageRuntime();
+const RUNS = skillsImageSuitesRun();
 
 const IDNA_LOCKFILE = `idna==3.10 \\
     --hash=sha256:12f65c9b470abda6dc35cf8e63cc574b1c52b11df2c86030af0ac09b01b13ea9 \\
@@ -46,8 +46,8 @@ async def run(inputs: Input, ctx: Ctx) -> Output:
 let skillsImage: SkillsImageSandbox;
 
 beforeAll(async () => {
-  if (RUNTIME === undefined) return;
-  skillsImage = await startSkillsImageSandbox(RUNTIME);
+  if (!RUNS) return;
+  skillsImage = await startSkillsImageSandbox();
 }, 120_000);
 
 afterAll(async () => {
@@ -62,7 +62,7 @@ function checks(depsCacheVolumeName: string | undefined) {
   });
 }
 
-describe.skipIf(RUNTIME === undefined)("register's CPython checks in the skills image", () => {
+describe.skipIf(!RUNS)("register's CPython checks in the skills image", () => {
   it("passes a typed skill and names the image's toolchain release and its test runner", async () => {
     const checked = await checks(undefined).check({
       body: CLEAN,

@@ -249,7 +249,7 @@ export interface SkillRunnerSandboxes {
 /**
  * Skill runner + its construction inputs. Returned by `bootstrapSkillRunner`.
  *
- * Container (sysbox / Daytona) skills only run when its `invoke` sandbox is
+ * Container (Local-Docker / Daytona) skills only run when its `invoke` sandbox is
  * non-null. `cogmo skills` gets a runner that supports wasm (Pyodide) skills +
  * every admin subcommand (list / register / approve / deny / rollback /
  * deregister); container invocations throw a clear "no sandbox configured"

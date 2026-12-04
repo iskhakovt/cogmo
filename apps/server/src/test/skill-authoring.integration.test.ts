@@ -416,7 +416,7 @@ describe.skipIf(!RUNNABLE)("skill-authoring e2e", { timeout: 40 * 60_000 }, () =
     }
 
     // Skill registered. It is stdlib-only, so `lockfileHash` is null;
-    // `runner.sysbox.integration.test.ts` covers a skill with a lockfile.
+    // `runner.container.integration.test.ts` covers a skill with a lockfile.
     const skillRow = await waitForSkill(db, "btc-spot", 60_000);
     expect(skillRow.name).toBe("btc-spot");
 

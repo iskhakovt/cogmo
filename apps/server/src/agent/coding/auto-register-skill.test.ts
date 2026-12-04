@@ -104,7 +104,6 @@ async function seedRepoAndTask(
       goal: "test",
       triggerSource: "user",
       backend: "claude",
-      allowPrivilegedRunc: false,
       ...(opts.conversationId !== undefined && { conversationId: opts.conversationId }),
     }),
   );

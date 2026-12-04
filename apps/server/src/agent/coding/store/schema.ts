@@ -1,6 +1,5 @@
 import { sql } from "drizzle-orm";
 import {
-  boolean,
   check,
   integer,
   pgEnum,
@@ -125,7 +124,6 @@ export const codingTasks = pgTable(
     worktreeAssignment: jsonbZod("worktree_assignment", WorktreeAssignmentSchema),
     sessionId: text("session_id"), // CLI session id captured on first event
     containerId: uuid("container_id").references(() => containers.id), // set after sandbox.createTaskContainer
-    allowPrivilegedRunc: boolean("allow_privileged_runc").notNull(), // explicit at insert (no default)
     plan: text("plan"),
     // When the plan gate cleared — a human tapping Approve, the profile's
     // `coding_autoapprove_mode='on'`, or an automated trigger that has no

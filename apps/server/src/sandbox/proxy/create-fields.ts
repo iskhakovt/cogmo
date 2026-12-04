@@ -7,10 +7,8 @@
 
 import { err, ok, Result } from "neverthrow";
 import * as R from "remeda";
-import { match } from "ts-pattern";
 import type { CreateBody, CreateHostConfig, CreatePortBindings } from "./body-schemas.js";
 import { denied, type ProxyRejection } from "./rejection.js";
-import { checkSysboxEnv } from "./sysbox-env.js";
 import type { TaskAnchor, TaskScope } from "./types.js";
 
 /**
@@ -34,14 +32,10 @@ const CHILD_CAPS = [
 
 /**
  * A child may also add `IPC_LOCK`, which testcontainers' Vault module asks
- * for.
+ * for. Not `SYS_NICE`: it allows `SCHED_FIFO`, which the CFS quota does not
+ * throttle.
  */
-const CAPS_UNDER_RUNC: ReadonlySet<string> = new Set([...CHILD_CAPS, "IPC_LOCK"]);
-/**
- * `SYS_NICE` only under sysbox-runc, where it is namespaced. Under runc it is
- * the real capability, and `SCHED_FIFO` escapes the CFS quota.
- */
-const CAPS_UNDER_SYSBOX: ReadonlySet<string> = new Set([...CAPS_UNDER_RUNC, "SYS_NICE"]);
+const ALLOWED_CAPS: ReadonlySet<string> = new Set([...CHILD_CAPS, "IPC_LOCK"]);
 
 /**
  * Every capability the daemon knows, without its `CAP_` prefix: containerd's
@@ -107,14 +101,10 @@ const HOST_PORTS: ReadonlySet<string> = new Set(["", "0"]);
 const COGMO_LABEL_PREFIX = "cogmo.";
 
 /** Every rule on the create's config and `HostConfig` fields other than resources. */
-export function checkCreateFields(
-  body: CreateBody,
-  scope: Pick<TaskScope, "runtime">,
-): Result<void, ProxyRejection> {
+export function checkCreateFields(body: CreateBody): Result<void, ProxyRejection> {
   const host = body.HostConfig ?? {};
   return Result.combine([
-    checkSysboxEnv(body.Env, "Env"),
-    checkCapAdd(host.CapAdd, scope.runtime),
+    checkCapAdd(host.CapAdd),
     checkCapDrop(host.CapDrop),
     memberOf("HostConfig.SecurityOpt", host.SecurityOpt ?? [], SECURITY_OPTS),
     memberOf("HostConfig.RestartPolicy.Name", [host.RestartPolicy?.Name], RESTART_POLICIES),
@@ -225,19 +215,12 @@ function capName(cap: string): string | null {
   return KNOWN_CAPS.has(name) ? name : null;
 }
 
-/** `ALL` is not in either set. */
-function checkCapAdd(
-  caps: ReadonlyArray<string> | null | undefined,
-  runtime: TaskScope["runtime"],
-): Result<void, ProxyRejection> {
-  const allowed = match(runtime)
-    .with("sysbox-runc", () => CAPS_UNDER_SYSBOX)
-    .with("runc", () => CAPS_UNDER_RUNC)
-    .exhaustive();
-  const refused = (caps ?? []).find((cap) => !allowed.has(capName(cap) ?? ""));
+/** `ALL` is not in the set. */
+function checkCapAdd(caps: ReadonlyArray<string> | null | undefined): Result<void, ProxyRejection> {
+  const refused = (caps ?? []).find((cap) => !ALLOWED_CAPS.has(capName(cap) ?? ""));
   return refused === undefined
     ? ok(undefined)
-    : err(denied(`HostConfig.CapAdd ${JSON.stringify(refused)} under ${runtime}`));
+    : err(denied(`HostConfig.CapAdd ${JSON.stringify(refused)}`));
 }
 
 /**

@@ -492,7 +492,6 @@ describe("coding flow — plan → approve → execute → pending_verify", () =
         triggerSource: "evolution",
         triggerRef: "evo-1",
         backend: "claude",
-        allowPrivilegedRunc: false,
       }),
     );
 
@@ -571,7 +570,6 @@ describe("coding flow — plan → approve → execute → pending_verify", () =
         goal: "g",
         triggerSource: "user",
         backend: "claude",
-        allowPrivilegedRunc: false,
       }),
     );
     await parkCodingTaskAt(tx, store, task.id, "awaiting_approval");
@@ -673,7 +671,6 @@ describe("coding flow — plan → approve → execute → pending_verify", () =
         goal: "g".repeat(20),
         triggerSource: "user",
         backend: "claude",
-        allowPrivilegedRunc: false,
       }),
     );
 

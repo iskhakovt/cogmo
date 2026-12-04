@@ -115,9 +115,9 @@ async function insert(
     const { rows } = IdRowsSchema.parse(
       await db.execute(sql`
         INSERT INTO coding_tasks
-          (repo_id, goal, trigger_source, backend, allow_privileged_runc, status,
+          (repo_id, goal, trigger_source, backend, status,
            failure_reason, plan, plan_approved_at, pr_metadata)
-        VALUES (${repoId}, ${label}, 'user', 'claude', false, ${t.status},
+        VALUES (${repoId}, ${label}, 'user', 'claude', ${t.status},
           ${t.failureReason}, ${t.plan ?? null},
           ${t.approved ? "2026-08-20T00:01:00Z" : null},
           ${t.prMetadata ? pr : null}::jsonb)
