@@ -15,7 +15,13 @@ import type { DockerContainer, DockerFacade, DockerImage, ExecInspect } from "./
 import type { ExecOutcome } from "./exec-state.js";
 import { LocalDockerSandboxClient } from "./index.js";
 import { LABEL_INSTANCE, LABEL_MANAGED } from "./labels.js";
-import { type ChildContainers, CogmoSocketProxy, type ContainerRows } from "./proxy/index.js";
+import {
+  type ChildContainers,
+  CogmoSocketProxy,
+  type ContainerRows,
+  type TaskNetworks,
+  type TaskVolumes,
+} from "./proxy/index.js";
 import type { TaskAnchor, TaskScope } from "./proxy/types.js";
 import { DrizzleSandboxStore } from "./store/index.js";
 import type { ResourceLimits } from "./types.js";
@@ -1085,6 +1091,10 @@ describe("LocalDockerSandboxClient — container row transitions", () => {
       socketDir,
       containerRows: mock<ContainerRows>(),
       childContainers: mock<ChildContainers>(),
+      taskNetworks: mock<TaskNetworks>(),
+      taskVolumes: mock<TaskVolumes>(),
+      volumeNameLock: new InMemoryVolumeNameLock(),
+      skillsDepsVolume: "cogmo-skills-deps-cache",
     });
     // While the row insert is in flight, the task is torn down and another
     // create registers it again; then the insert fails.
@@ -1132,6 +1142,10 @@ describe("LocalDockerSandboxClient — container row transitions", () => {
       socketDir,
       containerRows,
       childContainers: mock<ChildContainers>(),
+      taskNetworks: mock<TaskNetworks>(),
+      taskVolumes: mock<TaskVolumes>(),
+      volumeNameLock: new InMemoryVolumeNameLock(),
+      skillsDepsVolume: "cogmo-skills-deps-cache",
     });
     // The row insert commits; before the anchor update the task is torn
     // down and another create registers it again.

@@ -114,7 +114,7 @@ type RemoveById = RemoveOutcome | { kind: "absent" };
  * the exact id is checked here. Listing rather than inspecting keeps the
  * lookup bounded: dockerode's network inspect drops its abort signal.
  */
-async function removeNetworkById(
+export async function removeNetworkById(
   docker: DockerFacade,
   dockerId: string,
 ): Promise<Result<RemoveById, ReapObjectError>> {

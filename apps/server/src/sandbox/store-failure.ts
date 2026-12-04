@@ -1,4 +1,6 @@
 import { DrizzleQueryError } from "drizzle-orm";
+import { err, ok, type Result } from "neverthrow";
+import type { Transaction, Transactor } from "../db/index.js";
 
 /** How far down the `cause` chain a driver's error is worth looking for. */
 const MAX_CAUSE_DEPTH = 4;
@@ -51,4 +53,21 @@ export function isStoreFailure(cause: unknown): boolean {
 
 function isStoreCode(code: string): boolean {
   return SQLSTATE.test(code) || CONNECTION_CODES.has(code) || code.startsWith("CONNECTION_");
+}
+
+/**
+ * Run one transaction. A failure the store or its driver raised is the
+ * value `failed` makes of it; anything else is a bug and is rethrown.
+ */
+export async function storeTx<T, E>(
+  runInTx: Transactor,
+  body: (tx: Transaction) => Promise<T>,
+  failed: (cause: unknown) => E,
+): Promise<Result<T, E>> {
+  try {
+    return ok(await runInTx(body));
+  } catch (cause) {
+    if (!isStoreFailure(cause)) throw cause;
+    return err(failed(cause));
+  }
 }

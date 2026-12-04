@@ -3,8 +3,10 @@
  * its route class needs (design/sandbox.md → Proxy Design → Route table):
  * ownership of the container it names, an exec id created through this
  * task's socket, or a body policy; a child's create, start and removal are
- * planned in `child-plan.ts`. Each outcome other than a forward is a
- * `ProxyRejection`. The HTTP edge runs the plan.
+ * planned in `child-plan.ts`, the network routes in `network-plan.ts`, and
+ * the volume routes in `volume-plan.ts`.
+ * Each outcome other than a forward is a `ProxyRejection`. The HTTP edge
+ * runs the plan.
  */
 
 import { err, ok, type Result } from "neverthrow";
@@ -20,17 +22,19 @@ import { applyExecPolicy } from "./exec-policy.js";
 import type { Forward } from "./forward.js";
 import { imageCreateQuery } from "./image-create-query.js";
 import { applyNetworkEndpointPolicy, type NetworkEndpoint } from "./network-endpoint.js";
+import { type NetworkContext, planNetworkList, planNetworkRoute } from "./network-plan.js";
 import { type OwnershipLookups, ownedContainer, ownedContainers } from "./ownership.js";
 import { notFound, type ProxyRejection } from "./rejection.js";
 import { onlyKeys, withQuery } from "./request-path.js";
 import type { ContainerTarget, ExecTarget, RequestRoute, StreamRoute } from "./router.js";
+import { planVolumeList, type VolumeContext } from "./volume-plan.js";
 
 export interface StreamContext extends OwnershipLookups {
   /** The exec ids the daemon created through this task's socket. */
   execIds: ExecIdLookup;
 }
 
-export interface RequestContext extends StreamContext, ChildContext {
+export interface RequestContext extends StreamContext, ChildContext, NetworkContext, VolumeContext {
   /** Add an exec id the daemon created through this task's socket. */
   recordExec(execId: string): void;
 }
@@ -61,6 +65,9 @@ export function planRequest(
         }),
       ),
     )
+    .with({ kind: "network_list" }, ({ path }) => planNetworkList(path, query, ctx))
+    .with({ kind: "network" }, (network) => planNetworkRoute(network, query, ctx))
+    .with({ kind: "volume_list" }, ({ path }) => planVolumeList(path, query, ctx))
     .with({ kind: "events" }, async ({ path }) =>
       (await ownedContainers(ctx)).map(
         ({ task }): Forward => ({

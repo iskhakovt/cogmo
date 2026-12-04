@@ -6,6 +6,7 @@
 import { randomUUID } from "node:crypto";
 import { hostname } from "node:os";
 import Docker from "dockerode";
+import { err, Result, ResultAsync } from "neverthrow";
 import { match } from "ts-pattern";
 import { env } from "../env.js";
 import { logger } from "../logger.js";
@@ -18,14 +19,24 @@ import {
   type SandboxClient,
   type SessionSandbox,
 } from "../sandbox/index.js";
-import { OCI_RUNTIME } from "../sandbox/runtime.js";
+import { fetchRootless } from "../sandbox/proxy/daemon-lookups.js";
+import { OCI_RUNTIME, rootlessFromInfo } from "../sandbox/runtime.js";
 import { storeChildContainers } from "../sandbox/store-child-containers.js";
 import { storeContainerRows } from "../sandbox/store-container-rows.js";
+import { storeTaskNetworks } from "../sandbox/store-task-networks.js";
+import { storeTaskVolumes } from "../sandbox/store-task-volumes.js";
 import { LOCAL_DOCKER_CAPABILITIES } from "../sandbox/supervisor.js";
 import { InMemoryVolumeNameLock } from "../sandbox/volume-name-lock.js";
 import { DEFAULT_RESOURCE_LIMITS as SKILLS_DEFAULT_RESOURCE_LIMITS } from "../skills/worker-container/host.js";
+import { abortable } from "../util/abortable.js";
 import { describeError } from "../util/describe-error.js";
-import { checkDirWritable } from "./checks.js";
+import {
+  BOOT_PROBE_DEADLINE_MS,
+  BootCheckError,
+  type BootClock,
+  checkDirWritable,
+  systemBootClock,
+} from "./checks.js";
 import { DEFAULT_CODING_RESOURCE_LIMITS } from "./limits.js";
 import { scheduleSandboxImageWarm } from "./sandbox-image-warm.js";
 import { type BootstrapOptions, type CoreDeps, NO_SANDBOX, type SandboxDeps } from "./stages.js";
@@ -33,13 +44,24 @@ import { type BootstrapOptions, type CoreDeps, NO_SANDBOX, type SandboxDeps } fr
 /** The backend configuration stage 2 selects from: `env`'s. */
 type SandboxConfig = Pick<
   typeof env,
-  "SANDBOX_BACKEND" | "SANDBOX_RUNTIME" | "DAYTONA_API_URL" | "DAYTONA_ORGANIZATION_ID"
+  | "SANDBOX_BACKEND"
+  | "SANDBOX_RUNTIME"
+  | "SANDBOX_ALLOW_ROOTFUL_DAEMON"
+  | "DAYTONA_API_URL"
+  | "DAYTONA_ORGANIZATION_ID"
 >;
+
+/** A Local-Docker backend's configuration. */
+interface LocalDockerChoice {
+  backend: "local-docker";
+  /** `SANDBOX_ALLOW_ROOTFUL_DAEMON`: start on a daemon running as root, with a warning. */
+  allowRootfulDaemon: boolean;
+}
 
 /** The backend stage 2's selection picks, or why it picks none. */
 type SandboxBackendChoice =
   | { backend: "none"; reason: "runtime_unset" | "daytona_key_absent" }
-  | { backend: "local-docker" }
+  | LocalDockerChoice
   | { backend: "daytona"; apiKey: string };
 
 /**
@@ -56,7 +78,7 @@ async function selectSandboxBackend(
     .returnType<Promise<SandboxBackendChoice>>()
     .with("local-docker", async () =>
       config.SANDBOX_RUNTIME
-        ? { backend: "local-docker" }
+        ? { backend: "local-docker", allowRootfulDaemon: config.SANDBOX_ALLOW_ROOTFUL_DAEMON }
         : { backend: "none", reason: "runtime_unset" },
     )
     .with("daytona", async () => {
@@ -68,6 +90,90 @@ async function selectSandboxBackend(
         : { backend: "none", reason: "daytona_key_absent" };
     })
     .exhaustive();
+}
+
+/** A Docker daemon the sandbox runs containers on. */
+interface SandboxDaemon {
+  /** The daemon's role and the setting that selects it, as the boot error and warning name it. */
+  name: string;
+  /** Whether the daemon runs rootless, or why that couldn't be read; `signal` ends the read. */
+  readRootless(signal: AbortSignal): Promise<Result<boolean, string>>;
+}
+
+/** The daemon task containers run on: the one dockerode reaches from `DOCKER_HOST`. */
+function taskDaemon(docker: Docker): SandboxDaemon {
+  // dockerode's `info` takes `{ abortSignal }`, which @types/dockerode doesn't declare.
+  const info: (opts: { abortSignal: AbortSignal }) => Promise<unknown> = docker.info.bind(docker);
+  return {
+    name: "the daemon task containers run on (DOCKER_HOST)",
+    readRootless: async (signal) =>
+      ResultAsync.fromPromise(info({ abortSignal: signal }), describeError).andThen((body) =>
+        rootlessFromInfo(body).mapErr(({ message }) => `GET /info answered 200 with ${message}`),
+      ),
+  };
+}
+
+/**
+ * The daemon the proxy forwards children to, read as the proxy reads it:
+ * over `SANDBOX_HOST_DOCKER_SOCKET` alone. dockerode would prefer a TCP
+ * `DOCKER_HOST` to a `socketPath`.
+ */
+function proxyDaemon(socketPath: string): SandboxDaemon {
+  return {
+    name: `the daemon the proxy forwards to (SANDBOX_HOST_DOCKER_SOCKET=${socketPath})`,
+    readRootless: async (signal) =>
+      (await fetchRootless(socketPath, signal)).mapErr(({ message }) => message),
+  };
+}
+
+/**
+ * Refuse a Docker daemon running as root unless `allowRootful`, which warns
+ * instead (design/sandbox.md → Runtime). Each read ends at the boot probe
+ * deadline, even over a transport that ignores its signal (`abortable`). A
+ * daemon whose mode can't be read is refused whatever `allowRootful` says.
+ * Runs before the backend inserts its instance row.
+ */
+async function checkRootlessDaemons(
+  daemons: ReadonlyArray<SandboxDaemon>,
+  allowRootful: boolean,
+  clock: BootClock,
+): Promise<void> {
+  const unanswered = `GET /info gave no answer within ${BOOT_PROBE_DEADLINE_MS / 1000}s`;
+  const reads = await Promise.all(
+    daemons.map(async ({ name, readRootless }) => {
+      const deadline = clock.timeout(BOOT_PROBE_DEADLINE_MS);
+      const answer = await abortable(readRootless(deadline), deadline).catch(
+        (cause: unknown): Result<boolean, string> => {
+          // `readRootless` reports failures as values: anything else is a bug.
+          if (!deadline.aborted) throw cause;
+          return err(unanswered);
+        },
+      );
+      return answer
+        .map((rootless) => ({ name, rootless }))
+        .mapErr((reason) => `${name}: ${reason}`);
+    }),
+  );
+  const read = Result.combineWithAllErrors(reads);
+  if (read.isErr()) {
+    throw new BootCheckError(
+      `Could not read whether a Docker daemon runs rootless: ${read.error.join("; ")}`,
+    );
+  }
+  const rootful = read.value.filter((daemon) => !daemon.rootless).map((daemon) => daemon.name);
+  if (rootful.length === 0) return;
+  if (!allowRootful) {
+    throw new BootCheckError(
+      "Docker daemon running as root (no name=rootless among its /info SecurityOptions): " +
+        `${rootful.join("; ")}. A container that escapes one reaches host root. Run the sandbox ` +
+        "on a rootless daemon, or set SANDBOX_ALLOW_ROOTFUL_DAEMON=true to accept a rootful one.",
+    );
+  }
+  logger.warn(
+    { rootfulDaemons: rootful },
+    "SANDBOX_ALLOW_ROOTFUL_DAEMON: the sandbox runs on a Docker daemon running as root, " +
+      "where a container that escapes reaches host root",
+  );
 }
 
 /**
@@ -164,13 +270,19 @@ export async function bootstrapSandbox(
         .exhaustive();
       return NO_SANDBOX;
     })
-    .with({ backend: "local-docker" }, () => bootstrapLocalDocker(core))
+    .with({ backend: "local-docker" }, (choice) =>
+      bootstrapLocalDocker(core, choice, opts.bootClockOverride ?? systemBootClock),
+    )
     .with({ backend: "daytona" }, ({ apiKey }) => bootstrapDaytona(apiKey))
     .exhaustive();
 }
 
 /** Stage 2 on Local-Docker: the instance row, the socket proxy, and the crash reconcile. */
-async function bootstrapLocalDocker(core: CoreDeps): Promise<SandboxDeps> {
+async function bootstrapLocalDocker(
+  core: CoreDeps,
+  { allowRootfulDaemon }: LocalDockerChoice,
+  clock: BootClock,
+): Promise<SandboxDeps> {
   // Fail-fast: both dirs receive per-task writes (proxy sockets,
   // askpass material) and a permission problem on either surfaces as
   // a generic EACCES on the first task otherwise. Askpass is also
@@ -182,6 +294,13 @@ async function bootstrapLocalDocker(core: CoreDeps): Promise<SandboxDeps> {
     checkDirWritable(env.SANDBOX_ASKPASS_DIR, "SANDBOX_ASKPASS_DIR"),
   ]);
   const docker = new Docker();
+  // The proxy forwards children to its own socket, which may reach another
+  // daemon than `DOCKER_HOST` does.
+  await checkRootlessDaemons(
+    [taskDaemon(docker), proxyDaemon(env.SANDBOX_HOST_DOCKER_SOCKET)],
+    allowRootfulDaemon,
+    clock,
+  );
   const volumeNameLock = new InMemoryVolumeNameLock();
   const instance = await core.runInTx((trx) =>
     core.sandboxStore.insertInstance(trx, { host: hostname(), pid: process.pid }),
@@ -195,6 +314,10 @@ async function bootstrapLocalDocker(core: CoreDeps): Promise<SandboxDeps> {
       runInTx: core.runInTx,
       docker,
     }),
+    taskNetworks: storeTaskNetworks({ store: core.sandboxStore, runInTx: core.runInTx, docker }),
+    taskVolumes: storeTaskVolumes({ store: core.sandboxStore, runInTx: core.runInTx, docker }),
+    volumeNameLock,
+    skillsDepsVolume: env.COGMO_SKILLS_DEPS_VOLUME,
   });
   const localDocker = await createSandboxBackend({
     backend: "local-docker",
@@ -318,7 +441,7 @@ export async function bootstrapCliSandbox(
   return match(await selectSandboxBackend(core, opts.config))
     .returnType<CliSandbox>()
     .with({ backend: "none" }, () => ({ sandbox: null, close: async () => {} }))
-    .with({ backend: "local-docker" }, () => localDockerCliSandbox(core, opts))
+    .with({ backend: "local-docker" }, (choice) => localDockerCliSandbox(core, choice, opts))
     .with({ backend: "daytona" }, ({ apiKey }) => ({
       sandbox: lazySessionSandbox("daytona", DAYTONA_CAPABILITIES, () =>
         opts.createBackend({
@@ -337,13 +460,15 @@ export async function bootstrapCliSandbox(
 }
 
 /**
- * The CLI's Local-Docker client. Building it inserts the process's own
- * records first: its `cogmo_instances` row, which labels every container the
- * client creates. This is also the seam for the `[proposed]` `serve_instances`
- * row (design/skills.md → Data model), which no table holds yet.
+ * The CLI's Local-Docker client. Building it checks the daemon as serve's
+ * boot does, then inserts the process's own records: its `cogmo_instances`
+ * row, which labels every container the client creates. This is also the
+ * seam for the `[proposed]` `serve_instances` row (design/skills.md → Data
+ * model), which no table holds yet.
  */
 function localDockerCliSandbox(
   core: Pick<CoreDeps, "runInTx" | "sandboxStore">,
+  { allowRootfulDaemon }: LocalDockerChoice,
   opts: CliSandboxOptions,
 ): CliSandbox {
   /** The open instance row, and the close every caller awaits once one starts. */
@@ -379,6 +504,9 @@ function localDockerCliSandbox(
     }
   };
   const sandbox = lazySessionSandbox("local-docker", LOCAL_DOCKER_CAPABILITIES, async () => {
+    const docker = new Docker();
+    // No proxy: the CLI's sessions mount no Docker socket.
+    await checkRootlessDaemons([taskDaemon(docker)], allowRootfulDaemon, systemBootClock);
     const instance = await core.runInTx((tx) =>
       core.sandboxStore.insertInstance(tx, { host: hostname(), pid: process.pid }),
     );
@@ -387,7 +515,7 @@ function localDockerCliSandbox(
     try {
       return await opts.createBackend({
         backend: "local-docker",
-        docker: new Docker(),
+        docker,
         store: core.sandboxStore,
         runInTx: core.runInTx,
         instanceId: instance.id,

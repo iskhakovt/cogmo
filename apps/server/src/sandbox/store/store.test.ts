@@ -689,6 +689,36 @@ describe("DrizzleSandboxStore", () => {
       expect(rows.map((r) => r.dockerId)).toEqual(["n-child", "n-root"]);
     });
 
+    it("listCreatedNetworksForTask returns only the task's created rows of the instance", async () => {
+      const instanceId = await seedInstance();
+      const otherInstance = (await tx((trx) => store.insertInstance(trx, { host: "b", pid: 2 })))
+        .id;
+      const taskId = "019d0000-0000-7000-8000-000000000021";
+      const insert = (dockerId: string, rootTaskId: string, instance: string) =>
+        tx((trx) =>
+          store.insertNetwork(trx, {
+            dockerId,
+            parentId: null,
+            rootTaskId,
+            depth: 0,
+            labels: labels(),
+            ttlExpiresAt: new Date(),
+            instanceId: instance,
+          }),
+        );
+      await insert("n-own", taskId, instanceId);
+      const reaped = await insert("n-reaped", taskId, instanceId);
+      await insert("n-other-instance", taskId, otherInstance);
+      await insert("n-other-task", TASK_ID, instanceId);
+      await tx((trx) => store.transitionNetworkStatus(trx, { id: reaped.id, reason: "gone" }));
+
+      const rows = await tx((trx) =>
+        store.listCreatedNetworksForTask(trx, { rootTaskId: taskId, instanceId }),
+      );
+
+      expect(rows.map((r) => r.dockerId)).toEqual(["n-own"]);
+    });
+
     it("listNetworksForInstance scopes by instance", async () => {
       const instA = await seedInstance();
       const instB = (await tx((trx) => store.insertInstance(trx, { host: "b", pid: 2 }))).id;
@@ -763,6 +793,35 @@ describe("DrizzleSandboxStore", () => {
           "23505",
         ),
       ).toBe("uq_volumes_docker_id_created");
+    });
+
+    it("insertOrRecoverVolume inserts a new name and recovers the live row of a taken one", async () => {
+      const instanceId = await seedInstance();
+      const first = await tx((trx) =>
+        store.insertOrRecoverVolume(trx, volumeInsert(instanceId, "kept")),
+      );
+      const second = await tx((trx) =>
+        store.insertOrRecoverVolume(trx, {
+          ...volumeInsert(instanceId, "kept"),
+          rootTaskId: "019d0000-0000-7000-8000-0000000000ee",
+        }),
+      );
+
+      expect(first.kind).toBe("new");
+      expect(second).toEqual({ kind: "recovered", row: first.row });
+    });
+
+    it("insertOrRecoverVolume inserts over a reaped row of the name", async () => {
+      const instanceId = await seedInstance();
+      const old = await tx((trx) => store.insertVolume(trx, volumeInsert(instanceId, "again")));
+      await tx((trx) => store.transitionVolumeStatus(trx, { id: old.id, reason: "gone" }));
+
+      const fresh = await tx((trx) =>
+        store.insertOrRecoverVolume(trx, volumeInsert(instanceId, "again")),
+      );
+
+      expect(fresh.kind).toBe("new");
+      expect(fresh.row.id).not.toBe(old.id);
     });
 
     it("a reaped volume name can be created again, and only the live row is its row", async () => {

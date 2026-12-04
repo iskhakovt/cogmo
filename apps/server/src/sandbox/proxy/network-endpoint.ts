@@ -1,22 +1,21 @@
 /**
  * `POST /networks/{id}/connect` and `/disconnect` (design/sandbox.md → Proxy
- * Design → Route table, Networks). Until tasks own networks, the only
- * network a task may attach a container to or detach one from is the
- * default `bridge`, identified by its resolved id rather than its name: the
- * testcontainers port forwarder names it by id. The body's `Container` must
- * be a container the task owns, at any depth, and is rewritten to its full
- * id; a ref with an empty, `.` or `..` segment is `not_found` before any
- * lookup. A connect body may set `EndpointConfig.Aliases` only, a
- * disconnect body `Force`.
+ * Design → Route table, Networks). The network must be one the task owns or
+ * the default `bridge` (`network-ownership.ts`), and is rewritten to its
+ * full id; any other is `not_found`. The body's `Container` must be a
+ * container the task owns, at any depth, and is rewritten to its full id; a
+ * ref with an empty, `.` or `..` segment is `not_found` before any lookup.
+ * A connect body may set `EndpointConfig.Aliases` only, a disconnect body
+ * `Force`.
  */
 
-import { err, ok, type Result } from "neverthrow";
+import { err, type Result } from "neverthrow";
 import { match } from "ts-pattern";
 import { NetworkConnectBodySchema, NetworkDisconnectBodySchema } from "./body-schemas.js";
 import { parseBody } from "./key-rules.js";
+import { type NetworkOwnershipLookups, networkIdOf, taskNetwork } from "./network-ownership.js";
 import { checkBodyRef, type OwnershipLookups, ownedContainer } from "./ownership.js";
-import { denied, type ProxyRejection, unavailable } from "./rejection.js";
-import type { RefLookups } from "./types.js";
+import type { ProxyRejection } from "./rejection.js";
 
 export interface NetworkEndpoint {
   /** The network ref as sent. */
@@ -29,14 +28,14 @@ export interface NetworkEndpoint {
 export async function applyNetworkEndpointPolicy(
   endpoint: NetworkEndpoint,
   raw: Buffer,
-  lookups: OwnershipLookups,
+  lookups: OwnershipLookups & NetworkOwnershipLookups,
 ): Promise<Result<{ path: string; body: Buffer }, ProxyRejection>> {
   const route = `POST /networks/{id}/${endpoint.op}`;
   const body = parseEndpointBody(endpoint.op, raw).andThen((parsed) =>
     checkBodyRef(parsed.Container).map((ref) => ({ ...parsed, Container: ref })),
   );
   if (body.isErr()) return err(body.error);
-  const network = await bridgeId(endpoint.network, lookups.refs, route);
+  const network = await taskNetwork(lookups, endpoint.network);
   if (network.isErr()) return err(network.error);
   const container = await ownedContainer(lookups, {
     ref: body.value.Container,
@@ -44,7 +43,7 @@ export async function applyNetworkEndpointPolicy(
     route,
   });
   return container.map((owned) => ({
-    path: `${endpoint.versionPrefix}/networks/${network.value}/${endpoint.op}`,
+    path: `${endpoint.versionPrefix}/networks/${networkIdOf(network.value)}/${endpoint.op}`,
     body: Buffer.from(JSON.stringify({ ...body.value, Container: owned.dockerId }), "utf8"),
   }));
 }
@@ -57,39 +56,4 @@ function parseEndpointBody(
     .with("connect", () => parseBody(raw, NetworkConnectBodySchema))
     .with("disconnect", () => parseBody(raw, NetworkDisconnectBodySchema))
     .exhaustive();
-}
-
-/**
- * `bridge`'s full id, when `ref` resolves to it. A ref to any other network,
- * or to none, is `denied`, so a missing network and another task's get the
- * same answer.
- */
-async function bridgeId(
-  ref: string,
-  refs: RefLookups,
-  route: string,
-): Promise<Result<string, ProxyRejection>> {
-  const [requested, bridge] = await Promise.all([
-    refs.resolveNetwork(ref),
-    refs.resolveNetwork("bridge"),
-  ]);
-  if (bridge.isErr()) {
-    return err(
-      match(bridge.error)
-        .with({ kind: "not_found" }, () => unavailable("the daemon has no bridge network"))
-        .with({ kind: "unavailable" }, (failure) => failure)
-        .exhaustive(),
-    );
-  }
-  const onlyBridge = denied(`${route} on a network other than bridge`);
-  return requested.match(
-    (id) => (id === bridge.value ? ok(id) : err(onlyBridge)),
-    (failure) =>
-      err(
-        match(failure)
-          .with({ kind: "not_found" }, () => onlyBridge)
-          .with({ kind: "unavailable" }, (unreachable) => unreachable)
-          .exhaustive(),
-      ),
-  );
 }

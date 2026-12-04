@@ -148,6 +148,14 @@ export const networks = pgTable(
 );
 
 /**
+ * Predicate of `uq_volumes_docker_id_created`, spelled as Postgres stores it.
+ * An `ON CONFLICT` inferring that partial index repeats it as `targetWhere`,
+ * a literal rather than a bound parameter, which a generic plan cannot match
+ * against the index's predicate.
+ */
+export const CREATED_VOLUME = sql`status = 'created'::volume_status`;
+
+/**
  * Docker volumes — same shape as `networks`. `docker_id` holds the volume
  * name, which can be reused once the volume is removed, so it is unique
  * among `created` rows only.
@@ -173,6 +181,7 @@ export const volumes = pgTable(
     index("idx_volumes_instance_id").on(t.instanceId),
     index("idx_volumes_root_task_id").on(t.rootTaskId),
     index("idx_volumes_status_ttl").on(t.status, t.ttlExpiresAt),
+    // Declared unqualified, as migration 0095 built it; Postgres stores it as `CREATED_VOLUME`.
     uniqueIndex("uq_volumes_docker_id_created").on(t.dockerId).where(sql`status = 'created'`),
     check(
       "chk_volumes_reaped_reason",

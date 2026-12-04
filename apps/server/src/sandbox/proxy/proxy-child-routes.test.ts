@@ -217,7 +217,7 @@ describe("a child's create", () => {
     expect(r.status, r.body).toBe(500);
     expect(log.error).toHaveBeenCalledWith(
       expect.objectContaining({ path: "/containers/create" }),
-      "recording a created child failed",
+      "recording a created object failed",
     );
   });
 

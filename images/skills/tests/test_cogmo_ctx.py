@@ -1,7 +1,7 @@
 """`cogmo_ctx` over a recording bridge: the call each method sends, what it returns, and `ctx.run()`."""
 
 from collections.abc import Awaitable, Callable, Mapping
-from typing import Any
+from typing import Any, get_type_hints
 
 import pytest
 
@@ -88,3 +88,18 @@ def test_skill_error_carries_its_kind_message_and_retryable() -> None:
         "not_found: no such feed",
     )
     assert retryable.retryable is True
+
+
+_CTX = Ctx(_RecordingBridge(), RUN)
+_METHODS = [
+    getattr(owner, name)
+    for owner in (_CTX, _CTX.secrets, _CTX.memory, _CTX.files, _CTX.http, _CTX.log)
+    for name in vars(type(owner))
+    if not name.startswith("_")
+]
+
+
+@pytest.mark.parametrize("method", _METHODS, ids=lambda method: method.__qualname__)
+def test_a_methods_annotations_evaluate(method: Callable[..., object]) -> None:
+    # Annotations evaluate in the class's scope, where a method's name, its own included, shadows a builtin's.
+    get_type_hints(method)

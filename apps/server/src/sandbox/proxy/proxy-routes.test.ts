@@ -56,13 +56,6 @@ describe("route table", () => {
     ["GET", "/images/alpine:3/json"],
     ["GET", "/images/mirror.gcr.io/pgvector/pgvector:pg18/history"],
     ["POST", "/images/create?fromImage=alpine&tag=3"],
-    ["GET", "/networks"],
-    ["GET", "/networks/task-net"],
-    ["POST", "/networks/create"],
-    ["DELETE", "/networks/task-net"],
-    ["GET", "/volumes"],
-    ["GET", "/volumes/v1"],
-    ["POST", "/volumes/create"],
   ])("forwards %s %s", async (method, path) => {
     const r = await h.send(method, path);
 
@@ -98,7 +91,6 @@ describe("route table", () => {
     ["GET", "/images/alpine/get"],
     ["GET", "/images/get?names=alpine"],
     ["POST", "/images/load"],
-    ["DELETE", "/volumes/v1"],
     ["GET", "/images/search?term=alpine"],
     ["GET", "/images/alpine/attestations"],
     ["PUT", "/volumes/v1"],

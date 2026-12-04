@@ -1254,6 +1254,36 @@ describe("runReap — network and volume transitions", () => {
     expect((await tx((trx) => store.getVolume(trx, id)))?.status).toBe("created");
   });
 
+  it("TTL pass: waits for a create holding the volume's name, then re-reads the row it left and removes the volume", async () => {
+    const id = await insertVolume({ dockerId: "vol-adopted", ttlMs: -1000 });
+    const { docker, volumeRemoveCalls } = fakeDocker({
+      volumes: [{ Name: "vol-adopted", CreatedAt: rfc3339Ago(60_000), Labels: labels() }],
+    });
+    const volumeNameLock = new InMemoryVolumeNameLock();
+    const created = Promise.withResolvers<void>();
+    const create = volumeNameLock.withName("vol-adopted", { waitMs: 0 }, () => created.promise);
+
+    const withName = vi.spyOn(volumeNameLock, "withName");
+
+    const tick = reap(docker, { volumeNameLock });
+    await vi.waitFor(() =>
+      expect(withName).toHaveBeenCalledWith("vol-adopted", { waitMs: 5_000 }, expect.any(Function)),
+    );
+    expect(volumeRemoveCalls).toEqual([]);
+    expect((await tx((trx) => store.getVolume(trx, id)))?.status).toBe("created");
+
+    created.resolve();
+    await create;
+    const result = await tick;
+
+    expect(volumeRemoveCalls).toEqual(["vol-adopted"]);
+    expect(result.volumesReaped).toBe(1);
+    expect(await tx((trx) => store.getVolume(trx, id))).toMatchObject({
+      status: "reaped",
+      reapedReason: "ttl_expired",
+    });
+  });
+
   it("TTL pass: an expired volume of another instance is not this pass's", async () => {
     const other = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 91 }));
     const id = await insertVolume({ dockerId: "vol-other", ttlMs: -1000, instanceId: other.id });

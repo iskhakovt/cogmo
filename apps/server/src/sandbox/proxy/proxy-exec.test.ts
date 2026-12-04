@@ -17,8 +17,15 @@ import {
   type SocketResponse,
   startFakeDockerDaemon,
 } from "../../test/fake-docker-daemon.js";
+import { InMemoryVolumeNameLock } from "../volume-name-lock.js";
 import { CogmoSocketProxy } from "./index.js";
-import type { ChildContainers, ContainerRows, TaskScope } from "./types.js";
+import type {
+  ChildContainers,
+  ContainerRows,
+  TaskNetworks,
+  TaskScope,
+  TaskVolumes,
+} from "./types.js";
 
 const log = vi.hoisted(() => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }));
 vi.mock("../../logger.js", () => ({ logger: { child: () => log } }));
@@ -56,6 +63,7 @@ beforeEach(async () => {
       images: new Map(),
       containers: CONTAINERS,
       networks: [BRIDGE_NETWORK],
+      volumes: [],
       arch: "amd64",
       bridgeGateway: "172.17.0.1",
       rootless: false,
@@ -88,6 +96,10 @@ beforeEach(async () => {
     containerRows,
     // An exec names no create, start or removal.
     childContainers: mock<ChildContainers>(),
+    taskNetworks: mock<TaskNetworks>(),
+    taskVolumes: mock<TaskVolumes>(),
+    volumeNameLock: new InMemoryVolumeNameLock(),
+    skillsDepsVolume: "cogmo-skills-deps-cache",
   });
   socket = await proxy.registerTask(SCOPE);
 });

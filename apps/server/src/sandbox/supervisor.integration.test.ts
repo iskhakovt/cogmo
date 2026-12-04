@@ -1,5 +1,6 @@
 /// <reference path="../../test/vitest.d.ts" />
 
+import { randomUUID } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -18,6 +19,8 @@ import { runReap } from "./reaper.js";
 import { DrizzleSandboxStore } from "./store/index.js";
 import { storeChildContainers } from "./store-child-containers.js";
 import { storeContainerRows } from "./store-container-rows.js";
+import { storeTaskNetworks } from "./store-task-networks.js";
+import { storeTaskVolumes } from "./store-task-volumes.js";
 import type { ResourceLimits } from "./types.js";
 import { InMemoryVolumeNameLock } from "./volume-name-lock.js";
 
@@ -468,7 +471,8 @@ describe("LocalDockerSandboxClient (real Docker, runc runtime)", () => {
 describe("LocalDockerSandboxClient with the socket proxy (real Docker, runc runtime)", () => {
   const CreatedSchema = z.object({ Id: z.string() });
 
-  it("records a child created through a task socket, which a reaper tick leaves and the cascade removes", async () => {
+  /** A session of `taskId` with a task socket, served by a proxy over the store and the daemon. */
+  async function proxiedSession(taskId: string) {
     const socketDir = mkdtempSync(join(tmpdir(), "cogmo-sandbox-proxy-it-"));
     const instance = await tx((trx) =>
       store.insertInstance(trx, { host: "test-host", pid: process.pid }),
@@ -479,6 +483,10 @@ describe("LocalDockerSandboxClient with the socket proxy (real Docker, runc runt
       hostDockerSocket: daemonSocketPath(),
       containerRows: storeContainerRows({ store, runInTx: tx }),
       childContainers: storeChildContainers({ store, runInTx: tx, docker }),
+      taskNetworks: storeTaskNetworks({ store, runInTx: tx, docker }),
+      taskVolumes: storeTaskVolumes({ store, runInTx: tx, docker }),
+      volumeNameLock: new InMemoryVolumeNameLock(),
+      skillsDepsVolume: "cogmo-skills-deps-cache",
     });
     const sandbox = await LocalDockerSandboxClient.create({
       volumeNameLock: new InMemoryVolumeNameLock(),
@@ -489,7 +497,6 @@ describe("LocalDockerSandboxClient with the socket proxy (real Docker, runc runt
       proxy,
     });
     sandboxes.push(sandbox);
-    const taskId = "019d0000-0000-7000-8000-000000002222";
     const session = await sandbox.create({
       taskId,
       image: TEST_IMAGE,
@@ -504,6 +511,12 @@ describe("LocalDockerSandboxClient with the socket proxy (real Docker, runc runt
       mounts.find((m) => m.Type === "bind" && m.Destination === "/var/run/docker.sock"),
       "the task socket's mount",
     ).Source;
+    return { sandbox, session, socket, socketDir, instanceId: instance.id };
+  }
+
+  it("records a child created through a task socket, which a reaper tick leaves and the cascade removes", async () => {
+    const taskId = "019d0000-0000-7000-8000-000000002222";
+    const { sandbox, session, socket, socketDir, instanceId } = await proxiedSession(taskId);
     try {
       const created = await requestOverSocket(socket, {
         method: "POST",
@@ -524,7 +537,7 @@ describe("LocalDockerSandboxClient with the socket proxy (real Docker, runc runt
         rootTaskId: taskId,
         depth: 1,
         status: "running",
-        instanceId: instance.id,
+        instanceId,
       });
       const child = await docker.getContainer(childId).inspect();
       expect(child.Config.Labels?.["cogmo.parent"]).toBe(session.state.dockerId);
@@ -532,10 +545,10 @@ describe("LocalDockerSandboxClient with the socket proxy (real Docker, runc runt
 
       const tick = await runReap({
         volumeNameLock: new InMemoryVolumeNameLock(),
-        docker: listingOnly(docker, instance.id),
+        docker: listingOnly(docker, instanceId),
         store,
         runInTx: tx,
-        instanceId: instance.id,
+        instanceId,
       });
       expect(tick).toMatchObject({ ttlReaped: 0, orphansReaped: 0, staleMarked: 0 });
       expect((await docker.getContainer(childId).inspect()).State.Status).toBe("running");
@@ -549,6 +562,77 @@ describe("LocalDockerSandboxClient with the socket proxy (real Docker, runc runt
       expect(reaped).toMatchObject({ status: "reaped", reapedReason: "cascade" });
     } finally {
       await sandbox.deleteByTaskId(taskId);
+      rmSync(socketDir, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  it("creates a child on the task's network with the task's volume mounted, both named, which the cascade removes", async () => {
+    const taskId = "019d0000-0000-7000-8000-000000003333";
+    const { sandbox, socket, socketDir } = await proxiedSession(taskId);
+    const suffix = randomUUID().slice(0, 8);
+    const networkName = `proxy-it-net-${suffix}`;
+    const volumeName = `proxy-it-vol-${suffix}`;
+    try {
+      const network = await requestOverSocket(socket, {
+        method: "POST",
+        path: "/networks/create",
+        body: JSON.stringify({ Name: networkName }),
+      });
+      expect(network.status, network.body).toBe(201);
+      const networkId = CreatedSchema.parse(JSON.parse(network.body)).Id;
+      const volume = await requestOverSocket(socket, {
+        method: "POST",
+        path: "/volumes/create",
+        body: JSON.stringify({ Name: volumeName }),
+      });
+      expect(volume.status, volume.body).toBe(201);
+
+      const created = await requestOverSocket(socket, {
+        method: "POST",
+        path: "/containers/create",
+        body: JSON.stringify({
+          Image: TEST_IMAGE,
+          Cmd: ["sleep", "300"],
+          HostConfig: { NetworkMode: networkName, Binds: [`${volumeName}:/data:rw`] },
+          NetworkingConfig: { EndpointsConfig: { [networkName]: { Aliases: ["db"] } } },
+        }),
+      });
+      expect(created.status, created.body).toBe(201);
+      const childId = CreatedSchema.parse(JSON.parse(created.body)).Id;
+      const started = await requestOverSocket(socket, {
+        method: "POST",
+        path: `/containers/${childId}/start`,
+      });
+      expect(started.status, started.body).toBe(204);
+
+      const child = await docker.getContainer(childId).inspect();
+      expect(child.HostConfig.NetworkMode).toBe(networkId);
+      expect(child.NetworkSettings.Networks[networkName]?.Aliases).toContain("db");
+      expect(child.Mounts).toContainEqual(
+        expect.objectContaining({ Type: "volume", Name: volumeName, Destination: "/data" }),
+      );
+
+      await sandbox.deleteByTaskId(taskId);
+
+      await expect(docker.getContainer(childId).inspect()).rejects.toMatchObject({
+        statusCode: 404,
+      });
+      await expect(docker.getNetwork(networkId).inspect()).rejects.toMatchObject({
+        statusCode: 404,
+      });
+      await expect(docker.getVolume(volumeName).inspect()).rejects.toMatchObject({
+        statusCode: 404,
+      });
+    } finally {
+      await sandbox.deleteByTaskId(taskId);
+      await docker
+        .getNetwork(networkName)
+        .remove()
+        .catch(() => {});
+      await docker
+        .getVolume(volumeName)
+        .remove({ force: true })
+        .catch(() => {});
       rmSync(socketDir, { recursive: true, force: true });
     }
   }, 60_000);

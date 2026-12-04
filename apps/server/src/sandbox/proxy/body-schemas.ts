@@ -1,10 +1,11 @@
 /**
- * The allowlist for `POST /containers/create`, `POST /containers/{id}/exec`
- * and `POST /networks/{id}/connect` and `/disconnect` bodies, as Zod schemas
- * (design/sandbox.md → Proxy Design → Create policy, Exec policy, Route
- * table). A field listed here is read and kept; `key-rules.ts` drops or
- * denies any other. Value rules beyond the shape live in
- * `create-fields.ts` and `resources.ts`.
+ * The allowlist for `POST /containers/create`, `POST /containers/{id}/exec`,
+ * `POST /networks/create`, `POST /networks/{id}/connect` and `/disconnect`,
+ * and `POST /volumes/create` bodies, as Zod schemas (design/sandbox.md → Proxy Design →
+ * Create policy, Exec policy, Network and volume policy, Route table). A
+ * field listed here is read and kept; `key-rules.ts` drops or denies any
+ * other. Value rules beyond the shape live in `create-fields.ts`,
+ * `create-sources.ts` and `resources.ts`.
  *
  * Every field is nullable, as Go's decoder reads `null` as "not set", and
  * every number an integer in the safe range, as the daemon's are `int64`.
@@ -62,13 +63,72 @@ const TmpfsOptions = z.strictObject({
   Options: optional(z.array(z.array(z.string()))),
 });
 
+const VolumeOptions = z.strictObject({ NoCopy: Bool, Subpath: Str });
+
+/**
+ * A flat zero: `null`, `false`, `0`, `""`, `[]` or `{}`. Nested values are
+ * not read, so a deep object costs nothing to reject.
+ */
+const ZeroValue = z.union([
+  z.null(),
+  z.literal(false),
+  z.literal(0),
+  z.literal(""),
+  z.array(z.never()),
+  z.strictObject({}),
+]);
+
+/**
+ * A field only some mount types carry: its own shape, or zero in any form,
+ * since a mount of another type may send it as zero, which
+ * `create-sources.ts` drops. A mount of the field's own type is held to
+ * the shape there (`MOUNT_SCHEMAS`).
+ */
+function mountTypeField<T extends z.ZodType>(schema: T) {
+  return z.union([schema, ZeroValue]).optional();
+}
+
+/**
+ * The fields of a tmpfs mount and of a volume mount; which of them a mount
+ * of each type may set is decided in `create-sources.ts`.
+ */
 const Mount = z.strictObject({
   Type: z.string(),
+  Source: mountTypeField(z.string()),
   Target: Str,
   ReadOnly: Bool,
-  Consistency: Str,
-  TmpfsOptions: optional(TmpfsOptions),
+  Consistency: mountTypeField(z.string()),
+  TmpfsOptions: mountTypeField(TmpfsOptions),
+  VolumeOptions: mountTypeField(VolumeOptions),
 });
+
+export type CreateMount = z.output<typeof Mount>;
+
+/** The fields a mount of each type may set, with their shapes. */
+export const MOUNT_SCHEMAS = {
+  tmpfs: z.strictObject({
+    Type: z.literal("tmpfs"),
+    Target: Str,
+    ReadOnly: Bool,
+    Consistency: Str,
+    TmpfsOptions: optional(TmpfsOptions),
+  }),
+  volume: z.strictObject({
+    Type: z.literal("volume"),
+    Source: Str,
+    Target: Str,
+    ReadOnly: Bool,
+    VolumeOptions: optional(VolumeOptions),
+  }),
+};
+
+/** A mount with only its type's fields, each of its shape. */
+export type CheckedMount =
+  | z.output<(typeof MOUNT_SCHEMAS)["tmpfs"]>
+  | z.output<(typeof MOUNT_SCHEMAS)["volume"]>;
+
+/** Every field a mount may carry, of any type. */
+export const MOUNT_FIELD_NAMES: ReadonlyArray<keyof CreateMount> = Mount.keyof().options;
 
 const EndpointSettings = z.strictObject({ Aliases: Strings });
 
@@ -174,3 +234,46 @@ export const NetworkDisconnectBodySchema = z.strictObject({
   Container: z.string().min(1),
   Force: Bool,
 });
+
+/**
+ * `IPAM` is read so the policy can tell the default from a custom one; only
+ * the default passes (`network-create-policy.ts`).
+ */
+const Ipam = z.strictObject({
+  Driver: Str,
+  Config: optional(z.array(z.unknown())),
+  Options: optional(z.record(z.string(), z.string())),
+});
+
+/**
+ * `CheckDuplicate`, which the daemon ignores from API 1.44 on, is read and
+ * dropped. `EnableIPv4` and `EnableIPv6` are read so that an explicit
+ * `false`, which disables the family where absence means the daemon's
+ * default, reaches the daemon.
+ */
+export const NetworkCreateBodySchema = z.strictObject({
+  Name: z.string().min(1),
+  Driver: Str,
+  IPAM: optional(Ipam),
+  Internal: Bool,
+  EnableIPv4: Bool,
+  EnableIPv6: Bool,
+  Labels: optional(z.record(z.string(), z.string())),
+  CheckDuplicate: Replaced,
+});
+
+export type NetworkCreateBody = z.output<typeof NetworkCreateBodySchema>;
+
+/**
+ * `Name` and `Labels`, and `Driver`, which only the local driver passes
+ * (`volume-create-policy.ts`). `DriverOpts` and `ClusterVolumeSpec` are not
+ * listed, so either is dropped when zero and denied otherwise: the local
+ * driver's `o=bind` is a host bind mount.
+ */
+export const VolumeCreateBodySchema = z.strictObject({
+  Name: Str,
+  Driver: Str,
+  Labels: optional(z.record(z.string(), z.string())),
+});
+
+export type VolumeCreateBody = z.output<typeof VolumeCreateBodySchema>;
