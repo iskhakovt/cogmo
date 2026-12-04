@@ -11,7 +11,7 @@ Run arbitrary commands and downstream tooling in isolated environments. Two back
 
 Both paths offer:
 
-- **Strong isolation in the supported configuration** — userns on the local backend (a rootless daemon, not yet enforced at boot: [Runtime](#runtime-confirmed)), VM-class on managed backends.
+- **Strong isolation in the supported configuration** — userns on the local backend (a rootless daemon, checked at boot: [Runtime](#runtime-confirmed)), VM-class on managed backends.
 - **One abstraction for downstream code** — the orchestrator, coding tool, and skills runner code against `SandboxClient` / `SandboxSession`, not against a specific provider.
 - **Per-consumer images** — coding-delegation runs `cogmo/devbase` (with `claude-code` baked in); skills container-tier runs `python:3.14-slim` (or a Cogmo-baked successor) by manifest. Image is per-session, not per-backend.
 
@@ -303,7 +303,9 @@ Topology 2 — nested `dockerd` inside the task container — is deferred. Only 
 
 ### Runtime `[confirmed]`
 
-The supported configuration runs task containers under `runc` on a rootless Docker daemon; `SANDBOX_RUNTIME=runc` turns the sandbox on. `sysbox`, and the per-task `allow_privileged_runc` override that forces `runc`, stay until sysbox's removal (todo.md). Nothing refuses a daemon running as root yet. A planned boot check (todo.md) has the Local-Docker backend refuse a daemon whose `/info` `SecurityOptions` lacks `name=rootless`, unless `SANDBOX_ALLOW_ROOTFUL_DAEMON=true`, which the integration tier sets for CI's rootful Docker.
+The supported configuration runs task containers under `runc` on a rootless Docker daemon; `SANDBOX_RUNTIME=runc` turns the sandbox on. `sysbox`, and the per-task `allow_privileged_runc` override that forces `runc`, stay until sysbox's removal (todo.md).
+
+The sandbox boot stage (`boot/sandbox.ts`) refuses the Local-Docker backend unless every daemon it runs containers on lists `name=rootless` among its `GET /info` `SecurityOptions`, and checks before inserting the instance row. `cogmo serve` reads the daemon task containers run on (`DOCKER_HOST`) and, over `SANDBOX_HOST_DOCKER_SOCKET` as the proxy reaches it, the daemon the proxy forwards children to, which can be another. A `cogmo skills` command, whose sessions mount no Docker socket, checks the first when it first builds its client. `SANDBOX_ALLOW_ROOTFUL_DAEMON=true` accepts a rootful daemon, with one warning naming each; `sysbox` needs a rootful daemon, so it needs the flag. `SecurityOptions: null`, Docker's empty list, reads as rootful. A boot read of `/info` that fails, gives no answer within `BOOT_PROBE_DEADLINE_MS` (60 s), or isn't a JSON object whose `SecurityOptions` are a list of strings or `null` is refused even under the flag, which accepts a daemon known to run as root, not one whose mode is unknown. The proxy parses its own `/info` read by the same rule, so it publishes no port on a daemon whose answer breaks it. Tests build `LocalDockerSandboxClient` directly or boot with the sandbox off, so CI's rootful Docker needs no flag.
 
 The daemon's user namespace is the boundary. Root in a task container maps to the daemon's host user, so a container escape lands on that user rather than host root; a kernel exploit can still reach host root. That user owns the daemon, and through it the app container and its secrets. Every container on the daemon shares one uid mapping, so a task's uid 1000 is the app's host uid too while the app runs as its image's uid 1000. [Hardening](#hardening-proposed) narrows this.
 
@@ -1186,7 +1188,7 @@ src/sandbox/
   volume-name-lock.ts          — the volume name lock, one per process
   store-failure.ts             — tells a store or driver failure from a bug; one transaction with its failure as a value
   reaper.ts                    — TTL + orphan + stale passes (Inngest cron)
-  runtime.ts                   — runtime selection + availability check
+  runtime.ts                   — runtime selection + availability check, rootless read
   askpass.ts
   cgroup-parent.ts
   store-container-rows.ts      — storeContainerRows: the proxy's ContainerRows over the store
