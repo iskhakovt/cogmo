@@ -44,6 +44,15 @@ if (process.env.OTEL_EXPORTER_OTLP_ENDPOINT && process.env.OTEL_SDK_DISABLED !==
     process.env.OTEL_SEMCONV_STABILITY_OPT_IN = "gen_ai_latest_experimental";
   }
 
+  // Log lines carry the trace context either way; sending them over OTLP
+  // too is opt-in, with `OTEL_LOGS_EXPORTER=otlp`. A failed provider request
+  // is logged with its whole payload, its URL and its headers, redacted only
+  // for the names `llm/logging-fetch.ts` knows, so the collector gets logs
+  // only when asked.
+  if (!process.env.OTEL_LOGS_EXPORTER) {
+    process.env.OTEL_LOGS_EXPORTER = "none";
+  }
+
   const [
     { NodeSDK },
     { OTLPTraceExporter },

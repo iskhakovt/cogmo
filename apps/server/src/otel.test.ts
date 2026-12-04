@@ -15,7 +15,9 @@ import { expectDefined } from "./test/assertions.js";
  * entry that imports `logger.ts` (`test/otel-pino-probe.ts`). Only a real
  * process shows whether the ESM `import pino` is patched: an in-process
  * test has its modules loaded by Vitest before any hook could register.
- * The OTLP endpoint is a local server that keeps every export it receives.
+ * Each run's OTLP endpoint is a local server that keeps every export it
+ * receives. The probe runs twice: as configured by default, and with OTLP
+ * log export opted into.
  */
 
 /** The probe's synthetic Bot API token secret; never a real token. */
@@ -28,40 +30,54 @@ interface ProbeRun {
   code: number | null;
   stdout: string;
   stderr: string;
+  /** Every body the endpoint received, by request path. */
+  received: ReadonlyMap<string, readonly Buffer[]>;
 }
 
-const received = new Map<string, Buffer[]>();
-const collector = createServer((req, res) => {
-  const chunks: Buffer[] = [];
-  req.on("data", (chunk: Buffer) => chunks.push(chunk));
-  req.on("end", () => {
-    const path = req.url ?? "";
-    received.set(path, [...(received.get(path) ?? []), Buffer.concat(chunks)]);
-    res.writeHead(200, { "content-type": "application/x-protobuf" }).end();
-  });
-});
-
 let outDir: string;
-let run: ProbeRun;
+let byDefault: ProbeRun;
+let logsExported: ProbeRun;
 
-function runProbe(endpoint: string): Promise<ProbeRun> {
-  return new Promise((done, fail) => {
-    const child = spawn(process.execPath, ["--import", "./otel.js", "./otel-pino-probe.js"], {
-      cwd: outDir,
-      env: { NODE_ENV: "production", OTEL_EXPORTER_OTLP_ENDPOINT: endpoint },
-      stdio: ["ignore", "pipe", "pipe"],
+/** Run the probe once against a fresh local OTLP endpoint, with `env` added to its environment. */
+async function runProbe(env: Record<string, string>): Promise<ProbeRun> {
+  const received = new Map<string, Buffer[]>();
+  const collector = createServer((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on("data", (chunk: Buffer) => chunks.push(chunk));
+    req.on("end", () => {
+      const path = req.url ?? "";
+      received.set(path, [...(received.get(path) ?? []), Buffer.concat(chunks)]);
+      res.writeHead(200, { "content-type": "application/x-protobuf" }).end();
     });
-    let stdout = "";
-    let stderr = "";
-    child.stdout.on("data", (chunk: Buffer) => {
-      stdout += chunk.toString();
-    });
-    child.stderr.on("data", (chunk: Buffer) => {
-      stderr += chunk.toString();
-    });
-    child.on("error", fail);
-    child.on("close", (code) => done({ code, stdout, stderr }));
   });
+  await new Promise<void>((listening) => collector.listen(0, "127.0.0.1", listening));
+  const { port } = collector.address() as AddressInfo;
+  try {
+    const { code, stdout, stderr } = await new Promise<Omit<ProbeRun, "received">>((done, fail) => {
+      const child = spawn(process.execPath, ["--import", "./otel.js", "./otel-pino-probe.js"], {
+        cwd: outDir,
+        env: {
+          NODE_ENV: "production",
+          OTEL_EXPORTER_OTLP_ENDPOINT: `http://127.0.0.1:${port}`,
+          ...env,
+        },
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      let out = "";
+      let err = "";
+      child.stdout.on("data", (chunk: Buffer) => {
+        out += chunk.toString();
+      });
+      child.stderr.on("data", (chunk: Buffer) => {
+        err += chunk.toString();
+      });
+      child.on("error", fail);
+      child.on("close", (exitCode) => done({ code: exitCode, stdout: out, stderr: err }));
+    });
+    return { code, stdout, stderr, received };
+  } finally {
+    collector.close();
+  }
 }
 
 beforeAll(async () => {
@@ -69,6 +85,9 @@ beforeAll(async () => {
   const { onSuccess: _wasmChild, ...options } = tsupOptions(outDir);
   await build({
     ...options,
+    // The options above are the whole build: `tsup.config.ts` would add its
+    // own, the wasm child's build among them.
+    config: false,
     entry: { otel: "src/otel.ts", "otel-pino-probe": "src/test/otel-pino-probe.ts" },
     silent: true,
   });
@@ -78,18 +97,18 @@ beforeAll(async () => {
   await symlink(resolve("node_modules"), join(outDir, "node_modules"), "dir");
   await writeFile(join(outDir, "package.json"), JSON.stringify({ type: "module" }));
 
-  await new Promise<void>((listening) => collector.listen(0, "127.0.0.1", listening));
-  const { port } = collector.address() as AddressInfo;
-  run = await runProbe(`http://127.0.0.1:${port}`);
+  [byDefault, logsExported] = await Promise.all([
+    runProbe({}),
+    runProbe({ OTEL_LOGS_EXPORTER: "otlp" }),
+  ]);
 }, BUILD_TIMEOUT_MS);
 
 afterAll(async () => {
-  collector.close();
   await rm(outDir, { recursive: true, force: true });
 });
 
 /** The probe's one log line, parsed. */
-function probeLine(): Record<string, unknown> {
+function probeLine(run: ProbeRun): Record<string, unknown> {
   expect(run.code, run.stderr).toBe(0);
   const lines = run.stdout.trim().split("\n");
   expect(lines).toHaveLength(1);
@@ -106,14 +125,14 @@ function idBytes(value: unknown, hexChars: number): Buffer {
   return Buffer.from(value, "hex");
 }
 
-/** Every body exported to one OTLP path, joined. Protobuf carries strings and ids as raw bytes. */
-function exported(path: string): Buffer {
-  return Buffer.concat(received.get(path) ?? []);
+/** Every body one run exported to one OTLP path, joined. Protobuf carries strings and ids as raw bytes. */
+function exported(run: ProbeRun, path: string): Buffer {
+  return Buffer.concat(run.received.get(path) ?? []);
 }
 
 describe("otel.ts preloaded with --import", () => {
   it("puts the active span's trace_id and span_id on a pino line", () => {
-    const line = probeLine();
+    const line = probeLine(byDefault);
 
     expect(line).toMatchObject({
       msg: "inside span",
@@ -123,19 +142,31 @@ describe("otel.ts preloaded with --import", () => {
   });
 
   it("exports the span the line names", () => {
-    const line = probeLine();
-    const traces = exported("/v1/traces");
+    const line = probeLine(byDefault);
+    const traces = exported(byDefault, "/v1/traces");
 
     expect(traces.includes(idBytes(line.trace_id, 32))).toBe(true);
     expect(traces.includes(idBytes(line.span_id, 16))).toBe(true);
   });
 
-  it("redacts the bot token on the line and in the exported log record", () => {
-    const line = probeLine();
-    const logs = exported("/v1/logs");
+  it("redacts the bot token on the line", () => {
+    const line = probeLine(byDefault);
 
     expect(line.url).toBe("https://api.telegram.org/bot<redacted>/getMe");
-    expect(run.stdout).not.toContain(FAKE_SECRET);
+    expect(byDefault.stdout).not.toContain(FAKE_SECRET);
+  });
+
+  it("exports no log records unless OTEL_LOGS_EXPORTER asks for them", () => {
+    probeLine(byDefault);
+
+    expect([...byDefault.received.keys()]).not.toContain("/v1/logs");
+  });
+
+  it("exports the line, redacted, with OTEL_LOGS_EXPORTER=otlp", () => {
+    const line = probeLine(logsExported);
+    const logs = exported(logsExported, "/v1/logs");
+
+    expect(logs.includes(idBytes(line.trace_id, 32))).toBe(true);
     expect(logs.includes("bot<redacted>")).toBe(true);
     expect(logs.includes(FAKE_SECRET)).toBe(false);
   });
