@@ -12,6 +12,7 @@ import { bootstrap } from "../index.js";
 import { directOutbound } from "../inngest/events.js";
 import { deriveMasterKey, parseMasterKey } from "../secrets/encryption.js";
 import { DrizzleSecretsStore } from "../secrets/store/index.js";
+import type { TemporalConnection } from "../temporal/client.js";
 import { createAttachmentStore } from "../transport/attachment-store.js";
 import { channelSessions, channels, inboundMessages } from "../transport/store/schema.js";
 import { OpenAIVoiceProvider } from "../voice/openai.js";
@@ -25,6 +26,8 @@ import { workerInngestBaseUrl } from "./worker-inngest.js";
 
 let inngestBaseUrl: string;
 let connection: Awaited<ReturnType<typeof connect>>;
+/** Closed in `afterAll`: `bootstrap()` keeps the Temporal connection its boot check opened. */
+let temporal: TemporalConnection | undefined;
 let otel: OtelHarness;
 /** The org profile `bootstrap()` resolves as the default, whose `*` tool set offers the image tool the cassettes call. */
 let profileId: string;
@@ -84,12 +87,13 @@ beforeAll(async () => {
   await seedVoiceConfig();
   await transactor(db)(pinOrgProfileToCassetteModel);
 
-  const { inngest, functions, profile } = await bootstrap({
+  const { inngest, functions, profile, orchestration } = await bootstrap({
     providerOverride: provider,
     falFetchOverride,
     voiceFetchOverride,
   });
   profileId = profile.id;
+  temporal = orchestration.temporal;
 
   // Capture directOutbound events for test assertions — same pattern the
   // app uses, just consumed by the test harness instead of a console client.
@@ -108,6 +112,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
   if (connection) await connection.close();
+  await temporal?.close();
   if (otel) await otel.shutdown();
 });
 

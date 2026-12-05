@@ -52,8 +52,10 @@ type EventBatch = DefinedEvent | DefinedEvent[];
 
 /**
  * Publishes events outside any step: the part of the Inngest client a deps bag
- * needs when it only emits. Inside a function, emit with `Durable.sendEvent`,
- * which is memoized per step id; `send` is not, so it re-fires on every replay.
+ * needs when it only emits. The publisher boot hands domain code reaches
+ * Inngest, and the Temporal dispatcher for an event a registered Temporal
+ * function concerns (`createDualPublisher`). `send` is not memoized, so inside
+ * a function it re-fires on every replay unless it sits in a step.
  */
 export interface EventPublisher {
   send(events: EventBatch): Promise<unknown>;
@@ -124,7 +126,12 @@ export interface Durable {
    * `StepError` on every later invocation.
    */
   run<T>(id: string, body: () => Promise<T & JsonSafe<T>>): Promise<T>;
-  /** Emit one event or a batch, once per run for each `id`. */
+  /**
+   * Emit one event or a batch, once per run for each `id`. It reaches Inngest
+   * only, not a Temporal function the event concerns; the slice that moves an
+   * event's first consumer to Temporal moves its `sendEvent`s to the publisher
+   * (.agents/rules/temporal.md → On the train).
+   */
   sendEvent(id: string, events: EventBatch): Promise<void>;
   /** Suspend the run for `duration`, at Inngest's one-second resolution. */
   sleep(id: string, duration: Duration): Promise<void>;

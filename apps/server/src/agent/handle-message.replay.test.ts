@@ -107,6 +107,7 @@ afterEach(() => {
 function mockDeps(overrides?: Partial<HandleMessageDeps>): HandleMessageDeps {
   return {
     runInTx: fakeRunInTx,
+    publisher: inngest,
     agentStore: mockAgentStore(),
     transportStore: mockTransportStore(),
     resolveProvider: mockResolver(),

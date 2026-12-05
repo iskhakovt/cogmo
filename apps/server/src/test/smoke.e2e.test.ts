@@ -1,5 +1,6 @@
 /// <reference path="../../test/vitest.d.ts" />
 import { execFileSync } from "node:child_process";
+import { Connection } from "@temporalio/client";
 import { eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/postgres-js";
 import { afterAll, beforeAll, describe, expect, inject, it, vi } from "vitest";
@@ -46,6 +47,20 @@ describe("e2e smoke", () => {
     expect(await db.select().from(channels).limit(0)).toEqual([]);
     expect(await db.select().from(channelSessions).limit(0)).toEqual([]);
     expect(await db.select().from(inboundMessages).limit(0)).toEqual([]);
+  });
+
+  it("runs the Temporal worker, polling its task queue", async () => {
+    const { address, namespace, taskQueue } = inject("e2eTemporal");
+    const connection = await Connection.connect({ address });
+    try {
+      const described = await connection.workflowService.describeTaskQueue({
+        namespace,
+        taskQueue: { name: taskQueue },
+      });
+      expect(described.pollers.length).toBeGreaterThan(0);
+    } finally {
+      await connection.close();
+    }
   });
 
   it("processes one message end-to-end", async () => {

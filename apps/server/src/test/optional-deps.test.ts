@@ -43,9 +43,17 @@ const ALLOWED_OPTIONAL_ONLY: ReadonlyArray<string> = [
   "cpu-features",
   "buildcheck",
   "nan",
-  // debug's colour detection.
-  "supports-color",
-  "has-flag",
+  // @temporalio/worker's workflow bundler: SWC's prebuilt binaries, and
+  // optional peers of its webpack toolchain resolved to the workspace's
+  // copies (esbuild, lightningcss, postcss with its nanoid). The image's
+  // worker never bundles, and `scripts/prune-deploy.ts` drops the bundler.
+  "@swc/core-*",
+  "esbuild",
+  "@esbuild/*",
+  "lightningcss",
+  "lightningcss-*",
+  "postcss",
+  "nanoid",
 ];
 
 function matches(entry: string, name: string): boolean {

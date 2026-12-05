@@ -15,12 +15,20 @@ import {
   shutdownServe,
 } from "./shutdown.js";
 
-const BOUNDS: ShutdownBounds = { webDrainMs: 100, stepMs: 300 };
+const BOUNDS: ShutdownBounds = {
+  webDrainMs: 100,
+  temporalGraceMs: 200,
+  inngestDrainMs: 250,
+  stepMs: 300,
+};
 
 /** Teardown resources whose steps are healthy stubs unless overridden. */
 function resources(steps: Partial<ServeResources> = {}): ServeResources {
   return {
     web: { close: vi.fn(async () => {}) },
+    temporalWorker: { stop: vi.fn(async () => {}) },
+    inngest: { close: vi.fn(async () => {}) },
+    temporal: { close: vi.fn(async () => {}) },
     connectors: { close: vi.fn(async () => {}) },
     adapters: [channel("telegram", async () => {})],
     liveness: { stop: vi.fn() },
@@ -71,6 +79,9 @@ describe("shutdownServe", () => {
     await shutdownServe(
       resources({
         web: { close: step("web") },
+        temporalWorker: { stop: step("worker") },
+        inngest: { close: step("inngest") },
+        temporal: { close: step("connection") },
         connectors: { close: step("connectors") },
         adapters: [channel("telegram", step("telegram"))],
         liveness: { stop: () => events.push("liveness") },
@@ -85,7 +96,11 @@ describe("shutdownServe", () => {
 
     expect(events).toEqual([
       "web start",
+      "worker start",
+      "inngest start",
       "web end",
+      "worker end",
+      "inngest end",
       "liveness",
       "connectors start",
       "connectors end",
@@ -100,6 +115,8 @@ describe("shutdownServe", () => {
       "sandbox end",
       "instance start",
       "instance end",
+      "connection start",
+      "connection end",
     ]);
   });
 
@@ -124,6 +141,8 @@ describe("shutdownServe", () => {
 
     expect(outcomes).toEqual([
       { step: "web server", outcome: "done" },
+      { step: "temporal worker", outcome: "done" },
+      { step: "inngest", outcome: "done" },
       { step: "liveness", outcome: "done" },
       { step: "connector server", outcome: "done" },
       { step: "telegram adapter", outcome: "done" },
@@ -133,6 +152,7 @@ describe("shutdownServe", () => {
       { step: "skills pool", outcome: "done" },
       { step: "sandbox", outcome: "done" },
       { step: "sandbox instance", outcome: "done" },
+      { step: "temporal connection", outcome: "done" },
     ]);
   });
 
@@ -171,6 +191,81 @@ describe("shutdownServe", () => {
       outcome: "timed_out",
       ms: BOUNDS.webDrainMs + BOUNDS.stepMs,
     });
+  });
+
+  it("bounds the worker step by its grace time plus the step cap, and leaves the connection open", async () => {
+    vi.useFakeTimers();
+    const temporal = { close: vi.fn(async () => {}) };
+
+    const shutdown = shutdownServe(
+      resources({ temporalWorker: { stop: never }, temporal }),
+      BOUNDS,
+    );
+    await vi.advanceTimersByTimeAsync(BOUNDS.temporalGraceMs + BOUNDS.stepMs - 1);
+    let settled = false;
+    void shutdown.then(() => {
+      settled = true;
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(BOUNDS.stepMs);
+    const outcomes = await shutdown;
+
+    expect(outcomes[1]).toEqual({
+      step: "temporal worker",
+      outcome: "timed_out",
+      ms: BOUNDS.temporalGraceMs + BOUNDS.stepMs,
+    });
+    expect(temporal.close).not.toHaveBeenCalled();
+    expect(outcomes.at(-1)).toEqual({
+      step: "temporal connection",
+      outcome: "skipped",
+      reason: expect.any(String),
+    });
+  });
+
+  it("bounds the Inngest step by its drain, and runs the rest of the teardown", async () => {
+    vi.useFakeTimers();
+    const temporal = { close: vi.fn(async () => {}) };
+
+    const shutdown = shutdownServe(resources({ inngest: { close: never }, temporal }), BOUNDS);
+    await vi.advanceTimersByTimeAsync(BOUNDS.inngestDrainMs);
+    const outcomes = await shutdown;
+
+    expect(outcomes[2]).toEqual({
+      step: "inngest",
+      outcome: "timed_out",
+      ms: BOUNDS.inngestDrainMs,
+    });
+    expect(temporal.close).toHaveBeenCalledTimes(1);
+  });
+
+  it("closes the connection when the worker stopped with a failure", async () => {
+    const temporal = { close: vi.fn(async () => {}) };
+    const failure = new Error("worker failed");
+
+    const outcomes = await shutdownServe(
+      resources({ temporalWorker: { stop: vi.fn().mockRejectedValue(failure) }, temporal }),
+      BOUNDS,
+    );
+
+    expect(outcomes).toContainEqual({ step: "temporal worker", outcome: "failed", error: failure });
+    expect(temporal.close).toHaveBeenCalledTimes(1);
+  });
+
+  it("tears down only what started: no web step or worker step for one that never ran", async () => {
+    const temporal = { close: vi.fn(async () => {}) };
+
+    const outcomes = await shutdownServe(
+      resources({ web: null, temporalWorker: null, inngest: null, connectors: null, temporal }),
+      BOUNDS,
+    );
+
+    expect(outcomes.map(({ step }) => step)).not.toContain("web server");
+    expect(outcomes.map(({ step }) => step)).not.toContain("temporal worker");
+    expect(outcomes.map(({ step }) => step)).not.toContain("inngest");
+    expect(outcomes.at(-1)).toEqual({ step: "temporal connection", outcome: "done" });
+    expect(temporal.close).toHaveBeenCalledTimes(1);
   });
 
   it("reports a step that throws and runs the next", async () => {
@@ -235,12 +330,15 @@ describe("shutdownServe", () => {
 
     expect(outcomes.map(({ step }) => step)).toEqual([
       "web server",
+      "temporal worker",
+      "inngest",
       "liveness",
       "connector server",
       "telegram adapter",
       "coding streams",
       "mcp",
       "skills pool",
+      "temporal connection",
     ]);
   });
 });
@@ -260,7 +358,13 @@ describe("serveResources", () => {
       codingStreams: { close: vi.fn() },
       mcpRegistry: mock<McpRegistryImpl>(),
       skillRunner: mock<SkillRunnerImpl>(),
+      orchestration: { temporal: { close: vi.fn(async () => {}) } },
     };
+  }
+
+  function started() {
+    const { web, temporalWorker, inngest } = resources();
+    return { web, connectors: null, worker: temporalWorker, inngest };
   }
 
   it("hands each started resource to its teardown step", () => {
@@ -273,10 +377,15 @@ describe("serveResources", () => {
       },
     ];
     const deps = { ...boot("instance-1"), sandbox, adapters };
-    const { web, connectors } = resources();
+    const { web, connectors, temporalWorker, inngest } = resources();
 
-    expect(serveResources(deps, web, connectors)).toMatchObject({
+    expect(
+      serveResources(deps, { web, connectors, worker: temporalWorker, inngest }),
+    ).toMatchObject({
       web,
+      temporalWorker,
+      inngest,
+      temporal: deps.orchestration.temporal,
       connectors,
       adapters,
       liveness: deps.liveness,
@@ -290,13 +399,13 @@ describe("serveResources", () => {
   it("closes this process's instance row", async () => {
     const deps = boot("instance-1");
 
-    const { closeInstance } = serveResources(deps, resources().web, null);
+    const { closeInstance } = serveResources(deps, started());
     await expectDefined(closeInstance, "closeInstance")();
 
     expect(deps.sandboxStore.closeInstance).toHaveBeenCalledWith(FAKE_TX, "instance-1");
   });
 
   it("has no instance row to close without a sandbox instance", () => {
-    expect(serveResources(boot(null), resources().web, null).closeInstance).toBeNull();
+    expect(serveResources(boot(null), started()).closeInstance).toBeNull();
   });
 });

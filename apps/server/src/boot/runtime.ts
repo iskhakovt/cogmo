@@ -1,6 +1,6 @@
 /**
- * Stage 4: the agent runtime `cogmo serve` runs — every Inngest function, the
- * channel adapters, the liveness registry, and the long-lived bookkeeping a
+ * Stage 4: the agent runtime `cogmo serve` runs — every Inngest function and
+ * Temporal activity, the channel adapters, the liveness registry, and the long-lived bookkeeping a
  * one-shot CLI must not start. The order below is the construction order:
  * the model catalog loads before the channels start, the runtime defaults are
  * seeded before `startChannels` matches the web channel's adapter, and the
@@ -11,9 +11,11 @@ import { lookup } from "node:dns/promises";
 import { metrics } from "@opentelemetry/api";
 import { createWebTools } from "../agent/web-tools.js";
 import { env } from "../env.js";
+import type { EventPublisher } from "../inngest/durable.js";
 import { channelChecks } from "../liveness/channel-check.js";
 import { LivenessRegistry, SYSTEM_CLOCK } from "../liveness/registry.js";
 import type { SkillRunnerImpl } from "../skills/runner.js";
+import type { RegisteredFunction } from "../temporal/flow/define.js";
 import { createAgentFunctions, createAgentTools, createConversationTriggers } from "./agent.js";
 import { createCodingRuntime } from "./coding.js";
 import { createModelCatalogFunctions, loadLiveModelCatalog } from "./llm.js";
@@ -23,14 +25,24 @@ import { createSkillFunctions } from "./skills.js";
 import type { BootstrapOptions, CoreDeps, RuntimeDeps, SandboxDeps } from "./stages.js";
 import { createSessionFunctions, sessionTiming, startTransport } from "./transport.js";
 
+/**
+ * Every function Temporal runs. Definitions are config alone, so a one-shot
+ * command builds the same publisher without the runtime. A function's
+ * activities go in `temporalActivities` below.
+ */
+export function temporalFunctions(): RegisteredFunction[] {
+  return [];
+}
+
 export async function bootstrapRuntime(
   core: CoreDeps,
   sandbox: SandboxDeps,
   skillRunner: SkillRunnerImpl,
+  publisher: EventPublisher,
   opts: BootstrapOptions = {},
 ): Promise<RuntimeDeps> {
   await loadLiveModelCatalog(core);
-  const coding = createCodingRuntime(core, sandbox, skillRunner, opts);
+  const coding = createCodingRuntime(core, sandbox, skillRunner, publisher, opts);
 
   // Tool clients live with the agent loop that consumes them. Core
   // exposes credentials as strings; runtime turns them into clients.
@@ -56,6 +68,7 @@ export async function bootstrapRuntime(
   const triggers = createConversationTriggers(core, agentTools);
 
   const transport = await startTransport(core, {
+    publisher,
     idleTimeoutMs: timing.idleTimeoutMs,
     skillRunner,
     mcpRegistry,
@@ -63,11 +76,12 @@ export async function bootstrapRuntime(
     triggerReflection: triggers.reflectionTrigger,
     compactConversation: triggers.compactionTrigger,
   });
-  const session = createSessionFunctions(core, timing);
+  const session = createSessionFunctions(core, timing, publisher);
   const modelCatalogFunctions = createModelCatalogFunctions(core);
   const agent = createAgentFunctions(
     core,
     {
+      publisher,
       agentTools,
       timing,
       deliveryRouter: transport.deliveryRouter,
@@ -108,9 +122,12 @@ export async function bootstrapRuntime(
     ...coding.codingFunctions,
     ...modelCatalogFunctions,
   ];
+  // The activities of `temporalFunctions()`, by name.
+  const temporalActivities: RuntimeDeps["temporalActivities"] = {};
 
   return {
     functions,
+    temporalActivities,
     adapters: transport.adapters,
     liveness,
     mcpRegistry,

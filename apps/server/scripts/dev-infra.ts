@@ -39,6 +39,9 @@ import { deriveWebLoginToken } from "../src/web/auth/login-token.js";
  */
 const DEV_ROOT = ".dev";
 
+/** The namespace the Temporal dev server creates at start; `env.ts`'s default. */
+const TEMPORAL_NAMESPACE = "cogmo";
+
 async function main() {
   const infraOnly = process.argv.includes("--only");
   const network = await new Network().start();
@@ -53,11 +56,13 @@ async function main() {
     });
   }
 
-  const [pg, _rd, inn, rfs] = await Promise.all([
+  const [pg, _rd, inn, rfs, tmp] = await Promise.all([
     startWithProgress("Postgres", () => c.postgres(network).withReuse().start()),
     startWithProgress("Redis", () => c.redis(network).withReuse().start()),
     startWithProgress("Inngest", () => c.inngest(network).withReuse().start()),
     startWithProgress("RustFS", () => c.rustfs(network).withReuse().start()),
+    // The dev server keeps its state in memory: recreating the container drops it.
+    startWithProgress("Temporal", () => c.temporal([TEMPORAL_NAMESPACE]).withReuse().start()),
   ]);
 
   const apiKey = process.env.ANTHROPIC_API_KEY;
@@ -80,6 +85,7 @@ async function main() {
   const inngestConnectGatewayUrl = `ws://${inn.getHost()}:${inn.getMappedPort(8289)}/v0/connect`;
   const hindsightUrl = `http://${hindsightContainer.getHost()}:${hindsightContainer.getMappedPort(8888)}`;
   const s3Endpoint = `http://${rfs.getHost()}:${rfs.getMappedPort(9000)}`;
+  const temporalAddress = `${tmp.getHost()}:${tmp.getMappedPort(7233)}`;
   await c.ensureFilesBucket(s3Endpoint);
 
   // Override the prod-flavoured `/var/lib/cogmo/...` defaults from
@@ -111,6 +117,7 @@ async function main() {
     ...process.env,
     DATABASE_URL: databaseUrl,
     COGMO_MASTER_KEY: masterKey,
+    TEMPORAL_ADDRESS: temporalAddress,
   };
   execSync("tsx src/main.ts seed", { stdio: "inherit", env: seedEnv });
   console.log("Seed complete.\n");
@@ -134,6 +141,7 @@ async function main() {
       HINDSIGHT_URL: hindsightUrl,
       HINDSIGHT_API_KEY: c.HINDSIGHT_TEST_API_KEY,
       INNGEST_BASE_URL: inngestBaseUrl,
+      TEMPORAL_ADDRESS: temporalAddress,
     },
   });
   console.log("Setup complete.\n");
@@ -163,6 +171,8 @@ async function main() {
     INNGEST_DEV: "true",
     HINDSIGHT_URL: hindsightUrl,
     HINDSIGHT_API_KEY: c.HINDSIGHT_TEST_API_KEY,
+    TEMPORAL_ADDRESS: temporalAddress,
+    TEMPORAL_NAMESPACE,
     // Override any real-S3 config from the shell/.env — dev is self-contained on RustFS.
     S3_ENDPOINT: s3Endpoint,
     S3_ACCESS_KEY: c.S3_TEST_ACCESS_KEY,
@@ -183,6 +193,8 @@ async function main() {
     "INNGEST_CONNECT_GATEWAY_URL",
     "HINDSIGHT_URL",
     "HINDSIGHT_API_KEY",
+    "TEMPORAL_ADDRESS",
+    "TEMPORAL_NAMESPACE",
   ];
   const sidecar = sidecarKeys.map((k) => `${k}=${envVars[k as keyof typeof envVars]}`).join("\n");
   writeFileSync(join(DEV_ROOT, "env"), `${sidecar}\n`);

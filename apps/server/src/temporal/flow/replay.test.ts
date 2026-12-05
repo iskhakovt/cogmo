@@ -1,0 +1,61 @@
+import { readdirSync, readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { historyFromJSON } from "@temporalio/common/proto-utils";
+import { Worker } from "@temporalio/worker";
+import { describe, expect, it } from "vitest";
+import { logger } from "../../logger.js";
+import { expectDefined } from "../../test/assertions.js";
+import { bundleWorkflows } from "../worker.js";
+
+// Histories the integration tier records under RECORD=1, one per workflow and
+// mechanism. A workflow change that alters the commands an old history
+// expects fails here as nondeterminism. They replay against the test bundle,
+// whose interceptors shaped them.
+const FIXTURES = new URL("../../../test/fixtures/temporal/", import.meta.url);
+const NAMES = readdirSync(FIXTURES)
+  .filter((file) => file.endsWith(".history.json"))
+  .map((file) => file.slice(0, -".history.json".length))
+  .sort();
+
+const EXPECTED = [
+  "cron-tick",
+  "lane-alarms",
+  "lane-buffered-completion",
+  "lane-continue-as-new",
+  "lane-failures",
+  "window-burst",
+  "window-cancel",
+  "window-cancel-reopen",
+  "window-ceiling",
+  "window-continue-as-new",
+  "window-firing-reopen",
+];
+
+/** A fixture under its recorded workflow id, which the test interceptors key their faults on. */
+function history(name: string) {
+  const json: unknown = JSON.parse(readFileSync(new URL(`${name}.history.json`, FIXTURES), "utf8"));
+  const history = historyFromJSON(json);
+  const started = history.events?.[0]?.workflowExecutionStartedEventAttributes;
+  return { name, workflowId: expectDefined(started?.workflowId, `${name}'s workflow id`), history };
+}
+
+describe("workflow replay", () => {
+  it("has a recorded history for each workflow and mechanism", () => {
+    expect(NAMES).toEqual(EXPECTED);
+  });
+
+  it("replays every recorded history against the current code", { timeout: 60_000 }, async () => {
+    const test = (file: string) => fileURLToPath(new URL(`../test/${file}`, import.meta.url));
+    const workflowBundle = await bundleWorkflows({
+      workflowsPath: test("workflows.ts"),
+      interceptorModules: [test("hold-interceptor.ts"), test("fault-interceptor.ts")],
+      logger,
+    });
+    const histories = NAMES.map(history);
+    const names = new Map(histories.map(({ name, workflowId }) => [workflowId, name]));
+    const results: Array<{ name: string | undefined; error: unknown }> = [];
+    for await (const result of Worker.runReplayHistories({ workflowBundle }, histories))
+      results.push({ name: names.get(result.workflowId), error: result.error });
+    expect(results).toEqual(NAMES.map((name) => ({ name, error: undefined })));
+  });
+});

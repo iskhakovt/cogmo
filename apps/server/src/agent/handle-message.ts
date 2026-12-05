@@ -2,7 +2,7 @@ import { match } from "ts-pattern";
 import type { Transactor } from "../db/index.js";
 import { inngest } from "../inngest/client.js";
 import { conversationTurnConcurrency } from "../inngest/concurrency.js";
-import { fromStepTools } from "../inngest/durable.js";
+import { type EventPublisher, fromStepTools } from "../inngest/durable.js";
 import { inboundReady, responseReady } from "../inngest/events.js";
 import type { LlmProviderResolver } from "../llm/resolver.js";
 import { logger } from "../logger.js";
@@ -48,6 +48,8 @@ import { createTurnStepRunner } from "./turn-step-runner.js";
 
 export interface HandleMessageDeps {
   runInTx: Transactor;
+  /** What the turn's skills and pipeline services emit through. */
+  publisher: EventPublisher;
   agentStore: AgentStore;
   transportStore: TransportStore;
   /**

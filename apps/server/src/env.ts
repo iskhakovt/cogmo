@@ -66,6 +66,27 @@ export const ServiceUrlSchema = z
   );
 
 /**
+ * A gRPC service address, `host:port`: no scheme, path or credentials. The
+ * issue message never echoes the value.
+ */
+export const ServiceAddressSchema = z.string().refine(
+  (value) => {
+    const asUrl = `grpc://${value}`;
+    if (!URL.canParse(asUrl)) return false;
+    const url = new URL(asUrl);
+    return (
+      url.port !== "" &&
+      url.username === "" &&
+      url.password === "" &&
+      url.pathname === "" &&
+      url.search === "" &&
+      url.hash === ""
+    );
+  },
+  { message: "must be host:port, with no scheme, path or credentials (e.g. temporal:7233)" },
+);
+
+/**
  * Full runtime env, validated at module load. Server entrypoints (`cogmo
  * serve`, `cogmo skills`) import this and get a typed `env` covering all
  * the infrastructure vars they need. Bootstrap-tier code (`logger`,
@@ -176,6 +197,16 @@ export const env = createEnv({
     INNGEST_EVENT_KEY: z.string().optional(),
     INNGEST_SIGNING_KEY: z.string().optional(),
     INNGEST_BASE_URL: ServiceUrlSchema,
+    /** The Temporal frontend's gRPC address (design/orchestration-temporal.md → Deployment). */
+    TEMPORAL_ADDRESS: ServiceAddressSchema,
+    /**
+     * The namespace cogmo's workflows run in. It must exist before boot
+     * (`checkTemporal`); its retention is the idempotency window of event
+     * fan-out.
+     */
+    TEMPORAL_NAMESPACE: z.string().min(1).default("cogmo"),
+    /** The task queue the in-process worker polls and every workflow starts on. */
+    TEMPORAL_TASK_QUEUE: z.string().min(1).default("cogmo"),
     TAVILY_API_KEY: z.string().optional(),
     OPENROUTER_API_KEY: z.string().optional(),
     FAL_API_KEY: z.string().optional(),

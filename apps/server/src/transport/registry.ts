@@ -7,6 +7,7 @@ import type { TriggerReflectionResult } from "../agent/evolution/trigger-reflect
 import type { PipelineRunStore } from "../agent/pipeline/store/index.js";
 import type { AgentStore } from "../agent/store/index.js";
 import type { Transactor } from "../db/index.js";
+import type { EventPublisher } from "../inngest/durable.js";
 import type { inboundArrived as InboundArrivedEvent } from "../inngest/events.js";
 import { logger } from "../logger.js";
 import type { McpRegistry } from "../mcp/registry.js";
@@ -32,7 +33,10 @@ export interface RegistryDeps {
   codingStore?: CodingStore;
   /** Optional — when omitted, adapters skip coding-progress wiring. */
   codingStreamingRegistry?: Pick<CodingStreamingRegistry, "subscribe">;
+  /** Registers adapters' Inngest functions. */
   inngest: Inngest;
+  /** What each channel's Transport emits through. */
+  publisher: EventPublisher;
   inboundArrived: typeof InboundArrivedEvent;
   attachments: AttachmentStore;
   idleTimeoutMs: number;
@@ -146,7 +150,7 @@ export async function startChannels(deps: RegistryDeps): Promise<RegistryResult>
       ...(deps.mcpRegistry && { mcpRegistry: deps.mcpRegistry }),
       ...(deps.triggerReflection && { triggerReflection: deps.triggerReflection }),
       ...(deps.compactConversation && { compactConversation: deps.compactConversation }),
-      inngest: deps.inngest,
+      inngest: deps.publisher,
       inboundArrived: deps.inboundArrived,
       attachments: deps.attachments,
       idleTimeoutMs: deps.idleTimeoutMs,

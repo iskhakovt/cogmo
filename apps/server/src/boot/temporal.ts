@@ -1,0 +1,185 @@
+/**
+ * Orchestration on Temporal while Inngest runs beside it
+ * (design/orchestration-temporal.md → Migration plan): the connection and its
+ * boot check, the function registry and its dispatcher, the publisher every
+ * module emits through, and the worker `cogmo serve` runs.
+ */
+
+import { env } from "../env.js";
+import type { EventPublisher } from "../inngest/durable.js";
+import { inngest } from "../inngest/index.js";
+import { logger } from "../logger.js";
+import { connectTemporal, type TemporalConnection } from "../temporal/client.js";
+import {
+  createRegistry,
+  type FunctionRegistry,
+  type RegisteredFunction,
+} from "../temporal/flow/define.js";
+import {
+  createDispatcher,
+  type Dispatcher,
+  FLOW_CAPS,
+  type FlowWorkflowClient,
+} from "../temporal/flow/dispatcher.js";
+import { reconcileSchedules } from "../temporal/flow/schedules.js";
+import { createDualPublisher } from "../temporal/publisher.js";
+import {
+  createTemporalWorker,
+  productionWorkflowBundle,
+  type TemporalWorkerOptions,
+} from "../temporal/worker.js";
+import {
+  BOOT_PROBE_ATTEMPT_TIMEOUT_MS,
+  type BootProbeContext,
+  checkTemporal,
+  independentProbeContext,
+  type TemporalTarget,
+} from "./checks.js";
+
+export interface Orchestration {
+  temporal: TemporalConnection;
+  registry: FunctionRegistry;
+  dispatcher: Dispatcher;
+  /** Inngest and the dispatcher behind one `send`: what every module emits through. */
+  publisher: EventPublisher;
+}
+
+/** Connect to Temporal and check the namespace exists, within the boot probes' deadline. */
+export function connectOrchestration(
+  target: TemporalTarget,
+  context: BootProbeContext,
+): Promise<TemporalConnection> {
+  return checkTemporal(
+    {
+      connect: () =>
+        connectTemporal({ address: target.address, namespace: target.namespace, logger }),
+      describeNamespace: async ({ connection }, namespace) => {
+        await connection.withDeadline(Date.now() + BOOT_PROBE_ATTEMPT_TIMEOUT_MS, () =>
+          connection.workflowService.describeNamespace({ namespace }),
+        );
+      },
+      close: (temporal) => temporal.close(),
+    },
+    target,
+    context,
+  );
+}
+
+/** Where `cogmo serve` and the one-shot commands reach Temporal. */
+export function temporalTarget(): TemporalTarget {
+  return { address: env.TEMPORAL_ADDRESS, namespace: env.TEMPORAL_NAMESPACE };
+}
+
+export function createOrchestration(
+  temporal: TemporalConnection,
+  functions: ReadonlyArray<RegisteredFunction>,
+): Orchestration {
+  const registry = createRegistry(functions);
+  const dispatcher = createDispatcher({
+    client: temporal.client.workflow,
+    taskQueue: env.TEMPORAL_TASK_QUEUE,
+    registry,
+    caps: FLOW_CAPS,
+  });
+  return {
+    temporal,
+    registry,
+    dispatcher,
+    publisher: createDualPublisher({ inngest, dispatcher }),
+  };
+}
+
+/** A client for a dispatcher asked only what it concerns: anything else is a bug. */
+const UNCONNECTED: FlowWorkflowClient = {
+  start: () => Promise.reject(new Error("the dispatcher is not connected to Temporal")),
+  signalWithStart: () => Promise.reject(new Error("the dispatcher is not connected to Temporal")),
+  getHandle: () => {
+    throw new Error("the dispatcher is not connected to Temporal");
+  },
+};
+
+/**
+ * A one-shot command's publisher. It connects to Temporal, behind the boot
+ * check, only for a batch a registered function concerns, and closes the
+ * connection once `publish` settles; any other batch goes to Inngest alone.
+ * Residual: `publish` must await every send it starts; one that rejects while a
+ * sibling send is in flight closes the connection under that send.
+ */
+export async function withPublisher(
+  functions: ReadonlyArray<RegisteredFunction>,
+  publish: (publisher: EventPublisher) => Promise<void>,
+): Promise<void> {
+  const registry = createRegistry(functions);
+  const { concerns } = createDispatcher({
+    client: UNCONNECTED,
+    taskQueue: env.TEMPORAL_TASK_QUEUE,
+    registry,
+    caps: FLOW_CAPS,
+  });
+  // The promise, not the connection, so overlapping sends share one connect.
+  const opened: { temporal: Promise<TemporalConnection> | null } = { temporal: null };
+  const publisher: EventPublisher = {
+    async send(events) {
+      const batch = Array.isArray(events) ? events : [events];
+      if (!batch.some((event) => concerns(event.name))) return inngest.send(events);
+      opened.temporal ??= connectOrchestration(temporalTarget(), independentProbeContext());
+      return createOrchestration(await opened.temporal, functions).publisher.send(events);
+    },
+  };
+  try {
+    await publish(publisher);
+  } finally {
+    // A failed connect has nothing to close; the send that awaited it rejected with why.
+    const temporal = await opened.temporal?.catch(() => null);
+    await temporal?.close();
+  }
+}
+
+/** The in-process worker, running. */
+export interface RunningWorker {
+  /** Settles once the worker has stopped; rejects when it fails. */
+  stopped: Promise<void>;
+  /** Stop polling, give in-flight activities the grace time, and wait for the worker to stop. */
+  stop(): Promise<void>;
+}
+
+/**
+ * Reconcile Schedules with the registry, then start the worker over the
+ * production workflows, the flow layer's activities and `activities`.
+ */
+export async function startTemporalWorker(
+  orchestration: Orchestration,
+  activities: TemporalWorkerOptions["activities"],
+  shutdownGraceMs: number,
+): Promise<RunningWorker> {
+  const { temporal, registry, dispatcher, publisher } = orchestration;
+  const taskQueue = env.TEMPORAL_TASK_QUEUE;
+  const schedules = await reconcileSchedules({
+    schedules: temporal.client.schedule,
+    taskQueue,
+    registry,
+  });
+  logger.info(schedules, "temporal schedules reconciled");
+  const worker = await createTemporalWorker({
+    connection: temporal.connection,
+    namespace: temporal.namespace,
+    taskQueue,
+    dispatcher,
+    publisher,
+    activities,
+    workflowBundle: await productionWorkflowBundle(logger),
+    shutdownGraceTime: shutdownGraceMs,
+    logger,
+    sinks: {},
+  });
+  const stopped = worker.run();
+  logger.info({ namespace: temporal.namespace, taskQueue }, "temporal worker running");
+  return {
+    stopped,
+    async stop() {
+      // A worker that failed has stopped already; `stopped` carries why.
+      if (worker.getState() === "RUNNING") worker.shutdown();
+      await stopped;
+    },
+  };
+}

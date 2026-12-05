@@ -25,6 +25,7 @@ import { createScheduledTaskFireHandler } from "../agent/scheduling/fire-handler
 import { createScheduledTaskTicker } from "../agent/scheduling/ticker.js";
 import { createDefaultTools, type ToolSpec } from "../agent/tools.js";
 import { env } from "../env.js";
+import type { EventPublisher } from "../inngest/durable.js";
 import { inngest } from "../inngest/index.js";
 import { LARGEST_ATTACHMENT_BUDGET_BYTES } from "../llm/attachment-limits.js";
 import type { McpRegistryImpl } from "../mcp/registry.js";
@@ -101,6 +102,7 @@ export function createConversationTriggers(
 }
 
 export interface AgentFunctionWiring {
+  publisher: EventPublisher;
   agentTools: AgentTools;
   timing: SessionTiming;
   deliveryRouter: DeliveryRouter;
@@ -114,8 +116,15 @@ export function createAgentFunctions(
   wiring: AgentFunctionWiring,
   opts: BootstrapOptions,
 ) {
-  const { agentTools, timing, deliveryRouter, codingServiceFactory, skillRunner, mcpRegistry } =
-    wiring;
+  const {
+    publisher,
+    agentTools,
+    timing,
+    deliveryRouter,
+    codingServiceFactory,
+    skillRunner,
+    mcpRegistry,
+  } = wiring;
   const { tools, imageToolsLoader, promptSource } = agentTools;
 
   // Voice — lazy per-turn resolver. Reads `voice_config` + decrypts both
@@ -134,6 +143,7 @@ export function createAgentFunctions(
   // What a chat turn and an agentic pipeline stage both run the agent loop with.
   const turnDeps: AgenticStageDeps = {
     runInTx: core.runInTx,
+    publisher,
     agentStore: core.agentStore,
     transportStore: core.transportStore,
     resolveProvider: core.resolveProvider,

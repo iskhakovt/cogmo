@@ -70,6 +70,7 @@ afterAll(async () => {
     if (bootstrapResult.sandbox) {
       await bootstrapResult.sandbox.shutdown();
     }
+    await bootstrapResult.orchestration.temporal.close();
   }
   if (fakeBaseDir) rmSync(fakeBaseDir, { recursive: true, force: true });
 });
