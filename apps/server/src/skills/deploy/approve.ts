@@ -1,10 +1,14 @@
+import { err, type Result } from "neverthrow";
+import { match, P } from "ts-pattern";
+import type { LockfileSnapshot } from "../deps.js";
 import { getMainSha, isAncestor } from "../git-ops.js";
+import type { SkillsRepo } from "../skill-files.js";
 import { readSkillSource } from "../skill-source.js";
-import { timeoutSignal } from "../wall-clock.js";
+import type { SkillManifest } from "../types.js";
 import { advanceMain, runDeployTx } from "./advance-main.js";
 import { type DeployDeps, requireRepo } from "./deploy-deps.js";
 import { deployFacts } from "./deploy-facts.js";
-import { readManifestLockfile } from "./lockfile-check.js";
+import { type LockfileCheckError, readManifestLockfile } from "./lockfile-check.js";
 import { mirrorMain } from "./mirror.js";
 import { deployRunAs, type SkillDeployOrigin } from "./origin.js";
 import { type RegisterResult, rejectedResult, targetSourceRejection } from "./register-result.js";
@@ -16,6 +20,36 @@ import { frontmatterSchemas } from "./schemas.js";
  * cover. An approve runs under a keyboard tap or the CLI, so it must answer.
  */
 const APPROVE_COMPILE_TIMEOUT_MS = 240_000;
+
+type ApproveLockfileError = LockfileCheckError | { kind: "timed_out" };
+
+/**
+ * The lockfile check, answered by its deadline. At the deadline the compile
+ * is aborted and approve stops waiting, whatever the compile would have
+ * returned; the compile goes on to delete a session that starts late.
+ */
+function readLockfileByDeadline(
+  deps: DeployDeps,
+  repo: SkillsRepo,
+  gitSha: string,
+  manifest: SkillManifest,
+): Promise<Result<LockfileSnapshot | null, ApproveLockfileError>> {
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timedOut = new Promise<Result<never, ApproveLockfileError>>((resolve) => {
+    timer = setTimeout(() => {
+      controller.abort(
+        new DOMException(`timed out after ${APPROVE_COMPILE_TIMEOUT_MS}ms`, "TimeoutError"),
+      );
+      resolve(err({ kind: "timed_out" }));
+    }, APPROVE_COMPILE_TIMEOUT_MS);
+  });
+  const checked = readManifestLockfile(deps.lockfileCompiler, repo, gitSha, manifest, {
+    verifyFresh: true,
+    signal: controller.signal,
+  });
+  return Promise.race([checked, timedOut]).finally(() => clearTimeout(timer));
+}
 
 /**
  * Put a pending deploy live: re-check it against main and its source, then
@@ -84,23 +118,23 @@ export async function approveDeploy(
     };
   }
 
-  const deadline = timeoutSignal(APPROVE_COMPILE_TIMEOUT_MS);
-  const lockfileResult = await readManifestLockfile(
-    deps.lockfileCompiler,
-    repo,
-    deploy.gitSha,
-    manifest,
-    { verifyFresh: true, signal: deadline },
-  );
-  // A rejection writes nothing, so a timed-out deploy stays pending and
-  // approvable. The deadline is re-checked because an aborted compile
-  // reports whatever the abort interrupted.
+  // A rejection writes nothing, so a deploy whose check timed out stays
+  // pending and approvable.
+  const lockfileResult = await readLockfileByDeadline(deps, repo, deploy.gitSha, manifest);
   if (lockfileResult.isErr()) {
     return rejectedResult(
       deploy.gitSha,
-      deadline.aborted
-        ? `requirements_lock_transport_failed: the lockfile compile did not finish within ${APPROVE_COMPILE_TIMEOUT_MS / 1000}s; the deploy is still pending`
-        : lockfileResult.error.message,
+      match(lockfileResult.error)
+        .with(
+          { kind: "timed_out" },
+          () =>
+            `requirements_lock_transport_failed: the lockfile compile did not finish within ${APPROVE_COMPILE_TIMEOUT_MS / 1000}s; the deploy is still pending`,
+        )
+        .with(
+          { kind: P.union("transport_failed", "resolver_failed", "invalid") },
+          ({ message }) => message,
+        )
+        .exhaustive(),
     );
   }
   const lockfile = lockfileResult.value;

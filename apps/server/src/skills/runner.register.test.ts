@@ -12,7 +12,7 @@ import { mock } from "vitest-mock-extended";
 import { profiles, users } from "../agent/store/schema.js";
 import type { Database, Transactor } from "../db/index.js";
 import { logger } from "../logger.js";
-import type { SandboxClient } from "../sandbox/index.js";
+import type { SandboxClient, SandboxSession } from "../sandbox/index.js";
 import { GitHubIdentitySchema } from "../secrets/github.js";
 import type { SecretsStore } from "../secrets/store/index.js";
 import { assertKind, assertStatus, expectDefined } from "../test/assertions.js";
@@ -23,7 +23,12 @@ import { makePopulatedBareRepo } from "../test/skills-bare-repo.js";
 import { offlineWasm } from "../test/skills-fixtures.js";
 import { channels, userIdentities } from "../transport/store/schema.js";
 import type { CpythonChecks } from "./cpython-checks.js";
-import { hashLockfileContents, type LockfileCompiler, RUNTIME_PYTHON } from "./deps.js";
+import {
+  hashLockfileContents,
+  type LockfileCompiler,
+  makeSandboxLockfileCompiler,
+  RUNTIME_PYTHON,
+} from "./deps.js";
 import { migrateSkillsLayout } from "./migrate-layout.js";
 import { ensureSkillsMirror } from "./mirror-reconcile.js";
 import { loadBundledPackages } from "./pyodide-compat.js";
@@ -2712,28 +2717,32 @@ effects:
       expect(result.errors?.[0]).toMatch(/target_missing_source/);
     });
 
-    it("a lockfile compile that outlives approve's deadline rejects and leaves the deploy approvable", async () => {
+    it("an approve answers at its 240 s deadline while the compile's sandbox is still starting", async () => {
       const lockfile = "httpx==0.27.0 --hash=sha256:0\n";
-      let compileStarted: () => void = () => {};
-      const started = new Promise<void>((resolve) => {
-        compileStarted = resolve;
+      // The sandbox compiler, its session start held until the test releases it.
+      const session = mock<SandboxSession>();
+      session.execStreaming.mockRejectedValue(new Error("exec aborted"));
+      const sandbox = mock<SandboxClient>();
+      sandbox.ensureImagePresent.mockResolvedValue(undefined);
+      sandbox.delete.mockResolvedValue(undefined);
+      let startSession: (s: SandboxSession) => void = () => {};
+      let sessionRequested: () => void = () => {};
+      const requested = new Promise<void>((resolve) => {
+        sessionRequested = resolve;
       });
-      // The sandbox takes ten minutes; an abort ends the wait as the
-      // compiler's does, as a transport failure.
-      const slowCompile: LockfileCompiler["compile"] = (_deps, options) =>
-        new Promise((resolve) => {
-          compileStarted();
-          const timer = setTimeout(() => resolve(ok(lockfile)), 600_000);
-          options?.signal?.addEventListener("abort", () => {
-            clearTimeout(timer);
-            resolve(err({ kind: "transport_failed", message: "exec was disposed" }));
-          });
-        });
+      sandbox.create.mockImplementation(
+        () =>
+          new Promise((resolve) => {
+            startSession = resolve;
+            sessionRequested();
+          }),
+      );
+      const sandboxCompiler = makeSandboxLockfileCompiler({ sandbox, image: "cogmo-skills:test" });
       const compiler = {
         compile: vi
           .fn<LockfileCompiler["compile"]>()
           .mockResolvedValueOnce(ok(lockfile))
-          .mockImplementationOnce(slowCompile)
+          .mockImplementationOnce(sandboxCompiler.compile)
           .mockResolvedValueOnce(ok(lockfile)),
       };
       const runner = await makeRunner({ lockfileCompiler: compiler });
@@ -2753,9 +2762,16 @@ effects:
 
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       try {
+        let settled = false;
         const approving = runner.approveDeploy({ pendingId: reg.deployId, origin: OWNER });
-        await started;
-        await vi.advanceTimersByTimeAsync(600_000);
+        void approving.then(() => {
+          settled = true;
+        });
+        await requested;
+        await vi.advanceTimersByTimeAsync(239_999);
+        expect(settled).toBe(false);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(settled).toBe(true);
         const result = await approving;
 
         assertStatus(result, "rejected");
@@ -2765,9 +2781,11 @@ effects:
       } finally {
         vi.useRealTimers();
       }
-      expect(compiler.compile).toHaveBeenLastCalledWith(["httpx==0.27.0"], {
-        signal: expect.any(AbortSignal),
-      });
+
+      // The session that starts after the deadline is deleted.
+      expect(sandbox.delete).not.toHaveBeenCalled();
+      startSession(session);
+      await vi.waitFor(() => expect(sandbox.delete).toHaveBeenCalledWith(session));
       expect(await getMainSha(repo.bare)).toBe(mainBefore);
       const deploy = await tx((trx) => store.getDeployById(trx, reg.deployId));
       expect(deploy?.status).toBe("pending_approval");
