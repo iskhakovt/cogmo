@@ -8,6 +8,7 @@ import { type Bot, InputFile } from "grammy";
 import { match, P } from "ts-pattern";
 import type { JsonValue } from "type-fest";
 import { logger } from "../../../logger.js";
+import { finishesWithin } from "../../../util/finishes-within.js";
 import {
   isRenderedMessage,
   type OutboundVoice,
@@ -43,6 +44,13 @@ import { type SettlingStreamHandle, TelegramStreamHandle } from "./stream-handle
 import { splitAtCap } from "./stream-state.js";
 
 const TELEGRAM_CHUNK_TARGET_DEFAULT = 4000;
+
+/**
+ * How long `stop()` waits for the run before confirming the updates handled
+ * so far. Above a text or media handler's usual length, and under shutdown's
+ * 5 s step, leaving the confirmations room to run.
+ */
+const STOP_RUN_BOUND_MS = 3_000;
 
 export class TelegramAdapter implements Adapter, StreamingAdapter {
   #bot: Bot;
@@ -351,7 +359,17 @@ export class TelegramAdapter implements Adapter, StreamingAdapter {
       .catch((err: unknown) =>
         logger.warn({ err }, "telegram: confirming the update offset on stop failed"),
       );
-    await run;
+    // The run can sit in a wait `bot.stop()` can't abort: a `getUpdates`
+    // retry's sleep, a setup retry, or a slow handler. Past the bound it is
+    // left running. grammY's loop calls no `getUpdates` once `bot.stop()` has
+    // run, so it can't conflict with the confirmations or a later poller; it
+    // finishes its batch and ends, and the run then settles silently.
+    if (!(await finishesWithin(run, STOP_RUN_BOUND_MS))) {
+      logger.warn(
+        { boundMs: STOP_RUN_BOUND_MS },
+        "telegram: polling did not end within the stop bound; confirming the updates handled so far",
+      );
+    }
     await confirmed;
   }
 }

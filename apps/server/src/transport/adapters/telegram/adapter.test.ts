@@ -519,6 +519,85 @@ describe("TelegramAdapter", () => {
         },
       );
 
+      // grammY sleeps out a 429's retry_after with no abort signal.
+      it("bounds a stop() during grammY's 429 wait, confirms the handled updates, and polls no more", async () => {
+        const { adapter, calls } = await grammyAdapter([
+          { ok: true, result: [{ update_id: 41 }] },
+          {
+            ok: false,
+            error_code: 429,
+            description: "Too Many Requests: retry after 60",
+            parameters: { retry_after: 60 },
+          },
+        ]);
+        await vi.advanceTimersByTimeAsync(0);
+        const before = calls.length;
+        let stopped = false;
+
+        const stopping = adapter.stop().then(() => {
+          stopped = true;
+        });
+        await vi.advanceTimersByTimeAsync(2_999);
+        expect(stopped).toBe(false);
+        await vi.advanceTimersByTimeAsync(1);
+
+        expect(stopped).toBe(true);
+        expect(calls.slice(before)).toEqual([
+          { method: "getUpdates", payload: { offset: 42, limit: 1 } },
+          { method: "getUpdates", payload: { offset: 42, limit: 1, timeout: 0 } },
+        ]);
+        expect(logs.warn).toHaveBeenCalledWith(
+          { boundMs: 3_000 },
+          expect.stringContaining("stop bound"),
+        );
+        await vi.advanceTimersByTimeAsync(HOUR_MS);
+        await stopping;
+        expect(calls).toHaveLength(before + 2);
+        expect(() => adapter.startPolling()).toThrow("while stopped");
+        expect(logs.error).not.toHaveBeenCalled();
+      });
+
+      it("confirms only the updates handled by the bound when a handler outlasts it", async () => {
+        const handling = Promise.withResolvers<void>();
+        const release = Promise.withResolvers<void>();
+        const handled: number[] = [];
+        const { Bot: GrammyBot } = await vi.importActual<typeof import("grammy")>("grammy");
+        const api = fakeBotApi([
+          { ok: true, result: [{ update_id: 41 }, { update_id: 42 }, { update_id: 43 }] },
+        ]);
+        const bot = new GrammyBot("123:fake", { botInfo: BOT_INFO, client: { fetch: api.fetch } });
+        const adapter = new TelegramAdapter(bot, mockAttachmentStore());
+        bot.use(async (ctx) => {
+          if (ctx.update.update_id === 42) {
+            handling.resolve();
+            await release.promise;
+          }
+          handled.push(ctx.update.update_id);
+        });
+        adapter.startPolling();
+        await handling.promise;
+        const before = api.calls.length;
+
+        let stopped = false;
+        const stopping = adapter.stop().then(() => {
+          stopped = true;
+        });
+        await vi.advanceTimersByTimeAsync(3_000);
+
+        expect(stopped).toBe(true);
+
+        // grammY's own confirmation covers the update in hand; the drain's, 41.
+        expect(api.calls.slice(before)).toEqual([
+          { method: "getUpdates", payload: { offset: 43, limit: 1 } },
+          { method: "getUpdates", payload: { offset: 42, limit: 1, timeout: 0 } },
+        ]);
+        release.resolve();
+        await vi.advanceTimersByTimeAsync(HOUR_MS);
+        await stopping;
+        expect(handled).toEqual([41, 42, 43]);
+        expect(api.calls).toHaveLength(before + 2);
+      });
+
       // grammY hands on an update with no update_id, which must not reach the
       // offset stop() confirms past.
       it("confirms past the valid update alone after a malformed batch", async () => {
