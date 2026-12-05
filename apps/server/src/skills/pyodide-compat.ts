@@ -268,7 +268,7 @@ export interface CheckPyodideCompatOptions {
  * mode at register-time, before the first WASM invocation of the skill.
  * Pyodide-incompatible deps should declare `tier: container` instead.
  * The PyPI lookups run concurrently, `PYPI_LOOKUP_CONCURRENCY` at a time;
- * issues come back in spec order.
+ * their issues keep spec order, and the probe's issues follow them.
  *
  * With `opts.probe`, the bundled native packages among the specs are then
  * fetched into the package cache, checked against Pyodide's pinned sha256s,
