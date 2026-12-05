@@ -106,7 +106,7 @@ About 40 `createFunction` call sites. Paths are under `apps/server/src/`.
 | Per-state data, JSONB + Zod + CHECK | Column | Workflow arguments and signal payloads, Zod-parsed in the dispatcher before they are sent |
 | A failed state records why | Enum column | A failed job is reported as a `flow/function.failed` event carrying a `reason` from a closed union, which the domain row it concerns maps to its own enum |
 
-Unions in workflow code are matched with ts-pattern's `.exhaustive()` if ts-pattern bundles into the sandbox `[research]`; otherwise with a `never`-checked `switch` exempted from the Biome plugin for workflow files.
+Unions in workflow code are matched with ts-pattern's `.exhaustive()`: ts-pattern, Remeda and Zod bundle into the sandbox and run there, which an integration test holds.
 
 **What may live in history:** orchestration state only: a queue, a timer, a loop position, ids and verdicts. History is deleted after the namespace's retention period and nothing else can query it.
 
@@ -135,9 +135,9 @@ defineFunction({
   workflowType: "turnWorkflow",
   concurrency: conversationTurnLane,   // { scope, key(data), limit }
   // debounce:   { key(data), order(data), periodMs, timeoutMs }
-  // cancelOn:   { event, field, order(data) }
+  // cancelOn:   { event, key(data), order(data) }
   // idempotency: (event) => string
-  // cron:       { schedule: "* * * * *" }
+  // cron:       { schedule: "* * * * *", paused }
 });
 ```
 
@@ -147,18 +147,17 @@ defineFunction({
 | `concurrency` | A [lane](#lane) workflow per key, id `lane:<scope>:<value>`. The scope is the function id unless functions share a lane by naming one scope (`conversation-turn`); functions sharing a lane declare the same limit, checked at boot. A limit with no key is one lane for the function. |
 | `debounce` | A [debounce window](#debounce-window) workflow per key |
 | `idempotency` | The run's workflow id is `<functionId>:<key>`, started with `REJECT_DUPLICATE`. The key function receives the event, so it can include the event's name (`coding/cleanup-run-branch.ts:109`). |
-| `cancelOn` with `idempotency`: a one-shot waiter | Both name the same value. The dispatcher cancels the run id when the event arrives; the run never restarts (`pipeline/gate-waiter.ts:51-52`, `transport/boundary/waiter.ts:38-39`). |
+| `cancelOn` with `idempotency`: a one-shot waiter | `cancelOn.key`, a function over the cancelling event's data, names the value the idempotency key does. The dispatcher cancels the run id when the event arrives; the run never restarts (`pipeline/gate-waiter.ts:51-52`, `transport/boundary/waiter.ts:38-39`). |
 | `cancelOn` with `debounce`: a restartable timer | The event sends the function's window a `cancel` signal. `idle-timer` is `debounce: { key: conversationId, order: messageId, periodMs: idleTimeoutMs }` on `response/ready`, cancelled by `inbound/arrived`. |
 | none of these | The run's workflow id is `<functionId>:<event id>`, started with `REJECT_DUPLICATE` |
-| `cron` alone | A Temporal Schedule `cron:<functionId>` that starts the function's workflow directly with overlap policy `SKIP`. The action's workflow id is `cron:<functionId>`, to which the server appends the scheduled time, so a run's id is `cron:<functionId>-<RFC 3339 UTC, to the second>`, which is also the trigger id its emits derive from. The workflow reads its scheduled time from the `TemporalScheduledStartTime` search attribute. `SKIP` is the single flight, so the global limits on today's cron functions need no lane. |
-| `cron` with a `trigger` | Both paths go through the function's one lane, so neither is discarded. The Schedule starts a one-activity workflow that enqueues job `<functionId>:<scheduled time>`; an event enqueues its own id. The model-catalog refresh is the one user (`agent/model-catalog/refresh-function.ts:32-33`). |
-| `retries: n` | The handler's activities take `maximumAttempts: n + 1`. A function that declares none has Inngest's default of 4 retries (`DefaultRetryCount`, server v1.53.0) and takes `maximumAttempts: 5`. Every activity sets its attempts explicitly: Temporal's default is unlimited, which only `emit` and `startRun` keep, on purpose. |
+| `cron` alone | A Temporal Schedule `cron:<functionId>` that starts the function's workflow directly with overlap policy `SKIP`; the server suffixes the started run's workflow id with the scheduled time. The run's trigger id, which its emits derive from, is `cron:<functionId>:<scheduled time, ISO 8601 with milliseconds>`, read from the `TemporalScheduledStartTime` search attribute. `SKIP` is the single flight, so the global limits on today's cron functions need no lane. |
+| `cron` with a `trigger` | Both paths go through the function's one unkeyed lane, so neither is discarded. The Schedule starts `cronTickWorkflow`, which hands the lane a `flow/cron.tick` event whose id is the tick's trigger id. The tick's job is named by that id; the declared trigger's job by the function's idempotency key, or else the event's id. The model-catalog refresh is the one user (`agent/model-catalog/refresh-function.ts:32-33`). |
 
 `defineFunction` rejects, at boot, `cancelOn` in any other combination: alone, or with `concurrency`. A cancel can't reach a job queued in a lane, and a restart by workflow id lets a stale trigger destroy a newer run. `idle-timer` has `cancelOn` and `concurrency` today (`agent/idle-timer.ts:18-19`) and becomes a window.
 
-Boot reconciles Schedules with the function registry: it creates the missing, updates the changed and deletes those no function declares.
+Boot reconciles Schedules with the function registry: it creates the missing, updates the changed and deletes those no function declares. A declaration may start its Schedule paused.
 
-A workflow id longer than 200 characters is replaced by `<functionId>:<sha256 of the rest>`, computed in the dispatcher: event ids nest across hops.
+A workflow id longer than 200 characters, or whose rest starts with `#`, becomes `<prefix>:#<sha256 of the rest>`, computed in the dispatcher: event ids nest across hops. The function ids `lane`, `debounce` and `cron` are refused, since the flow layer's own ids start with them.
 
 ### Lane
 
@@ -183,7 +182,7 @@ stateDiagram-v2
 | From | To | Guard | Writes |
 |-|-|-|-|
 | — | `open` | `signalWithStart` on the lane id: the server starts a run only when none is open | Workflow start with `{ key, limit, carried: [] }`, and the signal |
-| — | `queued` | `enqueue` handler: the job id is not already queued. The lane never refuses a job. | Queue append. A job is its function id, workflow type, job id and event; events carry ids and small data, so a job is a few hundred bytes. Past 1,000 queued, the lane logs at error and records a metric through an activity. |
+| — | `queued` | `enqueue` handler: the job id is neither queued nor running. The lane never refuses a job. | Queue append. A job is its function id, workflow type, job id and event; events carry ids and small data, so a job is a few hundred bytes. Past 1,000 queued, the lane raises the `laneAlarm` activity. |
 | `queued` | `running` | Fewer than `limit` running; the job is the queue's head; fewer than 200 started in this run, unless the queue no longer fits a continue-as-new | Child workflow start: id = job id, `REJECT_DUPLICATE` |
 | `running` | `ran` | The child completed | Counter |
 | `running` | `duplicate` | The server refused the start: the id is running, or closed within [retention](#event-fan-out) | Counter |
@@ -191,7 +190,7 @@ stateDiagram-v2
 | `open` | `closing` | Nothing running, queue empty, every signal handler finished | Completion command |
 | `closing` | `open` | A signal reached the server first: it refuses the completion, and the next workflow task sees the job | — |
 | `closing` | completed | The server accepted the completion. The next enqueue starts a new run. | — |
-| `open` | `open`, new run | 200 jobs started, 9,000 signals received (the server's cap is 10,000 per run), or the server suggests it (at 4 MB or 4,096 events); nothing running; the queue fits the payload limit | Continue-as-new, the queue in its arguments |
+| `open` | `open`, new run | 200 jobs started, 2,000 signals received (under the server's cap of 10,000 per run), or the server suggests it (at 4 MB or 4,096 events); nothing running; the continue-as-new input serializes to at most 1.5 MB, under the 2 MB payload limit | Continue-as-new, the queue and the caps in its arguments |
 
 Illegal: two open runs for one key and a job running twice. The server's workflow-id uniqueness excludes both.
 
@@ -203,8 +202,8 @@ Illegal: two open runs for one key and a job running twice. The server's workflo
 | Workflow-task failure: a bug or a non-determinism error | `open`, stalled | The server retries the task indefinitely, and every job on the key waits. Residual: needs an alert on failing workflow tasks; a deploy fixes it. |
 | A deploy with the lane open | `open` | [Versioning](#versioning) |
 | Two producers enqueue at once | Both `queued` | The server orders the signals. Order is arrival at the server. |
-| The same event delivered twice | One job | Dropped while queued, `duplicate` while running or after it closed. |
-| A backlog, or a storm of signals, while a long job runs | `open`, queue and history growing | The lane continues-as-new only while its queue fits the payload limit (roughly 4,000 jobs in 2 MB): an oversized input fails the workflow task on SDK ≥1.26 (`PAYLOADS_TOO_LARGE`), stalling the lane. Otherwise it keeps starting jobs in its current history, continuing as new once the queue fits again. Alarms fire at 1,000 queued and when a continue-as-new is skipped. Residuals: past 10,000 signals in one run the server refuses enqueues until the lane continues as new, which `emit` retries through and an edge's direct emit doesn't ([Event fan-out](#event-fan-out)); past the history limit (50 MB or 51,200 events) the lane is terminated and its queue lost. |
+| The same event delivered twice | One job | Dropped while queued or running, `duplicate` after it closed. |
+| A backlog, or a storm of signals, while a long job runs | `open`, queue and history growing | The lane continues-as-new only while its input serializes to at most 1.5 MB: an oversized input fails the workflow task on SDK ≥1.26 (`PAYLOADS_TOO_LARGE`), stalling the lane. Otherwise it keeps starting jobs in its current history, continuing as new once the queue fits again. The `laneAlarm` activity (an error log and the `cogmo.flow.lane_alarms` counter) fires at 1,000 queued and when a continue-as-new is skipped; an alarm out of attempts is logged and the lane carries on. Residuals: past 10,000 signals in one run the server refuses enqueues until the lane continues as new, which `emit` retries through and an edge's direct emit doesn't ([Event fan-out](#event-fan-out)); past the history limit (50 MB or 51,200 events) the lane is terminated and its queue lost. |
 | An enqueue races the lane's completion or its continue-as-new | `open`, or a new run | The server fails the workflow task with `UNHANDLED_COMMAND` while a signal is buffered and hands the signal to a new task. The buffered-signal test in [Testing](#testing-proposed) pins it. |
 | The lane is terminated by an operator | The queue lost; the running child terminated with it; nothing reported | Operator action only. The lane's reporting path dies with it, so domain rows are the backstop: a turn's inbounds are re-batched by the next arrival, and the sweepers find the rest. |
 
@@ -216,28 +215,33 @@ Queued jobs are entries in the lane's state and hold no worker slot.
 
 ```mermaid
 stateDiagram-v2
-  [*] --> open: signalWithStart(arrive)
-  open --> open: newer arrival, period restarts
+  [*] --> closing: signalWithStart
+  closing --> open: arrival above the floor
+  open --> open: arrival above the floor, period restarts
   open --> open: continue-as-new, state carried
   open --> firing: period passed quietly, or the ceiling reached
-  open --> cancelled: cancel, newer than the newest arrival
-  cancelled --> open: an arrival newer than the cancel
-  firing --> open: newer arrivals during the hand-off
-  firing --> [*]: none
-  cancelled --> [*]
+  open --> cancelled: cancel above the newest arrival
+  firing --> open: arrivals during the hand-off
+  firing --> closing: none
+  cancelled --> open: arrival above the floor
+  closing --> [*]: still settled once handlers finish
+  cancelled --> [*]: still settled once handlers finish
 ```
+
+The floor is the newest order the window has seen, arrival or accepted cancel; an arrival at or below it is dropped and resets nothing.
 
 | From | To | Guard | Writes |
 |-|-|-|-|
-| — | `open` | `signalWithStart` on the window id | Workflow start with `{ functionId, periodMs, timeoutMs }`; the event as newest; the window's start time and quiet deadline |
-| `open` | `open` | `arrive` whose order is strictly above the newest event's and the last fired order. Any other arrival, a duplicate included, is dropped and resets nothing. | The newest event; the quiet deadline, one period on. The ceiling, `timeoutMs` from the window's first arrival, doesn't move. |
-| `open` | `open`, new run | The server suggests continue-as-new, or the run has received 9,000 signals (the cap is 10,000) | Continue-as-new carrying the newest event, the last fired order, the window's start time and the quiet deadline. A window with no ceiling (`timeoutMs` null, the default when `maxWaitMs` is 0, `agent/debounce.ts:76`) can stay open for as long as arrivals keep coming. |
-| `open` | `firing` | The quiet deadline or the ceiling passed | `startRun` activity with the newest event, which enqueues or starts the function's run; the last fired order |
-| `open` | `cancelled` | `cancel` whose order is strictly above the newest event's. A stale cancel is dropped. A cancel for a window that isn't running is a no-op. | The cancel's order; completion command |
-| `cancelled` | `open` | An arrival above the cancel's order reached the window before its completion | The event as newest; a new start time and quiet deadline |
-| `cancelled` | completed | None did | — |
-| `firing` | `open` | An event above the fired order arrived during the hand-off | A new start time and quiet deadline |
-| `firing` | completed | None did; every signal handler finished. A cancel during the hand-off is dropped: the function's own re-check covers it. | — |
+| — | `closing` | `signalWithStart` on the window id | Workflow start with `{ functionId, periodMs, timeoutMs }` |
+| `closing`, `cancelled` | `open` | `arrive` above the floor | The event as newest; the floor; the window's start time and quiet deadline |
+| `open` | `open` | `arrive` above the floor | The newest event; the floor; the quiet deadline, one period on. The ceiling, `timeoutMs` from the window's first arrival, doesn't move. |
+| `open` | `open`, new run | The server suggests continue-as-new, or the run has received 2,000 signals (under the cap of 10,000) | Continue-as-new carrying the newest event, the floor, the window's start time and the quiet deadline. A window with no ceiling (`timeoutMs` null, the default when `maxWaitMs` is 0, `agent/debounce.ts:76`) can stay open for as long as arrivals keep coming. |
+| `open` | `firing` | The quiet deadline or the ceiling passed | `startRun` activity with the newest event, which enqueues or starts the function's run |
+| `open` | `cancelled` | `cancel` whose order is above the newest event's; any other cancel, or one in another state, is dropped | The cancel's order as the floor |
+| `firing` | `firing` | `arrive` above the floor | The arrival held as the next window |
+| `firing` | `open` | `startRun` returned with a next window held | That window |
+| `firing` | `closing` | `startRun` returned with none | — |
+| `closing`, `cancelled` | completed | Every signal handler finished and nothing reopened the window | Completion command |
 
 | Crash point | State left | Why it is safe, or the residual |
 |-|-|-|
@@ -264,7 +268,7 @@ Every event has an id from durable state:
 | Emitter | Event id |
 |-|-|
 | An edge announcing a committed row | The row: `inbound-arrived-<inboundMessageId>` |
-| A workflow | `<trigger event id>:<functionId>:<emit name>`, or a row id where one exists (`fire:<inboundId>`). A cron run's trigger id is its workflow id. |
+| A workflow | `<trigger event id>:<functionId>:<emit name>`, or a row id where one exists (`fire:<inboundId>`). A cron run's trigger id is `cron:<functionId>:<scheduled time>` (`cron` alone, in [Surface](#surface)). |
 | A debounce hand-off | The window's newest event id |
 | A lane's failure report | `failed:<jobId>` |
 
@@ -279,7 +283,7 @@ stateDiagram-v2
 
 | Step | Guard | Writes |
 |-|-|-|
-| Cancel, waiter | The run id `<functionId>:<field value>` exists; not-found is success | Cancellation request |
+| Cancel, waiter | The run id `<functionId>:<cancelOn key>` exists; not-found is success | Cancellation request |
 | Cancel, timer | The window id exists; not-found is success | `cancel` signal carrying the event's order |
 | Trigger, debounced function | `signalWithStart` on the window id | `arrive` signal |
 | Trigger, laned function | `signalWithStart` on the lane id | `enqueue` signal carrying the job |
@@ -287,7 +291,7 @@ stateDiagram-v2
 
 **A cancellable function decides from domain state when it fires.** Cancels and starts are separate, retried operations, and a UUIDv7 is allocated before its row commits, so an inbound can order below a reply it follows. The fire-time check is therefore the source of truth and the ordered cancel only an optimization. `idle-timer` emits when the conversation has no unanswered inbound and its newest reply is older than the idle timeout; the gate and boundary waiters act through transitions guarded on the row still being parked.
 
-A workflow emits through the `emit` activity, since a workflow can't start arbitrary workflows; an activity or an edge calls the dispatcher directly. `emit` retries transient errors without limit. A contract error, a missing field or a Zod failure, is non-retryable.
+A workflow emits through the `emit` activity, since a workflow can't start arbitrary workflows; an activity or an edge calls the publisher directly. `emit` retries transient errors without limit. A contract error, a missing field or a Zod failure, is non-retryable.
 
 | Crash point | State left | Why it is safe, or the residual |
 |-|-|-|
@@ -307,6 +311,7 @@ A workflow emits through the `emit` activity, since a workflow can't start arbit
 Cogmo is one process, so a deploy replays every open workflow on the new code; worker versioning isn't used.
 
 - A change to a workflow's command order goes behind `patched()`. Lanes close when empty and continue-as-new every 200 jobs, so their histories are short-lived.
+- The caps a lane or window branches on (jobs and signals per run, the backlog alarm, the carry limit) are workflow arguments the dispatcher sets from `FLOW_CAPS` and continue-as-new carries, so a changed value applies from the next run.
 - `patched()` covers replay only. These are contracts with work in flight, and change additively: job, signal and activity argument schemas, the events held in windows and pending emits, recorded activity results, and failure types and details.
 - A removed or renamed workflow type or activity stays registered until no lane holds a job of it and no open workflow can call it.
 
@@ -361,7 +366,7 @@ Use cases keep returning `Result`. It converts once, in the wrapper that registe
 
 A workflow that handles an activity failure reads `ActivityFailure.cause.type` and parses `details` with Zod; it catches only where the conversion target is the designed failure channel, as [inngest.md](../.agents/rules/inngest.md) requires of `step.run` today. A cancellation is never swallowed.
 
-`retries: 2` on a function becomes `maximumAttempts: 3` on its activities. A tool handler's failure is non-retryable, as today (`agent/turn-step-runner.ts:100`).
+Attempts belong to each workflow's `proxyActivities`: a ported function's `retries: n` becomes `maximumAttempts: n + 1`, and one that declares none has Inngest's default of 4 retries (`DefaultRetryCount`, server v1.53.0) and takes 5. Every activity sets its attempts: Temporal's default is unlimited, which only `emit` and `startRun` keep, on purpose. A tool handler's failure is non-retryable, as today (`agent/turn-step-runner.ts:100`).
 
 ## handle-message on Temporal `[proposed]`
 
@@ -608,8 +613,8 @@ What [crash-recovery.md](crash-recovery.md) specifies for Inngest and no section
 |-|-|-|
 | Unit, use cases | Fake `Durable` (`src/test/fake-durable.ts`) | An activity's use case is a plain function over fake deps. No orchestration fake. |
 | Workflows and flow control | `@inngest/test` with memoized `steps:`; for flow control, path selection, config shape and the handler (`agent/debounce.test.ts`), with nothing running the engine's debounce or concurrency | Integration tier: the workflows, with mocked or real activities, and the flow layer's lanes, windows, cancels and Schedules run against the server in real time, with short periods (a 300 ms debounce, as in the spike). Slice 1 amends [testing.md](../.agents/rules/testing.md) to say so. |
-| Replay safety | One test per memoized step | `Worker.runReplayHistories` runs recorded histories against the current workflow code and fails on a non-determinism error. One history per workflow and per flow-layer mechanism is committed and re-recorded when a change is deliberate. Replay tests live in a file of their own: the replayer installs a promise hook on the host process and never removes it ([sdk-typescript#2521](https://github.com/temporalio/sdk-typescript/issues/2521)). |
-| Integration | An Inngest dev server per worker slot | One `temporalio/temporal` dev-server container from `dev/containers.ts` (`server start-dev --headless`, one `--namespace` per worker slot), reached through `createFromExistingServer`, and a task queue per file. The dev server's visibility store rejects `ORDER BY`, so tests don't list workflows in order. |
+| Replay safety | One test per memoized step | `Worker.runReplayHistories` runs recorded histories against the current workflow code and fails on a non-determinism error. One history per workflow and per flow-layer mechanism is committed and re-recorded when a change is deliberate. Replay tests run in the unit tier on Node 26, in a file of their own: the replayer installs a promise hook on the host process and never removes it ([sdk-typescript#2521](https://github.com/temporalio/sdk-typescript/issues/2521)). |
+| Integration | An Inngest dev server per worker slot | One `temporalio/temporal` dev-server container from `dev/containers.ts` (`server start-dev --headless`, one `--namespace` per worker slot), reached through the app's own `connectTemporal`, and a task queue per file; `@temporalio/testing` isn't a dependency. The dev server's visibility store rejects `ORDER BY`, so tests don't list workflows in order. |
 
 The time-skipping test server isn't used: it is a separate Java binary, unsupported on ARM, and will never support Schedules ([sdk-java#1954](https://github.com/temporalio/sdk-java/issues/1954)).
 
@@ -637,7 +642,7 @@ The spike's flow layer differs from this design in: unscoped lane keys, a lane s
 | Versions | `@temporalio/*` 1.27.0; `temporalio/server` and `temporalio/admin-tools` 1.32.2; `temporalio/temporal` 1.10.1, the CLI and dev server, which embeds server 1.32.2; `temporalio/ui` 2.56.4. |
 | Server | `temporalio/server`, one container running every service role, configured from the environment (`DB=postgres12`, `POSTGRES_SEEDS`, …). It refuses to start without a dynamic config file, read from `DYNAMIC_CONFIG_FILE_PATH` (default `/etc/temporal/config/dynamicconfig/docker.yaml`). |
 | Postgres | Two databases, `temporal` and `temporal_visibility`, on the instance cogmo already uses. Upstream documents v12 and later, its CI runs 13 and its sample 16; 18 rests on the spike alone ([Measurements](#measurements)) `[research]`. `temporalio/admin-tools` creates and migrates them: `temporal-sql-tool create-database`, `setup-schema -v 0.0`, `update-schema -d …/postgresql/v12/{temporal,visibility}/versioned`. A server upgrade re-runs `update-schema` first. `temporalio/auto-setup` is deprecated and not used. |
-| Namespace | One, created with `temporal operator namespace create`, its retention set per [Event fan-out](#event-fan-out). |
+| Namespace | One per deployment, created with `temporal operator namespace create`: Schedule, lane, window and run ids are namespace-wide, and the Schedule reconcile deletes every `cron:` Schedule the registry doesn't declare. Retention 720 h ([Event fan-out](#event-fan-out)). |
 | Redis | Not needed |
 | Network | The frontend's gRPC port is reachable by cogmo only, as Inngest and Hindsight are today (deploy.md → Securing internal services). The server's API authentication is an [open question](#open-questions-and-residuals). |
 | UI | Optional and off by default. `temporalio/ui` supports OAuth SSO (`TEMPORAL_AUTH_ENABLED`); without it, it stays on a private network. It stays on 2.56.x while the server is 1.32: 2.57 and later need an API version 1.32 doesn't support. |
@@ -649,13 +654,14 @@ The spike's flow layer differs from this design in: unscoped lane keys, a lane s
 
 - **A slice moves its functions wholesale.** The PR that adds a function's Temporal version deletes its Inngest version. Functions sharing a concurrency key move together: the two engines' limits don't see each other.
 - **Train commits are for tests only.** A build between two of them hands nothing over: work Inngest admitted for a consumer a later commit moves is stranded. Only `main` before the train merges and the finished major are deployed.
-- **The engines run side by side only between train commits.** One publisher sends every event to Inngest, as today, and to the dispatcher, and each engine runs what it hosts. Inside an Inngest function the publisher call sits in a step. An event that triggers or cancels a Temporal function carries an id from durable state ([Event fan-out](#event-fan-out)), added to its emitters in the slice that moves its first consumer.
+- **The engines run side by side only between train commits.** One publisher sends every event to Inngest, as today, and to the dispatcher, and each engine runs what it hosts; a workflow's `emit` activity sends through it too. It checks a whole batch before sending to either engine, and a batch with any event a Temporal function concerns needs an id on every event. A one-shot CLI command connects to Temporal only for such a batch. Inside an Inngest function the publisher call sits in a step. An event that triggers or cancels a Temporal function carries an id from durable state ([Event fan-out](#event-fan-out)), added to its emitters in the slice that moves its first consumer.
+- **`Durable.sendEvent` inside an Inngest function reaches Inngest only**, so the slice that moves an event's first consumer moves each such emit to the publisher, inside a step.
 - **A slice adds the boot re-arm of what it moves** ([Cutover](#cutover-proposed)).
 
 | Slice | Content |
 |-|-|
 | 0 | Done 2026-12-05: this doc checked against Inngest v1.53.0, Temporal server 1.32.2, `@temporalio/*` 1.27.0 and CLI 1.10.1. |
-| 1 | `src/temporal/`: client, worker in boot, the flow layer with its tests, the publisher, the `orchestration_cutovers` row and the re-arm runner, the container factory, deployment docs. The image-size cost of the worker's native bridge is recorded beside the RAM figures in [Measurements](#measurements). A Temporal rule file in `.agents/rules/` with its AGENTS.md section and `CLAUDE.md` import, an amendment to state-machines.md for workflow-internal units ([Where state lives](#where-state-lives-proposed)), the testing.md amendment, and a Temporal section in the reviewer's checklist. No function moves. |
+| 1 | `src/temporal/`: client, worker in boot, the flow layer with its tests, the publisher, the container factory, deployment docs, and the image-size cost in [Measurements](#measurements). A Temporal rule file in `.agents/rules/` with its AGENTS.md section and `CLAUDE.md` import, an amendment to state-machines.md for workflow-internal units ([Where state lives](#where-state-lives-proposed)), the testing.md amendment, and a Temporal section in the reviewer's checklist. No function moves. |
 | 2 | Class-A leaves, one PR per group, each with the functions that share its trigger: the crons, tickers, reapers and sweepers; `scheduled-task-fire`; `idle-timer`, with the idle re-arm; the boundary waiter and janitor with Telegram's boundary function (`transport/adapters/telegram/inngest-functions.ts:144`); the coding leaf functions with Telegram's deploy-outcome and failure-notice functions (`:75`, `:94`); the model-catalog refresh. `direct-inbound` (`transport/adapters/direct.ts:113`) waits for slice 7: external clients post `adapter/direct/inbound` to Inngest's event API (`scripts/console.ts:32`, [deploy.md](../deploy.md) → Securing internal services), and only cogmo reaches Temporal's frontend. |
 | 3 | The debounce router, with the inbound re-arm. The sub-second debounce state machine and its events are deleted. Tests that post `inbound/arrived` straight to Inngest's event API (`smoke.e2e`, and the `learning-loop`, `pipeline`, `pipeline.mcp`, `prompt-caching` and `skill-authoring` integration files) move to the publisher. |
 | 4 | The Observer; `recover-conversation`, its cooldown write keyed on the event's id so an activity retried after its commit doesn't advance it twice; the skills cron fire; the pipeline gate resolver and gate waiter with Telegram's gate function (`transport/adapters/telegram/inngest-functions.ts:119`), which share `pipeline/gate.pending`, with the gate re-arm. `learning-loop.integration.test.ts`'s direct `conversation/idle` post and `pipeline-run.integration.test.ts`'s `pipeline/gate.resolved` sends move to the publisher. |
@@ -665,7 +671,7 @@ The spike's flow layer differs from this design in: unscoped lane keys, a lane s
 
 ### Cutover `[proposed]`
 
-**Unit:** the deployment's one move from the last Inngest release to the major, recorded in one `orchestration_cutovers` row in `agent/store/`, added in slice 1: `id`, `created_at`, `kind` (pgEnum `cutover_kind`: `inngest_to_temporal`, unique) and `status` (pgEnum `cutover_status`: `rearming`, `done`), all NOT NULL. `old`, `stopped` and `confirmed` are operator states nothing records.
+**Unit:** the deployment's one move from the last Inngest release to the major, recorded in one `orchestration_cutovers` row in `agent/store/`, added with the re-arm runner by the first slice that re-arms, once the owner approves it: `id`, `created_at`, `kind` (pgEnum `cutover_kind`: `inngest_to_temporal`, unique) and `status` (pgEnum `cutover_status`: `rearming`, `done`), all NOT NULL. `old`, `stopped` and `confirmed` are operator states nothing records.
 
 **No check certifies Inngest quiescent.** The run lists (`/v2/runs`, and `/v0/gql`, which `--no-ui` removes) don't show a pending debounce, which is no run until its timer fires. `inngest_queue_depth` counts every cron's next tick, so it never reaches zero while crons are synced. The Redis key layout is internal and undocumented. So the cutover abandons what Inngest holds and re-arms it from Postgres, once. What the re-arm can't rebuild is lost if it is in flight ([residuals](#cutover-residuals)), so the operator cuts over at a quiet moment.
 
@@ -761,6 +767,8 @@ Memory, `docker stats` after the bench (idle in parentheses):
 | Temporal 1.32.2 | 119 MiB (66) | 174 MiB (150) | — |
 | Inngest 1.52.0 | 122 MiB (34) | 61 MiB (36) | 11 MiB |
 
+Image: the worker's native bridge and SDK grow cogmo's image from 991 to 1,074 MB (amd64), with the bundler pruned.
+
 Porting: `scheduled-task-fire`'s use case runs unchanged as an activity, and its controller is a 29-line workflow plus a 3-line activity factory. Workflow bundling takes the repo's TypeScript as it is: NodeNext `.js` specifiers and `import type` from `src/`.
 
 ## Open questions and residuals
@@ -775,8 +783,6 @@ Open:
 
 - **Durable edge emits.** A transactional outbox, the event written in the row's transaction and relayed to the dispatcher, closes the commit-then-emit window. The lighter alternative, the edge starting one `emit:<eventId>` workflow, shortens the window and costs a cross-workflow hop on the inbound path.
 - **Pausing the provider.** `auth` and `billing` are account-wide, so pausing the provider across conversations fits them better than pausing each turn that meets them.
-- **Sandbox-safety of the pure stack.** Zod runs in workflow code in Temporal's own samples; ts-pattern and Remeda are untested.
-- **The replayer** is untested here; the slice 1 build settles it.
 - **Tracing.** Whether `@temporalio/interceptors-opentelemetry-v2` gives one trace per turn across activities.
 - **A second worker.** Stream handles and the coding worktrees pin activities to one process. More than one worker needs a task queue per process.
 - **The scheduling ticker** could become one Temporal Schedule per task. Not planned.
