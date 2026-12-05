@@ -9,7 +9,8 @@
  * (`request to <url> failed, reason: …`).
  *
  * Git and HTTP clients quote URLs that carry credentials in their userinfo,
- * and tool output can carry a bare GitHub or Anthropic token.
+ * and tool output, a prompt or a provider's error can carry a bare GitHub
+ * token or an Anthropic, OpenAI or OpenRouter key.
  *
  * No shape is anchored on a word boundary, so one matches inside an
  * identifier too: a token can follow a letter, a digit or an underscore
@@ -55,6 +56,18 @@ const SECRET_SHAPES: ReadonlyArray<SecretShape> = [
   // Anthropic API keys and OAuth tokens: a kind and version (`api03`,
   // `oat01`), then the secret.
   { start: "sk-ant-", rest: String.raw`[a-z]+\d+-[A-Za-z0-9_-]{20,}`, replacement: "$1REDACTED" },
+  // OpenAI project, service-account and admin keys: base64url either side of
+  // `T3BlbkFJ` (base64 of "OpenAI"), which tells a key from a hyphenated word.
+  // The run before it is bounded, so a candidate with no marker costs at most
+  // that bound to reject.
+  {
+    start: "sk-(?:proj|svcacct|admin)-",
+    rest: "[A-Za-z0-9_-]{20,100}T3BlbkFJ[A-Za-z0-9_-]*",
+    replacement: "$1REDACTED",
+  },
+  // OpenRouter API keys: 64 lowercase hex characters; 20 still masks one cut
+  // short.
+  { start: "sk-or-v1-", rest: "[0-9a-f]{20,}", replacement: "$1REDACTED" },
   // A Bot API token as a path segment: `/bot`, the numeric bot id, a colon
   // and the secret's URL-safe base64 characters. The slash and the colon may
   // each be percent-encoded, in either case, as in a URL carried inside
@@ -81,7 +94,8 @@ const SECRET_START = new RegExp(SECRET_SHAPES.map((shape) => shape.start).join("
 const WHITESPACE = /\s/;
 
 /**
- * `text` with URL userinfo, GitHub and Anthropic tokens, and Bot API token
+ * `text` with URL userinfo, GitHub tokens, Anthropic, OpenAI and OpenRouter
+ * keys, and Bot API token
  * path segments masked. Works on anything that may embed them — a URL, an
  * error message or stack, command output, a serialized log line — and on its
  * own output unchanged.
