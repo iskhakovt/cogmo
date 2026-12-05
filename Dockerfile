@@ -69,9 +69,11 @@ COPY apps/server/test/fixtures/temporal/ apps/server/test/fixtures/temporal/
 RUN pnpm --filter cogmo deploy --prod /deploy \
  && rm -r /deploy/node_modules/.pnpm/inngest@*/node_modules/inngest/sandbox-tool \
  && pnpm --filter cogmo exec tsx scripts/prune-deploy.ts /deploy \
- && cp apps/server/scripts/check-deploy.mjs /deploy/ \
- && (cd /deploy && node check-deploy.mjs /app/apps/server/test/fixtures/temporal/*.history.json) \
- && rm /deploy/check-deploy.mjs
+ && cp apps/server/scripts/check-deploy.mjs /deploy/
+WORKDIR /deploy
+RUN node check-deploy.mjs /app/apps/server/test/fixtures/temporal/*.history.json \
+ && rm check-deploy.mjs
+WORKDIR /app
 
 # Build the SPA last. Docker invalidates layers forward, so this keeps an
 # SPA-source edit from busting the expensive server build above. A server-source
