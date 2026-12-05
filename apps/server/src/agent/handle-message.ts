@@ -393,12 +393,28 @@ export function createHandleMessage(deps: HandleMessageDeps) {
 
           // ──── DURABLE: notify (idle timer, stage runner — not delivery) ────
 
-          await durable.run("send-response", async () => {
-            await deps.publisher.send({
-              ...responseReady.create({ conversationId, messageId }),
-              id: `response-ready-${messageId}`,
-            });
-          });
+          // A failed announcement costs this reply's idle window only: the
+          // reply is persisted and delivered, and the next reply arms a new
+          // window. The publisher sends Inngest's copy before the dispatcher's,
+          // so the stage runner's wait still sees it when only Temporal fails.
+          await durable.run(
+            "send-response",
+            async (): Promise<{ kind: "announced" } | { kind: "unannounced" }> => {
+              try {
+                await deps.publisher.send({
+                  ...responseReady.create({ conversationId, messageId }),
+                  id: `response-ready-${messageId}`,
+                });
+                return { kind: "announced" };
+              } catch (err) {
+                turnLogger.error(
+                  { err, conversationId, messageId },
+                  "response/ready not published; this reply arms no idle timer",
+                );
+                return { kind: "unannounced" };
+              }
+            },
+          );
 
           // ──── RESUME POLICY ────
 

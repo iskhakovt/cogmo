@@ -25,8 +25,8 @@ const { emit } = proxyActivities<FlowActivities>({
 export async function idleTimerWorkflow(
   event: FlowEventOf<"response/ready">,
 ): Promise<IdleVerdict> {
-  const { conversationId } = event.data;
-  const verdict = await checkConversationIdle({ conversationId });
+  const { conversationId, messageId } = event.data;
+  const verdict = await checkConversationIdle({ conversationId, messageId });
   await match(verdict)
     .with({ kind: "idle" }, () =>
       emit([

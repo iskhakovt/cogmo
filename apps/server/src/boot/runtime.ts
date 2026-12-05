@@ -128,8 +128,6 @@ export async function bootstrapRuntime(
       runInTx: core.runInTx,
       agentStore: core.agentStore,
       transportStore: core.transportStore,
-      idleTimeoutMs: timing.idleTimeoutMs,
-      now: () => new Date(),
     }),
   };
 

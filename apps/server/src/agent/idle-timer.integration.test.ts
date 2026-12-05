@@ -44,6 +44,8 @@ function arrived(conversationId: string, inboundMessageId: string): FlowEvent {
   };
 }
 
+/** Each conversation's newest chat reply, as the fire-time check reads it. */
+const newestReply = new Map<string, string>();
 /** Conversations whose fire-time check finds an inbound waiting. */
 const waiting = new Set<string>();
 
@@ -51,14 +53,9 @@ let flow: FlowHarness;
 
 beforeAll(async () => {
   const agentStore = mock<CheckConversationIdleDeps["agentStore"]>();
-  agentStore.getConversationStats.mockResolvedValue({
-    createdAt: new Date(0),
-    messageCount: 2,
-    lastMessageAt: new Date(0),
-  });
-  agentStore.getLastAssistantMessage.mockResolvedValue({
-    id: "reply",
-    lastInboundMessageId: "inbound",
+  agentStore.getLastAssistantMessage.mockImplementation(async (_tx, conversationId) => {
+    const id = newestReply.get(conversationId);
+    return id === undefined ? undefined : { id, lastInboundMessageId: "inbound" };
   });
   const transportStore = mock<CheckConversationIdleDeps["transportStore"]>();
   transportStore.getUnbatchedInbound.mockImplementation(async (_tx, conversationId) =>
@@ -81,8 +78,6 @@ beforeAll(async () => {
           runInTx: fakeRunInTx,
           agentStore,
           transportStore,
-          idleTimeoutMs: IDLE_MS,
-          now: () => new Date(),
         }),
       },
     },
@@ -96,6 +91,12 @@ afterAll(async () => {
 async function emit(events: FlowEvent[]): Promise<void> {
   const result = await flow.dispatcher.emit(events);
   expect(result.isOk()).toBe(true);
+}
+
+/** Persist a reply, then announce it. */
+async function reply(conversationId: string, messageId: string): Promise<void> {
+  newestReply.set(conversationId, messageId);
+  await emit([replied(conversationId, messageId)]);
 }
 
 /** The `conversation/idle` events the fires published for one conversation. */
@@ -123,9 +124,9 @@ describe("idle timer", () => {
   it("emits conversation/idle once, a timeout after the newest reply, keyed on that reply", async () => {
     const conv = randomUUID();
     const [first, second] = [nextId(), nextId()];
-    await emit([replied(conv, first)]);
+    await reply(conv, first);
     await wait(IDLE_MS / 2);
-    await emit([replied(conv, second)]);
+    await reply(conv, second);
     const lastAt = Date.now();
 
     await until(() => idles(conv).length === 1, 10_000);
@@ -146,7 +147,7 @@ describe("idle timer", () => {
 
   it("emits nothing when an inbound newer than the reply arrives in time", async () => {
     const conv = randomUUID();
-    await emit([replied(conv, nextId())]);
+    await reply(conv, nextId());
     await emit([arrived(conv, nextId())]);
 
     await wait(IDLE_MS * 3);
@@ -157,24 +158,34 @@ describe("idle timer", () => {
   it("keeps the timer when the inbound orders below the reply", async () => {
     const conv = randomUUID();
     const inbound = nextId();
-    const reply = nextId();
-    await emit([replied(conv, reply)]);
+    const replyId = nextId();
+    await reply(conv, replyId);
     await emit([arrived(conv, inbound)]);
 
     await until(() => idles(conv).length === 1, 10_000);
-    expect(await verdict(reply)).toEqual({ kind: "idle" });
+    expect(await verdict(replyId)).toEqual({ kind: "idle" });
   });
 
   it("emits nothing when the fire finds an inbound still unanswered", async () => {
     const conv = randomUUID();
     waiting.add(conv);
-    const reply = nextId();
-    await emit([replied(conv, reply)]);
+    const replyId = nextId();
+    await reply(conv, replyId);
 
-    expect(await verdict(reply)).toEqual({
+    expect(await verdict(replyId)).toEqual({
       kind: "not_idle",
       reason: "unanswered_inbound",
     });
+    expect(idles(conv)).toEqual([]);
+  });
+
+  it("emits nothing for a reply a newer one superseded unannounced", async () => {
+    const conv = randomUUID();
+    const replyId = nextId();
+    await reply(conv, replyId);
+    newestReply.set(conv, nextId());
+
+    expect(await verdict(replyId)).toEqual({ kind: "not_idle", reason: "superseded" });
     expect(idles(conv)).toEqual([]);
   });
 });

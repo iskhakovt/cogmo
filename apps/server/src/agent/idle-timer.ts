@@ -35,7 +35,7 @@ export function idleTimerFunction(idleTimeoutMs: number): RegisteredFunction {
 }
 
 export interface IdleTimerActivities {
-  checkConversationIdle(args: { conversationId: string }): Promise<IdleVerdict>;
+  checkConversationIdle(args: { conversationId: string; messageId: string }): Promise<IdleVerdict>;
 }
 
 export function createIdleTimerActivities(deps: CheckConversationIdleDeps): IdleTimerActivities {

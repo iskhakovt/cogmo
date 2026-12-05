@@ -1527,6 +1527,28 @@ describe("createHandleMessage", () => {
     expect(result).toEqual({ status: "processed", conversationId: "conv-1" });
   });
 
+  it("completes a delivered turn when publishing response/ready fails", async () => {
+    const publisher = mock<EventPublisher>();
+    publisher.send.mockRejectedValue(new Error("temporal unreachable"));
+    const step = mockStep();
+    const deps = mockDeps({
+      publisher,
+      debounceConfig: { idleTimeoutMs: 3000, maxWaitMs: 30000, resumePolicy: "flush" as const },
+    });
+
+    const result = await invokeInngestFn<HandleMessageCtx>(createHandleMessage(deps), {
+      event: testEvent,
+      step,
+      runId: testRunId,
+    });
+
+    expect(result).toEqual({ status: "processed", conversationId: "conv-1" });
+    expect(step.sendEvent).toHaveBeenCalledWith(
+      "flush",
+      expect.objectContaining({ name: "inbound/ready" }),
+    );
+  });
+
   it("emits flush event when resume policy is flush", async () => {
     const step = mockStep();
     const deps = mockDeps({
