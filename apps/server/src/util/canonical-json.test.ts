@@ -116,6 +116,40 @@ describe("canonicalJson", () => {
     expect(canonicalJson({ s: shifty })).toBe('{"s":{"a":1}}');
   });
 
+  it("passes a revoked function proxy through without inspecting it", () => {
+    const { proxy, revoke } = Proxy.revocable(() => 1, {});
+    revoke();
+
+    expect(canonicalJson({ f: proxy })).toBe("{}");
+    expect(canonicalJson([proxy])).toBe("[null]");
+  });
+
+  it("builds output from own properties, whatever Array.prototype holds at an index", () => {
+    const original = Object.getOwnPropertyDescriptor(Array.prototype, 1);
+    try {
+      Object.defineProperty(Array.prototype, 1, { get: () => "x", configurable: true });
+      expect(canonicalJson([1, 2])).toBe("[1,2]");
+      expect(canonicalJson({ a: 1, b: 2 })).toBe('{"a":1,"b":2}');
+
+      Object.defineProperty(Array.prototype, 1, {
+        value: ["b", 2],
+        writable: true,
+        configurable: true,
+      });
+      expect(canonicalJson({ a: 1 })).toBe('{"a":1}');
+    } finally {
+      if (original === undefined) Reflect.deleteProperty(Array.prototype, 1);
+      else Object.defineProperty(Array.prototype, 1, original);
+    }
+  });
+
+  it("encodes arrays nested 1,500 levels through their own map", () => {
+    class Box extends Array<unknown> {}
+    const deep = Array.from({ length: 1_500 }).reduce<unknown>((inner) => Box.of(inner), 1);
+
+    expect(canonicalJson(deep)).toBe(`${"[".repeat(1_500)}1${"]".repeat(1_500)}`);
+  });
+
   it.each([5_000, 50_000])("encodes objects and arrays nested %i levels deep", (depth) => {
     expect(canonicalJson(nestObjects(depth))).toBe(
       `${'{"inner":'.repeat(depth)}{}${"}".repeat(depth)}`,

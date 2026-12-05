@@ -92,15 +92,11 @@ function walk(value: unknown, ancestors: Set<object>, nonFinite: (n: number) => 
   const visit = (member: unknown, deliver: (encoded: unknown) => void): void => {
     if (typeof member === "string") deliver(escapeIllFormed(member));
     else if (typeof member === "number" && !Number.isFinite(member)) deliver(nonFinite(member));
+    else if (member === null || typeof member !== "object") deliver(member);
     else if (Array.isArray(member)) {
       if (ancestors.has(member)) deliver({ [CIRCULAR_KEY]: true });
       else if (mapsNatively(member)) stack.push(arrayFrame(member, ancestors, deliver));
-      else {
-        ancestors.add(member);
-        const mapped = member.map((m) => walk(m, ancestors, nonFinite));
-        ancestors.delete(member);
-        deliver(mapped);
-      }
+      else deliver(mapOwn(member, ancestors, nonFinite));
     } else if (R.isPlainObject(member)) {
       if (ancestors.has(member)) deliver({ [CIRCULAR_KEY]: true });
       else stack.push(objectFrame(member, ancestors, deliver));
@@ -137,6 +133,47 @@ function mapsNatively(value: unknown[]): boolean {
   );
 }
 
+/**
+ * `array.map` over its members, for an array whose `map` the frames can't
+ * reproduce. A member that is another such array recurses here directly, so
+ * a level costs the stack one level of a plain recursive map does.
+ */
+function mapOwn(
+  array: unknown[],
+  ancestors: Set<object>,
+  nonFinite: (n: number) => unknown,
+): unknown {
+  ancestors.add(array);
+  const mapped = array.map((m) =>
+    isUnwalkableArray(m, ancestors)
+      ? mapOwn(m, ancestors, nonFinite)
+      : walk(m, ancestors, nonFinite),
+  );
+  ancestors.delete(array);
+  return mapped;
+}
+
+/** An array outside `ancestors` that {@link mapsNatively} can't vouch for. */
+function isUnwalkableArray(value: unknown, ancestors: ReadonlySet<object>): value is unknown[] {
+  return (
+    value !== null &&
+    typeof value === "object" &&
+    Array.isArray(value) &&
+    !ancestors.has(value) &&
+    !mapsNatively(value)
+  );
+}
+
+/** Sets `array[index]` as an own data property, as `map` and `Object.entries` build theirs. */
+function defineSlot(array: unknown[], index: number, value: unknown): void {
+  Object.defineProperty(array, index, {
+    value,
+    writable: true,
+    enumerable: true,
+    configurable: true,
+  });
+}
+
 /** An array read as `Array.prototype.map` reads it: length once, absent indices left as holes. */
 function arrayFrame(
   source: unknown[],
@@ -161,7 +198,7 @@ function arrayFrame(
       return undefined;
     },
     put: (v) => {
-      encoded[slot] = v;
+      defineSlot(encoded, slot, v);
     },
     finish: () => encoded,
     deliver,
@@ -182,13 +219,14 @@ function objectFrame(
   return {
     source,
     next: () => {
+      if (index >= entries.length) return undefined;
       const entry = entries[index++];
       if (entry === undefined) return undefined;
       key = escapeIllFormed(entry[0]);
       return { value: entry[1] };
     },
     put: (v) => {
-      encoded.push([key, v]);
+      defineSlot(encoded, encoded.length, [key, v]);
     },
     finish: () => Object.fromEntries(encoded),
     deliver,
