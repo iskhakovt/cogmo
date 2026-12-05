@@ -11,6 +11,11 @@ export interface ServeResources {
    * grace time ends, rejecting when the worker failed; `null` when it never started.
    */
   temporalWorker: { stop(): Promise<void> } | null;
+  /**
+   * Stops taking Inngest work and settles once in-flight runs finish, which
+   * nothing bounds; `null` when the endpoint never started.
+   */
+  inngest: { close(): Promise<void> } | null;
   /** Closes the Temporal connection, which the worker and the publisher share. */
   temporal: { close(): Promise<void> };
   /** Ends every connector session and closes the connector server; `null` when none runs. */
@@ -36,6 +41,13 @@ export interface ShutdownBounds {
   webDrainMs: number;
   /** How long in-flight Temporal activities get once the worker stops polling. */
   temporalGraceMs: number;
+  /**
+   * How long in-flight Inngest runs get when the teardown closes the endpoint.
+   * After a shutdown request `serve` has already drained them with no bound
+   * (`runServe`); otherwise the worker ended, and they can't be trusted to
+   * finish without it. Inngest retries a run cut short.
+   */
+  inngestDrainMs: number;
   /** Cap on every other step, and on the web and worker steps past their grace. */
   stepMs: number;
 }
@@ -43,6 +55,7 @@ export interface ShutdownBounds {
 export const SERVE_SHUTDOWN_BOUNDS: ShutdownBounds = {
   webDrainMs: 3_000,
   temporalGraceMs: 5_000,
+  inngestDrainMs: 5_000,
   stepMs: 5_000,
 };
 
@@ -53,8 +66,9 @@ export type StepOutcome =
   | { step: string; outcome: "skipped"; reason: string };
 
 /**
- * Tear down `cogmo serve`: the web server and the Temporal worker first and
- * together, so no request or activity reaches a stopped dependency, then the
+ * Tear down `cogmo serve`: the web server, the Temporal worker and the
+ * Inngest endpoint first and together, so no request, activity or run reaches
+ * a stopped dependency, then the
  * liveness tick, the connector server, the channel adapters concurrently, the
  * coding streams' sweep, MCP, the skills pool, the sandbox, the instance row,
  * and the Temporal connection.
@@ -72,6 +86,7 @@ export async function shutdownServe(
   const {
     web,
     temporalWorker,
+    inngest,
     temporal,
     connectors,
     adapters,
@@ -82,8 +97,8 @@ export async function shutdownServe(
     sandbox,
     closeInstance,
   } = resources;
-  const { webDrainMs, temporalGraceMs, stepMs } = bounds;
-  const [webOutcomes, workerOutcomes] = await Promise.all([
+  const { webDrainMs, temporalGraceMs, inngestDrainMs, stepMs } = bounds;
+  const [webOutcomes, workerOutcomes, inngestOutcomes] = await Promise.all([
     web
       ? bounded("web server", webDrainMs + stepMs, () => web.close(webDrainMs)).then((o) => [o])
       : [],
@@ -92,6 +107,7 @@ export async function shutdownServe(
           (o) => [o],
         )
       : [],
+    inngest ? bounded("inngest", inngestDrainMs, () => inngest.close()).then((o) => [o]) : [],
   ]);
   // Before the adapters, so a tick while they stop can't log their `stopped`
   // as a recovery.
@@ -137,6 +153,7 @@ export async function shutdownServe(
   return [
     ...webOutcomes,
     ...workerOutcomes,
+    ...inngestOutcomes,
     livenessOutcome,
     ...connectorOutcomes,
     ...adapterOutcomes,
@@ -150,22 +167,27 @@ export async function shutdownServe(
 }
 
 /**
- * What `cogmo serve` tears down, from what the bootstrap, the web UI, the
- * connector server and the Temporal worker started.
+ * What `cogmo serve` tears down, from what the bootstrap and `serve`'s own
+ * stages started.
  */
 export function serveResources(
   boot: Pick<CoreDeps, "runInTx" | "sandboxStore"> &
     Pick<SandboxDeps, "sandbox" | "sandboxInstanceId"> &
     Pick<RuntimeDeps, "adapters" | "liveness" | "codingStreams" | "mcpRegistry"> &
     SkillRunnerHandle & { orchestration: { temporal: ServeResources["temporal"] } },
-  web: ServeResources["web"],
-  connectors: ServeResources["connectors"],
-  temporalWorker: ServeResources["temporalWorker"],
+  started: {
+    web: ServeResources["web"];
+    connectors: ServeResources["connectors"];
+    worker: ServeResources["temporalWorker"];
+    inngest: ServeResources["inngest"];
+  },
 ): ServeResources {
   const { runInTx, sandboxStore, sandboxInstanceId } = boot;
+  const { web, connectors, worker, inngest } = started;
   return {
     web,
-    temporalWorker,
+    temporalWorker: worker,
+    inngest,
     temporal: boot.orchestration.temporal,
     connectors,
     adapters: boot.adapters,

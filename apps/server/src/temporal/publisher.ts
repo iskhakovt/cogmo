@@ -22,7 +22,9 @@ export function createDualPublisher(deps: {
 
       // A failed dispatch is retried by resending the whole batch, so every event in it needs an
       // id for Inngest to drop the copy it already accepted.
-      const unkeyed = batch.filter((event) => event.id === undefined).map((event) => event.name);
+      const unkeyed = batch
+        .filter((event) => event.id === undefined || event.id === "")
+        .map((event) => event.name);
       if (unkeyed.length > 0) {
         throw new NonRetriableError(
           `a batch a Temporal function concerns needs an id on every event: ${unkeyed.join(", ")}`,

@@ -57,6 +57,13 @@ describe("createDualPublisher", () => {
     expect(dispatcher.emit).not.toHaveBeenCalled();
   });
 
+  it("counts an empty id as none on every event of a routed batch", async () => {
+    const sent = publisher.send([ready, { ...idle, id: "" }]);
+    await expect(sent).rejects.toThrow("an id on every event: conversation/idle");
+    expect(inngest.send).not.toHaveBeenCalled();
+    expect(dispatcher.emit).not.toHaveBeenCalled();
+  });
+
   it("refuses data a routed event's schema rejects before either engine is called", async () => {
     dispatcher.check.mockResolvedValue(
       err({ kind: "invalid_event", event: "inbound/ready", issues: "bad" }),

@@ -61,6 +61,14 @@ const functions = [
     idempotency: () => "requested",
     cron: { schedule: "0 * * * *", paused: false },
   }),
+  defineFunction({
+    id: "beat",
+    trigger: "model-catalog/refresh.requested",
+    workflowType: "beatWorkflow",
+    concurrency: { limit: 1 },
+    idempotency: (event) => event.id,
+    cron: { schedule: "0 * * * *", paused: false },
+  }),
 ];
 
 const client = mock<FlowWorkflowClient>();
@@ -241,6 +249,23 @@ describe("emit", () => {
   });
 });
 
+describe("cron tick jobs", () => {
+  it("can't share a job id with a trigger whose idempotency key spells the tick's id", async () => {
+    const time = "2026-12-05T00:00:00.000Z";
+    const tick: FlowEvent = {
+      name: "flow/cron.tick",
+      id: `cron:beat:${time}`,
+      data: { functionId: "beat", scheduledTime: time },
+    };
+    await dispatcher.startRun("beat", tick);
+    await dispatcher.emit([{ name: "model-catalog/refresh.requested", id: tick.id, data: {} }]);
+    const jobIds = client.signalWithStart.mock.calls
+      .filter(([, options]) => options.workflowId === "lane:beat")
+      .map(([, options]) => expectDefined(options.signalArgs, "job")[0]?.jobId);
+    expect(jobIds).toEqual([`beat:#cron:${time}`, `beat:cron:beat:${time}`]);
+  });
+});
+
 describe("check", () => {
   it("names the first event without an id or with data its schema rejects, dispatching nothing", async () => {
     expect((await dispatcher.check([ready("c")])).isOk()).toBe(true);
@@ -266,12 +291,14 @@ describe("startRun", () => {
     };
     expect((await dispatcher.startRun("refresh", tick)).isOk()).toBe(true);
     await dispatcher.emit([{ name: "model-catalog/refresh.requested", id: "r", data: {} }]);
-    const jobs = client.signalWithStart.mock.calls.map(([, options]) => [
-      options.workflowId,
-      expectDefined(options.signalArgs, "job")[0],
-    ]);
+    const jobs = client.signalWithStart.mock.calls
+      .filter(([, options]) => options.workflowId === "lane:refresh")
+      .map(([, options]) => [options.workflowId, expectDefined(options.signalArgs, "job")[0]]);
     expect(jobs).toEqual([
-      ["lane:refresh", expect.objectContaining({ jobId: `refresh:${tick.id}` })],
+      [
+        "lane:refresh",
+        expect.objectContaining({ jobId: "refresh:#cron:2026-12-05T00:00:00.000Z" }),
+      ],
       ["lane:refresh", expect.objectContaining({ jobId: "refresh:requested" })],
     ]);
   });

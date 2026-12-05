@@ -84,11 +84,11 @@ describe("reconcileSchedules", () => {
     await until(
       () =>
         begun(flow.journal, "cron:tick-a-").length === 1 &&
-        begun(flow.journal, "tick-b:cron:tick-b:").length === 1,
+        begun(flow.journal, "tick-b:#cron:").length === 1,
       15_000,
     );
     const [aRun] = begun(flow.journal, "cron:tick-a-");
-    const [bRun] = begun(flow.journal, "tick-b:cron:tick-b:");
+    const [bRun] = begun(flow.journal, "tick-b:#cron:");
     expect(aRun?.eventId).toMatch(/^cron:tick-a:/);
     expect(aRun?.eventId).toMatch(TIME);
     expect(bRun?.eventId).toMatch(/^cron:tick-b:/);

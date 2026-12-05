@@ -71,11 +71,17 @@ export function flowWorkflowId(prefix: string, rest: string): string {
   return `${prefix}:${HASHED}${createHash("sha256").update(rest).digest("hex")}`;
 }
 
+/** Starts a cron tick job's rest. A literal rest starting with `#` becomes `#<sha256>`, so no trigger's key reaches it. */
+const CRON_TICK = `${HASHED}cron:`;
+
 /**
- * A run's workflow id, which is also its lane job id: the idempotency key for
- * the declared trigger, the event id otherwise (a cron tick's included).
+ * A run's workflow id, which is also its lane job id: `<fn>:#cron:<scheduled
+ * time>` for a cron tick, the idempotency key for the declared trigger, the
+ * event id otherwise. A function id of at most 64 characters keeps a tick's
+ * id short of the hashing length.
  */
 export function runId(fn: RegisteredFunction, event: FlowEvent): string {
+  if (event.name === "flow/cron.tick") return `${fn.id}:${CRON_TICK}${event.data.scheduledTime}`;
   const key =
     fn.idempotency !== null && event.name === fn.trigger ? fn.idempotency(event) : event.id;
   return flowWorkflowId(fn.id, key);

@@ -7,7 +7,7 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { logger } from "../../logger.js";
-import { type FlowHarness, startFlowHarness, until } from "../test/harness.js";
+import { type FlowHarness, recordHistory, startFlowHarness, until } from "../test/harness.js";
 import { defineFunction } from "./define.js";
 import type { FlowEvent, LaneAlarm } from "./types.js";
 
@@ -113,5 +113,6 @@ describe("lane alarms", () => {
     const laneId = skipped?.laneId ?? "";
     await until(async () => (await runsOf(laneId)).includes("COMPLETED"), 10_000);
     expect(await runsOf(laneId)).toEqual(["COMPLETED"]);
+    await recordHistory(flow, "lane-alarms", laneId, null);
   });
 });

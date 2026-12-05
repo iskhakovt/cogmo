@@ -278,7 +278,7 @@ Hindsight, Inngest and Temporal answer anything that can reach them unless they 
 
 A dependency that can't be reached or answers inconclusively (a 404 from a wrong base path, a 502 from a restarting proxy) is retried for up to 60 seconds, then boot fails. The Hindsight version, S3 bucket and Temporal namespace checks behave the same way. The checks run concurrently, so a dependency that stays down shows up within about a minute as a restart loop with the reason logged.
 
-`cogmo migrate-memories` and `cogmo backfill` run the Hindsight checks too, and `cogmo model refresh` the Temporal check; other one-shot commands skip them. Every command that loads the runtime env refuses a `HINDSIGHT_URL` or `INNGEST_BASE_URL` containing `user:password@`, and a half-set `S3_ACCESS_KEY` / `S3_SECRET_KEY` pair.
+`cogmo migrate-memories` and `cogmo backfill` run the Hindsight checks too, and `cogmo model refresh` the Temporal check when a Temporal function concerns an event it publishes; other one-shot commands skip them. Every command that loads the runtime env refuses a `HINDSIGHT_URL` or `INNGEST_BASE_URL` containing `user:password@`, and a half-set `S3_ACCESS_KEY` / `S3_SECRET_KEY` pair.
 
 ### Hindsight
 
@@ -482,7 +482,7 @@ A request with a valid web UI session also gets `checks`: entries keyed `telegra
 
 ## Stopping
 
-On `SIGTERM`, `serve` first waits for the Inngest function runs in flight, with no deadline, then stops the Temporal worker, giving its activities in flight 5 s, and tears down its own connections, in at most 45 s together ([`design/infrastructure.md` → Shutdown](design/infrastructure.md#shutdown-confirmed)). Docker's default stop grace is 10 s before `SIGKILL`, which can cut that teardown short and have Telegram redeliver the last batch of messages. Give the container 60 s with `--stop-timeout 60` on `docker run`, `stop_grace_period: 60s` in compose, `terminationGracePeriodSeconds: 60` in Kubernetes, or `TimeoutStopSec=60` for a systemd unit.
+On `SIGTERM`, `serve` stops taking Inngest work and waits for the function runs in flight, with no deadline of its own, keeping the Temporal worker, the web UI and the channel adapters up for them. Then it stops the Temporal worker, giving its activities in flight 5 s, and tears down its own connections, in at most 45 s together. With a 60 s stop timeout, a drain of up to 15 s leaves the teardown all of its 45 s; a longer one eats into the teardown, and whatever is still running at 60 s is killed (Inngest retries a cut run). If the Temporal worker fails, `serve` gives in-flight runs 5 s instead and tears down ([`design/infrastructure.md` → Shutdown](design/infrastructure.md#shutdown-confirmed)). Docker's default stop grace is 10 s before `SIGKILL`, which can cut that teardown short and have Telegram redeliver the last batch of messages. Give the container 60 s with `--stop-timeout 60` on `docker run`, `stop_grace_period: 60s` in compose, `terminationGracePeriodSeconds: 60` in Kubernetes, or `TimeoutStopSec=60` for a systemd unit.
 
 A step that fails is logged and the rest still run; the exit code stays 0. When a container teardown doesn't finish, the instance row is left open so the next boot reaps what it left.
 

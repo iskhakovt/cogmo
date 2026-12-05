@@ -51,6 +51,21 @@ describe("withPublisher", () => {
     expect(temporal.close).toHaveBeenCalledTimes(1);
   });
 
+  it("opens one connection for overlapping sends, and closes it", async () => {
+    const temporal = temporalConnection();
+    vi.mocked(connectTemporal).mockResolvedValue(temporal);
+    const functions = [
+      defineFunction({ id: "refresh", trigger: REFRESH.name, workflowType: "refreshWorkflow" }),
+    ];
+
+    await withPublisher(functions, async (publisher) => {
+      await Promise.all([publisher.send(REFRESH), publisher.send({ ...REFRESH, id: "refresh-2" })]);
+    });
+
+    expect(connectTemporal).toHaveBeenCalledTimes(1);
+    expect(temporal.close).toHaveBeenCalledTimes(1);
+  });
+
   it("closes the connection when publishing fails", async () => {
     const temporal = temporalConnection();
     vi.mocked(connectTemporal).mockResolvedValue(temporal);

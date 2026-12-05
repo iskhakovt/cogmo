@@ -63,12 +63,16 @@ function dataOf<N extends EventName>(event: FlowEvent, name: N): DataOf<N> {
 /** Prefixes of the flow layer's own workflow ids, which a run id `<function id>:…` must not share. */
 const RESERVED_IDS = new Set(["lane", "debounce", "cron"]);
 
+/** Bounds every run id the function's prefix starts, a cron tick's among them. */
+const MAX_ID_LENGTH = 64;
+
 function configErrors<N extends EventName, C extends EventName>(
   config: FunctionConfig<N, C>,
 ): string[] {
   const { trigger, concurrency, debounce, cancelOn, idempotency, cron } = config;
   const rules: Array<[boolean, string]> = [
     [config.id === "" || config.id.includes(":"), "id must be non-empty and free of ':'"],
+    [config.id.length > MAX_ID_LENGTH, `id must be at most ${MAX_ID_LENGTH} characters`],
     [
       RESERVED_IDS.has(config.id),
       "id is reserved: the flow layer's own workflow ids start with it",

@@ -8,13 +8,25 @@
  * - The Temporal worker's path in production: the native bridge, and the
  *   build's workflow bundle (`dist/workflow-bundle.js`) replayed against the
  *   first activation of each recorded history, which loads the workflow VM
- *   and runs the workflow code without a server. The bundler's packages are gone; that holds only while
- *   `@temporalio/worker` imports its bundler lazily, from `bundleWorkflowCode`
- *   and a worker given no bundle.
- * - The server's static import graph (`dist/index.js`), under placeholder
- *   configuration: importing it connects to nothing.
+ *   and runs the workflow code without a server. The bundler's packages are
+ *   gone; that holds only while `@temporalio/worker` imports its bundler
+ *   lazily, from `bundleWorkflowCode` and a worker given no bundle.
+ * - The image's entrypoint (`node --import ./dist/otel.js dist/main.js`) with
+ *   `--help`, and an OTLP endpoint set so the preload imports its exporters:
+ *   the preload and the command tree's static graph.
+ * - Every other module in `dist/`, and every package a `dist/` module imports
+ *   dynamically: what commands load lazily, `serve`'s chunk, the server
+ *   (`index.js`), `inngest/connect` and `sharp` among them, which `--help`
+ *   never reaches. Skipped: the entrypoint and the preload (run above), the
+ *   workflow bundle (the workflow VM's, above), the wasm child and its worker
+ *   (self-contained bundles a forked process loads; the worker's string
+ *   imports are Python's), and the child bundler (imported only when running
+ *   from source, so its `esbuild` isn't deployed).
+ *
+ * Placeholder configuration throughout: loading connects to nothing.
  */
-import { readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { readdirSync, readFileSync } from "node:fs";
 import { historyFromJSON } from "@temporalio/common/proto-utils";
 import { DefaultLogger, Runtime, Worker } from "@temporalio/worker";
 
@@ -39,13 +51,16 @@ function firstActivation(path) {
 
 Runtime.install({ logger: new DefaultLogger("WARN"), shutdownSignals: [] });
 const histories = paths.map(firstActivation);
-const replays = Worker.runReplayHistories(
+const replayed = new Set();
+for await (const { workflowId, error } of Worker.runReplayHistories(
   { workflowBundle: { codePath: "dist/workflow-bundle.js" } },
   histories,
-);
-for await (const { workflowId, error } of replays) {
+)) {
   if (error !== undefined) throw new Error(`replaying ${workflowId} failed`, { cause: error });
+  replayed.add(workflowId);
 }
+const unreplayed = paths.filter((path) => !replayed.has(path));
+if (unreplayed.length > 0) throw new Error(`no replay result for ${unreplayed.join(", ")}`);
 
 Object.assign(process.env, {
   NODE_ENV: "production",
@@ -55,10 +70,34 @@ Object.assign(process.env, {
   INNGEST_BASE_URL: "http://localhost:8288",
   INNGEST_DEV: "true",
   TEMPORAL_ADDRESS: "localhost:7233",
+  OTEL_EXPORTER_OTLP_ENDPOINT: "http://localhost:4318",
 });
-await import("./dist/index.js");
+execFileSync(process.execPath, ["--import", "./dist/otel.js", "dist/main.js", "--help"], {
+  stdio: ["ignore", "ignore", "inherit"],
+});
+
+const SKIPPED = new Set([
+  "main.js",
+  "otel.js",
+  "workflow-bundle.js",
+  "wasm-child.mjs",
+  "wasm-pyodide-worker.mjs",
+]);
+const modules = readdirSync("dist").filter(
+  (file) => /\.m?js$/.test(file) && !SKIPPED.has(file) && !file.startsWith("child-bundle-"),
+);
+const packages = new Set(
+  [...modules, "main.js"].flatMap((file) =>
+    [...readFileSync(`dist/${file}`, "utf8").matchAll(/import\(\s*"([^"./][^"]*)"\s*\)/g)].map(
+      ([, specifier]) => specifier,
+    ),
+  ),
+);
+for (const file of modules) await import(`./dist/${file}`);
+for (const specifier of packages) await import(specifier);
 
 console.log(
-  `deploy loads: the worker ran ${histories.length} first activations, the server imported`,
+  `deploy loads: the worker ran ${replayed.size} first activations; the entrypoint, ` +
+    `${modules.length} dist modules and ${packages.size} lazily imported packages loaded`,
 );
 process.exit(0);

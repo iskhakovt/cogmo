@@ -247,13 +247,16 @@ async function serve(): Promise<number> {
   const { startWebUi } = await import("./boot/web.js");
   const { startConnectors } = await import("./boot/connector.js");
   const { startTemporalWorker } = await import("./boot/temporal.js");
-  const { runServe } = await import("./boot/serve.js");
+  const { listenForSignals, runServe } = await import("./boot/serve.js");
   const { logger } = await import("./logger.js");
   const { SERVE_SHUTDOWN_BOUNDS, logShutdownOutcomes, serveResources, shutdownServe } =
     await import("./boot/shutdown.js");
 
   const boot = await bootstrap();
   await runServe<typeof boot>(boot, {
+    // `runServe` owns SIGTERM and SIGINT for its whole run, so the Inngest
+    // endpoint takes none: its close belongs to the bounded teardown.
+    listenForShutdown: () => listenForSignals(process),
     startWorker: (b) =>
       startTemporalWorker(
         b.orchestration,
@@ -267,38 +270,24 @@ async function serve(): Promise<number> {
         const server = createInngestServer({ client: b.inngest, functions: b.functions });
         await new Promise<void>((resolve) => server.listen(env.INNGEST_SERVE_PORT, resolve));
         logger.info({ port: env.INNGEST_SERVE_PORT }, "inngest connected");
-        const closing = { started: false };
-        // Refuses new requests; those in flight finish on their own.
+        const closed = new Promise<void>((resolve) => server.once("close", () => resolve()));
+        // Refuses new requests, and settles once those in flight have finished.
         const close = async () => {
-          if (closing.started) return;
-          closing.started = true;
-          server.close();
+          if (server.listening) server.close();
+          await closed;
         };
-        const closed = new Promise<void>((resolve) => {
-          const onSignal = () => {
-            void close();
-            resolve();
-          };
-          process.on("SIGTERM", onSignal);
-          process.on("SIGINT", onSignal);
-        });
         return { closed, close };
       }
       const connection = await connect({
         apps: [{ client: b.inngest, functions: b.functions }],
-        handleShutdownSignals: ["SIGTERM", "SIGINT"],
+        handleShutdownSignals: [],
       });
       logger.info({ connectionId: connection.connectionId }, "inngest connected");
       logger.info("cogmo ready — use `pnpm console` to interact");
       return { closed: connection.closed, close: () => connection.close() };
     },
     teardown: async (b, started) =>
-      logShutdownOutcomes(
-        await shutdownServe(
-          serveResources(b, started.web, started.connectors, started.worker),
-          SERVE_SHUTDOWN_BOUNDS,
-        ),
-      ),
+      logShutdownOutcomes(await shutdownServe(serveResources(b, started), SERVE_SHUTDOWN_BOUNDS)),
   });
 
   // Zero even when a step failed: the process did stop, and its log says what didn't.

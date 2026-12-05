@@ -4,7 +4,8 @@
  * `checkUuidv7`, `checkS3KeyPair` and `checkHindsightClientVersion` run from
  * `bootstrapCore`, `checkDirWritable` from `bootstrapSandbox`, and the network
  * probes from `bootstrap()` — Hindsight's also from the memory CLIs, and
- * Temporal's also from `cogmo model refresh`.
+ * Temporal's also from `cogmo model refresh` when a Temporal function
+ * concerns an event it publishes.
  *
  * Policy: a deterministic, deployment-shaped problem throws `BootCheckError`
  * at once. A dependency that can't be reached or answers inconclusively is

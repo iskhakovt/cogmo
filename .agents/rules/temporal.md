@@ -35,8 +35,9 @@ slice that moves it.
   cancelled workflow still releases what it holds. Log through the SDK's `log`.
 - **Time and randomness come from the sandbox**, where `Date`, `Math.random`,
   `uuid4()`, `sleep` and `condition`'s timeout are deterministic. A value the
-  code branches on (a period, a limit) is an argument, so a deploy that
-  changes it applies from the next run, not mid-history.
+  code branches on (a period, a limit) is an argument, never read mid-history:
+  a changed cap applies to lanes and windows started after it, and a continued
+  run keeps its caps.
 
 ## Activities
 
@@ -71,8 +72,8 @@ slice that moves it.
   `ApplicationFailure` typed with the kind. A throw out of the use case is a
   bug, retried untyped to `maximumAttempts`.
 - **A workflow reads a failure with `readActivityFailure(error, Schema)`**
-  (`src/temporal/activity-failure.ts`): the kind and its Zod-parsed details,
-  or `internal`. It catches only where that is the designed failure channel,
+  (`src/temporal/activity-failure.ts`): the error union the schema parses, or
+  `{ kind: "internal" }`, for an exhaustive match. It catches only where that is the designed failure channel,
   as [inngest.md](inngest.md) requires of `step.run`.
 - **The workflow's own cancellation is never swallowed.** A catch that can
   see it rethrows on `isCancellation(error)` once it has mapped the failures
@@ -132,8 +133,8 @@ slice that moves it.
   id only while the namespace retains it; dedup past that is a domain key.
 - **An edge or an activity emits through the publisher, a workflow through
   the `emit` activity.** `createDualPublisher` (`src/temporal/publisher.ts`)
-  refuses an event a Temporal function concerns without an id; inside an
-  Inngest function its call sits in a step.
+  refuses an event a Temporal function concerns without a non-empty id;
+  inside an Inngest function its call sits in a step.
 
 ## Functions
 

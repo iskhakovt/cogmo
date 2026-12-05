@@ -114,19 +114,22 @@ export async function withPublisher(
     registry,
     caps: FLOW_CAPS,
   });
-  const opened: { temporal: TemporalConnection | null } = { temporal: null };
+  // The promise, not the connection, so overlapping sends share one connect.
+  const opened: { temporal: Promise<TemporalConnection> | null } = { temporal: null };
   const publisher: EventPublisher = {
     async send(events) {
       const batch = Array.isArray(events) ? events : [events];
       if (!batch.some((event) => concerns(event.name))) return inngest.send(events);
-      opened.temporal ??= await connectOrchestration(temporalTarget(), independentProbeContext());
-      return createOrchestration(opened.temporal, functions).publisher.send(events);
+      opened.temporal ??= connectOrchestration(temporalTarget(), independentProbeContext());
+      return createOrchestration(await opened.temporal, functions).publisher.send(events);
     },
   };
   try {
     await publish(publisher);
   } finally {
-    await opened.temporal?.close();
+    // A failed connect has nothing to close; the send that awaited it rejected with why.
+    const temporal = await opened.temporal?.catch(() => null);
+    await temporal?.close();
   }
 }
 
