@@ -28,6 +28,7 @@
  */
 import { execFileSync } from "node:child_process";
 import { readdirSync, readFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { historyFromJSON } from "@temporalio/common/proto-utils";
 import { DefaultLogger, Runtime, Worker } from "@temporalio/worker";
 
@@ -87,17 +88,23 @@ const SKIPPED = new Set([
 const modules = readdirSync("dist").filter(
   (file) => /\.m?js$/.test(file) && !SKIPPED.has(file) && !file.startsWith("child-bundle-"),
 );
-const packages = new Set(
+// Each package by the loader that names it: a package can expose different
+// files under its `import` and `require` conditions, so a `require` is probed
+// as one, from the file that makes it.
+const packages = new Map(
   [...modules, "main.js"].flatMap((file) =>
     [
       ...readFileSync(`dist/${file}`, "utf8").matchAll(
-        /(?:\bimport|require)\(\s*"([^"./][^"]*)"\s*\)/g,
+        /(\bimport|require)\(\s*"([^"./][^"]*)"\s*\)/g,
       ),
-    ].map(([, specifier]) => specifier),
+    ].map(([, loader, specifier]) => [`${loader} ${specifier}`, { loader, specifier, file }]),
   ),
 );
 for (const file of modules) await import(`./dist/${file}`);
-for (const specifier of packages) await import(specifier);
+for (const { loader, specifier, file } of packages.values()) {
+  if (loader === "import") await import(specifier);
+  else createRequire(new URL(`./dist/${file}`, import.meta.url))(specifier);
+}
 
 console.log(
   `deploy loads: the worker ran ${replayed.size} first activations; the entrypoint, ` +
