@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { types } from "node:util";
 import canonicalize from "canonicalize";
 import * as R from "remeda";
 
@@ -57,70 +58,141 @@ function escapeIllFormed(s: string): string {
  *
  * The walk is iterative, as `canonicalize`'s is, so no depth of nesting
  * overflows the call stack: model output has no nesting limit, and a digest
- * must not depend on how much stack an invocation has left.
+ * must not depend on how much stack an invocation has left. It reads each
+ * container as `Array.prototype.map` and `Object.entries` do, in the same
+ * order, so the result is what the equivalent recursive map would build. An
+ * array {@link mapsNatively} can't vouch for (a proxy, a subclass) goes
+ * through its own `map`, recursing; parsed JSON never holds one.
  *
  * `nonFinite` is what a non-finite number becomes.
  */
 function toCanonicalizable(value: unknown, nonFinite: (n: number) => unknown): unknown {
-  const ancestors = new Set<object>();
-  if (!isWalkable(value, ancestors)) return encodeLeaf(value, nonFinite);
+  return walk(value, new Set(), nonFinite);
+}
 
-  // Each container is in `ancestors` while its frame is on the stack, so only
-  // a reference back up the current path reads as a cycle.
+/**
+ * A container being walked. `next` yields its members in order, `put` records
+ * the encoding of the member `next` yielded last, and `deliver` hands the
+ * finished encoding to whatever holds the container.
+ */
+interface Frame {
+  readonly source: object;
+  readonly next: () => { value: unknown } | undefined;
+  readonly put: (encoded: unknown) => void;
+  readonly finish: () => unknown;
+  readonly deliver: (encoded: unknown) => void;
+}
+
+/**
+ * `ancestors` holds each container while its frame is open, so only a
+ * reference back up the current path reads as a cycle.
+ */
+function walk(value: unknown, ancestors: Set<object>, nonFinite: (n: number) => unknown): unknown {
+  const stack: Frame[] = [];
+  const visit = (member: unknown, deliver: (encoded: unknown) => void): void => {
+    if (typeof member === "string") deliver(escapeIllFormed(member));
+    else if (typeof member === "number" && !Number.isFinite(member)) deliver(nonFinite(member));
+    else if (Array.isArray(member)) {
+      if (ancestors.has(member)) deliver({ [CIRCULAR_KEY]: true });
+      else if (mapsNatively(member)) stack.push(arrayFrame(member, ancestors, deliver));
+      else {
+        ancestors.add(member);
+        const mapped = member.map((m) => walk(m, ancestors, nonFinite));
+        ancestors.delete(member);
+        deliver(mapped);
+      }
+    } else if (R.isPlainObject(member)) {
+      if (ancestors.has(member)) deliver({ [CIRCULAR_KEY]: true });
+      else stack.push(objectFrame(member, ancestors, deliver));
+    } else deliver(member);
+  };
+
   let encoded: unknown;
-  const stack: Frame[] = [open(value, ancestors)];
+  visit(value, (v) => {
+    encoded = v;
+  });
   for (let frame = stack.at(-1); frame !== undefined; frame = stack.at(-1)) {
-    if (frame.encoded.length < frame.members.length) {
-      const member = frame.members[frame.encoded.length];
-      if (isWalkable(member, ancestors)) stack.push(open(member, ancestors));
-      else frame.encoded.push(encodeLeaf(member, nonFinite));
+    const member = frame.next();
+    if (member !== undefined) {
+      visit(member.value, frame.put);
       continue;
     }
     stack.pop();
     ancestors.delete(frame.source);
-    const done =
-      frame.keys === null ? frame.encoded : Object.fromEntries(R.zip(frame.keys, frame.encoded));
-    const parent = stack.at(-1);
-    if (parent === undefined) encoded = done;
-    else parent.encoded.push(done);
+    frame.deliver(frame.finish());
   }
   return encoded;
 }
 
-type Container = unknown[] | Record<PropertyKey, unknown>;
-
-/** An array or plain object being walked: its members in order, and those encoded so far. */
-interface Frame {
-  readonly source: Container;
-  /** Escaped keys for an object; `null` for an array. */
-  readonly keys: ReadonlyArray<string> | null;
-  readonly members: ReadonlyArray<unknown>;
-  readonly encoded: unknown[];
+/**
+ * Whether `value.map` is the built-in on a plain array, so {@link arrayFrame}
+ * reproduces it: no proxy, subclass, or own `map` or `constructor`.
+ */
+function mapsNatively(value: unknown[]): boolean {
+  return (
+    !types.isProxy(value) &&
+    Object.getPrototypeOf(value) === Array.prototype &&
+    !Object.hasOwn(value, "map") &&
+    !Object.hasOwn(value, "constructor")
+  );
 }
 
-/** An array or plain object that is not one of its own ancestors. */
-function isWalkable(value: unknown, ancestors: ReadonlySet<object>): value is Container {
-  return (Array.isArray(value) || R.isPlainObject(value)) && !ancestors.has(value);
-}
-
-function open(value: Container, ancestors: Set<object>): Frame {
-  ancestors.add(value);
-  if (Array.isArray(value)) return { source: value, keys: null, members: value, encoded: [] };
-  const entries = Object.entries(value);
+/** An array read as `Array.prototype.map` reads it: length once, absent indices left as holes. */
+function arrayFrame(
+  source: unknown[],
+  ancestors: Set<object>,
+  deliver: (encoded: unknown) => void,
+): Frame {
+  ancestors.add(source);
+  const length = source.length;
+  const encoded: unknown[] = new Array(length);
+  let index = 0;
+  let slot = 0;
   return {
-    source: value,
-    keys: entries.map(([k]) => escapeIllFormed(k)),
-    members: entries.map(([, v]) => v),
-    encoded: [],
+    source,
+    next: () => {
+      while (index < length) {
+        const k = index++;
+        if (k in source) {
+          slot = k;
+          return { value: source[k] };
+        }
+      }
+      return undefined;
+    },
+    put: (v) => {
+      encoded[slot] = v;
+    },
+    finish: () => encoded,
+    deliver,
   };
 }
 
-/** The encoding of a value with nothing to walk: a scalar, a non-plain object, or a cycle. */
-function encodeLeaf(value: unknown, nonFinite: (n: number) => unknown): unknown {
-  if (typeof value === "string") return escapeIllFormed(value);
-  if (typeof value === "number" && !Number.isFinite(value)) return nonFinite(value);
-  if (Array.isArray(value) || R.isPlainObject(value)) return { [CIRCULAR_KEY]: true };
-  return value;
+/** A plain object read through one `Object.entries` snapshot, each key escaped as it is reached. */
+function objectFrame(
+  source: Record<PropertyKey, unknown>,
+  ancestors: Set<object>,
+  deliver: (encoded: unknown) => void,
+): Frame {
+  ancestors.add(source);
+  const entries = Object.entries(source);
+  const encoded: [string, unknown][] = [];
+  let index = 0;
+  let key = "";
+  return {
+    source,
+    next: () => {
+      const entry = entries[index++];
+      if (entry === undefined) return undefined;
+      key = escapeIllFormed(entry[0]);
+      return { value: entry[1] };
+    },
+    put: (v) => {
+      encoded.push([key, v]);
+    },
+    finish: () => Object.fromEntries(encoded),
+    deliver,
+  };
 }
 
 /**

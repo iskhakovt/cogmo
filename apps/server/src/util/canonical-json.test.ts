@@ -75,6 +75,47 @@ describe("canonicalJson", () => {
     expect(canonicalJson({ t: new IllFormed() })).toBe(UNENCODABLE);
   });
 
+  it("reads an array as Array.prototype.map does: length once, absent indices as holes", () => {
+    const shrinking = [1, 2, 3];
+    Object.defineProperty(shrinking, 0, {
+      get() {
+        shrinking.length = 1;
+        return "a";
+      },
+      configurable: true,
+      enumerable: true,
+    });
+    const hiding = new Proxy([1, 2, 3], {
+      has: (target, key) => key !== "1" && Reflect.has(target, key),
+    });
+
+    expect(canonicalJson(shrinking)).toBe('["a",null,null]');
+    expect(canonicalJson(hiding)).toBe("[1,null,3]");
+  });
+
+  it("maps an array through its own map and species", () => {
+    class Tagged extends Array<number> {
+      toJSON() {
+        return "tag";
+      }
+    }
+    const tagged = new Tagged();
+    tagged.push(1);
+
+    expect(canonicalJson({ a: Object.assign([1], { map: () => [2] }) })).toBe('{"a":[2]}');
+    expect(canonicalJson({ a: tagged })).toBe('{"a":"tag"}');
+  });
+
+  it("classifies each value once, even when its prototype answers differently per read", () => {
+    let reads = 0;
+    const shifty = new Proxy(
+      { a: 1 },
+      { getPrototypeOf: () => (reads++ === 0 ? Map.prototype : Object.prototype) },
+    );
+
+    expect(canonicalJson({ s: shifty })).toBe('{"s":{"a":1}}');
+  });
+
   it.each([5_000, 50_000])("encodes objects and arrays nested %i levels deep", (depth) => {
     expect(canonicalJson(nestObjects(depth))).toBe(
       `${'{"inner":'.repeat(depth)}{}${"}".repeat(depth)}`,
