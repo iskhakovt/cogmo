@@ -1286,30 +1286,35 @@ describe("configureSkillsRemote", () => {
     }
   });
 
-  it("own returns remote_unreachable, without the config's secrets, when git cannot read its config", async () => {
+  it("own returns remote_unreachable, with credentials masked, when git cannot read its config", async () => {
     const skillsPath = join(workDir, "skills.git");
     await bootstrapSkillsRepo({ path: skillsPath });
-    const config = join(skillsPath, "config");
-    await writeFile(
-      config,
-      `${await readFile(config, "utf8")}[url "https://user:ghp_secret@github.invalid/"]\n\tinsteadOf = https://github.invalid/\n[[[\n`,
-    );
+    // A key with no section: git's diagnostic quotes it, credential URL included.
+    vi.stubEnv("GIT_CONFIG_COUNT", "1");
+    vi.stubEnv("GIT_CONFIG_KEY_0", "https://user:ghp_secret@github.invalid/");
+    vi.stubEnv("GIT_CONFIG_VALUE_0", "x");
+    try {
+      const result = await configureSkillsRemote(
+        {
+          runInTx: fakeRunInTx,
+          skillStore: mock<SkillStore>(),
+          codingStore: setupStoreWithNoRow(),
+          skillsRepoPath: skillsPath,
+          bootstrapLock: passLock,
+          toolchain,
+        },
+        { kind: "own", direction: "adopt", remoteUrl: "https://github.invalid/o/skills.git" },
+      );
 
-    const result = await configureSkillsRemote(
-      {
-        runInTx: fakeRunInTx,
-        skillStore: mock<SkillStore>(),
-        codingStore: setupStoreWithNoRow(),
-        skillsRepoPath: skillsPath,
-        bootstrapLock: passLock,
-        toolchain,
-      },
-      { kind: "own", direction: "adopt", remoteUrl: "https://github.invalid/o/skills.git" },
-    );
-
-    const error = result._unsafeUnwrapErr();
-    expect(error.kind).toBe("remote_unreachable");
-    if (error.kind === "remote_unreachable") expect(error.reason).not.toContain("ghp_secret");
+      const error = result._unsafeUnwrapErr();
+      expect(error.kind).toBe("remote_unreachable");
+      if (error.kind === "remote_unreachable") {
+        expect(error.reason).toContain("https://REDACTED@github.invalid/");
+        expect(error.reason).not.toContain("ghp_secret");
+      }
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it("auto-provision picks adopt + auto_init:true when local is empty", async () => {
