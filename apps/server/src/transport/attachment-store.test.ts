@@ -183,12 +183,14 @@ describe("createAttachmentStore().upload", () => {
   });
 
   it("gives every upload its own key", async () => {
-    const { store, size } = inMemoryS3();
+    const { store, objectAt, size } = inMemoryS3();
 
     const first = await store.upload(Buffer.from("a"), "image/png", "inbound");
-    const second = await store.upload(Buffer.from("a"), "image/png", "inbound");
+    const second = await store.upload(Buffer.from("b"), "image/png", "inbound");
 
     expect(first).not.toBe(second);
+    expect(objectAt(first)).toEqual(Uint8Array.from(Buffer.from("a")));
+    expect(objectAt(second)).toEqual(Uint8Array.from(Buffer.from("b")));
     expect(size()).toBe(2);
   });
 });
