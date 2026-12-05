@@ -203,6 +203,14 @@ describe("redactSecretsInText", () => {
     );
   });
 
+  it("masks an OpenAI key whole when its body holds a GitHub token prefix", () => {
+    const key = `sk-proj-${"aB3_-Zq9".repeat(6)}ghp_${"A1b2C3d4".repeat(3)}T3BlbkFJ${"Kp-7_wE2".repeat(9)}uv`;
+
+    expect(redactSecretsInText(`OPENAI_API_KEY=${key} rest`)).toBe(
+      "OPENAI_API_KEY=sk-proj-REDACTED rest",
+    );
+  });
+
   it.each([
     ["alone", OPENROUTER_KEY, "sk-or-v1-REDACTED"],
     [
@@ -251,7 +259,8 @@ describe("redactSecretsInText", () => {
   // A linear pass over 200k characters takes milliseconds, a quadratic one
   // tens of seconds, so a 5 s bound holds under any test load. A regex runs
   // synchronously, out of reach of the test timeout, so a larger input would
-  // only make a regression block its worker for longer before failing.
+  // only make a regression block its worker for longer before failing. Keys
+  // after the adversarial run show each shape still ran over all of it.
   it.each([
     ["a long word", "a".repeat(200_000)],
     ["repeated scheme separators", "://x".repeat(50_000)],
@@ -260,11 +269,13 @@ describe("redactSecretsInText", () => {
     ["repeated OpenAI key prefixes", "sk-proj-".repeat(25_000)],
     ["OpenAI key prefixes with no marker", `sk-admin-${"a".repeat(100)}`.repeat(1_800)],
     ["repeated OpenRouter key prefixes", "sk-or-v1-".repeat(22_000)],
-  ])("stays linear on %s", (_label, input) => {
+  ])("stays linear on %s", (_label, run) => {
+    const input = `${run} ${PAT} sk-proj-${OPENAI_BODY} ${OPENROUTER_KEY}`;
     const start = performance.now();
-    redactSecretsInText(input);
+    const output = redactSecretsInText(input);
     truncationSafeLength(input);
     expect(performance.now() - start).toBeLessThan(5_000);
+    expect(output.endsWith(" ghp_REDACTED sk-proj-REDACTED sk-or-v1-REDACTED")).toBe(true);
   });
 });
 

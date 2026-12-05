@@ -36,6 +36,16 @@ interface SecretShape {
 }
 
 const SECRET_SHAPES: ReadonlyArray<SecretShape> = [
+  // OpenAI project, service-account and admin keys: base64url either side of
+  // `T3BlbkFJ` (base64 of "OpenAI"), which tells a key from a hyphenated word.
+  // The run before it is bounded, so a candidate with no marker costs at most
+  // that bound to reject. First, because the body can hold another shape
+  // (`ghp_` and 20 alphanumerics) whose mask would take the marker with it.
+  {
+    start: "sk-(?:proj|svcacct|admin)-",
+    rest: "[A-Za-z0-9_-]{20,100}T3BlbkFJ[A-Za-z0-9_-]*",
+    replacement: "$1REDACTED",
+  },
   // A URL's userinfo under any scheme, up to the last `@` before the host: a
   // user, a password, either alone or empty. It stops at whitespace, at the
   // delimiters that end the authority (`/?#`), and at `"` and `\`, so it never
@@ -56,15 +66,6 @@ const SECRET_SHAPES: ReadonlyArray<SecretShape> = [
   // Anthropic API keys and OAuth tokens: a kind and version (`api03`,
   // `oat01`), then the secret.
   { start: "sk-ant-", rest: String.raw`[a-z]+\d+-[A-Za-z0-9_-]{20,}`, replacement: "$1REDACTED" },
-  // OpenAI project, service-account and admin keys: base64url either side of
-  // `T3BlbkFJ` (base64 of "OpenAI"), which tells a key from a hyphenated word.
-  // The run before it is bounded, so a candidate with no marker costs at most
-  // that bound to reject.
-  {
-    start: "sk-(?:proj|svcacct|admin)-",
-    rest: "[A-Za-z0-9_-]{20,100}T3BlbkFJ[A-Za-z0-9_-]*",
-    replacement: "$1REDACTED",
-  },
   // OpenRouter API keys: 64 lowercase hex characters; 20 still masks one cut
   // short.
   { start: "sk-or-v1-", rest: "[0-9a-f]{20,}", replacement: "$1REDACTED" },
