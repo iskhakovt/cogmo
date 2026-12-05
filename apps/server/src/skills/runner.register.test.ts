@@ -4286,6 +4286,46 @@ async def run(inputs, ctx):
       ]);
     });
 
+    it("counts a cut image tail as the findings it stands for, keeping its file", async () => {
+      // The image's own 100 findings and its per-file tails, all past the host's first 100.
+      const tail = (file: "skill.py" | "test_skill.py", message: string) => ({
+        id: "ruff" as const,
+        file,
+        line: null,
+        column: null,
+        message,
+      });
+      const cpythonChecks = mock<CpythonChecks>();
+      cpythonChecks.check.mockResolvedValue(
+        ok({
+          findings: [
+            ...Array.from({ length: 101 }, (_, i) => ({
+              id: "ruff" as const,
+              line: i + 1,
+              column: 1,
+              message: "unused import",
+            })),
+            tail("skill.py", "and 20 more ruff findings"),
+            tail("test_skill.py", "and 7 more ruff findings"),
+          ],
+          suppressions: [],
+          toolchainVersion: "dev",
+          testRunner: true,
+        }),
+      );
+      const runner = await makeRunner({ cpythonChecks });
+      const sha = await pushEcho();
+
+      const dryRun = await runner.checkRegister({ sha, signal: live() });
+
+      assertKind(dryRun, "refused");
+      expect(dryRun.findings.slice(100)).toEqual([
+        "ruff: and 1 more ruff findings",
+        "ruff: skills/echo/skill.py: and 20 more ruff findings",
+        "ruff: skills/echo/test_skill.py: and 7 more ruff findings",
+      ]);
+    });
+
     it("masks a finding's secrets before its cut can hide them from the mask", async () => {
       // The cut at 400 code points falls inside the password, before its `@`.
       const cpythonChecks = mock<CpythonChecks>();
