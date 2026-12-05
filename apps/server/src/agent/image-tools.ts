@@ -7,6 +7,7 @@ import { type ImageProvider, openAiCompatibleOptionsKey } from "../llm/image-pro
 import { logger } from "../logger.js";
 import type { AttachmentStore } from "../transport/attachment-store.js";
 import { withRetry } from "../util/with-retry.js";
+import { type DecodeFailure, probeImage } from "./attachments/normalize-image.js";
 import {
   detectImageFailure,
   type ImageFailure,
@@ -355,6 +356,15 @@ function surfaceFailure(
   return reject(failure.reason);
 }
 
+/** Why a reference image's bytes were refused, as the rest of a sentence naming its path. */
+function referenceRefusal(failure: DecodeFailure): string {
+  return match(failure)
+    .with("undecodable", () => "isn't a JPEG, PNG, WebP or GIF image")
+    .with("too_large", () => "is over 100 megapixels")
+    .with("timeout", () => "took too long to read")
+    .exhaustive();
+}
+
 /**
  * Build the `generate_image` tool from the loaded image catalog.
  *
@@ -494,7 +504,9 @@ export function createImageTools(deps: {
         // (b) supplied-but-unsupported by this model → pick a different
         // model or drop the field; (c) supplied to a non-fal provider →
         // pick a fal model (the only validated path today). An
-        // attachment-store miss on the fetch rejects too.
+        // attachment-store miss on the fetch rejects too, and so do bytes
+        // the image loader allowlist doesn't read: the path can name any
+        // stored attachment, a PDF or a text document included.
         const imageInputCap = row.capabilities.imageInput;
         if (imageInputCap === "required" && !input.referenceImage) {
           return reject(
@@ -519,6 +531,13 @@ export function createImageTools(deps: {
           } catch (e) {
             const reason = e instanceof Error ? e.message : String(e);
             return reject(`couldn't load referenceImage "${input.referenceImage}": ${reason}`);
+          }
+          const probe = await probeImage(referenceImageBytes);
+          if (probe.isErr()) {
+            return reject(
+              `referenceImage "${input.referenceImage}" ${referenceRefusal(probe.error)}. ` +
+                "Pass the path from an `Image <n>: <path>` label or of an image you generated.",
+            );
           }
         }
 

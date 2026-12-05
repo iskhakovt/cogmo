@@ -74,10 +74,7 @@ export async function normalizeImage(
   // sharp's constructor throws on an empty buffer rather than rejecting.
   if (bytes.byteLength === 0) return err("undecodable");
   const sharp = await loadSharp();
-  const input = () =>
-    sharp(bytes, { limitInputPixels: MAX_INPUT_PIXELS, failOn: "warning", pages: 1 }).timeout({
-      seconds: TIMEOUT_SECONDS,
-    });
+  const input = () => untrusted(sharp, bytes);
 
   const header = await vips(input().metadata());
   if (header.isErr()) return err(header.error);
@@ -166,6 +163,26 @@ async function encode(
     width: info.width,
     height: info.height,
   }));
+}
+
+/**
+ * Whether the bytes are an image `normalizeImage` would read: one of the
+ * allowed loaders takes the header, within the pixel guard. Reads the header
+ * only, decoding no pixels.
+ */
+export async function probeImage(bytes: Uint8Array): Promise<Result<void, DecodeFailure>> {
+  // sharp's constructor throws on an empty buffer rather than rejecting.
+  if (bytes.byteLength === 0) return err("undecodable");
+  const sharp = await loadSharp();
+  const header = await vips(untrusted(sharp, bytes).metadata());
+  return header.map(() => undefined);
+}
+
+/** Untrusted encoded bytes under the pixel guard, `failOn: "warning"`, the timeout and first frame only. */
+function untrusted(sharp: Sharp, bytes: Uint8Array) {
+  return sharp(bytes, { limitInputPixels: MAX_INPUT_PIXELS, failOn: "warning", pages: 1 }).timeout({
+    seconds: TIMEOUT_SECONDS,
+  });
 }
 
 function fromRaster(sharp: Sharp, raster: Raster) {

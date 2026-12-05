@@ -332,7 +332,7 @@ One PR per slice, in order; each later slice assumes the earlier ones.
 - [ ] `p3` Cap `fetch_url`'s body while streaming. It reads the whole response with `response.text()` before truncating to 50k characters, so a huge body is buffered in full; `ctx.http` caps while streaming (`readCapped`).
 - [ ] `p3` Judge the local-use NAT64 prefix `64:ff9b:1::/48` (RFC 8215) in `isBlockedAddress`. Only the well-known `64:ff9b::/96` has its embedded IPv4 judged; the local-use block allows any prefix length from /48 to /96, so where the IPv4 sits depends on the deployment's DNS64 configuration — take the prefix length as config rather than guessing. A hostname is still covered by its A record; an IPv6 literal in that block is not.
 - [ ] `p3` Verify Perplexity Sonar citations structure via real OpenRouter API response — may need to adjust parsing
-- [ ] `p3` Restrict `generate_image`'s `referenceImage` to image attachments; today the model can send any stored attachment path to the image provider. (deep review 2026-10-27, L7)
+- [ ] `p3` Scope `generate_image`'s `referenceImage` to the conversation. The model can name any stored attachment path, another conversation's or user's included, because the handler has no conversation-scoped lookup of an attachment's stored media type; only the bytes' format is checked (`probeImage`). Resolve the path against the conversation's `image_ref` blocks and its `generate_image` results, through the turn's `Service`.
 
 ### Code style & refactors
 
