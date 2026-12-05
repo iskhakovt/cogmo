@@ -227,6 +227,11 @@ describe("redactSecretsInText", () => {
       `https://u:sk-proj-${OPENAI_BODY}@h/x`,
       "https://REDACTED@h/x",
     ],
+    [
+      "a GitHub token running into an OpenAI key it partly overlaps",
+      `ghp_${"A".repeat(20)}sk-proj-${OPENAI_BODY}`,
+      "ghp_REDACTED",
+    ],
   ])("masks overlapping shapes as one: %s", (_label, input, expected) => {
     expect(redactSecretsInText(input)).toBe(expected);
   });
@@ -289,6 +294,7 @@ describe("redactSecretsInText", () => {
     ["repeated OpenAI key prefixes", "sk-proj-".repeat(25_000)],
     ["OpenAI key prefixes with no marker", `sk-admin-${"a".repeat(100)}`.repeat(1_800)],
     ["repeated OpenRouter key prefixes", "sk-or-v1-".repeat(22_000)],
+    ["repeated valid tokens", `${PAT} ${OPENROUTER_KEY} `.repeat(1_800)],
   ])("stays linear on %s", (_label, run) => {
     const input = `${run} ${PAT} sk-proj-${OPENAI_BODY} ${OPENROUTER_KEY}`;
     const start = performance.now();
