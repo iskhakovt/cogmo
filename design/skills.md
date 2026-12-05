@@ -1653,6 +1653,8 @@ Strict `name==version` only. The Zod regex in `SkillManifestSchema` rejects ever
 | Path / file specifiers (`./local-pkg`) | Non-portable, no meaningful audit, breaks the sandbox model. |
 | Bare names (`pkg`) | Implicit "latest" — same drift class as ranges. |
 
+The version must be PEP 440: the regex is `packaging`'s `VERSION_PATTERN` (PEP 440 Appendix B), so epochs, pre-, post- and dev releases, local labels (`+cpu`) and the alternative spellings installers normalize all parse, while a malformed version (`pkg==..`, `pkg==1!a`) fails at manifest parse rather than at uv's compile. Its letters are lowercase only, as the canonical form writes them, because the generated `.cogmo/skill.schema.json` carries the same pattern and JSON Schema has no case-insensitive flag.
+
 Skills needing an extra declare the underlying package directly. URL/path forms are a future escape hatch when a real driver appears.
 
 Empty `dependencies` is the common case — a wasm-tier skill calling REST APIs through `ctx.http` needs no third-party package, so it pays no populate cost and skips the venv-overlay activation entirely.

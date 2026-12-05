@@ -159,22 +159,34 @@ const SkillBudgetSchema = z.object({
 });
 
 /**
+ * A PEP 440 version: `packaging`'s `VERSION_PATTERN` (PEP 440 Appendix B),
+ * which every installer accepts, alternative spellings (`v1.0`, `1.0-1`,
+ * `1.0_alpha1`) included. Its letters are lowercase only, as the canonical
+ * form writes them: the pattern carries no `i` flag because the generated JSON
+ * Schema drops flags, and the local label keeps both cases explicitly.
+ */
+const PEP440_VERSION =
+  "v?(?:[0-9]+!)?[0-9]+(?:\\.[0-9]+)*" +
+  "(?:[-_.]?(?:alpha|a|beta|b|preview|pre|c|rc)[-_.]?[0-9]*)?" +
+  "(?:-[0-9]+|[-_.]?(?:post|rev|r)[-_.]?[0-9]*)?" +
+  "(?:[-_.]?dev[-_.]?[0-9]*)?" +
+  "(?:\\+[A-Za-z0-9]+(?:[-_.][A-Za-z0-9]+)*)?";
+
+/**
  * Direct Python dep declared in `SKILL.md`. Strict `name==version` only. The
  * regex rejects ranges (`>=`, `<`), extras (`pkg[foo]`), URL/git specifiers,
  * and bare names — see `design/skills.md` → Dependencies for the rationale.
  * Transitive resolution lives in the generated `requirements.lock`.
  *
  * Name segment matches the PEP 508 distribution-name grammar (letter/digit at
- * the boundary, `._-` interior). Version segment is permissive — uv enforces
- * PEP 440 at resolve time, and overly-strict regex here would reject valid
- * pre-releases (`1.0rc1`), local-version segments (`1.0+local`), and epoch
- * forms (`1!2.0`, used when a project's versioning scheme resets).
+ * the boundary, `._-` interior); the version is `PEP440_VERSION`, so a
+ * malformed one fails at manifest parse rather than at uv's compile.
  */
 export const SkillDependencySchema = z
   .string()
   .regex(
-    /^[a-z0-9]([a-z0-9._-]*[a-z0-9])?==[a-zA-Z0-9.+!-]+$/i,
-    "must be 'name==version' (no ranges, extras, URLs, or git refs)",
+    new RegExp(`^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?==${PEP440_VERSION}$`),
+    "must be 'name==version' with a PEP 440 version (no ranges, extras, URLs, or git refs)",
   );
 
 /**
