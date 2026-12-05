@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   buildBody,
   parseRemoteUrl,
-  remoteUrlHasCredentials,
+  remoteUrlRefusal,
   runOpenPr,
   truncateTitle,
 } from "./open-pr.js";
@@ -57,22 +57,31 @@ describe("parseRemoteUrl", () => {
   });
 });
 
-describe("remoteUrlHasCredentials", () => {
+describe("remoteUrlRefusal", () => {
   it.each([
-    ["https://user:token@github.com/o/r.git", true],
-    ["https://ghp_token@github.com/o/r.git", true],
-    ["https://ghp_token@github.com:443/o/r.git", true],
-    ["http://user@git.example/o/r.git", true],
-    ["ssh://git:pw@github.com/o/r.git", true],
-    ["git:pw@github.com:o/r.git", true],
-    ["git@github.com:o/r.git", false],
-    ["ssh://git@github.com/o/r.git", false],
-    ["ssh://git@github.com:22/o/r.git", false],
-    ["https://github.com/o/r.git", false],
-    ["file:///srv/git/o/r.git", false],
-    ["not-a-url", false],
-  ])("%s → %s", (url, expected) => {
-    expect(remoteUrlHasCredentials(url)).toBe(expected);
+    ["https://user:token@github.com/o/r.git", "credentials"],
+    ["https://ghp_token@github.com/o/r.git", "credentials"],
+    ["https://ghp_token@github.com:443/o/r.git", "credentials"],
+    ["http://user@git.example/o/r.git", "credentials"],
+    ["ssh://git:pw@github.com/o/r.git", "credentials"],
+    ["git:pw@github.com:o/r.git", "credentials"],
+    ["https::https://user:token@github.com/o/r.git", "remote_helper"],
+    ["ext::sh -c touch% /tmp/x", "remote_helper"],
+    ["-u@github.com:o/r.git", "leading_dash"],
+    ["--upload-pack=touch /tmp/x", "leading_dash"],
+  ])("refuses %s as %s", (url, kind) => {
+    expect(remoteUrlRefusal(url)).toEqual({ kind });
+  });
+
+  it.each([
+    "git@github.com:o/r.git",
+    "ssh://git@github.com/o/r.git",
+    "ssh://git@github.com:22/o/r.git",
+    "https://github.com/o/r.git",
+    "file:///srv/git/o/r.git",
+    "not-a-url",
+  ])("accepts %s", (url) => {
+    expect(remoteUrlRefusal(url)).toBeNull();
   });
 });
 

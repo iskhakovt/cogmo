@@ -24,6 +24,7 @@
 
 import { RequestError } from "@octokit/request-error";
 import { Octokit } from "@octokit/rest";
+import { match } from "ts-pattern";
 import { describeError } from "../../util/describe-error.js";
 import { redactSecretsInText } from "../../util/redact-secrets.js";
 
@@ -99,6 +100,44 @@ export function parseRemoteUrl(remoteUrl: string): { owner: string; repo: string
   return null;
 }
 
+/** Why a remote URL may not be registered. */
+export type RemoteUrlRefusal =
+  | { kind: "credentials" }
+  | { kind: "remote_helper" }
+  | { kind: "leading_dash" };
+
+/**
+ * Why `remoteUrl` may not be registered, or null when it may. The row stores
+ * the URL in clear, and every later git command takes it as an argument:
+ *
+ *   - `credentials` — see {@link remoteUrlHasCredentials}.
+ *   - `remote_helper` — `<transport>::<address>`, whose address git hands to
+ *     a helper unparsed, so its userinfo can't be checked.
+ *   - `leading_dash` — git would read it as an option where no `--` precedes it.
+ */
+export function remoteUrlRefusal(remoteUrl: string): RemoteUrlRefusal | null {
+  if (remoteUrl.startsWith("-")) return { kind: "leading_dash" };
+  if (/^[A-Za-z0-9+.-]+::/.test(remoteUrl)) return { kind: "remote_helper" };
+  if (remoteUrlHasCredentials(remoteUrl)) return { kind: "credentials" };
+  return null;
+}
+
+/** Operator-facing reason for a refusal, phrased to follow "remote URL". */
+export function describeRemoteUrlRefusal(refusal: RemoteUrlRefusal): string {
+  return match(refusal)
+    .with(
+      { kind: "credentials" },
+      () =>
+        "must not carry credentials; register it without them, and git authenticates with the GitHub identity's PAT through askpass",
+    )
+    .with(
+      { kind: "remote_helper" },
+      () => "must not use remote-helper syntax (<transport>::<address>); give the plain URL",
+    )
+    .with({ kind: "leading_dash" }, () => "must not start with '-'")
+    .exhaustive();
+}
+
 /**
  * Whether a git remote URL carries a credential: a password in any form
  * (`https://user:token@…`, `ssh://user:pw@…`, scp-style `user:pw@host:…`), or
@@ -106,7 +145,7 @@ export function parseRemoteUrl(remoteUrl: string): { owner: string; repo: string
  * (`https://ghp_…@github.com/…`). An SSH user name (`git@host:…`,
  * `ssh://git@host/…`) is not a secret.
  */
-export function remoteUrlHasCredentials(remoteUrl: string): boolean {
+function remoteUrlHasCredentials(remoteUrl: string): boolean {
   const scpUser = /^(?<user>[^@/\s]+)@[^:/\s]+:/.exec(remoteUrl)?.groups?.user;
   if (scpUser !== undefined) return scpUser.includes(":");
   try {

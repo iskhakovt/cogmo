@@ -35,7 +35,11 @@ import { RequestError } from "@octokit/request-error";
 import { Octokit } from "@octokit/rest";
 import { err, ok, type Result } from "neverthrow";
 import { match } from "ts-pattern";
-import { parseRemoteUrl, remoteUrlHasCredentials } from "../agent/coding/open-pr.js";
+import {
+  describeRemoteUrlRefusal,
+  parseRemoteUrl,
+  remoteUrlRefusal,
+} from "../agent/coding/open-pr.js";
 import type { CodingRepoRow, CodingStore } from "../agent/coding/store/index.js";
 import type { BootstrapLock } from "../db/bootstrap-lock.js";
 import type { Transactor } from "../db/index.js";
@@ -181,6 +185,14 @@ export async function configureSkillsRemote(
   if (resolved.isErr()) return err(resolved.error);
   const { remoteUrl, direction, pat } = resolved.value;
 
+  const refusal = remoteUrlRefusal(remoteUrl);
+  if (refusal) {
+    return err({
+      kind: "url_invalid",
+      remoteUrl,
+      reason: `URL ${describeRemoteUrlRefusal(refusal)}`,
+    });
+  }
   if (!parseRemoteUrl(remoteUrl)) {
     return err({
       kind: "url_invalid",
@@ -188,12 +200,14 @@ export async function configureSkillsRemote(
       reason: "URL must be a parseable git remote (https://host/owner/repo or git@host:owner/repo)",
     });
   }
-  if (remoteUrlHasCredentials(remoteUrl)) {
+  // `coding_repos.skills` stores origin as git reports it, with insteadOf
+  // applied, so the expansion has to pass too.
+  const expandedRefusal = remoteUrlRefusal(await expandRemoteUrl(deps.skillsRepoPath, remoteUrl));
+  if (expandedRefusal) {
     return err({
       kind: "url_invalid",
       remoteUrl,
-      reason:
-        "URL must not carry credentials; HTTPS remotes authenticate with the GitHub identity's PAT through askpass",
+      reason: `URL expands to one that ${describeRemoteUrlRefusal(expandedRefusal)}`,
     });
   }
 
@@ -377,6 +391,12 @@ async function resolveTarget(
     }
     return err({ kind: "auto_provision_failed", reason: (e as Error).message });
   }
+}
+
+/** `url` with the repo's and the user's `insteadOf` rules applied, as `remote get-url` reports it. Local only. */
+async function expandRemoteUrl(repoPath: string, url: string): Promise<string> {
+  const { stdout } = await runGit(["-C", repoPath, "ls-remote", "--get-url", "--", url]);
+  return stdout.trim();
 }
 
 async function attachOrigin(
