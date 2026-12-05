@@ -193,7 +193,7 @@ describe("e2e smoke", () => {
     const tx = transactor(db);
     try {
       const expired = await tx((trx) =>
-        store.listExpiredBoundaryPending(trx, new Date(Date.now() - 60_000)),
+        store.listExpiredBoundaryPending(trx, new Date(Date.now() - 60_000), 100),
       );
       expect(expired).toContainEqual(
         expect.objectContaining({ id: pendingId, channelId, platformAddress }),

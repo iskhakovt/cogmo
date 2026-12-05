@@ -1642,10 +1642,35 @@ describe("DrizzleTransportStore", () => {
       );
 
       const cutoff = new Date("2026-05-19T12:00:00Z");
-      const expired = await tx((trx) => store.listExpiredBoundaryPending(trx, cutoff));
+      const expired = await tx((trx) => store.listExpiredBoundaryPending(trx, cutoff, 10));
       expect(expired).toHaveLength(1);
       expect(expired[0]?.id).toBe(expiredId);
       expect(expired[0]?.platformAddress).toBe("chat-old");
+    });
+
+    it("listExpiredBoundaryPending returns at most `limit` rows, oldest expiry first", async () => {
+      const channelId = await seedChannel();
+      const { conversationId } = await seedConversation();
+      const create = (platformAddress: string, expiresAt: Date) =>
+        tx((trx) =>
+          store.createBoundaryPending(trx, {
+            channelId,
+            platformAddress,
+            platformUserHandle: "u-1",
+            priorConversationId: conversationId,
+            promptMessageId: "tg:1",
+            bufferedInbounds: [{ content: "x", platformTs: "2026-05-19T10:00:00.000Z" }],
+            expiresAt,
+          }),
+        );
+      await create("chat-c", new Date("2026-05-19T11:30:00Z"));
+      const oldest = await create("chat-a", new Date("2026-05-19T11:00:00Z"));
+      const middle = await create("chat-b", new Date("2026-05-19T11:15:00Z"));
+
+      const cutoff = new Date("2026-05-19T12:00:00Z");
+      const batch = await tx((trx) => store.listExpiredBoundaryPending(trx, cutoff, 2));
+
+      expect(batch.map((row) => row.id)).toEqual([oldest.id, middle.id]);
     });
 
     it("appendBoundaryBuffer is a no-op for a missing id", async () => {

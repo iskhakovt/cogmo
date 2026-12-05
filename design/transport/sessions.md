@@ -132,7 +132,7 @@ The waiter alone can't cover three failure modes:
   2. The bot process crashes between the resolver's tx commit and the per-row `inbound/arrived` emit loop — the buffer is durable but the agent never wakes up.
   3. The waiter's resolve fails past its five attempts.
 
-The `boundary-janitor` Temporal function (a Schedule, cron `* * * * *`, overlap `SKIP`) scans `boundary_pending` for rows older than `now() − 2 × promptTimeoutMs` (grace > waiter window) and calls `resolveBoundary({kind:"fresh", reason:"waiter_timeout"})` per row. Same path as the waiter's timeout, idempotent against rows already drained, and emits with the same dedup ids so a waiter + janitor double-fire collapses at the bus. Max latency from orphan creation to recovery: ~2 minutes (one full cron cycle past the grace boundary).
+The `boundary-janitor` Temporal function (a Schedule, cron `* * * * *`, overlap `SKIP`) scans `boundary_pending` for rows older than `now() − 2 × promptTimeoutMs` (grace > waiter window), at most 100 per tick, oldest first, so its activity result and history stay bounded, and calls `resolveBoundary({kind:"fresh", reason:"waiter_timeout"})` per row. Same path as the waiter's timeout, idempotent against rows already drained, and emits with the same dedup ids so a waiter + janitor double-fire collapses at the bus. Max latency from orphan creation to recovery: ~2 minutes (one full cron cycle past the grace boundary).
 
 ### `expires_at`
 

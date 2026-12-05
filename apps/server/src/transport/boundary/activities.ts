@@ -31,7 +31,7 @@ export interface BoundaryActivities {
   ): Promise<
     ActivityOutcome<{ conversationId: string; drainedInboundCount: number }, ResolveAsFreshError>
   >;
-  /** Holds past their expiry by more than the grace period, as of now. */
+  /** Up to one batch of holds past their expiry by more than the grace period, oldest first. */
   listExpiredBoundaries(): Promise<HoldRef[]>;
   /** Rewrite a resolved hold's prompt on the channel that posted it. */
   editBoundaryPrompt(event: BoundaryResolvedData): Promise<BoundaryPromptEditOutcome>;
@@ -48,6 +48,9 @@ export interface BoundaryActivityDeps {
   /** Each running channel's prompt editor, by channel id. */
   promptEditors: ReadonlyMap<string, BoundaryPromptEditor>;
 }
+
+/** Holds one janitor tick resolves: bounds its scan result and its history well under the server's limits; the next tick takes the rest. */
+const JANITOR_BATCH = 100;
 
 const RESOLVE_ERRORS = {
   boundary_not_found: "outcome",
@@ -77,7 +80,7 @@ export function createBoundaryActivities(deps: BoundaryActivityDeps): BoundaryAc
     listExpiredBoundaries: async () => {
       const cutoff = new Date(Date.now() - deps.janitorGraceMs);
       const rows = await deps.runInTx((tx) =>
-        deps.transportStore.listExpiredBoundaryPending(tx, cutoff),
+        deps.transportStore.listExpiredBoundaryPending(tx, cutoff, JANITOR_BATCH),
       );
       return rows.map(({ id, channelId }) => ({ boundaryId: id, channelId }));
     },

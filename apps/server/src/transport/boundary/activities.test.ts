@@ -146,9 +146,11 @@ describe("listExpiredBoundaries", () => {
       { boundaryId: "b1", channelId: "ch-1" },
       { boundaryId: "b2", channelId: "ch-2" },
     ]);
+    // A tick takes at most one batch; the next tick takes the rest.
     expect(listExpired).toHaveBeenCalledWith(
       expect.anything(),
       new Date("2026-05-19T11:59:00.000Z"),
+      100,
     );
   });
 });
