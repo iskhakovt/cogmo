@@ -1,7 +1,11 @@
 import { err, ok, type Result } from "neverthrow";
-import { type DockerFacade, statusCodeOf } from "./docker-facade.js";
+import type { DockerFacade } from "./docker-facade.js";
+import { boundedDaemonCall } from "./reap-sandbox-object.js";
 
-/** The daemon refused a kill or remove with something other than "already gone". */
+/**
+ * The daemon refused a kill or remove with something other than "already
+ * gone", or did not answer within its bound (`statusCode` undefined).
+ */
 export interface DaemonError {
   kind: "daemon_error";
   op: "kill" | "remove";
@@ -21,7 +25,8 @@ export type ContainerRemoval = { kind: "gone" } | { kind: "removal_in_progress" 
  * tolerant of the daemon having got there first. 304/409/404 on kill and
  * 409/404 on remove all mean "already stopped, being removed, or gone" —
  * the reaper and a cascade can race on the same id. Anything else is a
- * `DaemonError` for the caller to log or surface. Every container removal
+ * `DaemonError` for the caller to log or surface. Each call is cut off
+ * after 30 seconds (`boundedDaemonCall`). Every container removal
  * Cogmo makes goes through here: the reaper, the cascade and the create
  * rollbacks.
  */
@@ -30,18 +35,20 @@ export async function killAndRemoveContainer(
   dockerId: string,
 ): Promise<Result<ContainerRemoval, DaemonError>> {
   const c = docker.getContainer(dockerId);
-  try {
-    await c.kill({ signal: "SIGTERM" });
-  } catch (error) {
-    const statusCode = statusCodeOf(error);
+  const killed = await boundedDaemonCall((abortSignal) =>
+    c.kill({ signal: "SIGTERM", abortSignal }),
+  );
+  if (killed.isErr()) {
+    const { statusCode, error } = killed.error;
     if (statusCode !== 304 && statusCode !== 409 && statusCode !== 404) {
       return err({ kind: "daemon_error", op: "kill", statusCode, error });
     }
   }
-  try {
-    await c.remove({ force: true, v: true });
-  } catch (error) {
-    const statusCode = statusCodeOf(error);
+  const removed = await boundedDaemonCall((abortSignal) =>
+    c.remove({ force: true, v: true, abortSignal }),
+  );
+  if (removed.isErr()) {
+    const { statusCode, error } = removed.error;
     if (statusCode === 409) return ok({ kind: "removal_in_progress" });
     if (statusCode !== 404) return err({ kind: "daemon_error", op: "remove", statusCode, error });
   }
