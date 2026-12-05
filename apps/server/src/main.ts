@@ -86,17 +86,17 @@ const argv = process.argv.length > 2 ? process.argv.slice(2) : ["serve"];
 // `serve`'s stdout is where its container runtime or systemd collects logs;
 // every other command keeps stdout for output a caller may pipe.
 sendLogsTo(argv[0] === "serve" ? "stdout" : "stderr");
-const code = await dispatch(argv).catch((error: unknown) => {
-  console.error(error);
-  return 1;
-});
+const running = dispatch(argv);
 // `process.exit` drops output still queued for a pipe, so give the OS a bounded
 // wait to take it: a reader that stops reading can't hold the process open.
-await Promise.race([
-  Promise.all([flushed(process.stdout), flushed(process.stderr)]),
-  setTimeout(FLUSH_BOUND_MS),
-]);
-process.exit(code);
+const drain = () =>
+  Promise.race([
+    Promise.all([flushed(process.stdout), flushed(process.stderr)]),
+    setTimeout(FLUSH_BOUND_MS),
+  ]);
+await running.then(drain, drain);
+// A command that threw rethrows here, after the drain, for Node's fatal-error handling.
+process.exit(await running);
 
 async function dispatch(argv: readonly string[]): Promise<number> {
   const cogmo = subcommands({

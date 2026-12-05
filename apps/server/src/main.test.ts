@@ -162,24 +162,31 @@ describe.concurrent("cogmo entrypoint", { timeout: 60_000 }, () => {
     expect(stderr.slice(0, PIPED_BYTES)).toBe("x".repeat(PIPED_BYTES));
   });
 
-  it("delivers piped output and exits 1 when a command throws", async () => {
+  it("delivers piped output, then leaves a throwing command to Node's fatal-error handling", async () => {
     // Without a configured runtime, loading the data layer throws.
-    const { code, stdout } = await launch(["--import", WRITE_BIG], {}, ["subagent", "list"]);
+    const { code, stdout, stderr } = await launch(["--import", WRITE_BIG], {}, [
+      "subagent",
+      "list",
+    ]);
 
     expect(code).toBe(1);
     expect(stdout).toBe("x".repeat(PIPED_BYTES));
+    expect(stderr).toContain("Error: Invalid environment variables");
+    expect(stderr).toMatch(/\n\s+at .*env\.ts:\d+/);
+    expect(stderr).toContain(`Node.js ${process.version}`);
   });
 
   it("exits with the command's code while a reader holds its pipe without reading", async () => {
+    // `web-token` without the master key fails with 1.
     const proc = spawn(
       process.execPath,
-      ["--import", "tsx", "--import", WRITE_BIG, "src/main.ts", "gen-key"],
+      ["--import", "tsx", "--import", WRITE_BIG, "src/main.ts", "web-token"],
       { cwd: PACKAGE_ROOT, env: { PATH: process.env.PATH } },
     );
     const exited = new Promise<number | null>((resolve) => proc.on("exit", resolve));
     const stuck = setTimeout(20_000).then(() => "still running");
     try {
-      expect(await Promise.race([exited, stuck])).toBe(0);
+      expect(await Promise.race([exited, stuck])).toBe(1);
     } finally {
       proc.kill("SIGKILL");
       proc.stdout.destroy();
