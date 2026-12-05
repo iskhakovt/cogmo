@@ -7,7 +7,7 @@ import { type ImageProvider, openAiCompatibleOptionsKey } from "../llm/image-pro
 import { logger } from "../logger.js";
 import type { AttachmentStore } from "../transport/attachment-store.js";
 import { withRetry } from "../util/with-retry.js";
-import { type DecodeFailure, probeImage } from "./attachments/normalize-image.js";
+import { type ProbeFailure, probeImage } from "./attachments/normalize-image.js";
 import {
   detectImageFailure,
   type ImageFailure,
@@ -357,11 +357,10 @@ function surfaceFailure(
 }
 
 /** Why a reference image's bytes were refused, as the rest of a sentence naming its path. */
-function referenceRefusal(failure: DecodeFailure): string {
+function referenceRefusal(failure: ProbeFailure): string {
   return match(failure)
     .with("undecodable", () => "isn't a JPEG, PNG, WebP or GIF image")
     .with("too_large", () => "is over 100 megapixels")
-    .with("timeout", () => "took too long to read")
     .exhaustive();
 }
 

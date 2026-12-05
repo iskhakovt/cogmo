@@ -5,7 +5,7 @@
 
 import { err, ok, type Result, ResultAsync } from "neverthrow";
 import type { Channels } from "sharp";
-import { match } from "ts-pattern";
+import { match, P } from "ts-pattern";
 import { loadSharp, type Sharp } from "./image-runtime.js";
 
 /**
@@ -74,7 +74,7 @@ export async function normalizeImage(
   // sharp's constructor throws on an empty buffer rather than rejecting.
   if (bytes.byteLength === 0) return err("undecodable");
   const sharp = await loadSharp();
-  const input = () => untrusted(sharp, bytes);
+  const input = () => untrusted(sharp, bytes).timeout({ seconds: TIMEOUT_SECONDS });
 
   const header = await vips(input().metadata());
   if (header.isErr()) return err(header.error);
@@ -165,24 +165,33 @@ async function encode(
   }));
 }
 
+/** Why `probeImage` refused bytes: no allowed loader recognizes the header, or it declares more pixels than the guard. */
+export type ProbeFailure = "undecodable" | "too_large";
+
 /**
- * Whether the bytes are an image `normalizeImage` would read: one of the
- * allowed loaders takes the header, within the pixel guard. Reads the header
- * only, decoding no pixels.
+ * Header recognition plus a dimension check: one of the allowed loaders
+ * recognizes the header, and the dimensions it declares are within the pixel
+ * guard. No pixels are decoded, so a readable header over truncated or
+ * corrupt pixel data passes.
  */
-export async function probeImage(bytes: Uint8Array): Promise<Result<void, DecodeFailure>> {
+export async function probeImage(bytes: Uint8Array): Promise<Result<void, ProbeFailure>> {
   // sharp's constructor throws on an empty buffer rather than rejecting.
   if (bytes.byteLength === 0) return err("undecodable");
   const sharp = await loadSharp();
-  const header = await vips(untrusted(sharp, bytes).metadata());
+  // sharp's `timeout` applies to pipeline output only; a header read takes none.
+  const header = await ResultAsync.fromPromise(untrusted(sharp, bytes).metadata(), (cause) =>
+    match(decodeFailure(cause))
+      .returnType<ProbeFailure>()
+      .with("too_large", () => "too_large")
+      .with(P.union("undecodable", "timeout"), () => "undecodable")
+      .exhaustive(),
+  );
   return header.map(() => undefined);
 }
 
-/** Untrusted encoded bytes under the pixel guard, `failOn: "warning"`, the timeout and first frame only. */
+/** Untrusted encoded bytes under the pixel guard, `failOn: "warning"` and first frame only. */
 function untrusted(sharp: Sharp, bytes: Uint8Array) {
-  return sharp(bytes, { limitInputPixels: MAX_INPUT_PIXELS, failOn: "warning", pages: 1 }).timeout({
-    seconds: TIMEOUT_SECONDS,
-  });
+  return sharp(bytes, { limitInputPixels: MAX_INPUT_PIXELS, failOn: "warning", pages: 1 });
 }
 
 function fromRaster(sharp: Sharp, raster: Raster) {

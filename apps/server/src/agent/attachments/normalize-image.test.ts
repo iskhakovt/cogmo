@@ -263,6 +263,12 @@ describe("probeImage", () => {
     expect((await probeImage(await make()))._unsafeUnwrapErr()).toBe("undecodable");
   });
 
+  it("passes a readable header over truncated pixel data, which it doesn't decode", async () => {
+    const jpeg = await noise(256, 256, 3).jpeg().toBuffer();
+    const truncated = jpeg.subarray(0, Math.floor(jpeg.byteLength / 2));
+    expect((await probeImage(truncated)).isOk()).toBe(true);
+  });
+
   it("refuses a header over the pixel guard", async () => {
     expect((await probeImage(pngHeader(12_000, 12_000)))._unsafeUnwrapErr()).toBe("too_large");
   });
