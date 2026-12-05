@@ -7,8 +7,7 @@
 
 import { proxyActivities } from "@temporalio/workflow";
 import type { FlowEventOf } from "../../temporal/flow/types.js";
-import type { BoundaryPromptEdit } from "../adapter-module.js";
-import type { BoundaryActivities } from "./activities.js";
+import type { BoundaryActivities, BoundaryPromptEditOutcome } from "./activities.js";
 
 const { editBoundaryPrompt } = proxyActivities<BoundaryActivities>({
   startToCloseTimeout: "30s",
@@ -17,6 +16,6 @@ const { editBoundaryPrompt } = proxyActivities<BoundaryActivities>({
 
 export async function boundaryPromptEditWorkflow(
   event: FlowEventOf<"conversation/boundary/resolved">,
-): Promise<BoundaryPromptEdit> {
+): Promise<BoundaryPromptEditOutcome> {
   return editBoundaryPrompt(event.data);
 }

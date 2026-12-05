@@ -37,12 +37,14 @@ export type EditBoundaryPromptMessage = (
 ) => Promise<unknown>;
 
 /**
- * Per-channel handler for `conversation/boundary/resolved`. Rewrites the
- * idle-boundary prompt message to its outcome and strips the inline keyboard,
- * so a resolved hold never lingers as an unanswered question with stale
- * buttons — whether it resolved by button tap, `/new` / `/resume` during the
- * hold, or waiter timeout. The timeout path is the one that can't clean up
- * itself: no channel callback runs, so this listener is its only chance.
+ * The Telegram channel's boundary prompt editor, which the
+ * `boundary-prompt-edit` activity calls for each resolved hold on this
+ * channel. Rewrites the idle-boundary prompt message to its outcome and
+ * strips the inline keyboard, so a resolved hold never lingers as an
+ * unanswered question with stale buttons — whether it resolved by button
+ * tap, `/new` / `/resume` during the hold, or waiter timeout. The timeout
+ * path is the one that can't clean up itself: no channel callback runs, so
+ * this edit is its only chance.
  *
  * Extracted from the Telegram adapter setup so the glyph mapping + send guard
  * is unit-testable without a workflow runtime. Best-effort: a deleted prompt

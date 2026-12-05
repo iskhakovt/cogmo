@@ -116,6 +116,18 @@ describe("boundary-waiter", () => {
     await recordHistory(flow, "boundary-prompt-edit", editId, null);
   });
 
+  it("ends already_resolved when its resolve finds the hold gone", async () => {
+    const ref = hold();
+    gone.add(ref.boundaryId);
+    await pend(ref, 50);
+
+    const result = await flow.temporal.client.workflow
+      .getHandle(`boundary-waiter:${ref.boundaryId}`)
+      .result();
+
+    expect(result).toEqual({ resolved: false, reason: "already_resolved" });
+  });
+
   it("returns a failed resolve as its verdict", async () => {
     const ref = hold();
     rejected.add(ref.boundaryId);

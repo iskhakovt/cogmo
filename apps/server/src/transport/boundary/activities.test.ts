@@ -171,12 +171,12 @@ describe("editBoundaryPrompt", () => {
     expect(other).not.toHaveBeenCalled();
   });
 
-  it("returns other_channel for a channel with no editor", async () => {
+  it("returns no_editor for a channel with no editor", async () => {
     const { editBoundaryPrompt } = createBoundaryActivities(deps());
 
     expect(await editBoundaryPrompt(RESOLVED)).toEqual({
       edited: false,
-      reason: "other_channel",
+      reason: "no_editor",
     });
   });
 });

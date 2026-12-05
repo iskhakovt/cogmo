@@ -19,6 +19,9 @@ export interface HoldRef {
   channelId: string;
 }
 
+/** The editor's verdict, or `no_editor` when no running channel with that id posts the prompt. */
+export type BoundaryPromptEditOutcome = BoundaryPromptEdit | { edited: false; reason: "no_editor" };
+
 export type ResolveAsFreshError = { kind: ResolveBoundaryError["code"] };
 
 export interface BoundaryActivities {
@@ -30,8 +33,8 @@ export interface BoundaryActivities {
   >;
   /** Holds past their expiry by more than the grace period, as of now. */
   listExpiredBoundaries(): Promise<HoldRef[]>;
-  /** Rewrite a resolved hold's prompt on the channel that posted it; a channel with no editor is `other_channel`. */
-  editBoundaryPrompt(event: BoundaryResolvedData): Promise<BoundaryPromptEdit>;
+  /** Rewrite a resolved hold's prompt on the channel that posted it. */
+  editBoundaryPrompt(event: BoundaryResolvedData): Promise<BoundaryPromptEditOutcome>;
 }
 
 export interface BoundaryActivityDeps {
@@ -80,7 +83,7 @@ export function createBoundaryActivities(deps: BoundaryActivityDeps): BoundaryAc
     },
     editBoundaryPrompt: async (event) => {
       const edit = deps.promptEditors.get(event.channelId);
-      return edit === undefined ? { edited: false, reason: "other_channel" } : edit(event);
+      return edit === undefined ? { edited: false, reason: "no_editor" } : edit(event);
     },
   };
 }
