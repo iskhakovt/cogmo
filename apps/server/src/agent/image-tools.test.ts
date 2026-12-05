@@ -9,6 +9,7 @@ import { logger } from "../logger.js";
 import { expectDefined } from "../test/assertions.js";
 import type { AttachmentStore } from "../transport/attachment-store.js";
 import type { RetryOptions } from "../util/with-retry.js";
+import { loadSharp } from "./attachments/image-runtime.js";
 import { ImageGenerationFailedError, SUSPICIOUS_SIZE_THRESHOLD_BYTES } from "./image-failure.js";
 import {
   createImageTools,
@@ -651,7 +652,12 @@ describe("createImageTools", () => {
 
   it("forwards reference image bytes via the `prompt` object shape on fal", async () => {
     mockGenerateImage.mockResolvedValueOnce({ image: healthyImage() });
-    const refBytes = Buffer.from([0xff, 0xd8, 0xff]); // first JPEG bytes
+    const sharp = await loadSharp();
+    const refBytes = await sharp({
+      create: { width: 8, height: 8, channels: 3, background: { r: 10, g: 20, b: 30 } },
+    })
+      .jpeg()
+      .toBuffer();
     const attachments = fakeAttachments();
     attachments.download = vi.fn().mockResolvedValue(refBytes);
     const [tool] = createImageTools({
@@ -681,6 +687,34 @@ describe("createImageTools", () => {
         images: [refBytes],
       },
     });
+  });
+
+  it.each([
+    ["a PDF", Buffer.from("%PDF-1.7\n1 0 obj\n<<>>\nendobj\n%%EOF\n")],
+    ["a text document", Buffer.from("meeting notes\n")],
+  ])("rejects %s as referenceImage before calling the provider", async (_name, bytes) => {
+    mockGenerateImage.mockResolvedValue({ image: healthyImage() });
+    const attachments = fakeAttachments();
+    attachments.download = vi.fn().mockResolvedValue(bytes);
+    const [tool] = createImageTools({
+      models: [
+        falModel({
+          name: "fal/flux-kontext",
+          modelString: "fal-ai/flux-pro/kontext",
+          capabilities: { aspectRatios: ["1:1"], imageInput: "required" },
+        }),
+      ],
+      providers: new Map([["provider-1", fakeFalProvider().provider]]),
+      attachments,
+    });
+    const outcome = await expectDefined(tool, "generate_image").handler(
+      { prompt: "x", model: "flux-kontext", referenceImage: "normalized/notes.bin" },
+      FAKE_SERVICE,
+    );
+    expect(outcome._unsafeUnwrapErr().message).toMatch(
+      /referenceImage "normalized\/notes\.bin" isn't a JPEG, PNG, WebP or GIF image/,
+    );
+    expect(mockGenerateImage).not.toHaveBeenCalled();
   });
 
   it("rejects when the AttachmentStore download of referenceImage fails", async () => {
