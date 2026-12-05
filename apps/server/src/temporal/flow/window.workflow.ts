@@ -18,9 +18,6 @@ import type { FlowActivities } from "./activities.js";
 import { arriveSignal, cancelSignal, windowStateQuery } from "./messages.js";
 import type { WindowArgs, WindowArrival, WindowCarry, WindowState } from "./types.js";
 
-/** Signals one run accepts before it continues as new; the server refuses past 10,000. */
-const SIGNALS_PER_RUN = 2_000;
-
 const { startRun } = proxyActivities<FlowActivities>({
   startToCloseTimeout: "30s",
   retry: { initialInterval: "1s", maximumInterval: "30s", maximumAttempts: Infinity },
@@ -97,7 +94,7 @@ export async function debounceWindowWorkflow(args: WindowArgs): Promise<{ fired:
   );
 
   const wantsContinueAsNew = () =>
-    signals >= SIGNALS_PER_RUN || workflowInfo().continueAsNewSuggested;
+    signals >= args.caps.signalsPerRun || workflowInfo().continueAsNewSuggested;
 
   /** `phase` as the signal handlers last left it, past the compiler's narrowing. */
   const current = (): Phase => phase;

@@ -4,6 +4,7 @@ import {
   CancelledFailure,
   RetryState,
 } from "@temporalio/common";
+import { match } from "ts-pattern";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import { readActivityFailure } from "./activity-failure.js";
@@ -15,23 +16,24 @@ function activityFailure(cause: Error): ActivityFailure {
 }
 
 describe("readActivityFailure", () => {
-  it("reads the kind and parses the details a typed failure carries", () => {
+  it("reads a typed failure as the parsed error, which a caller matches exhaustively", () => {
     const cause = ApplicationFailure.create({
       type: "bad_request",
       nonRetryable: true,
       details: [{ kind: "bad_request", field: "x" }],
     });
-    expect(readActivityFailure(activityFailure(cause), DetailsSchema)).toEqual({
-      kind: "bad_request",
-      details: { kind: "bad_request", field: "x" },
-    });
+    const read = readActivityFailure(activityFailure(cause), DetailsSchema);
+    const field = match(read)
+      .with({ kind: "bad_request" }, (error) => error.field)
+      .with({ kind: "internal" }, () => null)
+      .exhaustive();
+    expect([read, field]).toEqual([{ kind: "bad_request", field: "x" }, "x"]);
   });
 
   it("reads an untyped failure as internal", () => {
     const cause = ApplicationFailure.create({ type: "TypeError", message: "bug" });
     expect(readActivityFailure(activityFailure(cause), DetailsSchema)).toEqual({
       kind: "internal",
-      details: null,
     });
   });
 

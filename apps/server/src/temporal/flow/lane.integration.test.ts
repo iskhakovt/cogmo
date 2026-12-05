@@ -4,12 +4,17 @@
  */
 
 import { randomUUID } from "node:crypto";
-import { writeFileSync } from "node:fs";
-import { historyToJSON } from "@temporalio/common/proto-utils";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { logger } from "../../logger.js";
 import { expectDefined } from "../../test/assertions.js";
-import { begun, type FlowHarness, startFlowHarness, until, wait } from "../test/harness.js";
+import {
+  begun,
+  type FlowHarness,
+  recordHistory,
+  startFlowHarness,
+  until,
+  wait,
+} from "../test/harness.js";
 import { defineFunction } from "./define.js";
 import { laneStateQuery } from "./messages.js";
 import type { FlowEvent } from "./types.js";
@@ -44,6 +49,12 @@ const functions = [
     idempotency: (event) => event.data.taskId,
   }),
   defineFunction({
+    id: "pair",
+    trigger: "conversation/idle",
+    workflowType: "testHandlerWorkflow",
+    concurrency: { key: (data) => data.conversationId, limit: 2 },
+  }),
+  defineFunction({
     id: "on-failure",
     trigger: "flow/function.failed",
     workflowType: "testHandlerWorkflow",
@@ -69,7 +80,10 @@ function stageDue(conversationId: string): FlowEvent {
 let flow: FlowHarness;
 
 beforeAll(async () => {
-  flow = await startFlowHarness(functions);
+  flow = await startFlowHarness(functions, {
+    lane: { jobsPerRun: 20, signalsPerRun: 2_000, backlogAlarm: 1_000, carryLimitBytes: 1_500_000 },
+    window: { signalsPerRun: 2_000 },
+  });
 });
 
 afterAll(async () => {
@@ -176,13 +190,27 @@ describe("lane", () => {
     expect(report(cancelled)).toEqual(expected(cancelled, "cancelled", null));
     expect(report(terminated)).toEqual(expected(terminated, "terminated", null));
 
-    if (process.env.RECORD === "1") {
-      const history = await client.getHandle(`lane:conversation-turn:${conv}`).fetchHistory();
-      writeFileSync(
-        new URL("../../../test/fixtures/temporal/lane.history.json", import.meta.url),
-        `${historyToJSON(history)}\n`,
-      );
-    }
+    await recordHistory(flow, "lane-failures", `lane:conversation-turn:${conv}`, null);
+  });
+
+  it("keeps a redelivered running job's slot, and its run alive", async () => {
+    const conv = randomUUID();
+    const first: FlowEvent = {
+      name: "conversation/idle",
+      id: `idle:${conv}:1`,
+      data: { conversationId: conv },
+    };
+    flow.plans.set(first.id, { sleepMs: 1_500, fail: null });
+    await emit([first]);
+    await until(() => begun(flow.journal, `pair:${first.id}`).length === 1, 10_000);
+    await emit([first]);
+    await wait(300);
+
+    const lane = flow.temporal.client.workflow.getHandle(`lane:pair:${conv}`);
+    const state = await lane.query(laneStateQuery);
+    expect([state.running, state.queued]).toEqual([[`pair:${first.id}`], []]);
+    await until(() => ended(`pair:${first.id}`), 10_000);
+    expect(begun(flow.journal, `pair:${first.id}`)).toHaveLength(1);
   });
 
   it("reports a child that timed out and one it couldn't start, and releases their slots", async () => {
@@ -260,7 +288,7 @@ describe("lane", () => {
       await emit([late]);
       await wait(300);
     });
-    const events = Array.from({ length: 230 }, (_, n): FlowEvent => {
+    const events = Array.from({ length: 50 }, (_, n): FlowEvent => {
       const id = `start:${batch}:${n}`;
       flow.plans.set(id, { sleepMs: 300, fail: null });
       return { name: "coding/task/start", id, data: { taskId: String(n) } };
@@ -270,6 +298,7 @@ describe("lane", () => {
     await until(() => [...events, late].every((event) => ended(`wide:${event.id}`)), 60_000);
     expect(flow.holds.has("lane:wide")).toBe(false);
     await until(async () => (await runsOf("lane:wide")).includes("CONTINUED_AS_NEW"), 10_000);
+    await recordHistory(flow, "lane-continue-as-new", "lane:wide", "CONTINUED_AS_NEW");
   });
 
   it("refuses a lane's completion while an enqueue is buffered, and runs the job in the same run", async () => {
@@ -286,6 +315,7 @@ describe("lane", () => {
     expect(flow.holds.has(laneId)).toBe(false);
     await until(async () => (await runsOf(laneId)).includes("COMPLETED"), 10_000);
     expect(await runsOf(laneId)).toEqual(["COMPLETED"]);
+    await recordHistory(flow, "lane-buffered-completion", laneId, null);
   });
 });
 
@@ -319,21 +349,5 @@ describe("run ids", () => {
     await wait(800);
     expect(begun(flow.journal, `turn:ready:${conv}:r1`)).toHaveLength(1);
     expect(begun(flow.journal, `once:${taskId}`)).toHaveLength(1);
-  });
-});
-
-describe("workflow sandbox", () => {
-  it("runs Zod, Remeda and ts-pattern in workflow code", async () => {
-    const result = await flow.temporal.client.workflow.execute("sandboxStackWorkflow", {
-      taskQueue: flow.taskQueue,
-      workflowId: `stack:${randomUUID()}`,
-      args: [
-        [
-          { kind: "square", side: 3 },
-          { kind: "circle", radius: 1 },
-        ],
-      ],
-    });
-    expect(result).toEqual([3, 9]);
   });
 });

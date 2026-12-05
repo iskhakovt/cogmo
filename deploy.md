@@ -10,7 +10,7 @@ This is the canonical install guide. Cogmo is a single Node.js process distribut
 | pgvector | latest | Postgres extension for vector storage. The `pgvector/pgvector:pg18` image bundles it. |
 | Redis | 7+ | Inngest queue and state store. |
 | Inngest | latest | Self-hosted `inngest start` with an event key and signing key. `inngest dev` is for local development only — see [Securing internal services](#securing-internal-services). |
-| Temporal | Server 1.32.x | `temporalio/server` on two databases of its own, with a namespace for Cogmo. See [Temporal](#temporal). Cogmo's worker runs in its own process; its native bridge needs a glibc x64 or arm64 host, which the image is. |
+| Temporal | Server 1.32.x | `temporalio/server` on two databases of its own, with a namespace for Cogmo. See [Temporal](#temporal). Cogmo's worker runs in Cogmo's process; its native bridge needs a glibc x64 or arm64 host, which the image is. |
 | [Hindsight](https://github.com/vectorize-io/hindsight) | 1.3.x, slim recommended | Memory server, HTTP API on port 8888. Cogmo reads the server's version at boot and refuses to start outside `cogmo.hindsightCompat` in `apps/server/package.json`, so upgrade the two together. See [Hindsight image variant](#hindsight-image-variant) for which tag to pick. |
 | S3-compatible object storage | any | A bucket for files and attachments. `serve` checks it at boot. See [Object storage](#object-storage). |
 | Docker | latest | For pulling and running the image. |
@@ -162,8 +162,8 @@ Defaults below match the in-image expectations: every host-state path sits under
 
 | Variable | Default | Purpose |
 |-|-|-|
-| `TEMPORAL_NAMESPACE` | `cogmo` | The namespace Cogmo's workflows run in. `serve` refuses to start when the server doesn't have it. |
-| `TEMPORAL_TASK_QUEUE` | `cogmo` | The task queue Cogmo's worker polls and starts workflows on. Two deployments sharing a namespace need different queues. |
+| `TEMPORAL_NAMESPACE` | `cogmo` | The namespace Cogmo's workflows run in. `serve` refuses to start when the server doesn't have it. Each deployment needs a namespace of its own: workflow ids are namespace-wide, and boot deletes every Cogmo cron Schedule in the namespace that it doesn't declare. |
+| `TEMPORAL_TASK_QUEUE` | `cogmo` | The task queue Cogmo's worker polls and starts workflows on. |
 
 #### Logging & locale
 
@@ -370,7 +370,7 @@ docker run -d --name temporal \
 
 `BIND_ON_IP=0.0.0.0` makes the frontend listen beyond the container's loopback; publish no port, and put the container on the network Cogmo is on.
 
-**Namespace.** Create Cogmo's once the server answers:
+**Namespace.** Create Cogmo's once the server answers, one per deployment: a second deployment in the same namespace shares its workflow ids, and each boot deletes the other's cron Schedules.
 
 ```bash
 docker run --rm temporalio/admin-tools:1.32.2 \

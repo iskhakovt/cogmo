@@ -1,8 +1,8 @@
 /**
  * The one publisher while both engines run (design/orchestration-temporal.md
  * → Migration plan): every event goes to Inngest as it does today, and an
- * event a Temporal function concerns also goes to the dispatcher. Such an
- * event must carry an id, from which every workflow id it reaches derives.
+ * event a Temporal function concerns also goes to the dispatcher, from whose
+ * id every workflow id it reaches derives.
  */
 
 import { NonRetriableError } from "inngest";
@@ -18,17 +18,24 @@ export function createDualPublisher(deps: {
     async send(events) {
       const batch: DefinedEvent[] = Array.isArray(events) ? events : [events];
       const routed = batch.filter((event) => deps.dispatcher.concerns(event.name));
-      const unkeyed = routed.filter((event) => event.id === undefined).map((event) => event.name);
+      if (routed.length === 0) return deps.inngest.send(events);
+
+      // A failed dispatch is retried by resending the whole batch, so every event in it needs an
+      // id for Inngest to drop the copy it already accepted.
+      const unkeyed = batch.filter((event) => event.id === undefined).map((event) => event.name);
       if (unkeyed.length > 0) {
         throw new NonRetriableError(
-          `events a Temporal function concerns need an id: ${unkeyed.join(", ")}`,
+          `a batch a Temporal function concerns needs an id on every event: ${unkeyed.join(", ")}`,
         );
+      }
+      const checked = await deps.dispatcher.check(routed);
+      if (checked.isErr()) {
+        throw new NonRetriableError(`dispatch refused: ${JSON.stringify(checked.error)}`);
       }
       const keyed = routed.flatMap((event): FlowEvent[] =>
         event.id === undefined ? [] : [{ ...event, id: event.id }],
       );
       const sent = await deps.inngest.send(events);
-      if (keyed.length === 0) return sent;
       const dispatched = await deps.dispatcher.emit(keyed);
       if (dispatched.isErr()) {
         throw new NonRetriableError(`dispatch refused: ${JSON.stringify(dispatched.error)}`);

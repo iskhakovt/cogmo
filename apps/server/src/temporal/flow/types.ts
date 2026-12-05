@@ -1,12 +1,20 @@
 /**
  * Shapes the flow workflows and the dispatcher share. Workflow code bundles
- * this file, so it holds types only.
+ * this file, so it holds types and constants only.
  */
 
 import type { DefinedEvent } from "../../inngest/durable.js";
 
 /** Why a lane job failed, as `flow/function.failed` reports it. */
-export type FailureReason = "failed" | "timed_out" | "cancelled" | "terminated" | "lane_error";
+export const FAILURE_REASONS = [
+  "failed",
+  "timed_out",
+  "cancelled",
+  "terminated",
+  "lane_error",
+] as const;
+
+export type FailureReason = (typeof FAILURE_REASONS)[number];
 
 /** The child's `ApplicationFailure` type and details, when it failed with one. */
 export interface ApplicationFailureInfo {
@@ -48,9 +56,32 @@ export interface Job {
   event: FlowEvent;
 }
 
+/** What a lane branches on besides its limit; the dispatcher sets them and continue-as-new carries them. */
+export interface LaneCaps {
+  /** Jobs one run starts before it continues as new. */
+  jobsPerRun: number;
+  /** Signals one run accepts before it continues as new; the server refuses past 10,000. */
+  signalsPerRun: number;
+  /** Queued jobs past which the lane raises an alarm. */
+  backlogAlarm: number;
+  /** The largest queue, in UTF-8 bytes of its JSON, a continue-as-new carries; the server refuses a payload past 2 MB. */
+  carryLimitBytes: number;
+}
+
+export interface WindowCaps {
+  /** Signals one run accepts before it continues as new. */
+  signalsPerRun: number;
+}
+
+export interface FlowCaps {
+  lane: LaneCaps;
+  window: WindowCaps;
+}
+
 export interface LaneArgs {
   laneId: string;
   limit: number;
+  caps: LaneCaps;
   /** Jobs still queued when the previous run continued as new. */
   carried: Job[];
 }
@@ -84,6 +115,7 @@ export interface WindowArgs {
   periodMs: number;
   /** Ceiling on one window, from its first arrival; null is none. */
   timeoutMs: number | null;
+  caps: WindowCaps;
   carried: WindowCarry | null;
 }
 

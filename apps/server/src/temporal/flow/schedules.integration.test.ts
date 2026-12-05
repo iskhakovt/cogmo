@@ -4,8 +4,15 @@
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { begun, type FlowHarness, startFlowHarness, until } from "../test/harness.js";
+import {
+  begun,
+  type FlowHarness,
+  recordHistory,
+  startFlowHarness,
+  until,
+} from "../test/harness.js";
 import { createRegistry, defineFunction, type RegisteredFunction } from "./define.js";
+import { FLOW_CAPS } from "./dispatcher.js";
 import { reconcileSchedules } from "./schedules.js";
 
 const NEVER = "0 0 1 1 *";
@@ -24,6 +31,7 @@ function cronWithTrigger(paused: boolean): RegisteredFunction {
     trigger: "model-catalog/refresh.requested",
     workflowType: "testHandlerWorkflow",
     concurrency: { limit: 1 },
+    idempotency: () => "requested",
     cron: { schedule: NEVER, paused },
   });
 }
@@ -31,7 +39,7 @@ function cronWithTrigger(paused: boolean): RegisteredFunction {
 let flow: FlowHarness;
 
 beforeAll(async () => {
-  flow = await startFlowHarness([cronAlone(NEVER, false), cronWithTrigger(true)]);
+  flow = await startFlowHarness([cronAlone(NEVER, false), cronWithTrigger(true)], FLOW_CAPS);
 });
 
 afterAll(async () => {
@@ -89,6 +97,11 @@ describe("reconcileSchedules", () => {
       functionId: "tick-b",
       scheduledTime: bRun?.eventId.slice("cron:tick-b:".length),
     });
+    for await (const tick of flow.temporal.client.workflow.list({
+      query: `WorkflowId STARTS_WITH "cron:tick-b-"`,
+    })) {
+      await recordHistory(flow, "cron-tick", tick.workflowId, null);
+    }
   });
 
   it("leaves matching Schedules alone and updates changed ones, paused state included", async () => {

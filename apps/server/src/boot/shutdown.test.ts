@@ -214,7 +214,7 @@ describe("shutdownServe", () => {
     });
   });
 
-  it("leaves the connection open when the worker fails to stop", async () => {
+  it("closes the connection when the worker stopped with a failure", async () => {
     const temporal = { close: vi.fn(async () => {}) };
     const failure = new Error("worker failed");
 
@@ -224,7 +224,21 @@ describe("shutdownServe", () => {
     );
 
     expect(outcomes).toContainEqual({ step: "temporal worker", outcome: "failed", error: failure });
-    expect(temporal.close).not.toHaveBeenCalled();
+    expect(temporal.close).toHaveBeenCalledTimes(1);
+  });
+
+  it("tears down only what started: no web step or worker step for one that never ran", async () => {
+    const temporal = { close: vi.fn(async () => {}) };
+
+    const outcomes = await shutdownServe(
+      resources({ web: null, temporalWorker: null, connectors: null, temporal }),
+      BOUNDS,
+    );
+
+    expect(outcomes.map(({ step }) => step)).not.toContain("web server");
+    expect(outcomes.map(({ step }) => step)).not.toContain("temporal worker");
+    expect(outcomes.at(-1)).toEqual({ step: "temporal connection", outcome: "done" });
+    expect(temporal.close).toHaveBeenCalledTimes(1);
   });
 
   it("reports a step that throws and runs the next", async () => {

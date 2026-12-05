@@ -125,6 +125,11 @@ describe("defineFunction", () => {
         }),
       "at least periodMs",
     ],
+    ...["lane", "debounce", "cron"].map((id): [string, () => unknown, string] => [
+      `the flow layer's own id prefix ${id}`,
+      () => defineFunction({ ...base, id, trigger: "inbound/ready" }),
+      "reserved",
+    ]),
   ])("rejects %s", (_name, define, message) => {
     expect(define).toThrow(message);
   });

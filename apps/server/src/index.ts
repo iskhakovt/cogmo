@@ -21,6 +21,7 @@ import type { BootstrapOptions, CoreDeps } from "./boot/stages.js";
 import { connectOrchestration, createOrchestration, temporalTarget } from "./boot/temporal.js";
 import { env } from "./env.js";
 import { inngest } from "./inngest/index.js";
+import { logger } from "./logger.js";
 import type { TemporalConnection } from "./temporal/client.js";
 
 export { bootstrapCore } from "./boot/core.js";
@@ -37,32 +38,62 @@ export type { BootstrapOptions } from "./boot/stages.js";
  */
 async function verifyDependencies(core: CoreDeps): Promise<TemporalConnection> {
   const checked: { temporal: TemporalConnection | null } = { temporal: null };
-  await runBootChecks(independentProbeContext(), [
-    (context) =>
-      checkS3Bucket(core.s3Client, { bucket: env.S3_BUCKET, region: env.S3_REGION }, context),
-    (context) => verifyHindsight(core, context),
-    (context) =>
-      checkInngestAuth(
-        { fetch, ...context },
-        {
-          baseUrl: env.INNGEST_BASE_URL,
-          dev: env.INNGEST_DEV,
-          eventKey: env.INNGEST_EVENT_KEY,
-          signingKey: env.INNGEST_SIGNING_KEY,
-        },
-      ),
-    async (context) => {
-      checked.temporal = await connectOrchestration(temporalTarget(), context);
-    },
-  ]);
+  await closingOnFailure(checked, () =>
+    runBootChecks(independentProbeContext(), [
+      (context) =>
+        checkS3Bucket(core.s3Client, { bucket: env.S3_BUCKET, region: env.S3_REGION }, context),
+      (context) => verifyHindsight(core, context),
+      (context) =>
+        checkInngestAuth(
+          { fetch, ...context },
+          {
+            baseUrl: env.INNGEST_BASE_URL,
+            dev: env.INNGEST_DEV,
+            eventKey: env.INNGEST_EVENT_KEY,
+            signingKey: env.INNGEST_SIGNING_KEY,
+          },
+        ),
+      async (context) => {
+        checked.temporal = await connectOrchestration(temporalTarget(), context);
+      },
+    ]),
+  );
   if (checked.temporal === null) throw new Error("boot checks passed without the temporal check");
   return checked.temporal;
+}
+
+/**
+ * Run `work`, closing the Temporal connection `held` holds when it fails, so
+ * a boot that stops part-way leaves no native connection keeping the process
+ * alive.
+ */
+async function closingOnFailure<T>(
+  held: { temporal: TemporalConnection | null },
+  work: () => Promise<T>,
+): Promise<T> {
+  try {
+    return await work();
+  } catch (err) {
+    await held.temporal?.close().catch((closeErr: unknown) => {
+      logger.warn({ err: closeErr }, "closing the temporal connection of a failed boot failed");
+    });
+    throw err;
+  }
 }
 
 /** Aggregate bootstrap — wires every stage together. */
 export async function bootstrap(opts: BootstrapOptions = {}) {
   const core = await bootstrapCore(opts);
-  const orchestration = createOrchestration(await verifyDependencies(core), temporalFunctions());
+  const held = { temporal: await verifyDependencies(core) };
+  return closingOnFailure(held, () => bootstrapStages(core, held.temporal, opts));
+}
+
+async function bootstrapStages(
+  core: CoreDeps,
+  temporal: TemporalConnection,
+  opts: BootstrapOptions,
+) {
+  const orchestration = createOrchestration(temporal, temporalFunctions());
   const sandbox = await bootstrapSandbox(core, opts);
   const { skillRunner } = await bootstrapSkillRunner(
     core,

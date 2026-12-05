@@ -105,7 +105,7 @@ Hindsight and Inngest credentials are **env vars, not `secrets` rows**: deployme
 |-|-|-|-|
 | Hindsight | `HINDSIGHT_API_KEY` (required) | `ApiKeyTenantExtension` + `HINDSIGHT_API_TENANT_API_KEY` | `checkHindsightAuth` |
 | Inngest | `INNGEST_EVENT_KEY`, `INNGEST_SIGNING_KEY` (required unless `INNGEST_DEV`) | `inngest start --event-key --signing-key` | `checkInngestAuth` |
-| Temporal | None: `TEMPORAL_ADDRESS`, `TEMPORAL_NAMESPACE` | Frontend reachable from Cogmo's network only | `checkTemporal`: reachable, namespace exists |
+| Temporal | None: `TEMPORAL_ADDRESS`, `TEMPORAL_NAMESPACE` (one per deployment: workflow ids are namespace-wide, and Schedule reconciliation deletes the `cron:` Schedules it doesn't declare) | Frontend reachable from Cogmo's network only | `checkTemporal`: reachable, namespace exists |
 
 Each check fails boot if the server answers an unauthenticated request (the key would be ignored) or rejects Cogmo's key; `src/boot/checks.integration.test.ts` pins these premises against the pinned images. Dev and test Hindsight containers enforce a fixed key (`HINDSIGHT_TEST_API_KEY`), so every integration and e2e run uses the authenticated path; Inngest runs `inngest dev` with `INNGEST_DEV=true` there.
 

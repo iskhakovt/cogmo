@@ -24,16 +24,14 @@ import { match, P } from "ts-pattern";
 import { applicationFailureOf } from "../activity-failure.js";
 import type { FlowActivities } from "./activities.js";
 import { enqueueSignal, laneStateQuery } from "./messages.js";
-import type { ApplicationFailureInfo, FailureReason, Job, LaneArgs, LaneState } from "./types.js";
-
-/** Jobs one run starts before it continues as new. */
-const JOBS_PER_RUN = 200;
-/** Signals one run accepts before it continues as new; the server refuses past 10,000. */
-const SIGNALS_PER_RUN = 2_000;
-/** Queued jobs past which the lane raises an alarm. */
-const BACKLOG_ALARM = 1_000;
-/** The largest queue a continue-as-new carries; the server refuses a payload past 2 MB. */
-const CARRY_LIMIT_BYTES = 1_500_000;
+import type {
+  ApplicationFailureInfo,
+  FailureReason,
+  Job,
+  LaneAlarm,
+  LaneArgs,
+  LaneState,
+} from "./types.js";
 
 const { reportFailure } = proxyActivities<FlowActivities>({
   startToCloseTimeout: "30s",
@@ -93,6 +91,7 @@ async function report(job: Job, outcome: Extract<JobOutcome, { kind: "failed" }>
 }
 
 export async function laneWorkflow(args: LaneArgs): Promise<LaneState> {
+  const { caps } = args;
   const queue: Job[] = [...args.carried];
   const running = new Set<string>();
   const counts = { ran: 0, duplicates: 0, failed: 0, signals: 0 };
@@ -103,7 +102,9 @@ export async function laneWorkflow(args: LaneArgs): Promise<LaneState> {
 
   setHandler(enqueueSignal, (job) => {
     counts.signals += 1;
-    if (!queue.some((queued) => queued.jobId === job.jobId)) queue.push(job);
+    // A redelivery of a queued or running job is the same job.
+    if (running.has(job.jobId) || queue.some((queued) => queued.jobId === job.jobId)) return;
+    queue.push(job);
   });
   const state = (): LaneState => ({
     ...counts,
@@ -113,16 +114,26 @@ export async function laneWorkflow(args: LaneArgs): Promise<LaneState> {
   setHandler(laneStateQuery, state);
 
   const wantsContinueAsNew = () =>
-    started >= JOBS_PER_RUN ||
-    counts.signals >= SIGNALS_PER_RUN ||
+    started >= caps.jobsPerRun ||
+    counts.signals >= caps.signalsPerRun ||
     workflowInfo().continueAsNewSuggested;
-  const queueFits = () => JSON.stringify(queue).length <= CARRY_LIMIT_BYTES;
+  const carry = (): LaneArgs => ({ ...args, carried: queue });
+  const queueFits = () =>
+    new TextEncoder().encode(JSON.stringify(carry())).byteLength <= caps.carryLimitBytes;
   const canStart = () =>
     running.size < args.limit && queue.length > 0 && (!wantsContinueAsNew() || !queueFits());
-  const alarm = (kind: "backlog" | "continue_as_new_skipped") =>
-    laneAlarm({ laneId: args.laneId, kind, queued: queue.length });
+  async function alarm(kind: LaneAlarm["kind"], queued: number): Promise<void> {
+    try {
+      await laneAlarm({ laneId: args.laneId, kind, queued });
+    } catch (error) {
+      if (isCancellation(error)) throw error;
+      log.error("lane alarm failed", { laneId: args.laneId, kind, error });
+    }
+  }
 
   const start = (job: Job) => {
+    // The slot is freed only by the start that took it.
+    if (running.has(job.jobId)) return;
     running.add(job.jobId);
     started += 1;
     runJob(job)
@@ -147,23 +158,26 @@ export async function laneWorkflow(args: LaneArgs): Promise<LaneState> {
   };
 
   for (;;) {
+    let skippedWith: number | null = null;
     while (canStart()) {
+      // Starting past the continue-as-new point means the queue is too large to carry.
+      if (!skipAlarmed && wantsContinueAsNew()) {
+        skipAlarmed = true;
+        skippedWith = queue.length;
+      }
       const job = queue.shift();
       if (job !== undefined) start(job);
     }
-    if (queue.length >= BACKLOG_ALARM && !backlogAlarmed) {
+    if (skippedWith !== null) await alarm("continue_as_new_skipped", skippedWith);
+    if (queue.length >= caps.backlogAlarm && !backlogAlarmed) {
       backlogAlarmed = true;
-      await alarm("backlog");
+      await alarm("backlog", queue.length);
     }
     if (running.size === 0) {
       await condition(allHandlersFinished);
       if (queue.length === 0) return state();
-      if (wantsContinueAsNew()) {
-        if (queueFits()) return continueAsNew<typeof laneWorkflow>({ ...args, carried: queue });
-        if (!skipAlarmed) {
-          skipAlarmed = true;
-          await alarm("continue_as_new_skipped");
-        }
+      if (wantsContinueAsNew() && queueFits()) {
+        return continueAsNew<typeof laneWorkflow>(carry());
       }
       continue;
     }
@@ -172,7 +186,7 @@ export async function laneWorkflow(args: LaneArgs): Promise<LaneState> {
         laneError !== null ||
         running.size === 0 ||
         canStart() ||
-        (queue.length >= BACKLOG_ALARM && !backlogAlarmed),
+        (queue.length >= caps.backlogAlarm && !backlogAlarmed),
     );
     if (laneError !== null) throw laneError;
   }

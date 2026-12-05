@@ -16,19 +16,22 @@ const ready: DefinedEvent = {
   data: { conversationId: "c", triggerInboundId: null },
 };
 const idle: DefinedEvent = { name: "conversation/idle", data: { conversationId: "c" } };
+const keyedIdle: DefinedEvent = { ...idle, id: "idle:1" };
 
 beforeEach(() => {
   inngest.send.mockReset();
   inngest.send.mockResolvedValue({ ids: ["x"] });
   dispatcher.emit.mockReset();
   dispatcher.emit.mockResolvedValue(ok(undefined));
+  dispatcher.check.mockReset();
+  dispatcher.check.mockResolvedValue(ok(undefined));
   dispatcher.concerns.mockImplementation((name) => name === "inbound/ready");
 });
 
 describe("createDualPublisher", () => {
   it("sends every event to Inngest as given, and the ones Temporal concerns to the dispatcher", async () => {
-    await expect(publisher.send([ready, idle])).resolves.toEqual({ ids: ["x"] });
-    expect(inngest.send).toHaveBeenCalledWith([ready, idle]);
+    await expect(publisher.send([ready, keyedIdle])).resolves.toEqual({ ids: ["x"] });
+    expect(inngest.send).toHaveBeenCalledWith([ready, keyedIdle]);
     expect(dispatcher.emit).toHaveBeenCalledWith([ready]);
   });
 
@@ -40,9 +43,26 @@ describe("createDualPublisher", () => {
 
   it("refuses an unkeyed event Temporal concerns as non-retryable, delivering nothing", async () => {
     const { id: _id, ...unkeyed } = ready;
-    const sent = publisher.send([idle, unkeyed]);
+    const sent = publisher.send([keyedIdle, unkeyed]);
     await expect(sent).rejects.toBeInstanceOf(NonRetriableError);
-    await expect(sent).rejects.toThrow("need an id: inbound/ready");
+    await expect(sent).rejects.toThrow("an id on every event: inbound/ready");
+    expect(inngest.send).not.toHaveBeenCalled();
+    expect(dispatcher.emit).not.toHaveBeenCalled();
+  });
+
+  it("requires an id on every event of a batch Temporal concerns any of, delivering nothing", async () => {
+    const sent = publisher.send([ready, idle]);
+    await expect(sent).rejects.toThrow("an id on every event: conversation/idle");
+    expect(inngest.send).not.toHaveBeenCalled();
+    expect(dispatcher.emit).not.toHaveBeenCalled();
+  });
+
+  it("refuses data a routed event's schema rejects before either engine is called", async () => {
+    dispatcher.check.mockResolvedValue(
+      err({ kind: "invalid_event", event: "inbound/ready", issues: "bad" }),
+    );
+    await expect(publisher.send([ready, keyedIdle])).rejects.toBeInstanceOf(NonRetriableError);
+    expect(dispatcher.check).toHaveBeenCalledWith([ready]);
     expect(inngest.send).not.toHaveBeenCalled();
     expect(dispatcher.emit).not.toHaveBeenCalled();
   });

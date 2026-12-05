@@ -1,16 +1,21 @@
 /**
- * Debounce windows, ordered cancels and one-shot waiters on the dev server,
- * in real time (design/orchestration-temporal.md → Debounce window, Event
- * fan-out).
+ * Debounce windows and their ordered cancels on the dev server, in real time
+ * (design/orchestration-temporal.md → Debounce window).
  */
 
 import { randomUUID } from "node:crypto";
-import { writeFileSync } from "node:fs";
-import { historyToJSON } from "@temporalio/common/proto-utils";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { expectDefined } from "../../test/assertions.js";
-import { begun, type FlowHarness, startFlowHarness, until, wait } from "../test/harness.js";
+import {
+  begun,
+  type FlowHarness,
+  recordHistory,
+  startFlowHarness,
+  until,
+  wait,
+} from "../test/harness.js";
 import { defineFunction } from "./define.js";
+import { windowStateQuery } from "./messages.js";
 import type { FlowEvent } from "./types.js";
 
 const PERIOD_MS = 300;
@@ -56,14 +61,10 @@ const functions = [
       timeoutMs: null,
     },
   }),
-  defineFunction({
-    id: "waiter",
-    trigger: "conversation/boundary/pending",
-    workflowType: "testHandlerWorkflow",
-    idempotency: (event) => event.data.boundaryId,
-    cancelOn: { event: "conversation/boundary/resolved", key: (data) => data.boundaryId },
-  }),
 ];
+
+/** Signals a window run takes before it continues as new. */
+const SIGNALS_PER_RUN = 50;
 
 /** Sortable ids, as UUIDv7s are: every later call orders above every earlier one. */
 let sequence = 0;
@@ -87,7 +88,15 @@ function replied(conversationId: string, messageId: string): FlowEvent {
 let flow: FlowHarness;
 
 beforeAll(async () => {
-  flow = await startFlowHarness(functions);
+  flow = await startFlowHarness(functions, {
+    lane: {
+      jobsPerRun: 200,
+      signalsPerRun: 2_000,
+      backlogAlarm: 1_000,
+      carryLimitBytes: 1_500_000,
+    },
+    window: { signalsPerRun: SIGNALS_PER_RUN },
+  });
 });
 
 afterAll(async () => {
@@ -106,6 +115,16 @@ function runsFor(functionId: string, key: string) {
   );
 }
 
+async function runStatuses(workflowId: string): Promise<string[]> {
+  const statuses: string[] = [];
+  for await (const run of flow.temporal.client.workflow.list({
+    query: `WorkflowId = "${workflowId}"`,
+  })) {
+    statuses.push(run.status.name);
+  }
+  return statuses;
+}
+
 describe("debounce window", () => {
   it("collapses a burst into one run with the newest event, a period after the last arrival", async () => {
     const conv = randomUUID();
@@ -122,15 +141,7 @@ describe("debounce window", () => {
     expect(runs.map((run) => run.eventId)).toEqual([`arrived:${ids.at(-1)}`]);
     expect(expectDefined(runs[0], "run").at - lastAt).toBeGreaterThanOrEqual(PERIOD_MS - 60);
 
-    if (process.env.RECORD === "1") {
-      const history = await flow.temporal.client.workflow
-        .getHandle(`debounce:router:${conv}`)
-        .fetchHistory();
-      writeFileSync(
-        new URL("../../../test/fixtures/temporal/window.history.json", import.meta.url),
-        `${historyToJSON(history)}\n`,
-      );
-    }
+    await recordHistory(flow, "window-burst", `debounce:router:${conv}`, null);
   });
 
   it("fires at the ceiling during a steady stream, and gives the last arrival a run", async () => {
@@ -151,6 +162,22 @@ describe("debounce window", () => {
     expect(runs.length).toBeGreaterThanOrEqual(2);
     // Without the ceiling, a quiet period never comes while the stream lasts.
     expect(expectDefined(runs[0], "first run").at).toBeLessThan(streamEndedAt);
+    await recordHistory(flow, "window-ceiling", `debounce:router:${conv}`, null);
+  });
+
+  it("takes an arrival while it fires, and fires again with it", async () => {
+    const conv = `slow-fire-${randomUUID()}`;
+    const [first, second] = [nextId(), nextId()];
+    await emit([arrived(conv, first)]);
+    const window = flow.temporal.client.workflow.getHandle(`debounce:router:${conv}`);
+    await until(async () => (await window.query(windowStateQuery)).status === "firing", 10_000);
+    await emit([arrived(conv, second)]);
+    await until(() => runsFor("router", conv).length === 2, 10_000);
+    expect(runsFor("router", conv).map((run) => run.eventId)).toEqual([
+      `arrived:${first}`,
+      `arrived:${second}`,
+    ]);
+    await recordHistory(flow, "window-firing-reopen", `debounce:router:${conv}`, null);
   });
 
   it("drops an arrival ordered at or below the newest", async () => {
@@ -166,7 +193,10 @@ describe("debounce window", () => {
 
   it("carries the newest arrival across continue-as-new", async () => {
     const taskId = randomUUID();
-    const stamps = Array.from({ length: 2_050 }, (_, n) => `${String(n).padStart(6, "0")}`);
+    const stamps = Array.from(
+      { length: SIGNALS_PER_RUN + 10 },
+      (_, n) => `${String(n).padStart(6, "0")}`,
+    );
     for (let start = 0; start < stamps.length; start += 50) {
       await Promise.all(
         stamps.slice(start, start + 50).map((approvedAt) =>
@@ -185,13 +215,13 @@ describe("debounce window", () => {
     expect(runsFor("flood", taskId).map((run) => run.eventId)).toEqual([
       `approved:${taskId}:${stamps.at(-1)}`,
     ]);
-    const statuses: string[] = [];
-    for await (const run of flow.temporal.client.workflow.list({
-      query: `WorkflowId = "debounce:flood:${taskId}"`,
-    })) {
-      statuses.push(run.status.name);
-    }
-    expect(statuses).toContain("CONTINUED_AS_NEW");
+    expect(await runStatuses(`debounce:flood:${taskId}`)).toContain("CONTINUED_AS_NEW");
+    await recordHistory(
+      flow,
+      "window-continue-as-new",
+      `debounce:flood:${taskId}`,
+      "CONTINUED_AS_NEW",
+    );
   });
 });
 
@@ -203,6 +233,39 @@ describe("timer cancel", () => {
     await emit([arrived(conv, nextId())]);
     await wait(IDLE_MS * 2);
     expect(runsFor("idle", conv)).toEqual([]);
+    await recordHistory(flow, "window-cancel", `debounce:idle:${conv}`, null);
+  });
+
+  it("reopens a cancelled window for an arrival in the same run, and fires it", async () => {
+    const conv = randomUUID();
+    const windowId = `debounce:idle:${conv}`;
+    const [reply, cancel, reopenId] = [nextId(), nextId(), nextId()];
+    flow.holds.set(windowId, async (command) => {
+      if (command !== "complete") return;
+      await emit([replied(conv, reopenId)]);
+      await wait(300);
+    });
+    await emit([replied(conv, reply)]);
+    await wait(100);
+    await emit([arrived(conv, cancel)]);
+    await until(() => runsFor("idle", conv).length === 1, 10_000);
+    expect(flow.holds.has(windowId)).toBe(false);
+    expect(runsFor("idle", conv).map((run) => run.eventId)).toEqual([`ready:${reopenId}`]);
+    await until(async () => (await runStatuses(windowId)).includes("COMPLETED"), 10_000);
+    expect(await runStatuses(windowId)).toEqual(["COMPLETED"]);
+    await recordHistory(flow, "window-cancel-reopen", windowId, null);
+  });
+
+  it("drops a cancel that arrives while it fires: the run is already handed on", async () => {
+    const conv = `slow-fire-${randomUUID()}`;
+    const reply = nextId();
+    await emit([replied(conv, reply)]);
+    const window = flow.temporal.client.workflow.getHandle(`debounce:idle:${conv}`);
+    await until(async () => (await window.query(windowStateQuery)).status === "firing", 10_000);
+    await emit([arrived(conv, nextId())]);
+    await until(() => runsFor("idle", conv).length === 1, 10_000);
+    await wait(IDLE_MS * 2);
+    expect(runsFor("idle", conv).map((run) => run.eventId)).toEqual([`ready:${reply}`]);
   });
 
   it("drops a cancel ordered below the window's newest event", async () => {
@@ -214,40 +277,5 @@ describe("timer cancel", () => {
     await emit([arrived(conv, stale)]);
     await until(() => runsFor("idle", conv).length === 1, 10_000);
     expect(runsFor("idle", conv).map((run) => run.eventId)).toEqual([`ready:${reply}`]);
-  });
-});
-
-describe("one-shot waiter", () => {
-  it("is cancelled by its cancel event, and never runs again for its key", async () => {
-    const boundaryId = randomUUID();
-    const pending = (n: number): FlowEvent => ({
-      name: "conversation/boundary/pending",
-      id: `pending:${boundaryId}:${n}`,
-      data: { boundaryId, channelId: "c", platformAddress: "p", timeoutMs: 30_000 },
-    });
-    flow.plans.set(pending(1).id, { sleepMs: 30_000, fail: null });
-    await emit([pending(1)]);
-    await until(() => begun(flow.journal, `waiter:${boundaryId}`).length === 1, 10_000);
-    await emit([
-      {
-        name: "conversation/boundary/resolved",
-        id: `resolved:${boundaryId}`,
-        data: {
-          boundaryId,
-          channelId: "c",
-          platformAddress: "p",
-          promptMessageId: "m",
-          resolvedConversationId: "conv",
-          reason: "user_resume",
-          drainedInboundCount: 0,
-        },
-      },
-    ]);
-    const handle = flow.temporal.client.workflow.getHandle(`waiter:${boundaryId}`);
-    await until(async () => (await handle.describe()).status.name === "CANCELLED", 10_000);
-
-    await emit([pending(2)]);
-    await wait(800);
-    expect(begun(flow.journal, `waiter:${boundaryId}`)).toHaveLength(1);
   });
 });

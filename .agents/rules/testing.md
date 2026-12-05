@@ -89,7 +89,6 @@ Per worker slot, `globalSetup` starts an Inngest dev server — a container, so 
 - **No time-skipping test server.** It is a separate Java binary, unsupported on ARM, and will never support Schedules.
 - **Replay tests live in their own file**, `src/temporal/flow/replay.test.ts`: the replayer installs a promise hook on its process and never removes it, which breaks WebCrypto for whatever runs after it in that process. `Worker.runReplayHistories` runs one committed history per workflow and per flow-layer mechanism against the current bundle and fails on nondeterminism. A new workflow adds its history there.
 - **Histories are recorded with `RECORD=1`.** The integration test that exercises a mechanism writes its workflow's `fetchHistory()` to `test/fixtures/temporal/<name>.history.json` (`lane.integration.test.ts`, `window.integration.test.ts`). A replay failure is what an in-flight workflow would hit: re-record only a workflow no release has shipped, and put anything else behind `patched()` ([temporal.md](temporal.md) → Versioning).
-- **`src/temporal/bundle.test.ts` bundles the production workflows** and checks that a workflow importing `node:fs` fails to bundle. It is the sandbox's import check.
 
 ## Telegram Testing
 

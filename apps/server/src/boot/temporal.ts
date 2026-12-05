@@ -15,7 +15,12 @@ import {
   type FunctionRegistry,
   type RegisteredFunction,
 } from "../temporal/flow/define.js";
-import { createDispatcher, type Dispatcher } from "../temporal/flow/dispatcher.js";
+import {
+  createDispatcher,
+  type Dispatcher,
+  FLOW_CAPS,
+  type FlowWorkflowClient,
+} from "../temporal/flow/dispatcher.js";
 import { reconcileSchedules } from "../temporal/flow/schedules.js";
 import { createDualPublisher } from "../temporal/publisher.js";
 import {
@@ -74,6 +79,7 @@ export function createOrchestration(
     client: temporal.client.workflow,
     taskQueue: env.TEMPORAL_TASK_QUEUE,
     registry,
+    caps: FLOW_CAPS,
   });
   return {
     temporal,
@@ -83,16 +89,44 @@ export function createOrchestration(
   };
 }
 
-/** A one-shot command's publisher: open, publish, close. */
+/** A client for a dispatcher asked only what it concerns: anything else is a bug. */
+const UNCONNECTED: FlowWorkflowClient = {
+  start: () => Promise.reject(new Error("the dispatcher is not connected to Temporal")),
+  signalWithStart: () => Promise.reject(new Error("the dispatcher is not connected to Temporal")),
+  getHandle: () => {
+    throw new Error("the dispatcher is not connected to Temporal");
+  },
+};
+
+/**
+ * A one-shot command's publisher. It connects to Temporal, behind the boot
+ * check, only for a batch a registered function concerns, and closes the
+ * connection once `publish` settles; any other batch goes to Inngest alone.
+ */
 export async function withPublisher(
   functions: ReadonlyArray<RegisteredFunction>,
   publish: (publisher: EventPublisher) => Promise<void>,
 ): Promise<void> {
-  const temporal = await connectOrchestration(temporalTarget(), independentProbeContext());
+  const registry = createRegistry(functions);
+  const { concerns } = createDispatcher({
+    client: UNCONNECTED,
+    taskQueue: env.TEMPORAL_TASK_QUEUE,
+    registry,
+    caps: FLOW_CAPS,
+  });
+  const opened: { temporal: TemporalConnection | null } = { temporal: null };
+  const publisher: EventPublisher = {
+    async send(events) {
+      const batch = Array.isArray(events) ? events : [events];
+      if (!batch.some((event) => concerns(event.name))) return inngest.send(events);
+      opened.temporal ??= await connectOrchestration(temporalTarget(), independentProbeContext());
+      return createOrchestration(opened.temporal, functions).publisher.send(events);
+    },
+  };
   try {
-    await publish(createOrchestration(temporal, functions).publisher);
+    await publish(publisher);
   } finally {
-    await temporal.close();
+    await opened.temporal?.close();
   }
 }
 
@@ -113,7 +147,7 @@ export async function startTemporalWorker(
   activities: TemporalWorkerOptions["activities"],
   shutdownGraceMs: number,
 ): Promise<RunningWorker> {
-  const { temporal, registry, dispatcher } = orchestration;
+  const { temporal, registry, dispatcher, publisher } = orchestration;
   const taskQueue = env.TEMPORAL_TASK_QUEUE;
   const schedules = await reconcileSchedules({
     schedules: temporal.client.schedule,
@@ -126,6 +160,7 @@ export async function startTemporalWorker(
     namespace: temporal.namespace,
     taskQueue,
     dispatcher,
+    publisher,
     activities,
     workflowBundle: await productionWorkflowBundle(logger),
     shutdownGraceTime: shutdownGraceMs,

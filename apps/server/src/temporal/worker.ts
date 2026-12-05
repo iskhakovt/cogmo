@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 import type { Duration } from "@temporalio/common";
 import { bundleWorkflowCode, type NativeConnection, Worker } from "@temporalio/worker";
 import type { Logger } from "pino";
+import type { EventPublisher } from "../inngest/durable.js";
 import { temporalLogger } from "./client.js";
 import { createFlowActivities } from "./flow/activities.js";
 import type { Dispatcher } from "./flow/dispatcher.js";
@@ -60,6 +61,8 @@ export interface TemporalWorkerOptions {
   namespace: string;
   taskQueue: string;
   dispatcher: Dispatcher;
+  /** What every module emits through; a workflow's `emit` publishes through it too. */
+  publisher: EventPublisher;
   /** The domain's activities, by name. A name the flow layer uses is refused. */
   activities: Readonly<Record<string, (...args: never[]) => Promise<unknown>>>;
   workflowBundle: WorkflowBundle;
@@ -75,7 +78,11 @@ export type TemporalWorker = Pick<Worker, "run" | "shutdown" | "getState">;
 export async function createTemporalWorker(
   options: TemporalWorkerOptions,
 ): Promise<TemporalWorker> {
-  const flowActivities = createFlowActivities(options.dispatcher, options.logger);
+  const flowActivities = createFlowActivities({
+    publisher: options.publisher,
+    dispatcher: options.dispatcher,
+    logger: options.logger,
+  });
   const clash = Object.keys(options.activities).filter((name) => name in flowActivities);
   if (clash.length > 0)
     throw new Error(`activity names taken by the flow layer: ${clash.join(", ")}`);

@@ -338,6 +338,7 @@ describe.skipIf(!RUNNABLE)("skill-authoring e2e", { timeout: 40 * 60_000 }, () =
       await bootstrapResult.skillRunner.shutdown();
       await bootstrapResult.mcpRegistry.stop();
       if (bootstrapResult.sandbox) await bootstrapResult.sandbox.shutdown();
+      await bootstrapResult.orchestration.temporal.close();
     }
     if (mock) await mock.stop();
     // gh CLI cleanup runs BEFORE closing the DB pool so a future

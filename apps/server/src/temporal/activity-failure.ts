@@ -18,24 +18,24 @@ export function applicationFailureOf(error: unknown): ApplicationFailureInfo | n
 }
 
 /**
- * The kind and parsed details of an activity's failure, as `resultActivity`
- * typed it. A failure it didn't type, a bug's throw or a timeout, reads as
- * `internal`. A cancellation, or an error that isn't an activity's failure,
- * is rethrown.
+ * An activity's failure as the error union `resultActivity` threw it, parsed
+ * by `schema`, for an exhaustive match. A failure it didn't type, a bug's
+ * throw or a timeout, reads as `internal`. A cancellation, or an error that
+ * isn't an activity's failure, is rethrown.
  *
  * @public read by domain workflows from migration slice 2 on.
  */
-export function readActivityFailure<D extends { kind: string }>(
+export function readActivityFailure<E extends { kind: string }>(
   error: unknown,
-  details: z.ZodType<D>,
-): { kind: string; details: D | null } {
+  schema: z.ZodType<E>,
+): E | { kind: "internal" } {
   if (isCancellation(error) || !(error instanceof ActivityFailure)) {
     throw error;
   }
   const failure = applicationFailureOf(error);
-  const parsed = details.safeParse(failure?.details[0]);
+  const parsed = schema.safeParse(failure?.details[0]);
   if (failure === null || !parsed.success || parsed.data.kind !== failure.type) {
-    return { kind: "internal", details: null };
+    return { kind: "internal" };
   }
-  return { kind: failure.type, details: parsed.data };
+  return parsed.data;
 }

@@ -16,7 +16,7 @@ import type { FunctionRegistry, RegisteredFunction } from "./define.js";
 import { eventDataIssues } from "./events.js";
 import type { laneWorkflow } from "./lane.workflow.js";
 import { arriveSignal, cancelSignal, enqueueSignal } from "./messages.js";
-import type { FlowEvent, Job, WindowArrival } from "./types.js";
+import type { FlowCaps, FlowEvent, Job, WindowArrival } from "./types.js";
 import type { debounceWindowWorkflow } from "./window.workflow.js";
 
 export type DispatchError =
@@ -24,9 +24,18 @@ export type DispatchError =
   | { kind: "invalid_event"; event: string; issues: string }
   | { kind: "unknown_function"; functionId: string };
 
+/** An event as a publisher hands it over, its id not yet checked. */
+export interface CandidateEvent {
+  name: string;
+  id?: string | undefined;
+  data: unknown;
+}
+
 export interface Dispatcher {
   /** Whether any function is triggered or cancelled by events of this name. */
   concerns(name: string): boolean;
+  /** The first contract error among the events, an id missing or data its schema rejects; dispatches nothing. */
+  check(events: ReadonlyArray<CandidateEvent>): Promise<Result<void, DispatchError>>;
   /** Cancel what each event cancels, then trigger what it triggers. */
   emit(events: ReadonlyArray<FlowEvent>): Promise<Result<void, DispatchError>>;
   /** Start or enqueue one function's run for an event, past its debounce window. */
@@ -39,21 +48,37 @@ export interface DispatcherDeps {
   client: FlowWorkflowClient;
   taskQueue: string;
   registry: FunctionRegistry;
+  /** What new lanes and windows branch on; a running one keeps the caps it started with. */
+  caps: FlowCaps;
 }
+
+/** The caps a deployment runs with. */
+export const FLOW_CAPS: FlowCaps = {
+  lane: { jobsPerRun: 200, signalsPerRun: 2_000, backlogAlarm: 1_000, carryLimitBytes: 1_500_000 },
+  window: { signalsPerRun: 2_000 },
+};
 
 /** Longest workflow id the dispatcher emits; the server's columns hold 255. */
 const MAX_WORKFLOW_ID = 200;
 
-/** `<prefix>:<rest>`, with `rest` replaced by its sha256 when the id would pass 200 characters. */
+/** Marks a hashed rest. A literal rest that starts with it is hashed too, so no literal reads as a digest. */
+const HASHED = "#";
+
+/** `<prefix>:<rest>`, with `rest` replaced by `#<sha256>` when the id would pass 200 characters. */
 export function flowWorkflowId(prefix: string, rest: string): string {
   const id = `${prefix}:${rest}`;
-  if (id.length <= MAX_WORKFLOW_ID) return id;
-  return `${prefix}:${createHash("sha256").update(rest).digest("hex")}`;
+  if (id.length <= MAX_WORKFLOW_ID && !rest.startsWith(HASHED)) return id;
+  return `${prefix}:${HASHED}${createHash("sha256").update(rest).digest("hex")}`;
 }
 
-/** A run's workflow id, which is also its lane job id. */
+/**
+ * A run's workflow id, which is also its lane job id: the idempotency key for
+ * the declared trigger, the event id otherwise (a cron tick's included).
+ */
 export function runId(fn: RegisteredFunction, event: FlowEvent): string {
-  return flowWorkflowId(fn.id, fn.idempotency ? fn.idempotency(event) : event.id);
+  const key =
+    fn.idempotency !== null && event.name === fn.trigger ? fn.idempotency(event) : event.id;
+  return flowWorkflowId(fn.id, key);
 }
 
 function laneId(fn: RegisteredFunction, event: FlowEvent): string {
@@ -64,6 +89,16 @@ function laneId(fn: RegisteredFunction, event: FlowEvent): string {
 
 function windowId(fn: RegisteredFunction, key: string): string {
   return flowWorkflowId(`debounce:${fn.id}`, key);
+}
+
+async function validateAll(
+  events: ReadonlyArray<CandidateEvent>,
+): Promise<Result<void, DispatchError>> {
+  for (const event of events) {
+    const valid = await validate(event);
+    if (valid.isErr()) return valid;
+  }
+  return ok(undefined);
 }
 
 async function ignoring(
@@ -77,7 +112,7 @@ async function ignoring(
   }
 }
 
-async function validate(event: FlowEvent): Promise<Result<void, DispatchError>> {
+async function validate(event: CandidateEvent): Promise<Result<void, DispatchError>> {
   if (typeof event.id !== "string" || event.id === "") {
     return err({ kind: "missing_id", event: event.name });
   }
@@ -88,7 +123,7 @@ async function validate(event: FlowEvent): Promise<Result<void, DispatchError>> 
 }
 
 export function createDispatcher(deps: DispatcherDeps): Dispatcher {
-  const { client, taskQueue, registry } = deps;
+  const { client, taskQueue, registry, caps } = deps;
 
   async function cancel(fn: RegisteredFunction, event: FlowEvent): Promise<void> {
     if (fn.cancelOn === null) return;
@@ -113,7 +148,7 @@ export function createDispatcher(deps: DispatcherDeps): Dispatcher {
       await client.signalWithStart<typeof laneWorkflow, [Job]>("laneWorkflow", {
         workflowId: id,
         taskQueue,
-        args: [{ laneId: id, limit: fn.lane.limit, carried: [] }],
+        args: [{ laneId: id, limit: fn.lane.limit, caps: caps.lane, carried: [] }],
         signal: enqueueSignal,
         signalArgs: [{ functionId: fn.id, workflowType: fn.workflowType, jobId, event }],
       });
@@ -141,6 +176,7 @@ export function createDispatcher(deps: DispatcherDeps): Dispatcher {
             functionId: fn.id,
             periodMs: fn.debounce.periodMs,
             timeoutMs: fn.debounce.timeoutMs,
+            caps: caps.window,
             carried: null,
           },
         ],
@@ -153,11 +189,10 @@ export function createDispatcher(deps: DispatcherDeps): Dispatcher {
   return {
     concerns: (name) =>
       registry.functions.some((fn) => fn.trigger === name || fn.cancelOn?.event === name),
+    check: validateAll,
     async emit(events) {
-      for (const event of events) {
-        const valid = await validate(event);
-        if (valid.isErr()) return valid;
-      }
+      const valid = await validateAll(events);
+      if (valid.isErr()) return valid;
       for (const event of events) {
         for (const fn of registry.functions) {
           if (fn.cancelOn?.event === event.name) await cancel(fn, event);

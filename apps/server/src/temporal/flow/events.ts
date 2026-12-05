@@ -3,6 +3,7 @@
 import type { StandardSchemaV1 } from "inngest";
 import { z } from "zod";
 import * as definedEvents from "../../inngest/events.js";
+import { FAILURE_REASONS } from "./types.js";
 
 const FlowEventEnvelopeSchema = z.object({ name: z.string(), id: z.string(), data: z.unknown() });
 
@@ -11,7 +12,7 @@ const flowSchemas: Record<string, StandardSchemaV1> = {
     functionId: z.string(),
     jobId: z.string(),
     event: FlowEventEnvelopeSchema,
-    reason: z.enum(["failed", "timed_out", "cancelled", "terminated", "lane_error"]),
+    reason: z.enum(FAILURE_REASONS),
     failure: z.object({ type: z.string(), details: z.array(z.unknown()) }).nullable(),
   }),
   "flow/cron.tick": z.object({ functionId: z.string(), scheduledTime: z.iso.datetime() }),

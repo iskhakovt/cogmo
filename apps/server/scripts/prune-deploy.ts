@@ -12,6 +12,9 @@
  *   the workflow bundle the build wrote (`productionWorkflowBundle`), so those
  *   packages, and every package only they reach, go.
  *
+ * The Dockerfile then runs `check-deploy.mjs` on the result, which fails the
+ * build when anything kept needs a package this removed.
+ *
  * Usage: tsx scripts/prune-deploy.ts <deploy-dir>
  */
 import { existsSync, readdirSync, readFileSync, realpathSync, rmSync } from "node:fs";

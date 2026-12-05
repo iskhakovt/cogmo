@@ -247,50 +247,59 @@ async function serve(): Promise<number> {
   const { startWebUi } = await import("./boot/web.js");
   const { startConnectors } = await import("./boot/connector.js");
   const { startTemporalWorker } = await import("./boot/temporal.js");
+  const { runServe } = await import("./boot/serve.js");
   const { logger } = await import("./logger.js");
   const { SERVE_SHUTDOWN_BOUNDS, logShutdownOutcomes, serveResources, shutdownServe } =
     await import("./boot/shutdown.js");
 
   const boot = await bootstrap();
-  const { inngest, functions } = boot;
-  const worker = await startTemporalWorker(
-    boot.orchestration,
-    boot.temporalActivities,
-    SERVE_SHUTDOWN_BOUNDS.temporalGraceMs,
-  );
-  const web = await startWebUi(boot);
-  const connectors = await startConnectors(boot);
-
-  try {
-    if (env.INNGEST_MODE === "serve") {
-      const server = createInngestServer({ client: inngest, functions });
-      await new Promise<void>((resolve) => server.listen(env.INNGEST_SERVE_PORT, resolve));
-      logger.info({ port: env.INNGEST_SERVE_PORT }, "inngest connected");
-
-      const signalled = new Promise<void>((resolve) => {
-        const shutdown = () => {
+  await runServe<typeof boot>(boot, {
+    startWorker: (b) =>
+      startTemporalWorker(
+        b.orchestration,
+        b.temporalActivities,
+        SERVE_SHUTDOWN_BOUNDS.temporalGraceMs,
+      ),
+    startWebUi,
+    startConnectors,
+    startInngest: async (b) => {
+      if (env.INNGEST_MODE === "serve") {
+        const server = createInngestServer({ client: b.inngest, functions: b.functions });
+        await new Promise<void>((resolve) => server.listen(env.INNGEST_SERVE_PORT, resolve));
+        logger.info({ port: env.INNGEST_SERVE_PORT }, "inngest connected");
+        const closing = { started: false };
+        // Refuses new requests; those in flight finish on their own.
+        const close = async () => {
+          if (closing.started) return;
+          closing.started = true;
           server.close();
-          resolve();
         };
-        process.on("SIGTERM", shutdown);
-        process.on("SIGINT", shutdown);
-      });
-      // A worker that fails ends `serve`, as a closed Inngest connection does.
-      await Promise.race([signalled, worker.stopped]);
-    } else {
+        const closed = new Promise<void>((resolve) => {
+          const onSignal = () => {
+            void close();
+            resolve();
+          };
+          process.on("SIGTERM", onSignal);
+          process.on("SIGINT", onSignal);
+        });
+        return { closed, close };
+      }
       const connection = await connect({
-        apps: [{ client: inngest, functions }],
+        apps: [{ client: b.inngest, functions: b.functions }],
         handleShutdownSignals: ["SIGTERM", "SIGINT"],
       });
       logger.info({ connectionId: connection.connectionId }, "inngest connected");
       logger.info("cogmo ready — use `pnpm console` to interact");
-      await Promise.race([connection.closed, worker.stopped]);
-    }
-  } finally {
-    logShutdownOutcomes(
-      await shutdownServe(serveResources(boot, web, connectors, worker), SERVE_SHUTDOWN_BOUNDS),
-    );
-  }
+      return { closed: connection.closed, close: () => connection.close() };
+    },
+    teardown: async (b, started) =>
+      logShutdownOutcomes(
+        await shutdownServe(
+          serveResources(b, started.web, started.connectors, started.worker),
+          SERVE_SHUTDOWN_BOUNDS,
+        ),
+      ),
+  });
 
   // Zero even when a step failed: the process did stop, and its log says what didn't.
   logger.info("cogmo stopped");

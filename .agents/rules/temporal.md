@@ -74,16 +74,21 @@ slice that moves it.
   (`src/temporal/activity-failure.ts`): the kind and its Zod-parsed details,
   or `internal`. It catches only where that is the designed failure channel,
   as [inngest.md](inngest.md) requires of `step.run`.
-- **A cancellation is never swallowed.** Any other catch in workflow code
-  rethrows on `isCancellation(error)` first (`report` in
-  `src/temporal/flow/lane.workflow.ts`).
+- **The workflow's own cancellation is never swallowed.** A catch that can
+  see it rethrows on `isCancellation(error)` once it has mapped the failures
+  it is designed for (`report` in `src/temporal/flow/lane.workflow.ts`). A
+  child's or an activity's failure caused by a cancellation is one of those:
+  `isCancellation` is true for it too, so `runJob` maps a cancelled child to
+  the `cancelled` reason before that check.
 
 ## State and messages
 
-- **Workflow-internal state is a discriminated union** moved through
-  `.exhaustive()` matches and readable through a query (`Phase` and
-  `windowStateQuery`, `src/temporal/flow/window.workflow.ts`). The unit
-  follows [state-machines.md](state-machines.md) → Workflow-internal units.
+- **A workflow whose unit moves through phases keeps them as a discriminated
+  union**, moved through `.exhaustive()` matches and readable through a query
+  (`Phase` and `windowStateQuery`, `src/temporal/flow/window.workflow.ts`). The
+  unit follows [state-machines.md](state-machines.md) → Workflow-internal
+  units. State with no phases, such as the lane's queue and counters, is
+  plain data behind a query (`laneStateQuery`).
 - **Signal handlers are synchronous:** they update state, and the main loop
   acts on it through `condition`. An `await` in a handler interleaves it with
   the loop.
@@ -93,10 +98,11 @@ slice that moves it.
   buffered-signal test (`src/temporal/flow/lane.integration.test.ts`) pins it.
 - **A long-lived workflow continues as new** on
   `workflowInfo().continueAsNewSuggested` and well below the server's 10,000
-  signals per run: the lane and the window at 2,000 signals, the lane also at
-  200 started jobs. An oversized continue-as-new input fails the task and
-  stalls the workflow, so the lane carries a queue only while it fits
-  (`CARRY_LIMIT_BYTES`) and otherwise keeps running.
+  signals per run: by default (`FLOW_CAPS`, `src/temporal/flow/dispatcher.ts`)
+  the lane and the window at 2,000 signals, the lane also at 200 started jobs.
+  An oversized continue-as-new input fails the task and stalls the workflow,
+  so the lane carries a queue only while it fits (`carryLimitBytes`) and
+  otherwise keeps running.
 
 ## Versioning
 
@@ -147,3 +153,6 @@ slice that moves it.
   together: the engines' limits don't see each other.
 - **The slice that moves an event's first Temporal consumer gives every
   emitter of that event an id**, and adds the boot re-arm of what it moves.
+- **The same slice moves every `Durable.sendEvent` of that event to the
+  publisher, inside a step.** `Durable.sendEvent` reaches Inngest only, so a
+  Temporal consumer never sees what it sends.

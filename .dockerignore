@@ -28,6 +28,13 @@ apps/server/*
 !apps/server/scripts/
 apps/server/scripts/*
 !apps/server/scripts/prune-deploy.ts
+!apps/server/scripts/check-deploy.mjs
+# Recorded workflow histories `check-deploy.mjs` replays.
+!apps/server/test/
+apps/server/test/*
+!apps/server/test/fixtures/
+apps/server/test/fixtures/*
+!apps/server/test/fixtures/temporal/
 !apps/web/
 apps/web/*
 !apps/web/package.json

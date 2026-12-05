@@ -61,10 +61,17 @@ RUN pnpm --filter cogmo build
 # than running: the native core bridge's other platforms and Rust source, and
 # the webpack/SWC toolchain `bundleWorkflowCode` loads. The build above wrote
 # the workflow bundle into `dist/`, so the worker never bundles.
-COPY apps/server/scripts/prune-deploy.ts apps/server/scripts/
+# `check-deploy.mjs` then loads the pruned tree the way the image runs it, the
+# worker replaying recorded histories and the server's imports, and fails the
+# build if anything it kept can't resolve.
+COPY apps/server/scripts/prune-deploy.ts apps/server/scripts/check-deploy.mjs apps/server/scripts/
+COPY apps/server/test/fixtures/temporal/ apps/server/test/fixtures/temporal/
 RUN pnpm --filter cogmo deploy --prod /deploy \
  && rm -r /deploy/node_modules/.pnpm/inngest@*/node_modules/inngest/sandbox-tool \
- && pnpm --filter cogmo exec tsx scripts/prune-deploy.ts /deploy
+ && pnpm --filter cogmo exec tsx scripts/prune-deploy.ts /deploy \
+ && cp apps/server/scripts/check-deploy.mjs /deploy/ \
+ && (cd /deploy && node check-deploy.mjs /app/apps/server/test/fixtures/temporal/*.history.json) \
+ && rm /deploy/check-deploy.mjs
 
 # Build the SPA last. Docker invalidates layers forward, so this keeps an
 # SPA-source edit from busting the expensive server build above. A server-source

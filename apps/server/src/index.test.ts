@@ -84,4 +84,37 @@ describe("bootstrap", () => {
     );
     expect(booted.orchestration).toBe(orchestration);
   });
+
+  it("closes the Temporal connection when another boot check fails after it connected", async () => {
+    const connection = mock<TemporalConnection>();
+    connection.close.mockResolvedValue();
+    const failure = new Error("bucket missing");
+    vi.mocked(bootstrapCore).mockResolvedValue(mock<CoreDeps>());
+    vi.mocked(connectOrchestration).mockResolvedValue(connection);
+    vi.mocked(runBootChecks).mockImplementation(async (context, checks) => {
+      for (const check of checks) await Promise.resolve(check(context)).catch(() => undefined);
+      throw failure;
+    });
+
+    await expect(bootstrap()).rejects.toBe(failure);
+
+    expect(connection.close).toHaveBeenCalledTimes(1);
+  });
+
+  it("closes the Temporal connection when a stage after the boot checks fails", async () => {
+    const connection = mock<TemporalConnection>();
+    connection.close.mockResolvedValue();
+    const failure = new Error("sandbox down");
+    vi.mocked(bootstrapCore).mockResolvedValue(mock<CoreDeps>());
+    vi.mocked(runBootChecks).mockImplementation(async (context, checks) => {
+      for (const check of checks) await check(context);
+    });
+    vi.mocked(connectOrchestration).mockResolvedValue(connection);
+    vi.mocked(createOrchestration).mockReturnValue(mock<Orchestration>());
+    vi.mocked(bootstrapSandbox).mockRejectedValue(failure);
+
+    await expect(bootstrap()).rejects.toBe(failure);
+
+    expect(connection.close).toHaveBeenCalledTimes(1);
+  });
 });

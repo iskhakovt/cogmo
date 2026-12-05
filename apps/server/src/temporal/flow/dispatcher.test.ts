@@ -8,7 +8,12 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { mock } from "vitest-mock-extended";
 import { expectDefined } from "../../test/assertions.js";
 import { createRegistry, defineFunction } from "./define.js";
-import { createDispatcher, type FlowWorkflowClient, flowWorkflowId } from "./dispatcher.js";
+import {
+  createDispatcher,
+  FLOW_CAPS,
+  type FlowWorkflowClient,
+  flowWorkflowId,
+} from "./dispatcher.js";
 import type { FlowEvent } from "./types.js";
 
 const functions = [
@@ -48,6 +53,14 @@ const functions = [
     idempotency: (event) => event.data.boundaryId,
     cancelOn: { event: "conversation/boundary/resolved", key: (data) => data.boundaryId },
   }),
+  defineFunction({
+    id: "refresh",
+    trigger: "model-catalog/refresh.requested",
+    workflowType: "refreshWorkflow",
+    concurrency: { limit: 1 },
+    idempotency: () => "requested",
+    cron: { schedule: "0 * * * *", paused: false },
+  }),
 ];
 
 const client = mock<FlowWorkflowClient>();
@@ -56,6 +69,7 @@ const dispatcher = createDispatcher({
   client,
   taskQueue: "q",
   registry: createRegistry(functions),
+  caps: FLOW_CAPS,
 });
 
 beforeEach(() => {
@@ -66,6 +80,8 @@ beforeEach(() => {
   handle.cancel.mockReset();
   handle.signal.mockReset();
 });
+
+const sha = (value: string) => createHash("sha256").update(value).digest("hex");
 
 const ready = (conversationId: string): FlowEvent => ({
   name: "inbound/ready",
@@ -79,10 +95,15 @@ describe("flowWorkflowId", () => {
     expect(flowWorkflowId("fn", rest)).toBe(`fn:${rest}`);
   });
 
-  it("replaces the rest of a longer id with its sha256", () => {
+  it("replaces the rest of a longer id with its marked sha256", () => {
     const rest = "x".repeat(201 - "fn:".length);
-    const digest = createHash("sha256").update(rest).digest("hex");
-    expect(flowWorkflowId("fn", rest)).toBe(`fn:${digest}`);
+    expect(flowWorkflowId("fn", rest)).toBe(`fn:#${sha(rest)}`);
+  });
+
+  it("keeps a hashed id apart from a literal equal to its digest", () => {
+    const rest = "x".repeat(250);
+    expect(flowWorkflowId("fn", rest)).not.toBe(flowWorkflowId("fn", sha(rest)));
+    expect(flowWorkflowId("fn", rest)).not.toBe(flowWorkflowId("fn", `#${sha(rest)}`));
   });
 });
 
@@ -92,7 +113,7 @@ describe("emit", () => {
     expect(client.signalWithStart).toHaveBeenCalledWith("laneWorkflow", {
       workflowId: "lane:conversation-turn:c1",
       taskQueue: "q",
-      args: [{ laneId: "lane:conversation-turn:c1", limit: 1, carried: [] }],
+      args: [{ laneId: "lane:conversation-turn:c1", limit: 1, caps: FLOW_CAPS.lane, carried: [] }],
       signal: expect.objectContaining({ name: "enqueue" }),
       signalArgs: [
         {
@@ -109,10 +130,9 @@ describe("emit", () => {
     const long = "c".repeat(250);
     await dispatcher.emit([ready(long)]);
     const options = expectDefined(client.signalWithStart.mock.calls[0], "call")[1];
-    const sha = (value: string) => createHash("sha256").update(value).digest("hex");
-    expect(options.workflowId).toBe(`lane:conversation-turn:${sha(long)}`);
+    expect(options.workflowId).toBe(`lane:conversation-turn:#${sha(long)}`);
     expect(options.signalArgs).toEqual([
-      expect.objectContaining({ jobId: `turn:${sha(`ready:${long}`)}` }),
+      expect.objectContaining({ jobId: `turn:#${sha(`ready:${long}`)}` }),
     ]);
   });
 
@@ -150,7 +170,15 @@ describe("emit", () => {
       "debounceWindowWorkflow",
       expect.objectContaining({
         workflowId: "debounce:idle:c",
-        args: [{ functionId: "idle", periodMs: 100, timeoutMs: null, carried: null }],
+        args: [
+          {
+            functionId: "idle",
+            periodMs: 100,
+            timeoutMs: null,
+            caps: FLOW_CAPS.window,
+            carried: null,
+          },
+        ],
         signalArgs: [{ event: expect.objectContaining({ id: "r1" }), order: "m7" }],
       }),
     );
@@ -213,7 +241,41 @@ describe("emit", () => {
   });
 });
 
+describe("check", () => {
+  it("names the first event without an id or with data its schema rejects, dispatching nothing", async () => {
+    expect((await dispatcher.check([ready("c")])).isOk()).toBe(true);
+    const { id: _id, ...unkeyed } = ready("c");
+    expect((await dispatcher.check([ready("c"), unkeyed]))._unsafeUnwrapErr()).toEqual({
+      kind: "missing_id",
+      event: "inbound/ready",
+    });
+    const invalid = { name: "inbound/ready", id: "e", data: { conversationId: 5 } };
+    expect((await dispatcher.check([invalid]))._unsafeUnwrapErr()).toMatchObject({
+      kind: "invalid_event",
+    });
+    expect(client.signalWithStart).not.toHaveBeenCalled();
+  });
+});
+
 describe("startRun", () => {
+  it("names a cron tick's job by the tick, and a trigger's by its idempotency key, on one lane", async () => {
+    const tick: FlowEvent = {
+      name: "flow/cron.tick",
+      id: "cron:refresh:2026-12-05T00:00:00.000Z",
+      data: { functionId: "refresh", scheduledTime: "2026-12-05T00:00:00.000Z" },
+    };
+    expect((await dispatcher.startRun("refresh", tick)).isOk()).toBe(true);
+    await dispatcher.emit([{ name: "model-catalog/refresh.requested", id: "r", data: {} }]);
+    const jobs = client.signalWithStart.mock.calls.map(([, options]) => [
+      options.workflowId,
+      expectDefined(options.signalArgs, "job")[0],
+    ]);
+    expect(jobs).toEqual([
+      ["lane:refresh", expect.objectContaining({ jobId: `refresh:${tick.id}` })],
+      ["lane:refresh", expect.objectContaining({ jobId: "refresh:requested" })],
+    ]);
+  });
+
   it("refuses an unknown function", async () => {
     const result = await dispatcher.startRun("nope", ready("c"));
     expect(result._unsafeUnwrapErr()).toEqual({ kind: "unknown_function", functionId: "nope" });

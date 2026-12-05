@@ -5,13 +5,18 @@
  * carries the hold and fault interceptors.
  */
 
+import { writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import { historyToJSON } from "@temporalio/common/proto-utils";
 import { err } from "neverthrow";
+import type { DefinedEvent } from "../../inngest/durable.js";
 import { logger } from "../../logger.js";
 import { fileTemporal } from "../../test/worker-temporal.js";
 import { connectTemporal, type TemporalConnection } from "../client.js";
 import { createRegistry, type RegisteredFunction } from "../flow/define.js";
 import { createDispatcher, type Dispatcher } from "../flow/dispatcher.js";
+import type { FlowCaps } from "../flow/types.js";
+import { createDualPublisher } from "../publisher.js";
 import { bundleWorkflows, createTemporalWorker } from "../worker.js";
 import type { HandlerPlan, TestActivities } from "./handlers.workflow.js";
 import type { ClosingCommand } from "./hold-interceptor.js";
@@ -24,7 +29,7 @@ export interface JournalEntry {
   at: number;
 }
 
-/** Called while a lane's closing workflow task is held; the task completes when it resolves. */
+/** Called while a closing workflow task is held; the task completes when it resolves. */
 type Hold = (command: ClosingCommand) => Promise<void>;
 
 export interface FlowHarness {
@@ -34,10 +39,12 @@ export interface FlowHarness {
   journal: JournalEntry[];
   /** Plans for handler runs, by event id; an event with none runs at once and succeeds. */
   plans: Map<string, HandlerPlan>;
-  /** Holds for lanes' closing workflow tasks, by lane id; each runs once. */
+  /** Holds for lanes' and windows' closing workflow tasks, by workflow id; each runs once. */
   holds: Map<string, Hold>;
   /** Job ids whose failure report the worker's dispatcher refuses as a contract error. */
   refusedReports: Set<string>;
+  /** What workflows published to Inngest. */
+  inngestSent: DefinedEvent[];
   close(): Promise<void>;
 }
 
@@ -45,6 +52,7 @@ const NO_PLAN: HandlerPlan = { sleepMs: 0, fail: null };
 
 export async function startFlowHarness(
   functions: ReadonlyArray<RegisteredFunction>,
+  caps: FlowCaps,
 ): Promise<FlowHarness> {
   const { address, namespace, taskQueue } = fileTemporal();
   const temporal = await connectTemporal({ address, namespace, logger });
@@ -52,6 +60,7 @@ export async function startFlowHarness(
     client: temporal.client.workflow,
     taskQueue,
     registry: createRegistry(functions),
+    caps,
   });
   const journal: JournalEntry[] = [];
   const plans = new Map<string, HandlerPlan>();
@@ -69,6 +78,16 @@ export async function startFlowHarness(
       );
     },
   };
+  const inngestSent: DefinedEvent[] = [];
+  const publisher = createDualPublisher({
+    inngest: {
+      send: async (events) => {
+        inngestSent.push(...(Array.isArray(events) ? events : [events]));
+        return { ids: [] };
+      },
+    },
+    dispatcher: workerDispatcher,
+  });
   const activities: TestActivities = {
     begin: async ({ workflowId, eventId, data }) => {
       journal.push({ workflowId, eventId, data, mark: "begin", at: Date.now() });
@@ -83,6 +102,7 @@ export async function startFlowHarness(
     namespace,
     taskQueue,
     dispatcher: workerDispatcher,
+    publisher,
     activities: { ...activities },
     workflowBundle: await bundleWorkflows({
       workflowsPath: fileURLToPath(new URL("./workflows.ts", import.meta.url)),
@@ -116,12 +136,40 @@ export async function startFlowHarness(
     plans,
     holds,
     refusedReports,
+    inngestSent,
     async close() {
       worker.shutdown();
       await running;
       await temporal.close();
     },
   };
+}
+
+/**
+ * Under `RECORD=1`, write the history of `workflowId`'s run (its latest, or
+ * the one with `status`) as `test/fixtures/temporal/<name>.history.json`, for
+ * the replay test.
+ */
+export async function recordHistory(
+  flow: FlowHarness,
+  name: string,
+  workflowId: string,
+  status: "CONTINUED_AS_NEW" | null,
+): Promise<void> {
+  if (process.env.RECORD !== "1") return;
+  const client = flow.temporal.client.workflow;
+  let runId: string | undefined;
+  if (status !== null) {
+    for await (const run of client.list({ query: `WorkflowId = "${workflowId}"` })) {
+      if (run.status.name === status) runId = run.runId;
+    }
+    if (runId === undefined) throw new Error(`${workflowId} has no ${status} run`);
+  }
+  const history = await client.getHandle(workflowId, runId).fetchHistory();
+  writeFileSync(
+    new URL(`../../../test/fixtures/temporal/${name}.history.json`, import.meta.url),
+    `${historyToJSON(history)}\n`,
+  );
 }
 
 /** Poll `predicate` every 25 ms until it holds, failing after `timeoutMs`. */
