@@ -19,14 +19,8 @@ export type ContainerLabels = z.infer<typeof ContainerLabelsSchema>;
 const MAX_CPUS = 1_000_000;
 
 /**
- * The fewest CPUs a limit may name: one nano-CPU. Docker reads a
- * `NanoCpus` of 0 as unlimited, so a smaller limit would lift the cap.
- */
-const MIN_CPUS = 1e-9;
-
-/**
- * Resource caps. `cpus` is fractional CPUs (1.5 = 1.5 cores), from
- * `MIN_CPUS` to `MAX_CPUS`; `memory_bytes`
+ * Resource caps. `cpus` is fractional CPUs (1.5 = 1.5 cores), at most
+ * `MAX_CPUS`; `memory_bytes`
  * and `pids` map to Docker `HostConfig.Memory` and `HostConfig.PidsLimit` on
  * the local backend.
  *
@@ -35,9 +29,18 @@ const MIN_CPUS = 1e-9;
  * backend's default (Daytona Cloud: 3 GiB).
  */
 export const ResourceLimitsSchema = z.object({
-  cpus: z.number().min(MIN_CPUS).max(MAX_CPUS),
+  cpus: z.number().positive().max(MAX_CPUS),
   memory_bytes: z.number().int().positive(),
   pids: z.number().int().positive(),
   disk_bytes: z.number().int().positive().optional(),
 });
 export type ResourceLimits = z.infer<typeof ResourceLimitsSchema>;
+
+/**
+ * The limits a new task is admitted with: `cpus` is at least one nano-CPU,
+ * since Docker reads a `NanoCpus` of 0 as unlimited. Stored rows keep
+ * `ResourceLimitsSchema`, so a row written under it stays readable.
+ */
+export const AdmittedResourceLimitsSchema = ResourceLimitsSchema.extend({
+  cpus: z.number().min(1e-9).max(MAX_CPUS),
+});

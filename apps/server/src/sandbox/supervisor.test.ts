@@ -1017,6 +1017,25 @@ describe("LocalDockerSandboxClient — container row transitions", () => {
     expect(container.remove).toHaveBeenCalledWith({ force: true, v: true });
   });
 
+  it("create rejects a CPU limit below one nano-CPU before the daemon sees it", async () => {
+    const inst = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 1 }));
+    const { docker, calls } = fakeDocker({ dockerId: "docker-subnano" });
+    const sandbox = await LocalDockerSandboxClient.create({
+      volumeNameLock: new InMemoryVolumeNameLock(),
+      docker,
+      store,
+      runInTx: tx,
+      runtime: "runc",
+      instanceId: inst.id,
+    });
+
+    await expect(
+      sandbox.create({ ...SPEC, resourceLimits: { ...RESOURCE_LIMITS, cpus: 1e-10 } }),
+    ).rejects.toThrow("resource limits");
+
+    expect(calls.create).toEqual([]);
+  });
+
   it("create removes the container and releases the proxy when the row insert fails", async () => {
     // No `cogmo_instances` row for this id, so `insertContainer` fails on the
     // FK after the daemon has already created the container.
