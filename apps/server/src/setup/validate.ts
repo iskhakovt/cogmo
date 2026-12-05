@@ -249,19 +249,27 @@ export async function validateHindsight(url: string): Promise<ValidationResult> 
   }
 }
 
+const UNPRINTABLE = "unprintable thrown value";
+
 /**
  * A caught value's text: its string `message` when it has one, else the value
- * stringified. Total: a value `String` cannot convert (a null-prototype object,
- * a throwing `toString`) gets a fixed placeholder.
+ * stringified. Total: reading `message` or stringifying can itself throw (a
+ * throwing getter or proxy trap, a revoked proxy, a null-prototype object), and
+ * either failure yields a fixed placeholder.
  */
 function messageOf(err: unknown): string {
-  if (err instanceof Error) return err.message;
-  if (typeof err === "object" && err !== null && "message" in err) {
-    if (typeof err.message === "string") return err.message;
+  if (typeof err === "object" && err !== null) {
+    let message: unknown;
+    try {
+      message = Reflect.get(err, "message");
+    } catch {
+      return UNPRINTABLE;
+    }
+    if (typeof message === "string") return message;
   }
   try {
     return String(err);
   } catch {
-    return "unprintable thrown value";
+    return UNPRINTABLE;
   }
 }

@@ -475,11 +475,42 @@ describe("validate* fetch validators: a non-Error rejection", () => {
     expect(await validate()).toEqual({ valid: false, error: "Connection failed: socket hang up" });
   });
 
-  it.each(validators)("%s: returns a result for an unprintable throw", async (_name, validate) => {
-    vi.stubGlobal("fetch", vi.fn().mockRejectedValue(Object.create(null)));
-    expect(await validate()).toEqual({
-      valid: false,
-      error: "Connection failed: unprintable thrown value",
+  const revoked = Proxy.revocable({}, {});
+  revoked.revoke();
+  const unprintable: ReadonlyArray<[string, unknown]> = [
+    ["a null-prototype object", Object.create(null)],
+    [
+      "a throwing message getter",
+      Object.defineProperty({}, "message", {
+        get: () => {
+          throw new Error("getter");
+        },
+      }),
+    ],
+    [
+      "a proxy whose traps throw",
+      new Proxy(
+        {},
+        {
+          has: () => {
+            throw new Error("has");
+          },
+          get: () => {
+            throw new Error("get");
+          },
+        },
+      ),
+    ],
+    ["a revoked proxy", revoked.proxy],
+  ];
+
+  describe.each(validators)("%s", (_name, validate) => {
+    it.each(unprintable)("returns a result for %s", async (_shape, thrown) => {
+      vi.stubGlobal("fetch", vi.fn().mockRejectedValue(thrown));
+      expect(await validate()).toEqual({
+        valid: false,
+        error: "Connection failed: unprintable thrown value",
+      });
     });
   });
 });
