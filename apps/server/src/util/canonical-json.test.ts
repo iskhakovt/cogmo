@@ -141,6 +141,19 @@ describe("canonicalJson", () => {
       if (original === undefined) Reflect.deleteProperty(Array.prototype, 1);
       else Object.defineProperty(Array.prototype, 1, original);
     }
+
+    // Index 0 is the traversal stack's first slot. Encode under the getter,
+    // assert once it is gone, since the assertions themselves use arrays.
+    const first = Object.getOwnPropertyDescriptor(Array.prototype, 0);
+    let encoded: string[];
+    try {
+      Object.defineProperty(Array.prototype, 0, { get: () => "x", configurable: true });
+      encoded = [canonicalJson([1]), canonicalJson({ a: 1 })];
+    } finally {
+      if (first === undefined) Reflect.deleteProperty(Array.prototype, 0);
+      else Object.defineProperty(Array.prototype, 0, first);
+    }
+    expect(encoded).toEqual(["[1]", '{"a":1}']);
   });
 
   it("encodes arrays nested 1,500 levels through their own map", () => {

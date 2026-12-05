@@ -95,11 +95,12 @@ function walk(value: unknown, ancestors: Set<object>, nonFinite: (n: number) => 
     else if (member === null || typeof member !== "object") deliver(member);
     else if (Array.isArray(member)) {
       if (ancestors.has(member)) deliver({ [CIRCULAR_KEY]: true });
-      else if (mapsNatively(member)) stack.push(arrayFrame(member, ancestors, deliver));
+      else if (mapsNatively(member))
+        defineSlot(stack, stack.length, arrayFrame(member, ancestors, deliver));
       else deliver(mapOwn(member, ancestors, nonFinite));
     } else if (R.isPlainObject(member)) {
       if (ancestors.has(member)) deliver({ [CIRCULAR_KEY]: true });
-      else stack.push(objectFrame(member, ancestors, deliver));
+      else defineSlot(stack, stack.length, objectFrame(member, ancestors, deliver));
     } else deliver(member);
   };
 
@@ -164,7 +165,11 @@ function isUnwalkableArray(value: unknown, ancestors: ReadonlySet<object>): valu
   );
 }
 
-/** Sets `array[index]` as an own data property, as `map` and `Object.entries` build theirs. */
+/**
+ * Sets `array[index]` as an own data property, as `map` and `Object.entries`
+ * build theirs, so an accessor `Array.prototype` holds at that index is never
+ * called.
+ */
 function defineSlot(array: unknown[], index: number, value: unknown): void {
   Object.defineProperty(array, index, {
     value,
