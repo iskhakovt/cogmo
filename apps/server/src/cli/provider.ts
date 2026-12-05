@@ -10,11 +10,8 @@
  */
 
 import { command, oneOf, option, optional, positional, string, subcommands } from "cmd-ts";
-import {
-  type AdapterType,
-  type AddProviderResult,
-  addProvider,
-} from "../agent/provider/add-provider.js";
+import { type AdapterType, addProvider } from "../agent/provider/add-provider.js";
+import { describeLlmCatalogError } from "../agent/store/errors.js";
 import type { AgentStore } from "../agent/store/index.js";
 import type { Transactor } from "../db/index.js";
 import { type CacheDialect, CacheDialectSchema } from "../llm/cache-dialect.js";
@@ -163,19 +160,18 @@ async function addProviderCmd(
   const dialect = defaultCacheDialect(providerType, cacheDialect);
 
   const deps = await loadDeps();
-  let result: AddProviderResult;
-  try {
-    result = await addProvider(deps, {
-      name,
-      type: adapterType,
-      ...(baseUrl && { baseUrl }),
-      apiKey,
-      ...(dialect && { cacheDialect: dialect }),
-    });
-  } catch (err) {
-    io.err(`Failed to add provider: ${(err as Error).message}`);
+  const added = await addProvider(deps, {
+    name,
+    type: adapterType,
+    ...(baseUrl && { baseUrl }),
+    apiKey,
+    ...(dialect && { cacheDialect: dialect }),
+  });
+  if (added.isErr()) {
+    io.err(`Failed to add provider: ${describeLlmCatalogError(added.error)}`);
     return 1;
   }
+  const result = added.value;
 
   if (!result.validation.valid) {
     io.err(`Warning: API key validation failed (${result.validation.error ?? "unknown"})`);
