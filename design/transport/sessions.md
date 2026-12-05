@@ -112,7 +112,7 @@ Any inbound (text, photo, document, voice) that arrives while a hold is open is 
 
 Once a hold resolves, the prompt message is rewritten in place to its settled outcome — `↶ Picking up where we left off.` / `✦ Started a fresh chat.` / `✦ No reply — started a fresh chat.` (timeout) — and its keyboard is stripped. Otherwise a resolved hold lingers as an already-answered question: a button tap leaves the question text dangling, a `/new` or `/resume` during the hold leaves the buttons live, and the waiter-timeout path leaves a keyboard whose taps only report "Already resolved."
 
-Cleanup hangs off `boundary/resolved` rather than the channel callback, so it covers every resolution path uniformly — crucially the timeout path, where no Telegram callback runs. The event carries `promptMessageId` (copied off the holding row before it's deleted in `resolveBoundary`); the Telegram adapter registers a listener on `boundary/resolved`, filters to its own `channelId`, and edits the message. The edit is best-effort — a user-deleted prompt or a rejected edit logs at warn and no-ops; the resolution already committed and isn't reversed by a failed edit. The button-tap callback still drops the keyboard synchronously for an instant de-fang; the listener owns the authoritative text edit.
+Cleanup hangs off `boundary/resolved` rather than the channel callback, so it covers every resolution path uniformly — crucially the timeout path, where no Telegram callback runs. The event carries `promptMessageId` (copied off the holding row before it's deleted in `resolveBoundary`). One Temporal function, `boundary-prompt-edit`, runs once per resolution and edits through the editor of the channel the event names: an adapter that posts the prompt returns one from its setup (`AdapterSetupResult.editBoundaryPrompt`), and `startChannels` collects them by channel id. A channel with no editor is a no-op. The edit is best-effort — a user-deleted prompt or a rejected edit logs at warn and no-ops; the resolution already committed and isn't reversed by a failed edit. The button-tap callback still drops the keyboard synchronously for an instant de-fang; the listener owns the authoritative text edit.
 
 ### Idempotency
 
@@ -122,16 +122,16 @@ Three layers of dedup keep events from double-firing:
 - `boundary/resolved` → `boundary-resolved-${boundaryId}` (one resolution per hold).
 - `inbound/arrived` emitted from `resolveBoundary` → `inbound-arrived-${inboundMessageId}` (one router run per drained inbound row, even if the resolve loop is retried mid-emit).
 
-The waiter cancels on `boundary/resolved` matched on `data.boundaryId`. A button tap that races the waiter wake is harmless: `resolveBoundary` is idempotent — a second call against a deleted row returns `boundary_not_found` and the caller no-ops.
+The waiter, `boundary-waiter`, is a Temporal one-shot waiter: its run id is `boundary-waiter:<boundaryId>`, so a second `boundary/pending` for the hold starts nothing, and `boundary/resolved` cancels that run. The cancel is an optimization; whether the hold is still open is decided inside the resolve's transaction. A button tap that races the waiter wake is harmless: `resolveBoundary` is idempotent — a second call against a deleted row returns `boundary_not_found` and the caller no-ops. The waiter's own resolution emits the `boundary/resolved` that cancels it, so it runs the resolve uncancellable and completes with its verdict.
 
 ### Recovery: `boundary-janitor`
 
 The waiter alone can't cover three failure modes:
-  1. `inngest.send(boundary/pending)` fails after the holding row is inserted — no waiter ever starts.
+  1. The `boundary/pending` send fails after the holding row is inserted — no waiter ever starts.
   2. The bot process crashes between the resolver's tx commit and the per-row `inbound/arrived` emit loop — the buffer is durable but the agent never wakes up.
-  3. The waiter itself fails past Inngest's retry budget.
+  3. The waiter's resolve fails past its five attempts.
 
-The `boundary-janitor` Inngest function (cron `* * * * *`) scans `boundary_pending` for rows older than `now() − 2 × promptTimeoutMs` (grace > waiter window) and calls `resolveBoundary({kind:"fresh", reason:"waiter_timeout"})` per row. Same path as the waiter's timeout, idempotent against rows already drained, and emits with the same dedup ids so a waiter + janitor double-fire collapses at the bus. Max latency from orphan creation to recovery: ~2 minutes (one full cron cycle past the grace boundary).
+The `boundary-janitor` Temporal function (a Schedule, cron `* * * * *`, overlap `SKIP`) scans `boundary_pending` for rows older than `now() − 2 × promptTimeoutMs` (grace > waiter window) and calls `resolveBoundary({kind:"fresh", reason:"waiter_timeout"})` per row. Same path as the waiter's timeout, idempotent against rows already drained, and emits with the same dedup ids so a waiter + janitor double-fire collapses at the bus. Max latency from orphan creation to recovery: ~2 minutes (one full cron cycle past the grace boundary).
 
 ### `expires_at`
 

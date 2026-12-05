@@ -18,6 +18,10 @@ const NAMES = readdirSync(FIXTURES)
   .sort();
 
 const EXPECTED = [
+  "boundary-janitor",
+  "boundary-prompt-edit",
+  "boundary-waiter-cancel",
+  "boundary-waiter-timeout",
   "cron-tick",
   "lane-alarms",
   "lane-buffered-completion",

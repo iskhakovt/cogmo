@@ -3,6 +3,7 @@ import { z } from "zod";
 import { logger, maskInLogs } from "../../../logger.js";
 import type { AdapterDeps, AdapterModule, AdapterSetupResult } from "../../adapter-module.js";
 import { TelegramAdapter } from "./adapter.js";
+import { editResolvedBoundaryPrompt } from "./boundary-prompt-editor.js";
 import { registerCallbackQueries } from "./callback-routes.js";
 import { publishCommandMenu, registerCommands } from "./command-routes.js";
 import { commandComposer } from "./forwarded.js";
@@ -66,7 +67,17 @@ export async function setup(deps: AdapterDeps): Promise<AdapterSetupResult> {
 
   adapter.startPolling();
 
-  return { adapter, functions: telegramFunctions(deps, bot) };
+  return {
+    adapter,
+    functions: telegramFunctions(deps, bot),
+    editBoundaryPrompt: (event) =>
+      editResolvedBoundaryPrompt({
+        event,
+        channelId: deps.channelId,
+        editMessageText: (chatId, messageId, text, opts) =>
+          bot.api.editMessageText(chatId, messageId, text, opts),
+      }),
+  };
 }
 
 export const telegramModule = {
