@@ -55,35 +55,77 @@ function escapeIllFormed(s: string): string {
  * Only arrays and plain objects are walked. Anything else with a `toJSON`
  * reaches `canonicalize` untouched and takes its own path there.
  *
+ * The walk is iterative, as `canonicalize`'s is, so no depth of nesting
+ * overflows the call stack: model output has no nesting limit, and a digest
+ * must not depend on how much stack an invocation has left.
+ *
  * `nonFinite` is what a non-finite number becomes.
  */
-function toCanonicalizable(
-  value: unknown,
-  ancestors: Set<object>,
-  nonFinite: (n: number) => unknown,
-): unknown {
+function toCanonicalizable(value: unknown, nonFinite: (n: number) => unknown): unknown {
+  const ancestors = new Set<object>();
+  if (!isWalkable(value, ancestors)) return encodeLeaf(value, nonFinite);
+
+  // Each container is in `ancestors` while its frame is on the stack, so only
+  // a reference back up the current path reads as a cycle.
+  let encoded: unknown;
+  const stack: Frame[] = [open(value, ancestors)];
+  for (let frame = stack.at(-1); frame !== undefined; frame = stack.at(-1)) {
+    if (frame.encoded.length < frame.members.length) {
+      const member = frame.members[frame.encoded.length];
+      if (isWalkable(member, ancestors)) stack.push(open(member, ancestors));
+      else frame.encoded.push(encodeLeaf(member, nonFinite));
+      continue;
+    }
+    stack.pop();
+    ancestors.delete(frame.source);
+    const done =
+      frame.keys === null ? frame.encoded : Object.fromEntries(R.zip(frame.keys, frame.encoded));
+    const parent = stack.at(-1);
+    if (parent === undefined) encoded = done;
+    else parent.encoded.push(done);
+  }
+  return encoded;
+}
+
+type Container = unknown[] | Record<PropertyKey, unknown>;
+
+/** An array or plain object being walked: its members in order, and those encoded so far. */
+interface Frame {
+  readonly source: Container;
+  /** Escaped keys for an object; `null` for an array. */
+  readonly keys: ReadonlyArray<string> | null;
+  readonly members: ReadonlyArray<unknown>;
+  readonly encoded: unknown[];
+}
+
+/** An array or plain object that is not one of its own ancestors. */
+function isWalkable(value: unknown, ancestors: ReadonlySet<object>): value is Container {
+  return (Array.isArray(value) || R.isPlainObject(value)) && !ancestors.has(value);
+}
+
+function open(value: Container, ancestors: Set<object>): Frame {
+  ancestors.add(value);
+  if (Array.isArray(value)) return { source: value, keys: null, members: value, encoded: [] };
+  const entries = Object.entries(value);
+  return {
+    source: value,
+    keys: entries.map(([k]) => escapeIllFormed(k)),
+    members: entries.map(([, v]) => v),
+    encoded: [],
+  };
+}
+
+/** The encoding of a value with nothing to walk: a scalar, a non-plain object, or a cycle. */
+function encodeLeaf(value: unknown, nonFinite: (n: number) => unknown): unknown {
   if (typeof value === "string") return escapeIllFormed(value);
   if (typeof value === "number" && !Number.isFinite(value)) return nonFinite(value);
-  if (value === null || typeof value !== "object") return value;
-  if (!Array.isArray(value) && !R.isPlainObject(value)) return value;
-  if (ancestors.has(value)) return { [CIRCULAR_KEY]: true };
-
-  ancestors.add(value);
-  const encoded = Array.isArray(value)
-    ? value.map((v) => toCanonicalizable(v, ancestors, nonFinite))
-    : Object.fromEntries(
-        Object.entries(value).map(([k, v]) => [
-          escapeIllFormed(k),
-          toCanonicalizable(v, ancestors, nonFinite),
-        ]),
-      );
-  ancestors.delete(value);
-  return encoded;
+  if (Array.isArray(value) || R.isPlainObject(value)) return { [CIRCULAR_KEY]: true };
+  return value;
 }
 
 /**
  * Stand-in hash input for a value no encoder could render: one holding a
- * `BigInt` or a throwing `toJSON`, or nested past the call stack. Distinct
+ * `BigInt`, a throwing `toJSON` or an ill-formed `toJSON` result. Distinct
  * unencodable inputs share it and compare equal; for tool arguments that can
  * only inflate Class D's counters for repeated calls to the *same* tool, which
  * the loop's side-effect gate and iteration cap bound; for a transcript head,
@@ -118,7 +160,7 @@ export function canonicalJsonAsSent(value: unknown): string {
 
 function encode(value: unknown, nonFinite: (n: number) => unknown): string {
   try {
-    return canonicalize(toCanonicalizable(value, new Set(), nonFinite)) ?? UNENCODABLE_ARGS;
+    return canonicalize(toCanonicalizable(value, nonFinite)) ?? UNENCODABLE_ARGS;
   } catch {
     return UNENCODABLE_ARGS;
   }
