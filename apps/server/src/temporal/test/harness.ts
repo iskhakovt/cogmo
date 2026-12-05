@@ -6,6 +6,7 @@
  */
 
 import { writeFileSync } from "node:fs";
+import { hostname } from "node:os";
 import { fileURLToPath } from "node:url";
 import { historyToJSON } from "@temporalio/common/proto-utils";
 import { err } from "neverthrow";
@@ -166,9 +167,12 @@ export async function recordHistory(
     if (runId === undefined) throw new Error(`${workflowId} has no ${status} run`);
   }
   const history = await client.getHandle(workflowId, runId).fetchHistory();
+  // The SDK's default identity, `<pid>@<host>`, names the recording machine in
+  // every event and sticky queue.
+  const json = historyToJSON(history).replaceAll(`${process.pid}@${hostname()}`, "recorder");
   writeFileSync(
     new URL(`../../../test/fixtures/temporal/${name}.history.json`, import.meta.url),
-    `${historyToJSON(history)}\n`,
+    `${json}\n`,
   );
 }
 

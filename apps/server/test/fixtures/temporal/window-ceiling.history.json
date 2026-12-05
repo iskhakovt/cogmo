@@ -25,7 +25,7 @@
         },
         "workflowTaskTimeout": "10s",
         "originalExecutionRunId": "3f56413e-a516-4ce0-b16f-43b42de70690",
-        "identity": "1428934@diamond",
+        "identity": "recorder",
         "firstExecutionRunId": "3f56413e-a516-4ce0-b16f-43b42de70690",
         "attempt": 1,
         "firstWorkflowTaskBackoff": "0s",
@@ -50,7 +50,7 @@
             }
           ]
         },
-        "identity": "1428934@diamond",
+        "identity": "recorder",
         "header": {},
         "requestId": "3ae6b2b0-3471-417c-8edc-96463959e18a"
       }
@@ -76,7 +76,7 @@
       "taskId": "1049911",
       "workflowTaskStartedEventAttributes": {
         "scheduledEventId": "3",
-        "identity": "1428934@diamond",
+        "identity": "recorder",
         "requestId": "52689bee-ff9d-4a20-9788-c36b9a1eceb1",
         "historySizeBytes": "831",
         "workerVersion": {
@@ -92,7 +92,7 @@
       "workflowTaskCompletedEventAttributes": {
         "scheduledEventId": "3",
         "startedEventId": "4",
-        "identity": "1428934@diamond",
+        "identity": "recorder",
         "workerVersion": {
           "buildId": "@temporalio/worker@1.27.0+48e36cf67af9b3c45703c77767da180266e0d6f6ebe3bf61a9f23f98b8740f5c"
         },
@@ -140,7 +140,7 @@
             }
           ]
         },
-        "identity": "1428934@diamond",
+        "identity": "recorder",
         "header": {},
         "requestId": "48f6eb61-c54b-4b7e-9668-ecda2e308308"
       }
@@ -152,7 +152,7 @@
       "taskId": "1050002",
       "workflowTaskScheduledEventAttributes": {
         "taskQueue": {
-          "name": "1428934@diamond-40f9e546468f43a0a71d627e687d8a37",
+          "name": "recorder-40f9e546468f43a0a71d627e687d8a37",
           "kind": "TASK_QUEUE_KIND_STICKY",
           "normalName": "cogmo-test-e2c301ff-4b4b-4434-ace3-2cad9bcb0147"
         },
@@ -167,7 +167,7 @@
       "taskId": "1050007",
       "workflowTaskStartedEventAttributes": {
         "scheduledEventId": "8",
-        "identity": "1428934@diamond",
+        "identity": "recorder",
         "requestId": "dd0e8757-a66d-4789-a743-52bcd1a93eee",
         "historySizeBytes": "1721",
         "workerVersion": {
@@ -183,7 +183,7 @@
       "workflowTaskCompletedEventAttributes": {
         "scheduledEventId": "8",
         "startedEventId": "9",
-        "identity": "1428934@diamond",
+        "identity": "recorder",
         "workerVersion": {
           "buildId": "@temporalio/worker@1.27.0+48e36cf67af9b3c45703c77767da180266e0d6f6ebe3bf61a9f23f98b8740f5c"
         },
@@ -200,7 +200,7 @@
         "timerId": "1",
         "startedEventId": "6",
         "workflowTaskCompletedEventId": "10",
-        "identity": "1428934@diamond"
+        "identity": "recorder"
       }
     },
     {
@@ -231,7 +231,7 @@
             }
           ]
         },
-        "identity": "1428934@diamond",
+        "identity": "recorder",
         "header": {},
         "requestId": "05d80dba-8492-4c36-8b82-db3ef335b992"
       }
@@ -243,7 +243,7 @@
       "taskId": "1050030",
       "workflowTaskScheduledEventAttributes": {
         "taskQueue": {
-          "name": "1428934@diamond-40f9e546468f43a0a71d627e687d8a37",
+          "name": "recorder-40f9e546468f43a0a71d627e687d8a37",
           "kind": "TASK_QUEUE_KIND_STICKY",
           "normalName": "cogmo-test-e2c301ff-4b4b-4434-ace3-2cad9bcb0147"
         },
@@ -258,7 +258,7 @@
       "taskId": "1050034",
       "workflowTaskStartedEventAttributes": {
         "scheduledEventId": "14",
-        "identity": "1428934@diamond",
+        "identity": "recorder",
         "requestId": "c8f64d9b-ea34-4e55-9e96-7f52cba83b3e",
         "historySizeBytes": "2619",
         "workerVersion": {
@@ -274,7 +274,7 @@
       "workflowTaskCompletedEventAttributes": {
         "scheduledEventId": "14",
         "startedEventId": "15",
-        "identity": "1428934@diamond",
+        "identity": "recorder",
         "workerVersion": {
           "buildId": "@temporalio/worker@1.27.0+48e36cf67af9b3c45703c77767da180266e0d6f6ebe3bf61a9f23f98b8740f5c"
         },
@@ -291,7 +291,7 @@
         "timerId": "2",
         "startedEventId": "12",
         "workflowTaskCompletedEventId": "16",
-        "identity": "1428934@diamond"
+        "identity": "recorder"
       }
     },
     {
@@ -322,7 +322,7 @@
             }
           ]
         },
-        "identity": "1428934@diamond",
+        "identity": "recorder",
         "header": {},
         "requestId": "8ca7d821-e765-4c76-af48-79833219cc32"
       }
@@ -334,7 +334,7 @@
       "taskId": "1050044",
       "workflowTaskScheduledEventAttributes": {
         "taskQueue": {
-          "name": "1428934@diamond-40f9e546468f43a0a71d627e687d8a37",
+          "name": "recorder-40f9e546468f43a0a71d627e687d8a37",
           "kind": "TASK_QUEUE_KIND_STICKY",
           "normalName": "cogmo-test-e2c301ff-4b4b-4434-ace3-2cad9bcb0147"
         },
@@ -349,7 +349,7 @@
       "taskId": "1050048",
       "workflowTaskStartedEventAttributes": {
         "scheduledEventId": "20",
-        "identity": "1428934@diamond",
+        "identity": "recorder",
         "requestId": "3c7ac2d5-82fd-464b-a8ac-3cac1375160a",
         "historySizeBytes": "3519",
         "workerVersion": {
@@ -365,7 +365,7 @@
       "workflowTaskCompletedEventAttributes": {
         "scheduledEventId": "20",
         "startedEventId": "21",
-        "identity": "1428934@diamond",
+        "identity": "recorder",
         "workerVersion": {
           "buildId": "@temporalio/worker@1.27.0+48e36cf67af9b3c45703c77767da180266e0d6f6ebe3bf61a9f23f98b8740f5c"
         },
@@ -382,7 +382,7 @@
         "timerId": "3",
         "startedEventId": "18",
         "workflowTaskCompletedEventId": "22",
-        "identity": "1428934@diamond"
+        "identity": "recorder"
       }
     },
     {
@@ -413,7 +413,7 @@
             }
           ]
         },
-        "identity": "1428934@diamond",
+        "identity": "recorder",
         "header": {},
         "requestId": "915a26cb-b73a-4bd8-a42b-d4c27d88e5c2"
       }
@@ -425,7 +425,7 @@
       "taskId": "1050058",
       "workflowTaskScheduledEventAttributes": {
         "taskQueue": {
-          "name": "1428934@diamond-40f9e546468f43a0a71d627e687d8a37",
+          "name": "recorder-40f9e546468f43a0a71d627e687d8a37",
           "kind": "TASK_QUEUE_KIND_STICKY",
           "normalName": "cogmo-test-e2c301ff-4b4b-4434-ace3-2cad9bcb0147"
         },
@@ -440,7 +440,7 @@
       "taskId": "1050062",
       "workflowTaskStartedEventAttributes": {
         "scheduledEventId": "26",
-        "identity": "1428934@diamond",
+        "identity": "recorder",
         "requestId": "fc5c6474-ed5c-4ee6-a950-68c6eaea6679",
         "historySizeBytes": "4423",
         "workerVersion": {
@@ -456,7 +456,7 @@
       "workflowTaskCompletedEventAttributes": {
         "scheduledEventId": "26",
         "startedEventId": "27",
-        "identity": "1428934@diamond",
+        "identity": "recorder",
         "workerVersion": {
           "buildId": "@temporalio/worker@1.27.0+48e36cf67af9b3c45703c77767da180266e0d6f6ebe3bf61a9f23f98b8740f5c"
         },
@@ -473,7 +473,7 @@
         "timerId": "4",
         "startedEventId": "24",
         "workflowTaskCompletedEventId": "28",
-        "identity": "1428934@diamond"
+        "identity": "recorder"
       }
     },
     {
@@ -504,7 +504,7 @@
             }
           ]
         },
-        "identity": "1428934@diamond",
+        "identity": "recorder",
         "header": {},
         "requestId": "ad7bbcda-2579-4acb-9b3c-ef6f288aa685"
       }
@@ -516,7 +516,7 @@
       "taskId": "1050088",
       "workflowTaskScheduledEventAttributes": {
         "taskQueue": {
-          "name": "1428934@diamond-40f9e546468f43a0a71d627e687d8a37",
+          "name": "recorder-40f9e546468f43a0a71d627e687d8a37",
           "kind": "TASK_QUEUE_KIND_STICKY",
           "normalName": "cogmo-test-e2c301ff-4b4b-4434-ace3-2cad9bcb0147"
         },
@@ -531,7 +531,7 @@
       "taskId": "1050092",
       "workflowTaskStartedEventAttributes": {
         "scheduledEventId": "32",
-        "identity": "1428934@diamond",
+        "identity": "recorder",
         "requestId": "a8e419d1-b967-4239-8359-527c7bb7987b",
         "historySizeBytes": "5327",
         "workerVersion": {
@@ -547,7 +547,7 @@
       "workflowTaskCompletedEventAttributes": {
         "scheduledEventId": "32",
         "startedEventId": "33",
-        "identity": "1428934@diamond",
+        "identity": "recorder",
         "workerVersion": {
           "buildId": "@temporalio/worker@1.27.0+48e36cf67af9b3c45703c77767da180266e0d6f6ebe3bf61a9f23f98b8740f5c"
         },
@@ -564,7 +564,7 @@
         "timerId": "5",
         "startedEventId": "30",
         "workflowTaskCompletedEventId": "34",
-        "identity": "1428934@diamond"
+        "identity": "recorder"
       }
     },
     {
@@ -595,7 +595,7 @@
             }
           ]
         },
-        "identity": "1428934@diamond",
+        "identity": "recorder",
         "header": {},
         "requestId": "bda3607d-a5a8-464d-a706-4cf18173f736"
       }
@@ -607,7 +607,7 @@
       "taskId": "1050110",
       "workflowTaskScheduledEventAttributes": {
         "taskQueue": {
-          "name": "1428934@diamond-40f9e546468f43a0a71d627e687d8a37",
+          "name": "recorder-40f9e546468f43a0a71d627e687d8a37",
           "kind": "TASK_QUEUE_KIND_STICKY",
           "normalName": "cogmo-test-e2c301ff-4b4b-4434-ace3-2cad9bcb0147"
         },
@@ -622,7 +622,7 @@
       "taskId": "1050115",
       "workflowTaskStartedEventAttributes": {
         "scheduledEventId": "38",
-        "identity": "1428934@diamond",
+        "identity": "recorder",
         "requestId": "2ee464e0-f1e6-4888-b07f-205a2ad84c0c",
         "historySizeBytes": "6231",
         "workerVersion": {
@@ -638,7 +638,7 @@
       "workflowTaskCompletedEventAttributes": {
         "scheduledEventId": "38",
         "startedEventId": "39",
-        "identity": "1428934@diamond",
+        "identity": "recorder",
         "workerVersion": {
           "buildId": "@temporalio/worker@1.27.0+48e36cf67af9b3c45703c77767da180266e0d6f6ebe3bf61a9f23f98b8740f5c"
         },
@@ -655,7 +655,7 @@
         "timerId": "6",
         "startedEventId": "36",
         "workflowTaskCompletedEventId": "40",
-        "identity": "1428934@diamond"
+        "identity": "recorder"
       }
     },
     {
@@ -686,7 +686,7 @@
             }
           ]
         },
-        "identity": "1428934@diamond",
+        "identity": "recorder",
         "header": {},
         "requestId": "c2fddde0-9d83-4540-a036-3bca3b0562a0"
       }
@@ -698,7 +698,7 @@
       "taskId": "1050218",
       "workflowTaskScheduledEventAttributes": {
         "taskQueue": {
-          "name": "1428934@diamond-40f9e546468f43a0a71d627e687d8a37",
+          "name": "recorder-40f9e546468f43a0a71d627e687d8a37",
           "kind": "TASK_QUEUE_KIND_STICKY",
           "normalName": "cogmo-test-e2c301ff-4b4b-4434-ace3-2cad9bcb0147"
         },
@@ -713,7 +713,7 @@
       "taskId": "1050222",
       "workflowTaskStartedEventAttributes": {
         "scheduledEventId": "44",
-        "identity": "1428934@diamond",
+        "identity": "recorder",
         "requestId": "3d653f12-7a62-4665-80b5-f3677a2ed2a5",
         "historySizeBytes": "7133",
         "workerVersion": {
@@ -729,7 +729,7 @@
       "workflowTaskCompletedEventAttributes": {
         "scheduledEventId": "44",
         "startedEventId": "45",
-        "identity": "1428934@diamond",
+        "identity": "recorder",
         "workerVersion": {
           "buildId": "@temporalio/worker@1.27.0+48e36cf67af9b3c45703c77767da180266e0d6f6ebe3bf61a9f23f98b8740f5c"
         },
@@ -746,7 +746,7 @@
         "timerId": "7",
         "startedEventId": "42",
         "workflowTaskCompletedEventId": "46",
-        "identity": "1428934@diamond"
+        "identity": "recorder"
       }
     },
     {
@@ -777,7 +777,7 @@
             }
           ]
         },
-        "identity": "1428934@diamond",
+        "identity": "recorder",
         "header": {},
         "requestId": "f976f1a9-fc02-4895-9494-d4edf88fd506"
       }
@@ -789,7 +789,7 @@
       "taskId": "1050232",
       "workflowTaskScheduledEventAttributes": {
         "taskQueue": {
-          "name": "1428934@diamond-40f9e546468f43a0a71d627e687d8a37",
+          "name": "recorder-40f9e546468f43a0a71d627e687d8a37",
           "kind": "TASK_QUEUE_KIND_STICKY",
           "normalName": "cogmo-test-e2c301ff-4b4b-4434-ace3-2cad9bcb0147"
         },
@@ -804,7 +804,7 @@
       "taskId": "1050236",
       "workflowTaskStartedEventAttributes": {
         "scheduledEventId": "50",
-        "identity": "1428934@diamond",
+        "identity": "recorder",
         "requestId": "6b724571-c29a-4fbe-b2a3-707cdba2c828",
         "historySizeBytes": "8031",
         "workerVersion": {
@@ -820,7 +820,7 @@
       "workflowTaskCompletedEventAttributes": {
         "scheduledEventId": "50",
         "startedEventId": "51",
-        "identity": "1428934@diamond",
+        "identity": "recorder",
         "workerVersion": {
           "buildId": "@temporalio/worker@1.27.0+48e36cf67af9b3c45703c77767da180266e0d6f6ebe3bf61a9f23f98b8740f5c"
         },
@@ -837,7 +837,7 @@
         "timerId": "8",
         "startedEventId": "48",
         "workflowTaskCompletedEventId": "52",
-        "identity": "1428934@diamond"
+        "identity": "recorder"
       }
     },
     {
@@ -868,7 +868,7 @@
       "taskId": "1050246",
       "workflowTaskScheduledEventAttributes": {
         "taskQueue": {
-          "name": "1428934@diamond-40f9e546468f43a0a71d627e687d8a37",
+          "name": "recorder-40f9e546468f43a0a71d627e687d8a37",
           "kind": "TASK_QUEUE_KIND_STICKY",
           "normalName": "cogmo-test-e2c301ff-4b4b-4434-ace3-2cad9bcb0147"
         },
@@ -883,7 +883,7 @@
       "taskId": "1050250",
       "workflowTaskStartedEventAttributes": {
         "scheduledEventId": "56",
-        "identity": "1428934@diamond",
+        "identity": "recorder",
         "requestId": "16d633c5-23ba-406d-9711-674789af6532",
         "historySizeBytes": "8614",
         "workerVersion": {
@@ -899,7 +899,7 @@
       "workflowTaskCompletedEventAttributes": {
         "scheduledEventId": "56",
         "startedEventId": "57",
-        "identity": "1428934@diamond",
+        "identity": "recorder",
         "workerVersion": {
           "buildId": "@temporalio/worker@1.27.0+48e36cf67af9b3c45703c77767da180266e0d6f6ebe3bf61a9f23f98b8740f5c"
         },
@@ -952,7 +952,7 @@
       "taskId": "1050265",
       "activityTaskStartedEventAttributes": {
         "scheduledEventId": "59",
-        "identity": "1428934@diamond",
+        "identity": "recorder",
         "requestId": "fa2bb280-ae37-4f64-b605-ee8f7e4cb75d",
         "attempt": 1,
         "workerVersion": {
@@ -978,7 +978,7 @@
         },
         "scheduledEventId": "59",
         "startedEventId": "60",
-        "identity": "1428934@diamond"
+        "identity": "recorder"
       }
     },
     {
@@ -988,7 +988,7 @@
       "taskId": "1050267",
       "workflowTaskScheduledEventAttributes": {
         "taskQueue": {
-          "name": "1428934@diamond-40f9e546468f43a0a71d627e687d8a37",
+          "name": "recorder-40f9e546468f43a0a71d627e687d8a37",
           "kind": "TASK_QUEUE_KIND_STICKY",
           "normalName": "cogmo-test-e2c301ff-4b4b-4434-ace3-2cad9bcb0147"
         },
@@ -1003,7 +1003,7 @@
       "taskId": "1050274",
       "workflowTaskStartedEventAttributes": {
         "scheduledEventId": "62",
-        "identity": "1428934@diamond",
+        "identity": "recorder",
         "requestId": "129764c1-3d32-42f5-bf43-96d0f54d46d9",
         "historySizeBytes": "9722",
         "workerVersion": {
@@ -1019,7 +1019,7 @@
       "workflowTaskCompletedEventAttributes": {
         "scheduledEventId": "62",
         "startedEventId": "63",
-        "identity": "1428934@diamond",
+        "identity": "recorder",
         "workerVersion": {
           "buildId": "@temporalio/worker@1.27.0+48e36cf67af9b3c45703c77767da180266e0d6f6ebe3bf61a9f23f98b8740f5c"
         },
