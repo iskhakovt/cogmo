@@ -35,7 +35,7 @@ import { RequestError } from "@octokit/request-error";
 import { Octokit } from "@octokit/rest";
 import { err, ok, type Result } from "neverthrow";
 import { match } from "ts-pattern";
-import { parseRemoteUrl } from "../agent/coding/open-pr.js";
+import { parseRemoteUrl, remoteUrlHasCredentials } from "../agent/coding/open-pr.js";
 import type { CodingRepoRow, CodingStore } from "../agent/coding/store/index.js";
 import type { BootstrapLock } from "../db/bootstrap-lock.js";
 import type { Transactor } from "../db/index.js";
@@ -186,6 +186,14 @@ export async function configureSkillsRemote(
       kind: "url_invalid",
       remoteUrl,
       reason: "URL must be a parseable git remote (https://host/owner/repo or git@host:owner/repo)",
+    });
+  }
+  if (remoteUrlHasCredentials(remoteUrl)) {
+    return err({
+      kind: "url_invalid",
+      remoteUrl,
+      reason:
+        "URL must not carry credentials; HTTPS remotes authenticate with the GitHub identity's PAT through askpass",
     });
   }
 
@@ -379,10 +387,10 @@ async function attachOrigin(
     const currentOrigin = await readOriginUrl(repoPath);
     if (currentOrigin === remoteUrl) return ok("unchanged");
     if (currentOrigin === null) {
-      await execFileP("git", ["-C", repoPath, "remote", "add", "origin", remoteUrl]);
+      await execFileP("git", ["-C", repoPath, "remote", "add", "--", "origin", remoteUrl]);
       return ok("attached");
     }
-    await execFileP("git", ["-C", repoPath, "remote", "set-url", "origin", remoteUrl]);
+    await execFileP("git", ["-C", repoPath, "remote", "set-url", "--", "origin", remoteUrl]);
     return ok("updated");
   } catch (e) {
     return err((e as Error).message);
@@ -462,7 +470,7 @@ async function adoptRemoteMain(
 ): Promise<Result<TransferOutcome, TransferError>> {
   // Its own ref, so a concurrent adopt neither resolves nor deletes it.
   const adoptRef = `${ADOPT_REF_PREFIX}${randomUUID()}`;
-  const args = ["-C", deps.skillsRepoPath, "fetch", p.url, `+refs/heads/main:${adoptRef}`];
+  const args = ["-C", deps.skillsRepoPath, "fetch", "--", p.url, `+refs/heads/main:${adoptRef}`];
   try {
     try {
       if (p.pat) {
@@ -587,7 +595,7 @@ async function runPush(p: {
   url: string;
   pat: string | null;
 }): Promise<Result<void, PushError>> {
-  const args = ["-C", p.cwd, "push", p.url, "refs/heads/main:refs/heads/main"];
+  const args = ["-C", p.cwd, "push", "--", p.url, "refs/heads/main:refs/heads/main"];
   try {
     if (p.pat) {
       await withGitAskpass(p.pat, (env) => runGit(args, env));
@@ -638,7 +646,7 @@ async function runLsRemote(
   url: string,
   pat: string | null,
 ): Promise<Result<LsRemoteOk, ConfigureSkillsRemoteError>> {
-  const args = ["-C", cwd, "ls-remote", "--heads", url];
+  const args = ["-C", cwd, "ls-remote", "--heads", "--", url];
   try {
     const result = pat ? await withGitAskpass(pat, (env) => runGit(args, env)) : await runGit(args);
     const refs = result.stdout

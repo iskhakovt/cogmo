@@ -1,7 +1,13 @@
 import { RequestError } from "@octokit/request-error";
 import type { Octokit } from "@octokit/rest";
 import { describe, expect, it, vi } from "vitest";
-import { buildBody, parseRemoteUrl, runOpenPr, truncateTitle } from "./open-pr.js";
+import {
+  buildBody,
+  parseRemoteUrl,
+  remoteUrlHasCredentials,
+  runOpenPr,
+  truncateTitle,
+} from "./open-pr.js";
 
 function fakeOctokit(create: ReturnType<typeof vi.fn>): Octokit {
   return { pulls: { create } } as unknown as Octokit;
@@ -48,6 +54,25 @@ describe("parseRemoteUrl", () => {
     "https://github.com/",
   ])("returns null for unparseable %s", (url) => {
     expect(parseRemoteUrl(url)).toBeNull();
+  });
+});
+
+describe("remoteUrlHasCredentials", () => {
+  it.each([
+    ["https://user:token@github.com/o/r.git", true],
+    ["https://ghp_token@github.com/o/r.git", true],
+    ["https://ghp_token@github.com:443/o/r.git", true],
+    ["http://user@git.example/o/r.git", true],
+    ["ssh://git:pw@github.com/o/r.git", true],
+    ["git:pw@github.com:o/r.git", true],
+    ["git@github.com:o/r.git", false],
+    ["ssh://git@github.com/o/r.git", false],
+    ["ssh://git@github.com:22/o/r.git", false],
+    ["https://github.com/o/r.git", false],
+    ["file:///srv/git/o/r.git", false],
+    ["not-a-url", false],
+  ])("%s → %s", (url, expected) => {
+    expect(remoteUrlHasCredentials(url)).toBe(expected);
   });
 });
 

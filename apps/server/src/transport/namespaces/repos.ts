@@ -2,6 +2,7 @@ import { existsSync, mkdirSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { err, ok, type Result } from "neverthrow";
 import { match } from "ts-pattern";
+import { remoteUrlHasCredentials } from "../../agent/coding/open-pr.js";
 import type { CodingRepoRow, CodingStore } from "../../agent/coding/store/index.js";
 import type { Transactor } from "../../db/index.js";
 import { runGit, withGitAskpass } from "../../secrets/git-askpass.js";
@@ -95,7 +96,8 @@ export function createRepos(deps: {
       // worktreesDir, so it must be a safe identifier. `localPath` must
       // be absolute (relative would resolve against Cogmo's CWD, which
       // changes between dev and prod). `remoteUrl` is where verified work
-      // is pushed, so it must not be empty.
+      // is pushed, so it must not be empty, and it is stored in clear, so it
+      // must not carry credentials.
       const validation = validateRepoInput(input);
       if (validation) return err(validation);
       return registerRepo(codingStore, input);
@@ -147,7 +149,7 @@ export function createRepos(deps: {
 
       try {
         await withGitAskpass(identity.value.pat, async (env) => {
-          await runGit(["clone", "--quiet", input.remoteUrl, localPath], env);
+          await runGit(["clone", "--quiet", "--", input.remoteUrl, localPath], env);
         });
       } catch (e) {
         return err({
@@ -266,6 +268,14 @@ function validateRepoInput(input: {
       code: "repo_invalid_input",
       field: "remoteUrl",
       reason: "must not be empty",
+    };
+  }
+  if (remoteUrlHasCredentials(input.remoteUrl)) {
+    return {
+      code: "repo_invalid_input",
+      field: "remoteUrl",
+      reason:
+        "must not carry credentials; register the URL without them, and git authenticates with the repo's GitHub identity through askpass",
     };
   }
   return null;

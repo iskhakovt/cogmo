@@ -258,6 +258,63 @@ describe("configureSkillsRemote", () => {
     expect(await readOrigin(skillsPath)).toBeNull();
   });
 
+  it.each([
+    "https://user:ghp_secret@github.invalid/o/skills.git",
+    "https://ghp_secret@github.invalid/o/skills.git",
+  ])("own refuses credentials in %s before touching the bare repo", async (remoteUrl) => {
+    const skillsPath = join(workDir, "skills.git");
+    await bootstrapSkillsRepo({ path: skillsPath });
+
+    const result = await configureSkillsRemote(
+      {
+        runInTx: fakeRunInTx,
+        skillStore: mock<SkillStore>(),
+        codingStore: setupStoreWithNoRow(),
+        skillsRepoPath: skillsPath,
+        bootstrapLock: passLock,
+        toolchain,
+      },
+      { kind: "own", direction: "adopt", remoteUrl, identity: FAKE_IDENTITY },
+    );
+
+    const error = result._unsafeUnwrapErr();
+    expect(error.kind).toBe("url_invalid");
+    if (error.kind === "url_invalid") expect(error.reason).toMatch(/credentials/);
+    expect(await readOrigin(skillsPath)).toBeNull();
+  });
+
+  it("own + adopt passes a remote URL that starts with a dash to git as a repository", async () => {
+    const skillsPath = join(workDir, "skills.git");
+    await bootstrapSkillsRepo({ path: skillsPath });
+    const remoteUrl = await makePopulatedRemote();
+    const dashUrl = "-dash@host.invalid:owner/skills.git";
+    // insteadOf points the dash-leading URL at the fixture once git reads it as a repository.
+    vi.stubEnv("GIT_CONFIG_COUNT", "1");
+    vi.stubEnv("GIT_CONFIG_KEY_0", `url.${remoteUrl}.insteadOf`);
+    vi.stubEnv("GIT_CONFIG_VALUE_0", dashUrl);
+    try {
+      const result = await configureSkillsRemote(
+        {
+          runInTx: fakeRunInTx,
+          skillStore: mock<SkillStore>(),
+          codingStore: setupStoreWithNoRow(),
+          skillsRepoPath: skillsPath,
+          bootstrapLock: passLock,
+          toolchain,
+        },
+        { kind: "own", direction: "adopt", remoteUrl: dashUrl },
+      );
+
+      expect(result._unsafeUnwrap()).toMatchObject({
+        kind: "configured",
+        originAction: "attached",
+      });
+      expect(await readMainSha(skillsPath)).not.toBeNull();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("own + adopt refuses an empty remote", async () => {
     const skillsPath = join(workDir, "skills.git");
     await bootstrapSkillsRepo({ path: skillsPath });

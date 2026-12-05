@@ -290,6 +290,39 @@ describe("Transport.repos.cloneAndAdd", () => {
     if (result.isErr()) expect(result.error.code).toBe("repo_clone_failed");
   });
 
+  it("refuses a remote URL carrying credentials before cloning", async () => {
+    tempRoot = mkdtempSync(join(tmpdir(), "cogmo-cloneAndAdd-r-"));
+    const repos = makeRepos({ reposDir: tempRoot });
+    vi.mocked(runGit).mockClear();
+
+    const result = await repos.cloneAndAdd({
+      name: "creds",
+      remoteUrl: "https://user:ghp_secret@github.invalid/o/r.git",
+    });
+
+    const error = result._unsafeUnwrapErr();
+    expect(error.code).toBe("repo_invalid_input");
+    if (error.code === "repo_invalid_input") expect(error.field).toBe("remoteUrl");
+    expect(runGit).not.toHaveBeenCalled();
+    expect(codingStore.insertRepo).not.toHaveBeenCalled();
+  });
+
+  it("clones a remote URL that starts with a dash as a repository, not an option", async () => {
+    tempRoot = mkdtempSync(join(tmpdir(), "cogmo-cloneAndAdd-r-"));
+    const remoteUrl = "-dash@host.invalid:o/r.git";
+    // insteadOf points the dash-leading URL at the fixture once git reads it as a repository.
+    vi.stubEnv("GIT_CONFIG_COUNT", "1");
+    vi.stubEnv("GIT_CONFIG_KEY_0", `url.${bareRepoUrl}.insteadOf`);
+    vi.stubEnv("GIT_CONFIG_VALUE_0", remoteUrl);
+    try {
+      const repos = makeRepos({ reposDir: tempRoot });
+      const result = await repos.cloneAndAdd({ name: "dash", remoteUrl });
+      expect(result._unsafeUnwrap().remoteUrl).toBe(remoteUrl);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("reports a clone that rejects with a non-Error value by its string form", async () => {
     tempRoot = mkdtempSync(join(tmpdir(), "cogmo-cloneAndAdd-r-"));
     vi.mocked(runGit).mockRejectedValueOnce("fatal: remote hung up");

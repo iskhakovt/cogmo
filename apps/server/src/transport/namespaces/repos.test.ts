@@ -1,7 +1,7 @@
 import { err, ok } from "neverthrow";
 import { describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
-import type { CodingStore } from "../../agent/coding/store/index.js";
+import type { CodingStore, InsertRepoParams } from "../../agent/coding/store/index.js";
 import type { Transactor } from "../../db/index.js";
 import { createRepos } from "./repos.js";
 
@@ -199,6 +199,56 @@ describe("repos", () => {
       const e = res._unsafeUnwrapErr();
       expect(e.code).toBe("repo_invalid_input");
       if (e.code === "repo_invalid_input") expect(e.field).toBe("remoteUrl");
+    });
+
+    function insertingTransport() {
+      const codingStore = mock<CodingStore>();
+      codingStore.insertRepo.mockImplementation(async (_tx, params: InsertRepoParams) =>
+        ok({
+          id: "r1",
+          ...params,
+          allowedBackends: [...params.allowedBackends],
+          identityName: "default",
+          verifyTimeoutSeconds: 600,
+          createdAt: new Date(),
+        }),
+      );
+      const repos = createRepos({
+        runInTx: fakeRunInTx,
+        codingStore,
+        secretsStore: undefined,
+        reposDir: undefined,
+      });
+      return { insertRepo: codingStore.insertRepo, repos };
+    }
+
+    it.each([
+      "https://user:ghp_secret@github.com/o/r.git",
+      "https://ghp_secret@github.com/o/r.git",
+      "http://user:secret@git.example/o/r.git",
+      "ssh://git:secret@github.com/o/r.git",
+      "git:secret@github.com:o/r.git",
+    ])("refuses credentials in %s without storing it", async (remoteUrl) => {
+      const { insertRepo, repos } = insertingTransport();
+      const res = await repos.add({ name: "cogmo", localPath: "/p", remoteUrl });
+      const e = res._unsafeUnwrapErr();
+      expect(e.code).toBe("repo_invalid_input");
+      if (e.code === "repo_invalid_input") {
+        expect(e.field).toBe("remoteUrl");
+        expect(e.reason).toMatch(/credentials/);
+        expect(e.reason).not.toContain("secret");
+      }
+      expect(insertRepo).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      "git@github.com:o/r.git",
+      "ssh://git@github.com/o/r.git",
+      "https://github.com/o/r.git",
+    ])("accepts %s, whose user name carries no secret", async (remoteUrl) => {
+      const { repos } = insertingTransport();
+      const res = await repos.add({ name: "cogmo", localPath: "/p", remoteUrl });
+      expect(res._unsafeUnwrap().remoteUrl).toBe(remoteUrl);
     });
   });
 

@@ -99,6 +99,25 @@ export function parseRemoteUrl(remoteUrl: string): { owner: string; repo: string
   return null;
 }
 
+/**
+ * Whether a git remote URL carries a credential: a password in any form
+ * (`https://user:token@…`, `ssh://user:pw@…`, scp-style `user:pw@host:…`), or
+ * any userinfo on http(s), where a lone user name is a token
+ * (`https://ghp_…@github.com/…`). An SSH user name (`git@host:…`,
+ * `ssh://git@host/…`) is not a secret.
+ */
+export function remoteUrlHasCredentials(remoteUrl: string): boolean {
+  const scpUser = /^(?<user>[^@/\s]+)@[^:/\s]+:/.exec(remoteUrl)?.groups?.user;
+  if (scpUser !== undefined) return scpUser.includes(":");
+  try {
+    const u = new URL(remoteUrl);
+    if (u.password !== "") return true;
+    return (u.protocol === "https:" || u.protocol === "http:") && u.username !== "";
+  } catch {
+    return false;
+  }
+}
+
 export function truncateTitle(goal: string): string {
   // Single-line + byte-cap. `task.goal` is freeform; collapse newlines to
   // spaces so the PR title doesn't render multiline on GitHub.
