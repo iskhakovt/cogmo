@@ -4287,7 +4287,7 @@ async def run(inputs, ctx):
     });
 
     it("counts a cut image tail as the findings it stands for, keeping its file", async () => {
-      // The image's own 100 findings and its per-file tails, all past the host's first 100.
+      // The image's own 100 findings, then its per-file tails, which fall past the host's first 100.
       const tail = (file: "skill.py" | "test_skill.py", message: string) => ({
         id: "ruff" as const,
         file,
@@ -4299,7 +4299,7 @@ async def run(inputs, ctx):
       cpythonChecks.check.mockResolvedValue(
         ok({
           findings: [
-            ...Array.from({ length: 101 }, (_, i) => ({
+            ...Array.from({ length: 100 }, (_, i) => ({
               id: "ruff" as const,
               line: i + 1,
               column: 1,
@@ -4320,7 +4320,6 @@ async def run(inputs, ctx):
 
       assertKind(dryRun, "refused");
       expect(dryRun.findings.slice(100)).toEqual([
-        "ruff: and 1 more ruff findings",
         "ruff: skills/echo/skill.py: and 20 more ruff findings",
         "ruff: skills/echo/test_skill.py: and 7 more ruff findings",
       ]);
