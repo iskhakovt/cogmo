@@ -45,7 +45,7 @@ export interface RefreshModelCatalogDeps {
   bundled: LitellmCatalog;
 }
 
-/** JSON-serializable: it is an Inngest step result. */
+/** JSON-serializable: it is an activity result. */
 export interface ModelCatalogRefreshed {
   models: number;
   fetchedAt: string;

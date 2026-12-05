@@ -807,6 +807,18 @@ export const modelCatalogRefreshRequested = eventType("model-catalog/refresh.req
 });
 
 /**
+ * One operator request, `requestId` naming it. No row records a request: the
+ * command invocation is the unit, so it mints the id once, and a second
+ * invocation is a second request.
+ */
+export function buildModelCatalogRefreshRequested(requestId: string) {
+  return {
+    ...modelCatalogRefreshRequested.create({}),
+    id: `model-catalog-refresh-requested-${requestId}`,
+  };
+}
+
+/**
  * One fire of a user/agent-defined scheduled task. Emitted by the
  * `scheduled-task-ticker` (1-min cron) for each row whose `next_run_at`
  * has passed and is still enabled. The fire handler builds a synthetic
