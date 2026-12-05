@@ -17,7 +17,7 @@ export interface CheckConversationIdleDeps {
  * The idle timer's fire-time check (design/orchestration-temporal.md → Event
  * fan-out). The window fired a timeout after the reply `messageId`; the
  * conversation is idle for that fire when the reply is still its newest chat
- * reply and no chat inbound waits past the reply's cursor. A newer reply arms
+ * reply and no unbatched chat inbound orders after it (UUIDv7). A newer reply arms
  * its own window, so no clock is read. Pipeline stage rows count as neither:
  * the newest chat reply skips them, and so does the inbound read. The ordered
  * cancel that closes the window is an optimization; this read decides.
@@ -31,11 +31,10 @@ export async function checkConversationIdle(
   return deps.runInTx(async (tx) => {
     const newest = await deps.agentStore.getLastAssistantMessage(tx, conversationId);
     if (newest?.id !== messageId) return notIdle("superseded");
-    const waiting = await deps.transportStore.getUnbatchedInbound(
-      tx,
-      conversationId,
-      newest.lastInboundMessageId,
-    );
+    // Ordered after the reply, as the window orders its cancels: an inbound
+    // from before it (one `await_input` holds for the next arrival) cancelled
+    // nothing, and the reply's cursor is older still.
+    const waiting = await deps.transportStore.getUnbatchedInbound(tx, conversationId, messageId);
     return waiting.length > 0 ? notIdle("unanswered_inbound") : { kind: "idle" };
   });
 }
