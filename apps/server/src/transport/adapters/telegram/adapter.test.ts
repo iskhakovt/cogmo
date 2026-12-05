@@ -649,7 +649,10 @@ describe("TelegramAdapter", () => {
         const stopping = adapter.stop().then(() => {
           stopped = true;
         });
-        await vi.advanceTimersByTimeAsync(3_000);
+        await vi.advanceTimersByTimeAsync(2_999);
+        expect(stopped).toBe(false);
+        expect(calls[4]).toEqual({ method: "deleteWebhook", payload: {} });
+        await vi.advanceTimersByTimeAsync(1);
 
         expect(stopped).toBe(true);
         expect(calls.slice(4).filter((c) => c.method === "getUpdates")).toEqual([
