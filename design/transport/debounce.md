@@ -394,4 +394,6 @@ The legacy state machine exists only to cover three modes that native Inngest de
 
 If none of these turn out to be load-bearing — i.e. tests adopt a small minimum like 1s and no production deployment ever wants sub-second or maxwait-only — collapse to **native-only**: delete `debounce-idle`, `debounce-maxwait`, the `debounce/idle` / `debounce/maxwait` / `debounce/cancel` events, and the legacy branch in `createDebounceFunctions`. The router becomes a 15-line function with native debounce config and a single `step.sendEvent`.
 
-Trigger to revisit: when changing the debounce config schema, when the legacy code path next breaks, or after ~6 months of no production use of the edge modes. The `debounce/cancel` event is already dead code and can be deleted independently of this migration when nothing else changes in this area.
+The move to Temporal on the `next-major` train carries this out: its slice 3 deletes the state machine and its events, and one debounce window takes any period ([orchestration-temporal.md](../orchestration-temporal.md) → Migration plan).
+
+Trigger to revisit, until then: when changing the debounce config schema, when the legacy code path next breaks, or after ~6 months of no production use of the edge modes. The `debounce/cancel` event is already dead code and can be deleted independently of this migration when nothing else changes in this area.
