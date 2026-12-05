@@ -9,6 +9,7 @@
 
 import { lookup } from "node:dns/promises";
 import { metrics } from "@opentelemetry/api";
+import { codingLeafFunctions } from "../agent/coding/leaf-functions.js";
 import { createWebTools } from "../agent/web-tools.js";
 import { env } from "../env.js";
 import type { EventPublisher } from "../inngest/durable.js";
@@ -31,7 +32,7 @@ import { createSessionFunctions, sessionTiming, startTransport } from "./transpo
  * activities go in `temporalActivities` below.
  */
 export function temporalFunctions(): RegisteredFunction[] {
-  return [];
+  return [...codingLeafFunctions()];
 }
 
 export async function bootstrapRuntime(
@@ -123,7 +124,7 @@ export async function bootstrapRuntime(
     ...modelCatalogFunctions,
   ];
   // The activities of `temporalFunctions()`, by name.
-  const temporalActivities: RuntimeDeps["temporalActivities"] = {};
+  const temporalActivities: RuntimeDeps["temporalActivities"] = { ...coding.codingActivities };
 
   return {
     functions,

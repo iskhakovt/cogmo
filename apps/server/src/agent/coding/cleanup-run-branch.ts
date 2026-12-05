@@ -13,10 +13,7 @@
 
 import { RequestError } from "@octokit/request-error";
 import { Octokit } from "@octokit/rest";
-import type { Inngest } from "inngest";
-import { match, P } from "ts-pattern";
 import type { Transactor } from "../../db/index.js";
-import { codingTaskFailed, codingTaskPrOpened } from "../../inngest/events.js";
 import { logger } from "../../logger.js";
 import { describeResolveIdentityError, resolveGitHubIdentity } from "../../secrets/github.js";
 import type { SecretsStore } from "../../secrets/store/index.js";
@@ -53,8 +50,8 @@ export type RunBranchCleanup =
 /**
  * Delete `cogmo/run/<task-id>` from the repo's remote. Idempotent: 404 and
  * 422 ("Reference does not exist") read as `not_found`. 409 (protected
- * branch) and other statuses propagate so Inngest retries handle transient
- * failures.
+ * branch) and other statuses propagate so the activity's retries handle
+ * transient failures.
  */
 export async function deleteRunBranch(
   deps: CleanupRunBranchDeps,
@@ -90,39 +87,4 @@ export async function deleteRunBranch(
     }
     throw err;
   }
-}
-
-/**
- * Inngest function on both terminal events, deciding on the triggering
- * event's payload, durable for the run. Default retries (3) so a transient
- * GitHub 5xx or secondary rate-limit gets retried with backoff before giving
- * up; the weekly cron sweeps anything that ultimately failed.
- */
-export function createRunBranchCleanupSubscriber(deps: CleanupRunBranchDeps, inngest: Inngest) {
-  return inngest.createFunction(
-    {
-      id: "coding-cleanup-run-branch",
-      // Inngest dedupes a (function, key) pair: duplicate emits of one event
-      // for the same task (the in-run and reconcile `failed` emits) collapse
-      // to one run, and the event name keeps a `failed` from swallowing a
-      // later `pr-opened` for the same task.
-      idempotency: 'event.name + "-" + event.data.taskId',
-      triggers: [codingTaskPrOpened, codingTaskFailed],
-    },
-    // Matched on the payload, not the name: the SDK's event union also
-    // carries `inngest/function.invoked`, whose data is either payload.
-    // The return is the run's output only, and nothing reads it: a run
-    // replaying an earlier build's `delete-run-branch` memo returns that
-    // memo's `{ deleted, reason }` shape, not a `RunBranchCleanup`.
-    async ({ event, step }): Promise<RunBranchCleanup> =>
-      await match(event.data)
-        .with({ reason: P.string }, ({ taskId }): RunBranchCleanup => {
-          log.info({ taskId }, "task failed — run-branch kept for the sweep");
-          return { kind: "kept" };
-        })
-        .with({ prUrl: P.string }, ({ taskId }) =>
-          step.run("delete-run-branch", () => deleteRunBranch(deps, { taskId })),
-        )
-        .exhaustive(),
-  );
 }
