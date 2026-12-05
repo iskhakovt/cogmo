@@ -331,6 +331,28 @@ describe("TelegramAdapter", () => {
       expect(logs.error).not.toHaveBeenCalled();
     });
 
+    it("waits at most 1.5 s for the confirmation of the handled updates", async () => {
+      loops((stopped) => runUpdate(7, async () => {}).then(() => stopped));
+      mockBotApi.getUpdates.mockImplementationOnce(() => new Promise(() => {}));
+      const { adapter } = await createAdapter();
+      let stopped = false;
+
+      const stopping = adapter.stop().then(() => {
+        stopped = true;
+      });
+      await vi.advanceTimersByTimeAsync(1_499);
+      expect(stopped).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+
+      expect(stopped).toBe(true);
+      expect(mockBotApi.getUpdates).toHaveBeenCalledOnce();
+      expect(logs.warn).toHaveBeenCalledWith(
+        { deadlineMs: 1_500 },
+        expect.stringContaining("timed out"),
+      );
+      await stopping;
+    });
+
     it("settles a second stop() with the first one's drain", async () => {
       const confirmed = Promise.withResolvers<void>();
       let botStops = 0;
@@ -398,10 +420,13 @@ describe("TelegramAdapter", () => {
         });
       }
 
-      /** The `call`-th request (1-based) stays open until aborted; later calls to its method `retries`. */
+      /**
+       * The `call`-th request (1-based) stays open until aborted; later calls
+       * to its method `retries`, where `hang` stays open even when aborted.
+       */
       interface Hold {
         call: number;
-        retries: "succeed" | "fail";
+        retries: "succeed" | "fail" | "hang";
       }
 
       /**
@@ -424,13 +449,12 @@ describe("TelegramAdapter", () => {
           calls.push(call);
           if (hold !== undefined && calls.length === hold.call)
             return openUntilAborted(init?.signal);
-          if (
-            hold?.retries === "fail" &&
+          const retry =
+            hold !== undefined &&
             calls.length > hold.call &&
-            calls[hold.call - 1]?.method === method
-          ) {
-            throw new TypeError("fetch failed");
-          }
+            calls[hold.call - 1]?.method === method;
+          if (retry && hold.retries === "fail") throw new TypeError("fetch failed");
+          if (retry && hold.retries === "hang") return new Promise(() => {});
           if (!isLongPoll(call)) {
             return Response.json({ ok: true, result: method === "getUpdates" ? [] : true });
           }
@@ -519,6 +543,14 @@ describe("TelegramAdapter", () => {
         },
       );
 
+      /** The offset Telegram last had confirmed: every update below it is gone. */
+      const acknowledged = (calls: ApiCall[]) =>
+        Math.max(
+          ...calls
+            .filter((c) => c.method === "getUpdates")
+            .map((c) => z.number().parse(c.payload.offset ?? 0)),
+        );
+
       // grammY sleeps out a 429's retry_after with no abort signal.
       it("bounds a stop() during grammY's 429 wait, confirms the handled updates, and polls no more", async () => {
         const { adapter, calls } = await grammyAdapter([
@@ -543,7 +575,6 @@ describe("TelegramAdapter", () => {
 
         expect(stopped).toBe(true);
         expect(calls.slice(before)).toEqual([
-          { method: "getUpdates", payload: { offset: 42, limit: 1 } },
           { method: "getUpdates", payload: { offset: 42, limit: 1, timeout: 0 } },
         ]);
         expect(logs.warn).toHaveBeenCalledWith(
@@ -552,12 +583,14 @@ describe("TelegramAdapter", () => {
         );
         await vi.advanceTimersByTimeAsync(HOUR_MS);
         await stopping;
-        expect(calls).toHaveLength(before + 2);
+        expect(calls).toHaveLength(before + 1);
+        // grammY's acknowledgement, refused before it leaves, warns of nothing.
+        expect(logs.warn).toHaveBeenCalledOnce();
         expect(() => adapter.startPolling()).toThrow("while stopped");
         expect(logs.error).not.toHaveBeenCalled();
       });
 
-      it("confirms only the updates handled by the bound when a handler outlasts it", async () => {
+      it("leaves the update in hand and the rest of its batch for redelivery when a handler outlasts the bound", async () => {
         const handling = Promise.withResolvers<void>();
         const release = Promise.withResolvers<void>();
         const handled: number[] = [];
@@ -576,26 +609,56 @@ describe("TelegramAdapter", () => {
         });
         adapter.startPolling();
         await handling.promise;
-        const before = api.calls.length;
-
         let stopped = false;
+
         const stopping = adapter.stop().then(() => {
           stopped = true;
         });
         await vi.advanceTimersByTimeAsync(3_000);
 
         expect(stopped).toBe(true);
-
-        // grammY's own confirmation covers the update in hand; the drain's, 41.
-        expect(api.calls.slice(before)).toEqual([
-          { method: "getUpdates", payload: { offset: 43, limit: 1 } },
-          { method: "getUpdates", payload: { offset: 42, limit: 1, timeout: 0 } },
-        ]);
+        expect(acknowledged(api.calls)).toBe(42);
+        const atStop = projected(adapter);
         release.resolve();
         await vi.advanceTimersByTimeAsync(HOUR_MS);
         await stopping;
-        expect(handled).toEqual([41, 42, 43]);
-        expect(api.calls).toHaveLength(before + 2);
+        expect(handled).toEqual([41, 42]);
+        expect(acknowledged(api.calls)).toBe(42);
+        expect(projected(adapter)).toMatchObject({
+          progressAt: atStop.progressAt,
+          handlingSince: null,
+        });
+        expect(api.calls.filter(isLongPoll)).toHaveLength(1);
+      });
+
+      // grammY's immediate retry of the aborted deleteWebhook can't be aborted.
+      it("bounds a stop() during a restart's deleteWebhook retry that never settles", async () => {
+        const { adapter, calls } = await grammyAdapter(
+          [{ ok: true, result: [{ update_id: 41 }] }, conflictPoll],
+          { call: 4, retries: "hang" },
+        );
+        await vi.advanceTimersByTimeAsync(3_750);
+        expect(calls.map((c) => c.method)).toEqual([
+          "deleteWebhook",
+          "getUpdates",
+          "getUpdates",
+          "deleteWebhook",
+        ]);
+        let stopped = false;
+
+        const stopping = adapter.stop().then(() => {
+          stopped = true;
+        });
+        await vi.advanceTimersByTimeAsync(3_000);
+
+        expect(stopped).toBe(true);
+        expect(calls.slice(4).filter((c) => c.method === "getUpdates")).toEqual([
+          { method: "getUpdates", payload: { offset: 42, limit: 1, timeout: 0 } },
+        ]);
+        await vi.advanceTimersByTimeAsync(HOUR_MS);
+        await stopping;
+        expect(calls.slice(4).filter(isLongPoll)).toEqual([]);
+        expect(logs.error).toHaveBeenCalledOnce();
       });
 
       // grammY hands on an update with no update_id, which must not reach the
@@ -1066,7 +1129,7 @@ describe("TelegramAdapter", () => {
         expectMasked(written("failed while stopping"));
       });
 
-      it("masks the token in both offset confirmations' warnings", async () => {
+      it("masks the token in both stop warnings", async () => {
         botLifecycle.stop = () => Promise.reject(echoing("getUpdates", 409));
         loops((stopped) => runUpdate(7, async () => {}).then(() => stopped));
         mockBotApi.getUpdates.mockRejectedValueOnce(failedRequest());
@@ -1074,7 +1137,7 @@ describe("TelegramAdapter", () => {
 
         await adapter.stop();
 
-        expectMasked(written("confirming the update offset on stop failed"));
+        expectMasked(written("stopping grammY's polling failed"));
         expectMasked(written("confirming the handled updates on stop failed"));
       });
     });

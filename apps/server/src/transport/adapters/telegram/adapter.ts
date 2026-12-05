@@ -4,7 +4,7 @@
  * handled updates.
  */
 
-import { type Bot, InputFile } from "grammy";
+import { type Bot, GrammyError, InputFile } from "grammy";
 import { match, P } from "ts-pattern";
 import type { JsonValue } from "type-fest";
 import { logger } from "../../../logger.js";
@@ -48,9 +48,19 @@ const TELEGRAM_CHUNK_TARGET_DEFAULT = 4000;
 /**
  * How long `stop()` waits for the run before confirming the updates handled
  * so far. Above a text or media handler's usual length, and under shutdown's
- * 5 s step, leaving the confirmations room to run.
+ * 5 s step, leaving the confirmation room to run.
  */
 const STOP_RUN_BOUND_MS = 3_000;
+
+/** The deadline on `stop()`'s confirmation, which with the bound fits shutdown's 5 s step. */
+const CONFIRM_DEADLINE_MS = 1_500;
+
+/** Answers grammY's own acknowledgement once stopped, so it never reaches Telegram. */
+const ACK_REFUSAL = {
+  ok: false,
+  error_code: 0,
+  description: "cogmo: stop() confirms the handled updates itself",
+} as const;
 
 export class TelegramAdapter implements Adapter, StreamingAdapter {
   #bot: Bot;
@@ -65,6 +75,13 @@ export class TelegramAdapter implements Adapter, StreamingAdapter {
   #progressAt = performance.now();
   /** `performance.now()` when handling the update in hand began. */
   #handlingSince: number | null = null;
+  /**
+   * Cleared once `stop()` fixes the offset it confirms. From then on the
+   * middleware runs no handler and records nothing, so Telegram redelivers
+   * what grammY's abandoned loop still hands on; until then, no `getUpdates`
+   * leaves once stopped.
+   */
+  #admitting = true;
 
   constructor(bot: Bot, attachments: AttachmentStore) {
     this.#bot = bot;
@@ -72,28 +89,26 @@ export class TelegramAdapter implements Adapter, StreamingAdapter {
     // Registered before `setup` adds any handler, so it wraps them all. A
     // handler that throws still counts: grammY treats its update as done.
     bot.use(async (ctx, next) => {
+      if (!this.#admitting) return;
       this.#handlingSince = performance.now();
       try {
         await next();
       } finally {
-        this.#handlingSince = null;
-        // grammY hands on an update with no `update_id`, which must neither
-        // credit progress nor reach the offset `stop()` confirms.
-        if (isUpdateId(ctx.update.update_id)) {
-          this.#progressAt = performance.now();
-          this.#lastHandledUpdateId = Math.max(
-            this.#lastHandledUpdateId ?? 0,
-            ctx.update.update_id,
-          );
-        }
+        if (this.#admitting) this.#settleUpdate(ctx.update.update_id);
       }
     });
     // Sees every `getUpdates` outcome, the ones grammY retries included. It
     // hands `prev`'s result or error on unchanged, and its bookkeeping can't
-    // throw: grammY reads a transformer's throw as a failed request.
+    // throw: grammY reads a transformer's throw as a failed request. Once
+    // stopped, a `getUpdates` goes out only after `stop()` fixes its offset:
+    // that refuses `bot.stop()`'s own acknowledgement, which it sends at once
+    // and which covers the update in hand before its handler finishes.
     bot.api.config.use((prev, method, payload, signal) => {
       if (method !== "getUpdates") return prev(method, payload, signal);
       const at = this.#polling;
+      if (at.kind === "stopped" && this.#admitting) {
+        return Promise.resolve(ACK_REFUSAL);
+      }
       return prev(method, payload, signal).then(
         (reply) => {
           this.#receive(at, replyOutcome(reply));
@@ -105,6 +120,17 @@ export class TelegramAdapter implements Adapter, StreamingAdapter {
         },
       );
     });
+  }
+
+  /** Record a finished update. */
+  #settleUpdate(updateId: unknown): void {
+    this.#handlingSince = null;
+    // grammY hands on an update with no `update_id`, which must neither
+    // credit progress nor reach the offset `stop()` confirms.
+    if (isUpdateId(updateId)) {
+      this.#progressAt = performance.now();
+      this.#lastHandledUpdateId = Math.max(this.#lastHandledUpdateId ?? 0, updateId);
+    }
   }
 
   /** The receive loop's projection (design/liveness.md → Telegram receive loop → States). */
@@ -337,39 +363,50 @@ export class TelegramAdapter implements Adapter, StreamingAdapter {
       .with({ kind: "backoff" }, ({ timer }) => clearTimeout(timer))
       .with({ kind: P.union("idle", "failed") }, () => undefined)
       .exhaustive();
-    // `bot.stop()` fixes its offset before the loop finishes the batch, and
-    // confirms nothing once polling is down, so the updates handled since
-    // would be redelivered on restart. Confirm past them, after grammY's call
-    // settles: concurrent `getUpdates` conflict.
-    if (this.#lastHandledUpdateId !== undefined) {
-      await this.#bot.api
-        .getUpdates({ offset: this.#lastHandledUpdateId + 1, limit: 1, timeout: 0 })
-        .catch((err: unknown) =>
-          logger.warn({ err }, "telegram: confirming the handled updates on stop failed"),
-        );
+    // Fix the offset: the updates handled by now, and no handler past it.
+    this.#admitting = false;
+    this.#handlingSince = null;
+    if (this.#lastHandledUpdateId !== undefined) await this.#confirm(this.#lastHandledUpdateId + 1);
+  }
+
+  /**
+   * Confirm every update below `offset`, waiting at most `CONFIRM_DEADLINE_MS`.
+   * A request still open then is left to land, confirming the same offset.
+   */
+  async #confirm(offset: number): Promise<void> {
+    const confirmation = this.#bot.api
+      .getUpdates({ offset, limit: 1, timeout: 0 })
+      .catch((err: unknown) =>
+        logger.warn({ err }, "telegram: confirming the handled updates on stop failed"),
+      );
+    if (!(await finishesWithin(confirmation, CONFIRM_DEADLINE_MS))) {
+      logger.warn(
+        { deadlineMs: CONFIRM_DEADLINE_MS },
+        "telegram: confirming the handled updates on stop timed out",
+      );
     }
   }
 
   async #stopRun(run: Promise<void>): Promise<void> {
-    // `bot.stop()` aborts the pending long poll, then confirms the offset
-    // past the update being handled, with one more `getUpdates`. Call it
-    // before awaiting the run, which only ends once that abort lands.
-    const confirmed = this.#bot
-      .stop()
-      .catch((err: unknown) =>
-        logger.warn({ err }, "telegram: confirming the update offset on stop failed"),
-      );
+    // `bot.stop()` ends grammY's loop and aborts the pending long poll, which
+    // the run only ends after. Its acknowledgement is refused (the transformer
+    // above), so that refusal is the rejection it is expected to end with.
+    const stopped = this.#bot.stop().catch((err: unknown) => {
+      if (!(err instanceof GrammyError && err.description === ACK_REFUSAL.description)) {
+        logger.warn({ err }, "telegram: stopping grammY's polling failed");
+      }
+    });
     // The run can sit in a wait `bot.stop()` can't abort: a `getUpdates`
     // retry's sleep, a setup retry, or a slow handler. Past the bound it is
     // left running. grammY's loop calls no `getUpdates` once `bot.stop()` has
-    // run, so it can't conflict with the confirmations or a later poller; it
-    // finishes its batch and ends, and the run then settles silently.
+    // run, so it can't conflict with the confirmation or a later poller, and
+    // the run then settles silently.
     if (!(await finishesWithin(run, STOP_RUN_BOUND_MS))) {
       logger.warn(
         { boundMs: STOP_RUN_BOUND_MS },
         "telegram: polling did not end within the stop bound; confirming the updates handled so far",
       );
     }
-    await confirmed;
+    await stopped;
   }
 }
