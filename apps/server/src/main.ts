@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 
+import { randomUUID } from "node:crypto";
 import { command, flag, subcommands } from "cmd-ts";
 import { choice, optionalOption } from "./cli/args.js";
 import type { MigrationCliDeps } from "./cli/memory-migrations.js";
@@ -117,9 +118,10 @@ async function loadModelDeps(): Promise<ModelCliDeps> {
         : async () => {
             const { withPublisher } = await import("./boot/temporal.js");
             const { temporalFunctions } = await import("./boot/runtime.js");
-            const { modelCatalogRefreshRequested } = await import("./inngest/events.js");
+            const { buildModelCatalogRefreshRequested } = await import("./inngest/events.js");
+            const event = buildModelCatalogRefreshRequested(randomUUID());
             await withPublisher(temporalFunctions(), (publisher) =>
-              publisher.send(modelCatalogRefreshRequested.create({})).then(() => undefined),
+              publisher.send(event).then(() => undefined),
             );
           },
   };

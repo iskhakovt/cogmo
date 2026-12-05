@@ -18,7 +18,7 @@ import type { SkillRunnerImpl } from "../skills/runner.js";
 import type { RegisteredFunction } from "../temporal/flow/define.js";
 import { createAgentFunctions, createAgentTools, createConversationTriggers } from "./agent.js";
 import { createCodingRuntime } from "./coding.js";
-import { createModelCatalogFunctions, loadLiveModelCatalog } from "./llm.js";
+import { loadLiveModelCatalog, modelCatalogActivities, modelCatalogFunctions } from "./llm.js";
 import { seedRuntimeDefaults } from "./locked-bootstrap.js";
 import { startMcpRegistry } from "./mcp.js";
 import { createSkillFunctions } from "./skills.js";
@@ -31,7 +31,7 @@ import { createSessionFunctions, sessionTiming, startTransport } from "./transpo
  * activities go in `temporalActivities` below.
  */
 export function temporalFunctions(): RegisteredFunction[] {
-  return [];
+  return [...modelCatalogFunctions()];
 }
 
 export async function bootstrapRuntime(
@@ -77,7 +77,6 @@ export async function bootstrapRuntime(
     compactConversation: triggers.compactionTrigger,
   });
   const session = createSessionFunctions(core, timing, publisher);
-  const modelCatalogFunctions = createModelCatalogFunctions(core);
   const agent = createAgentFunctions(
     core,
     {
@@ -120,10 +119,11 @@ export async function bootstrapRuntime(
     ...session.debounceFunctions,
     ...transport.channelFunctions,
     ...coding.codingFunctions,
-    ...modelCatalogFunctions,
   ];
   // The activities of `temporalFunctions()`, by name.
-  const temporalActivities: RuntimeDeps["temporalActivities"] = {};
+  const temporalActivities: RuntimeDeps["temporalActivities"] = {
+    ...modelCatalogActivities(core),
+  };
 
   return {
     functions,
