@@ -8,7 +8,7 @@ Each domain module owns its DB access in a `store/` subdirectory:
 
 | Store | Tables |
 |-|-|
-| `agent/store/` | users, profiles, profile_classes, custom_compartments, conversations, aliases, messages, conversation_summaries, turn_contexts, system_prompt_snapshots, steering_rules, core_memory_blocks, evolution_events, pending_memories, scheduled_tasks, sub_agents, voice_config, llm_providers, model_providers, image_providers, image_models |
+| `agent/store/` | users, profiles, profile_classes, custom_compartments, conversations, aliases, messages, conversation_summaries, turn_contexts, system_prompt_snapshots, steering_rules, core_memory_blocks, evolution_events, turn_observations, pending_memories, scheduled_tasks, sub_agents, voice_config, llm_providers, model_providers, image_providers, image_models |
 | `agent/coding/store/` | coding_repos, coding_tasks |
 | `agent/model-catalog/store/` | model_catalogs |
 | `agent/pipeline/store/` | pipeline_definitions, pipeline_runs |
