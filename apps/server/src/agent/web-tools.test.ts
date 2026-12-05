@@ -703,8 +703,10 @@ describe("fetch_url", () => {
 
     expect(cancelled).toBe(true);
     expect(pulled).toBeLessThan(16);
-    expect(result.startsWith("x".repeat(1000))).toBe(true);
-    expect(result).toContain("[Content truncated");
+    expect(result).toBe(
+      `${"x".repeat(50_000)}\n\n[Content truncated at 50000 characters]` +
+        "\n\n[Content truncated: the body ran past 5242880 bytes]",
+    );
   });
 
   it("extracts a page from the head of an HTML body past the byte cap, and says it was cut", async () => {

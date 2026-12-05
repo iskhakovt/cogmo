@@ -13,16 +13,20 @@ export async function readCapped(response: Response, cap: number): Promise<Cappe
   if (!reader) return { kind: "whole", text: "" };
   const chunks: Uint8Array[] = [];
   let total = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) return { kind: "whole", text: decode(chunks, total, false) };
-    if (total + value.byteLength > cap) {
-      chunks.push(value.subarray(0, cap - total));
-      await reader.cancel();
-      return { kind: "truncated", text: decode(chunks, cap, true) };
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) return { kind: "whole", text: decode(chunks, total, false) };
+      if (total + value.byteLength > cap) {
+        chunks.push(value.subarray(0, cap - total));
+        await reader.cancel();
+        return { kind: "truncated", text: decode(chunks, cap, true) };
+      }
+      chunks.push(value);
+      total += value.byteLength;
     }
-    chunks.push(value);
-    total += value.byteLength;
+  } finally {
+    reader.releaseLock();
   }
 }
 

@@ -65,4 +65,27 @@ describe("readCapped", () => {
 
     await expect(readCapped(new Response(body), 5)).rejects.toThrow("terminated");
   });
+
+  it("releases the body's lock on every exit", async () => {
+    const whole = streamed([bytes("abc")]).response;
+    await readCapped(whole, 5);
+
+    const cut = streamed([bytes("abcdefg")]).response;
+    await readCapped(cut, 5);
+
+    const failing = new Response(
+      new ReadableStream<Uint8Array>({
+        pull(controller) {
+          controller.error(new TypeError("terminated"));
+        },
+      }),
+    );
+    await readCapped(failing, 5).catch(() => undefined);
+
+    expect([whole.body?.locked, cut.body?.locked, failing.body?.locked]).toEqual([
+      false,
+      false,
+      false,
+    ]);
+  });
 });
