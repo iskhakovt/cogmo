@@ -21,54 +21,55 @@
  * on.
  */
 
+import * as R from "remeda";
+
 /** What a Bot API token, or a secret known by value, is replaced with. */
 const REDACTED = "<redacted>";
 
 /**
  * A secret's shape, as regex sources: the `start` every match opens with and
- * the `rest`, neither matching whitespace. `replacement` stands for the whole
- * match, with `$1` for the start.
+ * the `rest`, neither matching whitespace. A match keeps its start and has
+ * the rest replaced by `mask`.
  */
 interface SecretShape {
   start: string;
   rest: string;
-  replacement: string;
+  mask: string;
 }
 
 const SECRET_SHAPES: ReadonlyArray<SecretShape> = [
-  // OpenAI project, service-account and admin keys: base64url either side of
-  // `T3BlbkFJ` (base64 of "OpenAI"), which tells a key from a hyphenated word.
-  // The run before it is bounded, so a candidate with no marker costs at most
-  // that bound to reject. First, because the body can hold another shape
-  // (`ghp_` and 20 alphanumerics) whose mask would take the marker with it.
-  {
-    start: "sk-(?:proj|svcacct|admin)-",
-    rest: "[A-Za-z0-9_-]{20,100}T3BlbkFJ[A-Za-z0-9_-]*",
-    replacement: "$1REDACTED",
-  },
   // A URL's userinfo under any scheme, up to the last `@` before the host: a
   // user, a password, either alone or empty. It stops at whitespace, at the
   // delimiters that end the authority (`/?#`), and at `"` and `\`, so it never
   // runs on through a JSON string's closing quote or escape into the rest of a
   // log line. The `/` ending each candidate keeps candidates from overlapping.
-  { start: "://", rest: String.raw`[^\s/?#"\\]*@`, replacement: "$1REDACTED@" },
+  { start: "://", rest: String.raw`[^\s/?#"\\]*@`, mask: "REDACTED@" },
   // A GitHub App installation token in its app-id-and-JWT form: the app id,
   // then base64url segments joined by `.`.
-  { start: "ghs_", rest: String.raw`\d+_[A-Za-z0-9._-]{36,}`, replacement: "$1REDACTED" },
+  { start: "ghs_", rest: String.raw`\d+_[A-Za-z0-9._-]{36,}`, mask: "REDACTED" },
   // GitHub's base62 tokens: personal (`ghp_`), OAuth (`gho_`), user-to-server
   // (`ghu_`), installation tokens in their base62 form (`ghs_`) and refresh
   // (`ghr_`), each 30 random characters and a 6-character checksum. A body
   // without `_` is what tells one from a word like `highs_and_lows`; 20
   // characters still masks one cut short of its checksum.
-  { start: "gh[pousr]_", rest: "[A-Za-z0-9]{20,}", replacement: "$1REDACTED" },
+  { start: "gh[pousr]_", rest: "[A-Za-z0-9]{20,}", mask: "REDACTED" },
   // GitHub fine-grained tokens.
-  { start: "github_pat_", rest: "[A-Za-z0-9_]{36,}", replacement: "$1REDACTED" },
+  { start: "github_pat_", rest: "[A-Za-z0-9_]{36,}", mask: "REDACTED" },
   // Anthropic API keys and OAuth tokens: a kind and version (`api03`,
   // `oat01`), then the secret.
-  { start: "sk-ant-", rest: String.raw`[a-z]+\d+-[A-Za-z0-9_-]{20,}`, replacement: "$1REDACTED" },
+  { start: "sk-ant-", rest: String.raw`[a-z]+\d+-[A-Za-z0-9_-]{20,}`, mask: "REDACTED" },
+  // OpenAI project, service-account and admin keys: base64url either side of
+  // `T3BlbkFJ` (base64 of "OpenAI"), which tells a key from a hyphenated word.
+  // The run before it is bounded, so a candidate with no marker costs at most
+  // that bound to reject.
+  {
+    start: "sk-(?:proj|svcacct|admin)-",
+    rest: "[A-Za-z0-9_-]{20,100}T3BlbkFJ[A-Za-z0-9_-]*",
+    mask: "REDACTED",
+  },
   // OpenRouter API keys: 64 lowercase hex characters; 20 still masks one cut
   // short.
-  { start: "sk-or-v1-", rest: "[0-9a-f]{20,}", replacement: "$1REDACTED" },
+  { start: "sk-or-v1-", rest: "[0-9a-f]{20,}", mask: "REDACTED" },
   // A Bot API token as a path segment: `/bot`, the numeric bot id, a colon
   // and the secret's URL-safe base64 characters. The slash and the colon may
   // each be percent-encoded, in either case, as in a URL carried inside
@@ -80,14 +81,21 @@ const SECRET_SHAPES: ReadonlyArray<SecretShape> = [
   {
     start: "(?:/|%2[Ff])bot",
     rest: String.raw`\d+(?::|%3[Aa])[A-Za-z0-9_-]+`,
-    replacement: `$1${REDACTED}`,
+    mask: REDACTED,
   },
 ];
 
 const MASKS = SECRET_SHAPES.map((shape) => ({
   pattern: new RegExp(`(${shape.start})${shape.rest}`, "g"),
-  replacement: shape.replacement,
+  mask: shape.mask,
 }));
+
+/** A match in the original text: `[start, end)` and what replaces it. */
+interface MaskedSpan {
+  start: number;
+  end: number;
+  replacement: string;
+}
 
 /** Any shape's start. */
 const SECRET_START = new RegExp(SECRET_SHAPES.map((shape) => shape.start).join("|"));
@@ -96,13 +104,44 @@ const WHITESPACE = /\s/;
 
 /**
  * `text` with URL userinfo, GitHub tokens, Anthropic, OpenAI and OpenRouter
- * keys, and Bot API token
- * path segments masked. Works on anything that may embed them — a URL, an
- * error message or stack, command output, a serialized log line — and on its
- * own output unchanged.
+ * keys, and Bot API token path segments masked. Works on anything that may
+ * embed them — a URL, an error message or stack, command output, a serialized
+ * log line — and on its own output unchanged.
+ *
+ * Every shape matches the original text, and overlapping matches merge into
+ * one span replaced as the earliest-starting match is: a key's body can hold
+ * another shape's start, and masking one match first could cut the other
+ * below its minimum length and leave the rest in clear.
  */
 export function redactSecretsInText(text: string): string {
-  return MASKS.reduce((out, mask) => out.replace(mask.pattern, mask.replacement), text);
+  const matches = R.pipe(
+    MASKS,
+    R.flatMap((mask) =>
+      [...text.matchAll(mask.pattern)].map((match) => ({
+        start: match.index,
+        end: match.index + match[0].length,
+        replacement: `${match[1] ?? ""}${mask.mask}`,
+      })),
+    ),
+    R.sortBy((span) => span.start),
+  );
+  const spans = matches.reduce<Array<MaskedSpan>>((merged, span) => {
+    const last = merged.at(-1);
+    if (last !== undefined && span.start < last.end) {
+      last.end = Math.max(last.end, span.end);
+      return merged;
+    }
+    merged.push({ ...span });
+    return merged;
+  }, []);
+  const masked = spans.reduce(
+    (out, span) => ({
+      text: `${out.text}${text.slice(out.end, span.start)}${span.replacement}`,
+      end: span.end,
+    }),
+    { text: "", end: 0 },
+  );
+  return `${masked.text}${text.slice(masked.end)}`;
 }
 
 /**

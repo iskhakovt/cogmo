@@ -212,6 +212,26 @@ describe("redactSecretsInText", () => {
   });
 
   it.each([
+    [
+      "an Anthropic key whose body holds an OpenAI key",
+      `sk-ant-api03-aask-proj-${"b".repeat(20)}T3BlbkFJxyz`,
+      "sk-ant-REDACTED",
+    ],
+    [
+      "an OpenAI key whose body holds an Anthropic key",
+      `sk-proj-${"aB3_-Zq9".repeat(3)}sk-ant-api03-${"c".repeat(20)}T3BlbkFJxyz`,
+      "sk-proj-REDACTED",
+    ],
+    [
+      "a URL whose password is an OpenAI key",
+      `https://u:sk-proj-${OPENAI_BODY}@h/x`,
+      "https://REDACTED@h/x",
+    ],
+  ])("masks overlapping shapes as one: %s", (_label, input, expected) => {
+    expect(redactSecretsInText(input)).toBe(expected);
+  });
+
+  it.each([
     ["alone", OPENROUTER_KEY, "sk-or-v1-REDACTED"],
     [
       "in a JSON-escaped error body",
@@ -273,7 +293,7 @@ describe("redactSecretsInText", () => {
     const input = `${run} ${PAT} sk-proj-${OPENAI_BODY} ${OPENROUTER_KEY}`;
     const start = performance.now();
     const output = redactSecretsInText(input);
-    truncationSafeLength(input);
+    truncationSafeLength(run);
     expect(performance.now() - start).toBeLessThan(5_000);
     expect(output.endsWith(" ghp_REDACTED sk-proj-REDACTED sk-or-v1-REDACTED")).toBe(true);
   });
