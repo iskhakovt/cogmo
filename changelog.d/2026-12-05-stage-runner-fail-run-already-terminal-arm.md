@@ -1,0 +1,1 @@
+The pipeline stage runner's `fail-run` step is typed by `failRunAt`'s result alone, and accepts results stored by v2.15.0 and later. A stage run started on an earlier build that replays its stored `already_terminal` fails instead of skipping; its run had already ended, so the failure handler leaves it, sending a second failure notice at most.
