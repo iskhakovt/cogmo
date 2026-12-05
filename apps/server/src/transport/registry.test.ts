@@ -1,3 +1,4 @@
+import * as R from "remeda";
 import { beforeEach, describe, expect, it, type Mock, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
 import type { CodingStore } from "../agent/coding/store/index.js";
@@ -71,15 +72,8 @@ function setupDeps(setup: Mock<AdapterModule["setup"]>, n: number) {
   return expectDefined(setup.mock.calls[n], `setup call ${n}`)[0];
 }
 
-const transports = new Map<string, Transport>();
-
 beforeEach(() => {
-  transports.clear();
-  vi.mocked(createTransport).mockImplementation((deps) => {
-    const transport = mock<Transport>();
-    transports.set(deps.channelId, transport);
-    return transport;
-  });
+  vi.mocked(createTransport).mockImplementation(() => mock<Transport>());
   modules.alpha.setup.mockReset();
   modules.beta.setup.mockReset();
 });
@@ -107,6 +101,17 @@ describe("startChannels", () => {
       ]),
     );
 
+    const setupCalls = [modules.alpha.setup, modules.beta.setup].flatMap((setup) =>
+      setup.mock.calls.map(([deps], i) => ({
+        channelId: deps.channelId,
+        order: expectDefined(setup.mock.invocationCallOrder[i], "call order"),
+      })),
+    );
+    expect(R.sortBy(setupCalls, (c) => c.order).map((c) => c.channelId)).toEqual([
+      "ch-1",
+      "ch-2",
+      "ch-3",
+    ]);
     expect(result.functions).toEqual(["a1", "a2", "b1"]);
     expect(result.adapters).toEqual([
       { channelType: "alpha", channelId: "ch-1", adapter: alphaOne.adapter },
@@ -135,14 +140,12 @@ describe("startChannels", () => {
       "ch-1",
       "ch-2",
     ]);
-    expect(setupDeps(modules.alpha.setup, 0)).toMatchObject({
-      channelId: "ch-1",
-      transport: transports.get("ch-1"),
-    });
-    expect(setupDeps(modules.alpha.setup, 1)).toMatchObject({
-      channelId: "ch-2",
-      transport: transports.get("ch-2"),
-    });
+    const [first, second] = vi.mocked(createTransport).mock.results.map((r) => r.value);
+    expect(first).not.toBe(second);
+    expect(setupDeps(modules.alpha.setup, 0).channelId).toBe("ch-1");
+    expect(setupDeps(modules.alpha.setup, 0).transport).toBe(first);
+    expect(setupDeps(modules.alpha.setup, 1).channelId).toBe("ch-2");
+    expect(setupDeps(modules.alpha.setup, 1).transport).toBe(second);
   });
 
   it("reports a row whose type this build has no adapter for, and still starts the rest", async () => {
