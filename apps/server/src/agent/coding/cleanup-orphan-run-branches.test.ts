@@ -455,10 +455,55 @@ describe("sweepRepo", () => {
     expect(result.errors).toBe(0); // 404/422 are NOT errors
   });
 
-  it("replays an earlier build's full-row load-repo memo and reads retention past a load-tasks memo", async () => {
-    // An earlier build returned the whole repo row from `load-repo` and the
-    // task rows from `load-tasks`; a run in flight replays them, `Date`s
-    // already turned to ISO strings by the round-trip.
+  it("plans the same steps when a replay's clock crosses the retention boundary", async () => {
+    const repo = await seedRepo();
+    const task = await insertTaskWithStatus(repo.id, "failed");
+    const approvedAt = new Date("2026-01-01T00:00:00Z");
+    await db.execute(
+      sql`UPDATE coding_tasks SET created_at = ${approvedAt}, plan_approved_at = ${approvedAt} WHERE id = ${task.id}`,
+    );
+    const retentionMs = 7 * 24 * 3600 * 1000;
+    const oct = fakeOctokit([`refs/heads/cogmo/run/${task.id}`]);
+    const deps = (now: Date) => ({
+      runInTx: tx,
+      store,
+      secretsStore: fakeSecretsStore(),
+      octokitFactory: oct.factory as never,
+      now: () => now,
+    });
+
+    // The first invocation, a minute inside retention, records each step's result.
+    const memo: Record<string, unknown> = {};
+    const first = fakeDurable();
+    const recordRun: typeof first.run = async (id, body) => {
+      const value = await first.run(id, body);
+      memo[id] = JSON.parse(JSON.stringify(value ?? null));
+      return value;
+    };
+    await sweepRepo(
+      deps(new Date(approvedAt.getTime() + retentionMs - 60_000)),
+      repo.id,
+      recordRun,
+    );
+
+    // The replay, a minute past it, gets those results back.
+    const replay = fakeDurable({ memo });
+    const result = await sweepRepo(
+      deps(new Date(approvedAt.getTime() + retentionMs + 60_000)),
+      repo.id,
+      replay.run,
+    );
+
+    expect(replay.stepIds()).toEqual(first.stepIds());
+    expect(result).toEqual({ repoId: repo.id, deleted: 0, skipped: 1, errors: 0 });
+    expect(oct.calls.deleteRef).not.toHaveBeenCalled();
+  });
+
+  it("replays an earlier build's full-row load-repo memo and decides staleness past load-tasks and load-task-retention memos", async () => {
+    // Earlier builds returned the whole repo row from `load-repo`, the task
+    // rows from `load-tasks`, and their retention inputs from
+    // `load-task-retention`; a run in flight replays them, `Date`s already
+    // turned to ISO strings by the round-trip.
     const repo = await seedRepo();
     const oldTask = await insertTaskWithStatus(repo.id, "pr_open");
     const recentTask = await insertTaskWithStatus(repo.id, "failed");
@@ -482,6 +527,11 @@ describe("sweepRepo", () => {
         JSON.stringify({ ...repo, remoteUrl: "https://github.com/memo-owner/example.git" }),
       ),
       "load-tasks": JSON.parse(JSON.stringify(loadTasksMemo)),
+      "load-task-retention": loadTasksMemo.map((t) => ({
+        id: t.id,
+        status: t.status,
+        retainedSince: (t.planApprovedAt ?? t.createdAt).toISOString(),
+      })),
     };
 
     const step = fakeDurable({ memo });
@@ -503,7 +553,7 @@ describe("sweepRepo", () => {
     expect(step.stepIds()).toEqual([
       "load-repo",
       "list-run-refs",
-      "load-task-retention",
+      "select-stale-run-refs",
       `delete-${oldTask.id}`,
     ]);
     expect(result).toEqual({ repoId: repo.id, deleted: 1, skipped: 1, errors: 0 });
