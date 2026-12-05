@@ -157,7 +157,7 @@ defineFunction({
 
 Boot reconciles Schedules with the function registry: it creates the missing, updates the changed and deletes those no function declares. A declaration may start its Schedule paused.
 
-A workflow id longer than 200 characters, or whose rest starts with `#`, becomes `<prefix>:#<sha256 of the rest>`, computed in the dispatcher: event ids nest across hops. The function ids `lane`, `debounce` and `cron` are refused, since the flow layer's own ids start with them, and so is a function id over 64 characters, which keeps a tick's job id under the hashing length.
+A workflow id longer than 200 characters, or whose rest starts with `#`, becomes `<prefix>:#<sha256 of the rest>`, computed in the dispatcher: event ids nest across hops. A cron tick's job id is the exception, built unhashed. The function ids `lane`, `debounce` and `cron` are refused, since the flow layer's own ids start with them, and so is a function id over 64 characters, which keeps a tick's job id under the hashing length.
 
 ### Lane
 
@@ -221,8 +221,9 @@ stateDiagram-v2
   open --> open: continue-as-new, state carried
   open --> firing: period passed quietly, or the ceiling reached
   open --> cancelled: cancel above the newest arrival
-  firing --> open: arrivals during the hand-off
-  firing --> closing: none
+  firing --> firing: arrival held as the next window
+  firing --> open: startRun returned with one held
+  firing --> closing: startRun returned with none
   cancelled --> open: arrival above the floor
   closing --> [*]: still settled once handlers finish
   cancelled --> [*]: still settled once handlers finish
@@ -661,7 +662,7 @@ The spike's flow layer differs from this design in: unscoped lane keys, a lane s
 | Slice | Content |
 |-|-|
 | 0 | Done 2026-12-05: this doc checked against Inngest v1.53.0, Temporal server 1.32.2, `@temporalio/*` 1.27.0 and CLI 1.10.1. |
-| 1 | `src/temporal/`: client, worker in boot, the flow layer with its tests, the publisher, the container factory, deployment docs, and the image-size cost in [Measurements](#measurements). A Temporal rule file in `.agents/rules/` with its AGENTS.md section and `CLAUDE.md` import, an amendment to state-machines.md for workflow-internal units ([Where state lives](#where-state-lives-proposed)), the testing.md amendment, and a Temporal section in the reviewer's checklist. No function moves. |
+| 1 | `src/temporal/`: client, the worker `serve` starts, the flow layer with its tests, the publisher, the container factory, deployment docs, and the image-size cost in [Measurements](#measurements). A Temporal rule file in `.agents/rules/` with its AGENTS.md section and `CLAUDE.md` import, an amendment to state-machines.md for workflow-internal units ([Where state lives](#where-state-lives-proposed)), the testing.md amendment, and a Temporal section in the reviewer's checklist. No function moves. |
 | 2 | Class-A leaves, one PR per group, each with the functions that share its trigger: the crons, tickers, reapers and sweepers; `scheduled-task-fire`; `idle-timer`, with the idle re-arm; the boundary waiter and janitor with Telegram's boundary function (`transport/adapters/telegram/inngest-functions.ts:144`); the coding leaf functions with Telegram's deploy-outcome and failure-notice functions (`:75`, `:94`); the model-catalog refresh. `direct-inbound` (`transport/adapters/direct.ts:113`) waits for slice 7: external clients post `adapter/direct/inbound` to Inngest's event API (`scripts/console.ts:32`, [deploy.md](../deploy.md) → Securing internal services), and only cogmo reaches Temporal's frontend. |
 | 3 | The debounce router, with the inbound re-arm. The sub-second debounce state machine and its events are deleted. Tests that post `inbound/arrived` straight to Inngest's event API (`smoke.e2e`, and the `learning-loop`, `pipeline`, `pipeline.mcp`, `prompt-caching` and `skill-authoring` integration files) move to the publisher. |
 | 4 | The Observer; `recover-conversation`, its cooldown write keyed on the event's id so an activity retried after its commit doesn't advance it twice; the skills cron fire; the pipeline gate resolver and gate waiter with Telegram's gate function (`transport/adapters/telegram/inngest-functions.ts:119`), which share `pipeline/gate.pending`, with the gate re-arm. `learning-loop.integration.test.ts`'s direct `conversation/idle` post and `pipeline-run.integration.test.ts`'s `pipeline/gate.resolved` sends move to the publisher. |
