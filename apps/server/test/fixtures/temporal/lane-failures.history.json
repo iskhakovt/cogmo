@@ -333,7 +333,7 @@
         "failure": {
           "message": "planned failure",
           "source": "TypeScriptSDK",
-          "stackTrace": "ApplicationFailure: planned failure\n    at ApplicationFailure.nonRetryable (/home/agent/.paseo/worktrees/3go1d289/grateful-albatross/node_modules/.pnpm/@temporalio+common@1.27.0_long@5.3.2_protobufjs@8.8.1/node_modules/@temporalio/common/src/failure.ts:254:11)\n    at nonRetryable (/home/agent/.paseo/worktrees/3go1d289/grateful-albatross/apps/server/src/temporal/test/handlers.workflow.ts:35:29)",
+          "stackTrace": "",
           "applicationFailureInfo": {
             "type": "boom",
             "nonRetryable": true,
