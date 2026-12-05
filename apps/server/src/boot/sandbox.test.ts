@@ -362,4 +362,87 @@ describe("bootstrapCliSandbox", () => {
     expect(await instances()).toEqual([]);
     expect(listeners.size).toBe(0);
   });
+
+  /** A client whose create waits for `start`, so a session can still be starting when the command closes. */
+  function startingClient() {
+    const client = mock<SandboxClient>();
+    const session = mock<SandboxSession>();
+    let start: () => void = () => {};
+    client.create.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          start = () => resolve(session);
+        }),
+    );
+    return { client, session, start: () => start() };
+  }
+
+  it.each([
+    { name: "Local-Docker", config: LOCAL_DOCKER },
+    { name: "Daytona", config: DAYTONA },
+  ])(
+    "on $name, close waits for a session still starting until its caller deletes it",
+    async ({ config }) => {
+      await tx((trx) =>
+        core.secretsStore.putSecret(trx, { name: DAYTONA_API_KEY_SECRET, plaintext: "dtn-key" }),
+      );
+      const { client, session, start } = startingClient();
+      const cli = await bootstrapCliSandbox(core, {
+        config,
+        createBackend: backendBuilding(client),
+        signals: fakeSignals().signals,
+      });
+      const sandbox = expectDefined(cli.sandbox, "the CLI's sandbox");
+      // The caller's create-then-delete, as the lockfile compile runs it after
+      // its approve stopped waiting.
+      const owner = (async () => {
+        const started = await sandbox.create(SPEC);
+        await sandbox.delete(started);
+      })();
+      await vi.waitFor(() => expect(client.create).toHaveBeenCalled());
+
+      let closed = false;
+      const closing = cli.close().then(() => {
+        closed = true;
+      });
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(closed).toBe(false);
+
+      start();
+      await owner;
+      await closing;
+      expect(client.delete).toHaveBeenCalledWith(session);
+      const rows = await instances();
+      expect(rows.every((row) => row.stoppedAt instanceof Date)).toBe(true);
+    },
+  );
+
+  it("close gives up on a session not deleted within its 30 s grace", async () => {
+    await tx((trx) =>
+      core.secretsStore.putSecret(trx, { name: DAYTONA_API_KEY_SECRET, plaintext: "dtn-key" }),
+    );
+    const { client } = startingClient();
+    const cli = await bootstrapCliSandbox(core, {
+      config: DAYTONA,
+      createBackend: backendBuilding(client),
+      signals: fakeSignals().signals,
+    });
+    void expectDefined(cli.sandbox, "the CLI's sandbox").create(SPEC);
+    await vi.waitFor(() => expect(client.create).toHaveBeenCalled());
+
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      let closed = false;
+      const closing = cli.close().then(() => {
+        closed = true;
+      });
+      await vi.advanceTimersByTimeAsync(29_999);
+      expect(closed).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      await closing;
+      expect(closed).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

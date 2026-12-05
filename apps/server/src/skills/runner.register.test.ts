@@ -2782,16 +2782,20 @@ effects:
         vi.useRealTimers();
       }
 
-      // The session that starts after the deadline is deleted.
-      expect(sandbox.delete).not.toHaveBeenCalled();
-      startSession(session);
-      await vi.waitFor(() => expect(sandbox.delete).toHaveBeenCalledWith(session));
       expect(await getMainSha(repo.bare)).toBe(mainBefore);
       const deploy = await tx((trx) => store.getDeployById(trx, reg.deployId));
       expect(deploy?.status).toBe("pending_approval");
 
+      // A retry goes live while the first compile's session is still starting.
       const retried = await runner.approveDeploy({ pendingId: reg.deployId, origin: OWNER });
       assertStatus(retried, "live");
+
+      // The session that starts late is deleted, and it is the only one.
+      expect(sandbox.delete).not.toHaveBeenCalled();
+      startSession(session);
+      await vi.waitFor(() => expect(sandbox.delete).toHaveBeenCalledWith(session));
+      expect(sandbox.create).toHaveBeenCalledTimes(1);
+      expect(sandbox.delete).toHaveBeenCalledTimes(1);
     });
   });
 
