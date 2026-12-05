@@ -1,13 +1,15 @@
 /**
  * Runs `src/main.ts` as a subprocess with no environment beyond `PATH` and
  * `NODE_ENV`: each command group reaches its own tree, the built-in commands
- * parse without a configured runtime, and logs reach the stream picked for the
- * command. Every case exits before a handler needs the database.
+ * parse without a configured runtime, logs reach the stream picked for the
+ * command, and output reaches a pipe whole. Every case exits before a handler
+ * needs the database.
  */
 
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
+import { generateMasterKey } from "./secrets/encryption.js";
 
 const PACKAGE_ROOT = fileURLToPath(new URL("..", import.meta.url));
 
@@ -36,6 +38,24 @@ interface Exit {
 function cogmo(...args: string[]): Promise<Exit> {
   return launch([], {}, args);
 }
+
+/** More than a pipe holds, so most of it is still queued when the command returns. */
+const PIPED_BYTES = 8 * 1024 * 1024;
+
+/** Preloaded ahead of `src/main.ts`: writes {@link PIPED_BYTES} to stdout. */
+const WRITE_BIG = `data:text/javascript,${encodeURIComponent(
+  `process.stdout.write("x".repeat(${PIPED_BYTES}));`,
+)}`;
+
+/** The variables `src/env.ts` requires, none of them reached by the cases that use it. */
+const RUNTIME_ENV = {
+  NODE_ENV: "production",
+  DATABASE_URL: "postgres://cogmo@127.0.0.1:1/cogmo",
+  HINDSIGHT_URL: "http://127.0.0.1:1",
+  HINDSIGHT_API_KEY: "unused",
+  INNGEST_BASE_URL: "http://127.0.0.1:1",
+  COGMO_SKILLS_PATH: "/nonexistent/skills",
+};
 
 /** `cogmo` with {@link LOG_ON_EXIT} preloaded, under `NODE_ENV=nodeEnv`. */
 function cogmoLogging(nodeEnv: string, ...args: string[]): Promise<Exit> {
@@ -130,6 +150,24 @@ describe.concurrent("cogmo entrypoint", { timeout: 60_000 }, () => {
     expect(code).toBe(0);
     expect(stdout).toContain(EXIT_LINE);
     expect(stderr).not.toContain(EXIT_LINE);
+  });
+
+  it("delivers every byte written to a pipe before exiting", async () => {
+    const { code, stdout } = await launch(["--import", WRITE_BIG], {}, ["gen-key"]);
+
+    expect(code).toBe(0);
+    expect(stdout.indexOf("COGMO_MASTER_KEY=")).toBe(PIPED_BYTES);
+  });
+
+  it("fails non-interactive setup on missing settings", async () => {
+    const { code, stderr } = await launch(
+      [],
+      { ...RUNTIME_ENV, COGMO_MASTER_KEY: generateMasterKey() },
+      ["setup", "--non-interactive"],
+    );
+
+    expect(stderr).toContain("COGMO_LLM_PROVIDER_TYPE is required");
+    expect(code).toBe(1);
   });
 
   it("refuses to print a web token without the master key", async () => {

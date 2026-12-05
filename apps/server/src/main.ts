@@ -83,7 +83,22 @@ const cogmo = subcommands({
   description: "Personal agent runtime. With no command, runs `serve`.",
   cmds: await loadCommandGroups(argv, BUILT_INS, GROUPS),
 });
-process.exit(await runCli(cogmo, argv, CONSOLE_IO));
+const code = await runCli(cogmo, argv, CONSOLE_IO);
+// `process.exit` drops output still queued for a pipe, so wait for the OS to take it.
+await Promise.all([flushed(process.stdout), flushed(process.stderr)]);
+process.exit(code);
+
+/**
+ * Settles once everything written to `stream` so far has left the process,
+ * or the stream has failed: a reader that closed the pipe (`EPIPE`) gets no
+ * more output, and the command still exits with its own code.
+ */
+function flushed(stream: NodeJS.WriteStream): Promise<void> {
+  return new Promise((resolve) => {
+    stream.on("error", () => resolve());
+    stream.write("", () => resolve());
+  });
+}
 
 /**
  * Data layer only: no sandbox client, no instance row, no reaper — an admin
@@ -196,11 +211,10 @@ async function setup(args: {
   nonInteractive: boolean;
 }): Promise<number> {
   const { runSetup } = await import("./setup/index.js");
-  await runSetup({
+  return runSetup({
     ...(args.reset && { reset: args.reset }),
     ...(args.nonInteractive && { nonInteractive: true }),
   });
-  return 0;
 }
 
 async function genKey(): Promise<number> {
