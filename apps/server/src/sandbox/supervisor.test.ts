@@ -24,6 +24,7 @@ import {
   type TaskVolumes,
 } from "./proxy/index.js";
 import type { TaskAnchor, TaskScope } from "./proxy/types.js";
+import { runReap } from "./reaper.js";
 import { DrizzleSandboxStore } from "./store/index.js";
 import type { ResourceLimits } from "./types.js";
 import { InMemoryVolumeNameLock, type VolumeNameLock } from "./volume-name-lock.js";
@@ -3055,7 +3056,7 @@ describe("LocalDockerSandboxClient — networks and volumes", () => {
       expect(rows.map((row) => row.status)).toEqual(["starting"]);
     });
 
-    it("reconcile cuts the container listing off at 30 seconds, reaps the networks and volumes, and still closes its instances", async () => {
+    it("reconcile cuts the container listing off at 30 seconds, reaps the networks and volumes, and leaves its instances open", async () => {
       const stale = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 1 }));
       const current = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 2 }));
       const { docker, order } = objectDaemon([
@@ -3086,7 +3087,42 @@ describe("LocalDockerSandboxClient — networks and volumes", () => {
 
       expect((await reconciling).orphansReaped).toBe(2);
       expect(order).toEqual(["network:net-stale", "volume:vol-stale"]);
-      expect((await tx((trx) => store.getInstance(trx, stale.id)))?.stoppedAt).toBeInstanceOf(Date);
+      expect((await tx((trx) => store.getInstance(trx, stale.id)))?.stoppedAt).toBeNull();
     });
+  });
+
+  it("after a failed reconcile listing, the orphan pass leaves another open instance's containers running", async () => {
+    const peer = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 1 }));
+    const current = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 2 }));
+    const { docker, container, order } = objectDaemon([]);
+    await taskWithObjects(peer.id);
+    docker.listContainers.mockRejectedValueOnce(new Error("daemon down"));
+    const volumeNameLock = new InMemoryVolumeNameLock();
+    const sandbox = await LocalDockerSandboxClient.create({
+      docker,
+      store,
+      runInTx: tx,
+      runtime: "runc",
+      instanceId: current.id,
+      volumeNameLock,
+    });
+    await sandbox.reconcileCrashedInstances(current.id);
+    docker.listContainers.mockResolvedValue([
+      containerInfoStub("docker-task", objectLabels(peer.id)),
+    ]);
+
+    const tick = await runReap({
+      docker,
+      store,
+      runInTx: tx,
+      instanceId: current.id,
+      volumeNameLock,
+    });
+
+    expect(tick.orphansReaped).toBe(0);
+    expect(container.kill).not.toHaveBeenCalled();
+    expect(order).not.toContain("container");
+    const rows = await tx((trx) => store.listContainersForTask(trx, TASK_ID));
+    expect(rows.map((row) => row.status)).toEqual(["starting"]);
   });
 });

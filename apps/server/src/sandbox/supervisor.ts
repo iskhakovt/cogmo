@@ -184,8 +184,8 @@ export class LocalDockerSandboxClient implements SandboxClient<LocalDockerSessio
       knownInstances.map((i) => i.id).filter((id) => id !== currentInstanceId),
     );
     if (reapTargets.size === 0) return { orphansReaped: 0 };
-    // A failed listing reaps no container here; closing the instance rows
-    // below leaves their containers to the orphan pass.
+    // A failed listing reaps no container and leaves the instance rows
+    // open, for the next boot's reconcile to retry.
     const listed = await boundedDaemonCall((abortSignal) =>
       this.#docker.listContainers({ all: true, filters: MANAGED_FILTER, abortSignal }),
     );
@@ -212,9 +212,11 @@ export class LocalDockerSandboxClient implements SandboxClient<LocalDockerSessio
         },
       );
     }
-    // Networks and volumes after the containers, so endpoints and mounts are gone first.
+    // Networks and volumes after the containers, so endpoints and mounts are
+    // gone first; one a container still uses is refused as in use and kept.
     reaped += await this.#reconcileNetworks(reapTargets);
     reaped += await this.#reconcileVolumes(reapTargets);
+    if (listed.isErr()) return { orphansReaped: reaped };
     // Close the instance rows this pass targeted. A crashed instance keeps
     // `stopped_at` NULL (shutdown leaves it open when a teardown did not
     // finish), and the reaper's orphan pass counts an open instance as live,

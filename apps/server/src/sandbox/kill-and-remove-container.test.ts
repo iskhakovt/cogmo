@@ -105,9 +105,14 @@ describe("killAndRemoveContainer", () => {
         const hung = hungDaemonCall();
         container[op].mockImplementation(hung.call);
 
-        const removing = killAndRemoveContainer(docker, "c1");
+        let settled = false;
+        const removing = killAndRemoveContainer(docker, "c1").finally(() => {
+          settled = true;
+        });
         await hung.reached;
-        await vi.advanceTimersByTimeAsync(30_000);
+        await vi.advanceTimersByTimeAsync(29_999);
+        expect(settled).toBe(false);
+        await vi.advanceTimersByTimeAsync(1);
 
         expect((await removing)._unsafeUnwrapErr()).toMatchObject({
           kind: "daemon_error",
