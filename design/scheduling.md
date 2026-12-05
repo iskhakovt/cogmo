@@ -181,7 +181,7 @@ const perRepo = inngest.createFunction(
 );
 ```
 
-Concrete example, on Temporal ([orchestration-temporal.md](orchestration-temporal.md)): `src/agent/coding/cleanup-orphan-run-branches.ts` sweeps `cogmo/run/*` refs from GitHub. The weekly cron workflow lists repos and emits one `coding/run-branch-sweep/repo` per repo through the `emit` activity, each id `<cron trigger id>:<functionId>:fan-out-<repoId>`; the per-repo function runs on one lane with limit 2. Its workflow plans the sweep in one activity (`listMatchingRefs` via `octokit.paginate`, joined with `coding_tasks`) and runs each `git.deleteRef` in an activity of its own, so a single 5xx doesn't redo successful deletes, and a delete out of attempts is counted and passed over.
+Concrete example, on Temporal ([orchestration-temporal.md](orchestration-temporal.md)): `src/agent/coding/cleanup-orphan-run-branches.ts` sweeps `cogmo/run/*` refs from GitHub. The weekly cron workflow lists repos and emits one `coding/run-branch-sweep/repo` per repo through the `emit` activity, each id `<cron trigger id>:<functionId>:fan-out-<repoId>`; the per-repo function runs on one lane with limit 2. Its workflow plans the sweep in one activity (`listMatchingRefs` via `octokit.paginate`, joined with `coding_tasks`) and runs each `git.deleteRef` in an activity of its own, at most 500 a run, oldest first, so a single 5xx doesn't redo successful deletes, and a delete out of attempts is counted and passed over. A missing identity or a 4xx fails a plan or a delete at once; a network failure, a 5xx or a rate limit is retried.
 
 ### Don't return secrets through `step.run` `[confirmed]`
 

@@ -119,7 +119,8 @@ export interface ScheduledTaskStore {
   /**
    * Lock and return up to `limit` rows whose `next_run_at <= now` and that
    * are enabled, in `next_run_at` order. Uses `FOR UPDATE SKIP LOCKED` so
-   * a concurrent transaction (e.g. a retried ticker activity) doesn't double-pick
+   * a concurrent transaction (a tick that starts while a timed-out tick's
+   * transaction is still open) doesn't double-pick
    * the same row. Caller MUST advance every returned row in the same
    * transaction via `advanceScheduledTask` before commit, otherwise the
    * row will re-fire on the next tick.

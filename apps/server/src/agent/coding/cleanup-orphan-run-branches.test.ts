@@ -2,6 +2,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { RequestError } from "@octokit/request-error";
+import { ApplicationFailure } from "@temporalio/common";
 import { sql } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
@@ -130,6 +131,30 @@ function sweepDeps(oct: { factory: () => unknown }): CleanupOrphanRunBranchesDep
   };
 }
 
+function githubError(status: number, headers: Record<string, string>): RequestError {
+  return new RequestError(`simulated ${status}`, status, {
+    request: { method: "DELETE", url: "https://api.github.com/", headers: {} },
+    response: { status, url: "https://api.github.com/", headers, data: {} },
+  });
+}
+
+/** The `ApplicationFailure` `resultActivity` throws: its type, and whether it is retried. */
+async function failureOf(run: Promise<unknown>): Promise<{ type: unknown; nonRetryable: unknown }> {
+  const error = await run.then(
+    () => null,
+    (e: unknown) => e,
+  );
+  expect(error).toBeInstanceOf(ApplicationFailure);
+  if (!(error instanceof ApplicationFailure)) throw new Error("not an ApplicationFailure");
+  return { type: error.type, nonRetryable: error.nonRetryable };
+}
+
+function missingIdentity(deps: CleanupOrphanRunBranchesDeps): CleanupOrphanRunBranchesDeps {
+  const secretsStore = mock<SecretsStore>();
+  secretsStore.getSecret.mockResolvedValue(undefined);
+  return { ...deps, secretsStore };
+}
+
 const EIGHT_DAYS_MS = 8 * 24 * 3600 * 1000;
 
 async function backdate(taskIds: string[], createdAt: Date, planApprovedAt: Date | null) {
@@ -142,8 +167,10 @@ async function backdate(taskIds: string[], createdAt: Date, planApprovedAt: Date
 
 const REMOTE: RunBranchRemote = { owner: "owner", repo: "example", identityName: "default" };
 
-function planRunBranchSweep(deps: CleanupOrphanRunBranchesDeps, repoId: string) {
-  return createRunBranchSweepActivities(deps).planRunBranchSweep(repoId);
+async function planRunBranchSweep(deps: CleanupOrphanRunBranchesDeps, repoId: string) {
+  const outcome = await createRunBranchSweepActivities(deps).planRunBranchSweep(repoId);
+  // Every failure is thrown, so the outcome's error side is empty.
+  return outcome.ok ? outcome.value : outcome.error;
 }
 
 function deleteRunBranch(
@@ -186,7 +213,8 @@ describe("listRunBranchSweepRepos", () => {
 
     expect(await activities.listRunBranchSweepRepos()).toEqual([]);
     expect(await activities.planRunBranchSweep("019d0000-0000-7000-8000-000000000099")).toEqual({
-      kind: "repo_gone",
+      ok: true,
+      value: { kind: "repo_gone" },
     });
   });
 });
@@ -206,6 +234,7 @@ describe("planRunBranchSweep", () => {
       remote: { owner: "owner", repo: "example", identityName: repo.identityName },
       stale: [oldTask.id],
       skipped: 0,
+      deferred: 0,
     });
     expect(oct.calls.deleteRef).not.toHaveBeenCalled();
   });
@@ -289,6 +318,63 @@ describe("planRunBranchSweep", () => {
     expect(plan).toMatchObject({ kind: "planned", stale: [], skipped: 0 });
   });
 
+  it("plans at most 500 deletes, oldest first, and defers the rest to the next run", async () => {
+    const repo = await seedRepo();
+    // No task rows: every ref is stale. Ids sort as UUIDv7s do, by age.
+    const ids = Array.from(
+      { length: 503 },
+      (_, i) => `019d0000-0000-7000-8000-${String(i).padStart(12, "0")}`,
+    );
+    const oct = fakeOctokit(ids.toReversed().map((id) => `refs/heads/cogmo/run/${id}`));
+
+    const plan = await planRunBranchSweep(sweepDeps(oct), repo.id);
+
+    expect(plan).toMatchObject({ kind: "planned", stale: ids.slice(0, 500), deferred: 3 });
+  });
+
+  it("fails without retry when the repo's identity is missing", async () => {
+    const repo = await seedRepo();
+    const oct = fakeOctokit([]);
+
+    expect(
+      await failureOf(
+        createRunBranchSweepActivities(missingIdentity(sweepDeps(oct))).planRunBranchSweep(repo.id),
+      ),
+    ).toEqual({ type: "identity_unavailable", nonRetryable: true });
+    expect(oct.calls.paginate).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [401, {}, "github_rejected", true],
+    [404, {}, "github_rejected", true],
+    [403, {}, "github_rejected", true],
+    [403, { "retry-after": "60" }, "github_unavailable", false],
+    [403, { "x-ratelimit-remaining": "0" }, "github_unavailable", false],
+    [429, {}, "github_unavailable", false],
+    [502, {}, "github_unavailable", false],
+  ])(
+    "fails a listing GitHub answers %i (%o) as %s, retried unless %s",
+    async (status, headers, type, nonRetryable) => {
+      const repo = await seedRepo();
+      const oct = fakeOctokit([]);
+      oct.calls.paginate.mockRejectedValue(githubError(status, headers));
+
+      expect(
+        await failureOf(createRunBranchSweepActivities(sweepDeps(oct)).planRunBranchSweep(repo.id)),
+      ).toEqual({ type, nonRetryable });
+    },
+  );
+
+  it("retries a listing that fails on the network", async () => {
+    const repo = await seedRepo();
+    const oct = fakeOctokit([]);
+    oct.calls.paginate.mockRejectedValue(new TypeError("fetch failed"));
+
+    expect(
+      await failureOf(createRunBranchSweepActivities(sweepDeps(oct)).planRunBranchSweep(repo.id)),
+    ).toEqual({ type: "github_unavailable", nonRetryable: false });
+  });
+
   it("returns repo_gone when the repo row was deleted between fan-out and sweep", async () => {
     // The cron lists the repos; one could be deleted before its sweep runs.
     // The sweep must return, not throw and fail the run.
@@ -355,17 +441,37 @@ describe("deleteRunBranch", () => {
       }),
     );
 
-    await expect(
-      deleteRunBranch(sweepDeps(oct), { remote: REMOTE, taskId: "t" }),
-    ).resolves.toBeUndefined();
+    await expect(deleteRunBranch(sweepDeps(oct), { remote: REMOTE, taskId: "t" })).resolves.toEqual(
+      { ok: true, value: undefined },
+    );
   });
 
-  it("rejects on any other failure, for the activity's retries", async () => {
+  it("fails without retry when GitHub rejects the delete", async () => {
     const oct = fakeOctokit([]);
-    oct.calls.deleteRef.mockRejectedValue(new Error("simulated 502"));
+    oct.calls.deleteRef.mockRejectedValue(githubError(403, {}));
 
-    await expect(deleteRunBranch(sweepDeps(oct), { remote: REMOTE, taskId: "t" })).rejects.toThrow(
-      "simulated 502",
-    );
+    expect(
+      await failureOf(deleteRunBranch(sweepDeps(oct), { remote: REMOTE, taskId: "t" })),
+    ).toEqual({ type: "github_rejected", nonRetryable: true });
+  });
+
+  it("fails for the activity's retries on a 5xx", async () => {
+    const oct = fakeOctokit([]);
+    oct.calls.deleteRef.mockRejectedValue(githubError(502, {}));
+
+    expect(
+      await failureOf(deleteRunBranch(sweepDeps(oct), { remote: REMOTE, taskId: "t" })),
+    ).toEqual({ type: "github_unavailable", nonRetryable: false });
+  });
+
+  it("fails without retry when the identity is missing", async () => {
+    const oct = fakeOctokit([]);
+
+    expect(
+      await failureOf(
+        deleteRunBranch(missingIdentity(sweepDeps(oct)), { remote: REMOTE, taskId: "t" }),
+      ),
+    ).toEqual({ type: "identity_unavailable", nonRetryable: true });
+    expect(oct.calls.deleteRef).not.toHaveBeenCalled();
   });
 });

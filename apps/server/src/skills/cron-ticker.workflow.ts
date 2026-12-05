@@ -7,9 +7,12 @@ import type { SkillCronTickerActivities } from "./cron-ticker.js";
 
 const { advanceDueSkillSchedules } = proxyActivities<SkillCronTickerActivities>({
   startToCloseTimeout: "1m",
-  // A failed attempt rolled back, so re-locking is safe. A run in retry
+  // An attempt that threw rolled back, so re-locking is safe. A run in retry
   // backoff holds the Schedule's single flight, so later ticks are skipped
-  // meanwhile and the retry locks every row due by then.
+  // meanwhile and the retry locks every row due by then. Known window: an
+  // attempt that outlives the timeout, or commits and dies before Temporal
+  // records its result, can still commit; its rows are advanced and their
+  // fires are never sent, and the retry finds nothing due and succeeds.
   retry: { maximumAttempts: 4 },
 });
 

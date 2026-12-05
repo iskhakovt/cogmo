@@ -7,10 +7,10 @@ import type { SchedulingTickerActivities } from "./ticker.js";
 
 const { advanceDueScheduledTasks } = proxyActivities<SchedulingTickerActivities>({
   startToCloseTimeout: "1m",
-  // One attempt: an attempt that failed rolled back, and the next minute's
-  // tick re-locks its rows. An attempt that committed but whose result
-  // Temporal never recorded would find its rows advanced, so a retry can't
-  // recover those fires either.
+  // One attempt: an attempt that threw rolled back, and the next minute's
+  // tick re-locks its rows. Known window: an attempt that outlives the
+  // timeout, or commits and dies before Temporal records its result, can
+  // still commit; its rows are advanced and their fires are never sent.
   retry: { maximumAttempts: 1 },
 });
 

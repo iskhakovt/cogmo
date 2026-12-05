@@ -1,12 +1,19 @@
 /**
- * The orphan run-branch sweep on the dev server: the weekly run fans out one
- * event per repo, keyed on its trigger, and each repo's sweep runs on one
- * lane, two at a time, counting a delete that fails out of its attempts and
- * continuing past it.
+ * The orphan run-branch sweep on the dev server, over the production
+ * activities with a faked store, secrets and GitHub: the weekly run fans out
+ * one event per repo, keyed on its trigger, and each repo's sweep runs on one
+ * lane, two at a time. A delete GitHub rejects fails at once and a 5xx is
+ * retried, each counted and passed; a plan whose identity is missing fails
+ * its run on the first attempt.
  */
 
+import { RequestError } from "@octokit/request-error";
 import { ApplicationFailure } from "@temporalio/common";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { mock } from "vitest-mock-extended";
+import type { Transactor } from "../../db/index.js";
+import { gitHubIdentitySecretName } from "../../secrets/github.js";
+import type { SecretsStore } from "../../secrets/store/index.js";
 import { FLOW_CAPS, flowWorkflowId } from "../../temporal/flow/dispatcher.js";
 import {
   deleteSchedules,
@@ -18,42 +25,89 @@ import {
   wait,
 } from "../../temporal/test/harness.js";
 import { expectDefined } from "../../test/assertions.js";
+import { codingRepoRow } from "../../test/coding-fixtures.js";
 import {
-  type RunBranchRemote,
-  type RunBranchSweepActivities,
-  type RunBranchSweepPlan,
+  createRunBranchSweepActivities,
   runBranchSweepCronFunction,
   runBranchSweepRepoFunction,
 } from "./cleanup-orphan-run-branches.js";
+import type { CodingStore } from "./store/index.js";
 
-const REMOTE: RunBranchRemote = { owner: "owner", repo: "example", identityName: "default" };
-const REPOS = ["repo-a", "repo-b", "repo-c"];
-const PLANS: Record<string, RunBranchSweepPlan> = {
-  "repo-a": { kind: "planned", remote: REMOTE, stale: ["flaky", "broken", "fine"], skipped: 1 },
-  "repo-b": { kind: "repo_gone" },
-  "repo-c": { kind: "planned", remote: REMOTE, stale: [], skipped: 2 },
+const REPOS = ["repo-a", "repo-b", "repo-c", "repo-d"];
+/** Each repo's `cogmo/run/*` refs, by task id; no task row matches, so every one is stale. */
+const REFS: Record<string, string[]> = {
+  "repo-a": ["flaky", "broken", "fine"],
+  "repo-c": [],
 };
+const IDENTITY = JSON.stringify({
+  pat: "ghp_test",
+  sshPrivateKey: "-----BEGIN OPENSSH PRIVATE KEY-----",
+  sshPublicKey: "ssh-ed25519 AAAA",
+  login: "cogmo-bot",
+  id: "12345",
+});
 
 const planning = { now: 0, max: 0 };
 const deletes: string[] = [];
+const identityReads: string[] = [];
 
-const activities: RunBranchSweepActivities = {
-  listRunBranchSweepRepos: async () => REPOS,
-  planRunBranchSweep: async (repoId) => {
-    planning.now++;
-    planning.max = Math.max(planning.max, planning.now);
-    await wait(400);
-    planning.now--;
-    return expectDefined(PLANS[repoId], repoId);
+function githubError(status: number): RequestError {
+  return new RequestError(`simulated ${status}`, status, {
+    request: { method: "DELETE", url: "https://api.github.com/", headers: {} },
+    response: { status, url: "https://api.github.com/", headers: {}, data: {} },
+  });
+}
+
+const store = mock<CodingStore>();
+store.listRepos.mockImplementation(async () =>
+  REPOS.map((id) => codingRepoRow({ id, remoteUrl: `https://github.com/owner/${id}.git` })),
+);
+store.getRepoById.mockImplementation(async (_tx, id) => {
+  planning.now++;
+  planning.max = Math.max(planning.max, planning.now);
+  await wait(400);
+  planning.now--;
+  if (id === "repo-b") return undefined;
+  return codingRepoRow({
+    id,
+    remoteUrl: `https://github.com/owner/${id}.git`,
+    identityName: id === "repo-d" ? "missing" : "default",
+  });
+});
+store.getTasksByIds.mockResolvedValue([]);
+
+const secretsStore = mock<SecretsStore>();
+secretsStore.getSecret.mockImplementation(async (_tx, name) => {
+  identityReads.push(name);
+  return name === gitHubIdentitySecretName("default") ? IDENTITY : undefined;
+});
+
+const octokit = {
+  git: {
+    listMatchingRefs: async () => ({ data: [] }),
+    deleteRef: async ({ ref }: { ref: string }) => {
+      const taskId = ref.replace("heads/cogmo/run/", "");
+      deletes.push(taskId);
+      if (taskId === "broken") throw githubError(403);
+      if (taskId === "flaky" && deletes.filter((id) => id === "flaky").length === 1) {
+        throw githubError(502);
+      }
+      return { status: 204 };
+    },
   },
-  deleteRunBranch: async ({ taskId }) => {
-    deletes.push(taskId);
-    if (taskId === "broken") throw ApplicationFailure.nonRetryable("403", "forbidden");
-    if (taskId === "flaky" && deletes.filter((id) => id === "flaky").length === 1) {
-      throw new Error("simulated 502");
-    }
-  },
+  paginate: async (_method: unknown, params: { repo: string }) =>
+    (REFS[params.repo] ?? []).map((id) => ({ ref: `refs/heads/cogmo/run/${id}` })),
 };
+
+const FAKE_TX = { __mockTx: true } as never;
+const runInTx: Transactor = (cb) => cb(FAKE_TX);
+
+const activities = createRunBranchSweepActivities({
+  runInTx,
+  store,
+  secretsStore,
+  octokitFactory: () => octokit as never,
+});
 
 let flow: FlowHarness;
 
@@ -82,13 +136,22 @@ async function repoSweeps(): Promise<Map<string, unknown>> {
   return results;
 }
 
+/** The types of the `ApplicationFailure`s on an error's cause chain. */
+function failureTypes(error: unknown): string[] {
+  const types: string[] = [];
+  for (let cause = error; cause instanceof Error; cause = cause.cause) {
+    if (cause instanceof ApplicationFailure) types.push(cause.type ?? "Error");
+  }
+  return types;
+}
+
 describe("the orphan run-branch sweep", () => {
   it("fans out one sweep per repo, runs them two at a time, and counts each repo's deletes", {
     timeout: 60_000,
   }, async () => {
     const cron = await runCronOnce(flow, runBranchSweepCronFunction);
 
-    expect(await cron.result).toEqual({ repos: 3, fanOut: 3 });
+    expect(await cron.result).toEqual({ repos: 4, fanOut: 4 });
     const trigger = `cron:${runBranchSweepCronFunction.id}:`;
     const fanOut = flow.inngestSent.flatMap((e) =>
       e.name === "coding/run-branch-sweep/repo"
@@ -102,23 +165,41 @@ describe("the orphan run-branch sweep", () => {
       );
     }
 
+    const sweepId = (repo: string) =>
+      flowWorkflowId(
+        runBranchSweepRepoFunction.id,
+        expectDefined(
+          fanOut.find((e) => e.repoId === repo),
+          repo,
+        ).id,
+      );
     await until(async () => (await repoSweeps()).size === 3, 30_000);
     const results = await repoSweeps();
-    const resultOf = (repo: string) =>
-      results.get(
-        flowWorkflowId(
-          runBranchSweepRepoFunction.id,
-          expectDefined(
-            fanOut.find((e) => e.repoId === repo),
-            repo,
-          ).id,
-        ),
-      );
-    expect(resultOf("repo-a")).toEqual({ repoId: "repo-a", deleted: 2, skipped: 1, errors: 1 });
-    expect(resultOf("repo-b")).toEqual({ repoId: "repo-b", deleted: 0, skipped: 0, errors: 0 });
-    expect(resultOf("repo-c")).toEqual({ repoId: "repo-c", deleted: 0, skipped: 2, errors: 0 });
+    const done = (repoId: string, deleted: number, errors: number) => ({
+      repoId,
+      deleted,
+      skipped: 0,
+      deferred: 0,
+      errors,
+    });
+    expect(results.get(sweepId("repo-a"))).toEqual(done("repo-a", 2, 1));
+    expect(results.get(sweepId("repo-b"))).toEqual(done("repo-b", 0, 0));
+    expect(results.get(sweepId("repo-c"))).toEqual(done("repo-c", 0, 0));
     expect(planning.max).toBe(2);
-    expect(deletes).toEqual(["flaky", "flaky", "broken", "fine"]);
+    // Oldest first; the 403 once, the 502 retried.
+    expect(deletes).toEqual(["broken", "fine", "flaky", "flaky"]);
+
+    const failure = await flow.temporal.client.workflow
+      .getHandle(sweepId("repo-d"))
+      .result()
+      .then(
+        () => null,
+        (error: unknown) => error,
+      );
+    expect(failureTypes(failure)).toContain("identity_unavailable");
+    expect(
+      identityReads.filter((name) => name === gitHubIdentitySecretName("missing")),
+    ).toHaveLength(1);
 
     await recordHistory(flow, "run-branch-sweep-cron", cron.workflowId, null);
     await recordHistory(

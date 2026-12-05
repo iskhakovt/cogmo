@@ -5,7 +5,6 @@
 
 import { log, proxyActivities } from "@temporalio/workflow";
 import { match, P } from "ts-pattern";
-import { z } from "zod";
 import { readActivityFailure } from "../../temporal/activity-failure.js";
 import type { FlowActivities } from "../../temporal/flow/activities.js";
 import { cronTriggerId } from "../../temporal/flow/cron.workflow.js";
@@ -14,13 +13,15 @@ import type {
   RunBranchSweepActivities,
   RunBranchSweepPlan,
 } from "./cleanup-orphan-run-branches.js";
+import { RunBranchSweepErrorSchema } from "./run-branch-sweep-error.js";
 
 const { listRunBranchSweepRepos } = proxyActivities<RunBranchSweepActivities>({
   startToCloseTimeout: "1m",
   retry: { maximumAttempts: 3 },
 });
 
-// A transient 5xx or secondary rate limit is retried with backoff before the sweep gives up on it.
+// A network failure, a 5xx or a rate limit is retried with backoff before the sweep gives up on it;
+// a missing identity or a 4xx fails at once (`SWEEP_ERRORS`).
 const { planRunBranchSweep } = proxyActivities<RunBranchSweepActivities>({
   startToCloseTimeout: "5m",
   // A plan heartbeats every 10 s (`heartbeating`), so a dead worker shows within a minute.
@@ -58,21 +59,28 @@ export interface RunBranchSweepSummary {
   repoId: string;
   deleted: number;
   skipped: number;
+  /** Stale refs past `MAX_DELETES_PER_RUN`, left to the next run. */
+  deferred: number;
   errors: number;
 }
 
-/** The delete has no typed failure: one out of attempts reads as `internal`. */
-const NoTypedFailure = z.never();
-
+/**
+ * A plan that fails, out of attempts or at once, fails the run: the repo
+ * goes unswept this week, and the run's failure names why.
+ */
 export async function runBranchSweepRepoWorkflow(
   event: FlowEventOf<"coding/run-branch-sweep/repo">,
 ): Promise<RunBranchSweepSummary> {
   const { repoId } = event.data;
-  return match(await planRunBranchSweep(repoId))
+  const planned = await planRunBranchSweep(repoId);
+  // Every failure is thrown, so the outcome's error side is empty.
+  const plan = planned.ok ? planned.value : planned.error;
+  return match(plan)
     .with({ kind: P.union("repo_gone", "unparseable_remote") }, () => ({
       repoId,
       deleted: 0,
       skipped: 0,
+      deferred: 0,
       errors: 0,
     }))
     .with({ kind: "planned" }, (plan) => deleteStale(repoId, plan))
@@ -92,8 +100,8 @@ async function deleteStale(
     } catch (error) {
       // One bad ref doesn't block the rest of this week's sweep; the next
       // week's picks it up again.
-      const failure = readActivityFailure(error, NoTypedFailure);
-      log.warn("sweep-repo: delete-ref failed after retries — continuing", {
+      const failure = readActivityFailure(error, RunBranchSweepErrorSchema);
+      log.warn("sweep-repo: delete-ref failed — continuing", {
         repoId,
         taskId,
         failure: failure.kind,
@@ -101,7 +109,7 @@ async function deleteStale(
       errors++;
     }
   }
-  const summary = { repoId, deleted, skipped: plan.skipped, errors };
+  const summary = { repoId, deleted, skipped: plan.skipped, deferred: plan.deferred, errors };
   log.info("sweep-repo done", { ...summary });
   return summary;
 }
