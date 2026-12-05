@@ -130,6 +130,29 @@ describe("codingCli", () => {
       expect(err).toEqual([]);
     });
 
+    it.each([
+      ["an ANSI sequence", "\x1b[2K\x1b[1Arm -rf\x1b[0m done", "rm -rf done"],
+      ["C0 controls", "back\x08\x08space\x00bell\x07", "back space bell"],
+      ["an 8-bit CSI sequence", "csi\x9b2Kend", "csiend"],
+      ["C1 controls", "next\x85line\x8dup", "next line up"],
+      ["an astral char at the cut", `${"a".repeat(58)}😀😀tail`, `${"a".repeat(58)}😀…`],
+    ])("prints a goal with %s as plain text", async (_label, goal, excerpt) => {
+      const d = deps();
+      d.codingStore.listTasks.mockResolvedValue([
+        {
+          id: TASK_ID,
+          status: "queued",
+          repoName: "cogmo",
+          goal,
+          createdAt: new Date("2026-12-04T10:00:00.000Z"),
+        },
+      ]);
+      const { io, out } = captureIo();
+
+      expect(await run(["list"], d, io)).toBe(0);
+      expect(out[1]).toBe(`${TASK_ID}\tqueued\tcogmo\t2026-12-04T10:00:00.000Z\t${excerpt}`);
+    });
+
     it("rejects an argument with exit 2 before loading anything", async () => {
       const loadDeps = vi.fn<LoadDeps<CodingCliDeps>>(async () => deps());
       const { io, out, err } = captureIo();

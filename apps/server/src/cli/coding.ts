@@ -3,6 +3,7 @@
  * design/coding-delegation.md → Task lifecycle.
  */
 
+import { stripVTControlCharacters } from "node:util";
 import { command, positional, subcommands } from "cmd-ts";
 import { match } from "ts-pattern";
 import {
@@ -84,8 +85,19 @@ async function list(deps: CodingCliDeps, io: CliIo): Promise<number> {
   return 0;
 }
 
-/** The goal on one line, whitespace runs collapsed so a tab can't shift the columns. */
+/**
+ * The goal as plain text on one line: terminal escape sequences dropped, and
+ * runs of whitespace and control characters collapsed to a space, so neither
+ * a tab nor a cursor movement can shift the columns or overwrite an id. Cut
+ * by code point, so an astral character is never split.
+ */
 function goalExcerpt(goal: string): string {
-  const flat = goal.replace(/\s+/g, " ").trim();
-  return flat.length <= GOAL_EXCERPT_CHARS ? flat : `${flat.slice(0, GOAL_EXCERPT_CHARS - 1)}…`;
+  const flat = [
+    ...stripVTControlCharacters(goal)
+      .replace(/[\s\p{Cc}]+/gu, " ")
+      .trim(),
+  ];
+  return flat.length <= GOAL_EXCERPT_CHARS
+    ? flat.join("")
+    : `${flat.slice(0, GOAL_EXCERPT_CHARS - 1).join("")}…`;
 }
