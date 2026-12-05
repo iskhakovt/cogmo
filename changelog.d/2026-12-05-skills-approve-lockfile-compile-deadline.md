@@ -1,0 +1,1 @@
+Approving a skill deploy with dependencies bounds its lockfile compile at 240 seconds. A compile that outlives it, such as one stuck waiting for the skills image, rejects the approve as `requirements_lock_transport_failed` instead of holding the Telegram tap, the web call or the CLI open; the deploy stays pending, so approving it again retries the compile.

@@ -2711,6 +2711,70 @@ effects:
       assertStatus(result, "rejected");
       expect(result.errors?.[0]).toMatch(/target_missing_source/);
     });
+
+    it("a lockfile compile that outlives approve's deadline rejects and leaves the deploy approvable", async () => {
+      const lockfile = "httpx==0.27.0 --hash=sha256:0\n";
+      let compileStarted: () => void = () => {};
+      const started = new Promise<void>((resolve) => {
+        compileStarted = resolve;
+      });
+      // The sandbox takes ten minutes; an abort ends the wait as the
+      // compiler's does, as a transport failure.
+      const slowCompile: LockfileCompiler["compile"] = (_deps, options) =>
+        new Promise((resolve) => {
+          compileStarted();
+          const timer = setTimeout(() => resolve(ok(lockfile)), 600_000);
+          options?.signal?.addEventListener("abort", () => {
+            clearTimeout(timer);
+            resolve(err({ kind: "transport_failed", message: "exec was disposed" }));
+          });
+        });
+      const compiler = {
+        compile: vi
+          .fn<LockfileCompiler["compile"]>()
+          .mockResolvedValueOnce(ok(lockfile))
+          .mockImplementationOnce(slowCompile)
+          .mockResolvedValueOnce(ok(lockfile)),
+      };
+      const runner = await makeRunner({ lockfileCompiler: compiler });
+      await writeFile(skillFile(repo.work, "requirements.lock", "notifier"), lockfile);
+      await pushFeatureBranch({
+        work: repo.work,
+        branch: "skill/notifier",
+        manifest: APPROVE_MANIFEST.replace(
+          "effects:",
+          "dependencies:\n  - httpx==0.27.0\neffects:",
+        ),
+        body: ECHO_BODY,
+      });
+      const reg = await runner.register({ branch: "skill/notifier", origin: OWNER });
+      assertStatus(reg, "pending_approval");
+      const mainBefore = await getMainSha(repo.bare);
+
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        const approving = runner.approveDeploy({ pendingId: reg.deployId, origin: OWNER });
+        await started;
+        await vi.advanceTimersByTimeAsync(600_000);
+        const result = await approving;
+
+        assertStatus(result, "rejected");
+        expect(result.errors).toEqual([
+          "requirements_lock_transport_failed: the lockfile compile did not finish within 240s; the deploy is still pending",
+        ]);
+      } finally {
+        vi.useRealTimers();
+      }
+      expect(compiler.compile).toHaveBeenLastCalledWith(["httpx==0.27.0"], {
+        signal: expect.any(AbortSignal),
+      });
+      expect(await getMainSha(repo.bare)).toBe(mainBefore);
+      const deploy = await tx((trx) => store.getDeployById(trx, reg.deployId));
+      expect(deploy?.status).toBe("pending_approval");
+
+      const retried = await runner.approveDeploy({ pendingId: reg.deployId, origin: OWNER });
+      assertStatus(retried, "live");
+    });
   });
 
   describe("rollback: rejection matrix", () => {

@@ -1,5 +1,6 @@
 import { getMainSha, isAncestor } from "../git-ops.js";
 import { readSkillSource } from "../skill-source.js";
+import { timeoutSignal } from "../wall-clock.js";
 import { advanceMain, runDeployTx } from "./advance-main.js";
 import { type DeployDeps, requireRepo } from "./deploy-deps.js";
 import { deployFacts } from "./deploy-facts.js";
@@ -8,6 +9,13 @@ import { mirrorMain } from "./mirror.js";
 import { deployRunAs, type SkillDeployOrigin } from "./origin.js";
 import { type RegisterResult, rejectedResult, targetSourceRejection } from "./register-result.js";
 import { frontmatterSchemas } from "./schemas.js";
+
+/**
+ * How long an approve waits on its lockfile compile: the compile's exec cap
+ * (180 s) plus the image wait and sandbox start, which the exec cap does not
+ * cover. An approve runs under a keyboard tap or the CLI, so it must answer.
+ */
+const APPROVE_COMPILE_TIMEOUT_MS = 240_000;
 
 /**
  * Put a pending deploy live: re-check it against main and its source, then
@@ -76,15 +84,24 @@ export async function approveDeploy(
     };
   }
 
+  const deadline = timeoutSignal(APPROVE_COMPILE_TIMEOUT_MS);
   const lockfileResult = await readManifestLockfile(
     deps.lockfileCompiler,
     repo,
     deploy.gitSha,
     manifest,
-    { verifyFresh: true },
+    { verifyFresh: true, signal: deadline },
   );
+  // A rejection writes nothing, so a timed-out deploy stays pending and
+  // approvable. The deadline is re-checked because an aborted compile
+  // reports whatever the abort interrupted.
   if (lockfileResult.isErr()) {
-    return rejectedResult(deploy.gitSha, lockfileResult.error.message);
+    return rejectedResult(
+      deploy.gitSha,
+      deadline.aborted
+        ? `requirements_lock_transport_failed: the lockfile compile did not finish within ${APPROVE_COMPILE_TIMEOUT_MS / 1000}s; the deploy is still pending`
+        : lockfileResult.error.message,
+    );
   }
   const lockfile = lockfileResult.value;
 
