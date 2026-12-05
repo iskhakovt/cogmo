@@ -3,7 +3,8 @@
  *
  * `checkUuidv7`, `checkS3KeyPair` and `checkHindsightClientVersion` run from
  * `bootstrapCore`, `checkDirWritable` from `bootstrapSandbox`, and the network
- * probes from `bootstrap()` — Hindsight's also from the memory CLIs.
+ * probes from `bootstrap()` — Hindsight's also from the memory CLIs, and
+ * Temporal's also from `cogmo model refresh`.
  *
  * Policy: a deterministic, deployment-shaped problem throws `BootCheckError`
  * at once. A dependency that can't be reached or answers inconclusively is
@@ -17,6 +18,7 @@ import { access, mkdir } from "node:fs/promises";
 import { resolve } from "node:path";
 import { setTimeout as sleepFor } from "node:timers/promises";
 import { HeadBucketCommand, type S3Client } from "@aws-sdk/client-s3";
+import { isGrpcServiceError } from "@temporalio/client";
 import { sql } from "drizzle-orm";
 import semver from "semver";
 import { z } from "zod";
@@ -666,4 +668,92 @@ export async function checkInngestAuth(
     return conclusive(undefined);
   });
   logger.info("inngest auth check passed");
+}
+
+/** How `checkTemporal` reaches the server; `C` is the connection it hands back. */
+export interface TemporalProbe<C> {
+  /** Connect to the frontend; rejects when it can't. */
+  connect(): Promise<C>;
+  /** `DescribeNamespace`, abandoned once `signal` aborts. */
+  describeNamespace(connection: C, namespace: string, signal: AbortSignal): Promise<void>;
+  close(connection: C): Promise<void>;
+}
+
+export interface TemporalTarget {
+  address: string;
+  namespace: string;
+}
+
+const GRPC_NOT_FOUND = 5;
+const GRPC_PERMISSION_DENIED = 7;
+const GRPC_UNAUTHENTICATED = 16;
+
+function grpcCode(err: unknown): number | undefined {
+  return isGrpcServiceError(err) ? err.code : undefined;
+}
+
+/**
+ * Connect to Temporal and confirm the namespace exists, returning the
+ * connection. A server that can't be reached is retried to the deadline; a
+ * missing namespace or a refused call fails at once. A failed check closes
+ * what it opened.
+ */
+export async function checkTemporal<C>(
+  probe: TemporalProbe<C>,
+  target: TemporalTarget,
+  context: BootProbeContext,
+): Promise<C> {
+  const { address, namespace } = target;
+  // Across attempts: one that connects and then times out keeps its connection.
+  const opened: { connection: C | null } = { connection: null };
+  try {
+    const connection = await retryUntilConclusive("temporal check", context, async (signal) => {
+      if (opened.connection === null) {
+        const pending = probe.connect();
+        try {
+          opened.connection = await abortable(pending, signal);
+        } catch (err) {
+          // An abandoned attempt may still connect; close what it opens.
+          pending.then(
+            (late) =>
+              probe.close(late).catch((closeErr: unknown) => {
+                logger.warn({ err: closeErr }, "closing an abandoned temporal connection failed");
+              }),
+            () => undefined,
+          );
+          return { conclusive: false, reason: `${address} → ${describeError(err)}` };
+        }
+      }
+      const current = opened.connection;
+      try {
+        await abortable(probe.describeNamespace(current, namespace, signal), signal);
+        return conclusive(current);
+      } catch (err) {
+        const code = grpcCode(err);
+        if (code === GRPC_NOT_FOUND) {
+          throw new BootCheckError(
+            `Temporal at ${address} has no namespace "${namespace}". Create it with ` +
+              `\`temporal operator namespace create --namespace ${namespace} --retention 720h\` ` +
+              "(deploy.md → Securing internal services → Temporal), or set TEMPORAL_NAMESPACE.",
+          );
+        }
+        if (code === GRPC_PERMISSION_DENIED || code === GRPC_UNAUTHENTICATED) {
+          throw new BootCheckError(
+            `Temporal at ${address} refused DescribeNamespace (${describeError(err)}). ` +
+              "Cogmo connects without credentials: serve the frontend on a private network.",
+          );
+        }
+        return { conclusive: false, reason: `${address} → ${describeError(err)}` };
+      }
+    });
+    logger.info({ address, namespace }, "temporal check passed");
+    return connection;
+  } catch (err) {
+    if (opened.connection !== null) {
+      await probe.close(opened.connection).catch((closeErr: unknown) => {
+        logger.warn({ err: closeErr }, "closing the temporal connection of a failed check failed");
+      });
+    }
+    throw err;
+  }
 }

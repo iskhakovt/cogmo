@@ -1,10 +1,12 @@
 /**
  * One integration file's flow layer on the shared dev server: a worker on the
  * file's task queue over the test bundle, a dispatcher over the given
- * functions, and a journal of what the handler workflows did.
+ * functions, and a journal of what the handler workflows did. The bundle
+ * carries the hold and fault interceptors.
  */
 
 import { fileURLToPath } from "node:url";
+import { err } from "neverthrow";
 import { logger } from "../../logger.js";
 import { fileTemporal } from "../../test/worker-temporal.js";
 import { connectTemporal, type TemporalConnection } from "../client.js";
@@ -34,6 +36,8 @@ export interface FlowHarness {
   plans: Map<string, HandlerPlan>;
   /** Holds for lanes' closing workflow tasks, by lane id; each runs once. */
   holds: Map<string, Hold>;
+  /** Job ids whose failure report the worker's dispatcher refuses as a contract error. */
+  refusedReports: Set<string>;
   close(): Promise<void>;
 }
 
@@ -52,6 +56,19 @@ export async function startFlowHarness(
   const journal: JournalEntry[] = [];
   const plans = new Map<string, HandlerPlan>();
   const holds = new Map<string, Hold>();
+  const refusedReports = new Set<string>();
+  const workerDispatcher: Dispatcher = {
+    ...dispatcher,
+    emit: (events) => {
+      const refused = events.find(
+        (event) => event.name === "flow/function.failed" && refusedReports.has(event.data.jobId),
+      );
+      if (refused === undefined) return dispatcher.emit(events);
+      return Promise.resolve(
+        err({ kind: "invalid_event", event: refused.name, issues: "refused by the test" }),
+      );
+    },
+  };
   const activities: TestActivities = {
     begin: async ({ workflowId, eventId, data }) => {
       journal.push({ workflowId, eventId, data, mark: "begin", at: Date.now() });
@@ -65,11 +82,14 @@ export async function startFlowHarness(
     connection: temporal.connection,
     namespace,
     taskQueue,
-    dispatcher,
+    dispatcher: workerDispatcher,
     activities: { ...activities },
     workflowBundle: await bundleWorkflows({
       workflowsPath: fileURLToPath(new URL("./workflows.ts", import.meta.url)),
-      interceptorModules: [fileURLToPath(new URL("./hold-interceptor.ts", import.meta.url))],
+      interceptorModules: [
+        fileURLToPath(new URL("./hold-interceptor.ts", import.meta.url)),
+        fileURLToPath(new URL("./fault-interceptor.ts", import.meta.url)),
+      ],
       logger,
     }),
     shutdownGraceTime: "1s",
@@ -95,6 +115,7 @@ export async function startFlowHarness(
     journal,
     plans,
     holds,
+    refusedReports,
     async close() {
       worker.shutdown();
       await running;

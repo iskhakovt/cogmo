@@ -1,0 +1,145 @@
+/**
+ * Orchestration on Temporal while Inngest runs beside it
+ * (design/orchestration-temporal.md → Migration plan): the connection and its
+ * boot check, the function registry and its dispatcher, the publisher every
+ * module emits through, and the worker `cogmo serve` runs.
+ */
+
+import { env } from "../env.js";
+import type { EventPublisher } from "../inngest/durable.js";
+import { inngest } from "../inngest/index.js";
+import { logger } from "../logger.js";
+import { connectTemporal, type TemporalConnection } from "../temporal/client.js";
+import {
+  createRegistry,
+  type FunctionRegistry,
+  type RegisteredFunction,
+} from "../temporal/flow/define.js";
+import { createDispatcher, type Dispatcher } from "../temporal/flow/dispatcher.js";
+import { reconcileSchedules } from "../temporal/flow/schedules.js";
+import { createDualPublisher } from "../temporal/publisher.js";
+import {
+  createTemporalWorker,
+  productionWorkflowBundle,
+  type TemporalWorkerOptions,
+} from "../temporal/worker.js";
+import {
+  BOOT_PROBE_ATTEMPT_TIMEOUT_MS,
+  type BootProbeContext,
+  checkTemporal,
+  independentProbeContext,
+  type TemporalTarget,
+} from "./checks.js";
+
+export interface Orchestration {
+  temporal: TemporalConnection;
+  registry: FunctionRegistry;
+  dispatcher: Dispatcher;
+  /** Inngest and the dispatcher behind one `send`: what every module emits through. */
+  publisher: EventPublisher;
+}
+
+/** Connect to Temporal and check the namespace exists, within the boot probes' deadline. */
+export function connectOrchestration(
+  target: TemporalTarget,
+  context: BootProbeContext,
+): Promise<TemporalConnection> {
+  return checkTemporal(
+    {
+      connect: () =>
+        connectTemporal({ address: target.address, namespace: target.namespace, logger }),
+      describeNamespace: async ({ connection }, namespace) => {
+        await connection.withDeadline(Date.now() + BOOT_PROBE_ATTEMPT_TIMEOUT_MS, () =>
+          connection.workflowService.describeNamespace({ namespace }),
+        );
+      },
+      close: (temporal) => temporal.close(),
+    },
+    target,
+    context,
+  );
+}
+
+/** Where `cogmo serve` and the one-shot commands reach Temporal. */
+export function temporalTarget(): TemporalTarget {
+  return { address: env.TEMPORAL_ADDRESS, namespace: env.TEMPORAL_NAMESPACE };
+}
+
+export function createOrchestration(
+  temporal: TemporalConnection,
+  functions: ReadonlyArray<RegisteredFunction>,
+): Orchestration {
+  const registry = createRegistry(functions);
+  const dispatcher = createDispatcher({
+    client: temporal.client.workflow,
+    taskQueue: env.TEMPORAL_TASK_QUEUE,
+    registry,
+  });
+  return {
+    temporal,
+    registry,
+    dispatcher,
+    publisher: createDualPublisher({ inngest, dispatcher }),
+  };
+}
+
+/** A one-shot command's publisher: open, publish, close. */
+export async function withPublisher(
+  functions: ReadonlyArray<RegisteredFunction>,
+  publish: (publisher: EventPublisher) => Promise<void>,
+): Promise<void> {
+  const temporal = await connectOrchestration(temporalTarget(), independentProbeContext());
+  try {
+    await publish(createOrchestration(temporal, functions).publisher);
+  } finally {
+    await temporal.close();
+  }
+}
+
+/** The in-process worker, running. */
+export interface RunningWorker {
+  /** Settles once the worker has stopped; rejects when it fails. */
+  stopped: Promise<void>;
+  /** Stop polling, give in-flight activities the grace time, and wait for the worker to stop. */
+  stop(): Promise<void>;
+}
+
+/**
+ * Reconcile Schedules with the registry, then start the worker over the
+ * production workflows, the flow layer's activities and `activities`.
+ */
+export async function startTemporalWorker(
+  orchestration: Orchestration,
+  activities: TemporalWorkerOptions["activities"],
+  shutdownGraceMs: number,
+): Promise<RunningWorker> {
+  const { temporal, registry, dispatcher } = orchestration;
+  const taskQueue = env.TEMPORAL_TASK_QUEUE;
+  const schedules = await reconcileSchedules({
+    schedules: temporal.client.schedule,
+    taskQueue,
+    registry,
+  });
+  logger.info(schedules, "temporal schedules reconciled");
+  const worker = await createTemporalWorker({
+    connection: temporal.connection,
+    namespace: temporal.namespace,
+    taskQueue,
+    dispatcher,
+    activities,
+    workflowBundle: await productionWorkflowBundle(logger),
+    shutdownGraceTime: shutdownGraceMs,
+    logger,
+    sinks: {},
+  });
+  const stopped = worker.run();
+  logger.info({ namespace: temporal.namespace, taskQueue }, "temporal worker running");
+  return {
+    stopped,
+    async stop() {
+      // A worker that failed has stopped already; `stopped` carries why.
+      if (worker.getState() === "RUNNING") worker.shutdown();
+      await stopped;
+    },
+  };
+}

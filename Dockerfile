@@ -56,8 +56,15 @@ RUN pnpm --filter cogmo build
 # image scans report against it; without it the SDK refuses only program
 # shims. The `rm` fails the build once inngest stops shipping the directory,
 # so the line goes then.
+#
+# `prune-deploy.ts` then drops what the Temporal SDK ships for building rather
+# than running: the native core bridge's other platforms and Rust source, and
+# the webpack/SWC toolchain `bundleWorkflowCode` loads. The build above wrote
+# the workflow bundle into `dist/`, so the worker never bundles.
+COPY apps/server/scripts/prune-deploy.ts apps/server/scripts/
 RUN pnpm --filter cogmo deploy --prod /deploy \
- && rm -r /deploy/node_modules/.pnpm/inngest@*/node_modules/inngest/sandbox-tool
+ && rm -r /deploy/node_modules/.pnpm/inngest@*/node_modules/inngest/sandbox-tool \
+ && pnpm --filter cogmo exec tsx scripts/prune-deploy.ts /deploy
 
 # Build the SPA last. Docker invalidates layers forward, so this keeps an
 # SPA-source edit from busting the expensive server build above. A server-source

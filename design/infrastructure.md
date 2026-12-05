@@ -9,12 +9,13 @@
 | Hindsight | latest | Self-hosted memory server (`ghcr.io/vectorize-io/hindsight`), HTTP API on port 8888 |
 | Redis | 7+ | Inngest queue + state store (production); not needed in dev mode |
 | Inngest | latest | Event-driven orchestration — `inngest dev` locally, `inngest start` in production |
+| Temporal | Server 1.32.2 | Durable orchestration, beside Inngest until the move completes ([orchestration-temporal.md](orchestration-temporal.md)). `temporalio/server` on its own `temporal` and `temporal_visibility` databases in production, the CLI's dev server (`temporalio/temporal`) in dev and tests. The in-process worker's native bridge is a prebuilt glibc binary for x64 or arm64 Linux |
 | Node.js | 26+ (LTS Lithium) | Runtime |
 | Docker Engine | 25+ (API 1.44) | Local-Docker sandbox backend. The Docker API proxy reads every route with API 1.44 semantics and denies an older version prefix, and a request with no version prefix gets the daemon's own ([sandbox.md → Proxy Design](sandbox.md#proxy-design)) |
 
 ## Local Development `[confirmed]`
 
-Testcontainers via `scripts/dev-infra.ts` — starts PostgreSQL (with pgvector), Redis, Inngest, and Hindsight as reusable containers, applies migrations, then spawns the app with injected env vars. No Docker Compose files needed.
+Testcontainers via `scripts/dev-infra.ts` — starts PostgreSQL (with pgvector), Redis, Inngest, Temporal and Hindsight as reusable containers, applies migrations, then spawns the app with injected env vars. No Docker Compose files needed. Temporal is the CLI's dev server with the `cogmo` namespace; it keeps its state in memory, so recreating its container drops every workflow.
 
 ```bash
 pnpm dev:infra          # start infra + app
@@ -22,6 +23,8 @@ pnpm dev:infra --only   # start infra only (prints env vars)
 ```
 
 Containers survive across restarts (`withReuse()`). `Ctrl+C` stops the app; containers keep running. Use `docker stop` to kill them.
+
+From source, the worker bundles the workflow code at boot (`productionWorkflowBundle` in `src/temporal/worker.ts`). The build writes the bundle to `dist/workflow-bundle.js` beside the server bundle, and the image's worker reads that, so the image ships neither webpack nor SWC (`scripts/prune-deploy.ts`).
 
 ## Configuration `[confirmed]`
 
@@ -102,10 +105,11 @@ Hindsight and Inngest credentials are **env vars, not `secrets` rows**: deployme
 |-|-|-|-|
 | Hindsight | `HINDSIGHT_API_KEY` (required) | `ApiKeyTenantExtension` + `HINDSIGHT_API_TENANT_API_KEY` | `checkHindsightAuth` |
 | Inngest | `INNGEST_EVENT_KEY`, `INNGEST_SIGNING_KEY` (required unless `INNGEST_DEV`) | `inngest start --event-key --signing-key` | `checkInngestAuth` |
+| Temporal | None: `TEMPORAL_ADDRESS`, `TEMPORAL_NAMESPACE` | Frontend reachable from Cogmo's network only | `checkTemporal`: reachable, namespace exists |
 
 Each check fails boot if the server answers an unauthenticated request (the key would be ignored) or rejects Cogmo's key; `src/boot/checks.integration.test.ts` pins these premises against the pinned images. Dev and test Hindsight containers enforce a fixed key (`HINDSIGHT_TEST_API_KEY`), so every integration and e2e run uses the authenticated path; Inngest runs `inngest dev` with `INNGEST_DEV=true` there.
 
-Keys don't close every route — see `deploy.md` → Securing internal services.
+Keys don't close every route — see `deploy.md` → Securing internal services. Temporal's API authentication is an open question of the move ([orchestration-temporal.md → Open questions and residuals](orchestration-temporal.md#open-questions-and-residuals)); until it is settled, the network is Temporal's only boundary, and `checkTemporal` fails boot on a `PERMISSION_DENIED` or `UNAUTHENTICATED` answer, since Cogmo sends no credentials.
 
 ### Env lifecycle
 
@@ -126,9 +130,10 @@ Keys don't close every route — see `deploy.md` → Securing internal services.
 - Master-key presence (`COGMO_MASTER_KEY` check)
 - User + profile load
 - Dependency probes — they fail loudly at deploy time and, against healthy dependencies, finish in well under a second.
-  - **Where they run.** `checkUuidv7`, `checkS3KeyPair` and the Hindsight client-version check in `bootstrapCore`; `checkS3Bucket`, `checkHindsightAuth`, `checkHindsightVersion` and `checkInngestAuth` concurrently from `verifyDependencies` in `bootstrap` (`cogmo serve`, integration harness). `migrate-memories` and `backfill` run the two Hindsight checks too; other one-shot CLIs run none.
+  - **Where they run.** `checkUuidv7`, `checkS3KeyPair` and the Hindsight client-version check in `bootstrapCore`; `checkS3Bucket`, `checkHindsightAuth`, `checkHindsightVersion`, `checkInngestAuth` and `checkTemporal` concurrently from `verifyDependencies` in `bootstrap` (`cogmo serve`, integration harness). `checkTemporal` opens the connection boot then keeps, and a missing namespace is a deterministic verdict. `migrate-memories` and `backfill` run the two Hindsight checks too, and `model refresh` runs `checkTemporal` before it publishes; other one-shot CLIs run none.
   - **Policy.** A deterministic verdict (rejected key, unkeyed server, version out of range, missing or wrong-region bucket, half-set S3 key pair) fails at once. Anything else is retried with backoff for up to `BOOT_PROBE_DEADLINE_MS` (60 s) per check, each attempt capped at `BOOT_PROBE_ATTEMPT_TIMEOUT_MS` (5 s), then boot fails closed with the last reason. The first failure cancels the other checks. Classification and retry mechanics: `src/boot/checks.ts`.
 - Channel adapter startup (`startChannels`) — without channels open we can't receive anything
+- The Temporal worker (`startTemporalWorker` in `src/boot/temporal.ts`): Schedules reconciled with the registry, then the worker started. `serve` starts it after `bootstrap` returns, so after the stores, the persisted model catalog and the channel adapters, and before the web UI and the Inngest connection. A worker that fails later ends `serve`, as a closed Inngest connection does.
 
 **Fire-and-forget at boot**:
 - `reconcileCrashedInstances` on either backend — wrapped by `scheduleReconcileCrashedInstances` in `src/boot/sandbox.ts`. Reaping orphans from prior instances is recovery work; the per-minute reaper (`src/sandbox/reaper.ts`) and per-task TTL deletes cover ongoing orphans, so the boot pass only catches what the periodic reaper would catch on its next tick.
@@ -144,18 +149,22 @@ Keys don't close every route — see `deploy.md` → Securing internal services.
 
 On `SIGTERM` or `SIGINT`, the Inngest connection closes first, waiting for every request in flight with no deadline. Then `cogmo serve` tears down in this order (`src/boot/shutdown.ts`), each step finishing before the next starts:
 
-1. **Web server** (`close(drainMs)` in `src/web/server.ts`). End every chat stream cleanly: the browser reconnects to the next process either way, and a clean end avoids a network error. Then `close()`, which refuses new connections, while idle keep-alive connections are closed every 50 ms as their requests finish. A request still in flight after 3 s has its connection closed (`closeAllConnections()`, called after `close()` as Node's docs recommend). Last, wait for the session closes the ended streams started.
-2. **Connector server** (`close()` in `src/connector/server.ts`). Ends every connector session with `UNAVAILABLE`, then closes the server and every HTTP/2 connection, destroying any whose streams are still open after 2 s. It runs after Inngest's drain, so a step that finished inside the stop grace has received its `FinishJob` ([connectors.md → Serving](connectors.md#wire-contract-confirmed)).
-3. **Channel adapters**, concurrently. Telegram confirms the update offset past every update it handled, so none is redelivered on restart.
-4. **Coding progress streams.** Stops the sweep timer ([coding-delegation.md → Progress stream](coding-delegation.md#progress-stream-confirmed)).
-5. **MCP** connection pool.
-6. **Skills pool.** Disposes the container-tier warm pool, tearing its containers down ([skills.md → Sizing](skills.md#sizing-confirmed)).
-7. **Sandbox.** On local-Docker this closes the socket proxy, which ends every connection a task opened through it, hijacked streams included.
-8. **Instance row.** Sets `cogmo_instances.stopped_at` ([sandbox.md → Data Model](sandbox.md#data-model-confirmed)). Skipped when the skills pool or sandbox step didn't finish: the next boot reaps the containers of instances never marked stopped, so it reaps what they left.
+1. **Web server and Temporal worker**, concurrently.
+   - **Web server** (`close(drainMs)` in `src/web/server.ts`). End every chat stream cleanly: the browser reconnects to the next process either way, and a clean end avoids a network error. Then `close()`, which refuses new connections, while idle keep-alive connections are closed every 50 ms as their requests finish. A request still in flight after 3 s has its connection closed (`closeAllConnections()`, called after `close()` as Node's docs recommend). Last, wait for the session closes the ended streams started.
+   - **Temporal worker.** Stops polling, gives activities in flight 5 s (`shutdownGraceTime`), then cancels what is left and waits for the worker to stop. A workflow it was running resumes on the next process from its history; an activity attempt it cut short is retried under the activity's retry policy.
+2. **Liveness** tick, so a tick while the adapters stop can't log their `stopped` as a recovery.
+3. **Connector server** (`close()` in `src/connector/server.ts`). Ends every connector session with `UNAVAILABLE`, then closes the server and every HTTP/2 connection, destroying any whose streams are still open after 2 s. It runs after Inngest's drain, so a step that finished inside the stop grace has received its `FinishJob` ([connectors.md → Serving](connectors.md#wire-contract-confirmed)).
+4. **Channel adapters**, concurrently. Telegram confirms the update offset past every update it handled, so none is redelivered on restart.
+5. **Coding progress streams.** Stops the sweep timer ([coding-delegation.md → Progress stream](coding-delegation.md#progress-stream-confirmed)).
+6. **MCP** connection pool.
+7. **Skills pool.** Disposes the container-tier warm pool, tearing its containers down ([skills.md → Sizing](skills.md#sizing-confirmed)).
+8. **Sandbox.** On local-Docker this closes the socket proxy, which ends every connection a task opened through it, hijacked streams included.
+9. **Instance row.** Sets `cogmo_instances.stopped_at` ([sandbox.md → Data Model](sandbox.md#data-model-confirmed)). Skipped when the skills pool or sandbox step didn't finish: the next boot reaps the containers of instances never marked stopped, so it reaps what they left.
+10. **Temporal connection**, which the worker and the publisher share. Last, since every step before it may publish. Skipped when the worker didn't stop, which still uses it.
 
-The web server goes first so no request reaches a stopped dependency. It gets its 3 s drain plus 5 s; every other step is capped at 5 s. A step that overruns or throws doesn't stop the next, and `serve` logs each step's outcome and exits 0 regardless: the process did stop, and the log says what didn't.
+The web server and the worker go first so no request or activity reaches a stopped dependency. The web server gets its 3 s drain plus 5 s, the worker its 5 s grace plus 5 s; every other step is capped at 5 s. A step that overruns or throws doesn't stop the next, and `serve` logs each step's outcome and exits 0 regardless: the process did stop, and the log says what didn't.
 
-**Time budget.** After Inngest's drain, the teardown takes at most 38 s: 8 s for the web server and 5 s each for the connector server, the adapters, MCP, the skills pool, the sandbox and the instance row; stopping the coding streams' sweep is synchronous. Docker's default stop grace is 10 s, after which it sends `SIGKILL`, so cogmo's container sets a longer one: `--stop-timeout 60` (`stop_grace_period: 60s` in compose), which leaves about 22 s for runs in flight ([deploy.md → Stopping](../deploy.md#stopping)).
+**Time budget.** After Inngest's drain, the teardown takes at most 45 s: 10 s for the web server and the worker together, and 5 s each for the connector server, the adapters, MCP, the skills pool, the sandbox, the instance row and the Temporal connection; the liveness and coding-stream steps are synchronous. Docker's default stop grace is 10 s, after which it sends `SIGKILL`, so cogmo's container sets a longer one: `--stop-timeout 60` (`stop_grace_period: 60s` in compose), which leaves about 15 s for runs in flight ([deploy.md → Stopping](../deploy.md#stopping)).
 
 ## Image processing `[confirmed]`
 
@@ -187,6 +196,7 @@ Expose Prometheus metrics on a localhost port:
 - LLM call count, latency, token usage, errors
 - Memory operations (retain/recall/reflect count, latency)
 - Inngest function runs (completed, failed, retried)
+- Temporal lanes: `cogmo.flow.lane_alarms` counts lanes past their backlog threshold or unable to continue as new, each also logged as `lane alarm`. A job failure a lane couldn't report logs `lane job failure unreported`. The worker logs `temporal worker running` once it polls; the server's own metrics cover task-queue backlog and workflow latency
 - Conversation count, messages per conversation
 
 Monitor RAM usage — avoid bloat, but don't prematurely optimise. Address when actual pressure appears.

@@ -24,6 +24,7 @@
         "src/temporal/workflows.ts",
         "src/temporal/test/workflows.ts",
         "src/temporal/test/hold-interceptor.ts",
+        "src/temporal/test/fault-interceptor.ts",
         "src/temporal/test/disallowed.workflow.ts"
       ],
       "project": ["src/**/*.ts", "scripts/**/*.ts", "test/**/*.ts", "dev/**/*.ts"],

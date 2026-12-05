@@ -95,7 +95,11 @@ export interface VerifyOrchestratorResult {
   prNumber?: number;
 }
 
-export function createCodingVerifyOrchestrator(deps: VerifyOrchestratorDeps, inngest: Inngest) {
+export function createCodingVerifyOrchestrator(
+  deps: VerifyOrchestratorDeps,
+  inngest: Inngest,
+  publisher: EventPublisher,
+) {
   return inngest.createFunction(
     {
       id: "coding-task-verify",
@@ -114,7 +118,7 @@ export function createCodingVerifyOrchestrator(deps: VerifyOrchestratorDeps, inn
         deps,
         stepRun: durable.run,
         stepSendEvent: durable.sendEvent,
-        inngest,
+        inngest: publisher,
       });
     },
   );

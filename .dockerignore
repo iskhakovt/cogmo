@@ -25,6 +25,9 @@ apps/server/*
 !apps/server/migrations/
 !apps/server/vendor/
 !apps/server/data/
+!apps/server/scripts/
+apps/server/scripts/*
+!apps/server/scripts/prune-deploy.ts
 !apps/web/
 apps/web/*
 !apps/web/package.json
@@ -49,6 +52,7 @@ images/skills/src/*
 
 # Trim what the build doesn't need from the allowed trees.
 apps/server/src/test/
+apps/server/src/temporal/test/
 apps/server/src/**/*.test.ts
 **/node_modules/
 **/dist/

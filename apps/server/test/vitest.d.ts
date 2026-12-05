@@ -25,6 +25,8 @@ declare module "vitest" {
      * `VITEST_POOL_ID - 1`. Read through `fileTemporal()`.
      */
     temporalNamespaces: ReadonlyArray<string>;
+    /** The e2e stack's Temporal, and the namespace and task queue the app container's worker polls. */
+    e2eTemporal: { address: string; namespace: string; taskQueue: string };
     hindsightUrl: string;
     /** Bearer token the integration/e2e Hindsight container enforces. */
     hindsightApiKey: string;

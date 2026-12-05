@@ -542,6 +542,7 @@ describe("coding-task-execute — Inngest replay", () => {
         openExecuteStream: async () => stream.handle,
       }),
       inngest,
+      inngest,
     );
 
     const engine = new InngestTestEngine({ function: fn, events: [approvedEvent] });
@@ -566,6 +567,7 @@ describe("coding-task-execute — Inngest replay", () => {
     const backend = countingBackend({ execute: EXECUTE_EVENTS });
     const fn = createCodingExecuteOrchestrator(
       makeDeps({ store, backend: backend.backend }),
+      inngest,
       inngest,
     );
 
@@ -603,6 +605,7 @@ describe("coding-task-execute — Inngest replay", () => {
     secretsStore.getSecret.mockResolvedValue(undefined);
     const fn = createCodingExecuteOrchestrator(
       makeDeps({ store, backend: backend.backend, secretsStore }),
+      inngest,
       inngest,
     );
 
@@ -642,6 +645,7 @@ describe("coding-task-execute — Inngest replay", () => {
     const fn = createCodingExecuteOrchestrator(
       makeDeps({ store, backend: backend.backend }),
       inngest,
+      inngest,
     );
 
     const engine = new InngestTestEngine({
@@ -680,6 +684,7 @@ describe("coding-task-execute — Inngest replay", () => {
     const backend = countingBackend({ execute: EXECUTE_EVENTS });
     const fn = createCodingExecuteOrchestrator(
       makeDeps({ store, backend: backend.backend }),
+      inngest,
       inngest,
     );
 
@@ -762,6 +767,7 @@ describe("coding-task-execute — a skills-repo fix pass", () => {
       const fn = createCodingExecuteOrchestrator(
         makeDeps({ store, backend: backend.backend, sandbox: sandbox.sandbox }),
         inngest,
+        inngest,
       );
 
       const { result, error } = await new InngestTestEngine({
@@ -812,6 +818,7 @@ describe("coding-task-execute — a skills-repo fix pass", () => {
     const fn = createCodingExecuteOrchestrator(
       makeDeps({ store, backend: countingBackend({ execute: EXECUTE_EVENTS }).backend }),
       inngest,
+      inngest,
     );
 
     const { error } = await new InngestTestEngine({
@@ -842,6 +849,7 @@ describe("coding-task-execute — a skills-repo fix pass", () => {
     const fn = createCodingExecuteOrchestrator(
       makeDeps({ store, backend: backend.backend, sandbox: sandbox.sandbox }),
       inngest,
+      inngest,
     );
 
     const { result, error } = await new InngestTestEngine({
@@ -867,6 +875,7 @@ describe("coding-task-execute — a skills-repo fix pass", () => {
     const fn = createCodingExecuteOrchestrator(
       makeDeps({ store, backend: backend.backend }),
       inngest,
+      inngest,
     );
 
     const { result, error } = await new InngestTestEngine({
@@ -886,6 +895,7 @@ describe("coding-task-execute — a skills-repo fix pass", () => {
     const backend = countingBackend({ execute: EXECUTE_EVENTS, fix: FIX_EVENTS });
     const fn = createCodingExecuteOrchestrator(
       makeDeps({ store, backend: backend.backend }),
+      inngest,
       inngest,
     );
 

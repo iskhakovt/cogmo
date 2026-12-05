@@ -6,7 +6,8 @@
 import { randomUUID } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import { historyToJSON } from "@temporalio/common/proto-utils";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { logger } from "../../logger.js";
 import { expectDefined } from "../../test/assertions.js";
 import { begun, type FlowHarness, startFlowHarness, until, wait } from "../test/harness.js";
 import { defineFunction } from "./define.js";
@@ -181,6 +182,69 @@ describe("lane", () => {
         new URL("../../../test/fixtures/temporal/lane.history.json", import.meta.url),
         `${historyToJSON(history)}\n`,
       );
+    }
+  });
+
+  it("reports a child that timed out and one it couldn't start, and releases their slots", async () => {
+    const conv = randomUUID();
+    const timedOut = ready(conv, "timeout-child");
+    const unstarted = ready(conv, "lane-error");
+    const last = ready(conv, "after");
+    flow.plans.set(timedOut.id, { sleepMs: 30_000, fail: null });
+    await emit([timedOut, unstarted, last]);
+
+    await until(() => ended(`turn:${last.id}`), 15_000);
+    const reportOf = (event: FlowEvent) => `on-failure:failed:turn:${event.id}`;
+    await until(
+      () =>
+        [timedOut, unstarted].every((event) => begun(flow.journal, reportOf(event)).length === 1),
+      10_000,
+    );
+    const report = (event: FlowEvent) =>
+      expectDefined(begun(flow.journal, reportOf(event))[0], "report").data;
+    expect(report(timedOut)).toEqual({
+      functionId: "turn",
+      jobId: `turn:${timedOut.id}`,
+      event: timedOut,
+      reason: "timed_out",
+      failure: null,
+    });
+    expect(report(unstarted)).toEqual({
+      functionId: "turn",
+      jobId: `turn:${unstarted.id}`,
+      event: unstarted,
+      reason: "lane_error",
+      failure: null,
+    });
+    expect(begun(flow.journal, `turn:${unstarted.id}`)).toEqual([]);
+  });
+
+  it("logs a failure it couldn't report, and moves on", async () => {
+    const conv = randomUUID();
+    const failing = ready(conv, "unreported");
+    const last = ready(conv, "after");
+    flow.plans.set(failing.id, { sleepMs: 0, fail: "boom" });
+    flow.refusedReports.add(`turn:${failing.id}`);
+    const errors = vi.spyOn(logger, "error");
+    try {
+      await emit([failing, last]);
+
+      await until(() => ended(`turn:${last.id}`), 15_000);
+      await until(
+        () =>
+          errors.mock.calls.some(
+            ([meta, message]) =>
+              message === "lane job failure unreported" &&
+              typeof meta === "object" &&
+              meta !== null &&
+              "jobId" in meta &&
+              meta.jobId === `turn:${failing.id}`,
+          ),
+        10_000,
+      );
+      expect(begun(flow.journal, `on-failure:failed:turn:${failing.id}`)).toEqual([]);
+    } finally {
+      errors.mockRestore();
     }
   });
 

@@ -14,12 +14,14 @@ import {
 } from "./boot/checks.js";
 import { bootstrapCore } from "./boot/core.js";
 import { verifyHindsight } from "./boot/memory.js";
-import { bootstrapRuntime } from "./boot/runtime.js";
+import { bootstrapRuntime, temporalFunctions } from "./boot/runtime.js";
 import { bootstrapSandbox } from "./boot/sandbox.js";
 import { bootstrapSkillRunner, reconcileSkillsMirrorAtBoot } from "./boot/skills.js";
 import type { BootstrapOptions, CoreDeps } from "./boot/stages.js";
+import { connectOrchestration, createOrchestration, temporalTarget } from "./boot/temporal.js";
 import { env } from "./env.js";
 import { inngest } from "./inngest/index.js";
+import type { TemporalConnection } from "./temporal/client.js";
 
 export { bootstrapCore } from "./boot/core.js";
 export { verifyHindsight } from "./boot/memory.js";
@@ -28,11 +30,13 @@ export { bootstrapSkillRunner } from "./boot/skills.js";
 export type { BootstrapOptions } from "./boot/stages.js";
 
 /**
- * Probe the dependencies `cogmo serve` needs before it takes traffic. Runs in
- * `bootstrap`, not `bootstrapCore`, so one-shot CLIs neither wait on
- * dependencies they may never touch nor need Inngest keys.
+ * Probe the dependencies `cogmo serve` needs before it takes traffic, and
+ * return the Temporal connection its check opened. Runs in `bootstrap`, not
+ * `bootstrapCore`, so one-shot CLIs neither wait on dependencies they may
+ * never touch nor need Inngest keys.
  */
-async function verifyDependencies(core: CoreDeps): Promise<void> {
+async function verifyDependencies(core: CoreDeps): Promise<TemporalConnection> {
+  const checked: { temporal: TemporalConnection | null } = { temporal: null };
   await runBootChecks(independentProbeContext(), [
     (context) =>
       checkS3Bucket(core.s3Client, { bucket: env.S3_BUCKET, region: env.S3_REGION }, context),
@@ -47,13 +51,18 @@ async function verifyDependencies(core: CoreDeps): Promise<void> {
           signingKey: env.INNGEST_SIGNING_KEY,
         },
       ),
+    async (context) => {
+      checked.temporal = await connectOrchestration(temporalTarget(), context);
+    },
   ]);
+  if (checked.temporal === null) throw new Error("boot checks passed without the temporal check");
+  return checked.temporal;
 }
 
 /** Aggregate bootstrap — wires every stage together. */
 export async function bootstrap(opts: BootstrapOptions = {}) {
   const core = await bootstrapCore(opts);
-  await verifyDependencies(core);
+  const orchestration = createOrchestration(await verifyDependencies(core), temporalFunctions());
   const sandbox = await bootstrapSandbox(core, opts);
   const { skillRunner } = await bootstrapSkillRunner(
     core,
@@ -62,18 +71,19 @@ export async function bootstrap(opts: BootstrapOptions = {}) {
     opts,
   );
   await reconcileSkillsMirrorAtBoot(core);
-  const runtime = await bootstrapRuntime(core, sandbox, skillRunner, opts);
+  const runtime = await bootstrapRuntime(core, sandbox, skillRunner, orchestration.publisher, opts);
 
   // Spread every stage so any field added to a stage interface flows
-  // through to callers without touching the aggregate. `inngest` and
-  // `skillRunner` are added explicitly because they're not on any stage
-  // shape (the inngest client is a module-level singleton; the skill
-  // runner returns from its own factory, unwrapped here).
+  // through to callers without touching the aggregate. `inngest`,
+  // `skillRunner` and `orchestration` are added explicitly because they're
+  // not on any stage shape (the inngest client is a module-level singleton;
+  // the skill runner and the orchestration return from their own factories).
   return {
     ...core,
     ...sandbox,
     ...runtime,
     inngest,
     skillRunner,
+    orchestration,
   };
 }

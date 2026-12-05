@@ -15,7 +15,7 @@ import { RESET_SCOPES, type ResetScope } from "./setup/reset-scopes.js";
 const BUILT_INS = {
   serve: command({
     name: "serve",
-    description: "Run the agent: Inngest worker, channel adapters and web UI.",
+    description: "Run the agent: Inngest and Temporal workers, channel adapters and web UI.",
     args: {},
     handler: serve,
   }),
@@ -110,14 +110,17 @@ async function loadModelDeps(): Promise<ModelCliDeps> {
         catalogUrl: env.MODEL_CATALOG_URL,
       });
     },
-    // The only `model` command that needs Inngest keys, so the client loads here.
+    // The only `model` command that publishes, so Inngest and Temporal load here.
     requestCatalogRefresh:
       env.MODEL_CATALOG_URL === "off"
         ? null
         : async () => {
-            const { inngest } = await import("./inngest/client.js");
+            const { withPublisher } = await import("./boot/temporal.js");
+            const { temporalFunctions } = await import("./boot/runtime.js");
             const { modelCatalogRefreshRequested } = await import("./inngest/events.js");
-            await inngest.send(modelCatalogRefreshRequested.create({}));
+            await withPublisher(temporalFunctions(), (publisher) =>
+              publisher.send(modelCatalogRefreshRequested.create({})).then(() => undefined),
+            );
           },
   };
 }
@@ -243,12 +246,18 @@ async function serve(): Promise<number> {
   const { env } = await import("./env.js");
   const { startWebUi } = await import("./boot/web.js");
   const { startConnectors } = await import("./boot/connector.js");
+  const { startTemporalWorker } = await import("./boot/temporal.js");
   const { logger } = await import("./logger.js");
   const { SERVE_SHUTDOWN_BOUNDS, logShutdownOutcomes, serveResources, shutdownServe } =
     await import("./boot/shutdown.js");
 
   const boot = await bootstrap();
   const { inngest, functions } = boot;
+  const worker = await startTemporalWorker(
+    boot.orchestration,
+    boot.temporalActivities,
+    SERVE_SHUTDOWN_BOUNDS.temporalGraceMs,
+  );
   const web = await startWebUi(boot);
   const connectors = await startConnectors(boot);
 
@@ -258,7 +267,7 @@ async function serve(): Promise<number> {
       await new Promise<void>((resolve) => server.listen(env.INNGEST_SERVE_PORT, resolve));
       logger.info({ port: env.INNGEST_SERVE_PORT }, "inngest connected");
 
-      await new Promise<void>((resolve) => {
+      const signalled = new Promise<void>((resolve) => {
         const shutdown = () => {
           server.close();
           resolve();
@@ -266,6 +275,8 @@ async function serve(): Promise<number> {
         process.on("SIGTERM", shutdown);
         process.on("SIGINT", shutdown);
       });
+      // A worker that fails ends `serve`, as a closed Inngest connection does.
+      await Promise.race([signalled, worker.stopped]);
     } else {
       const connection = await connect({
         apps: [{ client: inngest, functions }],
@@ -273,11 +284,11 @@ async function serve(): Promise<number> {
       });
       logger.info({ connectionId: connection.connectionId }, "inngest connected");
       logger.info("cogmo ready — use `pnpm console` to interact");
-      await connection.closed;
+      await Promise.race([connection.closed, worker.stopped]);
     }
   } finally {
     logShutdownOutcomes(
-      await shutdownServe(serveResources(boot, web, connectors), SERVE_SHUTDOWN_BOUNDS),
+      await shutdownServe(serveResources(boot, web, connectors, worker), SERVE_SHUTDOWN_BOUNDS),
     );
   }
 

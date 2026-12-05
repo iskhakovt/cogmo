@@ -3,6 +3,8 @@
  * domain's, over one prebuilt workflow bundle.
  */
 
+import { writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Duration } from "@temporalio/common";
 import { bundleWorkflowCode, type NativeConnection, Worker } from "@temporalio/worker";
@@ -14,7 +16,9 @@ import type { Dispatcher } from "./flow/dispatcher.js";
 /** The source of the production bundle's entry. */
 export const WORKFLOWS_ENTRY = fileURLToPath(new URL("./workflows.ts", import.meta.url));
 
-/** Bundle workflow code once: at build time for production, once per file in tests. */
+type WorkflowBundle = { code: string } | { codePath: string };
+
+/** Bundle workflow code once: at build time for production, at boot from source, once per file in tests. */
 export async function bundleWorkflows(options: {
   workflowsPath: string;
   interceptorModules: string[];
@@ -28,6 +32,29 @@ export async function bundleWorkflows(options: {
   return { code };
 }
 
+/** The build's step: bundle the production workflows into `outDir`, beside the bundled server. */
+export async function writeWorkflowBundle(outDir: string, logger: Logger): Promise<void> {
+  const { code } = await bundleWorkflows({
+    workflowsPath: WORKFLOWS_ENTRY,
+    interceptorModules: [],
+    logger,
+  });
+  // Read by `productionWorkflowBundle`, from the bundle that holds it.
+  await writeFile(join(outDir, "workflow-bundle.js"), code);
+}
+
+/**
+ * The production workflows: the build's bundle beside this module, or a fresh
+ * bundle when the server runs from source. A worker given a bundle never
+ * loads the bundler.
+ */
+export async function productionWorkflowBundle(logger: Logger): Promise<WorkflowBundle> {
+  if (!import.meta.url.endsWith(".ts")) {
+    return { codePath: fileURLToPath(new URL("./workflow-bundle.js", import.meta.url)) };
+  }
+  return bundleWorkflows({ workflowsPath: WORKFLOWS_ENTRY, interceptorModules: [], logger });
+}
+
 export interface TemporalWorkerOptions {
   connection: NativeConnection;
   namespace: string;
@@ -35,7 +62,7 @@ export interface TemporalWorkerOptions {
   dispatcher: Dispatcher;
   /** The domain's activities, by name. A name the flow layer uses is refused. */
   activities: Readonly<Record<string, (...args: never[]) => Promise<unknown>>>;
-  workflowBundle: { code: string } | { codePath: string };
+  workflowBundle: WorkflowBundle;
   /** How long in-flight activities get to finish once shutdown starts. */
   shutdownGraceTime: Duration;
   logger: Logger;
@@ -43,7 +70,7 @@ export interface TemporalWorkerOptions {
   sinks: NonNullable<Parameters<typeof Worker.create>[0]["sinks"]>;
 }
 
-export type TemporalWorker = Pick<Worker, "run" | "shutdown">;
+export type TemporalWorker = Pick<Worker, "run" | "shutdown" | "getState">;
 
 export async function createTemporalWorker(
   options: TemporalWorkerOptions,

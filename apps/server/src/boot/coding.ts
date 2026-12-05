@@ -19,6 +19,7 @@ import { createCodingService } from "../agent/coding/service.js";
 import { CodingStreamingRegistry } from "../agent/coding/streaming-registry.js";
 import { createCodingVerifyOrchestrator } from "../agent/coding/verify-orchestrator.js";
 import { env } from "../env.js";
+import type { EventPublisher } from "../inngest/durable.js";
 import { inngest } from "../inngest/index.js";
 import { createSandboxReaper } from "../sandbox/reaper.js";
 import type { SkillRunnerImpl } from "../skills/runner.js";
@@ -29,6 +30,7 @@ export function createCodingRuntime(
   core: CoreDeps,
   sandbox: SandboxDeps,
   skillRunner: SkillRunnerImpl,
+  publisher: EventPublisher,
   opts: BootstrapOptions,
 ) {
   const codingBackend = new ClaudeCodeBackend();
@@ -42,7 +44,7 @@ export function createCodingRuntime(
       {
         runInTx: core.runInTx,
         codingStore: core.codingStore,
-        inngest,
+        inngest: publisher,
         sandboxAvailable: sandbox.codingSandbox !== null,
       },
       conversationId,
@@ -84,7 +86,7 @@ export function createCodingRuntime(
       openExecuteStream: async (taskId: string) => codingStreamingRegistry.executeStream(taskId),
     };
     codingFunctions.push(createCodingOrchestrator(orchestratorDeps, inngest));
-    codingFunctions.push(createCodingExecuteOrchestrator(orchestratorDeps, inngest));
+    codingFunctions.push(createCodingExecuteOrchestrator(orchestratorDeps, inngest, publisher));
     codingFunctions.push(
       createCodingVerifyOrchestrator(
         {
@@ -97,6 +99,7 @@ export function createCodingRuntime(
           },
         },
         inngest,
+        publisher,
       ),
     );
 
@@ -114,7 +117,7 @@ export function createCodingRuntime(
           ...repoDeps,
           agentStore: core.agentStore,
           skillRunner,
-          publisher: inngest,
+          publisher,
           skillsRepoPath: env.COGMO_SKILLS_PATH,
         },
         inngest,
@@ -125,7 +128,7 @@ export function createCodingRuntime(
     // which no run's stream renders. No-op for other repos and reasons.
     codingFunctions.push(
       createTaskFailureAnnouncer(
-        { runInTx: core.runInTx, store: core.codingStore, publisher: inngest },
+        { runInTx: core.runInTx, store: core.codingStore, publisher },
         inngest,
       ),
     );
