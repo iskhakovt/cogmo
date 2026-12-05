@@ -182,7 +182,7 @@ stateDiagram-v2
 | From | To | Guard | Writes |
 |-|-|-|-|
 | — | `open` | `signalWithStart` on the lane id: the server starts a run only when none is open | Workflow start with `{ key, limit, carried: [] }`, and the signal |
-| — | `queued` | `enqueue` handler: the job id is neither queued nor running. The lane never refuses a job. | Queue append. A job is its function id, workflow type, job id and event; events carry ids and small data, so a job is a few hundred bytes. Once per run, the lane raises the `laneAlarm` activity when the queue left after it has started what it can is at the backlog threshold (`backlogAlarm`, 1,000). |
+| — | `queued` | `enqueue` handler: the job id is neither queued nor running. The lane never refuses a job. | Queue append. A job is its function id, workflow type, job id and event; events carry ids and small data, so a job is a few hundred bytes. Once per run, the lane raises the `laneAlarm` activity when the queue left after it has started what it can is at or above the backlog threshold (`backlogAlarm`, 1,000). |
 | `queued` | `running` | Fewer than `limit` running; the job is the queue's head; fewer than 200 started in this run, unless the queue no longer fits a continue-as-new | Child workflow start: id = job id, `REJECT_DUPLICATE` |
 | `running` | `ran` | The child completed | Counter |
 | `running` | `duplicate` | The server refused the start: the id is running, or closed within [retention](#event-fan-out) | Counter |
