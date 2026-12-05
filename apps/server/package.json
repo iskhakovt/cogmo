@@ -69,6 +69,7 @@
     "@orpc/contract": "1.16.6",
     "@orpc/server": "1.16.6",
     "@t3-oss/env-core": "^0.13.11",
+    "@temporalio/activity": "1.27.0",
     "@temporalio/client": "1.27.0",
     "@temporalio/common": "1.27.0",
     "@temporalio/worker": "1.27.0",

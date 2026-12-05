@@ -1,28 +1,23 @@
 /**
- * Skill cron ticker. Static 1-min Inngest cron that:
+ * Skill cron ticker. A one-minute Temporal Schedule runs
+ * `skillCronTickerWorkflow` (`cron-ticker.workflow.ts`), which:
  *
  *   1. Locks every non-disabled `skills` row whose `schedule IS NOT NULL`
- *      and `next_run_at <= now()` via `FOR UPDATE SKIP LOCKED`. Concurrent
- *      ticker retries don't double-pick the same row.
+ *      and `next_run_at <= now()` via `FOR UPDATE SKIP LOCKED`, so a tick
+ *      that overlaps another transaction doesn't double-pick a row.
  *   2. For each row: stamps `last_fired_at` to the row's stale fire time
  *      and advances `next_run_at` to the first occurrence after `now()` in
- *      the configured timezone, all inside the same transaction.
- *   3. Returns the per-row event payloads from `step.run` so the downstream
- *      `step.sendEvent` replay is cached.
- *   4. Fan-outs `skills/cron.fire` events. Each event carries
- *      `id = ${skillId}:${scheduledFor}` so Inngest dedup'es duplicate emits
- *      across retries.
+ *      the configured timezone, all inside the same transaction, returning
+ *      the per-row fire payloads as the activity's result.
+ *   3. Emits `skills/cron.fire` per payload through the `emit` activity. Each
+ *      event carries `id = ${skillId}:${scheduledFor}`, from the row, so a
+ *      retried emit lands once on either engine.
  *
- * The advance commits before the fan-out sends, so an advanced row is no
- * longer due and no later tick re-locks it: the run's own retries are what
- * deliver its fire. A failed `fan-out` retries against the memoized
- * `lock-and-advance` result. Two residuals lose the fire:
- *
- *   - `fan-out` fails all its retries.
- *   - The advance commits but Inngest never records the step's result (a
- *     crash, or the Inngest server unreachable), so the retry re-runs it and
- *     finds the row not due. Self-hosted, the event API and the step store
- *     are one server, so one outage can cause both.
+ * The advance commits before the emit, so an advanced row is no longer due
+ * and no later tick re-locks it: the run's own emit is what delivers its
+ * fire, and it retries until the event is accepted. One residual loses the
+ * fire: the advance commits but Temporal never records the activity's result
+ * (the worker dies first), so the retry finds the row not due.
  *
  * Skills don't have a `catchup_missed` policy — a row whose `next_run_at`
  * is multiple days in the past fires once with that stale timestamp and
@@ -32,30 +27,30 @@
  *
  * Parallel to `src/agent/scheduling/ticker.ts` which serves the
  * `scheduled_tasks` table. Shared design: same FOR UPDATE SKIP LOCKED
- * pattern, same per-event idempotency key shape. Separate tables and events
- * because the dispatch semantics differ (skills are host-scoped,
- * `runner.invoke` instead of synthetic-inbound rotation). See
- * design/skills.md → Invocation.
+ * pattern, same per-event id shape. Separate tables and events because the
+ * dispatch semantics differ (skills are host-scoped, `runner.invoke` instead
+ * of synthetic-inbound rotation). See design/skills.md → Invocation.
  */
 
-import type { Inngest } from "inngest";
 import { computeNextRun } from "../agent/scheduling/cron.js";
 import type { Transactor } from "../db/index.js";
-import { type Durable, fromStepTools } from "../inngest/durable.js";
-import { skillCronFire } from "../inngest/events.js";
-import { logger } from "../logger.js";
+import { defineFunction } from "../temporal/flow/define.js";
 import type { SkillRow, SkillStore } from "./store/index.js";
-
-const log = logger.child({ component: "skills.cron-ticker" });
 
 /**
  * Hard cap on rows picked per tick. Personal-scale single-user usage is
- * dozens-not-hundreds; 100 bounds Inngest run-state size (32 MB step
- * result limit, 5000 events/batch limit on `step.sendEvent`). Matches the
- * `scheduled-task-ticker` cap by design — the two cron systems share a
- * load profile and we want one knob to tune.
+ * dozens-not-hundreds; 100 bounds the activity's result and the emitted
+ * batch, both recorded in history. Matches the `scheduled-task-ticker` cap
+ * by design — the two cron systems share a load profile and we want one
+ * knob to tune.
  */
 const TICK_BATCH_SIZE = 100;
+
+export const skillCronTickerFunction = defineFunction({
+  id: "skill-cron-ticker",
+  workflowType: "skillCronTickerWorkflow",
+  cron: { schedule: "* * * * *", paused: false },
+});
 
 export interface SkillCronTickerDeps {
   runInTx: Transactor;
@@ -71,77 +66,46 @@ export interface SkillCronTickerDeps {
   batchSize?: number;
 }
 
-/** Payload mirror of `skillCronFire.data` — shared with the test harness. */
-interface FirePayload {
+/** Payload mirror of `skillCronFire.data`. */
+export interface SkillFirePayload {
   skillId: string;
   skillName: string;
   gitSha: string;
   scheduledFor: string;
 }
 
-export function createSkillCronTicker(deps: SkillCronTickerDeps, inngest: Inngest) {
-  return inngest.createFunction(
-    {
-      id: "skill-cron-ticker",
-      // A failed step retries with every earlier step memoized: a failed
-      // `fan-out` re-sends the advanced rows' events (deduped by id), and a
-      // failed `lock-and-advance` rolled back, so re-locking is safe. A run
-      // in retry backoff holds no concurrency slot, so later ticks run
-      // meanwhile and lock only rows still due, none of the retrying run's;
-      // an every-minute schedule can deliver a later fire before the retried
-      // earlier one, which is harmless.
-      retries: 3,
-      // Singleton: never run two ticker bodies concurrently. FOR UPDATE
-      // SKIP LOCKED is defense in depth; the function-level cap keeps the
-      // dashboard tidy.
-      concurrency: { limit: 1 },
-      triggers: [{ cron: "* * * * *" }],
-    },
-    async ({ step }) => {
-      const durable = fromStepTools(step);
-      const events = await runSkillCronTick(deps, durable.run);
-      if (events.length === 0) return { picked: 0 };
-      await durable.sendEvent(
-        "fan-out",
-        events.map((e) => ({
-          ...skillCronFire.create(e),
-          id: `${e.skillId}:${e.scheduledFor}`,
-        })),
-      );
-      log.info({ picked: events.length }, "ticker fan-out");
-      return { picked: events.length };
-    },
-  );
+export interface SkillCronTickerActivities {
+  advanceDueSkillSchedules(): Promise<SkillFirePayload[]>;
+}
+
+export function createSkillCronTickerActivities(
+  deps: SkillCronTickerDeps,
+): SkillCronTickerActivities {
+  return { advanceDueSkillSchedules: () => advanceDueSkillSchedules(deps) };
 }
 
 /**
- * Pure tick body — exposed for unit testing without an Inngest harness.
- * Returns the event payloads the ticker would have emitted, in the order
- * they were locked.
+ * Lock the due rows, advance each, and return the fire payloads in the order
+ * they were locked: one transaction, so a failure leaves every row due.
  */
-export async function runSkillCronTick(
-  deps: SkillCronTickerDeps,
-  stepRun: Durable["run"],
-): Promise<FirePayload[]> {
+async function advanceDueSkillSchedules(deps: SkillCronTickerDeps): Promise<SkillFirePayload[]> {
   const now = (deps.now ?? (() => new Date()))();
   const batchSize = deps.batchSize ?? TICK_BATCH_SIZE;
 
-  return await stepRun("lock-and-advance", () =>
-    deps.runInTx(async (tx) => {
-      const due = await deps.store.lockDueScheduledSkills(tx, { now, limit: batchSize });
-      const events: FirePayload[] = [];
-      for (const row of due) {
-        assertScheduledRow(row);
-        events.push(buildFirePayload(row));
-        await deps.store.advanceSkillSchedule(
-          tx,
-          row.id,
-          computeAdvance(row, now, deps.userTimezone),
-        );
-      }
-      return events;
-    }),
-  );
+  return deps.runInTx(async (tx) => {
+    const due = await deps.store.lockDueScheduledSkills(tx, { now, limit: batchSize });
+    const events: SkillFirePayload[] = [];
+    for (const row of due) {
+      assertScheduledRow(row);
+      events.push(buildFirePayload(row));
+      await deps.store.advanceSkillSchedule(
+        tx,
+        row.id,
+        computeAdvance(row, now, deps.userTimezone),
+      );
+    }
+    return events;
+  });
 }
 
 /**
@@ -162,7 +126,7 @@ function assertScheduledRow(
   }
 }
 
-function buildFirePayload(row: SkillRow & { nextRunAt: Date }): FirePayload {
+function buildFirePayload(row: SkillRow & { nextRunAt: Date }): SkillFirePayload {
   return {
     skillId: row.id,
     skillName: row.name,

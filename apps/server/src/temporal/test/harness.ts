@@ -12,10 +12,12 @@ import { historyToJSON } from "@temporalio/common/proto-utils";
 import { err } from "neverthrow";
 import type { DefinedEvent } from "../../inngest/durable.js";
 import { logger } from "../../logger.js";
+import { expectDefined } from "../../test/assertions.js";
 import { fileTemporal } from "../../test/worker-temporal.js";
 import { connectTemporal, type TemporalConnection } from "../client.js";
 import { createRegistry, type RegisteredFunction } from "../flow/define.js";
 import { createDispatcher, type Dispatcher } from "../flow/dispatcher.js";
+import { reconcileSchedules } from "../flow/schedules.js";
 import type { FlowCaps } from "../flow/types.js";
 import { createDualPublisher } from "../publisher.js";
 import { bundleWorkflows, createTemporalWorker } from "../worker.js";
@@ -46,7 +48,14 @@ export interface FlowHarness {
   refusedReports: Set<string>;
   /** What workflows published to Inngest. */
   inngestSent: DefinedEvent[];
+  /** Sends to Inngest still to reject, one per send, before any is accepted. */
+  inngestFaults: { remaining: number };
   close(): Promise<void>;
+}
+
+export interface FlowHarnessOptions {
+  /** Domain activities the worker registers beside the test handlers'. */
+  activities?: Readonly<Record<string, (...args: never[]) => Promise<unknown>>>;
 }
 
 const NO_PLAN: HandlerPlan = { sleepMs: 0, fail: null };
@@ -54,6 +63,7 @@ const NO_PLAN: HandlerPlan = { sleepMs: 0, fail: null };
 export async function startFlowHarness(
   functions: ReadonlyArray<RegisteredFunction>,
   caps: FlowCaps,
+  options: FlowHarnessOptions = {},
 ): Promise<FlowHarness> {
   const { address, namespace, taskQueue } = fileTemporal();
   const temporal = await connectTemporal({ address, namespace, logger });
@@ -80,9 +90,14 @@ export async function startFlowHarness(
     },
   };
   const inngestSent: DefinedEvent[] = [];
+  const inngestFaults = { remaining: 0 };
   const publisher = createDualPublisher({
     inngest: {
       send: async (events) => {
+        if (inngestFaults.remaining > 0) {
+          inngestFaults.remaining--;
+          throw new Error("inngest unreachable (test fault)");
+        }
         inngestSent.push(...(Array.isArray(events) ? events : [events]));
         return { ids: [] };
       },
@@ -104,7 +119,7 @@ export async function startFlowHarness(
     taskQueue,
     dispatcher: workerDispatcher,
     publisher,
-    activities: { ...activities },
+    activities: { ...options.activities, ...activities },
     workflowBundle: await bundleWorkflows({
       workflowsPath: fileURLToPath(new URL("./workflows.ts", import.meta.url)),
       interceptorModules: [
@@ -138,6 +153,7 @@ export async function startFlowHarness(
     holds,
     refusedReports,
     inngestSent,
+    inngestFaults,
     async close() {
       worker.shutdown();
       await running;
@@ -197,4 +213,49 @@ export function wait(ms: number): Promise<void> {
 /** The journal's begin entries for workflows whose id starts with `prefix`, in order. */
 export function begun(journal: ReadonlyArray<JournalEntry>, prefix: string): JournalEntry[] {
   return journal.filter((entry) => entry.mark === "begin" && entry.workflowId.startsWith(prefix));
+}
+
+/**
+ * Start a run of the cron function `fn` now, through its Schedule on the
+ * harness's task queue, and wait for it to close. Its Schedule never fires on
+ * its own; `deleteSchedules` removes it.
+ */
+export async function runCronOnce(
+  flow: FlowHarness,
+  fn: RegisteredFunction,
+): Promise<{ workflowId: string; result: Promise<unknown> }> {
+  if (fn.cron === null) throw new Error(`${fn.id} has no cron`);
+  await reconcileSchedules({
+    schedules: flow.temporal.client.schedule,
+    taskQueue: flow.taskQueue,
+    registry: createRegistry([{ ...fn, cron: { schedule: "0 0 1 1 *", paused: false } }]),
+  });
+  const client = flow.temporal.client.workflow;
+  const runs = async (): Promise<string[]> => {
+    const ids: string[] = [];
+    for await (const run of client.list({ query: `WorkflowId STARTS_WITH "cron:${fn.id}-"` }))
+      ids.push(run.workflowId);
+    return ids;
+  };
+  const before = new Set(await runs());
+  // A run's id carries its start time to the second: two triggers within one
+  // second name one workflow, and the second start is refused.
+  await wait(1050 - (Date.now() % 1000));
+  await flow.temporal.client.schedule.getHandle(`cron:${fn.id}`).trigger();
+  let workflowId: string | undefined;
+  await until(async () => {
+    workflowId = (await runs()).find((id) => !before.has(id));
+    return workflowId !== undefined;
+  }, 15_000);
+  const id = expectDefined(workflowId, `${fn.id}'s run`);
+  return { workflowId: id, result: client.getHandle(id).result() };
+}
+
+/** Delete every `cron:` Schedule in the namespace. */
+export async function deleteSchedules(flow: FlowHarness): Promise<void> {
+  await reconcileSchedules({
+    schedules: flow.temporal.client.schedule,
+    taskQueue: flow.taskQueue,
+    registry: createRegistry([]),
+  });
 }

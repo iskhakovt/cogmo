@@ -1,14 +1,15 @@
-import { InngestTestEngine } from "@inngest/test";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { mock } from "vitest-mock-extended";
 import type { Database, Transactor } from "../../db/index.js";
-import { inngest } from "../../inngest/client.js";
 import { expectOk } from "../../test/assertions.js";
-import { fakeRunInTx, makeStepRun, spyOnInngestSend } from "../../test/factories.js";
 import { createTestDatabase, truncateAll } from "../../test/pglite.js";
 import type { AgentStore } from "../store/index.js";
 import { DrizzleAgentStore } from "../store/index.js";
-import { createScheduledTaskTicker, runScheduledTaskTick } from "./ticker.js";
+import {
+  createSchedulingTickerActivities,
+  type SchedulingTickerDeps,
+  scheduledTaskTickerFunction,
+} from "./ticker.js";
 
 let db: Database;
 let tx: Transactor;
@@ -27,9 +28,6 @@ afterEach(async () => {
 afterAll(async () => {
   await close();
 });
-
-// Runs each step body inline, as the orchestrator tests do.
-const stepRun = makeStepRun();
 
 async function seedUserAndProfile(): Promise<{ userId: string; profileId: string }> {
   const userId = (await tx((trx) => store.createUser(trx))).id;
@@ -93,15 +91,21 @@ async function seedOneOff(userId: string, profileId: string, nextRunAt: Date) {
   );
 }
 
-describe("runScheduledTaskTick", () => {
+/** One tick's activity over `deps`. */
+function advanceDueScheduledTasks(deps: SchedulingTickerDeps) {
+  return createSchedulingTickerActivities(deps).advanceDueScheduledTasks();
+}
+
+describe("advanceDueScheduledTasks", () => {
   it("returns no events when nothing is due", async () => {
     const { userId, profileId } = await seedUserAndProfile();
     await seedRecurring(userId, profileId, { nextRunAt: new Date("2099-01-01T00:00:00Z") });
 
-    const events = await runScheduledTaskTick(
-      { runInTx: tx, store, now: () => new Date("2026-06-01T09:00:00Z") },
-      stepRun,
-    );
+    const events = await advanceDueScheduledTasks({
+      runInTx: tx,
+      store,
+      now: () => new Date("2026-06-01T09:00:00Z"),
+    });
     expect(events).toEqual([]);
   });
 
@@ -117,10 +121,11 @@ describe("runScheduledTaskTick", () => {
       prompt: "later",
     });
 
-    const events = await runScheduledTaskTick(
-      { runInTx: tx, store, now: () => new Date("2026-06-01T09:00:00Z") },
-      stepRun,
-    );
+    const events = await advanceDueScheduledTasks({
+      runInTx: tx,
+      store,
+      now: () => new Date("2026-06-01T09:00:00Z"),
+    });
 
     expect(events.map((e) => e.taskId)).toEqual([t1.id, t2.id]);
     expect(events[0]).toEqual({
@@ -142,10 +147,11 @@ describe("runScheduledTaskTick", () => {
       nextRunAt: new Date("2026-06-01T09:00:00Z"),
     });
 
-    const events = await runScheduledTaskTick(
-      { runInTx: tx, store, now: () => new Date("2026-06-04T08:00:00Z") },
-      stepRun,
-    );
+    const events = await advanceDueScheduledTasks({
+      runInTx: tx,
+      store,
+      now: () => new Date("2026-06-04T08:00:00Z"),
+    });
 
     expect(events).toHaveLength(1);
     expect(events[0]?.scheduledFor).toBe("2026-06-01T09:00:00.000Z");
@@ -165,10 +171,11 @@ describe("runScheduledTaskTick", () => {
       catchupMissed: true,
     });
 
-    const events = await runScheduledTaskTick(
-      { runInTx: tx, store, now: () => new Date("2026-06-04T08:00:00Z") },
-      stepRun,
-    );
+    const events = await advanceDueScheduledTasks({
+      runInTx: tx,
+      store,
+      now: () => new Date("2026-06-04T08:00:00Z"),
+    });
 
     expect(events).toHaveLength(1);
     expect(events[0]?.scheduledFor).toBe("2026-06-01T09:00:00.000Z");
@@ -181,10 +188,11 @@ describe("runScheduledTaskTick", () => {
     const { userId, profileId } = await seedUserAndProfile();
     const task = await seedOneOff(userId, profileId, new Date("2026-06-01T09:00:00Z"));
 
-    const events = await runScheduledTaskTick(
-      { runInTx: tx, store, now: () => new Date("2026-06-01T09:30:00Z") },
-      stepRun,
-    );
+    const events = await advanceDueScheduledTasks({
+      runInTx: tx,
+      store,
+      now: () => new Date("2026-06-01T09:30:00Z"),
+    });
 
     expect(events).toHaveLength(1);
     expect(events[0]?.taskId).toBe(task.id);
@@ -196,10 +204,11 @@ describe("runScheduledTaskTick", () => {
     expect(after?.nextRunAt.toISOString()).toBe("2026-06-01T09:00:00.000Z");
 
     // A second tick after the row is disabled is a no-op.
-    const events2 = await runScheduledTaskTick(
-      { runInTx: tx, store, now: () => new Date("2027-01-01T00:00:00Z") },
-      stepRun,
-    );
+    const events2 = await advanceDueScheduledTasks({
+      runInTx: tx,
+      store,
+      now: () => new Date("2027-01-01T00:00:00Z"),
+    });
     expect(events2).toEqual([]);
   });
 
@@ -210,10 +219,11 @@ describe("runScheduledTaskTick", () => {
       enabled: false,
     });
 
-    const events = await runScheduledTaskTick(
-      { runInTx: tx, store, now: () => new Date("2026-06-01T09:00:00Z") },
-      stepRun,
-    );
+    const events = await advanceDueScheduledTasks({
+      runInTx: tx,
+      store,
+      now: () => new Date("2026-06-01T09:00:00Z"),
+    });
     expect(events).toEqual([]);
   });
 
@@ -230,17 +240,21 @@ describe("runScheduledTaskTick", () => {
       nextRunAt: new Date("2026-01-01T03:00:00Z"),
     });
 
-    const events = await runScheduledTaskTick(
-      { runInTx: tx, store, now: () => new Date("2026-06-01T09:00:00Z"), batchSize: 2 },
-      stepRun,
-    );
+    const events = await advanceDueScheduledTasks({
+      runInTx: tx,
+      store,
+      now: () => new Date("2026-06-01T09:00:00Z"),
+      batchSize: 2,
+    });
     expect(events).toHaveLength(2);
 
     // A second tick (still within "now") picks up the remaining row.
-    const events2 = await runScheduledTaskTick(
-      { runInTx: tx, store, now: () => new Date("2026-06-01T09:00:00Z"), batchSize: 2 },
-      stepRun,
-    );
+    const events2 = await advanceDueScheduledTasks({
+      runInTx: tx,
+      store,
+      now: () => new Date("2026-06-01T09:00:00Z"),
+      batchSize: 2,
+    });
     expect(events2).toHaveLength(1);
   });
 
@@ -254,7 +268,7 @@ describe("runScheduledTaskTick", () => {
     await seedRecurring(userId, profileId, { nextRunAt: stale });
 
     const now = new Date("2026-06-04T08:00:00Z");
-    const events = await runScheduledTaskTick({ runInTx: tx, store, now: () => now }, stepRun);
+    const events = await advanceDueScheduledTasks({ runInTx: tx, store, now: () => now });
 
     expect(events[0]?.scheduledFor).toBe(stale.toISOString());
     expect(events[0]?.scheduledFor).not.toBe(now.toISOString());
@@ -286,148 +300,25 @@ describe("runScheduledTaskTick", () => {
     ]);
 
     await expect(
-      runScheduledTaskTick(
-        {
-          runInTx: tx,
-          store: fakeStore,
-          now: () => new Date("2026-06-01T09:30:00Z"),
-        },
-        stepRun,
-      ),
+      advanceDueScheduledTasks({
+        runInTx: tx,
+        store: fakeStore,
+        now: () => new Date("2026-06-01T09:30:00Z"),
+      }),
     ).rejects.toThrow(/kind='recurring' but cron is null/);
     // And NEVER advances the row (the throw fires before advanceScheduledTask).
     expect(fakeStore.advanceScheduledTask).not.toHaveBeenCalled();
   });
 });
 
-// --- Inngest function-level tests (replay, idempotency, configuration) ---
-
-describe("createScheduledTaskTicker (Inngest wiring)", () => {
-  let sendSpy: ReturnType<typeof spyOnInngestSend>;
-  beforeEach(() => {
-    sendSpy = spyOnInngestSend(inngest);
-    sendSpy.mockResolvedValue({ ids: ["fake"] });
-  });
-  afterEach(() => {
-    sendSpy.mockRestore();
-  });
-
-  it("pins the function configuration (cron, retries, concurrency)", () => {
-    const fn = createScheduledTaskTicker(
-      { runInTx: fakeRunInTx, store: mock<AgentStore>() },
-      inngest,
-    );
-    // `opts` is a public readonly field on InngestFunction.
-    expect(fn.opts.id).toBe("scheduled-task-ticker");
-    expect(fn.opts.retries).toBe(0);
-    expect(fn.opts.concurrency).toEqual({ limit: 1 });
-    expect(fn.opts.triggers).toEqual([{ cron: "* * * * *" }]);
-  });
-
-  it("emits one event per due row with idempotency key '<taskId>:<scheduledFor>'", async () => {
-    // The event id is THE mechanism Inngest uses to dedup the same
-    // fire across ticker retries. Regression-guard the format —
-    // dropping the id would produce silent double-fires.
-    const fakeStore = mock<AgentStore>();
-    fakeStore.lockDueScheduledTasks.mockResolvedValue([
-      {
-        id: "task-A",
-        userId: "user-1",
-        profileId: "profile-1",
-        kind: "recurring",
-        cron: "0 9 * * *",
-        timezone: "UTC",
-        prompt: "a",
-        nextRunAt: new Date("2026-06-01T08:00:00Z"),
-        lastRunAt: null,
-        enabled: true,
-        catchupMissed: false,
-        source: "agent",
-        createdAt: new Date("2026-06-01T00:00:00Z"),
-      },
-      {
-        id: "task-B",
-        userId: "user-1",
-        profileId: "profile-1",
-        kind: "one_off",
-        cron: null,
-        timezone: "UTC",
-        prompt: "b",
-        nextRunAt: new Date("2026-06-01T08:30:00Z"),
-        lastRunAt: null,
-        enabled: true,
-        catchupMissed: false,
-        source: "agent",
-        createdAt: new Date("2026-06-01T00:00:00Z"),
-      },
-    ]);
-    fakeStore.advanceScheduledTask.mockResolvedValue(undefined);
-
-    const fn = createScheduledTaskTicker(
-      {
-        runInTx: tx,
-        store: fakeStore,
-        now: () => new Date("2026-06-01T09:00:00Z"),
-      },
-      inngest,
-    );
-
-    await new InngestTestEngine({
-      function: fn,
-      events: [{ name: "inngest/function.invoked", data: {} } as never],
-    }).execute();
-
-    // Two events, each with the deterministic id.
-    expect(sendSpy).toHaveBeenCalledTimes(1);
-    const call = sendSpy.mock.calls[0]?.[0] as {
-      payload: Array<{ id: string; data: { taskId: string; scheduledFor: string } }>;
-    };
-    expect(call.payload).toHaveLength(2);
-    for (const event of call.payload) {
-      expect(event.id).toBe(`${event.data.taskId}:${event.data.scheduledFor}`);
-    }
-    // Specific keys, ordered as locked.
-    expect(call.payload.map((e) => e.id)).toEqual([
-      "task-A:2026-06-01T08:00:00.000Z",
-      "task-B:2026-06-01T08:30:00.000Z",
-    ]);
-  });
-
-  it("does NOT re-run lock-and-advance when Inngest replays with a cached step result", async () => {
-    // Crash-recovery invariant: a ticker retry that finds
-    // `lock-and-advance` already cached must NOT call
-    // lockDueScheduledTasks again — that would double-lock + advance
-    // the same rows whose state has already moved on.
-    const fakeStore = mock<AgentStore>();
-    // If the body runs, the test should see this — but it shouldn't.
-    fakeStore.lockDueScheduledTasks.mockResolvedValue([]);
-
-    const fn = createScheduledTaskTicker(
-      { runInTx: tx, store: fakeStore, now: () => new Date() },
-      inngest,
-    );
-
-    // Inject a cached lock-and-advance step that returns one event.
-    // The function body must use this cached value, not re-execute.
-    const cachedEvents = [
-      {
-        taskId: "task-cached",
-        userId: "user-1",
-        profileId: "profile-1",
-        scheduledFor: "2026-06-01T09:00:00.000Z",
-        prompt: "cached",
-      },
-    ];
-    await new InngestTestEngine({
-      function: fn,
-      events: [{ name: "inngest/function.invoked", data: {} } as never],
-      steps: [{ id: "lock-and-advance", handler: () => cachedEvents }],
-    }).execute();
-
-    // The store's lock + advance methods were never touched on the replay.
-    expect(fakeStore.lockDueScheduledTasks).not.toHaveBeenCalled();
-    expect(fakeStore.advanceScheduledTask).not.toHaveBeenCalled();
-    // But the fan-out still went out using the cached events.
-    expect(sendSpy).toHaveBeenCalledTimes(1);
+describe("scheduledTaskTickerFunction", () => {
+  it("is a cron alone, every minute", () => {
+    expect(scheduledTaskTickerFunction).toMatchObject({
+      id: "scheduled-task-ticker",
+      workflowType: "scheduledTaskTickerWorkflow",
+      trigger: null,
+      lane: null,
+      cron: { schedule: "* * * * *", paused: false },
+    });
   });
 });

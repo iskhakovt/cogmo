@@ -113,8 +113,12 @@ describe("bootstrap with sandboxClientOverride (FakeDaytonaSandboxClient)", () =
     expect(ids).toContain("coding-task-execute");
     expect(ids).toContain("coding-task-verify");
     expect(ids).toContain("coding-cleanup-run-branch");
-    expect(ids).toContain("coding-orphan-run-branch-sweep-cron");
-    expect(ids).toContain("coding-orphan-run-branch-sweep-repo");
+    expect(
+      bootstrapResult.orchestration.registry.get("coding-orphan-run-branch-sweep-cron"),
+    ).toBeDefined();
+    expect(
+      bootstrapResult.orchestration.registry.get("coding-orphan-run-branch-sweep-repo"),
+    ).toBeDefined();
   });
 
   it("does not register the local-docker sandbox-reaper (no docker handle)", () => {

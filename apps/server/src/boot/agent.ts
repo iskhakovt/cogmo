@@ -22,7 +22,7 @@ import { DefaultPromptSource } from "../agent/prompt.js";
 import { createHandleMessageReconcile } from "../agent/reconcile-on-failure.js";
 import { createRecoverConversation } from "../agent/recover-conversation.js";
 import { createScheduledTaskFireHandler } from "../agent/scheduling/fire-handler.js";
-import { createScheduledTaskTicker } from "../agent/scheduling/ticker.js";
+import { createSchedulingTickerActivities } from "../agent/scheduling/ticker.js";
 import { createDefaultTools, type ToolSpec } from "../agent/tools.js";
 import { env } from "../env.js";
 import type { EventPublisher } from "../inngest/durable.js";
@@ -213,10 +213,10 @@ export function createAgentFunctions(
   // Scheduled-task ticker — static 1-min cron that locks due rows from
   // `scheduled_tasks` and fans out `agent/scheduled-task.fire` events.
   // See `src/agent/scheduling/ticker.ts`.
-  const scheduledTaskTicker = createScheduledTaskTicker(
-    { runInTx: core.runInTx, store: core.agentStore },
-    inngest,
-  );
+  const activities = createSchedulingTickerActivities({
+    runInTx: core.runInTx,
+    store: core.agentStore,
+  });
 
   // Scheduled-task fire handler — receives `agent/scheduled-task.fire`,
   // reuses the user's engaged conversation or rotates onto a fresh one,
@@ -240,8 +240,8 @@ export function createAgentFunctions(
     observer,
     recoverConversation,
     handleMessageReconcile,
-    scheduledTaskTicker,
     scheduledTaskFire,
+    activities,
   };
 }
 
