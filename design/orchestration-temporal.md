@@ -151,7 +151,7 @@ defineFunction({
 | `cancelOn` with `debounce`: a restartable timer | The event sends the function's window a `cancel` signal. `idle-timer` is `debounce: { key: conversationId, order: messageId, periodMs: idleTimeoutMs }` on `response/ready`, cancelled by `inbound/arrived`. |
 | none of these | The run's workflow id is `<functionId>:<event id>`, started with `REJECT_DUPLICATE` |
 | `cron` alone | A Temporal Schedule `cron:<functionId>` that starts the function's workflow directly with overlap policy `SKIP`; the server suffixes the started run's workflow id with the scheduled time. The run's trigger id, which its emits derive from, is `cron:<functionId>:<scheduled time, ISO 8601 with milliseconds>`, read from the `TemporalScheduledStartTime` search attribute. `SKIP` is the single flight, so the global limits on today's cron functions need no lane. |
-| `cron` with a `trigger` | Both paths go through the function's one unkeyed lane, so neither is discarded. The Schedule starts `cronTickWorkflow`, which hands the lane a `flow/cron.tick` event whose id is the tick's trigger id. The tick's job id is `<functionId>:#cron:<scheduled time>`, a namespace no trigger key reaches, since a key starting with `#` is hashed; the declared trigger's job is named by the function's idempotency key, or else the event's id. The model-catalog refresh is the one user (`agent/model-catalog/refresh-function.ts:32-33`). |
+| `cron` with a `trigger` | Both paths go through the function's one unkeyed lane, which runs every job it is handed; a tick due while the previous tick workflow is still handing its event over is skipped (`SKIP`). The Schedule starts `cronTickWorkflow`, which hands the lane a `flow/cron.tick` event whose id is the tick's trigger id. The tick's job id is `<functionId>:#cron:<scheduled time>`, a namespace no trigger key reaches, since a key starting with `#` is hashed; the declared trigger's job is named by the function's idempotency key, or else the event's id. The model-catalog refresh is the one user (`agent/model-catalog/refresh-function.ts:32-33`). |
 
 `defineFunction` rejects, at boot, `cancelOn` in any other combination: alone, or with `concurrency`. A cancel can't reach a job queued in a lane, and a restart by workflow id lets a stale trigger destroy a newer run. `idle-timer` has `cancelOn` and `concurrency` today (`agent/idle-timer.ts:18-19`) and becomes a window.
 
@@ -182,7 +182,7 @@ stateDiagram-v2
 | From | To | Guard | Writes |
 |-|-|-|-|
 | — | `open` | `signalWithStart` on the lane id: the server starts a run only when none is open | Workflow start with `{ key, limit, carried: [] }`, and the signal |
-| — | `queued` | `enqueue` handler: the job id is neither queued nor running. The lane never refuses a job. | Queue append. A job is its function id, workflow type, job id and event; events carry ids and small data, so a job is a few hundred bytes. Past 1,000 queued, the lane raises the `laneAlarm` activity. |
+| — | `queued` | `enqueue` handler: the job id is neither queued nor running. The lane never refuses a job. | Queue append. A job is its function id, workflow type, job id and event; events carry ids and small data, so a job is a few hundred bytes. At the backlog threshold (`backlogAlarm`, 1,000 queued) the lane raises the `laneAlarm` activity, once per run. |
 | `queued` | `running` | Fewer than `limit` running; the job is the queue's head; fewer than 200 started in this run, unless the queue no longer fits a continue-as-new | Child workflow start: id = job id, `REJECT_DUPLICATE` |
 | `running` | `ran` | The child completed | Counter |
 | `running` | `duplicate` | The server refused the start: the id is running, or closed within [retention](#event-fan-out) | Counter |
@@ -203,7 +203,7 @@ Illegal: two open runs for one key and a job running twice. The server's workflo
 | A deploy with the lane open | `open` | [Versioning](#versioning) |
 | Two producers enqueue at once | Both `queued` | The server orders the signals. Order is arrival at the server. |
 | The same event delivered twice | One job | Dropped while queued or running, `duplicate` after it closed. |
-| A backlog, or a storm of signals, while a long job runs | `open`, queue and history growing | The lane continues-as-new only while its input serializes to at most 1.5 MB: an oversized input fails the workflow task on SDK ≥1.26 (`PAYLOADS_TOO_LARGE`), stalling the lane. Otherwise it keeps starting jobs in its current history, continuing as new once the queue fits again. The `laneAlarm` activity (an error log and the `cogmo.flow.lane_alarms` counter) fires at 1,000 queued and when a continue-as-new is skipped; an alarm out of attempts is logged and the lane carries on. Residuals: past 10,000 signals in one run the server refuses enqueues until the lane continues as new, which `emit` retries through and an edge's direct emit doesn't ([Event fan-out](#event-fan-out)); past the history limit (50 MB or 51,200 events) the lane is terminated and its queue lost. |
+| A backlog, or a storm of signals, while a long job runs | `open`, queue and history growing | The lane continues-as-new only while its input serializes to at most 1.5 MB: an oversized input fails the workflow task (`PAYLOADS_TOO_LARGE`), stalling the lane. Otherwise it keeps draining in its current history, continuing as new once the queue fits again. The `laneAlarm` activity (an error log and the `cogmo.flow.lane_alarms` counter) fires at the backlog threshold and when a continue-as-new is skipped; an alarm out of attempts is logged and the lane carries on. Residuals: past 10,000 signals in one run the server refuses enqueues until the lane continues as new, which `emit` retries through and an edge's direct emit doesn't ([Event fan-out](#event-fan-out)); past the history limit (50 MB or 51,200 events) the lane is terminated and its queue lost. |
 | An enqueue races the lane's completion or its continue-as-new | `open`, or a new run | The server fails the workflow task with `UNHANDLED_COMMAND` while a signal is buffered and hands the signal to a new task. The buffered-signal test in [Testing](#testing-proposed) pins it. |
 | The lane is terminated by an operator | The queue lost; the running child terminated with it; nothing reported | Operator action only. The lane's reporting path dies with it, so domain rows are the backstop: a turn's inbounds are re-batched by the next arrival, and the sweepers find the rest. |
 
@@ -233,10 +233,10 @@ The floor is the newest order the window has seen, arrival or accepted cancel; a
 
 | From | To | Guard | Writes |
 |-|-|-|-|
-| — | `closing` | `signalWithStart` on the window id | Workflow start with `{ functionId, periodMs, timeoutMs }` |
+| — | `closing` | `signalWithStart` on the window id | Workflow start with `{ functionId, periodMs, timeoutMs, caps, carried: null }` |
 | `closing`, `cancelled` | `open` | `arrive` above the floor | The event as newest; the floor; the window's start time and quiet deadline |
 | `open` | `open` | `arrive` above the floor | The newest event; the floor; the quiet deadline, one period on. The ceiling, `timeoutMs` from the window's first arrival, doesn't move. |
-| `open` | `open`, new run | The server suggests continue-as-new, or the run has received 2,000 signals (under the cap of 10,000) | Continue-as-new carrying the newest event, the floor, the window's start time and the quiet deadline. A window with no ceiling (`timeoutMs` null, the default when `maxWaitMs` is 0, `agent/debounce.ts:76`) can stay open for as long as arrivals keep coming. |
+| `open` | `open`, new run | The server suggests continue-as-new, or the run has received 2,000 signals (under the cap of 10,000) | Continue-as-new carrying the caps and, as `carried`, the newest event, the floor, the window's start time and the quiet deadline. A window with no ceiling (`timeoutMs` null, the default when `maxWaitMs` is 0, `agent/debounce.ts:76`) can stay open for as long as arrivals keep coming. |
 | `open` | `firing` | The quiet deadline or the ceiling passed | `startRun` activity with the newest event, which enqueues or starts the function's run |
 | `open` | `cancelled` | `cancel` whose order is above the newest event's; any other cancel, or one in another state, is dropped | The cancel's order as the floor |
 | `firing` | `firing` | `arrive` above the floor | The arrival held as the next window |
@@ -284,8 +284,8 @@ stateDiagram-v2
 
 | Step | Guard | Writes |
 |-|-|-|
-| Cancel, waiter | The run id `<functionId>:<cancelOn key>` exists; not-found is success | Cancellation request |
-| Cancel, timer | The window id exists; not-found is success | `cancel` signal carrying the event's order |
+| Cancel, waiter | The run id `<functionId>:<cancelOn key>`, hashed as [above](#surface), exists; not-found is success | Cancellation request |
+| Cancel, timer | The window id `debounce:<functionId>:<cancelOn key>`, hashed likewise, exists; not-found is success | `cancel` signal carrying the event's order |
 | Trigger, debounced function | `signalWithStart` on the window id | `arrive` signal |
 | Trigger, laned function | `signalWithStart` on the lane id | `enqueue` signal carrying the job |
 | Trigger, other function | Start with `REJECT_DUPLICATE`; already-started is success | Workflow start |
@@ -312,7 +312,7 @@ A workflow emits through the `emit` activity, since a workflow can't start arbit
 Cogmo is one process, so a deploy replays every open workflow on the new code; worker versioning isn't used.
 
 - A change to a workflow's command order goes behind `patched()`. Lanes close when empty and continue-as-new every 200 jobs, so their histories are short-lived.
-- The caps a lane or window branches on (jobs and signals per run, the backlog alarm, the carry limit) are workflow arguments the dispatcher sets from `FLOW_CAPS` and continue-as-new carries, so a changed value applies from the next run.
+- The caps a lane or window branches on (jobs and signals per run, the backlog alarm, the carry limit) are workflow arguments the dispatcher sets from `FLOW_CAPS` and continue-as-new carries, so a changed value applies to lanes and windows started after it; a continued run keeps its caps.
 - `patched()` covers replay only. These are contracts with work in flight, and change additively: job, signal and activity argument schemas, the events held in windows and pending emits, recorded activity results, and failure types and details.
 - A removed or renamed workflow type or activity stays registered until no lane holds a job of it and no open workflow can call it.
 
@@ -655,7 +655,7 @@ The spike's flow layer differs from this design in: unscoped lane keys, a lane s
 
 - **A slice moves its functions wholesale.** The PR that adds a function's Temporal version deletes its Inngest version. Functions sharing a concurrency key move together: the two engines' limits don't see each other.
 - **Train commits are for tests only.** A build between two of them hands nothing over: work Inngest admitted for a consumer a later commit moves is stranded. Only `main` before the train merges and the finished major are deployed.
-- **The engines run side by side only between train commits.** One publisher sends every event to Inngest, as today, and to the dispatcher, and each engine runs what it hosts; a workflow's `emit` activity sends through it too. It checks a whole batch before sending to either engine, and a batch with any event a Temporal function concerns needs a non-empty id on every event. A one-shot CLI command connects to Temporal only for such a batch. Inside an Inngest function the publisher call sits in a step. An event that triggers or cancels a Temporal function carries an id from durable state ([Event fan-out](#event-fan-out)), added to its emitters in the slice that moves its first consumer.
+- **The engines run side by side only between train commits.** One publisher sends every event to Inngest, as today, and to the dispatcher, and each engine runs what it hosts; a workflow's `emit` activity sends through it too. A batch with no event a Temporal function concerns goes to Inngest alone; any other batch needs a non-empty id on every event, and its routed events pass the dispatcher's schema check, before either engine is sent anything. A one-shot CLI command connects to Temporal only for such a batch. Inside an Inngest function the publisher call sits in a step. An event that triggers or cancels a Temporal function carries an id from durable state ([Event fan-out](#event-fan-out)), added to its emitters in the slice that moves its first consumer.
 - **`Durable.sendEvent` inside an Inngest function reaches Inngest only**, so the slice that moves an event's first consumer moves each such emit to the publisher, inside a step.
 - **A slice adds the boot re-arm of what it moves** ([Cutover](#cutover-proposed)).
 
