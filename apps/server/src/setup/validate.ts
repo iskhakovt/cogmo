@@ -249,7 +249,19 @@ export async function validateHindsight(url: string): Promise<ValidationResult> 
   }
 }
 
-/** A caught value's text: an `Error`'s message, anything else stringified. */
+/**
+ * A caught value's text: its string `message` when it has one, else the value
+ * stringified. Total: a value `String` cannot convert (a null-prototype object,
+ * a throwing `toString`) gets a fixed placeholder.
+ */
 function messageOf(err: unknown): string {
-  return err instanceof Error ? err.message : String(err);
+  if (err instanceof Error) return err.message;
+  if (typeof err === "object" && err !== null && "message" in err) {
+    if (typeof err.message === "string") return err.message;
+  }
+  try {
+    return String(err);
+  } catch {
+    return "unprintable thrown value";
+  }
 }

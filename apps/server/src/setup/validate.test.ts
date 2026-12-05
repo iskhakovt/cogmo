@@ -18,11 +18,13 @@ import {
 // `vi.hoisted` because `vi.mock` is hoisted to the top of the module:
 // state and class declared inline would be in the temporal dead zone
 // when the factory runs.
-const { daytonaListMock, daytonaDisposeMock, daytonaConfigCalls } = vi.hoisted(() => ({
-  daytonaListMock: vi.fn(),
-  daytonaDisposeMock: vi.fn(),
-  daytonaConfigCalls: [] as Array<unknown>,
-}));
+const { daytonaListMock, daytonaDisposeMock, daytonaConstructMock, daytonaConfigCalls } =
+  vi.hoisted(() => ({
+    daytonaListMock: vi.fn(),
+    daytonaDisposeMock: vi.fn(),
+    daytonaConstructMock: vi.fn(),
+    daytonaConfigCalls: [] as Array<unknown>,
+  }));
 vi.mock("@daytona/sdk", async () => {
   const actual = await vi.importActual<typeof import("@daytona/sdk")>("@daytona/sdk");
   // `new Daytona(config)` must work, so the mock has to be constructible —
@@ -34,6 +36,7 @@ vi.mock("@daytona/sdk", async () => {
     [Symbol.asyncDispose] = daytonaDisposeMock;
     constructor(config: { apiKey?: string }) {
       daytonaConfigCalls.push(config);
+      daytonaConstructMock(config);
       // Mirrors the real constructor: credentials are checked before any
       // request goes out, so a blank key with no env fallback throws
       // synchronously rather than surfacing as an API rejection.
@@ -200,7 +203,16 @@ describe("validateDaytonaApiKey", () => {
   afterEach(() => {
     daytonaListMock.mockReset();
     daytonaDisposeMock.mockReset();
+    daytonaConstructMock.mockReset();
     daytonaConfigCalls.length = 0;
+  });
+
+  it("returns a result when SDK construction throws a non-Error", async () => {
+    daytonaConstructMock.mockImplementation(() => {
+      throw null;
+    });
+    const result = await validateDaytonaApiKey("dtn_test_api_key_abcdef0123456789");
+    expect(result).toEqual({ valid: false, error: "Daytona client setup failed: null" });
   });
 
   it("returns valid on success", async () => {
@@ -456,5 +468,18 @@ describe("validate* fetch validators: a non-Error rejection", () => {
   it.each(validators)("%s: returns a result for a null rejection", async (_name, validate) => {
     vi.stubGlobal("fetch", vi.fn().mockRejectedValue(null));
     expect(await validate()).toEqual({ valid: false, error: "Connection failed: null" });
+  });
+
+  it.each(validators)("%s: keeps a non-Error's string message", async (_name, validate) => {
+    vi.stubGlobal("fetch", vi.fn().mockRejectedValue({ message: "socket hang up" }));
+    expect(await validate()).toEqual({ valid: false, error: "Connection failed: socket hang up" });
+  });
+
+  it.each(validators)("%s: returns a result for an unprintable throw", async (_name, validate) => {
+    vi.stubGlobal("fetch", vi.fn().mockRejectedValue(Object.create(null)));
+    expect(await validate()).toEqual({
+      valid: false,
+      error: "Connection failed: unprintable thrown value",
+    });
   });
 });
