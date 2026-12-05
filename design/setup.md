@@ -119,7 +119,7 @@ Provider and model management after first-run lives in dedicated subcommands so 
 | `cogmo provider list` | Show registered providers (name, type, base URL, cache dialect). |
 | `cogmo provider set <name> --cache-dialect <dialect>` | Change an OpenAI-compatible provider's cache dialect in place, keeping its `model_providers` rows. Rejected for `anthropic`. Takes effect on restart. |
 | `cogmo provider remove <name>` | Delete a provider; cascades to its `model_providers` rows. |
-| `cogmo model add <id> --provider <name> [--context N --max-output N --position N]` | Insert a routing row. `--context` / `--max-output` override the bundled LiteLLM defaults; omit to let the resolver pick. A model already routed to the provider, a taken position, no free position left, or a provider removed meanwhile exits 1. |
+| `cogmo model add <id> --provider <name> [--context N --max-output N --position N]` | Insert a routing row. `--context` / `--max-output` override the bundled LiteLLM defaults; omit to let the resolver pick. A model already routed to the provider, a taken position, or a provider removed meanwhile exits 1, as does an add without `--position` when the position after the model's highest is past the `integer` range. |
 | `cogmo model list [--model <id>] [--provider <name>]` | Show routing rows with effective limits and source (`db`/`litellm`/`default`). |
 | `cogmo model remove <id> [--provider <name>]` | Remove one row or every row for the model. |
 

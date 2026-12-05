@@ -132,7 +132,7 @@ export interface LlmProviderNotFound {
   providerId: string;
 }
 
-/** The model's next free position is past Postgres's `integer` range. */
+/** The position after the model's highest, allocated when none is given, is past Postgres's `integer` range. */
 export interface ModelPositionOutOfRange {
   kind: "model_position_out_of_range";
   model: string;
@@ -179,7 +179,8 @@ export function describeLlmCatalogError(e: LlmProviderNameTaken | AddModelRoutin
     .with({ kind: "llm_provider_not_found" }, () => "the provider was removed")
     .with(
       { kind: "model_position_out_of_range" },
-      (x) => `"${x.model}" has no free position after ${x.position - 1}; pass --position`,
+      (x) =>
+        `the position after "${x.model}"'s highest (${x.position - 1}) is out of range; pass --position`,
     )
     .exhaustive();
 }

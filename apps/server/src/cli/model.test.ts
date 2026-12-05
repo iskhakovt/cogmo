@@ -279,7 +279,7 @@ describe("cogmo model add", () => {
     const code = await run(["add", "m", "--provider", "openrouter"], deps, io);
     expect(code).toBe(1);
     expect(err).toEqual([
-      'Failed to add model routing: "m" has no free position after 2147483647; pass --position',
+      'Failed to add model routing: the position after "m"\'s highest (2147483647) is out of range; pass --position',
     ]);
     expect(out).toEqual([]);
     expect(deps.agentStore.addModelProvider).not.toHaveBeenCalled();

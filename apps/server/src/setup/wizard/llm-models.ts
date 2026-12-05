@@ -29,33 +29,40 @@ export async function stepAddModelsForProvider(
   ctx: ProviderRegistrationContext,
 ): Promise<void> {
   const discovered = await retryDiscovery(ctx);
-  let registered = 0;
-  for (;;) {
+  let routed = false;
+  for (let i = 0; ; i++) {
     const picked = await pickModelInteractive(discovered);
     if (picked === null) break; // user opted out of adding a model
 
-    if (await registerModelForProvider(deps, ctx, picked)) registered++;
+    routed =
+      (await registerModelForProvider(deps, ctx, picked)) ||
+      routed ||
+      (await providerHasRoute(deps, ctx.providerId));
 
-    // First model is required for the wizard to be useful, so a failed first
-    // add defaults to trying again. Default-no beyond that — bulk additions
-    // are still possible via the CLI.
+    // A provider needs a route for the wizard to be useful, so a failed add
+    // on a provider without one defaults to trying again. Default-no beyond
+    // that — bulk additions are still possible via the CLI.
     const another = await p.confirm(
-      registered === 0
+      routed
         ? {
-            message: `No model registered for "${ctx.providerLabel}". Try another?`,
-            initialValue: true,
+            message: i === 0 ? `Add another model for "${ctx.providerLabel}"?` : "Add another?",
+            initialValue: false,
           }
         : {
-            message:
-              registered === 1 ? `Add another model for "${ctx.providerLabel}"?` : "Add another?",
-            initialValue: false,
+            message: `No model is routed to "${ctx.providerLabel}". Try another?`,
+            initialValue: true,
           },
     );
     if (!cancelGuard(another)) break;
   }
-  if (registered === 0) {
+  if (!routed && !(await providerHasRoute(deps, ctx.providerId))) {
     p.log.warn(`No model is routed to "${ctx.providerLabel}"; add one with \`cogmo model add\`.`);
   }
+}
+
+async function providerHasRoute(deps: WizardDeps, providerId: string): Promise<boolean> {
+  const rows = await deps.runInTx((tx) => deps.agentStore.listAllModelProviders(tx));
+  return rows.some((r) => r.id === providerId);
 }
 
 /**

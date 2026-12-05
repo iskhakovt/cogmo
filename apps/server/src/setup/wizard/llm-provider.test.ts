@@ -142,20 +142,39 @@ describe("stepConfigureProvider", () => {
     expect(vi.mocked(p.log.success)).not.toHaveBeenCalled();
   });
 
-  it("reports a model already routed to the provider without registering it", async () => {
-    const deps = buildWizardDeps();
+  function existingProvider(
+    deps: ReturnType<typeof buildWizardDeps>,
+    routes: ReadonlyArray<string>,
+  ): void {
     const existing = { id: "p-1", name: "anthropic", type: "anthropic", baseUrl: null } as const;
     deps.agentStore.listProviders.mockResolvedValue([{ ...existing, attrs: {} }]);
     deps.agentStore.getProvider.mockResolvedValue({ ...existing, secretId: "s-1", attrs: {} });
-    deps.secretsStore.getSecretById.mockResolvedValue("sk-ant-test-1234567890");
-    vi.mocked(addModelRouting).mockResolvedValueOnce(
-      failed({ kind: "model_already_routed", model: "claude-x", providerId: "p-1" }),
+    deps.agentStore.listAllModelProviders.mockResolvedValue(
+      routes.map((model, position) => ({
+        ...existing,
+        model,
+        secretId: "s-1",
+        attrs: {},
+        position,
+        contextWindow: null,
+        maxOutputTokens: null,
+        extraBody: null,
+      })),
     );
+    deps.secretsStore.getSecretById.mockResolvedValue("sk-ant-test-1234567890");
     vi.mocked(p.select)
       .mockResolvedValueOnce("add-model") // existing providers
       .mockResolvedValueOnce("p-1"); // which provider
+  }
+
+  it("reports a model already routed to an existing provider and offers more", async () => {
+    const deps = buildWizardDeps();
+    existingProvider(deps, ["claude-x"]);
+    vi.mocked(addModelRouting).mockResolvedValueOnce(
+      failed({ kind: "model_already_routed", model: "claude-x", providerId: "p-1" }),
+    );
     vi.mocked(p.text).mockResolvedValueOnce("claude-x"); // model id
-    vi.mocked(p.confirm).mockResolvedValueOnce(false); // try another?
+    vi.mocked(p.confirm).mockResolvedValueOnce(false); // add another?
 
     await stepConfigureProvider(deps);
 
@@ -164,28 +183,44 @@ describe("stepConfigureProvider", () => {
     );
     expect(vi.mocked(p.log.success)).not.toHaveBeenCalled();
     expect(vi.mocked(p.confirm)).toHaveBeenCalledWith({
-      message: 'No model registered for "anthropic". Try another?',
+      message: 'Add another model for "anthropic"?',
+      initialValue: false,
+    });
+    expect(vi.mocked(p.log.warn)).not.toHaveBeenCalled();
+  });
+
+  it("offers another try and warns when a new provider is left without a route", async () => {
+    const deps = buildWizardDeps();
+    deps.agentStore.listProviders.mockResolvedValue([]);
+    deps.agentStore.listAllModelProviders.mockResolvedValue([]);
+    addProviderSpy.mockResolvedValue(added({ providerId: "p-new", validation: { valid: true } }));
+    vi.mocked(addModelRouting).mockResolvedValueOnce(
+      failed({ kind: "model_position_out_of_range", model: "m", position: 2_147_483_648 }),
+    );
+    vi.mocked(p.select).mockResolvedValueOnce("openrouter"); // provider type
+    vi.mocked(p.password).mockResolvedValueOnce("sk-or-test-1234567890");
+    vi.mocked(p.text).mockResolvedValueOnce("m"); // model id
+    vi.mocked(p.confirm).mockResolvedValueOnce(false); // try another?
+
+    await stepConfigureProvider(deps);
+
+    expect(vi.mocked(p.confirm)).toHaveBeenCalledWith({
+      message: 'No model is routed to "openrouter". Try another?',
       initialValue: true,
     });
     expect(vi.mocked(p.log.warn)).toHaveBeenCalledWith(
-      'No model is routed to "anthropic"; add one with `cogmo model add`.',
+      'No model is routed to "openrouter"; add one with `cogmo model add`.',
     );
   });
 
-  it("offers another model after a failed first add", async () => {
+  it("registers a second model after a failed first add on a provider without routes", async () => {
     const deps = buildWizardDeps();
-    const existing = { id: "p-1", name: "anthropic", type: "anthropic", baseUrl: null } as const;
-    deps.agentStore.listProviders.mockResolvedValue([{ ...existing, attrs: {} }]);
-    deps.agentStore.getProvider.mockResolvedValue({ ...existing, secretId: "s-1", attrs: {} });
-    deps.secretsStore.getSecretById.mockResolvedValue("sk-ant-test-1234567890");
+    existingProvider(deps, []);
     vi.mocked(addModelRouting).mockResolvedValueOnce(
-      failed({ kind: "model_already_routed", model: "claude-x", providerId: "p-1" }),
+      failed({ kind: "llm_provider_not_found", providerId: "p-1" }),
     );
-    vi.mocked(p.select)
-      .mockResolvedValueOnce("add-model") // existing providers
-      .mockResolvedValueOnce("p-1"); // which provider
     vi.mocked(p.text)
-      .mockResolvedValueOnce("claude-x") // model id, already routed
+      .mockResolvedValueOnce("claude-x") // model id, refused
       .mockResolvedValueOnce("claude-y"); // model id
     vi.mocked(p.confirm)
       .mockResolvedValueOnce(true) // try another?
@@ -196,7 +231,7 @@ describe("stepConfigureProvider", () => {
     expect(vi.mocked(addModelRouting)).toHaveBeenCalledTimes(2);
     expect(vi.mocked(p.log.success)).toHaveBeenCalledWith('Registered "claude-y" on "anthropic".');
     expect(vi.mocked(p.confirm).mock.calls[1]?.[0]).toEqual({
-      message: 'Add another model for "anthropic"?',
+      message: "Add another?",
       initialValue: false,
     });
     expect(vi.mocked(p.log.warn)).not.toHaveBeenCalled();
