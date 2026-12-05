@@ -356,8 +356,9 @@ describe("createHandleMessage", () => {
     );
   });
 
-  it("emits response/ready with conversationId and messageId", async () => {
-    const deps = mockDeps();
+  it("publishes response/ready in a step, keyed on the reply", async () => {
+    const publisher = mock<EventPublisher>();
+    const deps = mockDeps({ publisher });
     const step = mockStep();
     await invokeInngestFn<HandleMessageCtx>(createHandleMessage(deps), {
       event: testEvent,
@@ -365,10 +366,11 @@ describe("createHandleMessage", () => {
       runId: testRunId,
     });
 
-    expect(step.sendEvent).toHaveBeenCalledWith(
-      "send-response",
+    expect(step.run).toHaveBeenCalledWith("send-response", expect.any(Function));
+    expect(publisher.send).toHaveBeenCalledWith(
       expect.objectContaining({
         name: "response/ready",
+        id: "response-ready-msg-1",
         data: { conversationId: "conv-1", messageId: "msg-1" },
       }),
     );
@@ -1525,6 +1527,28 @@ describe("createHandleMessage", () => {
     expect(result).toEqual({ status: "processed", conversationId: "conv-1" });
   });
 
+  it("completes a delivered turn when publishing response/ready fails", async () => {
+    const publisher = mock<EventPublisher>();
+    publisher.send.mockRejectedValue(new Error("temporal unreachable"));
+    const step = mockStep();
+    const deps = mockDeps({
+      publisher,
+      debounceConfig: { idleTimeoutMs: 3000, maxWaitMs: 30000, resumePolicy: "flush" as const },
+    });
+
+    const result = await invokeInngestFn<HandleMessageCtx>(createHandleMessage(deps), {
+      event: testEvent,
+      step,
+      runId: testRunId,
+    });
+
+    expect(result).toEqual({ status: "processed", conversationId: "conv-1" });
+    expect(step.sendEvent).toHaveBeenCalledWith(
+      "flush",
+      expect.objectContaining({ name: "inbound/ready" }),
+    );
+  });
+
   it("emits flush event when resume policy is flush", async () => {
     const step = mockStep();
     const deps = mockDeps({
@@ -1537,7 +1561,6 @@ describe("createHandleMessage", () => {
       runId: testRunId,
     });
 
-    // Should have called sendEvent twice: send-response + flush
     expect(step.sendEvent).toHaveBeenCalledWith(
       "flush",
       expect.objectContaining({
@@ -4533,18 +4556,16 @@ describe("createHandleMessage", () => {
       ),
     });
 
-    const step = mockStep();
     await invokeInngestFn<HandleMessageCtx>(createHandleMessage(deps), {
       event: testEvent,
-      step,
+      step: mockStep(),
       runId: testRunId,
     });
 
     // response/ready still fires — degraded is an event, not a status,
     // and downstream consumers (Observer extraction, metrics) still want
     // to see the turn closed out.
-    expect(step.sendEvent).toHaveBeenCalledWith(
-      "send-response",
+    expect(deps.publisher.send).toHaveBeenCalledWith(
       expect.objectContaining({ name: "response/ready" }),
     );
   });

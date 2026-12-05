@@ -8,7 +8,6 @@ import type { CodingStreamingRegistry } from "../agent/coding/streaming-registry
 import type { CompactConversationResult } from "../agent/conversation/compact-conversation.js";
 import { createDebounceFunctions, type DebounceConfig } from "../agent/debounce.js";
 import type { TriggerReflectionResult } from "../agent/evolution/index.js";
-import { createIdleTimer } from "../agent/idle-timer.js";
 import { env } from "../env.js";
 import type { EventPublisher } from "../inngest/durable.js";
 import { inboundArrived, inngest } from "../inngest/index.js";
@@ -128,7 +127,6 @@ export function createSessionFunctions(
   timing: SessionTiming,
   publisher: EventPublisher,
 ) {
-  const idleTimer = createIdleTimer({ idleTimeoutMs: timing.idleTimeoutMs });
   const debounceFunctions = createDebounceFunctions(timing.debounceConfig);
   const boundaryDeps = {
     runInTx: core.runInTx,
@@ -142,5 +140,5 @@ export function createSessionFunctions(
     ...boundaryDeps,
     gracePeriodMs: env.BOUNDARY_PROMPT_TIMEOUT_SECONDS * 2 * 1000,
   });
-  return { idleTimer, debounceFunctions, boundaryWaiter, boundaryJanitor };
+  return { debounceFunctions, boundaryWaiter, boundaryJanitor };
 }

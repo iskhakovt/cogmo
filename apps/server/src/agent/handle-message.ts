@@ -48,7 +48,7 @@ import { createTurnStepRunner } from "./turn-step-runner.js";
 
 export interface HandleMessageDeps {
   runInTx: Transactor;
-  /** What the turn's skills and pipeline services emit through. */
+  /** What the turn's `response/ready` and its skills and pipeline services emit through. */
   publisher: EventPublisher;
   agentStore: AgentStore;
   transportStore: TransportStore;
@@ -391,11 +391,29 @@ export function createHandleMessage(deps: HandleMessageDeps) {
             turnLogger,
           });
 
-          // ──── DURABLE: notify (Observer, metrics — not delivery) ────
+          // ──── DURABLE: notify (idle timer, stage runner — not delivery) ────
 
-          await durable.sendEvent(
+          // A failed announcement costs this reply's idle window only: the
+          // reply is persisted and delivered, and the next reply arms a new
+          // window. The publisher sends Inngest's copy before the dispatcher's,
+          // so the stage runner's wait still sees it when only Temporal fails.
+          await durable.run(
             "send-response",
-            responseReady.create({ conversationId, messageId }),
+            async (): Promise<{ kind: "announced" } | { kind: "unannounced" }> => {
+              try {
+                await deps.publisher.send({
+                  ...responseReady.create({ conversationId, messageId }),
+                  id: `response-ready-${messageId}`,
+                });
+                return { kind: "announced" };
+              } catch (err) {
+                turnLogger.error(
+                  { err, conversationId, messageId },
+                  "response/ready not published; this reply arms no idle timer",
+                );
+                return { kind: "unannounced" };
+              }
+            },
           );
 
           // ──── RESUME POLICY ────
