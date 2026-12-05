@@ -1,0 +1,1 @@
+Registering a wasm-tier skill checks its dependencies' PyPI wheels concurrently, up to eight at a time, rather than one after another, so a manifest with many dependencies registers faster. The issues reported, their order, and the fail-open handling of a lookup PyPI cannot answer are unchanged.
