@@ -168,8 +168,10 @@ export async function recordHistory(
   }
   const history = await client.getHandle(workflowId, runId).fetchHistory();
   // The SDK's default identity, `<pid>@<host>`, names the recording machine in
-  // every event and sticky queue.
-  const json = historyToJSON(history).replaceAll(`${process.pid}@${hostname()}`, "recorder");
+  // every event and sticky queue, and a failure's stack trace holds its paths.
+  const json = historyToJSON(history)
+    .replaceAll(`${process.pid}@${hostname()}`, "recorder")
+    .replaceAll(/("stackTrace":\s*)"(?:[^"\\]|\\.)*"/g, '$1""');
   writeFileSync(
     new URL(`../../../test/fixtures/temporal/${name}.history.json`, import.meta.url),
     `${json}\n`,
