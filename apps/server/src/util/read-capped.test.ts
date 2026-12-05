@@ -66,6 +66,21 @@ describe("readCapped", () => {
     await expect(readCapped(new Response(body), 5)).rejects.toThrow("terminated");
   });
 
+  it("returns the head of a cut body when cancelling the rest fails", async () => {
+    const body = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        controller.enqueue(bytes("abcdefg"));
+      },
+      cancel() {
+        throw new TypeError("socket gone");
+      },
+    });
+    const response = new Response(body);
+
+    expect(await readCapped(response, 5)).toEqual({ kind: "truncated", text: "abcde" });
+    expect(response.body?.locked).toBe(false);
+  });
+
   it("releases the body's lock on every exit", async () => {
     const whole = streamed([bytes("abc")]).response;
     await readCapped(whole, 5);

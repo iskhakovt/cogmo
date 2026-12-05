@@ -1,3 +1,6 @@
+import { logger } from "../logger.js";
+import { describeError } from "./describe-error.js";
+
 /** A response body as UTF-8 text: all of it, or its first `cap` bytes. */
 export type CappedBody = { kind: "whole"; text: string } | { kind: "truncated"; text: string };
 
@@ -19,7 +22,11 @@ export async function readCapped(response: Response, cap: number): Promise<Cappe
       if (done) return { kind: "whole", text: decode(chunks, total, false) };
       if (total + value.byteLength > cap) {
         chunks.push(value.subarray(0, cap - total));
-        await reader.cancel();
+        // The head is already read; a source that fails to stop changes
+        // nothing about it, so the cancel's outcome is logged, not returned.
+        await reader.cancel().catch((e: unknown) => {
+          logger.debug({ err: describeError(e) }, "readCapped: cancelling a cut body failed");
+        });
         return { kind: "truncated", text: decode(chunks, cap, true) };
       }
       chunks.push(value);
