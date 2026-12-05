@@ -263,7 +263,7 @@ Every event has an id from durable state:
 
 | Emitter | Event id |
 |-|-|
-| An edge announcing a committed row | The row: `arrived:<inboundMessageId>` |
+| An edge announcing a committed row | The row: `inbound-arrived-<inboundMessageId>` |
 | A workflow | `<trigger event id>:<functionId>:<emit name>`, or a row id where one exists (`fire:<inboundId>`). A cron run's trigger id is its workflow id. |
 | A debounce hand-off | The window's newest event id |
 | A lane's failure report | `failed:<jobId>` |
@@ -658,14 +658,14 @@ The spike's flow layer differs from this design in: unscoped lane keys, a lane s
 | 1 | `src/temporal/`: client, worker in boot, the flow layer with its tests, the publisher, the `orchestration_cutovers` row and the re-arm runner, the container factory, deployment docs. The image-size cost of the worker's native bridge is recorded beside the RAM figures in [Measurements](#measurements). A Temporal rule file in `.agents/rules/` with its AGENTS.md section and `CLAUDE.md` import, an amendment to state-machines.md for workflow-internal units ([Where state lives](#where-state-lives-proposed)), the testing.md amendment, and a Temporal section in the reviewer's checklist. No function moves. |
 | 2 | Class-A leaves, one PR per group, each with the functions that share its trigger: the crons, tickers, reapers and sweepers; `scheduled-task-fire`; `idle-timer`, with the idle re-arm; the boundary waiter and janitor with Telegram's boundary function (`transport/adapters/telegram/inngest-functions.ts:144`); the coding leaf functions with Telegram's deploy-outcome and failure-notice functions (`:75`, `:94`); the model-catalog refresh. `direct-inbound` (`transport/adapters/direct.ts:113`) waits for slice 7: external clients post `adapter/direct/inbound` to Inngest's event API (`scripts/console.ts:32`, [deploy.md](../deploy.md) → Securing internal services), and only cogmo reaches Temporal's frontend. |
 | 3 | The debounce router, with the inbound re-arm. The sub-second debounce state machine and its events are deleted. Tests that post `inbound/arrived` straight to Inngest's event API (`smoke.e2e`, and the `learning-loop`, `pipeline`, `pipeline.mcp`, `prompt-caching` and `skill-authoring` integration files) move to the publisher. |
-| 4 | The Observer; `recover-conversation`, its cooldown write keyed on the event's id so an activity retried after its commit doesn't advance it twice; the skills cron fire; the pipeline gate resolver and gate waiter with Telegram's gate function (`transport/adapters/telegram/inngest-functions.ts:119`), which share `pipeline/gate.pending`, with `wait_deadline` and the gate re-arm. `learning-loop.integration.test.ts`'s direct `conversation/idle` post and `pipeline-run.integration.test.ts`'s `pipeline/gate.resolved` sends move to the publisher. |
+| 4 | The Observer; `recover-conversation`, its cooldown write keyed on the event's id so an activity retried after its commit doesn't advance it twice; the skills cron fire; the pipeline gate resolver and gate waiter with Telegram's gate function (`transport/adapters/telegram/inngest-functions.ts:119`), which share `pipeline/gate.pending`, with the gate re-arm. `learning-loop.integration.test.ts`'s direct `conversation/idle` post and `pipeline-run.integration.test.ts`'s `pipeline/gate.resolved` sends move to the publisher. |
 | 5 | The coding orchestrators with Telegram's coding-progress function (`transport/adapters/telegram/inngest-functions.ts:31`), which shares their `coding/task/start` trigger: class-B rebuilds, cleanup as activities. Their reconciler on `inngest/function.failed` gives way to the lane's report, and the re-arm covers their tasks. |
 | 6 | `handle-message` and `pipeline-stage-runner` together, after the turn's design review, with the stage re-arm. `handle-message`'s reconciler gives way to the lane's report. `pipeline-run.integration.test.ts`'s `response/ready` resend becomes the origin-turn state the stage's poll reads. |
 | 7 | First an authenticated cogmo HTTP ingress that publishes `adapter/direct/inbound` with a caller-supplied event id, and a replacement for `adapter/direct/outbound` (`transport/adapters/direct.ts:127-150`); `scripts/console.ts` and the integration and e2e tiers move to them, then `direct-inbound` moves. Then Inngest leaves the code: `src/inngest/`, `@inngest/test` and its test containers. `.agents/rules/inngest.md` is deleted with its `CLAUDE.md` import, and every reference to it rewritten: state-machines.md (its re-entry-guard and idempotency-key bullets), store-pattern.md (the keyed-insert shape), testing.md, the Inngest and `Durable` sections of AGENTS.md, section 4 of the reviewer's checklist; and crash-recovery.md, scheduling.md and architecture.md → Orchestration Coupling. The server and Redis leave the deployment once the cutover is `confirmed`. |
 
 ### Cutover `[proposed]`
 
-**Unit:** the deployment's one move from the last Inngest release to the major, recorded in one `orchestration_cutovers` row in `agent/store/`, added in slice 1: `id`, `created_at`, `kind` (pgEnum `cutover_kind`: `inngest_to_temporal`, unique) and `status` (pgEnum `cutover_status`: `rearming`, `done`), all NOT NULL.
+**Unit:** the deployment's one move from the last Inngest release to the major, recorded in one `orchestration_cutovers` row in `agent/store/`, added in slice 1: `id`, `created_at`, `kind` (pgEnum `cutover_kind`: `inngest_to_temporal`, unique) and `status` (pgEnum `cutover_status`: `rearming`, `done`), all NOT NULL. `old`, `stopped` and `confirmed` are operator states nothing records.
 
 **No check certifies Inngest quiescent.** The run lists (`/v2/runs`, and `/v0/gql`, which `--no-ui` removes) don't show a pending debounce, which is no run until its timer fires. `inngest_queue_depth` counts every cron's next tick, so it never reaches zero while crons are synced. The Redis key layout is internal and undocumented. So the cutover abandons what Inngest holds and re-arms it from Postgres, once. What the re-arm can't rebuild is lost if it is in flight ([residuals](#cutover-residuals)), so the operator cuts over at a quiet moment.
 
@@ -687,24 +687,22 @@ stateDiagram-v2
 | `stopped` | `rearming` | The major's boot, after migrations | `INSERT … ON CONFLICT (kind) DO UPDATE` with a no-op SET, returning the row | The row |
 | `rearming` | `done` | The boot, once the re-arm returns | `WHERE id = $1 AND status = 'rearming'` | — |
 | `done` | `confirmed` | The operator: turns answered, crons ticking, no stalled workflow task | — | Inngest and Redis leave the deployment |
-| `stopped`, `rearming` | `old` | Restore: the backup, the previous release, Inngest and Redis with their data | The major has admitted nothing. From `done` on, the way out is forward. | — |
+| `stopped`, `rearming` | `old` | Restore: the backup, the previous release, Inngest and Redis with their data | The major has admitted nothing. From `done` on, the way out is forward. | Temporal's two databases dropped and recreated, so a later attempt starts empty |
 
-**Boot.** Migrations, then the row. While it is `rearming`, the re-arm runs through the dispatcher on the Temporal client alone, then the row moves to `done`; only then do the Schedules' reconcile, the worker and the adapters start. Nothing is admitted before `done`, so the re-arm races no new work and every row it reads predates the cutover row. A boot that reads `done` re-arms nothing. Each re-armed item carries the id its normal path uses, so a re-arm run twice lands once.
+**Boot.** Migrations, then, under the bootstrap lock (`db/bootstrap-lock.ts`, a session advisory lock that serializes its holders and is released if the holder's connection dies), the row read, the re-arm through the dispatcher on the Temporal client alone, and the move to `done`. A concurrent boot waits on the lock, then reads `done` and re-arms nothing. This runs in `bootstrapRuntime` before `startTransport` starts the adapters; the web UI and connector servers start after `bootstrap()` returns (`main.ts:250-253`), and the Schedules' reconcile and the worker after `done`. Nothing is admitted before `done`, so the re-arm races no new work. Each re-armed item carries the id its normal path uses, so a re-arm run twice lands once. Bounds count from the stop, whose proxy is the newest `inbound_messages` or `messages` `created_at` before the cutover row: nothing writes either while cogmo is down.
 
 | Pending in Inngest | Truth in Postgres, and the bound | Re-arm, and its id |
 |-|-|-|
-| A debounce window; a queued or running turn | Inbounds past the batch cursor of conversations not in cooldown, the newest received within an hour of the cutover row. A conversation in cooldown leaves its inbounds for its next arrival (`agent/handle-message/admit-turn.ts:170-172`), so Inngest holds nothing for it. The hour is above the debounce ceiling (30 s by default) plus a turn and its two retries, whose backoffs are under a minute each (Inngest's `pkg/backoff/backoff.go`). | `inbound/arrived` for the newest, `arrived:<inboundMessageId>`. Query `TransportStore.listRecentUnbatchedConversations`, slice 3. |
-| An idle timer | Conversations whose newest reply is younger than the idle timeout (60 minutes by default) at the cutover row. An older reply's timer has fired, so the bound keeps [observation.md](observation.md) → Dormant conversations' no-sweep policy. | `response/ready` for that reply, `ready:<messageId>`, the id slice 2 gives the turn's emit. Query `AgentStore.listConversationsAnsweredSince`, slice 2. |
-| A gate waiter | Every run in `waiting_gate`: the gate in its pinned definition, the deadline in `wait_deadline` | The waiter, started directly as `pipeline-gate-waiter:<gateKey>`: `pipeline/gate.pending` would re-post the gate to Telegram. Query `PipelineRunStore.listRunsAt`, slice 4. |
-| A plan approval's hand-off | Tasks in `awaiting_approval` with `plan_approved_at` set: the stamp committed (`approvePlanIfPending`, `agent/coding/store/index.ts:1013`), the emit lost or pending | `coding/task/plan-approved`, `plan-approved:<taskId>`, as `planGateEmission` owes it (`agent/coding/plan-gate.ts:29`). Query `CodingStore.listTasksAt`, slice 5. |
-| A coding orchestrator run | Tasks in any other non-terminal status | `failTaskIfNonTerminal` with `run_terminated`, then `coding/task/failed`, `task-failed:<taskId>`; a re-run re-emits for tasks failed `run_terminated` since the cutover row. Slice 5. |
-| A stage run or its `pipeline/stage.due` | Runs in `running` | `pipeline/stage.due`, `stage-due:<runId>:<stageId>:<iteration>`, or the run failed `stage_error`: slice 6's review picks by whether a stage can run twice safely. |
+| A debounce window; a queued or running turn | Inbounds past the batch cursor, cooldown or not (the router admits arrivals during a cooldown and admission applies it, `agent/handle-message/admit-turn.ts:170-194`), the newest received within an hour of the stop. The hour is a loss policy, not a bound on what Inngest held: `DEBOUNCE_MAXWAIT_SECONDS` is configurable and `0` sets no ceiling (`agent/debounce.ts:69-81`). | `inbound/arrived` for the newest, `inbound-arrived-<inboundMessageId>`. Query `TransportStore.listRecentUnbatchedConversations`, slice 3. |
+| An idle timer | Conversations whose newest reply is younger than the idle timeout (60 minutes by default) at the stop. An older reply's timer has fired, so the bound keeps [observation.md](observation.md) → Dormant conversations' no-sweep policy. | `response/ready` for that reply, `response-ready-<messageId>`, the id slice 2 gives the turn's emit, which has none today (`agent/handle-message.ts:396`). Query `AgentStore.listConversationsAnsweredSince`, slice 2. |
+| A gate waiter | Every run in `waiting_gate`, the gate in its pinned definition | The waiter, with the gate's full timeout and reminder count from the cutover, started directly as `pipeline-gate-waiter:<gateKey>`: `pipeline/gate.pending` would re-post the gate to Telegram. Query `PipelineRunStore.listRunsAt`, slice 4. |
+| A plan approval's hand-off | Tasks in `awaiting_approval` with `plan_approved_at` set: the stamp committed (`approvePlanIfPending`, `agent/coding/store/index.ts:1013`), the emit lost or pending | `coding/task/plan-approved`, `plan-approved-<taskId>` (`agent/coding/plan-gate-stage.ts:158`), as `planGateEmission` owes it (`agent/coding/plan-gate.ts:29`). Query `CodingStore.listTasksAt`, slice 5. |
+| A coding orchestrator run | Tasks in any other non-terminal status | `failTaskIfNonTerminal` with `cutover_abandoned`, a failure reason slice 5 adds, then `coding/task/failed`, `task-failed-<taskId>` (`agent/coding/task-failure.ts:75`). A re-run re-emits it for every task carrying that reason. |
+| A stage run or its `pipeline/stage.due` | Runs in `running` | `pipeline/stage.due`, `pipeline-stage-due-<runId>-<stageId>-<iteration>` (`inngest/events.ts:909`), or the run failed `stage_error`: slice 6's review picks by whether a stage can run twice safely. |
 | A boundary waiter; a skill run | `boundary_pending.expires_at`; `skill_runs`' recovery point | Nothing: `boundary-janitor` (`transport/boundary/janitor.ts:48`) and `skill-runs-sweeper` (`skills/runs-sweeper.ts:42`) |
 | Retries, `onFailure`, `conversation/errored` | The rows above | Covered above. A lost `conversation/errored` sets no cooldown. |
 
-**Cost.** One pass: a query per row above, over conversations active in the hour, parked gates and unfinished tasks and runs, and one dispatcher call per item. No model call.
-
-**Gate deadlines.** Slice 4 adds `pipeline_runs.wait_deadline`, the column pipelines' wait stages plan ([pipelines.md](pipelines.md) → Data Model), written by `parkAtGate` (`agent/pipeline/store/index.ts:365`) as the park time plus `timeout × (maxReminders + 1)` and set exactly in `waiting_gate` (CHECK). A waiter sleeps to it and derives each reminder's time from it, so a re-armed one keeps the deadline and skips the reminders already due. Without it, a re-armed waiter starts the full timeout from the cutover and repeats the reminders.
+**Cost.** One pass: a query per row above, over conversations active in the hour before the stop, parked gates and unfinished tasks and runs, and one dispatcher call per item. No model call.
 
 #### Cutover residuals
 
@@ -714,11 +712,13 @@ stateDiagram-v2
 | A gate's `pipeline/gate.pending` before Telegram's function posted the keyboard | The keyboard; the re-armed waiter's reminders and timeout apply |
 | A tap's `pipeline/gate.resolved` | The tap: the user taps again, or the timeout applies |
 | A resolved boundary's keyboard edit (`conversation/boundary/resolved`) | The edit: the prompt keeps its keyboard |
+| A parked gate's elapsed wait | Its deadline restarts at the cutover and its reminders repeat, which is accepted |
 | A scheduled-task or skill cron fire its ticker had advanced | The fire (`skills/cron-ticker.ts:16-25`; the scheduling ticker the same) |
 | Cron ticks during the stop | Late, not lost: the first Schedule tick finds the due rows |
 | A coding failure notice, skill auto-registration or other coding leaf event | Not repeated; the weekly orphan sweep removes run branches (`agent/coding/cleanup-orphan-run-branches.ts:66`) |
 | An Observer run | Its turns wait for the conversation's next fire |
-| A turn whose newest inbound is older than the hour | Answered at the conversation's next arrival |
+| Inbounds whose newest is older than the hour before the stop | Answered at the conversation's next arrival |
+| An idle timer the reply-age test misses (its sleep starts at `response/ready`, after delivery) | One Observer fire, until the conversation's next turn |
 
 | Failure | State left | Why it is safe, or the residual |
 |-|-|-|
@@ -767,8 +767,7 @@ Porting: `scheduled-task-fire`'s use case runs unchanged as an activity, and its
 
 The owner decides:
 
-- **A boot re-arm instead of a drain.** The cutover abandons what Inngest holds and re-arms it once from Postgres, with the [residuals](#cutover-residuals) it lists, since no check can show Inngest drained.
-- **The gate's deadline.** `pipeline_runs.wait_deadline`, brought forward from pipelines' wait stages, keeps a re-armed waiter's deadline; without it, a gate's timeout restarts at the cutover ([Cutover](#cutover-proposed)).
+- **A boot re-arm instead of a drain.** The cutover abandons what Inngest holds and re-arms it once from Postgres, with the [residuals](#cutover-residuals) it lists, since no check can show Inngest drained; inbounds older than an hour before the stop wait for their conversation's next arrival.
 - **Server authentication.** Whether network isolation is enough, or the frontend needs mTLS or a JWT authorizer.
 
 Open:
