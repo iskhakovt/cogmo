@@ -6,10 +6,10 @@ import type { Transactor } from "../../db/index.js";
 import type { Durable } from "../../inngest/durable.js";
 import {
   buildConversationCooldownClearedEvent,
-  calculateElapsedCooldown,
   conversationDegraded,
 } from "../../inngest/events.js";
 import { agentIterations } from "../../metrics.js";
+import { calculateElapsedCooldown } from "../cooldown.js";
 import { reportInTurnViolation } from "../in-turn-violation.js";
 import type { AgentLoopResult } from "../loop.js";
 import type { AgentStore } from "../store/index.js";
