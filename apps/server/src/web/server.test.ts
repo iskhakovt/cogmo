@@ -288,6 +288,26 @@ describe("web server", () => {
           warn.mockRestore();
         }
       });
+
+      it("answers HEAD without waiting on the lookup", async () => {
+        findValidByTokenHash.mockReturnValueOnce(new Promise(() => {}));
+        const warn = vi.spyOn(logger, "warn").mockImplementation(() => {});
+        try {
+          const started = performance.now();
+          const res = await fetch(`${lookupBase}/health`, {
+            method: "HEAD",
+            headers: { cookie: `${sessionCookieName(true)}=some-token` },
+          });
+
+          expect(res.status).toBe(200);
+          expect(res.headers.get("content-type")).toBe("application/health+json");
+          expect(performance.now() - started).toBeLessThan(1_000);
+          expect(findValidByTokenHash).not.toHaveBeenCalled();
+        } finally {
+          warn.mockRestore();
+          findValidByTokenHash.mockReset();
+        }
+      });
     });
   });
 
