@@ -247,7 +247,7 @@ async function serve(): Promise<number> {
   const { startWebUi } = await import("./boot/web.js");
   const { startConnectors } = await import("./boot/connector.js");
   const { startTemporalWorker } = await import("./boot/temporal.js");
-  const { listenForSignals, runServe } = await import("./boot/serve.js");
+  const { httpEndpoint, listenForSignals, runServe } = await import("./boot/serve.js");
   const { logger } = await import("./logger.js");
   const { SERVE_SHUTDOWN_BOUNDS, logShutdownOutcomes, serveResources, shutdownServe } =
     await import("./boot/shutdown.js");
@@ -270,13 +270,7 @@ async function serve(): Promise<number> {
         const server = createInngestServer({ client: b.inngest, functions: b.functions });
         await new Promise<void>((resolve) => server.listen(env.INNGEST_SERVE_PORT, resolve));
         logger.info({ port: env.INNGEST_SERVE_PORT }, "inngest connected");
-        const closed = new Promise<void>((resolve) => server.once("close", () => resolve()));
-        // Refuses new requests, and settles once those in flight have finished.
-        const close = async () => {
-          if (server.listening) server.close();
-          await closed;
-        };
-        return { closed, close };
+        return httpEndpoint(server);
       }
       const connection = await connect({
         apps: [{ client: b.inngest, functions: b.functions }],

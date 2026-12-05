@@ -129,6 +129,9 @@ slice that moves it.
 - **Workflow ids come from the dispatcher** (`runId`, `flowWorkflowId` in
   `src/temporal/flow/dispatcher.ts`). Start a function only by emitting its
   trigger: a start built by hand gets an id no retry or redelivery lands on.
+  A function with a cron and no trigger is the exception: its Schedule starts
+  it, and its run id is the Schedule's, `cron:<functionId>` plus the time
+  suffix the server appends (`src/temporal/flow/schedules.ts`).
 - **Retention is the idempotency window.** `REJECT_DUPLICATE` blocks a closed
   id only while the namespace retains it; dedup past that is a domain key.
 - **An edge or an activity emits through the publisher, a workflow through

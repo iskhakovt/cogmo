@@ -102,6 +102,8 @@ const UNCONNECTED: FlowWorkflowClient = {
  * A one-shot command's publisher. It connects to Temporal, behind the boot
  * check, only for a batch a registered function concerns, and closes the
  * connection once `publish` settles; any other batch goes to Inngest alone.
+ * Residual: `publish` must await every send it starts; one that rejects while a
+ * sibling send is in flight closes the connection under that send.
  */
 export async function withPublisher(
   functions: ReadonlyArray<RegisteredFunction>,

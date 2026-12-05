@@ -15,7 +15,8 @@
  *   `--help`, and an OTLP endpoint set so the preload imports its exporters:
  *   the preload and the command tree's static graph.
  * - Every other module in `dist/`, and every package a `dist/` module imports
- *   dynamically: what commands load lazily, `serve`'s chunk, the server
+ *   dynamically or requires (`require`, tsup's `__require`, a `createRequire`
+ *   one): what commands load lazily, `serve`'s chunk, the server
  *   (`index.js`), `inngest/connect` and `sharp` among them, which `--help`
  *   never reaches. Skipped: the entrypoint and the preload (run above), the
  *   workflow bundle (the workflow VM's, above), the wasm child and its worker
@@ -88,9 +89,11 @@ const modules = readdirSync("dist").filter(
 );
 const packages = new Set(
   [...modules, "main.js"].flatMap((file) =>
-    [...readFileSync(`dist/${file}`, "utf8").matchAll(/import\(\s*"([^"./][^"]*)"\s*\)/g)].map(
-      ([, specifier]) => specifier,
-    ),
+    [
+      ...readFileSync(`dist/${file}`, "utf8").matchAll(
+        /(?:\bimport|require)\(\s*"([^"./][^"]*)"\s*\)/g,
+      ),
+    ].map(([, specifier]) => specifier),
   ),
 );
 for (const file of modules) await import(`./dist/${file}`);
@@ -98,6 +101,6 @@ for (const specifier of packages) await import(specifier);
 
 console.log(
   `deploy loads: the worker ran ${replayed.size} first activations; the entrypoint, ` +
-    `${modules.length} dist modules and ${packages.size} lazily imported packages loaded`,
+    `${modules.length} dist modules and ${packages.size} packages imported lazily or required loaded`,
 );
 process.exit(0);

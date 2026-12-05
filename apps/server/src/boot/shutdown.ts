@@ -45,7 +45,8 @@ export interface ShutdownBounds {
    * How long in-flight Inngest runs get when the teardown closes the endpoint.
    * After a shutdown request `serve` has already drained them with no bound
    * (`runServe`); otherwise the worker ended, and they can't be trusted to
-   * finish without it. Inngest retries a run cut short.
+   * finish without it. A run cut short dies as in a worker death: it fails,
+   * and the worker-death reconcilers record it.
    */
   inngestDrainMs: number;
   /** Cap on every other step, and on the web and worker steps past their grace. */

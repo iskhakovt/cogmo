@@ -4,6 +4,7 @@
  * shutdown is requested, then tear down what started.
  */
 
+import type { Server, ServerResponse } from "node:http";
 import { match } from "ts-pattern";
 import { logger } from "../logger.js";
 import type { ServeResources } from "./shutdown.js";
@@ -15,6 +16,37 @@ export interface InngestEndpoint {
   closed: Promise<void>;
   /** Stop taking work, and settle once in-flight work has finished. */
   close(): Promise<void>;
+}
+
+/**
+ * Serve mode's endpoint: the listening HTTP server Inngest calls. Its close
+ * refuses new connections and settles once the requests in flight finish.
+ * `server.close()` leaves a connection that was mid-request open, kept alive
+ * for the next request, so once closing, each response asks for
+ * `Connection: close` while its headers are unsent, and each that finishes
+ * closes the idle connections (`server.closeIdleConnections()`).
+ */
+export function httpEndpoint(server: Server): InngestEndpoint {
+  const inFlight = new Set<ServerResponse>();
+  const closing = { started: false };
+  server.on("request", (_req, res: ServerResponse) => {
+    inFlight.add(res);
+    if (closing.started && !res.headersSent) res.setHeader("Connection", "close");
+    res.once("close", () => {
+      inFlight.delete(res);
+      if (closing.started) setImmediate(() => server.closeIdleConnections());
+    });
+  });
+  const closed = new Promise<void>((resolve) => server.once("close", () => resolve()));
+  const close = async () => {
+    if (!closing.started) {
+      closing.started = true;
+      for (const res of inFlight) if (!res.headersSent) res.setHeader("Connection", "close");
+      server.close();
+    }
+    await closed;
+  };
+  return { closed, close };
 }
 
 /** What `serve` has started, for the teardown. */
@@ -139,7 +171,11 @@ async function drainInngest(inngest: InngestEndpoint, workerEnd: Promise<void>):
   await Promise.race([drained, workerEnd]);
 }
 
-/** The endpoint once it starts, or `null` when `stop` settles first; one that starts after is closed. */
+/**
+ * The endpoint once it starts, or `null` when `stop` settles first; one that starts after is closed.
+ * Residual: a late endpoint announces itself ready before `connect()` resolves, so the gateway can
+ * dispatch a run before the close; that run dies with the process, as in any worker death.
+ */
 async function startUnlessStopped(
   starting: Promise<InngestEndpoint>,
   stop: Promise<void>,

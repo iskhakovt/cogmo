@@ -1,7 +1,9 @@
 import { EventEmitter } from "node:events";
+import { Agent, createServer, get, type Server } from "node:http";
 import { describe, expect, it, vi } from "vitest";
 import { expectDefined } from "../test/assertions.js";
 import {
+  httpEndpoint,
   type InngestEndpoint,
   listenForSignals,
   runServe,
@@ -335,5 +337,57 @@ describe("listenForSignals", () => {
 
     expect(target.listenerCount("SIGTERM")).toBe(0);
     expect(target.listenerCount("SIGINT")).toBe(0);
+  });
+});
+
+describe("httpEndpoint", () => {
+  /** A server answering `/slow` after 100 ms and anything else at once. */
+  async function listening(): Promise<{ server: Server; port: number }> {
+    const server = createServer((req, res) => {
+      setTimeout(() => res.end(req.url), req.url === "/slow" ? 100 : 0);
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const address = server.address();
+    if (address === null || typeof address === "string") throw new Error("not a TCP server");
+    return { server, port: address.port };
+  }
+
+  function request(port: number, path: string, agent: Agent) {
+    return new Promise<{ body: string } | { error: string }>((resolve) => {
+      get({ host: "127.0.0.1", port, path, agent }, (res) => {
+        let body = "";
+        res.on("data", (chunk: Buffer) => {
+          body += chunk.toString();
+        });
+        res.on("end", () => resolve({ body }));
+      }).on("error", (error: NodeJS.ErrnoException) => resolve({ error: error.code ?? "" }));
+    });
+  }
+
+  it("settles its close once the request in flight finishes, even on a kept-alive connection", async () => {
+    const { server, port } = await listening();
+    const agent = new Agent({ keepAlive: true, maxSockets: 1 });
+    const endpoint = httpEndpoint(server);
+
+    const slow = request(port, "/slow", agent);
+    await vi.waitFor(async () => {
+      const count = await new Promise<number>((resolve) =>
+        server.getConnections((_err, n) => resolve(n)),
+      );
+      expect(count).toBe(1);
+    });
+    const closing = endpoint.close();
+
+    expect(await slow).toEqual({ body: "/slow" });
+    const next = await request(port, "/next", agent);
+    const settled = await Promise.race([
+      closing.then(() => "closed"),
+      new Promise((resolve) => setTimeout(() => resolve("pending"), 500)),
+    ]);
+    agent.destroy();
+    server.closeAllConnections();
+
+    expect(next).not.toEqual({ body: "/next" });
+    expect(settled).toBe("closed");
   });
 });
