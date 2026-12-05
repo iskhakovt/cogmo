@@ -91,6 +91,14 @@ describe("ClassifierLogSchema", () => {
     expect(ClassifierLogSchema.parse(STUB)).toEqual(STUB);
   });
 
+  it("reads a stored pin the manifest grammar refuses", () => {
+    const log = { ...STUB, declared_dependencies: ["httpx==..", "pkg==1!a"] };
+    expect(ClassifierLogSchema.parse(log)).toEqual(log);
+    expect(
+      SkillManifestSchema.safeParse({ ...MIN_MANIFEST, dependencies: ["httpx==.."] }).success,
+    ).toBe(false);
+  });
+
   it("round-trips the capability flags and a declared allowlist", () => {
     const log = {
       ...STUB,

@@ -198,6 +198,15 @@ export const SkillDependencySchema = z
   );
 
 /**
+ * A pin as a stored deploy record holds it. Looser than
+ * `SkillDependencySchema`: a record keeps the pins its manifest declared, and
+ * records written under a looser manifest grammar must still read.
+ */
+const RecordedDependencySchema = z
+  .string()
+  .regex(/^[a-z0-9]([a-z0-9._-]*[a-z0-9])?==[a-zA-Z0-9.+!-]+$/i, "must be 'name==version'");
+
+/**
  * Canonical manifest schema for `SKILL.md` frontmatter. Source of truth for
  * the deploy contract; five consumers read it (register RPC, classifier,
  * dispatcher, tool registrar, dependency populator) — defining the shape once
@@ -350,7 +359,7 @@ export const ClassifierLogSchema = z.object({
   declared_effects: SkillEffectsSchema,
   detected_effects: SkillEffectsSchema,
   declared_secrets: z.array(z.string().min(1)),
-  declared_dependencies: z.array(SkillDependencySchema).default([]),
+  declared_dependencies: z.array(RecordedDependencySchema).default([]),
   validation_errors: z.array(z.string()),
   /**
    * Every reason that applies to the tier (design/skills.md → Risk tiers

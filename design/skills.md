@@ -1653,7 +1653,7 @@ Strict `name==version` only. The Zod regex in `SkillManifestSchema` rejects ever
 | Path / file specifiers (`./local-pkg`) | Non-portable, no meaningful audit, breaks the sandbox model. |
 | Bare names (`pkg`) | Implicit "latest" — same drift class as ranges. |
 
-The version must be PEP 440: the regex is `packaging`'s `VERSION_PATTERN` (PEP 440 Appendix B), so epochs, pre-, post- and dev releases, local labels (`+cpu`) and the alternative spellings installers normalize all parse, while a malformed version (`pkg==..`, `pkg==1!a`) fails at manifest parse rather than at uv's compile. Its letters match in either case, as PEP 440 reads them, spelled out as `[Rr][Cc]` rather than a flag, because the generated `.cogmo/skill.schema.json` carries the same pattern and JSON Schema has no case-insensitive flag.
+The version must be PEP 440: the regex is `packaging`'s `VERSION_PATTERN` (PEP 440 Appendix B), so epochs, pre-, post- and dev releases, local labels (`+cpu`) and the alternative spellings installers normalize all parse, while a malformed version (`pkg==..`, `pkg==1!a`) fails at manifest parse rather than at uv's compile. Its letters match in either case, as PEP 440 reads them, spelled out as `[Rr][Cc]` rather than a flag, because the generated `.cogmo/skill.schema.json` carries the same pattern and JSON Schema has no case-insensitive flag. The grammar applies where a manifest is parsed; `skill_deploys.classifier_log` reads its `declared_dependencies` with the looser `name==<[A-Za-z0-9.+!-]+>` check, so a record written before the grammar still reads.
 
 Skills needing an extra declare the underlying package directly. URL/path forms are a future escape hatch when a real driver appears.
 
