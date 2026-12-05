@@ -7,6 +7,7 @@
  */
 
 import { spawn } from "node:child_process";
+import { setTimeout } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { generateMasterKey } from "./secrets/encryption.js";
@@ -42,10 +43,11 @@ function cogmo(...args: string[]): Promise<Exit> {
 /** More than a pipe holds, so most of it is still queued when the command returns. */
 const PIPED_BYTES = 8 * 1024 * 1024;
 
-/** Preloaded ahead of `src/main.ts`: writes {@link PIPED_BYTES} to stdout. */
-const WRITE_BIG = `data:text/javascript,${encodeURIComponent(
-  `process.stdout.write("x".repeat(${PIPED_BYTES}));`,
-)}`;
+/** Preloaded ahead of `src/main.ts`: writes {@link PIPED_BYTES} to stdout and to stderr. */
+const WRITE_BIG = `data:text/javascript,${encodeURIComponent(`
+  process.stdout.write("x".repeat(${PIPED_BYTES}));
+  process.stderr.write("x".repeat(${PIPED_BYTES}));
+`)}`;
 
 /** The variables `src/env.ts` requires, none of them reached by the cases that use it. */
 const RUNTIME_ENV = {
@@ -153,10 +155,36 @@ describe.concurrent("cogmo entrypoint", { timeout: 60_000 }, () => {
   });
 
   it("delivers every byte written to a pipe before exiting", async () => {
-    const { code, stdout } = await launch(["--import", WRITE_BIG], {}, ["gen-key"]);
+    const { code, stdout, stderr } = await launch(["--import", WRITE_BIG], {}, ["gen-key"]);
 
     expect(code).toBe(0);
     expect(stdout.indexOf("COGMO_MASTER_KEY=")).toBe(PIPED_BYTES);
+    expect(stderr.slice(0, PIPED_BYTES)).toBe("x".repeat(PIPED_BYTES));
+  });
+
+  it("delivers piped output and exits 1 when a command throws", async () => {
+    // Without a configured runtime, loading the data layer throws.
+    const { code, stdout } = await launch(["--import", WRITE_BIG], {}, ["subagent", "list"]);
+
+    expect(code).toBe(1);
+    expect(stdout).toBe("x".repeat(PIPED_BYTES));
+  });
+
+  it("exits with the command's code while a reader holds its pipe without reading", async () => {
+    const proc = spawn(
+      process.execPath,
+      ["--import", "tsx", "--import", WRITE_BIG, "src/main.ts", "gen-key"],
+      { cwd: PACKAGE_ROOT, env: { PATH: process.env.PATH } },
+    );
+    const exited = new Promise<number | null>((resolve) => proc.on("exit", resolve));
+    const stuck = setTimeout(20_000).then(() => "still running");
+    try {
+      expect(await Promise.race([exited, stuck])).toBe(0);
+    } finally {
+      proc.kill("SIGKILL");
+      proc.stdout.destroy();
+      proc.stderr.destroy();
+    }
   });
 
   it("fails non-interactive setup on missing settings", async () => {
