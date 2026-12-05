@@ -10,6 +10,7 @@ const TASK_ID = "019d0000-0000-7000-8000-000000000001";
 function deps() {
   const codingStore = mock<CodingStore>();
   codingStore.cancelTaskIfActive.mockResolvedValue({ kind: "cancelled", conversationId: null });
+  codingStore.listTasks.mockResolvedValue([]);
   return { runInTx: fakeRunInTx, codingStore };
 }
 
@@ -22,7 +23,7 @@ function run(argv: readonly string[], d: CodingCliDeps, io: CliIo): Promise<numb
 }
 
 describe("codingCli", () => {
-  it.each([[[]], [["--help"]], [["cancel", "--help"]]])(
+  it.each([[[]], [["--help"]], [["cancel", "--help"]], [["list", "--help"]]])(
     "prints help for %j on stdout, exits 0, and loads nothing",
     async (argv) => {
       const loadDeps = vi.fn<LoadDeps<CodingCliDeps>>(async () => deps());
@@ -87,6 +88,64 @@ describe("codingCli", () => {
       d.codingStore.cancelTaskIfActive.mockRejectedValue(new Error("connection reset"));
 
       await expect(run(["cancel", TASK_ID], d, io)).rejects.toThrow("connection reset");
+      expect(out).toEqual([]);
+    });
+  });
+
+  describe("list", () => {
+    it("says so when there are none (exit 0)", async () => {
+      const { io, out, err } = captureIo();
+
+      expect(await run(["list"], deps(), io)).toBe(0);
+      expect(out).toEqual(["No coding tasks."]);
+      expect(err).toEqual([]);
+    });
+
+    it("prints a line per task in the store's order, with the goal flattened and cut (exit 0)", async () => {
+      const d = deps();
+      d.codingStore.listTasks.mockResolvedValue([
+        {
+          id: TASK_ID,
+          status: "executing",
+          repoName: "cogmo",
+          goal: "Fix the\tflaky\n\n  test",
+          createdAt: new Date("2026-12-04T10:00:00.000Z"),
+        },
+        {
+          id: "019d0000-0000-7000-8000-000000000002",
+          status: "pr_open",
+          repoName: "skills",
+          goal: `${"a".repeat(70)} tail`,
+          createdAt: new Date("2026-12-03T10:00:00.000Z"),
+        },
+      ]);
+      const { io, out, err } = captureIo();
+
+      expect(await run(["list"], d, io)).toBe(0);
+      expect(out).toEqual([
+        "id\tstatus\trepo\tcreated\tgoal",
+        `${TASK_ID}\texecuting\tcogmo\t2026-12-04T10:00:00.000Z\tFix the flaky test`,
+        `019d0000-0000-7000-8000-000000000002\tpr_open\tskills\t2026-12-03T10:00:00.000Z\t${"a".repeat(59)}…`,
+      ]);
+      expect(err).toEqual([]);
+    });
+
+    it("rejects an argument with exit 2 before loading anything", async () => {
+      const loadDeps = vi.fn<LoadDeps<CodingCliDeps>>(async () => deps());
+      const { io, out, err } = captureIo();
+
+      expect(await runCli(codingCli(io, loadDeps), ["list", "extra"], io)).toBe(2);
+      expect(err.join("\n")).toMatch(/Unknown arguments/);
+      expect(out).toEqual([]);
+      expect(loadDeps).not.toHaveBeenCalled();
+    });
+
+    it("propagates a store failure", async () => {
+      const { io, out } = captureIo();
+      const d = deps();
+      d.codingStore.listTasks.mockRejectedValue(new Error("connection reset"));
+
+      await expect(run(["list"], d, io)).rejects.toThrow("connection reset");
       expect(out).toEqual([]);
     });
   });

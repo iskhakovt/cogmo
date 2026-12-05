@@ -1,0 +1,1 @@
+`cogmo coding list` prints every coding task, newest first, as tab-separated lines: the full task id that `cogmo coding cancel` takes, its status, its repo, when it was created, and the first 60 characters of its goal on one line. With no tasks it prints `No coding tasks.`

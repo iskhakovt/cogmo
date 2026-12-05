@@ -33,6 +33,12 @@ export function codingCli(io: CliIo, loadDeps: LoadDeps<CodingCliDeps>) {
         },
         handler: async (args) => cancel(args, await loadDeps(), io),
       }),
+      list: command({
+        name: "list",
+        description: "Show every task, newest first, with the full id `cancel` takes.",
+        args: {},
+        handler: async () => list(await loadDeps(), io),
+      }),
     },
   });
 }
@@ -56,4 +62,30 @@ function describeCancelError(e: CancelCodingTaskError, taskId: string): string {
     )
     .with({ kind: "not_found" }, () => `No coding task ${taskId}.`)
     .exhaustive();
+}
+
+/** How much of a task's goal `list` shows. */
+const GOAL_EXCERPT_CHARS = 60;
+
+async function list(deps: CodingCliDeps, io: CliIo): Promise<number> {
+  const rows = await deps.runInTx((tx) => deps.codingStore.listTasks(tx));
+  if (rows.length === 0) {
+    io.out("No coding tasks.");
+    return 0;
+  }
+  io.out("id\tstatus\trepo\tcreated\tgoal");
+  for (const row of rows) {
+    io.out(
+      [row.id, row.status, row.repoName, row.createdAt.toISOString(), goalExcerpt(row.goal)].join(
+        "\t",
+      ),
+    );
+  }
+  return 0;
+}
+
+/** The goal on one line, whitespace runs collapsed so a tab can't shift the columns. */
+function goalExcerpt(goal: string): string {
+  const flat = goal.replace(/\s+/g, " ").trim();
+  return flat.length <= GOAL_EXCERPT_CHARS ? flat : `${flat.slice(0, GOAL_EXCERPT_CHARS - 1)}…`;
 }
