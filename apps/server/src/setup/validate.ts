@@ -258,7 +258,7 @@ const UNPRINTABLE = "unprintable thrown value";
  * either failure yields a fixed placeholder.
  */
 function messageOf(err: unknown): string {
-  if (typeof err === "object" && err !== null) {
+  if ((typeof err === "object" && err !== null) || typeof err === "function") {
     let message: unknown;
     try {
       message = Reflect.get(err, "message");

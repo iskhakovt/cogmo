@@ -475,6 +475,15 @@ describe("validate* fetch validators: a non-Error rejection", () => {
     expect(await validate()).toEqual({ valid: false, error: "Connection failed: socket hang up" });
   });
 
+  it("keeps a thrown function's string message", async () => {
+    const thrown = Object.assign(() => {}, { message: "socket hang up" });
+    vi.stubGlobal("fetch", vi.fn().mockRejectedValue(thrown));
+    expect(await validateHindsight("http://localhost:8888")).toEqual({
+      valid: false,
+      error: "Connection failed: socket hang up",
+    });
+  });
+
   const revoked = Proxy.revocable({}, {});
   revoked.revoke();
   const unprintable: ReadonlyArray<[string, unknown]> = [
