@@ -1,7 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { asyncIterableOf, asyncIterableThrowing } from "../test/factories.js";
 import {
+  type ValidationResult,
   validateAnthropicKey,
+  validateClaudeCodeOauthToken,
   validateDaytonaApiKey,
   validateGitHubPat,
   validateHindsight,
@@ -426,5 +428,33 @@ describe("validate* small uncovered branches", () => {
     const result = await validateDaytonaApiKey("dtn_test_api_key_abcdef0123456789");
     expect(result.valid).toBe(false);
     expect(result.error).toMatch(/Unexpected error: plain js error/);
+  });
+
+  it("validateDaytonaApiKey: a non-Error throw is stringified in the Unexpected error arm", async () => {
+    daytonaListMock.mockImplementation(() => asyncIterableThrowing("socket hang up"));
+    const result = await validateDaytonaApiKey("dtn_test_api_key_abcdef0123456789");
+    expect(result).toEqual({ valid: false, error: "Unexpected error: socket hang up" });
+  });
+});
+
+describe("validate* fetch validators: a non-Error rejection", () => {
+  const validators: ReadonlyArray<[string, () => Promise<ValidationResult>]> = [
+    ["validateAnthropicKey", () => validateAnthropicKey("key")],
+    ["validateOpenAICompatibleKey", () => validateOpenAICompatibleKey("key", "https://x.test/v1")],
+    ["validateTelegramToken", () => validateTelegramToken("token")],
+    ["validateTavilyKey", () => validateTavilyKey("key")],
+    ["validateGitHubPat", () => validateGitHubPat("pat")],
+    ["validateClaudeCodeOauthToken", () => validateClaudeCodeOauthToken("token")],
+    ["validateHindsight", () => validateHindsight("http://localhost:8888")],
+  ];
+
+  it.each(validators)("%s: stringifies a thrown string", async (_name, validate) => {
+    vi.stubGlobal("fetch", vi.fn().mockRejectedValue("socket hang up"));
+    expect(await validate()).toEqual({ valid: false, error: "Connection failed: socket hang up" });
+  });
+
+  it.each(validators)("%s: returns a result for a null rejection", async (_name, validate) => {
+    vi.stubGlobal("fetch", vi.fn().mockRejectedValue(null));
+    expect(await validate()).toEqual({ valid: false, error: "Connection failed: null" });
   });
 });

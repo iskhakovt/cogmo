@@ -37,7 +37,7 @@ export async function validateAnthropicKey(
     if (res.status === 401) return { valid: false, error: "Invalid API key" };
     return { valid: false, error: `Unexpected response: ${res.status}` };
   } catch (err) {
-    return { valid: false, error: `Connection failed: ${(err as Error).message}` };
+    return { valid: false, error: `Connection failed: ${messageOf(err)}` };
   }
 }
 
@@ -55,7 +55,7 @@ export async function validateOpenAICompatibleKey(
     if (res.status === 401) return { valid: false, error: "Invalid API key" };
     return { valid: false, error: `Unexpected response: ${res.status}` };
   } catch (err) {
-    return { valid: false, error: `Connection failed: ${(err as Error).message}` };
+    return { valid: false, error: `Connection failed: ${messageOf(err)}` };
   }
 }
 
@@ -74,7 +74,7 @@ export async function validateTelegramToken(token: string): Promise<ValidationRe
       meta: { botUsername: body.result?.username ?? "unknown" },
     };
   } catch (err) {
-    return { valid: false, error: `Connection failed: ${(err as Error).message}` };
+    return { valid: false, error: `Connection failed: ${messageOf(err)}` };
   }
 }
 
@@ -92,7 +92,7 @@ export async function validateTavilyKey(apiKey: string): Promise<ValidationResul
     }
     return { valid: false, error: `Unexpected response: ${res.status}` };
   } catch (err) {
-    return { valid: false, error: `Connection failed: ${(err as Error).message}` };
+    return { valid: false, error: `Connection failed: ${messageOf(err)}` };
   }
 }
 
@@ -132,7 +132,7 @@ export async function validateGitHubPat(pat: string): Promise<ValidationResult> 
     }
     return { valid: true, meta: { login: body.login, id: String(body.id) } };
   } catch (err) {
-    return { valid: false, error: `Connection failed: ${(err as Error).message}` };
+    return { valid: false, error: `Connection failed: ${messageOf(err)}` };
   }
 }
 
@@ -157,7 +157,7 @@ export async function validateClaudeCodeOauthToken(token: string): Promise<Valid
     if (res.status === 401) return { valid: false, error: "Token rejected (401 Unauthorized)" };
     return { valid: false, error: `Unexpected response: ${res.status}` };
   } catch (err) {
-    return { valid: false, error: `Connection failed: ${(err as Error).message}` };
+    return { valid: false, error: `Connection failed: ${messageOf(err)}` };
   }
 }
 
@@ -207,7 +207,7 @@ export async function validateDaytonaApiKey(
     // dispose on this path — construction is what failed. The message is
     // generic rather than one of the HTTP-status arms below because no
     // request reached the API.
-    return { valid: false, error: `Daytona client setup failed: ${(err as Error).message}` };
+    return { valid: false, error: `Daytona client setup failed: ${messageOf(err)}` };
   }
 
   try {
@@ -232,7 +232,7 @@ export async function validateDaytonaApiKey(
     if (err instanceof DaytonaError) {
       return { valid: false, error: `Daytona API error: ${err.message}` };
     }
-    return { valid: false, error: `Unexpected error: ${(err as Error).message}` };
+    return { valid: false, error: `Unexpected error: ${messageOf(err)}` };
   } finally {
     await disposeDaytona(daytona);
   }
@@ -245,6 +245,11 @@ export async function validateHindsight(url: string): Promise<ValidationResult> 
     if (res.ok) return { valid: true };
     return { valid: false, error: `Health check returned ${res.status}` };
   } catch (err) {
-    return { valid: false, error: `Connection failed: ${(err as Error).message}` };
+    return { valid: false, error: `Connection failed: ${messageOf(err)}` };
   }
+}
+
+/** A caught value's text: an `Error`'s message, anything else stringified. */
+function messageOf(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
 }

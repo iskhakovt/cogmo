@@ -1,0 +1,1 @@
+The setup wizard's credential validators report a non-`Error` throw by its stringified value: a thrown string reads `Connection failed: <string>` rather than `Connection failed: undefined`, and a `null` rejection comes back as a failed `ValidationResult` instead of escaping the validator as a `TypeError`.
