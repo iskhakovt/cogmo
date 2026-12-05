@@ -184,16 +184,18 @@ export class LocalDockerSandboxClient implements SandboxClient<LocalDockerSessio
       knownInstances.map((i) => i.id).filter((id) => id !== currentInstanceId),
     );
     if (reapTargets.size === 0) return { orphansReaped: 0 };
-    // A failed listing reaps no container and leaves the instance rows
-    // open, for the next boot's reconcile to retry.
+    // A failed listing reaps nothing and leaves the instance rows open, for
+    // the next boot's reconcile to retry: without the containers it cannot
+    // tell a crashed instance's objects from a live one's.
     const listed = await boundedDaemonCall((abortSignal) =>
       this.#docker.listContainers({ all: true, filters: MANAGED_FILTER, abortSignal }),
     );
     if (listed.isErr()) {
       log.warn({ err: listed.error.error }, "reconcile: docker.listContainers failed");
+      return { orphansReaped: 0 };
     }
     let reaped = 0;
-    for (const c of listed.unwrapOr([])) {
+    for (const c of listed.value) {
       const stamped = c.Labels?.[LABEL_INSTANCE];
       if (!stamped || !reapTargets.has(stamped)) continue;
       log.warn({ dockerId: c.Id, stampedInstance: stamped }, "reaping orphan container");
@@ -212,11 +214,9 @@ export class LocalDockerSandboxClient implements SandboxClient<LocalDockerSessio
         },
       );
     }
-    // Networks and volumes after the containers, so endpoints and mounts are
-    // gone first; one a container still uses is refused as in use and kept.
+    // Networks and volumes after the containers, so endpoints and mounts are gone first.
     reaped += await this.#reconcileNetworks(reapTargets);
     reaped += await this.#reconcileVolumes(reapTargets);
-    if (listed.isErr()) return { orphansReaped: reaped };
     // Close the instance rows this pass targeted. A crashed instance keeps
     // `stopped_at` NULL (shutdown leaves it open when a teardown did not
     // finish), and the reaper's orphan pass counts an open instance as live,

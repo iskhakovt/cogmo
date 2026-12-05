@@ -712,7 +712,7 @@ Every status write is a conditional transition from the status the pass read (Co
 
 Every pass and the cascade reap networks and volumes after their containers, through the conditional transitions of the Network and volume state machine.
 
-Every daemon call the passes, reconcile and the cascade make, the container listing, kill and remove included, is cut off after 30 seconds (`boundedDaemonCall`) and then counts as the daemon's failure, so a wedged daemon cannot keep them from the networks and volumes.
+Every daemon call the passes, reconcile and the cascade make, the container listing, kill and remove included, is cut off after 30 seconds (`boundedDaemonCall`) and then counts as the daemon's failure, so a wedged daemon cannot stall them.
 
 ### Lifecycle `[confirmed]`
 
@@ -804,7 +804,7 @@ The transition is `SandboxStore.transitionContainerStatus(tx, { id, at } & Conta
 | A coding task's teardown step is retried by the new build | `reaped` once | removed once | `deleteByTaskId` re-reads the task's rows and skips those already `reaped`; a row the old build touched is in one of the two states above and is reaped now if still live |
 | `docker rm` outside Cogmo | `running` | gone | Stale pass → `exited` |
 | `listContainers` fails, or does not answer within 30 seconds, in a tick | unchanged | unchanged | The containers' orphan pass finds none, and the stale pass is skipped: an empty listing is indistinguishable from "all gone". The networks and volumes are still reaped |
-| `listContainers` fails, or does not answer within 30 seconds, in boot reconcile | unchanged | unchanged | Reconcile reaps no container and reaps the networks and volumes, a container still using one leaving it `created` as `in_use`. It leaves the instance rows open, so the orphan pass keeps counting those instances live and the next boot's reconcile retries; a live process's row is never closed on a listing that could not see its containers |
+| `listContainers` fails, or does not answer within 30 seconds, in boot reconcile | unchanged | unchanged | Reconcile reaps nothing, containers, networks and volumes alike, and leaves the instance rows open: without the containers it cannot tell a crashed instance's objects from those a live process has created and not yet attached. The orphan pass keeps counting those instances live, and the next boot's reconcile retries |
 | The stale pass reads a `starting` row whose container is gone, then a start moves it to `running` | `running`, then `exited` | gone | The pass's write is from the status it read, so it is `stale` and not counted. The row over-reports a live container for one tick, and the next tick's pass marks it `exited` from `running` |
 | The cap's reconcile reads a `starting` child the daemon answers 404 for, then a start moves it to `running` | `exited` | gone | `markChildExited` finds the write `stale` at `running` and runs it once more from there, so the child frees its place in this create's count rather than a tick later |
 | Proxy create: the daemon refuses | none | none | The response is relayed, up to 16 MiB, and nothing is inserted |
@@ -932,7 +932,7 @@ At boot, `reconcileCrashedInstances` runs in the background:
 
 1. Bootstrap inserts this run's `cogmo_instances` row.
 2. It lists the containers labelled `cogmo.managed=true`. Each one labelled with another open instance row in this database is killed and removed, and its row, if it has one, moves to `reaped` (`crash_reconcile`).
-3. It closes those instance rows, so the orphan pass retries anything reconcile could not kill. A failed listing leaves them open for the next boot's reconcile. `[proposed]` It removes each closed instance's egress socket directory, `${SANDBOX_PROXY_SOCKET_DIR}/egress/<instanceId>/`, and the orphan pass removes any it finds for a closed instance ([skills.md → Session socket](skills.md#session-socket)). A container from a gracefully stopped instance, whose row is already closed, is left to the orphan pass.
+3. It closes those instance rows, so the orphan pass retries anything reconcile could not kill. A failed listing reaps nothing and leaves them open for the next boot's reconcile. `[proposed]` It removes each closed instance's egress socket directory, `${SANDBOX_PROXY_SOCKET_DIR}/egress/<instanceId>/`, and the orphan pass removes any it finds for a closed instance ([skills.md → Session socket](skills.md#session-socket)). A container from a gracefully stopped instance, whose row is already closed, is left to the orphan pass.
 
 Reconcile also lists `cogmo.managed` networks and volumes, removes each labelled with another open instance, and moves its `created` row, if it has one, to `reaped` (`crash_reconcile`) (Network and volume state machine). The proxy runs in the same process, so a proxy crash is a process crash and this pass covers it. An extracted proxy (Deployment Topology) would have to rebuild its socket map from the live depth-0 rows.
 

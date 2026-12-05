@@ -3056,7 +3056,7 @@ describe("LocalDockerSandboxClient — networks and volumes", () => {
       expect(rows.map((row) => row.status)).toEqual(["starting"]);
     });
 
-    it("reconcile cuts the container listing off at 30 seconds, reaps the networks and volumes, and leaves its instances open", async () => {
+    it("reconcile cuts the container listing off at 30 seconds and leaves an open peer's unattached network, volume and instance row", async () => {
       const stale = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 1 }));
       const current = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 2 }));
       const { docker, order } = objectDaemon([
@@ -3085,8 +3085,8 @@ describe("LocalDockerSandboxClient — networks and volumes", () => {
       await hung.reached;
       await vi.advanceTimersByTimeAsync(30_000);
 
-      expect((await reconciling).orphansReaped).toBe(2);
-      expect(order).toEqual(["network:net-stale", "volume:vol-stale"]);
+      expect((await reconciling).orphansReaped).toBe(0);
+      expect(order).toEqual([]);
       expect((await tx((trx) => store.getInstance(trx, stale.id)))?.stoppedAt).toBeNull();
     });
   });
