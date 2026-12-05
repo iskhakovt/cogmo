@@ -1,8 +1,8 @@
 /**
  * Weekly safety-net cron for orphan `cogmo/run/*` refs on the GitHub
  * remote. Event-driven cleanup (`cleanup-run-branch.ts`) deletes refs
- * immediately on `coding/task/pr-opened` and keeps them on
- * `coding/task/failed`; this cron deletes the kept refs once their
+ * immediately on `coding/task/pr-opened` and leaves a failed task's
+ * ref in place; this cron deletes those refs once their
  * retention passes, and catches anything that leaked — events that never
  * fired (host crashed between status set and event emit), drift between
  * the DB and the remote, manual pushes, etc.

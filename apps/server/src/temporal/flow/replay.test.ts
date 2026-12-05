@@ -21,7 +21,6 @@ const EXPECTED = [
   "coding-announce-task-failure",
   "coding-auto-register-skill",
   "coding-cleanup-run-branch",
-  "coding-keep-run-branch",
   "cron-tick",
   "lane-alarms",
   "lane-buffered-completion",

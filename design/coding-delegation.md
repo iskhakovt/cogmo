@@ -369,7 +369,6 @@ Every reason ends the task and the user re-delegates once the cause is fixed; a 
 | Run in flight across the deploy that added `check-credentials` `[proposed]` | `failed` on a miss, else unchanged | the step is new, so the run executes it wherever it has got to; it is a read and a verdict. Plan: a run already past `allocate-worktree` (and maybe `create-container`) that now reads `missing` takes the plan failure exit with the persisted assignment, which tears down the worktree and sandbox. **Residual, one deploy:** an execute run already past `execute-cli` that now reads `missing` takes the session failure exit: a completed session is discarded and its worktree and sandbox torn down, since the gate cannot tell a memoized `execute-cli` from a fresh run |
 | A live write the CHECKs refuse (`23514`) `[confirmed]` | `failed`, `unexpected_error` | the store call throws inside its step; the orchestrators run with `retries: 0`, so the `StepError` reaches the catch, which records the constraint's message as the detail. A write outside a step (`failQueuedTask`, `cancelTaskIfActive`) surfaces to its caller as the thrown driver error |
 | Run in flight across the deploy of 0080, holding a `plan-cli` / `execute-cli` memo of `{ isError, failureReason: <text> }` or a `reconcile` memo of `{ status: "reconciled", failureReason: <text> }` `[confirmed]` | `failed`, with a typed reason | new memos are `{ kind: "errored", failure }` / `{ kind: "completed", plan?, usage? }`; every memo is parsed on every invocation (`fromSessionResult`, `ReconcileResultSchema`), and an old one's text reads as the detail of the one reason that step can produce, `cli_exit_error` or `run_terminated`. A memo that errored without either is refused, not read as an empty detail |
-| A `coding/task/failed` emitted by the old build and delivered to the new one `[confirmed]` | `failed`, announced in the old shape | the trigger schema wants `reason` from the enum and `detail`, so the dispatcher refuses the event and no `coding/task/failed` function runs; the run branch is kept until the retention sweep, as on `failed`, so the rejection costs nothing |
 
 Each orchestrator is a sequence of named stages, one module per stage:
 
@@ -491,20 +490,19 @@ On git-remote the run branch is the only copy of Claude's work from `commit-and-
 
 **Rule.** `coding/task/failed` keeps the run branch; only `coding/task/pr-opened` deletes it, and the weekly sweep owns the eventual delete of a failed task's branch. The rule needs no transport input: a run branch exists only on git-remote, and there a failure leaves it as the only copy, or as a redundant one after a failed PR open (below). The user inspects the work by fetching `cogmo/run/<task-id>`.
 
-The decision input is the event that triggered the run, durable for that run. The cleanup is two Temporal functions over one workflow, `cleanupRunBranchWorkflow`: `coding-cleanup-run-branch` on `coding/task/pr-opened` and `coding-keep-run-branch` on `coding/task/failed`, each run once per task (run id `<function>:<taskId>`). The workflow matches the event's name exhaustively and resolves to one outcome:
+The decision input is the event: only `coding/task/pr-opened` triggers the cleanup, and nothing subscribes to `coding/task/failed` for the branch. The cleanup is the Temporal function `coding-cleanup-run-branch` over `cleanupRunBranchWorkflow`, run once per task (run id `coding-cleanup-run-branch:<taskId>`), and resolves to one outcome:
 
 | Outcome | When | Effect |
 |-|-|-|
-| `kept` | `coding/task/failed` | none: no activity, no GitHub call |
-| `deleted` | `coding/task/pr-opened`, the ref existed | `git.deleteRef` inside the `deleteRunBranch` activity |
-| `not_found` | `coding/task/pr-opened`; the task row, its repo row, or the ref (404 / 422) is gone | none |
-| `unavailable` | `coding/task/pr-opened`; the repo's remote URL does not parse, or its GitHub identity does not resolve | none; the branch waits for the sweep, which stops on the same causes (residual below) |
+| `deleted` | the ref existed | `git.deleteRef` inside the `deleteRunBranch` activity |
+| `not_found` | the task row, its repo row, or the ref (404 / 422) is gone | none |
+| `unavailable` | the repo's remote URL does not parse, or its GitHub identity does not resolve | none; the branch waits for the sweep, which stops on the same causes (residual below) |
 
 **Retention.** The sweep's clock starts at approval (at `created_at` for a task that never reached it) because the branch carries work only from execute, which approval starts: a plan's wait at the gate does not count against the time a failed task's work stays fetchable. With the weekly cadence that is 7 to 14 days after approval.
 
 | Crash point or race | State left | Why safe, or the residual |
 |-|-|-|
-| `coding/task/failed` for a git-remote task | `failed`; run branch kept, with Claude's commits | `kept`, no GitHub call; the sweep deletes the branch 7 to 14 days after approval |
+| `coding/task/failed` for a git-remote task | `failed`; run branch kept, with Claude's commits | no function runs for the branch; the sweep deletes the branch 7 to 14 days after approval |
 | `deleteRunBranch`'s `deleteRef` lands, then Temporal loses the activity result | `pr_open`; run branch deleted | the retry reads GitHub's 404 / 422 as `not_found` |
 | `deleteRunBranch` fails its 5 attempts (a 409 for a protected branch, a 5xx that outlasts them) | `pr_open`; run branch kept | the workflow fails; the sweep deletes the branch once its retention passes |
 | A task fails after verify pushed `cogmo/<idShort>` (`pr_auth_failed`, `pr_validation_failed`, `pr_open_failed`) | `failed`; both branches upstream | **Residual:** the run branch is a redundant copy until the sweep. Deleting it would put the failure reason into the decision; one ref for at most 14 days is not worth that |
@@ -512,9 +510,7 @@ The decision input is the event that triggered the run, durable for that run. Th
 | Execute runs long after approval (a permission prompt parked for days) | as the outcome | **Residual:** that time counts against the clock, so the window after the failure is 7 days minus the execute time, down to about 0 after a full 7-day permission wait. An exact clock needs an end timestamp on `coding_tasks`, which the table does not carry |
 | A terminal task whose repo's remote URL does not parse, or whose GitHub identity is missing or malformed | terminal; run branch kept | **Residual:** the subscriber reads `unavailable`, and the sweep stops on the same causes: it logs a warning and skips the repo on an unparseable remote, and throws on an unresolved identity. The branch stays until the cause is fixed; the first sweep after the fix deletes it |
 | The sweep and a `pr-opened` reach the same ref (a `pr_open` task approved more than 7 days before its PR opened) | `pr_open`; run branch deleted | whichever deletes second gets 404 / 422: `not_found` in the subscriber, a counted delete in the sweep |
-| `coding/task/failed`, then `coding/task/pr-opened` for the same task | `pr_open`; run branch deleted | each event has its own function, so the `pr-opened` gets its own run |
-| `coding/task/failed` twice for one task, from the run's failure exit and from reconcile, under different event ids | `failed`; run branch kept | the second start of `coding-keep-run-branch:<taskId>` is refused (`REJECT_DUPLICATE`) |
-| A terminal event redelivered after the namespace's retention | as the first run's outcome | a second run reads `kept` or `not_found`: harmless |
+| A terminal event redelivered after the namespace's retention | as the first run's outcome | a second cleanup run reads `not_found`: harmless |
 | A sweep in flight across the deploy, `load-tasks` memoized | the deletes it had made | `load-task-retention` is a new step id, so it executes against committed rows; the old memo is never requested, and a memoized `delete-<task-id>` stays done |
 
 The slice-4 PR namespace `cogmo/<idShort>` (different from `cogmo/run/*`) stays untouched — GitHub's `delete_branch_on_merge` setting cleans it up on merge, and the WIP-ref cron above prunes `refs/cogmo-wip/<task-id>` independently.
@@ -1168,7 +1164,7 @@ Branch logic:
 
 The 7-day permission-prompt wait is not at risk: it's a `step.waitForEvent`, not a `step.run`, so the run is parked durably and only terminates on event arrival or timeout — neither path emits `inngest/function.failed`. A genuine 7-day timeout would expire the wait and the orchestrator's normal path runs `transition-failed`, so the reconcile sees a terminal row and no-ops.
 
-**Multi-consumer idempotency contract for `coding/task/failed`.** Both paths above can emit the same logical "task failed" signal under different idempotency `id`s — the in-worker catch emits `task-failed-${taskId}`, the reconcile emits `reconcile-${run_id}`. The bus does NOT dedup across different ids, so a DB-blip path lands two events on the bus for the same task. Its consumers, `coding-keep-run-branch` and `coding-announce-task-failure` on Temporal ([`src/agent/coding/leaf-functions.ts`](../apps/server/src/agent/coding/leaf-functions.ts)), each run once per task (run id `<function>:<taskId>`), so the double-emit is harmless. **Any future consumer of `coding/task/failed` must key its run on `taskId` the same way** — single-event-id dedup is not safe to assume. Every emit goes through the publisher inside a step, so it reaches the dispatcher as well as Inngest.
+**Multi-consumer idempotency contract for `coding/task/failed`.** Both paths above can emit the same logical "task failed" signal under different idempotency `id`s — the in-worker catch emits `task-failed-${taskId}`, the reconcile emits `reconcile-${run_id}`. The bus does NOT dedup across different ids, so a DB-blip path lands two events on the bus for the same task. Its consumer, `coding-announce-task-failure` on Temporal ([`src/agent/coding/leaf-functions.ts`](../apps/server/src/agent/coding/leaf-functions.ts)), runs once per task (run id `coding-announce-task-failure:<taskId>`), so the double-emit is harmless. **Any future consumer of `coding/task/failed` must key its run on `taskId` the same way** — single-event-id dedup is not safe to assume. Every emit goes through the publisher inside a step, so it reaches the dispatcher as well as Inngest.
 
 ## Why this design `[confirmed]`
 

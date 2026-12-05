@@ -1,8 +1,9 @@
 /**
  * The activities of the coding leaf functions (`leaf-functions.ts`): each one
- * use case with its deps bound at boot. The use cases return what they did and
- * throw only on a bug or a transient failure, which the workflow's retry
- * policy owns.
+ * use case with its deps bound at boot. The use cases return what they did,
+ * and anything they throw goes to the workflow's retry policy: a bug, a
+ * transient failure, or a GitHub status `deleteRunBranch` doesn't read as an
+ * outcome (a 409 for a protected branch is retried to its attempts too).
  */
 
 import { type AnnounceTaskFailureDeps, announceTaskFailure } from "./announce-task-failure.js";

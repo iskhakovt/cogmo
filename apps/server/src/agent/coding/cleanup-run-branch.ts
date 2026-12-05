@@ -4,8 +4,8 @@
  * The orchestrator force-pushes a per-task run-branch in `allocate-worktree`
  * so the managed sandbox can clone it, and execute pushes Claude's commits
  * to it. `coding/task/pr-opened` deletes it: the PR head `cogmo/<idShort>`
- * carries the work. `coding/task/failed` keeps it: on git-remote it is the
- * only copy of a failed task's work, and the weekly sweep
+ * carries the work. A failed task keeps it: on git-remote it is the only
+ * copy of a failed task's work, and the weekly sweep
  * (`cleanup-orphan-run-branches.ts`) deletes it once its retention passes.
  * The sweep is also the safety net for a `pr-opened` whose delete never ran.
  * See design/coding-delegation.md → Failed-run branch retention.
@@ -35,23 +35,21 @@ export interface CleanupRunBranchDeps {
 }
 
 /**
- * What a cleanup run did. `kept`: the trigger was `coding/task/failed`, so
- * the branch stays. `not_found`: nothing to delete — the task or repo row is
+ * What a cleanup run did. `not_found`: nothing to delete — the task or repo row is
  * gone, or GitHub answered 404 / 422 (already deleted). `unavailable`: the
  * remote URL does not parse or the identity does not resolve; the weekly
  * sweep stops on the same causes, so the branch stays until they are fixed.
  */
 export type RunBranchCleanup =
-  | { kind: "kept" }
   | { kind: "deleted" }
   | { kind: "not_found"; missing: "task" | "repo" | "ref" }
   | { kind: "unavailable"; detail: string };
 
 /**
  * Delete `cogmo/run/<task-id>` from the repo's remote. Idempotent: 404 and
- * 422 ("Reference does not exist") read as `not_found`. 409 (protected
- * branch) and other statuses propagate so the activity's retries handle
- * transient failures.
+ * 422 ("Reference does not exist") read as `not_found`. Every other status
+ * throws, a permanent one (409, a protected branch) included, so the
+ * activity retries each to its attempts and the weekly sweep is the backstop.
  */
 export async function deleteRunBranch(
   deps: CleanupRunBranchDeps,

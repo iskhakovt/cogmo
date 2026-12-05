@@ -125,7 +125,7 @@ describe("coding/task/pr-opened", () => {
 });
 
 describe("coding/task/failed", () => {
-  it("announces once per task across the run's emit and reconcile's, and keeps the run branch", async () => {
+  it("announces once per task across the run's emit and reconcile's, and leaves the run branch", async () => {
     const taskId = randomUUID();
     announceTaskFailure.mockResolvedValue({ kind: "announced" });
 
@@ -133,7 +133,6 @@ describe("coding/task/failed", () => {
     await emit([failed(taskId, "reconcile-run-1")]);
 
     expect(await result(`coding-announce-task-failure:${taskId}`)).toEqual({ kind: "announced" });
-    expect(await result(`coding-keep-run-branch:${taskId}`)).toEqual({ kind: "kept" });
     expect(announceTaskFailure.mock.calls.filter(([args]) => args.taskId === taskId)).toEqual([
       [{ taskId, reason: "presubmit_refused", detail: "ruff: E501" }],
     ]);
@@ -144,20 +143,5 @@ describe("coding/task/failed", () => {
       `coding-announce-task-failure:${taskId}`,
       null,
     );
-    await recordHistory(flow, "coding-keep-run-branch", `coding-keep-run-branch:${taskId}`, null);
-  });
-
-  it("leaves a later pr-opened for the same task its own cleanup run", async () => {
-    const taskId = randomUUID();
-    announceTaskFailure.mockResolvedValue({ kind: "skipped", reason: "not_skills_repo" });
-    autoRegisterSkill.mockResolvedValue({ kind: "skipped", reason: "not the skills repo" });
-    deleteRunBranch.mockResolvedValue({ kind: "deleted" });
-
-    await emit([failed(taskId, `task-failed-${taskId}`)]);
-    expect(await result(`coding-keep-run-branch:${taskId}`)).toEqual({ kind: "kept" });
-    await emit([prOpened(taskId, `pr-opened-${taskId}`)]);
-
-    expect(await result(`coding-cleanup-run-branch:${taskId}`)).toEqual({ kind: "deleted" });
-    expect(callsFor(deleteRunBranch, taskId)).toBe(1);
   });
 });
