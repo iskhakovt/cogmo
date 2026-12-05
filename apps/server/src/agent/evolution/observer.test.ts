@@ -947,29 +947,35 @@ describe("runObserver results", () => {
     expect(deps.agentStore.recordEvolutionEvent).not.toHaveBeenCalled();
   });
 
-  it("returns the audit row's id with the outcome it recorded", async () => {
-    const deps = observerDeps({ provider: routedProvider() });
+  it.each(["evo-a", "evo-b"])(
+    "returns the audit row's id %s with the outcome it recorded",
+    async (eventId) => {
+      const deps = observerDeps({
+        provider: routedProvider(),
+        store: { recordEvolutionEvent: vi.fn().mockResolvedValue({ id: eventId }) },
+      });
 
-    const result = await runObserver(EVENT, exhaustedRetriesStep(), deps, {
-      triggeredBy: "idle",
-      runId: "run-1",
-    });
+      const result = await runObserver(EVENT, exhaustedRetriesStep(), deps, {
+        triggeredBy: "idle",
+        runId: "run-1",
+      });
 
-    const outcome = {
-      corrections: NO_CORRECTIONS,
-      consolidation: null,
-      memories: { extracted: 1, byNetwork: { bank: 1 }, skippedForUnseenRules: 0 },
-      drained: { drained: 1, byNetwork: { bank: 1 }, withheld: 0, deferredToFirstParty: 0 },
-      failedPhases: [],
-    };
-    expect(result).toEqual({
-      status: "processed",
-      conversationId: "conv-1",
-      eventId: "evo-1",
-      ...outcome,
-    });
-    expect(recordedPayload(deps)).toMatchObject(outcome);
-  });
+      const outcome = {
+        corrections: NO_CORRECTIONS,
+        consolidation: null,
+        memories: { extracted: 1, byNetwork: { bank: 1 }, skippedForUnseenRules: 0 },
+        drained: { drained: 1, byNetwork: { bank: 1 }, withheld: 0, deferredToFirstParty: 0 },
+        failedPhases: [],
+      };
+      expect(result).toEqual({
+        status: "processed",
+        conversationId: "conv-1",
+        eventId,
+        ...outcome,
+      });
+      expect(recordedPayload(deps)).toMatchObject(outcome);
+    },
+  );
 
   it("consolidates once the learned rules pass the threshold, and returns what it merged", async () => {
     const step = exhaustedRetriesStep();
@@ -989,6 +995,10 @@ describe("runObserver results", () => {
 
     expect(step.ids).toContain("consolidate-rules");
     expect(deps.agentStore.replaceRules).toHaveBeenCalledOnce();
+    expect(deps.agentStore.replaceRules).toHaveBeenCalledWith(expect.anything(), {
+      oldIds: ["rule-a", "rule-b"],
+      newRule: expect.objectContaining({ rule: "Keep it short", category: "style" }),
+    });
     expect(result).toMatchObject({
       status: "processed",
       corrections: { consolidationNeeded: true },
