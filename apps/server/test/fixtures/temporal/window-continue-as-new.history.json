@@ -25,7 +25,7 @@
         },
         "workflowTaskTimeout": "10s",
         "originalExecutionRunId": "4f2152a0-6f5c-4761-bb31-e176699b0eac",
-        "identity": "1428934@diamond",
+        "identity": "recorder",
         "firstExecutionRunId": "4f2152a0-6f5c-4761-bb31-e176699b0eac",
         "attempt": 1,
         "firstWorkflowTaskBackoff": "0s",
@@ -50,7 +50,7 @@
             }
           ]
         },
-        "identity": "1428934@diamond",
+        "identity": "recorder",
         "header": {},
         "requestId": "a0e270a4-19e1-4bd6-9298-bebe35c10de5"
       }
@@ -86,7 +86,7 @@
             }
           ]
         },
-        "identity": "1428934@diamond",
+        "identity": "recorder",
         "header": {},
         "requestId": "1815bf2e-0406-4bca-937f-91ab367cf418"
       }
@@ -108,7 +108,7 @@
             }
           ]
         },
-        "identity": "1428934@diamond",
+        "identity": "recorder",
         "header": {},
         "requestId": "ec107122-68b6-492d-a9a1-6908deab63f1"
       }
@@ -130,7 +130,7 @@
             }
           ]
         },
-        "identity": "1428934@diamond",
+        "identity": "recorder",
         "header": {},
         "requestId": "ca5d74fe-6382-4c28-9f91-5c4bd6369b32"
       }
@@ -152,7 +152,7 @@
             }
           ]
         },
-        "identity": "1428934@diamond",
+        "identity": "recorder",
         "header": {},
         "requestId": "07fce1cb-a224-438e-aa37-874154745def"
       }
@@ -174,7 +174,7 @@
             }
           ]
         },
-        "identity": "1428934@diamond",
+        "identity": "recorder",
         "header": {},
         "requestId": "953c3221-1131-494b-8f1b-96ff6ae18b96"
       }
@@ -196,7 +196,7 @@
             }
           ]
         },
-        "identity": "1428934@diamond",
+        "identity": "recorder",
         "header": {},
         "requestId": "a83649ac-0cba-49c0-a696-d9b6d5fa54e5"
       }
@@ -218,7 +218,7 @@
             }
           ]
         },
-        "identity": "1428934@diamond",
+        "identity": "recorder",
         "header": {},
         "requestId": "830417b3-7bc1-46e6-98a0-33696cdf8ad9"
       }
@@ -240,7 +240,7 @@
             }
           ]
         },
-        "identity": "1428934@diamond",
+        "identity": "recorder",
         "header": {},
         "requestId": "88a5cd12-5b4a-4c1f-81a8-34e0f461c041"
       }
@@ -262,7 +262,7 @@
             }
           ]
         },
-        "identity": "1428934@diamond",
+        "identity": "recorder",
         "header": {},
         "requestId": "befb4344-a9af-4310-bcfa-c7e1eaa66a07"
       }
@@ -284,7 +284,7 @@
             }
           ]
         },
-        "identity": "1428934@diamond",
+        "identity": "recorder",
         "header": {},
         "requestId": "03fb143b-1926-4808-924a-7e38ee7310ee"
       }
@@ -306,7 +306,7 @@
             }
           ]
         },
-        "identity": "1428934@diamond",
+        "identity": "recorder",
         "header": {},
         "requestId": "ac58292d-7665-4d33-a3d4-e96df7fc8bb8"
       }
@@ -328,7 +328,7 @@
             }
           ]
         },
-        "identity": "1428934@diamond",
+        "identity": "recorder",
         "header": {},
         "requestId": "01216cc0-1d08-4077-a868-c6b5a22badc1"
       }
@@ -350,7 +350,7 @@
             }
           ]
         },
-        "identity": "1428934@diamond",
+        "identity": "recorder",
         "header": {},
         "requestId": "4ddf9fcd-fa49-4180-a2d7-f5d7fa01b607"
       }
@@ -372,7 +372,7 @@
             }
           ]
         },
-        "identity": "1428934@diamond",
+        "identity": "recorder",
         "header": {},
         "requestId": "d5166eb0-684d-4952-9c18-7808540686d2"
       }
@@ -394,7 +394,7 @@
             }
           ]
         },
-        "identity": "1428934@diamond",
+        "identity": "recorder",
         "header": {},
         "requestId": "56af31f8-7699-4005-8c79-1db48e515472"
       }
@@ -416,7 +416,7 @@
             }
           ]
         },
-        "identity": "1428934@diamond",
+        "identity": "recorder",
         "header": {},
         "requestId": "f91201fc-e40a-42ad-b031-77e77188d503"
       }
@@ -438,7 +438,7 @@
             }
           ]
         },
-        "identity": "1428934@diamond",
+        "identity": "recorder",
         "header": {},
         "requestId": "be30a6af-c796-4f47-a2d5-1602eec2a42a"
       }
@@ -460,7 +460,7 @@
             }
           ]
         },
-        "identity": "1428934@diamond",
+        "identity": "recorder",
         "header": {},
         "requestId": "e7454510-0635-4c4b-b31d-86416d8d3f95"
       }
@@ -482,7 +482,7 @@
             }
           ]
         },
-        "identity": "1428934@diamond",
+        "identity": "recorder",
         "header": {},
         "requestId": "1628cd12-8b0c-4414-a7e0-5f59d233e79f"
       }
@@ -504,7 +504,7 @@
             }
           ]
         },
-        "identity": "1428934@diamond",
+        "identity": "recorder",
         "header": {},
         "requestId": "6e9ca238-dce3-408e-b8b5-4acac16fb710"
       }
@@ -526,7 +526,7 @@
             }
           ]
         },
-        "identity": "1428934@diamond",
+        "identity": "recorder",
         "header": {},
         "requestId": "d3c137c7-0648-40c4-94eb-0218f52db6fb"
       }
@@ -548,7 +548,7 @@
             }
           ]
         },
-        "identity": "1428934@diamond",
+        "identity": "recorder",
         "header": {},
         "requestId": "70f4b50b-3351-4e25-bfdd-569327fd1450"
       }
@@ -570,7 +570,7 @@
             }
           ]
         },
-        "identity": "1428934@diamond",
+        "identity": "recorder",
         "header": {},
         "requestId": "dbd4d3e1-d047-4335-bd70-3849cc1b9ce5"
       }
@@ -592,7 +592,7 @@
             }
           ]
         },
-        "identity": "1428934@diamond",
+        "identity": "recorder",
         "header": {},
         "requestId": "1b309a00-4585-403f-b9e5-cbac2a8a6945"
       }
@@ -614,7 +614,7 @@
             }
           ]
         },
-        "identity": "1428934@diamond",
+        "identity": "recorder",
         "header": {},
         "requestId": "e971373b-f144-4944-9004-fb537fc5e929"
       }
@@ -636,7 +636,7 @@
             }
           ]
         },
-        "identity": "1428934@diamond",
+        "identity": "recorder",
         "header": {},
         "requestId": "c620332c-d85c-41c1-8d81-6f848bde2ca2"
       }
@@ -658,7 +658,7 @@
             }
           ]
         },
-        "identity": "1428934@diamond",
+        "identity": "recorder",
         "header": {},
         "requestId": "0ebeaa34-5371-4303-8cb9-37a93fce37bc"
       }
@@ -680,7 +680,7 @@
             }
           ]
         },
-        "identity": "1428934@diamond",
+        "identity": "recorder",
         "header": {},
         "requestId": "a4681d0c-46e5-4864-9ece-8d3752f9e505"
       }
@@ -702,7 +702,7 @@
             }
           ]
         },
-        "identity": "1428934@diamond",
+        "identity": "recorder",
         "header": {},
         "requestId": "97237038-bec3-4124-8620-e7b478873cfa"
       }
@@ -724,7 +724,7 @@
             }
           ]
         },
-        "identity": "1428934@diamond",
+        "identity": "recorder",
         "header": {},
         "requestId": "231163a8-1668-4721-9037-15733a2ea277"
       }
@@ -746,7 +746,7 @@
             }
           ]
         },
-        "identity": "1428934@diamond",
+        "identity": "recorder",
         "header": {},
         "requestId": "0d97b895-f451-4376-ac7e-97f3887c7b2b"
       }
@@ -768,7 +768,7 @@
             }
           ]
         },
-        "identity": "1428934@diamond",
+        "identity": "recorder",
         "header": {},
         "requestId": "a0813706-df1a-4df8-a5a1-1fbab2fc6033"
       }
@@ -790,7 +790,7 @@
             }
           ]
         },
-        "identity": "1428934@diamond",
+        "identity": "recorder",
         "header": {},
         "requestId": "4359272b-a82d-4037-a3db-7e432dd4b855"
       }
@@ -812,7 +812,7 @@
             }
           ]
         },
-        "identity": "1428934@diamond",
+        "identity": "recorder",
         "header": {},
         "requestId": "cf4cef7a-0966-4cab-abda-4a68db05384f"
       }
@@ -834,7 +834,7 @@
             }
           ]
         },
-        "identity": "1428934@diamond",
+        "identity": "recorder",
         "header": {},
         "requestId": "02b43290-1a0b-4a2c-8463-c4eb17e16624"
       }
@@ -856,7 +856,7 @@
             }
           ]
         },
-        "identity": "1428934@diamond",
+        "identity": "recorder",
         "header": {},
         "requestId": "32029e47-afa8-4553-861c-0482dadc346c"
       }
@@ -878,7 +878,7 @@
             }
           ]
         },
-        "identity": "1428934@diamond",
+        "identity": "recorder",
         "header": {},
         "requestId": "8190bfaa-e0d5-46b8-a26a-63e841bb0f36"
       }
@@ -900,7 +900,7 @@
             }
           ]
         },
-        "identity": "1428934@diamond",
+        "identity": "recorder",
         "header": {},
         "requestId": "9b240d4a-a812-4cf1-a23e-b4eae517ce8b"
       }
@@ -922,7 +922,7 @@
             }
           ]
         },
-        "identity": "1428934@diamond",
+        "identity": "recorder",
         "header": {},
         "requestId": "558076b6-a7e6-429f-b54a-763d9de21652"
       }
@@ -944,7 +944,7 @@
             }
           ]
         },
-        "identity": "1428934@diamond",
+        "identity": "recorder",
         "header": {},
         "requestId": "4b2a512d-d3dd-4946-9688-7cb783e1b3f3"
       }
@@ -966,7 +966,7 @@
             }
           ]
         },
-        "identity": "1428934@diamond",
+        "identity": "recorder",
         "header": {},
         "requestId": "5a162c91-82ec-48b2-8fb4-0bd8a1223ae6"
       }
@@ -988,7 +988,7 @@
             }
           ]
         },
-        "identity": "1428934@diamond",
+        "identity": "recorder",
         "header": {},
         "requestId": "5b7b6ed1-643d-4f54-9248-f6687812273f"
       }
@@ -1010,7 +1010,7 @@
             }
           ]
         },
-        "identity": "1428934@diamond",
+        "identity": "recorder",
         "header": {},
         "requestId": "be08df70-b93d-4b9f-b26c-7cf033831d36"
       }
@@ -1032,7 +1032,7 @@
             }
           ]
         },
-        "identity": "1428934@diamond",
+        "identity": "recorder",
         "header": {},
         "requestId": "4ba6a7fb-22f1-4f3b-8615-261257d46cd4"
       }
@@ -1054,7 +1054,7 @@
             }
           ]
         },
-        "identity": "1428934@diamond",
+        "identity": "recorder",
         "header": {},
         "requestId": "faf63d08-59b3-4ae6-8a36-8afef65673a4"
       }
@@ -1076,7 +1076,7 @@
             }
           ]
         },
-        "identity": "1428934@diamond",
+        "identity": "recorder",
         "header": {},
         "requestId": "5f23731b-ee65-493b-ad61-540dcf412ab2"
       }
@@ -1098,7 +1098,7 @@
             }
           ]
         },
-        "identity": "1428934@diamond",
+        "identity": "recorder",
         "header": {},
         "requestId": "a7130cde-84d2-4adc-8999-742b780b4ad8"
       }
@@ -1120,7 +1120,7 @@
             }
           ]
         },
-        "identity": "1428934@diamond",
+        "identity": "recorder",
         "header": {},
         "requestId": "f0d2020f-e6bc-4e52-b0e0-bc564bfd1fc5"
       }
@@ -1142,7 +1142,7 @@
             }
           ]
         },
-        "identity": "1428934@diamond",
+        "identity": "recorder",
         "header": {},
         "requestId": "5670978e-8fb5-434e-ab5f-6f09d61cef1c"
       }
@@ -1154,7 +1154,7 @@
       "taskId": "1052080",
       "workflowTaskStartedEventAttributes": {
         "scheduledEventId": "3",
-        "identity": "1428934@diamond",
+        "identity": "recorder",
         "requestId": "720b6947-246f-4753-93f6-d5d227970854",
         "historySizeBytes": "16931",
         "workerVersion": {
@@ -1175,7 +1175,7 @@
           "message": "UnhandledCommand",
           "serverFailureInfo": {}
         },
-        "identity": "1428934@diamond"
+        "identity": "recorder"
       }
     },
     {
@@ -1195,7 +1195,7 @@
             }
           ]
         },
-        "identity": "1428934@diamond",
+        "identity": "recorder",
         "header": {},
         "requestId": "6d95596a-546b-4628-91cc-81837e048b65"
       }
@@ -1217,7 +1217,7 @@
             }
           ]
         },
-        "identity": "1428934@diamond",
+        "identity": "recorder",
         "header": {},
         "requestId": "34ecad9e-5c3e-45ec-82e9-e14d3ac4b0a8"
       }
@@ -1239,7 +1239,7 @@
             }
           ]
         },
-        "identity": "1428934@diamond",
+        "identity": "recorder",
         "header": {},
         "requestId": "55b751ef-3875-4e9a-adfc-990cb2dd8f6c"
       }
@@ -1261,7 +1261,7 @@
             }
           ]
         },
-        "identity": "1428934@diamond",
+        "identity": "recorder",
         "header": {},
         "requestId": "33acea9a-2bd6-471e-9479-98447dd423c7"
       }
@@ -1283,7 +1283,7 @@
             }
           ]
         },
-        "identity": "1428934@diamond",
+        "identity": "recorder",
         "header": {},
         "requestId": "817ace07-348b-4aa1-98d7-73c81fd12cdc"
       }
@@ -1305,7 +1305,7 @@
             }
           ]
         },
-        "identity": "1428934@diamond",
+        "identity": "recorder",
         "header": {},
         "requestId": "2e0fb0ec-71e3-4c0e-881d-de33c6cf6ad5"
       }
@@ -1327,7 +1327,7 @@
             }
           ]
         },
-        "identity": "1428934@diamond",
+        "identity": "recorder",
         "header": {},
         "requestId": "f53b7bee-2a1e-4748-85c4-ebde68463b6b"
       }
@@ -1349,7 +1349,7 @@
             }
           ]
         },
-        "identity": "1428934@diamond",
+        "identity": "recorder",
         "header": {},
         "requestId": "3ff74594-faf4-4c06-8f50-424059e11d0f"
       }
@@ -1371,7 +1371,7 @@
             }
           ]
         },
-        "identity": "1428934@diamond",
+        "identity": "recorder",
         "header": {},
         "requestId": "288a0580-21f9-49e0-8dc8-730ed98552f7"
       }
@@ -1393,7 +1393,7 @@
             }
           ]
         },
-        "identity": "1428934@diamond",
+        "identity": "recorder",
         "header": {},
         "requestId": "4b6a566d-4f5d-4605-8cd6-6fd0e4953325"
       }
@@ -1419,7 +1419,7 @@
       "taskId": "1052117",
       "workflowTaskStartedEventAttributes": {
         "scheduledEventId": "65",
-        "identity": "1428934@diamond",
+        "identity": "recorder",
         "requestId": "7b102e6c-44e7-4cbc-b2ce-87ca49fa2ebd",
         "historySizeBytes": "20560",
         "workerVersion": {
@@ -1435,7 +1435,7 @@
       "workflowTaskCompletedEventAttributes": {
         "scheduledEventId": "65",
         "startedEventId": "66",
-        "identity": "1428934@diamond",
+        "identity": "recorder",
         "workerVersion": {
           "buildId": "@temporalio/worker@1.27.0+48e36cf67af9b3c45703c77767da180266e0d6f6ebe3bf61a9f23f98b8740f5c"
         },
