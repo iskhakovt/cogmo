@@ -151,13 +151,13 @@ defineFunction({
 | `cancelOn` with `debounce`: a restartable timer | The event sends the function's window a `cancel` signal. `idle-timer` is `debounce: { key: conversationId, order: messageId, periodMs: idleTimeoutMs }` on `response/ready`, cancelled by `inbound/arrived`. |
 | none of these | The run's workflow id is `<functionId>:<event id>`, started with `REJECT_DUPLICATE` |
 | `cron` alone | A Temporal Schedule `cron:<functionId>` that starts the function's workflow directly with overlap policy `SKIP`; the server suffixes the started run's workflow id with the scheduled time. The run's trigger id, which its emits derive from, is `cron:<functionId>:<scheduled time, ISO 8601 with milliseconds>`, read from the `TemporalScheduledStartTime` search attribute. `SKIP` is the single flight, so the global limits on today's cron functions need no lane. |
-| `cron` with a `trigger` | Both paths go through the function's one unkeyed lane, so neither is discarded. The Schedule starts `cronTickWorkflow`, which hands the lane a `flow/cron.tick` event whose id is the tick's trigger id. The tick's job is named by that id; the declared trigger's job by the function's idempotency key, or else the event's id. The model-catalog refresh is the one user (`agent/model-catalog/refresh-function.ts:32-33`). |
+| `cron` with a `trigger` | Both paths go through the function's one unkeyed lane, so neither is discarded. The Schedule starts `cronTickWorkflow`, which hands the lane a `flow/cron.tick` event whose id is the tick's trigger id. The tick's job id is `<functionId>:#cron:<scheduled time>`, a namespace no trigger key reaches, since a key starting with `#` is hashed; the declared trigger's job is named by the function's idempotency key, or else the event's id. The model-catalog refresh is the one user (`agent/model-catalog/refresh-function.ts:32-33`). |
 
 `defineFunction` rejects, at boot, `cancelOn` in any other combination: alone, or with `concurrency`. A cancel can't reach a job queued in a lane, and a restart by workflow id lets a stale trigger destroy a newer run. `idle-timer` has `cancelOn` and `concurrency` today (`agent/idle-timer.ts:18-19`) and becomes a window.
 
 Boot reconciles Schedules with the function registry: it creates the missing, updates the changed and deletes those no function declares. A declaration may start its Schedule paused.
 
-A workflow id longer than 200 characters, or whose rest starts with `#`, becomes `<prefix>:#<sha256 of the rest>`, computed in the dispatcher: event ids nest across hops. The function ids `lane`, `debounce` and `cron` are refused, since the flow layer's own ids start with them.
+A workflow id longer than 200 characters, or whose rest starts with `#`, becomes `<prefix>:#<sha256 of the rest>`, computed in the dispatcher: event ids nest across hops. The function ids `lane`, `debounce` and `cron` are refused, since the flow layer's own ids start with them, and so is a function id over 64 characters, which keeps a tick's job id under the hashing length.
 
 ### Lane
 
@@ -646,7 +646,7 @@ The spike's flow layer differs from this design in: unscoped lane keys, a lane s
 | Redis | Not needed |
 | Network | The frontend's gRPC port is reachable by cogmo only, as Inngest and Hindsight are today (deploy.md → Securing internal services). The server's API authentication is an [open question](#open-questions-and-residuals). |
 | UI | Optional and off by default. `temporalio/ui` supports OAuth SSO (`TEMPORAL_AUTH_ENABLED`); without it, it stays on a private network. It stays on 2.56.x while the server is 1.32: 2.57 and later need an API version 1.32 doesn't support. |
-| Worker | In the cogmo process, started by `src/boot/` after the stores and after the persisted model catalog is loaded. Still one process and one image. |
+| Worker | In the cogmo process, started by `serve` after bootstrap and before the web UI and the Inngest endpoint; `serve` owns the shutdown signals, and a worker failure ends it non-zero after the teardown ([infrastructure.md](infrastructure.md#shutdown-confirmed) → Shutdown). Still one process and one image. |
 
 ## Migration plan `[proposed]`
 
@@ -654,7 +654,7 @@ The spike's flow layer differs from this design in: unscoped lane keys, a lane s
 
 - **A slice moves its functions wholesale.** The PR that adds a function's Temporal version deletes its Inngest version. Functions sharing a concurrency key move together: the two engines' limits don't see each other.
 - **Train commits are for tests only.** A build between two of them hands nothing over: work Inngest admitted for a consumer a later commit moves is stranded. Only `main` before the train merges and the finished major are deployed.
-- **The engines run side by side only between train commits.** One publisher sends every event to Inngest, as today, and to the dispatcher, and each engine runs what it hosts; a workflow's `emit` activity sends through it too. It checks a whole batch before sending to either engine, and a batch with any event a Temporal function concerns needs an id on every event. A one-shot CLI command connects to Temporal only for such a batch. Inside an Inngest function the publisher call sits in a step. An event that triggers or cancels a Temporal function carries an id from durable state ([Event fan-out](#event-fan-out)), added to its emitters in the slice that moves its first consumer.
+- **The engines run side by side only between train commits.** One publisher sends every event to Inngest, as today, and to the dispatcher, and each engine runs what it hosts; a workflow's `emit` activity sends through it too. It checks a whole batch before sending to either engine, and a batch with any event a Temporal function concerns needs a non-empty id on every event. A one-shot CLI command connects to Temporal only for such a batch. Inside an Inngest function the publisher call sits in a step. An event that triggers or cancels a Temporal function carries an id from durable state ([Event fan-out](#event-fan-out)), added to its emitters in the slice that moves its first consumer.
 - **`Durable.sendEvent` inside an Inngest function reaches Inngest only**, so the slice that moves an event's first consumer moves each such emit to the publisher, inside a step.
 - **A slice adds the boot re-arm of what it moves** ([Cutover](#cutover-proposed)).
 
