@@ -211,7 +211,7 @@ export interface SkillRunner {
      *   - cron-fire: `skill-cron:${skillId}:${scheduledFor}`
      *   - agent-loop tool call: `skill-tool:${conversationId}:${toolUseId}`
      *
-     * See design/skills.md → Exactly-once invocation.
+     * See design/skills.md → At-most-once invocation.
      */
     idempotencyKey?: string;
     /** Who the run acts for: `ctx.user()`, and the services `ctx.memory` / `ctx.files` reach. */

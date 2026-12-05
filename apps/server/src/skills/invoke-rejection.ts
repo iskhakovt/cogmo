@@ -7,7 +7,7 @@ import { describeWasmPackagesError, type WasmPackagesError } from "./worker-wasm
  * left at `recovery_point='started'`. The runner can't tell a crashed
  * attempt from one still executing, and re-executing either risks firing
  * the skill's side effects twice, so it declines and names the row for an
- * operator to inspect (design/skills.md → Exactly-once invocation).
+ * operator to inspect (design/skills.md → At-most-once invocation).
  */
 export type SkillInvokeRejection =
   | { kind: "not_found"; name: string }
