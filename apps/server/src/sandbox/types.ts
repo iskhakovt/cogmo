@@ -37,7 +37,8 @@ export const ResourceLimitsSchema = z.object({
 export type ResourceLimits = z.infer<typeof ResourceLimitsSchema>;
 
 /**
- * The limits a new task is admitted with: `cpus` is at least one nano-CPU,
+ * The limits the local Docker backend admits a new task with (the proxy's
+ * `registerTask`, the supervisor's `create`): `cpus` is at least one nano-CPU,
  * since Docker reads a `NanoCpus` of 0 as unlimited. Stored rows keep
  * `ResourceLimitsSchema`, so a row written under it stays readable.
  */

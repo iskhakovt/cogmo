@@ -355,7 +355,7 @@ containers (
   image            TEXT NOT NULL,
   runtime          container_runtime NOT NULL,
   labels           JSONB NOT NULL,                  -- ContainerLabelsSchema = z.record(z.string(), z.string())
-  resource_limits  JSONB NOT NULL,                  -- ResourceLimitsSchema = z.object({ cpus, memory_bytes, pids }); cpus at most 1,000,000; a new task's limits must also pass AdmittedResourceLimitsSchema (cpus at least 1e-9)
+  resource_limits  JSONB NOT NULL,                  -- ResourceLimitsSchema = z.object({ cpus, memory_bytes, pids }); cpus at most 1,000,000; on the local Docker backend a new task's limits must also pass AdmittedResourceLimitsSchema (cpus at least 1e-9); Daytona does not check it
   status           container_status NOT NULL,
   reaped_reason    container_reaped_reason,         -- why the row is `reaped`; CHECK chk_containers_reaped_reason: (status = 'reaped') = (reaped_reason IS NOT NULL)
   ttl_expires_at   TIMESTAMPTZ NOT NULL,
