@@ -1,8 +1,7 @@
-import type { Inngest } from "inngest";
 import { match, P } from "ts-pattern";
 import type { Transactor } from "../db/index.js";
-import { fromStepTools } from "../inngest/durable.js";
 import { logger } from "../logger.js";
+import { defineFunction } from "../temporal/flow/define.js";
 import { describeError } from "../util/describe-error.js";
 import {
   type MirrorDeps,
@@ -151,16 +150,19 @@ async function syncLocalSha(
   });
 }
 
-export function createSkillsMirrorReconcile(deps: SkillsMirrorReconcileDeps, inngest: Inngest) {
-  return inngest.createFunction(
-    {
-      id: "skills-mirror-reconcile",
-      // A failed tick leaves the mirror state as it was; the next one, 10 min
-      // later, repeats it.
-      retries: 0,
-      concurrency: { limit: 1 },
-      triggers: [{ cron: "*/10 * * * *" }],
-    },
-    async ({ step }) => fromStepTools(step).run("reconcile", () => reconcileMirror(deps)),
-  );
+/** Every 10 minutes, `skillsMirrorReconcileWorkflow` (`mirror-reconcile.workflow.ts`) runs one reconcile. */
+export const skillsMirrorReconcileFunction = defineFunction({
+  id: "skills-mirror-reconcile",
+  workflowType: "skillsMirrorReconcileWorkflow",
+  cron: { schedule: "*/10 * * * *", paused: false },
+});
+
+export interface SkillsMirrorReconcileActivities {
+  reconcileSkillsMirror(): Promise<MirrorReconcileOutcome>;
+}
+
+export function createSkillsMirrorReconcileActivities(
+  deps: SkillsMirrorReconcileDeps,
+): SkillsMirrorReconcileActivities {
+  return { reconcileSkillsMirror: () => reconcileMirror(deps) };
 }

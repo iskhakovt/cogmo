@@ -1810,7 +1810,7 @@ Skills are invoked three ways:
 | Trigger | Source | Handling |
 |-|-|-|
 | **Manual (agent tool)** | LLM calls the skill's own tool (one tool per skill — see below) | The tool handler calls `runner.invoke` inside its durable tool step → dispatcher → worker → result returned to the LLM |
-| **Cron** | The single one-minute ticker (`skill-cron-ticker`), which locks due `skills` rows, advances them and fans out one `skills/cron.fire` per row | Dispatcher → worker. Result handled by skill itself (posts to channel, writes memory, etc.) |
+| **Cron** | The single one-minute ticker (`skill-cron-ticker`, a Temporal cron), which locks due `skills` rows, advances them and emits one `skills/cron.fire` per row, id `${skillId}:${scheduledFor}` | Dispatcher → worker. Result handled by skill itself (posts to channel, writes memory, etc.) |
 | **Event-driven** (future) | Inngest event subscription | Same path as cron |
 
 Manual invocations are synchronous from the LLM's perspective — tool result returned before the next turn. Cron invocations are fire-and-forget; skill output is whatever side effects the skill itself emits.
@@ -1862,7 +1862,7 @@ See [Run failures](#run-failures): the `error_kind` class decides retry, notific
 **Unit.** A `skill_cron_fires` row, keyed `(skill_id, scheduled_for, attempt)`: attempt 0 is the fire the schedule owed, attempt 1 its one re-fire after a pausing run ([Run failures](#run-failures)). Their bus ids are the ticker's `${skillId}:${scheduledFor}` and `${skillId}:${scheduledFor}:retry`. Its status is `skill_cron_fire_status`, and a skipped fire records `skill_cron_skip_reason`: the fire handler's reasons (`skill_not_found`, `not_scheduled`, `skill_disabled`, `invalid_inputs`, `sandbox_unavailable`, `inflight`), plus `handler_failed` and `expired`. S12 owns it (todo.md → Skills autonomy).
 
 ```
-lock-and-advance ─▶ owed ──dispatch──▶ dispatched ──run finished──▶ completed
+advance ─▶ owed ──dispatch──▶ dispatched ──run finished──▶ completed
                      ├──skip──────────▶ skipped
                      └──handler failed, or 1 h past due_at──▶ skipped
 run finished pausing at attempt 0 ──▶ attempt 1 inserted retry_owed ──due──▶ owed
@@ -1870,7 +1870,7 @@ run finished pausing at attempt 0 ──▶ attempt 1 inserted retry_owed ──
 
 | Transition | By | Guard | Writes |
 |-|-|-|-|
-| insert → `owed` | the ticker's `lock-and-advance`, in the transaction that advances `next_run_at` | the due `skills` row, locked `FOR UPDATE SKIP LOCKED`; `ON CONFLICT (skill_id, scheduled_for, attempt) DO UPDATE` with a no-op SET | the row, `due_at = scheduled_for` |
+| insert → `owed` | the ticker's advance activity, in the transaction that advances `next_run_at` | the due `skills` row, locked `FOR UPDATE SKIP LOCKED`; `ON CONFLICT (skill_id, scheduled_for, attempt) DO UPDATE` with a no-op SET | the row, `due_at = scheduled_for` |
 | `owed` (re-emit) | each later tick, for an `owed` row whose `due_at` is more than one tick past | `status = 'owed'` | nothing; the tick returns the row with its due rows, and the fan-out sends it under its bus id again |
 | `owed` → `skipped: expired` | the tick, for an `owed` row whose `due_at` is more than 1 h past | `status = 'owed'` | `skip_reason`, `resolved_at` |
 | `owed` → `dispatched` | `skill-cron-fire`'s dispatch step, in `startOrRecoverRun`'s transaction | `status = 'owed'`; an event with no row (sent by a build before this table) inserts it `owed` first | `run_id` |
@@ -1883,13 +1883,13 @@ run finished pausing at attempt 0 ──▶ attempt 1 inserted retry_owed ──
 
 | Failure mode | State left | Why it is safe, or the residual |
 |-|-|-|
-| The fan-out send fails, or the process dies, after `lock-and-advance` commits | `owed` | the ticker's retries replay the memoized advance and send again; past them, the next tick re-emits the row |
+| The emit fails, or the process dies, after the advance commits | `owed` | the workflow's emit retries with the advance's recorded result; where the result was never recorded, the next tick re-emits the row |
 | A re-emit of an event the bus already holds | `owed` or later | the bus drops the duplicate id within 24 h; a re-emit the handler receives meets the dispatch guard, which reads the row past `owed` and writes nothing |
 | The handler fails after its retries | `skipped: handler_failed` | its `onFailure`; re-emits stop with the row past `owed` |
 | `onFailure` is lost too, or the handler never receives the event | `owed` for up to an hour past `due_at` | each tick re-emits it, deduplicated by the bus; an hour past `due_at` the tick skips it `expired`, so a fire never runs more than an hour late |
 | A run's finish transaction fails | `dispatched` | the run's finish and the fire's completion commit together or not at all |
 | A dispatched run is swept | `completed`; for `host_lost` at attempt 0, the attempt-1 row `retry_owed` | the sweeper's finish is a run finish |
-| Two ticks at once | one row per key | concurrency 1, `SKIP LOCKED` and the unique key |
+| Two ticks at once | one row per key | the Schedule's overlap `SKIP`, `SKIP LOCKED` and the unique key |
 | A deploy, disable or schedule change between the tick and the dispatch | `skipped` with its reason, or `dispatched` at the sha the run reads | the reason is a column, not a log line |
 | A run in flight across the deploy that ships the table | the handler inserts the row from its event | the dispatch row's guard |
 
@@ -2812,7 +2812,7 @@ In code the transitions take values — `ExecutedOutcome` (`{ kind: "output", ou
 | Workers (container tier) | `worker-sysbox/` | container host + in-container supervisor + warm pool |
 | Workers (wasm tier) | `worker-wasm/` | `host.ts` forks one permissioned child per task (`child-entry.ts`: IPC, interrupt, process group; `pyodide-worker.ts`: the Pyodide thread), the IPC transport, `process-groups.ts` (orphan records and the boot reap), `wheel-cache.ts` (hash-verified wheels and the built-ins' verified download), `wasm-lint.ts`; the child's Python in `py/` (the `ctx` SDK, the dependency installer), embedded in the bundle |
 | Worker channel + ctx RPC | `worker-state.ts`, `dispatcher.ts`, `ctx-handler.ts`, `protocol.ts` | Worker channel state machine and the shell that drives it, ctx RPC serving, Zod-validated frames |
-| Cron scheduler | `cron-ticker.ts`, `cron-fire-handler.ts` | Per-minute Inngest tick + per-skill cron invocation |
+| Cron scheduler | `cron-ticker.ts` (+ `.workflow.ts`), `cron-fire-handler.ts` | Per-minute Temporal tick + per-skill cron invocation on Inngest |
 | Git plumbing | `git-ops.ts`, `repo.ts`, `skill-files.ts`, `cogmo-commits.ts`, `migrate-layout.ts`, `mirror-reconcile.ts` | Bare-repo bootstrap, remote configuration, plumbing wrappers; a skill's files at a sha (`skills/<name>/` or, before the layout commit, the root); the commits Cogmo makes under its own identity; the boot's layout move; the remote's mirror state and its 10-minute reconcile |
 | Remote configuration | `configure-remote*.ts` | Skills-repo remote setup and its prompts, shared by the setup wizard and `cogmo migrate-skills-remote` |
 | Agent surface | `skills-tool.ts`, `skills-service.ts`, `skill-tool-builder.ts`, `skills-keyboard.ts` | Per-turn tool list registration, per-conversation service, Anthropic SDK descriptor build, the Telegram approve/deny and disable keyboards (the message itself is the Telegram adapter's `skills-deploy-outcome-poster.ts`) |
@@ -2829,7 +2829,7 @@ The public interface is `SkillRunner` (`src/skills/runner.ts`), summarized in [W
 |-|-|
 | [sandbox.md](sandbox.md) | The container tier workers are containers created via the `Sandbox` interface — same supervisor, proxy, reaper, cgroup parent. |
 | [coding-delegation.md](coding-delegation.md) | A draft authors through coding tasks on the skills repo, a user-owned bare repo at `$COGMO_SKILLS_PATH`, on the same worktree and branch flow; every skill-repo coding task belongs to a draft. |
-| [scheduling.md](scheduling.md) | Cron-triggered skills use Inngest cron. Manual/event skills use Inngest events. |
+| [scheduling.md](scheduling.md) | Cron-triggered skills tick on a Temporal Schedule and fire through Inngest events. Manual/event skills use Inngest events. |
 | [evolution.md](evolution.md) | Skill creation is stage 2+ evolution. A skill reaches `main` through the authoring pipeline's gates ([Authoring pipeline](#authoring-pipeline-proposed)); `approve` holds a deploy only for classes the owner opted into. |
 | [integrations.md](integrations.md) | Voyager skill-library concept, SKILL.md standard, description-embedding retrieval, MCP tool registration. |
 | [memory.md](memory.md) | Skills access memory via the `Service` interface. |

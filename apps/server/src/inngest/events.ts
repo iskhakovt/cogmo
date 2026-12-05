@@ -679,11 +679,11 @@ export const inngestFunctionFailed = eventType("inngest/function.failed", {
 
 /**
  * Coding delegation — weekly orphan-run-branch sweep fan-out. The cron
- * lists managed coding repos and emits one event per repo so each repo's
- * cleanup runs in its own retry/observability lane (per Inngest's fan-out
- * idiom). Per-repo handlers query origin for `cogmo/run/*` refs, join with
- * the `coding_tasks` table, and delete refs whose task row is terminal +
- * older than 7 days OR has no row at all.
+ * lists managed coding repos and emits one event per repo, id
+ * `<cron trigger id>:<functionId>:fan-out-<repoId>`, so each repo's sweep
+ * runs as its own run on the sweep's lane. Each sweep queries origin for
+ * `cogmo/run/*` refs, joins with the `coding_tasks` table, and deletes refs
+ * whose task row is terminal + older than 7 days OR has no row at all.
  */
 export const codingRunBranchSweepRepo = eventType("coding/run-branch-sweep/repo", {
   schema: z.object({
@@ -815,8 +815,8 @@ export const modelCatalogRefreshRequested = eventType("model-catalog/refresh.req
  * design/scheduling.md → Agent Self-Scheduling.
  *
  * The event `id` (set by the ticker, not in the schema) is
- * `${taskId}:${scheduledFor}` — Inngest dedup'es per id within its
- * window, so a ticker retry that re-emits the same row produces a no-op.
+ * `${taskId}:${scheduledFor}`, from the row — both engines dedupe on it,
+ * so a retried emit of the same row produces a no-op.
  *
  * `scheduledFor` is the timestamp the row was *supposed* to fire at —
  * threaded into the prompt by the fire handler so the model is
@@ -841,8 +841,8 @@ export const scheduledTaskFire = eventType("agent/scheduled-task.fire", {
  * locked the row, and otherwise invokes the skill with empty inputs.
  *
  * The event `id` (set by the ticker, not in the schema) is
- * `${skillId}:${scheduledFor}` — Inngest dedup'es per id within its window,
- * so a ticker retry that re-emits the same row produces a no-op.
+ * `${skillId}:${scheduledFor}`, from the row — both engines dedupe on it,
+ * so a retried emit of the same row produces a no-op.
  *
  * `gitSha` is the deploy pinned at lock time. The fire handler does not
  * enforce it against the current row's `git_sha` — `runner.invoke` reads

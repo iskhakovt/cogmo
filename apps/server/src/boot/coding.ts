@@ -7,7 +7,7 @@
 import { createTaskFailureAnnouncer } from "../agent/coding/announce-task-failure.js";
 import { createAutoRegisterSkillSubscriber } from "../agent/coding/auto-register-skill.js";
 import { ClaudeCodeBackend } from "../agent/coding/claude.js";
-import { createOrphanRunBranchSweepFunctions } from "../agent/coding/cleanup-orphan-run-branches.js";
+import { createRunBranchSweepActivities } from "../agent/coding/cleanup-orphan-run-branches.js";
 import { createRunBranchCleanupSubscriber } from "../agent/coding/cleanup-run-branch.js";
 import { findEndedCodingTasks } from "../agent/coding/find-ended-coding-tasks.js";
 import {
@@ -21,7 +21,7 @@ import { createCodingVerifyOrchestrator } from "../agent/coding/verify-orchestra
 import { env } from "../env.js";
 import type { EventPublisher } from "../inngest/durable.js";
 import { inngest } from "../inngest/index.js";
-import { createSandboxReaper } from "../sandbox/reaper.js";
+import { createSandboxReaperActivities } from "../sandbox/reaper.js";
 import type { SkillRunnerImpl } from "../skills/runner.js";
 import { DEFAULT_CODING_RESOURCE_LIMITS } from "./limits.js";
 import type { BootstrapOptions, CoreDeps, SandboxDeps } from "./stages.js";
@@ -133,12 +133,6 @@ export function createCodingRuntime(
       ),
     );
 
-    // Weekly orphan-run-branch sweep — safety net for refs the
-    // event-driven cleanup missed (host crash before emit, drift,
-    // foreign refs). Cron emits one event per repo; the per-repo
-    // handler queries origin + DB and force-deletes stale refs.
-    codingFunctions.push(...createOrphanRunBranchSweepFunctions(repoDeps, inngest));
-
     // Subscribes to `inngest/function.failed` and flips any non-terminal
     // `coding_tasks` row whose function id matches a coding orchestrator
     // to `failed`. Covers the worker-disconnect class that the in-worker
@@ -147,25 +141,40 @@ export function createCodingRuntime(
     codingFunctions.push(
       createCodingTaskReconcile({ runInTx: core.runInTx, store: core.codingStore }, inngest),
     );
-
-    // Sandbox reaper — runs every minute, kills TTL-expired containers,
-    // discovers orphans tagged with dead instance ids, marks stale DB
-    // rows exited. See `src/sandbox/reaper.ts`.
-    if (sandbox.sandboxDocker && sandbox.sandboxInstanceId && sandbox.sandboxVolumeNameLock) {
-      codingFunctions.push(
-        createSandboxReaper(
-          {
-            docker: sandbox.sandboxDocker,
-            store: core.sandboxStore,
-            runInTx: core.runInTx,
-            instanceId: sandbox.sandboxInstanceId,
-            volumeNameLock: sandbox.sandboxVolumeNameLock,
-          },
-          inngest,
-        ),
-      );
-    }
   }
 
-  return { codingStreamingRegistry, codingServiceFactory, codingFunctions };
+  const coding = sandbox.codingSandbox !== null;
+  const { sandboxDocker, sandboxInstanceId, sandboxVolumeNameLock } = sandbox;
+  const activities = {
+    // Weekly orphan-run-branch sweep — safety net for refs the event-driven
+    // cleanup missed (host crash before emit, drift, foreign refs). The cron
+    // emits one event per repo; the per-repo sweep queries origin + DB and
+    // deletes stale refs.
+    ...createRunBranchSweepActivities(
+      coding
+        ? {
+            runInTx: core.runInTx,
+            store: core.codingStore,
+            secretsStore: core.secretsStore,
+            ...(opts.octokitFactory && { octokitFactory: opts.octokitFactory }),
+          }
+        : null,
+    ),
+    // Sandbox reaper — runs every minute, kills TTL-expired containers,
+    // discovers orphans tagged with dead instance ids, marks stale DB rows
+    // exited. See `src/sandbox/reaper.ts`.
+    ...createSandboxReaperActivities(
+      coding && sandboxDocker && sandboxInstanceId && sandboxVolumeNameLock
+        ? {
+            docker: sandboxDocker,
+            store: core.sandboxStore,
+            runInTx: core.runInTx,
+            instanceId: sandboxInstanceId,
+            volumeNameLock: sandboxVolumeNameLock,
+          }
+        : null,
+    ),
+  };
+
+  return { codingStreamingRegistry, codingServiceFactory, codingFunctions, activities };
 }

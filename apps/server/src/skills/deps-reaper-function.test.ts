@@ -1,5 +1,5 @@
 /**
- * `createSkillDepsReaper` controller tests. Verifies the gating branches
+ * `reapUnreachableSkillDeps` tests. Verifies the gating branches
  * — sandbox missing, volume missing, backend advertises per-sandbox
  * cache — without exercising the underlying `reapSkillVenvs` shell
  * pipeline (covered in `deps-reaper.test.ts`).
@@ -8,21 +8,18 @@
 import { chmod, mkdir, mkdtemp, readdir, rm, utimes } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { InngestTestEngine } from "@inngest/test";
 import { err } from "neverthrow";
 import { describe, expect, it } from "vitest";
 import { mock } from "vitest-mock-extended";
 import type { Transactor } from "../db/index.js";
-import { inngest } from "../inngest/client.js";
 import type { SandboxCapabilities, SandboxClient } from "../sandbox/index.js";
-import { createSkillDepsReaper } from "./deps-reaper-function.js";
+import {
+  createSkillDepsReaperActivities,
+  type SkillDepsReaperDeps,
+  skillVenvsReaperFunction,
+} from "./deps-reaper-function.js";
 import { loadBundledPackages } from "./pyodide-compat.js";
 import type { SkillStore } from "./store/index.js";
-
-const SCHEDULED_EVENT = {
-  name: "inngest/function.invoked",
-  data: {},
-} as const;
 
 function sharedVolumeCapabilities(): SandboxCapabilities {
   return {
@@ -50,25 +47,36 @@ function perSandboxCapabilities(): SandboxCapabilities {
 
 const runInTx: Transactor = (cb) => cb({ __mockTx: true } as never);
 
-describe("createSkillDepsReaper", () => {
+describe("skillVenvsReaperFunction", () => {
+  it("is a cron alone, daily at 03:17", () => {
+    expect(skillVenvsReaperFunction).toMatchObject({
+      id: "skill-venvs-reaper",
+      workflowType: "skillVenvsReaperWorkflow",
+      trigger: null,
+      lane: null,
+      cron: { schedule: "17 3 * * *", paused: false },
+    });
+  });
+});
+
+/** One reap's activity over `deps`. */
+function reapUnreachableSkillDeps(deps: SkillDepsReaperDeps) {
+  return createSkillDepsReaperActivities(deps).reapUnreachableSkillDeps();
+}
+
+describe("reapUnreachableSkillDeps", () => {
   it("skips when no sandbox is configured", async () => {
     const store = mock<SkillStore>();
-    const fn = createSkillDepsReaper(
-      {
-        runInTx,
-        store,
-        sandbox: undefined,
-        image: "cogmo-skills:test",
-        depsCacheVolumeName: "deps-vol-x",
-        loadBundled: loadBundledPackages,
-      },
-      inngest,
-    );
 
-    const { result } = await new InngestTestEngine({
-      function: fn,
-      events: [SCHEDULED_EVENT],
-    }).execute();
+    const deps: SkillDepsReaperDeps = {
+      runInTx,
+      store,
+      sandbox: undefined,
+      image: "cogmo-skills:test",
+      depsCacheVolumeName: "deps-vol-x",
+      loadBundled: loadBundledPackages,
+    };
+    const result = await reapUnreachableSkillDeps(deps);
 
     expect(result).toEqual({ skipped: true });
     expect(store.listReachableLockfileHashes).not.toHaveBeenCalled();
@@ -80,22 +88,16 @@ describe("createSkillDepsReaper", () => {
       backendId: "local-docker",
       capabilities: sharedVolumeCapabilities(),
     });
-    const fn = createSkillDepsReaper(
-      {
-        runInTx,
-        store,
-        sandbox,
-        image: "cogmo-skills:test",
-        depsCacheVolumeName: undefined,
-        loadBundled: loadBundledPackages,
-      },
-      inngest,
-    );
 
-    const { result } = await new InngestTestEngine({
-      function: fn,
-      events: [SCHEDULED_EVENT],
-    }).execute();
+    const deps: SkillDepsReaperDeps = {
+      runInTx,
+      store,
+      sandbox,
+      image: "cogmo-skills:test",
+      depsCacheVolumeName: undefined,
+      loadBundled: loadBundledPackages,
+    };
+    const result = await reapUnreachableSkillDeps(deps);
 
     expect(result).toEqual({ skipped: true });
     expect(store.listReachableLockfileHashes).not.toHaveBeenCalled();
@@ -109,22 +111,16 @@ describe("createSkillDepsReaper", () => {
       backendId: "daytona",
       capabilities: perSandboxCapabilities(),
     });
-    const fn = createSkillDepsReaper(
-      {
-        runInTx,
-        store,
-        sandbox,
-        image: "cogmo-skills:test",
-        depsCacheVolumeName: "deps-vol-x",
-        loadBundled: loadBundledPackages,
-      },
-      inngest,
-    );
 
-    const { result } = await new InngestTestEngine({
-      function: fn,
-      events: [SCHEDULED_EVENT],
-    }).execute();
+    const deps: SkillDepsReaperDeps = {
+      runInTx,
+      store,
+      sandbox,
+      image: "cogmo-skills:test",
+      depsCacheVolumeName: "deps-vol-x",
+      loadBundled: loadBundledPackages,
+    };
+    const result = await reapUnreachableSkillDeps(deps);
 
     expect(result).toEqual({ skipped: true });
     expect(store.listReachableLockfileHashes).not.toHaveBeenCalled();
@@ -146,23 +142,17 @@ describe("createSkillDepsReaper", () => {
       }
       const store = mock<SkillStore>();
       store.listReachableLockfileHashes.mockResolvedValue(new Set(["a".repeat(64)]));
-      const fn = createSkillDepsReaper(
-        {
-          runInTx,
-          store,
-          sandbox: undefined,
-          image: "cogmo-skills:test",
-          depsCacheVolumeName: undefined,
-          wheelsRoot,
-          loadBundled: loadBundledPackages,
-        },
-        inngest,
-      );
 
-      const { result } = await new InngestTestEngine({
-        function: fn,
-        events: [SCHEDULED_EVENT],
-      }).execute();
+      const deps: SkillDepsReaperDeps = {
+        runInTx,
+        store,
+        sandbox: undefined,
+        image: "cogmo-skills:test",
+        depsCacheVolumeName: undefined,
+        wheelsRoot,
+        loadBundled: loadBundledPackages,
+      };
+      const result = await reapUnreachableSkillDeps(deps);
 
       expect(result).toEqual({
         venvs: { skipped: true },
@@ -183,26 +173,19 @@ describe("createSkillDepsReaper", () => {
         await chmod(wheelsRoot, 0o000);
         const store = mock<SkillStore>();
         store.listReachableLockfileHashes.mockResolvedValue(new Set());
-        const fn = createSkillDepsReaper(
-          {
-            runInTx,
-            store,
-            sandbox: undefined,
-            image: "cogmo-skills:test",
-            depsCacheVolumeName: undefined,
-            wheelsRoot,
-            loadBundled: async () =>
-              err({ kind: "bundled_unreadable" as const, message: "pyodide-lock.json: ENOENT" }),
-          },
-          inngest,
-        );
 
-        const { result, error } = await new InngestTestEngine({
-          function: fn,
-          events: [SCHEDULED_EVENT],
-        }).execute();
+        const deps: SkillDepsReaperDeps = {
+          runInTx,
+          store,
+          sandbox: undefined,
+          image: "cogmo-skills:test",
+          depsCacheVolumeName: undefined,
+          wheelsRoot,
+          loadBundled: async () =>
+            err({ kind: "bundled_unreadable" as const, message: "pyodide-lock.json: ENOENT" }),
+        };
+        const result = await reapUnreachableSkillDeps(deps);
 
-        expect(error).toBeUndefined();
         expect(result).toMatchObject({
           wasmWheels: { reapedDirs: [], error: "bundled_unreadable" },
         });
@@ -225,24 +208,18 @@ describe("createSkillDepsReaper", () => {
       await utimes(join(wheelsRoot, staleTmp), eightDaysAgo, eightDaysAgo);
       const store = mock<SkillStore>();
       store.listReachableLockfileHashes.mockResolvedValue(new Set());
-      const fn = createSkillDepsReaper(
-        {
-          runInTx,
-          store,
-          sandbox: undefined,
-          image: "cogmo-skills:test",
-          depsCacheVolumeName: undefined,
-          wheelsRoot,
-          loadBundled: async () =>
-            err({ kind: "bundled_unreadable" as const, message: "pyodide-lock.json: ENOENT" }),
-        },
-        inngest,
-      );
 
-      const { result } = await new InngestTestEngine({
-        function: fn,
-        events: [SCHEDULED_EVENT],
-      }).execute();
+      const deps: SkillDepsReaperDeps = {
+        runInTx,
+        store,
+        sandbox: undefined,
+        image: "cogmo-skills:test",
+        depsCacheVolumeName: undefined,
+        wheelsRoot,
+        loadBundled: async () =>
+          err({ kind: "bundled_unreadable" as const, message: "pyodide-lock.json: ENOENT" }),
+      };
+      const result = await reapUnreachableSkillDeps(deps);
 
       expect(result).toEqual({
         venvs: { skipped: true },
