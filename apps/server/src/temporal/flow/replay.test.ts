@@ -19,6 +19,7 @@ const NAMES = readdirSync(FIXTURES)
 
 const EXPECTED = [
   "cron-tick",
+  "idle-timer",
   "lane-alarms",
   "lane-buffered-completion",
   "lane-continue-as-new",

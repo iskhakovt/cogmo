@@ -48,7 +48,7 @@ import { createTurnStepRunner } from "./turn-step-runner.js";
 
 export interface HandleMessageDeps {
   runInTx: Transactor;
-  /** What the turn's skills and pipeline services emit through. */
+  /** What the turn's `response/ready` and its skills and pipeline services emit through. */
   publisher: EventPublisher;
   agentStore: AgentStore;
   transportStore: TransportStore;
@@ -391,12 +391,14 @@ export function createHandleMessage(deps: HandleMessageDeps) {
             turnLogger,
           });
 
-          // ──── DURABLE: notify (Observer, metrics — not delivery) ────
+          // ──── DURABLE: notify (idle timer, stage runner — not delivery) ────
 
-          await durable.sendEvent(
-            "send-response",
-            responseReady.create({ conversationId, messageId }),
-          );
+          await durable.run("send-response", async () => {
+            await deps.publisher.send({
+              ...responseReady.create({ conversationId, messageId }),
+              id: `response-ready-${messageId}`,
+            });
+          });
 
           // ──── RESUME POLICY ────
 

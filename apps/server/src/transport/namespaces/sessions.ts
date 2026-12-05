@@ -184,9 +184,10 @@ export function createSessions(
         .with({ kind: "not_found" }, () => err({ code: "session_not_found" as const, sessionId }))
         .with({ kind: "closed" }, () => err({ code: "session_closed" as const, sessionId }))
         .with({ kind: "persisted" }, async ({ conversationId, inboundId }) => {
-          await inngest.send(
-            inboundArrived.create({ conversationId, inboundMessageId: inboundId }),
-          );
+          await inngest.send({
+            ...inboundArrived.create({ conversationId, inboundMessageId: inboundId }),
+            id: `inbound-arrived-${inboundId}`,
+          });
           return ok(undefined);
         })
         .exhaustive();

@@ -1,32 +1,43 @@
-import { inngest } from "../inngest/client.js";
-import { conversationIdle, inboundArrived, responseReady } from "../inngest/events.js";
+import { defineFunction, type RegisteredFunction } from "../temporal/flow/define.js";
+import {
+  type CheckConversationIdleDeps,
+  checkConversationIdle,
+  type IdleVerdict,
+} from "./conversation/check-conversation-idle.js";
 
 /**
- * Idle timer — emits `conversation/idle` after `idleTimeoutMs` of silence.
- * Triggered by `response/ready`; cancelled by `inbound/arrived` so the
- * sleep resets when the user sends a new message. See
- * design/transport/sessions.md for why engagement is conversation-level
- * and not encoded on `channel_sessions.status`.
+ * Idle timer: a debounce window per conversation over `response/ready`,
+ * ordered by the reply's message id, that `inbound/arrived` cancels when the
+ * inbound orders above the reply. A window left quiet for `idleTimeoutMs`
+ * fires `idleTimerWorkflow`, which emits `conversation/idle` when
+ * `checkConversationIdle` agrees. See design/transport/sessions.md for why
+ * engagement is conversation-level and not encoded on
+ * `channel_sessions.status`.
  */
-export function createIdleTimer(deps: { idleTimeoutMs: number }) {
-  const { idleTimeoutMs } = deps;
-
-  return inngest.createFunction(
-    {
-      id: "idle-timer",
-      triggers: [responseReady],
-      cancelOn: [{ event: inboundArrived, match: "data.conversationId" }],
-      concurrency: { limit: 1, key: "event.data.conversationId" },
+export function idleTimerFunction(idleTimeoutMs: number): RegisteredFunction {
+  return defineFunction({
+    id: "idle-timer",
+    trigger: "response/ready",
+    workflowType: "idleTimerWorkflow",
+    debounce: {
+      key: (data) => data.conversationId,
+      order: (data) => data.messageId,
+      // A window needs a positive period; a zero timeout fires right after the reply.
+      periodMs: Math.max(idleTimeoutMs, 1),
+      timeoutMs: null,
     },
-    async ({ event, step }) => {
-      const { conversationId } = event.data;
-
-      const minutes = Math.round(idleTimeoutMs / 60_000);
-      await step.sleep("idle-wait", `${minutes}m`);
-
-      await step.sendEvent("emit-idle", conversationIdle.create({ conversationId }));
-
-      return { status: "idle" as const, conversationId };
+    cancelOn: {
+      event: "inbound/arrived",
+      key: (data) => data.conversationId,
+      order: (data) => data.inboundMessageId,
     },
-  );
+  });
+}
+
+export interface IdleTimerActivities {
+  checkConversationIdle(args: { conversationId: string }): Promise<IdleVerdict>;
+}
+
+export function createIdleTimerActivities(deps: CheckConversationIdleDeps): IdleTimerActivities {
+  return { checkConversationIdle: (args) => checkConversationIdle(deps, args) };
 }

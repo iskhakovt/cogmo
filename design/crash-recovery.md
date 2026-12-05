@@ -48,7 +48,7 @@ The bug class to catch is #2 — and to catch it you have to **count boundaries,
 | Persist | `emit-conversation-degraded` (conditional — the loop degraded, `persisted` or `superseded`: the apology already streamed) | `step.sendEvent("conversation/degraded")` | Inngest event | ✓ |
 | Deliver | `batch-delivery` (conditional — `persisted`, batch targets) | image resolution via `Promise.allSettled` + `delivery.deliverBatch` | **S3 GET + network send to batch adapters** | ✓ |
 | Deliver | `redeliver-unstreamed` (conditional — `persisted`, a stream failed at finish) | `delivery.deliverUnstreamed`: the reply's text through those sessions' batch `deliver` | **network send** | ✓ |
-| Notify | `send-response` (conditional — `persisted`) | `step.sendEvent("response/ready")` for the persisted reply's id | Inngest event | ✓ |
+| Notify | `send-response` (conditional — `persisted`) | `publisher.send("response/ready")` for the persisted reply's id, event id `response-ready-<messageId>`: Inngest and the Temporal idle timer | Inngest event, Temporal signal | ✓ |
 | Resume | `flush` (conditional — `persisted`, resume policy `flush`) | `step.sendEvent("inbound/ready")` | Inngest event | ✓ |
 
 The handler (`src/agent/handle-message.ts`) runs one module per phase from `src/agent/handle-message/`, in order: `admit-turn`, `record-user-message`, `load-turn-transcript`, `freeze-turn-inputs`, `resolve-turn-model`, `render-turn-view`, `check-turn-head`, `assemble-turn-context`, `compact-turn`, `finalize-turn-context`, `run-turn-loop`, `persist-turn`, `deliver-reply`. `onFailure` is `report-turn-failure`. Each module's doc lists the steps it plans.

@@ -2,7 +2,8 @@
  * One integration file's flow layer on the shared dev server: a worker on the
  * file's task queue over the test bundle, a dispatcher over the given
  * functions, and a journal of what the handler workflows did. The bundle
- * carries the hold and fault interceptors.
+ * carries the hold and fault interceptors; a domain workflow's activities
+ * come in `opts.activities`.
  */
 
 import { writeFileSync } from "node:fs";
@@ -17,7 +18,7 @@ import { createRegistry, type RegisteredFunction } from "../flow/define.js";
 import { createDispatcher, type Dispatcher } from "../flow/dispatcher.js";
 import type { FlowCaps } from "../flow/types.js";
 import { createDualPublisher } from "../publisher.js";
-import { bundleWorkflows, createTemporalWorker } from "../worker.js";
+import { bundleWorkflows, createTemporalWorker, type TemporalWorkerOptions } from "../worker.js";
 import type { HandlerPlan, TestActivities } from "./handlers.workflow.js";
 import type { ClosingCommand } from "./hold-interceptor.js";
 
@@ -53,6 +54,7 @@ const NO_PLAN: HandlerPlan = { sleepMs: 0, fail: null };
 export async function startFlowHarness(
   functions: ReadonlyArray<RegisteredFunction>,
   caps: FlowCaps,
+  opts: { activities?: TemporalWorkerOptions["activities"] } = {},
 ): Promise<FlowHarness> {
   const { address, namespace, taskQueue } = fileTemporal();
   const temporal = await connectTemporal({ address, namespace, logger });
@@ -103,7 +105,7 @@ export async function startFlowHarness(
     taskQueue,
     dispatcher: workerDispatcher,
     publisher,
-    activities: { ...activities },
+    activities: { ...activities, ...opts.activities },
     workflowBundle: await bundleWorkflows({
       workflowsPath: fileURLToPath(new URL("./workflows.ts", import.meta.url)),
       interceptorModules: [
