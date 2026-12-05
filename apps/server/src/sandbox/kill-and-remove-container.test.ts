@@ -1,5 +1,6 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
+import { fakeAbortSignalTimeout, hungDaemonCall } from "../test/hung-daemon-call.js";
 import type { DockerContainer, DockerFacade } from "./docker-facade.js";
 import { killAndRemoveContainer } from "./kill-and-remove-container.js";
 
@@ -25,8 +26,15 @@ describe("killAndRemoveContainer", () => {
     const { docker, container } = stubDocker();
     const result = await killAndRemoveContainer(docker, "c1");
     expect(result.isOk()).toBe(true);
-    expect(container.kill).toHaveBeenCalledWith({ signal: "SIGTERM" });
-    expect(container.remove).toHaveBeenCalledWith({ force: true, v: true });
+    expect(container.kill).toHaveBeenCalledWith({
+      signal: "SIGTERM",
+      abortSignal: expect.any(AbortSignal),
+    });
+    expect(container.remove).toHaveBeenCalledWith({
+      force: true,
+      v: true,
+      abortSignal: expect.any(AbortSignal),
+    });
   });
 
   it.each([304, 409, 404])("tolerates a %i on kill and still removes", async (code) => {
@@ -80,5 +88,34 @@ describe("killAndRemoveContainer", () => {
     container.kill.mockRejectedValue(daemonError(undefined));
     const result = await killAndRemoveContainer(docker, "c1");
     expect(result.isErr() && result.error).toMatchObject({ op: "kill", statusCode: undefined });
+  });
+
+  describe("a call the daemon never answers", () => {
+    afterEach(() => {
+      vi.useRealTimers();
+      vi.restoreAllMocks();
+    });
+
+    it.each(["kill", "remove"] as const)(
+      "cuts the %s off after 30 seconds as a daemon_error with no status",
+      async (op) => {
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+        fakeAbortSignalTimeout();
+        const { docker, container } = stubDocker();
+        const hung = hungDaemonCall();
+        container[op].mockImplementation(hung.call);
+
+        const removing = killAndRemoveContainer(docker, "c1");
+        await hung.reached;
+        await vi.advanceTimersByTimeAsync(30_000);
+
+        expect((await removing)._unsafeUnwrapErr()).toMatchObject({
+          kind: "daemon_error",
+          op,
+          statusCode: undefined,
+        });
+        expect(container.remove).toHaveBeenCalledTimes(op === "kill" ? 0 : 1);
+      },
+    );
   });
 });
