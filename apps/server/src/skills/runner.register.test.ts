@@ -2786,9 +2786,17 @@ effects:
       const deploy = await tx((trx) => store.getDeployById(trx, reg.deployId));
       expect(deploy?.status).toBe("pending_approval");
 
-      // A retry goes live while the first compile's session is still starting.
+      // The first approve's compile was aborted at the deadline.
+      const firstCompile = expectDefined(
+        compiler.compile.mock.calls[1],
+        "the first approve's compile",
+      );
+      expect(firstCompile[1]?.signal?.aborted).toBe(true);
+
+      // A retry compiles and goes live while the first compile's session is still starting.
       const retried = await runner.approveDeploy({ pendingId: reg.deployId, origin: OWNER });
       assertStatus(retried, "live");
+      expect(compiler.compile).toHaveBeenCalledTimes(3);
 
       // The session that starts late is deleted, and it is the only one.
       expect(sandbox.delete).not.toHaveBeenCalled();

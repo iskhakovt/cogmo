@@ -471,7 +471,7 @@ function lazySessionSandbox(
     clearTimeout(timer);
     if (outcome === "grace_over") {
       logger.warn(
-        { backendId, sessions: pending.length },
+        { backendId, sessions: starting.size },
         "cli sandbox: a session not deleted at exit may outlive the command",
       );
     }

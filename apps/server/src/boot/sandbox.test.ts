@@ -408,10 +408,22 @@ describe("bootstrapCliSandbox", () => {
       await new Promise((resolve) => setImmediate(resolve));
       expect(closed).toBe(false);
 
+      // Started, then held in its delete: close still waits.
+      let finishDelete: () => void = () => {};
+      client.delete.mockImplementation(
+        () =>
+          new Promise<void>((resolve) => {
+            finishDelete = resolve;
+          }),
+      );
       start();
+      await vi.waitFor(() => expect(client.delete).toHaveBeenCalledWith(session));
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(closed).toBe(false);
+
+      finishDelete();
       await owner;
       await closing;
-      expect(client.delete).toHaveBeenCalledWith(session);
       const rows = await instances();
       expect(rows.every((row) => row.stoppedAt instanceof Date)).toBe(true);
     },
