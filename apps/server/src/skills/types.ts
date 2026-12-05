@@ -158,18 +158,26 @@ const SkillBudgetSchema = z.object({
   per_invocation_usd_cap: z.number().positive().optional(),
 });
 
+/** `words` as an alternation matching each in either ASCII case: `rc` → `[Rr][Cc]`. */
+function caseless(...words: ReadonlyArray<string>): string {
+  const spelled = words.map((word) =>
+    [...word].map((ch) => `[${ch.toUpperCase()}${ch.toLowerCase()}]`).join(""),
+  );
+  return `(?:${spelled.join("|")})`;
+}
+
 /**
  * A PEP 440 version: `packaging`'s `VERSION_PATTERN` (PEP 440 Appendix B),
  * which every installer accepts, alternative spellings (`v1.0`, `1.0-1`,
- * `1.0_alpha1`) included. Its letters are lowercase only, as the canonical
- * form writes them: the pattern carries no `i` flag because the generated JSON
- * Schema drops flags, and the local label keeps both cases explicitly.
+ * `1.0_alpha1`) included. PEP 440 reads a version's letters case-insensitively;
+ * the pattern spells both cases out instead of carrying an `i` flag, because
+ * the generated JSON Schema drops flags.
  */
 const PEP440_VERSION =
-  "v?(?:[0-9]+!)?[0-9]+(?:\\.[0-9]+)*" +
-  "(?:[-_.]?(?:alpha|a|beta|b|preview|pre|c|rc)[-_.]?[0-9]*)?" +
-  "(?:-[0-9]+|[-_.]?(?:post|rev|r)[-_.]?[0-9]*)?" +
-  "(?:[-_.]?dev[-_.]?[0-9]*)?" +
+  `${caseless("v")}?(?:[0-9]+!)?[0-9]+(?:\\.[0-9]+)*` +
+  `(?:[-_.]?${caseless("alpha", "a", "beta", "b", "preview", "pre", "c", "rc")}[-_.]?[0-9]*)?` +
+  `(?:-[0-9]+|[-_.]?${caseless("post", "rev", "r")}[-_.]?[0-9]*)?` +
+  `(?:[-_.]?${caseless("dev")}[-_.]?[0-9]*)?` +
   "(?:\\+[A-Za-z0-9]+(?:[-_.][A-Za-z0-9]+)*)?";
 
 /**

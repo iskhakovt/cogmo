@@ -338,6 +338,11 @@ describe("SkillDependencySchema", () => {
     "pkg==1.0rev2",
     "pkg==1.0dev",
     "pkg==1.0+Local-7_x",
+    "pkg==1.0RC1",
+    "pkg==V1.0",
+    "pkg==1.0.POST1",
+    "pkg==1.0.Dev1",
+    "pkg==1.0Alpha2.Rev3",
   ];
   const REJECTED = [
     "pkg==-",
@@ -356,7 +361,8 @@ describe("SkillDependencySchema", () => {
     "pkg==1!",
     "pkg==!1.0",
     "pkg==1.0 ",
-    "pkg==1.0RC1",
+    "pkg==1.0RCX",
+    "pkg==1.0.DEVX",
     "-pkg==1.0",
     "httpx>=0.27.0",
     "httpx[http2]==0.27.0",
