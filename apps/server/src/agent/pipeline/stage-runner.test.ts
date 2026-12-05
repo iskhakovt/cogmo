@@ -626,40 +626,4 @@ describe("createPipelineStageRunner", () => {
 
     expect(notifyConversation).not.toHaveBeenCalled();
   });
-
-  describe("a fail-run result memoized by a build whose step returned failRun's outcome", () => {
-    const memoized = { kind: "already_terminal", status: "cancelled" };
-
-    it("is treated as stale by the stage body", async () => {
-      const { fn, runStore, notifyConversation } = harness({
-        kind: "failed",
-        failure: { reason: "turn_truncated", detail: null },
-      });
-      const t = new InngestTestEngine({ function: fn, events: [stageDue("draft")] });
-
-      const { result } = await t.execute({
-        steps: [
-          { id: "load-run", handler: () => snapshot() },
-          { id: "fail-run", handler: () => memoized },
-        ],
-      });
-
-      expect(result).toEqual({ status: "skipped", reason: "stale" });
-      expect(runStore.failRunAt).not.toHaveBeenCalled();
-      expect(notifyConversation).not.toHaveBeenCalled();
-    });
-
-    it("is treated as stale by onFailure", async () => {
-      const { fn, runStore, notifyConversation } = harness();
-
-      await invokeInngestOnFailure<FailureCtx>(fn, {
-        event: { data: { event: { data: { runId: RUN_ID, stageId: "draft", iteration: 0 } } } },
-        error: new Error("boom"),
-        step: directStep({ "fail-run": memoized }, null),
-      });
-
-      expect(runStore.failRunAt).not.toHaveBeenCalled();
-      expect(notifyConversation).not.toHaveBeenCalled();
-    });
-  });
 });

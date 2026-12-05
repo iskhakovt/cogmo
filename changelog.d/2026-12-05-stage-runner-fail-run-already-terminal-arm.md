@@ -1,0 +1,1 @@
+The pipeline stage runner's `fail-run` step is typed by `failRunAt`'s result alone; the `already_terminal` result that builds before v2.15.0 stored is dropped from it. Only a stage mid-function across an upgrade straight from such a build could replay one, and its run had already ended: that stage function fails, and its failure handler finds the run terminal.
