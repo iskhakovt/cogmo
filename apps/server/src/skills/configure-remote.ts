@@ -33,7 +33,7 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 import { RequestError } from "@octokit/request-error";
 import { Octokit } from "@octokit/rest";
-import { err, ok, type Result } from "neverthrow";
+import { err, ok, type Result, ResultAsync } from "neverthrow";
 import { match } from "ts-pattern";
 import {
   describeRemoteUrlRefusal,
@@ -47,6 +47,7 @@ import { logger } from "../logger.js";
 import { runGit, withGitAskpass } from "../secrets/git-askpass.js";
 import type { GitHubIdentity } from "../secrets/github.js";
 import { describeError } from "../util/describe-error.js";
+import { redactSecretsInText } from "../util/redact-secrets.js";
 import { ZERO_SHA } from "./deploy/deploy-deps.js";
 import {
   deleteRef,
@@ -185,31 +186,8 @@ export async function configureSkillsRemote(
   if (resolved.isErr()) return err(resolved.error);
   const { remoteUrl, direction, pat } = resolved.value;
 
-  const refusal = remoteUrlRefusal(remoteUrl);
-  if (refusal) {
-    return err({
-      kind: "url_invalid",
-      remoteUrl,
-      reason: `URL ${describeRemoteUrlRefusal(refusal)}`,
-    });
-  }
-  if (!parseRemoteUrl(remoteUrl)) {
-    return err({
-      kind: "url_invalid",
-      remoteUrl,
-      reason: "URL must be a parseable git remote (https://host/owner/repo or git@host:owner/repo)",
-    });
-  }
-  // `coding_repos.skills` stores origin as git reports it, with insteadOf
-  // applied, so the expansion has to pass too.
-  const expandedRefusal = remoteUrlRefusal(await expandRemoteUrl(deps.skillsRepoPath, remoteUrl));
-  if (expandedRefusal) {
-    return err({
-      kind: "url_invalid",
-      remoteUrl,
-      reason: `URL expands to one that ${describeRemoteUrlRefusal(expandedRefusal)}`,
-    });
-  }
+  const checked = await checkRemoteUrl(deps.skillsRepoPath, remoteUrl);
+  if (checked.isErr()) return err(checked.error);
 
   // Probe remote state. We hold the SHA so the diverged error can carry it.
   const lsRemote = await runLsRemote(deps.skillsRepoPath, remoteUrl, pat);
@@ -368,6 +346,13 @@ async function resolveTarget(
   const localMainSha = await configurableMainSha(deps.skillsRepoPath);
   const direction: ConfigureSkillsRemoteDirection = localMainSha === null ? "adopt" : "publish";
   const repoName = mode.repoName ?? AUTO_PROVISION_REPO_NAME;
+  // The clone URL GitHub will return, checked before the repo exists: a
+  // refusal after creation would leave the name taken for the retry.
+  const prospective = await checkRemoteUrl(
+    deps.skillsRepoPath,
+    `https://github.com/${mode.identity.login}/${repoName}.git`,
+  );
+  if (prospective.isErr()) return err(prospective.error);
   const octokit =
     deps.octokitFactory?.(mode.identity.pat) ?? new Octokit({ auth: mode.identity.pat });
   try {
@@ -393,10 +378,49 @@ async function resolveTarget(
   }
 }
 
-/** `url` with the repo's and the user's `insteadOf` rules applied, as `remote get-url` reports it. Local only. */
-async function expandRemoteUrl(repoPath: string, url: string): Promise<string> {
-  const { stdout } = await runGit(["-C", repoPath, "ls-remote", "--get-url", "--", url]);
-  return stdout.trim();
+/**
+ * Refuse a URL the `skills` row may not hold, as given and as git expands it:
+ * `coding_repos.skills` stores origin as `remote get-url` reports it, with
+ * `insteadOf` applied. The expansion runs locally; a git that cannot run it
+ * (unreadable config) is `remote_unreachable`.
+ */
+async function checkRemoteUrl(
+  repoPath: string,
+  remoteUrl: string,
+): Promise<Result<void, ConfigureSkillsRemoteError>> {
+  const refusal = remoteUrlRefusal(remoteUrl);
+  if (refusal) {
+    return err({
+      kind: "url_invalid",
+      remoteUrl,
+      reason: `URL ${describeRemoteUrlRefusal(refusal)}`,
+    });
+  }
+  if (!parseRemoteUrl(remoteUrl)) {
+    return err({
+      kind: "url_invalid",
+      remoteUrl,
+      reason: "URL must be a parseable git remote (https://host/owner/repo or git@host:owner/repo)",
+    });
+  }
+  const expanded = await ResultAsync.fromPromise(
+    runGit(["-C", repoPath, "ls-remote", "--get-url", "--", remoteUrl]),
+    (e): ConfigureSkillsRemoteError => ({
+      kind: "remote_unreachable",
+      remoteUrl,
+      reason: redactSecretsInText(describeError(e)),
+    }),
+  );
+  if (expanded.isErr()) return err(expanded.error);
+  const expandedRefusal = remoteUrlRefusal(expanded.value.stdout.trim());
+  if (expandedRefusal) {
+    return err({
+      kind: "url_invalid",
+      remoteUrl,
+      reason: `URL expands to one that ${describeRemoteUrlRefusal(expandedRefusal)}`,
+    });
+  }
+  return ok(undefined);
 }
 
 async function attachOrigin(
