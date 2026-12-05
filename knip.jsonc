@@ -18,7 +18,13 @@
         "src/test/contracts-parity.ts",
         // The wasm child, bundled by path (src/skills/worker-wasm/child-bundle.ts).
         "src/skills/worker-wasm/child-entry.ts",
-        "src/skills/worker-wasm/pyodide-worker.ts"
+        "src/skills/worker-wasm/pyodide-worker.ts",
+        // Temporal workflow bundles' entries and interceptors, bundled by path
+        // (src/temporal/worker.ts, src/temporal/test/harness.ts, bundle.test.ts).
+        "src/temporal/workflows.ts",
+        "src/temporal/test/workflows.ts",
+        "src/temporal/test/hold-interceptor.ts",
+        "src/temporal/test/disallowed.workflow.ts"
       ],
       "project": ["src/**/*.ts", "scripts/**/*.ts", "test/**/*.ts", "dev/**/*.ts"],
       "ignoreDependencies": [

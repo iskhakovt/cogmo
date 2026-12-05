@@ -19,6 +19,7 @@ interface Instruments {
   attachmentPlaceholders: Counter;
   promptServerMismatches: Counter;
   promptPrefixViolations: Counter;
+  flowLaneAlarms: Counter;
 }
 
 let cached: Instruments | null = null;
@@ -57,6 +58,10 @@ function instruments(): Instruments {
     promptPrefixViolations: meter.createCounter("cogmo.prompt.prefix_violations", {
       description: "Requests or histories a transcript head check found changed, unexplained",
       unit: "{violation}",
+    }),
+    flowLaneAlarms: meter.createCounter("cogmo.flow.lane_alarms", {
+      description: "Temporal lanes past their backlog threshold or unable to continue as new",
+      unit: "{alarm}",
     }),
   };
   return cached;
@@ -169,6 +174,17 @@ export const promptServerMismatches = {
 export const promptPrefixViolations = {
   add(value: number, attrs?: MetricAttributes): void {
     instruments().promptPrefixViolations.add(value, attrs);
+  },
+};
+
+/**
+ * Lane alarms, labeled by `kind`: `backlog` when a lane holds 1,000 queued
+ * jobs, `continue_as_new_skipped` when its queue is too large to carry.
+ * Design: design/orchestration-temporal.md → Lane.
+ */
+export const flowLaneAlarms = {
+  add(value: number, attrs?: MetricAttributes): void {
+    instruments().flowLaneAlarms.add(value, attrs);
   },
 };
 

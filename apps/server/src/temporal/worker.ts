@@ -1,0 +1,69 @@
+/**
+ * The in-process Temporal worker: the flow layer's activities beside the
+ * domain's, over one prebuilt workflow bundle.
+ */
+
+import { fileURLToPath } from "node:url";
+import type { Duration } from "@temporalio/common";
+import { bundleWorkflowCode, type NativeConnection, Worker } from "@temporalio/worker";
+import type { Logger } from "pino";
+import { temporalLogger } from "./client.js";
+import { createFlowActivities } from "./flow/activities.js";
+import type { Dispatcher } from "./flow/dispatcher.js";
+
+/** The source of the production bundle's entry. */
+export const WORKFLOWS_ENTRY = fileURLToPath(new URL("./workflows.ts", import.meta.url));
+
+/** Bundle workflow code once: at build time for production, once per file in tests. */
+export async function bundleWorkflows(options: {
+  workflowsPath: string;
+  interceptorModules: string[];
+  logger: Logger;
+}): Promise<{ code: string }> {
+  const { code } = await bundleWorkflowCode({
+    workflowsPath: options.workflowsPath,
+    workflowInterceptorModules: options.interceptorModules,
+    logger: temporalLogger(options.logger),
+  });
+  return { code };
+}
+
+export interface TemporalWorkerOptions {
+  connection: NativeConnection;
+  namespace: string;
+  taskQueue: string;
+  dispatcher: Dispatcher;
+  /** The domain's activities, by name. A name the flow layer uses is refused. */
+  activities: Readonly<Record<string, (...args: never[]) => Promise<unknown>>>;
+  workflowBundle: { code: string } | { codePath: string };
+  /** How long in-flight activities get to finish once shutdown starts. */
+  shutdownGraceTime: Duration;
+  logger: Logger;
+  /** Sinks the bundle's interceptors call; tests use them to hold a workflow task. */
+  sinks: NonNullable<Parameters<typeof Worker.create>[0]["sinks"]>;
+}
+
+export type TemporalWorker = Pick<Worker, "run" | "shutdown">;
+
+export async function createTemporalWorker(
+  options: TemporalWorkerOptions,
+): Promise<TemporalWorker> {
+  const flowActivities = createFlowActivities(options.dispatcher, options.logger);
+  const clash = Object.keys(options.activities).filter((name) => name in flowActivities);
+  if (clash.length > 0)
+    throw new Error(`activity names taken by the flow layer: ${clash.join(", ")}`);
+  return Worker.create({
+    connection: options.connection,
+    namespace: options.namespace,
+    taskQueue: options.taskQueue,
+    workflowBundle: options.workflowBundle,
+    activities: { ...options.activities, ...flowActivities },
+    sinks: options.sinks,
+    shutdownGraceTime: options.shutdownGraceTime,
+    // One process with modest work: a handful of concurrent turns, each mostly waiting on I/O.
+    maxConcurrentWorkflowTaskExecutions: 10,
+    maxConcurrentActivityTaskExecutions: 50,
+    maxConcurrentLocalActivityExecutions: 50,
+    maxCachedWorkflows: 500,
+  });
+}

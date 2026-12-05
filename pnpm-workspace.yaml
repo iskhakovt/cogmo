@@ -8,6 +8,9 @@ allowBuilds:
   # Its install script only re-checks the platform binary its optional
   # dependency already ships.
   "@bufbuild/buf": false
+  # Temporal's worker bundles workflow code with swc's prebuilt native binary,
+  # which its optional dependency ships.
+  "@swc/core": false
   cpu-features: false
   esbuild: false
   protobufjs: false

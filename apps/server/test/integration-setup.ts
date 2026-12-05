@@ -40,14 +40,17 @@ export async function setup({ provide, config }: GlobalSetupContext) {
   console.log(`llmock at ${mock.url}, reachable from containers at ${llmockBase}`);
 
   console.log("Starting containers...");
-  // One Inngest per worker slot — see `integration-setup-per-file.ts`.
-  const [pg, _rd, rfs, ...inngestServers] = await Promise.all([
+  // One Inngest per worker slot, and one Temporal with a namespace per slot —
+  // see `integration-setup-per-file.ts`.
+  const temporalNamespaces = Array.from({ length: config.maxWorkers }, (_, i) => `slot-${i + 1}`);
+  const [pg, _rd, rfs, temporalServer, ...inngestServers] = await Promise.all([
     c.postgres(network).start(),
     c.redis(network).start(),
     c.rustfs(network).start(),
+    c.temporal(temporalNamespaces).start(),
     ...Array.from({ length: config.maxWorkers }, () => c.inngest(network).start()),
   ]);
-  containers.push(pg, _rd, rfs, ...inngestServers);
+  containers.push(pg, _rd, rfs, temporalServer, ...inngestServers);
 
   // Slim Hindsight — external LLM + embeddings via llmock (replays recorded fixtures)
   const llmockUrl = `${llmockBase}/v1`;
@@ -150,6 +153,8 @@ export async function setup({ provide, config }: GlobalSetupContext) {
   provide("postgresAdminUrl", postgresAdminUrl);
   provide("inngestWorkers", inngestWorkers);
   provide("inngestEventKey", "test");
+  provide("temporalAddress", `${temporalServer.getHost()}:${temporalServer.getMappedPort(7233)}`);
+  provide("temporalNamespaces", temporalNamespaces);
   provide("hindsightUrl", hindsightUrl);
   provide("hindsightApiKey", c.HINDSIGHT_TEST_API_KEY);
   provide("telegramMockUrl", telegramMock.url);

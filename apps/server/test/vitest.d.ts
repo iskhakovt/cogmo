@@ -18,6 +18,13 @@ declare module "vitest" {
      */
     inngestWorkers: ReadonlyArray<{ baseUrl: string; gatewayUrl: string }>;
     inngestEventKey: string;
+    /** Integration setup: the one Temporal dev server's frontend, `host:port`. */
+    temporalAddress: string;
+    /**
+     * One Temporal namespace per integration worker slot, indexed by
+     * `VITEST_POOL_ID - 1`. Read through `fileTemporal()`.
+     */
+    temporalNamespaces: ReadonlyArray<string>;
     hindsightUrl: string;
     /** Bearer token the integration/e2e Hindsight container enforces. */
     hindsightApiKey: string;
