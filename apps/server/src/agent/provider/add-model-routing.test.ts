@@ -1,4 +1,6 @@
+import { err, ok } from "neverthrow";
 import { describe, expect, it, vi } from "vitest";
+import { expectOk } from "../../test/assertions.js";
 import type { AgentStore } from "../store/index.js";
 import { addModelRouting } from "./add-model-routing.js";
 
@@ -7,7 +9,7 @@ const FAKE_TX = { __mockTx: true } as never;
 function makeStore(opts: { nextPosition?: number; insertedId?: string } = {}) {
   return {
     getNextModelProviderPosition: vi.fn().mockResolvedValue(opts.nextPosition ?? 0),
-    addModelProvider: vi.fn().mockResolvedValue({ id: opts.insertedId ?? "row-1" }),
+    addModelProvider: vi.fn().mockResolvedValue(ok({ id: opts.insertedId ?? "row-1" })),
   } as unknown as AgentStore;
 }
 
@@ -18,7 +20,7 @@ describe("addModelRouting", () => {
       { runInTx: (cb) => cb(FAKE_TX), agentStore: store },
       { model: "x-ai/grok-4.3", providerId: "p-1" },
     );
-    expect(result.position).toBe(3);
+    expect(expectOk(result).position).toBe(3);
     expect(store.getNextModelProviderPosition).toHaveBeenCalledWith(FAKE_TX, "x-ai/grok-4.3");
     expect(store.addModelProvider).toHaveBeenCalledWith(
       FAKE_TX,
@@ -97,6 +99,19 @@ describe("addModelRouting", () => {
       ),
     ).rejects.toThrow(/must be a positive number of tokens/);
     expect(store.addModelProvider).not.toHaveBeenCalled();
+  });
+
+  it("returns the store's Err for a model already routed to the provider", async () => {
+    const store = makeStore();
+    const taken = { kind: "model_already_routed", model: "m", providerId: "p" } as const;
+    vi.mocked(store.addModelProvider).mockResolvedValue(err(taken));
+
+    const result = await addModelRouting(
+      { runInTx: (cb) => cb(FAKE_TX), agentStore: store },
+      { model: "m", providerId: "p" },
+    );
+
+    expect(result._unsafeUnwrapErr()).toEqual(taken);
   });
 
   it("defaults userSelectable to true when omitted", async () => {

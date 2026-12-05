@@ -1,3 +1,4 @@
+import { err as failed, ok } from "neverthrow";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
 import type { AgentStore } from "../agent/store/index.js";
@@ -65,7 +66,7 @@ function makeDeps(
   agentStore.listAllModelProviders.mockResolvedValue(
     Object.entries(rowsByModel).flatMap(([model, rows]) => rows.map((row) => ({ model, ...row }))),
   );
-  agentStore.addModelProvider.mockResolvedValue({ id: "row-1" });
+  agentStore.addModelProvider.mockResolvedValue(ok({ id: "row-1" }));
   agentStore.setModelProviderExtraBody.mockResolvedValue(true);
   agentStore.getNextModelProviderPosition.mockResolvedValue(0);
   return {
@@ -248,13 +249,32 @@ describe("cogmo model add", () => {
     expect(deps.agentStore.addModelProvider).not.toHaveBeenCalled();
   });
 
-  it("surfaces addModelRouting errors as exit code 1", async () => {
+  it.each([
+    [
+      { kind: "model_already_routed", model: "m", providerId: "p1" } as const,
+      'Failed to add model routing: "m" is already routed to this provider',
+    ],
+    [
+      { kind: "model_position_taken", model: "m", position: 0 } as const,
+      'Failed to add model routing: "m" already has a provider at position 0',
+    ],
+  ])("reports %o as a failed add, exit 1", async (taken, message) => {
     const deps = makeDeps({ providers: [provider("p1", "openrouter")] });
-    deps.agentStore.addModelProvider.mockRejectedValue(new Error("conflicting position"));
-    const { io, err } = captureIo();
+    deps.agentStore.addModelProvider.mockResolvedValue(failed(taken));
+    const { io, out, err } = captureIo();
     const code = await run(["add", "m", "--provider", "openrouter"], deps, io);
     expect(code).toBe(1);
-    expect(err.join("\n")).toMatch(/Failed to add model routing: conflicting position/);
+    expect(err).toEqual([message]);
+    expect(out).toEqual([]);
+  });
+
+  it("lets an unexpected addModelRouting failure propagate", async () => {
+    const deps = makeDeps({ providers: [provider("p1", "openrouter")] });
+    deps.agentStore.addModelProvider.mockRejectedValue(new Error("connection reset"));
+    const { io } = captureIo();
+    await expect(run(["add", "m", "--provider", "openrouter"], deps, io)).rejects.toThrow(
+      "connection reset",
+    );
   });
 });
 

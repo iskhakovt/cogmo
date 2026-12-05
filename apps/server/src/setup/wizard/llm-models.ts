@@ -6,6 +6,7 @@
 import * as p from "@clack/prompts";
 import { addModelRouting } from "../../agent/provider/add-model-routing.js";
 import { type DiscoveredModel, discoverModels } from "../../agent/provider/discover-models.js";
+import { describeLlmCatalogError } from "../../agent/store/errors.js";
 import { cancelGuard, WizardCancelled, type WizardDeps } from "./step.js";
 
 interface ProviderRegistrationContext {
@@ -172,12 +173,13 @@ async function registerModelForProvider(
   // For everything else we leave both columns null so the resolver
   // falls through to LiteLLM → conservative default. Operators who want
   // to pin can do so via `cogmo model add --context N --max-output N`.
-  await addModelRouting(deps, {
+  const added = await addModelRouting(deps, {
     model: picked.id,
     providerId: ctx.providerId,
     userSelectable: true,
     ...(picked.contextWindow != null && { contextWindow: picked.contextWindow }),
     ...(picked.maxOutputTokens != null && { maxOutputTokens: picked.maxOutputTokens }),
   });
-  p.log.success(`Registered "${picked.id}" on "${ctx.providerLabel}".`);
+  if (added.isOk()) p.log.success(`Registered "${picked.id}" on "${ctx.providerLabel}".`);
+  else p.log.error(`Failed to register model: ${describeLlmCatalogError(added.error)}`);
 }

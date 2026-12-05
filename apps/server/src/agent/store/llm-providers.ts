@@ -1,8 +1,15 @@
 import { and, asc, desc, eq, sql } from "drizzle-orm";
+import type { Result } from "neverthrow";
 import { single } from "../../db/helpers.js";
 import type { Transaction } from "../../db/index.js";
 import type { CacheDialect } from "../../llm/cache-dialect.js";
 import { type ExtraBody, ExtraBodySchema } from "../../llm/extra-body.js";
+import {
+  type AddModelProviderError,
+  inSavepoint,
+  type LlmProviderNameTaken,
+  uniqueViolationAs,
+} from "./errors.js";
 import {
   type LlmProviderTypeValue,
   llmProviders,
@@ -26,7 +33,7 @@ export interface LlmProviderStore {
 
   // --- LLM Providers ---
 
-  /** Create an LLM provider configuration. */
+  /** Create an LLM provider configuration. A taken `name` is an `Err`, with `tx` left as it was. */
   createProvider(
     tx: Transaction,
     params: {
@@ -36,7 +43,7 @@ export interface LlmProviderStore {
       secretId: string;
       attrs: ProviderAttrs;
     },
-  ): Promise<{ id: string }>;
+  ): Promise<Result<{ id: string }, LlmProviderNameTaken>>;
 
   /** Get a provider by ID. */
   getProvider(
@@ -93,6 +100,9 @@ export interface LlmProviderStore {
    *
    * `extraBody` is the model's extra request fields on an OpenAI-compatible
    * provider; undefined or null stores none.
+   *
+   * A `(model, providerId)` or `(model, position)` already stored is an `Err`,
+   * with `tx` left as it was.
    */
   addModelProvider(
     tx: Transaction,
@@ -105,7 +115,7 @@ export interface LlmProviderStore {
       maxOutputTokens?: number | null;
       extraBody?: ExtraBody | null;
     },
-  ): Promise<{ id: string }>;
+  ): Promise<Result<{ id: string }, AddModelProviderError>>;
 
   /**
    * Replace the extra request fields of the `(model, providerId)` routing row;
@@ -210,18 +220,25 @@ export class DrizzleLlmProviderStore implements LlmProviderStore {
       secretId: string;
       attrs: ProviderAttrs;
     },
-  ): Promise<{ id: string }> {
-    return single(
-      await tx
-        .insert(llmProviders)
-        .values({
-          name: params.name,
-          type: params.type,
-          baseUrl: params.baseUrl,
-          secretId: params.secretId,
-          attrs: params.attrs,
-        })
-        .returning({ id: llmProviders.id }),
+  ): Promise<Result<{ id: string }, LlmProviderNameTaken>> {
+    return inSavepoint(tx, (sp) =>
+      uniqueViolationAs(
+        "llm_providers_name_unique",
+        { kind: "llm_provider_name_taken", name: params.name } as const,
+        async () =>
+          single(
+            await sp
+              .insert(llmProviders)
+              .values({
+                name: params.name,
+                type: params.type,
+                baseUrl: params.baseUrl,
+                secretId: params.secretId,
+                attrs: params.attrs,
+              })
+              .returning({ id: llmProviders.id }),
+          ),
+      ),
     );
   }
 
@@ -308,21 +325,38 @@ export class DrizzleLlmProviderStore implements LlmProviderStore {
       maxOutputTokens?: number | null;
       extraBody?: ExtraBody | null;
     },
-  ): Promise<{ id: string }> {
+  ): Promise<Result<{ id: string }, AddModelProviderError>> {
     const { contextWindow, maxOutputTokens, extraBody, ...rest } = params;
     // The column reads leniently, so a write is checked against the strict schema here.
     if (extraBody != null) ExtraBodySchema.parse(extraBody);
-    return single(
-      await tx
-        .insert(modelProviders)
-        .values({
-          ...rest,
-          contextWindow: contextWindow ?? null,
-          maxOutputTokens: maxOutputTokens ?? null,
-          extraBody: extraBody ?? null,
-        })
-        .returning({ id: modelProviders.id }),
-    );
+    const alreadyRouted = {
+      kind: "model_already_routed",
+      model: params.model,
+      providerId: params.providerId,
+    } as const;
+    const positionTaken = {
+      kind: "model_position_taken",
+      model: params.model,
+      position: params.position,
+    } as const;
+    return inSavepoint(tx, async (sp) => {
+      const insert = async () =>
+        single(
+          await sp
+            .insert(modelProviders)
+            .values({
+              ...rest,
+              contextWindow: contextWindow ?? null,
+              maxOutputTokens: maxOutputTokens ?? null,
+              extraBody: extraBody ?? null,
+            })
+            .returning({ id: modelProviders.id }),
+        );
+      const result = await uniqueViolationAs("uq_model_position", positionTaken, () =>
+        uniqueViolationAs("uq_model_provider", alreadyRouted, insert),
+      );
+      return result.andThen((inserted) => inserted);
+    });
   }
 
   async setModelProviderExtraBody(
