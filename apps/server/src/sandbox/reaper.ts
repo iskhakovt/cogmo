@@ -4,6 +4,7 @@ import { match } from "ts-pattern";
 import type { Transactor } from "../db/index.js";
 import { logger } from "../logger.js";
 import { defineFunction } from "../temporal/flow/define.js";
+import { heartbeating } from "../temporal/heartbeat.js";
 import type { DockerFacade, ListedNetwork, ListedVolume } from "./docker-facade.js";
 import { LABEL_INSTANCE, MANAGED_FILTER } from "./labels.js";
 import { markContainerExited } from "./mark-container-exited.js";
@@ -505,7 +506,7 @@ export function createSandboxReaperActivities(deps: ReaperDeps | null): SandboxR
   return {
     async reapSandbox() {
       if (deps === null) return { kind: "no_sandbox" };
-      const result = await runReap(deps);
+      const result = await heartbeating(() => runReap(deps));
       const total =
         result.ttlReaped +
         result.orphansReaped +

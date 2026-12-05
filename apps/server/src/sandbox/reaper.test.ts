@@ -12,6 +12,11 @@ import { type ContainerTransition, DrizzleSandboxStore } from "./store/index.js"
 import type { ContainerLabels, ResourceLimits } from "./types.js";
 import { InMemoryVolumeNameLock, type VolumeNameLock } from "./volume-name-lock.js";
 
+vi.mock("../temporal/heartbeat.js", () => ({
+  heartbeating: <T>(work: (signal: AbortSignal) => Promise<T>) =>
+    work(new AbortController().signal),
+}));
+
 const RESOURCE_LIMITS: ResourceLimits = {
   cpus: 0.5,
   memory_bytes: 256 * 1024 * 1024,

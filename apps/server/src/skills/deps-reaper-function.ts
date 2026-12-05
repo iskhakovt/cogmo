@@ -3,6 +3,7 @@ import type { Transactor } from "../db/index.js";
 import { logger } from "../logger.js";
 import type { SandboxClient } from "../sandbox/index.js";
 import { defineFunction } from "../temporal/flow/define.js";
+import { heartbeating } from "../temporal/heartbeat.js";
 import { DEPS_REAP_GRACE_DAYS, type ReapSkillVenvsError, reapSkillVenvs } from "./deps-reaper.js";
 import type { BundledDistribution, BundledPackagesUnreadable } from "./pyodide-compat.js";
 import type { SkillStore } from "./store/index.js";
@@ -88,7 +89,7 @@ export interface SkillDepsReaperActivities {
 export function createSkillDepsReaperActivities(
   deps: SkillDepsReaperDeps,
 ): SkillDepsReaperActivities {
-  return { reapUnreachableSkillDeps: () => reapUnreachableSkillDeps(deps) };
+  return { reapUnreachableSkillDeps: () => heartbeating(() => reapUnreachableSkillDeps(deps)) };
 }
 
 /** One reap of the venv volume and the wasm wheel root, each where it is configured. */

@@ -9,7 +9,7 @@ import { chmod, mkdir, mkdtemp, readdir, rm, utimes } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { err } from "neverthrow";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
 import type { Transactor } from "../db/index.js";
 import type { SandboxCapabilities, SandboxClient } from "../sandbox/index.js";
@@ -20,6 +20,11 @@ import {
 } from "./deps-reaper-function.js";
 import { loadBundledPackages } from "./pyodide-compat.js";
 import type { SkillStore } from "./store/index.js";
+
+vi.mock("../temporal/heartbeat.js", () => ({
+  heartbeating: <T>(work: (signal: AbortSignal) => Promise<T>) =>
+    work(new AbortController().signal),
+}));
 
 function sharedVolumeCapabilities(): SandboxCapabilities {
   return {

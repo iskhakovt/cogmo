@@ -31,6 +31,7 @@ import { logger } from "../../logger.js";
 import { describeResolveIdentityError, resolveGitHubIdentity } from "../../secrets/github.js";
 import type { SecretsStore } from "../../secrets/store/index.js";
 import { defineFunction } from "../../temporal/flow/define.js";
+import { heartbeating } from "../../temporal/heartbeat.js";
 import { runBranchFor } from "./git-as-transport.js";
 import { parseRemoteUrl } from "./open-pr.js";
 import { type CodingStore, isTerminalCodingTaskStatus } from "./store/index.js";
@@ -100,7 +101,9 @@ export function createRunBranchSweepActivities(
         ? []
         : (await deps.runInTx((tx) => deps.store.listRepos(tx))).map((repo) => repo.id),
     planRunBranchSweep: (repoId) =>
-      deps === null ? Promise.resolve({ kind: "repo_gone" }) : planRunBranchSweep(deps, repoId),
+      deps === null
+        ? Promise.resolve({ kind: "repo_gone" })
+        : heartbeating(() => planRunBranchSweep(deps, repoId)),
     deleteRunBranch: async (args) => {
       if (deps === null) throw new Error("run-branch sweep: coding is not configured");
       await deleteRunBranch(deps, args);

@@ -17,6 +17,13 @@ import {
 } from "./mirror-reconcile.js";
 import { DrizzleSkillStore } from "./store/index.js";
 
+/** The cancellation signal the activity context hands the work. */
+const activity = vi.hoisted(() => ({ controller: new AbortController() }));
+
+vi.mock("../temporal/heartbeat.js", () => ({
+  heartbeating: <T>(work: (signal: AbortSignal) => Promise<T>) => work(activity.controller.signal),
+}));
+
 const execFileP = promisify(execFile);
 
 let db: Database;
@@ -334,5 +341,17 @@ describe("skills-mirror-reconcile", () => {
 
     expect(await reconcileSkillsMirror()).toEqual({ kind: "pushed", push: "landed" });
     expect(await git(remote, "rev-parse", "refs/heads/main")).toBe(sha);
+  });
+
+  it("aborts its push once the activity is cancelled", async () => {
+    await commitLocal("a");
+    await ensureSkillsMirror({ runInTx: tx, store }, local);
+    const { reconcileSkillsMirror } = createSkillsMirrorReconcileActivities(reconcileDeps());
+    activity.controller = new AbortController();
+    activity.controller.abort();
+
+    expect(await reconcileSkillsMirror()).toEqual({ kind: "pushed", push: "failed" });
+    await expect(git(remote, "rev-parse", "--verify", "-q", "refs/heads/main")).rejects.toThrow();
+    activity.controller = new AbortController();
   });
 });

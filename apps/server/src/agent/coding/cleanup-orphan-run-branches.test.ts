@@ -19,6 +19,11 @@ import {
 } from "./cleanup-orphan-run-branches.js";
 import { type CodingRepoRow, type CodingTaskRow, DrizzleCodingStore } from "./store/index.js";
 
+vi.mock("../../temporal/heartbeat.js", () => ({
+  heartbeating: <T>(work: (signal: AbortSignal) => Promise<T>) =>
+    work(new AbortController().signal),
+}));
+
 let db: Database;
 let tx: Transactor;
 let close: () => Promise<void>;

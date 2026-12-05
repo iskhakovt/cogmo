@@ -7,6 +7,8 @@ import type { SkillDepsReaperActivities, SkillDepsReapSummary } from "./deps-rea
 const { reapUnreachableSkillDeps } = proxyActivities<SkillDepsReaperActivities>({
   // A reaper container's exec gives up after a minute; its create and teardown are the rest.
   startToCloseTimeout: "10m",
+  // A tick heartbeats every 10 s (`heartbeating`), so a dead worker shows within a minute.
+  heartbeatTimeout: "1m",
   // Another tick fires tomorrow regardless; a transient sandbox failure today isn't retried for hours.
   retry: { maximumAttempts: 1 },
 });

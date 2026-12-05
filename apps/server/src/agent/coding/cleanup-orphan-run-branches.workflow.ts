@@ -21,7 +21,14 @@ const { listRunBranchSweepRepos } = proxyActivities<RunBranchSweepActivities>({
 });
 
 // A transient 5xx or secondary rate limit is retried with backoff before the sweep gives up on it.
-const { planRunBranchSweep, deleteRunBranch } = proxyActivities<RunBranchSweepActivities>({
+const { planRunBranchSweep } = proxyActivities<RunBranchSweepActivities>({
+  startToCloseTimeout: "5m",
+  // A plan heartbeats every 10 s (`heartbeating`), so a dead worker shows within a minute.
+  heartbeatTimeout: "1m",
+  retry: { maximumAttempts: 5 },
+});
+
+const { deleteRunBranch } = proxyActivities<RunBranchSweepActivities>({
   startToCloseTimeout: "5m",
   retry: { maximumAttempts: 5 },
 });
