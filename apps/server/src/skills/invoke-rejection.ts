@@ -4,7 +4,7 @@ import { describeWasmPackagesError, type WasmPackagesError } from "./worker-wasm
 /**
  * Why `invoke` declined to run a skill. Nothing executed. Only `inflight`
  * names a run row: the one a prior attempt under the same idempotency key
- * left at `recovery_point='started'`. The runner can't tell a crashed
+ * left at `recovery_point` `started` or `dispatched`. The runner can't tell a crashed
  * attempt from one still executing, and re-executing either risks firing
  * the skill's side effects twice, so it declines and names the row for an
  * operator to inspect (design/skills.md → At-most-once invocation).
