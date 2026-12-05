@@ -25,7 +25,7 @@
         },
         "workflowTaskTimeout": "10s",
         "originalExecutionRunId": "01a24436-a1c2-77fe-abe0-4d0c7f4f6e3d",
-        "identity": "2310618@diamond",
+        "identity": "recorder",
         "firstExecutionRunId": "01a24436-a1c2-77fe-abe0-4d0c7f4f6e3d",
         "attempt": 1,
         "firstWorkflowTaskBackoff": "0s",
@@ -54,7 +54,7 @@
       "taskId": "1048631",
       "workflowTaskStartedEventAttributes": {
         "scheduledEventId": "2",
-        "identity": "2310618@diamond",
+        "identity": "recorder",
         "requestId": "b0a3ef83-e96b-41fd-8b91-50e3c830c99b",
         "historySizeBytes": "765",
         "workerVersion": {
@@ -70,7 +70,7 @@
       "workflowTaskCompletedEventAttributes": {
         "scheduledEventId": "2",
         "startedEventId": "3",
-        "identity": "2310618@diamond",
+        "identity": "recorder",
         "workerVersion": {
           "buildId": "@temporalio/worker@1.27.0+5b8f60c36b5d76e437b9f72f0e234d9bc31c98f53f3e8d977aa8d35f31d30235"
         },
@@ -133,7 +133,7 @@
       "taskId": "1048643",
       "activityTaskStartedEventAttributes": {
         "scheduledEventId": "5",
-        "identity": "2310618@diamond",
+        "identity": "recorder",
         "requestId": "df3a342c-0751-4b25-84e0-49c93eaee1a7",
         "attempt": 1,
         "workerVersion": {
@@ -159,7 +159,7 @@
         },
         "scheduledEventId": "5",
         "startedEventId": "6",
-        "identity": "2310618@diamond"
+        "identity": "recorder"
       }
     },
     {
@@ -169,7 +169,7 @@
       "taskId": "1048645",
       "workflowTaskScheduledEventAttributes": {
         "taskQueue": {
-          "name": "2310618@diamond-a3933a0d853d48988f96928e47e07366",
+          "name": "recorder-a3933a0d853d48988f96928e47e07366",
           "kind": "TASK_QUEUE_KIND_STICKY",
           "normalName": "cogmo-test-9a9e95e0-8697-4b57-a014-94700eb04244"
         },
@@ -184,7 +184,7 @@
       "taskId": "1048649",
       "workflowTaskStartedEventAttributes": {
         "scheduledEventId": "8",
-        "identity": "2310618@diamond",
+        "identity": "recorder",
         "requestId": "bbb069ab-6421-42a6-8581-7c624f00ae76",
         "historySizeBytes": "1956",
         "workerVersion": {
@@ -200,7 +200,7 @@
       "workflowTaskCompletedEventAttributes": {
         "scheduledEventId": "8",
         "startedEventId": "9",
-        "identity": "2310618@diamond",
+        "identity": "recorder",
         "workerVersion": {
           "buildId": "@temporalio/worker@1.27.0+5b8f60c36b5d76e437b9f72f0e234d9bc31c98f53f3e8d977aa8d35f31d30235"
         },

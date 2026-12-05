@@ -25,7 +25,7 @@
         },
         "workflowTaskTimeout": "10s",
         "originalExecutionRunId": "01a24436-a7eb-7d84-970e-7691fb77e867",
-        "identity": "2310618@diamond",
+        "identity": "recorder",
         "firstExecutionRunId": "01a24436-a7eb-7d84-970e-7691fb77e867",
         "attempt": 1,
         "firstWorkflowTaskBackoff": "0s",
@@ -54,7 +54,7 @@
       "taskId": "1048726",
       "workflowTaskStartedEventAttributes": {
         "scheduledEventId": "2",
-        "identity": "2310618@diamond",
+        "identity": "recorder",
         "requestId": "089ff89b-bc42-4974-8ab0-dd917ae5e17e",
         "historySizeBytes": "610",
         "workerVersion": {
@@ -70,7 +70,7 @@
       "workflowTaskCompletedEventAttributes": {
         "scheduledEventId": "2",
         "startedEventId": "3",
-        "identity": "2310618@diamond",
+        "identity": "recorder",
         "workerVersion": {
           "buildId": "@temporalio/worker@1.27.0+5b8f60c36b5d76e437b9f72f0e234d9bc31c98f53f3e8d977aa8d35f31d30235"
         },
@@ -104,7 +104,7 @@
       "eventType": "EVENT_TYPE_WORKFLOW_EXECUTION_CANCEL_REQUESTED",
       "taskId": "1048743",
       "workflowExecutionCancelRequestedEventAttributes": {
-        "identity": "2310618@diamond"
+        "identity": "recorder"
       }
     },
     {
@@ -114,7 +114,7 @@
       "taskId": "1048744",
       "workflowTaskScheduledEventAttributes": {
         "taskQueue": {
-          "name": "2310618@diamond-a3933a0d853d48988f96928e47e07366",
+          "name": "recorder-a3933a0d853d48988f96928e47e07366",
           "kind": "TASK_QUEUE_KIND_STICKY",
           "normalName": "cogmo-test-9a9e95e0-8697-4b57-a014-94700eb04244"
         },
@@ -129,7 +129,7 @@
       "taskId": "1048745",
       "workflowTaskStartedEventAttributes": {
         "scheduledEventId": "7",
-        "identity": "2310618@diamond",
+        "identity": "recorder",
         "requestId": "request-from-RespondWorkflowTaskCompleted",
         "historySizeBytes": "792",
         "workerVersion": {
@@ -145,7 +145,7 @@
       "workflowTaskCompletedEventAttributes": {
         "scheduledEventId": "7",
         "startedEventId": "8",
-        "identity": "2310618@diamond",
+        "identity": "recorder",
         "workerVersion": {
           "buildId": "@temporalio/worker@1.27.0+5b8f60c36b5d76e437b9f72f0e234d9bc31c98f53f3e8d977aa8d35f31d30235"
         },
@@ -162,7 +162,7 @@
         "timerId": "1",
         "startedEventId": "5",
         "workflowTaskCompletedEventId": "9",
-        "identity": "2310618@diamond"
+        "identity": "recorder"
       }
     },
     {
