@@ -71,6 +71,40 @@ describe("SkillIoSchema", () => {
   });
 });
 
+/** Pins the manifest grammar accepts. */
+const VALID_PINS = [
+  "httpx==0.27.0",
+  "google-api-python-client==2.108.0",
+  "Python_Telegram-Bot==21.0.0",
+  "My.Pkg_Name==1.0",
+  "pywin32==306",
+  "z==0",
+  "regex==2026.3.32",
+  "reset-scheme==1!2.0.0",
+  "alpha==1.0.0rc1",
+  "pkg==1.0a1",
+  "pkg==1.0b2",
+  "beta==2.0.0.post1",
+  "python-dateutil==2.9.0.post0",
+  "typing-extensions==4.14.1.dev3",
+  "gamma==3.0+local",
+  "torch==2.4.1+cpu",
+  "pkg==1!1.0rc1.post2.dev3+ubuntu.1",
+  "pkg==v1.0",
+  "pkg==1.0-1",
+  "pkg==1.0-rc.1",
+  "pkg==1.0_alpha1",
+  "pkg==1.0.preview",
+  "pkg==1.0rev2",
+  "pkg==1.0dev",
+  "pkg==1.0+Local-7_x",
+  "pkg==1.0RC1",
+  "pkg==V1.0",
+  "pkg==1.0.POST1",
+  "pkg==1.0.Dev1",
+  "pkg==1.0Alpha2.Rev3",
+];
+
 describe("ClassifierLogSchema", () => {
   const STUB = {
     classifier_version: "stub-0",
@@ -89,6 +123,11 @@ describe("ClassifierLogSchema", () => {
 
   it("round-trips a stub log", () => {
     expect(ClassifierLogSchema.parse(STUB)).toEqual(STUB);
+  });
+
+  it.each(VALID_PINS)("round-trips the manifest pin %s", (pin) => {
+    const log = { ...STUB, declared_dependencies: [pin] };
+    expect(ClassifierLogSchema.parse(log)).toEqual(log);
   });
 
   it("reads a stored pin the manifest grammar refuses", () => {
@@ -320,38 +359,6 @@ describe("SkillManifestSchema name regex", () => {
 });
 
 describe("SkillDependencySchema", () => {
-  const ACCEPTED = [
-    "httpx==0.27.0",
-    "google-api-python-client==2.108.0",
-    "Python_Telegram-Bot==21.0.0",
-    "My.Pkg_Name==1.0",
-    "pywin32==306",
-    "z==0",
-    "regex==2026.3.32",
-    "reset-scheme==1!2.0.0",
-    "alpha==1.0.0rc1",
-    "pkg==1.0a1",
-    "pkg==1.0b2",
-    "beta==2.0.0.post1",
-    "python-dateutil==2.9.0.post0",
-    "typing-extensions==4.14.1.dev3",
-    "gamma==3.0+local",
-    "torch==2.4.1+cpu",
-    "pkg==1!1.0rc1.post2.dev3+ubuntu.1",
-    "pkg==v1.0",
-    "pkg==1.0-1",
-    "pkg==1.0-rc.1",
-    "pkg==1.0_alpha1",
-    "pkg==1.0.preview",
-    "pkg==1.0rev2",
-    "pkg==1.0dev",
-    "pkg==1.0+Local-7_x",
-    "pkg==1.0RC1",
-    "pkg==V1.0",
-    "pkg==1.0.POST1",
-    "pkg==1.0.Dev1",
-    "pkg==1.0Alpha2.Rev3",
-  ];
   const REJECTED = [
     "pkg==-",
     "pkg==..",
@@ -378,7 +385,7 @@ describe("SkillDependencySchema", () => {
   ];
   const jsonPattern = z.toJSONSchema(SkillDependencySchema).pattern;
 
-  it.each(ACCEPTED)("accepts %s", (dep) => {
+  it.each(VALID_PINS)("accepts %s", (dep) => {
     expect(SkillDependencySchema.safeParse(dep).success).toBe(true);
   });
 
@@ -387,7 +394,7 @@ describe("SkillDependencySchema", () => {
   });
 
   it.each([
-    ...ACCEPTED.map((d) => [d, true] as const),
+    ...VALID_PINS.map((d) => [d, true] as const),
     ...REJECTED.map((d) => [d, false] as const),
   ])("the JSON Schema pattern agrees on %s", (dep, accepted) => {
     expect(new RegExp(expectDefined(jsonPattern, "pattern")).test(dep)).toBe(accepted);

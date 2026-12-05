@@ -198,13 +198,15 @@ export const SkillDependencySchema = z
   );
 
 /**
- * A pin as a stored deploy record holds it. Looser than
- * `SkillDependencySchema`: a record keeps the pins its manifest declared, and
- * records written under a looser manifest grammar must still read.
+ * A pin as a stored deploy record holds it: one the manifest grammar accepts,
+ * or one the looser grammar earlier records were written under.
  */
-const RecordedDependencySchema = z
-  .string()
-  .regex(/^[a-z0-9]([a-z0-9._-]*[a-z0-9])?==[a-zA-Z0-9.+!-]+$/i, "must be 'name==version'");
+const RecordedDependencySchema = z.union([
+  SkillDependencySchema,
+  z
+    .string()
+    .regex(/^[a-z0-9]([a-z0-9._-]*[a-z0-9])?==[a-zA-Z0-9.+!-]+$/i, "must be 'name==version'"),
+]);
 
 /**
  * Canonical manifest schema for `SKILL.md` frontmatter. Source of truth for
