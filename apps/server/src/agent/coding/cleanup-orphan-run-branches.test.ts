@@ -503,15 +503,18 @@ describe("sweepRepo", () => {
     // Earlier builds returned the whole repo row from `load-repo`, the task
     // rows from `load-tasks`, and their retention inputs from
     // `load-task-retention`; a run in flight replays them, `Date`s already
-    // turned to ISO strings by the round-trip.
+    // turned to ISO strings by the round-trip, along with the deletes it made.
     const repo = await seedRepo();
     const oldTask = await insertTaskWithStatus(repo.id, "pr_open");
     const recentTask = await insertTaskWithStatus(repo.id, "failed");
+    const deletedTask = await insertTaskWithStatus(repo.id, "pr_open");
     const eightDaysAgo = new Date(Date.now() - 8 * 24 * 3600 * 1000);
     await db.execute(
-      sql`UPDATE coding_tasks SET created_at = ${eightDaysAgo}, plan_approved_at = ${eightDaysAgo} WHERE id = ${oldTask.id}`,
+      sql`UPDATE coding_tasks SET created_at = ${eightDaysAgo}, plan_approved_at = ${eightDaysAgo} WHERE id IN (${oldTask.id}, ${deletedTask.id})`,
     );
-    const tasks = await tx((trx) => store.getTasksByIds(trx, [oldTask.id, recentTask.id]));
+    const tasks = await tx((trx) =>
+      store.getTasksByIds(trx, [oldTask.id, recentTask.id, deletedTask.id]),
+    );
     // Verdicts inverted from the committed rows: a body that read this memo
     // would skip the old task and delete the recent one.
     const thirtyDaysAgo = new Date(Date.now() - 30 * 24 * 3600 * 1000);
@@ -532,12 +535,15 @@ describe("sweepRepo", () => {
         status: t.status,
         retainedSince: (t.planApprovedAt ?? t.createdAt).toISOString(),
       })),
+      // The delete step's body returns nothing, which the state store keeps as null.
+      [`delete-${deletedTask.id}`]: null,
     };
 
     const step = fakeDurable({ memo });
     const oct = fakeOctokit([
       `refs/heads/cogmo/run/${oldTask.id}`,
       `refs/heads/cogmo/run/${recentTask.id}`,
+      `refs/heads/cogmo/run/${deletedTask.id}`,
     ]);
     const result = await sweepRepo(
       {
@@ -555,8 +561,9 @@ describe("sweepRepo", () => {
       "list-run-refs",
       "select-stale-run-refs",
       `delete-${oldTask.id}`,
+      `delete-${deletedTask.id}`,
     ]);
-    expect(result).toEqual({ repoId: repo.id, deleted: 1, skipped: 1, errors: 0 });
+    expect(result).toEqual({ repoId: repo.id, deleted: 2, skipped: 1, errors: 0 });
     expect(oct.calls.deleteRef).toHaveBeenCalledExactlyOnceWith({
       owner: "memo-owner",
       repo: "example",
