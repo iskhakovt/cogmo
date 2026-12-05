@@ -171,6 +171,7 @@ describe.concurrent("cogmo entrypoint", { timeout: 60_000 }, () => {
 
     expect(code).toBe(1);
     expect(stdout).toBe("x".repeat(PIPED_BYTES));
+    expect(stderr.slice(0, PIPED_BYTES)).toBe("x".repeat(PIPED_BYTES));
     expect(stderr).toContain("Error: Invalid environment variables");
     expect(stderr).toMatch(/\n\s+at .*env\.ts:\d+/);
     expect(stderr).toContain(`Node.js ${process.version}`);
