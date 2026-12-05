@@ -29,19 +29,32 @@ export async function stepAddModelsForProvider(
   ctx: ProviderRegistrationContext,
 ): Promise<void> {
   const discovered = await retryDiscovery(ctx);
-  for (let i = 0; ; i++) {
+  let registered = 0;
+  for (;;) {
     const picked = await pickModelInteractive(discovered);
     if (picked === null) break; // user opted out of adding a model
 
-    await registerModelForProvider(deps, ctx, picked);
+    if (await registerModelForProvider(deps, ctx, picked)) registered++;
 
-    // First model is required for the wizard to be useful. Default-no
-    // beyond that — bulk additions are still possible via the CLI.
-    const another = await p.confirm({
-      message: i === 0 ? `Add another model for "${ctx.providerLabel}"?` : "Add another?",
-      initialValue: false,
-    });
+    // First model is required for the wizard to be useful, so a failed first
+    // add defaults to trying again. Default-no beyond that — bulk additions
+    // are still possible via the CLI.
+    const another = await p.confirm(
+      registered === 0
+        ? {
+            message: `No model registered for "${ctx.providerLabel}". Try another?`,
+            initialValue: true,
+          }
+        : {
+            message:
+              registered === 1 ? `Add another model for "${ctx.providerLabel}"?` : "Add another?",
+            initialValue: false,
+          },
+    );
     if (!cancelGuard(another)) break;
+  }
+  if (registered === 0) {
+    p.log.warn(`No model is routed to "${ctx.providerLabel}"; add one with \`cogmo model add\`.`);
   }
 }
 
@@ -163,12 +176,15 @@ async function pickModelInteractive(
   return match ?? null;
 }
 
-/** Insert the routing row for a picked model, with whatever limits discovery reported. */
+/**
+ * Insert the routing row for a picked model, with whatever limits discovery
+ * reported. False when the row was refused.
+ */
 async function registerModelForProvider(
   deps: WizardDeps,
   ctx: ProviderRegistrationContext,
   picked: DiscoveredModel,
-): Promise<void> {
+): Promise<boolean> {
   // Inline OpenRouter-style limits go straight into the row override.
   // For everything else we leave both columns null so the resolver
   // falls through to LiteLLM → conservative default. Operators who want
@@ -180,6 +196,10 @@ async function registerModelForProvider(
     ...(picked.contextWindow != null && { contextWindow: picked.contextWindow }),
     ...(picked.maxOutputTokens != null && { maxOutputTokens: picked.maxOutputTokens }),
   });
-  if (added.isOk()) p.log.success(`Registered "${picked.id}" on "${ctx.providerLabel}".`);
-  else p.log.error(`Failed to register model: ${describeLlmCatalogError(added.error)}`);
+  if (added.isErr()) {
+    p.log.error(`Failed to register model: ${describeLlmCatalogError(added.error)}`);
+    return false;
+  }
+  p.log.success(`Registered "${picked.id}" on "${ctx.providerLabel}".`);
+  return true;
 }

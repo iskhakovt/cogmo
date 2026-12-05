@@ -126,6 +126,19 @@ export interface ModelPositionTaken {
   position: number;
 }
 
+/** The provider was deleted before its routing row was written. */
+export interface LlmProviderNotFound {
+  kind: "llm_provider_not_found";
+  providerId: string;
+}
+
+/** The model's next free position is past Postgres's `integer` range. */
+export interface ModelPositionOutOfRange {
+  kind: "model_position_out_of_range";
+  model: string;
+  position: number;
+}
+
 export interface SubAgentNameTaken {
   kind: "sub_agent_name_taken";
   name: string;
@@ -148,10 +161,11 @@ export type CreateCustomCompartmentError =
   | CompartmentNameTaken;
 export type CreateImageProviderError = InvalidProviderConfig | ImageProviderNameTaken;
 export type CreateImageModelError = ImageModelNameTaken | ImageModelSlugCollision;
-export type AddModelProviderError = ModelAlreadyRouted | ModelPositionTaken;
+export type AddModelProviderError = ModelAlreadyRouted | ModelPositionTaken | LlmProviderNotFound;
+export type AddModelRoutingError = AddModelProviderError | ModelPositionOutOfRange;
 
 /** One line an operator can act on, for the CLI and setup surfaces. */
-export function describeLlmCatalogError(e: LlmProviderNameTaken | AddModelProviderError): string {
+export function describeLlmCatalogError(e: LlmProviderNameTaken | AddModelRoutingError): string {
   return match(e)
     .with({ kind: "llm_provider_name_taken" }, (x) => `a provider named "${x.name}" already exists`)
     .with(
@@ -161,6 +175,11 @@ export function describeLlmCatalogError(e: LlmProviderNameTaken | AddModelProvid
     .with(
       { kind: "model_position_taken" },
       (x) => `"${x.model}" already has a provider at position ${x.position}`,
+    )
+    .with({ kind: "llm_provider_not_found" }, () => "the provider was removed")
+    .with(
+      { kind: "model_position_out_of_range" },
+      (x) => `"${x.model}" has no free position after ${x.position - 1}; pass --position`,
     )
     .exhaustive();
 }

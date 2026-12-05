@@ -258,6 +258,10 @@ describe("cogmo model add", () => {
       { kind: "model_position_taken", model: "m", position: 0 } as const,
       'Failed to add model routing: "m" already has a provider at position 0',
     ],
+    [
+      { kind: "llm_provider_not_found", providerId: "p1" } as const,
+      "Failed to add model routing: the provider was removed",
+    ],
   ])("reports %o as a failed add, exit 1", async (taken, message) => {
     const deps = makeDeps({ providers: [provider("p1", "openrouter")] });
     deps.agentStore.addModelProvider.mockResolvedValue(failed(taken));
@@ -266,6 +270,19 @@ describe("cogmo model add", () => {
     expect(code).toBe(1);
     expect(err).toEqual([message]);
     expect(out).toEqual([]);
+  });
+
+  it("reports a next position past the integer range as a failed add, exit 1", async () => {
+    const deps = makeDeps({ providers: [provider("p1", "openrouter")] });
+    deps.agentStore.getNextModelProviderPosition.mockResolvedValue(2_147_483_648);
+    const { io, out, err } = captureIo();
+    const code = await run(["add", "m", "--provider", "openrouter"], deps, io);
+    expect(code).toBe(1);
+    expect(err).toEqual([
+      'Failed to add model routing: "m" has no free position after 2147483647; pass --position',
+    ]);
+    expect(out).toEqual([]);
+    expect(deps.agentStore.addModelProvider).not.toHaveBeenCalled();
   });
 
   it("lets an unexpected addModelRouting failure propagate", async () => {

@@ -6,13 +6,14 @@
  * provider, optionally with explicit context-window / max-output overrides
  * that the resolver will treat as authoritative. Picks the next free
  * `position` for the model when one isn't supplied. A model already routed
- * to the provider, or a position already taken, is an `Err`.
+ * to the provider, a position taken or past the column's range, or a
+ * provider deleted meanwhile, is an `Err`.
  */
-import type { Result } from "neverthrow";
+import { err, type Result } from "neverthrow";
 import type { Transactor } from "../../db/index.js";
 import { commitIfOk } from "../../db/transactor.js";
 import type { ExtraBody } from "../../llm/extra-body.js";
-import type { AddModelProviderError } from "../store/errors.js";
+import type { AddModelRoutingError } from "../store/errors.js";
 import type { LlmProviderStore } from "../store/index.js";
 
 export interface AddModelRoutingArgs {
@@ -43,6 +44,9 @@ export interface AddModelRoutingArgs {
   extraBody?: ExtraBody | null;
 }
 
+/** `model_providers.position` is a Postgres `integer`. */
+const MAX_POSITION = 2_147_483_647;
+
 export interface AddModelRoutingDeps {
   runInTx: Transactor;
   agentStore: LlmProviderStore;
@@ -59,15 +63,20 @@ function assertPositiveLimit(label: string, value: number | null | undefined): v
   }
 }
 
+type RoutingResult = Result<{ id: string; position: number }, AddModelRoutingError>;
+
 export async function addModelRouting(
   deps: AddModelRoutingDeps,
   args: AddModelRoutingArgs,
-): Promise<Result<{ id: string; position: number }, AddModelProviderError>> {
+): Promise<RoutingResult> {
   assertPositiveLimit("contextWindow", args.contextWindow);
   assertPositiveLimit("maxOutputTokens", args.maxOutputTokens);
-  return commitIfOk(deps.runInTx, async (tx) => {
+  return commitIfOk(deps.runInTx, async (tx): Promise<RoutingResult> => {
     const position =
       args.position ?? (await deps.agentStore.getNextModelProviderPosition(tx, args.model));
+    if (position > MAX_POSITION) {
+      return err({ kind: "model_position_out_of_range", model: args.model, position });
+    }
     const added = await deps.agentStore.addModelProvider(tx, {
       model: args.model,
       providerId: args.providerId,

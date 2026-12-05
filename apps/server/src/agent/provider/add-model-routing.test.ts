@@ -114,6 +114,20 @@ describe("addModelRouting", () => {
     expect(result._unsafeUnwrapErr()).toEqual(taken);
   });
 
+  it("returns an Err and writes nothing when the next position leaves the integer range", async () => {
+    const store = makeStore({ nextPosition: 2_147_483_648 });
+
+    const result = await addModelRouting(
+      { runInTx: (cb) => cb(FAKE_TX), agentStore: store },
+      { model: "m", providerId: "p" },
+    );
+
+    expect(result).toMatchObject({
+      error: { kind: "model_position_out_of_range", model: "m", position: 2_147_483_648 },
+    });
+    expect(store.addModelProvider).not.toHaveBeenCalled();
+  });
+
   it("defaults userSelectable to true when omitted", async () => {
     const store = makeStore();
     await addModelRouting(

@@ -8,6 +8,7 @@ import {
   type AddModelProviderError,
   inSavepoint,
   type LlmProviderNameTaken,
+  referentialViolationAs,
   uniqueViolationAs,
 } from "./errors.js";
 import {
@@ -101,8 +102,8 @@ export interface LlmProviderStore {
    * `extraBody` is the model's extra request fields on an OpenAI-compatible
    * provider; undefined or null stores none.
    *
-   * A `(model, providerId)` or `(model, position)` already stored is an `Err`,
-   * with `tx` left as it was.
+   * A `(model, providerId)` or `(model, position)` already stored, or a
+   * provider that no longer exists, is an `Err`, with `tx` left as it was.
    */
   addModelProvider(
     tx: Transaction,
@@ -339,6 +340,7 @@ export class DrizzleLlmProviderStore implements LlmProviderStore {
       model: params.model,
       position: params.position,
     } as const;
+    const providerGone = { kind: "llm_provider_not_found", providerId: params.providerId } as const;
     return inSavepoint(tx, async (sp) => {
       const insert = async () =>
         single(
@@ -352,10 +354,15 @@ export class DrizzleLlmProviderStore implements LlmProviderStore {
             })
             .returning({ id: modelProviders.id }),
         );
-      const result = await uniqueViolationAs("uq_model_position", positionTaken, () =>
-        uniqueViolationAs("uq_model_provider", alreadyRouted, insert),
+      const result = await referentialViolationAs(
+        "model_providers_provider_id_llm_providers_id_fk",
+        providerGone,
+        () =>
+          uniqueViolationAs("uq_model_position", positionTaken, () =>
+            uniqueViolationAs("uq_model_provider", alreadyRouted, insert),
+          ),
       );
-      return result.andThen((inserted) => inserted);
+      return result.andThen((unique) => unique).andThen((inserted) => inserted);
     });
   }
 
