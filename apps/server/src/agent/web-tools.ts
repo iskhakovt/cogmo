@@ -9,10 +9,18 @@ import { logger } from "../logger.js";
 import { abortable } from "../util/abortable.js";
 import { isBlockedAddress, type ResolveHost } from "../util/blocked-address.js";
 import { describeError } from "../util/describe-error.js";
+import { readCapped } from "../util/read-capped.js";
 import { AbortError, withRetry } from "../util/with-retry.js";
 import { defineTool, reject, type ToolRejection, type ToolSpec } from "./tools.js";
 
 const MAX_CONTENT_LENGTH = 50_000;
+
+/**
+ * The most of a body read before extraction. A page's HTML runs to several
+ * times its text, so this sits well above `MAX_CONTENT_LENGTH`; past it the
+ * read stops and the head is used.
+ */
+const MAX_BODY_BYTES = 5 * 1024 * 1024;
 
 const MAX_REDIRECTS = 10;
 
@@ -388,15 +396,21 @@ async function directFetch(
   if (reached.isErr()) return err(reached.error);
 
   const { response, finalUrl } = reached.value;
-  const body = await response.text().then(
-    (text) => ok(text),
+  const body = await readCapped(response, MAX_BODY_BYTES).then(
+    (capped) => ok(capped),
     (e: unknown) => err(transientFailure(e)),
   );
   if (body.isErr()) return err(body.error);
   const contentType = response.headers.get("content-type") ?? "";
-  return contentType.includes("text/html")
-    ? Result.fromThrowable(extractArticle, transientFailure)(body.value, finalUrl.href)
-    : ok(body.value);
+  const content = contentType.includes("text/html")
+    ? Result.fromThrowable(extractArticle, transientFailure)(body.value.text, finalUrl.href)
+    : ok(body.value.text);
+  return match(body.value)
+    .with({ kind: "whole" }, () => content)
+    .with({ kind: "truncated" }, () =>
+      content.map((c) => `${c}\n\n[Content truncated: the body ran past ${MAX_BODY_BYTES} bytes]`),
+    )
+    .exhaustive();
 }
 
 function retriesExhausted(failure: RetryableFailure): DirectFetchFailure {

@@ -105,13 +105,12 @@ function fetchUrlTool(tavilyKey: string | undefined, resolveHost: ResolveHost): 
   );
 }
 
-function textResponse(body: string): unknown {
-  return {
-    ok: true,
-    status: 200,
-    headers: new Map([["content-type", "text/plain"]]),
-    text: async () => body,
-  };
+function bodyResponse(body: BodyInit, contentType: string): Response {
+  return new Response(body, { status: 200, headers: { "content-type": contentType } });
+}
+
+function textResponse(body: string): Response {
+  return bodyResponse(body, "text/plain");
 }
 
 function redirectTo(location: string): unknown {
@@ -324,11 +323,7 @@ describe("fetch_url", () => {
       </body></html>
     `;
 
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      headers: new Map([["content-type", "text/html"]]),
-      text: async () => html,
-    });
+    mockFetch.mockResolvedValueOnce(bodyResponse(html, "text/html"));
 
     const result = (
       await fetchUrl.handler({ url: "https://example.com/article" }, stubService())
@@ -339,11 +334,7 @@ describe("fetch_url", () => {
   it("returns raw text for non-HTML", async () => {
     const fetchUrl = fetchUrlTool(undefined, publicHost);
 
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      headers: new Map([["content-type", "text/plain"]]),
-      text: async () => "Plain text content",
-    });
+    mockFetch.mockResolvedValueOnce(textResponse("Plain text content"));
 
     const result = (
       await fetchUrl.handler({ url: "https://example.com/file.txt" }, stubService())
@@ -632,12 +623,7 @@ describe("fetch_url", () => {
       mockFetch.mockImplementation(async (url: string) =>
         url === TAVILY_EXTRACT
           ? tavilyExtracts("via Tavily")
-          : {
-              ok: true,
-              status: 200,
-              headers: new Map([["content-type", "text/html"]]),
-              text: async () => "<html><body><p>page</p></body></html>",
-            },
+          : bodyResponse("<html><body><p>page</p></body></html>", "text/html"),
       );
       const fetchUrl = fetchUrlTool("tavily-key", publicHost);
 
@@ -655,14 +641,14 @@ describe("fetch_url", () => {
     mockFetch.mockImplementation(async (url: string) =>
       url === TAVILY_EXTRACT
         ? tavilyExtracts("via Tavily")
-        : {
-            ok: true,
-            status: 200,
-            headers: new Map([["content-type", "text/plain"]]),
-            text: async () => {
-              throw new TypeError("terminated");
-            },
-          },
+        : bodyResponse(
+            new ReadableStream({
+              pull(controller) {
+                controller.error(new TypeError("terminated"));
+              },
+            }),
+            "text/plain",
+          ),
     );
     const fetchUrl = fetchUrlTool("tavily-key", publicHost);
 
@@ -685,17 +671,55 @@ describe("fetch_url", () => {
     const fetchUrl = fetchUrlTool(undefined, publicHost);
 
     const largeContent = "x".repeat(60_000);
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      headers: new Map([["content-type", "text/plain"]]),
-      text: async () => largeContent,
-    });
+    mockFetch.mockResolvedValueOnce(textResponse(largeContent));
 
     const result = (
       await fetchUrl.handler({ url: "https://example.com/big" }, stubService())
     )._unsafeUnwrap();
     expect(result).toContain("[Content truncated");
     expect(result.length).toBeLessThan(60_000);
+  });
+
+  it("stops reading a body past the byte cap and returns its head", async () => {
+    const fetchUrl = fetchUrlTool(undefined, publicHost);
+    const chunk = new TextEncoder().encode("x".repeat(1024 * 1024));
+    let pulled = 0;
+    let cancelled = false;
+    const endless = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        pulled += 1;
+        controller.enqueue(chunk);
+        if (pulled === 64) controller.close();
+      },
+      cancel() {
+        cancelled = true;
+      },
+    });
+    mockFetch.mockResolvedValueOnce(bodyResponse(endless, "text/plain"));
+
+    const result = (
+      await fetchUrl.handler({ url: "https://example.com/huge" }, stubService())
+    )._unsafeUnwrap();
+
+    expect(cancelled).toBe(true);
+    expect(pulled).toBeLessThan(16);
+    expect(result.startsWith("x".repeat(1000))).toBe(true);
+    expect(result).toContain("[Content truncated");
+  });
+
+  it("extracts a page from the head of an HTML body past the byte cap, and says it was cut", async () => {
+    const fetchUrl = fetchUrlTool(undefined, publicHost);
+    const paragraph =
+      "This is the main content of the article, long enough for the readability parser to keep it as the page's text.";
+    const html = `<html><body><article><h1>Big</h1><p>${paragraph}</p><p>${paragraph}</p></article><!--${"x".repeat(6 * 1024 * 1024)}-->`;
+    mockFetch.mockResolvedValueOnce(bodyResponse(html, "text/html"));
+
+    const result = (
+      await fetchUrl.handler({ url: "https://example.com/huge" }, stubService())
+    )._unsafeUnwrap();
+
+    expect(result).toContain("main content of the article");
+    expect(result).toContain("[Content truncated: the body ran past 5242880 bytes]");
   });
 
   it("rejects on HTTP errors", async () => {
@@ -728,11 +752,7 @@ describe("fetch_url", () => {
   it("sends Chrome-like browser headers on the first attempt", async () => {
     const fetchUrl = fetchUrlTool(undefined, publicHost);
 
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      headers: new Map([["content-type", "text/plain"]]),
-      text: async () => "ok",
-    });
+    mockFetch.mockResolvedValueOnce(textResponse("ok"));
 
     await fetchUrl.handler({ url: "https://example.com/page" }, stubService());
 
@@ -756,11 +776,7 @@ describe("fetch_url", () => {
 
     mockFetch
       .mockResolvedValueOnce({ ok: false, status: 403, statusText: "Forbidden" })
-      .mockResolvedValueOnce({
-        ok: true,
-        headers: new Map([["content-type", "text/plain"]]),
-        text: async () => "got through",
-      });
+      .mockResolvedValueOnce(textResponse("got through"));
 
     const result = (
       await fetchUrl.handler({ url: "https://example.com/article" }, stubService())
@@ -785,11 +801,7 @@ describe("fetch_url", () => {
 
     mockFetch
       .mockResolvedValueOnce({ ok: false, status: 429, statusText: "Too Many Requests" })
-      .mockResolvedValueOnce({
-        ok: true,
-        headers: new Map([["content-type", "text/plain"]]),
-        text: async () => "ok",
-      });
+      .mockResolvedValueOnce(textResponse("ok"));
 
     const result = (
       await fetchUrl.handler({ url: "https://example.com/foo" }, stubService())
