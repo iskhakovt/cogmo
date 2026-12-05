@@ -158,6 +158,15 @@ describe("web server", () => {
       expect(body).not.toHaveProperty("checks");
     });
 
+    it("answers HEAD with the health headers and no body", async () => {
+      const res = await fetch(`${base}/health`, { method: "HEAD" });
+
+      expect(res.status).toBe(200);
+      expect(res.headers.get("content-type")).toBe("application/health+json");
+      expect(res.headers.get("cache-control")).toBe("no-store");
+      expect(await res.text()).toBe("");
+    });
+
     it("answers pass with no checks registered", async () => {
       const res = await fetch(`${base}/health`, { headers: { cookie: await login() } });
 

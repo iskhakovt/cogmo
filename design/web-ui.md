@@ -10,7 +10,7 @@ No second server. The health server (`src/health.ts`, today raw `node:http` on `
 
 ```
 ONE Node process (Inngest connect + agent loop + UI server) on :9090
-  GET  /health                         liveness status; its checks for a valid session (liveness.md → Surface)
+  GET  /health                         liveness status; its checks for a valid session (liveness.md → Surface); HEAD gets the headers
   POST /api/session                    exchange the derived login token for a session cookie
   DELETE /api/session                  log out (delete the session row)
   ALL  /rpc/*                          oRPC handler over the Transport namespaces
