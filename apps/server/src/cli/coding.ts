@@ -86,10 +86,12 @@ async function list(deps: CodingCliDeps, io: CliIo): Promise<number> {
 }
 
 /**
- * The goal as plain text on one line: terminal escape sequences dropped, and
- * runs of whitespace and control characters collapsed to a space, so neither
- * a tab nor a cursor movement can shift the columns or overwrite an id. Cut
- * by code point, so an astral character is never split.
+ * The goal on one line: the escape sequences `stripVTControlCharacters`
+ * recognizes are dropped, and runs of whitespace and any control characters
+ * left, ESC included, collapse to a space, so no control character reaches the
+ * terminal. The printable body of an unrecognized sequence (a DCS string's
+ * `$qm`) stays as text. Cut by code point, so an astral character is never
+ * split.
  */
 function goalExcerpt(goal: string): string {
   const flat = [
