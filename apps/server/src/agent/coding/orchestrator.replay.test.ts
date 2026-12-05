@@ -24,6 +24,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { mock } from "vitest-mock-extended";
 import { z } from "zod";
 import { inngest } from "../../inngest/client.js";
+import type { EventPublisher } from "../../inngest/durable.js";
 import type { SecretsStore } from "../../secrets/store/index.js";
 import {
   codingAuthSecrets,
@@ -68,9 +69,9 @@ afterAll(() => {
 });
 
 beforeEach(() => {
-  // The engine drives `inngest._send` for `step.sendEvent`; without a stub
-  // each emit waits out an ECONNREFUSED retry against a dev server that
-  // isn't running.
+  // The tests publish through the client, whose `send` drives
+  // `inngest._send`; without a stub each emit waits out an ECONNREFUSED retry
+  // against a dev server that isn't running.
   sendSpy = spyOnInngestSend(inngest);
   sendSpy.mockResolvedValue({ ids: [] });
 });
@@ -216,6 +217,7 @@ describe("coding-task-start — Inngest replay", () => {
         openPlanStream: async () => planStream.handle,
       }),
       inngest,
+      inngest,
     );
 
     const engine = new InngestTestEngine({
@@ -254,6 +256,7 @@ describe("coding-task-start — Inngest replay", () => {
     const sandbox = fakeCodingSandbox();
     const fn = createCodingOrchestrator(
       makeDeps({ store, backend: backend.backend, sandbox: sandbox.sandbox }),
+      inngest,
       inngest,
     );
 
@@ -304,6 +307,7 @@ describe("coding-task-start — Inngest replay", () => {
     const fn = createCodingOrchestrator(
       makeDeps({ store, backend: backend.backend, sandbox: sandbox.sandbox, secretsStore }),
       inngest,
+      inngest,
     );
 
     const engine = new InngestTestEngine({
@@ -348,7 +352,11 @@ describe("coding-task-start — Inngest replay", () => {
       localRepo(),
     );
     const backend = countingBackend({ plan: PLAN_EVENTS });
-    const fn = createCodingOrchestrator(makeDeps({ store, backend: backend.backend }), inngest);
+    const fn = createCodingOrchestrator(
+      makeDeps({ store, backend: backend.backend }),
+      inngest,
+      inngest,
+    );
 
     const engine = new InngestTestEngine({
       function: fn,
@@ -377,7 +385,11 @@ describe("coding-task-start — Inngest replay", () => {
       localRepo(),
     );
     const backend = countingBackend({ plan: PLAN_EVENTS });
-    const fn = createCodingOrchestrator(makeDeps({ store, backend: backend.backend }), inngest);
+    const fn = createCodingOrchestrator(
+      makeDeps({ store, backend: backend.backend }),
+      inngest,
+      inngest,
+    );
 
     const engine = new InngestTestEngine({
       function: fn,
@@ -419,6 +431,7 @@ describe("coding-task-start — Inngest replay", () => {
           openPlanStream: async () => planStream.handle,
         }),
         inngest,
+        inngest,
       );
 
       const engine = new InngestTestEngine({
@@ -440,6 +453,33 @@ describe("coding-task-start — Inngest replay", () => {
       ]);
     });
 
+    it("emits the failure through the publisher in its step, keyed on the task", async () => {
+      const { store } = statefulCodingStore(codingTaskRow(), localRepo());
+      const publisher = mock<EventPublisher>();
+      publisher.send.mockResolvedValue(undefined);
+      const fn = createCodingOrchestrator(
+        makeDeps({ store, backend: countingBackend({ plan: PLAN_EVENTS }).backend }),
+        inngest,
+        publisher,
+      );
+
+      const { error } = await new InngestTestEngine({
+        function: fn,
+        events: [{ name: "coding/task/start", data: { taskId: FIXTURE_TASK_ID } }],
+        steps: [planCliFailed],
+      }).execute();
+
+      expect(error).toBeUndefined();
+      expect(publisher.send).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          name: "coding/task/failed",
+          data: { taskId: FIXTURE_TASK_ID, ...CAUGHT },
+          id: `task-failed-${FIXTURE_TASK_ID}`,
+        }),
+      );
+      expect(emittedEventNames(sendSpy)).not.toContain("coding/task/failed");
+    });
+
     it("a later invocation with the write and the emit memoized reports the failure without re-emitting", async () => {
       const { store } = statefulCodingStore(
         codingTaskRow({
@@ -456,6 +496,7 @@ describe("coding-task-start — Inngest replay", () => {
           backend: countingBackend({ plan: PLAN_EVENTS }).backend,
           openPlanStream: async () => planStream.handle,
         }),
+        inngest,
         inngest,
       );
       const failure = { reason: "unexpected_error", detail: "backend exploded" };
@@ -494,6 +535,7 @@ describe("coding-task-start — Inngest replay", () => {
     const sandbox = fakeCodingSandbox();
     const fn = createCodingOrchestrator(
       makeDeps({ store, backend: backend.backend, sandbox: sandbox.sandbox }),
+      inngest,
       inngest,
     );
 

@@ -1,16 +1,9 @@
-import { InngestTestEngine } from "@inngest/test";
 import { describe, expect, it } from "vitest";
 import { mock } from "vitest-mock-extended";
-import { inngest } from "../../inngest/client.js";
 import type { EventPublisher } from "../../inngest/durable.js";
-import { codingTaskFailed } from "../../inngest/events.js";
 import { codingRepoRow, codingTaskRow, FIXTURE_TASK_ID } from "../../test/coding-fixtures.js";
 import { fakeRunInTx } from "../../test/factories.js";
-import {
-  type AnnounceTaskFailureDeps,
-  announceTaskFailure,
-  createTaskFailureAnnouncer,
-} from "./announce-task-failure.js";
+import { type AnnounceTaskFailureDeps, announceTaskFailure } from "./announce-task-failure.js";
 import type { CodingStore, CodingTaskRow } from "./store/index.js";
 import type { CodingTaskFailureReason } from "./types.js";
 
@@ -157,40 +150,5 @@ describe("announceTaskFailure", () => {
       announceTaskFailure(h.deps, failed("presubmit_refused", "ruff: E501")),
     ).rejects.toThrow(/no worktree_assignment/);
     expect(h.publisher.send).not.toHaveBeenCalled();
-  });
-});
-
-describe("createTaskFailureAnnouncer", () => {
-  const failedEvent = {
-    name: "coding/task/failed",
-    data: failed("presubmit_refused", "ruff: E501"),
-  } as const;
-
-  it("runs once per task on coding/task/failed", () => {
-    const fn = createTaskFailureAnnouncer(harness().deps, inngest);
-
-    expect(fn.opts.id).toBe("coding-announce-task-failure");
-    expect(fn.opts.triggers).toEqual([codingTaskFailed]);
-    expect(fn.opts.idempotency).toBe("event.data.taskId");
-  });
-
-  it("emits from its step `emit-failure-notice`, which a replay serves from its memo", async () => {
-    const fresh = harness();
-    const ran = await new InngestTestEngine({
-      function: createTaskFailureAnnouncer(fresh.deps, inngest),
-      events: [failedEvent],
-    }).execute();
-    expect(ran.error).toBeUndefined();
-    expect(ran.result).toEqual({ kind: "announced" });
-    expect(fresh.publisher.send).toHaveBeenCalledTimes(1);
-
-    const replayed = harness();
-    const memoized = await new InngestTestEngine({
-      function: createTaskFailureAnnouncer(replayed.deps, inngest),
-      events: [failedEvent],
-      steps: [{ id: "emit-failure-notice", handler: () => ({ kind: "announced" }) }],
-    }).execute();
-    expect(memoized.result).toEqual({ kind: "announced" });
-    expect(replayed.publisher.send).not.toHaveBeenCalled();
   });
 });
