@@ -156,13 +156,12 @@ export async function resolveBoundary(
 
   for (const inboundMessageId of dbResult.inboundIds) {
     // `resolveBoundary` is invoked both from raw async contexts (callback
-    // handlers, command handlers) AND from inside `step.run` bodies (waiter
-    // wakeup, janitor row-by-row). In the latter, a thrown error after some
-    // sends have already gone through replays the entire step body on
-    // retry — including the prior emits. The `inbound-arrived-${id}`
-    // dedup id collapses those duplicates at the bus, so router runs are
-    // exactly-once per inbound regardless of how many step.run retries the
-    // outer caller chains around us. Same posture as the
+    // handlers, command handlers) AND from activities (waiter wakeup,
+    // janitor row-by-row). In the latter, a thrown error after some sends
+    // have already gone through retries the whole activity — including the
+    // prior emits. The `inbound-arrived-${id}` dedup id collapses those
+    // duplicates at the bus, so router runs are exactly-once per inbound
+    // however often the caller retries. Same posture as the
     // `buildBoundaryResolvedEvent` send below — dedup id is load-bearing
     // for retry safety, not just nice-to-have.
     await deps.inngest.send(

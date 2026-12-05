@@ -3,6 +3,7 @@ import type { JsonValue } from "type-fest";
 import type { CodingStore } from "../agent/coding/store/index.js";
 import type { CodingStreamingRegistry } from "../agent/coding/streaming-registry.js";
 import type { Transactor } from "../db/index.js";
+import type { BoundaryResolvedData } from "../inngest/events.js";
 import type { WebStreamRegistry } from "./adapters/web/stream-registry.js";
 import type { AttachmentStore } from "./attachment-store.js";
 import type { TransportStore } from "./store/index.js";
@@ -64,7 +65,7 @@ export interface AdapterDeps {
   transport: Transport;
   /**
    * Inngest client — adapters register event-driven listeners with it (e.g.
-   * Telegram's boundary-prompt cleanup, coding-progress, skill deploy outcomes).
+   * Telegram's coding-progress, skill deploy outcomes).
    * Returned in `AdapterSetupResult.functions` for the runtime to serve.
    */
   inngest: Inngest;
@@ -85,6 +86,17 @@ export interface AdapterDeps {
   webStream?: WebStreamRegistry;
 }
 
+/** How a prompt edit ended: a failed edit leaves the resolution standing and is logged by the adapter. */
+export type BoundaryPromptEdit =
+  | { edited: true }
+  | { edited: false; reason: "other_channel" | "edit_failed" };
+
+/**
+ * Rewrites a resolved hold's prompt to its outcome and clears its keyboard
+ * (design/transport/sessions.md → Prompt cleanup on resolution).
+ */
+export type BoundaryPromptEditor = (event: BoundaryResolvedData) => Promise<BoundaryPromptEdit>;
+
 /**
  * Result of setting up an adapter for a channel.
  */
@@ -97,6 +109,8 @@ export interface AdapterSetupResult {
   /** Inngest functions the adapter needs registered (e.g., event-driven inbound). */
   // biome-ignore lint/suspicious/noExplicitAny: Inngest function types vary by trigger
   functions: any[];
+  /** Present when the adapter posts the boundary prompt; the `boundary-prompt-edit` function calls it. */
+  editBoundaryPrompt?: BoundaryPromptEditor;
 }
 
 /**

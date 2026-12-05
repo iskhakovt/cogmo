@@ -11,7 +11,10 @@ import {
   mockSecretsStore,
   mockTransportStore,
 } from "../test/factories.js";
+import { resetGrammyMock } from "../test/telegram/grammy-mock.js";
 import { resolveCredentialSecrets, startChannels } from "./registry.js";
+
+vi.mock("grammy", async () => (await import("../test/telegram/grammy-mock.js")).grammyModule);
 
 const FAKE_TX = { __mockTx: true } as never;
 const fakeRunInTx: Transactor = (cb) => cb(FAKE_TX);
@@ -53,6 +56,34 @@ describe("startChannels", () => {
     } finally {
       warn.mockRestore();
     }
+  });
+
+  it("collects the boundary prompt editor of each channel whose adapter has one", async () => {
+    resetGrammyMock();
+    const transportStore = mockTransportStore({
+      getAllChannels: vi.fn().mockResolvedValue([
+        { id: "tg-1", type: "telegram", credentials: { token: "fake" }, identityMode: "fixed" },
+        { id: "direct-1", type: "direct", credentials: {}, identityMode: "fixed" },
+      ]),
+    });
+
+    const result = await startChannels({
+      defaultUserId: "user-1",
+      defaultProfileId: "profile-1",
+      runInTx: fakeRunInTx,
+      transportStore,
+      agentStore: mockAgentStore(),
+      inngest: mockInngest(),
+      publisher: mock<EventPublisher>(),
+      inboundArrived,
+      attachments: mockAttachmentStore(),
+      idleTimeoutMs: 60_000,
+      boundary: { promptTimeoutMs: 60_000, minUserTurns: 1 },
+      secretsStore: mockSecretsStore(),
+    });
+    await Promise.all(result.adapters.map(({ adapter }) => adapter.stop()));
+
+    expect([...result.promptEditors.keys()]).toEqual(["tg-1"]);
   });
 });
 

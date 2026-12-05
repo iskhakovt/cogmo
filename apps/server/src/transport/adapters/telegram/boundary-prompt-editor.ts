@@ -1,6 +1,7 @@
 import { match } from "ts-pattern";
 import type { BoundaryResolvedData, BoundaryResolvedReason } from "../../../inngest/events.js";
 import { logger } from "../../../logger.js";
+import type { BoundaryPromptEdit } from "../../adapter-module.js";
 
 /**
  * Final text the idle-boundary prompt is rewritten to once its hold resolves.
@@ -35,20 +36,18 @@ export type EditBoundaryPromptMessage = (
   opts: { reply_markup: { inline_keyboard: never[] } },
 ) => Promise<unknown>;
 
-export type EditResolvedBoundaryPromptResult =
-  | { edited: true }
-  | { edited: false; reason: "other_channel" | "edit_failed" };
-
 /**
- * Per-channel handler for `conversation/boundary/resolved`. Rewrites the
- * idle-boundary prompt message to its outcome and strips the inline keyboard,
- * so a resolved hold never lingers as an unanswered question with stale
- * buttons — whether it resolved by button tap, `/new` / `/resume` during the
- * hold, or waiter timeout. The timeout path is the one that can't clean up
- * itself: no channel callback runs, so this listener is its only chance.
+ * The Telegram channel's boundary prompt editor, which the
+ * `boundary-prompt-edit` activity calls for each resolved hold on this
+ * channel. Rewrites the idle-boundary prompt message to its outcome and
+ * strips the inline keyboard, so a resolved hold never lingers as an
+ * unanswered question with stale buttons — whether it resolved by button
+ * tap, `/new` / `/resume` during the hold, or waiter timeout. The timeout
+ * path is the one that can't clean up itself: no channel callback runs, so
+ * this edit is its only chance.
  *
  * Extracted from the Telegram adapter setup so the glyph mapping + send guard
- * is unit-testable without an Inngest runtime. Best-effort: a deleted prompt
+ * is unit-testable without a workflow runtime. Best-effort: a deleted prompt
  * or a rejected edit (message too old, bot blocked) logs at warn and returns
  * `edit_failed` rather than throwing — the resolution already happened and is
  * not undone by a failed edit.
@@ -57,11 +56,10 @@ export async function editResolvedBoundaryPrompt(args: {
   event: BoundaryResolvedData;
   channelId: string;
   editMessageText: EditBoundaryPromptMessage;
-}): Promise<EditResolvedBoundaryPromptResult> {
+}): Promise<BoundaryPromptEdit> {
   const { event, channelId, editMessageText } = args;
 
-  // `boundary/resolved` fans out to every channel's listener; act only on the
-  // prompt this channel actually posted.
+  // Act only on the prompt this channel posted.
   if (event.channelId !== channelId) {
     return { edited: false, reason: "other_channel" };
   }

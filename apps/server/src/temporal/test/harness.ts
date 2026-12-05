@@ -18,7 +18,7 @@ import { createRegistry, type RegisteredFunction } from "../flow/define.js";
 import { createDispatcher, type Dispatcher } from "../flow/dispatcher.js";
 import type { FlowCaps } from "../flow/types.js";
 import { createDualPublisher } from "../publisher.js";
-import { bundleWorkflows, createTemporalWorker } from "../worker.js";
+import { bundleWorkflows, createTemporalWorker, type TemporalWorkerOptions } from "../worker.js";
 import type { HandlerPlan, TestActivities } from "./handlers.workflow.js";
 import type { ClosingCommand } from "./hold-interceptor.js";
 
@@ -51,9 +51,15 @@ export interface FlowHarness {
 
 const NO_PLAN: HandlerPlan = { sleepMs: 0, fail: null };
 
+export interface FlowHarnessOptions {
+  /** Domain activities the functions' workflows call, beside the test handlers'. */
+  activities?: TemporalWorkerOptions["activities"];
+}
+
 export async function startFlowHarness(
   functions: ReadonlyArray<RegisteredFunction>,
   caps: FlowCaps,
+  options: FlowHarnessOptions = {},
 ): Promise<FlowHarness> {
   const { address, namespace, taskQueue } = fileTemporal();
   const temporal = await connectTemporal({ address, namespace, logger });
@@ -104,7 +110,7 @@ export async function startFlowHarness(
     taskQueue,
     dispatcher: workerDispatcher,
     publisher,
-    activities: { ...activities },
+    activities: { ...options.activities, ...activities },
     workflowBundle: await bundleWorkflows({
       workflowsPath: fileURLToPath(new URL("./workflows.ts", import.meta.url)),
       interceptorModules: [

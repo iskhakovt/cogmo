@@ -14,9 +14,12 @@ import type { EventPublisher } from "../inngest/durable.js";
 import { inboundArrived, inngest } from "../inngest/index.js";
 import type { McpRegistryImpl } from "../mcp/registry.js";
 import type { SkillRunnerImpl } from "../skills/runner.js";
+import type { BoundaryPromptEditor } from "../transport/adapter-module.js";
 import { WebStreamRegistry } from "../transport/adapters/web/stream-registry.js";
-import { createBoundaryJanitor } from "../transport/boundary/janitor.js";
-import { createBoundaryWaiter } from "../transport/boundary/waiter.js";
+import {
+  type BoundaryActivities,
+  createBoundaryActivities,
+} from "../transport/boundary/activities.js";
 import { createDeliveryRouter } from "../transport/delivery-router.js";
 import { startChannels } from "../transport/registry.js";
 import { createTransport, type Transport } from "../transport/transport.js";
@@ -81,6 +84,7 @@ export async function startTransport(core: CoreDeps, wiring: TransportWiring) {
     adapters,
     unsupported: unsupportedChannels,
     adapterMap,
+    promptEditors,
   } = await startChannels({
     ...transportDeps,
     inngest,
@@ -120,27 +124,30 @@ export async function startTransport(core: CoreDeps, wiring: TransportWiring) {
     unsupportedChannels,
     deliveryRouter,
     webTransport,
+    promptEditors,
   };
 }
 
-export function createSessionFunctions(
-  core: CoreDeps,
-  timing: SessionTiming,
-  publisher: EventPublisher,
-) {
+export function createSessionFunctions(timing: SessionTiming) {
   const idleTimer = createIdleTimer({ idleTimeoutMs: timing.idleTimeoutMs });
   const debounceFunctions = createDebounceFunctions(timing.debounceConfig);
-  const boundaryDeps = {
+  return { idleTimer, debounceFunctions };
+}
+
+/** The boundary hold's activities, over the editors of the channels `startTransport` started. */
+export function boundaryActivities(
+  core: CoreDeps,
+  publisher: EventPublisher,
+  promptEditors: ReadonlyMap<string, BoundaryPromptEditor>,
+): BoundaryActivities {
+  return createBoundaryActivities({
     runInTx: core.runInTx,
     transportStore: core.transportStore,
     agentStore: core.agentStore,
-    inngest: publisher,
+    publisher,
     defaultProfileId: core.profile.id,
-  };
-  const boundaryWaiter = createBoundaryWaiter(boundaryDeps);
-  const boundaryJanitor = createBoundaryJanitor({
-    ...boundaryDeps,
-    gracePeriodMs: env.BOUNDARY_PROMPT_TIMEOUT_SECONDS * 2 * 1000,
+    // Past the waiter's own window, so the janitor doesn't race it on a normal timeout.
+    janitorGraceMs: env.BOUNDARY_PROMPT_TIMEOUT_SECONDS * 2 * 1000,
+    promptEditors,
   });
-  return { idleTimer, debounceFunctions, boundaryWaiter, boundaryJanitor };
 }

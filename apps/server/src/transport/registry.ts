@@ -14,7 +14,7 @@ import type { McpRegistry } from "../mcp/registry.js";
 import type { SecretsStore } from "../secrets/store/index.js";
 import type { SkillRunner } from "../skills/runner.js";
 import type { SkillStore } from "../skills/store/index.js";
-import type { BoundaryConfig } from "./adapter-module.js";
+import type { BoundaryConfig, BoundaryPromptEditor } from "./adapter-module.js";
 import { adaptersByType } from "./adapters/index.js";
 import type { WebStreamRegistry } from "./adapters/web/stream-registry.js";
 import type { AttachmentStore } from "./attachment-store.js";
@@ -104,6 +104,8 @@ export interface RegistryResult {
   /** Rows skipped with a warning; each gets a liveness entry that always warns. */
   unsupported: UnsupportedChannel[];
   adapterMap: Map<string, AdapterEntry>;
+  /** The boundary prompt editor of each channel whose adapter posts the prompt, by channel id. */
+  promptEditors: Map<string, BoundaryPromptEditor>;
 }
 
 /**
@@ -121,6 +123,7 @@ export async function startChannels(deps: RegistryDeps): Promise<RegistryResult>
   const adapters: ChannelAdapter[] = [];
   const unsupported: UnsupportedChannel[] = [];
   const adapterMap = new Map<string, AdapterEntry>();
+  const promptEditors = new Map<string, BoundaryPromptEditor>();
 
   const channels = await deps.runInTx((tx) => transportStore.getAllChannels(tx));
 
@@ -194,10 +197,11 @@ export async function startChannels(deps: RegistryDeps): Promise<RegistryResult>
       renderOutput: mod.renderOutput,
     });
     functions.push(...result.functions);
+    if (result.editBoundaryPrompt) promptEditors.set(channel.id, result.editBoundaryPrompt);
   }
 
   logger.info({ count: channels.length }, "channel adapters started");
-  return { functions, adapters, unsupported, adapterMap };
+  return { functions, adapters, unsupported, adapterMap, promptEditors };
 }
 
 /**
