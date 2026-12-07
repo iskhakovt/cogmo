@@ -2,6 +2,7 @@ import { createEnv } from "@t3-oss/env-core";
 import { z } from "zod";
 import { LITELLM_REGISTRY_URL, OPENROUTER_MODELS_URL } from "./llm/catalog-urls.js";
 import { resolveEnvFile } from "./secrets/env-file.js";
+import { refineTemporalTlsEnv, temporalTlsEnvFields } from "./temporal/tls.js";
 
 /**
  * Default Cogmo-baked image references. Two cases:
@@ -207,6 +208,11 @@ export const env = createEnv({
     TEMPORAL_NAMESPACE: z.string().min(1).default("cogmo"),
     /** The task queue the in-process worker polls and every workflow starts on. */
     TEMPORAL_TASK_QUEUE: z.string().min(1).default("cogmo"),
+    /**
+     * TLS and mutual TLS to the frontend (src/temporal/tls.ts). Unset, the
+     * connection is plaintext; the TLS files need `TEMPORAL_TLS=true`.
+     */
+    ...temporalTlsEnvFields,
     TAVILY_API_KEY: z.string().optional(),
     OPENROUTER_API_KEY: z.string().optional(),
     FAL_API_KEY: z.string().optional(),
@@ -419,6 +425,7 @@ export const env = createEnv({
       .positive()
       .default(10 * 60_000),
   },
+  createFinalSchema: (shape) => z.object(shape).superRefine(refineTemporalTlsEnv),
   runtimeEnv: resolved,
   emptyStringAsUndefined: true,
 });

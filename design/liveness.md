@@ -293,10 +293,10 @@ On the move in design/orchestration-temporal.md:
 
 | Part | On Temporal |
 |-|-|
-| The table, baseline, registry and overdue rule | Unchanged: the key is the function id, which `defineFunction` keeps, and the tick is the Schedule's scheduled time, which the workflow id `cron:<functionId>:<scheduled time>` carries. |
+| The table, baseline, registry and overdue rule | Unchanged: the key is the function id, which `defineFunction` keeps, and the tick is the Schedule's scheduled time, which the run reads from `TemporalScheduledStartTime`. |
 | `createCronFunction` and its final step | Rewritten: `defineFunction`'s `cron` records the cron on `CronHeartbeats`, and a final activity writes the tick with the same bounds and outcomes. |
 | The event-name gate | Rewritten: the model-catalog refresh's jobs carry their origin, so only the Schedule's job records a tick, never an operator refresh. |
-| A moved cron between deploys N and N+1 | The row and baseline stay. Under the normal drain the Schedule is paused until N+1, so a per-minute cron reads `overdue` after about 7 minutes: true, since no tick runs on either engine, an outage the plan bounds by N+1. Accepted. Under the fallback the Schedule starts unpaused at N, and Temporal's ticks record without a gap. |
+| The cutover's downtime, from the old process's stop to the major's worker | The row and baseline stay, so a per-minute cron reads `overdue` after about 7 minutes of it: true, since no tick runs. Accepted. The first Schedule tick records. |
 | The architecture.md edits | Superseded by the flow layer's. |
 
 ## Alerting `[proposed]`
