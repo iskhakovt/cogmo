@@ -97,8 +97,13 @@ echo "::group::Published port range"
 # outgoing connection may hold it: both ranges default to 32768-60999. dockerd
 # doesn't try another port when that bind fails, so give it a range the host
 # never assigns from. It reads the range when it first publishes a port.
-sudo nsenter --target "$(<"${XDG_RUNTIME_DIR}/dockerd-rootless/child_pid")" --net \
-  sysctl -w net.ipv4.ip_local_port_range="20000 29999"
+state="${XDG_RUNTIME_DIR}/dockerd-rootless"
+child="/proc/$(<"${state}/child_pid")"
+# With --detach-netns, Docker 29's default, the namespace is a file mounted in
+# the state directory, and the child process is not reliably in it.
+netns="${child}/root${state}/netns"
+sudo test -e "$netns" || netns="${child}/ns/net"
+sudo nsenter --net="$netns" sysctl -w net.ipv4.ip_local_port_range="20000 29999"
 echo "::endgroup::"
 
 # The containers reach the host through slirp4netns, which dials from the
