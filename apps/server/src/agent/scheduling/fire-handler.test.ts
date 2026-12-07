@@ -5,20 +5,16 @@
  */
 
 import { InngestTestEngine } from "@inngest/test";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { mock } from "vitest-mock-extended";
 import type { Transactor } from "../../db/index.js";
 import { inngest } from "../../inngest/client.js";
-import { mockAgentStore, mockTransportStore, spyOnInngestSend } from "../../test/factories.js";
+import type { EventPublisher } from "../../inngest/durable.js";
+import { mockAgentStore, mockTransportStore } from "../../test/factories.js";
 import { buildSyntheticInboundContent } from "./dispatch-fire.js";
 import { createScheduledTaskFireHandler } from "./fire-handler.js";
 
-let sendSpy: ReturnType<typeof spyOnInngestSend>;
-beforeEach(() => {
-  sendSpy = spyOnInngestSend(inngest);
-  sendSpy.mockResolvedValue({ ids: ["fake"] });
-});
 afterEach(() => {
-  sendSpy.mockRestore();
   vi.useRealTimers();
 });
 
@@ -47,6 +43,7 @@ function deps(over: {
     agentStore: mockAgentStore(over.agent),
     transportStore: mockTransportStore(over.transport),
     idleTimeoutMs,
+    publisher: mock<EventPublisher>(),
   };
 }
 
@@ -68,7 +65,7 @@ describe("createScheduledTaskFireHandler", () => {
     });
     const fn = createScheduledTaskFireHandler(d, inngest);
 
-    const { result } = await new InngestTestEngine({
+    const { result, ctx } = await new InngestTestEngine({
       function: fn,
       events: [baseEvent],
     }).execute();
@@ -91,15 +88,14 @@ describe("createScheduledTaskFireHandler", () => {
       platformTs: new Date(baseEvent.data.scheduledFor),
     });
 
-    expect(sendSpy).toHaveBeenCalledWith(
+    expect(d.publisher.send).toHaveBeenCalledWith(
       expect.objectContaining({
-        payload: expect.objectContaining({
-          name: "inbound/arrived",
-          data: { conversationId: "conv-existing", inboundMessageId: "inbound-7" },
-          id: "fire:inbound-7",
-        }),
+        name: "inbound/arrived",
+        data: { conversationId: "conv-existing", inboundMessageId: "inbound-7" },
+        id: "fire:inbound-7",
       }),
     );
+    expect(ctx.step.run).toHaveBeenCalledWith("trigger-handle-message", expect.any(Function));
   });
 
   it("rotates to a fresh conversation when the prior one is idle", async () => {
@@ -215,7 +211,7 @@ describe("createScheduledTaskFireHandler", () => {
 
     expect(result).toEqual({ status: "skipped", reason: "no_reachable_channel" });
     expect(d.transportStore.persistInbound).not.toHaveBeenCalled();
-    expect(sendSpy).not.toHaveBeenCalled();
+    expect(d.publisher.send).not.toHaveBeenCalled();
   });
 
   it("synthetic content carries the scheduled-for timestamp header", () => {
@@ -269,13 +265,11 @@ describe("createScheduledTaskFireHandler", () => {
     expect(d.agentStore.findMostRecentConversationForUserProfile).not.toHaveBeenCalled();
     expect(d.agentStore.createConversation).not.toHaveBeenCalled();
     expect(d.transportStore.persistInbound).not.toHaveBeenCalled();
-    expect(sendSpy).toHaveBeenCalledWith(
+    expect(d.publisher.send).toHaveBeenCalledWith(
       expect.objectContaining({
-        payload: expect.objectContaining({
-          name: "inbound/arrived",
-          data: { conversationId: "conv-cached", inboundMessageId: "inbound-cached" },
-          id: "fire:inbound-cached",
-        }),
+        name: "inbound/arrived",
+        data: { conversationId: "conv-cached", inboundMessageId: "inbound-cached" },
+        id: "fire:inbound-cached",
       }),
     );
   });

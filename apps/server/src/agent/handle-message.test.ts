@@ -13,8 +13,10 @@ import { ProviderConfigError } from "../llm/resolver.js";
 import type { ChatParams, ChatStreamFrame, Message, StopReason } from "../llm/types.js";
 import { logger } from "../logger.js";
 import type { McpRegistry } from "../mcp/registry.js";
-import { memoryRecallFailures, promptPrefixViolations } from "../metrics.js";
+import { memoryRecallFailures, promptPrefixViolations, replyAnnounceFailures } from "../metrics.js";
 import type { SkillRunner } from "../skills/runner.js";
+import type { Dispatcher } from "../temporal/flow/dispatcher.js";
+import { createDualPublisher } from "../temporal/publisher.js";
 import { assertInstanceOf, expectDefined } from "../test/assertions.js";
 import {
   directStep,
@@ -356,8 +358,9 @@ describe("createHandleMessage", () => {
     );
   });
 
-  it("emits response/ready with conversationId and messageId", async () => {
-    const deps = mockDeps();
+  it("publishes response/ready in a step, keyed on the reply", async () => {
+    const publisher = mock<EventPublisher>();
+    const deps = mockDeps({ publisher });
     const step = mockStep();
     await invokeInngestFn<HandleMessageCtx>(createHandleMessage(deps), {
       event: testEvent,
@@ -365,10 +368,11 @@ describe("createHandleMessage", () => {
       runId: testRunId,
     });
 
-    expect(step.sendEvent).toHaveBeenCalledWith(
-      "send-response",
+    expect(step.run).toHaveBeenCalledWith("send-response", expect.any(Function));
+    expect(publisher.send).toHaveBeenCalledWith(
       expect.objectContaining({
         name: "response/ready",
+        id: "response-ready-msg-1",
         data: { conversationId: "conv-1", messageId: "msg-1" },
       }),
     );
@@ -1525,6 +1529,99 @@ describe("createHandleMessage", () => {
     expect(result).toEqual({ status: "processed", conversationId: "conv-1" });
   });
 
+  describe("announcing the reply", () => {
+    const flushDeps = (publisher: EventPublisher) =>
+      mockDeps({
+        publisher,
+        debounceConfig: { idleTimeoutMs: 3000, maxWaitMs: 30000, resumePolicy: "flush" as const },
+      });
+
+    beforeEach(() => {
+      vi.stubEnv("RETRY_DISABLED", "false");
+      vi.useFakeTimers();
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+      vi.unstubAllEnvs();
+    });
+
+    /** Run the turn to its end, letting the publish retries' backoff pass. */
+    async function settle(deps: HandleMessageDeps, step: ReturnType<typeof mockStep>) {
+      const run = invokeInngestFn<HandleMessageCtx>(createHandleMessage(deps), {
+        event: testEvent,
+        step,
+        runId: testRunId,
+      });
+      const outcome = run.then(
+        (value) => ({ ok: true as const, value }),
+        (error: unknown) => ({ ok: false as const, error }),
+      );
+      await vi.runAllTimersAsync();
+      return outcome;
+    }
+
+    it("completes the turn, counted as refused, when the publisher refuses the event", async () => {
+      const announceFailures = vi.spyOn(replyAnnounceFailures, "add");
+      const dispatcher = mock<Dispatcher>();
+      dispatcher.concerns.mockReturnValue(true);
+      dispatcher.check.mockResolvedValue(
+        err({ kind: "invalid_event", event: "response/ready", issues: "bad" }),
+      );
+      const inngestLeg = mock<EventPublisher>();
+      const deps = flushDeps(createDualPublisher({ inngest: inngestLeg, dispatcher }));
+
+      const outcome = await settle(deps, mockStep());
+
+      const counted = [...announceFailures.mock.calls];
+      announceFailures.mockRestore();
+      expect(outcome).toEqual({
+        ok: true,
+        value: { status: "processed", conversationId: "conv-1" },
+      });
+      expect(counted).toEqual([[1, { reason: "refused" }]]);
+      expect(dispatcher.check).toHaveBeenCalledTimes(1);
+      expect(inngestLeg.send).not.toHaveBeenCalled();
+    });
+
+    it("announces the reply when a transient failure clears within the budget", async () => {
+      const publisher = mock<EventPublisher>();
+      publisher.send.mockRejectedValueOnce(new Error("temporal unreachable"));
+      publisher.send.mockResolvedValue(undefined);
+      const step = mockStep();
+
+      const outcome = await settle(flushDeps(publisher), step);
+
+      expect(outcome).toEqual({
+        ok: true,
+        value: { status: "processed", conversationId: "conv-1" },
+      });
+      expect(publisher.send).toHaveBeenCalledTimes(2);
+    });
+
+    it("completes the turn unannounced once the budget is spent", async () => {
+      const announceFailures = vi.spyOn(replyAnnounceFailures, "add");
+      const publisher = mock<EventPublisher>();
+      publisher.send.mockRejectedValue(new Error("temporal unreachable"));
+      const step = mockStep();
+
+      const outcome = await settle(flushDeps(publisher), step);
+
+      expect(outcome).toEqual({
+        ok: true,
+        value: { status: "processed", conversationId: "conv-1" },
+      });
+      expect(publisher.send).toHaveBeenCalledTimes(4);
+      const counted = [...announceFailures.mock.calls];
+      announceFailures.mockRestore();
+      expect(counted).toEqual([[1, { reason: "unreachable" }]]);
+      expect(step.sendEvent).toHaveBeenCalledWith(
+        "flush",
+        expect.objectContaining({ name: "inbound/ready" }),
+      );
+    });
+  });
+
   it("emits flush event when resume policy is flush", async () => {
     const step = mockStep();
     const deps = mockDeps({
@@ -1537,7 +1634,6 @@ describe("createHandleMessage", () => {
       runId: testRunId,
     });
 
-    // Should have called sendEvent twice: send-response + flush
     expect(step.sendEvent).toHaveBeenCalledWith(
       "flush",
       expect.objectContaining({
@@ -4533,18 +4629,16 @@ describe("createHandleMessage", () => {
       ),
     });
 
-    const step = mockStep();
     await invokeInngestFn<HandleMessageCtx>(createHandleMessage(deps), {
       event: testEvent,
-      step,
+      step: mockStep(),
       runId: testRunId,
     });
 
     // response/ready still fires — degraded is an event, not a status,
     // and downstream consumers (Observer extraction, metrics) still want
     // to see the turn closed out.
-    expect(step.sendEvent).toHaveBeenCalledWith(
-      "send-response",
+    expect(deps.publisher.send).toHaveBeenCalledWith(
       expect.objectContaining({ name: "response/ready" }),
     );
   });

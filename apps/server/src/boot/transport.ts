@@ -8,7 +8,6 @@ import type { CodingStreamingRegistry } from "../agent/coding/streaming-registry
 import type { CompactConversationResult } from "../agent/conversation/compact-conversation.js";
 import { createDebounceFunctions, type DebounceConfig } from "../agent/debounce.js";
 import type { TriggerReflectionResult } from "../agent/evolution/index.js";
-import { createIdleTimer } from "../agent/idle-timer.js";
 import { env } from "../env.js";
 import type { EventPublisher } from "../inngest/durable.js";
 import { inboundArrived, inngest } from "../inngest/index.js";
@@ -128,9 +127,8 @@ export async function startTransport(core: CoreDeps, wiring: TransportWiring) {
 }
 
 export function createSessionFunctions(timing: SessionTiming) {
-  const idleTimer = createIdleTimer({ idleTimeoutMs: timing.idleTimeoutMs });
   const debounceFunctions = createDebounceFunctions(timing.debounceConfig);
-  return { idleTimer, debounceFunctions };
+  return { debounceFunctions };
 }
 
 /** The boundary hold's activities, acting on the channels `startTransport` started. */

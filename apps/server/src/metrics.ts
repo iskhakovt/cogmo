@@ -20,6 +20,7 @@ interface Instruments {
   promptServerMismatches: Counter;
   promptPrefixViolations: Counter;
   flowLaneAlarms: Counter;
+  replyAnnounceFailures: Counter;
 }
 
 let cached: Instruments | null = null;
@@ -62,6 +63,10 @@ function instruments(): Instruments {
     flowLaneAlarms: meter.createCounter("cogmo.flow.lane_alarms", {
       description: "Temporal lanes past their backlog threshold or unable to continue as new",
       unit: "{alarm}",
+    }),
+    replyAnnounceFailures: meter.createCounter("cogmo.agent.reply_announce_failures", {
+      description: "Delivered replies whose response/ready could not be published",
+      unit: "{reply}",
     }),
   };
   return cached;
@@ -185,6 +190,20 @@ export const promptPrefixViolations = {
 export const flowLaneAlarms = {
   add(value: number, attrs?: MetricAttributes): void {
     instruments().flowLaneAlarms.add(value, attrs);
+  },
+};
+
+/**
+ * Delivered replies whose `response/ready` the `send-response` step could not
+ * confirm published (`agent/handle-message.ts`). `reason` is `refused` (the
+ * publisher rejected the event on its contract: a bug, and the reply arms no
+ * idle timer) or `unreachable` (no send succeeded within the retry budget, so
+ * the reply may arm none). Incremented inside the step body, so a
+ * re-invocation that replays the cached step adds nothing.
+ */
+export const replyAnnounceFailures = {
+  add(value: number, attrs?: MetricAttributes): void {
+    instruments().replyAnnounceFailures.add(value, attrs);
   },
 };
 

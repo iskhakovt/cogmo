@@ -228,6 +228,7 @@ export function createAgentFunctions(
       agentStore: core.agentStore,
       transportStore: core.transportStore,
       idleTimeoutMs: timing.idleTimeoutMs,
+      publisher,
     },
     inngest,
   );
