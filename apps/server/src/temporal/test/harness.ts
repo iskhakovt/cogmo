@@ -58,7 +58,7 @@ export async function startFlowHarness(
   domain: { activities?: TemporalWorkerOptions["activities"] } = {},
 ): Promise<FlowHarness> {
   const { address, namespace, taskQueue } = fileTemporal();
-  const temporal = await connectTemporal({ address, namespace, logger });
+  const temporal = await connectTemporal({ address, namespace, tls: null, logger });
   const dispatcher = createDispatcher({
     client: temporal.client.workflow,
     taskQueue,

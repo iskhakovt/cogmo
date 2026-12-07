@@ -5,6 +5,7 @@
  * module emits through, and the worker `cogmo serve` runs.
  */
 
+import { readFileSync } from "node:fs";
 import { env } from "../env.js";
 import type { EventPublisher } from "../inngest/durable.js";
 import { inngest } from "../inngest/index.js";
@@ -24,12 +25,18 @@ import {
 import { reconcileSchedules } from "../temporal/flow/schedules.js";
 import { createDualPublisher } from "../temporal/publisher.js";
 import {
+  describeTemporalTlsError,
+  type TemporalTlsEnv,
+  temporalTlsOptions,
+} from "../temporal/tls.js";
+import {
   createTemporalWorker,
   productionWorkflowBundle,
   type TemporalWorkerOptions,
 } from "../temporal/worker.js";
 import {
   BOOT_PROBE_ATTEMPT_TIMEOUT_MS,
+  BootCheckError,
   type BootProbeContext,
   checkTemporal,
   independentProbeContext,
@@ -44,15 +51,30 @@ export interface Orchestration {
   publisher: EventPublisher;
 }
 
-/** Connect to Temporal and check the namespace exists, within the boot probes' deadline. */
-export function connectOrchestration(
-  target: TemporalTarget,
+/** Where Temporal is, and how to secure the connection to it. */
+export interface OrchestrationTarget extends TemporalTarget {
+  tls: TemporalTlsEnv;
+}
+
+/**
+ * Connect to Temporal and check the namespace exists, within the boot probes'
+ * deadline. A TLS file that can't be used fails at once, before connecting.
+ */
+export async function connectOrchestration(
+  target: OrchestrationTarget,
   context: BootProbeContext,
 ): Promise<TemporalConnection> {
+  const tls = temporalTlsOptions(target.tls, readFileSync);
+  if (tls.isErr()) throw new BootCheckError(describeTemporalTlsError(tls.error));
   return checkTemporal(
     {
       connect: () =>
-        connectTemporal({ address: target.address, namespace: target.namespace, logger }),
+        connectTemporal({
+          address: target.address,
+          namespace: target.namespace,
+          tls: tls.value,
+          logger,
+        }),
       describeNamespace: async ({ connection }, namespace) => {
         await connection.withDeadline(Date.now() + BOOT_PROBE_ATTEMPT_TIMEOUT_MS, () =>
           connection.workflowService.describeNamespace({ namespace }),
@@ -66,8 +88,18 @@ export function connectOrchestration(
 }
 
 /** Where `cogmo serve` and the one-shot commands reach Temporal. */
-export function temporalTarget(): TemporalTarget {
-  return { address: env.TEMPORAL_ADDRESS, namespace: env.TEMPORAL_NAMESPACE };
+export function temporalTarget(): OrchestrationTarget {
+  return {
+    address: env.TEMPORAL_ADDRESS,
+    namespace: env.TEMPORAL_NAMESPACE,
+    tls: {
+      TEMPORAL_TLS: env.TEMPORAL_TLS,
+      TEMPORAL_TLS_CA_FILE: env.TEMPORAL_TLS_CA_FILE,
+      TEMPORAL_TLS_CERT_FILE: env.TEMPORAL_TLS_CERT_FILE,
+      TEMPORAL_TLS_KEY_FILE: env.TEMPORAL_TLS_KEY_FILE,
+      TEMPORAL_TLS_SERVER_NAME: env.TEMPORAL_TLS_SERVER_NAME,
+    },
+  };
 }
 
 export function createOrchestration(
