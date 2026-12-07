@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
+import { mock } from "vitest-mock-extended";
 import type { Transactor } from "../db/index.js";
+import type { EventPublisher } from "../inngest/durable.js";
 import { inboundArrived } from "../inngest/events.js";
 import { logger } from "../logger.js";
 import {
@@ -33,6 +35,7 @@ describe("startChannels", () => {
         transportStore,
         agentStore: mockAgentStore(),
         inngest: mockInngest(),
+        publisher: mock<EventPublisher>(),
         inboundArrived,
         attachments: mockAttachmentStore(),
         idleTimeoutMs: 60_000,

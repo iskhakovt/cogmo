@@ -23,7 +23,7 @@
 | Tier | Infra | App | LLM | What it proves |
 |-|-|-|-|-|
 | **unit** `.test.ts` | PGlite (in-process) | mocked / direct | mocked | Module logic, store queries, contracts |
-| **integration** `.integration.test.ts` | Docker (PG, Redis, Inngest, Hindsight) + llmock | in-process | llmock fixtures | Pipeline orchestration, memory round-trip, event routing |
+| **integration** `.integration.test.ts` | Docker (PG, Redis, Inngest, Temporal, Hindsight) + llmock | in-process | llmock fixtures | Pipeline orchestration, memory round-trip, event routing, workflows and flow control (Temporal Tests below) |
 | **e2e** `.e2e.test.ts` | Docker (full stack) + llmock | subprocess | llmock fixtures | Binary boots, migrations apply, full stack smoke |
 | **live** `.live.test.ts` | none, or the integration stack | in-process | real provider APIs | Provider behaviour replay can't show — e.g. that prompt caching actually reads (`design/prompt-caching.md` → Live tier) |
 
@@ -77,10 +77,18 @@ Each integration file gets its own state from `test/integration-setup-per-file.t
 | Seeded user | that seed; the owner `bootstrap()` resolves, and the id of its Hindsight bank | `fileDefaultUserId()` |
 | llmock | loads `suites/<file>/` (Cassettes above) | `fileLlmockUrl()` |
 | Skills bare repo | a fresh directory under `inject("skillsRoot")`, since every `bootstrap()` initializes and registers the repo there | `COGMO_SKILLS_PATH` |
+| Temporal task queue | `cogmo-test-<uuid>`, polled only by the file's own worker | `fileTemporal()` |
 
-Per worker slot, `globalSetup` starts an Inngest dev server — a container, so one per slot rather than per file — and the per-file setup points the file at its slot's by `VITEST_POOL_ID`. Read it with `workerInngestBaseUrl()`. Every file shares one Hindsight (partitioned by bank, so by user), Redis, RustFS, the Docker daemon, and the MCP echo and Telegram mocks.
+Per worker slot, `globalSetup` starts an Inngest dev server — a container, so one per slot rather than per file — and the per-file setup points the file at its slot's by `VITEST_POOL_ID`. Read it with `workerInngestBaseUrl()`. Temporal is one dev server (`temporal` in `dev/containers.ts`) with a namespace per slot (`slot-<n>`); `fileTemporal()` also returns its address and the slot's namespace. Every file shares one Hindsight (partitioned by bank, so by user), Redis, RustFS, the Docker daemon, and the MCP echo and Telegram mocks.
 
 `process.env` mutations in Vitest `globalSetup` propagate to test workers (worker env = `{ ...process.env, ...config.env }`): container URLs and `COGMO_MASTER_KEY` are set there, per-file values by the per-file setup. Static values (`NODE_ENV`) go in `vitest.config.ts` `test.env`. Test files use normal top-level imports — `createEnv()` in `env.ts` sees all values.
+
+## Temporal Tests
+
+- **Workflows and the flow layer are integration tier.** Lanes, windows, cancels and Schedules need a server, and run against the dev server in real time with short periods. `startFlowHarness` (`src/temporal/test/harness.ts`) gives a file a worker on its task queue, a dispatcher over its functions, and a journal of what the handlers did. An activity's use case stays a unit test over fake deps.
+- **No time-skipping test server.** It is a separate Java binary, unsupported on ARM, and will never support Schedules.
+- **Replay tests live in their own file**, `src/temporal/flow/replay.test.ts`: the replayer installs a promise hook on its process and never removes it, which breaks WebCrypto for whatever runs after it in that process. `Worker.runReplayHistories` runs one committed history per workflow and per flow-layer mechanism against the current bundle and fails on nondeterminism. A new workflow adds its history there.
+- **Histories are recorded with `RECORD=1`.** The integration test that exercises a mechanism writes its workflow's `fetchHistory()` to `test/fixtures/temporal/<name>.history.json` (`lane.integration.test.ts`, `window.integration.test.ts`). A replay failure is what an in-flight workflow would hit: re-record only a workflow no release has shipped, and put anything else behind `patched()` ([temporal.md](temporal.md) → Versioning).
 
 ## Telegram Testing
 

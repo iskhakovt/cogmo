@@ -15,7 +15,7 @@ import { RESET_SCOPES, type ResetScope } from "./setup/reset-scopes.js";
 const BUILT_INS = {
   serve: command({
     name: "serve",
-    description: "Run the agent: Inngest worker, channel adapters and web UI.",
+    description: "Run the agent: Inngest and Temporal workers, channel adapters and web UI.",
     args: {},
     handler: serve,
   }),
@@ -110,14 +110,17 @@ async function loadModelDeps(): Promise<ModelCliDeps> {
         catalogUrl: env.MODEL_CATALOG_URL,
       });
     },
-    // The only `model` command that needs Inngest keys, so the client loads here.
+    // The only `model` command that publishes, so Inngest and Temporal load here.
     requestCatalogRefresh:
       env.MODEL_CATALOG_URL === "off"
         ? null
         : async () => {
-            const { inngest } = await import("./inngest/client.js");
+            const { withPublisher } = await import("./boot/temporal.js");
+            const { temporalFunctions } = await import("./boot/runtime.js");
             const { modelCatalogRefreshRequested } = await import("./inngest/events.js");
-            await inngest.send(modelCatalogRefreshRequested.create({}));
+            await withPublisher(temporalFunctions(), (publisher) =>
+              publisher.send(modelCatalogRefreshRequested.create({})).then(() => undefined),
+            );
           },
   };
 }
@@ -243,43 +246,43 @@ async function serve(): Promise<number> {
   const { env } = await import("./env.js");
   const { startWebUi } = await import("./boot/web.js");
   const { startConnectors } = await import("./boot/connector.js");
+  const { startTemporalWorker } = await import("./boot/temporal.js");
+  const { httpEndpoint, listenForSignals, runServe } = await import("./boot/serve.js");
   const { logger } = await import("./logger.js");
   const { SERVE_SHUTDOWN_BOUNDS, logShutdownOutcomes, serveResources, shutdownServe } =
     await import("./boot/shutdown.js");
 
   const boot = await bootstrap();
-  const { inngest, functions } = boot;
-  const web = await startWebUi(boot);
-  const connectors = await startConnectors(boot);
-
-  try {
-    if (env.INNGEST_MODE === "serve") {
-      const server = createInngestServer({ client: inngest, functions });
-      await new Promise<void>((resolve) => server.listen(env.INNGEST_SERVE_PORT, resolve));
-      logger.info({ port: env.INNGEST_SERVE_PORT }, "inngest connected");
-
-      await new Promise<void>((resolve) => {
-        const shutdown = () => {
-          server.close();
-          resolve();
-        };
-        process.on("SIGTERM", shutdown);
-        process.on("SIGINT", shutdown);
-      });
-    } else {
+  await runServe<typeof boot>(boot, {
+    // `runServe` owns SIGTERM and SIGINT for its whole run, so the Inngest
+    // endpoint takes none: its close belongs to the bounded teardown.
+    listenForShutdown: () => listenForSignals(process),
+    startWorker: (b) =>
+      startTemporalWorker(
+        b.orchestration,
+        b.temporalActivities,
+        SERVE_SHUTDOWN_BOUNDS.temporalGraceMs,
+      ),
+    startWebUi,
+    startConnectors,
+    startInngest: async (b) => {
+      if (env.INNGEST_MODE === "serve") {
+        const server = createInngestServer({ client: b.inngest, functions: b.functions });
+        await new Promise<void>((resolve) => server.listen(env.INNGEST_SERVE_PORT, resolve));
+        logger.info({ port: env.INNGEST_SERVE_PORT }, "inngest connected");
+        return httpEndpoint(server);
+      }
       const connection = await connect({
-        apps: [{ client: inngest, functions }],
-        handleShutdownSignals: ["SIGTERM", "SIGINT"],
+        apps: [{ client: b.inngest, functions: b.functions }],
+        handleShutdownSignals: [],
       });
       logger.info({ connectionId: connection.connectionId }, "inngest connected");
       logger.info("cogmo ready — use `pnpm console` to interact");
-      await connection.closed;
-    }
-  } finally {
-    logShutdownOutcomes(
-      await shutdownServe(serveResources(boot, web, connectors), SERVE_SHUTDOWN_BOUNDS),
-    );
-  }
+      return { closed: connection.closed, close: () => connection.close() };
+    },
+    teardown: async (b, started) =>
+      logShutdownOutcomes(await shutdownServe(serveResources(b, started), SERVE_SHUTDOWN_BOUNDS)),
+  });
 
   // Zero even when a step failed: the process did stop, and its log says what didn't.
   logger.info("cogmo stopped");

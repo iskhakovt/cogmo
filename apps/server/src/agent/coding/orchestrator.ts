@@ -168,7 +168,11 @@ export function createCodingOrchestrator(deps: CodingOrchestratorDeps, inngest: 
  * Also consumes `coding/task/presubmit-refused`, a skills-repo fix pass: a
  * fresh session in a fresh sandbox, with no plan gate.
  */
-export function createCodingExecuteOrchestrator(deps: CodingOrchestratorDeps, inngest: Inngest) {
+export function createCodingExecuteOrchestrator(
+  deps: CodingOrchestratorDeps,
+  inngest: Inngest,
+  publisher: EventPublisher,
+) {
   return inngest.createFunction(
     {
       id: "coding-task-execute",
@@ -192,7 +196,7 @@ export function createCodingExecuteOrchestrator(deps: CodingOrchestratorDeps, in
         deps,
         stepRun: durable.run,
         stepSendEvent: durable.sendEvent,
-        inngest,
+        inngest: publisher,
       });
     },
   );

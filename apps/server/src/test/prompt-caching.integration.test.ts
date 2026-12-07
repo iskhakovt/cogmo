@@ -113,6 +113,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
   if (connection) await connection.close();
+  await bootstrapped?.orchestration.temporal.close();
 });
 
 async function sendEvent(name: string, data: Record<string, unknown>): Promise<void> {

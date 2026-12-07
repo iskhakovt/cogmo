@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, type MockInstance, vi } fr
 import { mock } from "vitest-mock-extended";
 import type { z } from "zod";
 import { conversationTurnConcurrency } from "../inngest/concurrency.js";
+import type { EventPublisher } from "../inngest/durable.js";
 import type { inboundReady } from "../inngest/events.js";
 import { openAICompatibleAttachmentLimits } from "../llm/attachment-limits.js";
 import { MAX_REQUEST_BYTES, MAX_VIEW_BYTES } from "../llm/request-size.js";
@@ -94,6 +95,7 @@ interface HandleMessageFailureCtx {
 function mockDeps(overrides?: Partial<HandleMessageDeps>): HandleMessageDeps {
   return {
     runInTx: fakeRunInTx,
+    publisher: mock<EventPublisher>(),
     agentStore: mockAgentStore(),
     transportStore: mockTransportStore(),
     resolveProvider: mockResolver(),

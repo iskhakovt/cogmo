@@ -10,6 +10,7 @@ import { createDebounceFunctions, type DebounceConfig } from "../agent/debounce.
 import type { TriggerReflectionResult } from "../agent/evolution/index.js";
 import { createIdleTimer } from "../agent/idle-timer.js";
 import { env } from "../env.js";
+import type { EventPublisher } from "../inngest/durable.js";
 import { inboundArrived, inngest } from "../inngest/index.js";
 import type { McpRegistryImpl } from "../mcp/registry.js";
 import type { SkillRunnerImpl } from "../skills/runner.js";
@@ -39,6 +40,7 @@ export function sessionTiming(): SessionTiming {
 
 /** What every Transport drives besides the stores. */
 export interface TransportWiring {
+  publisher: EventPublisher;
   idleTimeoutMs: number;
   skillRunner: SkillRunnerImpl;
   mcpRegistry: McpRegistryImpl;
@@ -68,7 +70,7 @@ export async function startTransport(core: CoreDeps, wiring: TransportWiring) {
     mcpRegistry: wiring.mcpRegistry,
     triggerReflection: wiring.triggerReflection,
     compactConversation: wiring.compactConversation,
-    inngest,
+    inngest: wiring.publisher,
     inboundArrived,
     attachments: core.attachmentStore,
     idleTimeoutMs: wiring.idleTimeoutMs,
@@ -81,6 +83,8 @@ export async function startTransport(core: CoreDeps, wiring: TransportWiring) {
     adapterMap,
   } = await startChannels({
     ...transportDeps,
+    inngest,
+    publisher: wiring.publisher,
     webStream: webStreamRegistry,
     codingStreamingRegistry: wiring.codingStreamingRegistry,
     pipelineRunStore: core.pipelineRunStore,
@@ -119,14 +123,18 @@ export async function startTransport(core: CoreDeps, wiring: TransportWiring) {
   };
 }
 
-export function createSessionFunctions(core: CoreDeps, timing: SessionTiming) {
+export function createSessionFunctions(
+  core: CoreDeps,
+  timing: SessionTiming,
+  publisher: EventPublisher,
+) {
   const idleTimer = createIdleTimer({ idleTimeoutMs: timing.idleTimeoutMs });
   const debounceFunctions = createDebounceFunctions(timing.debounceConfig);
   const boundaryDeps = {
     runInTx: core.runInTx,
     transportStore: core.transportStore,
     agentStore: core.agentStore,
-    inngest,
+    inngest: publisher,
     defaultProfileId: core.profile.id,
   };
   const boundaryWaiter = createBoundaryWaiter(boundaryDeps);

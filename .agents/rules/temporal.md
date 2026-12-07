@@ -1,0 +1,169 @@
+# Temporal: workflows replay, activities run at least once
+
+A worker that rebuilds a workflow (a cache eviction, a restart, a deploy)
+re-runs its code from the start against the recorded history. A different
+command, or a different order, fails the workflow task, and the server retries
+it indefinitely: the workflow, and every job queued behind it, stalls until a
+deploy fixes it. Activities run once per attempt and at least once overall.
+The plan is [design/orchestration-temporal.md](../../design/orchestration-temporal.md).
+A function still on Inngest stays under [inngest.md](inngest.md) until the
+slice that moves it.
+
+## Where code lives
+
+- **A domain workflow is `<name>.workflow.ts` in the module that owns its
+  work**, beside the use cases it calls, re-exported from
+  `src/temporal/workflows.ts`: the worker registers only what that entry
+  exports. `src/temporal/` holds infrastructure only, as `src/inngest/` does.
+- **An activity is a use case with its deps bound at boot:**
+  `createXActivities(deps)` returns `{ name: (args) => useCase(deps, args) }`,
+  and the workflow reaches it through `proxyActivities<XActivities>()` over an
+  `import type`. Activity names share one namespace per worker, so name each
+  for its use case; `createTemporalWorker` refuses the flow layer's own.
+
+## Workflow code
+
+- **Imports are `@temporalio/workflow`, `@temporalio/common`, pure modules
+  and types.** Zod, Remeda and ts-pattern run in the sandbox
+  (`sandboxStackWorkflow`, `src/temporal/test/handlers.workflow.ts`); anything
+  reaching `node:*`, pino, the env or a store is `import type` or absent.
+  `src/temporal/bundle.test.ts` bundles the production entry and fails on a
+  violation.
+- **No I/O, in `catch` and `finally` too:** every read and write is an
+  activity, since a workflow unwinds where an Inngest function is abandoned.
+  Cleanup runs as activities inside `CancellationScope.nonCancellable`, so a
+  cancelled workflow still releases what it holds. Log through the SDK's `log`.
+- **Time and randomness come from the sandbox**, where `Date`, `Math.random`,
+  `uuid4()`, `sleep` and `condition`'s timeout are deterministic. A value the
+  code branches on (a period, a limit) is an argument, never read mid-history:
+  a changed cap applies to lanes and windows started after it, and a continued
+  run keeps its caps.
+
+## Activities
+
+- **Idempotent on durable state.** A crash after the commit and before
+  Temporal records the result re-runs the activity. The keyed-insert shape and
+  the three constraints on its key in [inngest.md](inngest.md) apply
+  unchanged, with the workflow id and a position in workflow state as
+  coordinates.
+- **Ids in, verdicts out, no secrets.** Arguments and results are stored in
+  history in the clear, each payload under the server's 2 MB limit. Content
+  and credentials stay in Postgres, object storage and the secrets store; the
+  activity loads them by id.
+- **Every `proxyActivities` sets `startToCloseTimeout` and
+  `retry.maximumAttempts`.** The SDK's default is unlimited, which only `emit`
+  and `startRun` keep: they depend on nothing but the Temporal server. A
+  function ported from Inngest keeps its budget, `retries: n` as
+  `maximumAttempts: n + 1` and none declared as 5.
+- **Long work heartbeats.** An activity that streams or runs for minutes sets
+  `heartbeatTimeout`, calls `heartbeat()` (`@temporalio/activity`) on a timer
+  and aborts on `cancellationSignal()`. Without heartbeats a dead worker shows
+  only at `startToCloseTimeout`, and a cancel never reaches the activity.
+- **A local activity only for a call that takes seconds.** It can't
+  heartbeat, holds the workflow's signals until it ends, and re-runs if the
+  workflow task fails before its marker is recorded, even at one attempt.
+
+## Errors
+
+- **Use cases return `Result`; `resultActivity` converts it once**
+  (`src/temporal/activity.ts`), with a disposition per error kind: `outcome`
+  returns `{ ok: false, error }` for the workflow to branch on; `retryable`
+  (network, 5xx, 429) and `non_retryable` (a 4xx, missing config) throw an
+  `ApplicationFailure` typed with the kind. A throw out of the use case is a
+  bug, retried untyped to `maximumAttempts`.
+- **A workflow reads a failure with `readActivityFailure(error, Schema)`**
+  (`src/temporal/activity-failure.ts`): the error union the schema parses, or
+  `{ kind: "internal" }`, for an exhaustive match. It catches only where that is the designed failure channel,
+  as [inngest.md](inngest.md) requires of `step.run`.
+- **The workflow's own cancellation is never swallowed.** A catch that can
+  see it rethrows on `isCancellation(error)` once it has mapped the failures
+  it is designed for (`report` in `src/temporal/flow/lane.workflow.ts`). A
+  child's or an activity's failure caused by a cancellation is one of those:
+  `isCancellation` is true for it too, so `runJob` maps a cancelled child to
+  the `cancelled` reason before that check.
+
+## State and messages
+
+- **A workflow whose unit moves through phases keeps them as a discriminated
+  union**, moved through `.exhaustive()` matches and readable through a query
+  (`Phase` and `windowStateQuery`, `src/temporal/flow/window.workflow.ts`). The
+  unit follows [state-machines.md](state-machines.md) → Workflow-internal
+  units. State with no phases, such as the lane's queue and counters, is
+  plain data behind a query (`laneStateQuery`).
+- **Signal handlers are synchronous:** they update state, and the main loop
+  acts on it through `condition`. An `await` in a handler interleaves it with
+  the loop.
+- **`await condition(allHandlersFinished)` before returning or continuing as
+  new, and never continue as new inside a handler.** The server refuses a
+  completion while a signal is buffered and redelivers it; the lane's
+  buffered-signal test (`src/temporal/flow/lane.integration.test.ts`) pins it.
+- **A long-lived workflow continues as new** on
+  `workflowInfo().continueAsNewSuggested` and well below the server's 10,000
+  signals per run: by default (`FLOW_CAPS`, `src/temporal/flow/dispatcher.ts`)
+  the lane and the window at 2,000 signals, the lane also at 200 started jobs.
+  An oversized continue-as-new input fails the task and stalls the workflow,
+  so the lane carries a queue only while it fits (`carryLimitBytes`) and
+  otherwise keeps running.
+
+## Versioning
+
+- **A deploy replays every open workflow on the new code.** A change to the
+  commands a workflow issues, or their order, goes behind `patched(id)`,
+  retired with `deprecatePatch(id)` once no open run predates it. A workflow
+  no release has shipped needs no patch; re-record its history instead
+  ([testing.md](testing.md) → Temporal Tests).
+- **Contracts with work in flight change additively:** job, signal, query and
+  activity argument schemas, recorded results, events held in windows and
+  pending emits, failure types and details. Add optional fields; never rename,
+  retype or remove one.
+- **A removed or renamed workflow type or activity stays registered** until
+  no lane holds a job of it and no open workflow can call it.
+
+## Ids and events
+
+- **Every id derives from durable state**, never a clock, model output or a
+  fresh uuid: an edge's event from its committed row
+  (`inbound-arrived-<inboundMessageId>`), a workflow's emit as
+  `<trigger event id>:<functionId>:<emit name>` or a row id, a cron run's from
+  `cronTriggerId` (`src/temporal/flow/cron.workflow.ts`).
+- **A request edge with no row mints one id per intent**, before its first send
+  and outside anything retried, and reuses it on every retry: a one-shot CLI
+  command (`cogmo model refresh`). An edge whose caller can retry across
+  invocations (HTTP, the web UI) takes the caller's key, scoped by actor and
+  operation, and refuses a reused key with a different payload. A request
+  that promises recovery after acceptance, a status, or dedup past retention
+  writes its row first and derives the id from it.
+- **Workflow ids come from the dispatcher** (`runId`, `flowWorkflowId` in
+  `src/temporal/flow/dispatcher.ts`). Start a function only by emitting its
+  trigger: a start built by hand gets an id no retry or redelivery lands on.
+  A function with a cron and no trigger is the exception: its Schedule starts
+  it, and its run id is the Schedule's, `cron:<functionId>` plus the time
+  suffix the server appends (`src/temporal/flow/schedules.ts`).
+- **Retention is the idempotency window.** `REJECT_DUPLICATE` blocks a closed
+  id only while the namespace retains it; dedup past that is a domain key.
+- **An edge or an activity emits through the publisher, a workflow through
+  the `emit` activity.** `createDualPublisher` (`src/temporal/publisher.ts`)
+  refuses an event a Temporal function concerns without a non-empty id;
+  inside an Inngest function its call sits in a step.
+
+## Functions
+
+- **Declare a function with `defineFunction`**
+  (`src/temporal/flow/define.ts`). It refuses at boot each config the flow
+  layer can't honour, with the reason, such as `cancelOn` with `concurrency`
+  (a cancel can't reach a queued job); `createRegistry` refuses one lane scope
+  with two limits. Change the function's shape, not the check.
+- **A cancellable function decides from domain state when it fires.** Cancels
+  and starts are separate, retried operations, so the ordered cancel is an
+  optimization and the fire-time check is the source of truth.
+
+## On the train
+
+- **A function lives on one engine.** The PR that adds its Temporal version
+  deletes its Inngest version, and functions sharing a concurrency key move
+  together: the engines' limits don't see each other.
+- **The slice that moves an event's first Temporal consumer gives every
+  emitter of that event an id**, and adds the boot re-arm of what it moves.
+- **The same slice moves every `Durable.sendEvent` of that event to the
+  publisher, inside a step.** `Durable.sendEvent` reaches Inngest only, so a
+  Temporal consumer never sees what it sends.
