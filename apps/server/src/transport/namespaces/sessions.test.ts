@@ -225,16 +225,18 @@ describe("emit", () => {
     expect(relay.wake).toHaveBeenCalledOnce();
   });
 
-  it("succeeds without awaiting the relay's pass", async () => {
+  it("wakes the relay and succeeds without awaiting its pass", async () => {
     const ts = mockTransportStore({
       lockSession: vi.fn().mockResolvedValue({ ...activeSession, id: "session-1" }),
     });
     const { sessions, relay } = setup({ transportStore: ts });
+    // A pass that never ends: emit resolving at all proves it did not await it.
     relay.wake.mockReturnValue(new Promise<void>(() => {}));
 
     const result = await sessions.emit("session-1", "hello", new Date());
 
     expect(result.isOk()).toBe(true);
+    expect(relay.wake).toHaveBeenCalledOnce();
   });
 
   it("wakes the relay only once the transaction commits", async () => {
