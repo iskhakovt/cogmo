@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { Transactor } from "../../db/index.js";
 import { debounceWaitMs } from "../../metrics.js";
 import { expectDefined } from "../../test/assertions.js";
 import { fakeDurable } from "../../test/fake-durable.js";
@@ -9,16 +10,22 @@ afterEach(() => {
 });
 
 const inbound = { conversationId: "conv-1", inboundMessageId: "inbound-1" };
+const runInTx: Transactor = (cb) => cb({ __mockTx: true } as never);
+const noNewer = { runInTx, transportStore: { getNewestInboundId: async () => null } };
 
 describe("emitNativeReady", () => {
   it("emits one inbound/ready for the burst's last inbound, then records its age", async () => {
     const record = vi.spyOn(debounceWaitMs, "record");
     const step = fakeDurable();
 
-    const result = await emitNativeReady(step, { ...inbound, triggeredAt: Date.now() - 2500 });
+    const result = await emitNativeReady(step, noNewer, {
+      ...inbound,
+      triggeredAt: Date.now() - 2500,
+    });
 
     expect(result).toEqual({ mode: "native", triggerInboundId: "inbound-1" });
     expect(step.planned()).toEqual([
+      { kind: "run", id: "newest-inbound" },
       {
         kind: "sendEvent",
         id: "ready",
@@ -40,9 +47,9 @@ describe("emitNativeReady", () => {
     const record = vi.spyOn(debounceWaitMs, "record");
     const step = fakeDurable();
 
-    await emitNativeReady(step, { ...inbound, triggeredAt: undefined });
+    await emitNativeReady(step, noNewer, { ...inbound, triggeredAt: undefined });
 
-    expect(step.stepIds()).toEqual(["ready"]);
+    expect(step.stepIds()).toEqual(["newest-inbound", "ready"]);
     expect(record).not.toHaveBeenCalled();
   });
 });
