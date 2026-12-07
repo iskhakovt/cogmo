@@ -99,10 +99,10 @@ stateDiagram-v2
 | `pending` | deleted | The publisher accepted the event | `DELETE … WHERE id = ANY($ids) AND status = 'pending' RETURNING id`, in its own transaction |
 | `pending` | `pending` | The publisher threw anything but `PublishRefusedError` | — |
 | `pending` | `refused` | A check error, `PublishRefusedError`, or an unparseable row | `UPDATE … SET status = 'refused', refusal_reason, refusal_issues WHERE id = $1 AND status = 'pending'`, returning whether it happened |
-| `refused` | `pending` | Operator retry, after a fix is deployed | `UPDATE … SET status = 'pending', refusal_reason = NULL, refusal_issues = NULL WHERE event_id = $1 AND status = 'refused'` |
-| `refused` | deleted | Operator discard | `DELETE … WHERE event_id = $1 AND status = 'refused'` |
+| `refused` | `pending` | `cogmo events owed retry <event-id>`, after a fix is deployed; the running `serve`'s relay publishes it on its timer, as the CLI wakes no relay | `UPDATE … SET status = 'pending', refusal_reason = NULL, refusal_issues = NULL WHERE event_id = $1 AND status = 'refused'` |
+| `refused` | deleted | `cogmo events owed discard <event-id>` | `DELETE … WHERE event_id = $1 AND status = 'refused'` |
 
-Illegal: any write outside these guards; each conditional statement reports zero rows to the loser. A stale `settle` meeting a row an operator returned to `pending` deletes it after publishing the same payload, which the guards make safe; a stale `refuse` returns it to `refused`, where it still warns.
+Illegal: any write outside these guards; each conditional statement reports zero rows to the loser, and the operator's two report it as `stale` (the row is pending) or `not_found`. A stale `settle` meeting a row an operator returned to `pending` deletes it after publishing the same payload, which the guards make safe; a stale `refuse` returns it to `refused`, where it still warns.
 
 ## Recording `[confirmed]`
 
@@ -129,7 +129,13 @@ export interface OwedEventStore {
   settle(tx: Transaction, ids: ReadonlyArray<string>): Promise<number>;
   refuse(tx: Transaction, id: string, refusal: Refusal): Promise<{ kind: "refused" } | { kind: "stale" }>;
   backlog(tx: Transaction): Promise<{ oldestPendingAt: Date | null; refused: number }>;
+  // The operator's surface: refused rows with the event's name, never its data, and the pending count.
+  inspect(tx: Transaction): Promise<OwedEventsView>;
+  retry(tx: Transaction, eventId: string): Promise<OperatorOutcome>;   // refused → pending
+  discard(tx: Transaction, eventId: string): Promise<OperatorOutcome>; // refused → deleted
 }
+// `stale`: the row is pending; `not_found`: no row holds the id.
+export type OperatorOutcome = { kind: "transitioned" } | { kind: "stale" } | { kind: "not_found" };
 
 // temporal/owed/relay.ts
 export interface OwedEventRelay {
@@ -219,7 +225,7 @@ One check in the registry ([liveness.md](liveness.md#surface-confirmed)), `event
 
 - `warn`, reason `stale`, when no read has succeeded for over 5 minutes. `observedValue` is the seconds since the last success (or the check's start).
 - `warn`, reason `stale`, when the oldest pending row is over 5 minutes old. `observedValue` is its age in seconds.
-- `warn`, reason `failed`, while any row is `refused`. `output` names the count, never the event's data.
+- `warn`, reason `failed`, while any row is `refused`. `output` names the count, never the event's data; `cogmo events owed list` names the rows.
 - `pass` otherwise.
 
 An observable gauge `cogmo.owed_events.oldest_pending_age` (unit `s`, 0 when none) lets a backend alert without trusting cogmo's verdict.
@@ -228,8 +234,9 @@ An observable gauge `cogmo.owed_events.oldest_pending_age` (unit `s`, 0 when non
 
 | Tier | Covers |
 |-|-|
-| Store, PGlite | `record` twice under one id leaves one row and returns `owed`; over a `refused` row returns `refused`; a different payload under one id throws; a payload its schema rejects throws. `listDue` honours the cursor, order and limit, skips `refused`, and returns a raw-SQL bad row as `unparseable` beside parsed ones. `settle` and `refuse` report zero rows for a row in another state. `chk_owed_events_refusal` rejects each half-set refusal. |
+| Store, PGlite | `record` twice under one id leaves one row and returns `owed`; over a `refused` row returns `refused`; a different payload under one id throws; a payload its schema rejects throws. `listDue` honours the cursor, order and limit, skips `refused`, and returns a raw-SQL bad row as `unparseable` beside parsed ones. `settle` and `refuse` report zero rows for a row in another state; `retry` and `discard` move a refused row once and report a pending row `stale` and an unknown id `not_found`; `inspect` returns a refused row's name without its data. `chk_owed_events_refusal` rejects each half-set refusal. |
 | Relay, fake deps and timers | Publish then settle; a batch throw falls back row by row, settles the good rows, refuses a `PublishRefusedError` row `invalid_event`, passes an untyped failure, and ends after three in a row; check and parse refusals; a `settle` failure leaves the row; the bound holds before each batch and each single publish, bar a pass's first publish and a failed batch's first single; a one-row batch is not sent again singly; three failing rows ahead of a good one leave it published by the second pass; a second `stop()` returns at once; a wake during a pass queues one more; `stop()` awaits the pass; a throwing store read doesn't stop the timer, and a pass that throws doesn't stop the next. |
+| `cogmo events owed`, fake store | The exit-code matrix: help (0) and a rejected command line (2) load nothing; each outcome of `retry` and `discard` has its message, 0 or 1; `list` prints no event data. |
 | Each adopting use case | Red first, against today's interface: the publisher throws after the commit, and the event is still owed afterwards (today it is lost). The record rolls back with its transaction. Each consumer guard has a test delivering its event twice and late. |
 | Integration | One file: an inbound committed with the publisher failing, then a pass after it recovers starts the consumer's workflow once, with a second loop woken alongside; on the real driver, the keyed insert and the `40001` on a concurrent `settle`. |
 
