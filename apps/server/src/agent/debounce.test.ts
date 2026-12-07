@@ -367,12 +367,10 @@ describe("the trigger a debounce window fires with", () => {
     ts: Date.now(),
   });
 
-  // Both strands look the same to the router: A at or below the batch cursor,
-  // or A above it but older than the last reply, relayed into C's window.
-  it.each([
-    ["A at or below the batch cursor"],
-    ["A above the cursor but older than the last reply"],
-  ])("native: a late A relayed into C's window fires with C (%s)", async () => {
+  // The router can't see the cursor, so both strands are this one case: A at
+  // or below the batch cursor (`stale`), or A above it but older than the last
+  // reply (`await_input`), relayed into C's window.
+  it("native: a late A relayed into C's window fires with C", async () => {
     const { deps, transportStore } = storeWithNewest(NEWER_C);
     const [router] = createDebounceFunctions(native, deps);
     await new InngestTestEngine({

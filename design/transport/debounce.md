@@ -228,9 +228,16 @@ t=11  relay publishes msg1's inbound/arrived → the window's last event
 t=14  window closes → newest inbound = msg3 → inbound/ready(msg3) → turn batches msg3
 ```
 
-A late arrival after the newer inbound's window has fired opens a window of its own, fires with that newest inbound, and the staleness guard skips it once a turn has batched it. One relayed into a window with no newer message is a late turn for its own inbound.
+A late arrival after the newer inbound's window has fired opens a window of its own, fires with that newest inbound, and the staleness guard skips it once a turn has batched it. One relayed into a window with no newer message is a late turn for its own inbound, unless under `await_input` it is above the cursor but older than the last reply, where it waits for fresh input as that policy says.
 
-The read is a memoized step, so every invocation emits the id it returned. A re-run of the read after a crash, before Inngest recorded it, may return a newer id; only the emit that follows the recorded read is sent. A retried emit re-sends the same trigger, as before, and the staleness guard and the conversation concurrency key absorb the duplicate. `routeInbound`'s direct emit (no debounce) is not a window and keeps the event's id: every inbound gets its own `inbound/ready` there.
+The read is a memoized step, so every invocation emits the id it returned. A re-run of the read after a crash, before Inngest recorded it, may return a newer id; only the emit that follows the recorded read is sent. A retried emit re-sends the same trigger, and the staleness guard and the conversation concurrency key absorb the duplicate. `routeInbound`'s direct emit (no debounce) is not a window and keeps the event's id: every inbound gets its own `inbound/ready` there.
+
+The step is safe to add under runs in flight: the router and the timers plan no parallel group, so no step of theirs is requested by name ([inngest.md](../../.agents/rules/inngest.md)), and a run resumed by the new build meets `newest-inbound` as its next unmemoized step and runs it. A sleeping idle timer resumes into it; a router or timer that had already sent its emit runs one unused read.
+
+Residuals:
+
+- A window that fires as a newer inbound N commits, before N's own arrival is routed, runs N's turn then; a concurrent inbound with a lower id that commits after that turn's `load-inbound` is behind the cursor and gets no turn, a blindness of the cursor to ids committing out of order that admission has with any trigger.
+- Under cooldown, that window and N's own each send a cooldown notice, as any two windows do while inbounds stay unbatched ([agent-resilience.md](../agent-resilience.md#in-cooldown-reply-confirmed)).
 
 ### Adapter: Event Emission
 
