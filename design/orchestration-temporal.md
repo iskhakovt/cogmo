@@ -686,7 +686,7 @@ The skills repo is restored with the database because the major's boot commits i
 | An Observer run | Its turns wait for the conversation's next fire |
 | Inbounds whose newest is older than the hour before the stop, or than 24 hours before the cutover | Answered at the conversation's next arrival |
 | An idle timer neither armed nor re-armed: its reply outside the age cutoff, or its announcement delayed or unconfirmed | One Observer fire, until the conversation's next reply |
-| An unstamped `user` task with no keyboard: parked under profile autoapprove with its run dead between `set-status-plan-ready` and the clear, or human-gated with its run dead or failing before the keyboard rendered | The task: it and stays in `awaiting_approval`; the operator cancels it (`cogmo coding cancel <task-id>`) and the user asks again |
+| An unstamped `user` task with no keyboard: parked under profile autoapprove with its run dead between `set-status-plan-ready` and the clear, or human-gated with its run dead or failing before the keyboard rendered | The task: it stays in `awaiting_approval`; the operator cancels it (`cogmo coding cancel <task-id>`) and the user asks again |
 
 | Failure | State left | Why it is safe, or the residual |
 |-|-|-|
