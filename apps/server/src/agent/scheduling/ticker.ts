@@ -1,18 +1,17 @@
 /**
- * Scheduled-task ticker. Static 1-min Inngest cron that:
+ * Scheduled-task ticker. A one-minute Temporal Schedule runs
+ * `scheduledTaskTickerWorkflow` (`ticker.workflow.ts`), which:
  *
  *   1. Locks every enabled `scheduled_tasks` row whose `next_run_at <= now()`
- *      via `FOR UPDATE SKIP LOCKED`. Concurrent ticker retries don't
- *      double-pick the same row.
+ *      via `FOR UPDATE SKIP LOCKED`, so a tick that overlaps another
+ *      transaction doesn't double-pick a row.
  *   2. For each row: computes the next occurrence in the user's tz (or
  *      flips `enabled=false` for one-offs) and writes both back inside
- *      the same transaction.
- *   3. Returns the per-row event payloads from the step.run, which
- *      Inngest persists into run state — so a downstream sendEvent
- *      replay is replay-safe.
- *   4. Fan-outs the events via `step.sendEvent`. Each event carries
- *      `id = ${taskId}:${scheduledFor}` so Inngest dedup'es duplicate
- *      emits across retries.
+ *      the same transaction, returning the per-row fire payloads as the
+ *      activity's result, which Temporal records.
+ *   3. Emits `agent/scheduled-task.fire` per payload through the `emit`
+ *      activity. Each event carries `id = ${taskId}:${scheduledFor}`, from
+ *      the row, so a retried emit lands once on either engine.
  *
  * Catch-up semantics:
  *   - `catchup_missed = false` (default): on missed ticks, fire once
@@ -32,23 +31,23 @@
  * See design/scheduling.md → Agent Self-Scheduling.
  */
 
-import type { Inngest } from "inngest";
 import type { Transactor } from "../../db/index.js";
-import { type Durable, fromStepTools } from "../../inngest/durable.js";
-import { scheduledTaskFire } from "../../inngest/events.js";
-import { logger } from "../../logger.js";
+import { defineFunction } from "../../temporal/flow/define.js";
 import type { AgentStore, ScheduledTask } from "../store/index.js";
 import { computeNextRun } from "./cron.js";
 
-const log = logger.child({ component: "scheduling.ticker" });
-
 /**
  * Hard cap on rows picked per tick. Personal-scale single-user usage is
- * dozens-not-hundreds, so 100 is generous; the cap exists to bound
- * payload size into Inngest's run state (32 MB step result limit, 5000
- * events/batch limit on `step.sendEvent`).
+ * dozens-not-hundreds, so 100 is generous; the cap bounds the activity's
+ * result and the emitted batch, both of which Temporal records in history.
  */
 const TICK_BATCH_SIZE = 100;
+
+export const scheduledTaskTickerFunction = defineFunction({
+  id: "scheduled-task-ticker",
+  workflowType: "scheduledTaskTickerWorkflow",
+  cron: { schedule: "* * * * *", paused: false },
+});
 
 export interface SchedulingTickerDeps {
   runInTx: Transactor;
@@ -59,8 +58,8 @@ export interface SchedulingTickerDeps {
   batchSize?: number;
 }
 
-/** Payload mirror of `scheduledTaskFire.data` — shared with the test harness. */
-interface FirePayload {
+/** Payload mirror of `scheduledTaskFire.data`. */
+export interface ScheduledFirePayload {
   taskId: string;
   userId: string;
   profileId: string;
@@ -68,78 +67,38 @@ interface FirePayload {
   prompt: string;
 }
 
-export function createScheduledTaskTicker(deps: SchedulingTickerDeps, inngest: Inngest) {
-  return inngest.createFunction(
-    {
-      id: "scheduled-task-ticker",
-      // The ticker is pure dispatch — a transient DB blip shouldn't burn
-      // its retry budget; the next minute's tick re-locks any rows we
-      // missed (their `next_run_at` is still in the past). Note that
-      // `retries: 0` at the function level also disables step-level
-      // retries — a `step.run("lock-and-advance")` failure aborts the
-      // whole invocation rather than retrying the step. That's the
-      // intended trade-off: cron is the recovery mechanism, not
-      // mid-invocation backoff. If you bump this to `retries: 1`
-      // expecting step-level resilience, you'd also get function-level
-      // re-invocation, which would re-lock rows whose `next_run_at`
-      // already advanced past `now()` between attempts. Stay at 0.
-      retries: 0,
-      // Singleton: never run two ticker bodies concurrently. The
-      // FOR UPDATE SKIP LOCKED is defense in depth, but limiting at the
-      // function level keeps the dashboard tidy and prevents pathological
-      // overlap if Inngest ever fires a tick early.
-      concurrency: { limit: 1 },
-      triggers: [{ cron: "* * * * *" }],
-    },
-    async ({ step }) => {
-      const durable = fromStepTools(step);
-      const events = await runScheduledTaskTick(deps, durable.run);
-      if (events.length === 0) return { picked: 0 };
-      // `step.sendEvent` is itself a durable step — a ticker retry won't
-      // re-emit because the per-event idempotency keys (set on `.id`
-      // below) dedup at Inngest's event bus.
-      await durable.sendEvent(
-        "fan-out",
-        events.map((e) => ({
-          ...scheduledTaskFire.create(e),
-          id: `${e.taskId}:${e.scheduledFor}`,
-        })),
-      );
-      log.info({ picked: events.length }, "ticker fan-out");
-      return { picked: events.length };
-    },
-  );
+export interface SchedulingTickerActivities {
+  advanceDueScheduledTasks(): Promise<ScheduledFirePayload[]>;
+}
+
+export function createSchedulingTickerActivities(
+  deps: SchedulingTickerDeps,
+): SchedulingTickerActivities {
+  return { advanceDueScheduledTasks: () => advanceDueScheduledTasks(deps) };
 }
 
 /**
- * Pure tick body — exposed for unit testing without an Inngest harness.
- * Returns the event payloads the ticker would have emitted, in the
- * order they were locked.
+ * Lock the due rows, advance each, and return the fire payloads in the order
+ * they were locked: one transaction, so a failure leaves every row due.
  */
-export async function runScheduledTaskTick(
+async function advanceDueScheduledTasks(
   deps: SchedulingTickerDeps,
-  stepRun: Durable["run"],
-): Promise<FirePayload[]> {
+): Promise<ScheduledFirePayload[]> {
   const now = (deps.now ?? (() => new Date()))();
   const batchSize = deps.batchSize ?? TICK_BATCH_SIZE;
 
-  // One step.run wraps lock + advance + payload construction. Inngest
-  // persists the return value, so a step retry replays from cache
-  // (idempotent — no double-locking, no double-advance).
-  return await stepRun("lock-and-advance", () =>
-    deps.runInTx(async (tx) => {
-      const due = await deps.store.lockDueScheduledTasks(tx, { now, limit: batchSize });
-      const events: FirePayload[] = [];
-      for (const row of due) {
-        events.push(buildFirePayload(row));
-        await deps.store.advanceScheduledTask(tx, row.id, computeAdvance(row, now));
-      }
-      return events;
-    }),
-  );
+  return deps.runInTx(async (tx) => {
+    const due = await deps.store.lockDueScheduledTasks(tx, { now, limit: batchSize });
+    const events: ScheduledFirePayload[] = [];
+    for (const row of due) {
+      events.push(buildFirePayload(row));
+      await deps.store.advanceScheduledTask(tx, row.id, computeAdvance(row, now));
+    }
+    return events;
+  });
 }
 
-function buildFirePayload(row: ScheduledTask): FirePayload {
+function buildFirePayload(row: ScheduledTask): ScheduledFirePayload {
   return {
     taskId: row.id,
     userId: row.userId,

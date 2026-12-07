@@ -31,6 +31,7 @@ import type { VolumeNameLock } from "../sandbox/volume-name-lock.js";
 import type { DrizzleSecretsStore } from "../secrets/store/index.js";
 import type { SkillRunnerImpl, SkillRunnerOptions } from "../skills/runner.js";
 import type { DrizzleSkillStore } from "../skills/store/index.js";
+import type { TemporalWorkerOptions } from "../temporal/worker.js";
 import type { WebStreamRegistry } from "../transport/adapters/web/stream-registry.js";
 import type { AttachmentStore } from "../transport/attachment-store.js";
 import type { startChannels } from "../transport/registry.js";
@@ -260,7 +261,7 @@ export interface SkillRunnerHandle {
 }
 
 /**
- * Inngest functions + transport adapters + per-runtime resources. Returned
+ * Inngest functions, Temporal activities, transport adapters and per-runtime resources. Returned
  * by `bootstrapRuntime` for `cogmo serve`. Carries everything the orchestrator
  * needs to handle messages and the long-lived bookkeeping (MCP registry,
  * sandbox reaper) that must NOT run from a one-shot CLI.
@@ -268,6 +269,8 @@ export interface SkillRunnerHandle {
 export interface RuntimeDeps {
   // biome-ignore lint/suspicious/noExplicitAny: Inngest function types vary by trigger
   functions: any[];
+  /** The domain's Temporal activities, which `cogmo serve`'s worker registers. */
+  temporalActivities: TemporalWorkerOptions["activities"];
   adapters: Awaited<ReturnType<typeof startChannels>>["adapters"];
   /** Every check, read by `/health` and the gauge; `cogmo serve` stops its tick on shutdown. */
   liveness: Liveness;

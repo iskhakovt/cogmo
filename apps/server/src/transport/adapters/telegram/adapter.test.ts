@@ -2095,6 +2095,35 @@ describe("TelegramAdapter", () => {
     });
   });
 
+  describe("act", () => {
+    it("edits a resolved boundary prompt to its outcome through the bot", async () => {
+      // The edit itself is covered in boundary-prompt-editor.test.ts; this
+      // pins the dispatch and the (chatId, messageId, text) order.
+      const { adapter } = await createAdapter();
+      const act = expectDefined(adapter.act, "act").bind(adapter);
+
+      const verdict = await act({
+        kind: "edit_boundary_prompt",
+        boundaryId: "b-1",
+        platformAddress: "42",
+        promptMessageId: "9001",
+        reason: "user_fresh",
+      });
+
+      expect(verdict).toEqual({
+        kind: "performed",
+        action: "edit_boundary_prompt",
+        outcome: "edited",
+      });
+      expect(mockBotApi.editMessageText).toHaveBeenCalledWith(
+        "42",
+        9001,
+        "✦ Started a fresh chat.",
+        { reply_markup: { inline_keyboard: [] } },
+      );
+    });
+  });
+
   describe("sendVoice", () => {
     it("delivers OGG via Telegram's sendVoice (voice-bubble UI)", async () => {
       const { adapter } = await createAdapter();

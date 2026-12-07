@@ -22,9 +22,10 @@ import { DefaultPromptSource } from "../agent/prompt.js";
 import { createHandleMessageReconcile } from "../agent/reconcile-on-failure.js";
 import { createRecoverConversation } from "../agent/recover-conversation.js";
 import { createScheduledTaskFireHandler } from "../agent/scheduling/fire-handler.js";
-import { createScheduledTaskTicker } from "../agent/scheduling/ticker.js";
+import { createSchedulingTickerActivities } from "../agent/scheduling/ticker.js";
 import { createDefaultTools, type ToolSpec } from "../agent/tools.js";
 import { env } from "../env.js";
+import type { EventPublisher } from "../inngest/durable.js";
 import { inngest } from "../inngest/index.js";
 import { LARGEST_ATTACHMENT_BUDGET_BYTES } from "../llm/attachment-limits.js";
 import type { McpRegistryImpl } from "../mcp/registry.js";
@@ -101,6 +102,7 @@ export function createConversationTriggers(
 }
 
 export interface AgentFunctionWiring {
+  publisher: EventPublisher;
   agentTools: AgentTools;
   timing: SessionTiming;
   deliveryRouter: DeliveryRouter;
@@ -114,8 +116,15 @@ export function createAgentFunctions(
   wiring: AgentFunctionWiring,
   opts: BootstrapOptions,
 ) {
-  const { agentTools, timing, deliveryRouter, codingServiceFactory, skillRunner, mcpRegistry } =
-    wiring;
+  const {
+    publisher,
+    agentTools,
+    timing,
+    deliveryRouter,
+    codingServiceFactory,
+    skillRunner,
+    mcpRegistry,
+  } = wiring;
   const { tools, imageToolsLoader, promptSource } = agentTools;
 
   // Voice — lazy per-turn resolver. Reads `voice_config` + decrypts both
@@ -134,6 +143,7 @@ export function createAgentFunctions(
   // What a chat turn and an agentic pipeline stage both run the agent loop with.
   const turnDeps: AgenticStageDeps = {
     runInTx: core.runInTx,
+    publisher,
     agentStore: core.agentStore,
     transportStore: core.transportStore,
     resolveProvider: core.resolveProvider,
@@ -203,10 +213,10 @@ export function createAgentFunctions(
   // Scheduled-task ticker — static 1-min cron that locks due rows from
   // `scheduled_tasks` and fans out `agent/scheduled-task.fire` events.
   // See `src/agent/scheduling/ticker.ts`.
-  const scheduledTaskTicker = createScheduledTaskTicker(
-    { runInTx: core.runInTx, store: core.agentStore },
-    inngest,
-  );
+  const activities = createSchedulingTickerActivities({
+    runInTx: core.runInTx,
+    store: core.agentStore,
+  });
 
   // Scheduled-task fire handler — receives `agent/scheduled-task.fire`,
   // reuses the user's engaged conversation or rotates onto a fresh one,
@@ -218,6 +228,7 @@ export function createAgentFunctions(
       agentStore: core.agentStore,
       transportStore: core.transportStore,
       idleTimeoutMs: timing.idleTimeoutMs,
+      publisher,
     },
     inngest,
   );
@@ -230,8 +241,8 @@ export function createAgentFunctions(
     observer,
     recoverConversation,
     handleMessageReconcile,
-    scheduledTaskTicker,
     scheduledTaskFire,
+    activities,
   };
 }
 

@@ -161,6 +161,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
   if (connection) await connection.close();
+  await app?.orchestration.temporal.close();
 });
 
 type Gate = NonNullable<Stage["gate"]>;

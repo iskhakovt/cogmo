@@ -146,6 +146,27 @@ export function inngestKeyed(opts: { eventKey: string; signingKey: string }) {
     .withStartupTimeout(60_000);
 }
 
+/** Temporal CLI's dev server: server 1.32.2, in-memory persistence. */
+const TEMPORAL_IMAGE = "mirror.gcr.io/temporalio/temporal:1.10.1";
+
+/** The Temporal dev server, with `namespaces` created at start. Its frontend is gRPC on 7233. */
+export function temporal(namespaces: ReadonlyArray<string>) {
+  return new GenericContainer(TEMPORAL_IMAGE)
+    .withExposedPorts(7233)
+    .withCommand([
+      "server",
+      "start-dev",
+      "--ip",
+      "0.0.0.0",
+      "--headless",
+      "--log-level",
+      "warn",
+      ...namespaces.flatMap((namespace) => ["--namespace", namespace]),
+    ])
+    .withWaitStrategy(Wait.forLogMessage(/Temporal Server:/))
+    .withStartupTimeout(60_000);
+}
+
 /**
  * Gitea git server. `INSTALL_LOCK` skips the web installer; SQLite and the
  * default paths under `/data/gitea/` keep it single-container. Pulled from

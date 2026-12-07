@@ -1,6 +1,6 @@
 /**
- * Stage 4: the agent runtime `cogmo serve` runs — every Inngest function, the
- * channel adapters, the liveness registry, and the long-lived bookkeeping a
+ * Stage 4: the agent runtime `cogmo serve` runs — every Inngest function and
+ * Temporal activity, the channel adapters, the liveness registry, and the long-lived bookkeeping a
  * one-shot CLI must not start. The order below is the construction order:
  * the model catalog loads before the channels start, the runtime defaults are
  * seeded before `startChannels` matches the web channel's adapter, and the
@@ -9,28 +9,71 @@
 
 import { lookup } from "node:dns/promises";
 import { metrics } from "@opentelemetry/api";
+import {
+  runBranchSweepCronFunction,
+  runBranchSweepRepoFunction,
+} from "../agent/coding/cleanup-orphan-run-branches.js";
+import { codingLeafFunctions } from "../agent/coding/leaf-functions.js";
+import { createIdleTimerActivities, idleTimerFunction } from "../agent/idle-timer.js";
+import { scheduledTaskTickerFunction } from "../agent/scheduling/ticker.js";
 import { createWebTools } from "../agent/web-tools.js";
 import { env } from "../env.js";
+import type { EventPublisher } from "../inngest/durable.js";
 import { channelChecks } from "../liveness/channel-check.js";
 import { LivenessRegistry, SYSTEM_CLOCK } from "../liveness/registry.js";
+import { sandboxReaperFunction } from "../sandbox/reaper.js";
+import { skillCronTickerFunction } from "../skills/cron-ticker.js";
+import { skillVenvsReaperFunction } from "../skills/deps-reaper-function.js";
+import { skillsMirrorReconcileFunction } from "../skills/mirror-reconcile.js";
 import type { SkillRunnerImpl } from "../skills/runner.js";
+import { skillRunsSweeperFunction } from "../skills/runs-sweeper.js";
+import type { RegisteredFunction } from "../temporal/flow/define.js";
+import { boundaryFunctions } from "../transport/boundary/functions.js";
 import { createAgentFunctions, createAgentTools, createConversationTriggers } from "./agent.js";
 import { createCodingRuntime } from "./coding.js";
-import { createModelCatalogFunctions, loadLiveModelCatalog } from "./llm.js";
+import { loadLiveModelCatalog, modelCatalogActivities, modelCatalogFunctions } from "./llm.js";
 import { seedRuntimeDefaults } from "./locked-bootstrap.js";
 import { startMcpRegistry } from "./mcp.js";
 import { createSkillFunctions } from "./skills.js";
 import type { BootstrapOptions, CoreDeps, RuntimeDeps, SandboxDeps } from "./stages.js";
-import { createSessionFunctions, sessionTiming, startTransport } from "./transport.js";
+import {
+  boundaryActivities,
+  createSessionFunctions,
+  sessionTiming,
+  startTransport,
+} from "./transport.js";
+
+/**
+ * Every function Temporal runs. Definitions are config alone, so a one-shot
+ * command builds the same publisher without the runtime. A function's
+ * activities go in `temporalActivities` below.
+ */
+export function temporalFunctions(): RegisteredFunction[] {
+  return [
+    scheduledTaskTickerFunction,
+    skillCronTickerFunction,
+    skillRunsSweeperFunction,
+    skillVenvsReaperFunction,
+    skillsMirrorReconcileFunction,
+    sandboxReaperFunction,
+    runBranchSweepCronFunction,
+    runBranchSweepRepoFunction,
+    ...modelCatalogFunctions(),
+    ...boundaryFunctions(),
+    ...codingLeafFunctions(),
+    idleTimerFunction(sessionTiming().idleTimeoutMs),
+  ];
+}
 
 export async function bootstrapRuntime(
   core: CoreDeps,
   sandbox: SandboxDeps,
   skillRunner: SkillRunnerImpl,
+  publisher: EventPublisher,
   opts: BootstrapOptions = {},
 ): Promise<RuntimeDeps> {
   await loadLiveModelCatalog(core);
-  const coding = createCodingRuntime(core, sandbox, skillRunner, opts);
+  const coding = createCodingRuntime(core, sandbox, skillRunner, publisher, opts);
 
   // Tool clients live with the agent loop that consumes them. Core
   // exposes credentials as strings; runtime turns them into clients.
@@ -56,6 +99,7 @@ export async function bootstrapRuntime(
   const triggers = createConversationTriggers(core, agentTools);
 
   const transport = await startTransport(core, {
+    publisher,
     idleTimeoutMs: timing.idleTimeoutMs,
     skillRunner,
     mcpRegistry,
@@ -63,11 +107,11 @@ export async function bootstrapRuntime(
     triggerReflection: triggers.reflectionTrigger,
     compactConversation: triggers.compactionTrigger,
   });
-  const session = createSessionFunctions(core, timing);
-  const modelCatalogFunctions = createModelCatalogFunctions(core);
+  const session = createSessionFunctions(timing);
   const agent = createAgentFunctions(
     core,
     {
+      publisher,
       agentTools,
       timing,
       deliveryRouter: transport.deliveryRouter,
@@ -87,30 +131,35 @@ export async function bootstrapRuntime(
   // biome-ignore lint/suspicious/noExplicitAny: Inngest function types vary by trigger
   const functions: any[] = [
     agent.handleMessage,
-    session.idleTimer,
     agent.observer,
     agent.recoverConversation,
     agent.handleMessageReconcile,
-    agent.scheduledTaskTicker,
     agent.scheduledTaskFire,
-    skills.skillCronTicker,
     skills.skillCronFire,
-    skills.skillDepsReaper,
-    skills.skillRunsSweeper,
-    skills.skillsMirrorReconcile,
-    session.boundaryWaiter,
-    session.boundaryJanitor,
     agent.pipelineStageRunner,
     agent.pipelineGateWaiter,
     agent.pipelineGateResolver,
     ...session.debounceFunctions,
     ...transport.channelFunctions,
     ...coding.codingFunctions,
-    ...modelCatalogFunctions,
   ];
+  // The activities of `temporalFunctions()`, by name.
+  const temporalActivities: RuntimeDeps["temporalActivities"] = {
+    ...modelCatalogActivities(core),
+    ...boundaryActivities(core, publisher, transport.channelActions),
+    ...agent.activities,
+    ...skills.activities,
+    ...coding.codingActivities,
+    ...createIdleTimerActivities({
+      runInTx: core.runInTx,
+      agentStore: core.agentStore,
+      transportStore: core.transportStore,
+    }),
+  };
 
   return {
     functions,
+    temporalActivities,
     adapters: transport.adapters,
     liveness,
     mcpRegistry,

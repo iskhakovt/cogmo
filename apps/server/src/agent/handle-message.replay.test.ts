@@ -107,6 +107,7 @@ afterEach(() => {
 function mockDeps(overrides?: Partial<HandleMessageDeps>): HandleMessageDeps {
   return {
     runInTx: fakeRunInTx,
+    publisher: inngest,
     agentStore: mockAgentStore(),
     transportStore: mockTransportStore(),
     resolveProvider: mockResolver(),
@@ -1037,10 +1038,17 @@ describe("handle-message — late replies", () => {
     ];
   }
 
-  /** The `data` of the run's `send-response` event. */
-  function announced(ctx: EngineCtx): unknown {
-    const call = ctx.step.sendEvent.mock.calls.find(([id]) => id === "send-response");
-    return expectDefined(call, "send-response")[1];
+  const ResponseReadySend = z.object({
+    payload: z.object({ name: z.literal("response/ready"), data: z.unknown() }),
+  });
+
+  /** The `response/ready` event the run published. */
+  function announced(): unknown {
+    const sent = sendSpy.mock.calls.flatMap(([arg]) => {
+      const parsed = ResponseReadySend.safeParse(arg);
+      return parsed.success ? [parsed.data.payload] : [];
+    });
+    return expectDefined(sent[0], "response/ready");
   }
 
   it("skips delivery and announcements when a younger turn re-batched the inbounds", async () => {
@@ -1112,7 +1120,7 @@ describe("handle-message — late replies", () => {
     expect(result).toEqual({ status: "processed", conversationId: "conv-1" });
     expect(deps.agentStore.insertMessages).not.toHaveBeenCalled();
     expect(R.intersection(POST_PERSIST_STEPS, plannedSteps(ctx))).toEqual(POST_PERSIST_STEPS);
-    expect(announced(ctx)).toMatchObject({
+    expect(announced()).toMatchObject({
       data: { conversationId: "conv-1", messageId: "asst-legacy" },
     });
   });
@@ -1134,7 +1142,7 @@ describe("handle-message — late replies", () => {
     expect(deps.agentStore.insertMessages).not.toHaveBeenCalled();
     expect(deps.agentStore.clearCooldown).not.toHaveBeenCalled();
     expect(R.intersection(POST_PERSIST_STEPS, plannedSteps(ctx))).toEqual(POST_PERSIST_STEPS);
-    expect(announced(ctx)).toMatchObject({
+    expect(announced()).toMatchObject({
       data: { conversationId: "conv-1", messageId: "asst-committed" },
     });
   });

@@ -217,7 +217,11 @@ describe("emit", () => {
       conversationId: "conv-1",
       inboundMessageId: "inbound-1",
     });
-    expect(inngestSend).toHaveBeenCalled();
+    expect(inngestSend).toHaveBeenCalledWith({
+      name: "inbound/arrived",
+      id: "inbound-arrived-inbound-1",
+      data: { conversationId: "conv-1", inboundMessageId: "inbound-1" },
+    });
   });
 
   it("returns session_not_found when no row exists", async () => {

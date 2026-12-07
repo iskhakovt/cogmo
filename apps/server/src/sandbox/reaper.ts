@@ -1,9 +1,10 @@
 import type Docker from "dockerode";
-import type { Inngest } from "inngest";
 import type { Result } from "neverthrow";
 import { match } from "ts-pattern";
 import type { Transactor } from "../db/index.js";
 import { logger } from "../logger.js";
+import { defineFunction } from "../temporal/flow/define.js";
+import { heartbeating } from "../temporal/heartbeat.js";
 import type { DockerFacade, ListedNetwork, ListedVolume } from "./docker-facade.js";
 import { LABEL_INSTANCE, MANAGED_FILTER } from "./labels.js";
 import { markContainerExited } from "./mark-container-exited.js";
@@ -482,25 +483,30 @@ function counted(outcome: ContainerTransitionResult): 0 | 1 {
 }
 
 /**
- * Inngest scheduled wrapper. Runs once per minute (Inngest cron's
- * minimum interval). Slice3-plan + design/sandbox.md target every 30s,
- * but cron doesn't go below 1m natively — close enough at personal
- * scale, where TTL-expired containers spend at worst an extra minute
- * idle before reap. If sub-minute latency ever matters, switch to a
- * self-rescheduling function with `step.sleep("30s")`.
+ * Every minute, the shortest interval a cron expresses, `sandboxReaperWorkflow`
+ * (`reaper.workflow.ts`) runs one reap. design/sandbox.md targets every 30s;
+ * at personal scale a TTL-expired container spends at worst an extra minute
+ * idle before reap.
  */
-export function createSandboxReaper(deps: ReaperDeps, inngest: Inngest) {
-  return inngest.createFunction(
-    {
-      id: "sandbox-reaper",
-      // The reaper is purely cleanup — a transient docker daemon error
-      // shouldn't keep retrying; the next minute's tick will pick up
-      // anything we missed.
-      retries: 0,
-      triggers: [{ cron: "* * * * *" }],
-    },
-    async () => {
-      const result = await runReap(deps);
+export const sandboxReaperFunction = defineFunction({
+  id: "sandbox-reaper",
+  workflowType: "sandboxReaperWorkflow",
+  cron: { schedule: "* * * * *", paused: false },
+});
+
+/** One tick: what it reaped, or nothing where no sandbox daemon is configured. */
+export type SandboxReapOutcome = { kind: "no_sandbox" } | ({ kind: "reaped" } & ReapResult);
+
+export interface SandboxReaperActivities {
+  reapSandbox(): Promise<SandboxReapOutcome>;
+}
+
+/** `deps` is null when no sandbox daemon is configured, and each tick does nothing. */
+export function createSandboxReaperActivities(deps: ReaperDeps | null): SandboxReaperActivities {
+  return {
+    async reapSandbox() {
+      if (deps === null) return { kind: "no_sandbox" };
+      const result = await heartbeating(() => runReap(deps));
       const total =
         result.ttlReaped +
         result.orphansReaped +
@@ -510,7 +516,7 @@ export function createSandboxReaper(deps: ReaperDeps, inngest: Inngest) {
       if (total > 0) {
         log.info({ ...result }, "reaper tick: cleaned up");
       }
-      return result;
+      return { kind: "reaped", ...result };
     },
-  );
+  };
 }

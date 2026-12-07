@@ -28,7 +28,7 @@ import { allocateTaskWorktree } from "./allocate-task-worktree.js";
 import { AskpassLease } from "./askpass-lease.js";
 import type { loadCodingSandboxEnv } from "./auth.js";
 import type { BackendUsage, CodingBackend } from "./backend.js";
-import { type CodingRun, codingRun, loadTaskAndRepo } from "./coding-run.js";
+import { type CodingRun, codingRun, loadTaskAndRepo, publishInStep } from "./coding-run.js";
 import {
   checkExecutable,
   type ExecuteTrigger,
@@ -135,7 +135,11 @@ const NO_PLAN_PRODUCED: TaskFailure = {
  * that doesn't match what's persisted, and replay the streamed plan too.
  * Failures are terminal for the task; the user re-delegates.
  */
-export function createCodingOrchestrator(deps: CodingOrchestratorDeps, inngest: Inngest) {
+export function createCodingOrchestrator(
+  deps: CodingOrchestratorDeps,
+  inngest: Inngest,
+  publisher: EventPublisher,
+) {
   return inngest.createFunction(
     {
       id: "coding-task-start",
@@ -151,7 +155,7 @@ export function createCodingOrchestrator(deps: CodingOrchestratorDeps, inngest: 
         runId,
         deps,
         stepRun: durable.run,
-        stepSendEvent: durable.sendEvent,
+        stepSendEvent: publishInStep(durable.run, publisher),
       });
     },
   );
@@ -168,7 +172,11 @@ export function createCodingOrchestrator(deps: CodingOrchestratorDeps, inngest: 
  * Also consumes `coding/task/presubmit-refused`, a skills-repo fix pass: a
  * fresh session in a fresh sandbox, with no plan gate.
  */
-export function createCodingExecuteOrchestrator(deps: CodingOrchestratorDeps, inngest: Inngest) {
+export function createCodingExecuteOrchestrator(
+  deps: CodingOrchestratorDeps,
+  inngest: Inngest,
+  publisher: EventPublisher,
+) {
   return inngest.createFunction(
     {
       id: "coding-task-execute",
@@ -191,8 +199,8 @@ export function createCodingExecuteOrchestrator(deps: CodingOrchestratorDeps, in
         runId,
         deps,
         stepRun: durable.run,
-        stepSendEvent: durable.sendEvent,
-        inngest,
+        stepSendEvent: publishInStep(durable.run, publisher),
+        inngest: publisher,
       });
     },
   );

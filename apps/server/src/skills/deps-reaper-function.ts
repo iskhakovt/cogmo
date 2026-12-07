@@ -1,8 +1,9 @@
-import type { Inngest } from "inngest";
 import type { Result } from "neverthrow";
 import type { Transactor } from "../db/index.js";
 import { logger } from "../logger.js";
 import type { SandboxClient } from "../sandbox/index.js";
+import { defineFunction } from "../temporal/flow/define.js";
+import { heartbeating } from "../temporal/heartbeat.js";
 import { DEPS_REAP_GRACE_DAYS, type ReapSkillVenvsError, reapSkillVenvs } from "./deps-reaper.js";
 import type { BundledDistribution, BundledPackagesUnreadable } from "./pyodide-compat.js";
 import type { SkillStore } from "./store/index.js";
@@ -43,9 +44,19 @@ export interface SkillDepsReaperDeps {
   loadBundled: () => Promise<Result<BundledDistribution, BundledPackagesUnreadable>>;
 }
 
+/** What one reap did: each half skipped, reaped, or failed with its error kind. */
+export type SkillDepsReapSummary =
+  | { skipped: true }
+  | {
+      venvs: { skipped: true } | { reapedHashes: string[]; error?: ReapSkillVenvsError["kind"] };
+      wasmWheels:
+        | { skipped: true }
+        | { reapedDirs: string[]; error?: "reap_failed" | "bundled_unreadable" };
+    };
+
 /**
- * Daily Inngest scheduled function that sweeps unreachable
- * `/skill-venvs/<hash>/` directories, and the host's wasm wheel
+ * Daily, `skillVenvsReaperWorkflow` (`deps-reaper.workflow.ts`) sweeps
+ * unreachable `/skill-venvs/<hash>/` directories, and the host's wasm wheel
  * directories when `wheelsRoot` is set (a reachable hash's directory for a
  * Pyodide release other than the installed one is unreachable). Unreachable = no `skills` row
  * (enabled or disabled) carries that `lockfile_hash`. A 7-day grace
@@ -54,101 +65,98 @@ export interface SkillDepsReaperDeps {
  * the grace window the venv gets reaped and a re-populate runs on
  * the next invoke.
  *
- * `concurrency: { limit: 1 }` is single-flight within THIS Cogmo
- * instance's Inngest app -- not cross-instance. If two Cogmos with
+ * The Schedule's overlap policy is single-flight within THIS Cogmo
+ * instance's namespace -- not cross-instance. If two Cogmos with
  * disjoint reachable sets share one Daytona/Docker volume (the
  * documented multi-tenant footgun: see `design/skills.md` -> Security
  * posture), their reapers could delete each other's reachable
  * venvs. The correct mitigation is per-deployment
- * `COGMO_SKILLS_DEPS_VOLUME`, not function-level concurrency.
+ * `COGMO_SKILLS_DEPS_VOLUME`, not single flight.
  *
- * 0 retries: another tick fires tomorrow regardless. A transient
- * sandbox failure today shouldn't keep retrying for hours.
+ * 03:17 daily -- spread away from the top of the hour where most
+ * user-facing cron skills cluster.
  */
-export function createSkillDepsReaper(deps: SkillDepsReaperDeps, inngest: Inngest) {
-  return inngest.createFunction(
-    {
-      id: "skill-venvs-reaper",
-      retries: 0,
-      concurrency: { limit: 1 },
-      // 03:17 daily -- spread away from the top of the hour where most
-      // user-facing cron skills cluster.
-      triggers: [{ cron: "17 3 * * *" }],
-    },
-    async ({ step }) => {
-      const venvSandbox = venvReapSandbox(deps);
-      const wheelsRoot = deps.wheelsRoot;
-      if (!venvSandbox && wheelsRoot === undefined) return { skipped: true } as const;
+export const skillVenvsReaperFunction = defineFunction({
+  id: "skill-venvs-reaper",
+  workflowType: "skillVenvsReaperWorkflow",
+  cron: { schedule: "17 3 * * *", paused: false },
+});
 
-      const reachable = await step.run("list-reachable-hashes", async () => {
-        const set = await deps.runInTx((tx) => deps.store.listReachableLockfileHashes(tx));
-        return [...set];
-      });
+export interface SkillDepsReaperActivities {
+  reapUnreachableSkillDeps(): Promise<SkillDepsReapSummary>;
+}
 
-      const venvs = venvSandbox
-        ? await step.run(
-            "reap",
-            async (): Promise<{ reapedHashes: string[]; error?: ReapSkillVenvsError["kind"] }> => {
-              const r = await reapSkillVenvs({
-                sandbox: venvSandbox.sandbox,
-                image: deps.image,
-                depsCacheVolumeName: venvSandbox.depsCacheVolumeName,
-                reachableHashes: new Set(reachable),
-              });
-              if (r.isErr()) {
-                log.warn(
-                  { err: r.error.message, kind: r.error.kind },
-                  "skill-venvs-reaper: reap step failed",
-                );
-                return { reapedHashes: [], error: r.error.kind };
-              }
-              return { reapedHashes: [...r.value.reapedHashes] };
-            },
-          )
-        : ({ skipped: true } as const);
+export function createSkillDepsReaperActivities(
+  deps: SkillDepsReaperDeps,
+): SkillDepsReaperActivities {
+  return { reapUnreachableSkillDeps: () => heartbeating(() => reapUnreachableSkillDeps(deps)) };
+}
 
-      const wasmWheels =
-        wheelsRoot === undefined
-          ? ({ skipped: true } as const)
-          : await step.run(
-              "reap-wasm-wheels",
-              async (): Promise<{
-                reapedDirs: string[];
-                error?: "reap_failed" | "bundled_unreadable";
-              }> => {
-                // The installed release decides which directories a child installs from.
-                const bundled = await deps.loadBundled();
-                if (bundled.isErr()) {
-                  log.warn(
-                    { err: bundled.error.message },
-                    "skill-venvs-reaper: Pyodide's lockfile unreadable; sweeping only the wasm wheel root's stale tmp dirs",
-                  );
-                  const swept = await sweepWasmWheelTmpDirs(wheelsRoot);
-                  if (swept.isErr()) {
-                    log.warn(
-                      { err: swept.error.message },
-                      "skill-venvs-reaper: wasm wheel tmp sweep failed",
-                    );
-                  }
-                  return { reapedDirs: [], error: bundled.error.kind };
-                }
-                const r = await reapWasmWheelDirs({
-                  wheelsRoot,
-                  reachableHashes: new Set(reachable),
-                  pyodideVersion: bundled.value.version,
-                  graceDays: DEPS_REAP_GRACE_DAYS,
-                });
-                if (r.isErr()) {
-                  log.warn({ err: r.error.message }, "skill-venvs-reaper: wasm wheel reap failed");
-                  return { reapedDirs: [], error: r.error.kind };
-                }
-                return { reapedDirs: [...r.value.reapedDirs] };
-              },
-            );
+/** One reap of the venv volume and the wasm wheel root, each where it is configured. */
+async function reapUnreachableSkillDeps(deps: SkillDepsReaperDeps): Promise<SkillDepsReapSummary> {
+  const venvSandbox = venvReapSandbox(deps);
+  const wheelsRoot = deps.wheelsRoot;
+  if (!venvSandbox && wheelsRoot === undefined) return { skipped: true };
 
-      return { venvs, wasmWheels };
-    },
-  );
+  const reachable = await deps.runInTx((tx) => deps.store.listReachableLockfileHashes(tx));
+
+  const venvs = venvSandbox
+    ? await reapVenvs(deps, venvSandbox, reachable)
+    : { skipped: true as const };
+  const wasmWheels =
+    wheelsRoot === undefined
+      ? { skipped: true as const }
+      : await reapWasmWheels(deps, wheelsRoot, reachable);
+  return { venvs, wasmWheels };
+}
+
+async function reapVenvs(
+  deps: SkillDepsReaperDeps,
+  venvSandbox: { sandbox: SandboxClient; depsCacheVolumeName: string },
+  reachableHashes: ReadonlySet<string>,
+): Promise<{ reapedHashes: string[]; error?: ReapSkillVenvsError["kind"] }> {
+  const r = await reapSkillVenvs({
+    sandbox: venvSandbox.sandbox,
+    image: deps.image,
+    depsCacheVolumeName: venvSandbox.depsCacheVolumeName,
+    reachableHashes,
+  });
+  if (r.isErr()) {
+    log.warn({ err: r.error.message, kind: r.error.kind }, "skill-venvs-reaper: reap step failed");
+    return { reapedHashes: [], error: r.error.kind };
+  }
+  return { reapedHashes: [...r.value.reapedHashes] };
+}
+
+async function reapWasmWheels(
+  deps: SkillDepsReaperDeps,
+  wheelsRoot: string,
+  reachableHashes: ReadonlySet<string>,
+): Promise<{ reapedDirs: string[]; error?: "reap_failed" | "bundled_unreadable" }> {
+  // The installed release decides which directories a child installs from.
+  const bundled = await deps.loadBundled();
+  if (bundled.isErr()) {
+    log.warn(
+      { err: bundled.error.message },
+      "skill-venvs-reaper: Pyodide's lockfile unreadable; sweeping only the wasm wheel root's stale tmp dirs",
+    );
+    const swept = await sweepWasmWheelTmpDirs(wheelsRoot);
+    if (swept.isErr()) {
+      log.warn({ err: swept.error.message }, "skill-venvs-reaper: wasm wheel tmp sweep failed");
+    }
+    return { reapedDirs: [], error: bundled.error.kind };
+  }
+  const r = await reapWasmWheelDirs({
+    wheelsRoot,
+    reachableHashes,
+    pyodideVersion: bundled.value.version,
+    graceDays: DEPS_REAP_GRACE_DAYS,
+  });
+  if (r.isErr()) {
+    log.warn({ err: r.error.message }, "skill-venvs-reaper: wasm wheel reap failed");
+    return { reapedDirs: [], error: r.error.kind };
+  }
+  return { reapedDirs: [...r.value.reapedDirs] };
 }
 
 /**

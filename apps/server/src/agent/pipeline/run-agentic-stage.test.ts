@@ -4,6 +4,7 @@ import type { Logger } from "pino";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
 import { z } from "zod";
+import type { EventPublisher } from "../../inngest/durable.js";
 import {
   anthropicAttachmentLimits,
   openAICompatibleAttachmentLimits,
@@ -181,6 +182,7 @@ async function harness(opts: { existingInbound?: { id: string; conversationId: s
 
   const deps: AgenticStageDeps = {
     runInTx: fakeRunInTx,
+    publisher: mock<EventPublisher>(),
     agentStore,
     transportStore,
     resolveProvider: vi.fn().mockResolvedValue({ provider, limits: {} }),

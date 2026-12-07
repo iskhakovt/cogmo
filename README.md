@@ -38,6 +38,7 @@ Cogmo runs as a single container that talks to your own infrastructure. You prov
 - **PostgreSQL 18 with pgvector**, shared by Cogmo and Hindsight
 - **Redis 7+** (Inngest queue and state)
 - **[Inngest](https://www.inngest.com/)**, self-hosted
+- **[Temporal](https://temporal.io/)**, self-hosted, with a namespace for Cogmo
 - **[Hindsight](https://github.com/vectorize-io/hindsight)** memory server, in the version range Cogmo checks at boot
 - **An S3-compatible bucket** for files and attachments; `serve` checks it at boot
 
@@ -45,7 +46,7 @@ Cogmo provides:
 
 - A Docker image at `ghcr.io/iskhakovt/cogmo` (check [packages](https://github.com/iskhakovt/cogmo/pkgs/container/cogmo) for the latest tag; pin one)
 - A guided setup wizard (`cogmo setup`) that validates credentials live and writes them encrypted to your DB
-- A `serve` entrypoint that connects to Inngest, starts your channel adapters, and serves the web UI and health check on port 9090
+- A `serve` entrypoint that connects to Inngest and Temporal, starts your channel adapters, and serves the web UI and health check on port 9090
 
 Full step-by-step instructions — env vars, Hindsight configuration, persistent state, securing internal services, observability — are in [`deploy.md`](deploy.md).
 
@@ -57,7 +58,7 @@ Generate a master key once and keep it in your secret manager — it encrypts ev
 docker run --rm ghcr.io/iskhakovt/cogmo:<version> gen-key
 ```
 
-Once the container can reach your DB, Redis, Inngest, and Hindsight, run the wizard:
+Once the container can reach your DB, Redis, Inngest, Temporal and Hindsight, run the wizard:
 
 ```bash
 docker run --rm -it \
@@ -69,6 +70,7 @@ docker run --rm -it \
   -e INNGEST_BASE_URL=http://inngest:8288 \
   -e INNGEST_EVENT_KEY=... \
   -e INNGEST_SIGNING_KEY=... \
+  -e TEMPORAL_ADDRESS=temporal:7233 \
   ghcr.io/iskhakovt/cogmo:<version> setup
 ```
 
@@ -96,6 +98,7 @@ docker run -d \
   -e INNGEST_BASE_URL=... \
   -e INNGEST_EVENT_KEY=... \
   -e INNGEST_SIGNING_KEY=... \
+  -e TEMPORAL_ADDRESS=... \
   -e S3_ENDPOINT=... -e S3_BUCKET=... -e S3_ACCESS_KEY=... -e S3_SECRET_KEY=... \
   -p 127.0.0.1:9090:9090 \
   ghcr.io/iskhakovt/cogmo:<version>

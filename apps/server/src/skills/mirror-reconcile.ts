@@ -1,8 +1,8 @@
-import type { Inngest } from "inngest";
 import { match, P } from "ts-pattern";
 import type { Transactor } from "../db/index.js";
-import { fromStepTools } from "../inngest/durable.js";
 import { logger } from "../logger.js";
+import { defineFunction } from "../temporal/flow/define.js";
+import { heartbeating } from "../temporal/heartbeat.js";
 import { describeError } from "../util/describe-error.js";
 import {
   type MirrorDeps,
@@ -47,10 +47,12 @@ export type MirrorReconcileOutcome =
  * recording the result; while `diverged`, read the remote's `main`: `synced`
  * once it equals `local_sha`, as after the owner's forced push, and `behind`,
  * then a push, once it is missing or an ancestor of `local_sha`. A push is
- * idempotent; an unborn `main` pushes nothing.
+ * idempotent; an unborn `main` pushes nothing. `signal` aborts a remote call
+ * in flight.
  */
 export async function reconcileMirror(
   deps: SkillsMirrorReconcileDeps,
+  options?: { signal?: AbortSignal },
 ): Promise<MirrorReconcileOutcome> {
   if ((await readOriginUrl(deps.repoPath)) === null) return { kind: "no_origin" };
   return match(await syncLocalSha(deps, deps.repoPath))
@@ -58,11 +60,11 @@ export async function reconcileMirror(
     .with({ kind: P.union("no_mirror", "unborn") }, async ({ kind }) => ({ kind }))
     .with({ kind: "at_main", status: "synced" }, async () => ({ kind: "synced" }))
     .with({ kind: "at_main", status: "behind" }, async ({ localSha }) => {
-      const push = await mirrorMain(deps, deps.repoPath, localSha);
+      const push = await mirrorMain(deps, deps.repoPath, localSha, options);
       return { kind: "pushed", push: push.kind };
     })
     .with({ kind: "at_main", status: "diverged" }, async ({ localSha }) => {
-      const remote = await readRemoteMain(deps, deps.repoPath);
+      const remote = await readRemoteMain(deps, deps.repoPath, options);
       if (remote.isErr()) {
         log.warn({ error: remote.error.detail }, "skills remote unreadable while diverged");
         return { kind: "still_diverged" };
@@ -88,7 +90,7 @@ export async function reconcileMirror(
       const behind = await deps.runInTx((tx) => deps.store.recordMirrorBehind(tx, localSha));
       if (!behind) return { kind: "still_diverged" };
       log.info({ remoteMain, sha: localSha }, "skills remote main is behind local main again");
-      const push = await mirrorMain(deps, deps.repoPath, localSha);
+      const push = await mirrorMain(deps, deps.repoPath, localSha, options);
       return { kind: "pushed", push: push.kind };
     })
     .exhaustive();
@@ -151,16 +153,21 @@ async function syncLocalSha(
   });
 }
 
-export function createSkillsMirrorReconcile(deps: SkillsMirrorReconcileDeps, inngest: Inngest) {
-  return inngest.createFunction(
-    {
-      id: "skills-mirror-reconcile",
-      // A failed tick leaves the mirror state as it was; the next one, 10 min
-      // later, repeats it.
-      retries: 0,
-      concurrency: { limit: 1 },
-      triggers: [{ cron: "*/10 * * * *" }],
-    },
-    async ({ step }) => fromStepTools(step).run("reconcile", () => reconcileMirror(deps)),
-  );
+/** Every 10 minutes, `skillsMirrorReconcileWorkflow` (`mirror-reconcile.workflow.ts`) runs one reconcile. */
+export const skillsMirrorReconcileFunction = defineFunction({
+  id: "skills-mirror-reconcile",
+  workflowType: "skillsMirrorReconcileWorkflow",
+  cron: { schedule: "*/10 * * * *", paused: false },
+});
+
+export interface SkillsMirrorReconcileActivities {
+  reconcileSkillsMirror(): Promise<MirrorReconcileOutcome>;
+}
+
+export function createSkillsMirrorReconcileActivities(
+  deps: SkillsMirrorReconcileDeps,
+): SkillsMirrorReconcileActivities {
+  return {
+    reconcileSkillsMirror: () => heartbeating((signal) => reconcileMirror(deps, { signal })),
+  };
 }
