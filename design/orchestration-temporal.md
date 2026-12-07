@@ -266,7 +266,7 @@ A workflow emits through the `emit` activity, since a workflow can't start arbit
 | Crash point | State left | Why it is safe, or the residual |
 |-|-|-|
 | Inside `emit`, part of the fan-out done | Some functions started | The activity retries the whole fan-out; each operation lands on the same ids. |
-| An edge dies between its commit and the emit, or mid-fan-out | The row committed, the event partly or not delivered | Residual, as today: the inbound edge sends outside any step (`transport/namespaces/sessions.ts:187`). The next arrival's turn batches the stranded inbound. [owed-events.md](owed-events.md) closes it. |
+| An edge dies between its commit and the emit, or mid-fan-out | The row committed, the event partly or not delivered | The inbound edge and the boundary resolve owe their events in the committing transaction, and the relay republishes them; ids, then the consumer guards, absorb a partial fan-out ([owed-events.md](owed-events.md)). Its Inventory lists the edges still to move. |
 | `emit` fails on a contract error | Nothing delivered | The workflow fails, and its lane reports it; an unlaned one, a waiter, is not reported, so a gate whose timeout resolution fails this way stays `waiting_gate` until a tap. The turn's `response/ready` goes through `announceReply`, which a refusal doesn't fail ([The DB is the turn's state](#the-db-is-the-turns-state)). |
 | A retried or delayed trigger lands after the cancel meant for its run, or a mis-ordered cancel is dropped | A stale run or window fires | The fire-time check suppresses it. |
 | A mis-ordered cancel discards a valid idle window | No window | Residual: one `conversation/idle` is missed until the next reply. |

@@ -10,7 +10,7 @@ import { createDebounceFunctions, type DebounceConfig } from "../agent/debounce.
 import type { TriggerReflectionResult } from "../agent/evolution/index.js";
 import { env } from "../env.js";
 import type { EventPublisher } from "../inngest/durable.js";
-import { inboundArrived, inngest } from "../inngest/index.js";
+import { inngest } from "../inngest/index.js";
 import type { McpRegistryImpl } from "../mcp/registry.js";
 import type { SkillRunnerImpl } from "../skills/runner.js";
 import type { OwedEventRelay } from "../temporal/owed/relay.js";
@@ -77,7 +77,6 @@ export async function startTransport(core: CoreDeps, wiring: TransportWiring) {
     inngest: wiring.publisher,
     owedEvents: core.owedEventStore,
     owedRelay: wiring.owedRelay,
-    inboundArrived,
     attachments: core.attachmentStore,
     idleTimeoutMs: wiring.idleTimeoutMs,
   };

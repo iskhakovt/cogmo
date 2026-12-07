@@ -5,7 +5,6 @@ import type { PipelineRunStore } from "../agent/pipeline/store/index.js";
 import type { AgentStore } from "../agent/store/index.js";
 import type { Transactor } from "../db/index.js";
 import type { EventPublisher } from "../inngest/durable.js";
-import type { inboundArrived as InboundArrivedEvent } from "../inngest/events.js";
 import type { McpRegistry } from "../mcp/registry.js";
 import type { SecretsStore } from "../secrets/store/index.js";
 import type { SkillRunner } from "../skills/runner.js";
@@ -140,7 +139,6 @@ export interface TransportDeps {
   /** Where the namespaces record the events they owe (design/owed-events.md), and the relay they wake after the commit. */
   owedEvents: OwedEventStore;
   owedRelay: Pick<OwedEventRelay, "wake">;
-  inboundArrived: typeof InboundArrivedEvent;
   attachments: AttachmentStore;
   idleTimeoutMs: number;
   /**
@@ -169,8 +167,8 @@ export function createTransport(deps: TransportDeps): Transport {
     ...createSessions({
       ...ctx,
       defaultProfileId: deps.defaultProfileId,
-      inngest,
-      inboundArrived: deps.inboundArrived,
+      owedEvents: deps.owedEvents,
+      relay: deps.owedRelay,
       attachments: deps.attachments,
       idleTimeoutMs: deps.idleTimeoutMs,
       sessionReceive: deps.sessionReceive ?? "routed",

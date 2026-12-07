@@ -22,7 +22,7 @@ Post-commit emits, classified by the rule. "Plan slice" is [orchestration-tempor
 
 | Event | Emitter | Today | Mechanism |
 |-|-|-|-|
-| `inbound/arrived` | `transport/namespaces/sessions.ts:187`, after `persistInbound` commits | A failed send fails the adapter's call over a committed inbound; the next arrival's turn batches it | Owed |
+| `inbound/arrived` | `sessions.emit` (`transport/namespaces/sessions.ts`), with `persistInbound`; called by every adapter's inbound path | Recorded in the inbound's transaction (slice 2); the adapter's call succeeds whatever the publisher does | Owed |
 | `inbound/arrived` per drained inbound, `conversation/boundary/resolved` | `resolveBoundary` (`transport/boundary/resolve-boundary.ts`), with the hold's delete; called by the tap edge, the waiter and the janitor | Recorded in the resolve's transaction (slice 1); a retry after the commit finds `boundary_not_found` | Owed |
 | `coding/task/plan-approved` (the Approve tap) | `transport/namespaces/coding.ts:64`, after `approvePlanIfPending` commits | Lost until the user taps again (`planGateEmission`, `agent/coding/plan-gate.ts:29`) | Owed |
 | `coding/task/start` | `agent/coding/start-coding-task.ts:43`, after `admitCodingTask` commits in the `delegate_coding` tool, and again for a recovered `queued` task (`agent/coding/service.ts:126`) | A failed send fails the row `start_emit_failed` and tells the model, ambiguously | Owed |
