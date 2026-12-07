@@ -6,7 +6,7 @@ The plan for moving cogmo's orchestration from Inngest to Temporal.
 
 Decided by the owner ([decisions.md](decisions.md) → Orchestration); the plan below stays `[proposed]`.
 
-- **Cogmo moves to Temporal**, keeping function configuration declarative through a flow layer ([The flow layer](#the-flow-layer-proposed)).
+- **Cogmo moves to Temporal**, keeping function configuration declarative through a flow layer ([The flow layer](#the-flow-layer-confirmed)).
 - **It ships in one major release** with the other breaking changes, built on the release-train branch `next-major`, which merges into `main` once complete. Operators upgrade once: stop the last Inngest release, start the major. The major takes over what Inngest held by the [Cutover](#cutover-proposed): a boot re-arm from Postgres instead of a drain, under its loss policy.
 - **The official SDK, `@temporalio/*`, is approved as a runtime dependency.** It is the only TypeScript SDK, and it ships the native bridge its worker needs.
 - **The data-model changes the plan needs are approved:** the four turn tables, the user row's unique index, slice 4's keyed cooldown write if it extends `CooldownStateSchema`, the `orchestration_cutovers` table, and `cutover_abandoned` in the coding failure-reason enum. The turn's design review settles the turn's exact shape ([Entry criteria](#entry-criteria-for-the-turns-design-review)).
@@ -78,7 +78,7 @@ Unions in workflow code are matched with ts-pattern's `.exhaustive()`: ts-patter
 
 **What stays in Postgres:** every domain lifecycle (`coding_tasks`, `pipeline_runs`, `skill_runs`, `turn_observations`, `scheduled_tasks`), unchanged, and the turn and its iterations ([Turn](#turn-proposed)), which follow state-machines.md to the letter.
 
-## The flow layer `[proposed]`
+## The flow layer `[confirmed]`
 
 Inngest's declarative flow control gives one line for a single writer per key, queued runs that hold no worker slot, queues that span functions, and short runs that fit event decoupling. Its costs are a fixed menu whose semantics the vendor owns, engine-internal state nothing can query, and lock-in; cogmo's tests cover a function's config and its handler, and nothing tests that the engine debounces or serializes. The flow layer keeps the declarative surface and builds it from Temporal primitives cogmo owns and can test. It lives in `src/temporal/flow/`.
 
@@ -591,7 +591,7 @@ The time-skipping test server isn't used: it is a separate Java binary, unsuppor
 
 **Buffered-signal test.** One test holds a lane's workflow task in flight (a worker interceptor delays its completion), sends an `enqueue`, and asserts the job runs, once for the completion command and once for continue-as-new. It pins the server's `UNHANDLED_COMMAND` refusal, which both lanes and windows rest on.
 
-## Deployment `[proposed]`
+## Deployment `[confirmed]`
 
 | Piece | Setup |
 |-|-|
@@ -652,7 +652,7 @@ stateDiagram-v2
 | `rearming` | `done` | The boot, once the re-arm returns | `WHERE id = $1 AND status = 'rearming'` | `status = 'done'` |
 | `done` | `confirmed` | The operator: turns answered, crons ticking, no stalled workflow task | — | Inngest and Redis leave the deployment |
 | `stopped` | `old` | The operator starts Inngest and Redis with their kept data, then the previous release, after the Daytona guard refused the boot | Nothing was written | — |
-| `stopped`, `rearming` | `old` | Restore: both backups, the previous release, Inngest and Redis with their data | The major has admitted nothing. From `done` on, the way out is forward. | Temporal's two databases dropped and set up again per [Deployment](#deployment-proposed), namespace included, so a later attempt starts empty |
+| `stopped`, `rearming` | `old` | Restore: both backups, the previous release, Inngest and Redis with their data | The major has admitted nothing. From `done` on, the way out is forward. | Temporal's two databases dropped and set up again per [Deployment](#deployment-confirmed), namespace included, so a later attempt starts empty |
 
 The skills repo is restored with the database because the major's boot commits its toolchain to the repo's `main`, and records that in Postgres, before the cutover row is read (`boot/locked-bootstrap.ts`).
 
