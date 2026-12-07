@@ -386,6 +386,24 @@ describe("the loop", () => {
     expect(listDue).toHaveBeenCalledTimes(2);
   });
 
+  it("logs a pass that throws and runs the next one", async () => {
+    const { store, pending } = fakeStore(["in-1"]);
+    const dispatcher: Pick<Dispatcher, "concerns" | "check"> = {
+      concerns: () => true,
+      check: vi
+        .fn<Dispatcher["check"]>()
+        .mockRejectedValueOnce(new Error("dispatcher bug"))
+        .mockResolvedValue(ok(undefined)),
+    };
+    const loop = start(store, fakePublisher(async () => undefined).publisher, { dispatcher });
+
+    // The start's pass throws; the woken one publishes.
+    await expect(loop.wake()).resolves.toBeUndefined();
+
+    expect(dispatcher.check).toHaveBeenCalledTimes(2);
+    expect(pending()).toEqual([]);
+  });
+
   it("runs a pass every period", async () => {
     vi.useFakeTimers();
     const { store, listDue } = fakeStore([]);

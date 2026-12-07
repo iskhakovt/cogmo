@@ -10,9 +10,9 @@
  * row at the end, and stops where it started. A row that keeps failing is
  * retried once a cycle and blocks none behind it.
  *
- * No publish starts past the pass's deadline, with one exception each that
- * keeps the cursor moving: a pass always makes its first publish, and a
- * failed batch always gets its first single publish.
+ * No publish starts past the pass's deadline, bar two exceptions that keep
+ * the cursor moving: a pass always makes its first publish, and a failed
+ * batch always gets its first single publish.
  */
 
 import { match } from "ts-pattern";
@@ -25,13 +25,29 @@ import type { Dispatcher } from "../flow/dispatcher.js";
 import { isPublishRefused } from "../publisher.js";
 import type { DueRow, OwedEventStore, OwedRow, Refusal } from "../store/index.js";
 
-/** A pass's position: where it reads next, whether it has wrapped, its failure streak, and whether it has published. */
+/**
+ * A pass's position: where it reads next, whether it has wrapped, its streak
+ * of failed single publishes, its deadline, and whether it has published.
+ */
 interface Scan {
   afterId: string | null;
   wrapped: boolean;
   failedInARow: number;
   endsAt: number;
   published: boolean;
+}
+
+/** Whether the pass goes on after a batch or a single publish. */
+type PassStep = { kind: "continue" } | { kind: "end" };
+
+const CONTINUE: PassStep = { kind: "continue" };
+const END: PassStep = { kind: "end" };
+
+function ends(step: PassStep): boolean {
+  return match(step)
+    .with({ kind: "end" }, () => true)
+    .with({ kind: "continue" }, () => false)
+    .exhaustive();
 }
 
 function dueId(due: DueRow): string {
@@ -164,7 +180,7 @@ class OwedEventRelayLoop implements OwedEventRelay {
         scan.wrapped && start !== null ? read.filter((due) => dueId(due) <= start) : read;
       const last = rows.at(-1);
       if (last !== undefined) {
-        if (await this.#relayBatch(rows, scan)) return;
+        if (ends(await this.#relayBatch(rows, scan))) return;
         scan.afterId = dueId(last);
         this.#cursor = scan.afterId;
       }
@@ -177,8 +193,8 @@ class OwedEventRelayLoop implements OwedEventRelay {
     }
   }
 
-  /** Publish one batch of due rows; `true` when the pass should end. */
-  async #relayBatch(rows: ReadonlyArray<DueRow>, scan: Scan): Promise<boolean> {
+  /** Publish one batch of due rows. */
+  async #relayBatch(rows: ReadonlyArray<DueRow>, scan: Scan): Promise<PassStep> {
     const sendable: OwedRow[] = [];
     for (const due of rows) {
       const accepted = await match(due)
@@ -195,16 +211,16 @@ class OwedEventRelayLoop implements OwedEventRelay {
         .exhaustive();
       if (accepted !== null) sendable.push(accepted);
     }
-    if (this.#stopped) return true;
-    if (sendable.length === 0) return false;
-    if (scan.published && Date.now() >= scan.endsAt) return true;
+    if (this.#stopped) return END;
+    if (sendable.length === 0) return CONTINUE;
+    if (scan.published && Date.now() >= scan.endsAt) return END;
     scan.published = true;
 
     const batch = await this.#publish(sendable.map(toEvent));
     const [only] = sendable;
     // A one-row batch was that row's single publish.
     if (sendable.length === 1 && only !== undefined) return this.#afterSingle(only, batch, scan);
-    const published = await match(batch)
+    const settled = await match(batch)
       .with({ kind: "accepted" }, async () => {
         await this.#settle(sendable);
         return true;
@@ -217,42 +233,45 @@ class OwedEventRelayLoop implements OwedEventRelay {
         return false;
       })
       .exhaustive();
-    if (published) return false;
+    if (settled) return CONTINUE;
     for (const [i, row] of sendable.entries()) {
       // The first goes whatever the deadline, so the next pass starts past it.
-      if (this.#stopped || (i > 0 && Date.now() >= scan.endsAt)) return true;
-      if (await this.#afterSingle(row, await this.#publish([toEvent(row)]), scan)) return true;
+      if (this.#stopped || (i > 0 && Date.now() >= scan.endsAt)) return END;
+      const step = await this.#afterSingle(row, await this.#publish([toEvent(row)]), scan);
+      if (ends(step)) return END;
     }
-    return false;
+    return CONTINUE;
   }
 
-  /** Settle, refuse or count one row's publish and move the cursor past it; `true` when the pass should end. */
-  async #afterSingle(row: OwedRow, outcome: PublishOutcome, scan: Scan): Promise<boolean> {
+  /** Settle, refuse or count one row's publish and move the cursor past it. */
+  async #afterSingle(row: OwedRow, outcome: PublishOutcome, scan: Scan): Promise<PassStep> {
     this.#cursor = row.id;
     return match(outcome)
       .with({ kind: "accepted" }, async () => {
         scan.failedInARow = 0;
         await this.#settle([row]);
-        return false;
+        return CONTINUE;
       })
       .with({ kind: "refused" }, async ({ issues }) => {
         scan.failedInARow = 0;
         await this.#refuse(row.id, row.eventId, { reason: "invalid_event", issues });
-        return false;
+        return CONTINUE;
       })
-      .with({ kind: "failed" }, { kind: "timed_out" }, async (failure) => {
-        scan.failedInARow += 1;
-        logger.warn(
-          {
-            eventId: row.eventId,
-            outcome: failure.kind,
-            ...(failure.kind === "failed" && { err: failure.error }),
-          },
-          "owed events: publish failed; the row stays pending",
-        );
-        return scan.failedInARow >= this.#deps.bounds.failedPublishesPerPass;
-      })
+      .with({ kind: "failed" }, ({ error }) =>
+        this.#failedSingle(row, scan, { outcome: "failed", err: error }),
+      )
+      .with({ kind: "timed_out" }, () => this.#failedSingle(row, scan, { outcome: "timed_out" }))
       .exhaustive();
+  }
+
+  /** Count a failed single publish; the streak's limit ends the pass. */
+  #failedSingle(row: OwedRow, scan: Scan, fields: { outcome: string; err?: unknown }): PassStep {
+    scan.failedInARow += 1;
+    logger.warn(
+      { eventId: row.eventId, ...fields },
+      "owed events: publish failed; the row stays pending",
+    );
+    return scan.failedInARow >= this.#deps.bounds.failedPublishesPerPass ? END : CONTINUE;
   }
 
   async #listDue(afterId: string | null): Promise<ReadonlyArray<DueRow> | null> {
