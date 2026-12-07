@@ -640,7 +640,7 @@ stateDiagram-v2
   rearming --> rearming: a crash; the next boot re-arms again
   rearming --> done: re-arm complete
   done --> confirmed: the operator
-  stopped --> old: restore
+  stopped --> old: restore, or a refused boot (no restore)
   rearming --> old: restore
 ```
 
@@ -651,7 +651,7 @@ stateDiagram-v2
 | `rearming` | `rearming` | A boot after one that died mid-re-arm | The row read in `rearming` | The re-arm again, idempotent on its fixed ids |
 | `rearming` | `done` | The boot, once the re-arm returns | `WHERE id = $1 AND status = 'rearming'` | `status = 'done'` |
 | `done` | `confirmed` | The operator: turns answered, crons ticking, no stalled workflow task | — | Inngest and Redis leave the deployment |
-| `stopped` | `old` | The operator starts the previous release after the Daytona guard refused the boot | Nothing was written | — |
+| `stopped` | `old` | The operator starts Inngest and Redis with their kept data, then the previous release, after the Daytona guard refused the boot | Nothing was written | — |
 | `stopped`, `rearming` | `old` | Restore: both backups, the previous release, Inngest and Redis with their data | The major has admitted nothing. From `done` on, the way out is forward. | Temporal's two databases dropped and set up again per [Deployment](#deployment-proposed), namespace included, so a later attempt starts empty |
 
 The skills repo is restored with the database because the major's boot commits its toolchain to the repo's `main`, and records that in Postgres, before the cutover row is read (`boot/locked-bootstrap.ts`).
@@ -664,7 +664,7 @@ The skills repo is restored with the database because the major's boot commits i
 | An idle timer | Conversations whose newest reply is younger than the idle timeout (60 minutes by default) at the stop. The bound is a cutoff, not proof a timer fired: an older reply's timer has normally fired, and the cutoff keeps [observation.md](observation.md) → Dormant conversations' no-sweep policy. | `response/ready` for that reply, `response-ready-<messageId>`, the id slice 2 gives the turn's `response/ready` (`announceReply`). Query `AgentStore.listConversationsAnsweredSince`, with the cutover runner. |
 | A gate waiter | Every run in `waiting_gate`, the gate in its pinned definition | The waiter, with the gate's full timeout and reminder count from the cutover, started through `dispatcher.startRun` as `pipeline-gate-waiter:<gateKey>`: emitting `pipeline/gate.pending` would re-post the gate to Telegram. Query `PipelineRunStore.listRunsAt`, slice 4. |
 | A plan approval's hand-off | Tasks in `awaiting_approval` with `plan_approved_at` set: the stamp committed (`approvePlanIfPending`, `agent/coding/store/index.ts:1013`), the emit lost or pending. And unstamped `awaiting_approval` tasks whose `trigger_source` is `evolution` or `signal_pipeline`: no interactive gate (`resolveGate`, `agent/coding/plan-gate-stage.ts:102-116`), so their run, abandoned between `set-status-plan-ready` and the clear, owed the clear. | For the second, `approvePlanIfPending` first, as the run would. Then `coding/task/plan-approved`, `plan-approved-<taskId>` (`agent/coding/plan-gate-stage.ts:158`), as `planGateEmission` owes it (`agent/coding/plan-gate.ts:29`). Query `CodingStore.listTasksAt`, slice 5. |
-| A coding orchestrator run | Tasks in `queued`, `planning`, `executing`, `pending_verify`, `verifying`, `pending_fix` or `pushed`. An unstamped `awaiting_approval` task with source `user` holds no run and is left, never approved by the re-arm: a human-gated one keeps its keyboard, and its tap emits to the major. | `failTaskIfNonTerminal` with `cutover_abandoned`, a failure reason slice 5 adds, then `coding/task/failed`, `task-failed-<taskId>` (`agent/coding/task-failure.ts:75`). A re-run re-emits it for every task carrying that reason. |
+| A coding orchestrator run | Tasks in `queued`, `planning`, `executing`, `pending_verify`, `verifying`, `pending_fix` or `pushed`. An unstamped `awaiting_approval` task with source `user` holds no run and is left, never approved by the re-arm: a human-gated one whose keyboard was rendered keeps it, and its tap emits to the major. | `failTaskIfNonTerminal` with `cutover_abandoned`, a failure reason slice 5 adds, then `coding/task/failed`, `task-failed-<taskId>` (`agent/coding/task-failure.ts:75`). A re-run re-emits it for every task carrying that reason. |
 | A stage run or its `pipeline/stage.due` | Runs in `running` | `pipeline/stage.due`, `pipeline-stage-due-<runId>-<stageId>-<iteration>` (`inngest/events.ts:909`), or the run failed `stage_error`: slice 6's review picks by whether a stage can run twice safely. |
 | A boundary waiter; a skill run | `boundary_pending.expires_at`; `skill_runs`' recovery point | Nothing: `boundary-janitor` (`transport/boundary/janitor.ts:48`) and `skill-runs-sweeper` (`skills/runs-sweeper.ts:42`) |
 | Retries, `onFailure`, `conversation/errored` | The rows above | Covered above. A lost `conversation/errored` sets no cooldown. |
@@ -686,7 +686,7 @@ The skills repo is restored with the database because the major's boot commits i
 | An Observer run | Its turns wait for the conversation's next fire |
 | Inbounds whose newest is older than the hour before the stop, or than 24 hours before the cutover | Answered at the conversation's next arrival |
 | An idle timer neither armed nor re-armed: its reply outside the age cutoff, or its announcement delayed or unconfirmed | One Observer fire, until the conversation's next reply |
-| A `user` task parked under profile autoapprove whose run died between `set-status-plan-ready` and the clear | The task: it has no keyboard and stays in `awaiting_approval`; the operator cancels it (`cogmo coding cancel <task-id>`) and the user asks again |
+| An unstamped `user` task with no keyboard: parked under profile autoapprove with its run dead between `set-status-plan-ready` and the clear, or human-gated with its run dead or failing before the keyboard rendered | The task: it and stays in `awaiting_approval`; the operator cancels it (`cogmo coding cancel <task-id>`) and the user asks again |
 
 | Failure | State left | Why it is safe, or the residual |
 |-|-|-|
