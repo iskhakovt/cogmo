@@ -131,10 +131,11 @@ export async function bootstrapRuntime(
       codingServiceFactory: coding.codingServiceFactory,
       skillRunner,
       mcpRegistry,
+      owedRelay,
     },
     opts,
   );
-  const skills = createSkillFunctions(core, sandbox, skillRunner);
+  const skills = createSkillFunctions(core, sandbox, skillRunner, owedRelay);
   // Built before `serve` starts the web UI, so `/health`'s first read has a verdict.
   const meter = metrics.getMeter("cogmo");
   const owedCheck = owedEventsCheck({

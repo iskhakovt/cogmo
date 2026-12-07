@@ -1,8 +1,11 @@
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
 import { profiles, users } from "../agent/store/schema.js";
 import type { Database, Transactor } from "../db/index.js";
-import { expectDefined } from "../test/assertions.js";
+import type { OwedEvent } from "../temporal/owed/events.js";
+import type { OwedEventRelay } from "../temporal/owed/relay.js";
+import { DrizzleOwedEventStore, type OwedEventStore } from "../temporal/store/index.js";
+import { assertKind, expectDefined } from "../test/assertions.js";
 import { createTestDatabase, truncateAll } from "../test/pglite.js";
 import {
   createSkillCronTickerActivities,
@@ -67,16 +70,37 @@ async function seedScheduled(overrides: Partial<InsertSkillParams> = {}) {
   );
 }
 
+const owedStore = new DrizzleOwedEventStore();
+
 /** One tick's activity over `deps`. */
 function advanceDueSkillSchedules(deps: SkillCronTickerDeps) {
   return createSkillCronTickerActivities(deps).advanceDueSkillSchedules();
 }
 
+/** One tick over `deps` with the owed-event store and a relay; resolves to the fires it owed, in order. */
+async function tick(deps: Omit<SkillCronTickerDeps, "owedEvents" | "relay">) {
+  const owed: OwedEvent[] = [];
+  const relay = mock<Pick<OwedEventRelay, "wake">>();
+  relay.wake.mockResolvedValue(undefined);
+  const { picked } = await advanceDueSkillSchedules({
+    ...deps,
+    owedEvents: {
+      record: (trx, events) => {
+        owed.push(...events);
+        return owedStore.record(trx, events);
+      },
+    },
+    relay,
+  });
+  expect(picked).toBe(owed.length);
+  return owed.flatMap((event) => (event.name === "skills/cron.fire" ? [event.data] : []));
+}
+
 describe("advanceDueSkillSchedules", () => {
-  it("returns no events when nothing is due", async () => {
+  it("owes no fire when nothing is due", async () => {
     await seedScheduled({ scheduleNextRunAt: new Date("2099-01-01T00:00:00Z") });
 
-    const events = await advanceDueSkillSchedules({
+    const events = await tick({
       runInTx: tx,
       store,
       userTimezone: "UTC",
@@ -85,7 +109,7 @@ describe("advanceDueSkillSchedules", () => {
     expect(events).toEqual([]);
   });
 
-  it("emits one event per due row in next_run_at order, carrying skillId/skillName/gitSha", async () => {
+  it("owes one fire per due row in next_run_at order, carrying skillId/skillName/gitSha", async () => {
     const a = await seedScheduled({
       name: "later",
       schedule: "30 8 * * *",
@@ -97,7 +121,7 @@ describe("advanceDueSkillSchedules", () => {
       scheduleNextRunAt: new Date("2026-06-01T08:00:00Z"),
     });
 
-    const events = await advanceDueSkillSchedules({
+    const events = await tick({
       runInTx: tx,
       store,
       userTimezone: "UTC",
@@ -122,7 +146,7 @@ describe("advanceDueSkillSchedules", () => {
       scheduleNextRunAt: new Date("2026-06-01T09:00:00Z"),
     });
 
-    const events = await advanceDueSkillSchedules({
+    const events = await tick({
       runInTx: tx,
       store,
       userTimezone: "UTC",
@@ -145,7 +169,7 @@ describe("advanceDueSkillSchedules", () => {
     await seedScheduled({ scheduleNextRunAt: stale });
 
     const now = new Date("2026-06-04T08:00:00Z");
-    const events = await advanceDueSkillSchedules({
+    const events = await tick({
       runInTx: tx,
       store,
       userTimezone: "UTC",
@@ -161,7 +185,7 @@ describe("advanceDueSkillSchedules", () => {
     });
     await tx((trx) => store.disableSkill(trx, row.id));
 
-    const events = await advanceDueSkillSchedules({
+    const events = await tick({
       runInTx: tx,
       store,
       userTimezone: "UTC",
@@ -187,7 +211,7 @@ describe("advanceDueSkillSchedules", () => {
       scheduleNextRunAt: new Date("2026-01-01T03:00:00Z"),
     });
 
-    const events = await advanceDueSkillSchedules({
+    const events = await tick({
       runInTx: tx,
       store,
       userTimezone: "UTC",
@@ -224,7 +248,7 @@ describe("advanceDueSkillSchedules", () => {
     ]);
 
     await expect(
-      advanceDueSkillSchedules({
+      tick({
         runInTx: tx,
         store: fakeStore,
         userTimezone: "UTC",
@@ -232,6 +256,132 @@ describe("advanceDueSkillSchedules", () => {
       }),
     ).rejects.toThrow(/invariant violated/);
     expect(fakeStore.advanceSkillSchedule).not.toHaveBeenCalled();
+  });
+});
+
+describe("advanceDueSkillSchedules's owed fires", () => {
+  async function owedRows() {
+    const due = await tx((trx) => owedStore.listDue(trx, { afterId: null, limit: 100 }));
+    return due.map((row) => {
+      assertKind(row, "parsed");
+      return { id: row.row.eventId, ...row.row.event };
+    });
+  }
+
+  function relay() {
+    const relay = mock<Pick<OwedEventRelay, "wake">>();
+    relay.wake.mockResolvedValue(undefined);
+    return relay;
+  }
+
+  it("records each fire as owed with the advance, so a retry that finds nothing due keeps them", async () => {
+    const row = await seedScheduled({ scheduleNextRunAt: new Date("2026-06-01T08:00:00Z") });
+    const deps = {
+      runInTx: tx,
+      store,
+      owedEvents: owedStore,
+      relay: relay(),
+      userTimezone: "UTC",
+      now: () => new Date("2026-06-01T09:00:00Z"),
+    };
+
+    // The first attempt commits and its result is lost; the retry finds the row advanced.
+    await advanceDueSkillSchedules(deps);
+    await advanceDueSkillSchedules(deps);
+
+    expect(await owedRows()).toEqual([
+      {
+        id: `${row.id}:2026-06-01T08:00:00.000Z`,
+        name: "skills/cron.fire",
+        data: {
+          skillId: row.id,
+          skillName: "morning-brief",
+          gitSha: SHA,
+          scheduledFor: "2026-06-01T08:00:00.000Z",
+        },
+      },
+    ]);
+  });
+
+  it("wakes the relay once the advance has committed", async () => {
+    await seedScheduled({ scheduleNextRunAt: new Date("2026-06-01T08:00:00Z") });
+    const woken = relay();
+    const owedAtWake: number[] = [];
+    woken.wake.mockImplementation(async () => {
+      owedAtWake.push((await owedRows()).length);
+    });
+
+    await advanceDueSkillSchedules({
+      runInTx: tx,
+      store,
+      owedEvents: owedStore,
+      relay: woken,
+      userTimezone: "UTC",
+      now: () => new Date("2026-06-01T09:00:00Z"),
+    });
+
+    expect(woken.wake).toHaveBeenCalledOnce();
+    await vi.waitFor(() => expect(owedAtWake).toEqual([1]));
+  });
+
+  it("neither records nor wakes when nothing is due", async () => {
+    const woken = relay();
+
+    await advanceDueSkillSchedules({
+      runInTx: tx,
+      store,
+      owedEvents: owedStore,
+      relay: woken,
+      userTimezone: "UTC",
+      now: () => new Date("2026-06-01T09:00:00Z"),
+    });
+
+    expect(await owedRows()).toEqual([]);
+    expect(woken.wake).not.toHaveBeenCalled();
+  });
+
+  it("rolls the advance back when the record fails", async () => {
+    const row = await seedScheduled({ scheduleNextRunAt: new Date("2026-06-01T08:00:00Z") });
+    const owedEvents = mock<Pick<OwedEventStore, "record">>();
+    owedEvents.record.mockRejectedValue(new Error("db blip"));
+    const woken = relay();
+
+    await expect(
+      advanceDueSkillSchedules({
+        runInTx: tx,
+        store,
+        owedEvents,
+        relay: woken,
+        userTimezone: "UTC",
+        now: () => new Date("2026-06-01T09:00:00Z"),
+      }),
+    ).rejects.toThrow("db blip");
+
+    const after = await tx((trx) => store.getSkillById(trx, row.id));
+    expect(after?.nextRunAt?.toISOString()).toBe("2026-06-01T08:00:00.000Z");
+    expect(woken.wake).not.toHaveBeenCalled();
+  });
+
+  it("keeps the advance when a fire's id is refused, waiting for an operator", async () => {
+    const row = await seedScheduled({ scheduleNextRunAt: new Date("2026-06-01T08:00:00Z") });
+    const owedEvents = mock<Pick<OwedEventStore, "record">>();
+    owedEvents.record.mockResolvedValue([
+      { kind: "refused", eventId: `${row.id}:2026-06-01T08:00:00.000Z`, reason: "invalid_event" },
+    ]);
+    const woken = relay();
+
+    await advanceDueSkillSchedules({
+      runInTx: tx,
+      store,
+      owedEvents,
+      relay: woken,
+      userTimezone: "UTC",
+      now: () => new Date("2026-06-01T09:00:00Z"),
+    });
+
+    const after = await tx((trx) => store.getSkillById(trx, row.id));
+    expect(after?.nextRunAt?.toISOString()).toBe("2026-06-02T09:00:00.000Z");
+    expect(woken.wake).toHaveBeenCalledOnce();
   });
 });
 

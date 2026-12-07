@@ -680,7 +680,7 @@ The skills repo is restored with the database because the major's boot commits i
 | A tap's `pipeline/gate.resolved` | The tap: the user taps again, or the timeout applies |
 | A resolved boundary's keyboard edit (`conversation/boundary/resolved`) | The edit: the prompt keeps its keyboard |
 | A parked gate's elapsed wait | Its deadline restarts at the cutover and its reminders repeat, which is accepted |
-| A scheduled-task or skill cron fire its ticker had advanced | The fire (`skills/cron-ticker.ts:16-25`; the scheduling ticker the same) |
+| A scheduled-task or skill cron fire its ticker had advanced | The fire: the last Inngest release's tickers send it in a step after the advance commits; the major's owe it with the advance ([owed-events.md](owed-events.md)) |
 | Cron ticks during the stop | Late, not lost: the first Schedule tick finds the due rows |
 | A coding failure notice, skill auto-registration or other coding leaf event | Not repeated. Nothing sweeps run branches in the major: the operator deletes them after the cutover ([sandbox.md](sandbox.md#operator-upgrade-proposed) → Operator upgrade). |
 | An Observer run | Its turns wait for the conversation's next fire |

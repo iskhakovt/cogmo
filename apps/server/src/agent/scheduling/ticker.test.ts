@@ -1,7 +1,10 @@
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
 import type { Database, Transactor } from "../../db/index.js";
-import { expectOk } from "../../test/assertions.js";
+import type { OwedEvent } from "../../temporal/owed/events.js";
+import type { OwedEventRelay } from "../../temporal/owed/relay.js";
+import { DrizzleOwedEventStore, type OwedEventStore } from "../../temporal/store/index.js";
+import { assertKind, expectOk } from "../../test/assertions.js";
 import { createTestDatabase, truncateAll } from "../../test/pglite.js";
 import type { AgentStore } from "../store/index.js";
 import { DrizzleAgentStore } from "../store/index.js";
@@ -91,17 +94,38 @@ async function seedOneOff(userId: string, profileId: string, nextRunAt: Date) {
   );
 }
 
+const owedStore = new DrizzleOwedEventStore();
+
 /** One tick's activity over `deps`. */
 function advanceDueScheduledTasks(deps: SchedulingTickerDeps) {
   return createSchedulingTickerActivities(deps).advanceDueScheduledTasks();
 }
 
+/** One tick over `deps` with the owed-event store and a relay; resolves to the fires it owed, in order. */
+async function tick(deps: Omit<SchedulingTickerDeps, "owedEvents" | "relay">) {
+  const owed: OwedEvent[] = [];
+  const relay = mock<Pick<OwedEventRelay, "wake">>();
+  relay.wake.mockResolvedValue(undefined);
+  const { picked } = await advanceDueScheduledTasks({
+    ...deps,
+    owedEvents: {
+      record: (trx, events) => {
+        owed.push(...events);
+        return owedStore.record(trx, events);
+      },
+    },
+    relay,
+  });
+  expect(picked).toBe(owed.length);
+  return owed.flatMap((event) => (event.name === "agent/scheduled-task.fire" ? [event.data] : []));
+}
+
 describe("advanceDueScheduledTasks", () => {
-  it("returns no events when nothing is due", async () => {
+  it("owes no fire when nothing is due", async () => {
     const { userId, profileId } = await seedUserAndProfile();
     await seedRecurring(userId, profileId, { nextRunAt: new Date("2099-01-01T00:00:00Z") });
 
-    const events = await advanceDueScheduledTasks({
+    const events = await tick({
       runInTx: tx,
       store,
       now: () => new Date("2026-06-01T09:00:00Z"),
@@ -109,7 +133,7 @@ describe("advanceDueScheduledTasks", () => {
     expect(events).toEqual([]);
   });
 
-  it("emits a fan-out payload for each due row, in next_run_at order", async () => {
+  it("owes a fire for each due row, in next_run_at order", async () => {
     const { userId, profileId } = await seedUserAndProfile();
     const t1 = await seedRecurring(userId, profileId, {
       nextRunAt: new Date("2026-06-01T08:00:00Z"),
@@ -121,7 +145,7 @@ describe("advanceDueScheduledTasks", () => {
       prompt: "later",
     });
 
-    const events = await advanceDueScheduledTasks({
+    const events = await tick({
       runInTx: tx,
       store,
       now: () => new Date("2026-06-01T09:00:00Z"),
@@ -147,7 +171,7 @@ describe("advanceDueScheduledTasks", () => {
       nextRunAt: new Date("2026-06-01T09:00:00Z"),
     });
 
-    const events = await advanceDueScheduledTasks({
+    const events = await tick({
       runInTx: tx,
       store,
       now: () => new Date("2026-06-04T08:00:00Z"),
@@ -171,7 +195,7 @@ describe("advanceDueScheduledTasks", () => {
       catchupMissed: true,
     });
 
-    const events = await advanceDueScheduledTasks({
+    const events = await tick({
       runInTx: tx,
       store,
       now: () => new Date("2026-06-04T08:00:00Z"),
@@ -188,7 +212,7 @@ describe("advanceDueScheduledTasks", () => {
     const { userId, profileId } = await seedUserAndProfile();
     const task = await seedOneOff(userId, profileId, new Date("2026-06-01T09:00:00Z"));
 
-    const events = await advanceDueScheduledTasks({
+    const events = await tick({
       runInTx: tx,
       store,
       now: () => new Date("2026-06-01T09:30:00Z"),
@@ -204,7 +228,7 @@ describe("advanceDueScheduledTasks", () => {
     expect(after?.nextRunAt.toISOString()).toBe("2026-06-01T09:00:00.000Z");
 
     // A second tick after the row is disabled is a no-op.
-    const events2 = await advanceDueScheduledTasks({
+    const events2 = await tick({
       runInTx: tx,
       store,
       now: () => new Date("2027-01-01T00:00:00Z"),
@@ -219,7 +243,7 @@ describe("advanceDueScheduledTasks", () => {
       enabled: false,
     });
 
-    const events = await advanceDueScheduledTasks({
+    const events = await tick({
       runInTx: tx,
       store,
       now: () => new Date("2026-06-01T09:00:00Z"),
@@ -240,7 +264,7 @@ describe("advanceDueScheduledTasks", () => {
       nextRunAt: new Date("2026-01-01T03:00:00Z"),
     });
 
-    const events = await advanceDueScheduledTasks({
+    const events = await tick({
       runInTx: tx,
       store,
       now: () => new Date("2026-06-01T09:00:00Z"),
@@ -249,7 +273,7 @@ describe("advanceDueScheduledTasks", () => {
     expect(events).toHaveLength(2);
 
     // A second tick (still within "now") picks up the remaining row.
-    const events2 = await advanceDueScheduledTasks({
+    const events2 = await tick({
       runInTx: tx,
       store,
       now: () => new Date("2026-06-01T09:00:00Z"),
@@ -268,7 +292,7 @@ describe("advanceDueScheduledTasks", () => {
     await seedRecurring(userId, profileId, { nextRunAt: stale });
 
     const now = new Date("2026-06-04T08:00:00Z");
-    const events = await advanceDueScheduledTasks({ runInTx: tx, store, now: () => now });
+    const events = await tick({ runInTx: tx, store, now: () => now });
 
     expect(events[0]?.scheduledFor).toBe(stale.toISOString());
     expect(events[0]?.scheduledFor).not.toBe(now.toISOString());
@@ -300,7 +324,7 @@ describe("advanceDueScheduledTasks", () => {
     ]);
 
     await expect(
-      advanceDueScheduledTasks({
+      tick({
         runInTx: tx,
         store: fakeStore,
         now: () => new Date("2026-06-01T09:30:00Z"),
@@ -308,6 +332,143 @@ describe("advanceDueScheduledTasks", () => {
     ).rejects.toThrow(/kind='recurring' but cron is null/);
     // And NEVER advances the row (the throw fires before advanceScheduledTask).
     expect(fakeStore.advanceScheduledTask).not.toHaveBeenCalled();
+  });
+});
+
+describe("advanceDueScheduledTasks's owed fires", () => {
+  async function owedRows() {
+    const due = await tx((trx) => owedStore.listDue(trx, { afterId: null, limit: 100 }));
+    return due.map((row) => {
+      assertKind(row, "parsed");
+      return { id: row.row.eventId, ...row.row.event };
+    });
+  }
+
+  function relay() {
+    const relay = mock<Pick<OwedEventRelay, "wake">>();
+    relay.wake.mockResolvedValue(undefined);
+    return relay;
+  }
+
+  it("records each fire as owed with the advance, so a retry that finds nothing due keeps them", async () => {
+    const { userId, profileId } = await seedUserAndProfile();
+    const task = await seedRecurring(userId, profileId, {
+      nextRunAt: new Date("2026-06-01T08:00:00Z"),
+      prompt: "earlier",
+    });
+    const deps = {
+      runInTx: tx,
+      store,
+      owedEvents: owedStore,
+      relay: relay(),
+      now: () => new Date("2026-06-01T09:00:00Z"),
+    };
+
+    // The first attempt commits and its result is lost; the retry finds the row advanced.
+    await advanceDueScheduledTasks(deps);
+    await advanceDueScheduledTasks(deps);
+
+    expect(await owedRows()).toEqual([
+      {
+        id: `${task.id}:2026-06-01T08:00:00.000Z`,
+        name: "agent/scheduled-task.fire",
+        data: {
+          taskId: task.id,
+          userId,
+          profileId,
+          scheduledFor: "2026-06-01T08:00:00.000Z",
+          prompt: "earlier",
+        },
+      },
+    ]);
+  });
+
+  it("wakes the relay once the advance has committed", async () => {
+    const { userId, profileId } = await seedUserAndProfile();
+    await seedRecurring(userId, profileId, { nextRunAt: new Date("2026-06-01T08:00:00Z") });
+    const woken = relay();
+    const owedAtWake: number[] = [];
+    woken.wake.mockImplementation(async () => {
+      owedAtWake.push((await owedRows()).length);
+    });
+
+    await advanceDueScheduledTasks({
+      runInTx: tx,
+      store,
+      owedEvents: owedStore,
+      relay: woken,
+      now: () => new Date("2026-06-01T09:00:00Z"),
+    });
+
+    expect(woken.wake).toHaveBeenCalledOnce();
+    await vi.waitFor(() => expect(owedAtWake).toEqual([1]));
+  });
+
+  it("neither records nor wakes when nothing is due", async () => {
+    const woken = relay();
+
+    await advanceDueScheduledTasks({
+      runInTx: tx,
+      store,
+      owedEvents: owedStore,
+      relay: woken,
+      now: () => new Date("2026-06-01T09:00:00Z"),
+    });
+
+    expect(await owedRows()).toEqual([]);
+    expect(woken.wake).not.toHaveBeenCalled();
+  });
+
+  it("rolls the advance back when the record fails", async () => {
+    const { userId, profileId } = await seedUserAndProfile();
+    const task = await seedRecurring(userId, profileId, {
+      nextRunAt: new Date("2026-06-01T08:00:00Z"),
+    });
+    const owedEvents = mock<Pick<OwedEventStore, "record">>();
+    owedEvents.record.mockRejectedValue(new Error("db blip"));
+    const woken = relay();
+
+    await expect(
+      advanceDueScheduledTasks({
+        runInTx: tx,
+        store,
+        owedEvents,
+        relay: woken,
+        now: () => new Date("2026-06-01T09:00:00Z"),
+      }),
+    ).rejects.toThrow("db blip");
+
+    const after = await tx((trx) => store.getScheduledTask(trx, task.id));
+    expect(after?.nextRunAt.toISOString()).toBe("2026-06-01T08:00:00.000Z");
+    expect(woken.wake).not.toHaveBeenCalled();
+  });
+
+  it("keeps the advance when a fire's id is refused, waiting for an operator", async () => {
+    const { userId, profileId } = await seedUserAndProfile();
+    const task = await seedRecurring(userId, profileId, {
+      nextRunAt: new Date("2026-06-01T08:00:00Z"),
+    });
+    const owedEvents = mock<Pick<OwedEventStore, "record">>();
+    owedEvents.record.mockResolvedValue([
+      {
+        kind: "refused",
+        eventId: `${task.id}:2026-06-01T08:00:00.000Z`,
+        reason: "invalid_event",
+      },
+    ]);
+    const woken = relay();
+
+    await advanceDueScheduledTasks({
+      runInTx: tx,
+      store,
+      owedEvents,
+      relay: woken,
+      now: () => new Date("2026-06-01T09:00:00Z"),
+    });
+
+    const after = await tx((trx) => store.getScheduledTask(trx, task.id));
+    expect(after?.nextRunAt.toISOString()).toBe("2026-06-02T09:00:00.000Z");
+    expect(woken.wake).toHaveBeenCalledOnce();
   });
 });
 

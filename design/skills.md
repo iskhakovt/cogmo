@@ -1810,7 +1810,7 @@ Skills are invoked three ways:
 | Trigger | Source | Handling |
 |-|-|-|
 | **Manual (agent tool)** | LLM calls the skill's own tool (one tool per skill — see below) | The tool handler calls `runner.invoke` inside its durable tool step → dispatcher → worker → result returned to the LLM |
-| **Cron** | The single one-minute ticker (`skill-cron-ticker`, a Temporal cron), which locks due `skills` rows, advances them and emits one `skills/cron.fire` per row, id `${skillId}:${scheduledFor}` | Dispatcher → worker. Result handled by skill itself (posts to channel, writes memory, etc.) |
+| **Cron** | The single one-minute ticker (`skill-cron-ticker`, a Temporal cron), which locks due `skills` rows, advances them and owes one `skills/cron.fire` per row in the same transaction, id `${skillId}:${scheduledFor}` ([owed-events.md](owed-events.md)) | Dispatcher → worker. Result handled by skill itself (posts to channel, writes memory, etc.) |
 | **Event-driven** (future) | Inngest event subscription | Same path as cron |
 
 Manual invocations are synchronous from the LLM's perspective — tool result returned before the next turn. Cron invocations are fire-and-forget; skill output is whatever side effects the skill itself emits.
@@ -1883,7 +1883,7 @@ run finished pausing at attempt 0 ──▶ attempt 1 inserted retry_owed ──
 
 | Failure mode | State left | Why it is safe, or the residual |
 |-|-|-|
-| The emit fails, or the process dies, after the advance commits | `owed` | the workflow's emit retries with the advance's recorded result; where the result was never recorded, the next tick re-emits the row |
+| The publish fails, or the process dies, after the advance commits | `owed` | the advance recorded the event as owed in its transaction, and the relay publishes it ([owed-events.md](owed-events.md)); the next tick re-emits the row too |
 | A re-emit of an event the bus already holds | `owed` or later | the bus drops the duplicate id within 24 h; a re-emit the handler receives meets the dispatch guard, which reads the row past `owed` and writes nothing |
 | The handler fails after its retries | `skipped: handler_failed` | its `onFailure`; re-emits stop with the row past `owed` |
 | `onFailure` is lost too, or the handler never receives the event | `owed` for up to an hour past `due_at` | each tick re-emits it, deduplicated by the bus; an hour past `due_at` the tick skips it `expired`, so a fire never runs more than an hour late |
