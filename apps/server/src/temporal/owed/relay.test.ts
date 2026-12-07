@@ -2,6 +2,7 @@ import { err, ok } from "neverthrow";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { DefinedEvent, EventPublisher } from "../../inngest/durable.js";
 import { buildInboundArrivedEvent } from "../../inngest/events.js";
+import { expectDefined } from "../../test/assertions.js";
 import { fakeRunInTx } from "../../test/factories.js";
 import type { CandidateEvent, Dispatcher } from "../flow/dispatcher.js";
 import { PublishRefusedError } from "../publisher.js";
@@ -150,9 +151,10 @@ describe("a pass", () => {
     expect(settle).not.toHaveBeenCalled();
     expect(pending()).toHaveLength(4);
     // The start's pass: the batch, then three single publishes. The woken one
-    // starts after in-3: in-4, then from the oldest up to where it started.
+    // starts after in-3: in-4 alone, a one-row batch that counts as its single
+    // publish, then from the oldest up to where it started, ending at three.
     const sizes = send.mock.calls.map(([events]) => batchOf(events).length);
-    expect(sizes).toEqual([4, 1, 1, 1, 1, 1, 3, 1, 1]);
+    expect(sizes).toEqual([4, 1, 1, 1, 1, 3, 1, 1]);
   });
 
   it("refuses a row the publisher refuses and publishes the rest one by one", async () => {
@@ -219,11 +221,11 @@ describe("a pass", () => {
     expect(pending()).toEqual(["inbound-arrived-stuck"]);
     const firstPass = listDue.mock.calls.slice(0, 4).map(([, args]) => args.afterId);
     expect(firstPass).toEqual([null, "row-000", "row-001", "row-002"]);
-    // The stuck row: a batch publish and a single publish per pass, two passes ran.
+    // The stuck row: one publish per pass as a one-row batch, two passes ran.
     const stuck = send.mock.calls.filter(([events]) =>
       batchOf(events).some((event) => event.id === "inbound-arrived-stuck"),
     );
-    expect(stuck).toHaveLength(4);
+    expect(stuck).toHaveLength(2);
   });
 
   it("starts no batch past its deadline", async () => {
@@ -251,6 +253,67 @@ describe("a pass", () => {
     await vi.advanceTimersByTimeAsync(0);
 
     expect(pending()).toEqual(["inbound-arrived-in-3"]);
+  });
+
+  it("gives a failed batch one single publish past its deadline, so the next pass starts after that row", async () => {
+    vi.useFakeTimers();
+    const { store, pending } = fakeStore(["poison", "good"]);
+    const { publisher } = fakePublisher(async (ids) => {
+      if (ids.length > 1) vi.setSystemTime(Date.now() + 1_500);
+      if (ids.includes("inbound-arrived-poison")) throw new Error("timeout");
+    });
+
+    const loop = start(store, publisher, { bounds: { passMs: 1_000 } });
+    await vi.advanceTimersByTimeAsync(0);
+    const woken = loop.wake();
+    await vi.advanceTimersByTimeAsync(0);
+    await woken;
+
+    expect(pending()).toEqual(["inbound-arrived-poison"]);
+  });
+
+  it("starts no batch past its deadline once the pass has published, even after a slow read", async () => {
+    vi.useFakeTimers();
+    const { store, listDue, pending } = fakeStore(["in-1", "in-2"]);
+    const read = listDue.getMockImplementation();
+    listDue.mockImplementation(async (tx, args) => {
+      if (args.afterId !== null) vi.setSystemTime(Date.now() + 1_500);
+      return expectDefined(read, "listDue")(tx, args);
+    });
+    const { publisher, send } = fakePublisher(async () => undefined);
+
+    start(store, publisher, { bounds: { batchSize: 1, passMs: 1_000 } });
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(pending()).toEqual(["inbound-arrived-in-2"]);
+  });
+
+  it("publishes once in a pass whose first read outlasts its deadline", async () => {
+    vi.useFakeTimers();
+    const { store, listDue, pending } = fakeStore(["in-1", "in-2"]);
+    const read = listDue.getMockImplementation();
+    listDue.mockImplementation(async (tx, args) => {
+      vi.setSystemTime(Date.now() + 1_500);
+      return expectDefined(read, "listDue")(tx, args);
+    });
+    const { publisher } = fakePublisher(async () => undefined);
+
+    start(store, publisher, { bounds: { batchSize: 1, passMs: 1_000 } });
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(pending()).toEqual(["inbound-arrived-in-2"]);
+  });
+
+  it("counts a failed one-row batch as that row's failure, without publishing it again", async () => {
+    const { store, pending } = fakeStore(["in-1"]);
+    const { publisher, send } = fakePublisher(() => Promise.reject(new Error("engine down")));
+
+    await start(store, publisher, {}).wake();
+
+    // The start's pass and the woken one, one publish each.
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(pending()).toEqual(["inbound-arrived-in-1"]);
   });
 
   it("leaves a row whose publish passes its deadline pending", async () => {
@@ -346,6 +409,29 @@ describe("the loop", () => {
     await vi.advanceTimersByTimeAsync(BOUNDS.periodMs);
 
     expect(pending()).toEqual([]);
+  });
+
+  it("waits for a stuck pass in the first stop() only; a second returns at once", async () => {
+    vi.useFakeTimers();
+    const { store, listDue } = fakeStore([]);
+    listDue.mockImplementation(() => new Promise(() => {}));
+    const loop = start(store, fakePublisher(async () => undefined).publisher, {});
+    await vi.advanceTimersByTimeAsync(0);
+
+    let first = false;
+    void loop.stop().then(() => {
+      first = true;
+    });
+    let second = false;
+    void loop.stop().then(() => {
+      second = true;
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    // The pass never ends, so the teardown's stop() would wait on it.
+    relay = null;
+
+    expect(first).toBe(false);
+    expect(second).toBe(true);
   });
 
   it("stop() awaits the pass in flight, which publishes nothing after its current publish", async () => {

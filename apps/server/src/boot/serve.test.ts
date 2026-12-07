@@ -229,6 +229,7 @@ describe("runServe", () => {
   it("at a shutdown request, stops the owed-event relay before draining Inngest", async () => {
     const { running } = worker();
     const order: string[] = [];
+    const relayStopped = Promise.withResolvers<void>();
     const inngest: InngestEndpoint = {
       closed: new Promise(() => {}),
       close: vi.fn(async () => {
@@ -242,6 +243,8 @@ describe("runServe", () => {
       startInngest: vi.fn(async () => inngest),
       stopRelay: vi.fn(async () => {
         order.push("relay");
+        await relayStopped.promise;
+        order.push("relay stopped");
       }),
       teardown: vi.fn(async () => {
         order.push("teardown");
@@ -251,9 +254,13 @@ describe("runServe", () => {
     const served = runServe(BOOT, all);
     await vi.waitFor(() => expect(all.startInngest).toHaveBeenCalled());
     request();
+    await vi.waitFor(() => expect(all.stopRelay).toHaveBeenCalled());
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(order).toEqual(["relay"]);
+    relayStopped.resolve();
     await served;
 
-    expect(order).toEqual(["relay", "drain", "teardown"]);
+    expect(order).toEqual(["relay", "relay stopped", "drain", "teardown"]);
   });
 
   it("stops waiting for Inngest's drain when the worker fails during it, and tears down", async () => {

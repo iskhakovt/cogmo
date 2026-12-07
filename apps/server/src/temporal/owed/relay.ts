@@ -9,6 +9,10 @@
  * starts after the last row the previous one visited, wraps to the oldest
  * row at the end, and stops where it started. A row that keeps failing is
  * retried once a cycle and blocks none behind it.
+ *
+ * No publish starts past the pass's deadline, with one exception each that
+ * keeps the cursor moving: a pass always makes its first publish, and a
+ * failed batch always gets its first single publish.
  */
 
 import { match } from "ts-pattern";
@@ -21,12 +25,13 @@ import type { Dispatcher } from "../flow/dispatcher.js";
 import { isPublishRefused } from "../publisher.js";
 import type { DueRow, OwedEventStore, OwedRow, Refusal } from "../store/index.js";
 
-/** A pass's position: where it reads next, whether it has wrapped, and its failure streak. */
+/** A pass's position: where it reads next, whether it has wrapped, its failure streak, and whether it has published. */
 interface Scan {
   afterId: string | null;
   wrapped: boolean;
   failedInARow: number;
   endsAt: number;
+  published: boolean;
 }
 
 function dueId(due: DueRow): string {
@@ -39,7 +44,10 @@ function dueId(due: DueRow): string {
 export interface OwedEventRelay {
   /** Asks for a pass. Resolves when the next pass ends; never rejects. */
   wake(): Promise<void>;
-  /** Clear the timer and await the pass in flight, which publishes nothing after its current publish. */
+  /**
+   * Clear the timer and await the pass in flight, which publishes nothing
+   * after its current publish. A second call returns at once.
+   */
   stop(): Promise<void>;
 }
 
@@ -48,7 +56,7 @@ export interface RelayBounds {
   periodMs: number;
   /** Rows a pass reads at once. */
   batchSize: number;
-  /** A pass starts no batch after this long. */
+  /** A pass starts no publish after this long, bar the ones that keep its cursor moving. */
   passMs: number;
   /** Deadline on each publish; a publish past it leaves its rows pending. */
   publishMs: number;
@@ -119,6 +127,7 @@ class OwedEventRelayLoop implements OwedEventRelay {
   }
 
   async stop(): Promise<void> {
+    if (this.#stopped) return;
     this.#stopped = true;
     if (this.#timer !== null) clearInterval(this.#timer);
     this.#timer = null;
@@ -145,6 +154,7 @@ class OwedEventRelayLoop implements OwedEventRelay {
       wrapped: start === null,
       failedInARow: 0,
       endsAt: Date.now() + bounds.passMs,
+      published: false,
     };
     while (!this.#stopped && Date.now() < scan.endsAt) {
       const read = await this.#listDue(scan.afterId);
@@ -185,9 +195,15 @@ class OwedEventRelayLoop implements OwedEventRelay {
         .exhaustive();
       if (accepted !== null) sendable.push(accepted);
     }
-    if (sendable.length === 0 || this.#stopped) return this.#stopped;
+    if (this.#stopped) return true;
+    if (sendable.length === 0) return false;
+    if (scan.published && Date.now() >= scan.endsAt) return true;
+    scan.published = true;
 
     const batch = await this.#publish(sendable.map(toEvent));
+    const [only] = sendable;
+    // A one-row batch was that row's single publish.
+    if (sendable.length === 1 && only !== undefined) return this.#afterSingle(only, batch, scan);
     const published = await match(batch)
       .with({ kind: "accepted" }, async () => {
         await this.#settle(sendable);
@@ -202,37 +218,41 @@ class OwedEventRelayLoop implements OwedEventRelay {
       })
       .exhaustive();
     if (published) return false;
-    for (const row of sendable) {
-      if (this.#stopped || Date.now() >= scan.endsAt) return true;
-      const outcome = await this.#publish([toEvent(row)]);
-      this.#cursor = row.id;
-      const ended = await match(outcome)
-        .with({ kind: "accepted" }, async () => {
-          scan.failedInARow = 0;
-          await this.#settle([row]);
-          return false;
-        })
-        .with({ kind: "refused" }, async ({ issues }) => {
-          scan.failedInARow = 0;
-          await this.#refuse(row.id, row.eventId, { reason: "invalid_event", issues });
-          return false;
-        })
-        .with({ kind: "failed" }, { kind: "timed_out" }, async (failure) => {
-          scan.failedInARow += 1;
-          logger.warn(
-            {
-              eventId: row.eventId,
-              outcome: failure.kind,
-              ...(failure.kind === "failed" && { err: failure.error }),
-            },
-            "owed events: publish failed; the row stays pending",
-          );
-          return scan.failedInARow >= this.#deps.bounds.failedPublishesPerPass;
-        })
-        .exhaustive();
-      if (ended) return true;
+    for (const [i, row] of sendable.entries()) {
+      // The first goes whatever the deadline, so the next pass starts past it.
+      if (this.#stopped || (i > 0 && Date.now() >= scan.endsAt)) return true;
+      if (await this.#afterSingle(row, await this.#publish([toEvent(row)]), scan)) return true;
     }
     return false;
+  }
+
+  /** Settle, refuse or count one row's publish and move the cursor past it; `true` when the pass should end. */
+  async #afterSingle(row: OwedRow, outcome: PublishOutcome, scan: Scan): Promise<boolean> {
+    this.#cursor = row.id;
+    return match(outcome)
+      .with({ kind: "accepted" }, async () => {
+        scan.failedInARow = 0;
+        await this.#settle([row]);
+        return false;
+      })
+      .with({ kind: "refused" }, async ({ issues }) => {
+        scan.failedInARow = 0;
+        await this.#refuse(row.id, row.eventId, { reason: "invalid_event", issues });
+        return false;
+      })
+      .with({ kind: "failed" }, { kind: "timed_out" }, async (failure) => {
+        scan.failedInARow += 1;
+        logger.warn(
+          {
+            eventId: row.eventId,
+            outcome: failure.kind,
+            ...(failure.kind === "failed" && { err: failure.error }),
+          },
+          "owed events: publish failed; the row stays pending",
+        );
+        return scan.failedInARow >= this.#deps.bounds.failedPublishesPerPass;
+      })
+      .exhaustive();
   }
 
   async #listDue(afterId: string | null): Promise<ReadonlyArray<DueRow> | null> {

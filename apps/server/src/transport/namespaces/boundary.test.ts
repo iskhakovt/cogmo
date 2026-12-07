@@ -9,7 +9,6 @@ import type { BoundaryPendingRow } from "../store/index.js";
 import { createBoundary } from "./boundary.js";
 
 const FAKE_TX = { __mockTx: true } as never;
-const fakeRunInTx: Transactor = (cb) => cb(FAKE_TX);
 
 const START = {
   platformAddress: "chat-X",
@@ -61,13 +60,24 @@ function boundaryWith(send: EventPublisher["send"]) {
       voiceMode: null,
     }),
   });
+  const calls: string[] = [];
   const owedEvents = mock<OwedEventStore>();
-  owedEvents.record.mockResolvedValue([]);
+  owedEvents.record.mockImplementation(async () => {
+    calls.push("record");
+    return [];
+  });
   const relay = mock<OwedEventRelay>();
-  relay.wake.mockResolvedValue(undefined);
+  relay.wake.mockImplementation(async () => {
+    calls.push("wake");
+  });
+  const runInTx: Transactor = async (cb) => {
+    const result = await cb(FAKE_TX);
+    calls.push("commit");
+    return result;
+  };
   const boundary = createBoundary({
     channelId: "ch-1",
-    runInTx: fakeRunInTx,
+    runInTx,
     transportStore,
     agentStore,
     inngest: { send },
@@ -75,7 +85,7 @@ function boundaryWith(send: EventPublisher["send"]) {
     relay,
     defaultProfileId: "profile-default",
   });
-  return { boundary, transportStore, owedEvents };
+  return { boundary, transportStore, owedEvents, calls };
 }
 
 describe("boundary.start", () => {
@@ -106,9 +116,8 @@ describe("boundary.start", () => {
 });
 
 describe("boundary.resolve", () => {
-  it("resolves and owes the events while the publisher rejects", async () => {
-    const send = vi.fn().mockRejectedValue(new Error("inngest unreachable"));
-    const { boundary, owedEvents } = boundaryWith(send);
+  it("owes the drained arrivals and the resolution in its transaction, and wakes the relay after the commit", async () => {
+    const { boundary, owedEvents, calls } = boundaryWith(vi.fn());
 
     const resolved = await boundary.resolve({
       boundaryId: "b1",
@@ -119,6 +128,6 @@ describe("boundary.resolve", () => {
     expect(resolved.isOk()).toBe(true);
     const owed = owedEvents.record.mock.calls.flatMap(([, events]) => events.map((e) => e.id));
     expect(owed).toEqual(["inbound-arrived-inbound-1", "boundary-resolved-b1"]);
-    expect(send).not.toHaveBeenCalled();
+    expect(calls).toEqual(["record", "commit", "wake"]);
   });
 });
