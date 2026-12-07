@@ -14,12 +14,12 @@ import type { EventPublisher } from "../inngest/durable.js";
 import { inboundArrived, inngest } from "../inngest/index.js";
 import type { McpRegistryImpl } from "../mcp/registry.js";
 import type { SkillRunnerImpl } from "../skills/runner.js";
-import type { BoundaryPromptEditor } from "../transport/adapter-module.js";
 import { WebStreamRegistry } from "../transport/adapters/web/stream-registry.js";
 import {
   type BoundaryActivities,
   createBoundaryActivities,
 } from "../transport/boundary/activities.js";
+import { type ChannelActions, createChannelActions } from "../transport/channel-actions.js";
 import { createDeliveryRouter } from "../transport/delivery-router.js";
 import { startChannels } from "../transport/registry.js";
 import { createTransport, type Transport } from "../transport/transport.js";
@@ -84,7 +84,6 @@ export async function startTransport(core: CoreDeps, wiring: TransportWiring) {
     adapters,
     unsupported: unsupportedChannels,
     adapterMap,
-    promptEditors,
   } = await startChannels({
     ...transportDeps,
     inngest,
@@ -124,7 +123,7 @@ export async function startTransport(core: CoreDeps, wiring: TransportWiring) {
     unsupportedChannels,
     deliveryRouter,
     webTransport,
-    promptEditors,
+    channelActions: createChannelActions(adapterMap),
   };
 }
 
@@ -134,11 +133,11 @@ export function createSessionFunctions(timing: SessionTiming) {
   return { idleTimer, debounceFunctions };
 }
 
-/** The boundary hold's activities, over the editors of the channels `startTransport` started. */
+/** The boundary hold's activities, acting on the channels `startTransport` started. */
 export function boundaryActivities(
   core: CoreDeps,
   publisher: EventPublisher,
-  promptEditors: ReadonlyMap<string, BoundaryPromptEditor>,
+  channelActions: ChannelActions,
 ): BoundaryActivities {
   return createBoundaryActivities({
     runInTx: core.runInTx,
@@ -148,6 +147,6 @@ export function boundaryActivities(
     defaultProfileId: core.profile.id,
     // Past the waiter's own window, so the janitor doesn't race it on a normal timeout.
     janitorGraceMs: env.BOUNDARY_PROMPT_TIMEOUT_SECONDS * 2 * 1000,
-    promptEditors,
+    channelActions,
   });
 }

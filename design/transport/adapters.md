@@ -249,6 +249,24 @@ The runtime reads channel rows from the DB, creates a scoped `Transport` per cha
 
 Adapters manage their own platform connection (polling, webhooks, WebSocket) — this is internal to `start()`.
 
+### Channel actions
+
+An outbound action on a channel that is not a reply — today, rewriting a resolved boundary prompt ([sessions.md](sessions.md) → Prompt cleanup on resolution) — goes through one optional method on the running adapter and one port in transport:
+
+```typescript
+// On Adapter and StreamingAdapter, beside sendVoice?
+act?(action: ChannelAction): Promise<ChannelActionVerdict>;
+
+// transport/channel-actions.ts: addressed by channel id
+interface ChannelActions {
+  perform(channelId: string, action: ChannelAction): Promise<ChannelActionVerdict | { kind: "no_channel" }>;
+}
+```
+
+`ChannelAction` is a closed discriminated union with a Zod schema (`ChannelActionSchema`, `transport/types.ts`), one variant per kind of action; its only variant is `edit_boundary_prompt` (`boundaryId`, `platformAddress`, `promptMessageId`, `reason`). Actions and verdicts are plain data, so an adapter in another process can take them over RPC. The verdict is the action's outcome (`edited`, `edit_failed`) or `unsupported`, which is also what the port returns for an adapter without `act`. The port looks the channel up among the adapters `startChannels` started, returns `no_channel` when none runs for the id, and parses the action before the adapter sees it. A failed action is a verdict the adapter logs, never a throw.
+
+A Temporal function that acts on a channel depends on `ChannelActions` alone, and a new kind of action adds a variant, its verdicts, and each adapter's handling in `act`.
+
 ## Response Rendering `[confirmed]`
 
 Two layers: the LLM writes **canonical markdown**; adapters transform its output for the wire. The model never learns platform-specific syntax — it stays in its strongest domain (standard markdown), and the adapter does the mechanical conversion.

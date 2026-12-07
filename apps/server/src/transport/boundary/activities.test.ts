@@ -4,7 +4,7 @@ import type { EventPublisher } from "../../inngest/durable.js";
 import type { BoundaryResolvedData } from "../../inngest/events.js";
 import { expectDefined } from "../../test/assertions.js";
 import { fakeRunInTx, mockAgentStore, mockTransportStore } from "../../test/factories.js";
-import type { BoundaryPromptEditor } from "../adapter-module.js";
+import type { ChannelActions } from "../channel-actions.js";
 import type { BoundaryPendingRow, TransportStore } from "../store/index.js";
 import { type BoundaryActivityDeps, createBoundaryActivities } from "./activities.js";
 
@@ -41,7 +41,7 @@ function deps(overrides: Partial<BoundaryActivityDeps> = {}): BoundaryActivityDe
     publisher: mock<EventPublisher>(),
     defaultProfileId: "profile-default",
     janitorGraceMs: 60_000,
-    promptEditors: new Map(),
+    channelActions: mock<ChannelActions>(),
     ...overrides,
   };
 }
@@ -156,29 +156,18 @@ describe("listExpiredBoundaries", () => {
 });
 
 describe("editBoundaryPrompt", () => {
-  it("edits through the editor of the channel the event names", async () => {
-    const tg = vi.fn<BoundaryPromptEditor>().mockResolvedValue({ edited: true });
-    const other = vi.fn<BoundaryPromptEditor>().mockResolvedValue({ edited: true });
-    const { editBoundaryPrompt } = createBoundaryActivities(
-      deps({
-        promptEditors: new Map([
-          ["tg-other", other],
-          ["tg-ch", tg],
-        ]),
-      }),
-    );
+  it("asks the channel the event names to edit the prompt, and returns its verdict", async () => {
+    const channelActions = mock<ChannelActions>();
+    channelActions.perform.mockResolvedValue({ kind: "edited" });
+    const { editBoundaryPrompt } = createBoundaryActivities(deps({ channelActions }));
 
-    expect(await editBoundaryPrompt(RESOLVED)).toEqual({ edited: true });
-    expect(tg).toHaveBeenCalledWith(RESOLVED);
-    expect(other).not.toHaveBeenCalled();
-  });
-
-  it("returns no_editor for a channel with no editor", async () => {
-    const { editBoundaryPrompt } = createBoundaryActivities(deps());
-
-    expect(await editBoundaryPrompt(RESOLVED)).toEqual({
-      edited: false,
-      reason: "no_editor",
+    expect(await editBoundaryPrompt(RESOLVED)).toEqual({ kind: "edited" });
+    expect(channelActions.perform).toHaveBeenCalledWith("tg-ch", {
+      kind: "edit_boundary_prompt",
+      boundaryId: "b1",
+      platformAddress: "42",
+      promptMessageId: "9001",
+      reason: "waiter_timeout",
     });
   });
 });

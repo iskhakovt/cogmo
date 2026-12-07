@@ -176,28 +176,6 @@ describe("setup", () => {
     expect(handler).not.toHaveBeenCalled();
     expect(mockBotApi.getUpdates).toHaveBeenCalledWith({ offset: 6, limit: 1, timeout: 0 });
   });
-
-  it("edits this channel's resolved boundary prompt to its outcome through the bot", async () => {
-    // The editor itself is covered in boundary-prompt-editor.test.ts; this
-    // pins the glue: the channel's id and the (chatId, messageId, text) order.
-    const { editBoundaryPrompt } = await setupWith({ token: "fake" });
-    const edit = expectDefined(editBoundaryPrompt, "the boundary prompt editor");
-
-    const result = await edit({
-      boundaryId: "b-1",
-      channelId: "tg-ch",
-      platformAddress: "42",
-      promptMessageId: "9001",
-      resolvedConversationId: "conv-1",
-      reason: "user_fresh",
-      drainedInboundCount: 0,
-    });
-
-    expect(result).toEqual({ edited: true });
-    expect(mockBotApi.editMessageText).toHaveBeenCalledWith("42", 9001, "✦ Started a fresh chat.", {
-      reply_markup: { inline_keyboard: [] },
-    });
-  });
 });
 
 describe("polling", () => {

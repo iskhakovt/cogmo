@@ -1,18 +1,17 @@
 import { describe, expect, it, vi } from "vitest";
-import type { BoundaryResolvedData, BoundaryResolvedReason } from "../../../inngest/events.js";
+import type { BoundaryResolvedReason } from "../../../inngest/events.js";
+import type { ChannelAction } from "../../types.js";
 import { boundaryOutcomeText, editResolvedBoundaryPrompt } from "./boundary-prompt-editor.js";
 
-const CHANNEL_ID = "tg-ch";
+type EditAction = Extract<ChannelAction, { kind: "edit_boundary_prompt" }>;
 
-function makeEvent(overrides: Partial<BoundaryResolvedData> = {}): BoundaryResolvedData {
+function makeAction(overrides: Partial<EditAction> = {}): EditAction {
   return {
+    kind: "edit_boundary_prompt",
     boundaryId: "b-1",
-    channelId: CHANNEL_ID,
     platformAddress: "42",
     promptMessageId: "9001",
-    resolvedConversationId: "conv-1",
     reason: "user_resume",
-    drainedInboundCount: 1,
     ...overrides,
   };
 }
@@ -34,12 +33,11 @@ describe("editResolvedBoundaryPrompt", () => {
     const editMessageText = vi.fn().mockResolvedValue({});
 
     const result = await editResolvedBoundaryPrompt({
-      event: makeEvent({ reason: "user_fresh" }),
-      channelId: CHANNEL_ID,
+      action: makeAction({ reason: "user_fresh" }),
       editMessageText,
     });
 
-    expect(result).toEqual({ edited: true });
+    expect(result).toEqual({ kind: "edited" });
     expect(editMessageText).toHaveBeenCalledWith("42", 9001, "✦ Started a fresh chat.", {
       reply_markup: { inline_keyboard: [] },
     });
@@ -49,28 +47,14 @@ describe("editResolvedBoundaryPrompt", () => {
     const editMessageText = vi.fn().mockResolvedValue({});
 
     const result = await editResolvedBoundaryPrompt({
-      event: makeEvent({ reason: "waiter_timeout" }),
-      channelId: CHANNEL_ID,
+      action: makeAction({ reason: "waiter_timeout" }),
       editMessageText,
     });
 
-    expect(result).toEqual({ edited: true });
+    expect(result).toEqual({ kind: "edited" });
     expect(editMessageText).toHaveBeenCalledWith("42", 9001, "✦ No reply — started a fresh chat.", {
       reply_markup: { inline_keyboard: [] },
     });
-  });
-
-  it("ignores resolutions for a different channel without touching the bot", async () => {
-    const editMessageText = vi.fn().mockResolvedValue({});
-
-    const result = await editResolvedBoundaryPrompt({
-      event: makeEvent({ channelId: "some-other-channel" }),
-      channelId: CHANNEL_ID,
-      editMessageText,
-    });
-
-    expect(result).toEqual({ edited: false, reason: "other_channel" });
-    expect(editMessageText).not.toHaveBeenCalled();
   });
 
   it("swallows a failed edit (deleted prompt / blocked bot) and reports edit_failed", async () => {
@@ -79,14 +63,13 @@ describe("editResolvedBoundaryPrompt", () => {
       .mockRejectedValue(new Error("Bad Request: message to edit not found"));
 
     const result = await editResolvedBoundaryPrompt({
-      event: makeEvent(),
-      channelId: CHANNEL_ID,
+      action: makeAction(),
       editMessageText,
     });
 
     // Best-effort: the hold already resolved; a stale prompt is cosmetic, so
-    // the handler must not throw out of the Inngest function body.
-    expect(result).toEqual({ edited: false, reason: "edit_failed" });
+    // the action must not throw out of the activity.
+    expect(result).toEqual({ kind: "edit_failed" });
     expect(editMessageText).toHaveBeenCalledOnce();
   });
 });

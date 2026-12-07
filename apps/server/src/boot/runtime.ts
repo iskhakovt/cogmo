@@ -128,7 +128,7 @@ export async function bootstrapRuntime(
   ];
   // The activities of `temporalFunctions()`, by name.
   const temporalActivities: RuntimeDeps["temporalActivities"] = {
-    ...boundaryActivities(core, publisher, transport.promptEditors),
+    ...boundaryActivities(core, publisher, transport.channelActions),
   };
 
   return {

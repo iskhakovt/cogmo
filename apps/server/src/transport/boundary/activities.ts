@@ -9,7 +9,7 @@ import type { Transactor } from "../../db/index.js";
 import type { EventPublisher } from "../../inngest/durable.js";
 import type { BoundaryResolvedData } from "../../inngest/events.js";
 import { type ActivityOutcome, resultActivity } from "../../temporal/activity.js";
-import type { BoundaryPromptEdit, BoundaryPromptEditor } from "../adapter-module.js";
+import type { ChannelActionOutcome, ChannelActions } from "../channel-actions.js";
 import type { TransportStore } from "../store/index.js";
 import { type ResolveBoundaryError, resolveBoundary } from "./resolve-boundary.js";
 
@@ -18,9 +18,6 @@ export interface HoldRef {
   boundaryId: string;
   channelId: string;
 }
-
-/** The editor's verdict, or `no_editor` when no running channel with that id posts the prompt. */
-export type BoundaryPromptEditOutcome = BoundaryPromptEdit | { edited: false; reason: "no_editor" };
 
 export type ResolveAsFreshError = { kind: ResolveBoundaryError["code"] };
 
@@ -33,8 +30,8 @@ export interface BoundaryActivities {
   >;
   /** Up to one batch of holds past their expiry by more than the grace period, oldest first. */
   listExpiredBoundaries(): Promise<HoldRef[]>;
-  /** Rewrite a resolved hold's prompt on the channel that posted it. */
-  editBoundaryPrompt(event: BoundaryResolvedData): Promise<BoundaryPromptEditOutcome>;
+  /** Rewrite a resolved hold's prompt, through the channel that posted it. */
+  editBoundaryPrompt(event: BoundaryResolvedData): Promise<ChannelActionOutcome>;
 }
 
 export interface BoundaryActivityDeps {
@@ -45,8 +42,7 @@ export interface BoundaryActivityDeps {
   defaultProfileId: string;
   /** How long past `expires_at` the janitor leaves a hold to its waiter. */
   janitorGraceMs: number;
-  /** Each running channel's prompt editor, by channel id. */
-  promptEditors: ReadonlyMap<string, BoundaryPromptEditor>;
+  channelActions: ChannelActions;
 }
 
 /** Holds one janitor tick resolves: bounds its scan result and its history well under the server's limits; the next tick takes the rest. */
@@ -84,9 +80,13 @@ export function createBoundaryActivities(deps: BoundaryActivityDeps): BoundaryAc
       );
       return rows.map(({ id, channelId }) => ({ boundaryId: id, channelId }));
     },
-    editBoundaryPrompt: async (event) => {
-      const edit = deps.promptEditors.get(event.channelId);
-      return edit === undefined ? { edited: false, reason: "no_editor" } : edit(event);
-    },
+    editBoundaryPrompt: (event) =>
+      deps.channelActions.perform(event.channelId, {
+        kind: "edit_boundary_prompt",
+        boundaryId: event.boundaryId,
+        platformAddress: event.platformAddress,
+        promptMessageId: event.promptMessageId,
+        reason: event.reason,
+      }),
   };
 }

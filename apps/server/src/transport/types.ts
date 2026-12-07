@@ -1,5 +1,7 @@
 import type { Result } from "neverthrow";
 import type { JsonValue } from "type-fest";
+import { z } from "zod";
+import { boundaryResolvedReason } from "../inngest/events.js";
 import type { StreamEvent } from "../llm/types.js";
 import type { OutboundVoice, RenderedMessage } from "./adapter-module.js";
 import type { Transport } from "./transport.js";
@@ -50,6 +52,35 @@ export interface ChannelLiveness {
 }
 
 /**
+ * An outbound action a running adapter performs on its channel
+ * (design/transport/adapters.md → Channel actions). Plain data, so an
+ * adapter in another process can take it over RPC; each kind of action is
+ * one variant.
+ */
+export const ChannelActionSchema = z.discriminatedUnion("kind", [
+  /** Rewrite a resolved boundary hold's prompt to its outcome and clear its keyboard. */
+  z.object({
+    kind: z.literal("edit_boundary_prompt"),
+    boundaryId: z.string(),
+    platformAddress: z.string(),
+    promptMessageId: z.string(),
+    reason: z.enum(boundaryResolvedReason),
+  }),
+]);
+
+export type ChannelAction = z.infer<typeof ChannelActionSchema>;
+
+/**
+ * How an adapter's action ended. `unsupported`: the adapter has no
+ * rendering for this kind. A failed action is reported, never thrown; the
+ * adapter logs its cause.
+ */
+export type ChannelActionVerdict =
+  | { kind: "edited" }
+  | { kind: "edit_failed" }
+  | { kind: "unsupported" };
+
+/**
  * Running adapter instance — handles platform-specific delivery.
  * Batch-only: receives the complete message after persist.
  */
@@ -65,6 +96,8 @@ export interface Adapter {
    * the orchestrator has TTS'd the assistant text.
    */
   sendVoice?(platformAddress: string, audio: OutboundVoice): Promise<void>;
+  /** Optional: perform an outbound action on this channel. An adapter without it supports none. */
+  act?(action: ChannelAction): Promise<ChannelActionVerdict>;
 }
 
 /**
@@ -78,6 +111,8 @@ export interface StreamingAdapter {
   openStream(platformAddress: string, runId: string, opts?: StreamOpts): Promise<StreamHandle>;
   /** Same shape as Adapter.sendVoice — optional capability flag. */
   sendVoice?(platformAddress: string, audio: OutboundVoice): Promise<void>;
+  /** Same contract as `Adapter.act`. */
+  act?(action: ChannelAction): Promise<ChannelActionVerdict>;
 }
 
 /**

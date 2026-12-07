@@ -16,12 +16,15 @@ import {
 import { type AttachmentStore, mediaTypeToExt } from "../../attachment-store.js";
 import type {
   Adapter,
+  ChannelAction,
+  ChannelActionVerdict,
   ChannelError,
   ChannelLiveness,
   StreamHandle,
   StreamingAdapter,
   StreamOpts,
 } from "../../types.js";
+import { editResolvedBoundaryPrompt } from "./boundary-prompt-editor.js";
 import {
   classifyRejection,
   conflictBackoffMs,
@@ -310,6 +313,18 @@ export class TelegramAdapter implements Adapter, StreamingAdapter {
       // voice-bubble UI). Cogmo doesn't bundle ffmpeg to transcode.
       await this.#bot.api.sendAudio(chatId, file);
     }
+  }
+
+  async act(action: ChannelAction): Promise<ChannelActionVerdict> {
+    return match(action)
+      .with({ kind: "edit_boundary_prompt" }, (edit) =>
+        editResolvedBoundaryPrompt({
+          action: edit,
+          editMessageText: (chatId, messageId, text, opts) =>
+            this.#bot.api.editMessageText(chatId, messageId, text, opts),
+        }),
+      )
+      .exhaustive();
   }
 
   /** Idempotent: a later call settles with the first call's drain. */
