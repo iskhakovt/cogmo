@@ -2,6 +2,10 @@
 
 ## Next
 
+### Orchestration (design/orchestration-temporal.md)
+
+- [ ] `p1` Move orchestration from Inngest to Temporal on the `next-major` release train: slices 1–7 of [design/orchestration-temporal.md](design/orchestration-temporal.md) → Migration plan, each moving its functions wholesale with their boot re-arm. `handle-message`'s own design review, against that doc's entry criteria, comes before slice 6. Its Open questions lead with the owner decisions the plan needs.
+
 ### Coding delegation & sandbox
 
 - [ ] `p2` Bound proxy store calls (`statement_timeout` or a per-call deadline) so a row lock held elsewhere cannot hang a create or a relayed `DELETE`. The network routes' row reads, the at-cap reconcile's transitions and a `DELETE`'s row write before its answer run with no deadline today. design/sandbox.md → Proxy Design → Residuals.
@@ -489,7 +493,6 @@ One PR per slice, in order; each later slice assumes the earlier ones.
 
 ### Future infrastructure
 
-- [ ] `p2` Move orchestration from Inngest to Temporal, decided for when engineering time allows: slices 1–7 of [design/orchestration-temporal.md](design/orchestration-temporal.md) → Migration plan, after slice 0's review against the Inngest and Temporal versions current then. `handle-message`'s own design review, against that doc's entry criteria, comes before slice 6.
 - [ ] `p3` Graceful shutdown handle for deferred boot work. `scheduleReconcileCrashedInstances` (and any future fire-and-forget at boot — Daytona snapshot pre-creation, MCP eager-connect, etc.) detaches its promise via `void`, so on rapid `SIGTERM`/`SIGKILL` the warn/error log callbacks may not fire before the event loop exits. Today's observable cost is one missing warn log per restart in a narrow timing window — no state corruption, no missed work (periodic reaper picks up orphans on its next tick). Fix when a real graceful-shutdown abstraction lands for other reasons (in-flight LLM calls, Inngest connections): the in-flight promise becomes a one-line `await` in the shutdown drain. Don't build the abstraction just for this. See PR #217 review residue and `design/infrastructure.md` → Boot-Time Blocking Policy.
 - [ ] `p3` Local-model tool-calling fallback (dual dispatch). Gated on relaxing the cloud-only constraint (`design/overview.md` -> Constraints: "Cloud only for now -- revisit when local hardware justifies it"). When/if Cogmo adds local inference (Ollama / llama.cpp / vLLM), the OpenAI-compat adapter + agent loop need a text-fence tool path alongside native function-calling: many small/open models (DeepSeek especially) don't reliably emit `tool_use` blocks -- or the local endpoint doesn't expose the tools param at all -- so detect per-endpoint capability, and when native is unavailable, instruct the model to write a fenced tool block in its prose and regex-parse the call back out of the text. Native stays the default for capable cloud models; the fence path is the degraded fallback. Purely future-facing -- cloud models make this unnecessary today. cf. Odysseus `src/agent_loop.py` (`parse_tool_blocks` / `strip_tool_blocks`, returns `(tool_blocks, used_native)` per round).
 - [ ] `p3` Artifact renderer — standalone web server for rich content (charts, tables, interactive views)
