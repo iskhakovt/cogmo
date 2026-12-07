@@ -111,7 +111,7 @@ describe("createTransport", () => {
     });
   });
 
-  it("emits over a committed inbound when the publisher rejects, owing its inbound/arrived", async () => {
+  it("wires the owed-event store and the relay into emit", async () => {
     const transportStore = mockTransportStore({
       lockSession: vi.fn().mockResolvedValue({
         id: "session-1",
@@ -128,7 +128,6 @@ describe("createTransport", () => {
     owedRelay.wake.mockResolvedValue(undefined);
     const { transport } = setup({
       transportStore,
-      inngest: mock<Inngest>({ send: vi.fn().mockRejectedValue(new Error("publisher down")) }),
       owedEvents,
       owedRelay,
     });
@@ -143,5 +142,6 @@ describe("createTransport", () => {
         data: { conversationId: "conv-1", inboundMessageId: "inbound-1" },
       }),
     ]);
+    expect(owedRelay.wake).toHaveBeenCalledOnce();
   });
 });

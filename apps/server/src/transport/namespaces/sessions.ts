@@ -2,7 +2,6 @@ import { err, ok, type Result } from "neverthrow";
 import { match } from "ts-pattern";
 import type { InboundContent } from "../../agent/conversation/inbound-content.js";
 import { buildInboundArrivedEvent } from "../../inngest/events.js";
-import { logger } from "../../logger.js";
 import type { OwedEventRelay } from "../../temporal/owed/relay.js";
 import type { OwedEventStore } from "../../temporal/store/index.js";
 import type { AttachmentStore } from "../attachment-store.js";
@@ -184,10 +183,10 @@ export function createSessions(
             for (const owed of recorded) {
               match(owed)
                 .with({ kind: "owed" }, () => undefined)
-                // An earlier record under this id waits for an operator; the inbound stands.
-                .with({ kind: "refused" }, ({ eventId, reason }) =>
-                  logger.warn({ sessionId, eventId, reason }, "owed event is refused"),
-                )
+                // The id derives from the row inserted just above, so nothing recorded it before.
+                .with({ kind: "refused" }, ({ eventId }) => {
+                  throw new Error(`owed event ${eventId} refused before its inbound existed`);
+                })
                 .exhaustive();
             }
             return { kind: "persisted" } as const;

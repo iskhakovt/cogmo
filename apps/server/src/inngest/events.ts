@@ -22,7 +22,7 @@ export type InboundArrivedData = z.infer<typeof inboundArrived.schema>;
  * (design/orchestration-temporal.md → Event fan-out). `resolveBoundary`
  * owes one per drained inbound, and the relay may publish one more than once
  * (design/owed-events.md): one inbound row, one router run, however often it
- * is published. `transport.emit` keys its single send the same way.
+ * is published. `transport.emit` owes one per inbound it persists.
  */
 export function buildInboundArrivedEvent(data: InboundArrivedData) {
   return { ...inboundArrived.create(data), id: `inbound-arrived-${data.inboundMessageId}` };

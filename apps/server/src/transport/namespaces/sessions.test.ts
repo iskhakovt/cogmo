@@ -253,7 +253,7 @@ describe("emit", () => {
     expect(relay.wake).not.toHaveBeenCalled();
   });
 
-  it("keeps the committed inbound when its event id is already refused", async () => {
+  it("throws out of the transaction when the fresh inbound's event id reads as refused", async () => {
     const ts = mockTransportStore({
       lockSession: vi.fn().mockResolvedValue({ ...activeSession, id: "session-1" }),
     });
@@ -262,10 +262,11 @@ describe("emit", () => {
       { kind: "refused", eventId: "inbound-arrived-inbound-1", reason: "invalid_event" },
     ]);
 
-    const result = await sessions.emit("session-1", "hello", new Date());
+    await expect(sessions.emit("session-1", "hello", new Date())).rejects.toThrow(
+      "inbound-arrived-inbound-1",
+    );
 
-    expect(result.isOk()).toBe(true);
-    expect(relay.wake).toHaveBeenCalledOnce();
+    expect(relay.wake).not.toHaveBeenCalled();
   });
 
   it("returns session_not_found when no row exists", async () => {
