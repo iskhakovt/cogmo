@@ -1339,6 +1339,66 @@ describe("checkTemporal", () => {
     expect(temporal.describeNamespace).toHaveBeenCalledTimes(2);
   });
 
+  // The native client's message for each refusal, as the SDK's core reports it.
+  it.each([
+    [
+      "no client certificate",
+      'Failed to call GetSystemInfo: code: \'Unknown error\', message: "transport error", source: tonic::transport::Error(Transport, hyper::Error(Io, Custom { kind: InvalidData, error: "received fatal alert: CertificateRequired" }))',
+    ],
+    [
+      "a client certificate from another CA",
+      'Failed to call GetSystemInfo: code: \'Unknown error\', message: "transport error", source: tonic::transport::Error(Transport, hyper::Error(Io, Custom { kind: InvalidData, error: "received fatal alert: UnknownCA" }))',
+    ],
+    [
+      "an untrusted server certificate",
+      "tonic::transport::Error(Transport, ConnectError(Custom { kind: InvalidData, error: InvalidCertificate(UnknownIssuer) }))",
+    ],
+    [
+      "a server name the certificate doesn't carry",
+      'tonic::transport::Error(Transport, ConnectError(Custom { kind: InvalidData, error: InvalidCertificate(NotValidForNameContext { expected: DnsName("temporal"), presented: ["DnsName(\\"temporal-frontend\\")"] }) }))',
+    ],
+    [
+      "a plaintext server",
+      "tonic::transport::Error(Transport, ConnectError(Custom { kind: InvalidData, error: InvalidMessage(InvalidContentType) }))",
+    ],
+    ["a key the client can't parse", "tonic::transport::Error(Transport, PrivateKeyParseError)"],
+    [
+      "a key that doesn't match the client certificate",
+      "tonic::transport::Error(Transport, InconsistentKeys(KeyMismatch))",
+    ],
+  ])("fails at once when the TLS handshake fails: %s", async (_case, message) => {
+    const clock = fakeClock();
+    const temporal = probe({ connect: vi.fn().mockRejectedValue(new Error(message)) });
+
+    const err = await checkTemporal(temporal, temporalTarget, context(clock)).catch(
+      (e: unknown) => e,
+    );
+
+    expect(err).toBeInstanceOf(BootCheckError);
+    expect(String(err)).toMatch(/temporal:7233 failed the TLS handshake.*TEMPORAL_TLS/);
+    expect(clock.sleeps).toEqual([]);
+    expect(temporal.connect).toHaveBeenCalledTimes(1);
+  });
+
+  it("retries a connection the server resets, which a restarting server also does", async () => {
+    const clock = fakeClock();
+    const temporal = probe({
+      connect: vi
+        .fn<TemporalProbe<string>["connect"]>()
+        .mockRejectedValueOnce(
+          new Error(
+            "Failed to call GetSystemInfo: code: 'Unknown error', message: \"transport error\", source: tonic::transport::Error(Transport, hyper::Error(Io, Kind(ConnectionReset)))",
+          ),
+        )
+        .mockResolvedValue("connection"),
+    });
+
+    await expect(checkTemporal(temporal, temporalTarget, context(clock))).resolves.toBe(
+      "connection",
+    );
+    expect(clock.sleeps).toEqual([1_000]);
+  });
+
   it("fails closed at the deadline, naming the address, when it never connects", async () => {
     const temporal = probe({
       connect: vi.fn().mockRejectedValue(new Error("Connection refused")),

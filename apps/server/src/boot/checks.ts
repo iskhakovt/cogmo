@@ -694,6 +694,17 @@ function grpcCode(err: unknown): number | undefined {
 }
 
 /**
+ * A connect error the TLS handshake decided, by the native client's message:
+ * a certificate it refused (`InvalidCertificate(…)`), an alert the server sent
+ * (`received fatal alert: CertificateRequired`, `UnknownCA`, …), a plaintext
+ * answer (`InvalidMessage(InvalidContentType)`), or a client key it couldn't
+ * parse or that doesn't match its certificate.
+ * A reset connection is not among them: a restarting server resets too.
+ */
+const TLS_REJECTION =
+  /InvalidCertificate\(|received fatal alert|InvalidMessage\(|PrivateKeyParseError|InconsistentKeys\(/;
+
+/**
  * Connect to Temporal and confirm the namespace exists, returning the
  * connection. A server that can't be reached is retried to the deadline; a
  * missing namespace or a refused call fails at once. A failed check closes
@@ -722,6 +733,14 @@ export async function checkTemporal<C>(
               }),
             () => undefined,
           );
+          if (TLS_REJECTION.test(describeError(err))) {
+            throw new BootCheckError(
+              `Temporal at ${address} failed the TLS handshake (${describeError(err)}). Check ` +
+                "TEMPORAL_TLS, TEMPORAL_TLS_CA_FILE, TEMPORAL_TLS_SERVER_NAME and the client " +
+                "certificate against the frontend's TLS settings " +
+                "(deploy.md → Securing internal services → Temporal).",
+            );
+          }
           return { conclusive: false, reason: `${address} → ${describeError(err)}` };
         }
       }
@@ -741,7 +760,8 @@ export async function checkTemporal<C>(
         if (code === GRPC_PERMISSION_DENIED || code === GRPC_UNAUTHENTICATED) {
           throw new BootCheckError(
             `Temporal at ${address} refused DescribeNamespace (${describeError(err)}). ` +
-              "Cogmo connects without credentials: serve the frontend on a private network.",
+              "Cogmo's only credential is its TLS client certificate (TEMPORAL_TLS_CERT_FILE): " +
+              "the server's authorizer must admit it on the namespace.",
           );
         }
         return { conclusive: false, reason: `${address} → ${describeError(err)}` };

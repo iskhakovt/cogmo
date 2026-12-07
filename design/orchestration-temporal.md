@@ -629,7 +629,8 @@ The spike's flow layer differs from this design in: unscoped lane keys, a lane s
 | Postgres | Two databases, `temporal` and `temporal_visibility`, on the instance cogmo already uses. `temporalio/admin-tools` creates and migrates them: `temporal-sql-tool create-database`, `setup-schema -v 0.0`, `update-schema -d …/postgresql/v12/{temporal,visibility}/versioned`. A server upgrade re-runs `update-schema` first. `temporalio/auto-setup` is deprecated and not used. |
 | Namespace | One, created with `temporal operator namespace create`, its retention set per [Event fan-out](#event-fan-out). |
 | Redis | Not needed |
-| Network | The frontend's gRPC port is reachable by cogmo only, as Inngest and Hindsight are today (deploy.md → Securing internal services). The server's API authentication is an [open question](#open-questions-and-residuals). |
+| Network | The frontend's gRPC port is reachable by cogmo only, as Inngest and Hindsight are today (deploy.md → Securing internal services). |
+| Authentication | Mutual TLS, recommended: the frontend requires a client certificate from a CA that signs only cogmo's (`TEMPORAL_TLS_REQUIRE_CLIENT_AUTH`, `TEMPORAL_TLS_CLIENT1_CA_CERT`), and cogmo presents one (`TEMPORAL_TLS_CERT_FILE`, `TEMPORAL_TLS_KEY_FILE`, `src/temporal/tls.ts`). Plain network isolation stays allowed. No authorizer: any holder of an admitted certificate has the whole server. |
 | UI | Optional and off by default. `temporalio/ui` has no authentication of its own, so it stays on a private network. |
 | Worker | In the cogmo process, started by `src/boot/` after the stores and after the persisted model catalog is loaded. Still one process and one image. |
 
@@ -718,7 +719,6 @@ Porting: `scheduled-task-fire`'s use case runs unchanged as an activity, and its
 - **Durable edge emits.** A transactional outbox, the event written in the row's transaction and relayed to the dispatcher, closes the commit-then-emit window. The lighter alternative, the edge starting one `emit:<eventId>` workflow, shortens the window and costs a cross-workflow hop on the inbound path.
 - **Pausing the provider.** `auth` and `billing` are account-wide, so pausing the provider across conversations fits them better than pausing each turn that meets them.
 - **Verifying quiescence.** Whether the self-hosted API or Inngest's state store can report a copy's pending runs. If neither can, Inngest stays deployed and slice 7 can't happen until a way is found.
-- **Server authentication.** Whether network isolation is enough, or the frontend needs mTLS or an API-key authorizer.
 - **Sandbox-safety of the pure stack.** Whether ts-pattern, Remeda and Zod bundle into workflow code is untested.
 - **Time-skipping and the replayer** are untested here. The time-skipping test server is a separate downloaded binary, which the dev shell and CI must be able to run.
 - **Tracing.** Whether `@temporalio/interceptors-opentelemetry` gives one trace per turn across activities.

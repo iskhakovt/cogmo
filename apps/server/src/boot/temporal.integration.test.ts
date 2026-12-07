@@ -9,11 +9,16 @@ import { fileTemporal } from "../test/worker-temporal.js";
 import { BootCheckError, independentProbeContext } from "./checks.js";
 import { connectOrchestration } from "./temporal.js";
 
+const PLAINTEXT = { TEMPORAL_TLS: false };
+
 describe("connectOrchestration — real Temporal", () => {
   it("connects to a namespace that exists and returns the open connection", async () => {
     const { address, namespace } = fileTemporal();
 
-    const temporal = await connectOrchestration({ address, namespace }, independentProbeContext());
+    const temporal = await connectOrchestration(
+      { address, namespace, tls: PLAINTEXT },
+      independentProbeContext(),
+    );
 
     try {
       expect(temporal.namespace).toBe(namespace);
@@ -28,7 +33,10 @@ describe("connectOrchestration — real Temporal", () => {
     const { address } = fileTemporal();
     const namespace = `missing-${randomUUID()}`;
 
-    const checked = connectOrchestration({ address, namespace }, independentProbeContext());
+    const checked = connectOrchestration(
+      { address, namespace, tls: PLAINTEXT },
+      independentProbeContext(),
+    );
 
     await expect(checked).rejects.toThrow(BootCheckError);
     await expect(checked).rejects.toThrow(`no namespace "${namespace}"`);
