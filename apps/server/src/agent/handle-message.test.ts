@@ -16,7 +16,7 @@ import type { McpRegistry } from "../mcp/registry.js";
 import { memoryRecallFailures, promptPrefixViolations, replyAnnounceFailures } from "../metrics.js";
 import type { SkillRunner } from "../skills/runner.js";
 import type { Dispatcher } from "../temporal/flow/dispatcher.js";
-import { createDualPublisher } from "../temporal/publisher.js";
+import { createDualPublisher, isPublishRefused } from "../temporal/publisher.js";
 import { assertInstanceOf, expectDefined } from "../test/assertions.js";
 import {
   directStep,
@@ -1573,6 +1573,8 @@ describe("createHandleMessage", () => {
       const outcome = await settle(deps, mockStep());
 
       expect(outcome.ok).toBe(false);
+      expect(isPublishRefused(outcome.ok ? undefined : outcome.error)).toBe(true);
+      expect(dispatcher.check).toHaveBeenCalledTimes(1);
       expect(inngestLeg.send).not.toHaveBeenCalled();
     });
 
@@ -1604,8 +1606,9 @@ describe("createHandleMessage", () => {
         value: { status: "processed", conversationId: "conv-1" },
       });
       expect(publisher.send).toHaveBeenCalledTimes(4);
-      expect(announceFailures).toHaveBeenCalledTimes(1);
+      const counted = announceFailures.mock.calls.length;
       announceFailures.mockRestore();
+      expect(counted).toBe(1);
       expect(step.sendEvent).toHaveBeenCalledWith(
         "flush",
         expect.objectContaining({ name: "inbound/ready" }),

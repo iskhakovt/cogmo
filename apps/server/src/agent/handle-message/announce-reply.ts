@@ -9,8 +9,9 @@ export type AnnounceOutcome = { kind: "announced" } | { kind: "unannounced" };
 
 /**
  * Four attempts, backing off 250 ms doubling to 2 s with jitter, no retry
- * started past 10 s. The turn's lane holds the conversation's next turn
- * meanwhile, a wait on the order of a slow tool call.
+ * started past 10 s. The budget bounds the retries, not an attempt: a send
+ * lasts as long as its engine's client lets it. The turn's lane holds the
+ * conversation's next turn meanwhile.
  */
 const ANNOUNCE_RETRY = {
   retries: 3,
@@ -23,9 +24,11 @@ const ANNOUNCE_RETRY = {
  * Publish `response/ready` for a persisted, delivered reply, as
  * `response-ready-<messageId>`: Inngest's copy first, then the dispatcher's.
  * The id makes a resend land once on both engines. A transport failure is
- * retried within `ANNOUNCE_RETRY`; once that is spent it costs this reply's
- * idle window only, logged and counted, and the next reply arms a new one. A
- * contract refusal is a bug and throws, failing the turn.
+ * retried within `ANNOUNCE_RETRY`; once that is spent the announcement is
+ * unconfirmed, logged and counted: at worst this reply arms no idle timer, and
+ * the next reply arms a new one. A contract refusal is a bug and throws,
+ * failing the turn after its reply was delivered: the user is told of an error
+ * and the conversation cools down (`report-turn-failure`).
  *
  * Runs inside the `send-response` step.
  */
@@ -52,7 +55,7 @@ export async function announceReply(
     if (isPublishRefused(err)) throw err;
     turnLogger.error(
       { err, conversationId, messageId },
-      "response/ready not published; this reply arms no idle timer",
+      "response/ready unconfirmed; this reply may arm no idle timer",
     );
     replyAnnounceFailures.add(1);
     return { kind: "unannounced" };
