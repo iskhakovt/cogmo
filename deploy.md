@@ -164,6 +164,11 @@ Defaults below match the in-image expectations: every host-state path sits under
 |-|-|-|
 | `TEMPORAL_NAMESPACE` | `cogmo` | The namespace Cogmo's workflows run in. `serve` refuses to start when the server doesn't have it. Each deployment needs a namespace of its own: workflow ids are namespace-wide, and boot deletes every Cogmo cron Schedule in the namespace that it doesn't declare. |
 | `TEMPORAL_TASK_QUEUE` | `cogmo` | The task queue Cogmo's worker polls and starts workflows on. |
+| `TEMPORAL_TLS` | — | `true` / `1` connects to the frontend over TLS; unset, `false` or `0` connects in plaintext. The `TEMPORAL_TLS_*` variables below are refused while it is off. See [Temporal](#temporal) → TLS. |
+| `TEMPORAL_TLS_CA_FILE` | — | PEM CA certificates to trust for the server's certificate. Unset, the system's roots. |
+| `TEMPORAL_TLS_CERT_FILE` | — | PEM client certificate for mutual TLS. Set together with `TEMPORAL_TLS_KEY_FILE`. |
+| `TEMPORAL_TLS_KEY_FILE` | — | PEM private key of the client certificate, unencrypted. Given as a file only. |
+| `TEMPORAL_TLS_SERVER_NAME` | — | The name to verify the server's certificate against, when the host in `TEMPORAL_ADDRESS` isn't on it. |
 
 #### Logging & locale
 
@@ -274,7 +279,7 @@ LLM provider keys, Telegram bot tokens and similar credentials are **not** env v
 
 Hindsight, Inngest and Temporal answer anything that can reach them unless they are keyed. For Hindsight that means reading and writing every memory bank. For Inngest it means driving the agent: an `adapter/direct/inbound` event is a user turn, and `coding/task/plan-approved` approves a plan. A private network is not enough on its own, because skills make HTTP requests from inside Cogmo's process and so share its network position.
 
-`cogmo serve` probes Hindsight and Inngest at boot and refuses to start if either answers an unauthenticated request or rejects Cogmo's key. Cogmo sends Temporal no credentials, so the network is Temporal's only boundary: see [Temporal](#temporal).
+`cogmo serve` probes Hindsight and Inngest at boot and refuses to start if either answers an unauthenticated request or rejects Cogmo's key. Temporal's credential is a TLS client certificate, which mutual TLS checks in the handshake: see [Temporal](#temporal).
 
 A dependency that can't be reached or answers inconclusively (a 404 from a wrong base path, a 502 from a restarting proxy) is retried for up to 60 seconds, then boot fails. The Hindsight version, S3 bucket and Temporal namespace checks behave the same way. The checks run concurrently, so a dependency that stays down shows up within about a minute as a restart loop with the reason logged.
 
@@ -377,9 +382,34 @@ docker run --rm temporalio/admin-tools:1.32.2 \
   temporal operator namespace create --address temporal:7233 --namespace cogmo --retention 720h
 ```
 
-Retention is how long the server keeps a closed workflow, and so how long it refuses a second run of the same event: keep it at 24 h or more, the window Inngest dedupes events over. `serve` refuses to start when the namespace is missing, and names the command above.
+Retention is how long the server keeps a closed workflow, and so how long it refuses a second run of the same event: keep it at 24 h or more, the window Inngest dedupes events over. `serve` refuses to start when the namespace is missing, and names the command above. With TLS on, mount the certificates into that container (`-v ./temporal-tls:/certs:ro`) and add `--tls-ca-path`, `--tls-server-name` when the address isn't on the server's certificate, and, when the server requires a client certificate, `--tls-cert-path` and `--tls-key-path`.
 
-**Network.** The frontend (gRPC, port 7233) has no authentication in this setup: anything that reaches it can start, signal and terminate Cogmo's workflows. Keep it reachable only from Cogmo, as with Inngest's connect gateway. The web UI, `temporalio/ui`, has no authentication of its own either; Cogmo doesn't need it, and if you run it, keep it on the private network or behind an authenticating proxy.
+**TLS.** Mutual TLS is the recommended setup. Without it the frontend (gRPC, port 7233) authenticates nothing: anything that reaches it can start, signal and terminate Cogmo's workflows and read their histories, and that includes requests skills make from inside Cogmo's process. With it, the frontend admits only a holder of a certificate from its client CA.
+
+Create a CA used for this Temporal and nothing else. It signs the server's certificate, whose SAN carries the name Cogmo connects to (e.g. `DNS:temporal`) and which serves as the internode client certificate too, so give it no extended key usage or both `serverAuth` and `clientAuth`; and Cogmo's client certificate. Mount them into the server, and add to its `docker run`:
+
+```bash
+  -v ./temporal-tls:/certs:ro \
+  -e TEMPORAL_TLS_SERVER_CERT=/certs/server.pem -e TEMPORAL_TLS_SERVER_KEY=/certs/server.key \
+  -e TEMPORAL_TLS_SERVER_CA_CERT=/certs/ca.pem \
+  -e TEMPORAL_TLS_FRONTEND_CERT=/certs/server.pem -e TEMPORAL_TLS_FRONTEND_KEY=/certs/server.key \
+  -e TEMPORAL_TLS_REQUIRE_CLIENT_AUTH=true \
+  -e TEMPORAL_TLS_CLIENT1_CA_CERT=/certs/ca.pem -e TEMPORAL_TLS_CLIENT2_CA_CERT=/certs/ca.pem \
+  -e TEMPORAL_TLS_FRONTEND_SERVER_NAME=temporal -e TEMPORAL_TLS_INTERNODE_SERVER_NAME=temporal \
+```
+
+The server's roles reach each other by IP, so the two `SERVER_NAME` variables name the SAN they verify. Give Cogmo the CA, its certificate and its key as files, Docker secrets for instance:
+
+```bash
+  -e TEMPORAL_TLS=true \
+  -e TEMPORAL_TLS_CA_FILE=/run/secrets/temporal-ca.pem \
+  -e TEMPORAL_TLS_CERT_FILE=/run/secrets/temporal-client.pem \
+  -e TEMPORAL_TLS_KEY_FILE=/run/secrets/temporal-client.key \
+```
+
+Set `TEMPORAL_TLS_SERVER_NAME` too when the host in `TEMPORAL_ADDRESS` isn't on the server's certificate. `serve` refuses to start, without retrying, on a file it can't read, a certificate without its key, and a handshake either side rejects: a certificate the other side's CA didn't sign, a server name the certificate doesn't carry, a plaintext frontend. A plaintext Cogmo meeting a TLS frontend sees only dropped connections, retried until the 60-second deadline. The server has no authorizer in this setup, so any certificate the CA signs reaches every namespace: keep the CA to these two certificates.
+
+TLS without a client certificate, or none at all, is allowed. Then keep the frontend reachable only from Cogmo, as with Inngest's connect gateway. The web UI, `temporalio/ui`, has no authentication of its own either; Cogmo doesn't need it, and if you run it, keep it on the private network or behind an authenticating proxy.
 
 ### Redis and Postgres
 

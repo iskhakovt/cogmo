@@ -5,7 +5,12 @@
 
 import { Client } from "@temporalio/client";
 import type { LogLevel, LogMetadata, Logger as TemporalLogger } from "@temporalio/common";
-import { makeTelemetryFilterString, NativeConnection, Runtime } from "@temporalio/worker";
+import {
+  makeTelemetryFilterString,
+  NativeConnection,
+  Runtime,
+  type TLSConfig,
+} from "@temporalio/worker";
 import type { Logger } from "pino";
 
 const LEVELS: Record<LogLevel, "trace" | "debug" | "info" | "warn" | "error"> = {
@@ -61,10 +66,15 @@ export interface TemporalConnection {
 export async function connectTemporal(options: {
   address: string;
   namespace: string;
+  /** From `temporalTlsOptions`; `null` connects in plaintext. */
+  tls: TLSConfig | null;
   logger: Logger;
 }): Promise<TemporalConnection> {
   installRuntime(options.logger);
-  const connection = await NativeConnection.connect({ address: options.address });
+  const connection = await NativeConnection.connect({
+    address: options.address,
+    tls: options.tls,
+  });
   const client = new Client({ connection, namespace: options.namespace });
   return { connection, client, namespace: options.namespace, close: () => connection.close() };
 }
