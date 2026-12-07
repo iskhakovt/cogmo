@@ -126,22 +126,23 @@ describe("eventsCli", () => {
       expect(err).toEqual([]);
     });
 
-    it("replaces control characters in the name and issues with a space", async () => {
+    it("replaces control and format characters in the event id, name and issues with a space", async () => {
       const { io, out } = captureIo();
       const d = deps();
       d.owedEventStore.inspect.mockResolvedValue({
         pending: { count: 0, oldestAt: null },
         refused: [
           refusedRow({
-            name: "inbound/arrived\t\u001b[31mred",
-            issues: "bad\u001b]0;title\u0007 value\u009b2J\u0000end",
+            eventId: "bad\t\u001b[2Kid",
+            name: "inbound/arrived\t\u001b[31mred\u202egnp.exe\u200bx",
+            issues: "bad\u001b]0;title\u0007 value\u009b2J\u0000end\u2066",
           }),
         ],
       });
 
       expect(await run(["owed", "list"], d, io)).toBe(0);
       expect(out[3]).toBe(
-        `019d0000-0000-7000-8000-0000000000aa\t${EVENT_ID}\tinbound/arrived [31mred\tinvalid_event\tbad ]0;title value 2J end\t1m`,
+        "019d0000-0000-7000-8000-0000000000aa\tbad [2Kid\tinbound/arrived [31mred gnp.exe x\tinvalid_event\tbad ]0;title value 2J end \t1m",
       );
     });
 
@@ -179,7 +180,7 @@ describe("eventsCli", () => {
   describe.each([
     [
       "retry",
-      /^Returned owed event .+ to pending\. A running `cogmo serve` publishes it on a later relay pass \(the relay runs every 30 s\), or refuses it again if its build still refuses it\.$/,
+      /^Returned owed event .+ to pending\. A running `cogmo serve` tries it again; `cogmo events owed list` shows it if it is refused again\.$/,
     ],
     ["discard", /^Deleted the refused row of owed event .+, unpublished\.$/],
   ] as const)("%s", (verb, done) => {
@@ -196,7 +197,7 @@ describe("eventsCli", () => {
     });
 
     it.each([
-      [{ kind: "stale" }, `Owed event ${EVENT_ID} is pending, not refused`],
+      [{ kind: "stale" }, `Owed event ${EVENT_ID} is already pending and waits for the relay.`],
       [{ kind: "not_found" }, `No owed event ${EVENT_ID}.`],
     ] satisfies ReadonlyArray<[OperatorOutcome, string]>)(
       "reports %j on stderr (exit 1)",
@@ -208,6 +209,24 @@ describe("eventsCli", () => {
         expect(await run(["owed", verb, EVENT_ID], d, io)).toBe(1);
         expect(err.join("\n")).toContain(message);
         expect(out).toEqual([]);
+      },
+    );
+
+    it.each([
+      [{ kind: "transitioned" }, "out"],
+      [{ kind: "stale" }, "err"],
+      [{ kind: "not_found" }, "err"],
+    ] satisfies ReadonlyArray<[OperatorOutcome, "out" | "err"]>)(
+      "prints a control character in the echoed event id as a space on %j",
+      async (outcome, stream) => {
+        const captured = captureIo();
+        const d = deps();
+        d.owedEventStore[verb].mockResolvedValue(outcome);
+
+        await run(["owed", verb, "in-1\n\u001b[2Kx"], d, captured.io);
+        const [line] = captured[stream];
+        expect(line).toContain("in-1 [2Kx");
+        expect(captured[stream].join("")).not.toMatch(/\p{Cc}/u);
       },
     );
 

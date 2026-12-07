@@ -6,7 +6,6 @@
 import { command, positional, subcommands } from "cmd-ts";
 import { match } from "ts-pattern";
 import type { Transactor } from "../db/index.js";
-import { OWED_RELAY_BOUNDS } from "../temporal/owed/relay.js";
 import type { OperatorOutcome, OwedEventStore, RefusedRow } from "../temporal/store/index.js";
 import { identifier } from "./args.js";
 import type { CliIo, LoadDeps } from "./run.js";
@@ -40,7 +39,7 @@ export function eventsCli(io: CliIo, loadDeps: LoadDeps<EventsCliDeps>) {
           retry: command({
             name: "retry",
             description:
-              "Return a refused event to pending, after deploying a fix; a running `cogmo serve` publishes it on a later relay pass.",
+              "Return a refused event to pending, after deploying a fix; a running `cogmo serve` tries it again.",
             args: { eventId },
             handler: async (args) => retry(args, await loadDeps(), io),
           }),
@@ -78,7 +77,7 @@ async function list(deps: EventsCliDeps, io: CliIo): Promise<number> {
 function refusedLine(row: RefusedRow, now: Date): string {
   return [
     row.id,
-    row.eventId,
+    printable(row.eventId),
     row.name === null ? "-" : printable(row.name),
     row.reason,
     printable(row.issues),
@@ -86,9 +85,13 @@ function refusedLine(row: RefusedRow, now: Date): string {
   ].join("\t");
 }
 
-/** One terminal-safe field: control characters (C0, DEL, C1) become spaces, and whitespace runs collapse. */
+/**
+ * One terminal-safe field: control characters (C0, DEL, C1) and format
+ * characters (bidi overrides, zero-width) become spaces, and whitespace runs
+ * collapse.
+ */
 function printable(value: string): string {
-  return value.replace(/\p{Cc}/gu, " ").replace(/\s+/g, " ");
+  return value.replace(/[\p{Cc}\p{Cf}]/gu, " ").replace(/\s+/g, " ");
 }
 
 /** Whole seconds, minutes, hours or days since `since`, rounded down. */
@@ -102,23 +105,26 @@ function formatAge(now: Date, since: Date): string {
 
 async function retry(args: { eventId: string }, deps: EventsCliDeps, io: CliIo): Promise<number> {
   const outcome = await deps.runInTx((tx) => deps.owedEventStore.retry(tx, args.eventId));
-  return report(outcome, args.eventId, io, () =>
+  const shown = printable(args.eventId);
+  return report(outcome, shown, io, () =>
     io.out(
-      `Returned owed event ${args.eventId} to pending. A running \`cogmo serve\` publishes it on a later relay pass (the relay runs every ${OWED_RELAY_BOUNDS.periodMs / 1_000} s), or refuses it again if its build still refuses it.`,
+      `Returned owed event ${shown} to pending. A running \`cogmo serve\` tries it again; \`cogmo events owed list\` shows it if it is refused again.`,
     ),
   );
 }
 
 async function discard(args: { eventId: string }, deps: EventsCliDeps, io: CliIo): Promise<number> {
   const outcome = await deps.runInTx((tx) => deps.owedEventStore.discard(tx, args.eventId));
-  return report(outcome, args.eventId, io, () =>
-    io.out(`Deleted the refused row of owed event ${args.eventId}, unpublished.`),
+  const shown = printable(args.eventId);
+  return report(outcome, shown, io, () =>
+    io.out(`Deleted the refused row of owed event ${shown}, unpublished.`),
   );
 }
 
+/** `shown` is the event id as `printable` renders it. */
 function report(
   outcome: OperatorOutcome,
-  eventId: string,
+  shown: string,
   io: CliIo,
   transitioned: () => void,
 ): number {
@@ -128,11 +134,11 @@ function report(
       return 0;
     })
     .with({ kind: "stale" }, () => {
-      io.err(`Owed event ${eventId} is pending, not refused: \`cogmo serve\` publishes it.`);
+      io.err(`Owed event ${shown} is already pending and waits for the relay.`);
       return 1;
     })
     .with({ kind: "not_found" }, () => {
-      io.err(`No owed event ${eventId}.`);
+      io.err(`No owed event ${shown}.`);
       return 1;
     })
     .exhaustive();
