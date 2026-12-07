@@ -1,21 +1,26 @@
 /**
- * Weekly safety-net cron for orphan `cogmo/run/*` refs on the GitHub
+ * Weekly safety-net sweep of orphan `cogmo/run/*` refs on the GitHub
  * remote. Event-driven cleanup (`cleanup-run-branch.ts`) deletes refs
  * immediately on `coding/task/pr-opened` and leaves a failed task's
- * ref in place; this cron deletes those refs once their
+ * ref in place; this sweep deletes those refs once their
  * retention passes, and catches anything that leaked — events that never
  * fired (host crashed between status set and event emit), drift between
  * the DB and the remote, manual pushes, etc.
  *
- * Shape (per Inngest fan-out idiom):
- *   1. Cron fires once a week (`0 4 * * 0` — Sun 04:00 UTC).
- *   2. Lists managed coding repos.
- *   3. Fans out via `step.sendEvent` — one `coding/run-branch-sweep/repo`
- *      event per repo. Each per-repo handler then has its own retries +
- *      step-level observability.
- *   4. Per-repo handler: list `cogmo/run/*` refs via octokit, join with
- *      `coding_tasks`, delete each stale ref via its own `step.run`
- *      (replay-granular, idempotent).
+ * Shape (`cleanup-orphan-run-branches.workflow.ts`):
+ *   1. A Schedule fires `runBranchSweepCronWorkflow` once a week
+ *      (`0 4 * * 0` — Sun 04:00 UTC).
+ *   2. It lists managed coding repos and emits one
+ *      `coding/run-branch-sweep/repo` event per repo.
+ *   3. Each event runs `runBranchSweepRepoWorkflow` on one lane, two at a
+ *      time, so a many-repo fan-out doesn't blow GitHub's per-token budget.
+ *      It plans the repo's sweep (list `cogmo/run/*` refs via octokit, join
+ *      with `coding_tasks`), then deletes each stale ref in an activity of
+ *      its own, with its own retries, at most `MAX_DELETES_PER_RUN` of them,
+ *      oldest first; the next week's run takes the rest.
+ *
+ * A missing identity, or a 4xx GitHub won't answer differently, fails a plan
+ * or a delete at once; a network failure, a 5xx or a rate limit is retried.
  *
  * Stale criterion: an absent row (deleted, or a foreign ref), or a
  * terminal row whose retention clock — `plan_approved_at`, else
@@ -25,15 +30,18 @@
 
 import { RequestError } from "@octokit/request-error";
 import { Octokit } from "@octokit/rest";
-import type { Inngest } from "inngest";
+import { err, ok, type Result, ResultAsync } from "neverthrow";
 import type { Transactor } from "../../db/index.js";
-import { type Durable, fromStepTools } from "../../inngest/durable.js";
-import { codingRunBranchSweepRepo } from "../../inngest/events.js";
 import { logger } from "../../logger.js";
 import { describeResolveIdentityError, resolveGitHubIdentity } from "../../secrets/github.js";
 import type { SecretsStore } from "../../secrets/store/index.js";
+import { type ActivityOutcome, resultActivity } from "../../temporal/activity.js";
+import { defineFunction } from "../../temporal/flow/define.js";
+import { heartbeating } from "../../temporal/heartbeat.js";
+import { describeError } from "../../util/describe-error.js";
 import { runBranchFor } from "./git-as-transport.js";
 import { parseRemoteUrl } from "./open-pr.js";
+import type { RunBranchSweepError } from "./run-branch-sweep-error.js";
 import { type CodingStore, isTerminalCodingTaskStatus } from "./store/index.js";
 
 const log = logger.child({ component: "coding.cleanup-orphan-run-branches" });
@@ -50,6 +58,32 @@ const RETENTION_MS = RETENTION_DAYS * 24 * 60 * 60 * 1000;
  */
 const RUN_BRANCH_REF_PREFIX = "heads/cogmo/run/";
 
+/**
+ * The most stale refs one repo's run deletes. Each delete adds about six
+ * events to the run's history, so 500 keep it near 3,000, well under the
+ * server's limits.
+ */
+const MAX_DELETES_PER_RUN = 500;
+
+const SWEEP_ERRORS = {
+  identity_unavailable: "non_retryable",
+  github_rejected: "non_retryable",
+  github_unavailable: "retryable",
+} as const;
+
+export const runBranchSweepCronFunction = defineFunction({
+  id: "coding-orphan-run-branch-sweep-cron",
+  workflowType: "runBranchSweepCronWorkflow",
+  cron: { schedule: "0 4 * * 0", paused: false },
+});
+
+export const runBranchSweepRepoFunction = defineFunction({
+  id: "coding-orphan-run-branch-sweep-repo",
+  trigger: "coding/run-branch-sweep/repo",
+  workflowType: "runBranchSweepRepoWorkflow",
+  concurrency: { limit: 2 },
+});
+
 export interface CleanupOrphanRunBranchesDeps {
   runInTx: Transactor;
   store: CodingStore;
@@ -59,197 +93,194 @@ export interface CleanupOrphanRunBranchesDeps {
   now?: () => Date;
 }
 
-export function createOrphanRunBranchSweepFunctions(
-  deps: CleanupOrphanRunBranchesDeps,
-  inngest: Inngest,
-) {
-  const cron = inngest.createFunction(
-    {
-      id: "coding-orphan-run-branch-sweep-cron",
-      // 2 retries on the cron's outer body (list-repos, sendEvent fan-
-      // out) so a transient DB blip or Inngest event-bus hiccup doesn't
-      // lose the entire weekly sweep. Per-repo work has its own retry
-      // budget on the perRepo function below; `step.sendEvent`
-      // checkpoints, so retries here don't fan out twice.
-      retries: 2,
-      triggers: [{ cron: "0 4 * * 0" }],
-    },
-    async ({ step }) => {
-      const repos = await step.run("list-repos", () =>
-        deps.runInTx((tx) => deps.store.listRepos(tx)),
-      );
-      if (repos.length === 0) {
-        return { repos: 0, fanOut: 0 };
-      }
-      // Per Inngest fan-out idiom: one event per repo, each with its own
-      // retry lane. `step.sendEvent` checkpoints the send, so a cron retry
-      // doesn't double-send.
-      const events = repos.map((r) => codingRunBranchSweepRepo.create({ repoId: r.id }));
-      await step.sendEvent("fan-out", events);
-      return { repos: repos.length, fanOut: events.length };
-    },
-  );
-
-  const perRepo = inngest.createFunction(
-    {
-      id: "coding-orphan-run-branch-sweep-repo",
-      // Per-repo work owns the actual deletes — default retries (3) so a
-      // transient octokit 5xx or secondary rate-limit is retried with
-      // backoff before giving up. Concurrency capped at 2 so a many-repo
-      // fan-out doesn't blow GitHub's per-token budget.
-      concurrency: { limit: 2 },
-      triggers: [codingRunBranchSweepRepo],
-    },
-    async ({ event, step }) => {
-      return await sweepRepo(deps, event.data.repoId, fromStepTools(step).run);
-    },
-  );
-
-  return [cron, perRepo];
+/** A repo's remote, and the identity name its token is stored under: no secret. */
+export interface RunBranchRemote {
+  owner: string;
+  repo: string;
+  identityName: string;
 }
 
-/** Exported for unit tests — production callers go through the Inngest function. */
-export async function sweepRepo(
+/**
+ * What one repo's sweep will do: the stale refs to delete this run, by task
+ * id, oldest first; how many it keeps; and how many stale refs past the cap
+ * it leaves to the next run.
+ */
+export type RunBranchSweepPlan =
+  | { kind: "repo_gone" }
+  | { kind: "unparseable_remote" }
+  | {
+      kind: "planned";
+      remote: RunBranchRemote;
+      stale: string[];
+      skipped: number;
+      deferred: number;
+    };
+
+/** Every failure is thrown (`SWEEP_ERRORS`), so no outcome carries an error. */
+export interface RunBranchSweepActivities {
+  listRunBranchSweepRepos(): Promise<string[]>;
+  planRunBranchSweep(repoId: string): Promise<ActivityOutcome<RunBranchSweepPlan, never>>;
+  deleteRunBranch(args: {
+    remote: RunBranchRemote;
+    taskId: string;
+  }): Promise<ActivityOutcome<void, never>>;
+}
+
+/** `deps` is null where coding is off: the cron then finds no repo to sweep. */
+export function createRunBranchSweepActivities(
+  deps: CleanupOrphanRunBranchesDeps | null,
+): RunBranchSweepActivities {
+  return {
+    listRunBranchSweepRepos: async () =>
+      deps === null
+        ? []
+        : (await deps.runInTx((tx) => deps.store.listRepos(tx))).map((repo) => repo.id),
+    planRunBranchSweep: resultActivity(
+      async (repoId: string): Promise<Result<RunBranchSweepPlan, RunBranchSweepError>> =>
+        deps === null
+          ? ok({ kind: "repo_gone" })
+          : heartbeating(() => planRunBranchSweep(deps, repoId)),
+      SWEEP_ERRORS,
+    ),
+    deleteRunBranch: resultActivity(async (args: { remote: RunBranchRemote; taskId: string }) => {
+      if (deps === null) throw new Error("run-branch sweep: coding is not configured");
+      return deleteRunBranch(deps, args);
+    }, SWEEP_ERRORS),
+  };
+}
+
+/**
+ * The repo's `cogmo/run/*` refs, judged stale or kept. The identity, PAT and
+ * SSH key, is loaded here and never returned: activity results live in
+ * workflow history in the clear.
+ */
+async function planRunBranchSweep(
   deps: CleanupOrphanRunBranchesDeps,
   repoId: string,
-  stepRun: Durable["run"],
-): Promise<{ repoId: string; deleted: number; skipped: number; errors: number }> {
+): Promise<Result<RunBranchSweepPlan, RunBranchSweepError>> {
   const now = (deps.now ?? (() => new Date()))();
-  const repoLog = log.child({ repoId });
-
-  // The fields the sweep reads, so the step result is plain JSON.
-  const repo = await stepRun("load-repo", async () => {
-    const row = await deps.runInTx((tx) => deps.store.getRepoById(tx, repoId));
-    return row
-      ? { name: row.name, remoteUrl: row.remoteUrl, identityName: row.identityName }
-      : null;
-  });
-  if (!repo) {
-    // Transient race with concurrent repo deletion — not warn-worthy,
-    // the cron will skip this fan-out event and pick up survivors next
-    // week.
-    repoLog.info("sweep-repo: repo row gone — nothing to do");
-    return { repoId, deleted: 0, skipped: 0, errors: 0 };
+  const row = await deps.runInTx((tx) => deps.store.getRepoById(tx, repoId));
+  // Deleted between the cron's listing and this sweep: the next week's sweep skips it.
+  if (!row) return ok({ kind: "repo_gone" });
+  const parsed = parseRemoteUrl(row.remoteUrl);
+  if (!parsed) {
+    log.warn({ repoId, remoteUrl: row.remoteUrl }, "sweep-repo: cannot parse remote");
+    return ok({ kind: "unparseable_remote" });
   }
-
-  const remote = parseRemoteUrl(repo.remoteUrl);
-  if (!remote) {
-    repoLog.warn({ remoteUrl: repo.remoteUrl }, "sweep-repo: cannot parse remote");
-    return { repoId, deleted: 0, skipped: 0, errors: 0 };
-  }
-
-  // Identity contains the PAT + SSH private key — Inngest persists every
-  // `step.run` return value into its state store, so loading identity
-  // INSIDE `step.run` would leak the bundle. Inline DB read instead;
-  // `resolveGitHubIdentity` is idempotent and the cron's only output is
-  // the count, not the identity itself.
-  const identityResult = await deps.runInTx((tx) =>
-    resolveGitHubIdentity(tx, deps.secretsStore, repo.identityName),
-  );
-  if (identityResult.isErr()) {
-    throw new Error(describeResolveIdentityError(identityResult.error));
-  }
-  const identity = identityResult.value;
-
-  const octokit = deps.octokitFactory?.(identity.pat) ?? new Octokit({ auth: identity.pat });
+  const remote: RunBranchRemote = { ...parsed, identityName: row.identityName };
+  const octokit = await githubClient(deps, remote.identityName);
+  if (octokit.isErr()) return err(octokit.error);
 
   // `octokit.paginate` walks all pages — defensive against repos with
   // >30 (or >100) orphan run-branches that would otherwise be partially
   // swept and leak over time. Carry only the task id forward; the full
   // ref shape `heads/cogmo/run/<task-id>` is reconstructed via
-  // `runBranchFor` at every consumer site for symmetry with
-  // `cleanup-run-branch.ts`.
-  const taskIds = await stepRun("list-run-refs", async () => {
-    const all = await octokit.paginate(octokit.git.listMatchingRefs, {
+  // `runBranchFor` at the delete for symmetry with `cleanup-run-branch.ts`.
+  const client = octokit.value;
+  const refs = await ResultAsync.fromPromise(
+    client.paginate(client.git.listMatchingRefs, {
       owner: remote.owner,
       repo: remote.repo,
       ref: RUN_BRANCH_REF_PREFIX,
       per_page: 100,
-    });
-    return all.map((r) => r.ref.replace(/^refs\/heads\/cogmo\/run\//, ""));
-  });
-
+    }),
+    githubFailure,
+  );
+  if (refs.isErr()) return err(refs.error);
+  const taskIds = refs.value.map((r) => r.ref.replace(/^refs\/heads\/cogmo\/run\//, ""));
   if (taskIds.length === 0) {
-    return { repoId, deleted: 0, skipped: 0, errors: 0 };
+    return ok({ kind: "planned", remote, stale: [], skipped: 0, deferred: 0 });
   }
 
-  // Batch task lookup — one query for every ref. Avoids N round-trips
-  // through Inngest's executor and stays well under any per-function
-  // step-count cap. Map by id for O(1) lookup in the loop below.
-  //
-  // The retention clock starts at approval: a run branch carries work only
-  // from execute, which approval starts, so a plan's wait at the gate does
-  // not eat into the time a failed task's work stays fetchable. A task that
-  // never reached approval falls back to its creation.
-  const tasks = await stepRun("load-task-retention", async () => {
-    const rows = await deps.runInTx((tx) => deps.store.getTasksByIds(tx, taskIds));
-    return rows.map((t) => ({
-      id: t.id,
-      status: t.status,
-      retainedSince: (t.planApprovedAt ?? t.createdAt).toISOString(),
-    }));
-  });
+  // One query for every ref. The retention clock starts at approval: a run
+  // branch carries work only from execute, which approval starts, so a
+  // plan's wait at the gate does not eat into the time a failed task's work
+  // stays fetchable. A task that never reached approval falls back to its
+  // creation.
+  const tasks = await deps.runInTx((tx) => deps.store.getTasksByIds(tx, taskIds));
   const tasksById = new Map(tasks.map((t) => [t.id, t] as const));
-
-  let deleted = 0;
-  let skipped = 0;
-  let errors = 0;
-
-  for (const taskId of taskIds) {
+  const isStale = (taskId: string): boolean => {
     const task = tasksById.get(taskId);
-
-    // Stale criterion: task row is terminal AND its retention clock is
-    // >7 days old, OR there is no task row at all (deleted, or this ref
-    // came from a foreign source). Non-terminal tasks are NEVER swept
-    // regardless of age — they may be stuck pending approval; the user
-    // owns that.
-    let stale: boolean;
-    if (!task) {
-      stale = true;
-    } else if (!isTerminalCodingTaskStatus(task.status)) {
-      stale = false;
-    } else {
-      const ageMs = now.getTime() - new Date(task.retainedSince).getTime();
-      stale = ageMs >= RETENTION_MS;
-    }
-
-    if (!stale) {
-      skipped++;
-      continue;
-    }
-
-    const ref = `heads/${runBranchFor(taskId)}`;
-    const taskLog = repoLog.child({ taskId, ref });
-    try {
-      await stepRun(`delete-${taskId}`, async () => {
-        try {
-          await octokit.git.deleteRef({
-            owner: remote.owner,
-            repo: remote.repo,
-            ref,
-          });
-          taskLog.info({ repo: repo.name }, "swept orphan run-branch");
-        } catch (err) {
-          if (err instanceof RequestError && (err.status === 404 || err.status === 422)) {
-            taskLog.info({ status: err.status }, "run-branch already gone");
-            return;
-          }
-          throw err;
-        }
-      });
-      deleted++;
-    } catch (err) {
-      // The per-delete `step.run` already exhausted its default retry
-      // budget before reaching here. Continue to the next ref instead
-      // of bubbling up — one bad ref shouldn't block the rest of this
-      // week's sweep, and the next weekly tick will pick this one up
-      // again. The error count surfaces in the function's return so
-      // it shows up in Inngest's run history.
-      taskLog.warn({ err }, "sweep-repo: delete-ref failed after retries — continuing");
-      errors++;
-    }
+    // No task row at all: deleted, or this ref came from a foreign source.
+    if (!task) return true;
+    // Non-terminal tasks are NEVER swept regardless of age — they may be
+    // stuck pending approval; the user owns that.
+    if (!isTerminalCodingTaskStatus(task.status)) return false;
+    const retainedSince = task.planApprovedAt ?? task.createdAt;
+    return now.getTime() - retainedSince.getTime() >= RETENTION_MS;
+  };
+  // Task ids are UUIDv7, so their order is their age.
+  const stale = taskIds.filter(isStale).toSorted();
+  const deferred = Math.max(0, stale.length - MAX_DELETES_PER_RUN);
+  if (deferred > 0) {
+    log.info({ repoId, deferred }, "sweep-repo: stale refs past the cap left to the next run");
   }
+  return ok({
+    kind: "planned",
+    remote,
+    stale: stale.slice(0, MAX_DELETES_PER_RUN),
+    skipped: taskIds.length - stale.length,
+    deferred,
+  });
+}
 
-  repoLog.info({ refs: taskIds.length, deleted, skipped, errors }, "sweep-repo done");
-  return { repoId, deleted, skipped, errors };
+/** Delete one run branch. A ref already gone (GitHub's 404 or 422) is deleted. */
+async function deleteRunBranch(
+  deps: CleanupOrphanRunBranchesDeps,
+  args: { remote: RunBranchRemote; taskId: string },
+): Promise<Result<void, RunBranchSweepError>> {
+  const { remote, taskId } = args;
+  const ref = `heads/${runBranchFor(taskId)}`;
+  const taskLog = log.child({ taskId, ref });
+  const octokit = await githubClient(deps, remote.identityName);
+  if (octokit.isErr()) return err(octokit.error);
+  try {
+    await octokit.value.git.deleteRef({ owner: remote.owner, repo: remote.repo, ref });
+    taskLog.info({ repo: remote.repo }, "swept orphan run-branch");
+    return ok(undefined);
+  } catch (e) {
+    if (e instanceof RequestError && (e.status === 404 || e.status === 422)) {
+      taskLog.info({ status: e.status }, "run-branch already gone");
+      return ok(undefined);
+    }
+    return err(githubFailure(e));
+  }
+}
+
+async function githubClient(
+  deps: CleanupOrphanRunBranchesDeps,
+  identityName: string,
+): Promise<Result<Octokit, RunBranchSweepError>> {
+  const identity = await deps.runInTx((tx) =>
+    resolveGitHubIdentity(tx, deps.secretsStore, identityName),
+  );
+  if (identity.isErr()) {
+    return err({
+      kind: "identity_unavailable",
+      detail: describeResolveIdentityError(identity.error),
+    });
+  }
+  const { pat } = identity.value;
+  return ok(deps.octokitFactory?.(pat) ?? new Octokit({ auth: pat }));
+}
+
+/**
+ * A GitHub call's failure: a 4xx is `github_rejected`, except a 429 or a
+ * 403 that is a rate limit (a `retry-after`, or no requests left), which with
+ * a 5xx or a network failure is `github_unavailable`.
+ */
+function githubFailure(e: unknown): RunBranchSweepError {
+  if (e instanceof RequestError && e.status >= 400 && e.status < 500 && !isRateLimit(e)) {
+    return { kind: "github_rejected", status: e.status, detail: describeError(e) };
+  }
+  return { kind: "github_unavailable", detail: describeError(e) };
+}
+
+function isRateLimit(e: RequestError): boolean {
+  if (e.status === 429) return true;
+  const headers = e.response?.headers ?? {};
+  return (
+    e.status === 403 &&
+    (headers["retry-after"] !== undefined || headers["x-ratelimit-remaining"] === "0")
+  );
 }

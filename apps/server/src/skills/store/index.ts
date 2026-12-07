@@ -529,9 +529,8 @@ export interface SkillStore {
    * {@link advanceSkillSchedule}; otherwise the row re-fires on the next
    * tick.
    *
-   * Replay-safety: the return value is captured inside the ticker's
-   * `step.run("lock-and-advance", ...)`, so Inngest replays the cached
-   * result on retry rather than re-executing the body.
+   * Replay-safety: the return value is the ticker's activity result,
+   * which Temporal records, so the workflow never re-reads it.
    */
   lockDueScheduledSkills(
     tx: Transaction,

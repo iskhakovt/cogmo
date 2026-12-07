@@ -7,10 +7,15 @@ import { mock } from "vitest-mock-extended";
 import type { Database, Transactor } from "../db/index.js";
 import { createTestDatabase, truncateAll } from "../test/pglite.js";
 import type { DockerFacade } from "./docker-facade.js";
-import { runReap } from "./reaper.js";
+import { createSandboxReaperActivities, runReap, sandboxReaperFunction } from "./reaper.js";
 import { type ContainerTransition, DrizzleSandboxStore } from "./store/index.js";
 import type { ContainerLabels, ResourceLimits } from "./types.js";
 import { InMemoryVolumeNameLock, type VolumeNameLock } from "./volume-name-lock.js";
+
+vi.mock("../temporal/heartbeat.js", () => ({
+  heartbeating: <T>(work: (signal: AbortSignal) => Promise<T>) =>
+    work(new AbortController().signal),
+}));
 
 const RESOURCE_LIMITS: ResourceLimits = {
   cpus: 0.5,
@@ -1569,5 +1574,39 @@ describe("runReap — network and volume transitions", () => {
     const result = await reap(docker);
 
     expect(result.orphansReaped).toBe(0);
+  });
+});
+
+describe("sandbox-reaper", () => {
+  it("is a cron alone, every minute", () => {
+    expect(sandboxReaperFunction).toMatchObject({
+      id: "sandbox-reaper",
+      workflowType: "sandboxReaperWorkflow",
+      trigger: null,
+      lane: null,
+      cron: { schedule: "* * * * *", paused: false },
+    });
+  });
+
+  it("does nothing where no sandbox daemon is configured", async () => {
+    expect(await createSandboxReaperActivities(null).reapSandbox()).toEqual({ kind: "no_sandbox" });
+  });
+
+  it("runs one reap as its activity", async () => {
+    const { docker, killCalls } = fakeDocker({
+      containers: [{ Id: "c1", Created: LONG_AGO, Labels: labels() }],
+    });
+    await insertContainer({ dockerId: "c1", ttlMs: -1000, status: "running" });
+    const { reapSandbox } = createSandboxReaperActivities({
+      docker,
+      store,
+      runInTx: tx,
+      instanceId,
+      volumeNameLock: new InMemoryVolumeNameLock(),
+      now: NOW,
+    });
+
+    expect(await reapSandbox()).toMatchObject({ kind: "reaped", ttlReaped: 1 });
+    expect(killCalls).toEqual(["c1"]);
   });
 });

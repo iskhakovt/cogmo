@@ -9,14 +9,24 @@
 
 import { lookup } from "node:dns/promises";
 import { metrics } from "@opentelemetry/api";
+import {
+  runBranchSweepCronFunction,
+  runBranchSweepRepoFunction,
+} from "../agent/coding/cleanup-orphan-run-branches.js";
 import { codingLeafFunctions } from "../agent/coding/leaf-functions.js";
 import { createIdleTimerActivities, idleTimerFunction } from "../agent/idle-timer.js";
+import { scheduledTaskTickerFunction } from "../agent/scheduling/ticker.js";
 import { createWebTools } from "../agent/web-tools.js";
 import { env } from "../env.js";
 import type { EventPublisher } from "../inngest/durable.js";
 import { channelChecks } from "../liveness/channel-check.js";
 import { LivenessRegistry, SYSTEM_CLOCK } from "../liveness/registry.js";
+import { sandboxReaperFunction } from "../sandbox/reaper.js";
+import { skillCronTickerFunction } from "../skills/cron-ticker.js";
+import { skillVenvsReaperFunction } from "../skills/deps-reaper-function.js";
+import { skillsMirrorReconcileFunction } from "../skills/mirror-reconcile.js";
 import type { SkillRunnerImpl } from "../skills/runner.js";
+import { skillRunsSweeperFunction } from "../skills/runs-sweeper.js";
 import type { RegisteredFunction } from "../temporal/flow/define.js";
 import { boundaryFunctions } from "../transport/boundary/functions.js";
 import { createAgentFunctions, createAgentTools, createConversationTriggers } from "./agent.js";
@@ -40,6 +50,14 @@ import {
  */
 export function temporalFunctions(): RegisteredFunction[] {
   return [
+    scheduledTaskTickerFunction,
+    skillCronTickerFunction,
+    skillRunsSweeperFunction,
+    skillVenvsReaperFunction,
+    skillsMirrorReconcileFunction,
+    sandboxReaperFunction,
+    runBranchSweepCronFunction,
+    runBranchSweepRepoFunction,
     ...modelCatalogFunctions(),
     ...boundaryFunctions(),
     ...codingLeafFunctions(),
@@ -116,13 +134,8 @@ export async function bootstrapRuntime(
     agent.observer,
     agent.recoverConversation,
     agent.handleMessageReconcile,
-    agent.scheduledTaskTicker,
     agent.scheduledTaskFire,
-    skills.skillCronTicker,
     skills.skillCronFire,
-    skills.skillDepsReaper,
-    skills.skillRunsSweeper,
-    skills.skillsMirrorReconcile,
     agent.pipelineStageRunner,
     agent.pipelineGateWaiter,
     agent.pipelineGateResolver,
@@ -134,6 +147,8 @@ export async function bootstrapRuntime(
   const temporalActivities: RuntimeDeps["temporalActivities"] = {
     ...modelCatalogActivities(core),
     ...boundaryActivities(core, publisher, transport.channelActions),
+    ...agent.activities,
+    ...skills.activities,
     ...coding.codingActivities,
     ...createIdleTimerActivities({
       runInTx: core.runInTx,

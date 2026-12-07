@@ -7,10 +7,10 @@ import { env } from "../env.js";
 import { inngest } from "../inngest/index.js";
 import { logger } from "../logger.js";
 import { createSkillCronFireHandler } from "../skills/cron-fire-handler.js";
-import { createSkillCronTicker } from "../skills/cron-ticker.js";
-import { createSkillDepsReaper } from "../skills/deps-reaper-function.js";
+import { createSkillCronTickerActivities } from "../skills/cron-ticker.js";
+import { createSkillDepsReaperActivities } from "../skills/deps-reaper-function.js";
 import {
-  createSkillsMirrorReconcile,
+  createSkillsMirrorReconcileActivities,
   reconcileMirrorAtBoot,
   type SkillsMirrorReconcileDeps,
 } from "../skills/mirror-reconcile.js";
@@ -18,7 +18,7 @@ import { loadBundledPackages } from "../skills/pyodide-compat.js";
 import { loadPythonParser } from "../skills/python-parser.js";
 import { resolveSkillRunAs } from "../skills/run-as.js";
 import { SkillRunnerImpl } from "../skills/runner.js";
-import { createSkillRunsSweeper } from "../skills/runs-sweeper.js";
+import { createSkillRunsSweeperActivities } from "../skills/runs-sweeper.js";
 import {
   readBootId,
   readStartTime,
@@ -130,14 +130,11 @@ export function createSkillFunctions(
   // `skills/cron.fire`. Separate from `scheduled-task-ticker` because
   // skills are host-scoped and dispatch via `runner.invoke` rather than
   // the inbound pipeline. See `src/skills/cron-ticker.ts`.
-  const skillCronTicker = createSkillCronTicker(
-    {
-      runInTx: core.runInTx,
-      store: core.skillStore,
-      userTimezone: env.USER_TIMEZONE,
-    },
-    inngest,
-  );
+  const skillCronTicker = createSkillCronTickerActivities({
+    runInTx: core.runInTx,
+    store: core.skillStore,
+    userTimezone: env.USER_TIMEZONE,
+  });
 
   // Skill cron fire handler — receives `skills/cron.fire` and invokes
   // the skill with empty inputs, as the identity stored on its row. See
@@ -154,35 +151,34 @@ export function createSkillFunctions(
 
   // Daily reaper that sweeps unreachable `/skill-venvs/<hash>/` dirs after
   // the grace window. See `src/skills/deps-reaper-function.ts`.
-  const skillDepsReaper = createSkillDepsReaper(
-    {
-      runInTx: core.runInTx,
-      store: core.skillStore,
-      sandbox: sandbox.sandbox ?? undefined,
-      image: env.COGMO_SKILLS_IMAGE,
-      depsCacheVolumeName: env.COGMO_SKILLS_DEPS_VOLUME,
-      wheelsRoot: wasmWheelsRoot(),
-      loadBundled: loadBundledPackages,
-    },
-    inngest,
-  );
+  const skillDepsReaper = createSkillDepsReaperActivities({
+    runInTx: core.runInTx,
+    store: core.skillStore,
+    sandbox: sandbox.sandbox ?? undefined,
+    image: env.COGMO_SKILLS_IMAGE,
+    depsCacheVolumeName: env.COGMO_SKILLS_DEPS_VOLUME,
+    wheelsRoot: wasmWheelsRoot(),
+    loadBundled: loadBundledPackages,
+  });
 
   // Finishes runs stuck in flight every 5 min. See `src/skills/runs-sweeper.ts`.
-  const skillRunsSweeper = createSkillRunsSweeper(
-    { runInTx: core.runInTx, store: core.skillStore },
-    inngest,
-  );
+  const skillRunsSweeper = createSkillRunsSweeperActivities({
+    runInTx: core.runInTx,
+    store: core.skillStore,
+  });
 
   // Pushes skills `main` to its remote while it is behind, every 10 min.
   // See `src/skills/mirror-reconcile.ts`.
-  const skillsMirrorReconcile = createSkillsMirrorReconcile(skillsMirrorDeps(core), inngest);
+  const skillsMirrorReconcile = createSkillsMirrorReconcileActivities(skillsMirrorDeps(core));
 
   return {
-    skillCronTicker,
     skillCronFire,
-    skillDepsReaper,
-    skillRunsSweeper,
-    skillsMirrorReconcile,
+    activities: {
+      ...skillCronTicker,
+      ...skillDepsReaper,
+      ...skillRunsSweeper,
+      ...skillsMirrorReconcile,
+    },
   };
 }
 

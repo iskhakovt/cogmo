@@ -38,11 +38,10 @@ export type ScheduleSourceValue = (typeof scheduleSource.enumValues)[number];
  * User/agent-defined scheduled tasks. Source of truth for the
  * `schedule_task` / `list_tasks` / `remove_task` agent tools, the setup
  * wizard's recurring-tasks step (morning briefing and friends), and any
- * ingestion polling. The 1-min ticker (`scheduled-task-ticker` Inngest
- * function) reads this table with `FOR UPDATE SKIP LOCKED`, fans out one
- * `agent/scheduled-task.fire` event per due row with idempotency key
- * `${id}:${next_run_at.toISOString()}`, and advances `next_run_at` in the
- * same tx. See design/scheduling.md → Agent Self-Scheduling.
+ * ingestion polling. The 1-min ticker (`scheduled-task-ticker`, a Temporal
+ * cron) reads this table with `FOR UPDATE SKIP LOCKED` and advances
+ * `next_run_at` in the same tx, then emits one `agent/scheduled-task.fire`
+ * event per due row with id `${id}:${next_run_at.toISOString()}`. See design/scheduling.md → Agent Self-Scheduling.
  *
  * `cron` is nullable: required for `kind='recurring'`, must be NULL for
  * `kind='one_off'`. The CHECK below pins this at the DB layer using

@@ -3,20 +3,26 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import { InngestTestEngine } from "@inngest/test";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
 import type { Database, Transactor } from "../db/index.js";
-import { inngest } from "../inngest/client.js";
 import type { SecretsStore } from "../secrets/store/index.js";
 import { createTestDatabase, truncateAll } from "../test/pglite.js";
 import {
-  createSkillsMirrorReconcile,
+  createSkillsMirrorReconcileActivities,
   ensureSkillsMirror,
   reconcileMirror,
   reconcileMirrorAtBoot,
+  skillsMirrorReconcileFunction,
 } from "./mirror-reconcile.js";
 import { DrizzleSkillStore } from "./store/index.js";
+
+/** The cancellation signal the activity context hands the work. */
+const activity = vi.hoisted(() => ({ controller: new AbortController() }));
+
+vi.mock("../temporal/heartbeat.js", () => ({
+  heartbeating: <T>(work: (signal: AbortSignal) => Promise<T>) => work(activity.controller.signal),
+}));
 
 const execFileP = promisify(execFile);
 
@@ -312,21 +318,40 @@ describe("reconcileMirrorAtBoot", () => {
   });
 });
 
-describe("createSkillsMirrorReconcile", () => {
-  it("runs one reconcile in its single step", async () => {
+describe("skills-mirror-reconcile", () => {
+  it("is a cron alone, every 10 minutes", () => {
+    expect(skillsMirrorReconcileFunction).toMatchObject({
+      id: "skills-mirror-reconcile",
+      workflowType: "skillsMirrorReconcileWorkflow",
+      trigger: null,
+      lane: null,
+      cron: { schedule: "*/10 * * * *", paused: false },
+    });
+  });
+
+  it("runs one reconcile as its activity", async () => {
     const sha = await commitLocal("a");
     await ensureSkillsMirror({ runInTx: tx, store }, local);
-    const fn = createSkillsMirrorReconcile(
-      { runInTx: tx, secretsStore: mock<SecretsStore>(), store, repoPath: local },
-      inngest,
-    );
+    const { reconcileSkillsMirror } = createSkillsMirrorReconcileActivities({
+      runInTx: tx,
+      secretsStore: mock<SecretsStore>(),
+      store,
+      repoPath: local,
+    });
 
-    const { result } = await new InngestTestEngine({
-      function: fn,
-      events: [{ name: "inngest/function.invoked", data: {} }],
-    }).execute();
-
-    expect(result).toEqual({ kind: "pushed", push: "landed" });
+    expect(await reconcileSkillsMirror()).toEqual({ kind: "pushed", push: "landed" });
     expect(await git(remote, "rev-parse", "refs/heads/main")).toBe(sha);
+  });
+
+  it("aborts its push once the activity is cancelled", async () => {
+    await commitLocal("a");
+    await ensureSkillsMirror({ runInTx: tx, store }, local);
+    const { reconcileSkillsMirror } = createSkillsMirrorReconcileActivities(reconcileDeps());
+    activity.controller = new AbortController();
+    activity.controller.abort();
+
+    expect(await reconcileSkillsMirror()).toEqual({ kind: "pushed", push: "failed" });
+    await expect(git(remote, "rev-parse", "--verify", "-q", "refs/heads/main")).rejects.toThrow();
+    activity.controller = new AbortController();
   });
 });
