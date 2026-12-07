@@ -265,7 +265,11 @@ class OwedEventRelayLoop implements OwedEventRelay {
   }
 
   /** Count a failed single publish; the streak's limit ends the pass. */
-  #failedSingle(row: OwedRow, scan: Scan, fields: { outcome: string; err?: unknown }): PassStep {
+  #failedSingle(
+    row: OwedRow,
+    scan: Scan,
+    fields: { outcome: "failed" | "timed_out"; err?: unknown },
+  ): PassStep {
     scan.failedInARow += 1;
     logger.warn(
       { eventId: row.eventId, ...fields },
