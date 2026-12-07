@@ -645,7 +645,8 @@ The spike's flow layer differs from this design in: unscoped lane keys, a lane s
 | Postgres | Two databases, `temporal` and `temporal_visibility`, on the instance cogmo already uses. Upstream documents v12 and later, its CI runs 13 and its sample 16; 18 rests on the spike alone ([Measurements](#measurements)) `[research]`. `temporalio/admin-tools` creates and migrates them: `temporal-sql-tool create-database`, `setup-schema -v 0.0`, `update-schema -d …/postgresql/v12/{temporal,visibility}/versioned`. A server upgrade re-runs `update-schema` first. `temporalio/auto-setup` is deprecated and not used. |
 | Namespace | One per deployment, created with `temporal operator namespace create`: Schedule, lane, window and run ids are namespace-wide, and the Schedule reconcile deletes every `cron:` Schedule the registry doesn't declare. Retention 720 h ([Event fan-out](#event-fan-out)). |
 | Redis | Not needed |
-| Network | The frontend's gRPC port is reachable by cogmo only, as Inngest and Hindsight are today (deploy.md → Securing internal services). The server's API authentication is an [open question](#open-questions-and-residuals). |
+| Network | The frontend's gRPC port is reachable by cogmo only, as Inngest and Hindsight are today (deploy.md → Securing internal services). |
+| Authentication | Mutual TLS, recommended: the frontend requires a client certificate from a CA kept to cogmo's certificate and the server's own (`TEMPORAL_TLS_REQUIRE_CLIENT_AUTH`, `TEMPORAL_TLS_CLIENT1_CA_CERT`), and cogmo presents one (`TEMPORAL_TLS_CERT_FILE`, `TEMPORAL_TLS_KEY_FILE`, `src/temporal/tls.ts`). Plain network isolation stays allowed. No authorizer: any holder of an admitted certificate has the whole server. |
 | UI | Optional and off by default. `temporalio/ui` supports OAuth SSO (`TEMPORAL_AUTH_ENABLED`); without it, it stays on a private network. It stays on 2.56.x while the server is 1.32: 2.57 and later need an API version 1.32 doesn't support. |
 | Worker | In the cogmo process, started by `serve` after bootstrap and before the web UI and the Inngest endpoint; `serve` owns the shutdown signals, and a worker failure ends it non-zero after the teardown ([infrastructure.md](infrastructure.md#shutdown-confirmed) → Shutdown). Still one process and one image. |
 
@@ -658,6 +659,7 @@ The spike's flow layer differs from this design in: unscoped lane keys, a lane s
 - **The engines run side by side only between train commits.** One publisher sends every event to Inngest, as today, and the events a Temporal function concerns to the dispatcher as well, and each engine runs what it hosts; a workflow's `emit` activity sends through it too. A batch with no event a Temporal function concerns goes to Inngest alone; any other batch needs a non-empty id on every event, and its routed events pass the dispatcher's schema check, before either engine is sent anything. A one-shot CLI command connects to Temporal only for such a batch. Inside an Inngest function the publisher call sits in a step. An event that triggers or cancels a Temporal function carries an id from durable state ([Event fan-out](#event-fan-out)), added to its emitters in the slice that moves its first consumer.
 - **`Durable.sendEvent` inside an Inngest function reaches Inngest only**, so the slice that moves an event's first consumer moves each such emit to the publisher, inside a step.
 - **A slice adds the boot re-arm of what it moves** ([Cutover](#cutover-proposed)).
+- **The Daytona backend and its `git-remote` transport leave before slice 5**, in the same major ([sandbox.md](sandbox.md#operator-upgrade-proposed) → Daytona Removal). Slice 5 ports the coding orchestrators without the `git-remote`-only steps ([sandbox.md](sandbox.md#steps-removed)); verify's `provision-askpass` stays. `coding-cleanup-run-branch` and the two run-branch sweeps are deleted with the transport, on whichever engine hosts them.
 
 | Slice | Content |
 |-|-|
@@ -690,11 +692,11 @@ stateDiagram-v2
 
 | From | To | By | Guard | Writes |
 |-|-|-|-|-|
-| `old` | `stopped` | The operator stops cogmo, then Inngest and Redis, and backs up the database | — | The backup; Inngest's and Redis's data kept |
+| `old` | `stopped` | The operator stops cogmo, then Inngest and Redis, and backs up the database and the skills repo (`COGMO_SKILLS_PATH`) | — | The backups; Inngest's and Redis's data kept |
 | `stopped` | `rearming` | The major's boot, after migrations | `INSERT … ON CONFLICT (kind) DO UPDATE` with a no-op SET, returning the row | The row |
 | `rearming` | `done` | The boot, once the re-arm returns | `WHERE id = $1 AND status = 'rearming'` | — |
 | `done` | `confirmed` | The operator: turns answered, crons ticking, no stalled workflow task | — | Inngest and Redis leave the deployment |
-| `stopped`, `rearming` | `old` | Restore: the backup, the previous release, Inngest and Redis with their data | The major has admitted nothing. From `done` on, the way out is forward. | Temporal's two databases dropped and set up again per [Deployment](#deployment-proposed), namespace included, so a later attempt starts empty |
+| `stopped`, `rearming` | `old` | Restore: both backups, the previous release, Inngest and Redis with their data. The skills repo is restored with the database because the major's boot commits its toolchain to the repo's `main`, and records that in Postgres, before the cutover row is read (`boot/locked-bootstrap.ts`). | The major has admitted nothing. From `done` on, the way out is forward. | Temporal's two databases dropped and set up again per [Deployment](#deployment-proposed), namespace included, so a later attempt starts empty |
 
 **Boot.** Migrations, then, under the bootstrap lock (`db/bootstrap-lock.ts`, a session advisory lock that serializes its holders and is released if the holder's connection dies), the row read, the re-arm through the dispatcher on the Temporal client alone, and the move to `done`. A concurrent boot waits on the lock, then reads `done` and re-arms nothing. This runs in `bootstrapRuntime` before `startTransport` starts the adapters; the web UI and connector servers start after `bootstrap()` returns (`main.ts:250-253`), and the Schedules' reconcile and the worker after `done`. Nothing is admitted before `done`, so the re-arm races no new work. Each re-armed item carries a fixed id, its normal path's except where the table says otherwise, so a re-arm run twice lands once. Bounds count from the stop, whose proxy is the newest `inbound_messages` or `messages` `created_at` before the cutover row: nothing writes either while cogmo is down. A re-armed inbound or reply must also fall within 24 hours before the cutover row's `created_at`, so a quiet spell before the stop re-arms nothing stale.
 
@@ -704,6 +706,7 @@ stateDiagram-v2
 | An idle timer | Conversations whose newest reply is younger than the idle timeout (60 minutes by default) at the stop. An older reply's timer has fired, so the bound keeps [observation.md](observation.md) → Dormant conversations' no-sweep policy. | `response/ready` for that reply, `response-ready-<messageId>`, the id slice 2 gives the turn's emit, which has none today (`agent/handle-message.ts:396`). Query `AgentStore.listConversationsAnsweredSince`, slice 2. |
 | A gate waiter | Every run in `waiting_gate`, the gate in its pinned definition | The waiter, with the gate's full timeout and reminder count from the cutover, started directly as `pipeline-gate-waiter:<gateKey>`: `pipeline/gate.pending` would re-post the gate to Telegram. Query `PipelineRunStore.listRunsAt`, slice 4. |
 | A plan approval's hand-off | Tasks in `awaiting_approval` with `plan_approved_at` set: the stamp committed (`approvePlanIfPending`, `agent/coding/store/index.ts:1013`), the emit lost or pending | `coding/task/plan-approved`, `plan-approved-<taskId>` (`agent/coding/plan-gate-stage.ts:158`), as `planGateEmission` owes it (`agent/coding/plan-gate.ts:29`). Query `CodingStore.listTasksAt`, slice 5. |
+| A coding task on Daytona | A non-terminal `coding_tasks` row with a `git-remote` assignment | None: the major refuses to start while one exists. The check runs under the bootstrap lock ahead of migrations, so the cutover stays `stopped` and the previous release starts again on the same data, where the operator finishes or cancels the task ([sandbox.md](sandbox.md#operator-upgrade-proposed) → Operator upgrade). |
 | A coding orchestrator run | Tasks in any other non-terminal status | `failTaskIfNonTerminal` with `cutover_abandoned`, a failure reason slice 5 adds, then `coding/task/failed`, `task-failed-<taskId>` (`agent/coding/task-failure.ts:75`). A re-run re-emits it for every task carrying that reason. |
 | A stage run or its `pipeline/stage.due` | Runs in `running` | `pipeline/stage.due`, `pipeline-stage-due-<runId>-<stageId>-<iteration>` (`inngest/events.ts:909`), or the run failed `stage_error`: slice 6's review picks by whether a stage can run twice safely. |
 | A boundary waiter; a skill run | `boundary_pending.expires_at`; `skill_runs`' recovery point | Nothing: `boundary-janitor` (`transport/boundary/janitor.ts:48`) and `skill-runs-sweeper` (`skills/runs-sweeper.ts:42`) |
@@ -722,7 +725,7 @@ stateDiagram-v2
 | A parked gate's elapsed wait | Its deadline restarts at the cutover and its reminders repeat, which is accepted |
 | A scheduled-task or skill cron fire its ticker had advanced | The fire (`skills/cron-ticker.ts:16-25`; the scheduling ticker the same) |
 | Cron ticks during the stop | Late, not lost: the first Schedule tick finds the due rows |
-| A coding failure notice, skill auto-registration or other coding leaf event | Not repeated; the weekly orphan sweep removes run branches (`agent/coding/cleanup-orphan-run-branches.ts:66`) |
+| A coding failure notice, skill auto-registration or other coding leaf event | Not repeated. Nothing sweeps run branches in the major: the operator deletes them after the cutover ([sandbox.md](sandbox.md#operator-upgrade-proposed) → Operator upgrade). |
 | An Observer run | Its turns wait for the conversation's next fire |
 | Inbounds whose newest is older than the hour before the stop, or than 24 hours before the cutover | Answered at the conversation's next arrival |
 | An idle timer the reply-age test misses (its sleep starts at `response/ready`, after delivery) | One Observer fire, until the conversation's next turn |
@@ -778,7 +781,6 @@ The owner decides:
 
 - **A boot re-arm instead of a drain.** The cutover abandons what Inngest holds and re-arms it once from Postgres, with the [residuals](#cutover-residuals) it lists, since no check can show Inngest drained; inbounds older than an hour before the stop, or than 24 hours before the cutover, wait for their conversation's next arrival.
 - **The cutover's data-model changes.** The `orchestration_cutovers` table with its `cutover_kind` and `cutover_status` enums, and `cutover_abandoned` in the coding failure-reason enum.
-- **Server authentication.** Whether network isolation is enough, or the frontend needs mTLS or a JWT authorizer.
 
 Open:
 
