@@ -1,12 +1,13 @@
 import type { Result } from "neverthrow";
 import type { EventPublisher } from "../../inngest/durable.js";
-import { type BoundaryResolvedReason, buildBoundaryPendingEvent } from "../../inngest/events.js";
+import { buildBoundaryPendingEvent } from "../../inngest/events.js";
 import {
   type BoundaryChoice,
   type BoundaryResolved,
   type ResolveBoundaryError,
   resolveBoundary,
 } from "../boundary/resolve-boundary.js";
+import type { BoundaryResolvedReason } from "../boundary/resolved-reason.js";
 import type {
   BoundaryPendingRow,
   BufferedInboundEntry,

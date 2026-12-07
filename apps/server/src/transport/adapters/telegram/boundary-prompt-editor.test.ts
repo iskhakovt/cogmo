@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import type { BoundaryResolvedReason } from "../../../inngest/events.js";
+import type { BoundaryResolvedReason } from "../../boundary/resolved-reason.js";
 import type { ChannelAction } from "../../types.js";
 import { boundaryOutcomeText, editResolvedBoundaryPrompt } from "./boundary-prompt-editor.js";
 

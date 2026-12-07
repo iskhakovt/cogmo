@@ -2,15 +2,12 @@ import { err, ok, type Result } from "neverthrow";
 import type { AgentStore } from "../../agent/store/index.js";
 import type { Transactor } from "../../db/index.js";
 import type { EventPublisher } from "../../inngest/durable.js";
-import {
-  type BoundaryResolvedReason,
-  buildBoundaryResolvedEvent,
-  buildInboundArrivedEvent,
-} from "../../inngest/events.js";
+import { buildBoundaryResolvedEvent, buildInboundArrivedEvent } from "../../inngest/events.js";
 import { logger } from "../../logger.js";
 import { resumeSession } from "../sessions/resume-session.js";
 import { supersedeSession } from "../sessions/supersede-session.js";
 import type { TransportStore } from "../store/index.js";
+import type { BoundaryResolvedReason } from "./resolved-reason.js";
 
 /**
  * Caller-supplied next-state for the hold.

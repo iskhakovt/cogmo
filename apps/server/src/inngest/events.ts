@@ -1,6 +1,5 @@
 import { eventType } from "inngest";
 import { z } from "zod";
-import { boundaryResolvedReason } from "../transport/boundary/resolved-reason.js";
 
 /**
  * Fired when an adapter has persisted an inbound message.
@@ -343,6 +342,19 @@ export function buildBoundaryPendingEvent(data: BoundaryPendingData) {
 }
 
 /**
+ * How a hold was resolved (`boundaryResolvedReason` in
+ * `src/transport/boundary/resolved-reason.ts`). The event schema doesn't import
+ * domain code; events.test.ts pins the two together.
+ */
+const boundaryResolvedReasons = [
+  "user_resume",
+  "user_resume_target",
+  "user_fresh",
+  "user_command",
+  "waiter_timeout",
+] as const;
+
+/**
  * Fired when a boundary hold has been resolved — by user button tap,
  * by `/new` or `/resume` during the hold, or by waiter timeout falling
  * back to "fresh." Cancels the waiter and starts `boundary-prompt-edit`,
@@ -358,8 +370,6 @@ export function buildBoundaryPendingEvent(data: BoundaryPendingData) {
  * keyboard — so a resolved hold doesn't linger as an open question (including
  * the timeout path, where no channel callback runs).
  */
-export type { BoundaryResolvedReason } from "../transport/boundary/resolved-reason.js";
-
 export const boundaryResolvedEvent = eventType("conversation/boundary/resolved", {
   schema: z.object({
     boundaryId: z.string(),
@@ -367,7 +377,7 @@ export const boundaryResolvedEvent = eventType("conversation/boundary/resolved",
     platformAddress: z.string(),
     promptMessageId: z.string(),
     resolvedConversationId: z.string(),
-    reason: z.enum(boundaryResolvedReason),
+    reason: z.enum(boundaryResolvedReasons),
     drainedInboundCount: z.number().int().nonnegative(),
   }),
 });
