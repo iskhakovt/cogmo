@@ -1,7 +1,7 @@
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { mockDeep } from "vitest-mock-extended";
 import { inngest } from "../inngest/index.js";
 import { connectTemporal, type TemporalConnection } from "../temporal/client.js";
@@ -90,6 +90,7 @@ describe("connectOrchestration", () => {
 
   it("connects with the TLS options its env names", async () => {
     const dir = mkdtempSync(join(tmpdir(), "temporal-tls-"));
+    onTestFinished(() => rmSync(dir, { recursive: true }));
     const ca = join(dir, "ca.pem");
     writeFileSync(ca, CERTIFICATE);
 

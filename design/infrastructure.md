@@ -95,7 +95,7 @@ Four purposes derive from the master key: `secrets-at-rest` (every `secrets` row
 
 ### `_FILE` convention for Docker secrets
 
-Standard Docker pattern (Postgres, MariaDB, Redis, Keycloak). For any env var `FOO`, if `FOO_FILE` is set, read the file contents and use as the value. Applied to `COGMO_MASTER_KEY`, `DATABASE_URL`, `HINDSIGHT_API_KEY`, `INNGEST_EVENT_KEY` and `INNGEST_SIGNING_KEY` in `src/env.ts`. Extensible to any env var.
+Standard Docker pattern (Postgres, MariaDB, Redis, Keycloak). For any env var `FOO`, if `FOO_FILE` is set, read the file contents and use as the value. Applied to `COGMO_MASTER_KEY`, `DATABASE_URL`, `HINDSIGHT_API_KEY`, `INNGEST_EVENT_KEY` and `INNGEST_SIGNING_KEY` in `src/env.ts`. The `TEMPORAL_TLS_*_FILE` variables are not this convention: each is a path the connection reads, with no inline form. Extensible to any env var.
 
 ### Internal service credentials `[confirmed]`
 
@@ -105,7 +105,7 @@ Hindsight and Inngest credentials are **env vars, not `secrets` rows**: deployme
 |-|-|-|-|
 | Hindsight | `HINDSIGHT_API_KEY` (required) | `ApiKeyTenantExtension` + `HINDSIGHT_API_TENANT_API_KEY` | `checkHindsightAuth` |
 | Inngest | `INNGEST_EVENT_KEY`, `INNGEST_SIGNING_KEY` (required unless `INNGEST_DEV`) | `inngest start --event-key --signing-key` | `checkInngestAuth` |
-| Temporal | `TEMPORAL_ADDRESS`, `TEMPORAL_NAMESPACE` (one per deployment: workflow ids are namespace-wide, and Schedule reconciliation deletes the `cron:` Schedules it doesn't declare); for TLS `TEMPORAL_TLS`, `TEMPORAL_TLS_CA_FILE`, `TEMPORAL_TLS_SERVER_NAME`, and for mutual TLS (recommended) `TEMPORAL_TLS_CERT_FILE` + `TEMPORAL_TLS_KEY_FILE` | Frontend TLS, with `TEMPORAL_TLS_REQUIRE_CLIENT_AUTH` and a client CA that signs only Cogmo's certificate; or reachable from Cogmo's network only | `checkTemporal`: TLS handshake, namespace exists |
+| Temporal | `TEMPORAL_ADDRESS`, `TEMPORAL_NAMESPACE` (one per deployment: workflow ids are namespace-wide, and Schedule reconciliation deletes the `cron:` Schedules it doesn't declare); for TLS `TEMPORAL_TLS`, `TEMPORAL_TLS_CA_FILE`, `TEMPORAL_TLS_SERVER_NAME`, and for mutual TLS (recommended) `TEMPORAL_TLS_CERT_FILE` + `TEMPORAL_TLS_KEY_FILE` | Frontend TLS, with `TEMPORAL_TLS_REQUIRE_CLIENT_AUTH` and a client CA kept to Cogmo's certificate and the server's own; or reachable from Cogmo's network only | `checkTemporal`: TLS handshake, namespace exists |
 
 Each check fails boot if the server answers an unauthenticated request (the key would be ignored) or rejects Cogmo's key; `src/boot/checks.integration.test.ts` pins these premises against the pinned images. Dev and test Hindsight containers enforce a fixed key (`HINDSIGHT_TEST_API_KEY`), so every integration and e2e run uses the authenticated path; Inngest runs `inngest dev` with `INNGEST_DEV=true` there.
 

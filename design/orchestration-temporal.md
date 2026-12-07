@@ -630,7 +630,7 @@ The spike's flow layer differs from this design in: unscoped lane keys, a lane s
 | Namespace | One, created with `temporal operator namespace create`, its retention set per [Event fan-out](#event-fan-out). |
 | Redis | Not needed |
 | Network | The frontend's gRPC port is reachable by cogmo only, as Inngest and Hindsight are today (deploy.md → Securing internal services). |
-| Authentication | Mutual TLS, recommended: the frontend requires a client certificate from a CA that signs only cogmo's (`TEMPORAL_TLS_REQUIRE_CLIENT_AUTH`, `TEMPORAL_TLS_CLIENT1_CA_CERT`), and cogmo presents one (`TEMPORAL_TLS_CERT_FILE`, `TEMPORAL_TLS_KEY_FILE`, `src/temporal/tls.ts`). Plain network isolation stays allowed. No authorizer: any holder of an admitted certificate has the whole server. |
+| Authentication | Mutual TLS, recommended: the frontend requires a client certificate from a CA kept to cogmo's certificate and the server's own (`TEMPORAL_TLS_REQUIRE_CLIENT_AUTH`, `TEMPORAL_TLS_CLIENT1_CA_CERT`), and cogmo presents one (`TEMPORAL_TLS_CERT_FILE`, `TEMPORAL_TLS_KEY_FILE`, `src/temporal/tls.ts`). Plain network isolation stays allowed. No authorizer: any holder of an admitted certificate has the whole server. |
 | UI | Optional and off by default. `temporalio/ui` has no authentication of its own, so it stays on a private network. |
 | Worker | In the cogmo process, started by `src/boot/` after the stores and after the persisted model catalog is loaded. Still one process and one image. |
 
