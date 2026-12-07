@@ -194,10 +194,11 @@ export const flowLaneAlarms = {
 };
 
 /**
- * Delivered replies whose `response/ready` stayed unpublished in the
- * `send-response` step (`agent/handle-message.ts`). Each costs that
- * reply's idle window. `reason` is `refused` (the publisher rejected the event
- * on its contract: a bug) or `unreachable` (an engine stayed down). Incremented inside the step body, so a
+ * Delivered replies whose `response/ready` the `send-response` step could not
+ * confirm published (`agent/handle-message.ts`). `reason` is `refused` (the
+ * publisher rejected the event on its contract: a bug, and the reply arms no
+ * idle timer) or `unreachable` (no send succeeded within the retry budget, so
+ * the reply may arm none). Incremented inside the step body, so a
  * re-invocation that replays the cached step adds nothing.
  */
 export const replyAnnounceFailures = {
