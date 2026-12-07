@@ -6,6 +6,7 @@
 import type { Inngest } from "inngest";
 import { z } from "zod";
 import type { Transactor } from "../../db/index.js";
+import type { EventPublisher } from "../../inngest/durable.js";
 import { codingTaskFailed, inngestFunctionFailed } from "../../inngest/events.js";
 import { logger } from "../../logger.js";
 import type { CodingStore } from "./store/index.js";
@@ -30,11 +31,13 @@ export function matchesCodingOrchestrator(functionId: string): boolean {
 export interface CodingTaskReconcileDeps {
   runInTx: Transactor;
   store: CodingStore;
+  /** Emits `coding/task/failed`, which the coding leaf functions on Temporal consume. */
+  publisher: EventPublisher;
 }
 
 /**
  * What the `reconcile` step memoizes. `failure` lives on the `reconciled`
- * variant so the durable wrapper passes it to `step.sendEvent`. A run in
+ * variant so the durable wrapper passes it to the `emit-failed` step. A run in
  * flight may hold a memo with `failureReason`, the text alone; it reads as
  * the `run_terminated` failure with that text as the detail, the only
  * failure this function writes.
@@ -68,7 +71,7 @@ const ReconcileResultSchema = z.union([
 export type ReconcileResult = z.output<typeof ReconcileResultSchema>;
 
 export async function reconcileCodingTaskFailure(
-  deps: CodingTaskReconcileDeps,
+  deps: Pick<CodingTaskReconcileDeps, "runInTx" | "store">,
   payload: {
     functionId: string;
     runId: string;
@@ -144,7 +147,7 @@ export function createCodingTaskReconcile(deps: CodingTaskReconcileDeps, inngest
       const errorMessage = error.message ?? error.name ?? "unknown";
       // DB write and event emit are separate durable steps so a retry
       // after a transient send failure doesn't re-run the cached
-      // UPDATE. Bus-level dedup via the explicit `id`.
+      // UPDATE. Dedup by the explicit `id`.
       // Parsed on every invocation, so a memo an older build stored reads
       // the same as a live result.
       const result = ReconcileResultSchema.parse(
@@ -158,7 +161,7 @@ export function createCodingTaskReconcile(deps: CodingTaskReconcileDeps, inngest
         ),
       );
       if (result.status === "reconciled") {
-        await step.sendEvent("emit-failed", {
+        const failed = {
           ...codingTaskFailed.create({
             taskId: result.taskId,
             // Masked again: a run resumed on a newer build replays the
@@ -166,7 +169,8 @@ export function createCodingTaskReconcile(deps: CodingTaskReconcileDeps, inngest
             ...maskTaskFailure(result.failure),
           }),
           id: `reconcile-${run_id}`,
-        });
+        };
+        await step.run("emit-failed", () => deps.publisher.send(failed).then(() => undefined));
       }
       return result;
     },

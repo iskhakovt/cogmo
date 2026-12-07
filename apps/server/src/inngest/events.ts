@@ -317,11 +317,11 @@ export function buildConversationCooldownClearedEvent(
  * The Telegram adapter has stashed an inbound in `boundary_pending` and
  * sent the user a "Resume previous / Start fresh" prompt. The waiter
  * function (`boundary-waiter`) consumes this and starts the timeout.
- * `cancelOn` `boundary/resolved` ends the wait early when the user taps
- * a button (or runs `/new` / `/resume` while the hold is open).
+ * `boundary/resolved` cancels the wait when the user taps a button (or
+ * runs `/new` / `/resume` while the hold is open).
  *
- * Dedup id is `boundary-pending-${boundaryId}` so a retry of the
- * boundary-creating tx (Inngest at-least-once) doesn't start two waiters.
+ * The waiter's run id derives from `boundaryId`, so a resend starts no
+ * second waiter.
  */
 export const boundaryPendingEvent = eventType("conversation/boundary/pending", {
   schema: z.object({
@@ -339,10 +339,23 @@ export function buildBoundaryPendingEvent(data: BoundaryPendingData) {
 }
 
 /**
+ * How a hold was resolved (`boundaryResolvedReason` in
+ * `src/transport/boundary/resolved-reason.ts`). The event schema doesn't import
+ * domain code; events.test.ts pins the two together.
+ */
+const boundaryResolvedReasons = [
+  "user_resume",
+  "user_resume_target",
+  "user_fresh",
+  "user_command",
+  "waiter_timeout",
+] as const;
+
+/**
  * Fired when a boundary hold has been resolved — by user button tap,
  * by `/new` or `/resume` during the hold, or by waiter timeout falling
- * back to "fresh." Cancels the waiter (`cancelOn`) and is observability
- * for downstream consumers (no orchestrator dependency yet).
+ * back to "fresh." Cancels the waiter and starts `boundary-prompt-edit`,
+ * which rewrites the prompt on the channel that posted it.
  *
  * `resolvedConversationId` carries the conversation the buffered inbounds
  * landed in — the prior id for `resume`/`resume_target`, a freshly
@@ -350,19 +363,10 @@ export function buildBoundaryPendingEvent(data: BoundaryPendingData) {
  *
  * `promptMessageId` is the channel-side id of the prompt message the adapter
  * posted, copied off the holding row before it's deleted. The owning adapter's
- * listener uses it to rewrite the prompt to its outcome and strip the
+ * editor uses it to rewrite the prompt to its outcome and strip the
  * keyboard — so a resolved hold doesn't linger as an open question (including
  * the timeout path, where no channel callback runs).
  */
-export const boundaryResolvedReason = [
-  "user_resume",
-  "user_resume_target",
-  "user_fresh",
-  "user_command",
-  "waiter_timeout",
-] as const;
-export type BoundaryResolvedReason = (typeof boundaryResolvedReason)[number];
-
 export const boundaryResolvedEvent = eventType("conversation/boundary/resolved", {
   schema: z.object({
     boundaryId: z.string(),
@@ -370,7 +374,7 @@ export const boundaryResolvedEvent = eventType("conversation/boundary/resolved",
     platformAddress: z.string(),
     promptMessageId: z.string(),
     resolvedConversationId: z.string(),
-    reason: z.enum(boundaryResolvedReason),
+    reason: z.enum(boundaryResolvedReasons),
     drainedInboundCount: z.number().int().nonnegative(),
   }),
 });
@@ -802,6 +806,18 @@ export type SkillsDeployOutcomeData = z.infer<typeof skillsDeployOutcome.schema>
 export const modelCatalogRefreshRequested = eventType("model-catalog/refresh.requested", {
   schema: z.object({}),
 });
+
+/**
+ * One operator request, `requestId` naming it. No row records a request: the
+ * command invocation is the unit, so it mints the id once, and a second
+ * invocation is a second request.
+ */
+export function buildModelCatalogRefreshRequested(requestId: string) {
+  return {
+    ...modelCatalogRefreshRequested.create({}),
+    id: `model-catalog-refresh-requested-${requestId}`,
+  };
+}
 
 /**
  * One fire of a user/agent-defined scheduled task. Emitted by the

@@ -1,7 +1,9 @@
 import type { Result } from "neverthrow";
 import type { JsonValue } from "type-fest";
+import { z } from "zod";
 import type { StreamEvent } from "../llm/types.js";
 import type { OutboundVoice, RenderedMessage } from "./adapter-module.js";
+import { boundaryResolvedReason } from "./boundary/resolved-reason.js";
 import type { Transport } from "./transport.js";
 
 /** Why a receive loop is retrying: a 409 backoff (`conflict`), or an outcome the platform client retries itself. */
@@ -50,6 +52,41 @@ export interface ChannelLiveness {
 }
 
 /**
+ * An outbound action a running adapter performs on its channel
+ * (design/transport/adapters.md → Channel actions). Plain data, so an
+ * adapter in another process can take it over RPC; each kind of action is
+ * one variant.
+ */
+export const ChannelActionSchema = z.discriminatedUnion("kind", [
+  /** Rewrite a resolved boundary hold's prompt to its outcome and clear its keyboard. */
+  z.object({
+    kind: z.literal("edit_boundary_prompt"),
+    boundaryId: z.string(),
+    platformAddress: z.string(),
+    promptMessageId: z.string(),
+    reason: z.enum(boundaryResolvedReason),
+  }),
+]);
+
+export type ChannelAction = z.infer<typeof ChannelActionSchema>;
+
+export type ChannelActionKind = ChannelAction["kind"];
+
+/** Each kind of action's own outcomes. A failed action is an outcome the adapter logs, never a throw. */
+export interface ChannelActionOutcomes {
+  edit_boundary_prompt: "edited" | "edit_failed";
+}
+
+type Performed = {
+  [K in ChannelActionKind]: { kind: "performed"; action: K; outcome: ChannelActionOutcomes[K] };
+};
+
+/** What an adapter answers to an action of kind `K`: performed, with that kind's outcome, or `unsupported`. */
+export type ChannelActionVerdict<K extends ChannelActionKind> =
+  | Performed[K]
+  | { kind: "unsupported" };
+
+/**
  * Running adapter instance — handles platform-specific delivery.
  * Batch-only: receives the complete message after persist.
  */
@@ -65,6 +102,8 @@ export interface Adapter {
    * the orchestrator has TTS'd the assistant text.
    */
   sendVoice?(platformAddress: string, audio: OutboundVoice): Promise<void>;
+  /** Optional: perform an outbound action on this channel. An adapter without it supports none. */
+  act?(action: ChannelAction): Promise<ChannelActionVerdict<ChannelActionKind>>;
 }
 
 /**
@@ -78,6 +117,8 @@ export interface StreamingAdapter {
   openStream(platformAddress: string, runId: string, opts?: StreamOpts): Promise<StreamHandle>;
   /** Same shape as Adapter.sendVoice — optional capability flag. */
   sendVoice?(platformAddress: string, audio: OutboundVoice): Promise<void>;
+  /** Same contract as `Adapter.act`. */
+  act?(action: ChannelAction): Promise<ChannelActionVerdict<ChannelActionKind>>;
 }
 
 /**

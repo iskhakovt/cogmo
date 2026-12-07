@@ -9,6 +9,7 @@
 
 import { lookup } from "node:dns/promises";
 import { metrics } from "@opentelemetry/api";
+import { codingLeafFunctions } from "../agent/coding/leaf-functions.js";
 import { createIdleTimerActivities, idleTimerFunction } from "../agent/idle-timer.js";
 import { createWebTools } from "../agent/web-tools.js";
 import { env } from "../env.js";
@@ -17,14 +18,20 @@ import { channelChecks } from "../liveness/channel-check.js";
 import { LivenessRegistry, SYSTEM_CLOCK } from "../liveness/registry.js";
 import type { SkillRunnerImpl } from "../skills/runner.js";
 import type { RegisteredFunction } from "../temporal/flow/define.js";
+import { boundaryFunctions } from "../transport/boundary/functions.js";
 import { createAgentFunctions, createAgentTools, createConversationTriggers } from "./agent.js";
 import { createCodingRuntime } from "./coding.js";
-import { createModelCatalogFunctions, loadLiveModelCatalog } from "./llm.js";
+import { loadLiveModelCatalog, modelCatalogActivities, modelCatalogFunctions } from "./llm.js";
 import { seedRuntimeDefaults } from "./locked-bootstrap.js";
 import { startMcpRegistry } from "./mcp.js";
 import { createSkillFunctions } from "./skills.js";
 import type { BootstrapOptions, CoreDeps, RuntimeDeps, SandboxDeps } from "./stages.js";
-import { createSessionFunctions, sessionTiming, startTransport } from "./transport.js";
+import {
+  boundaryActivities,
+  createSessionFunctions,
+  sessionTiming,
+  startTransport,
+} from "./transport.js";
 
 /**
  * Every function Temporal runs. Definitions are config alone, so a one-shot
@@ -32,7 +39,12 @@ import { createSessionFunctions, sessionTiming, startTransport } from "./transpo
  * activities go in `temporalActivities` below.
  */
 export function temporalFunctions(): RegisteredFunction[] {
-  return [idleTimerFunction(sessionTiming().idleTimeoutMs)];
+  return [
+    ...modelCatalogFunctions(),
+    ...boundaryFunctions(),
+    ...codingLeafFunctions(),
+    idleTimerFunction(sessionTiming().idleTimeoutMs),
+  ];
 }
 
 export async function bootstrapRuntime(
@@ -77,8 +89,7 @@ export async function bootstrapRuntime(
     triggerReflection: triggers.reflectionTrigger,
     compactConversation: triggers.compactionTrigger,
   });
-  const session = createSessionFunctions(core, timing, publisher);
-  const modelCatalogFunctions = createModelCatalogFunctions(core);
+  const session = createSessionFunctions(timing);
   const agent = createAgentFunctions(
     core,
     {
@@ -112,18 +123,18 @@ export async function bootstrapRuntime(
     skills.skillDepsReaper,
     skills.skillRunsSweeper,
     skills.skillsMirrorReconcile,
-    session.boundaryWaiter,
-    session.boundaryJanitor,
     agent.pipelineStageRunner,
     agent.pipelineGateWaiter,
     agent.pipelineGateResolver,
     ...session.debounceFunctions,
     ...transport.channelFunctions,
     ...coding.codingFunctions,
-    ...modelCatalogFunctions,
   ];
   // The activities of `temporalFunctions()`, by name.
   const temporalActivities: RuntimeDeps["temporalActivities"] = {
+    ...modelCatalogActivities(core),
+    ...boundaryActivities(core, publisher, transport.channelActions),
+    ...coding.codingActivities,
     ...createIdleTimerActivities({
       runInTx: core.runInTx,
       agentStore: core.agentStore,
