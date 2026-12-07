@@ -19,7 +19,7 @@ import type { RegisteredFunction } from "../temporal/flow/define.js";
 import { boundaryFunctions } from "../transport/boundary/functions.js";
 import { createAgentFunctions, createAgentTools, createConversationTriggers } from "./agent.js";
 import { createCodingRuntime } from "./coding.js";
-import { createModelCatalogFunctions, loadLiveModelCatalog } from "./llm.js";
+import { loadLiveModelCatalog, modelCatalogActivities, modelCatalogFunctions } from "./llm.js";
 import { seedRuntimeDefaults } from "./locked-bootstrap.js";
 import { startMcpRegistry } from "./mcp.js";
 import { createSkillFunctions } from "./skills.js";
@@ -37,7 +37,7 @@ import {
  * activities go in `temporalActivities` below.
  */
 export function temporalFunctions(): RegisteredFunction[] {
-  return [...boundaryFunctions()];
+  return [...modelCatalogFunctions(), ...boundaryFunctions()];
 }
 
 export async function bootstrapRuntime(
@@ -83,7 +83,6 @@ export async function bootstrapRuntime(
     compactConversation: triggers.compactionTrigger,
   });
   const session = createSessionFunctions(timing);
-  const modelCatalogFunctions = createModelCatalogFunctions(core);
   const agent = createAgentFunctions(
     core,
     {
@@ -124,10 +123,10 @@ export async function bootstrapRuntime(
     ...session.debounceFunctions,
     ...transport.channelFunctions,
     ...coding.codingFunctions,
-    ...modelCatalogFunctions,
   ];
   // The activities of `temporalFunctions()`, by name.
   const temporalActivities: RuntimeDeps["temporalActivities"] = {
+    ...modelCatalogActivities(core),
     ...boundaryActivities(core, publisher, transport.channelActions),
   };
 

@@ -27,6 +27,7 @@ const EXPECTED = [
   "lane-buffered-completion",
   "lane-continue-as-new",
   "lane-failures",
+  "model-catalog-refresh",
   "window-burst",
   "window-cancel",
   "window-cancel-reopen",
