@@ -175,7 +175,7 @@ A run's exit moves the state only while the state is still that run. Once `stop(
 | `callback-routes.ts` | Inline-keyboard taps: boundary prompt, `/sessions`, plan, pipeline gate, skills approval |
 | `message-handlers.ts` | Text, photo, document and voice inbound, packed as `InboundContent` |
 | `inbound-dispatch.ts` | Per-chat serialized dispatch through the boundary-hold gate |
-| `inngest-functions.ts` | Coding progress, skills approval, pipeline gate and boundary-cleanup functions |
+| `inngest-functions.ts` | Coding progress, skills approval and pipeline gate functions |
 | `commands/` | One module per command family; `reply.ts` holds the handler context and `TransportError` text, `lookup.ts` resolves typed ids and profile names |
 
 ## Typing Indicator
