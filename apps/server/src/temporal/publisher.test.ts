@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { mock } from "vitest-mock-extended";
 import type { DefinedEvent, EventPublisher } from "../inngest/durable.js";
 import type { Dispatcher } from "./flow/dispatcher.js";
-import { createDualPublisher } from "./publisher.js";
+import { createDualPublisher, isPublishRefused } from "./publisher.js";
 
 const inngest = mock<EventPublisher>();
 const dispatcher = mock<Dispatcher>();
@@ -45,6 +45,7 @@ describe("createDualPublisher", () => {
     const { id: _id, ...unkeyed } = ready;
     const sent = publisher.send([keyedIdle, unkeyed]);
     await expect(sent).rejects.toBeInstanceOf(NonRetriableError);
+    await expect(sent).rejects.toSatisfy(isPublishRefused);
     await expect(sent).rejects.toThrow("an id on every event: inbound/ready");
     expect(inngest.send).not.toHaveBeenCalled();
     expect(dispatcher.emit).not.toHaveBeenCalled();
@@ -68,7 +69,7 @@ describe("createDualPublisher", () => {
     dispatcher.check.mockResolvedValue(
       err({ kind: "invalid_event", event: "inbound/ready", issues: "bad" }),
     );
-    await expect(publisher.send([ready, keyedIdle])).rejects.toBeInstanceOf(NonRetriableError);
+    await expect(publisher.send([ready, keyedIdle])).rejects.toSatisfy(isPublishRefused);
     expect(dispatcher.check).toHaveBeenCalledWith([ready]);
     expect(inngest.send).not.toHaveBeenCalled();
     expect(dispatcher.emit).not.toHaveBeenCalled();
@@ -78,11 +79,15 @@ describe("createDualPublisher", () => {
     dispatcher.emit.mockResolvedValue(
       err({ kind: "invalid_event", event: "inbound/ready", issues: "bad" }),
     );
-    await expect(publisher.send(ready)).rejects.toBeInstanceOf(NonRetriableError);
+    const sent = publisher.send(ready);
+    await expect(sent).rejects.toBeInstanceOf(NonRetriableError);
+    await expect(sent).rejects.toSatisfy(isPublishRefused);
   });
 
   it("lets a transient dispatch failure through for the caller's retry", async () => {
     dispatcher.emit.mockRejectedValue(new Error("unavailable"));
-    await expect(publisher.send(ready)).rejects.toThrow("unavailable");
+    const sent = publisher.send(ready);
+    await expect(sent).rejects.toThrow("unavailable");
+    await expect(sent).rejects.not.toSatisfy(isPublishRefused);
   });
 });

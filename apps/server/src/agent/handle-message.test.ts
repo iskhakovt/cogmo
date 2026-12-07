@@ -13,8 +13,10 @@ import { ProviderConfigError } from "../llm/resolver.js";
 import type { ChatParams, ChatStreamFrame, Message, StopReason } from "../llm/types.js";
 import { logger } from "../logger.js";
 import type { McpRegistry } from "../mcp/registry.js";
-import { memoryRecallFailures, promptPrefixViolations } from "../metrics.js";
+import { memoryRecallFailures, promptPrefixViolations, replyAnnounceFailures } from "../metrics.js";
 import type { SkillRunner } from "../skills/runner.js";
+import type { Dispatcher } from "../temporal/flow/dispatcher.js";
+import { createDualPublisher } from "../temporal/publisher.js";
 import { assertInstanceOf, expectDefined } from "../test/assertions.js";
 import {
   directStep,
@@ -1527,26 +1529,88 @@ describe("createHandleMessage", () => {
     expect(result).toEqual({ status: "processed", conversationId: "conv-1" });
   });
 
-  it("completes a delivered turn when publishing response/ready fails", async () => {
-    const publisher = mock<EventPublisher>();
-    publisher.send.mockRejectedValue(new Error("temporal unreachable"));
-    const step = mockStep();
-    const deps = mockDeps({
-      publisher,
-      debounceConfig: { idleTimeoutMs: 3000, maxWaitMs: 30000, resumePolicy: "flush" as const },
+  describe("announcing the reply", () => {
+    const flushDeps = (publisher: EventPublisher) =>
+      mockDeps({
+        publisher,
+        debounceConfig: { idleTimeoutMs: 3000, maxWaitMs: 30000, resumePolicy: "flush" as const },
+      });
+
+    beforeEach(() => {
+      vi.stubEnv("RETRY_DISABLED", "false");
+      vi.useFakeTimers();
     });
 
-    const result = await invokeInngestFn<HandleMessageCtx>(createHandleMessage(deps), {
-      event: testEvent,
-      step,
-      runId: testRunId,
+    afterEach(() => {
+      vi.useRealTimers();
+      vi.unstubAllEnvs();
     });
 
-    expect(result).toEqual({ status: "processed", conversationId: "conv-1" });
-    expect(step.sendEvent).toHaveBeenCalledWith(
-      "flush",
-      expect.objectContaining({ name: "inbound/ready" }),
-    );
+    /** Run the turn to its end, letting the publish retries' backoff pass. */
+    async function settle(deps: HandleMessageDeps, step: ReturnType<typeof mockStep>) {
+      const run = invokeInngestFn<HandleMessageCtx>(createHandleMessage(deps), {
+        event: testEvent,
+        step,
+        runId: testRunId,
+      });
+      const outcome = run.then(
+        (value) => ({ ok: true as const, value }),
+        (error: unknown) => ({ ok: false as const, error }),
+      );
+      await vi.runAllTimersAsync();
+      return outcome;
+    }
+
+    it("fails the turn when the publisher refuses the event on its contract", async () => {
+      const dispatcher = mock<Dispatcher>();
+      dispatcher.concerns.mockReturnValue(true);
+      dispatcher.check.mockResolvedValue(
+        err({ kind: "invalid_event", event: "response/ready", issues: "bad" }),
+      );
+      const inngestLeg = mock<EventPublisher>();
+      const deps = flushDeps(createDualPublisher({ inngest: inngestLeg, dispatcher }));
+
+      const outcome = await settle(deps, mockStep());
+
+      expect(outcome.ok).toBe(false);
+      expect(inngestLeg.send).not.toHaveBeenCalled();
+    });
+
+    it("announces the reply when a transient failure clears within the budget", async () => {
+      const publisher = mock<EventPublisher>();
+      publisher.send.mockRejectedValueOnce(new Error("temporal unreachable"));
+      publisher.send.mockResolvedValue(undefined);
+      const step = mockStep();
+
+      const outcome = await settle(flushDeps(publisher), step);
+
+      expect(outcome).toEqual({
+        ok: true,
+        value: { status: "processed", conversationId: "conv-1" },
+      });
+      expect(publisher.send).toHaveBeenCalledTimes(2);
+    });
+
+    it("completes the turn unannounced once the budget is spent", async () => {
+      const announceFailures = vi.spyOn(replyAnnounceFailures, "add");
+      const publisher = mock<EventPublisher>();
+      publisher.send.mockRejectedValue(new Error("temporal unreachable"));
+      const step = mockStep();
+
+      const outcome = await settle(flushDeps(publisher), step);
+
+      expect(outcome).toEqual({
+        ok: true,
+        value: { status: "processed", conversationId: "conv-1" },
+      });
+      expect(publisher.send).toHaveBeenCalledTimes(4);
+      expect(announceFailures).toHaveBeenCalledTimes(1);
+      announceFailures.mockRestore();
+      expect(step.sendEvent).toHaveBeenCalledWith(
+        "flush",
+        expect.objectContaining({ name: "inbound/ready" }),
+      );
+    });
   });
 
   it("emits flush event when resume policy is flush", async () => {
