@@ -112,7 +112,7 @@ describe("bootstrap with sandboxClientOverride (FakeDaytonaSandboxClient)", () =
     expect(ids).toContain("coding-task-start");
     expect(ids).toContain("coding-task-execute");
     expect(ids).toContain("coding-task-verify");
-    expect(ids).toContain("coding-cleanup-run-branch");
+    expect(bootstrapResult.orchestration.registry.get("coding-cleanup-run-branch")).toBeDefined();
     expect(
       bootstrapResult.orchestration.registry.get("coding-orphan-run-branch-sweep-cron"),
     ).toBeDefined();

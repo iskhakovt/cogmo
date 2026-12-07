@@ -249,6 +249,36 @@ The runtime reads channel rows from the DB, creates a scoped `Transport` per cha
 
 Adapters manage their own platform connection (polling, webhooks, WebSocket) — this is internal to `start()`.
 
+### Channel actions
+
+An outbound action on a channel that is not a reply — today, rewriting a resolved boundary prompt ([sessions.md](sessions.md) → Prompt cleanup on resolution) — goes through one optional method on the running adapter and one port in transport:
+
+```typescript
+// transport/types.ts: each kind of action's own outcomes
+interface ChannelActionOutcomes {
+  edit_boundary_prompt: "edited" | "edit_failed";
+}
+type Performed = {
+  [K in ChannelActionKind]: { kind: "performed"; action: K; outcome: ChannelActionOutcomes[K] };
+};
+type ChannelActionVerdict<K extends ChannelActionKind> = Performed[K] | { kind: "unsupported" };
+
+// On Adapter and StreamingAdapter, beside sendVoice?
+act?(action: ChannelAction): Promise<ChannelActionVerdict<ChannelActionKind>>;
+
+// transport/channel-actions.ts: addressed by channel id
+interface ChannelActions {
+  perform<A extends ChannelAction>(
+    channelId: string,
+    action: A,
+  ): Promise<ChannelActionVerdict<A["kind"]> | { kind: "no_channel" }>;
+}
+```
+
+`ChannelAction` is a closed discriminated union with a Zod schema (`ChannelActionSchema`, `transport/types.ts`), one variant per kind of action; its only variant is `edit_boundary_prompt` (`boundaryId`, `platformAddress`, `promptMessageId`, `reason`). Actions and verdicts are plain data, so an adapter in another process can take them over RPC. An adapter answers `performed` with the action's kind and that kind's outcome, or `unsupported`, which is also what the port returns for an adapter without `act`; a caller of `perform` gets the outcomes of the kind it sent. The port looks the channel up among the adapters `startChannels` started, returns `no_channel` when none runs for the id, parses the action before the adapter sees it, and throws when an adapter answers for another kind, a bug in that adapter. A failed action is an outcome the adapter logs, never a throw.
+
+A Temporal function that acts on a channel depends on `ChannelActions` alone, and a new kind of action adds a variant, its entry in `ChannelActionOutcomes`, and each adapter's handling in `act`.
+
 ## Response Rendering `[confirmed]`
 
 Two layers: the LLM writes **canonical markdown**; adapters transform its output for the wire. The model never learns platform-specific syntax — it stays in its strongest domain (standard markdown), and the adapter does the mechanical conversion.

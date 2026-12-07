@@ -7,7 +7,7 @@
  *
  * Fetch target is the PR head branch (`cogmo/<idShort>`), not the
  * `cogmo/run/<task-id>` run-branch — the run-branch is cleaned up on the
- * same event by `createRunBranchCleanupSubscriber` and the race almost
+ * same event by `coding-cleanup-run-branch` and the race almost
  * always goes to cleanup (one HTTP delete vs a git fetch).
  *
  * For human-mediated repos this is a no-op — they get the standard
@@ -16,10 +16,8 @@
  * provenance, not as an approval step.
  */
 
-import type { Inngest } from "inngest";
 import type { Transactor } from "../../db/index.js";
 import type { EventPublisher } from "../../inngest/durable.js";
-import { codingTaskPrOpened } from "../../inngest/events.js";
 import { logger } from "../../logger.js";
 import { runGit, withGitAskpass } from "../../secrets/git-askpass.js";
 import { describeResolveIdentityError, resolveGitHubIdentity } from "../../secrets/github.js";
@@ -150,20 +148,4 @@ export async function autoRegisterSkill(
     );
   }
   return { kind: "registered", branch, result };
-}
-
-export function createAutoRegisterSkillSubscriber(deps: AutoRegisterSkillDeps, inngest: Inngest) {
-  return inngest.createFunction(
-    {
-      id: "coding-auto-register-skill",
-      idempotency: "event.data.taskId",
-      // register isn't idempotent under retry — re-author via chat instead.
-      retries: 0,
-      triggers: [codingTaskPrOpened],
-    },
-    async ({ event, step }) => {
-      const taskId = event.data.taskId;
-      return await step.run("auto-register-skill", () => autoRegisterSkill(deps, { taskId }));
-    },
-  );
 }

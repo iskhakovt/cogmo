@@ -3,7 +3,7 @@ import type { Transactor } from "../db/index.js";
 import { inngest } from "../inngest/client.js";
 import { conversationTurnConcurrency } from "../inngest/concurrency.js";
 import { type EventPublisher, fromStepTools } from "../inngest/durable.js";
-import { inboundReady, responseReady } from "../inngest/events.js";
+import { inboundReady } from "../inngest/events.js";
 import type { LlmProviderResolver } from "../llm/resolver.js";
 import { logger } from "../logger.js";
 import type { McpRegistry } from "../mcp/registry.js";
@@ -18,6 +18,7 @@ import type { NormalizeArrivalDeps } from "./attachments/normalize-arrival.js";
 import type { CodingService } from "./coding/service.js";
 import type { DebounceConfig } from "./debounce.js";
 import { admitTurn } from "./handle-message/admit-turn.js";
+import { announceReply } from "./handle-message/announce-reply.js";
 import { assembleTurnContext } from "./handle-message/assemble-turn-context.js";
 import { buildChatTurnService } from "./handle-message/chat-turn-service.js";
 import { checkTurnHead } from "./handle-message/check-turn-head.js";
@@ -48,7 +49,7 @@ import { createTurnStepRunner } from "./turn-step-runner.js";
 
 export interface HandleMessageDeps {
   runInTx: Transactor;
-  /** What the turn's skills and pipeline services emit through. */
+  /** What the turn's `response/ready` and its skills and pipeline services emit through. */
   publisher: EventPublisher;
   agentStore: AgentStore;
   transportStore: TransportStore;
@@ -391,11 +392,10 @@ export function createHandleMessage(deps: HandleMessageDeps) {
             turnLogger,
           });
 
-          // ──── DURABLE: notify (Observer, metrics — not delivery) ────
+          // ──── DURABLE: notify (idle timer, stage runner — not delivery) ────
 
-          await durable.sendEvent(
-            "send-response",
-            responseReady.create({ conversationId, messageId }),
+          await durable.run("send-response", () =>
+            announceReply(deps, { conversationId, messageId, turnLogger }),
           );
 
           // ──── RESUME POLICY ────

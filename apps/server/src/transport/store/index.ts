@@ -439,11 +439,13 @@ export interface TransportStore {
    * cron passes `cutoff = now() - grace` so it only sees rows the
    * in-flight waiter has had time to handle. Returned rows carry
    * `channelId` because `resolveBoundary` needs to know which channel's
-   * deps closure to use (the janitor runs across all channels).
+   * deps closure to use (the janitor runs across all channels). At most
+   * `limit` rows, oldest `expires_at` first.
    */
   listExpiredBoundaryPending(
     tx: Transaction,
     cutoff: Date,
+    limit: number,
   ): Promise<ReadonlyArray<{ id: string; channelId: string; platformAddress: string }>>;
 
   /**
@@ -1252,6 +1254,7 @@ export class DrizzleTransportStore implements TransportStore {
   async listExpiredBoundaryPending(
     tx: Transaction,
     cutoff: Date,
+    limit: number,
   ): Promise<ReadonlyArray<{ id: string; channelId: string; platformAddress: string }>> {
     return tx
       .select({
@@ -1260,7 +1263,9 @@ export class DrizzleTransportStore implements TransportStore {
         platformAddress: boundaryPending.platformAddress,
       })
       .from(boundaryPending)
-      .where(lt(boundaryPending.expiresAt, cutoff));
+      .where(lt(boundaryPending.expiresAt, cutoff))
+      .orderBy(asc(boundaryPending.expiresAt), asc(boundaryPending.id))
+      .limit(limit);
   }
 
   async findReachableChannelsForUserProfile(

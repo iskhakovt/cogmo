@@ -2,7 +2,8 @@
  * One integration file's flow layer on the shared dev server: a worker on the
  * file's task queue over the test bundle, a dispatcher over the given
  * functions, and a journal of what the handler workflows did. The bundle
- * carries the hold and fault interceptors.
+ * carries the hold and fault interceptors; a domain workflow's activities
+ * come in `options.activities`.
  */
 
 import { writeFileSync } from "node:fs";

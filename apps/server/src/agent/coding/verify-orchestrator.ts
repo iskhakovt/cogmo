@@ -34,7 +34,7 @@ import {
 import type { SecretsStore } from "../../secrets/store/index.js";
 import { AskpassLease } from "./askpass-lease.js";
 import type { loadCodingSandboxEnv } from "./auth.js";
-import { type CodingRun, codingRun, loadTaskAndRepo } from "./coding-run.js";
+import { type CodingRun, codingRun, loadTaskAndRepo, publishInStep } from "./coding-run.js";
 import { parseRemoteUrl } from "./open-pr.js";
 import { VerifySandboxLease } from "./presubmit-hand-back.js";
 import type { PresubmitDeps } from "./presubmit-stage.js";
@@ -117,7 +117,7 @@ export function createCodingVerifyOrchestrator(
         runId,
         deps,
         stepRun: durable.run,
-        stepSendEvent: durable.sendEvent,
+        stepSendEvent: publishInStep(durable.run, publisher),
         inngest: publisher,
       });
     },
