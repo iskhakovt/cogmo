@@ -43,11 +43,11 @@ Once `handle-message` and the coding orchestrators are workflows, their emits us
 
 ## Consumer guards
 
-A relayed event can arrive twice, late, or after a newer one. Ids absorb only part of that: a window knows its newest order only while it is open, a lane forgets a job once it completes, Temporal blocks a closed id only for the namespace's retention, and Inngest dedups an id for 24 hours (inngest.com → Handling idempotency). So each consumer of an owed event carries a domain guard that makes a duplicate, late or superseded delivery a no-op:
+A relayed event can arrive twice, late, or after a newer one. Ids absorb only part of that: a window knows its newest order only while it is open, a lane forgets a job once it completes, Temporal blocks a closed id only for the namespace's retention, and Inngest dedups an id for 24 hours (inngest.com → Handling idempotency). So each consumer of an owed event carries a domain guard that makes a duplicate, late or superseded delivery a no-op, or for `inbound/arrived` a wake-up for what is still owed:
 
 | Event | Consumer | Guard |
 |-|-|-|
-| `inbound/arrived` | The debounce window, then the turn; the idle timer's cancel | Admission skips a trigger at or below the conversation's batch cursor (`stale`) and a batch with no unanswered inbound (`no_messages`), before any model call (`agent/handle-message/admit-turn.ts:116`, `:148`). A late arrival costs one turn run that loads and skips. A cancel below the idle window's newest order is dropped. |
+| `inbound/arrived` | The debounce window, then the turn; the idle timer's cancel | Admission decides from the unbatched inbounds, not the trigger (`agent/handle-message/admit-turn.ts:115-156`): with none it skips before any model call (`stale` for a trigger at or below the batch cursor, `no_messages` otherwise); with some, the newest stands in for a trigger at or below the cursor, so a late arrival a window hands the turn in place of a newer one strands nothing. A late arrival costs one turn run that loads and skips, or runs the turn the newer inbounds are owed. A cancel below the idle window's newest order is dropped. |
 | `conversation/boundary/resolved` | Telegram's prompt edit; the boundary waiter's `cancelOn` | The edit rewrites the same text, and an unchanged edit is refused and logged as `edit_failed` (`transport/adapters/telegram/boundary-prompt-editor.ts`, plan slice 2). Cancelling a closed waiter is ignored (`temporal/flow/dispatcher.ts`, `WorkflowNotFoundError`). |
 | `coding/task/start` | The plan orchestrator | Conditional claim `queued → planning` (`agent/coding/task-lifecycle.ts:29`). |
 | `coding/task/plan-approved` | The execute orchestrator | Conditional claim `awaiting_approval → executing` (`:30`). Gap: `claimTask` also adopts a row at the target claimed by the same run id; plan slice 5 must keep a redelivery past retention, whose run id derives from the same event id, from reading as a resume. |
@@ -171,7 +171,7 @@ A `refused` outcome means an earlier record under the same id was refused and is
 
 **Idempotency** is by id within the windows above ([Event fan-out](orchestration-temporal.md#event-fan-out)), and by the [consumer guards](#consumer-guards) past them.
 
-**Order.** None across rows. A cycle publishes in `id` order, UUIDv7 allocation order, not commit order, starting where the last pass ended. A late event may reach a window that has closed and start a run under an id that never ran; the consumer guards make that run a no-op.
+**Order.** None across rows. A cycle publishes in `id` order, UUIDv7 allocation order, not commit order, starting where the last pass ended. A late event may reach a window that has closed and start a run under an id that never ran, or reach an open window ahead of a newer event; the consumer guards decide what that run still means.
 
 **Cost.** Per event: one insert in the owing transaction, one select, one publish, one delete. Idle: one indexed select every 30 s.
 

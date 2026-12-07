@@ -155,24 +155,33 @@ inngest.createFunction({
     logger.error({ conversationId, messageId: lastMsg.id }, "resuming unreplied user turn");
   }
 
-  // Guard 1 — Staleness: the trigger inbound message was already batched
-  // into a previous turn. Nothing to do. (null trigger = flush, skip this check.)
-  if (triggerInboundId !== null && triggerInboundId <= lastResponse?.lastInboundMessageId) {
+  // Load unbatched inbound messages before the guards: the rows decide, the
+  // trigger only wakes the run. A trigger can arrive after newer inbounds (a
+  // relayed or retried inbound/arrived, the last event of a window), so the
+  // newest unbatched inbound stands in for it; a trigger behind it never strands it.
+  //   WHERE id > lastResponse.lastInboundMessageId (null = no lower bound, load all)
+  const inbound = await step.run("load-inbound", () => getUnbatchedInbound(conversationId, lastResponse));
+  const turnInboundId = triggerInboundId === null ? null : (inbound.at(-1)?.id ?? triggerInboundId);
+
+  // Guard 1 — Staleness: nothing is unbatched, and an earlier turn batched
+  // the trigger. (null trigger = flush, skip this check.)
+  if (turnInboundId !== null && turnInboundId <= lastResponse?.lastInboundMessageId) {
     return { status: "skipped", reason: "stale" };
   }
 
-  // Guard 2 — Await_input: the trigger inbound was created before the last
-  // assistant response. This means it was buffered while the agent was busy — skip.
+  // Guard 2 — Await_input: the newest unbatched inbound was created before the
+  // last assistant response: it was buffered while the agent was busy and the
+  // user has said nothing since — skip.
   // UUIDv7 IDs are monotonically time-ordered across tables — comparing
   // inbound_messages.id with messages.id is safe, no clock skew.
   if (config.resumePolicy === "await_input"
-      && triggerInboundId < lastResponse?.id) {
+      && turnInboundId < lastResponse?.id) {
     return { status: "skipped", reason: "await_input" };
   }
 
+  if (inbound.length === 0) return { status: "skipped", reason: "no_messages" };
+
   // ──── PROCESSING ────
-  // ... load unbatched inbound messages
-  //     WHERE id > lastResponse.lastInboundMessageId (null = no lower bound, load all)
   // ... create user message turn (set lastInboundMessageId = max inbound id)
   // ... load conversation history
   // ... assemble system prompt
@@ -300,7 +309,20 @@ t=60  msg3 → inbound/arrived → router → idle + maxwait → fires
       → guard 2: msg3.id > lastResponse.id → PROCESS msg2 + msg3
 ```
 
-Guard 2 catches all buffered events — both queued (from concurrency lock) and late (from maxwait timers). `cancelOn` only cancels running/sleeping functions, NOT queued invocations (Inngest docs). Guard 2 handles both: `triggerInboundId < lastResponse.id` means the inbound was created before the response. When msg3 arrives (after the response), its ID is greater → guard passes → processes all unbatched (including msg2).
+Guard 2 catches all buffered events — both queued (from concurrency lock) and late (from maxwait timers). `cancelOn` only cancels running/sleeping functions, NOT queued invocations (Inngest docs). Guard 2 handles both: the newest unbatched inbound's id below `lastResponse.id` means everything unbatched was created before the response. When msg3 arrives (after the response), its ID is greater → guard passes → processes all unbatched (including msg2).
+
+### A trigger behind a newer inbound
+
+```
+t=0   msg1 committed, its inbound/arrived lost (the owed-event relay retries it)
+t=1   msg2 → inbound/ready(msg2) → process msg1 + msg2, cursor = msg2
+t=10  msg3 → inbound/arrived → native window opens
+t=11  msg1's inbound/arrived relayed into msg3's window → the window's last event
+t=12  window closes → inbound/ready(msg1) → msg1 ≤ cursor, msg3 unbatched
+      → turnInboundId = msg3 → process msg3
+```
+
+A trigger at or below the cursor wakes a turn for whatever is unbatched rather than skipping it, so the window handing the run msg1 instead of msg3 strands nothing. The turn starts when the window that woke it closes, which can be before the newest inbound's own window would have; a message sent after it gets its own turn, and the newest inbound's own trigger, if one still comes, finds it batched and skips (`stale`). A trigger above the cursor already batches every unbatched inbound this way.
 
 ### Race condition: cancelOn vs sendEvent (legacy path only)
 

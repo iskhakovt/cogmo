@@ -69,8 +69,7 @@ export type Admission =
  * hand-built in-cooldown reply and no turn.
  *
  * Steps, in order: `load-conversation`, `last-assistant`, `load-turn-snapshot`,
- * `load-inbound` (unless a guard skips first), `in-cooldown-reply` (only when
- * the cooldown guard skips).
+ * `load-inbound`, `in-cooldown-reply` (only when the cooldown guard skips).
  */
 export async function admitTurn(
   step: Durable,
@@ -113,26 +112,6 @@ export async function admitTurn(
     };
   });
 
-  // Guard 1 — Staleness: trigger was already batched into a previous turn.
-  // null trigger = flush, skip this check.
-  if (
-    triggerInboundId !== null &&
-    lastAssistant?.lastInboundMessageId &&
-    triggerInboundId <= lastAssistant.lastInboundMessageId
-  ) {
-    return skipped("stale");
-  }
-
-  // Guard 2 — Await_input: trigger was created before the last response.
-  if (
-    deps.resumePolicy === "await_input" &&
-    triggerInboundId !== null &&
-    lastAssistant &&
-    triggerInboundId < lastAssistant.id
-  ) {
-    return skipped("await_input");
-  }
-
   const inboundMessages = await step.run("load-inbound", async () => {
     return deps.runInTx((tx) =>
       transportStore.getUnbatchedInbound(
@@ -143,8 +122,35 @@ export async function admitTurn(
     );
   });
 
+  // The rows decide, the trigger only wakes the run: a relayed or retried
+  // trigger can arrive after newer inbounds, and debounce hands the run only
+  // the last event of its window, so the newest unbatched inbound stands in
+  // for it. Null trigger = flush, which skips both guards.
+  const newestInbound = inboundMessages.at(-1);
+  const turnInboundId = triggerInboundId === null ? null : (newestInbound?.id ?? triggerInboundId);
+
+  // Guard 1 — Staleness: nothing is unbatched, and an earlier turn batched the trigger.
+  if (
+    turnInboundId !== null &&
+    lastAssistant?.lastInboundMessageId &&
+    turnInboundId <= lastAssistant.lastInboundMessageId
+  ) {
+    return skipped("stale");
+  }
+
+  // Guard 2 — Await_input: the newest unbatched inbound was created before the
+  // last response, so the user has said nothing since.
+  if (
+    deps.resumePolicy === "await_input" &&
+    turnInboundId !== null &&
+    lastAssistant &&
+    turnInboundId < lastAssistant.id
+  ) {
+    return skipped("await_input");
+  }
+
   // No unbatched messages — nothing to process (e.g., flush with no new input)
-  if (inboundMessages.length === 0) {
+  if (newestInbound === undefined) {
     return skipped("no_messages");
   }
 
