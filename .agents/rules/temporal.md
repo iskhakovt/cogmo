@@ -126,6 +126,13 @@ slice that moves it.
   (`inbound-arrived-<inboundMessageId>`), a workflow's emit as
   `<trigger event id>:<functionId>:<emit name>` or a row id, a cron run's from
   `cronTriggerId` (`src/temporal/flow/cron.workflow.ts`).
+- **A request edge with no row mints one id per intent**, before its first send
+  and outside anything retried, and reuses it on every retry: a one-shot CLI
+  command (`cogmo model refresh`). An edge whose caller can retry across
+  invocations (HTTP, the web UI) takes the caller's key, scoped by actor and
+  operation, and refuses a reused key with a different payload. A request
+  that promises recovery after acceptance, a status, or dedup past retention
+  writes its row first and derives the id from it.
 - **Workflow ids come from the dispatcher** (`runId`, `flowWorkflowId` in
   `src/temporal/flow/dispatcher.ts`). Start a function only by emitting its
   trigger: a start built by hand gets an id no retry or redelivery lands on.
