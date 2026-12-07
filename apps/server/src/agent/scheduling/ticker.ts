@@ -12,8 +12,8 @@
  *      (design/owed-events.md), and wakes the relay after the commit.
  *
  * An advance that commits keeps its fires whatever happens to the activity
- * afterwards: the relay publishes them, and a retry finds the rows advanced
- * and records nothing.
+ * afterwards: the relay publishes them. The activity has one attempt, and
+ * the next tick finds the rows advanced and records nothing.
  *
  * Catch-up semantics:
  *   - `catchup_missed = false` (default): on missed ticks, fire once
@@ -33,13 +33,12 @@
  * See design/scheduling.md → Agent Self-Scheduling.
  */
 
-import { match } from "ts-pattern";
 import type { Transactor } from "../../db/index.js";
 import { buildScheduledTaskFireEvent, type ScheduledTaskFireData } from "../../inngest/events.js";
 import { logger } from "../../logger.js";
 import { defineFunction } from "../../temporal/flow/define.js";
 import type { OwedEventRelay } from "../../temporal/owed/relay.js";
-import type { OwedEventStore } from "../../temporal/store/index.js";
+import { type OwedEventStore, refusedOf } from "../../temporal/store/index.js";
 import type { AgentStore, ScheduledTask } from "../store/index.js";
 import { computeNextRun } from "./cron.js";
 
@@ -86,9 +85,9 @@ async function advanceDueScheduledTasks(deps: SchedulingTickerDeps): Promise<{ p
   const now = (deps.now ?? (() => new Date()))();
   const batchSize = deps.batchSize ?? TICK_BATCH_SIZE;
 
-  const picked = await deps.runInTx(async (tx) => {
+  const { picked, refused } = await deps.runInTx(async (tx) => {
     const due = await deps.store.lockDueScheduledTasks(tx, { now, limit: batchSize });
-    if (due.length === 0) return 0;
+    if (due.length === 0) return { picked: 0, refused: [] };
     for (const row of due) {
       await deps.store.advanceScheduledTask(tx, row.id, computeAdvance(row, now));
     }
@@ -96,18 +95,13 @@ async function advanceDueScheduledTasks(deps: SchedulingTickerDeps): Promise<{ p
       tx,
       due.map((row) => buildScheduledTaskFireEvent(firePayload(row))),
     );
-    for (const outcome of recorded) {
-      match(outcome)
-        .with({ kind: "owed" }, () => undefined)
-        // An earlier record under this id waits for an operator; the advance stands.
-        .with({ kind: "refused" }, ({ eventId, reason }) =>
-          logger.warn({ eventId, reason }, "owed scheduled-task fire is refused"),
-        )
-        .exhaustive();
-    }
-    return due.length;
+    return { picked: due.length, refused: refusedOf(recorded) };
   });
 
+  // An earlier record under a refused id waits for an operator; the advance stands.
+  for (const { eventId, reason } of refused) {
+    logger.warn({ eventId, reason }, "owed scheduled-task fire is refused");
+  }
   if (picked > 0) void deps.relay.wake();
   return { picked };
 }

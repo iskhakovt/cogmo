@@ -321,7 +321,7 @@ When a fire event lands, the fire handler dispatches the synthetic inbound, then
 
 | Concern | Approach |
 |-|-|
-| Idempotency | Event `id = ${task_id}:${next_run_at.toISOString()}`, from the row. The advance records the fire as an owed event in its transaction ([owed-events.md](owed-events.md)), so a commit whose activity result is lost keeps its fire, a retry finds the row advanced, and a republish carries the same key. |
+| Idempotency | Event `id = ${task_id}:${next_run_at.toISOString()}`, from the row. The advance records the fire as an owed event in its transaction ([owed-events.md](owed-events.md)), so a commit whose activity result is lost keeps its fire. The advance has one attempt; the next tick finds the row advanced and records nothing, and a republish carries the same key. |
 | Drift | Each fire computes the next occurrence by passing the just-fired `next_run_at` to `croner.nextRun(after)` in the user's tz — anchored to the schedule, not to `now()`. |
 | Catch-up on outage | Default: fire-latest-only. After downtime the ticker finds `next_run_at <= now()` and emits one event using *that* `next_run_at`. The scheduled-for timestamp goes into the prompt so the model can be self-aware. `catchup_missed: true` rows backfill every missed occurrence. |
 | Multi-user from day 1 | `user_id NOT NULL`. The fire event carries `{ userId, profileId, taskId }`; `Service` is scoped to that user just like for an inbound turn. |

@@ -31,14 +31,13 @@
  * design/skills.md → Invocation.
  */
 
-import { match } from "ts-pattern";
 import { computeNextRun } from "../agent/scheduling/cron.js";
 import type { Transactor } from "../db/index.js";
 import { buildSkillCronFireEvent, type SkillCronFireData } from "../inngest/events.js";
 import { logger } from "../logger.js";
 import { defineFunction } from "../temporal/flow/define.js";
 import type { OwedEventRelay } from "../temporal/owed/relay.js";
-import type { OwedEventStore } from "../temporal/store/index.js";
+import { type OwedEventStore, refusedOf } from "../temporal/store/index.js";
 import type { SkillRow, SkillStore } from "./store/index.js";
 
 /**
@@ -90,9 +89,9 @@ async function advanceDueSkillSchedules(deps: SkillCronTickerDeps): Promise<{ pi
   const now = (deps.now ?? (() => new Date()))();
   const batchSize = deps.batchSize ?? TICK_BATCH_SIZE;
 
-  const picked = await deps.runInTx(async (tx) => {
+  const { picked, refused } = await deps.runInTx(async (tx) => {
     const due = await deps.store.lockDueScheduledSkills(tx, { now, limit: batchSize });
-    if (due.length === 0) return 0;
+    if (due.length === 0) return { picked: 0, refused: [] };
     const fires: SkillCronFireData[] = [];
     for (const row of due) {
       assertScheduledRow(row);
@@ -103,22 +102,14 @@ async function advanceDueSkillSchedules(deps: SkillCronTickerDeps): Promise<{ pi
         computeAdvance(row, now, deps.userTimezone),
       );
     }
-    const recorded = await deps.owedEvents.record(
-      tx,
-      fires.map((fire) => buildSkillCronFireEvent(fire)),
-    );
-    for (const outcome of recorded) {
-      match(outcome)
-        .with({ kind: "owed" }, () => undefined)
-        // An earlier record under this id waits for an operator; the advance stands.
-        .with({ kind: "refused" }, ({ eventId, reason }) =>
-          logger.warn({ eventId, reason }, "owed skill cron fire is refused"),
-        )
-        .exhaustive();
-    }
-    return due.length;
+    const recorded = await deps.owedEvents.record(tx, fires.map(buildSkillCronFireEvent));
+    return { picked: due.length, refused: refusedOf(recorded) };
   });
 
+  // An earlier record under a refused id waits for an operator; the advance stands.
+  for (const { eventId, reason } of refused) {
+    logger.warn({ eventId, reason }, "owed skill cron fire is refused");
+  }
   if (picked > 0) void deps.relay.wake();
   return { picked };
 }

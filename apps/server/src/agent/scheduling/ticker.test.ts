@@ -1,6 +1,7 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
 import type { Database, Transactor } from "../../db/index.js";
+import { logger } from "../../logger.js";
 import type { OwedEvent } from "../../temporal/owed/events.js";
 import type { OwedEventRelay } from "../../temporal/owed/relay.js";
 import { DrizzleOwedEventStore, type OwedEventStore } from "../../temporal/store/index.js";
@@ -117,7 +118,9 @@ async function tick(deps: Omit<SchedulingTickerDeps, "owedEvents" | "relay">) {
     relay,
   });
   expect(picked).toBe(owed.length);
-  return owed.flatMap((event) => (event.name === "agent/scheduled-task.fire" ? [event.data] : []));
+  return owed
+    .filter((event) => event.name === "agent/scheduled-task.fire")
+    .map((event) => event.data);
 }
 
 describe("advanceDueScheduledTasks", () => {
@@ -386,22 +389,27 @@ describe("advanceDueScheduledTasks's owed fires", () => {
   it("wakes the relay once the advance has committed", async () => {
     const { userId, profileId } = await seedUserAndProfile();
     await seedRecurring(userId, profileId, { nextRunAt: new Date("2026-06-01T08:00:00Z") });
+    let committed = false;
+    const runInTx: Transactor = async (cb) => {
+      const result = await tx(cb);
+      committed = true;
+      return result;
+    };
     const woken = relay();
-    const owedAtWake: number[] = [];
+    const committedAtWake: boolean[] = [];
     woken.wake.mockImplementation(async () => {
-      owedAtWake.push((await owedRows()).length);
+      committedAtWake.push(committed);
     });
 
     await advanceDueScheduledTasks({
-      runInTx: tx,
+      runInTx,
       store,
       owedEvents: owedStore,
       relay: woken,
       now: () => new Date("2026-06-01T09:00:00Z"),
     });
 
-    expect(woken.wake).toHaveBeenCalledOnce();
-    await vi.waitFor(() => expect(owedAtWake).toEqual([1]));
+    expect(committedAtWake).toEqual([true]);
   });
 
   it("neither records nor wakes when nothing is due", async () => {
@@ -469,6 +477,46 @@ describe("advanceDueScheduledTasks's owed fires", () => {
     const after = await tx((trx) => store.getScheduledTask(trx, task.id));
     expect(after?.nextRunAt.toISOString()).toBe("2026-06-02T09:00:00.000Z");
     expect(woken.wake).toHaveBeenCalledOnce();
+  });
+
+  it("logs a refused fire once, after the commit, when the transaction is retried", async () => {
+    const { userId, profileId } = await seedUserAndProfile();
+    const task = await seedRecurring(userId, profileId, {
+      nextRunAt: new Date("2026-06-01T08:00:00Z"),
+    });
+    const eventId = `${task.id}:2026-06-01T08:00:00.000Z`;
+    const owedEvents = mock<Pick<OwedEventStore, "record">>();
+    owedEvents.record.mockResolvedValue([{ kind: "refused", eventId, reason: "invalid_event" }]);
+    // The first attempt rolls back, as a serialization failure's does, and the transactor retries.
+    const rollback = new Error("serialization failure");
+    const runInTx: Transactor = async (cb) => {
+      await tx(async (trx) => {
+        await cb(trx);
+        throw rollback;
+      }).catch((error: unknown) => {
+        if (error !== rollback) throw error;
+      });
+      return tx(cb);
+    };
+    const warn = vi.spyOn(logger, "warn").mockImplementation(() => undefined);
+
+    try {
+      await advanceDueScheduledTasks({
+        runInTx,
+        store,
+        owedEvents,
+        relay: relay(),
+        now: () => new Date("2026-06-01T09:00:00Z"),
+      });
+
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(warn).toHaveBeenCalledWith(
+        { eventId, reason: "invalid_event" },
+        "owed scheduled-task fire is refused",
+      );
+    } finally {
+      warn.mockRestore();
+    }
   });
 });
 

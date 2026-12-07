@@ -27,6 +27,18 @@ export type RecordOutcome =
   /** Recorded before and refused, waiting for an operator; the record leaves it as it is. */
   | { kind: "refused"; eventId: string; reason: OwedEventRefusal };
 
+/** The refused outcomes of a `record`, for the owing use case to log once its transaction commits. */
+export function refusedOf(
+  outcomes: ReadonlyArray<RecordOutcome>,
+): Array<{ eventId: string; reason: OwedEventRefusal }> {
+  return outcomes.flatMap((outcome) =>
+    match(outcome)
+      .with({ kind: "owed" }, () => [])
+      .with({ kind: "refused" }, ({ eventId, reason }) => [{ eventId, reason }])
+      .exhaustive(),
+  );
+}
+
 export type DueRow =
   | { kind: "parsed"; row: OwedRow }
   | { kind: "unparseable"; id: string; eventId: string; issues: string };

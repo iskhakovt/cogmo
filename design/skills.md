@@ -1871,13 +1871,13 @@ run finished pausing at attempt 0 ──▶ attempt 1 inserted retry_owed ──
 | Transition | By | Guard | Writes |
 |-|-|-|-|
 | insert → `owed` | the ticker's advance activity, in the transaction that advances `next_run_at` | the due `skills` row, locked `FOR UPDATE SKIP LOCKED`; `ON CONFLICT (skill_id, scheduled_for, attempt) DO UPDATE` with a no-op SET | the row, `due_at = scheduled_for` |
-| `owed` (re-emit) | each later tick, for an `owed` row whose `due_at` is more than one tick past | `status = 'owed'` | nothing; the tick returns the row with its due rows, and the fan-out sends it under its bus id again |
+| `owed` (re-emit) | each later tick, for an `owed` row whose `due_at` is more than one tick past | `status = 'owed'` | nothing; the tick records the fire as an owed event under its bus id again, in its transaction, and the relay publishes it ([owed-events.md](owed-events.md)) |
 | `owed` → `skipped: expired` | the tick, for an `owed` row whose `due_at` is more than 1 h past | `status = 'owed'` | `skip_reason`, `resolved_at` |
 | `owed` → `dispatched` | `skill-cron-fire`'s dispatch step, in `startOrRecoverRun`'s transaction | `status = 'owed'`; an event with no row (sent by a build before this table) inserts it `owed` first | `run_id` |
 | `owed` → `skipped` | the same step, for a runner rejection or a skill it cannot fire; a retryable `wasm_packages_unavailable` (and `[proposed]` `sandbox_unavailable`) only on the handler's final attempt, since earlier attempts throw so Inngest retries; a terminal one (`wheel_unavailable`, `hash_mismatch`) at once | `status = 'owed'` | `skip_reason`, `skip_detail`, `resolved_at` |
 | `owed` → `skipped: handler_failed` | `skill-cron-fire`'s `onFailure` | `status = 'owed'` | as above |
 | `dispatched` → `completed` | the run's finish transition, the sweeper's included, in its transaction | `status = 'dispatched' AND run_id = $run` | `resolved_at`; at attempt 0 with a pausing `error_kind`, the attempt-1 row, `retry_owed`, `due_at` the backoff's end |
-| `retry_owed` → `owed` | the ticker, once `due_at` has passed | `status = 'retry_owed'` | the fan-out sends it |
+| `retry_owed` → `owed` | the ticker, once `due_at` has passed | `status = 'retry_owed'` | the fire recorded as an owed event under its bus id, in the tick's transaction; the relay publishes it |
 
 **Per-state data.** `run_id` is set iff `dispatched` or `completed`, `skip_reason` iff `skipped`, `resolved_at` iff `skipped` or `completed` (CHECKs); `retry_owed` occurs only at attempt 1. Single fields, so they keep their natural types. `skills.last_fired_at` keeps recording the tick; the fire's own record is the row, so "why didn't the 09:00 digest run" is a query.
 

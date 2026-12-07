@@ -14,6 +14,6 @@ const { advanceDueScheduledTasks } = proxyActivities<SchedulingTickerActivities>
 
 export async function scheduledTaskTickerWorkflow(_args: CronArgs): Promise<{ picked: number }> {
   const { picked } = await advanceDueScheduledTasks();
-  if (picked > 0) log.info("ticker fan-out", { picked });
+  if (picked > 0) log.info("ticker advanced", { picked });
   return { picked };
 }

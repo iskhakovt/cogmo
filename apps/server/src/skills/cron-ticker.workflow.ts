@@ -16,6 +16,6 @@ const { advanceDueSkillSchedules } = proxyActivities<SkillCronTickerActivities>(
 
 export async function skillCronTickerWorkflow(_args: CronArgs): Promise<{ picked: number }> {
   const { picked } = await advanceDueSkillSchedules();
-  if (picked > 0) log.info("ticker fan-out", { picked });
+  if (picked > 0) log.info("ticker advanced", { picked });
   return { picked };
 }
