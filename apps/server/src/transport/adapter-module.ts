@@ -64,7 +64,7 @@ export interface AdapterDeps {
   transport: Transport;
   /**
    * Inngest client — adapters register event-driven listeners with it (e.g.
-   * Telegram's boundary-prompt cleanup, coding-progress, skill deploy outcomes).
+   * Telegram's coding-progress, skill deploy outcomes).
    * Returned in `AdapterSetupResult.functions` for the runtime to serve.
    */
   inngest: Inngest;

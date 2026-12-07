@@ -51,11 +51,15 @@ export interface FlowHarness {
 
 const NO_PLAN: HandlerPlan = { sleepMs: 0, fail: null };
 
+export interface FlowHarnessOptions {
+  /** Domain activities the functions' workflows call, beside the test handlers'. */
+  activities?: TemporalWorkerOptions["activities"];
+}
+
 export async function startFlowHarness(
   functions: ReadonlyArray<RegisteredFunction>,
   caps: FlowCaps,
-  /** `activities`: a domain workflow's, beside the test handlers'. */
-  opts: { activities?: TemporalWorkerOptions["activities"] } = {},
+  options: FlowHarnessOptions = {},
 ): Promise<FlowHarness> {
   const { address, namespace, taskQueue } = fileTemporal();
   const temporal = await connectTemporal({ address, namespace, tls: null, logger });
@@ -106,7 +110,7 @@ export async function startFlowHarness(
     taskQueue,
     dispatcher: workerDispatcher,
     publisher,
-    activities: { ...opts.activities, ...activities },
+    activities: { ...options.activities, ...activities },
     workflowBundle: await bundleWorkflows({
       workflowsPath: fileURLToPath(new URL("./workflows.ts", import.meta.url)),
       interceptorModules: [

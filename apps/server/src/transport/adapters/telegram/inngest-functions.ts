@@ -1,16 +1,14 @@
-/** The Inngest functions a Telegram channel serves: coding progress, skill deploy outcomes and coding failure notices, pipeline gates, boundary-prompt cleanup. */
+/** The Inngest functions a Telegram channel serves: coding progress, skill deploy outcomes and coding failure notices, pipeline gates. */
 
 import type { Bot } from "grammy";
 import { startCodingProgressSubscriber } from "../../../agent/coding/progress-subscriber.js";
 import {
-  boundaryResolvedEvent,
   codingTaskFailureNotice,
   codingTaskStart,
   pipelineGatePending,
   skillsDeployOutcome,
 } from "../../../inngest/events.js";
 import type { AdapterDeps, AdapterSetupResult } from "../../adapter-module.js";
-import { editResolvedBoundaryPrompt } from "./boundary-prompt-editor.js";
 import { postCodingFailureNotice } from "./coding-failure-notice-poster.js";
 import { postPipelineGateKeyboard } from "./pipeline-gate-poster.js";
 import { postSkillsDeployOutcome } from "./skills-deploy-outcome-poster.js";
@@ -130,29 +128,6 @@ export function telegramFunctions(deps: AdapterDeps, bot: Bot): AdapterSetupResu
       ),
     );
   }
-
-  // Boundary-prompt cleanup — listen on conversation/boundary/resolved and
-  // rewrite the "Resume / Start fresh" prompt to its outcome, clearing the
-  // keyboard. A button tap also drops the keyboard synchronously in its
-  // callback handler; this listener owns the text edit and is the only path
-  // that fires for a waiter-timeout resolution (no callback runs there).
-  // Always registered — every Telegram channel can fire the boundary prompt.
-  functions.push(
-    inngest.createFunction(
-      {
-        id: `telegram-boundary-resolved-${channelId}`,
-        triggers: [boundaryResolvedEvent],
-        retries: 0,
-      },
-      async ({ event }) =>
-        editResolvedBoundaryPrompt({
-          event: event.data,
-          channelId,
-          editMessageText: (chatId, messageId, text, opts) =>
-            bot.api.editMessageText(chatId, messageId, text, opts),
-        }),
-    ),
-  );
 
   return functions;
 }
