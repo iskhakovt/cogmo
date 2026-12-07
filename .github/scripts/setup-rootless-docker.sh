@@ -99,8 +99,9 @@ echo "::group::Published port range"
 # never assigns from. It reads the range when it first publishes a port.
 state="${XDG_RUNTIME_DIR}/dockerd-rootless"
 child="/proc/$(<"${state}/child_pid")"
-# With --detach-netns, Docker 29's default, the namespace is a file mounted in
-# the state directory, and the child process is not reliably in it.
+# With --detach-netns, the default since Docker 29.5, the namespace is a file
+# mounted in the state directory, and most of the child's threads are outside
+# it.
 netns="${child}/root${state}/netns"
 sudo test -e "$netns" || netns="${child}/ns/net"
 sudo nsenter --net="$netns" sysctl -w net.ipv4.ip_local_port_range="20000 29999"
