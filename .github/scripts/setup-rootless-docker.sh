@@ -91,6 +91,16 @@ jq -e '
 ' <<<"$info" >/dev/null || fail "the daemon is not rootless with systemd cgroup limits and runc"
 echo "::endgroup::"
 
+echo "::group::Published port range"
+# dockerd picks a published port from the ephemeral range of RootlessKit's
+# network namespace, and RootlessKit then binds it in the host's, where an
+# outgoing connection may hold it: both ranges default to 32768-60999. dockerd
+# doesn't try another port when that bind fails, so give it a range the host
+# never assigns from. It reads the range when it first publishes a port.
+sudo nsenter --target "$(<"${XDG_RUNTIME_DIR}/dockerd-rootless/child_pid")" --net \
+  sysctl -w net.ipv4.ip_local_port_range="20000 29999"
+echo "::endgroup::"
+
 # The containers reach the host through slirp4netns, which dials from the
 # host's network namespace but refuses its loopback: the address of the
 # interface the default route leaves by is one they reach.
