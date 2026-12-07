@@ -258,9 +258,10 @@ An outbound action on a channel that is not a reply — today, rewriting a resol
 interface ChannelActionOutcomes {
   edit_boundary_prompt: "edited" | "edit_failed";
 }
-type ChannelActionVerdict<K extends ChannelActionKind> =
-  | { kind: "performed"; action: K; outcome: ChannelActionOutcomes[K] }
-  | { kind: "unsupported" };
+type Performed = {
+  [K in ChannelActionKind]: { kind: "performed"; action: K; outcome: ChannelActionOutcomes[K] };
+};
+type ChannelActionVerdict<K extends ChannelActionKind> = Performed[K] | { kind: "unsupported" };
 
 // On Adapter and StreamingAdapter, beside sendVoice?
 act?(action: ChannelAction): Promise<ChannelActionVerdict<ChannelActionKind>>;
