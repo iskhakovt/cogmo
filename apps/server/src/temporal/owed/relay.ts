@@ -1,0 +1,274 @@
+/**
+ * The owed-event relay (design/owed-events.md → Relay): one loop per
+ * process that reads pending rows and hands their events to the publisher,
+ * deleting each row the publisher accepts. A pass runs at start, after each
+ * `wake()` and every period; one pass is in flight at a time, and a wake
+ * during a pass queues one more. A pass never throws.
+ */
+
+import { match } from "ts-pattern";
+import type { Transactor } from "../../db/index.js";
+import type { DefinedEvent, EventPublisher } from "../../inngest/durable.js";
+import { logger } from "../../logger.js";
+import { describeError } from "../../util/describe-error.js";
+import { finishesWithin } from "../../util/finishes-within.js";
+import type { Dispatcher } from "../flow/dispatcher.js";
+import { isPublishRefused } from "../publisher.js";
+import type { DueRow, OwedEventStore, OwedRow, Refusal } from "../store/index.js";
+
+export interface OwedEventRelay {
+  /** Asks for a pass. Resolves when the next pass ends; never rejects. */
+  wake(): Promise<void>;
+  /** Clear the timer and await the pass in flight, which publishes nothing after its current publish. */
+  stop(): Promise<void>;
+}
+
+export interface RelayBounds {
+  /** How often a pass runs with no wake. */
+  periodMs: number;
+  /** Rows a pass reads at once. */
+  batchSize: number;
+  /** A pass starts no batch after this long. */
+  passMs: number;
+  /** Deadline on each publish; a publish past it leaves its rows pending. */
+  publishMs: number;
+  /** Consecutive failed single publishes that end a pass: an engine is down. */
+  failedPublishesPerPass: number;
+}
+
+export const OWED_RELAY_BOUNDS: RelayBounds = {
+  periodMs: 30_000,
+  batchSize: 100,
+  passMs: 45_000,
+  publishMs: 10_000,
+  failedPublishesPerPass: 3,
+};
+
+export interface OwedEventRelayDeps {
+  runInTx: Transactor;
+  store: OwedEventStore;
+  publisher: EventPublisher;
+  dispatcher: Pick<Dispatcher, "concerns" | "check">;
+  bounds: RelayBounds;
+}
+
+type PublishOutcome =
+  | { kind: "accepted" }
+  | { kind: "refused"; issues: string }
+  | { kind: "failed"; error: unknown }
+  | { kind: "timed_out" };
+
+function toEvent(row: OwedRow): DefinedEvent {
+  return { ...row.event, id: row.eventId };
+}
+
+/** Start the loop: a first pass now, then one every period and after each wake. */
+export function startOwedEventRelay(deps: OwedEventRelayDeps): OwedEventRelay {
+  return OwedEventRelayLoop.start(deps);
+}
+
+class OwedEventRelayLoop implements OwedEventRelay {
+  readonly #deps: OwedEventRelayDeps;
+  #timer: NodeJS.Timeout | null = null;
+  #stopped = false;
+  #current: Promise<void> | null = null;
+  #queued: Promise<void> | null = null;
+
+  private constructor(deps: OwedEventRelayDeps) {
+    this.#deps = deps;
+  }
+
+  static start(deps: OwedEventRelayDeps): OwedEventRelayLoop {
+    const loop = new OwedEventRelayLoop(deps);
+    void loop.wake();
+    loop.#timer = setInterval(() => void loop.wake(), deps.bounds.periodMs).unref();
+    return loop;
+  }
+
+  wake(): Promise<void> {
+    if (this.#stopped) return Promise.resolve();
+    if (this.#queued !== null) return this.#queued;
+    if (this.#current === null) return this.#run();
+    this.#queued = this.#current.then(() => {
+      this.#queued = null;
+      return this.#run();
+    });
+    return this.#queued;
+  }
+
+  async stop(): Promise<void> {
+    this.#stopped = true;
+    if (this.#timer !== null) clearInterval(this.#timer);
+    this.#timer = null;
+    await this.#queued;
+    await this.#current;
+  }
+
+  #run(): Promise<void> {
+    if (this.#stopped) return Promise.resolve();
+    const pass = this.#pass()
+      .catch((err: unknown) => logger.error({ err }, "owed events: relay pass failed"))
+      .finally(() => {
+        if (this.#current === pass) this.#current = null;
+      });
+    this.#current = pass;
+    return pass;
+  }
+
+  async #pass(): Promise<void> {
+    const { bounds } = this.#deps;
+    const endsAt = Date.now() + bounds.passMs;
+    const state: { afterId: string | null; failedInARow: number } = {
+      afterId: null,
+      failedInARow: 0,
+    };
+    while (!this.#stopped && Date.now() < endsAt) {
+      const rows = await this.#listDue(state.afterId);
+      if (rows === null) return;
+      const last = rows.at(-1);
+      if (last === undefined) return;
+      state.afterId = match(last)
+        .with({ kind: "parsed" }, ({ row }) => row.id)
+        .with({ kind: "unparseable" }, ({ id }) => id)
+        .exhaustive();
+      const ended = await this.#relayBatch(rows, state);
+      if (ended || rows.length < bounds.batchSize) return;
+    }
+  }
+
+  /** Publish one batch of due rows; `true` when the pass should end. */
+  async #relayBatch(
+    rows: ReadonlyArray<DueRow>,
+    state: { failedInARow: number },
+  ): Promise<boolean> {
+    const sendable: OwedRow[] = [];
+    for (const due of rows) {
+      const accepted = await match(due)
+        .with({ kind: "unparseable" }, async ({ id, eventId, issues }) => {
+          await this.#refuse(id, eventId, { reason: "unparseable", issues });
+          return null;
+        })
+        .with({ kind: "parsed" }, async ({ row }) => {
+          const issues = await this.#checkIssues(row);
+          if (issues === null) return row;
+          await this.#refuse(row.id, row.eventId, { reason: "invalid_event", issues });
+          return null;
+        })
+        .exhaustive();
+      if (accepted !== null) sendable.push(accepted);
+    }
+    if (sendable.length === 0 || this.#stopped) return this.#stopped;
+
+    const batch = await this.#publish(sendable.map(toEvent));
+    const published = await match(batch)
+      .with({ kind: "accepted" }, async () => {
+        await this.#settle(sendable);
+        return true;
+      })
+      .with({ kind: "refused" }, { kind: "failed" }, { kind: "timed_out" }, async ({ kind }) => {
+        logger.warn(
+          { outcome: kind, rows: sendable.length },
+          "owed events: batch publish failed; publishing its rows one by one",
+        );
+        return false;
+      })
+      .exhaustive();
+    if (published) return false;
+    for (const row of sendable) {
+      if (this.#stopped) return true;
+      const outcome = await this.#publish([toEvent(row)]);
+      const ended = await match(outcome)
+        .with({ kind: "accepted" }, async () => {
+          state.failedInARow = 0;
+          await this.#settle([row]);
+          return false;
+        })
+        .with({ kind: "refused" }, async ({ issues }) => {
+          state.failedInARow = 0;
+          await this.#refuse(row.id, row.eventId, { reason: "invalid_event", issues });
+          return false;
+        })
+        .with({ kind: "failed" }, { kind: "timed_out" }, async (failure) => {
+          state.failedInARow += 1;
+          logger.warn(
+            {
+              eventId: row.eventId,
+              outcome: failure.kind,
+              ...(failure.kind === "failed" && { err: failure.error }),
+            },
+            "owed events: publish failed; the row stays pending",
+          );
+          return state.failedInARow >= this.#deps.bounds.failedPublishesPerPass;
+        })
+        .exhaustive();
+      if (ended) return true;
+    }
+    return false;
+  }
+
+  async #listDue(afterId: string | null): Promise<ReadonlyArray<DueRow> | null> {
+    const { runInTx, store, bounds } = this.#deps;
+    try {
+      return await runInTx((tx) => store.listDue(tx, { afterId, limit: bounds.batchSize }));
+    } catch (err) {
+      logger.error({ err }, "owed events: reading due rows failed");
+      return null;
+    }
+  }
+
+  /** The dispatcher's contract error for an event it concerns, or null. */
+  async #checkIssues(row: OwedRow): Promise<string | null> {
+    const { dispatcher } = this.#deps;
+    if (!dispatcher.concerns(row.event.name)) return null;
+    const checked = await dispatcher.check([toEvent(row)]);
+    return checked.match(
+      () => null,
+      (error) => JSON.stringify(error),
+    );
+  }
+
+  async #publish(events: DefinedEvent[]): Promise<PublishOutcome> {
+    const { publisher, bounds } = this.#deps;
+    try {
+      const within = await finishesWithin(publisher.send(events), bounds.publishMs);
+      return within ? { kind: "accepted" } : { kind: "timed_out" };
+    } catch (error) {
+      return isPublishRefused(error)
+        ? { kind: "refused", issues: describeError(error) }
+        : { kind: "failed", error };
+    }
+  }
+
+  async #settle(rows: ReadonlyArray<OwedRow>): Promise<void> {
+    const { runInTx, store } = this.#deps;
+    try {
+      await runInTx((tx) =>
+        store.settle(
+          tx,
+          rows.map(({ id }) => id),
+        ),
+      );
+    } catch (err) {
+      logger.error({ err, rows: rows.length }, "owed events: settling published rows failed");
+    }
+  }
+
+  async #refuse(id: string, eventId: string, refusal: Refusal): Promise<void> {
+    const { runInTx, store } = this.#deps;
+    logger.error(
+      { eventId, reason: refusal.reason, issues: refusal.issues },
+      "owed events: event refused; it waits for an operator",
+    );
+    try {
+      const outcome = await runInTx((tx) => store.refuse(tx, id, refusal));
+      match(outcome)
+        .with({ kind: "refused" }, () => undefined)
+        .with({ kind: "stale" }, () =>
+          logger.info({ eventId }, "owed events: row no longer pending"),
+        )
+        .exhaustive();
+    } catch (err) {
+      logger.error({ err, eventId }, "owed events: recording a refusal failed");
+    }
+  }
+}

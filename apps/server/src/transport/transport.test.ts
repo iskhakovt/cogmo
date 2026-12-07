@@ -4,6 +4,8 @@ import { mock } from "vitest-mock-extended";
 import type { CodingStore } from "../agent/coding/store/index.js";
 import type { Transactor } from "../db/index.js";
 import { inboundArrived } from "../inngest/events.js";
+import type { OwedEventRelay } from "../temporal/owed/relay.js";
+import type { OwedEventStore } from "../temporal/store/index.js";
 import { mockAgentStore, mockTransportStore } from "../test/factories.js";
 import type { AttachmentStore } from "./attachment-store.js";
 import { createTransport, type TransportDeps } from "./transport.js";
@@ -23,6 +25,8 @@ function setup(overrides: Partial<TransportDeps> = {}) {
     transportStore,
     agentStore,
     inngest: mock<Inngest>({ send: vi.fn().mockResolvedValue({ ids: [] }) }),
+    owedEvents: mock<OwedEventStore>(),
+    owedRelay: mock<OwedEventRelay>(),
     inboundArrived,
     attachments: mock<AttachmentStore>(),
     idleTimeoutMs: 0,

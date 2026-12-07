@@ -10,6 +10,8 @@ import type { McpRegistry } from "../mcp/registry.js";
 import type { SecretsStore } from "../secrets/store/index.js";
 import type { SkillRunner } from "../skills/runner.js";
 import type { SkillStore } from "../skills/store/index.js";
+import type { OwedEventRelay } from "../temporal/owed/relay.js";
+import type { OwedEventStore } from "../temporal/store/index.js";
 import type { AttachmentStore } from "./attachment-store.js";
 import { type BoundaryNamespace, createBoundary } from "./namespaces/boundary.js";
 import { type ChatsNamespace, createChats } from "./namespaces/chats.js";
@@ -135,6 +137,9 @@ export interface TransportDeps {
    */
   compactConversation?: (conversationId: string) => Promise<CompactConversationResult>;
   inngest: EventPublisher;
+  /** Where the namespaces record the events they owe (design/owed-events.md), and the relay they wake after the commit. */
+  owedEvents: OwedEventStore;
+  owedRelay: Pick<OwedEventRelay, "wake">;
   inboundArrived: typeof InboundArrivedEvent;
   attachments: AttachmentStore;
   idleTimeoutMs: number;
@@ -171,7 +176,13 @@ export function createTransport(deps: TransportDeps): Transport {
       sessionReceive: deps.sessionReceive ?? "routed",
     }),
     senders: createSenders(ctx),
-    boundary: createBoundary({ ...ctx, inngest, defaultProfileId: deps.defaultProfileId }),
+    boundary: createBoundary({
+      ...ctx,
+      inngest,
+      owedEvents: deps.owedEvents,
+      relay: deps.owedRelay,
+      defaultProfileId: deps.defaultProfileId,
+    }),
     conversations: createConversations({
       ...ctx,
       defaultProfileId: deps.defaultProfileId,

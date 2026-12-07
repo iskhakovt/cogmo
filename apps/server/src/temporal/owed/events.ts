@@ -1,0 +1,26 @@
+/**
+ * The events code may owe (design/owed-events.md → Recording): recorded in
+ * the transaction that commits their effect and relayed to the publisher
+ * after it. Each entry has a consumer guard in the doc's Consumer guards
+ * table; an `EventPublisher.send` of one of these after a commit is the bug
+ * class the owed event exists for.
+ */
+
+import { z } from "zod";
+import type { DefinedEvent } from "../../inngest/durable.js";
+import { boundaryResolvedEvent, inboundArrived } from "../../inngest/events.js";
+
+export const OWED_EVENT_TYPES = [inboundArrived, boundaryResolvedEvent] as const;
+
+type OwedEventName = (typeof OWED_EVENT_TYPES)[number]["name"];
+
+/** An event that may be owed, as the builders in `inngest/events.ts` return it, with its id. */
+export type OwedEvent = Extract<DefinedEvent, { name: OwedEventName }> & { id: string };
+
+/** What a row stores of an owed event: its name and data, the id being the row's key. */
+export const OwedEventSchema = z.discriminatedUnion("name", [
+  z.object({ name: z.literal(inboundArrived.name), data: inboundArrived.schema }),
+  z.object({ name: z.literal(boundaryResolvedEvent.name), data: boundaryResolvedEvent.schema }),
+]);
+
+export type OwedEventBody = z.infer<typeof OwedEventSchema>;

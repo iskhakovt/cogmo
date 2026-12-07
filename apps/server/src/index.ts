@@ -102,7 +102,7 @@ async function bootstrapStages(
     opts,
   );
   await reconcileSkillsMirrorAtBoot(core);
-  const runtime = await bootstrapRuntime(core, sandbox, skillRunner, orchestration.publisher, opts);
+  const runtime = await bootstrapRuntime(core, sandbox, skillRunner, orchestration, opts);
 
   // Spread every stage so any field added to a stage interface flows
   // through to callers without touching the aggregate. `inngest`,

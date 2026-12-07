@@ -18,9 +18,9 @@ import { createIdleTimerActivities, idleTimerFunction } from "../agent/idle-time
 import { scheduledTaskTickerFunction } from "../agent/scheduling/ticker.js";
 import { createWebTools } from "../agent/web-tools.js";
 import { env } from "../env.js";
-import type { EventPublisher } from "../inngest/durable.js";
 import { channelChecks } from "../liveness/channel-check.js";
-import { LivenessRegistry, SYSTEM_CLOCK } from "../liveness/registry.js";
+import { OWED_EVENTS_CHECK_BOUNDS, owedEventsCheck } from "../liveness/owed-events-check.js";
+import { type Liveness, LivenessRegistry, SYSTEM_CLOCK } from "../liveness/registry.js";
 import { sandboxReaperFunction } from "../sandbox/reaper.js";
 import { skillCronTickerFunction } from "../skills/cron-ticker.js";
 import { skillVenvsReaperFunction } from "../skills/deps-reaper-function.js";
@@ -28,6 +28,7 @@ import { skillsMirrorReconcileFunction } from "../skills/mirror-reconcile.js";
 import type { SkillRunnerImpl } from "../skills/runner.js";
 import { skillRunsSweeperFunction } from "../skills/runs-sweeper.js";
 import type { RegisteredFunction } from "../temporal/flow/define.js";
+import { OWED_RELAY_BOUNDS, startOwedEventRelay } from "../temporal/owed/relay.js";
 import { boundaryFunctions } from "../transport/boundary/functions.js";
 import { createAgentFunctions, createAgentTools, createConversationTriggers } from "./agent.js";
 import { createCodingRuntime } from "./coding.js";
@@ -36,6 +37,7 @@ import { seedRuntimeDefaults } from "./locked-bootstrap.js";
 import { startMcpRegistry } from "./mcp.js";
 import { createSkillFunctions } from "./skills.js";
 import type { BootstrapOptions, CoreDeps, RuntimeDeps, SandboxDeps } from "./stages.js";
+import type { Orchestration } from "./temporal.js";
 import {
   boundaryActivities,
   createSessionFunctions,
@@ -69,9 +71,10 @@ export async function bootstrapRuntime(
   core: CoreDeps,
   sandbox: SandboxDeps,
   skillRunner: SkillRunnerImpl,
-  publisher: EventPublisher,
+  orchestration: Pick<Orchestration, "publisher" | "dispatcher">,
   opts: BootstrapOptions = {},
 ): Promise<RuntimeDeps> {
+  const { publisher } = orchestration;
   await loadLiveModelCatalog(core);
   const coding = createCodingRuntime(core, sandbox, skillRunner, publisher, opts);
 
@@ -98,8 +101,18 @@ export async function bootstrapRuntime(
   const mcpRegistry = await startMcpRegistry(core);
   const triggers = createConversationTriggers(core, agentTools);
 
+  // Before the channels start, so an edge's first tap has a relay to wake.
+  const owedRelay = startOwedEventRelay({
+    runInTx: core.runInTx,
+    store: core.owedEventStore,
+    publisher,
+    dispatcher: orchestration.dispatcher,
+    bounds: OWED_RELAY_BOUNDS,
+  });
+
   const transport = await startTransport(core, {
     publisher,
+    owedRelay,
     idleTimeoutMs: timing.idleTimeoutMs,
     skillRunner,
     mcpRegistry,
@@ -123,10 +136,26 @@ export async function bootstrapRuntime(
   );
   const skills = createSkillFunctions(core, sandbox, skillRunner);
   // Built before `serve` starts the web UI, so `/health`'s first read has a verdict.
-  const liveness = LivenessRegistry.start(
-    channelChecks(transport.adapters, transport.unsupportedChannels),
-    { meter: metrics.getMeter("cogmo"), clock: SYSTEM_CLOCK },
+  const meter = metrics.getMeter("cogmo");
+  const owedCheck = owedEventsCheck({
+    runInTx: core.runInTx,
+    store: core.owedEventStore,
+    meter,
+    wall: () => SYSTEM_CLOCK.wall(),
+    bounds: OWED_EVENTS_CHECK_BOUNDS,
+  });
+  const registry = LivenessRegistry.start(
+    [...channelChecks(transport.adapters, transport.unsupportedChannels), owedCheck],
+    { meter, clock: SYSTEM_CLOCK },
   );
+  const liveness: Liveness = {
+    status: () => registry.status(),
+    results: () => registry.results(),
+    stop: () => {
+      registry.stop();
+      owedCheck.stop();
+    },
+  };
 
   // biome-ignore lint/suspicious/noExplicitAny: Inngest function types vary by trigger
   const functions: any[] = [
@@ -146,7 +175,7 @@ export async function bootstrapRuntime(
   // The activities of `temporalFunctions()`, by name.
   const temporalActivities: RuntimeDeps["temporalActivities"] = {
     ...modelCatalogActivities(core),
-    ...boundaryActivities(core, publisher, transport.channelActions),
+    ...boundaryActivities(core, owedRelay, transport.channelActions),
     ...agent.activities,
     ...skills.activities,
     ...coding.codingActivities,
@@ -166,5 +195,6 @@ export async function bootstrapRuntime(
     webTransport: transport.webTransport,
     webStreamRegistry: transport.webStreamRegistry,
     codingStreams: coding.codingStreamingRegistry,
+    owedRelay,
   };
 }

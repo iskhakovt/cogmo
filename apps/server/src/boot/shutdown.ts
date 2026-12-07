@@ -1,9 +1,12 @@
 import { logger } from "../logger.js";
+import { OWED_RELAY_BOUNDS } from "../temporal/owed/relay.js";
 import { finishesWithin } from "../util/finishes-within.js";
 import type { CoreDeps, RuntimeDeps, SandboxDeps, SkillRunnerHandle } from "./stages.js";
 
 /** What `cogmo serve` tears down on exit. */
 export interface ServeResources {
+  /** Clears the owed-event relay's timer and awaits its pass in flight. */
+  owedRelay: { stop(): Promise<void> };
   /** Ends open chat streams, then drains requests for up to `drainMs`; `null` when it never started. */
   web: { close(drainMs: number): Promise<void> } | null;
   /**
@@ -49,6 +52,8 @@ export interface ShutdownBounds {
    * and the worker-death reconcilers record it.
    */
   inngestDrainMs: number;
+  /** How long the owed-event relay's pass in flight gets to finish its current publish. */
+  owedRelayMs: number;
   /** Cap on every other step, and on the web and worker steps past their grace. */
   stepMs: number;
 }
@@ -57,6 +62,7 @@ export const SERVE_SHUTDOWN_BOUNDS: ShutdownBounds = {
   webDrainMs: 3_000,
   temporalGraceMs: 5_000,
   inngestDrainMs: 5_000,
+  owedRelayMs: OWED_RELAY_BOUNDS.publishMs + 5_000,
   stepMs: 5_000,
 };
 
@@ -67,10 +73,11 @@ export type StepOutcome =
   | { step: string; outcome: "skipped"; reason: string };
 
 /**
- * Tear down `cogmo serve`: the web server, the Temporal worker and the
- * Inngest endpoint first and together, so no request, activity or run reaches
- * a stopped dependency, then the
- * liveness tick, the connector server, the channel adapters concurrently, the
+ * Tear down `cogmo serve`: the owed-event relay first, so no pass publishes
+ * once the Inngest endpoint or the Temporal connection closes; then the web
+ * server, the Temporal worker and the Inngest endpoint together, so no
+ * request, activity or run reaches a stopped dependency; then the liveness
+ * tick, the connector server, the channel adapters concurrently, the
  * coding streams' sweep, MCP, the skills pool, the sandbox, the instance row,
  * and the Temporal connection.
  * Each step is bounded, and one that overruns or throws doesn't stop the
@@ -85,6 +92,7 @@ export async function shutdownServe(
   bounds: ShutdownBounds,
 ): Promise<ReadonlyArray<StepOutcome>> {
   const {
+    owedRelay,
     web,
     temporalWorker,
     inngest,
@@ -98,7 +106,8 @@ export async function shutdownServe(
     sandbox,
     closeInstance,
   } = resources;
-  const { webDrainMs, temporalGraceMs, inngestDrainMs, stepMs } = bounds;
+  const { webDrainMs, temporalGraceMs, inngestDrainMs, owedRelayMs, stepMs } = bounds;
+  const relayOutcome = await bounded("owed-event relay", owedRelayMs, () => owedRelay.stop());
   const [webOutcomes, workerOutcomes, inngestOutcomes] = await Promise.all([
     web
       ? bounded("web server", webDrainMs + stepMs, () => web.close(webDrainMs)).then((o) => [o])
@@ -152,6 +161,7 @@ export async function shutdownServe(
           reason: "the worker didn't stop; left open for it",
         };
   return [
+    relayOutcome,
     ...webOutcomes,
     ...workerOutcomes,
     ...inngestOutcomes,
@@ -174,7 +184,7 @@ export async function shutdownServe(
 export function serveResources(
   boot: Pick<CoreDeps, "runInTx" | "sandboxStore"> &
     Pick<SandboxDeps, "sandbox" | "sandboxInstanceId"> &
-    Pick<RuntimeDeps, "adapters" | "liveness" | "codingStreams" | "mcpRegistry"> &
+    Pick<RuntimeDeps, "adapters" | "liveness" | "codingStreams" | "mcpRegistry" | "owedRelay"> &
     SkillRunnerHandle & { orchestration: { temporal: ServeResources["temporal"] } },
   started: {
     web: ServeResources["web"];
@@ -186,6 +196,7 @@ export function serveResources(
   const { runInTx, sandboxStore, sandboxInstanceId } = boot;
   const { web, connectors, worker, inngest } = started;
   return {
+    owedRelay: boot.owedRelay,
     web,
     temporalWorker: worker,
     inngest,

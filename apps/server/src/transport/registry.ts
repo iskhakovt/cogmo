@@ -14,6 +14,8 @@ import type { McpRegistry } from "../mcp/registry.js";
 import type { SecretsStore } from "../secrets/store/index.js";
 import type { SkillRunner } from "../skills/runner.js";
 import type { SkillStore } from "../skills/store/index.js";
+import type { OwedEventRelay } from "../temporal/owed/relay.js";
+import type { OwedEventStore } from "../temporal/store/index.js";
 import type { BoundaryConfig } from "./adapter-module.js";
 import { adaptersByType } from "./adapters/index.js";
 import type { WebStreamRegistry } from "./adapters/web/stream-registry.js";
@@ -37,6 +39,9 @@ export interface RegistryDeps {
   inngest: Inngest;
   /** What each channel's Transport emits through. */
   publisher: EventPublisher;
+  /** Where each channel's Transport records the events it owes, and the relay it wakes after. */
+  owedEvents: OwedEventStore;
+  owedRelay: Pick<OwedEventRelay, "wake">;
   inboundArrived: typeof InboundArrivedEvent;
   attachments: AttachmentStore;
   idleTimeoutMs: number;
@@ -151,6 +156,8 @@ export async function startChannels(deps: RegistryDeps): Promise<RegistryResult>
       ...(deps.triggerReflection && { triggerReflection: deps.triggerReflection }),
       ...(deps.compactConversation && { compactConversation: deps.compactConversation }),
       inngest: deps.publisher,
+      owedEvents: deps.owedEvents,
+      owedRelay: deps.owedRelay,
       inboundArrived: deps.inboundArrived,
       attachments: deps.attachments,
       idleTimeoutMs: deps.idleTimeoutMs,

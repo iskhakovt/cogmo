@@ -13,6 +13,7 @@ import type { EventPublisher } from "../inngest/durable.js";
 import { inboundArrived, inngest } from "../inngest/index.js";
 import type { McpRegistryImpl } from "../mcp/registry.js";
 import type { SkillRunnerImpl } from "../skills/runner.js";
+import type { OwedEventRelay } from "../temporal/owed/relay.js";
 import { WebStreamRegistry } from "../transport/adapters/web/stream-registry.js";
 import {
   type BoundaryActivities,
@@ -43,6 +44,7 @@ export function sessionTiming(): SessionTiming {
 /** What every Transport drives besides the stores. */
 export interface TransportWiring {
   publisher: EventPublisher;
+  owedRelay: Pick<OwedEventRelay, "wake">;
   idleTimeoutMs: number;
   skillRunner: SkillRunnerImpl;
   mcpRegistry: McpRegistryImpl;
@@ -73,6 +75,8 @@ export async function startTransport(core: CoreDeps, wiring: TransportWiring) {
     triggerReflection: wiring.triggerReflection,
     compactConversation: wiring.compactConversation,
     inngest: wiring.publisher,
+    owedEvents: core.owedEventStore,
+    owedRelay: wiring.owedRelay,
     inboundArrived,
     attachments: core.attachmentStore,
     idleTimeoutMs: wiring.idleTimeoutMs,
@@ -134,14 +138,15 @@ export function createSessionFunctions(timing: SessionTiming) {
 /** The boundary hold's activities, acting on the channels `startTransport` started. */
 export function boundaryActivities(
   core: CoreDeps,
-  publisher: EventPublisher,
+  owedRelay: Pick<OwedEventRelay, "wake">,
   channelActions: ChannelActions,
 ): BoundaryActivities {
   return createBoundaryActivities({
     runInTx: core.runInTx,
     transportStore: core.transportStore,
     agentStore: core.agentStore,
-    publisher,
+    owedEvents: core.owedEventStore,
+    relay: owedRelay,
     defaultProfileId: core.profile.id,
     // Past the waiter's own window, so the janitor doesn't race it on a normal timeout.
     janitorGraceMs: env.BOUNDARY_PROMPT_TIMEOUT_SECONDS * 2 * 1000,

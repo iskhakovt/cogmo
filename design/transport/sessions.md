@@ -47,7 +47,7 @@ Transitions not in the table are illegal; nothing reopens a closed row. A `swapS
 | Stale close — a Web UI disconnect, or a lazy rotation, closing by id a session a swap already closed | unchanged | `closeSession` returns `stale`, which the caller logs. The by-address closes (`/end`, direct `/new`) are one statement and have no window |
 | Crash inside an open | nothing: the conversation insert and the swap are one transaction | — |
 | A scheduled fire rotates the user's reachable channels onto its conversation (`findReachableChannelsForUserProfile` includes closed sessions) while a boundary hold is open on one of them, and the hold resolves fresh | the hold's supersede closes the fire's session and opens the fresh conversation; the buffered inbounds drain into it | consistent, at a cost: the fire's reply is skipped at delivery because its session is closed — the same outcome as a reply arriving after `/new` |
-| Temporal unreachable when a hold resolves: `resolveBoundary` has committed and sent the drained inbounds' `inbound/arrived`, and the publisher's send of `conversation/boundary/resolved` reaches Inngest, which runs nothing for it, then throws at the dispatcher | the hold resolved, its inbounds announced; the waiter not cancelled, the prompt edit not started | residual: a tap's callback throws before it clears the keyboard or answers, so the user gets no toast and the keyboard stays, its next tap answering "Already resolved"; the prompt keeps its question text. The waiter, once it wakes, or its retried resolve if its own send threw, finds `boundary_not_found` and ends `already_resolved` |
+| Temporal unreachable when a hold resolves | `resolveBoundary` has committed the resolution with its `inbound/arrived` events and `conversation/boundary/resolved` owed; the relay's publishes reach Inngest, then throw at the dispatcher, so the rows stay pending | the call succeeds, so a tap's callback clears the keyboard and answers. The relay republishes every 30 s until Temporal returns ([owed-events.md](../owed-events.md#relay)), and Inngest drops the copies it already accepted by id. Meanwhile the waiter is not cancelled and the prompt keeps its question text; the waiter, once it wakes, finds `boundary_not_found` and ends `already_resolved` |
 | The janitor resolves a hold whose sender the channel no longer admits | `resolveBoundary` refuses it as `identity_rejected` before draining, so the row stays with its `expires_at` | residual: the janitor retries it every tick and logs a warning each time; its scan takes the oldest 100 expired holds, so a hundred such rows fill every batch and newer orphan holds are never resolved |
 | Rows written before the index exist at deploy, two of them active on one address | `CREATE UNIQUE INDEX` would fail with `23505` | migration `0074_sessions_close_duplicate_active` closes every active row but the newest per address (highest UUIDv7 id) in its own transaction before `0075_sessions_one_active_per_address` builds the index |
 | A process running the previous code while 0074–0075 apply | a plain insert of a second active row between 0074 and 0075 fails the index build and halts the migration; one after 0075 fails with `23505`, which the transactor does not retry, so that turn fails | residual: the single process is stopped before it migrates, so the window is empty in practice; a halted 0075 reruns once the duplicate is closed |
@@ -99,16 +99,16 @@ peekPriorClosedConversation     ← guarded on userTurnCount ≥ minUserTurns
    ├─ null  ───────────────────▶ createConversation + emit       (today's silent path)
    │
    ▼
-send prompt, persist boundary_pending, emit boundary/pending
+send prompt, persist boundary_pending, announce boundary/pending (best effort)
    │
-   ├─ button tapped (resume)  ─▶ swap session → prior conv,        drain buffer, emit
-   ├─ button tapped (fresh)   ─▶ create new conv,                  drain buffer, emit
+   ├─ button tapped (resume)  ─▶ swap session → prior conv,        drain buffer, owe events
+   ├─ button tapped (fresh)   ─▶ create new conv,                  drain buffer, owe events
    ├─ /new during hold        ─▶ resolveBoundary(kind: "fresh")  ← inherits explicit profile
    ├─ /resume <alias> in hold ─▶ resolveBoundary(kind: "resume-target")
    └─ waiter timeout          ─▶ resolveBoundary(kind: "fresh", reason: "waiter_timeout")
 ```
 
-Any inbound (text, photo, document, voice) that arrives while a hold is open is appended to the buffered list rather than starting a second prompt. The buffer drains in arrival order into `inbound_messages` on resolution, and one `inbound/arrived` event fires per drained row.
+Any inbound (text, photo, document, voice) that arrives while a hold is open is appended to the buffered list rather than starting a second prompt. The buffer drains in arrival order into `inbound_messages` on resolution. One `inbound/arrived` per drained row and the hold's `conversation/boundary/resolved` are owed events ([owed-events.md](../owed-events.md)): recorded in the resolve's transaction, relayed to the publisher after it. The caller wakes the relay and does not wait for its pass.
 
 ### Prompt cleanup on resolution `[confirmed]`
 
@@ -122,18 +122,19 @@ Three layers of dedup keep events from double-firing:
 
 - `boundary/pending` → `boundary-pending-${boundaryId}` (one waiter per hold).
 - `boundary/resolved` → `boundary-resolved-${boundaryId}` (one resolution per hold).
-- `inbound/arrived` emitted from `resolveBoundary` → `inbound-arrived-${inboundMessageId}` (one router run per drained inbound row, even if the resolve loop is retried mid-emit).
+- `inbound/arrived` owed by `resolveBoundary` → `inbound-arrived-${inboundMessageId}` (one router run per drained inbound row, however often the relay republishes it).
 
 The waiter, `boundary-waiter`, is a Temporal one-shot waiter: its run id is `boundary-waiter:<boundaryId>`, so a second `boundary/pending` for the hold starts nothing, and `boundary/resolved` cancels that run. The cancel is an optimization; whether the hold is still open is decided inside the resolve's transaction. A button tap that races the waiter wake is harmless: `resolveBoundary` is idempotent — a second call against a deleted row returns `boundary_not_found` and the caller no-ops. The waiter's own resolution emits the `boundary/resolved` that cancels it, so it runs the resolve uncancellable and completes with its verdict.
 
 ### Recovery: `boundary-janitor`
 
-The waiter alone can't cover three failure modes:
-  1. The `boundary/pending` send fails after the holding row is inserted — no waiter ever starts.
-  2. The bot process crashes between the resolver's tx commit and the per-row `inbound/arrived` emit loop — the buffer is durable but the agent never wakes up.
-  3. The waiter's resolve fails past its five attempts.
+The waiter alone can't cover two failure modes:
+  1. The `boundary/pending` send fails after the holding row is inserted. `boundary.start` logs the failure and returns the committed hold, so the adapter shows its buttons, but no waiter ever starts.
+  2. The waiter's resolve fails past its five attempts.
 
-The `boundary-janitor` Temporal function (a Schedule, cron `* * * * *`, overlap `SKIP`) scans `boundary_pending` for rows older than `now() − 2 × promptTimeoutMs` (grace > waiter window), at most 100 per tick, oldest first, so its activity result and history stay bounded, and calls `resolveBoundary({kind:"fresh", reason:"waiter_timeout"})` per row. Same path as the waiter's timeout, idempotent against rows already drained, and emits with the same dedup ids so a waiter + janitor double-fire collapses at the bus. Max latency from orphan creation to recovery: ~2 minutes (one full cron cycle past the grace boundary).
+A crash after a resolve commits needs no janitor: its events are owed in that transaction, and the next process's relay publishes them.
+
+The `boundary-janitor` Temporal function (a Schedule, cron `* * * * *`, overlap `SKIP`) scans `boundary_pending` for rows older than `now() − 2 × promptTimeoutMs` (grace > waiter window), at most 100 per tick, oldest first, so its activity result and history stay bounded, and calls `resolveBoundary({kind:"fresh", reason:"waiter_timeout"})` per row. Same path as the waiter's timeout, idempotent against rows already drained, and owes its events under the same ids, so a waiter + janitor double-fire collapses at the bus. Max latency from orphan creation to recovery: ~2 minutes (one full cron cycle past the grace boundary).
 
 ### `expires_at`
 

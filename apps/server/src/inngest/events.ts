@@ -20,9 +20,9 @@ export type InboundArrivedData = z.infer<typeof inboundArrived.schema>;
  * Build an `inbound/arrived` event payload with a bus-dedup `id` keyed on
  * the inbound message, `inbound-arrived-<inboundMessageId>`
  * (design/orchestration-temporal.md → Event fan-out). `resolveBoundary`
- * emits N events in a loop, and a step retry after a mid-loop crash re-emits
- * the ones already sent: one inbound row, one router run, however often the
- * emit path retries. `transport.emit` keys its single send the same way.
+ * owes one per drained inbound, and the relay may publish one more than once
+ * (design/owed-events.md): one inbound row, one router run, however often it
+ * is published. `transport.emit` keys its single send the same way.
  */
 export function buildInboundArrivedEvent(data: InboundArrivedData) {
   return { ...inboundArrived.create(data), id: `inbound-arrived-${data.inboundMessageId}` };

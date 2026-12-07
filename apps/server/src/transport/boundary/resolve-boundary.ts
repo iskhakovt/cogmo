@@ -1,9 +1,11 @@
 import { err, ok, type Result } from "neverthrow";
+import { match } from "ts-pattern";
 import type { AgentStore } from "../../agent/store/index.js";
 import type { Transactor } from "../../db/index.js";
-import type { EventPublisher } from "../../inngest/durable.js";
 import { buildBoundaryResolvedEvent, buildInboundArrivedEvent } from "../../inngest/events.js";
 import { logger } from "../../logger.js";
+import type { OwedEventRelay } from "../../temporal/owed/relay.js";
+import type { OwedEventStore } from "../../temporal/store/index.js";
 import { resumeSession } from "../sessions/resume-session.js";
 import { supersedeSession } from "../sessions/supersede-session.js";
 import type { TransportStore } from "../store/index.js";
@@ -30,7 +32,8 @@ export interface ResolveBoundaryDeps {
   runInTx: Transactor;
   transportStore: TransportStore;
   agentStore: AgentStore;
-  inngest: EventPublisher;
+  owedEvents: OwedEventStore;
+  relay: Pick<OwedEventRelay, "wake">;
   channelId: string;
   defaultProfileId: string;
 }
@@ -58,14 +61,14 @@ export type ResolveBoundaryError =
 /**
  * Drain a `boundary_pending` row into `inbound_messages` against the chosen
  * conversation, swap or create the session as needed, delete the holding row,
- * and emit one `inbound/arrived` per drained entry plus a single
+ * and owe one `inbound/arrived` per drained entry plus a single
  * `boundary/resolved`. Idempotent: a second call for a row that's already
  * been resolved (waiter racing a button tap) returns `boundary_not_found`.
  *
  * All DB work runs in a single tx — REPEATABLE READ snapshots make the
- * session bind + buffer drain + row delete atomic. Event emission happens
- * after commit so retries replay only the durable state, not the bus side
- * effects.
+ * session bind, buffer drain, row delete and the owed events atomic
+ * (design/owed-events.md). The relay publishes the events after the commit;
+ * the call wakes it and does not wait for its pass.
  */
 export async function resolveBoundary(
   deps: ResolveBoundaryDeps,
@@ -136,49 +139,45 @@ export async function resolveBoundary(
 
     await transportStore.deleteBoundaryPending(tx, args.boundaryId);
 
+    const recorded = await deps.owedEvents.record(tx, [
+      ...inboundIds.map((inboundMessageId) =>
+        buildInboundArrivedEvent({ conversationId, inboundMessageId }),
+      ),
+      buildBoundaryResolvedEvent({
+        boundaryId: args.boundaryId,
+        channelId,
+        platformAddress: row.platformAddress,
+        // The row holding it is deleted just above; the adapter's editor
+        // rewrites the prompt from this.
+        promptMessageId: row.promptMessageId,
+        resolvedConversationId: conversationId,
+        reason: args.reason,
+        drainedInboundCount: inboundIds.length,
+      }),
+    ]);
+    for (const outcome of recorded) {
+      match(outcome)
+        .with({ kind: "owed" }, () => undefined)
+        // An earlier record under this id waits for an operator; the resolution stands.
+        .with({ kind: "refused" }, ({ eventId, reason }) =>
+          logger.warn({ boundaryId: args.boundaryId, eventId, reason }, "owed event is refused"),
+        )
+        .exhaustive();
+    }
+
     return {
       kind: "ok",
       sessionId,
       conversationId,
       inboundIds,
       platformAddress: row.platformAddress,
-      // Carried onto `boundary/resolved` so the adapter can clean up the
-      // prompt message — the row holding it is deleted just above.
-      promptMessageId: row.promptMessageId,
     } as const;
   });
 
   if (dbResult.kind === "missing") return err({ code: "boundary_not_found" });
   if (dbResult.kind === "err") return err({ code: dbResult.code });
 
-  for (const inboundMessageId of dbResult.inboundIds) {
-    // `resolveBoundary` is invoked both from raw async contexts (callback
-    // handlers, command handlers) AND from activities (waiter wakeup,
-    // janitor row-by-row). In the latter, a thrown error after some sends
-    // have already gone through retries the whole activity — including the
-    // prior emits. The `inbound-arrived-${id}` dedup id collapses those
-    // duplicates at the bus, so router runs are exactly-once per inbound
-    // however often the caller retries. Same posture as the
-    // `buildBoundaryResolvedEvent` send below — dedup id is load-bearing
-    // for retry safety, not just nice-to-have.
-    await deps.inngest.send(
-      buildInboundArrivedEvent({
-        conversationId: dbResult.conversationId,
-        inboundMessageId,
-      }),
-    );
-  }
-  await deps.inngest.send(
-    buildBoundaryResolvedEvent({
-      boundaryId: args.boundaryId,
-      channelId,
-      platformAddress: dbResult.platformAddress,
-      promptMessageId: dbResult.promptMessageId,
-      resolvedConversationId: dbResult.conversationId,
-      reason: args.reason,
-      drainedInboundCount: dbResult.inboundIds.length,
-    }),
-  );
+  void deps.relay.wake();
 
   logger.info(
     {

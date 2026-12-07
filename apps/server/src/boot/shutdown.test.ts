@@ -6,6 +6,7 @@ import type { McpRegistryImpl } from "../mcp/registry.js";
 import type { SandboxClient } from "../sandbox/index.js";
 import type { DrizzleSandboxStore } from "../sandbox/store/index.js";
 import type { SkillRunnerImpl } from "../skills/runner.js";
+import type { OwedEventRelay } from "../temporal/owed/relay.js";
 import { expectDefined } from "../test/assertions.js";
 import type { ChannelAdapter } from "../transport/registry.js";
 import {
@@ -19,12 +20,14 @@ const BOUNDS: ShutdownBounds = {
   webDrainMs: 100,
   temporalGraceMs: 200,
   inngestDrainMs: 250,
+  owedRelayMs: 150,
   stepMs: 300,
 };
 
 /** Teardown resources whose steps are healthy stubs unless overridden. */
 function resources(steps: Partial<ServeResources> = {}): ServeResources {
   return {
+    owedRelay: { stop: vi.fn(async () => {}) },
     web: { close: vi.fn(async () => {}) },
     temporalWorker: { stop: vi.fn(async () => {}) },
     inngest: { close: vi.fn(async () => {}) },
@@ -65,6 +68,24 @@ describe("shutdownServe", () => {
     vi.useRealTimers();
   });
 
+  it("stops the owed-event relay within its bound before anything else, then runs the rest", async () => {
+    vi.useFakeTimers();
+    const web = { close: vi.fn(async () => {}) };
+
+    const shutdown = shutdownServe(resources({ owedRelay: { stop: never }, web }), BOUNDS);
+    await vi.advanceTimersByTimeAsync(BOUNDS.owedRelayMs - 1);
+    expect(web.close).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    const outcomes = await shutdown;
+
+    expect(outcomes[0]).toEqual({
+      step: "owed-event relay",
+      outcome: "timed_out",
+      ms: BOUNDS.owedRelayMs,
+    });
+    expect(web.close).toHaveBeenCalledOnce();
+  });
+
   it("gives the web server its drain", async () => {
     const web = { close: vi.fn(async () => {}) };
 
@@ -78,6 +99,7 @@ describe("shutdownServe", () => {
 
     await shutdownServe(
       resources({
+        owedRelay: { stop: step("relay") },
         web: { close: step("web") },
         temporalWorker: { stop: step("worker") },
         inngest: { close: step("inngest") },
@@ -95,6 +117,8 @@ describe("shutdownServe", () => {
     );
 
     expect(events).toEqual([
+      "relay start",
+      "relay end",
       "web start",
       "worker start",
       "inngest start",
@@ -140,6 +164,7 @@ describe("shutdownServe", () => {
     );
 
     expect(outcomes).toEqual([
+      { step: "owed-event relay", outcome: "done" },
       { step: "web server", outcome: "done" },
       { step: "temporal worker", outcome: "done" },
       { step: "inngest", outcome: "done" },
@@ -186,7 +211,7 @@ describe("shutdownServe", () => {
     await vi.advanceTimersByTimeAsync(1);
     const outcomes = await shutdown;
 
-    expect(outcomes[0]).toEqual({
+    expect(outcomes[1]).toEqual({
       step: "web server",
       outcome: "timed_out",
       ms: BOUNDS.webDrainMs + BOUNDS.stepMs,
@@ -211,7 +236,7 @@ describe("shutdownServe", () => {
     await vi.advanceTimersByTimeAsync(BOUNDS.stepMs);
     const outcomes = await shutdown;
 
-    expect(outcomes[1]).toEqual({
+    expect(outcomes[2]).toEqual({
       step: "temporal worker",
       outcome: "timed_out",
       ms: BOUNDS.temporalGraceMs + BOUNDS.stepMs,
@@ -232,7 +257,7 @@ describe("shutdownServe", () => {
     await vi.advanceTimersByTimeAsync(BOUNDS.inngestDrainMs);
     const outcomes = await shutdown;
 
-    expect(outcomes[2]).toEqual({
+    expect(outcomes[3]).toEqual({
       step: "inngest",
       outcome: "timed_out",
       ms: BOUNDS.inngestDrainMs,
@@ -329,6 +354,7 @@ describe("shutdownServe", () => {
     const outcomes = await shutdownServe(resources({ sandbox: null, closeInstance: null }), BOUNDS);
 
     expect(outcomes.map(({ step }) => step)).toEqual([
+      "owed-event relay",
       "web server",
       "temporal worker",
       "inngest",
@@ -358,6 +384,7 @@ describe("serveResources", () => {
       codingStreams: { close: vi.fn() },
       mcpRegistry: mock<McpRegistryImpl>(),
       skillRunner: mock<SkillRunnerImpl>(),
+      owedRelay: mock<OwedEventRelay>(),
       orchestration: { temporal: { close: vi.fn(async () => {}) } },
     };
   }
@@ -382,6 +409,7 @@ describe("serveResources", () => {
     expect(
       serveResources(deps, { web, connectors, worker: temporalWorker, inngest }),
     ).toMatchObject({
+      owedRelay: deps.owedRelay,
       web,
       temporalWorker,
       inngest,

@@ -6,9 +6,10 @@
 
 import type { AgentStore } from "../../agent/store/index.js";
 import type { Transactor } from "../../db/index.js";
-import type { EventPublisher } from "../../inngest/durable.js";
 import type { BoundaryResolvedData } from "../../inngest/events.js";
 import { type ActivityOutcome, resultActivity } from "../../temporal/activity.js";
+import type { OwedEventRelay } from "../../temporal/owed/relay.js";
+import type { OwedEventStore } from "../../temporal/store/index.js";
 import type { ChannelActionResult, ChannelActions } from "../channel-actions.js";
 import type { TransportStore } from "../store/index.js";
 import { type ResolveBoundaryError, resolveBoundary } from "./resolve-boundary.js";
@@ -40,7 +41,8 @@ export interface BoundaryActivityDeps {
   runInTx: Transactor;
   transportStore: TransportStore;
   agentStore: AgentStore;
-  publisher: EventPublisher;
+  owedEvents: OwedEventStore;
+  relay: Pick<OwedEventRelay, "wake">;
   defaultProfileId: string;
   /** How long past `expires_at` the janitor leaves a hold to its waiter. */
   janitorGraceMs: number;
@@ -65,7 +67,8 @@ export function createBoundaryActivities(deps: BoundaryActivityDeps): BoundaryAc
           runInTx: deps.runInTx,
           transportStore: deps.transportStore,
           agentStore: deps.agentStore,
-          inngest: deps.publisher,
+          owedEvents: deps.owedEvents,
+          relay: deps.relay,
           channelId,
           defaultProfileId: deps.defaultProfileId,
         },
