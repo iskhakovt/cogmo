@@ -74,9 +74,9 @@ const IDENTITY: GitHubIdentity = {
 let sendSpy: ReturnType<typeof spyOnInngestSend>;
 
 beforeEach(() => {
-  // The engine drives `inngest._send` for `step.sendEvent`; without a stub
-  // each emit waits out an ECONNREFUSED retry against a dev server that
-  // isn't running.
+  // The tests publish through the client, whose `send` drives
+  // `inngest._send`; without a stub each emit waits out an ECONNREFUSED retry
+  // against a dev server that isn't running.
   sendSpy = spyOnInngestSend(inngest);
   sendSpy.mockResolvedValue({ ids: [] });
 });
@@ -744,11 +744,13 @@ describe("coding-task-verify — Inngest replay", () => {
      */
     async function runWithFailedStep(
       h: ReturnType<typeof skillsSetup>,
-      failing: { run: string | null; sendEvent?: string; onSend?: () => void },
+      failing: { run: string | null; emit?: string; onSend?: () => void },
     ) {
       const step = directStep({}, failing.run);
-      step.sendEvent.mockImplementation(async (id: string) => {
-        if (id !== failing.sendEvent) return { ids: [] };
+      const run = step.run.getMockImplementation();
+      // An emit is a publisher send inside a step: the send lands, then the step fails.
+      step.run.mockImplementation(async (id: string, body: () => Promise<unknown>) => {
+        if (id !== failing.emit) return run?.(id, body);
         failing.onSend?.();
         throw new StepError(id, new Error(`step "${id}" failed after retries`));
       });
@@ -761,7 +763,7 @@ describe("coding-task-verify — Inngest replay", () => {
 
       const result = await runWithFailedStep(h, {
         run: null,
-        sendEvent: "emit-presubmit-refused",
+        emit: "emit-presubmit-refused",
         // The send reached the bus: the fix pass provisions the same path.
         onSend: () => mkdirSync(h.askpassDir, { recursive: true }),
       });

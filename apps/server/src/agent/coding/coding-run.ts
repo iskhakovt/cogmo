@@ -5,7 +5,7 @@
 
 import type { Logger } from "pino";
 import type { Transactor } from "../../db/index.js";
-import type { Durable } from "../../inngest/durable.js";
+import type { Durable, EventPublisher } from "../../inngest/durable.js";
 import type { CodingRepoRow, CodingStore, CodingTaskRow } from "./store/index.js";
 
 export interface CodingRun {
@@ -18,13 +18,25 @@ export interface CodingRun {
   runId: string;
   stepRun: Durable["run"];
   /**
-   * Durable bus emit. The failure channel uses it so a transient send blip
-   * surfaces as a function failure (caught by the `coding-task-reconcile`
-   * system-event subscriber) rather than a silently-swallowed
-   * `coding/task/failed` event.
+   * Durable emit, through the publisher inside a step
+   * ({@link publishInStep}). The failure channel uses it so a transient send
+   * blip surfaces as a function failure (caught by the
+   * `coding-task-reconcile` system-event subscriber) rather than a
+   * silently-swallowed `coding/task/failed` event.
    */
   stepSendEvent: Durable["sendEvent"];
   log: Logger;
+}
+
+/**
+ * A run's `stepSendEvent`: `publisher.send` inside the step `id`, so an event
+ * a Temporal function concerns reaches the dispatcher as well as Inngest.
+ */
+export function publishInStep(
+  stepRun: Durable["run"],
+  publisher: EventPublisher,
+): Durable["sendEvent"] {
+  return (id, events) => stepRun(id, () => publisher.send(events).then(() => undefined));
 }
 
 /** A run from an orchestrator's params, logging under its component logger. */
