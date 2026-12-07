@@ -1,5 +1,6 @@
 import { eventType } from "inngest";
 import { z } from "zod";
+import { boundaryResolvedReason } from "../transport/boundary/resolved-reason.js";
 
 /**
  * Fired when an adapter has persisted an inbound message.
@@ -357,14 +358,7 @@ export function buildBoundaryPendingEvent(data: BoundaryPendingData) {
  * keyboard — so a resolved hold doesn't linger as an open question (including
  * the timeout path, where no channel callback runs).
  */
-export const boundaryResolvedReason = [
-  "user_resume",
-  "user_resume_target",
-  "user_fresh",
-  "user_command",
-  "waiter_timeout",
-] as const;
-export type BoundaryResolvedReason = (typeof boundaryResolvedReason)[number];
+export type { BoundaryResolvedReason } from "../transport/boundary/resolved-reason.js";
 
 export const boundaryResolvedEvent = eventType("conversation/boundary/resolved", {
   schema: z.object({

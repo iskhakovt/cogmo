@@ -17,6 +17,7 @@ import { type AttachmentStore, mediaTypeToExt } from "../../attachment-store.js"
 import type {
   Adapter,
   ChannelAction,
+  ChannelActionKind,
   ChannelActionVerdict,
   ChannelError,
   ChannelLiveness,
@@ -315,15 +316,17 @@ export class TelegramAdapter implements Adapter, StreamingAdapter {
     }
   }
 
-  async act(action: ChannelAction): Promise<ChannelActionVerdict> {
+  async act(action: ChannelAction): Promise<ChannelActionVerdict<ChannelActionKind>> {
     return match(action)
-      .with({ kind: "edit_boundary_prompt" }, (edit) =>
-        editResolvedBoundaryPrompt({
+      .with({ kind: "edit_boundary_prompt" }, async (edit) => ({
+        kind: "performed" as const,
+        action: edit.kind,
+        outcome: await editResolvedBoundaryPrompt({
           action: edit,
           editMessageText: (chatId, messageId, text, opts) =>
             this.#bot.api.editMessageText(chatId, messageId, text, opts),
         }),
-      )
+      }))
       .exhaustive();
   }
 

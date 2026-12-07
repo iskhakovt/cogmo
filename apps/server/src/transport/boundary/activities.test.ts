@@ -158,10 +158,15 @@ describe("listExpiredBoundaries", () => {
 describe("editBoundaryPrompt", () => {
   it("asks the channel the event names to edit the prompt, and returns its verdict", async () => {
     const channelActions = mock<ChannelActions>();
-    channelActions.perform.mockResolvedValue({ kind: "edited" });
+    const performed = {
+      kind: "performed",
+      action: "edit_boundary_prompt",
+      outcome: "edited",
+    } as const;
+    channelActions.perform.mockResolvedValue(performed);
     const { editBoundaryPrompt } = createBoundaryActivities(deps({ channelActions }));
 
-    expect(await editBoundaryPrompt(RESOLVED)).toEqual({ kind: "edited" });
+    expect(await editBoundaryPrompt(RESOLVED)).toEqual(performed);
     expect(channelActions.perform).toHaveBeenCalledWith("tg-ch", {
       kind: "edit_boundary_prompt",
       boundaryId: "b1",

@@ -63,7 +63,7 @@ const activities: BoundaryActivities = {
   listExpiredBoundaries: async () => expired,
   editBoundaryPrompt: async (event) => {
     edits.push(event);
-    return { kind: "edited" };
+    return { kind: "performed", action: "edit_boundary_prompt", outcome: "edited" };
   },
 };
 
@@ -107,7 +107,9 @@ describe("boundary-waiter", () => {
     // The resolution starts the prompt edit on the hold's channel.
     const editId = `boundary-prompt-edit:boundary-resolved-${ref.boundaryId}`;
     expect(await flow.temporal.client.workflow.getHandle(editId).result()).toEqual({
-      kind: "edited",
+      kind: "performed",
+      action: "edit_boundary_prompt",
+      outcome: "edited",
     });
     expect(edits.filter((e) => e.boundaryId === ref.boundaryId)).toEqual([
       resolvedData(ref, "waiter_timeout"),

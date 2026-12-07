@@ -1,9 +1,9 @@
 import type { Result } from "neverthrow";
 import type { JsonValue } from "type-fest";
 import { z } from "zod";
-import { boundaryResolvedReason } from "../inngest/events.js";
 import type { StreamEvent } from "../llm/types.js";
 import type { OutboundVoice, RenderedMessage } from "./adapter-module.js";
+import { boundaryResolvedReason } from "./boundary/resolved-reason.js";
 import type { Transport } from "./transport.js";
 
 /** Why a receive loop is retrying: a 409 backoff (`conflict`), or an outcome the platform client retries itself. */
@@ -70,14 +70,20 @@ export const ChannelActionSchema = z.discriminatedUnion("kind", [
 
 export type ChannelAction = z.infer<typeof ChannelActionSchema>;
 
-/**
- * How an adapter's action ended. `unsupported`: the adapter has no
- * rendering for this kind. A failed action is reported, never thrown; the
- * adapter logs its cause.
- */
-export type ChannelActionVerdict =
-  | { kind: "edited" }
-  | { kind: "edit_failed" }
+export type ChannelActionKind = ChannelAction["kind"];
+
+/** Each kind of action's own outcomes. A failed action is an outcome the adapter logs, never a throw. */
+export interface ChannelActionOutcomes {
+  edit_boundary_prompt: "edited" | "edit_failed";
+}
+
+type Performed = {
+  [K in ChannelActionKind]: { kind: "performed"; action: K; outcome: ChannelActionOutcomes[K] };
+};
+
+/** What an adapter answers to an action of kind `K`: performed, with that kind's outcome, or `unsupported`. */
+export type ChannelActionVerdict<K extends ChannelActionKind> =
+  | Performed[K]
   | { kind: "unsupported" };
 
 /**
@@ -97,7 +103,7 @@ export interface Adapter {
    */
   sendVoice?(platformAddress: string, audio: OutboundVoice): Promise<void>;
   /** Optional: perform an outbound action on this channel. An adapter without it supports none. */
-  act?(action: ChannelAction): Promise<ChannelActionVerdict>;
+  act?(action: ChannelAction): Promise<ChannelActionVerdict<ChannelActionKind>>;
 }
 
 /**
@@ -112,7 +118,7 @@ export interface StreamingAdapter {
   /** Same shape as Adapter.sendVoice — optional capability flag. */
   sendVoice?(platformAddress: string, audio: OutboundVoice): Promise<void>;
   /** Same contract as `Adapter.act`. */
-  act?(action: ChannelAction): Promise<ChannelActionVerdict>;
+  act?(action: ChannelAction): Promise<ChannelActionVerdict<ChannelActionKind>>;
 }
 
 /**

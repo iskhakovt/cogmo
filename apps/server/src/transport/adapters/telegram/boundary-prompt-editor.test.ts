@@ -37,7 +37,7 @@ describe("editResolvedBoundaryPrompt", () => {
       editMessageText,
     });
 
-    expect(result).toEqual({ kind: "edited" });
+    expect(result).toBe("edited");
     expect(editMessageText).toHaveBeenCalledWith("42", 9001, "✦ Started a fresh chat.", {
       reply_markup: { inline_keyboard: [] },
     });
@@ -51,7 +51,7 @@ describe("editResolvedBoundaryPrompt", () => {
       editMessageText,
     });
 
-    expect(result).toEqual({ kind: "edited" });
+    expect(result).toBe("edited");
     expect(editMessageText).toHaveBeenCalledWith("42", 9001, "✦ No reply — started a fresh chat.", {
       reply_markup: { inline_keyboard: [] },
     });
@@ -69,7 +69,7 @@ describe("editResolvedBoundaryPrompt", () => {
 
     // Best-effort: the hold already resolved; a stale prompt is cosmetic, so
     // the action must not throw out of the activity.
-    expect(result).toEqual({ kind: "edit_failed" });
+    expect(result).toBe("edit_failed");
     expect(editMessageText).toHaveBeenCalledOnce();
   });
 });

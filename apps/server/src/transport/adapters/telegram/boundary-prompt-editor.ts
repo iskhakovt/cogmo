@@ -1,7 +1,7 @@
 import { match } from "ts-pattern";
-import type { BoundaryResolvedReason } from "../../../inngest/events.js";
 import { logger } from "../../../logger.js";
-import type { ChannelAction, ChannelActionVerdict } from "../../types.js";
+import type { BoundaryResolvedReason } from "../../boundary/resolved-reason.js";
+import type { ChannelAction, ChannelActionOutcomes } from "../../types.js";
 
 /**
  * Final text the idle-boundary prompt is rewritten to once its hold resolves.
@@ -51,7 +51,7 @@ export type EditBoundaryPromptMessage = (
 export async function editResolvedBoundaryPrompt(args: {
   action: Extract<ChannelAction, { kind: "edit_boundary_prompt" }>;
   editMessageText: EditBoundaryPromptMessage;
-}): Promise<ChannelActionVerdict> {
+}): Promise<ChannelActionOutcomes["edit_boundary_prompt"]> {
   const { action, editMessageText } = args;
   try {
     await editMessageText(
@@ -60,12 +60,12 @@ export async function editResolvedBoundaryPrompt(args: {
       boundaryOutcomeText(action.reason),
       { reply_markup: { inline_keyboard: [] } },
     );
-    return { kind: "edited" };
+    return "edited";
   } catch (err) {
     logger.warn(
       { err, boundaryId: action.boundaryId, promptMessageId: action.promptMessageId },
       "telegram: failed to edit resolved boundary prompt",
     );
-    return { kind: "edit_failed" };
+    return "edit_failed";
   }
 }

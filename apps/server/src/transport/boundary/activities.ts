@@ -9,7 +9,7 @@ import type { Transactor } from "../../db/index.js";
 import type { EventPublisher } from "../../inngest/durable.js";
 import type { BoundaryResolvedData } from "../../inngest/events.js";
 import { type ActivityOutcome, resultActivity } from "../../temporal/activity.js";
-import type { ChannelActionOutcome, ChannelActions } from "../channel-actions.js";
+import type { ChannelActionResult, ChannelActions } from "../channel-actions.js";
 import type { TransportStore } from "../store/index.js";
 import { type ResolveBoundaryError, resolveBoundary } from "./resolve-boundary.js";
 
@@ -31,7 +31,9 @@ export interface BoundaryActivities {
   /** Up to one batch of holds past their expiry by more than the grace period, oldest first. */
   listExpiredBoundaries(): Promise<HoldRef[]>;
   /** Rewrite a resolved hold's prompt, through the channel that posted it. */
-  editBoundaryPrompt(event: BoundaryResolvedData): Promise<ChannelActionOutcome>;
+  editBoundaryPrompt(
+    event: BoundaryResolvedData,
+  ): Promise<ChannelActionResult<"edit_boundary_prompt">>;
 }
 
 export interface BoundaryActivityDeps {

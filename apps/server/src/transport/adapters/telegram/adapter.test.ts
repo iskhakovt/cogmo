@@ -2110,7 +2110,11 @@ describe("TelegramAdapter", () => {
         reason: "user_fresh",
       });
 
-      expect(verdict).toEqual({ kind: "edited" });
+      expect(verdict).toEqual({
+        kind: "performed",
+        action: "edit_boundary_prompt",
+        outcome: "edited",
+      });
       expect(mockBotApi.editMessageText).toHaveBeenCalledWith(
         "42",
         9001,
