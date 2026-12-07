@@ -382,7 +382,7 @@ docker run --rm temporalio/admin-tools:1.32.2 \
   temporal operator namespace create --address temporal:7233 --namespace cogmo --retention 720h
 ```
 
-Retention is how long the server keeps a closed workflow, and so how long it refuses a second run of the same event: keep it at 24 h or more, the window Inngest dedupes events over. `serve` refuses to start when the namespace is missing, and names the command above. With TLS on, the command also takes `--tls-ca-path`, `--tls-cert-path`, `--tls-key-path` and `--tls-server-name`.
+Retention is how long the server keeps a closed workflow, and so how long it refuses a second run of the same event: keep it at 24 h or more, the window Inngest dedupes events over. `serve` refuses to start when the namespace is missing, and names the command above. With TLS on, mount a client certificate into that container (`-v ./temporal-tls:/certs:ro`) and add `--tls-ca-path`, `--tls-cert-path` and `--tls-key-path` with its paths, and `--tls-server-name` when the address isn't on the server's certificate.
 
 **TLS.** Mutual TLS is the recommended setup. Without it the frontend (gRPC, port 7233) authenticates nothing: anything that reaches it can start, signal and terminate Cogmo's workflows and read their histories, and that includes requests skills make from inside Cogmo's process. With it, the frontend admits only a holder of a certificate from its client CA.
 

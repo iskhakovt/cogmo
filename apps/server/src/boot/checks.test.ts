@@ -1366,6 +1366,7 @@ describe("checkTemporal", () => {
       "a key that doesn't match the client certificate",
       "tonic::transport::Error(Transport, InconsistentKeys(KeyMismatch))",
     ],
+    ["a server name that is no DNS name", "invalid server name: InvalidDnsNameError"],
   ])("fails at once when the TLS handshake fails: %s", async (_case, message) => {
     const clock = fakeClock();
     const temporal = probe({ connect: vi.fn().mockRejectedValue(new Error(message)) });

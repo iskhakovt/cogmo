@@ -702,7 +702,7 @@ function grpcCode(err: unknown): number | undefined {
  * A reset connection is not among them: a restarting server resets too.
  */
 const TLS_REJECTION =
-  /InvalidCertificate\(|received fatal alert|InvalidMessage\(|PrivateKeyParseError|InconsistentKeys\(/;
+  /InvalidCertificate\(|received fatal alert|InvalidMessage\(|PrivateKeyParseError|InconsistentKeys\(|InvalidDnsNameError/;
 
 /**
  * Connect to Temporal and confirm the namespace exists, returning the
