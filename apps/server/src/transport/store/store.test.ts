@@ -586,6 +586,42 @@ describe("DrizzleTransportStore", () => {
       expect(unbatched.map((r) => r.id)).toEqual([user.id]);
     });
 
+    it("getNewestInboundId returns the conversation's newest chat inbound", async () => {
+      const channelId = await seedChannel();
+      const { conversationId } = await seedConversation();
+      const { conversationId: otherConversationId } = await seedConversation();
+      const sessionId = await seedSession(channelId, conversationId, "addr-1");
+      expect(await tx((trx) => store.getNewestInboundId(trx, conversationId))).toBeNull();
+
+      const persistUser = (conversation: string, content: string) =>
+        tx((trx) =>
+          store.persistInbound(trx, {
+            source: "user",
+            channelSessionId: sessionId,
+            conversationId: conversation,
+            content,
+            platformTs: new Date(),
+          }),
+        );
+      await persistUser(conversationId, "first");
+      // UUIDv7 is time-ordered per millisecond — ensure distinct timestamps
+      await new Promise((r) => setTimeout(r, 2));
+      const newest = await persistUser(conversationId, "second");
+      await new Promise((r) => setTimeout(r, 2));
+      await persistUser(otherConversationId, "elsewhere");
+      await tx((trx) =>
+        store.persistInbound(trx, {
+          source: "pipeline",
+          idempotencyKey: "pipeline:run-1:draft:0",
+          conversationId,
+          content: "stage prompt",
+          platformTs: new Date(),
+        }),
+      );
+
+      expect(await tx((trx) => store.getNewestInboundId(trx, conversationId))).toBe(newest.id);
+    });
+
     it("rejects a pipeline inbound without a key at the DB constraint", async () => {
       const { conversationId } = await seedConversation();
       await expect(
