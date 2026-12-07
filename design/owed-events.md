@@ -47,7 +47,7 @@ A relayed event can arrive twice, late, or after a newer one. Ids absorb only pa
 
 | Event | Consumer | Guard |
 |-|-|-|
-| `inbound/arrived` | The debounce window, then the turn; the idle timer's cancel | Admission skips a trigger at or below the conversation's batch cursor (`stale`) and a batch with no unanswered inbound (`no_messages`), before any model call (`agent/handle-message/admit-turn.ts:116`, `:148`). A late arrival costs one turn run that loads and skips. A cancel below the idle window's newest order is dropped. |
+| `inbound/arrived` | The debounce window, then the turn; the idle timer's cancel | A window fires with the conversation's newest inbound, not the event it last received (`agent/debounce/newest-trigger.ts`), so a late arrival can't stand in for a newer message ([debounce.md](transport/debounce.md#the-windows-trigger)). Admission then skips a trigger at or below the conversation's batch cursor (`stale`) and a batch with no unanswered inbound (`no_messages`), before any model call (`agent/handle-message/admit-turn.ts:116`, `:148`). A late arrival costs one turn run that loads and skips, or, in a window with no newer message, is a late turn for its own inbound. A cancel below the idle window's newest order is dropped. |
 | `conversation/boundary/resolved` | Telegram's prompt edit; the boundary waiter's `cancelOn` | The edit rewrites the same text, and an unchanged edit is refused and logged as `edit_failed` (`transport/adapters/telegram/boundary-prompt-editor.ts`, plan slice 2). Cancelling a closed waiter is ignored (`temporal/flow/dispatcher.ts`, `WorkflowNotFoundError`). |
 | `coding/task/start` | The plan orchestrator | Conditional claim `queued → planning` (`agent/coding/task-lifecycle.ts:29`). |
 | `coding/task/plan-approved` | The execute orchestrator | Conditional claim `awaiting_approval → executing` (`:30`). Gap: `claimTask` also adopts a row at the target claimed by the same run id; plan slice 5 must keep a redelivery past retention, whose run id derives from the same event id, from reading as a resume. |
@@ -171,7 +171,7 @@ A `refused` outcome means an earlier record under the same id was refused and is
 
 **Idempotency** is by id within the windows above ([Event fan-out](orchestration-temporal.md#event-fan-out)), and by the [consumer guards](#consumer-guards) past them.
 
-**Order.** None across rows. A cycle publishes in `id` order, UUIDv7 allocation order, not commit order, starting where the last pass ended. A late event may reach a window that has closed and start a run under an id that never ran; the consumer guards make that run a no-op.
+**Order.** None across rows. A cycle publishes in `id` order, UUIDv7 allocation order, not commit order, starting where the last pass ended. A late event may reach a window that has closed and start a run under an id that never ran, or reach an open window after a newer event; the consumer guards make that run a no-op, and a window's trigger is the conversation's newest inbound, so the late event can't displace the newer one.
 
 **Cost.** Per event: one insert in the owing transaction, one select, one publish, one delete. Idle: one indexed select every 30 s.
 

@@ -130,8 +130,11 @@ export async function startTransport(core: CoreDeps, wiring: TransportWiring) {
   };
 }
 
-export function createSessionFunctions(timing: SessionTiming) {
-  const debounceFunctions = createDebounceFunctions(timing.debounceConfig);
+export function createSessionFunctions(core: CoreDeps, timing: SessionTiming) {
+  const debounceFunctions = createDebounceFunctions(timing.debounceConfig, {
+    runInTx: core.runInTx,
+    transportStore: core.transportStore,
+  });
   return { debounceFunctions };
 }
 

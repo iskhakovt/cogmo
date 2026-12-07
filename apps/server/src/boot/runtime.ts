@@ -120,7 +120,7 @@ export async function bootstrapRuntime(
     triggerReflection: triggers.reflectionTrigger,
     compactConversation: triggers.compactionTrigger,
   });
-  const session = createSessionFunctions(timing);
+  const session = createSessionFunctions(core, timing);
   const agent = createAgentFunctions(
     core,
     {

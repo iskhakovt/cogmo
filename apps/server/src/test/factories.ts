@@ -369,6 +369,7 @@ export function mockTransportStore(overrides?: Partial<TransportStore>): Transpo
     getUnbatchedInbound: vi
       .fn()
       .mockResolvedValue([{ id: "inbound-1", content: "hello", source: "user" }]),
+    getNewestInboundId: vi.fn().mockResolvedValue(null),
     getActiveSessionsForConversation: vi.fn().mockResolvedValue([]),
     getActiveChannelTypes: vi.fn().mockResolvedValue([]),
     getVoiceMaxReplyChars: vi.fn().mockResolvedValue(null),

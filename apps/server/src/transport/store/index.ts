@@ -254,6 +254,9 @@ export interface TransportStore {
     afterId: string | null,
   ): Promise<ReadonlyArray<{ id: string; content: InboundContent; source: InboundMessageSource }>>;
 
+  /** The conversation's newest committed inbound a chat turn batches (not `pipeline`), or null with none. */
+  getNewestInboundId(tx: Transaction, conversationId: string): Promise<string | null>;
+
   /** Get a session by ID. */
   getSession(tx: Transaction, sessionId: string): Promise<Session | undefined>;
 
@@ -825,6 +828,21 @@ export class DrizzleTransportStore implements TransportStore {
       .from(inboundMessages)
       .where(and(...conditions))
       .orderBy(inboundMessages.id);
+  }
+
+  async getNewestInboundId(tx: Transaction, conversationId: string): Promise<string | null> {
+    const rows = await tx
+      .select({ id: inboundMessages.id })
+      .from(inboundMessages)
+      .where(
+        and(
+          eq(inboundMessages.conversationId, conversationId),
+          ne(inboundMessages.source, "pipeline"),
+        ),
+      )
+      .orderBy(desc(inboundMessages.id))
+      .limit(1);
+    return rows[0]?.id ?? null;
   }
 
   async getSession(tx: Transaction, sessionId: string): Promise<Session | undefined> {

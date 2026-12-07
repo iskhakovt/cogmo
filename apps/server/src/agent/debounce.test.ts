@@ -1,12 +1,22 @@
 import { InngestTestEngine } from "@inngest/test";
 import type { EventPayload } from "inngest";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { mock } from "vitest-mock-extended";
+import { z } from "zod";
+import type { Transactor } from "../db/index.js";
 import { inngest } from "../inngest/client.js";
 import { debounceWaitMs } from "../metrics.js";
 import { expectDefined } from "../test/assertions.js";
 import { spyOnInngestSend } from "../test/factories.js";
 import { inngestDurationToMs } from "../test/inngest-duration.js";
+import type { TransportStore } from "../transport/store/index.js";
 import { createDebounceFunctions } from "./debounce.js";
+
+/** Deps whose conversation has no inbound newer than any event's. */
+const noNewerInbound = {
+  runInTx: ((cb) => cb({ __mockTx: true } as never)) satisfies Transactor,
+  transportStore: { getNewestInboundId: async () => null },
+};
 
 const baseEvent = {
   data: { conversationId: "conv-1", inboundMessageId: "inbound-1" },
@@ -23,49 +33,64 @@ function debounceOpts(
 
 describe("createDebounceFunctions — path selection", () => {
   it("native path returns one function (router only)", () => {
-    const fns = createDebounceFunctions({
-      idleTimeoutMs: 3000,
-      maxWaitMs: 30000,
-      resumePolicy: "debounce",
-    });
+    const fns = createDebounceFunctions(
+      {
+        idleTimeoutMs: 3000,
+        maxWaitMs: 30000,
+        resumePolicy: "debounce",
+      },
+      noNewerInbound,
+    );
     expect(fns).toHaveLength(1);
   });
 
   it("legacy path returns three functions (router + idle + maxwait)", () => {
-    const fns = createDebounceFunctions({
-      idleTimeoutMs: 500, // sub-second forces legacy
-      maxWaitMs: 5000,
-      resumePolicy: "debounce",
-    });
+    const fns = createDebounceFunctions(
+      {
+        idleTimeoutMs: 500, // sub-second forces legacy
+        maxWaitMs: 5000,
+        resumePolicy: "debounce",
+      },
+      noNewerInbound,
+    );
     expect(fns).toHaveLength(3);
   });
 
   it("native path qualifies when idle >= 1s and maxwait is 0 (idle-only)", () => {
-    const fns = createDebounceFunctions({
-      idleTimeoutMs: 3000,
-      maxWaitMs: 0,
-      resumePolicy: "debounce",
-    });
+    const fns = createDebounceFunctions(
+      {
+        idleTimeoutMs: 3000,
+        maxWaitMs: 0,
+        resumePolicy: "debounce",
+      },
+      noNewerInbound,
+    );
     expect(fns).toHaveLength(1);
   });
 });
 
 describe("native fast-path eligibility (boundaries)", () => {
   it("idle exactly at 1000ms qualifies for native (>=1s threshold)", () => {
-    const fns = createDebounceFunctions({
-      idleTimeoutMs: 1000,
-      maxWaitMs: 30000,
-      resumePolicy: "debounce",
-    });
+    const fns = createDebounceFunctions(
+      {
+        idleTimeoutMs: 1000,
+        maxWaitMs: 30000,
+        resumePolicy: "debounce",
+      },
+      noNewerInbound,
+    );
     expect(fns).toHaveLength(1);
   });
 
   it("idle at 999ms falls back to legacy (sub-second)", () => {
-    const fns = createDebounceFunctions({
-      idleTimeoutMs: 999,
-      maxWaitMs: 30000,
-      resumePolicy: "debounce",
-    });
+    const fns = createDebounceFunctions(
+      {
+        idleTimeoutMs: 999,
+        maxWaitMs: 30000,
+        resumePolicy: "debounce",
+      },
+      noNewerInbound,
+    );
     expect(fns).toHaveLength(3);
   });
 
@@ -73,33 +98,42 @@ describe("native fast-path eligibility (boundaries)", () => {
     // Inngest native debounce timeout shares the 1s minimum with period.
     // A non-zero sub-second maxwait can't be expressed natively, so the
     // whole config falls back to legacy.
-    const fns = createDebounceFunctions({
-      idleTimeoutMs: 3000,
-      maxWaitMs: 500,
-      resumePolicy: "debounce",
-    });
+    const fns = createDebounceFunctions(
+      {
+        idleTimeoutMs: 3000,
+        maxWaitMs: 500,
+        resumePolicy: "debounce",
+      },
+      noNewerInbound,
+    );
     expect(fns).toHaveLength(3);
   });
 
   it("idle=0 always forces legacy regardless of maxwait", () => {
     // idle=0 means "no idle reset" — native debounce can't express this
     // because period is required. Pure-throttle (maxwait-only) stays legacy.
-    const fns = createDebounceFunctions({
-      idleTimeoutMs: 0,
-      maxWaitMs: 30000,
-      resumePolicy: "debounce",
-    });
+    const fns = createDebounceFunctions(
+      {
+        idleTimeoutMs: 0,
+        maxWaitMs: 30000,
+        resumePolicy: "debounce",
+      },
+      noNewerInbound,
+    );
     expect(fns).toHaveLength(3);
   });
 });
 
 describe("native router — config shape", () => {
   it("carries Inngest native debounce config keyed on conversationId", () => {
-    const [router] = createDebounceFunctions({
-      idleTimeoutMs: 3000,
-      maxWaitMs: 30000,
-      resumePolicy: "debounce",
-    });
+    const [router] = createDebounceFunctions(
+      {
+        idleTimeoutMs: 3000,
+        maxWaitMs: 30000,
+        resumePolicy: "debounce",
+      },
+      noNewerInbound,
+    );
     expect(debounceOpts(router)?.debounce).toEqual({
       period: "3s",
       timeout: "30s",
@@ -108,22 +142,28 @@ describe("native router — config shape", () => {
   });
 
   it("omits timeout when maxWaitMs is 0", () => {
-    const [router] = createDebounceFunctions({
-      idleTimeoutMs: 3000,
-      maxWaitMs: 0,
-      resumePolicy: "debounce",
-    });
+    const [router] = createDebounceFunctions(
+      {
+        idleTimeoutMs: 3000,
+        maxWaitMs: 0,
+        resumePolicy: "debounce",
+      },
+      noNewerInbound,
+    );
     const debounce = debounceOpts(router)?.debounce;
     expect(debounce?.timeout).toBeUndefined();
     expect(debounce?.period).toBe("3s");
   });
 
   it("floors fractional seconds — 3500ms idle becomes 3s period", () => {
-    const [router] = createDebounceFunctions({
-      idleTimeoutMs: 3500,
-      maxWaitMs: 30000,
-      resumePolicy: "debounce",
-    });
+    const [router] = createDebounceFunctions(
+      {
+        idleTimeoutMs: 3500,
+        maxWaitMs: 30000,
+        resumePolicy: "debounce",
+      },
+      noNewerInbound,
+    );
     expect(debounceOpts(router)?.debounce?.period).toBe("3s");
   });
 });
@@ -135,11 +175,14 @@ describe("native router — handler behavior", () => {
     const recordSpy = vi.spyOn(debounceWaitMs, "record");
     const sendSpy = spyOnInngestSend(inngest).mockResolvedValue({ ids: ["fake"] });
     try {
-      const [router] = createDebounceFunctions({
-        idleTimeoutMs: 3000,
-        maxWaitMs: 30000,
-        resumePolicy: "debounce",
-      });
+      const [router] = createDebounceFunctions(
+        {
+          idleTimeoutMs: 3000,
+          maxWaitMs: 30000,
+          resumePolicy: "debounce",
+        },
+        noNewerInbound,
+      );
       const { result } = await new InngestTestEngine({
         function: expectDefined(router, "router"),
         events: [{ name: "inbound/arrived", data: baseEvent.data, ts: Date.now() - 2500 }],
@@ -162,11 +205,14 @@ describe("legacy router — handler behavior", () => {
     // onto `routeInbound` is what reaches the emit.
     const sendSpy = spyOnInngestSend(inngest).mockResolvedValue({ ids: ["fake"] });
     try {
-      const [router] = createDebounceFunctions({
-        idleTimeoutMs: 500,
-        maxWaitMs: 0,
-        resumePolicy: "debounce",
-      });
+      const [router] = createDebounceFunctions(
+        {
+          idleTimeoutMs: 500,
+          maxWaitMs: 0,
+          resumePolicy: "debounce",
+        },
+        noNewerInbound,
+      );
       const { result } = await new InngestTestEngine({
         function: expectDefined(router, "router"),
         events: [{ name: "inbound/arrived", data: baseEvent.data }],
@@ -238,7 +284,10 @@ describe("legacy timers — durable sleep floor", () => {
     async (kind, fnIndex, config, eventName, timeoutMs, expectedDuration) => {
       const recordSpy = vi.spyOn(debounceWaitMs, "record");
       try {
-        const fns = createDebounceFunctions({ ...config, resumePolicy: "debounce" });
+        const fns = createDebounceFunctions(
+          { ...config, resumePolicy: "debounce" },
+          noNewerInbound,
+        );
         const timer = expectDefined(fns[fnIndex], `${kind} timer`);
         const events: [EventPayload, ...EventPayload[]] = [
           {
@@ -270,4 +319,132 @@ describe("legacy timers — durable sleep floor", () => {
       }
     },
   );
+});
+
+/**
+ * The trigger a window fires with is the conversation's newest inbound, so a
+ * late arrival a window happens to end on can't stand in for a newer message.
+ * Ids share one prefix so they order as UUIDv7s do: A (2) is the late
+ * arrival, C (7) the newer inbound.
+ */
+describe("the trigger a debounce window fires with", () => {
+  const FAKE_TX = { __mockTx: true } as never;
+  const LATE_A = "id-2-in";
+  const NEWER_C = "id-7-in";
+
+  let sendSpy: ReturnType<typeof spyOnInngestSend>;
+
+  beforeEach(() => {
+    sendSpy = spyOnInngestSend(inngest);
+    sendSpy.mockResolvedValue({ ids: ["fake"] });
+  });
+
+  afterEach(() => {
+    sendSpy.mockRestore();
+  });
+
+  function storeWithNewest(newest: string | null) {
+    const transportStore = mock<TransportStore>();
+    transportStore.getNewestInboundId.mockResolvedValue(newest);
+    const runInTx: Transactor = (cb) => cb(FAKE_TX);
+    return { transportStore, deps: { runInTx, transportStore } };
+  }
+
+  function readyTriggers(): Array<string | null> {
+    return sendSpy.mock.calls.flatMap(([arg]) => {
+      const { payload } = ReadyPayloadSchema.parse(arg);
+      return (Array.isArray(payload) ? payload : [payload])
+        .filter((event) => event.name === "inbound/ready")
+        .map((event) => event.data.triggerInboundId ?? null);
+    });
+  }
+
+  const native = { idleTimeoutMs: 3000, maxWaitMs: 30000, resumePolicy: "debounce" } as const;
+  const legacy = { idleTimeoutMs: 500, maxWaitMs: 5000, resumePolicy: "debounce" } as const;
+  const arrival = (inboundMessageId: string) => ({
+    name: "inbound/arrived",
+    data: { conversationId: "conv-1", inboundMessageId },
+    ts: Date.now(),
+  });
+
+  // Both strands look the same to the router: A at or below the batch cursor,
+  // or A above it but older than the last reply, relayed into C's window.
+  it.each([
+    ["A at or below the batch cursor"],
+    ["A above the cursor but older than the last reply"],
+  ])("native: a late A relayed into C's window fires with C (%s)", async () => {
+    const { deps, transportStore } = storeWithNewest(NEWER_C);
+    const [router] = createDebounceFunctions(native, deps);
+    await new InngestTestEngine({
+      function: expectDefined(router, "router"),
+      events: [arrival(LATE_A)],
+    }).execute();
+    expect(readyTriggers()).toEqual([NEWER_C]);
+    expect(transportStore.getNewestInboundId).toHaveBeenCalledWith(expect.anything(), "conv-1");
+  });
+
+  it.each([
+    ["is the event's own", NEWER_C],
+    ["is older than the event's", LATE_A],
+    ["is missing", null],
+  ])("native: fires with the event's own id when the newest inbound %s", async (_, newest) => {
+    const { deps } = storeWithNewest(newest);
+    const [router] = createDebounceFunctions(native, deps);
+    await new InngestTestEngine({
+      function: expectDefined(router, "router"),
+      events: [arrival(NEWER_C)],
+    }).execute();
+    expect(readyTriggers()).toEqual([NEWER_C]);
+  });
+
+  it("native: a replay fires with the memoized newest inbound, without reading again", async () => {
+    const { deps, transportStore } = storeWithNewest(NEWER_C);
+    const [router] = createDebounceFunctions(native, deps);
+    await new InngestTestEngine({
+      function: expectDefined(router, "router"),
+      events: [arrival(LATE_A)],
+    }).execute({ steps: [{ id: "newest-inbound", handler: () => "id-5-in" }] });
+    expect(readyTriggers()).toEqual(["id-5-in"]);
+    expect(transportStore.getNewestInboundId).not.toHaveBeenCalled();
+  });
+
+  it("legacy: an idle timer started by a late A fires with C", async () => {
+    const { deps } = storeWithNewest(NEWER_C);
+    const idle = expectDefined(createDebounceFunctions(legacy, deps)[1], "idle timer");
+    await new InngestTestEngine({
+      function: idle,
+      events: [
+        {
+          name: "debounce/idle",
+          data: { conversationId: "conv-1", inboundMessageId: LATE_A, timeoutMs: 500 },
+        },
+      ],
+    }).execute({ steps: [{ id: "wait", handler: () => null }] });
+    expect(readyTriggers()).toEqual([NEWER_C]);
+  });
+
+  it("legacy: a maxwait timer keeps its own inbound's id", async () => {
+    const { deps, transportStore } = storeWithNewest(NEWER_C);
+    const maxwait = expectDefined(createDebounceFunctions(legacy, deps)[2], "maxwait timer");
+    await new InngestTestEngine({
+      function: maxwait,
+      events: [
+        {
+          name: "debounce/maxwait",
+          data: { conversationId: "conv-1", inboundMessageId: LATE_A, timeoutMs: 5000 },
+        },
+      ],
+    }).execute({ steps: [{ id: "wait", handler: () => null }] });
+    expect(readyTriggers()).toEqual([LATE_A]);
+    expect(transportStore.getNewestInboundId).not.toHaveBeenCalled();
+  });
+});
+
+/** `_send`'s payload, as far as these tests read an `inbound/ready` from it. */
+const SentEventSchema = z.object({
+  name: z.string(),
+  data: z.object({ triggerInboundId: z.string().nullable().optional() }).passthrough(),
+});
+const ReadyPayloadSchema = z.object({
+  payload: z.union([z.array(SentEventSchema), SentEventSchema]),
 });
