@@ -18,7 +18,7 @@ import {
   planChildStart,
 } from "./child-plan.js";
 import type { ExecIdLookup } from "./exec-ids.js";
-import { applyExecPolicy } from "./exec-policy.js";
+import { applyExecPolicy, execBodyFor } from "./exec-policy.js";
 import type { Forward } from "./forward.js";
 import { imageCreateQuery } from "./image-create-query.js";
 import { applyNetworkEndpointPolicy, type NetworkEndpoint } from "./network-endpoint.js";
@@ -124,7 +124,10 @@ function planImageCreate(
   );
 }
 
-/** The body's checks run before any daemon lookup, as on a container create. */
+/**
+ * The body's checks run before any daemon lookup, as on a container create;
+ * the rule on `User`, which depends on the container, once it is resolved.
+ */
 async function planExecCreate(
   target: { ref: string; versionPrefix: string },
   query: URLSearchParams,
@@ -137,12 +140,14 @@ async function planExecCreate(
     depth: "any",
     route: "POST /containers/{id}/exec",
   });
-  return owned.map(
-    (container): Forward => ({
-      path: withQuery(`${target.versionPrefix}/containers/${container.dockerId}/exec`, query),
-      body: { kind: "json", bytes: body.value },
-      response: { kind: "exec_created", record: ctx.recordExec },
-    }),
+  return owned.andThen((container) =>
+    execBodyFor(body.value, container.depth === 0 ? "task" : "child").map(
+      (bytes): Forward => ({
+        path: withQuery(`${target.versionPrefix}/containers/${container.dockerId}/exec`, query),
+        body: { kind: "json", bytes },
+        response: { kind: "exec_created", record: ctx.recordExec },
+      }),
+    ),
   );
 }
 
