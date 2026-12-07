@@ -31,7 +31,7 @@ export type RecordOutcome =
 export interface RefusedRow {
   id: string;
   eventId: string;
-  /** `event.name`, or null when the stored event has no string name. */
+  /** `event.name` when it is a JSON string, null otherwise. */
   name: string | null;
   reason: OwedEventRefusal;
   issues: string;
@@ -212,8 +212,10 @@ export class DrizzleOwedEventStore implements OwedEventStore {
       .select({
         id: owedEvents.id,
         eventId: owedEvents.eventId,
-        // The name alone: the event's data never leaves the database here.
-        name: sql<string | null>`${owedEvents.event} ->> 'name'`,
+        // The name alone, and only a string one: the event's data never leaves the database here.
+        name: sql<
+          string | null
+        >`CASE WHEN jsonb_typeof(${owedEvents.event} -> 'name') = 'string' THEN ${owedEvents.event} ->> 'name' END`,
         reason: owedEvents.refusalReason,
         issues: owedEvents.refusalIssues,
         createdAt: owedEvents.createdAt,
@@ -227,7 +229,7 @@ export class DrizzleOwedEventStore implements OwedEventStore {
       .where(eq(owedEvents.status, "pending"));
     return {
       refused: refused.map(({ reason, issues, ...row }): RefusedRow => {
-        // chk_owed_events_refusal sets both on every refused row.
+        // chk_owed_events_refusal requires both on every refused row.
         if (reason === null || issues === null) {
           throw new Error(`owed events: refused ${row.eventId} has no refusal`);
         }

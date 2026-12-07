@@ -266,6 +266,20 @@ describe("inspect", () => {
     ]);
   });
 
+  it.each([
+    ["a number", "7"],
+    ["an object", '{"message":"private"}'],
+  ])("returns a null name for a refused row whose name is %s", async (_, name) => {
+    await db.execute(
+      sql`INSERT INTO owed_events (event_id, event, status, refusal_reason, refusal_issues)
+          VALUES ('bad-1', ${`{"name":${name},"data":{}}`}::jsonb, 'refused', 'unparseable', 'bad name')`,
+    );
+
+    const view = await tx((trx) => store.inspect(trx));
+
+    expect(view.refused.map((row) => row.name)).toEqual([null]);
+  });
+
   it("reports an empty table as nothing refused and nothing pending", async () => {
     expect(await tx((trx) => store.inspect(trx))).toEqual({
       refused: [],
@@ -275,9 +289,10 @@ describe("inspect", () => {
 });
 
 describe("retry", () => {
-  it("returns a refused row to pending with its refusal cleared, once", async () => {
-    await record([arrival("in-1")]);
+  it("returns the named refused row to pending with its refusal cleared, once, leaving another refused", async () => {
+    await record([arrival("in-1"), arrival("in-2")]);
     await refuseByEventId("inbound-arrived-in-1");
+    await refuseByEventId("inbound-arrived-in-2");
 
     expect(await tx((trx) => store.retry(trx, "inbound-arrived-in-1"))).toEqual({
       kind: "transitioned",
@@ -285,8 +300,13 @@ describe("retry", () => {
     expect(await ids()).toEqual(["inbound-arrived-in-1"]);
     const [row] = await db
       .select({ reason: owedEvents.refusalReason, issues: owedEvents.refusalIssues })
-      .from(owedEvents);
+      .from(owedEvents)
+      .where(eq(owedEvents.eventId, "inbound-arrived-in-1"));
     expect(row).toEqual({ reason: null, issues: null });
+    const view = await tx((trx) => store.inspect(trx));
+    expect(view.refused.map((r) => [r.eventId, r.reason])).toEqual([
+      ["inbound-arrived-in-2", "invalid_event"],
+    ]);
     expect(await tx((trx) => store.retry(trx, "inbound-arrived-in-1"))).toEqual({
       kind: "stale",
     });
@@ -309,9 +329,10 @@ describe("retry", () => {
 });
 
 describe("discard", () => {
-  it("deletes a refused row, once", async () => {
-    await record([arrival("in-1"), arrival("in-2")]);
+  it("deletes the named refused row, once, leaving another refused", async () => {
+    await record([arrival("in-1"), arrival("in-2"), arrival("in-3")]);
     await refuseByEventId("inbound-arrived-in-1");
+    await refuseByEventId("inbound-arrived-in-3");
 
     expect(await tx((trx) => store.discard(trx, "inbound-arrived-in-1"))).toEqual({
       kind: "transitioned",
@@ -320,7 +341,8 @@ describe("discard", () => {
       kind: "not_found",
     });
     expect(await ids()).toEqual(["inbound-arrived-in-2"]);
-    expect(await tx((trx) => store.backlog(trx))).toMatchObject({ refused: 0 });
+    const view = await tx((trx) => store.inspect(trx));
+    expect(view.refused.map((r) => r.eventId)).toEqual(["inbound-arrived-in-3"]);
   });
 
   it("reports stale for a pending row, leaving it pending", async () => {

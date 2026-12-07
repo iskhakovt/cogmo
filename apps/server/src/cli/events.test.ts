@@ -97,7 +97,7 @@ describe("eventsCli", () => {
       expect(err).toEqual([]);
     });
 
-    it("prints the pending summary and one line per refused row, never the event's data (exit 0)", async () => {
+    it("prints the pending summary and one line per refused row (exit 0)", async () => {
       const { io, out, err } = captureIo();
       const d = deps();
       d.owedEventStore.inspect.mockResolvedValue({
@@ -124,6 +124,25 @@ describe("eventsCli", () => {
         "019d0000-0000-7000-8000-0000000000bb\tbad-1\t-\tunparseable\texpected an object; got an array\t3d",
       ]);
       expect(err).toEqual([]);
+    });
+
+    it("replaces control characters in the name and issues with a space", async () => {
+      const { io, out } = captureIo();
+      const d = deps();
+      d.owedEventStore.inspect.mockResolvedValue({
+        pending: { count: 0, oldestAt: null },
+        refused: [
+          refusedRow({
+            name: "inbound/arrived\t\u001b[31mred",
+            issues: "bad\u001b]0;title\u0007 value\u009b2J\u0000end",
+          }),
+        ],
+      });
+
+      expect(await run(["owed", "list"], d, io)).toBe(0);
+      expect(out[3]).toBe(
+        `019d0000-0000-7000-8000-0000000000aa\t${EVENT_ID}\tinbound/arrived [31mred\tinvalid_event\tbad ]0;title value 2J end\t1m`,
+      );
     });
 
     it.each([
@@ -160,9 +179,9 @@ describe("eventsCli", () => {
   describe.each([
     [
       "retry",
-      /^Returned owed event .+ to pending\. A running `cogmo serve` publishes it within 30 s/,
+      /^Returned owed event .+ to pending\. A running `cogmo serve` publishes it on a later relay pass \(the relay runs every 30 s\), or refuses it again if its build still refuses it\.$/,
     ],
-    ["discard", /^Discarded owed event .+\. It will not be published\.$/],
+    ["discard", /^Deleted the refused row of owed event .+, unpublished\.$/],
   ] as const)("%s", (verb, done) => {
     it("transitions the refused row by its event id (exit 0)", async () => {
       const { io, out, err } = captureIo();

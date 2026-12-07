@@ -40,13 +40,13 @@ export function eventsCli(io: CliIo, loadDeps: LoadDeps<EventsCliDeps>) {
           retry: command({
             name: "retry",
             description:
-              "Return a refused event to pending, after deploying a fix; a running `cogmo serve` publishes it.",
+              "Return a refused event to pending, after deploying a fix; a running `cogmo serve` publishes it on a later relay pass.",
             args: { eventId },
             handler: async (args) => retry(args, await loadDeps(), io),
           }),
           discard: command({
             name: "discard",
-            description: "Delete a refused event. It is never published.",
+            description: "Delete a refused event's row, unpublished.",
             args: { eventId },
             handler: async (args) => discard(args, await loadDeps(), io),
           }),
@@ -79,11 +79,16 @@ function refusedLine(row: RefusedRow, now: Date): string {
   return [
     row.id,
     row.eventId,
-    row.name ?? "-",
+    row.name === null ? "-" : printable(row.name),
     row.reason,
-    row.issues.replace(/\s+/g, " "),
+    printable(row.issues),
     formatAge(now, row.createdAt),
   ].join("\t");
+}
+
+/** One terminal-safe field: control characters (C0, DEL, C1) become spaces, and whitespace runs collapse. */
+function printable(value: string): string {
+  return value.replace(/\p{Cc}/gu, " ").replace(/\s+/g, " ");
 }
 
 /** Whole seconds, minutes, hours or days since `since`, rounded down. */
@@ -99,7 +104,7 @@ async function retry(args: { eventId: string }, deps: EventsCliDeps, io: CliIo):
   const outcome = await deps.runInTx((tx) => deps.owedEventStore.retry(tx, args.eventId));
   return report(outcome, args.eventId, io, () =>
     io.out(
-      `Returned owed event ${args.eventId} to pending. A running \`cogmo serve\` publishes it within ${OWED_RELAY_BOUNDS.periodMs / 1_000} s, or refuses it again if its build still does.`,
+      `Returned owed event ${args.eventId} to pending. A running \`cogmo serve\` publishes it on a later relay pass (the relay runs every ${OWED_RELAY_BOUNDS.periodMs / 1_000} s), or refuses it again if its build still refuses it.`,
     ),
   );
 }
@@ -107,7 +112,7 @@ async function retry(args: { eventId: string }, deps: EventsCliDeps, io: CliIo):
 async function discard(args: { eventId: string }, deps: EventsCliDeps, io: CliIo): Promise<number> {
   const outcome = await deps.runInTx((tx) => deps.owedEventStore.discard(tx, args.eventId));
   return report(outcome, args.eventId, io, () =>
-    io.out(`Discarded owed event ${args.eventId}. It will not be published.`),
+    io.out(`Deleted the refused row of owed event ${args.eventId}, unpublished.`),
   );
 }
 
