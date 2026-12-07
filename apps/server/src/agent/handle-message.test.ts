@@ -16,7 +16,7 @@ import type { McpRegistry } from "../mcp/registry.js";
 import { memoryRecallFailures, promptPrefixViolations, replyAnnounceFailures } from "../metrics.js";
 import type { SkillRunner } from "../skills/runner.js";
 import type { Dispatcher } from "../temporal/flow/dispatcher.js";
-import { createDualPublisher, isPublishRefused } from "../temporal/publisher.js";
+import { createDualPublisher } from "../temporal/publisher.js";
 import { assertInstanceOf, expectDefined } from "../test/assertions.js";
 import {
   directStep,
@@ -1561,7 +1561,8 @@ describe("createHandleMessage", () => {
       return outcome;
     }
 
-    it("fails the turn when the publisher refuses the event on its contract", async () => {
+    it("completes the turn, counted as refused, when the publisher refuses the event", async () => {
+      const announceFailures = vi.spyOn(replyAnnounceFailures, "add");
       const dispatcher = mock<Dispatcher>();
       dispatcher.concerns.mockReturnValue(true);
       dispatcher.check.mockResolvedValue(
@@ -1572,8 +1573,13 @@ describe("createHandleMessage", () => {
 
       const outcome = await settle(deps, mockStep());
 
-      expect(outcome.ok).toBe(false);
-      expect(isPublishRefused(outcome.ok ? undefined : outcome.error)).toBe(true);
+      const counted = [...announceFailures.mock.calls];
+      announceFailures.mockRestore();
+      expect(outcome).toEqual({
+        ok: true,
+        value: { status: "processed", conversationId: "conv-1" },
+      });
+      expect(counted).toEqual([[1, { reason: "refused" }]]);
       expect(dispatcher.check).toHaveBeenCalledTimes(1);
       expect(inngestLeg.send).not.toHaveBeenCalled();
     });
@@ -1606,9 +1612,9 @@ describe("createHandleMessage", () => {
         value: { status: "processed", conversationId: "conv-1" },
       });
       expect(publisher.send).toHaveBeenCalledTimes(4);
-      const counted = announceFailures.mock.calls.length;
+      const counted = [...announceFailures.mock.calls];
       announceFailures.mockRestore();
-      expect(counted).toBe(1);
+      expect(counted).toEqual([[1, { reason: "unreachable" }]]);
       expect(step.sendEvent).toHaveBeenCalledWith(
         "flush",
         expect.objectContaining({ name: "inbound/ready" }),

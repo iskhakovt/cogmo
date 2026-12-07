@@ -25,10 +25,10 @@ const ANNOUNCE_RETRY = {
  * `response-ready-<messageId>`: Inngest's copy first, then the dispatcher's.
  * The id makes a resend land once on both engines. A transport failure is
  * retried within `ANNOUNCE_RETRY`; once that is spent the announcement is
- * unconfirmed, logged and counted: at worst this reply arms no idle timer, and
- * the next reply arms a new one. A contract refusal is a bug and throws,
- * failing the turn after its reply was delivered: the user is told of an error
- * and the conversation cools down (`report-turn-failure`).
+ * unconfirmed, logged and counted as `unreachable`: at worst this reply arms no
+ * idle timer, and the next reply arms a new one. A contract refusal is a bug in
+ * the emitter that no retry clears: it is logged and counted as `refused`, for
+ * the operator. The reply is delivered either way, so the turn completes.
  *
  * Runs inside the `send-response` step.
  */
@@ -52,12 +52,19 @@ export async function announceReply(
     );
     return { kind: "announced" };
   } catch (err) {
-    if (isPublishRefused(err)) throw err;
-    turnLogger.error(
-      { err, conversationId, messageId },
-      "response/ready unconfirmed; this reply may arm no idle timer",
-    );
-    replyAnnounceFailures.add(1);
+    if (isPublishRefused(err)) {
+      turnLogger.error(
+        { err, conversationId, messageId },
+        "response/ready refused by the publisher; this reply arms no idle timer",
+      );
+      replyAnnounceFailures.add(1, { reason: "refused" });
+    } else {
+      turnLogger.error(
+        { err, conversationId, messageId },
+        "response/ready unconfirmed; this reply may arm no idle timer",
+      );
+      replyAnnounceFailures.add(1, { reason: "unreachable" });
+    }
     return { kind: "unannounced" };
   }
 }
