@@ -33,10 +33,14 @@ describe("owedEventsCheck", () => {
 
   afterEach(async () => {
     for (const check of checks.splice(0)) check.stop();
+    clock.now = NOW;
     vi.useRealTimers();
     vi.restoreAllMocks();
     await meterProvider.shutdown();
   });
+
+  /** The wall clock the checks read; a test moves it. */
+  const clock = { now: NOW };
 
   function start(backlog: () => Promise<{ oldestPendingAt: Date | null; refused: number }>) {
     const read = vi.fn(backlog);
@@ -44,7 +48,7 @@ describe("owedEventsCheck", () => {
       runInTx: fakeRunInTx,
       store: { backlog: read },
       meter: meterProvider.getMeter("test"),
-      wall: () => NOW,
+      wall: () => clock.now,
       bounds: BOUNDS,
     });
     checks.push(check);
@@ -160,16 +164,47 @@ describe("owedEventsCheck", () => {
     expect(check.evaluate(0)).toEqual({ status: "pass", observedValue: 0 });
   });
 
-  it("gives up on a read past its deadline and starts another", async () => {
+  it("starts no read while one past its deadline is still running, and keeps its late result", async () => {
     vi.useFakeTimers();
     vi.spyOn(logger, "warn").mockImplementation(() => {});
-    const { check, read } = start(() => new Promise(() => {}));
+    const hung = Promise.withResolvers<{ oldestPendingAt: Date | null; refused: number }>();
+    const { check, read } = start(() => hung.promise);
 
     check.evaluate(0);
-    await vi.advanceTimersByTimeAsync(BOUNDS.readDeadlineMs);
+    await vi.advanceTimersByTimeAsync(BOUNDS.readDeadlineMs * 3);
     check.evaluate(0);
+    expect(read).toHaveBeenCalledTimes(1);
 
+    hung.resolve({ oldestPendingAt: null, refused: 3 });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(check.evaluate(0)).toMatchObject({ status: "warn", reason: "failed" });
     expect(read).toHaveBeenCalledTimes(2);
+  });
+
+  it("warns stale when no read has succeeded for longer than the threshold, whatever the last snapshot said", async () => {
+    vi.spyOn(logger, "warn").mockImplementation(() => {});
+    const reads = [async () => ({ oldestPendingAt: null, refused: 0 })];
+    const { check } = start(() => {
+      const next = reads.shift();
+      return next === undefined ? Promise.reject(new Error("database down")) : next();
+    });
+    check.evaluate(0);
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(check.evaluate(0)).toEqual({ status: "pass", observedValue: 0 });
+    await new Promise((resolve) => setImmediate(resolve));
+
+    clock.now = new Date(NOW.getTime() + BOUNDS.staleAfterMs);
+    expect(check.evaluate(0)).toEqual({ status: "pass", observedValue: 0 });
+    await new Promise((resolve) => setImmediate(resolve));
+    clock.now = new Date(NOW.getTime() + BOUNDS.staleAfterMs + 1_000);
+
+    expect(check.evaluate(0)).toEqual({
+      status: "warn",
+      reason: "stale",
+      output: "stale: owed events could not be read for too long",
+      observedValue: 301,
+      detail: null,
+    });
   });
 
   it("observes the oldest row's age on the gauge, 0 when none, nothing before a read", async () => {

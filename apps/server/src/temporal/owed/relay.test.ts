@@ -49,7 +49,7 @@ function fakeStore(inboundIds: ReadonlyArray<string | null>) {
         });
         return {
           kind: "parsed",
-          row: { id: row.id, eventId: row.eventId, event: { name, data }, createdAt: new Date() },
+          row: { id: row.id, eventId: row.eventId, event: { name, data } },
         };
       }),
   );
@@ -149,9 +149,10 @@ describe("a pass", () => {
 
     expect(settle).not.toHaveBeenCalled();
     expect(pending()).toHaveLength(4);
-    // The start's pass and the woken one: each the batch, then three single publishes.
+    // The start's pass: the batch, then three single publishes. The woken one
+    // starts after in-3: in-4, then from the oldest up to where it started.
     const sizes = send.mock.calls.map(([events]) => batchOf(events).length);
-    expect(sizes).toEqual([4, 1, 1, 1, 4, 1, 1, 1]);
+    expect(sizes).toEqual([4, 1, 1, 1, 1, 1, 3, 1, 1]);
   });
 
   it("refuses a row the publisher refuses and publishes the rest one by one", async () => {
@@ -238,6 +239,20 @@ describe("a pass", () => {
     expect(pending()).toEqual(["inbound-arrived-in-3"]);
   });
 
+  it("checks its deadline before each single publish of a failed batch", async () => {
+    vi.useFakeTimers();
+    const { store, pending } = fakeStore(["in-1", "in-2", "in-3"]);
+    const { publisher } = fakePublisher(async (ids) => {
+      if (ids.length > 1) throw new Error("batch refused by a flaky engine");
+      vi.setSystemTime(Date.now() + 600);
+    });
+
+    start(store, publisher, { bounds: { passMs: 1_000 } });
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(pending()).toEqual(["inbound-arrived-in-3"]);
+  });
+
   it("leaves a row whose publish passes its deadline pending", async () => {
     vi.useFakeTimers();
     const { store, settle, pending } = fakeStore(["in-1"]);
@@ -272,6 +287,23 @@ describe("a pass", () => {
 });
 
 describe("the loop", () => {
+  it("continues the next pass after the rows a pass ended on, so failing rows block none behind them", async () => {
+    const { store, pending } = fakeStore(["poison-1", "poison-2", "poison-3", "good"]);
+    const { publisher } = fakePublisher(async (ids) => {
+      if (ids.some((id) => id.includes("poison"))) throw new Error("timeout");
+    });
+    const loop = start(store, publisher, {});
+
+    // The start's pass, then one more.
+    await loop.wake();
+
+    expect(pending()).toEqual([
+      "inbound-arrived-poison-1",
+      "inbound-arrived-poison-2",
+      "inbound-arrived-poison-3",
+    ]);
+  });
+
   it("queues one pass for every wake during a pass", async () => {
     const { store, listDue } = fakeStore([]);
     const gate = Promise.withResolvers<void>();

@@ -1,7 +1,7 @@
 /**
  * The owed-event relay on the real driver and the dev server: an event owed
  * while the publisher fails reaches its Temporal consumer once after it
- * recovers, with a second loop racing the first; the keyed insert and a
+ * recovers, with a second loop woken alongside; the keyed insert and a
  * concurrent settle's `40001` on postgres-js.
  */
 
@@ -72,7 +72,7 @@ async function pendingIds(): Promise<string[]> {
 }
 
 describe("the relay", () => {
-  it("publishes an event owed while the publisher failed once it recovers, to one consumer run, with two loops racing", async () => {
+  it("publishes an event owed while the publisher failed once it recovers, to one consumer run, with two loops waking together", async () => {
     const inngest = { down: true, sent: [] as DefinedEvent[] };
     const publisher = createDualPublisher({
       inngest: {
@@ -132,7 +132,7 @@ describe("DrizzleOwedEventStore on postgres-js", () => {
     ).rejects.toThrow(/another payload/);
   });
 
-  it("fails the loser of two concurrent settles with 40001, which the transactor retries onto zero rows", async () => {
+  it("fails the second of two concurrent settles with 40001, and a later settle deletes nothing", async () => {
     const outcome = expectDefined(
       (await tx((trx) => store.record(trx, [resolved(randomUUID())])))[0],
       "outcome",

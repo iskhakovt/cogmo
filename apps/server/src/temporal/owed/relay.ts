@@ -4,6 +4,11 @@
  * deleting each row the publisher accepts. A pass runs at start, after each
  * `wake()` and every period; one pass is in flight at a time, and a wake
  * during a pass queues one more. A pass never throws.
+ *
+ * A cursor kept in memory across passes makes the scan a cycle: a pass
+ * starts after the last row the previous one visited, wraps to the oldest
+ * row at the end, and stops where it started. A row that keeps failing is
+ * retried once a cycle and blocks none behind it.
  */
 
 import { match } from "ts-pattern";
@@ -15,6 +20,21 @@ import { finishesWithin } from "../../util/finishes-within.js";
 import type { Dispatcher } from "../flow/dispatcher.js";
 import { isPublishRefused } from "../publisher.js";
 import type { DueRow, OwedEventStore, OwedRow, Refusal } from "../store/index.js";
+
+/** A pass's position: where it reads next, whether it has wrapped, and its failure streak. */
+interface Scan {
+  afterId: string | null;
+  wrapped: boolean;
+  failedInARow: number;
+  endsAt: number;
+}
+
+function dueId(due: DueRow): string {
+  return match(due)
+    .with({ kind: "parsed" }, ({ row }) => row.id)
+    .with({ kind: "unparseable" }, ({ id }) => id)
+    .exhaustive();
+}
 
 export interface OwedEventRelay {
   /** Asks for a pass. Resolves when the next pass ends; never rejects. */
@@ -73,6 +93,8 @@ class OwedEventRelayLoop implements OwedEventRelay {
   #stopped = false;
   #current: Promise<void> | null = null;
   #queued: Promise<void> | null = null;
+  /** The last row a pass visited; the next pass starts after it. */
+  #cursor: string | null = null;
 
   private constructor(deps: OwedEventRelayDeps) {
     this.#deps = deps;
@@ -117,30 +139,36 @@ class OwedEventRelayLoop implements OwedEventRelay {
 
   async #pass(): Promise<void> {
     const { bounds } = this.#deps;
-    const endsAt = Date.now() + bounds.passMs;
-    const state: { afterId: string | null; failedInARow: number } = {
-      afterId: null,
+    const start = this.#cursor;
+    const scan: Scan = {
+      afterId: start,
+      wrapped: start === null,
       failedInARow: 0,
+      endsAt: Date.now() + bounds.passMs,
     };
-    while (!this.#stopped && Date.now() < endsAt) {
-      const rows = await this.#listDue(state.afterId);
-      if (rows === null) return;
+    while (!this.#stopped && Date.now() < scan.endsAt) {
+      const read = await this.#listDue(scan.afterId);
+      if (read === null) return;
+      // Past the wrap, rows after the start were visited at the pass's beginning.
+      const rows =
+        scan.wrapped && start !== null ? read.filter((due) => dueId(due) <= start) : read;
       const last = rows.at(-1);
-      if (last === undefined) return;
-      state.afterId = match(last)
-        .with({ kind: "parsed" }, ({ row }) => row.id)
-        .with({ kind: "unparseable" }, ({ id }) => id)
-        .exhaustive();
-      const ended = await this.#relayBatch(rows, state);
-      if (ended || rows.length < bounds.batchSize) return;
+      if (last !== undefined) {
+        if (await this.#relayBatch(rows, scan)) return;
+        scan.afterId = dueId(last);
+        this.#cursor = scan.afterId;
+      }
+      const reachedEnd = rows.length < read.length || read.length < bounds.batchSize;
+      if (!reachedEnd) continue;
+      this.#cursor = null;
+      if (scan.wrapped) return;
+      scan.wrapped = true;
+      scan.afterId = null;
     }
   }
 
   /** Publish one batch of due rows; `true` when the pass should end. */
-  async #relayBatch(
-    rows: ReadonlyArray<DueRow>,
-    state: { failedInARow: number },
-  ): Promise<boolean> {
+  async #relayBatch(rows: ReadonlyArray<DueRow>, scan: Scan): Promise<boolean> {
     const sendable: OwedRow[] = [];
     for (const due of rows) {
       const accepted = await match(due)
@@ -175,21 +203,22 @@ class OwedEventRelayLoop implements OwedEventRelay {
       .exhaustive();
     if (published) return false;
     for (const row of sendable) {
-      if (this.#stopped) return true;
+      if (this.#stopped || Date.now() >= scan.endsAt) return true;
       const outcome = await this.#publish([toEvent(row)]);
+      this.#cursor = row.id;
       const ended = await match(outcome)
         .with({ kind: "accepted" }, async () => {
-          state.failedInARow = 0;
+          scan.failedInARow = 0;
           await this.#settle([row]);
           return false;
         })
         .with({ kind: "refused" }, async ({ issues }) => {
-          state.failedInARow = 0;
+          scan.failedInARow = 0;
           await this.#refuse(row.id, row.eventId, { reason: "invalid_event", issues });
           return false;
         })
         .with({ kind: "failed" }, { kind: "timed_out" }, async (failure) => {
-          state.failedInARow += 1;
+          scan.failedInARow += 1;
           logger.warn(
             {
               eventId: row.eventId,
@@ -198,7 +227,7 @@ class OwedEventRelayLoop implements OwedEventRelay {
             },
             "owed events: publish failed; the row stays pending",
           );
-          return state.failedInARow >= this.#deps.bounds.failedPublishesPerPass;
+          return scan.failedInARow >= this.#deps.bounds.failedPublishesPerPass;
         })
         .exhaustive();
       if (ended) return true;

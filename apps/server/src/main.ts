@@ -251,8 +251,13 @@ async function serve(): Promise<number> {
   const { startTemporalWorker } = await import("./boot/temporal.js");
   const { httpEndpoint, listenForSignals, runServe } = await import("./boot/serve.js");
   const { logger } = await import("./logger.js");
-  const { SERVE_SHUTDOWN_BOUNDS, logShutdownOutcomes, serveResources, shutdownServe } =
-    await import("./boot/shutdown.js");
+  const {
+    SERVE_SHUTDOWN_BOUNDS,
+    logShutdownOutcomes,
+    serveResources,
+    shutdownServe,
+    stopOwedRelay,
+  } = await import("./boot/shutdown.js");
 
   const boot = await bootstrap();
   await runServe<typeof boot>(boot, {
@@ -282,6 +287,8 @@ async function serve(): Promise<number> {
       logger.info("cogmo ready — use `pnpm console` to interact");
       return { closed: connection.closed, close: () => connection.close() };
     },
+    stopRelay: async (b) =>
+      logShutdownOutcomes([await stopOwedRelay(b.owedRelay, SERVE_SHUTDOWN_BOUNDS.owedRelayMs)]),
     teardown: async (b, started) =>
       logShutdownOutcomes(await shutdownServe(serveResources(b, started), SERVE_SHUTDOWN_BOUNDS)),
   });

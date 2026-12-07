@@ -3,10 +3,12 @@
  * gauge (design/owed-events.md → Liveness): a relay that stopped shows as its
  * oldest pending row ageing, and a refused row waits for an operator.
  *
- * Each evaluation starts a backlog read unless one is in flight and never
- * awaits it: it ages the last rows read, so a slow or failed read leaves the
- * age growing instead of a stale `pass`. A failed read keeps the cache and
- * logs once per streak.
+ * Each evaluation starts a backlog read unless one is still running, however
+ * long past its deadline, and never awaits it: it ages the last rows read.
+ * A read past its deadline or failed logs once per streak and keeps the last
+ * result; one that completes late is still the newest. Once no read has
+ * succeeded for longer than the stale threshold, the entry warns `stale`
+ * whatever the last result said.
  */
 
 import type { Meter, ObservableCallback, ObservableGauge } from "@opentelemetry/api";
@@ -51,12 +53,27 @@ function oldestAgeSeconds(backlog: Backlog, wall: Date): number {
   return Math.max(0, Math.floor((wall.getTime() - backlog.oldestPendingAt.getTime()) / 1000));
 }
 
-/** The entry's verdict over the last backlog read, or `pass` before the first. */
+/**
+ * The entry's verdict over the last backlog read, `readAt` the wall time it
+ * succeeded (or the check's start before the first): `pass` before the first
+ * read, `stale` once reads have failed past the threshold.
+ */
 function owedEventsReading(
   backlog: Backlog | null,
+  readAt: Date,
   wall: Date,
   staleAfterMs: number,
 ): CheckReading {
+  const unreadMs = wall.getTime() - readAt.getTime();
+  if (unreadMs > staleAfterMs) {
+    return {
+      status: "warn",
+      reason: "stale",
+      output: "stale: owed events could not be read for too long",
+      observedValue: Math.floor(unreadMs / 1000),
+      detail: null,
+    };
+  }
   if (backlog === null) return { status: "pass", observedValue: null };
   const age = oldestAgeSeconds(backlog, wall);
   if (age * 1000 > staleAfterMs) {
@@ -87,12 +104,15 @@ class OwedEventsCheckImpl implements OwedEventsCheck {
   readonly #gauge: ObservableGauge;
   readonly #observe: ObservableCallback;
   #backlog: Backlog | null = null;
+  /** When the last read succeeded; the check's start before the first. */
+  #readAt: Date;
   #reading = false;
   #failing = false;
   #observing = true;
 
   constructor(deps: OwedEventsCheckDeps) {
     this.#deps = deps;
+    this.#readAt = deps.wall();
     this.#gauge = deps.meter.createObservableGauge("cogmo.owed_events.oldest_pending_age", {
       description: "Seconds the oldest pending owed event has waited, 0 when none is pending",
       unit: "s",
@@ -107,7 +127,12 @@ class OwedEventsCheckImpl implements OwedEventsCheck {
 
   evaluate(_now: number): CheckReading {
     this.#refresh();
-    return owedEventsReading(this.#backlog, this.#deps.wall(), this.#deps.bounds.staleAfterMs);
+    return owedEventsReading(
+      this.#backlog,
+      this.#readAt,
+      this.#deps.wall(),
+      this.#deps.bounds.staleAfterMs,
+    );
   }
 
   stop(): void {
@@ -119,21 +144,28 @@ class OwedEventsCheckImpl implements OwedEventsCheck {
   #refresh(): void {
     if (this.#reading) return;
     this.#reading = true;
-    const { runInTx, store, bounds } = this.#deps;
+    const { runInTx, store, bounds, wall } = this.#deps;
     const read = Promise.try(() => runInTx((tx) => store.backlog(tx)));
-    void finishesWithin(
-      read.then((backlog) => {
-        this.#backlog = backlog;
-      }),
-      bounds.readDeadlineMs,
-    )
+    // In flight until it settles, so a hung database holds one read, not one per tick.
+    void read
       .then(
-        (within) => this.#settled(within ? null : new Error("the read passed its deadline")),
+        (backlog) => {
+          this.#backlog = backlog;
+          this.#readAt = wall();
+          this.#settled(null);
+        },
         (err: unknown) => this.#settled(err),
       )
       .finally(() => {
         this.#reading = false;
       });
+    void finishesWithin(read, bounds.readDeadlineMs).then(
+      (within) => {
+        if (!within) this.#settled(new Error("the read passed its deadline"));
+      },
+      // The rejection is the read's own, settled above.
+      () => undefined,
+    );
   }
 
   /** Log the first failure of a streak, and the recovery after one. */

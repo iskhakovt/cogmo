@@ -1,4 +1,4 @@
-import { sql } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import type { Database, Transactor } from "../../db/index.js";
 import { buildBoundaryResolvedEvent, buildInboundArrivedEvent } from "../../inngest/events.js";
@@ -6,6 +6,7 @@ import { assertKind, expectDefined, expectPgError } from "../../test/assertions.
 import { createTestDatabase, truncateAll } from "../../test/pglite.js";
 import type { OwedEvent } from "../owed/events.js";
 import { DrizzleOwedEventStore } from "./index.js";
+import { owedEvents } from "./schema.js";
 
 let db: Database;
 let tx: Transactor;
@@ -214,9 +215,13 @@ describe("backlog", () => {
     expect(await tx((trx) => store.backlog(trx))).toEqual({ oldestPendingAt: null, refused: 0 });
     const outcome = expectDefined((await record([arrival("in-1"), arrival("in-2")]))[0], "outcome");
     assertKind(outcome, "owed");
+    const [first] = await db
+      .select({ createdAt: owedEvents.createdAt })
+      .from(owedEvents)
+      .where(eq(owedEvents.id, outcome.row.id));
 
     expect(await tx((trx) => store.backlog(trx))).toEqual({
-      oldestPendingAt: outcome.row.createdAt,
+      oldestPendingAt: expectDefined(first, "first row").createdAt,
       refused: 0,
     });
   });

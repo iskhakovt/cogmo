@@ -18,7 +18,7 @@ Some of cogmo's work fails by not happening: a Telegram receive loop that has ex
 |-|-|-|
 | Telegram adapter | Yes: polling goes down on a 401 or a setup rejection, a second poller keeps it restarting, grammY retries other `getUpdates` errors forever, and a hung handler stalls it | `telegram:polling`, one entry per channel row |
 | Cron-triggered functions | Yes: #427, two months without a fire | `crons:heartbeat`, one entry per function |
-| Owed-event relay | Yes: a stopped loop or an engine down leaves recorded events unpublished, and a refused event waits for an operator | `events:owed`, one entry ([owed-events.md](owed-events.md#liveness)) |
+| Owed-event relay | Yes: a stopped loop or an engine down leaves recorded events unpublished, and a refused event waits for an operator | `events:owed`, one entry ([owed-events.md](owed-events.md#liveness-confirmed)) |
 | Inngest connect worker | Yes, but a per-minute ticker goes overdue whatever stopped it | none; `connection.state` could name the cause `[research]` |
 | Direct and web adapters | No loop: direct runs on an Inngest function, web writes to the SSE registry in the server that answers `/health` | none |
 | Connector server | No: an inbound gRPC server; a connector that never dials in surfaces as `unavailable` at dispatch | none |

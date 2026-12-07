@@ -107,7 +107,7 @@ export async function shutdownServe(
     closeInstance,
   } = resources;
   const { webDrainMs, temporalGraceMs, inngestDrainMs, owedRelayMs, stepMs } = bounds;
-  const relayOutcome = await bounded("owed-event relay", owedRelayMs, () => owedRelay.stop());
+  const relayOutcome = await stopOwedRelay(owedRelay, owedRelayMs);
   const [webOutcomes, workerOutcomes, inngestOutcomes] = await Promise.all([
     web
       ? bounded("web server", webDrainMs + stepMs, () => web.close(webDrainMs)).then((o) => [o])
@@ -231,6 +231,18 @@ export function logShutdownOutcomes(outcomes: ReadonlyArray<StepOutcome>): void 
         break;
     }
   }
+}
+
+/**
+ * Stop the owed-event relay within `ms`: `serve` does it ahead of the Inngest
+ * drain on a shutdown request, and the teardown again first, where a stopped
+ * relay returns at once.
+ */
+export function stopOwedRelay(
+  relay: ServeResources["owedRelay"],
+  ms: number,
+): Promise<StepOutcome> {
+  return bounded("owed-event relay", ms, () => relay.stop());
 }
 
 async function bounded(step: string, ms: number, run: () => Promise<void>): Promise<StepOutcome> {

@@ -19,7 +19,6 @@ export interface OwedRow {
   id: string;
   eventId: string;
   event: OwedEventBody;
-  createdAt: Date;
 }
 
 export type RecordOutcome =
@@ -93,7 +92,6 @@ export class DrizzleOwedEventStore implements OwedEventStore {
         event: owedEvents.event,
         status: owedEvents.status,
         refusalReason: owedEvents.refusalReason,
-        createdAt: owedEvents.createdAt,
         inserted: sql<boolean>`(xmax = 0)`,
       });
     const byEventId = new Map(rows.map((row) => [row.eventId, row]));
@@ -107,10 +105,7 @@ export class DrizzleOwedEventStore implements OwedEventStore {
       return match(row)
         .with(
           { status: "pending" },
-          ({ id, createdAt }): RecordOutcome => ({
-            kind: "owed",
-            row: { id, eventId, event: body, createdAt },
-          }),
+          ({ id }): RecordOutcome => ({ kind: "owed", row: { id, eventId, event: body } }),
         )
         .with({ status: "refused" }, ({ refusalReason }): RecordOutcome => {
           // chk_owed_events_refusal sets the reason on every refused row.
@@ -130,7 +125,6 @@ export class DrizzleOwedEventStore implements OwedEventStore {
         id: owedEvents.id,
         eventId: owedEvents.eventId,
         event: owedEvents.event,
-        createdAt: owedEvents.createdAt,
       })
       .from(owedEvents)
       .where(
@@ -141,10 +135,10 @@ export class DrizzleOwedEventStore implements OwedEventStore {
       )
       .orderBy(asc(owedEvents.id))
       .limit(args.limit);
-    return rows.map(({ id, eventId, event, createdAt }): DueRow => {
+    return rows.map(({ id, eventId, event }): DueRow => {
       const parsed = OwedEventSchema.safeParse(event);
       return parsed.success
-        ? { kind: "parsed", row: { id, eventId, event: parsed.data, createdAt } }
+        ? { kind: "parsed", row: { id, eventId, event: parsed.data } }
         : { kind: "unparseable", id, eventId, issues: issuesOf(parsed.error) };
     });
   }

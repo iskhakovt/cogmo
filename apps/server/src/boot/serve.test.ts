@@ -56,6 +56,7 @@ function stages(overrides: Partial<ServeStages<typeof BOOT>>) {
     startWebUi: vi.fn(async () => web),
     startConnectors: vi.fn(async () => connectors),
     startInngest: vi.fn(async () => endpoint().inngest),
+    stopRelay: vi.fn(async () => {}),
     teardown: vi.fn(async (_boot, started: Started) => {
       tornDown.push({ ...started });
     }),
@@ -223,6 +224,36 @@ describe("runServe", () => {
     expect(tornDown).toEqual([
       { worker: running, web: expect.anything(), connectors: expect.anything(), inngest },
     ]);
+  });
+
+  it("at a shutdown request, stops the owed-event relay before draining Inngest", async () => {
+    const { running } = worker();
+    const order: string[] = [];
+    const inngest: InngestEndpoint = {
+      closed: new Promise(() => {}),
+      close: vi.fn(async () => {
+        order.push("drain");
+      }),
+    };
+    const { requests, request } = shutdownRequests();
+    const { all } = stages({
+      listenForShutdown: vi.fn(() => requests),
+      startWorker: vi.fn(async () => running),
+      startInngest: vi.fn(async () => inngest),
+      stopRelay: vi.fn(async () => {
+        order.push("relay");
+      }),
+      teardown: vi.fn(async () => {
+        order.push("teardown");
+      }),
+    });
+
+    const served = runServe(BOOT, all);
+    await vi.waitFor(() => expect(all.startInngest).toHaveBeenCalled());
+    request();
+    await served;
+
+    expect(order).toEqual(["relay", "drain", "teardown"]);
   });
 
   it("stops waiting for Inngest's drain when the worker fails during it, and tears down", async () => {
