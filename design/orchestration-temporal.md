@@ -266,7 +266,7 @@ A workflow emits through the `emit` activity, since a workflow can't start arbit
 | Crash point | State left | Why it is safe, or the residual |
 |-|-|-|
 | Inside `emit`, part of the fan-out done | Some functions started | The activity retries the whole fan-out; each operation lands on the same ids. |
-| An edge dies between its commit and the emit, or mid-fan-out | The row committed, the event partly or not delivered | Residual, as today: the inbound edge sends outside any step (`transport/namespaces/sessions.ts:187`). The next arrival's turn batches the stranded inbound. [Open questions](#open-questions-and-residuals) names the fix. |
+| An edge dies between its commit and the emit, or mid-fan-out | The row committed, the event partly or not delivered | Residual, as today: the inbound edge sends outside any step (`transport/namespaces/sessions.ts:187`). The next arrival's turn batches the stranded inbound. [owed-events.md](owed-events.md) closes it. |
 | `emit` fails on a contract error | Nothing delivered | The workflow fails, and its lane reports it; an unlaned one, a waiter, is not reported, so a gate whose timeout resolution fails this way stays `waiting_gate` until a tap. The turn's `response/ready` goes through `announceReply`, which a refusal doesn't fail ([The DB is the turn's state](#the-db-is-the-turns-state)). |
 | A retried or delayed trigger lands after the cancel meant for its run, or a mis-ordered cancel is dropped | A stale run or window fires | The fire-time check suppresses it. |
 | A mis-ordered cancel discards a valid idle window | No window | Residual: one `conversation/idle` is missed until the next reply. |
@@ -736,7 +736,7 @@ Image: the worker's native bridge and SDK grow cogmo's image from 991 to 1,074 M
 
 ## Open questions and residuals
 
-- **Durable edge emits.** A transactional outbox, the event written in the row's transaction and relayed to the dispatcher, closes the commit-then-emit window. The lighter alternative, the edge starting one `emit:<eventId>` workflow, shortens the window and costs a cross-workflow hop on the inbound path.
+- **Durable edge emits.** [owed-events.md](owed-events.md) `[proposed]`: the edge records the event in its row's transaction, and a relay publishes it. Its decision rule says when an emit uses that, the `emit` activity, a reconcile from Postgres, or catch-and-log.
 - **Pausing the provider.** `auth` and `billing` are account-wide, so pausing the provider across conversations fits them better than pausing each turn that meets them.
 - **Tracing.** Whether `@temporalio/interceptors-opentelemetry-v2` gives one trace per turn across activities.
 - **A second worker.** Stream handles and the coding worktrees pin activities to one process. More than one worker needs a task queue per process.
