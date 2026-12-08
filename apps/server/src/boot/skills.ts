@@ -24,6 +24,7 @@ import {
   readStartTime,
   reapOrphanedChildGroups,
 } from "../skills/worker-wasm/process-groups.js";
+import type { OwedEventRelay } from "../temporal/owed/relay.js";
 import { describeError } from "../util/describe-error.js";
 import type {
   BootstrapOptions,
@@ -124,15 +125,18 @@ export function createSkillFunctions(
   core: CoreDeps,
   sandbox: SandboxDeps,
   skillRunner: SkillRunnerImpl,
+  owedRelay: Pick<OwedEventRelay, "wake">,
 ) {
   // Skill cron ticker — parallel 1-min cron that locks due rows from
-  // `skills` (where `schedule IS NOT NULL`) and fans out
-  // `skills/cron.fire`. Separate from `scheduled-task-ticker` because
+  // `skills` (where `schedule IS NOT NULL`) and owes their
+  // `skills/cron.fire` events. Separate from `scheduled-task-ticker` because
   // skills are host-scoped and dispatch via `runner.invoke` rather than
   // the inbound pipeline. See `src/skills/cron-ticker.ts`.
   const skillCronTicker = createSkillCronTickerActivities({
     runInTx: core.runInTx,
     store: core.skillStore,
+    owedEvents: core.owedEventStore,
+    relay: owedRelay,
     userTimezone: env.USER_TIMEZONE,
   });
 

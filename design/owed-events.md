@@ -27,7 +27,7 @@ Post-commit emits, classified by the rule. "Plan slice" is [orchestration-tempor
 | `coding/task/plan-approved` (the Approve tap) | `transport/namespaces/coding.ts:64`, after `approvePlanIfPending` commits | Lost until the user taps again (`planGateEmission`, `agent/coding/plan-gate.ts:29`) | Owed |
 | `coding/task/start` | `agent/coding/start-coding-task.ts:43`, after `admitCodingTask` commits in the `delegate_coding` tool, and again for a recovered `queued` task (`agent/coding/service.ts:126`) | A failed send fails the row `start_emit_failed` and tells the model, ambiguously | Owed |
 | `pipeline/stage.due` | `agent/pipeline/start-run.ts:134`, after `insertOrRecoverRun` commits in the `start_pipeline` tool | A failed send leaves the run `running` with no stage | Owed |
-| `agent/scheduled-task.fire`, `skills/cron.fire` | The tickers' workflows on plan slice 2 (`agent/scheduling/ticker.workflow.ts`, `skills/cron-ticker.workflow.ts`), after the advance commits | An advance that commits and loses its result loses its fires | Owed, recorded with the advance |
+| `agent/scheduled-task.fire`, `skills/cron.fire` | The tickers' advance activities (`agent/scheduling/ticker.ts`, `skills/cron-ticker.ts`), with the advance | Recorded in the advance's transaction (slice 3); a retry after the commit finds nothing due | Owed, recorded with the advance |
 | `conversation/boundary/pending` | `boundary.start` (`transport/namespaces/boundary.ts`), after the hold row commits | `start` logs a failed send and returns the committed hold (slice 1), so Telegram keeps the hold instead of its fallback (`transport/adapters/telegram/inbound-dispatch.ts`) opening a fresh conversation beside it | Reconcile: the janitor resolves the hold past expiry and grace |
 | `coding/task/plan-approved` (in run) | `agent/coding/plan-gate-stage.ts:148` | A step after the stamp's step | `emit`, plan slice 5 |
 | `coding/task/cli-done`, `verify-complete`, `pushed`, `pr-opened` | `agent/coding/execute-outcomes.ts:262`, `verify-orchestrator.ts:446`, `verify-publish.ts:230`, `:305` | Steps after the transition's step | `emit`, plan slice 5 |
@@ -52,8 +52,8 @@ A relayed event can arrive twice, late, or after a newer one. Ids absorb only pa
 | `coding/task/start` | The plan orchestrator | Conditional claim `queued → planning` (`agent/coding/task-lifecycle.ts:29`). |
 | `coding/task/plan-approved` | The execute orchestrator | Conditional claim `awaiting_approval → executing` (`:30`). Gap: `claimTask` also adopts a row at the target claimed by the same run id; plan slice 5 must keep a redelivery past retention, whose run id derives from the same event id, from reading as a resume. |
 | `pipeline/stage.due` | The stage runner | Skips unless the run is `running` at that stage and iteration (`agent/pipeline/stage-runner.ts:167`). The check precedes the agentic stage and nothing claims the stage, so two deliveries running at once both pass it; only the conversation lane, which holds a whole run (plan slice 6), serializes them, and the second then finds the cursor moved. |
-| `agent/scheduled-task.fire` | The fire handler | `dispatchScheduledFire` returns the inbound already stored under `<taskId>:<scheduledFor>` (`agent/scheduling/dispatch-fire.ts:54`); its re-announced arrival meets the turn's guard. |
-| `skills/cron.fire` | The skill cron fire | `skill_runs.idempotency_key` `skill-cron:<skillId>:<scheduledFor>` (`skills/cron-fire-handler.ts:119`). |
+| `agent/scheduled-task.fire` | The fire handler | `dispatchScheduledFire` returns the inbound already stored under `<taskId>:<scheduledFor>` (`agent/scheduling/dispatch-fire.ts:54`); its re-announced arrival meets the turn's guard. A fire first delivered after a newer one of its task runs late, as a missed fire does. |
+| `skills/cron.fire` | The skill cron fire | `skill_runs.idempotency_key` `skill-cron:<skillId>:<scheduledFor>` (`skills/cron-fire-handler.ts:119`). A fire first delivered after a newer one of its skill runs late, on the skill as deployed then. |
 
 An event joins `OWED_EVENT_TYPES` only with a row here.
 
@@ -214,6 +214,7 @@ A `refused` outcome means an earlier record under the same id was refused and is
 | Re-record of an id already relayed | A new `pending` row | Republished; the guards decide. |
 | Record of an id that is `refused` | `refused`, unchanged | The owing transaction commits; the caller sees `refused`; the warning stands. |
 | Record under an existing id with a different payload | Rolled back | Invariant violation, thrown: a builder minted one id for two events. |
+| A skill redeployed onto a slot whose fire is still pending, after the clock stepped back past it | The tick's advance rolled back, every due skill with it | The same throw: the fire's payload carries the deployed `gitSha`, so the slot's id meets a different payload. Each tick fails until the pending row publishes. Residual: it needs a backwards clock step and a deploy inside one publisher outage. |
 | Two transactions record one id | One row | The loser's conflict arm raises `40001`, and its retry compares against the winner's row. |
 | A deploy with rows pending | `pending` | The new build relays them. Schemas change additively, and an event type stays in `OWED_EVENT_TYPES` while a row can hold it ([Versioning](orchestration-temporal.md#versioning)). |
 | A rollback to a build without the table | `pending`, unread | Residual: the events arrive late after the roll-forward; the guards decide what they still mean. |
