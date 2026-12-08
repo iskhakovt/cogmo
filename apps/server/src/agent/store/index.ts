@@ -6,6 +6,7 @@
 import { type CompartmentStore, DrizzleCompartmentStore } from "./compartments.js";
 import { type ConversationStore, DrizzleConversationStore } from "./conversations.js";
 import { type CoreMemoryStore, DrizzleCoreMemoryStore } from "./core-memory.js";
+import { type CutoverStore, DrizzleCutoverStore } from "./cutovers.js";
 import { DrizzleEvolutionEventStore, type EvolutionEventStore } from "./evolution-events.js";
 import { DrizzleImageProviderStore, type ImageProviderStore } from "./image-providers.js";
 import { DrizzleLlmProviderStore, type LlmProviderStore } from "./llm-providers.js";
@@ -23,6 +24,7 @@ import { DrizzleVoiceConfigStore, type VoiceConfigStore } from "./voice-config.j
 export * from "./compartments.js";
 export * from "./conversations.js";
 export * from "./core-memory.js";
+export * from "./cutovers.js";
 export * from "./evolution-events.js";
 export * from "./image-providers.js";
 export * from "./llm-providers.js";
@@ -54,7 +56,8 @@ export interface AgentStore
     ImageProviderStore,
     SubAgentStore,
     VoiceConfigStore,
-    TurnObservationStore {}
+    TurnObservationStore,
+    CutoverStore {}
 
 /** `AgentStore` over the per-aggregate Drizzle stores, each method delegating to its own. */
 export class DrizzleAgentStore implements AgentStore {
@@ -74,6 +77,7 @@ export class DrizzleAgentStore implements AgentStore {
   readonly #subAgents = new DrizzleSubAgentStore();
   readonly #voiceConfig = new DrizzleVoiceConfigStore();
   readonly #turnObservations = new DrizzleTurnObservationStore();
+  readonly #cutovers = new DrizzleCutoverStore();
 
   readonly createUser = this.#users.createUser.bind(this.#users);
   readonly getFirstUser = this.#users.getFirstUser.bind(this.#users);
@@ -150,6 +154,9 @@ export class DrizzleAgentStore implements AgentStore {
   readonly isCursorAnswered = this.#transcript.isCursorAnswered.bind(this.#transcript);
   readonly isCursorRebatched = this.#transcript.isCursorRebatched.bind(this.#transcript);
   readonly getLastAssistantMessage = this.#transcript.getLastAssistantMessage.bind(
+    this.#transcript,
+  );
+  readonly listConversationsAnsweredSince = this.#transcript.listConversationsAnsweredSince.bind(
     this.#transcript,
   );
   readonly listMessages = this.#transcript.listMessages.bind(this.#transcript);
@@ -324,6 +331,10 @@ export class DrizzleAgentStore implements AgentStore {
   readonly listSubAgents = this.#subAgents.listSubAgents.bind(this.#subAgents);
   readonly createSubAgent = this.#subAgents.createSubAgent.bind(this.#subAgents);
   readonly deleteSubAgent = this.#subAgents.deleteSubAgent.bind(this.#subAgents);
+
+  readonly insertOrReadCutover = this.#cutovers.insertOrReadCutover.bind(this.#cutovers);
+  readonly completeCutover = this.#cutovers.completeCutover.bind(this.#cutovers);
+  readonly findCutoverStop = this.#cutovers.findCutoverStop.bind(this.#cutovers);
 
   readonly getVoiceConfig = this.#voiceConfig.getVoiceConfig.bind(this.#voiceConfig);
   readonly upsertVoiceConfig = this.#voiceConfig.upsertVoiceConfig.bind(this.#voiceConfig);

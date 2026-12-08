@@ -97,6 +97,7 @@ export function mockAgentStore(overrides?: Partial<AgentStore>): AgentStore {
       .mockResolvedValue({ id: "msg-1", createdAt: MOCK_MESSAGE_CREATED_AT }),
     insertMessages: vi.fn().mockResolvedValue({ id: "msg-1" }),
     getLastAssistantMessage: vi.fn().mockResolvedValue(null),
+    listConversationsAnsweredSince: vi.fn().mockResolvedValue([]),
     findLastAssistantMessageByInbound: vi.fn().mockResolvedValue(undefined),
     isCursorAnswered: vi.fn().mockResolvedValue(false),
     isCursorRebatched: vi.fn().mockResolvedValue(false),
@@ -294,6 +295,13 @@ export function mockAgentStore(overrides?: Partial<AgentStore>): AgentStore {
     releaseHeldTurns: vi.fn().mockResolvedValue(0),
     listHeldExtractedTurns: vi.fn().mockResolvedValue([]),
     releaseHeldExtractedTurns: vi.fn().mockResolvedValue(0),
+    insertOrReadCutover: vi.fn().mockResolvedValue({
+      id: "cutover-1",
+      status: "done",
+      createdAt: new Date("2026-04-16T12:00:00Z"),
+    }),
+    completeCutover: vi.fn().mockResolvedValue({ kind: "transitioned" }),
+    findCutoverStop: vi.fn().mockResolvedValue(null),
     // --- Admin (Chunk 3) ---
     listProfiles: vi.fn().mockResolvedValue([]),
     getProfileOwner: vi.fn().mockResolvedValue(null),
