@@ -189,7 +189,7 @@ inngest.createFunction({
   await delivery.deliverBatch(result.text);
 
   // ──── DURABLE: notify ────
-  await step.sendEvent("send-response", responseReady.create({
+  await fromStepTools(step, publisher).sendEvent("send-response", responseReady.create({
     conversationId, messageId: assistantMsg.id,
   }));
 });

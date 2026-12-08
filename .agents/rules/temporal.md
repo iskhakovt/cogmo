@@ -165,8 +165,11 @@ slice that moves it.
 - **A function lives on one engine.** The PR that adds its Temporal version
   deletes its Inngest version, and functions sharing a concurrency key move
   together: the engines' limits don't see each other.
+- **An Inngest function emits through `Durable.sendEvent`**, a step whose body
+  sends through the publisher, so a Temporal consumer sees every emit. A bare
+  `step.sendEvent` reaches Inngest only.
 - **The slice that moves an event's first Temporal consumer gives every
-  emitter of that event an id**, and adds the boot re-arm of what it moves.
-- **The same slice moves every `Durable.sendEvent` of that event to the
-  publisher, inside a step.** `Durable.sendEvent` reaches Inngest only, so a
-  Temporal consumer never sees what it sends.
+  emitter of that event an id**, and every other event in a batch it travels
+  in (the debounce router's `debounce/idle` with `debounce/maxwait`), and adds
+  the boot re-arm of what it moves. The publisher refuses a batch with a
+  missing id inside the emit step, a non-retriable failure of the function.

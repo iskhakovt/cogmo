@@ -78,8 +78,9 @@ interface HandleMessageCtx {
 
 // Shape Inngest passes to `onFailure`: `data` wraps the original event
 // alongside `run_id`. `step` here is a partial — onFailure only calls
-// `run` + `sendEvent`, so we keep the minimal surface our handler
-// touches rather than reach for the full Inngest step type.
+// `run` (its emit is a `run` step that sends through the publisher), so we
+// keep the minimal surface our handler touches rather than reach for the
+// full Inngest step type.
 interface HandleMessageFailureCtx {
   event: {
     data: {
@@ -90,7 +91,6 @@ interface HandleMessageFailureCtx {
   error: Error;
   step: {
     run: ReturnType<typeof vi.fn>;
-    sendEvent: ReturnType<typeof vi.fn>;
   };
 }
 
@@ -617,12 +617,12 @@ describe("createHandleMessage", () => {
       deliveryRouter: mockDeliveryRouter({ notifyConversation }),
     });
     const fn = createHandleMessage(deps);
+    const sendEvent = vi.mocked(deps.publisher.send);
 
-    const sendEvent = vi.fn().mockResolvedValue(undefined);
     const stepRun = vi
       .fn()
       .mockImplementation(async (_id: string, body: () => Promise<unknown>) => body());
-    const stepCtx = { run: stepRun, sendEvent };
+    const stepCtx = { run: stepRun };
     const failureEvent = {
       data: {
         run_id: "run-failed-1",
@@ -642,7 +642,7 @@ describe("createHandleMessage", () => {
     // Track call order — emission must precede notification so the durable
     // signal is recorded before the best-effort user-facing courtesy.
     const callOrder: string[] = [];
-    sendEvent.mockImplementation(async (_id: string) => {
+    sendEvent.mockImplementation(async () => {
       callOrder.push("sendEvent");
     });
     notifyConversation.mockImplementation(async () => {
@@ -662,8 +662,8 @@ describe("createHandleMessage", () => {
     expect(notifyConversation.mock.calls[0]![1]).toMatch(/error/i);
 
     expect(sendEvent).toHaveBeenCalledTimes(1);
-    const [stepId, payload] = sendEvent.mock.calls[0]!;
-    expect(stepId).toBe("emit-conversation-errored");
+    expect(stepRun.mock.calls[0]?.[0]).toBe("emit-conversation-errored");
+    const [payload] = sendEvent.mock.calls[0]!;
     expect(payload).toMatchObject({
       name: "conversation/errored",
       // Bus-level dedup with the worker-death reconcile. Both emitters
@@ -720,7 +720,7 @@ describe("createHandleMessage", () => {
         }),
       });
       const stepRun = vi.fn(async (_id: string, body: () => Promise<unknown>) => body());
-      const sendEvent = vi.fn(async () => {
+      const sendEvent = vi.mocked(deps.publisher.send).mockImplementation(async () => {
         callOrder.push("emit");
       });
       // As the step runner raises it on the turn's first iteration.
@@ -737,7 +737,7 @@ describe("createHandleMessage", () => {
             },
           },
           error: asNonRetriable(upstream, { step: "llm-iter1", cursor: "inbound-1" }),
-          step: { run: stepRun, sendEvent },
+          step: { run: stepRun },
         });
       return { deps, stepRun, sendEvent, callOrder, invoke };
     }
@@ -749,6 +749,7 @@ describe("createHandleMessage", () => {
 
       expect(callOrder).toEqual(["emit", "reject", "notify"]);
       expect(stepRun.mock.calls.map(([id]) => id)).toEqual([
+        "emit-conversation-errored",
         "mark-rejected-attachments",
         "notify-user",
       ]);
@@ -759,7 +760,6 @@ describe("createHandleMessage", () => {
       );
       // The refusal link doesn't hide the provider's class from the reflector.
       expect(sendEvent.mock.calls[0]).toEqual([
-        "emit-conversation-errored",
         expect.objectContaining({
           data: expect.objectContaining({
             errorClass: "NonRetriableError",
@@ -775,7 +775,10 @@ describe("createHandleMessage", () => {
       await invoke();
 
       expect(callOrder).toEqual(["emit", "notify"]);
-      expect(stepRun.mock.calls.map(([id]) => id)).toEqual(["notify-user"]);
+      expect(stepRun.mock.calls.map(([id]) => id)).toEqual([
+        "emit-conversation-errored",
+        "notify-user",
+      ]);
       expect(deps.transportStore.rejectAttachmentOriginals).not.toHaveBeenCalled();
     });
 
@@ -798,11 +801,11 @@ describe("createHandleMessage", () => {
   it("onFailure emits causeClass: null when error has no cause", async () => {
     const deps = mockDeps();
     const fn = createHandleMessage(deps);
-    const sendEvent = vi.fn().mockResolvedValue(undefined);
+    const sendEvent = vi.mocked(deps.publisher.send);
     const stepRun = vi
       .fn()
       .mockImplementation(async (_id: string, body: () => Promise<unknown>) => body());
-    const stepCtx = { run: stepRun, sendEvent };
+    const stepCtx = { run: stepRun };
     const failureEvent = {
       data: {
         run_id: "run-failed-3",
@@ -818,7 +821,7 @@ describe("createHandleMessage", () => {
     });
 
     expect(sendEvent).toHaveBeenCalledTimes(1);
-    expect(sendEvent.mock.calls[0]![1]).toMatchObject({
+    expect(sendEvent.mock.calls[0]![0]).toMatchObject({
       data: {
         triggerInboundId: null,
         causeClass: null,
@@ -836,12 +839,12 @@ describe("createHandleMessage", () => {
       deliveryRouter: mockDeliveryRouter({ notifyConversation }),
     });
     const fn = createHandleMessage(deps);
+    const sendEvent = vi.mocked(deps.publisher.send);
 
-    const sendEvent = vi.fn().mockResolvedValue(undefined);
     const stepRun = vi
       .fn()
       .mockImplementation(async (_id: string, body: () => Promise<unknown>) => body());
-    const stepCtx = { run: stepRun, sendEvent };
+    const stepCtx = { run: stepRun };
     const failureEvent = {
       data: {
         run_id: "run-failed-2",
@@ -861,7 +864,7 @@ describe("createHandleMessage", () => {
 
     // Durable signal still emitted — the whole point.
     expect(sendEvent).toHaveBeenCalledTimes(1);
-    expect(sendEvent.mock.calls[0]![0]).toBe("emit-conversation-errored");
+    expect(stepRun.mock.calls[0]?.[0]).toBe("emit-conversation-errored");
     // Notify was attempted.
     expect(notifyConversation).toHaveBeenCalledTimes(1);
   });
@@ -1373,8 +1376,8 @@ describe("createHandleMessage", () => {
       // `conversation/cooldown/cleared` fires after persist commits.
       // Filter (not `.find`) so a double-fire regression surfaces as
       // `toHaveLength(2)`.
-      const clearedCalls = step.sendEvent.mock.calls.filter((c) => {
-        const payload = c[1];
+      const clearedCalls = vi.mocked(deps.publisher.send).mock.calls.filter((c) => {
+        const payload = c[0];
         return (
           typeof payload === "object" &&
           payload !== null &&
@@ -1383,11 +1386,11 @@ describe("createHandleMessage", () => {
         );
       });
       expect(clearedCalls).toHaveLength(1);
-      expect(clearedCalls[0]?.[0]).toBe("emit-cooldown-cleared");
-      expect(clearedCalls[0]?.[1]).toMatchObject({
+      expect(step.run).toHaveBeenCalledWith("emit-cooldown-cleared", expect.any(Function));
+      expect(clearedCalls[0]?.[0]).toMatchObject({
         name: "conversation/cooldown/cleared",
         // Bus-dedup id keyed on the specific cooldown being cleared —
-        // protects against `step.sendEvent` at-least-once double-fire.
+        // protects against `sendEvent`'s at-least-once double-fire.
         id: `cooldown-cleared-conv-1-${longAgo}`,
         data: {
           conversationId: "conv-1",
@@ -1564,7 +1567,7 @@ describe("createHandleMessage", () => {
     it("completes the turn, counted as refused, when the publisher refuses the event", async () => {
       const announceFailures = vi.spyOn(replyAnnounceFailures, "add");
       const dispatcher = mock<Dispatcher>();
-      dispatcher.concerns.mockReturnValue(true);
+      dispatcher.concerns.mockImplementation((name) => name === "response/ready");
       dispatcher.check.mockResolvedValue(
         err({ kind: "invalid_event", event: "response/ready", issues: "bad" }),
       );
@@ -1581,7 +1584,10 @@ describe("createHandleMessage", () => {
       });
       expect(counted).toEqual([[1, { reason: "refused" }]]);
       expect(dispatcher.check).toHaveBeenCalledTimes(1);
-      expect(inngestLeg.send).not.toHaveBeenCalled();
+      // Only the flush reaches Inngest: the refused reply event never does.
+      expect(inngestLeg.send).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ name: "inbound/ready" }),
+      );
     });
 
     it("announces the reply when a transient failure clears within the budget", async () => {
@@ -1596,13 +1602,21 @@ describe("createHandleMessage", () => {
         ok: true,
         value: { status: "processed", conversationId: "conv-1" },
       });
-      expect(publisher.send).toHaveBeenCalledTimes(2);
+      // Two announce attempts, then the flush.
+      expect(publisher.send).toHaveBeenCalledTimes(3);
     });
 
     it("completes the turn unannounced once the budget is spent", async () => {
       const announceFailures = vi.spyOn(replyAnnounceFailures, "add");
       const publisher = mock<EventPublisher>();
-      publisher.send.mockRejectedValue(new Error("temporal unreachable"));
+      const unreachable = new Error("temporal unreachable");
+      // The announce's four attempts fail; the flush that follows goes through.
+      publisher.send
+        .mockRejectedValueOnce(unreachable)
+        .mockRejectedValueOnce(unreachable)
+        .mockRejectedValueOnce(unreachable)
+        .mockRejectedValueOnce(unreachable)
+        .mockResolvedValue(undefined);
       const step = mockStep();
 
       const outcome = await settle(flushDeps(publisher), step);
@@ -1611,12 +1625,12 @@ describe("createHandleMessage", () => {
         ok: true,
         value: { status: "processed", conversationId: "conv-1" },
       });
-      expect(publisher.send).toHaveBeenCalledTimes(4);
+      expect(publisher.send).toHaveBeenCalledTimes(5);
       const counted = [...announceFailures.mock.calls];
       announceFailures.mockRestore();
       expect(counted).toEqual([[1, { reason: "unreachable" }]]);
-      expect(step.sendEvent).toHaveBeenCalledWith(
-        "flush",
+      expect(step.run).toHaveBeenCalledWith("flush", expect.any(Function));
+      expect(publisher.send).toHaveBeenLastCalledWith(
         expect.objectContaining({ name: "inbound/ready" }),
       );
     });
@@ -1634,8 +1648,8 @@ describe("createHandleMessage", () => {
       runId: testRunId,
     });
 
-    expect(step.sendEvent).toHaveBeenCalledWith(
-      "flush",
+    expect(step.run).toHaveBeenCalledWith("flush", expect.any(Function));
+    expect(deps.publisher.send).toHaveBeenCalledWith(
       expect.objectContaining({
         name: "inbound/ready",
         data: { conversationId: "conv-1", triggerInboundId: null },
@@ -1656,8 +1670,10 @@ describe("createHandleMessage", () => {
     });
 
     // Only send-response, no flush
-    const flushCalls = step.sendEvent.mock.calls.filter(([id]: any) => id === "flush");
-    expect(flushCalls).toHaveLength(0);
+    expect(step.run).not.toHaveBeenCalledWith("flush", expect.anything());
+    expect(deps.publisher.send).not.toHaveBeenCalledWith(
+      expect.objectContaining({ name: "inbound/ready" }),
+    );
   });
 
   it("skips countTokens when fast path detects under budget", async () => {
@@ -4468,12 +4484,11 @@ describe("createHandleMessage", () => {
       runId: testRunId,
     });
 
-    // The orchestrator emits `conversation/degraded` via a dedicated
-    // `step.sendEvent` after the persist step — same pattern as
-    // `conversation/errored` in `onFailure`. Inngest's bus-level dedup on
-    // the named step provides exactly-once delivery.
-    expect(step.sendEvent).toHaveBeenCalledWith(
-      "emit-conversation-degraded",
+    // The orchestrator emits `conversation/degraded` in a dedicated step
+    // after the persist step — same pattern as `conversation/errored` in
+    // `onFailure`.
+    expect(step.run).toHaveBeenCalledWith("emit-conversation-degraded", expect.any(Function));
+    expect(deps.publisher.send).toHaveBeenCalledWith(
       expect.objectContaining({
         name: "conversation/degraded",
         data: {
@@ -4504,8 +4519,8 @@ describe("createHandleMessage", () => {
       runId: testRunId,
     });
 
-    expect(step.sendEvent).toHaveBeenCalledWith(
-      "emit-conversation-degraded",
+    expect(step.run).toHaveBeenCalledWith("emit-conversation-degraded", expect.any(Function));
+    expect(deps.publisher.send).toHaveBeenCalledWith(
       expect.objectContaining({
         name: "conversation/degraded",
         data: {
@@ -4536,8 +4551,8 @@ describe("createHandleMessage", () => {
       runId: testRunId,
     });
 
-    expect(step.sendEvent).toHaveBeenCalledWith(
-      "emit-conversation-degraded",
+    expect(step.run).toHaveBeenCalledWith("emit-conversation-degraded", expect.any(Function));
+    expect(deps.publisher.send).toHaveBeenCalledWith(
       expect.objectContaining({
         name: "conversation/degraded",
         data: {

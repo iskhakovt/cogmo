@@ -190,13 +190,15 @@ export function createAgentFunctions(
     runInTx: core.runInTx,
     runStore: core.pipelineRunStore,
     deliveryRouter,
+    publisher,
     executeAgenticStage: (args, steps, log) => runAgenticStage(turnDeps, args, steps, log),
   });
-  const pipelineGateWaiter = createPipelineGateWaiter({ deliveryRouter });
+  const pipelineGateWaiter = createPipelineGateWaiter({ deliveryRouter, publisher });
   const pipelineGateResolver = createPipelineGateResolver({
     runInTx: core.runInTx,
     runStore: core.pipelineRunStore,
     deliveryRouter,
+    publisher,
   });
 
   const observer = createObserver(observerDeps(core));
@@ -204,6 +206,7 @@ export function createAgentFunctions(
   const recoverConversation = createRecoverConversation({
     runInTx: core.runInTx,
     agentStore: core.agentStore,
+    publisher,
   });
 
   // Worker-death reconcile — subscribes to `inngest/function.failed` and
@@ -211,7 +214,7 @@ export function createAgentFunctions(
   // (`id: errored-${runId}`) when `handle-message`'s `onFailure` couldn't
   // fire (Inngest connect-mode worker-death class). Mirrors the coding
   // reconciler shape. See design/agent-resilience.md → Triggers.
-  const handleMessageReconcile = createHandleMessageReconcile(inngest);
+  const handleMessageReconcile = createHandleMessageReconcile(inngest, publisher);
 
   // Scheduled-task ticker — static 1-min cron that locks due rows from
   // `scheduled_tasks` and owes their `agent/scheduled-task.fire` events.

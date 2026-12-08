@@ -1,6 +1,8 @@
 import { InngestTestEngine } from "@inngest/test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { mock } from "vitest-mock-extended";
 import { inngest } from "../../inngest/client.js";
+import type { EventPublisher } from "../../inngest/durable.js";
 import {
   type PipelineGatePendingData,
   pipelineGatePending,
@@ -8,6 +10,9 @@ import {
 } from "../../inngest/events.js";
 import { directStep, invokeInngestFn, spyOnInngestSend } from "../../test/factories.js";
 import { createPipelineGateWaiter, reminderCount, timeoutDecision } from "./gate-waiter.js";
+
+/** What the waiter emits through; `clearMocks` empties its calls before each test. */
+const publisher = mock<EventPublisher>();
 
 let sendSpy: ReturnType<typeof spyOnInngestSend>;
 beforeEach(() => {
@@ -36,7 +41,10 @@ function pendingEvent(onTimeout: PipelineGatePendingData["onTimeout"]) {
 
 describe("pipeline gate waiter", () => {
   it("pins trigger, idempotency and cancelOn to the gate key", () => {
-    const fn = createPipelineGateWaiter({ deliveryRouter: { notifyConversation: vi.fn() } });
+    const fn = createPipelineGateWaiter({
+      deliveryRouter: { notifyConversation: vi.fn() },
+      publisher,
+    });
     expect(fn.opts.id).toBe("pipeline-gate-waiter");
     expect(fn.opts.triggers).toEqual([pipelineGatePending]);
     expect(fn.opts.idempotency).toBe("event.data.gateKey");
@@ -58,7 +66,7 @@ describe("pipeline gate waiter", () => {
 
   it("reminds maxReminders times, then emits the final timeout decision", async () => {
     const notifyConversation = vi.fn().mockResolvedValue(undefined);
-    const fn = createPipelineGateWaiter({ deliveryRouter: { notifyConversation } });
+    const fn = createPipelineGateWaiter({ deliveryRouter: { notifyConversation }, publisher });
     const t = new InngestTestEngine({
       function: fn,
       events: [pendingEvent({ kind: "remind", maxReminders: 2, finalAction: "abort" })],
@@ -76,8 +84,8 @@ describe("pipeline gate waiter", () => {
       expect.stringContaining('Reminder 2 of 2: pipeline "issue-to-pr"'),
     );
     expect(ctx.step.sleep).toHaveBeenCalledTimes(3);
-    expect(ctx.step.sendEvent).toHaveBeenCalledWith(
-      "emit-timeout-resolution",
+    expect(ctx.step.run).toHaveBeenCalledWith("emit-timeout-resolution", expect.any(Function));
+    expect(publisher.send).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({
         name: "pipeline/gate.resolved",
         data: {
@@ -92,7 +100,7 @@ describe("pipeline gate waiter", () => {
 
   it("proceeds after a single sleep with no reminders", async () => {
     const notifyConversation = vi.fn();
-    const fn = createPipelineGateWaiter({ deliveryRouter: { notifyConversation } });
+    const fn = createPipelineGateWaiter({ deliveryRouter: { notifyConversation }, publisher });
     const t = new InngestTestEngine({ function: fn, events: [pendingEvent({ kind: "proceed" })] });
 
     const { result, ctx } = await t.execute({ steps: [{ id: "wait-1", handler: () => null }] });
@@ -106,7 +114,10 @@ describe("pipeline gate waiter", () => {
   it("still times out when a reminder step fails permanently", async () => {
     // The catch wraps the step, so a reminder keeps its retries and only one
     // that failed for good is dropped — the waiter still reaches its timeout.
-    const fn = createPipelineGateWaiter({ deliveryRouter: { notifyConversation: vi.fn() } });
+    const fn = createPipelineGateWaiter({
+      deliveryRouter: { notifyConversation: vi.fn() },
+      publisher,
+    });
     const step = directStep({}, "remind-1");
 
     const result = await invokeInngestFn(fn, {
@@ -116,8 +127,8 @@ describe("pipeline gate waiter", () => {
 
     expect(step.run).toHaveBeenCalledWith("remind-1", expect.any(Function));
     expect(step.sleep).toHaveBeenCalledTimes(2);
-    expect(step.sendEvent).toHaveBeenCalledWith(
-      "emit-timeout-resolution",
+    expect(step.run).toHaveBeenCalledWith("emit-timeout-resolution", expect.any(Function));
+    expect(publisher.send).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ data: expect.objectContaining({ decision: "timeout_proceed" }) }),
     );
     expect(result).toEqual({ gateKey: "run-1:plan-gate:0", decision: "timeout_proceed" });

@@ -6,7 +6,7 @@
  * before the handler block could fire.
  *
  * Bus-level dedup via the explicit `id: "errored-${runId}"`: this is the
- * same id `onFailure`'s `step.sendEvent("emit-conversation-errored")`
+ * same id `onFailure`'s `sendEvent("emit-conversation-errored")`
  * uses. Whichever path emits first wins; the second is dropped by
  * Inngest's event-id dedup window, so `recover-conversation` runs
  * exactly once per failed run regardless of which path observed the
@@ -18,6 +18,7 @@
  */
 
 import type { Inngest } from "inngest";
+import { type EventPublisher, fromStepTools } from "../inngest/durable.js";
 import { buildConversationErroredEvent, inngestFunctionFailed } from "../inngest/events.js";
 import { logger } from "../logger.js";
 
@@ -98,7 +99,7 @@ export function decideReconcile(payload: {
   };
 }
 
-export function createHandleMessageReconcile(inngest: Inngest) {
+export function createHandleMessageReconcile(inngest: Inngest, publisher: EventPublisher) {
   return inngest.createFunction(
     {
       id: "handle-message-reconcile",
@@ -128,7 +129,7 @@ export function createHandleMessageReconcile(inngest: Inngest) {
       // funnel through it, so the `id: errored-${runId}` is identical and
       // Inngest dedups whichever event arrives second.
       // `recover-conversation` runs exactly once per failed run.
-      await step.sendEvent(
+      await fromStepTools(step, publisher).sendEvent(
         "emit-errored",
         buildConversationErroredEvent({
           conversationId: decision.conversationId,

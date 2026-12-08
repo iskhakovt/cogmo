@@ -28,7 +28,7 @@ import { allocateTaskWorktree } from "./allocate-task-worktree.js";
 import { AskpassLease } from "./askpass-lease.js";
 import type { loadCodingSandboxEnv } from "./auth.js";
 import type { BackendUsage, CodingBackend } from "./backend.js";
-import { type CodingRun, codingRun, loadTaskAndRepo, publishInStep } from "./coding-run.js";
+import { type CodingRun, codingRun, loadTaskAndRepo } from "./coding-run.js";
 import {
   checkExecutable,
   type ExecuteTrigger,
@@ -149,13 +149,13 @@ export function createCodingOrchestrator(
       concurrency: { limit: 1, key: "event.data.taskId" },
     },
     async ({ event, step, runId }) => {
-      const durable = fromStepTools(step);
+      const durable = fromStepTools(step, publisher);
       return runCodingTask({
         taskId: event.data.taskId,
         runId,
         deps,
         stepRun: durable.run,
-        stepSendEvent: publishInStep(durable.run, publisher),
+        stepSendEvent: durable.sendEvent,
       });
     },
   );
@@ -185,7 +185,7 @@ export function createCodingExecuteOrchestrator(
       concurrency: { limit: 1, key: "event.data.taskId" },
     },
     async ({ event, step, runId }) => {
-      const durable = fromStepTools(step);
+      const durable = fromStepTools(step, publisher);
       // Matched on the payload, not the name: the SDK's event union also
       // carries `inngest/function.invoked`, whose data is either payload.
       const trigger = match(event.data)
@@ -199,7 +199,7 @@ export function createCodingExecuteOrchestrator(
         runId,
         deps,
         stepRun: durable.run,
-        stepSendEvent: publishInStep(durable.run, publisher),
+        stepSendEvent: durable.sendEvent,
         inngest: publisher,
       });
     },

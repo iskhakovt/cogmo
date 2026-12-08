@@ -728,12 +728,11 @@ export function mockToolRegistry(): ToolRegistry {
  * A `step` stand-in for driving an Inngest handler directly with
  * `invokeInngestFn`: every primitive the `Durable` port maps is a `vi.fn()`,
  * and `run` invokes its body inline. A handler passes it to `fromStepTools`
- * like the real `step`, so it also satisfies `Durable` for a use case under
- * test.
+ * like the real `step`; an emit is a `run` step whose body sends through the
+ * publisher.
  */
 export interface MockStep {
   run: ReturnType<typeof vi.fn>;
-  sendEvent: ReturnType<typeof vi.fn>;
   sleep: ReturnType<typeof vi.fn>;
   waitForEvent: ReturnType<typeof vi.fn>;
 }
@@ -741,7 +740,6 @@ export interface MockStep {
 export function mockStep(): MockStep {
   return {
     run: vi.fn((_id: string, fn: () => unknown) => fn()),
-    sendEvent: vi.fn(),
     sleep: vi.fn(),
     waitForEvent: vi.fn().mockResolvedValue(null),
   };
@@ -798,7 +796,6 @@ export function directStep(memo: Record<string, unknown>, failingStep: string | 
       memo[id] = result;
       return result;
     }),
-    sendEvent: vi.fn().mockResolvedValue({ ids: [] }),
     sleep: vi.fn().mockResolvedValue(undefined),
     waitForEvent: vi.fn().mockResolvedValue(null),
   };
@@ -1092,9 +1089,9 @@ export function mockSecretsStore(overrides?: Partial<SecretsStore>): SecretsStor
 }
 
 /**
- * Spy on Inngest's private `_send` method so `step.sendEvent` inside a
- * function under test doesn't reach a real Inngest dev server (which
- * would burn ~2s per test on ECONNREFUSED retry).
+ * Spy on Inngest's private `_send` method so an emit inside a function
+ * under test, through a publisher that is the client, doesn't reach a real
+ * Inngest dev server (which would burn ~2s per test on ECONNREFUSED retry).
  *
  * The cast is the minimum-overhead workaround:
  *   - `declare module "inngest"` augmentation fails — the SDK declares

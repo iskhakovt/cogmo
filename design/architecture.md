@@ -101,8 +101,8 @@ Orchestration is Inngest ([scheduling.md](scheduling.md)), and the code depends 
 | Layer | Where | Depends on |
 |-|-|-|
 | Functions | `inngest.createFunction` in the domain module that owns the work (`agent/handle-message.ts`, `agent/debounce.ts`, `agent/recover-conversation.ts`, …) | Inngest directly: triggers, concurrency, debounce, `cancelOn`, retries and `onFailure` are its configuration |
-| Controllers | Each function's handler | Reads the event, calls `fromStepTools(step)` once and hands the port to the use cases, where the logic lives |
-| Use cases | One file per action in the domain module | The `Durable` port in `src/inngest/durable.ts` — `run`, `sendEvent`, `sleep`, `waitForEvent` — typed against the events `src/inngest/events.ts` defines, and `EventPublisher` (`send`) where a deps bag only emits |
+| Controllers | Each function's handler | Reads the event, calls `fromStepTools(step, publisher)` once and hands the port to the use cases, where the logic lives |
+| Use cases | One file per action in the domain module | The `Durable` port in `src/inngest/durable.ts` — `run`, `sendEvent`, `sleep`, `waitForEvent` — typed against the events `src/inngest/events.ts` defines, and `EventPublisher` (`send`) where a deps bag only emits. `sendEvent` is a `run` step that sends through the publisher, so an emit reaches a Temporal consumer too |
 
 The port narrows what a use case can reach and makes it testable with an in-memory fake (`src/test/fake-durable.ts`). `Durable.run` also checks at compile time that a step's result survives the JSON round-trip through Inngest's state store, so it returns `T`, not Inngest's `Jsonify<T>`. It does not hide Inngest's execution model: replays, step-id determinism and memoized results as a contract with runs in flight ([.agents/rules/inngest.md](../.agents/rules/inngest.md)) apply through it unchanged, and `NonRetriableError` and `StepError` stay Inngest's.
 
