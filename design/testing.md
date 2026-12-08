@@ -28,7 +28,7 @@ Shared test factories in `src/test/factories.ts` — `mockAgentStore()`, `mockTr
 
 Nothing in the suite leans on the auto-clear today — it passes in full with `clearMocks: false`, because tests count calls within the test that makes them, as above. That is the point of the discipline: a Vitest major that flips the default would surface only in tests that broke the rule, which is why the setting is inherited rather than pinned in `vitest.config.ts`.
 
-**PGlite setup:** `src/test/pglite-setup.ts`, a global setup, applies the schema once per run via `pushSchema` (PG18, so the schema's `uuidv7()` PK default resolves against core) and dumps the data directory. `createTestDatabase()` (`src/test/pglite.ts`) restores that dump into a fresh PGlite and returns the driver-agnostic `Database` type. `truncateAll()` empties every table between tests.
+**PGlite setup:** `src/test/pglite-setup.ts`, a global setup, applies the schema once per project that lists it via `pushSchema` (PG18, so the schema's `uuidv7()` PK default resolves against core) and dumps the data directory. `createTestDatabase()` (`src/test/pglite.ts`) restores that dump into a fresh PGlite and returns the driver-agnostic `Database` type. `truncateAll()` empties every table between tests.
 
 **Naming:** `.test.ts` suffix. `pnpm test`.
 

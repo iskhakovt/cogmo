@@ -33,7 +33,7 @@ Commands: `pnpm test` (unit), `pnpm test:integration`, `pnpm test:e2e`, `pnpm te
 
 Store implementations (`DrizzleAgentStore`, `DrizzleTransportStore`) are tested against real SQL via PGlite — an in-memory WASM PostgreSQL (PG18, the same major as the `pgvector/pgvector:pg18` image dev and prod run). No Docker needed.
 
-- **Schema:** Applied once per run via `pushSchema()` from `drizzle-kit/api` in a global setup (`src/test/pglite-setup.ts`), which dumps the data directory; each database restores that dump. No migration files in tests. A project whose tests reach `createTestDatabase()` lists the setup in its `globalSetup`.
+- **Schema:** Applied once per project via `pushSchema()` from `drizzle-kit/api` in a global setup (`src/test/pglite-setup.ts`), which dumps the data directory; each database restores that dump. No migration files in tests. A project whose tests reach `createTestDatabase()` lists the setup in its `globalSetup`.
 - **UUIDs:** `uuidv7()` comes from PostgreSQL 18 core — no extension, no alias.
 - **Type:** `Database` is `PgDatabase<PgQueryResultHKT, schema>` — driver-agnostic. Works with postgres-js, PGlite, or any Drizzle PG driver. No `as any` casts needed.
 - **Cleanup:** Empty all tables with `truncateAll()` between tests. One PGlite instance per test file.

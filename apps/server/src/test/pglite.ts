@@ -9,7 +9,7 @@ import { type Database, type Transactor, transactor } from "../db/transactor.js"
 
 /**
  * An in-memory PGlite database with the full schema, restored from the dump
- * `./pglite-setup.ts` builds once per run, which must be in the project's
+ * `./pglite-setup.ts` builds once per project, which must be in the project's
  * `globalSetup`. Each call gets a database of its own.
  *
  * Returns:
