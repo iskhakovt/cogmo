@@ -72,7 +72,7 @@ export function temporalFunctions(): RegisteredFunction[] {
   ];
 }
 
-/** Run the cutover; a refused re-arm fails the boot with the row left `rearming`. */
+/** Run the cutover; a cutover error fails the boot. */
 async function cutoverAtBoot(
   core: CoreDeps,
   dispatcher: Dispatcher,
@@ -84,8 +84,20 @@ async function cutoverAtBoot(
     { steps: [{ name: "idle-timer", rearm: (bounds) => rearmIdleTimers(deps, bounds) }] },
   );
   if (outcome.isErr()) {
-    const { step, error } = outcome.error;
-    throw new Error(`the cutover's ${step} re-arm was refused: ${JSON.stringify(error)}`);
+    throw match(outcome.error)
+      .with(
+        { kind: "rearm_refused" },
+        ({ step, error }) =>
+          new Error(`the cutover's ${step} re-arm was refused: ${JSON.stringify(error)}`),
+      )
+      .with(
+        { kind: "completed_elsewhere" },
+        ({ status }) =>
+          new Error(
+            `another boot moved the cutover to '${status}' during this boot's re-arm, after this boot's bootstrap lock connection was lost; restart this process`,
+          ),
+      )
+      .exhaustive();
   }
   match(outcome.value)
     .with({ kind: "rearmed" }, ({ rearmed }) => logger.info({ rearmed }, "cutover re-arm done"))

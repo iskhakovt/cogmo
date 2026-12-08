@@ -19,9 +19,10 @@ export interface RearmIdleTimersDeps {
 /**
  * The idle timer's re-arm: `response/ready` for the newest reply of each
  * conversation answered within the idle timeout before the stop and within
- * `CUTOVER_REARM_CAP_MS` before the cutover row, both bounds exclusive, as
- * `response-ready-<messageId>`, the id the turn announces it with. The window
- * drops an arrival no newer than its newest, so a re-arm run twice lands once.
+ * `CUTOVER_REARM_CAP_MS` before the cutover row, among replies before the row,
+ * every bound exclusive, as `response-ready-<messageId>`, the id the turn
+ * announces it with. An open window drops an arrival no newer than its newest,
+ * so a re-arm run twice before the worker starts lands once.
  * Resolves to the number of replies re-armed.
  */
 export async function rearmIdleTimers(
@@ -29,14 +30,14 @@ export async function rearmIdleTimers(
   bounds: CutoverBounds,
 ): Promise<Result<number, DispatchError>> {
   if (bounds.stop === null) return ok(0);
-  const since = new Date(
+  const after = new Date(
     Math.max(
       bounds.stop.getTime() - deps.idleTimeoutMs,
       bounds.cutoverAt.getTime() - CUTOVER_REARM_CAP_MS,
     ),
   );
   const replies = await deps.runInTx((tx) =>
-    deps.agentStore.listConversationsAnsweredSince(tx, since),
+    deps.agentStore.listConversationsAnsweredSince(tx, { after, before: bounds.cutoverAt }),
   );
   for (const { conversationId, messageId } of replies) {
     const emitted = await deps.dispatcher.emit([

@@ -144,7 +144,10 @@ slice that moves it.
 - **An edge or an activity emits through the publisher, a workflow through
   the `emit` activity.** `createDualPublisher` (`src/temporal/publisher.ts`)
   refuses an event a Temporal function concerns without a non-empty id;
-  inside an Inngest function its call sits in a step.
+  inside an Inngest function its call sits in a step. The one exception is
+  the boot's cutover re-arm (`src/agent/cutover/`), which emits through the
+  dispatcher alone so that it wakes no Inngest listener of the event, such as
+  the stage runner's wait on `response/ready`.
 
 ## Functions
 

@@ -27,27 +27,27 @@ const at = (iso: string) => new Date(iso);
 
 async function seedActivity(args: { inboundAt: Date[]; messageAt: Date[] }): Promise<void> {
   const { conversationId, stamp } = await seedConversation(tx);
-  for (const createdAt of args.inboundAt) {
-    await db.insert(inboundMessages).values({
-      source: "scheduled",
+  await db.insert(inboundMessages).values(
+    args.inboundAt.map((createdAt) => ({
+      source: "scheduled" as const,
       idempotencyKey: `task:${createdAt.toISOString()}`,
       conversationId,
       content: "fire",
       platformTs: createdAt,
       createdAt,
-    });
-  }
-  for (const createdAt of args.messageAt) {
-    await db.insert(messages).values({
+    })),
+  );
+  await db.insert(messages).values(
+    args.messageAt.map((createdAt) => ({
       conversationId,
-      role: "assistant",
+      role: "assistant" as const,
       content: "reply",
       lastInboundMessageId: "019d0000-0000-7000-8000-000000000001",
       outputTokens: 1,
       createdAt,
       ...stamp,
-    });
-  }
+    })),
+  );
 }
 
 describe("DrizzleCutoverStore", () => {

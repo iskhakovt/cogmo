@@ -634,3 +634,15 @@ docker pull ghcr.io/iskhakovt/cogmo:<new-version>
 docker stop cogmo && docker rm cogmo
 # re-run the `serve` command from "Bootstrap sequence" step 3 with the new tag
 ```
+
+### Upgrading to the Temporal major
+
+The major release that moves orchestration from Inngest to Temporal hands work over once, at its first boot ([design](design/orchestration-temporal.md#cutover-proposed)). Nothing can confirm Inngest is idle, so that boot abandons what Inngest holds and re-arms what it can from the database; what it can't rebuild is lost if it is in flight ([residuals](design/orchestration-temporal.md#cutover-residuals)). Upgrade at a quiet moment: no reply being written, no coding task, pipeline stage or approval prompt in progress.
+
+1. Set up Temporal's databases, server and namespace ([Temporal](#temporal)).
+2. Stop `serve`, then Inngest, then Redis. Keep Inngest's and Redis's data.
+3. Back up the database and the skills repo (`COGMO_SKILLS_PATH`) together: the major's boot commits its toolchain to the repo and records that in the database.
+4. Start the major's `serve`. Its first boot applies migrations, records the cutover in `orchestration_cutovers`, re-arms, moves the row to `done`, and only then starts the Temporal worker and takes messages. The release itself refuses to boot over work only the previous release can finish, and says which; that check is the release's, not a step here.
+5. Confirm: the log has `cutover re-arm done` once and `temporal worker running`; `SELECT status FROM orchestration_cutovers` reads `done`; a message is answered, crons tick, and no workflow is stuck retrying a workflow task. Then retire Inngest and Redis.
+
+**Going back.** While the row is missing or `rearming`, the major has taken no work: restore both backups, drop and set up Temporal's two databases and its namespace again so a later attempt starts empty, start Inngest and Redis on their kept data, then the previous release. A boot the release refused wrote nothing: start Inngest, Redis and the previous release, with no restore. From `done` on, the way out is forward only: a restore would lose work the major has taken.

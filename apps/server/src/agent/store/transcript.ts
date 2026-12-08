@@ -202,13 +202,13 @@ export interface TranscriptStore {
   ): Promise<{ id: string; lastInboundMessageId: string } | undefined>;
 
   /**
-   * Each conversation whose newest chat reply, the row
-   * `getLastAssistantMessage` reads, was created strictly after `since`, with
-   * that reply's id. Ordered by the reply's id.
+   * Each conversation whose newest chat reply created before `before`, chosen
+   * as `getLastAssistantMessage` chooses it, was created after `after`, with
+   * that reply's id; both bounds exclusive. Ordered by the reply's id.
    */
   listConversationsAnsweredSince(
     tx: Transaction,
-    since: Date,
+    bounds: { after: Date; before: Date },
   ): Promise<ReadonlyArray<{ conversationId: string; messageId: string }>>;
 
   /**
@@ -513,12 +513,25 @@ export class DrizzleTranscriptStore implements TranscriptStore {
 
   async listConversationsAnsweredSince(
     tx: Transaction,
-    since: Date,
+    bounds: { after: Date; before: Date },
   ): Promise<ReadonlyArray<{ conversationId: string; messageId: string }>> {
-    // The newest chat reply of every conversation, as `getLastAssistantMessage`
-    // reads it; the bound applies to that reply alone, so an older reply in
-    // range never stands in for a newer one out of it.
-    const newest = await tx
+    const { after, before } = bounds;
+    // Only a conversation with an assistant row in the window can have its
+    // newest chat reply there.
+    const active = tx
+      .selectDistinct({ conversationId: messages.conversationId })
+      .from(messages)
+      .where(
+        and(
+          eq(messages.role, "assistant"),
+          gt(messages.createdAt, after),
+          lt(messages.createdAt, before),
+        ),
+      );
+    // Each one's newest chat reply before `before`, as `getLastAssistantMessage`
+    // reads it; `after` bounds that reply alone, so an older reply in the
+    // window never stands in for a newer one out of it.
+    const newest = tx
       .selectDistinctOn([messages.conversationId], {
         conversationId: messages.conversationId,
         messageId: messages.id,
@@ -528,17 +541,19 @@ export class DrizzleTranscriptStore implements TranscriptStore {
       .leftJoin(inboundMessages, eq(inboundMessages.id, messages.lastInboundMessageId))
       .where(
         and(
+          inArray(messages.conversationId, active),
           eq(messages.role, "assistant"),
           or(isNull(inboundMessages.source), ne(inboundMessages.source, "pipeline")),
+          lt(messages.createdAt, before),
         ),
       )
-      .orderBy(messages.conversationId, desc(messages.id));
-    return R.pipe(
-      newest,
-      R.filter((reply) => reply.createdAt.getTime() > since.getTime()),
-      R.sortBy((reply) => reply.messageId),
-      R.map(({ conversationId, messageId }) => ({ conversationId, messageId })),
-    );
+      .orderBy(messages.conversationId, desc(messages.id))
+      .as("newest_reply");
+    return tx
+      .select({ conversationId: newest.conversationId, messageId: newest.messageId })
+      .from(newest)
+      .where(gt(newest.createdAt, after))
+      .orderBy(asc(newest.messageId));
   }
 
   async findLastAssistantMessageByInbound(

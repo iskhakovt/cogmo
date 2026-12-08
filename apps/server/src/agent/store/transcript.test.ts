@@ -590,27 +590,30 @@ describe("DrizzleTranscriptStore", () => {
     });
 
     describe("listConversationsAnsweredSince", () => {
-      const since = new Date("2026-12-08T11:00:00Z");
+      const bounds = {
+        after: new Date("2026-12-08T11:00:00Z"),
+        before: new Date("2026-12-08T12:00:00Z"),
+      };
       const cursor = "019d0000-0000-7000-8000-000000000001";
 
-      async function insertRow(args: {
+      function row(args: {
         conversationId: string;
         stamp: { profileId: string; model: string };
         id: string;
         role: "user" | "assistant";
         createdAt: Date;
-        lastInboundMessageId?: string;
-      }): Promise<void> {
-        await db.insert(messages).values({
+        lastInboundMessageId: string;
+      }) {
+        return {
           id: args.id,
           conversationId: args.conversationId,
           role: args.role,
           content: "row",
-          lastInboundMessageId: args.lastInboundMessageId ?? cursor,
+          lastInboundMessageId: args.lastInboundMessageId,
           outputTokens: 1,
           createdAt: args.createdAt,
           ...args.stamp,
-        });
+        };
       }
 
       async function secondConversation(seeded: {
@@ -628,41 +631,49 @@ describe("DrizzleTranscriptStore", () => {
         ).id;
       }
 
+      const list = () => tx((trx) => store.listConversationsAnsweredSince(trx, bounds));
+
       it("is empty on a database with no reply", async () => {
-        expect(await tx((trx) => store.listConversationsAnsweredSince(trx, since))).toEqual([]);
+        expect(await list()).toEqual([]);
       });
 
-      it("lists each conversation's newest chat reply created after the bound, ordered by reply id", async () => {
+      it("lists each conversation's newest chat reply inside the bounds, ordered by reply id", async () => {
         const seeded = await seedConversation(tx);
         const other = await secondConversation(seeded);
-        await insertRow({
-          ...seeded,
-          id: "019d0000-0000-7000-8000-0000000000a1",
-          role: "assistant",
-          createdAt: new Date("2026-12-08T11:10:00Z"),
-        });
-        await insertRow({
-          ...seeded,
-          id: "019d0000-0000-7000-8000-0000000000a3",
-          role: "assistant",
-          createdAt: new Date("2026-12-08T11:30:00Z"),
-        });
-        // A user row after the reply leaves the reply the newest chat reply.
-        await insertRow({
-          ...seeded,
-          id: "019d0000-0000-7000-8000-0000000000a4",
-          role: "user",
-          createdAt: new Date("2026-12-08T11:40:00Z"),
-        });
-        await insertRow({
-          ...seeded,
-          conversationId: other,
-          id: "019d0000-0000-7000-8000-0000000000a2",
-          role: "assistant",
-          createdAt: new Date("2026-12-08T11:20:00Z"),
-        });
+        await db.insert(messages).values([
+          row({
+            ...seeded,
+            id: "019d0000-0000-7000-8000-0000000000a1",
+            role: "assistant",
+            createdAt: new Date("2026-12-08T11:10:00Z"),
+            lastInboundMessageId: cursor,
+          }),
+          row({
+            ...seeded,
+            id: "019d0000-0000-7000-8000-0000000000a3",
+            role: "assistant",
+            createdAt: new Date("2026-12-08T11:30:00Z"),
+            lastInboundMessageId: cursor,
+          }),
+          // A user row after the reply leaves the reply the newest chat reply.
+          row({
+            ...seeded,
+            id: "019d0000-0000-7000-8000-0000000000a4",
+            role: "user",
+            createdAt: new Date("2026-12-08T11:40:00Z"),
+            lastInboundMessageId: cursor,
+          }),
+          row({
+            ...seeded,
+            conversationId: other,
+            id: "019d0000-0000-7000-8000-0000000000a2",
+            role: "assistant",
+            createdAt: new Date("2026-12-08T11:20:00Z"),
+            lastInboundMessageId: cursor,
+          }),
+        ]);
 
-        expect(await tx((trx) => store.listConversationsAnsweredSince(trx, since))).toEqual([
+        expect(await list()).toEqual([
           { conversationId: other, messageId: "019d0000-0000-7000-8000-0000000000a2" },
           {
             conversationId: seeded.conversationId,
@@ -671,55 +682,110 @@ describe("DrizzleTranscriptStore", () => {
         ]);
       });
 
-      it("excludes a reply created exactly at the bound, and includes one a millisecond after", async () => {
+      it("excludes a reply created exactly at the lower bound, and includes one a millisecond after", async () => {
         const seeded = await seedConversation(tx);
         const other = await secondConversation(seeded);
-        await insertRow({
-          ...seeded,
-          id: "019d0000-0000-7000-8000-0000000000b1",
-          role: "assistant",
-          createdAt: since,
-        });
-        await insertRow({
-          ...seeded,
-          conversationId: other,
-          id: "019d0000-0000-7000-8000-0000000000b2",
-          role: "assistant",
-          createdAt: new Date(since.getTime() + 1),
-        });
+        await db.insert(messages).values([
+          row({
+            ...seeded,
+            id: "019d0000-0000-7000-8000-0000000000b1",
+            role: "assistant",
+            createdAt: bounds.after,
+            lastInboundMessageId: cursor,
+          }),
+          row({
+            ...seeded,
+            conversationId: other,
+            id: "019d0000-0000-7000-8000-0000000000b2",
+            role: "assistant",
+            createdAt: new Date(bounds.after.getTime() + 1),
+            lastInboundMessageId: cursor,
+          }),
+        ]);
 
-        expect(await tx((trx) => store.listConversationsAnsweredSince(trx, since))).toEqual([
+        expect(await list()).toEqual([
           { conversationId: other, messageId: "019d0000-0000-7000-8000-0000000000b2" },
         ]);
       });
 
-      it("bounds the newest reply only: an older reply in range never stands in for it", async () => {
+      it("excludes a reply created exactly at the upper bound, and includes one a millisecond before", async () => {
         const seeded = await seedConversation(tx);
-        await insertRow({
-          ...seeded,
-          id: "019d0000-0000-7000-8000-0000000000c1",
-          role: "assistant",
-          createdAt: new Date("2026-12-08T11:30:00Z"),
-        });
-        // Newer by id, older by created_at: two transactions that overlapped.
-        await insertRow({
-          ...seeded,
-          id: "019d0000-0000-7000-8000-0000000000c2",
-          role: "assistant",
-          createdAt: new Date("2026-12-08T10:30:00Z"),
-        });
+        const other = await secondConversation(seeded);
+        await db.insert(messages).values([
+          row({
+            ...seeded,
+            id: "019d0000-0000-7000-8000-0000000000f1",
+            role: "assistant",
+            createdAt: bounds.before,
+            lastInboundMessageId: cursor,
+          }),
+          row({
+            ...seeded,
+            conversationId: other,
+            id: "019d0000-0000-7000-8000-0000000000f2",
+            role: "assistant",
+            createdAt: new Date(bounds.before.getTime() - 1),
+            lastInboundMessageId: cursor,
+          }),
+        ]);
 
-        expect(await tx((trx) => store.listConversationsAnsweredSince(trx, since))).toEqual([]);
+        expect(await list()).toEqual([
+          { conversationId: other, messageId: "019d0000-0000-7000-8000-0000000000f2" },
+        ]);
+      });
+
+      it("chooses the newest reply among rows before the upper bound", async () => {
+        const seeded = await seedConversation(tx);
+        await db.insert(messages).values([
+          row({
+            ...seeded,
+            id: "019d0000-0000-7000-8000-0000000000f3",
+            role: "assistant",
+            createdAt: new Date("2026-12-08T11:30:00Z"),
+            lastInboundMessageId: cursor,
+          }),
+          row({
+            ...seeded,
+            id: "019d0000-0000-7000-8000-0000000000f4",
+            role: "assistant",
+            createdAt: new Date("2026-12-08T12:30:00Z"),
+            lastInboundMessageId: cursor,
+          }),
+        ]);
+
+        expect(await list()).toEqual([
+          {
+            conversationId: seeded.conversationId,
+            messageId: "019d0000-0000-7000-8000-0000000000f3",
+          },
+        ]);
+      });
+
+      it("bounds the newest reply only: an older reply in the window never stands in for it", async () => {
+        const seeded = await seedConversation(tx);
+        await db.insert(messages).values([
+          row({
+            ...seeded,
+            id: "019d0000-0000-7000-8000-0000000000c1",
+            role: "assistant",
+            createdAt: new Date("2026-12-08T11:30:00Z"),
+            lastInboundMessageId: cursor,
+          }),
+          // Newer by id, older by created_at: two transactions that overlapped.
+          row({
+            ...seeded,
+            id: "019d0000-0000-7000-8000-0000000000c2",
+            role: "assistant",
+            createdAt: new Date("2026-12-08T10:30:00Z"),
+            lastInboundMessageId: cursor,
+          }),
+        ]);
+
+        expect(await list()).toEqual([]);
       });
 
       it("skips replies a pipeline stage wrote, as getLastAssistantMessage does", async () => {
         const seeded = await seedConversation(tx);
-        await insertRow({
-          ...seeded,
-          id: "019d0000-0000-7000-8000-0000000000d1",
-          role: "assistant",
-          createdAt: new Date("2026-12-08T11:10:00Z"),
-        });
         const [stageInbound] = await db
           .insert(inboundMessages)
           .values({
@@ -730,15 +796,24 @@ describe("DrizzleTranscriptStore", () => {
             platformTs: new Date(),
           })
           .returning({ id: inboundMessages.id });
-        await insertRow({
-          ...seeded,
-          id: "019d0000-0000-7000-8000-0000000000d2",
-          role: "assistant",
-          createdAt: new Date("2026-12-08T11:20:00Z"),
-          lastInboundMessageId: expectDefined(stageInbound, "stage inbound").id,
-        });
+        await db.insert(messages).values([
+          row({
+            ...seeded,
+            id: "019d0000-0000-7000-8000-0000000000d1",
+            role: "assistant",
+            createdAt: new Date("2026-12-08T11:10:00Z"),
+            lastInboundMessageId: cursor,
+          }),
+          row({
+            ...seeded,
+            id: "019d0000-0000-7000-8000-0000000000d2",
+            role: "assistant",
+            createdAt: new Date("2026-12-08T11:20:00Z"),
+            lastInboundMessageId: expectDefined(stageInbound, "stage inbound").id,
+          }),
+        ]);
 
-        expect(await tx((trx) => store.listConversationsAnsweredSince(trx, since))).toEqual([
+        expect(await list()).toEqual([
           {
             conversationId: seeded.conversationId,
             messageId: "019d0000-0000-7000-8000-0000000000d1",
