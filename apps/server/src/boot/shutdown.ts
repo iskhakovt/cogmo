@@ -1,5 +1,4 @@
 import { logger } from "../logger.js";
-import { OWED_RELAY_BOUNDS } from "../temporal/owed/relay.js";
 import { finishesWithin } from "../util/finishes-within.js";
 import type { CoreDeps, RuntimeDeps, SandboxDeps, SkillRunnerHandle } from "./stages.js";
 
@@ -52,7 +51,11 @@ export interface ShutdownBounds {
    * and the worker-death reconcilers record it.
    */
   inngestDrainMs: number;
-  /** How long the owed-event relay's pass in flight gets to finish its current publish. */
+  /**
+   * How long the owed-event relay's pass in flight gets to finish. A publish
+   * still running then is abandoned: its rows stay pending for the next
+   * process, and the consumers' guards absorb a duplicate.
+   */
   owedRelayMs: number;
   /** Cap on every other step, and on the web and worker steps past their grace. */
   stepMs: number;
@@ -62,7 +65,7 @@ export const SERVE_SHUTDOWN_BOUNDS: ShutdownBounds = {
   webDrainMs: 3_000,
   temporalGraceMs: 5_000,
   inngestDrainMs: 5_000,
-  owedRelayMs: OWED_RELAY_BOUNDS.publishMs + 5_000,
+  owedRelayMs: 3_000,
   stepMs: 5_000,
 };
 
@@ -73,8 +76,8 @@ export type StepOutcome =
   | { step: string; outcome: "skipped"; reason: string };
 
 /**
- * Tear down `cogmo serve`: the owed-event relay first, so no pass publishes
- * once the Inngest endpoint or the Temporal connection closes; then the web
+ * Tear down `cogmo serve`: the owed-event relay first, so no pass starts a
+ * publish once the Inngest endpoint or the Temporal connection closes; then the web
  * server, the Temporal worker and the Inngest endpoint together, so no
  * request, activity or run reaches a stopped dependency; then the liveness
  * tick, the connector server, the channel adapters concurrently, the
