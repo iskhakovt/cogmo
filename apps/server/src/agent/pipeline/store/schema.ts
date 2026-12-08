@@ -49,8 +49,8 @@ export const pipelineDefinitions = pgTable(
  * up front, so admission control (`queued`) and DB-parked waits
  * (`waiting_event`) need no `ALTER TYPE ADD VALUE`; neither is set yet. `waiting_gate` is the parked state of a gate
  * checkpoint: the stage runner sets it and returns, and the run leaves it
- * only through `pipeline-gate-resolver` — no Inngest function stays in
- * flight across the wait except the small timeout waiter.
+ * only through `pipeline-gate-resolver` — nothing stays in flight across
+ * the wait except the timeout waiter's workflow.
  */
 export const pipelineRunStatus = pgEnum("pipeline_run_status", [
   "queued",

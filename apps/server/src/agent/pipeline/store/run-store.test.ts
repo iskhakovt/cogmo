@@ -140,6 +140,36 @@ describe("DrizzlePipelineRunStore", () => {
     });
   });
 
+  describe("listRunsAt", () => {
+    it("lists the runs in a status created before the bound, oldest first, with their definitions", async () => {
+      const older = await seedRun("plan-gate");
+      const newer = await seedRun("plan-gate");
+      const running = await seedRun();
+      const late = await seedRun("plan-gate");
+      for (const { run } of [older, newer, late]) {
+        await tx((trx) => runStore.parkAtGate(trx, run.id));
+      }
+      const createdAt = (id: string, at: string) =>
+        db.execute(sql`UPDATE pipeline_runs SET created_at = ${at}::timestamptz WHERE id = ${id}`);
+      await createdAt(older.run.id, "2026-12-08T10:00:00Z");
+      await createdAt(newer.run.id, "2026-12-08T11:00:00Z");
+      await createdAt(running.run.id, "2026-12-08T10:30:00Z");
+      // At the bound: excluded.
+      await createdAt(late.run.id, "2026-12-08T12:00:00Z");
+
+      const listed = await tx((trx) =>
+        runStore.listRunsAt(trx, {
+          status: "waiting_gate",
+          createdBefore: new Date("2026-12-08T12:00:00Z"),
+        }),
+      );
+
+      expect(listed.map(({ run }) => run.id)).toEqual([older.run.id, newer.run.id]);
+      expect(listed[0]?.definition.id).toBe(older.definitionId);
+      expect(listed[0]?.definition.compiled.stages.map((s) => s.id)).toContain("plan-gate");
+    });
+  });
+
   describe("failRunAt", () => {
     const cursor = (runId: string) => ({ runId, stageId: "gather-context", iteration: 0 });
 

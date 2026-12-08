@@ -1,4 +1,4 @@
-import { and, count, desc, eq, getTableColumns, max, sql } from "drizzle-orm";
+import { and, asc, count, desc, eq, getTableColumns, lt, max, sql } from "drizzle-orm";
 import { single } from "../../../db/helpers.js";
 import type { Transaction } from "../../../db/index.js";
 import type { PipelineRunCancellation, PipelineRunFailure } from "../run-failure.js";
@@ -359,6 +359,16 @@ export interface PipelineRunStore {
   getRunWithDefinition(tx: Transaction, id: string): Promise<PipelineRunWithDefinition | undefined>;
 
   /**
+   * Every run in `status` created before `createdBefore`, joined to its
+   * pinned definition, oldest first: the cutover's re-arm
+   * (design/orchestration-temporal.md → Cutover).
+   */
+  listRunsAt(
+    tx: Transaction,
+    args: { status: PipelineRunStatus; createdBefore: Date },
+  ): Promise<PipelineRunWithDefinition[]>;
+
+  /**
    * Park the run on the gate stage it sits on: `running` → `waiting_gate`.
    * Conditional on `running`, so a duplicate delivery is a no-op `stale`.
    */
@@ -507,6 +517,20 @@ export class DrizzlePipelineRunStore implements PipelineRunStore {
       .where(eq(pipelineRuns.id, id))
       .limit(1);
     return rows[0];
+  }
+
+  async listRunsAt(
+    tx: Transaction,
+    args: { status: PipelineRunStatus; createdBefore: Date },
+  ): Promise<PipelineRunWithDefinition[]> {
+    return tx
+      .select({ run: pipelineRuns, definition: pipelineDefinitions })
+      .from(pipelineRuns)
+      .innerJoin(pipelineDefinitions, eq(pipelineRuns.definitionId, pipelineDefinitions.id))
+      .where(
+        and(eq(pipelineRuns.status, args.status), lt(pipelineRuns.createdAt, args.createdBefore)),
+      )
+      .orderBy(asc(pipelineRuns.createdAt), asc(pipelineRuns.id));
   }
 
   async parkAtGate(tx: Transaction, id: string): Promise<RunTransition> {

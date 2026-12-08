@@ -66,6 +66,18 @@ export const ChannelActionSchema = z.discriminatedUnion("kind", [
     promptMessageId: z.string(),
     reason: z.enum(boundaryResolvedReason),
   }),
+  /** Post a parked pipeline gate's Approve / Cancel keyboard to a session. */
+  z.object({
+    kind: z.literal("post_pipeline_gate"),
+    platformAddress: z.string(),
+    runId: z.string(),
+    gateKey: z.string(),
+    pipelineName: z.string(),
+    stageId: z.string(),
+    /** The gate's prose instructions, rendered above the keyboard. */
+    prompt: z.string(),
+    timeoutMs: z.number().int().positive(),
+  }),
 ]);
 
 export type ChannelAction = z.infer<typeof ChannelActionSchema>;
@@ -75,6 +87,7 @@ export type ChannelActionKind = ChannelAction["kind"];
 /** Each kind of action's own outcomes. A failed action is an outcome the adapter logs, never a throw. */
 export interface ChannelActionOutcomes {
   edit_boundary_prompt: "edited" | "edit_failed";
+  post_pipeline_gate: "posted" | "post_failed";
 }
 
 type Performed = {
