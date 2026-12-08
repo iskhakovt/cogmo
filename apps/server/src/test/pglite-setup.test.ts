@@ -1,5 +1,4 @@
-import { access, chmod, readFile, writeFile } from "node:fs/promises";
-import { dirname } from "node:path";
+import { access, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { PGlite } from "@electric-sql/pglite";
 import { drizzle } from "drizzle-orm/pglite";
 import { describe, expect, it, vi } from "vitest";
@@ -35,14 +34,16 @@ describe("pglite setup", () => {
       await rerun([]);
       expect(await countUsers(snapshot)).toBe(0);
 
+      // A directory where the builder writes its partial dump fails the build.
+      const partial = `${snapshot}.partial`;
       const consoleError = vi.spyOn(console, "error").mockImplementation(() => undefined);
-      await chmod(dirname(snapshot), 0o500);
       try {
+        await mkdir(partial);
         await expect(rerun([])).resolves.toBeUndefined();
         expect(consoleError).toHaveBeenCalledOnce();
       } finally {
-        await chmod(dirname(snapshot), 0o700);
         consoleError.mockRestore();
+        await rm(partial, { recursive: true, force: true });
       }
       expect(await countUsers(snapshot)).toBe(0);
     } finally {

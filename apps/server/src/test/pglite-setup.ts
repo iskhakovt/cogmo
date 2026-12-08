@@ -35,8 +35,9 @@ export async function setup(project: TestProject): Promise<() => Promise<void>> 
     project.provide("pgliteSnapshot", snapshot);
     project.onTestsRerun(() =>
       build().catch((e: unknown) => {
-        // A rejection here would end watch mode. The rerun's tests import the
-        // same schema, so an edit that breaks the build fails them as well.
+        // A rejection here would end watch mode. An edit that breaks importing
+        // the schema fails the rerun's tests as well; one that only
+        // `pushSchema` rejects leaves this message as its sign.
         console.error(
           "Rebuilding the PGlite schema snapshot failed; tests restore the previous one.",
           e,
