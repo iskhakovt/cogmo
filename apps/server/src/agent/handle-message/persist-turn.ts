@@ -223,9 +223,8 @@ async function emitTurnEvents(
   // step shape `conversation/errored` has in `onFailure`: once per step, with
   // at-least-once delivery. Unlike that event this one has no id, so a retry
   // after the send and before the step is recorded delivers a duplicate. A
-  // superseded turn
-  // emits it too: the apology already streamed to the user. See
-  // design/agent-resilience.md → Telemetry.
+  // superseded turn emits it too: the apology already streamed to the user.
+  // See design/agent-resilience.md → Telemetry.
   if (result.degraded) {
     const degradedSubtype = result.degraded.subtype;
     await step.sendEvent(
