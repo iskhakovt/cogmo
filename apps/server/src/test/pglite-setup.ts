@@ -23,10 +23,26 @@ export async function setup(project: TestProject): Promise<() => Promise<void>> 
   const removeDir = () => rm(dir, { recursive: true, force: true });
   try {
     const snapshot = join(dir, "schema.tar");
-    const build = () => buildSnapshot(snapshot);
+    // One build at a time: reruns started through Vitest's API call the hook
+    // without waiting for each other.
+    let building: Promise<void> = Promise.resolve();
+    const build = () => {
+      const next = () => buildSnapshot(snapshot);
+      building = building.then(next, next);
+      return building;
+    };
     await build();
     project.provide("pgliteSnapshot", snapshot);
-    project.onTestsRerun(build);
+    project.onTestsRerun(() =>
+      build().catch((e: unknown) => {
+        // A rejection here would end watch mode. The rerun's tests import the
+        // same schema, so an edit that breaks the build fails them as well.
+        console.error(
+          "Rebuilding the PGlite schema snapshot failed; tests restore the previous one.",
+          e,
+        );
+      }),
+    );
     return removeDir;
   } catch (e) {
     await removeDir();

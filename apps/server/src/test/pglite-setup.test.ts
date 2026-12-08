@@ -1,33 +1,53 @@
-import { access, readFile, writeFile } from "node:fs/promises";
+import { access, chmod, readFile, writeFile } from "node:fs/promises";
+import { dirname } from "node:path";
 import { PGlite } from "@electric-sql/pglite";
-import { describe, expect, it } from "vitest";
+import { drizzle } from "drizzle-orm/pglite";
+import { describe, expect, it, vi } from "vitest";
 import type { TestProject } from "vitest/node";
 import { mock } from "vitest-mock-extended";
 import { z } from "zod";
+import { users } from "../agent/store/schema.js";
 import { expectDefined } from "./assertions.js";
 import { setup } from "./pglite-setup.js";
 
+/** Restores the snapshot at `path` and counts its users, which throws unless it holds the schema. */
+async function countUsers(path: string): Promise<number> {
+  const client = new PGlite({ loadDataDir: new Blob([await readFile(path)]) });
+  try {
+    return await drizzle({ client }).$count(users);
+  } finally {
+    await client.close();
+  }
+}
+
 describe("pglite setup", () => {
-  it("rebuilds the snapshot before each rerun and removes it on teardown", async () => {
+  it("rebuilds the snapshot before each rerun, keeps it when a rebuild fails, and removes it on teardown", async () => {
     const project = mock<TestProject>();
     const teardown = await setup(project);
-    const [key, value] = expectDefined(project.provide.mock.calls[0], "provide call");
-    expect(key).toBe("pgliteSnapshot");
-    const snapshot = z.string().parse(value);
-    const rerun = expectDefined(project.onTestsRerun.mock.calls[0], "rerun hook")[0];
-
-    await writeFile(snapshot, "stale");
-    await rerun([]);
-
-    const client = new PGlite({ loadDataDir: new Blob([await readFile(snapshot)]) });
+    let snapshot = "";
     try {
-      const { rows } = await client.query("SELECT count(*)::int AS n FROM users");
-      expect(rows).toEqual([{ n: 0 }]);
-    } finally {
-      await client.close();
-    }
+      const [key, value] = expectDefined(project.provide.mock.calls[0], "provide call");
+      expect(key).toBe("pgliteSnapshot");
+      snapshot = z.string().parse(value);
+      const rerun = expectDefined(project.onTestsRerun.mock.calls[0], "rerun hook")[0];
 
-    await teardown();
+      await writeFile(snapshot, "stale");
+      await rerun([]);
+      expect(await countUsers(snapshot)).toBe(0);
+
+      const consoleError = vi.spyOn(console, "error").mockImplementation(() => undefined);
+      await chmod(dirname(snapshot), 0o500);
+      try {
+        await expect(rerun([])).resolves.toBeUndefined();
+        expect(consoleError).toHaveBeenCalledOnce();
+      } finally {
+        await chmod(dirname(snapshot), 0o700);
+        consoleError.mockRestore();
+      }
+      expect(await countUsers(snapshot)).toBe(0);
+    } finally {
+      await teardown();
+    }
     await expect(access(snapshot)).rejects.toMatchObject({ code: "ENOENT" });
-  });
+  }, 60_000);
 });
