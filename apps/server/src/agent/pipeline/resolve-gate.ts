@@ -2,7 +2,7 @@
  * Apply one gate resolution to a run parked at `waiting_gate`. The first
  * statement is a conditional `waiting_gate → running` flip under a row lock,
  * so a tap and a timeout racing for one gate produce exactly one winner. The
- * flip records the claim (gate key + resolving Inngest run) and shares a
+ * flip records the claim (gate key + resolving workflow) and shares a
  * transaction with the resulting advance, completion or cancellation.
  *
  * A resolution for any gate but the one the run is parked on is stale. A
@@ -38,11 +38,11 @@ export interface ResolveGateArgs {
   runId: string;
   gateKey: string;
   decision: PipelineGateDecision;
-  /** The Inngest function run applying this resolution — stable across its retries. */
+  /** The workflow applying this resolution — its id, stable across its activity's retries. */
   resolverRunId: string;
 }
 
-/** Plain JSON — returned from a `step.run` and replayed from the step cache. */
+/** Plain JSON — an activity result, recorded in the resolving workflow's history. */
 export type ResolveGateOutcome =
   | {
       kind: "advanced";
@@ -77,7 +77,7 @@ export type ResolveGateOutcome =
 
 type StaleOutcome = Extract<ResolveGateOutcome, { kind: "stale" }>;
 
-/** Who is asking about a gate: the gate key and the resolving Inngest function run. */
+/** Who is asking about a gate: the gate key and the resolving workflow. */
 export type GateClaimArgs = Omit<ResolveGateArgs, "decision">;
 
 /** Where a run stands after a resolution failed for good, as read by {@link inspectFailedResolution}. */
@@ -141,7 +141,7 @@ export async function inspectFailedResolution(
       run.status === "waiting_gate" &&
       pipelineGateKey(run.id, run.currentStage, run.iteration) === args.gateKey;
     if (!parked) {
-      // This check's own failure, committed by an earlier run of the step
+      // This check's own failure, committed by an earlier attempt of the activity
       // whose result was lost: report it, so the notice still goes out.
       // Recognised by reason and cursor — the failure leaves the cursor on
       // this gate — never by the detail's wording.

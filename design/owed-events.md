@@ -36,7 +36,7 @@ Post-commit emits, classified by the rule. "Plan slice" is [orchestration-tempor
 | `coding/task/failure-notice` | `agent/coding/announce-task-failure.ts:91`; it reads, commits nothing | An activity | `emit` semantics: the activity retries |
 | `conversation/cooldown/cleared` | `transport/namespaces/cooldown-cleared.ts:32` | Telemetry ([agent-resilience.md](agent-resilience.md) → Telemetry) | Disposable |
 | `skills/deploy/outcome` | `skills/deploy/announce-outcome.ts:28` | Caught and logged; `/skills` lists the deploy | Disposable |
-| `pipeline/gate.resolved` | `transport/namespaces/pipelines.ts:62`; nothing commits before it | The tap fails; the user taps again | Command |
+| `pipeline/gate.resolved` | `transport/namespaces/pipelines.ts:63`, keyed on the gate and the decision; nothing commits before it | The tap fails; the user taps again, onto the same id | Command |
 | `adapter/direct/outbound` | `transport/adapters/direct.ts:126` | Delivery, not a notification | Out of scope; plan slice 7 replaces it |
 
 Once `handle-message` and the coding orchestrators are workflows, their emits use `emit` and none is owed. The owed rows stay: edges have no workflow, and `coding/task/start` and `pipeline/stage.due` are emitted from inside tool use cases, whose handlers return text, not events.

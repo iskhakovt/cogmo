@@ -28,15 +28,14 @@ import { inngest as inngestClient } from "../../inngest/client.js";
 import { conversationTurnConcurrency } from "../../inngest/concurrency.js";
 import { type EventPublisher, fromStepTools } from "../../inngest/durable.js";
 import {
-  buildPipelineGatePendingEvent,
   buildPipelineStageDueEvent,
-  pipelineGateKey,
   pipelineStageDue,
   responseReady,
 } from "../../inngest/events.js";
 import { logger } from "../../logger.js";
 import type { DeliveryRouter } from "../../transport/delivery-router.js";
 import { createTurnStepRunner } from "../turn-step-runner.js";
+import { gatePendingEvent } from "./gate-functions.js";
 import { notifyAfterRetries } from "./notify.js";
 import type {
   AgenticStageArgs,
@@ -51,7 +50,7 @@ import {
   type PipelineRunStore,
   type StageFailure,
 } from "./store/index.js";
-import { PipelineDefinitionSchema, parseDurationMs } from "./types.js";
+import { PipelineDefinitionSchema } from "./types.js";
 
 /**
  * What the `fail-run` step can replay. A run in flight across a deploy
@@ -252,15 +251,13 @@ export function createPipelineStageRunner(deps: PipelineStageRunnerDeps) {
         }
         await durable.sendEvent(
           "emit-gate-pending",
-          buildPipelineGatePendingEvent({
+          gatePendingEvent({
             runId,
-            gateKey: pipelineGateKey(runId, stageId, iteration),
             conversationId,
             pipelineName: definition.name,
             stageId,
-            prompt: stage.instructions ?? "",
-            timeoutMs: parseDurationMs(gate.timeout),
-            onTimeout: gate.onTimeout,
+            iteration,
+            gate,
           }),
         );
         return { status: "waiting_gate" as const };

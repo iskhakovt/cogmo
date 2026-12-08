@@ -955,9 +955,10 @@ export function parsePipelineGateKey(gateKey: string): { stageId: string; iterat
 
 /**
  * A run has parked on a `gate` stage (`status = waiting_gate`). Two
- * independent consumers: the channel adapter posts the Approve / Cancel
- * keyboard, and `pipeline-gate-waiter` sleeps out the timeout (re-arming
- * for reminders) and resolves with the declared `onTimeout` action.
+ * independent consumers: `pipeline-gate-prompt` posts the Approve / Cancel
+ * keyboard through the run conversation's channels, and
+ * `pipeline-gate-waiter` sleeps out the timeout (re-arming for reminders) and
+ * resolves with the declared `onTimeout` action.
  */
 export const pipelineGatePending = eventType("pipeline/gate.pending", {
   schema: z.object({
@@ -969,8 +970,6 @@ export const pipelineGatePending = eventType("pipeline/gate.pending", {
     // schema doesn't import domain code; events.test.ts pins the two together.
     pipelineName: z.string().max(64),
     stageId: z.string().max(64),
-    /** The gate's prose instructions — rendered above the keyboard. */
-    prompt: z.string(),
     timeoutMs: z.number().int().positive(),
     onTimeout: z.discriminatedUnion("kind", [
       z.object({ kind: z.literal("proceed") }),
@@ -988,6 +987,7 @@ export const pipelineGatePending = eventType("pipeline/gate.pending", {
 
 export type PipelineGatePendingData = z.infer<typeof pipelineGatePending.schema>;
 
+/** Keyed on the gate: the waiter's run id and every id it emits derive from it. */
 export function buildPipelineGatePendingEvent(data: PipelineGatePendingData) {
   return { ...pipelineGatePending.create(data), id: `pipeline-gate-pending-${data.gateKey}` };
 }
@@ -1006,11 +1006,10 @@ export type PipelineGateDecision = (typeof pipelineGateDecisions)[number];
  * `pipeline-gate-resolver`, which moves the run out of `waiting_gate` and
  * advances or cancels it, then emits `pipeline/gate.settled`.
  *
- * Deliberately NOT bus-deduped on the gate key: a tap and a timeout racing
- * for the same gate carry different decisions, and the resolver's
- * conditional `waiting_gate → running` transition is what picks the winner.
- * A dedup id would silently drop whichever landed second before the resolver
- * could tell the user their tap came too late.
+ * Its id carries the decision as well as the gate: a tap and a timeout racing
+ * for the same gate are different events, both reach the resolver, and its
+ * conditional `waiting_gate → running` transition picks the winner, so a
+ * losing tap still hears that it came too late.
  */
 export const pipelineGateResolved = eventType("pipeline/gate.resolved", {
   schema: z.object({
@@ -1022,11 +1021,27 @@ export const pipelineGateResolved = eventType("pipeline/gate.resolved", {
   }),
 });
 
+export type PipelineGateResolvedData = z.infer<typeof pipelineGateResolved.schema>;
+
 /**
- * The run has left this gate. `pipeline-gate-resolver` emits it once its step
- * has committed, or from `onFailure` once the run is found moved on; the
- * gate's waiter cancels on it. A resolution that fails before committing
- * emits nothing, so the gate's timeout stays armed.
+ * A tap's resolution, one id per intent: this decision on this gate. A
+ * repeated tap of the same button lands on the same id, so it re-sends a
+ * failed send and is dropped once delivered.
+ */
+export function buildPipelineGateTapEvent(
+  data: PipelineGateResolvedData & { decision: "approved" | "cancelled" },
+) {
+  return {
+    ...pipelineGateResolved.create(data),
+    id: `pipeline-gate-resolved-${data.gateKey}-${data.decision}`,
+  };
+}
+
+/**
+ * The run has left this gate. `pipeline-gate-resolver` emits it once its
+ * resolution has committed, or once it finds the run moved on after its
+ * resolution failed; the gate's waiter cancels on it. A resolution that fails
+ * before committing emits nothing, so the gate's timeout stays armed.
  */
 export const pipelineGateSettled = eventType("pipeline/gate.settled", {
   schema: z.object({

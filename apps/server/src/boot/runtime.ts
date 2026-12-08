@@ -15,9 +15,12 @@ import {
   runBranchSweepRepoFunction,
 } from "../agent/coding/cleanup-orphan-run-branches.js";
 import { codingLeafFunctions } from "../agent/coding/leaf-functions.js";
+import { rearmGateWaiters } from "../agent/cutover/rearm-gate-waiters.js";
 import { rearmIdleTimers } from "../agent/cutover/rearm-idle-timers.js";
 import { runCutover } from "../agent/cutover/run-cutover.js";
 import { createIdleTimerActivities, idleTimerFunction } from "../agent/idle-timer.js";
+import { pipelineGateFunctions } from "../agent/pipeline/gate-functions.js";
+import { loadGateInstructions } from "../agent/pipeline/load-gate-instructions.js";
 import { scheduledTaskTickerFunction } from "../agent/scheduling/ticker.js";
 import { createWebTools } from "../agent/web-tools.js";
 import { env } from "../env.js";
@@ -35,6 +38,10 @@ import type { RegisteredFunction } from "../temporal/flow/define.js";
 import type { Dispatcher } from "../temporal/flow/dispatcher.js";
 import { OWED_RELAY_BOUNDS, startOwedEventRelay } from "../temporal/owed/relay.js";
 import { boundaryFunctions } from "../transport/boundary/functions.js";
+import {
+  createPipelineGatePromptActivities,
+  pipelineGatePromptFunction,
+} from "../transport/pipeline-gate-prompt.js";
 import { createAgentFunctions, createAgentTools, createConversationTriggers } from "./agent.js";
 import { createCodingRuntime } from "./coding.js";
 import { loadLiveModelCatalog, modelCatalogActivities, modelCatalogFunctions } from "./llm.js";
@@ -69,6 +76,8 @@ export function temporalFunctions(): RegisteredFunction[] {
     ...boundaryFunctions(),
     ...codingLeafFunctions(),
     idleTimerFunction(sessionTiming().idleTimeoutMs),
+    ...pipelineGateFunctions(),
+    pipelineGatePromptFunction,
   ];
 }
 
@@ -79,9 +88,15 @@ async function cutoverAtBoot(
   idleTimeoutMs: number,
 ): Promise<void> {
   const deps = { runInTx: core.runInTx, agentStore: core.agentStore, dispatcher, idleTimeoutMs };
+  const gateDeps = { runInTx: core.runInTx, runStore: core.pipelineRunStore, dispatcher };
   const outcome = await runCutover(
     { bootstrapLock: core.bootstrapLock, runInTx: core.runInTx, store: core.agentStore },
-    { steps: [{ name: "idle-timer", rearm: (bounds) => rearmIdleTimers(deps, bounds) }] },
+    {
+      steps: [
+        { name: "idle-timer", rearm: (bounds) => rearmIdleTimers(deps, bounds) },
+        { name: "pipeline-gate-waiter", rearm: (bounds) => rearmGateWaiters(gateDeps, bounds) },
+      ],
+    },
   );
   if (outcome.isErr()) {
     throw match(outcome.error)
@@ -210,8 +225,6 @@ export async function bootstrapRuntime(
     agent.scheduledTaskFire,
     skills.skillCronFire,
     agent.pipelineStageRunner,
-    agent.pipelineGateWaiter,
-    agent.pipelineGateResolver,
     ...session.debounceFunctions,
     ...transport.channelFunctions,
     ...coding.codingFunctions,
@@ -227,6 +240,13 @@ export async function bootstrapRuntime(
       runInTx: core.runInTx,
       agentStore: core.agentStore,
       transportStore: core.transportStore,
+    }),
+    ...createPipelineGatePromptActivities({
+      runInTx: core.runInTx,
+      transportStore: core.transportStore,
+      channelActions: transport.channelActions,
+      gateInstructions: (args) =>
+        loadGateInstructions({ runInTx: core.runInTx, runStore: core.pipelineRunStore }, args),
     }),
   };
 

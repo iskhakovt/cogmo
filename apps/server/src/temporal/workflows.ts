@@ -9,6 +9,8 @@ export {
 export { cleanupRunBranchWorkflow } from "../agent/coding/cleanup-run-branch.workflow.js";
 export { idleTimerWorkflow } from "../agent/idle-timer.workflow.js";
 export { modelCatalogRefreshWorkflow } from "../agent/model-catalog/refresh.workflow.js";
+export { pipelineGateResolverWorkflow } from "../agent/pipeline/gate-resolver.workflow.js";
+export { pipelineGateWaiterWorkflow } from "../agent/pipeline/gate-waiter.workflow.js";
 export { scheduledTaskTickerWorkflow } from "../agent/scheduling/ticker.workflow.js";
 export { sandboxReaperWorkflow } from "../sandbox/reaper.workflow.js";
 export { skillCronTickerWorkflow } from "../skills/cron-ticker.workflow.js";
@@ -18,6 +20,7 @@ export { skillRunsSweeperWorkflow } from "../skills/runs-sweeper.workflow.js";
 export { boundaryJanitorWorkflow } from "../transport/boundary/janitor.workflow.js";
 export { boundaryPromptEditWorkflow } from "../transport/boundary/prompt.workflow.js";
 export { boundaryWaiterWorkflow } from "../transport/boundary/waiter.workflow.js";
+export { pipelineGatePromptWorkflow } from "../transport/pipeline-gate-prompt.workflow.js";
 export { cronTickWorkflow } from "./flow/cron.workflow.js";
 export { laneWorkflow } from "./flow/lane.workflow.js";
 export { debounceWindowWorkflow } from "./flow/window.workflow.js";
