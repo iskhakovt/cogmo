@@ -7,11 +7,13 @@ import type { MemoryRule, PendingMemory, PendingMemoryFilter } from "../store/in
 import {
   buildRetainItems,
   type ClassifiedRow,
+  classifyPendingIds,
   classifyPendingMemories,
   type DrainPendingDeps,
   drainPendingMemories,
   loadPendingBatch,
   type ObserverFire,
+  retainClassifiedPending,
 } from "./drain-pending-memories.js";
 
 const FAKE_TX = { __mockTx: true } as never;
@@ -298,43 +300,6 @@ describe("drainPendingMemories — memory rules", () => {
       expect(result.deferredToFirstParty).toBe(1);
       expect(result.successful.map((r) => r.id)).toEqual(["pm-own"]);
     });
-  });
-
-  it("reads again the staging profile of a replayed row that lacks it", async () => {
-    const { profileId: _dropped, ...replayed } = pending({ id: "pm-1", profileId: "profile-a" });
-    const deps = mockDeps(
-      [pending({ id: "pm-1", profileId: "profile-a" })],
-      [{ network: "bank", compartment: "health", trust: "first-party", withhold: true }],
-      [memoryRule(HEALTH_RULE, { profileId: "profile-a" })],
-    );
-
-    // A replayed row memoized without `profileId`.
-    const result = await classifyPendingMemories([replayed as unknown as PendingMemory], deps);
-
-    expect(deps.store.getPendingMemories).toHaveBeenCalledWith(
-      expect.anything(),
-      "user-1",
-      undefined,
-      { ids: ["pm-1"] },
-    );
-    expect(systemPrompts(deps)[0]).toContain(HEALTH_RULE);
-    expect(result.withheld).toEqual(["pm-1"]);
-  });
-
-  it("skips a replayed row that is no longer pending", async () => {
-    const { profileId: _dropped, ...replayed } = pending({ id: "pm-gone" });
-    const deps = mockDeps([], [], [memoryRule(HEALTH_RULE)]);
-
-    // A replayed row memoized without `profileId`.
-    const result = await classifyPendingMemories([replayed as unknown as PendingMemory], deps);
-
-    expect(result).toEqual({
-      successful: [],
-      withheld: [],
-      byNetwork: {},
-      deferredToFirstParty: 0,
-    });
-    expect(deps.provider.chat).not.toHaveBeenCalled();
   });
 });
 
@@ -688,6 +653,84 @@ describe("drainPendingMemories — customCompartments threading", () => {
   });
 });
 
+describe("classifyPendingIds", () => {
+  it("reads the rows by id and returns ids and labels, no content", async () => {
+    const deps = mockDeps(
+      [pending({ id: "pm-1" }), pending({ id: "pm-2" }), pending({ id: "pm-3" })],
+      [
+        { network: "bank", compartment: "personal", trust: "first-party", withhold: false },
+        { network: "bank", compartment: "health", trust: "first-party", withhold: true },
+      ],
+      [memoryRule(HEALTH_RULE)],
+    );
+
+    const result = await classifyPendingIds(deps, { ids: ["pm-1", "pm-3"] });
+
+    expect(deps.store.getPendingMemories).toHaveBeenCalledWith(
+      expect.anything(),
+      "user-1",
+      undefined,
+      { ids: ["pm-1", "pm-3"] },
+    );
+    expect(result).toEqual({
+      classified: [
+        { id: "pm-1", tags: { network: "bank", compartment: "personal", trust: "first-party" } },
+      ],
+      withheld: ["pm-3"],
+      byNetwork: { bank: 1 },
+      deferredToFirstParty: 0,
+    });
+  });
+
+  it("classifies nothing for a row deleted since the batch was read", async () => {
+    const deps = mockDeps([], []);
+
+    const result = await classifyPendingIds(deps, { ids: ["pm-gone"] });
+
+    expect(result).toEqual({
+      classified: [],
+      withheld: [],
+      byNetwork: {},
+      deferredToFirstParty: 0,
+    });
+    expect(deps.provider.chat).not.toHaveBeenCalled();
+  });
+});
+
+describe("retainClassifiedPending", () => {
+  const TAGS = { network: "bank", compartment: "personal", trust: "first-party" } as const;
+
+  it("retains each row read by id under its labels and its id as the document id", async () => {
+    const deps = mockDeps(
+      [pending({ id: "pm-1", content: "prefers tea", profileClass: "intimate" })],
+      [],
+    );
+
+    await retainClassifiedPending(deps, { userId: "user-1", rows: [{ id: "pm-1", tags: TAGS }] });
+
+    expect(deps.memory.retainBatch).toHaveBeenCalledWith("user-1", [
+      expect.objectContaining({
+        content: "prefers tea",
+        documentId: "pm-1",
+        tags: [
+          "network:bank",
+          "compartment:personal",
+          "trust:first-party",
+          "profile_class:intimate",
+        ],
+      }),
+    ]);
+  });
+
+  it("retains nothing for a row another drain deleted since", async () => {
+    const deps = mockDeps([], []);
+
+    await retainClassifiedPending(deps, { userId: "user-1", rows: [{ id: "pm-1", tags: TAGS }] });
+
+    expect(deps.memory.retainBatch).not.toHaveBeenCalled();
+  });
+});
+
 describe("buildRetainItems", () => {
   function classified(overrides: Partial<ClassifiedRow> = {}): ClassifiedRow {
     return {
@@ -715,32 +758,6 @@ describe("buildRetainItems", () => {
   it("omits profile_class tag when row's profileClass is null", () => {
     const items = buildRetainItems([classified()]);
     expect(items[0]?.tags).toEqual(["network:bank", "compartment:personal", "trust:first-party"]);
-  });
-
-  it("treats undefined profileClass as untagged (Inngest replay safety)", () => {
-    // Regression: a row from an in-flight Inngest run started under
-    // earlier code that didn't include `profileClass` on ClassifiedRow
-    // deserializes with the field as `undefined`, not `null`. The bare
-    // `!== null` check would slip past it and emit
-    // `profile_class:undefined`. The typeof guard rejects both.
-    // Reconstruct without the `profileClass` key — the actual shape
-    // Inngest replay yields (the field is missing entirely on the
-    // deserialized object), which is what `typeof === "string"` is
-    // guarding against. `_dropped` rebinds via destructuring without
-    // tripping `noUnusedLocals` on the discard.
-    const { profileClass: _dropped, ...withoutClass } = classified();
-    void _dropped;
-    const items = buildRetainItems([withoutClass as ClassifiedRow]);
-    expect(items[0]?.tags).not.toContainEqual(expect.stringMatching(/^profile_class:/));
-  });
-
-  it("names no skill when a replayed row has no skillName (Inngest replay safety)", () => {
-    // A classify step memoized by an earlier deploy deserializes without
-    // `skillName`.
-    const { skillName: _dropped, ...withoutSkill } = classified();
-    void _dropped;
-    const items = buildRetainItems([withoutSkill as ClassifiedRow]);
-    expect(items[0]?.metadata).toStrictEqual({ source: "live_retain" });
   });
 
   it("keys each item on its pending row id, so a repeat drain of a row replaces its document", () => {

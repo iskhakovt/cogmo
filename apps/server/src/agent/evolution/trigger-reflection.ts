@@ -1,40 +1,30 @@
 /**
- * Sync wrapper around `runObserver` for the `/reflect` manual trigger.
- *
- * The autonomous path runs the Observer inside an Inngest function — durable
- * steps, per-conversationId concurrency cap, retry budget. The manual path
- * sidesteps Inngest entirely: it's an explicitly user-initiated debug-shaped
- * command, the user is waiting for the reply, and a sync direct call returns
- * the digest in the same Telegram reply rather than asking the user to poll
- * `/learned`. Single-user scale makes this safe — there's no concurrent
- * idle-fire to race with, and an in-process LLM/DB error surfaces to the
- * caller as a thrown Error rather than disappearing into Inngest's retry log.
- *
- * The `step` harness is a no-op that just calls the closure, so the Observer's
- * `step.run("…", fn)` calls execute serially in-process with no memoization.
+ * `/reflect`: one Observer fire, run in-process over direct calls, so the
+ * digest comes back in the same reply rather than asking the user to poll
+ * `/learned`. The calls have no retries, so a failing step's error reaches the
+ * caller as it was thrown, and the user sees it, rather than a fire reported
+ * with a failed phase. It runs beside the conversation's lane, not on it; the
+ * turn rows' guarded transitions keep a concurrent idle fire from applying a
+ * turn twice.
  */
 
 import { randomUUID } from "node:crypto";
-import {
-  type ObserverDeps,
-  type ObserverResult,
-  type ObserverStepHarness,
-  runObserver,
-} from "./observer.js";
+import { type ObserverResult, observerSteps, runObserver } from "./observer.js";
+import { createObserverCalls, type ObserverDeps, observerLog } from "./observer-function.js";
 
 export type TriggerReflectionDeps = ObserverDeps;
 export type TriggerReflectionResult = ObserverResult;
-
-const SYNC_HARNESS: ObserverStepHarness = {
-  run: (_name, fn) => fn(),
-};
 
 export async function triggerReflection(
   conversationId: string,
   deps: TriggerReflectionDeps,
 ): Promise<TriggerReflectionResult> {
-  return runObserver({ data: { conversationId } }, SYNC_HARNESS, deps, {
-    triggeredBy: "manual",
-    runId: randomUUID(),
+  const steps = observerSteps(createObserverCalls(deps), (_step, error) => {
+    throw error;
   });
+  return runObserver(
+    { conversationId, triggeredBy: "manual", runId: randomUUID() },
+    steps,
+    observerLog,
+  );
 }

@@ -11,9 +11,9 @@ import {
   classifyTurnFailure,
   ExtractionUnavailableError,
   isTerminalTurnFailure,
-  isUnavailable,
   RetainUnavailableError,
 } from "./failure.js";
+import { isUnavailable } from "./unavailable.js";
 
 function httpError(status: number, message: string): Error {
   return Object.assign(new Error(message), { status });

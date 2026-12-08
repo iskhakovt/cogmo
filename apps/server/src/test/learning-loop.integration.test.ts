@@ -27,6 +27,7 @@
  * containers go.
  */
 
+import { randomUUID } from "node:crypto";
 import { createClient, createConfig, HindsightClient, sdk } from "@vectorize-io/hindsight-client";
 import { and, asc, desc, eq, inArray, isNull, notInArray, or } from "drizzle-orm";
 import { connect } from "inngest/connect";
@@ -44,13 +45,20 @@ import {
 } from "../agent/store/schema.js";
 import { db } from "../db/index.js";
 import { bootstrap } from "../index.js";
+import { logger } from "../logger.js";
 import { DEFAULT_BASE_PROMPT } from "../setup/seed.js";
+import {
+  createTemporalWorker,
+  productionWorkflowBundle,
+  type TemporalWorker,
+} from "../temporal/worker.js";
 import { channelSessions, inboundMessages } from "../transport/store/schema.js";
 import { expectDefined, expectOk } from "./assertions.js";
 import { CASSETTE_CHAT_MODEL } from "./cassette-model.js";
 import { fileLlmockUrl } from "./integration-file.js";
 import { createIsolatedUser } from "./isolated-user.js";
 import { workerInngestBaseUrl } from "./worker-inngest.js";
+import { fileTemporal } from "./worker-temporal.js";
 
 const RECORDING = process.env.RECORD === "1";
 /** This file's profile has no class, so it renders the unclassed bucket. */
@@ -85,6 +93,7 @@ const HEALTH_NEWS = "My doctor says my cholesterol is high, so I'm cutting back 
 const CHANNEL_TYPE = "direct";
 
 let connection: Awaited<ReturnType<typeof connect>>;
+let temporalWorker: { worker: TemporalWorker; running: Promise<void> } | undefined;
 let bootstrapped: Awaited<ReturnType<typeof bootstrap>>;
 let hindsight: HindsightClient;
 let hindsightSdk: ReturnType<typeof createClient>;
@@ -102,6 +111,22 @@ beforeAll(async () => {
   });
   const { inngest, functions, runInTx, agentStore, transportStore } = bootstrapped;
   connection = await connect({ apps: [{ client: inngest, functions }] });
+  // The worker `cogmo serve` runs, without its Schedule reconcile, which
+  // would delete the Schedules of other files sharing the namespace.
+  const { temporal, dispatcher, publisher } = bootstrapped.orchestration;
+  const worker = await createTemporalWorker({
+    connection: temporal.connection,
+    namespace: temporal.namespace,
+    taskQueue: fileTemporal().taskQueue,
+    dispatcher,
+    publisher,
+    activities: bootstrapped.temporalActivities,
+    workflowBundle: await productionWorkflowBundle(logger),
+    shutdownGraceTime: "1s",
+    logger,
+    sinks: {},
+  });
+  temporalWorker = { worker, running: worker.run() };
 
   const hindsightUrl = inject("hindsightUrl");
   const apiKey = inject("hindsightApiKey");
@@ -142,6 +167,10 @@ afterAll(async () => {
     }
   }
   if (connection) await connection.close();
+  if (temporalWorker) {
+    temporalWorker.worker.shutdown();
+    await temporalWorker.running;
+  }
   await bootstrapped?.orchestration.temporal.close();
 });
 
@@ -216,9 +245,13 @@ async function turn(conversation: Conversation, content: string): Promise<void> 
   );
 }
 
-/** Fire the Observer the way the idle timer does and wait for its audit row. */
+/** Fire the Observer the way the idle timer does, through the publisher, and wait for its audit row. */
 async function observe(conversation: Conversation) {
-  await sendEvent("conversation/idle", { conversationId: conversation.id });
+  await bootstrapped.orchestration.publisher.send({
+    name: "conversation/idle",
+    id: `learning-loop-idle-${randomUUID()}`,
+    data: { conversationId: conversation.id },
+  });
   return vi.waitFor(
     async () => {
       const [event] = await db

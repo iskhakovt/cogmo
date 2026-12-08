@@ -1,16 +1,13 @@
 /**
- * The Observer under Inngest's replay model, against PGlite: a turn's step
- * re-run after its apply committed or its extraction was stored, a memoized
- * turn outcome, a run of the transcript-era build resumed by this one
- * (design/observation.md → Slices 1a and 2a, Failure modes), and two fires on
- * one turn. Steps are memoized with `@inngest/test`'s `steps:`.
+ * An Observer fire's recovery, against PGlite: a turn's step run again after
+ * its apply committed or its extraction was stored, as an activity retried
+ * after its commit is, a step that fails after its retries, a fire after one
+ * that failed part-way (design/observation.md → Slices 1a and 2a, Failure
+ * modes), and two fires on one turn.
  */
 
 import { randomUUID } from "node:crypto";
-import { InngestTestEngine } from "@inngest/test";
 import { eq } from "drizzle-orm";
-import { StepError } from "inngest";
-import { errors } from "inngest/internals";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { Database, Transactor } from "../../db/index.js";
 import { RefusalError } from "../../llm/fallback.js";
@@ -22,15 +19,10 @@ import { mockProvider, mockResolver, mockTransportStore } from "../../test/facto
 import { createTestDatabase, truncateAll } from "../../test/pglite.js";
 import { type AgentStore, DrizzleAgentStore } from "../store/index.js";
 import { evolutionEvents, messages, steeringRules, turnObservations } from "../store/schema.js";
-import { NO_CORRECTIONS } from "./extract-corrections.js";
 import { discoverTurns } from "./observation/discover-turns.js";
 import type { StoredMemory } from "./observation/turn-extraction.js";
-import {
-  createObserver,
-  type ObserverDeps,
-  type ObserverStepHarness,
-  runObserver,
-} from "./observer.js";
+import { type ObserverRun, type ObserverSteps, observerSteps, runObserver } from "./observer.js";
+import { createObserverCalls, type ObserverDeps, observerLog } from "./observer-function.js";
 
 let db: Database;
 let tx: Transactor;
@@ -238,16 +230,34 @@ async function storeLisbonExtraction(
   return first;
 }
 
-/** The harness the SDK is to the walk once a step has failed for good. */
-const sdkFailingStep: ObserverStepHarness = {
-  async run<T>(id: string, fn: () => Promise<T>): Promise<T> {
-    try {
-      return await fn();
-    } catch (err) {
-      throw new StepError(id, errors.serializeError(err));
-    }
-  },
-};
+/**
+ * The workflow's steps once a step has failed for good: its error ends the
+ * step as a failure value, named as the activity's failure keeps it.
+ */
+function sdkFailingStep(observerDeps: ObserverDeps): ObserverSteps {
+  return observerSteps(createObserverCalls(observerDeps), (step, err) => ({
+    step,
+    name: err instanceof Error ? err.name : "Error",
+    message: err instanceof Error ? err.message : String(err),
+  }));
+}
+
+/** `/reflect`'s steps: a failure reaches the caller. */
+function syncStep(observerDeps: ObserverDeps): ObserverSteps {
+  return observerSteps(createObserverCalls(observerDeps), (_step, err) => {
+    throw err;
+  });
+}
+
+/** One fire of `conversationId`. */
+function fire(
+  conversationId: string,
+  steps: (observerDeps: ObserverDeps) => ObserverSteps,
+  observerDeps: ObserverDeps,
+  run: Omit<ObserverRun, "conversationId">,
+): ReturnType<typeof runObserver> {
+  return runObserver({ conversationId, ...run }, steps(observerDeps), observerLog);
+}
 
 async function countOf(ruleId: string): Promise<number> {
   const [row] = await db
@@ -257,88 +267,48 @@ async function countOf(ruleId: string): Promise<number> {
   return expectDefined(row, ruleId).observationCount;
 }
 
-function engine(conversationId: string, provider: LlmProvider, steps: InngestSteps) {
-  return new InngestTestEngine({
-    function: createObserver(deps(provider)),
-    events: [{ name: "conversation/idle", data: { conversationId } }],
-    steps,
-  });
-}
-type InngestSteps = Array<{ id: string; handler: () => unknown }>;
-
-describe("createObserver under replay", () => {
+describe("a fire's corrections steps, run again or failed", () => {
   it("re-runs a turn's step whose apply committed without calling the model or writing again", async () => {
     const { conversationId, ruleId } = await seed();
     const plan = await discoverTurns(
       { runInTx: tx, store },
       { conversationId, phase: "corrections", limit: 10 },
     );
-    const memoizedPlan = [{ id: "discover-turns", handler: () => plan }];
-    const first = reinforcingProvider();
-    await engine(conversationId, first, memoizedPlan).execute();
+    const conversation = expectDefined(
+      await tx((trx) => store.getConversation(trx, conversationId)),
+      "conversation",
+    );
+    const scope = {
+      profileId: conversation.profileId,
+      userId: conversation.userId,
+      seesUserRules: true,
+    };
+    const observeAll = async (provider: LlmProvider) => {
+      const calls = createObserverCalls(deps(provider));
+      for (const turn of plan.turns) {
+        await calls.observeCorrectionTurn({
+          conversationId,
+          turn,
+          scope,
+          activeChannelTypes: [],
+          model: "m",
+        });
+      }
+    };
+    await observeAll(reinforcingProvider());
     expect(await countOf(ruleId)).toBe(1);
 
-    // The step's result was never recorded, so Inngest runs its body again.
+    // The activity's result was never recorded, so Temporal runs it again.
     const retry = reinforcingProvider();
-    const { error } = await engine(conversationId, retry, memoizedPlan).execute();
+    await observeAll(retry);
 
-    expect(error).toBeUndefined();
     expect(correctionCalls(retry)).toBe(0);
     expect(await countOf(ruleId)).toBe(1);
   });
 
-  it("replays a memoized turn outcome into the audit row, calling no model", async () => {
-    const { conversationId, ruleId } = await seed();
-    const plan = await discoverTurns(
-      { runInTx: tx, store },
-      { conversationId, phase: "corrections", limit: 10 },
-    );
-    const provider = reinforcingProvider();
-    const steps = [
-      { id: "discover-turns", handler: () => plan },
-      ...plan.turns.map((t) => ({
-        id: `observe-v1-corrections-${t.observationId}`,
-        handler: () => ({
-          kind: "applied",
-          result: { ...NO_CORRECTIONS, reinforced: 1 },
-          droppedNoEvidence: 0,
-        }),
-      })),
-    ];
-
-    await engine(conversationId, provider, steps).execute();
-
-    expect(correctionCalls(provider)).toBe(0);
-    expect(await countOf(ruleId)).toBe(0);
-    const [audit] = await db.select({ payload: evolutionEvents.payload }).from(evolutionEvents);
-    expect(audit?.payload.corrections.reinforced).toBe(plan.turns.length);
-  });
-
-  it("carries a run of the transcript-era build on from the database", async () => {
-    const { conversationId, ruleId } = await seed();
-    const provider = reinforcingProvider();
-    // What that build memoized before the deploy: its whole-transcript phase.
-    const steps = [
-      { id: "extract-corrections", handler: () => ({ ...NO_CORRECTIONS, reinforced: 1 }) },
-    ];
-
-    const { error } = await engine(conversationId, provider, steps).execute();
-
-    expect(error).toBeUndefined();
-    expect(await countOf(ruleId)).toBe(1);
-    const rows = await db
-      .select({ status: turnObservations.status })
-      .from(turnObservations)
-      .where(eq(turnObservations.phase, "corrections"));
-    expect(rows.map((r) => r.status)).toEqual(["applied", "applied"]);
-  });
-
   /**
    * A fire whose second turn's step fails for good: the real step body
-   * throws, and the error reaches the walk as the SDK hands a step's failure
-   * back, serialized (`errors.serializeError`) and rebuilt as a `StepError`.
-   * `@inngest/test`'s mocked steps resolve a throwing handler as `undefined`,
-   * so the harness applies the SDK's own serialization instead.
+   * throws, and the walk reads the failure the step ended with.
    */
   async function secondTurnFails(failure: "unavailable" | "database") {
     const { conversationId } = await seed();
@@ -347,7 +317,6 @@ describe("createObserver under replay", () => {
       { conversationId, phase: "corrections", limit: 10 },
     );
     const second = expectDefined(plan.turns[1], "second turn");
-    const secondStep = `observe-v1-corrections-${second.observationId}`;
     const inner = reinforcingProvider();
     const provider = mockProvider({
       chat: vi.fn(async (params: ChatParams) => {
@@ -361,18 +330,20 @@ describe("createObserver under replay", () => {
         return inner.chat(params);
       }),
     });
-    const sdkStep: ObserverStepHarness = {
-      async run<T>(id: string, fn: () => Promise<T>): Promise<T> {
-        try {
-          if (id === secondStep && failure === "database") throw new Error("connection reset");
-          return await fn();
-        } catch (err) {
-          throw new StepError(id, errors.serializeError(err));
+    // The corrections phase reads the second turn first; only that read fails.
+    let failed = false;
+    const failingRead: AgentStore = {
+      ...store,
+      listTurnMessages: vi.fn(async (trx, id, cursors) => {
+        if (failure === "database" && !failed && cursors.includes(second.cursor)) {
+          failed = true;
+          throw new Error("connection reset");
         }
-      },
+        return store.listTurnMessages(trx, id, cursors);
+      }),
     };
 
-    await runObserver({ data: { conversationId } }, sdkStep, deps(provider), {
+    await fire(conversationId, sdkFailingStep, deps(provider, { agentStore: failingRead }), {
       triggeredBy: "idle",
       runId: "run-1",
     });
@@ -439,9 +410,7 @@ describe("two fires at once", () => {
         return inner.chat(params);
       }),
     });
-    const syncStep: ObserverStepHarness = { run: (_id, fn) => fn() };
-
-    const result = await runObserver({ data: { conversationId } }, syncStep, deps(provider), {
+    const result = await fire(conversationId, syncStep, deps(provider), {
       triggeredBy: "idle",
       runId: "run-1",
     });
@@ -451,20 +420,16 @@ describe("two fires at once", () => {
   });
 });
 
-describe("the memories phase under replay", () => {
+describe("a fire's memories steps, run again or failed", () => {
   it("re-runs a turn's step whose extraction committed: retains the stored facts and calls no model", async () => {
     const { conversationId } = await seed();
     const { observationId, cursor } = await storeLisbonExtraction(conversationId);
     const retainBatch = vi.fn<MemoryProvider["retainBatch"]>().mockResolvedValue(undefined);
     const provider = reinforcingProvider();
-    const syncStep: ObserverStepHarness = { run: (_id, fn) => fn() };
-
-    await runObserver(
-      { data: { conversationId } },
-      syncStep,
-      deps(provider, { memory: { retainBatch } }),
-      { triggeredBy: "idle", runId: "run-1" },
-    );
+    await fire(conversationId, syncStep, deps(provider, { memory: { retainBatch } }), {
+      triggeredBy: "idle",
+      runId: "run-1",
+    });
 
     expect(await memoryRow(observationId)).toMatchObject({
       status: "applied",
@@ -495,13 +460,13 @@ describe("the memories phase under replay", () => {
       transitionExtractedTurn: vi.fn().mockRejectedValue(new Error("connection reset")),
     };
 
-    await runObserver(
-      { data: { conversationId } },
+    await fire(
+      conversationId,
       sdkFailingStep,
       deps(provider, { agentStore: failingMove, memory }),
       { triggeredBy: "idle", runId: "run-1" },
     );
-    await runObserver({ data: { conversationId } }, sdkFailingStep, deps(provider, { memory }), {
+    await fire(conversationId, sdkFailingStep, deps(provider, { memory }), {
       triggeredBy: "idle",
       runId: "run-2",
     });
@@ -532,8 +497,8 @@ describe("the memories phase under replay", () => {
       transitionExtractedTurn: vi.fn().mockRejectedValue(new Error("connection reset")),
     };
 
-    await runObserver(
-      { data: { conversationId } },
+    await fire(
+      conversationId,
       sdkFailingStep,
       deps(reinforcingProvider(), { agentStore: failingMove }),
       { triggeredBy: "idle", runId: "run-1" },
@@ -545,29 +510,6 @@ describe("the memories phase under replay", () => {
       failureKind: "exhausted",
       extraction: { items: [LISBON_FACT] },
     });
-  });
-
-  it("carries a run of the transcript-era build on from the database", async () => {
-    const { conversationId } = await seed();
-    const retainBatch = vi.fn<MemoryProvider["retainBatch"]>().mockResolvedValue(undefined);
-    // What that build memoized before the deploy: its whole-transcript read and phase.
-    const steps = [
-      { id: "load-history", handler: () => [] },
-      {
-        id: "extract-memories",
-        handler: () => ({ extracted: 1, byNetwork: { world: 1 }, skippedForUnseenRules: 0 }),
-      },
-    ];
-
-    const { error } = await new InngestTestEngine({
-      function: createObserver(deps(reinforcingProvider(), { memory: { retainBatch } })),
-      events: [{ name: "conversation/idle", data: { conversationId } }],
-      steps,
-    }).execute();
-
-    expect(error).toBeUndefined();
-    expect((await memoryRows()).map((r) => r.status)).toEqual(["applied", "applied"]);
-    expect(retainBatch).toHaveBeenCalledOnce();
   });
 
   it("counts nothing on a turn another run extracted while this run's call failed", async () => {
@@ -608,9 +550,7 @@ describe("the memories phase under replay", () => {
         return reinforcingProvider().chat(params);
       }),
     });
-    const syncStep: ObserverStepHarness = { run: (_id, fn) => fn() };
-
-    await runObserver({ data: { conversationId } }, syncStep, deps(provider), {
+    await fire(conversationId, syncStep, deps(provider), {
       triggeredBy: "idle",
       runId: "run-1",
     });
@@ -620,39 +560,6 @@ describe("the memories phase under replay", () => {
       attempts: 0,
       failureKind: null,
       extraction: { runId: "run-other" },
-    });
-  });
-
-  it("replays a memoized memories plan and turn outcomes into the audit row, calling no model", async () => {
-    const { conversationId } = await seed();
-    const plan = await discoverTurns(
-      { runInTx: tx, store },
-      { conversationId, phase: "memories", limit: 10 },
-    );
-    const retainBatch = vi.fn<MemoryProvider["retainBatch"]>().mockResolvedValue(undefined);
-    const provider = reinforcingProvider();
-    const steps = [
-      { id: "discover-memory-turns", handler: () => ({ ...plan, released: 0 }) },
-      ...plan.turns.map((t) => ({
-        id: `observe-v1-memories-${t.observationId}`,
-        handler: () => ({ kind: "applied", byNetwork: { world: 2 }, droppedNoEvidence: 0 }),
-      })),
-    ];
-
-    const { error } = await new InngestTestEngine({
-      function: createObserver(deps(provider, { memory: { retainBatch } })),
-      events: [{ name: "conversation/idle", data: { conversationId } }],
-      steps,
-    }).execute();
-
-    expect(error).toBeUndefined();
-    expect(memoryCalls(provider)).toBe(0);
-    expect(retainBatch).not.toHaveBeenCalled();
-    const [audit] = await db.select({ payload: evolutionEvents.payload }).from(evolutionEvents);
-    expect(audit?.payload.memories).toEqual({
-      extracted: 2 * plan.turns.length,
-      byNetwork: { world: 2 * plan.turns.length },
-      skippedForUnseenRules: 0,
     });
   });
 
@@ -674,8 +581,8 @@ describe("the memories phase under replay", () => {
       }),
     };
 
-    await runObserver(
-      { data: { conversationId } },
+    await fire(
+      conversationId,
       sdkFailingStep,
       deps(reinforcingProvider(), { agentStore: failingDiscovery }),
       { triggeredBy: "idle", runId: "run-1" },
@@ -683,7 +590,7 @@ describe("the memories phase under replay", () => {
     // The release committed before discovery failed.
     expect(await memoryRow(first.observationId)).toMatchObject({ status: "pending" });
 
-    await runObserver({ data: { conversationId } }, sdkFailingStep, deps(reinforcingProvider()), {
+    await fire(conversationId, sdkFailingStep, deps(reinforcingProvider()), {
       triggeredBy: "idle",
       runId: "run-2",
     });

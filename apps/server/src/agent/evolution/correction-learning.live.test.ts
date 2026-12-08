@@ -76,11 +76,8 @@ import type { CoreMemoryBlock } from "../service.js";
 import { type AgentStore, DrizzleAgentStore } from "../store/index.js";
 import type { SteeringRuleStatusValue } from "../store/schema.js";
 import { type StoredMessage, toStoredMessage } from "../stored-content.js";
-import {
-  addExtractionResults,
-  type ExtractionResult,
-  NO_CORRECTIONS,
-} from "./extract-corrections.js";
+import type { ExtractionResult } from "./extract-corrections.js";
+import { addExtractionResults, NO_CORRECTIONS } from "./extraction-result.js";
 import { discoverTurns } from "./observation/discover-turns.js";
 import { observeTurnCorrections } from "./observation/observe-turn-corrections.js";
 

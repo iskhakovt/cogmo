@@ -1,6 +1,4 @@
 import { randomUUID } from "node:crypto";
-import { InngestTestEngine } from "@inngest/test";
-import { StepError } from "inngest";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Transactor } from "../../db/index.js";
 import type { LlmProvider } from "../../llm/provider.js";
@@ -22,11 +20,13 @@ import type {
   TurnObservation,
 } from "../store/index.js";
 import {
-  createObserver,
-  type ObserverDeps,
-  type ObserverStepHarness,
+  type ObserverCalls,
+  type ObserverRun,
+  type ObserverSteps,
+  observerSteps,
   runObserver,
 } from "./observer.js";
+import { createObserverCalls, type ObserverDeps, observerLog } from "./observer-function.js";
 
 const FAKE_TX = { __mockTx: true } as never;
 const fakeRunInTx: Transactor = (cb) => cb(FAKE_TX);
@@ -187,23 +187,54 @@ const UNPARSEABLE_CORRECTIONS = {
   corrections: [{ rule: "Be concise", category: "style", reasoning: "again", action: "reinforce" }],
 };
 
+/** How a test runs a fire's steps, and the steps it called, in order. */
+interface Harness {
+  ids: string[];
+  steps(deps: ObserverDeps): ObserverSteps;
+}
+
+/** The id a call is recorded under: its name, and the turn it observes or counts. */
+function callId(name: string, args: unknown): string {
+  const turnOf = (value: unknown): string | null => {
+    if (typeof value !== "object" || value === null) return null;
+    if ("observationId" in value && typeof value.observationId === "string") {
+      return value.observationId;
+    }
+    return "turn" in value ? turnOf(value.turn) : null;
+  };
+  const turn = turnOf(args);
+  return turn === null ? name : `${name}:${turn}`;
+}
+
+/** The calls over `deps`, each recorded in `ids` as it is made. */
+function recordedCalls(deps: ObserverDeps, ids: string[]): ObserverCalls {
+  const calls = createObserverCalls(deps);
+  return new Proxy(calls, {
+    get(target, key, receiver) {
+      const value = Reflect.get(target, key, receiver);
+      if (typeof key !== "string" || typeof value !== "function") return value;
+      return (...args: unknown[]) => {
+        ids.push(callId(key, args[0]));
+        return Reflect.apply(value, target, args);
+      };
+    },
+  });
+}
+
 /**
- * What the Inngest SDK does once a step has used up its retries: the body's
- * failure reaches the function as a `StepError`. Records every step id so a
- * test can compare the plan of two runs.
+ * The workflow's steps once a step has used up its retries: a call's error
+ * ends its step as a failure value, named as the activity's failure keeps it.
  */
-function exhaustedRetriesStep(): ObserverStepHarness & { ids: string[] } {
+function exhaustedRetriesStep(): Harness {
   const ids: string[] = [];
   return {
     ids,
-    async run<T>(id: string, fn: () => Promise<T>): Promise<T> {
-      ids.push(id);
-      try {
-        return await fn();
-      } catch (err) {
-        throw new StepError(id, err);
-      }
-    },
+    steps: (deps) =>
+      observerSteps(recordedCalls(deps, ids), (step, err) => ({
+        step,
+        name: err instanceof Error ? err.name : "Error",
+        message: err instanceof Error ? err.message : String(err),
+      })),
   };
 }
 
@@ -223,8 +254,23 @@ function documentBank(): {
   };
 }
 
-/** The `/reflect` harness: no retries, a body's error reaches the caller as is. */
-const syncStep: ObserverStepHarness = { run: (_id, fn) => fn() };
+/** The `/reflect` steps: no retries, a call's error reaches the caller as is. */
+const syncStep: Harness = {
+  ids: [],
+  steps: (deps) =>
+    observerSteps(createObserverCalls(deps), (_step, err) => {
+      throw err;
+    }),
+};
+
+/** Run one fire of `conv-1`. */
+function fire(
+  harness: Harness,
+  deps: ObserverDeps,
+  run: Omit<ObserverRun, "conversationId">,
+): ReturnType<typeof runObserver> {
+  return runObserver({ conversationId: "conv-1", ...run }, harness.steps(deps), observerLog);
+}
 
 function observerDeps(opts: {
   provider: LlmProvider;
@@ -250,8 +296,6 @@ function observerDeps(opts: {
   };
 }
 
-const EVENT = { data: { conversationId: "conv-1" } };
-
 afterEach(() => {
   vi.restoreAllMocks();
   vi.useRealTimers();
@@ -272,7 +316,7 @@ describe("runObserver phase isolation", () => {
     });
     const warn = vi.spyOn(logger, "warn");
 
-    const result = await runObserver(EVENT, exhaustedRetriesStep(), deps, {
+    const result = await fire(exhaustedRetriesStep(), deps, {
       triggeredBy: "idle",
       runId: "run-1",
     });
@@ -292,8 +336,10 @@ describe("runObserver phase isolation", () => {
       expect.objectContaining({
         conversationId: "conv-1",
         phase: "corrections",
-        stepId: "observe-v1-corrections-obs-1",
-        err: expect.any(StepError),
+        failure: expect.objectContaining({
+          step: "observeCorrectionTurn",
+          name: "ExtractionUnavailableError",
+        }),
       }),
       expect.stringContaining("observer"),
     );
@@ -302,7 +348,7 @@ describe("runObserver phase isolation", () => {
   it("reads no transcript: each phase reads its planned turns", async () => {
     const deps = observerDeps({ provider: routedProvider() });
 
-    await runObserver(EVENT, exhaustedRetriesStep(), deps, { triggeredBy: "idle", runId: "run-1" });
+    await fire(exhaustedRetriesStep(), deps, { triggeredBy: "idle", runId: "run-1" });
 
     expect(deps.agentStore.listMessages).not.toHaveBeenCalled();
     expect(deps.agentStore.listTurnMessages).toHaveBeenCalledTimes(2);
@@ -310,35 +356,29 @@ describe("runObserver phase isolation", () => {
 
   it("plans the same later steps whether or not correction extraction fails", async () => {
     const clean = exhaustedRetriesStep();
-    await runObserver(EVENT, clean, observerDeps({ provider: routedProvider() }), {
+    await fire(clean, observerDeps({ provider: routedProvider() }), {
       triggeredBy: "idle",
       runId: "run-1",
     });
     const failing = exhaustedRetriesStep();
-    await runObserver(
-      EVENT,
-      failing,
-      observerDeps({ provider: routedProvider({ corrections: UNAVAILABLE }) }),
-      { triggeredBy: "idle", runId: "run-1" },
-    );
+    await fire(failing, observerDeps({ provider: routedProvider({ corrections: UNAVAILABLE }) }), {
+      triggeredBy: "idle",
+      runId: "run-1",
+    });
 
     // An unavailable extraction is not counted, so no step follows it.
     expect(failing.ids).toEqual(clean.ids);
     expect(clean.ids).toEqual([
-      "record-start-time",
-      "load-conversation",
-      "load-profile",
-      "load-custom-compartments",
-      "load-active-channel-types",
-      "discover-turns",
-      "observe-v1-corrections-obs-1",
-      "discover-memory-turns",
-      "observe-v1-memories-mem-1",
-      "load-pending-memories",
-      "classify-pending-memories",
-      "retain-pending-memories",
-      "delete-pending-memories",
-      "persist-evolution-event",
+      "loadObserverFire",
+      "discoverCorrectionTurns",
+      "observeCorrectionTurn:obs-1",
+      "discoverMemoryTurns",
+      "observeMemoryTurn:mem-1",
+      "loadPendingMemoryBatch",
+      "classifyPendingMemoryBatch",
+      "retainPendingMemoryBatch",
+      "deletePendingMemoryBatch",
+      "recordObserverEvent",
     ]);
   });
 
@@ -351,7 +391,7 @@ describe("runObserver phase isolation", () => {
       },
     });
 
-    const result = await runObserver(EVENT, exhaustedRetriesStep(), deps, {
+    const result = await fire(exhaustedRetriesStep(), deps, {
       triggeredBy: "idle",
       runId: "run-1",
     });
@@ -374,7 +414,7 @@ describe("runObserver phase isolation", () => {
     const step = exhaustedRetriesStep();
     const deps = observerDeps({ provider: routedProvider(), memory: { retainBatch } });
 
-    const result = await runObserver(EVENT, step, deps, { triggeredBy: "idle", runId: "run-1" });
+    const result = await fire(step, deps, { triggeredBy: "idle", runId: "run-1" });
 
     expect(result).toMatchObject({
       status: "processed",
@@ -384,7 +424,7 @@ describe("runObserver phase isolation", () => {
     });
     expect(retainBatch).toHaveBeenCalledTimes(2);
     expect(deps.agentStore.deletePendingMemories).toHaveBeenCalledOnce();
-    expect(step.ids).not.toContain("observe-v1-memories-exhausted-mem-1");
+    expect(step.ids).not.toContain("recordObservationAttempt:mem-1");
     expect(deps.agentStore.recordTurnAttempt).not.toHaveBeenCalled();
     expect(await deps.agentStore.getTurnObservation(FAKE_TX, "mem-1")).toMatchObject({
       status: "extracted",
@@ -398,7 +438,7 @@ describe("runObserver phase isolation", () => {
       .mockRejectedValue(new Error("hindsight unavailable"));
     const deps = observerDeps({ provider: routedProvider(), memory: { retainBatch } });
 
-    const result = await runObserver(EVENT, exhaustedRetriesStep(), deps, {
+    const result = await fire(exhaustedRetriesStep(), deps, {
       triggeredBy: "idle",
       runId: "run-1",
     });
@@ -424,11 +464,11 @@ describe("runObserver phase isolation", () => {
       store: { deletePendingMemories },
     });
 
-    const first = await runObserver(EVENT, exhaustedRetriesStep(), deps, {
+    const first = await fire(exhaustedRetriesStep(), deps, {
       triggeredBy: "idle",
       runId: "run-1",
     });
-    const second = await runObserver(EVENT, exhaustedRetriesStep(), deps, {
+    const second = await fire(exhaustedRetriesStep(), deps, {
       triggeredBy: "idle",
       runId: "run-1",
     });
@@ -446,9 +486,9 @@ describe("runObserver phase isolation", () => {
     // caller surfaces the error to the user instead of reporting zeros.
     const deps = observerDeps({ provider: routedProvider({ corrections: UNAVAILABLE }) });
 
-    await expect(
-      runObserver(EVENT, syncStep, deps, { triggeredBy: "idle", runId: "run-1" }),
-    ).rejects.toThrow(/provider unavailable/);
+    await expect(fire(syncStep, deps, { triggeredBy: "idle", runId: "run-1" })).rejects.toThrow(
+      /provider unavailable/,
+    );
     expect(deps.memory.retainBatch).not.toHaveBeenCalled();
   });
 });
@@ -469,7 +509,7 @@ describe("runObserver corrections by turn", () => {
       store: { listOpenTurns: plan([PLANNED_TURN, SECOND_TURN]) },
     });
 
-    const result = await runObserver(EVENT, step, deps, { triggeredBy: "idle", runId: "run-1" });
+    const result = await fire(step, deps, { triggeredBy: "idle", runId: "run-1" });
 
     expect(result).toMatchObject({ status: "processed", failedPhases: [] });
     expect(deps.agentStore.recordTurnAttempt).toHaveBeenCalledWith(expect.anything(), {
@@ -483,8 +523,8 @@ describe("runObserver corrections by turn", () => {
       expect.anything(),
       expect.objectContaining({ id: "obs-1" }),
     );
-    expect(step.ids).toContain("observe-v1-corrections-obs-1");
-    expect(step.ids).not.toContain("observe-v1-corrections-obs-2");
+    expect(step.ids).toContain("observeCorrectionTurn:obs-1");
+    expect(step.ids).not.toContain("observeCorrectionTurn:obs-2");
   });
 
   it("keeps the fire's later phases when discovery fails after its retries", async () => {
@@ -498,7 +538,7 @@ describe("runObserver corrections by turn", () => {
       },
     });
 
-    const result = await runObserver(EVENT, exhaustedRetriesStep(), deps, {
+    const result = await fire(exhaustedRetriesStep(), deps, {
       triggeredBy: "idle",
       runId: "run-1",
     });
@@ -577,7 +617,7 @@ describe("runObserver corrections by turn", () => {
   it("keeps the turns applied before a turn's step fails for good, and counts that turn on the plan's count", async () => {
     const { step, deps } = twoTurnFire({ failSecond: "database", planAttempts: 0 });
 
-    const result = await runObserver(EVENT, step, deps, { triggeredBy: "idle", runId: "run-1" });
+    const result = await fire(step, deps, { triggeredBy: "idle", runId: "run-1" });
 
     expect(result).toMatchObject({
       status: "processed",
@@ -585,7 +625,7 @@ describe("runObserver corrections by turn", () => {
       memories: { extracted: 1 },
       failedPhases: ["corrections"],
     });
-    expect(step.ids).toContain("observe-v1-corrections-exhausted-obs-2");
+    expect(step.ids).toContain("recordObservationAttempt:obs-2");
     expect(deps.agentStore.recordTurnAttempt).toHaveBeenCalledWith(expect.anything(), {
       id: "obs-2",
       from: "pending",
@@ -598,17 +638,17 @@ describe("runObserver corrections by turn", () => {
   it("leaves a turn whose extraction call was unavailable pending, uncounted", async () => {
     const { step, deps } = twoTurnFire({ failSecond: "unavailable", planAttempts: 0 });
 
-    const result = await runObserver(EVENT, step, deps, { triggeredBy: "idle", runId: "run-1" });
+    const result = await fire(step, deps, { triggeredBy: "idle", runId: "run-1" });
 
     expect(result).toMatchObject({ corrections: { reinforced: 1 }, failedPhases: ["corrections"] });
-    expect(step.ids).not.toContain("observe-v1-corrections-exhausted-obs-2");
+    expect(step.ids).not.toContain("recordObservationAttempt:obs-2");
     expect(deps.agentStore.recordTurnAttempt).not.toHaveBeenCalled();
   });
 
   it("gives a turn up once its steps have failed for good on three fires", async () => {
     const { deps } = twoTurnFire({ failSecond: "database", planAttempts: 2 });
 
-    await runObserver(EVENT, exhaustedRetriesStep(), deps, { triggeredBy: "idle", runId: "run-1" });
+    await fire(exhaustedRetriesStep(), deps, { triggeredBy: "idle", runId: "run-1" });
 
     expect(deps.agentStore.recordTurnAttempt).toHaveBeenCalledWith(
       expect.anything(),
@@ -623,7 +663,7 @@ describe("runObserver corrections by turn", () => {
       recordTurnAttempt: vi.fn().mockRejectedValue(new Error("connection reset")),
     });
 
-    const result = await runObserver(EVENT, step, deps, { triggeredBy: "idle", runId: "run-1" });
+    const result = await fire(step, deps, { triggeredBy: "idle", runId: "run-1" });
 
     expect(result).toMatchObject({
       status: "processed",
@@ -640,11 +680,11 @@ describe("runObserver corrections by turn", () => {
       store: { listOpenTurns: plan([PLANNED_TURN, SECOND_TURN]) },
     });
 
-    await runObserver(EVENT, step, deps, { triggeredBy: "idle", runId: "run-1" });
+    await fire(step, deps, { triggeredBy: "idle", runId: "run-1" });
 
-    expect(step.ids.filter((id) => id.startsWith("observe-v1-corrections-"))).toEqual([
-      "observe-v1-corrections-obs-1",
-      "observe-v1-corrections-obs-2",
+    expect(step.ids.filter((id) => id.startsWith("observeCorrectionTurn:"))).toEqual([
+      "observeCorrectionTurn:obs-1",
+      "observeCorrectionTurn:obs-2",
     ]);
   });
 
@@ -663,10 +703,10 @@ describe("runObserver corrections by turn", () => {
       store: { listOpenTurns: plan(open("obs"), open("mem")) },
     });
 
-    await runObserver(EVENT, step, deps, { triggeredBy: "manual", runId: "run-1" });
+    await fire(step, deps, { triggeredBy: "manual", runId: "run-1" });
 
-    expect(step.ids.filter((id) => id.startsWith("observe-v1-corrections-"))).toHaveLength(3);
-    expect(step.ids.filter((id) => id.startsWith("observe-v1-memories-"))).toHaveLength(3);
+    expect(step.ids.filter((id) => id.startsWith("observeCorrectionTurn:"))).toHaveLength(3);
+    expect(step.ids.filter((id) => id.startsWith("observeMemoryTurn:"))).toHaveLength(3);
   });
 
   it("applies nothing and calls no model when no turn is pending", async () => {
@@ -676,7 +716,7 @@ describe("runObserver corrections by turn", () => {
       store: { listOpenTurns: plan([]) },
     });
 
-    const result = await runObserver(EVENT, exhaustedRetriesStep(), deps, {
+    const result = await fire(exhaustedRetriesStep(), deps, {
       triggeredBy: "idle",
       runId: "run-1",
     });
@@ -691,7 +731,7 @@ describe("runObserver memories by turn", () => {
   it("stores each turn's extraction with the run and the profile it ran under", async () => {
     const deps = observerDeps({ provider: routedProvider() });
 
-    await runObserver(EVENT, exhaustedRetriesStep(), deps, { triggeredBy: "idle", runId: "run-7" });
+    await fire(exhaustedRetriesStep(), deps, { triggeredBy: "idle", runId: "run-7" });
 
     expect(deps.agentStore.transitionPendingTurn).toHaveBeenCalledWith(expect.anything(), {
       id: "mem-1",
@@ -741,10 +781,10 @@ describe("runObserver memories by turn", () => {
       },
     });
 
-    const result = await runObserver(EVENT, step, deps, { triggeredBy: "idle", runId: "run-1" });
+    const result = await fire(step, deps, { triggeredBy: "idle", runId: "run-1" });
 
     expect(result).toMatchObject({ failedPhases: ["memories"] });
-    expect(step.ids).toContain("observe-v1-memories-exhausted-mem-1");
+    expect(step.ids).toContain("recordObservationAttempt:mem-1");
     expect(deps.agentStore.recordTurnAttempt).toHaveBeenCalledWith(expect.anything(), {
       id: "mem-1",
       from: "extracted",
@@ -770,7 +810,7 @@ describe("runObserver memories by turn", () => {
       },
     });
 
-    const result = await runObserver(EVENT, exhaustedRetriesStep(), deps, {
+    const result = await fire(exhaustedRetriesStep(), deps, {
       triggeredBy: "idle",
       runId: "run-1",
     });
@@ -795,7 +835,7 @@ describe("runObserver memories by turn", () => {
       },
     });
 
-    await runObserver(EVENT, exhaustedRetriesStep(), deps, { triggeredBy: "idle", runId: "run-1" });
+    await fire(exhaustedRetriesStep(), deps, { triggeredBy: "idle", runId: "run-1" });
 
     expect(recordedPayload(deps)).toMatchObject({ messageCount: 12 });
   });
@@ -814,7 +854,7 @@ describe("runObserver with nothing new", () => {
     const provider = routedProvider();
     const deps = observerDeps({ provider, store: quietStore() });
 
-    const result = await runObserver(EVENT, exhaustedRetriesStep(), deps, {
+    const result = await fire(exhaustedRetriesStep(), deps, {
       triggeredBy: "manual",
       runId: "run-1",
     });
@@ -829,11 +869,11 @@ describe("runObserver with nothing new", () => {
     const second = exhaustedRetriesStep();
     const deps = observerDeps({ provider: routedProvider(), store: quietStore() });
 
-    await runObserver(EVENT, first, deps, { triggeredBy: "idle", runId: "run-1" });
-    await runObserver(EVENT, second, deps, { triggeredBy: "idle", runId: "run-1" });
+    await fire(first, deps, { triggeredBy: "idle", runId: "run-1" });
+    await fire(second, deps, { triggeredBy: "idle", runId: "run-1" });
 
     expect(second.ids).toEqual(first.ids);
-    expect(first.ids).not.toContain("persist-evolution-event");
+    expect(first.ids).not.toContain("recordObserverEvent");
   });
 
   it("writes a row when only a staged row is drained", async () => {
@@ -842,7 +882,7 @@ describe("runObserver with nothing new", () => {
       store: quietStore({ getPendingMemories: vi.fn().mockResolvedValue(PENDING) }),
     });
 
-    const result = await runObserver(EVENT, exhaustedRetriesStep(), deps, {
+    const result = await fire(exhaustedRetriesStep(), deps, {
       triggeredBy: "idle",
       runId: "run-1",
     });
@@ -859,7 +899,7 @@ describe("runObserver with nothing new", () => {
       }),
     });
 
-    const result = await runObserver(EVENT, exhaustedRetriesStep(), deps, {
+    const result = await fire(exhaustedRetriesStep(), deps, {
       triggeredBy: "idle",
       runId: "run-1",
     });
@@ -875,7 +915,7 @@ describe("runObserver phase outcomes", () => {
   it("records no failed phase on a fire where every phase completes", async () => {
     const deps = observerDeps({ provider: routedProvider() });
 
-    const result = await runObserver(EVENT, exhaustedRetriesStep(), deps, {
+    const result = await fire(exhaustedRetriesStep(), deps, {
       triggeredBy: "idle",
       runId: "run-1",
     });
@@ -889,7 +929,7 @@ describe("runObserver phase outcomes", () => {
       provider: routedProvider({ corrections: UNAVAILABLE }),
     });
 
-    const result = await runObserver(EVENT, exhaustedRetriesStep(), deps, {
+    const result = await fire(exhaustedRetriesStep(), deps, {
       triggeredBy: "idle",
       runId: "run-1",
     });
@@ -913,7 +953,7 @@ describe("runObserver phase outcomes", () => {
       memory: { retainBatch },
     });
 
-    const result = await runObserver(EVENT, exhaustedRetriesStep(), deps, {
+    const result = await fire(exhaustedRetriesStep(), deps, {
       triggeredBy: "idle",
       runId: "run-1",
     });
@@ -950,7 +990,7 @@ describe("runObserver rules", () => {
   it("reads the instruction rules of the conversation's user for correction extraction", async () => {
     const deps = observerDeps({ provider: routedProvider() });
 
-    await runObserver(EVENT, exhaustedRetriesStep(), deps, { triggeredBy: "idle", runId: "run-1" });
+    await fire(exhaustedRetriesStep(), deps, { triggeredBy: "idle", runId: "run-1" });
 
     expect(deps.agentStore.getInstructionRules).toHaveBeenCalledWith(
       expect.anything(),
@@ -969,7 +1009,7 @@ describe("runObserver rules", () => {
       store: { getMemoryRules: vi.fn().mockResolvedValue([USER_HEALTH_RULE]) },
     });
 
-    await runObserver(EVENT, exhaustedRetriesStep(), deps, { triggeredBy: "idle", runId: "run-1" });
+    await fire(exhaustedRetriesStep(), deps, { triggeredBy: "idle", runId: "run-1" });
 
     expect(deps.agentStore.getMemoryRules).toHaveBeenCalledWith(expect.anything(), {
       profileIds: ["profile-1"],
@@ -994,7 +1034,7 @@ describe("runObserver rules", () => {
       },
     });
 
-    const result = await runObserver(EVENT, exhaustedRetriesStep(), deps, {
+    const result = await fire(exhaustedRetriesStep(), deps, {
       triggeredBy: "idle",
       runId: "run-1",
     });
@@ -1020,7 +1060,7 @@ describe("runObserver rules", () => {
       store: { getMemoryRules: vi.fn().mockResolvedValue([USER_HEALTH_RULE]) },
     });
 
-    await runObserver(EVENT, exhaustedRetriesStep(), deps, { triggeredBy: "idle", runId: "run-1" });
+    await fire(exhaustedRetriesStep(), deps, { triggeredBy: "idle", runId: "run-1" });
 
     expect(recordedPayload(deps)).toMatchObject({
       memories: { skippedForUnseenRules: 0 },
@@ -1042,62 +1082,15 @@ describe("runObserver rules", () => {
     });
     const step = exhaustedRetriesStep();
 
-    const result = await runObserver(EVENT, step, deps, { triggeredBy: "idle", runId: "run-1" });
+    const result = await fire(step, deps, { triggeredBy: "idle", runId: "run-1" });
 
     expect(result).toMatchObject({ drained: { drained: 0, byNetwork: {}, withheld: 1 } });
-    expect(step.ids).not.toContain("retain-pending-memories");
+    expect(step.ids).not.toContain("retainPendingMemoryBatch");
     expect(deps.memory.retainBatch).toHaveBeenCalledOnce();
     expect(deps.agentStore.deletePendingMemories).toHaveBeenCalledWith(expect.anything(), [
       "pending-1",
     ]);
     expect(recordedPayload(deps)).toMatchObject({ drained: { drained: 0, withheld: 1 } });
-  });
-
-  it("finishes the drain from a classification memoized without `withheld`", async () => {
-    const memoized = {
-      successful: [
-        {
-          id: "pending-1",
-          content: "Prefers tea over coffee",
-          context: null,
-          source: "live_retain",
-          profileClass: null,
-          skillName: null,
-          tags: { network: "bank", compartment: "personal", trust: "first-party" },
-        },
-      ],
-      byNetwork: { bank: 1 },
-    };
-    const step: ObserverStepHarness = {
-      run: (id, fn) =>
-        // The step result as an earlier deploy memoized it.
-        id === "classify-pending-memories" ? Promise.resolve(memoized as never) : fn(),
-    };
-    const deps = observerDeps({ provider: routedProvider() });
-
-    const result = await runObserver(EVENT, step, deps, { triggeredBy: "idle", runId: "run-1" });
-
-    expect(result).toMatchObject({
-      drained: { drained: 1, withheld: 0, deferredToFirstParty: 0 },
-    });
-    expect(deps.agentStore.deletePendingMemories).toHaveBeenCalledWith(expect.anything(), [
-      "pending-1",
-    ]);
-  });
-
-  it("drains a batch memoized as a bare row list", async () => {
-    const step: ObserverStepHarness = {
-      run: (id, fn) =>
-        // The step result as an earlier deploy memoized it.
-        id === "load-pending-memories" ? Promise.resolve(PENDING as never) : fn(),
-    };
-    const deps = observerDeps({ provider: routedProvider() });
-
-    const result = await runObserver(EVENT, step, deps, { triggeredBy: "idle", runId: "run-1" });
-
-    expect(result).toMatchObject({
-      drained: { drained: 1, withheld: 0, deferredToFirstParty: 0 },
-    });
   });
 
   it("classifies on a third-party fire only what its own profile staged", async () => {
@@ -1109,7 +1102,11 @@ describe("runObserver rules", () => {
       store: {
         getProfile: thirdPartyProfile(),
         getPendingMemories: vi.fn(async (_tx, _userId, _limit, filter) =>
-          rows.filter((r) => filter?.stagedBy === undefined || r.profileId === filter.stagedBy),
+          rows.filter(
+            (r) =>
+              (filter?.stagedBy === undefined || r.profileId === filter.stagedBy) &&
+              (filter?.ids === undefined || filter.ids.includes(r.id)),
+          ),
         ),
         countPendingMemories: vi.fn(async (_tx, _userId, filter) =>
           filter?.stagedBy === undefined ? 2 : 1,
@@ -1117,7 +1114,7 @@ describe("runObserver rules", () => {
       },
     });
 
-    const result = await runObserver(EVENT, exhaustedRetriesStep(), deps, {
+    const result = await fire(exhaustedRetriesStep(), deps, {
       triggeredBy: "idle",
       runId: "run-1",
     });
@@ -1131,8 +1128,8 @@ describe("runObserver rules", () => {
   });
 });
 
-describe("createObserver duration", () => {
-  it("records the whole fire's duration, though every step boundary re-invokes the body", async () => {
+describe("runObserver duration", () => {
+  it("records the whole fire's duration, from its first step to its audit row", async () => {
     const callMs = 30_000;
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(new Date("2026-09-27T12:00:00Z"));
@@ -1143,10 +1140,7 @@ describe("createObserver duration", () => {
     });
     const deps = observerDeps({ provider: { ...routed, chat } });
 
-    await new InngestTestEngine({
-      function: createObserver(deps),
-      events: [{ name: "conversation/idle", data: { conversationId: "conv-1" } }],
-    }).execute();
+    await fire(exhaustedRetriesStep(), deps, { triggeredBy: "idle", runId: "run-1" });
 
     expect(chat).toHaveBeenCalled();
     expect(recordedPayload(deps)).toMatchObject({ durationMs: chat.mock.calls.length * callMs });

@@ -21,6 +21,7 @@ import {
 } from "../../../llm/errors.js";
 import { extractStatus, RefusalError } from "../../../llm/fallback.js";
 import type { TurnFailure } from "../../store/index.js";
+import { EXTRACTION_UNAVAILABLE, RETAIN_UNAVAILABLE } from "./unavailable.js";
 
 /**
  * A 400 that says the request outgrew the context window: Anthropic's
@@ -51,10 +52,6 @@ export function classifyTurnFailure(err: unknown): TurnFailure | null {
   return null;
 }
 
-/** The unavailable errors' names, which a step's failure carries through Inngest. */
-const EXTRACTION_UNAVAILABLE = "ExtractionUnavailableError";
-const RETAIN_UNAVAILABLE = "RetainUnavailableError";
-
 /**
  * An extraction call that failed for a reason that isn't the turn's,
  * rethrown so the step retries it. A step that fails after its retries with
@@ -82,14 +79,6 @@ export class RetainUnavailableError extends Error {
     });
     this.name = RETAIN_UNAVAILABLE;
   }
-}
-
-/**
- * Whether a step's failure is one not counted against the turn, read from the
- * name a `StepError` keeps of the error the step threw.
- */
-export function isUnavailable(err: { name: string }): boolean {
-  return err.name === EXTRACTION_UNAVAILABLE || err.name === RETAIN_UNAVAILABLE;
 }
 
 /**
