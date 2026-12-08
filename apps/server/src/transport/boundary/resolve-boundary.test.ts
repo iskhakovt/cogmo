@@ -348,7 +348,9 @@ describe("resolveBoundary", () => {
         choice: { kind: "resume-prior" },
         reason: "user_resume",
       }),
-    ).rejects.toThrow("owed event boundary-resolved-b1 refused before its boundary resolved");
+    ).rejects.toThrow(
+      "owed event boundary-resolved-b1 refused (invalid_event) before its boundary resolved",
+    );
     expect(relay.wake).not.toHaveBeenCalled();
   });
 

@@ -160,8 +160,8 @@ export async function resolveBoundary(
         .with({ kind: "owed" }, () => undefined)
         // Every id here is new in this transaction: the inbounds are inserted
         // above, and a boundary resolves once, its row deleted with the record.
-        .with({ kind: "refused" }, ({ eventId }) => {
-          throw new Error(`owed event ${eventId} refused before its boundary resolved`);
+        .with({ kind: "refused" }, ({ eventId, reason }) => {
+          throw new Error(`owed event ${eventId} refused (${reason}) before its boundary resolved`);
         })
         .exhaustive();
     }
