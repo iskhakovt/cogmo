@@ -158,10 +158,11 @@ export async function resolveBoundary(
     for (const outcome of recorded) {
       match(outcome)
         .with({ kind: "owed" }, () => undefined)
-        // An earlier record under this id waits for an operator; the resolution stands.
-        .with({ kind: "refused" }, ({ eventId, reason }) =>
-          logger.warn({ boundaryId: args.boundaryId, eventId, reason }, "owed event is refused"),
-        )
+        // Every id here is new in this transaction: the inbounds are inserted
+        // above, and a boundary resolves once, its row deleted with the record.
+        .with({ kind: "refused" }, ({ eventId }) => {
+          throw new Error(`owed event ${eventId} refused before its boundary resolved`);
+        })
         .exhaustive();
     }
 
