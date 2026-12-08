@@ -107,7 +107,7 @@ inngest.createFunction({
   }
 
   // Emit one delivery event per session — channel adapters listen for their own
-  await step.sendEvent("deliver", sessions.map(s => ({
+  await fromStepTools(step, publisher).sendEvent("deliver", sessions.map(s => ({
     name: "outbound/deliver",
     data: { messageId, channelSessionId: s.id, channelId: s.channelId, platformAddress: s.platformAddress },
   })));

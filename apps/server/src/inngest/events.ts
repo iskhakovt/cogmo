@@ -73,9 +73,9 @@ export const conversationIdle = eventType("conversation/idle", {
  *
  * Emitted via `Durable.sendEvent` right after the durable persist step that
  * writes the degraded assistant message — same pattern as
- * `conversation/errored` in `onFailure`. Inngest's bus-level dedup on the
- * named step provides exactly-once delivery; no explicit idempotency `id`
- * needed.
+ * `conversation/errored` in `onFailure`. The step sends once, with
+ * at-least-once delivery: the event carries no `id`, so a retry after the
+ * send and before the step is recorded delivers a duplicate.
  *
  * `subtype` carries the classifier verdict when the loop exited through a
  * Class C / D tagged off-ramp (`empty_end_turn`, `stream_truncation`,

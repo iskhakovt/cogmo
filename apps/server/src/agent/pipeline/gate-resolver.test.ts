@@ -19,6 +19,11 @@ import type { PipelineRunRow, PipelineRunStore, PipelineRunWithDefinition } from
 /** What the resolver emits through; `clearMocks` empties its calls before each test. */
 const publisher = mock<EventPublisher>();
 
+/** The ids of the emit steps a run planned, in order. */
+function emitSteps(run: { mock: { calls: ReadonlyArray<ReadonlyArray<unknown>> } }): string[] {
+  return run.mock.calls.map(([id]) => String(id)).filter((id) => id.startsWith("emit-"));
+}
+
 /** The names of the events the resolver emitted, in order. */
 function sentNames(): string[] {
   return publisher.send.mock.calls.flatMap(([events]) =>
@@ -257,9 +262,10 @@ describe("createPipelineGateResolver", () => {
   it("settles the gate, then emits the next stage, and stays quiet on a tapped approval", async () => {
     const { t, notifyConversation } = harness("approved");
 
-    const { result } = await t.execute({ steps: [resolved(advanced)] });
+    const { result, ctx } = await t.execute({ steps: [resolved(advanced)] });
 
     expect(result).toEqual(advanced);
+    expect(emitSteps(ctx.step.run)).toEqual(["emit-gate-settled", "emit-next-stage"]);
     expect(publisher.send).toHaveBeenNthCalledWith(
       1,
       expect.objectContaining({
@@ -281,8 +287,9 @@ describe("createPipelineGateResolver", () => {
   it("notifies the conversation when a timeout cancels the run, without emitting a stage", async () => {
     const { t, notifyConversation } = harness("timeout_abort");
 
-    await t.execute({ steps: [resolved({ kind: "cancelled", ...base })] });
+    const { ctx } = await t.execute({ steps: [resolved({ kind: "cancelled", ...base })] });
 
+    expect(emitSteps(ctx.step.run)).toEqual(["emit-gate-settled"]);
     expect(sentNames()).toEqual(["pipeline/gate.settled"]);
     expect(notifyConversation).toHaveBeenCalledWith(
       "conv-1",
@@ -312,8 +319,9 @@ describe("createPipelineGateResolver", () => {
   it("re-sends the next stage when this resolution's own claim already stands", async () => {
     const { t, notifyConversation } = harness("approved");
 
-    await t.execute({ steps: [resolved(ownAdvanced)] });
+    const { ctx } = await t.execute({ steps: [resolved(ownAdvanced)] });
 
+    expect(ctx.step.run).toHaveBeenCalledWith("emit-next-stage", expect.any(Function));
     expect(publisher.send).toHaveBeenCalledWith(
       expect.objectContaining({ id: "pipeline-stage-due-run-1-build-0" }),
     );
@@ -323,18 +331,20 @@ describe("createPipelineGateResolver", () => {
   it("leaves the next stage to the resolution that claimed the gate", async () => {
     const { t } = harness("approved");
 
-    await t.execute({ steps: [resolved(staleAdvanced)] });
+    const { ctx } = await t.execute({ steps: [resolved(staleAdvanced)] });
 
+    expect(emitSteps(ctx.step.run)).toEqual(["emit-gate-settled"]);
     expect(sentNames()).toEqual(["pipeline/gate.settled"]);
   });
 
   it("doesn't re-send a next stage that has already parked", async () => {
     const { t } = harness("approved");
 
-    await t.execute({
+    const { ctx } = await t.execute({
       steps: [resolved(staleAt({ status: "waiting_gate", appliedByThis: true }))],
     });
 
+    expect(emitSteps(ctx.step.run)).toEqual(["emit-gate-settled"]);
     expect(sentNames()).toEqual(["pipeline/gate.settled"]);
   });
 
@@ -352,10 +362,11 @@ describe("createPipelineGateResolver", () => {
   it("doesn't re-send a stage the run has already moved beyond", async () => {
     const { t } = harness("timeout_proceed");
 
-    await t.execute({
+    const { ctx } = await t.execute({
       steps: [resolved(staleAt({ currentStage: "sign-off", appliedByThis: true }))],
     });
 
+    expect(emitSteps(ctx.step.run)).toEqual(["emit-gate-settled"]);
     expect(sentNames()).toEqual(["pipeline/gate.settled"]);
   });
 
@@ -479,6 +490,7 @@ describe("createPipelineGateResolver onFailure", () => {
     await invokeInngestOnFailure<FailureCtx>(fn, ctx);
 
     expect(runStore.failRun).not.toHaveBeenCalled();
+    expect(emitSteps(ctx.step.run)).toEqual(["emit-gate-settled", "emit-next-stage"]);
     expect(publisher.send).toHaveBeenCalledWith(
       expect.objectContaining({ data: { runId: "run-1", gateKey: "run-1:approve:0" } }),
     );
@@ -496,6 +508,7 @@ describe("createPipelineGateResolver onFailure", () => {
     await invokeInngestOnFailure<FailureCtx>(fn, ctx);
 
     expect(runStore.failRun).not.toHaveBeenCalled();
+    expect(ctx.step.run).not.toHaveBeenCalledWith("emit-next-stage", expect.anything());
     expect(sentNames()).not.toContain("pipeline/stage.due");
     expect(notifyConversation).toHaveBeenCalledWith(
       "conv-1",
@@ -531,6 +544,7 @@ describe("createPipelineGateResolver onFailure", () => {
     await invokeInngestOnFailure<FailureCtx>(fn, ctx);
 
     expect(runStore.failRun).not.toHaveBeenCalled();
+    expect(ctx.step.run).not.toHaveBeenCalledWith("emit-next-stage", expect.anything());
     expect(sentNames()).not.toContain("pipeline/stage.due");
     expect(notifyConversation).not.toHaveBeenCalled();
   });

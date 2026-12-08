@@ -227,17 +227,22 @@ describe("fromStepTools over Inngest's execution engine", () => {
     expect(step.name).toBe("2s");
   });
 
-  it("does not send again when the emit step is memoized", async () => {
+  it.each([
+    ["this adapter's", undefined],
+    ["`step.sendEvent`'s", { ids: ["e1"] }],
+  ])("does not send again when the emit step is memoized with %s result", async (_, memo) => {
     const engine = new InngestTestEngine({ function: fn, events: [{ name: "test/durable-port" }] });
 
-    await engine.execute({
+    const { result } = await engine.execute({
       steps: [
-        { id: "emit", handler: () => undefined },
+        { id: "emit", handler: () => memo },
         { id: "wait", handler: () => null },
       ],
     });
 
+    expect(result).toBe(42);
     expect(publisher.send).not.toHaveBeenCalled();
+    expect(sendSpy).not.toHaveBeenCalled();
   });
 
   it("returns a memoized result on replay without running the body", async () => {

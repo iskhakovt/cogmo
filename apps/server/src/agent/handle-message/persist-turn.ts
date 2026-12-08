@@ -219,10 +219,11 @@ async function emitTurnEvents(
     );
   }
 
-  // Emit the degrade signal as a separate durable step after persist —
-  // `sendEvent` provides exactly-once delivery, same pattern as
-  // `conversation/errored` in `onFailure`. A superseded turn emits it too:
-  // the apology already streamed to the user. See
+  // Emit the degrade signal as a separate durable step after persist, same
+  // pattern as `conversation/errored` in `onFailure`: once per step, with
+  // at-least-once delivery. The event has no id, so a retry after the send
+  // and before the step is recorded delivers a duplicate. A superseded turn
+  // emits it too: the apology already streamed to the user. See
   // design/agent-resilience.md → Telemetry.
   if (result.degraded) {
     const degradedSubtype = result.degraded.subtype;
