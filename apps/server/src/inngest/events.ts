@@ -72,10 +72,10 @@ export const conversationIdle = eventType("conversation/idle", {
  * Off-ramps + Degraded reply.
  *
  * Emitted via `Durable.sendEvent` right after the durable persist step that
- * writes the degraded assistant message — same pattern as
- * `conversation/errored` in `onFailure`. The step sends once, with
- * at-least-once delivery: the event carries no `id`, so a retry after the
- * send and before the step is recorded delivers a duplicate.
+ * writes the degraded assistant message, the step shape
+ * `conversation/errored` has in `onFailure`. The step sends once, with
+ * at-least-once delivery: unlike that event this one carries no `id`, so a
+ * retry after the send and before the step is recorded delivers a duplicate.
  *
  * `subtype` carries the classifier verdict when the loop exited through a
  * Class C / D tagged off-ramp (`empty_end_turn`, `stream_truncation`,

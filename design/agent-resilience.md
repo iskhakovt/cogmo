@@ -217,7 +217,7 @@ When a subtype's budget exhausts or the classifier returns `degrade` (refusal go
 
 > I had trouble generating a clean response — the model returned an output I couldn't process. Could you rephrase or try again?
 
-The degraded reply is persisted as a normal assistant message (role `assistant`, single `text` block). Conversation status stays `active`. `conversation/degraded` is emitted right after the durable persist step as a separate `Durable.sendEvent` step, same pattern as `conversation/errored` is dispatched from `onFailure`: once per step, with at-least-once delivery. It carries no `id`, so a retry after the send and before the step is recorded delivers a duplicate.
+The degraded reply is persisted as a normal assistant message (role `assistant`, single `text` block). Conversation status stays `active`. `conversation/degraded` is emitted right after the durable persist step as a separate `Durable.sendEvent` step, the step shape `conversation/errored` has in `onFailure`: once per step, with at-least-once delivery. Unlike that event it carries no `id`, so a retry after the send and before the step is recorded delivers a duplicate.
 
 **Persistence boundary on a degraded turn:**
 
