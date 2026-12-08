@@ -46,17 +46,18 @@ export async function createTestDatabase(): Promise<{
  * table and index, tens of milliseconds per call even on an empty schema.
  * Foreign-key triggers are off for the deletes (`session_replication_role =
  * replica`, which PGlite's superuser may set), so table order doesn't matter.
- * The setting is transaction-local: it ends with the statement unless the
- * caller holds a transaction open. No table has a sequence to reset.
+ * The block puts the previous setting back, so a caller's open transaction
+ * keeps its foreign keys. No table has a sequence to reset.
  */
 export async function truncateAll(db: Database): Promise<void> {
   await db.execute(sql`
-    DO $$ DECLARE r RECORD;
+    DO $$ DECLARE r RECORD; previous text := current_setting('session_replication_role');
     BEGIN
       PERFORM set_config('session_replication_role', 'replica', true);
       FOR r IN (SELECT tablename FROM pg_tables WHERE schemaname = 'public') LOOP
         EXECUTE format('DELETE FROM %I', r.tablename);
       END LOOP;
+      PERFORM set_config('session_replication_role', previous, true);
     END $$;
   `);
 }

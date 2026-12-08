@@ -34,6 +34,14 @@ async function seedLinkedRows(target: Database): Promise<void> {
     .values({ userId: expectDefined(user, "user").id, key: "identity", content: "x" });
 }
 
+/** The `session_replication_role` in force where `target` runs; `origin` while foreign keys are checked. */
+async function replicationRole(target: Database): Promise<string> {
+  const { rows } = z
+    .object({ rows: z.array(z.object({ role: z.string() })).length(1) })
+    .parse(await target.execute(sql`SELECT current_setting('session_replication_role') AS role`));
+  return expectDefined(rows[0], "role row").role;
+}
+
 describe("createTestDatabase", () => {
   it("gives each call its own database with the full schema", async () => {
     const other = await createTestDatabase();
@@ -79,10 +87,14 @@ describe("truncateAll", () => {
         (e: unknown) => e,
       );
     expect(findPgErrorByCode(orphan, ["23503"])?.code).toBe("23503");
+    expect(await replicationRole(db)).toBe("origin");
+  });
 
-    const { rows } = z
-      .object({ rows: z.array(z.object({ role: z.string() })).length(1) })
-      .parse(await db.execute(sql`SELECT current_setting('session_replication_role') AS role`));
-    expect(expectDefined(rows[0], "role row").role).toBe("origin");
+  it("leaves foreign keys enforced in the caller's transaction", async () => {
+    const role = await db.transaction(async (trx) => {
+      await truncateAll(trx);
+      return replicationRole(trx);
+    });
+    expect(role).toBe("origin");
   });
 });
