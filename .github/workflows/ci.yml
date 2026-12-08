@@ -344,10 +344,10 @@ jobs:
       # those need both a base (main) and a head (PR) report.
       - name: Unit tests (with coverage)
         if: github.event_name == 'push'
-        run: pnpm --filter cogmo exec vitest run --project unit --coverage --coverage.reportsDirectory=coverage/unit
+        run: pnpm test:unit --coverage --coverage.reportsDirectory=coverage/unit
       - name: Unit tests
         if: github.event_name != 'push'
-        run: pnpm --filter cogmo exec vitest run --project unit
+        run: pnpm test:unit
       - uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         if: always() && github.event_name == 'push'
         with:
@@ -383,10 +383,10 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - name: Pyodide unit tests (with coverage)
         if: github.event_name == 'push'
-        run: pnpm --filter cogmo exec vitest run --project unit-pyodide --coverage --coverage.reportsDirectory=coverage/unit-pyodide
+        run: pnpm test:unit-pyodide --coverage --coverage.reportsDirectory=coverage/unit-pyodide
       - name: Pyodide unit tests
         if: github.event_name != 'push'
-        run: pnpm --filter cogmo exec vitest run --project unit-pyodide
+        run: pnpm test:unit-pyodide
       - uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         if: always() && github.event_name == 'push'
         with:
