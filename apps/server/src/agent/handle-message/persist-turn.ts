@@ -201,7 +201,7 @@ async function emitTurnEvents(
   // tx. Same pattern as the degrade emit below. The pre-tx
   // cooldown carries `lastErroredAt` for the elapsed
   // calculation. Explicit bus-dedup `id` keyed on the cooldown
-  // being cleared protects against `step.sendEvent`'s at-least-once
+  // being cleared protects against `sendEvent`'s at-least-once
   // delivery contract — a retry after the send registers but before
   // the cache write would otherwise double-fire downstream
   // consumers. See design/agent-resilience.md → Telemetry.
@@ -220,7 +220,7 @@ async function emitTurnEvents(
   }
 
   // Emit the degrade signal as a separate durable step after persist —
-  // `step.sendEvent` provides exactly-once delivery, same pattern as
+  // `sendEvent` provides exactly-once delivery, same pattern as
   // `conversation/errored` in `onFailure`. A superseded turn emits it too:
   // the apology already streamed to the user. See
   // design/agent-resilience.md → Telemetry.

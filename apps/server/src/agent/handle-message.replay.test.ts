@@ -75,8 +75,9 @@ import { runStreamingAgentLoop } from "./loop.js";
 import { createDefaultTools, defineTool, ToolRegistry } from "./tools.js";
 import { freezeToolTable } from "./turn-tools.js";
 
-// Stub the singleton Inngest client's private `_send` so step.sendEvent calls
-// inside the function under test don't try to reach a real Inngest dev server.
+// Stub the singleton Inngest client's private `_send` so the emits of the
+// function under test, which `deps.publisher` (the client) sends, don't try to
+// reach a real Inngest dev server.
 // @inngest/test mocks step.* on the ctx, but the engine internally invokes
 // `inngest._send` (not the public `send`). Without this stub each test waits
 // ~2s for an ECONNREFUSED retry. The cast that bridges Inngest's private
@@ -597,7 +598,7 @@ describe("handle-message — crash recovery / step replay", () => {
     //
     // Lower bound: ≥1 proves the non-durable contract.
     // Upper bound: <10 catches a regression where the loop runs on every step
-    // boundary (8 step.run calls + 1 sendEvent currently → would explode if
+    // boundary (9 step.run calls currently → would explode if
     // someone added expensive setup to the function body). Currently 2.
     const loopCallCount = vi.mocked(deps.runStreamingAgentLoop).mock.calls.length;
     expect(loopCallCount).toBeGreaterThanOrEqual(1);
@@ -1030,12 +1031,9 @@ describe("handle-message — late replies", () => {
 
   type EngineCtx = Awaited<ReturnType<InngestTestEngine["execute"]>>["ctx"];
 
-  /** The ids of the steps the run planned, `step.run` and `step.sendEvent` alike. */
+  /** The ids of the steps the run planned; an emit is a `run` step too. */
   function plannedSteps(ctx: EngineCtx): string[] {
-    return [
-      ...R.map(ctx.step.run.mock.calls, ([id]) => String(id)),
-      ...R.map(ctx.step.sendEvent.mock.calls, ([id]) => String(id)),
-    ];
+    return R.map(ctx.step.run.mock.calls, ([id]) => String(id));
   }
 
   const ResponseReadySend = z.object({

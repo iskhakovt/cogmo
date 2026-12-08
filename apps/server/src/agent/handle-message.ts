@@ -166,7 +166,7 @@ export function createHandleMessage(deps: HandleMessageDeps) {
       concurrency: conversationTurnConcurrency,
       onFailure: async ({ event, error, step }) => {
         const { conversationId, triggerInboundId } = event.data.event.data;
-        await reportTurnFailure(fromStepTools(step), deps, {
+        await reportTurnFailure(fromStepTools(step, deps.publisher), deps, {
           conversationId,
           triggerInboundId,
           runId: event.data.run_id,
@@ -176,7 +176,7 @@ export function createHandleMessage(deps: HandleMessageDeps) {
     },
     async ({ event, step, runId }) => {
       const { conversationId, triggerInboundId } = event.data;
-      const durable = fromStepTools(step);
+      const durable = fromStepTools(step, deps.publisher);
 
       // Per-turn child logger — every emission inside the agent loop inherits
       // `runId` + `conversationId` so the evolution failure-reflector can join

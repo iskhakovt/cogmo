@@ -92,7 +92,7 @@ describe("decideReconcile", () => {
 
 // ─── Wrapper-level: createHandleMessageReconcile ─────────────────────
 //
-// The wrapper makes ONE durable call — `step.sendEvent("emit-errored", ...)` —
+// The wrapper makes ONE durable call — `sendEvent("emit-errored", ...)` —
 // only on the reconciled branch. The decision function is pure (no DB)
 // so there's no `step.run("reconcile", ...)` like the coding variant has.
 // These tests pin (a) the emit fires only on reconciled, (b) the explicit
@@ -120,6 +120,7 @@ function makeFailureEvent(args: {
   };
 }
 
+// The client stands in for the publisher, so its spied `_send` sees every emit.
 describe("createHandleMessageReconcile — durable wrapper", () => {
   let sendSpy: ReturnType<typeof spyOnInngestSend>;
 
@@ -132,7 +133,7 @@ describe("createHandleMessageReconcile — durable wrapper", () => {
   });
 
   it("on reconciled: emits conversation/errored exactly once with idempotency id 'errored-' + run_id", async () => {
-    const fn = createHandleMessageReconcile(inngest);
+    const fn = createHandleMessageReconcile(inngest, inngest);
     const engine = new InngestTestEngine({
       function: fn,
       events: [
@@ -169,7 +170,7 @@ describe("createHandleMessageReconcile — durable wrapper", () => {
   });
 
   it("propagates null triggerInboundId (flush-triggered run that died) into the emitted event", async () => {
-    const fn = createHandleMessageReconcile(inngest);
+    const fn = createHandleMessageReconcile(inngest, inngest);
     const engine = new InngestTestEngine({
       function: fn,
       events: [
@@ -194,7 +195,7 @@ describe("createHandleMessageReconcile — durable wrapper", () => {
     ["not_handle_message", "coding-task-start", "conv-1"],
     ["missing_conversation_id", "cogmo-handle-message", undefined],
   ])("on skipped (reason=%s): does NOT emit", async (_reason, functionId, conversationId) => {
-    const fn = createHandleMessageReconcile(inngest);
+    const fn = createHandleMessageReconcile(inngest, inngest);
     const engine = new InngestTestEngine({
       function: fn,
       events: [
@@ -219,7 +220,7 @@ describe("createHandleMessageReconcile — durable wrapper", () => {
   // prior strict-inner-event-name check as exactly the silent skip
   // this test now guards against.
   it("reconciles on worker-death even when the inner event name is not inbound/ready", async () => {
-    const fn = createHandleMessageReconcile(inngest);
+    const fn = createHandleMessageReconcile(inngest, inngest);
     const engine = new InngestTestEngine({
       function: fn,
       events: [
@@ -248,7 +249,7 @@ describe("createHandleMessageReconcile — durable wrapper", () => {
   // a regular `onFailure`. Pin the prefix so future edits don't drop the
   // run_id / function_id markers.
   it("errorMessage carries run_id and function_id for traceability", async () => {
-    const fn = createHandleMessageReconcile(inngest);
+    const fn = createHandleMessageReconcile(inngest, inngest);
     const engine = new InngestTestEngine({
       function: fn,
       events: [

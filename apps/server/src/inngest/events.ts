@@ -71,7 +71,7 @@ export const conversationIdle = eventType("conversation/idle", {
  * system-generated apology and can retry. See design/agent-resilience.md →
  * Off-ramps + Degraded reply.
  *
- * Emitted via `step.sendEvent` right after the durable persist step that
+ * Emitted via `Durable.sendEvent` right after the durable persist step that
  * writes the degraded assistant message — same pattern as
  * `conversation/errored` in `onFailure`. Inngest's bus-level dedup on the
  * named step provides exactly-once delivery; no explicit idempotency `id`
@@ -296,7 +296,7 @@ export function calculateElapsedCooldown(lastErroredAt: string): number {
  * `buildConversationCooldownEnteredEvent` — the dedup contract is
  * symmetric across all `conversation/*` events, and a missing id is
  * always a bug in the caller (Inngest's at-least-once delivery on
- * `step.sendEvent` would otherwise produce duplicate events; same risk
+ * `Durable.sendEvent` would otherwise produce duplicate events; same risk
  * for caller-side retries through `inngest.send`).
  *
  * Canonical id shape: `cooldown-cleared-${conversationId}-${lastErroredAt}`

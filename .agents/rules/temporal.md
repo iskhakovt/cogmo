@@ -164,6 +164,7 @@ slice that moves it.
   together: the engines' limits don't see each other.
 - **The slice that moves an event's first Temporal consumer gives every
   emitter of that event an id**, and adds the boot re-arm of what it moves.
-- **The same slice moves every `Durable.sendEvent` of that event to the
-  publisher, inside a step.** `Durable.sendEvent` reaches Inngest only, so a
-  Temporal consumer never sees what it sends.
+- **An Inngest function emits through `Durable.sendEvent`**, a step whose body
+  sends through the publisher, so a Temporal consumer sees the emit and the
+  slice that moves the consumer changes none of its emitters. A bare
+  `step.sendEvent` reaches Inngest only.

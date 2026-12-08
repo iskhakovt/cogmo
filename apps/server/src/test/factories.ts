@@ -1084,9 +1084,9 @@ export function mockSecretsStore(overrides?: Partial<SecretsStore>): SecretsStor
 }
 
 /**
- * Spy on Inngest's private `_send` method so `step.sendEvent` inside a
- * function under test doesn't reach a real Inngest dev server (which
- * would burn ~2s per test on ECONNREFUSED retry).
+ * Spy on Inngest's private `_send` method so an emit inside a function
+ * under test, through a publisher that is the client, doesn't reach a real
+ * Inngest dev server (which would burn ~2s per test on ECONNREFUSED retry).
  *
  * The cast is the minimum-overhead workaround:
  *   - `declare module "inngest"` augmentation fails — the SDK declares
