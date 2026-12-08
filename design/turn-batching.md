@@ -56,6 +56,7 @@ turns (
   failure_kind           turn_failure_kind,       -- set exactly in failed (CHECK)
   inbound_ids            UUID[] NOT NULL,         -- cardinality > 0 (CHECK); never updated
   deferred_ids           UUID[] NOT NULL,         -- rows other wakes authorised while this turn was open; may be empty
+  wake_consumed          BOOLEAN NOT NULL,        -- an admission has processed this turn's settlement wake
   probed_cooldown_epoch  TEXT,                    -- cooldown_state.lastErroredAt of the elapsed cooldown the turn probes
   user_message_id        UUID FK → messages,      -- NULL until the user row is written; set in completed (CHECK)
   reply_message_id       UUID FK → messages       -- set exactly in completed (CHECK)
@@ -97,7 +98,7 @@ stateDiagram-v2
 
 Illegal: every other transition, including `pending` → `answered` and any out of a terminal state. Each is a `tx`-first store method returning `transitioned`, `stale` with the status found, or `not_found`, one use-case file each, matched with `.exhaustive()` ([state-machines.md](../.agents/rules/state-machines.md)). A row count that differs from the ids named is an invariant violation and throws.
 
-**The conversation write.** Every admission whatever its outcome, and every Complete and Fail, begins with an `UPDATE` of its `conversations` row with a no-op SET. Two of them overlapping conflict on that row: the later fails `40001`, and the transactor re-runs it on a snapshot that holds the other's commit. Every input of the decision is read after that write, inside the transaction: the turn by execution key, the last reply, the pending rows, the open turn, the cooldown. None comes from a step memoized earlier (`last-assistant` keeps its other readers, `admit-turn.ts:91-96`). The cooldown's own writers update the same row. An inbound's insert does not take the write: a row that commits during an admission stays `pending` and has its own arrival event.
+**The conversation write.** Every admission whatever its outcome, and every Complete and Fail, begins with an `UPDATE` of its `conversations` row with a no-op SET of a non-key column, so the lock is `FOR NO KEY UPDATE` and an inbound insert's foreign-key check does not wait on it. Two of them overlapping conflict on that row: the later fails `40001`, and the transactor re-runs it on a snapshot that holds the other's commit. Every input of the decision is read after that write, inside the transaction: the turn by execution key, the last reply, the pending rows, the open turn, the cooldown. None comes from a step memoized earlier (`last-assistant` keeps its other readers, `admit-turn.ts:91-96`). The cooldown's own writers update the same row. An inbound's insert does not take the write: a row that commits during an admission stays `pending` and has its own arrival event.
 
 **Lock order:** the `conversations` row, the `turns` row, then inbound rows in id order. The transactor retries `40001` and not a deadlock.
 
@@ -107,16 +108,16 @@ One step, one transaction, explicit outcomes. "May this wake start a turn" is de
 
 1. **Replay.** A `turns` row with this execution key: `admitted` with its recorded `inbound_ids` and probed epoch, whatever its rows hold since.
 2. **Authority**: the rows this wake may admit.
-   - A settlement wake names a settled turn: the still-`pending` rows among that turn's `deferred_ids`, and for an `abandoned` turn among its `inbound_ids` too. It never admits a row still inside its own debounce window.
+   - A settlement wake names a settled turn: the still-`pending` rows among that turn's `deferred_ids`, and for an `abandoned` turn among its `inbound_ids` too, while the turn's `wake_consumed` is false. The admission sets `wake_consumed` in its transaction whatever its outcome, so the authority is used once: a duplicate finds it spent, even after a turn it admitted failed and released the rows. It never admits a row still inside its own debounce window.
    - Any other wake (`origin` `window`: the router, the idle timer and `routeInbound`'s direct emit; `maxwait`; `flush`): every pending chat row, after the time guards. A maxwait wake whose own inbound is not `pending` is `stale`, since a maxwait timer fires with the inbound that started it while a newer inbound sits in its idle window (`src/agent/debounce/fire-debounce-timer.ts:39-42`). Then the `await_input` guard against the last reply (`admit-turn.ts:127-134`).
    - No authorised row: `none`. A duplicate or late settlement wake ends here.
-3. **Open owner.** A turn is open: Defer, `deferred`. Under `await_input` Defer appends nothing: a row that arrives while the agent is busy is held for the next input.
+3. **Open owner.** A turn is open: Defer, `deferred`. Under `await_input` Defer appends nothing: a row that arrives while the agent is busy is held for the next input, whether that turn completes or fails.
 4. **Cooldown**, against the step's clock. Open: `cooldown`, no claim; the rows stay `pending`.
-5. **Admit** the authorised rows of the oldest one's source class (`user` or `scheduled`), recording an elapsed cooldown as the probed epoch. A batch is one class, so `routingKindOf` cannot fail after a claim (`src/agent/handle-message/inbound-batch.ts:50-61`).
+5. **Admit** the authorised rows of the oldest one's source class (`user` or `scheduled`), recording an elapsed cooldown as the probed epoch. Authorised rows of the other class go to the turn's `deferred_ids` under every resume policy: the wake that qualified covers them. A batch is one class, so `routingKindOf` cannot fail after a claim (`src/agent/handle-message/inbound-batch.ts:50-61`).
 
 A skip writes no `turns` row; its lost result is decided again. A batch has no row cap: it is what one person sent while a turn or a cooldown ran, and compaction bounds the request.
 
-**The wake.** Complete, with `deferred_ids` not empty, and Fail, with `deferred_ids` not empty or as `abandoned`, record one owed `inbound/ready` (`origin: settlement`, the turn's id, event id `turn-settled-<turnId>`) in the settling transaction: the use case emits from within and has three callers, one without a retry ([owed-events.md](owed-events.md)). A settlement wake admits at most one turn, whose own settlement wakes what it left; the chain ends when no authorised row is `pending`. A wake that follows a failure meets the cooldown like any other: it may send the notice, and it claims nothing. Nothing re-admits a failed turn's own rows when the cooldown lapses; the next window wake takes them, as [agent-resilience.md](agent-resilience.md#in-cooldown-reply-confirmed) has it.
+**The wake.** Complete, with `deferred_ids` not empty, and Fail, with `deferred_ids` not empty or as `abandoned`, record one owed `inbound/ready` (`origin: settlement`, the turn's id, event id `turn-settled-<turnId>`) in the settling transaction: the use case emits from within and has three callers, one without a retry ([owed-events.md](owed-events.md)). A settlement wake admits at most one turn, whose own settlement wakes what it left; the chain ends when no authorised row is `pending`. A wake that follows a failure meets the cooldown like any other: it may send the notice, claims nothing, and is spent, so the deferred rows wait with the failed turn's for the next window wake. Only a first delivery delayed past the cooldown admits them: they never had a turn, while the failed turn's own rows had theirs, and trying those again is the user's call. Nothing re-admits a failed turn's own rows when the cooldown lapses; the next window wake takes them, as [agent-resilience.md](agent-resilience.md#in-cooldown-reply-confirmed) has it.
 
 **The cooldown notice** is best-effort, one per wake that reaches step 4. Residuals: a repeat when the notify step's result is lost, and a lost notice when the send fails.
 
@@ -154,18 +155,18 @@ Nothing writes or reads `messages.first_inbound_message_id` for a turn with a `t
 | It commits unrecorded | `completed`, `answered` | The re-run returns the stored reply id |
 | The run fails for good after the reply committed (delivery, `response/ready`) | `completed` | Fail reads `stale`: no cooldown, no "try again". Residual: batch targets undelivered and the idle timer unarmed. The wake was recorded with the reply. |
 | The run fails for good before a reply | `failed`, rows `pending`, cooldown armed | One transaction. A second report, or `write-cooldown` re-run after its commit, reads `stale` and arms nothing. |
-| The run fails before admission | No turn | `not_found` arms the cooldown; a re-run can advance it twice until slice 4 keys that write |
+| The run fails before admission | No turn | `not_found` arms the cooldown; a re-run can advance it twice until slice 4 keys that write. Residual: a report delayed past a later turn's completion arms one cooldown that nothing caused; it lapses or the next probe clears it. |
 | The owner ends with no report, or its report's consumer fails | `open`, every wake deferred | The reconciler. Until it runs the conversation waits; the open-turn check shows it. |
 | An abandoned turn's handler is still alive | `failed`, rows released | It stops at its next status read. Residual: it can finish a stream or a tool effect after the release. |
 | An obsolete probe completes after a newer cooldown was armed | Cooldown kept | The clear names its epoch |
 | An inbound commits after the admission's snapshot | `pending` | Its arrival event wakes it; deferred, it is in the open turn's `deferred_ids` |
-| The settlement wake is published twice, or after newer turns | — | Its authority is the named turn's ids that are still `pending`: none left is `none` |
+| The settlement wake is published twice, or after newer turns | `wake_consumed` | The first admission spent it: `none` |
 | `40001` three times in one step | As before the step | The step fails into the engine's retries |
 | A later turn holds a failed turn's rows | A new turn, its own user row | Residual: a keyed tool effect of the failed turn repeats unless the call lands at the same coordinates with the same arguments |
 
 ### The reconciler
 
-One, on the Temporal path, in slice 6: a Schedule that, every few minutes, reads the turns that hold the conversation (`open`, and slice 6's `paused`) and fails as `abandoned` each whose workflow the server reports closed or does not know. Fail, the release and the wake are one transaction; the turn's child rows are deleted after it and independently of retention. The closure rule reads the workflow, not the turn's age, so a healthy long turn is never closed; an activity of a terminated workflow can still be running, which is the residual above.
+One, on the Temporal path, in slice 6: a Schedule that, every few minutes, reads the turns that hold the conversation (`open`, and slice 6's `paused`) and fails as `abandoned` each whose workflow the server reports closed or does not know. Fail, the release and the wake are one transaction; the turn's child rows are deleted after it and independently of retention, by a scan of terminal turns that still have child rows, so a crash between the two is picked up. The closure rule reads the workflow, not the turn's age, so a healthy long turn is never closed; an activity of a terminated workflow can still be running, which is the residual above.
 
 The Inngest function has no reconciler: an unreported owner there leaves its conversation deferred, on train builds that are never released.
 
@@ -219,7 +220,7 @@ Unit tier, PGlite and `@inngest/test`:
 
 - **Overlap.** A failed run's retry and a newer wake over a shared inbound: the wake defers and one answer is persisted per inbound. Red: both replies written in the window before the newer turn's user row commits.
 - **Admission replay** after a lost result, with an inbound arrived since and with the turn failed since: the same ids.
-- **Settlement wake.** Deferred rows are admitted after a Complete and after a Fail. A row that arrived after the deferral is left for its own window. A duplicate wake and one delivered after a newer turn are `none`. Under `await_input` nothing is deferred. An `abandoned` turn's own rows are woken.
+- **Settlement wake.** Deferred rows are admitted after a Complete and after a Fail. A row that arrived after the deferral is left for its own window. A duplicate wake is `none`, also after the turn it admitted failed and released the rows. A wake in cooldown is spent; one first delivered after the cooldown admits the deferred rows and leaves the failed turn's. Under `await_input` nothing is deferred and a failed owner wakes nothing, while a second source class still drains. An `abandoned` turn's own rows are woken.
 - **Failure after the reply committed:** no cooldown, no notice, rows `answered`.
 - **Wake authority.** A maxwait wake for an answered inbound during another's idle window: `stale`, in and out of cooldown. A window wake with a lower-id pending row: admitted, under `await_input` too.
 - **Cooldown.** A wake in cooldown claims nothing and leaves the rows `pending`. A probe clears its own epoch and leaves a newer one.
@@ -234,7 +235,7 @@ Unit tier, PGlite and `@inngest/test`:
 1. **The `turns` row with this change, or rows only?** The `turns` row.
 2. **One open turn, or takeover?** One open turn.
 3. **On the train with the cutover as its drain, or on `main` first?** The train; `main` needs its own fenced drain.
-4. **Buffer policy.** Does a deferred backlog drain under `await_input`, and when does an automatic drain stop? No drain under `await_input`; elsewhere one turn per settlement until no authorised row is pending, with no row cap.
+4. **Buffer policy.** Does a deferred backlog drain under `await_input`, and when does an automatic drain stop? Busy-time arrivals do not drain under `await_input`, after a completion or a failure; a second source class left by a qualifying wake drains under every policy; one turn per settlement until no authorised row is pending, with no row cap.
 5. **One source class per batch**, replacing the mixed-batch slice of Turn Authority (`todo.md`)? Adopt: a fire and a user message get consecutive turns.
 6. **Cooldown notice.** How often, and is best-effort acceptable? One per wake as agent-resilience.md has it, best-effort, no ledger.
 7. **No cooldown and no "try again" for a failure after the reply committed**, which changes a `[confirmed]` rule of agent-resilience.md? Adopt.
