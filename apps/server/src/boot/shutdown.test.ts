@@ -10,6 +10,7 @@ import type { OwedEventRelay } from "../temporal/owed/relay.js";
 import { expectDefined } from "../test/assertions.js";
 import type { ChannelAdapter } from "../transport/registry.js";
 import {
+  SERVE_SHUTDOWN_BOUNDS,
   type ServeResources,
   type ShutdownBounds,
   serveResources,
@@ -84,6 +85,23 @@ describe("shutdownServe", () => {
       ms: BOUNDS.owedRelayMs,
     });
     expect(web.close).toHaveBeenCalledOnce();
+  });
+
+  it("gives the owed-event relay 3 s in serve's bounds, then abandons its pass and goes on", async () => {
+    vi.useFakeTimers();
+    const web = { close: vi.fn(async () => {}) };
+
+    const shutdown = shutdownServe(
+      resources({ owedRelay: { stop: never }, web }),
+      SERVE_SHUTDOWN_BOUNDS,
+    );
+    await vi.advanceTimersByTimeAsync(2_999);
+    expect(web.close).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(web.close).toHaveBeenCalledOnce();
+    const outcomes = await shutdown;
+
+    expect(outcomes[0]).toEqual({ step: "owed-event relay", outcome: "timed_out", ms: 3_000 });
   });
 
   it("gives the web server its drain", async () => {
