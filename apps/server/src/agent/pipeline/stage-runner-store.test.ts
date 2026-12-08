@@ -9,7 +9,9 @@
  */
 
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { mock } from "vitest-mock-extended";
 import type { Database, Transactor } from "../../db/index.js";
+import type { EventPublisher } from "../../inngest/durable.js";
 import { expectOk } from "../../test/assertions.js";
 import { invokeInngestOnFailure } from "../../test/factories.js";
 import { createTestDatabase, truncateAll } from "../../test/pglite.js";
@@ -73,6 +75,7 @@ describe("createPipelineStageRunner onFailure against the run store", () => {
       runInTx: tx,
       runStore,
       deliveryRouter: { notifyConversation },
+      publisher: mock<EventPublisher>(),
       executeAgenticStage: vi.fn(),
     });
     const failFirstStage = () =>

@@ -2,9 +2,9 @@ import { InngestTestEngine } from "@inngest/test";
 import type { EventPayload } from "inngest";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
-import { z } from "zod";
 import type { Transactor } from "../db/index.js";
 import { inngest } from "../inngest/client.js";
+import type { EventPublisher } from "../inngest/durable.js";
 import { debounceWaitMs } from "../metrics.js";
 import { expectDefined } from "../test/assertions.js";
 import { spyOnInngestSend } from "../test/factories.js";
@@ -12,10 +12,18 @@ import { inngestDurationToMs } from "../test/inngest-duration.js";
 import type { TransportStore } from "../transport/store/index.js";
 import { createDebounceFunctions } from "./debounce.js";
 
+/**
+ * What the functions emit through. A test that drives the engine also spies on
+ * the client's own send, to prove no emit bypasses the publisher. `clearMocks`
+ * empties its calls before each test.
+ */
+const publisher = mock<EventPublisher>();
+
 /** Deps whose conversation has no inbound newer than any event's. */
 const noNewerInbound = {
   runInTx: ((cb) => cb({ __mockTx: true } as never)) satisfies Transactor,
   transportStore: { getNewestInboundId: async () => null },
+  publisher,
 };
 
 const baseEvent = {
@@ -189,6 +197,10 @@ describe("native router — handler behavior", () => {
       }).execute();
 
       expect(result).toEqual({ mode: "native", triggerInboundId: "inbound-1" });
+      expect(publisher.send).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ name: "inbound/ready" }),
+      );
+      expect(sendSpy).not.toHaveBeenCalled();
       expect(recordSpy).toHaveBeenCalledExactlyOnceWith(expect.any(Number), { kind: "native" });
       const [recordedMs] = expectDefined(recordSpy.mock.calls[0], "record call");
       expect(recordedMs).toBeGreaterThanOrEqual(2500);
@@ -200,7 +212,7 @@ describe("native router — handler behavior", () => {
 });
 
 describe("legacy router — handler behavior", () => {
-  it("starts the timers the config names, with the configured timeouts", async () => {
+  it("starts the timers the config names, with the configured timeouts, through the publisher", async () => {
     // Driven through the engine, so the handler's mapping from `DebounceConfig`
     // onto `routeInbound` is what reaches the emit.
     const sendSpy = spyOnInngestSend(inngest).mockResolvedValue({ ids: ["fake"] });
@@ -219,16 +231,13 @@ describe("legacy router — handler behavior", () => {
       }).execute();
 
       expect(result).toEqual({ mode: "legacy", emitted: ["debounce/idle"] });
-      expect(sendSpy).toHaveBeenCalledWith(
+      expect(publisher.send).toHaveBeenCalledExactlyOnceWith([
         expect.objectContaining({
-          payload: [
-            expect.objectContaining({
-              name: "debounce/idle",
-              data: { ...baseEvent.data, timeoutMs: 500 },
-            }),
-          ],
+          name: "debounce/idle",
+          data: { ...baseEvent.data, timeoutMs: 500 },
         }),
-      );
+      ]);
+      expect(sendSpy).not.toHaveBeenCalled();
     } finally {
       sendSpy.mockRestore();
     }
@@ -314,6 +323,10 @@ describe("legacy timers — durable sleep floor", () => {
         expect(recordSpy).toHaveBeenCalledExactlyOnceWith(inngestDurationToMs(sleepDuration), {
           kind,
         });
+        expect(publisher.send).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ name: "inbound/ready" }),
+        );
+        expect(sendSpy).not.toHaveBeenCalled();
       } finally {
         recordSpy.mockRestore();
       }
@@ -340,6 +353,8 @@ describe("the trigger a debounce window fires with", () => {
   });
 
   afterEach(() => {
+    // Every emit went through the publisher, none past it to the client.
+    expect(sendSpy).not.toHaveBeenCalled();
     sendSpy.mockRestore();
   });
 
@@ -347,16 +362,15 @@ describe("the trigger a debounce window fires with", () => {
     const transportStore = mock<TransportStore>();
     transportStore.getNewestInboundId.mockResolvedValue(newest);
     const runInTx: Transactor = (cb) => cb(FAKE_TX);
-    return { transportStore, deps: { runInTx, transportStore } };
+    return { transportStore, deps: { runInTx, transportStore, publisher } };
   }
 
   function readyTriggers(): Array<string | null> {
-    return sendSpy.mock.calls.flatMap(([arg]) => {
-      const { payload } = ReadyPayloadSchema.parse(arg);
-      return (Array.isArray(payload) ? payload : [payload])
+    return publisher.send.mock.calls.flatMap(([events]) =>
+      (Array.isArray(events) ? events : [events])
         .filter((event) => event.name === "inbound/ready")
-        .map((event) => event.data.triggerInboundId ?? null);
-    });
+        .map((event) => event.data.triggerInboundId ?? null),
+    );
   }
 
   const native = { idleTimeoutMs: 3000, maxWaitMs: 30000, resumePolicy: "debounce" } as const;
@@ -436,13 +450,4 @@ describe("the trigger a debounce window fires with", () => {
     expect(readyTriggers()).toEqual([LATE_A]);
     expect(transportStore.getNewestInboundId).not.toHaveBeenCalled();
   });
-});
-
-/** `_send`'s payload, as far as these tests read an `inbound/ready` from it. */
-const SentEventSchema = z.object({
-  name: z.string(),
-  data: z.object({ triggerInboundId: z.string().nullable().optional() }).passthrough(),
-});
-const ReadyPayloadSchema = z.object({
-  payload: z.union([z.array(SentEventSchema), SentEventSchema]),
 });

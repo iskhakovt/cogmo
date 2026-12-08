@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
+import { mock } from "vitest-mock-extended";
 import type { z } from "zod";
+import type { EventPublisher } from "../inngest/durable.js";
 import type { conversationErrored } from "../inngest/events.js";
 import { logger } from "../logger.js";
 import {
@@ -30,21 +32,25 @@ const baseEvent = {
   },
 };
 
-// Filter step.sendEvent mock calls down to the entries whose payload
-// matches `eventName`, returning ALL matches (not just the first).
+/** What the function emits through; `clearMocks` empties its calls before each test. */
+const publisher = mock<EventPublisher>();
+
+// Filter `publisher.send` calls down to the payloads that match
+// `eventName`, returning ALL matches (not just the first).
 // Tighter than `.find(...)` — a future regression that double-fires
 // the event surfaces as `toHaveLength(2)` instead of silently passing
 // the same `.find` assertion. Negative tests assert `toHaveLength(0)`.
-function callsForEvent(calls: unknown[][], eventName: string): unknown[][] {
-  return calls.filter((c) => {
-    const payload = c[1];
-    return (
-      typeof payload === "object" &&
-      payload !== null &&
-      "name" in payload &&
-      payload.name === eventName
-    );
-  });
+function callsForEvent(eventName: string): unknown[] {
+  return publisher.send.mock.calls
+    .flatMap(([payload]) => (Array.isArray(payload) ? payload : [payload]))
+    .filter((payload) => {
+      return (
+        typeof payload === "object" &&
+        payload !== null &&
+        "name" in payload &&
+        payload.name === eventName
+      );
+    });
 }
 
 const baseConv = {
@@ -61,7 +67,7 @@ describe("createRecoverConversation", () => {
     const agentStore = mockAgentStore({
       getConversation: vi.fn().mockResolvedValue(undefined),
     });
-    const fn = createRecoverConversation({ runInTx: fakeRunInTx, agentStore });
+    const fn = createRecoverConversation({ runInTx: fakeRunInTx, agentStore, publisher });
     const result = await invokeInngestFn<RecoverConversationCtx>(fn, {
       event: baseEvent,
       step: mockStep(),
@@ -72,7 +78,7 @@ describe("createRecoverConversation", () => {
 
   it("arms a fresh cooldown at 60s on first failure", async () => {
     const agentStore = mockAgentStore();
-    const fn = createRecoverConversation({ runInTx: fakeRunInTx, agentStore });
+    const fn = createRecoverConversation({ runInTx: fakeRunInTx, agentStore, publisher });
     const result = await invokeInngestFn<RecoverConversationCtx>(fn, {
       event: baseEvent,
       step: mockStep(),
@@ -98,7 +104,7 @@ describe("createRecoverConversation", () => {
     const agentStore = mockAgentStore({
       getConversation: vi.fn().mockResolvedValue({ ...baseConv, cooldownState: prior }),
     });
-    const fn = createRecoverConversation({ runInTx: fakeRunInTx, agentStore });
+    const fn = createRecoverConversation({ runInTx: fakeRunInTx, agentStore, publisher });
     const result = await invokeInngestFn<RecoverConversationCtx>(fn, {
       event: baseEvent,
       step: mockStep(),
@@ -119,7 +125,7 @@ describe("createRecoverConversation", () => {
     const agentStore = mockAgentStore({
       getConversation: vi.fn().mockResolvedValue({ ...baseConv, cooldownState: prior }),
     });
-    const fn = createRecoverConversation({ runInTx: fakeRunInTx, agentStore });
+    const fn = createRecoverConversation({ runInTx: fakeRunInTx, agentStore, publisher });
     const result = await invokeInngestFn<RecoverConversationCtx>(fn, {
       event: baseEvent,
       step: mockStep(),
@@ -138,7 +144,7 @@ describe("createRecoverConversation", () => {
   it("logs errorClass, causeClass, errorMessage, and cooldown fields", async () => {
     const warnSpy = vi.spyOn(logger, "warn");
     const agentStore = mockAgentStore();
-    const fn = createRecoverConversation({ runInTx: fakeRunInTx, agentStore });
+    const fn = createRecoverConversation({ runInTx: fakeRunInTx, agentStore, publisher });
     await invokeInngestFn<RecoverConversationCtx>(fn, { event: baseEvent, step: mockStep() });
     expect(warnSpy).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -163,13 +169,13 @@ describe("createRecoverConversation", () => {
   // design/agent-resilience.md → Telemetry.
   it("emits conversation/cooldown/entered after the cooldown write", async () => {
     const agentStore = mockAgentStore();
-    const fn = createRecoverConversation({ runInTx: fakeRunInTx, agentStore });
+    const fn = createRecoverConversation({ runInTx: fakeRunInTx, agentStore, publisher });
     const step = mockStep();
     await invokeInngestFn<RecoverConversationCtx>(fn, { event: baseEvent, step });
-    const enteredCalls = callsForEvent(step.sendEvent.mock.calls, "conversation/cooldown/entered");
+    const enteredCalls = callsForEvent("conversation/cooldown/entered");
     expect(enteredCalls).toHaveLength(1);
-    expect(enteredCalls[0]?.[0]).toBe("emit-cooldown-entered");
-    expect(enteredCalls[0]?.[1]).toMatchObject({
+    expect(step.run).toHaveBeenCalledWith("emit-cooldown-entered", expect.any(Function));
+    expect(enteredCalls[0]).toMatchObject({
       name: "conversation/cooldown/entered",
       id: "cooldown-entered-run-failed-1",
       data: {
@@ -184,40 +190,38 @@ describe("createRecoverConversation", () => {
 
   it("maps WorkerDeath errorClass to causeClass A in the emitted event", async () => {
     const agentStore = mockAgentStore();
-    const fn = createRecoverConversation({ runInTx: fakeRunInTx, agentStore });
+    const fn = createRecoverConversation({ runInTx: fakeRunInTx, agentStore, publisher });
     const step = mockStep();
     await invokeInngestFn<RecoverConversationCtx>(fn, {
       event: { data: { ...baseEvent.data, errorClass: "WorkerDeath", causeClass: null } },
       step,
     });
-    const enteredCalls = callsForEvent(step.sendEvent.mock.calls, "conversation/cooldown/entered");
+    const enteredCalls = callsForEvent("conversation/cooldown/entered");
     expect(enteredCalls).toHaveLength(1);
-    expect(enteredCalls[0]?.[1]).toMatchObject({ data: { causeClass: "A" } });
+    expect(enteredCalls[0]).toMatchObject({ data: { causeClass: "A" } });
   });
 
   it("falls back to causeClass 'bug' for unrecognised errorClass values", async () => {
     const agentStore = mockAgentStore();
-    const fn = createRecoverConversation({ runInTx: fakeRunInTx, agentStore });
+    const fn = createRecoverConversation({ runInTx: fakeRunInTx, agentStore, publisher });
     const step = mockStep();
     await invokeInngestFn<RecoverConversationCtx>(fn, {
       event: { data: { ...baseEvent.data, errorClass: "RandomError" } },
       step,
     });
-    const enteredCalls = callsForEvent(step.sendEvent.mock.calls, "conversation/cooldown/entered");
+    const enteredCalls = callsForEvent("conversation/cooldown/entered");
     expect(enteredCalls).toHaveLength(1);
-    expect(enteredCalls[0]?.[1]).toMatchObject({ data: { causeClass: "bug" } });
+    expect(enteredCalls[0]).toMatchObject({ data: { causeClass: "bug" } });
   });
 
   it("does NOT emit cooldown/entered when conversation_not_found short-circuits", async () => {
     const agentStore = mockAgentStore({
       getConversation: vi.fn().mockResolvedValue(undefined),
     });
-    const fn = createRecoverConversation({ runInTx: fakeRunInTx, agentStore });
+    const fn = createRecoverConversation({ runInTx: fakeRunInTx, agentStore, publisher });
     const step = mockStep();
     await invokeInngestFn<RecoverConversationCtx>(fn, { event: baseEvent, step });
-    expect(callsForEvent(step.sendEvent.mock.calls, "conversation/cooldown/entered")).toHaveLength(
-      0,
-    );
+    expect(callsForEvent("conversation/cooldown/entered")).toHaveLength(0);
   });
 
   // Idempotency-under-duplicate-events documentation.
@@ -247,7 +251,7 @@ describe("createRecoverConversation", () => {
         stored = state;
       }),
     });
-    const fn = createRecoverConversation({ runInTx: fakeRunInTx, agentStore });
+    const fn = createRecoverConversation({ runInTx: fakeRunInTx, agentStore, publisher });
 
     const first = await invokeInngestFn<RecoverConversationCtx>(fn, {
       event: baseEvent,

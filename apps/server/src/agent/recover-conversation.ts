@@ -22,6 +22,7 @@
 
 import type { Transactor } from "../db/index.js";
 import { inngest } from "../inngest/client.js";
+import { type EventPublisher, fromStepTools } from "../inngest/durable.js";
 import {
   buildConversationCooldownEnteredEvent,
   conversationErrored,
@@ -34,10 +35,11 @@ import type { ConversationStore } from "./store/index.js";
 export interface RecoverConversationDeps {
   runInTx: Transactor;
   agentStore: ConversationStore;
+  publisher: EventPublisher;
 }
 
 export function createRecoverConversation(deps: RecoverConversationDeps) {
-  const { runInTx, agentStore } = deps;
+  const { runInTx, agentStore, publisher } = deps;
 
   return inngest.createFunction(
     {
@@ -98,7 +100,7 @@ export function createRecoverConversation(deps: RecoverConversationDeps) {
       // second emitter for the same failed run lands (none today, but
       // the helper bakes the id in so future ones can't drift).
       // See design/agent-resilience.md → Telemetry.
-      await step.sendEvent(
+      await fromStepTools(step, publisher).sendEvent(
         "emit-cooldown-entered",
         buildConversationCooldownEnteredEvent({
           conversationId,

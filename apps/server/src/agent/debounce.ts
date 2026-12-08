@@ -1,5 +1,5 @@
 import { inngest } from "../inngest/client.js";
-import { fromStepTools } from "../inngest/durable.js";
+import { type EventPublisher, fromStepTools } from "../inngest/durable.js";
 import {
   debounceCancel,
   debounceIdle,
@@ -16,6 +16,11 @@ export interface DebounceConfig {
   idleTimeoutMs: number; // 0 = disabled
   maxWaitMs: number; // 0 = disabled
   resumePolicy: "debounce" | "flush" | "await_input";
+}
+
+interface DebounceDeps extends NewestTriggerDeps {
+  /** What the router's and the timers' emits go through. */
+  publisher: EventPublisher;
 }
 
 /**
@@ -44,7 +49,7 @@ export interface DebounceConfig {
  * if no realistic config ever falls outside the fast path's eligibility,
  * collapse to native-only and delete the legacy timer functions entirely.
  */
-export function createDebounceFunctions(config: DebounceConfig, deps: NewestTriggerDeps) {
+export function createDebounceFunctions(config: DebounceConfig, deps: DebounceDeps) {
   if (canUseNativeDebounce(config)) {
     return [createNativeRouter(config, deps)];
   }
@@ -68,7 +73,7 @@ function msToSeconds(ms: number): `${number}s` {
   return `${durableSleepSeconds(ms)}s`;
 }
 
-function createNativeRouter(config: DebounceConfig, deps: NewestTriggerDeps) {
+function createNativeRouter(config: DebounceConfig, deps: DebounceDeps) {
   return inngest.createFunction(
     {
       id: "debounce-router",
@@ -80,15 +85,18 @@ function createNativeRouter(config: DebounceConfig, deps: NewestTriggerDeps) {
       },
     },
     async ({ event, step }) =>
-      emitNativeReady(fromStepTools(step), deps, { ...event.data, triggeredAt: event.ts }),
+      emitNativeReady(fromStepTools(step, deps.publisher), deps, {
+        ...event.data,
+        triggeredAt: event.ts,
+      }),
   );
 }
 
-function createLegacyStateMachine(config: DebounceConfig, deps: NewestTriggerDeps) {
+function createLegacyStateMachine(config: DebounceConfig, deps: DebounceDeps) {
   const router = inngest.createFunction(
     { id: "debounce-router", triggers: [inboundArrived] },
     async ({ event, step }) =>
-      routeInbound(fromStepTools(step), {
+      routeInbound(fromStepTools(step, deps.publisher), {
         ...event.data,
         idleTimeoutMs: config.idleTimeoutMs,
         maxWaitMs: config.maxWaitMs,
@@ -111,7 +119,10 @@ function createLegacyStateMachine(config: DebounceConfig, deps: NewestTriggerDep
       ],
     },
     async ({ event, step }) => {
-      await fireDebounceTimer(fromStepTools(step), deps, { kind: "idle", ...event.data });
+      await fireDebounceTimer(fromStepTools(step, deps.publisher), deps, {
+        kind: "idle",
+        ...event.data,
+      });
     },
   );
 
@@ -124,7 +135,10 @@ function createLegacyStateMachine(config: DebounceConfig, deps: NewestTriggerDep
       cancelOn: [{ event: debounceCancel, match: "data.conversationId" }],
     },
     async ({ event, step }) => {
-      await fireDebounceTimer(fromStepTools(step), deps, { kind: "maxwait", ...event.data });
+      await fireDebounceTimer(fromStepTools(step, deps.publisher), deps, {
+        kind: "maxwait",
+        ...event.data,
+      });
     },
   );
 

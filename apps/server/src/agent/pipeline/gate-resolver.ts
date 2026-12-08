@@ -20,7 +20,7 @@
 
 import { match, P } from "ts-pattern";
 import { inngest as inngestClient } from "../../inngest/client.js";
-import { type Durable, fromStepTools } from "../../inngest/durable.js";
+import { type Durable, type EventPublisher, fromStepTools } from "../../inngest/durable.js";
 import {
   buildPipelineStageDueEvent,
   type PipelineGateDecision,
@@ -47,6 +47,8 @@ const RUN_STOPPED = "⌛ That decision wasn't applied: the pipeline run has alre
 export interface PipelineGateResolverDeps extends ResolveGateDeps {
   runStore: ResolveGateDeps["runStore"] & Pick<PipelineRunStore, "failRun">;
   deliveryRouter: Pick<DeliveryRouter, "notifyConversation">;
+  /** What the function's emits go through. */
+  publisher: EventPublisher;
 }
 
 type StaleOutcome = Extract<ResolveGateOutcome, { kind: "stale" }>;
@@ -203,7 +205,7 @@ export function createPipelineGateResolver(deps: PipelineGateResolverDeps) {
       onFailure: async ({ event, error, step }) => {
         const resolution = event.data.event.data;
         const { runId, gateKey, conversationId, decision } = resolution;
-        const durable = fromStepTools(step);
+        const durable = fromStepTools(step, deps.publisher);
         log.error({ err: error, runId, gateKey, decision }, "gate resolution failed after retries");
         const inspection = await durable.run("inspect-gate", () =>
           inspectFailedResolution(deps, {
@@ -246,7 +248,7 @@ export function createPipelineGateResolver(deps: PipelineGateResolverDeps) {
     async ({ event, step, runId: resolverRunId }) => {
       const resolution = event.data;
       const { runId, gateKey, decision } = resolution;
-      const durable = fromStepTools(step);
+      const durable = fromStepTools(step, deps.publisher);
       const outcome = await durable.run("resolve-gate", () =>
         resolveGate(deps, { runId, gateKey, decision, resolverRunId }),
       );

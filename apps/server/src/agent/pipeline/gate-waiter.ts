@@ -17,7 +17,7 @@
  */
 
 import { inngest as inngestClient } from "../../inngest/client.js";
-import { fromStepTools } from "../../inngest/durable.js";
+import { type EventPublisher, fromStepTools } from "../../inngest/durable.js";
 import {
   type PipelineGateDecision,
   type PipelineGatePendingData,
@@ -30,6 +30,8 @@ import { notifyAfterRetries } from "./notify.js";
 
 export interface PipelineGateWaiterDeps {
   deliveryRouter: Pick<DeliveryRouter, "notifyConversation">;
+  /** What the function's emits go through. */
+  publisher: EventPublisher;
 }
 
 export function reminderCount(onTimeout: PipelineGatePendingData["onTimeout"]): number {
@@ -55,7 +57,7 @@ export function createPipelineGateWaiter(deps: PipelineGateWaiterDeps) {
       const { runId, gateKey, conversationId, pipelineName, stageId, timeoutMs, onTimeout } =
         event.data;
       const reminders = reminderCount(onTimeout);
-      const durable = fromStepTools(step);
+      const durable = fromStepTools(step, deps.publisher);
 
       for (let i = 1; i <= reminders; i++) {
         await durable.sleep(`wait-${i}`, `${timeoutMs}ms`);
