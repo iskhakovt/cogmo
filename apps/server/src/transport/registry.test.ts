@@ -2,7 +2,6 @@ import { describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
 import type { Transactor } from "../db/index.js";
 import type { EventPublisher } from "../inngest/durable.js";
-import { inboundArrived } from "../inngest/events.js";
 import { logger } from "../logger.js";
 import type { OwedEventRelay } from "../temporal/owed/relay.js";
 import type { OwedEventStore } from "../temporal/store/index.js";
@@ -40,7 +39,6 @@ describe("startChannels", () => {
         publisher: mock<EventPublisher>(),
         owedEvents: mock<OwedEventStore>(),
         owedRelay: mock<OwedEventRelay>(),
-        inboundArrived,
         attachments: mockAttachmentStore(),
         idleTimeoutMs: 60_000,
         boundary: { promptTimeoutMs: 60_000, minUserTurns: 1 },

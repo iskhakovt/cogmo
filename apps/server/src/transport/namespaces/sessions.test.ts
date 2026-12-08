@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
 import type { Transactor } from "../../db/index.js";
-import type { inboundArrived } from "../../inngest/events.js";
+import type { OwedEventRelay } from "../../temporal/owed/relay.js";
+import type { OwedEventStore } from "../../temporal/store/index.js";
 import { mockAgentStore, mockTransportStore } from "../../test/factories.js";
 import type { AttachmentStore } from "../attachment-store.js";
 import { createSessions } from "./sessions.js";
@@ -26,11 +27,10 @@ function setup(overrides?: {
 }) {
   const transportStore = overrides?.transportStore ?? mockTransportStore();
   const agentStore = overrides?.agentStore ?? mockAgentStore();
-  const inngestSend = vi.fn().mockResolvedValue(undefined);
-  const inngest = { send: inngestSend } as any;
-  const mockEvent = {
-    create: vi.fn((data: any) => ({ name: "inbound/arrived", data })),
-  } as unknown as typeof inboundArrived;
+  const owedEvents = mock<OwedEventStore>();
+  owedEvents.record.mockResolvedValue([]);
+  const relay = mock<OwedEventRelay>();
+  relay.wake.mockResolvedValue(undefined);
 
   const sessions = createSessions({
     channelId: "ch-1",
@@ -38,14 +38,14 @@ function setup(overrides?: {
     transportStore,
     agentStore,
     defaultProfileId: "profile-1",
-    inngest,
-    inboundArrived: mockEvent,
+    owedEvents,
+    relay,
     attachments: mock<AttachmentStore>(),
     idleTimeoutMs: overrides?.idleTimeoutMs ?? 0,
     sessionReceive: "routed",
   });
 
-  return { sessions, transportStore, agentStore, inngestSend, mockEvent };
+  return { sessions, transportStore, agentStore, owedEvents, relay };
 }
 
 describe("resolveSession", () => {
@@ -191,7 +191,7 @@ describe("closeActiveSession", () => {
 });
 
 describe("emit", () => {
-  it("persists inbound and sends inngest event", async () => {
+  it("persists the inbound and owes its inbound/arrived in the same transaction, then wakes the relay", async () => {
     const ts = mockTransportStore({
       lockSession: vi.fn().mockResolvedValue({
         id: "session-1",
@@ -202,9 +202,11 @@ describe("emit", () => {
         receive: "routed",
       }),
     });
-    const { sessions, inngestSend, mockEvent } = setup({ transportStore: ts });
+    const { sessions, owedEvents, relay } = setup({ transportStore: ts });
 
-    await sessions.emit("session-1", "hello", new Date("2026-01-01"));
+    const result = await sessions.emit("session-1", "hello", new Date("2026-01-01"));
+
+    expect(result.isOk()).toBe(true);
 
     expect(ts.persistInbound).toHaveBeenCalledWith(expect.anything(), {
       channelSessionId: "session-1",
@@ -213,15 +215,60 @@ describe("emit", () => {
       platformTs: new Date("2026-01-01"),
       source: "user",
     });
-    expect(mockEvent.create).toHaveBeenCalledWith({
-      conversationId: "conv-1",
-      inboundMessageId: "inbound-1",
+    expect(owedEvents.record).toHaveBeenCalledWith(FAKE_TX, [
+      expect.objectContaining({
+        name: "inbound/arrived",
+        id: "inbound-arrived-inbound-1",
+        data: { conversationId: "conv-1", inboundMessageId: "inbound-1" },
+      }),
+    ]);
+    expect(relay.wake).toHaveBeenCalledOnce();
+  });
+
+  it("wakes the relay and succeeds without awaiting its pass", async () => {
+    const ts = mockTransportStore({
+      lockSession: vi.fn().mockResolvedValue({ ...activeSession, id: "session-1" }),
     });
-    expect(inngestSend).toHaveBeenCalledWith({
-      name: "inbound/arrived",
-      id: "inbound-arrived-inbound-1",
-      data: { conversationId: "conv-1", inboundMessageId: "inbound-1" },
+    const { sessions, relay } = setup({ transportStore: ts });
+    // A pass that never ends: emit resolving at all proves it did not await it.
+    relay.wake.mockReturnValue(new Promise<void>(() => {}));
+
+    const result = await sessions.emit("session-1", "hello", new Date());
+
+    expect(result.isOk()).toBe(true);
+    expect(relay.wake).toHaveBeenCalledOnce();
+  });
+
+  it("wakes the relay only once the transaction commits", async () => {
+    const ts = mockTransportStore({
+      lockSession: vi.fn().mockResolvedValue({ ...activeSession, id: "session-1" }),
     });
+    const rollingBack: Transactor = async (cb) => {
+      await cb(FAKE_TX);
+      throw new Error("commit failed");
+    };
+    const { sessions, owedEvents, relay } = setup({ transportStore: ts, runInTx: rollingBack });
+
+    await expect(sessions.emit("session-1", "hello", new Date())).rejects.toThrow("commit failed");
+
+    expect(owedEvents.record).toHaveBeenCalledOnce();
+    expect(relay.wake).not.toHaveBeenCalled();
+  });
+
+  it("throws out of the transaction when the fresh inbound's event id reads as refused", async () => {
+    const ts = mockTransportStore({
+      lockSession: vi.fn().mockResolvedValue({ ...activeSession, id: "session-1" }),
+    });
+    const { sessions, owedEvents, relay } = setup({ transportStore: ts });
+    owedEvents.record.mockResolvedValue([
+      { kind: "refused", eventId: "inbound-arrived-inbound-1", reason: "invalid_event" },
+    ]);
+
+    await expect(sessions.emit("session-1", "hello", new Date())).rejects.toThrow(
+      "inbound-arrived-inbound-1",
+    );
+
+    expect(relay.wake).not.toHaveBeenCalled();
   });
 
   it("returns session_not_found when no row exists", async () => {
@@ -246,13 +293,14 @@ describe("emit", () => {
         receive: "routed",
       }),
     });
-    const { sessions, inngestSend } = setup({ transportStore: ts });
+    const { sessions, owedEvents, relay } = setup({ transportStore: ts });
 
     const result = await sessions.emit("session-1", "hello", new Date());
 
     expect(result._unsafeUnwrapErr()).toEqual({ code: "session_closed", sessionId: "session-1" });
     expect(ts.persistInbound).not.toHaveBeenCalled();
-    expect(inngestSend).not.toHaveBeenCalled();
+    expect(owedEvents.record).not.toHaveBeenCalled();
+    expect(relay.wake).not.toHaveBeenCalled();
   });
 });
 

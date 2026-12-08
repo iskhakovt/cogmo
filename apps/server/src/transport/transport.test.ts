@@ -3,7 +3,6 @@ import { describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
 import type { CodingStore } from "../agent/coding/store/index.js";
 import type { Transactor } from "../db/index.js";
-import { inboundArrived } from "../inngest/events.js";
 import type { OwedEventRelay } from "../temporal/owed/relay.js";
 import type { OwedEventStore } from "../temporal/store/index.js";
 import { mockAgentStore, mockTransportStore } from "../test/factories.js";
@@ -27,7 +26,6 @@ function setup(overrides: Partial<TransportDeps> = {}) {
     inngest: mock<Inngest>({ send: vi.fn().mockResolvedValue({ ids: [] }) }),
     owedEvents: mock<OwedEventStore>(),
     owedRelay: mock<OwedEventRelay>(),
-    inboundArrived,
     attachments: mock<AttachmentStore>(),
     idleTimeoutMs: 0,
     ...overrides,
@@ -111,5 +109,39 @@ describe("createTransport", () => {
       code: "task_not_found",
       taskId: "t-1",
     });
+  });
+
+  it("wires the owed-event store and the relay into emit", async () => {
+    const transportStore = mockTransportStore({
+      lockSession: vi.fn().mockResolvedValue({
+        id: "session-1",
+        channelId: "ch-1",
+        platformAddress: "addr-1",
+        conversationId: "conv-1",
+        status: "active",
+        receive: "routed",
+      }),
+    });
+    const owedEvents = mock<OwedEventStore>();
+    owedEvents.record.mockResolvedValue([]);
+    const owedRelay = mock<OwedEventRelay>();
+    owedRelay.wake.mockResolvedValue(undefined);
+    const { transport } = setup({
+      transportStore,
+      owedEvents,
+      owedRelay,
+    });
+
+    const result = await transport.emit("session-1", "hello", new Date("2026-01-01"));
+
+    expect(result.isOk()).toBe(true);
+    expect(owedEvents.record).toHaveBeenCalledWith(expect.anything(), [
+      expect.objectContaining({
+        name: "inbound/arrived",
+        id: "inbound-arrived-inbound-1",
+        data: { conversationId: "conv-1", inboundMessageId: "inbound-1" },
+      }),
+    ]);
+    expect(owedRelay.wake).toHaveBeenCalledOnce();
   });
 });

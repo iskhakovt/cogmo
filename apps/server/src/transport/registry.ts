@@ -8,7 +8,6 @@ import type { PipelineRunStore } from "../agent/pipeline/store/index.js";
 import type { AgentStore } from "../agent/store/index.js";
 import type { Transactor } from "../db/index.js";
 import type { EventPublisher } from "../inngest/durable.js";
-import type { inboundArrived as InboundArrivedEvent } from "../inngest/events.js";
 import { logger } from "../logger.js";
 import type { McpRegistry } from "../mcp/registry.js";
 import type { SecretsStore } from "../secrets/store/index.js";
@@ -42,7 +41,6 @@ export interface RegistryDeps {
   /** Where each channel's Transport records the events it owes, and the relay it wakes after. */
   owedEvents: OwedEventStore;
   owedRelay: Pick<OwedEventRelay, "wake">;
-  inboundArrived: typeof InboundArrivedEvent;
   attachments: AttachmentStore;
   idleTimeoutMs: number;
   boundary: BoundaryConfig;
@@ -158,7 +156,6 @@ export async function startChannels(deps: RegistryDeps): Promise<RegistryResult>
       inngest: deps.publisher,
       owedEvents: deps.owedEvents,
       owedRelay: deps.owedRelay,
-      inboundArrived: deps.inboundArrived,
       attachments: deps.attachments,
       idleTimeoutMs: deps.idleTimeoutMs,
     });

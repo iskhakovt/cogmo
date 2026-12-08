@@ -400,7 +400,6 @@ describe("coding flow — plan → approve → execute → pending_verify", () =
       inngest: { send: transportInngestSend } as any,
       owedEvents: mock<OwedEventStore>(),
       owedRelay: mock<OwedEventRelay>(),
-      inboundArrived: { create: vi.fn() } as any,
       attachments: {} as any,
       idleTimeoutMs: 0,
     });
@@ -602,7 +601,6 @@ describe("coding flow — plan → approve → execute → pending_verify", () =
       inngest: { send: transportInngestSend } as any,
       owedEvents: mock<OwedEventStore>(),
       owedRelay: mock<OwedEventRelay>(),
-      inboundArrived: { create: vi.fn() } as any,
       attachments: {} as any,
       idleTimeoutMs: 0,
     });
