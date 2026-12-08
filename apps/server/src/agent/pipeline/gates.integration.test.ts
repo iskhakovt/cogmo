@@ -2,8 +2,8 @@
  * A gate checkpoint's functions on the dev server: the waiter's reminders and
  * timeout, its cancel by the gate's settlement and its check that the run is
  * still parked, the resolver's follow-ups and its failure path, and the
- * keyboard post. The activities are fakes that
- * record their calls; the resolve returns the outcome a test sets for its run.
+ * keyboard post. The activities are fakes that record their calls; the resolve
+ * returns the outcome a test sets for its run.
  */
 
 import { randomUUID } from "node:crypto";
