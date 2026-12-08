@@ -17,19 +17,22 @@ import * as schema from "../db/schemas.js";
 export async function setup(project: TestProject): Promise<() => Promise<void>> {
   const dir = await mkdtemp(join(tmpdir(), "cogmo-pglite-"));
   const removeDir = () => rm(dir, { recursive: true, force: true });
-  const snapshot = join(dir, "schema.tar");
-  const client = new PGlite();
   try {
-    // biome-ignore lint/suspicious/noExplicitAny: pushSchema expects PgDatabase<any>
-    const { apply } = await pushSchema(schema, drizzle({ client, schema }) as any);
-    await apply();
-    await writeFile(snapshot, Buffer.from(await (await client.dumpDataDir("none")).arrayBuffer()));
+    const snapshot = join(dir, "schema.tar");
+    await writeSnapshot(snapshot);
+    project.provide("pgliteSnapshot", snapshot);
+    return removeDir;
   } catch (e) {
     await removeDir();
     throw e;
-  } finally {
-    await client.close();
   }
-  project.provide("pgliteSnapshot", snapshot);
-  return removeDir;
+}
+
+/** Pushes the schema into a blank PGlite and writes its data directory to `path`. */
+async function writeSnapshot(path: string): Promise<void> {
+  await using client = new PGlite();
+  // biome-ignore lint/suspicious/noExplicitAny: pushSchema expects PgDatabase<any>
+  const { apply } = await pushSchema(schema, drizzle({ client, schema }) as any);
+  await apply();
+  await writeFile(path, Buffer.from(await (await client.dumpDataDir("none")).arrayBuffer()));
 }
