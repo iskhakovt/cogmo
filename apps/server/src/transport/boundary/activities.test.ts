@@ -1,14 +1,15 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
-import type { EventPublisher } from "../../inngest/durable.js";
 import type { BoundaryResolvedData } from "../../inngest/events.js";
+import type { OwedEventRelay } from "../../temporal/owed/relay.js";
+import type { OwedEventStore } from "../../temporal/store/index.js";
 import { expectDefined } from "../../test/assertions.js";
 import { fakeRunInTx, mockAgentStore, mockTransportStore } from "../../test/factories.js";
 import type { ChannelActions } from "../channel-actions.js";
 import type { BoundaryPendingRow, TransportStore } from "../store/index.js";
 import { type BoundaryActivityDeps, createBoundaryActivities } from "./activities.js";
 
-// The resolve's own contract (drain, session, emits and their ids) is
+// The resolve's own contract (drain, session, owed events and their ids) is
 // covered by resolve-boundary.test.ts; these pin what the activities add.
 
 const ROW: BoundaryPendingRow = {
@@ -38,7 +39,8 @@ function deps(overrides: Partial<BoundaryActivityDeps> = {}): BoundaryActivityDe
     runInTx: fakeRunInTx,
     transportStore: mockTransportStore(),
     agentStore: mockAgentStore(),
-    publisher: mock<EventPublisher>(),
+    owedEvents: mock<OwedEventStore>(),
+    relay: mock<OwedEventRelay>(),
     defaultProfileId: "profile-default",
     janitorGraceMs: 60_000,
     channelActions: mock<ChannelActions>(),
@@ -68,15 +70,17 @@ function storeWithRow(row: BoundaryPendingRow | undefined): TransportStore {
 }
 
 describe("resolveBoundaryAsFresh", () => {
-  it("resolves the hold as fresh on its channel and emits through the publisher", async () => {
-    const publisher = mock<EventPublisher>();
-    publisher.send.mockResolvedValue(undefined);
+  it("resolves the hold as fresh on its channel, owes its events and wakes the relay", async () => {
+    const owedEvents = mock<OwedEventStore>();
+    owedEvents.record.mockResolvedValue([]);
+    const relay = mock<OwedEventRelay>();
+    relay.wake.mockResolvedValue(undefined);
     const transportStore = storeWithRow(ROW);
     const agentStore = mockAgentStore({
       createConversation: vi.fn().mockResolvedValue({ id: "conv-new" }),
     });
     const { resolveBoundaryAsFresh } = createBoundaryActivities(
-      deps({ transportStore, agentStore, publisher }),
+      deps({ transportStore, agentStore, owedEvents, relay }),
     );
 
     const outcome = await resolveBoundaryAsFresh({ boundaryId: "b1", channelId: "ch-1" });
@@ -87,16 +91,15 @@ describe("resolveBoundaryAsFresh", () => {
     });
     expect(transportStore.resolveUser).toHaveBeenCalledWith(expect.anything(), "ch-1", "tg-7");
     expect(transportStore.deleteBoundaryPending).toHaveBeenCalledWith(expect.anything(), "b1");
-    const sent = publisher.send.mock.calls.flatMap(([batch]) =>
-      Array.isArray(batch) ? batch : [batch],
-    );
-    expect(sent.map((event) => event.name)).toEqual([
+    const recorded = expectDefined(owedEvents.record.mock.calls[0], "record call")[1];
+    expect(recorded.map((event) => event.name)).toEqual([
       "inbound/arrived",
       "conversation/boundary/resolved",
     ]);
-    expect(expectDefined(sent[1], "boundary/resolved").data).toMatchObject({
+    expect(expectDefined(recorded[1], "boundary/resolved").data).toMatchObject({
       reason: "waiter_timeout",
     });
+    expect(relay.wake).toHaveBeenCalledOnce();
   });
 
   it("returns a hold already resolved as the boundary_not_found outcome, draining nothing", async () => {

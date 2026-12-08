@@ -31,6 +31,8 @@ import type { VolumeNameLock } from "../sandbox/volume-name-lock.js";
 import type { DrizzleSecretsStore } from "../secrets/store/index.js";
 import type { SkillRunnerImpl, SkillRunnerOptions } from "../skills/runner.js";
 import type { DrizzleSkillStore } from "../skills/store/index.js";
+import type { OwedEventRelay } from "../temporal/owed/relay.js";
+import type { DrizzleOwedEventStore } from "../temporal/store/index.js";
 import type { TemporalWorkerOptions } from "../temporal/worker.js";
 import type { WebStreamRegistry } from "../transport/adapters/web/stream-registry.js";
 import type { AttachmentStore } from "../transport/attachment-store.js";
@@ -169,6 +171,7 @@ export interface CoreDeps {
   secretsStore: DrizzleSecretsStore;
   webSessionStore: DrizzleWebSessionStore;
   connectorStore: DrizzleConnectorStore;
+  owedEventStore: DrizzleOwedEventStore;
   /** Bootstrap login token, derived from the master key. Stored nowhere. */
   webLoginToken: string;
   s3Client: S3Client;
@@ -289,4 +292,6 @@ export interface RuntimeDeps {
   webStreamRegistry: WebStreamRegistry;
   /** Coding progress streams; `cogmo serve` closes their sweep on shutdown. */
   codingStreams: Pick<CodingStreamingRegistry, "close">;
+  /** Relays owed events to the publisher; `cogmo serve` stops it first on shutdown. */
+  owedRelay: OwedEventRelay;
 }

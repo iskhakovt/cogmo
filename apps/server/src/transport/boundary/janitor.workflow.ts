@@ -1,14 +1,14 @@
 /**
  * `boundary-janitor`: each minute, resolves as fresh every hold left open past
  * its expiry and the grace period (design/transport/sessions.md → Recovery).
- * It covers a hold whose `boundary/pending` was never sent, a resolve that
- * committed and died before its emits, and a waiter that failed.
+ * It covers a hold whose `boundary/pending` was never sent and a waiter that
+ * failed.
  *
  * One attempt per activity: a failure before a resolve commits leaves the row
- * for the next tick. A failure of the `inbound/arrived` send after the commit
- * is not recovered this way: the row is gone, so the buffered messages stay
- * drained and unannounced (todo.md → Scheduling). The Schedule's overlap
- * policy keeps two runs from scanning at once.
+ * for the next tick. A resolve owes its events in its transaction
+ * (design/owed-events.md), so one that commits has them relayed whatever
+ * happens after. The Schedule's overlap policy keeps two runs from scanning at
+ * once.
  */
 
 import { log, proxyActivities } from "@temporalio/workflow";

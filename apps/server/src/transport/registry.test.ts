@@ -4,6 +4,8 @@ import type { Transactor } from "../db/index.js";
 import type { EventPublisher } from "../inngest/durable.js";
 import { inboundArrived } from "../inngest/events.js";
 import { logger } from "../logger.js";
+import type { OwedEventRelay } from "../temporal/owed/relay.js";
+import type { OwedEventStore } from "../temporal/store/index.js";
 import {
   mockAgentStore,
   mockAttachmentStore,
@@ -36,6 +38,8 @@ describe("startChannels", () => {
         agentStore: mockAgentStore(),
         inngest: mockInngest(),
         publisher: mock<EventPublisher>(),
+        owedEvents: mock<OwedEventStore>(),
+        owedRelay: mock<OwedEventRelay>(),
         inboundArrived,
         attachments: mockAttachmentStore(),
         idleTimeoutMs: 60_000,

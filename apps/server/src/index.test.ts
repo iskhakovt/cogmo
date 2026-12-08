@@ -58,7 +58,7 @@ describe("bootstrap", () => {
     expect(bootstrapRuntime).toHaveBeenCalledTimes(1);
   });
 
-  it("connects Temporal in the boot checks and hands the runtime the orchestration's publisher", async () => {
+  it("connects Temporal in the boot checks and hands the runtime the orchestration", async () => {
     const connection = mock<TemporalConnection>();
     const orchestration = mock<Orchestration>();
     vi.mocked(bootstrapCore).mockResolvedValue(mock<CoreDeps>());
@@ -79,7 +79,7 @@ describe("bootstrap", () => {
       expect.anything(),
       expect.anything(),
       expect.anything(),
-      orchestration.publisher,
+      orchestration,
       expect.anything(),
     );
     expect(booted.orchestration).toBe(orchestration);

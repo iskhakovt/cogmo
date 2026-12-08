@@ -12,6 +12,7 @@ import * as mcpSchema from "../mcp/store/schema.js";
 import * as sandboxSchema from "../sandbox/store/schema.js";
 import * as secretsSchema from "../secrets/store/schema.js";
 import * as skillsSchema from "../skills/store/schema.js";
+import * as temporalSchema from "../temporal/store/schema.js";
 import * as transportSchema from "../transport/store/schema.js";
 import * as webSchema from "../web/store/schema.js";
 
@@ -27,6 +28,7 @@ const schema = {
   ...mcpSchema,
   ...webSchema,
   ...connectorSchema,
+  ...temporalSchema,
 };
 
 /**

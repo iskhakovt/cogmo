@@ -71,6 +71,8 @@ export interface ServeStages<B> {
   startWebUi(boot: B): Promise<NonNullable<ServeResources["web"]>>;
   startConnectors(boot: B): Promise<ServeResources["connectors"]>;
   startInngest(boot: B): Promise<InngestEndpoint>;
+  /** Stop the owed-event relay ahead of the drain, so no pass starts a publish during it. Bounded, and never rejects. */
+  stopRelay(boot: B): Promise<void>;
   /** Bounded, and never rejects. */
   teardown(boot: B, started: Started): Promise<void>;
 }
@@ -106,8 +108,8 @@ export function listenForSignals(
  * must not take signals of its own. A stop during a stage's start ends `serve`
  * once that start returns, except the Inngest endpoint's, which `connect()`
  * can retry indefinitely: `serve` stops without it, and closes it if it
- * connects later. A shutdown request with the endpoint running first drains
- * it (`drainInngest`). Every path, a stage that fails to start included, then
+ * connects later. A shutdown request with the endpoint running first stops
+ * the owed-event relay, then drains the endpoint (`drainInngest`). Every path, a stage that fails to start included, then
  * runs the teardown, which closes the Inngest endpoint within its bounds; a
  * worker failure rejects after the teardown.
  */
@@ -140,6 +142,7 @@ export async function runServe<B>(boot: B, stages: ServeStages<B>): Promise<void
     if (started.inngest !== null) {
       await Promise.race([started.inngest.closed, stop]);
       if (ended.requested && ended.worker === null) {
+        await stages.stopRelay(boot);
         await drainInngest(started.inngest, workerEnd);
       }
     }

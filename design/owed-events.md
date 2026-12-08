@@ -18,17 +18,17 @@ The test for the first row is the activity's retry, not the workflow: an `advanc
 
 ## Inventory
 
-Post-commit emits on `main` and the open Temporal slices, classified by the rule. "Plan slice" is [orchestration-temporal.md](orchestration-temporal.md#migration-plan-proposed)'s.
+Post-commit emits, classified by the rule. "Plan slice" is [orchestration-temporal.md](orchestration-temporal.md#migration-plan-proposed)'s.
 
 | Event | Emitter | Today | Mechanism |
 |-|-|-|-|
 | `inbound/arrived` | `transport/namespaces/sessions.ts:187`, after `persistInbound` commits | A failed send fails the adapter's call over a committed inbound; the next arrival's turn batches it | Owed |
-| `inbound/arrived` per drained inbound, `conversation/boundary/resolved` | `transport/boundary/resolve-boundary.ts:168`, `:175`, after the hold is deleted; called by the tap edge, the waiter and the janitor | A failed send is lost: a retry finds `boundary_not_found` | Owed |
+| `inbound/arrived` per drained inbound, `conversation/boundary/resolved` | `resolveBoundary` (`transport/boundary/resolve-boundary.ts`), with the hold's delete; called by the tap edge, the waiter and the janitor | Recorded in the resolve's transaction (slice 1); a retry after the commit finds `boundary_not_found` | Owed |
 | `coding/task/plan-approved` (the Approve tap) | `transport/namespaces/coding.ts:64`, after `approvePlanIfPending` commits | Lost until the user taps again (`planGateEmission`, `agent/coding/plan-gate.ts:29`) | Owed |
 | `coding/task/start` | `agent/coding/start-coding-task.ts:43`, after `admitCodingTask` commits in the `delegate_coding` tool, and again for a recovered `queued` task (`agent/coding/service.ts:126`) | A failed send fails the row `start_emit_failed` and tells the model, ambiguously | Owed |
 | `pipeline/stage.due` | `agent/pipeline/start-run.ts:134`, after `insertOrRecoverRun` commits in the `start_pipeline` tool | A failed send leaves the run `running` with no stage | Owed |
 | `agent/scheduled-task.fire`, `skills/cron.fire` | The tickers' workflows on plan slice 2 (`agent/scheduling/ticker.workflow.ts`, `skills/cron-ticker.workflow.ts`), after the advance commits | An advance that commits and loses its result loses its fires | Owed, recorded with the advance |
-| `conversation/boundary/pending` | `transport/namespaces/boundary.ts:117`, after the hold row commits | A failed send escapes `boundary.start`, so Telegram's fallback (`transport/adapters/telegram/inbound-dispatch.ts:81`) opens a fresh conversation and emits the message, and the janitor later drains the buffered copy into another | Reconcile: the janitor resolves the hold past expiry and grace, so `start` logs a failed send and returns the committed hold (slice 1) |
+| `conversation/boundary/pending` | `boundary.start` (`transport/namespaces/boundary.ts`), after the hold row commits | `start` logs a failed send and returns the committed hold (slice 1), so Telegram keeps the hold instead of its fallback (`transport/adapters/telegram/inbound-dispatch.ts`) opening a fresh conversation beside it | Reconcile: the janitor resolves the hold past expiry and grace |
 | `coding/task/plan-approved` (in run) | `agent/coding/plan-gate-stage.ts:148` | A step after the stamp's step | `emit`, plan slice 5 |
 | `coding/task/cli-done`, `verify-complete`, `pushed`, `pr-opened` | `agent/coding/execute-outcomes.ts:262`, `verify-orchestrator.ts:446`, `verify-publish.ts:230`, `:305` | Steps after the transition's step | `emit`, plan slice 5 |
 | `response/ready` | `agent/handle-message.ts:394` | A step after `persist-turn` | `emit`, plan slice 6 |
@@ -47,7 +47,7 @@ A relayed event can arrive twice, late, or after a newer one. Ids absorb only pa
 
 | Event | Consumer | Guard |
 |-|-|-|
-| `inbound/arrived` | The debounce window, then the turn; the idle timer's cancel | Admission skips a trigger at or below the conversation's batch cursor (`stale`) and a batch with no unanswered inbound (`no_messages`), before any model call (`agent/handle-message/admit-turn.ts:116`, `:148`). A late arrival costs one turn run that loads and skips. A cancel below the idle window's newest order is dropped. |
+| `inbound/arrived` | The debounce window, then the turn; the conversation idle timer's cancel (`agent/idle-timer.ts`) | A window fires with the conversation's newest inbound, not the event it last received (`agent/debounce/newest-trigger.ts`), so a late arrival can't stand in for a newer message ([debounce.md](transport/debounce.md#the-windows-trigger)). Admission then skips a trigger at or below the conversation's batch cursor (`stale`), one older than the last reply under `await_input` (`await_input`), and a batch with no unanswered inbound (`no_messages`), before any model call (`agent/handle-message/admit-turn.ts:116`, `:126`, `:148`); otherwise it runs a turn for whatever is unbatched. The idle timer's window drops a cancel whose inbound orders at or below the reply it waits on (`temporal/flow/window.workflow.ts`). |
 | `conversation/boundary/resolved` | Telegram's prompt edit; the boundary waiter's `cancelOn` | The edit rewrites the same text, and an unchanged edit is refused and logged as `edit_failed` (`transport/adapters/telegram/boundary-prompt-editor.ts`, plan slice 2). Cancelling a closed waiter is ignored (`temporal/flow/dispatcher.ts`, `WorkflowNotFoundError`). |
 | `coding/task/start` | The plan orchestrator | Conditional claim `queued → planning` (`agent/coding/task-lifecycle.ts:29`). |
 | `coding/task/plan-approved` | The execute orchestrator | Conditional claim `awaiting_approval → executing` (`:30`). Gap: `claimTask` also adopts a row at the target claimed by the same run id; plan slice 5 must keep a redelivery past retention, whose run id derives from the same event id, from reading as a resume. |
@@ -57,7 +57,7 @@ A relayed event can arrive twice, late, or after a newer one. Ids absorb only pa
 
 An event joins `OWED_EVENT_TYPES` only with a row here.
 
-## Unit and table
+## Unit and table `[confirmed]`
 
 **Unit:** one owed event. **Durable id:** the event's id, which every owed event carries and which derives from the rows its transaction wrote (`inbound-arrived-<inboundMessageId>`, `boundary-resolved-<boundaryId>`, `plan-approved-<taskId>`, `task-start-<taskId>`, `pipeline-stage-due-<runId>-<stageId>-<iteration>`, `<taskId>:<scheduledFor>`, `<skillId>:<scheduledFor>`).
 
@@ -82,7 +82,7 @@ INDEX owed_events_pending_idx ON (id) WHERE status = 'pending'
 
 **Owner: `temporal/store/`.** The table is orchestration infrastructure, the publisher's durability, with no domain logic. It is written inside other modules' transactions (`transport/`, `agent/coding/`, `agent/pipeline/`, `agent/scheduling/`, `skills/`), which [store-pattern.md](../.agents/rules/store-pattern.md)'s "interface boundary, not table boundary" allows: `temporal/store/schema.ts` owns and migrates the table, and every writer calls the `OwedEventStore` interface with its own `tx`.
 
-## States
+## States `[confirmed]`
 
 ```mermaid
 stateDiagram-v2
@@ -95,7 +95,7 @@ stateDiagram-v2
 
 | From | To | Guard | Writes |
 |-|-|-|-|
-| — | `pending` | `record(tx, events)` in the owing transaction | `INSERT … ON CONFLICT (event_id) DO UPDATE` with a no-op SET, `RETURNING`, the keyed-insert shape in [inngest.md](../.agents/rules/inngest.md). On the conflict arm the store compares the stored event with the recorded one by `canonicalJson` (`util/canonical-json.ts`); a different name or data under one id is an invariant violation, thrown, rolling the owing transaction back. |
+| — | `pending` | `record(tx, events)` in the owing transaction | `INSERT … ON CONFLICT (event_id) DO UPDATE` with a no-op SET, `RETURNING`, the keyed-insert shape in [inngest.md](../.agents/rules/inngest.md). On the conflict arm the store compares the stored event with the recorded one by `canonicalJsonAsSent` (`util/canonical-json.ts`); a different name or data under one id is an invariant violation, thrown, rolling the owing transaction back. |
 | `pending` | deleted | The publisher accepted the event | `DELETE … WHERE id = ANY($ids) AND status = 'pending' RETURNING id`, in its own transaction |
 | `pending` | `pending` | The publisher threw anything but `PublishRefusedError` | — |
 | `pending` | `refused` | A check error, `PublishRefusedError`, or an unparseable row | `UPDATE … SET status = 'refused', refusal_reason, refusal_issues WHERE id = $1 AND status = 'pending'`, returning whether it happened |
@@ -104,10 +104,11 @@ stateDiagram-v2
 
 Illegal: any write outside these guards; each conditional statement reports zero rows to the loser. A stale `settle` meeting a row an operator returned to `pending` deletes it after publishing the same payload, which the guards make safe; a stale `refuse` returns it to `refused`, where it still warns.
 
-## Recording
+## Recording `[confirmed]`
 
 ```typescript
 // temporal/owed/events.ts
+// Each rollout slice adds the events it records; slice 1 records the first two.
 export const OWED_EVENT_TYPES = [inboundArrived, boundaryResolvedEvent, codingTaskPlanApproved,
   codingTaskStart, pipelineStageDue, scheduledTaskFire, skillCronFire] as const;
 export type OwedEventName = (typeof OWED_EVENT_TYPES)[number]["name"];
@@ -153,30 +154,32 @@ void deps.relay.wake();
 
 A `refused` outcome means an earlier record under the same id was refused and is waiting for an operator: the use case's commit stands, and it logs the outcome. A use case that `EventPublisher.send`s an owable event after a commit is the bug class; `OWED_EVENT_TYPES` names the events review checks for.
 
-## Relay
+## Relay `[confirmed]`
 
-**One loop per process**, `startOwedEventRelay(deps)` in `temporal/owed/`, started by `serve` once the publisher exists, and once the [Cutover](orchestration-temporal.md#cutover-proposed) exists, after its `done`. A process with no loop, a one-shot CLI command, may record but never relays: its rows wait for `serve`'s loop; no CLI command records an owed event today. A pass runs at start, after each `wake()`, and every 30 s; one pass is in flight at a time, and a wake during a pass queues one more. A pass never throws: a failed read or write is logged at error and the next pass tries again.
+**One loop per process**, `startOwedEventRelay(deps)` in `temporal/owed/`, started by `serve`'s runtime stage (`bootstrapRuntime`) once the publisher exists and before the channels start, so an edge's first call has a relay to wake, and once the [Cutover](orchestration-temporal.md#cutover-proposed) exists, after its `done`. A process with no loop, a one-shot CLI command, may record but never relays: its rows wait for `serve`'s loop; no CLI command records an owed event today. A pass runs at start, after each `wake()`, and every 30 s; one pass is in flight at a time, and a wake during a pass queues one more. A pass never throws: a failed read or write is logged at error and the next pass tries again.
 
-**A pass** reads pending rows with `listDue`, oldest `id` first, 100 a batch, each batch keyed past the last id the pass saw, so it visits a row at most once; it ends when none is left or 45 s have passed:
+**A pass** reads pending rows with `listDue` in `id` order, 100 a batch, each batch keyed past the last id visited. A cursor kept in memory across passes makes the scan a cycle: a pass starts after the last row the previous pass visited, wraps to the oldest row at the end, and ends where it started, at most once round; past the 45 s bound it starts no publish, bar the two exceptions below:
 
 1. An `unparseable` row is refused `unparseable`.
 2. Each event the dispatcher concerns goes through `dispatcher.check([event])`; an error refuses that row `invalid_event` and logs at error.
 3. The rest go to `EventPublisher.send` as one batch, each call under a 10 s deadline: the dual publisher on the train, so each event reaches Inngest and, for a Temporal consumer, the dispatcher. Success settles the batch.
-4. If the batch throws, the pass publishes its rows one by one: a success settles the row; `isPublishRefused` refuses it `invalid_event`; any other throw leaves it `pending`. Three consecutive throws end the pass: an engine is down.
+4. If the batch throws, the pass publishes its rows one by one: a success settles the row; `isPublishRefused` refuses it `invalid_event`; any other throw leaves it `pending`. A one-row batch was that row's single publish and is not sent again. The streak counts single-publish outcomes, a one-row batch's included: three failures in a row end the pass, as an engine is down.
 
-A row that keeps failing untyped costs each pass a failed batch publish and a failed single publish, and its batch goes row by row; the rows after it are reached in the same pass. The check warns `stale` after 5 min. No write per attempt.
+**The 45 s bound** stops a pass from starting a publish, a batch or a single, once 45 s have passed since it began, with two exceptions that keep the cursor moving: a pass always makes its first publish, and a failed batch always gets its first single publish. A publish in flight at the bound runs to its own 10 s deadline. Store calls are not bounded by the pass: a hung database holds the pass in its read or write, which shows as the `events:owed` check going stale.
+
+**Progress.** A pass that finds a failing batch moves the cursor past at least one failing row, and past three when the bound doesn't cut it, so a row behind n failing rows is published within n + 1 passes, and within ⌊n/3⌋ + 1 when no pass is cut by the bound. A row that keeps failing untyped is retried once a cycle, at the cost of a failed batch publish and a failed single publish (one publish when its batch holds only it). The check warns `stale` after 5 min. The cursor resets with the process; no write per attempt.
 
 **Idempotency** is by id within the windows above ([Event fan-out](orchestration-temporal.md#event-fan-out)), and by the [consumer guards](#consumer-guards) past them.
 
-**Order.** None across rows. A pass publishes oldest `id` first, UUIDv7 allocation order, not commit order. A late event may reach a window that has closed and start a run under an id that never ran; the consumer guards make that run a no-op.
+**Order.** None across rows. A cycle publishes in `id` order, UUIDv7 allocation order, not commit order, starting where the last pass ended. A late event may reach a consumer after newer ones. A late `inbound/arrived` opens or joins a debounce window, which fires with the conversation's newest inbound (with debounce off, or on a maxwait timer, it keeps its own id); admission then skips (`stale`, `no_messages` or `await_input`) or runs a turn for whatever is unbatched. For the other events, the [consumer guards](#consumer-guards) say what a late delivery does.
 
 **Cost.** Per event: one insert in the owing transaction, one select, one publish, one delete. Idle: one indexed select every 30 s.
 
 **A second process** runs its own loop. Both may publish a row, which the guards absorb; the writes are conditional, and under REPEATABLE READ the loser of two concurrent writes to one row fails with `40001` (PostgreSQL 18, §13.2.2), which the transactor retries onto zero rows. No lock is held across a publish.
 
-**An engine unreachable.** A pass ends after a failed batch and three failed single publishes; the edge's commit stands and its call succeeds. The timer retries every 30 s.
+**An engine unreachable.** When every publish fails, a pass makes at most five: three failed singles and the failed publish of each multi-row batch they came from, which is two batches when the first holds only two rows to send, after refusals or at a wrap. One multi-row batch makes four; a lone row, one. The edge's commit stands and its call succeeds. The timer retries every 30 s.
 
-**Shutdown.** `stop()` is a teardown step of its own ahead of the rest of `boot/shutdown.ts`, so no pass publishes after the Inngest endpoint or the Temporal connection closes. It clears the timer and awaits the pass in flight up to its deadline. A pass cut off, a publish mid-flight included, leaves its rows `pending` for the next process's first pass, as do rows recorded after it.
+**Shutdown.** `serve` stops the relay first at a shutdown request, before the Inngest drain (`stopRelay` in `boot/serve.ts`), and `boot/shutdown.ts` runs `stop()` again as its first teardown step, so no pass starts a publish during the drain or after the Inngest endpoint or the Temporal connection closes. `stop()` clears the timer and awaits the pass in flight, which starts no publish after `stop()`, under a 3 s bound. Waiting longer buys nothing: an abandoned publish leaves its rows `pending` unless it succeeds while the process is still up, and the guards absorb a copy that landed. Only the first `stop()` waits; the teardown's returns at once, whether the first finished or timed out, so a stuck pass costs the shutdown 3 s once. A pass cut off, a publish mid-flight included, leaves its rows `pending` for the next process's first pass unless its publish succeeds late, as do rows recorded after it.
 
 **What watches it:** the `events:owed` check. A loop that stopped shows as the oldest pending row ageing.
 
@@ -193,9 +196,13 @@ A row that keeps failing untyped costs each pass a failed batch publish and a fa
 | A republish on the train, past Inngest's 24 h dedup | A second Inngest run | The consumer guard skips it. |
 | The dispatcher refuses an event, before or inside the publish | `refused`, reason recorded | Not retried; the rows behind it proceed; the check warns until an operator retries or discards it. |
 | A row the running build can't parse | `refused`, `unparseable` | As above; retried once a build that knows it runs. |
-| The publisher keeps throwing untyped on one row | `pending`, ageing | Two failed publishes a pass, its batch published row by row; warns `stale` after 5 min. |
-| An engine down | `pending`, all ageing | Each pass ends after four failed publishes; warns `stale`. |
+| The publisher keeps throwing untyped on one row | `pending`, ageing | Two failed publishes a cycle, its batch published row by row; warns `stale` after 5 min. |
+| n failing rows ahead of good ones | Failing rows `pending`, good ones settled | Each pass moves the cursor past at least one failing row, so a good row is published within n + 1 passes, ⌊n/3⌋ + 1 when no pass is cut by the bound; the failing rows are retried once a cycle and warn `stale`. |
+| A failed batch that uses up the 45 s | `pending` | Its first row still gets a single publish, so the next pass starts past it. |
+| Inflow keeps every page above the cursor full | Rows behind the cursor `pending`, ageing | Residual: the scan above the cursor has no upper bound, so a pass that never reaches a short page never wraps, and a row behind the cursor waits until one does or the process restarts. Accepted at single-user scale: a sustained 100 or more new events per pass does not occur, and the check's oldest-pending age shows it if it does. |
+| An engine down | `pending`, all ageing | When every publish fails, a pass ends after three failed single publishes in a row, at most five publishes with the failed batches; warns `stale`. |
 | Shutdown cuts a publish mid-flight | `pending` | The next process's first pass republishes; the guards absorb a copy that landed. |
+| A publish still in flight at the 3 s stop bound | `pending`, or settled by a late success | Abandoned: a late failure leaves the row for the next process, logged as a warning when it comes inside the publish's own 10 s; a late success settles it while the process is up, and ids absorb a republish otherwise. |
 | Two processes on different builds | Either build's relay may publish, with its own registry | Excluded by deployment, residual otherwise: cogmo runs as one process (deploy.md), the cutover stops the old release before the major starts, and train builds are never deployed ([On the train](orchestration-temporal.md#on-the-train)). An overlapping start is the cutover's two-process residual. |
 | The loop dies (a bug outside a pass's catch) | `pending`, all ageing | Warns `stale`; a restart's first pass drains. |
 | Re-record of an id already relayed | A new `pending` row | Republished; the guards decide. |
@@ -206,10 +213,11 @@ A row that keeps failing untyped costs each pass a failed batch publish and a fa
 | A rollback to a build without the table | `pending`, unread | Residual: the events arrive late after the roll-forward; the guards decide what they still mean. |
 | The cutover | No rows | The table ships with the major, so the last Inngest release leaves none; what it lost between a commit and a send is the [cutover's re-arm](orchestration-temporal.md#cutover-proposed). Nothing is admitted before `done`, and the loop starts after it. |
 
-## Liveness
+## Liveness `[confirmed]`
 
-One check in the registry ([liveness.md](liveness.md#surface-confirmed)), `events:owed`, component id `owed-events`, from `backlog` read on the registry's tick under the cron heartbeats' read bounds:
+One check in the registry ([liveness.md](liveness.md#surface-confirmed)), `events:owed`, component id `owed-events`, from `backlog` (`liveness/owed-events-check.ts`). Each evaluation starts a read unless one is still running, however long past its 10 s deadline, so a hung database holds one read; it never awaits it and ages the last read. A read past its deadline or failed logs once per streak and keeps the last result; one that completes late is still the newest. The first matching row decides:
 
+- `warn`, reason `stale`, when no read has succeeded for over 5 minutes. `observedValue` is the seconds since the last success (or the check's start).
 - `warn`, reason `stale`, when the oldest pending row is over 5 minutes old. `observedValue` is its age in seconds.
 - `warn`, reason `failed`, while any row is `refused`. `output` names the count, never the event's data.
 - `pass` otherwise.
@@ -221,21 +229,21 @@ An observable gauge `cogmo.owed_events.oldest_pending_age` (unit `s`, 0 when non
 | Tier | Covers |
 |-|-|
 | Store, PGlite | `record` twice under one id leaves one row and returns `owed`; over a `refused` row returns `refused`; a different payload under one id throws; a payload its schema rejects throws. `listDue` honours the cursor, order and limit, skips `refused`, and returns a raw-SQL bad row as `unparseable` beside parsed ones. `settle` and `refuse` report zero rows for a row in another state. `chk_owed_events_refusal` rejects each half-set refusal. |
-| Relay, fake deps and timers | Publish then settle; a batch throw falls back row by row, settles the good rows, refuses a `PublishRefusedError` row `invalid_event`, passes an untyped failure, and ends after three in a row; check and parse refusals; a `settle` failure leaves the row; a wake during a pass queues one more; `stop()` awaits the pass; a throwing store read doesn't stop the timer. |
+| Relay, fake deps and timers | Publish then settle; a batch throw falls back row by row, settles the good rows, refuses a `PublishRefusedError` row `invalid_event`, passes an untyped failure, and ends after three in a row; check and parse refusals; a `settle` failure leaves the row; the bound holds before each batch and each single publish, bar a pass's first publish and a failed batch's first single; a one-row batch is not sent again singly; three failing rows ahead of a good one leave it published by the second pass; a second `stop()` returns at once; a wake during a pass queues one more; `stop()` awaits the pass; a throwing store read doesn't stop the timer, and a pass that throws doesn't stop the next. |
 | Each adopting use case | Red first, against today's interface: the publisher throws after the commit, and the event is still owed afterwards (today it is lost). The record rolls back with its transaction. Each consumer guard has a test delivering its event twice and late. |
-| Integration | One file: an inbound committed with the publisher failing, then a pass after it recovers starts the consumer's workflow once, with a second loop racing it; on the real driver, the keyed insert and the `40001` on a concurrent `settle`. |
+| Integration | One file: an inbound committed with the publisher failing, then a pass after it recovers starts the consumer's workflow once, with a second loop woken alongside; on the real driver, the keyed insert and the `40001` on a concurrent `settle`. |
 
 ## Rollout
 
 Each slice lands on the train with its own regression tests.
 
-| Slice | Content | Effect on open Temporal PRs |
+| Slice | Content | What it changes |
 |-|-|-|
-| 1 | The table and enums, `temporal/store/`, the relay loop, the check and gauge; `temporal/store/` in store-pattern.md's table and the module row in AGENTS.md. `resolveBoundary` records its `inbound/arrived` events and `conversation/boundary/resolved`; the tap edge, the waiter and the janitor relay. `boundary.start` logs a failed `conversation/boundary/pending` and returns the committed hold. | #906: `resolve-boundary.ts` records instead of sending, and `BoundaryActivityDeps` takes the store and relay in place of the publisher; the janitor's owed-emit item in `todo.md` closes. |
-| 2 | `sessions.emit` records `inbound/arrived` with the inbound. Lands after #908: the Inngest idle timer cancels by conversation alone (`agent/idle-timer.ts:18`), so a late duplicate would cancel a newer timer. | #908 gives it the id the record needs. |
-| 3 | The two tickers record their fires in the advance's transaction and relay from the activity; the workflows' `emit` goes. | #909: the advance activities take the store and relay; the workflows lose the unlimited-retry `emit` and the "known window" comment. |
-| 4 | `coding/task/plan-approved` from the tap, recorded with `approvePlanIfPending` as `planGateEmission` decides; `coding/task/start` recorded with `admitCodingTask`, a recovered `queued` task included (`agent/coding/service.ts:126`), whose catch and `failQueuedTask` call go (`start_emit_failed` stays in its enum); `pipeline/stage.due` recorded with `insertOrRecoverRun`. The coding events land with plan slice 5's `claimTask` guard against a redelivery past retention reading as a resume, not before it; `pipeline/stage.due` lands with plan slice 6's lane ([Consumer guards](#consumer-guards)). | None: #907 and #905 commit nothing before an emit. |
-| 5 | `cogmo events owed` with `list`, `retry` and `discard` for refused rows, through the transitions above. | None |
+| 1 | The table and enums, `temporal/store/`, the relay loop, the check and gauge; `temporal/store/` in store-pattern.md's table and the module row in AGENTS.md. `resolveBoundary` records its `inbound/arrived` events and `conversation/boundary/resolved`; the tap edge, the waiter and the janitor relay. `boundary.start` logs a failed `conversation/boundary/pending` and returns the committed hold. | A committed resolution's events reach the publisher whatever fails after the commit, and a failed `boundary/pending` leaves Telegram on the hold rather than a second conversation. `resolveBoundary`, the boundary namespace and the boundary activities take the store and the relay; the resolve sends nothing itself. |
+| 2 | `sessions.emit` records `inbound/arrived` with the inbound, under the id it already sends. | An adapter's call succeeds over a committed inbound whatever the publisher does; a late duplicate meets the idle timer's order guard and the turn's admission guard. |
+| 3 | The two tickers record their fires in the advance's transaction and relay from the activity; the workflows' `emit` goes. | An advance that commits and loses its result keeps its fires. The advance activities take the store and the relay, and the ticker workflows lose their unlimited-retry `emit`. |
+| 4 | `coding/task/plan-approved` from the tap, recorded with `approvePlanIfPending` as `planGateEmission` decides; `coding/task/start` recorded with `admitCodingTask`, a recovered `queued` task included (`agent/coding/service.ts:126`), whose catch and `failQueuedTask` call go (`start_emit_failed` stays in its enum); `pipeline/stage.due` recorded with `insertOrRecoverRun`. The coding events land with plan slice 5's `claimTask` guard against a redelivery past retention reading as a resume, not before it; `pipeline/stage.due` lands with plan slice 6's lane ([Consumer guards](#consumer-guards)). | The Approve tap, `delegate_coding` and `start_pipeline` keep their events past a failed send: `start_emit_failed` stops being written, and a run never sits `running` with no stage. |
+| 5 | `cogmo events owed` with `list`, `retry` and `discard` for refused rows, through the transitions above. | An operator clears the `failed` warning without SQL. |
 
 ## Alternatives
 

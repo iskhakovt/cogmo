@@ -9,6 +9,7 @@ import {
 import { durableSleepSeconds } from "./debounce/durable-sleep.js";
 import { emitNativeReady } from "./debounce/emit-native-ready.js";
 import { fireDebounceTimer } from "./debounce/fire-debounce-timer.js";
+import type { NewestTriggerDeps } from "./debounce/newest-trigger.js";
 import { routeInbound } from "./debounce/route-inbound.js";
 
 export interface DebounceConfig {
@@ -27,7 +28,8 @@ export interface DebounceConfig {
  *    keyed on `conversationId`, so duplicate `inbound/arrived` events for the
  *    same conversation collapse to one router run at the queue layer. No
  *    cancel listeners, no race window. The router then emits a single
- *    `inbound/ready`. Skips the idle/maxwait timer functions entirely.
+ *    `inbound/ready`, triggered by the conversation's newest inbound rather
+ *    than the burst's last event. Skips the idle/maxwait timer functions entirely.
  *
  * 2. **Legacy state machine** — for `idleTimeoutMs == 0` (no-debounce mode),
  *    sub-second timeouts, or maxwait-only configs that native debounce can't
@@ -42,11 +44,11 @@ export interface DebounceConfig {
  * if no realistic config ever falls outside the fast path's eligibility,
  * collapse to native-only and delete the legacy timer functions entirely.
  */
-export function createDebounceFunctions(config: DebounceConfig) {
+export function createDebounceFunctions(config: DebounceConfig, deps: NewestTriggerDeps) {
   if (canUseNativeDebounce(config)) {
-    return [createNativeRouter(config)];
+    return [createNativeRouter(config, deps)];
   }
-  return createLegacyStateMachine(config);
+  return createLegacyStateMachine(config, deps);
 }
 
 /**
@@ -66,7 +68,7 @@ function msToSeconds(ms: number): `${number}s` {
   return `${durableSleepSeconds(ms)}s`;
 }
 
-function createNativeRouter(config: DebounceConfig) {
+function createNativeRouter(config: DebounceConfig, deps: NewestTriggerDeps) {
   return inngest.createFunction(
     {
       id: "debounce-router",
@@ -78,11 +80,11 @@ function createNativeRouter(config: DebounceConfig) {
       },
     },
     async ({ event, step }) =>
-      emitNativeReady(fromStepTools(step), { ...event.data, triggeredAt: event.ts }),
+      emitNativeReady(fromStepTools(step), deps, { ...event.data, triggeredAt: event.ts }),
   );
 }
 
-function createLegacyStateMachine(config: DebounceConfig) {
+function createLegacyStateMachine(config: DebounceConfig, deps: NewestTriggerDeps) {
   const router = inngest.createFunction(
     { id: "debounce-router", triggers: [inboundArrived] },
     async ({ event, step }) =>
@@ -109,7 +111,7 @@ function createLegacyStateMachine(config: DebounceConfig) {
       ],
     },
     async ({ event, step }) => {
-      await fireDebounceTimer(fromStepTools(step), { kind: "idle", ...event.data });
+      await fireDebounceTimer(fromStepTools(step), deps, { kind: "idle", ...event.data });
     },
   );
 
@@ -122,7 +124,7 @@ function createLegacyStateMachine(config: DebounceConfig) {
       cancelOn: [{ event: debounceCancel, match: "data.conversationId" }],
     },
     async ({ event, step }) => {
-      await fireDebounceTimer(fromStepTools(step), { kind: "maxwait", ...event.data });
+      await fireDebounceTimer(fromStepTools(step), deps, { kind: "maxwait", ...event.data });
     },
   );
 
