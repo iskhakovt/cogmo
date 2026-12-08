@@ -228,7 +228,7 @@ scheduled_tasks (
   next_run_at     TIMESTAMPTZ NOT NULL,
   last_run_at     TIMESTAMPTZ,
   enabled         BOOLEAN NOT NULL,
-  catchup_missed  BOOLEAN NOT NULL,              -- false = fire-latest-only, true = backfill
+  catchup_missed  BOOLEAN NOT NULL,              -- false = fire-latest-only, true = backfill; [proposed] replaced by lateness (Fires → Lateness)
   source          schedule_source NOT NULL,      -- pgEnum: 'agent' | 'wizard' | 'manual'
   idempotency_key TEXT UNIQUE,                   -- caller-supplied deterministic-per-request token from the tool call's ToolCallContext; null for callers with no retry semantics (wizard, CLI), which Postgres's NULL-not-equal unique semantics let coexist. A duplicate schedule fires on every tick from then on, so this is the durable tool whose crash window matters most — see design/crash-recovery.md → Tool durability policy.
   created_at      TIMESTAMPTZ NOT NULL DEFAULT now()
@@ -279,6 +279,7 @@ A one-off is a `scheduled_tasks` row with `kind = 'one_off'`: the tick fires its
 
 ```typescript
 schedule_task({ cron: string, prompt: string, timezone?: string, kind?: "recurring" | "one_off", catchupMissed?: boolean }) → Result<{ id, nextRunAt }, ValidationError>
+// [proposed] `lateness` replaces `catchupMissed` (Fires → Lateness)
 list_tasks() → Array<{ id, cron, prompt, nextRunAt, enabled }>
 remove_task({ id }) → Result<void, NotFound>
 ```
@@ -296,7 +297,7 @@ When a fire event lands, the fire handler dispatches the synthetic inbound, then
 **Dispatch decision: engaged reuse, or fresh-conversation rotate.**
 
 1. Resolve the most recent private conversation for `(userId, profileId)`. If its last message is within `idleTimeoutMs`, the conversation is *engaged* — the user is mid-conversation. Otherwise the conversation is *idle* (or absent entirely).
-2. **Engaged → reuse.** Persist a synthetic `inbound_messages` row on the existing conversation with `source='scheduled'` and `channel_session_id=NULL`. The agent composes the reminder; `DeliveryRouter` delivers to whatever channels are currently attached to the conversation.
+2. **Engaged → reuse.** Persist a synthetic `inbound_messages` row on the existing conversation with `source='scheduled'` and `channel_session_id=NULL`. The agent composes the reminder; `DeliveryRouter` delivers to whatever channels are currently attached to the conversation. `[proposed]` Reuse also requires an active session on the conversation ([Admission](#admission)).
 3. **Idle, or no prior conversation → rotate.** Find every reachable channel for `(userId, profileId)` via `findReachableChannelsForUserProfile`. If none, skip with reason `no_reachable_channel`. Otherwise create a fresh conversation, `swapSession` each reachable channel onto it (preserving each channel's prior `receive` mode), and persist the synthetic inbound on the new conversation. Same shape as `/new` + first inbound, just triggered by a clock event instead of a user command.
 
 **Synthetic inbound shape.** `inbound_messages.source` is an enum (`'user' | 'scheduled' | 'pipeline'`) that records the origin. Scheduled rows carry `channel_session_id IS NULL` (no originating session) and an `idempotency_key TEXT NOT NULL` (`${taskId}:${scheduledFor}`); user rows are the reverse. A check constraint enforces the link for every non-user source and a partial unique index on `idempotency_key` rejects duplicate inserts. The content carries the stored prompt and the scheduled-for timestamp so the model can render "this was meant for 09:00, it's now 10:30" without an extra system-prompt round-trip.
@@ -316,7 +317,7 @@ scheduled_task_fires (
   id            UUID v7 PK,
   task_id       UUID NOT NULL REFERENCES scheduled_tasks(id) ON DELETE CASCADE,
   scheduled_for TIMESTAMPTZ NOT NULL,             -- the slot, a UTC instant
-  missed_slots  INT NOT NULL,                     -- earlier slots coalesced into this one; 0 unless the tick was late
+  missed_slots  INT NOT NULL,                     -- earlier slots coalesced into this one, capped at 1,000
   status        scheduled_task_fire_status NOT NULL,  -- pgEnum: owed | dispatched | skipped
   expires_at    TIMESTAMPTZ,                      -- nullable: null = no cutoff
   skip_reason   scheduled_task_fire_skip_reason,  -- pgEnum: expired | superseded | no_reachable_channel | discarded; set iff status = 'skipped' (CHECK)
@@ -330,11 +331,12 @@ scheduled_tasks
   + lateness            JSONB NOT NULL,   -- LatenessSchema: { kind: 'next_occurrence' } | { kind: 'grace', seconds } | { kind: 'none' }
   + last_dispatched_for TIMESTAMPTZ,      -- nullable: the highest slot dispatched; null = none yet
   - catchup_missed
+  CHECK: kind = 'recurring' OR lateness->>'kind' <> 'next_occurrence'
 ```
 
-- **Owner:** `agent/store/`. A fire's per-state data is single fields under CHECKs, as in `skill_cron_fires`.
-- **Event:** `agent/scheduled-task.fire` carries `taskId` and `scheduledFor` and nothing else, id `${taskId}:${scheduledFor}`. The tick owes it only when it inserted the fire, so one id never meets two payloads.
-- **The inbound** of a dispatched fire is the `inbound_messages` row whose `idempotency_key` is the event id. The fire holds no reference: the transport schema imports the agent schema, and a foreign key back would be an import cycle.
+- **Owner:** `agent/store/`. A skipped fire's one datum is its reason, so the fire's per-state data stays single columns under CHECKs, the exception `skill_cron_fires` takes.
+- **Event:** `agent/scheduled-task.fire` carries `taskId` and `scheduledFor` only, id `${taskId}:${scheduledFor}`. The tick owes it only on the fire's insert arm, so one id never meets two payloads. The admission takes user, profile and prompt from the task row.
+- **The inbound** of a dispatched fire is the `inbound_messages` row whose `idempotency_key` is the event id. The fire holds no reference: a foreign key from the agent schema to the transport schema would be an import cycle.
 - **Retention:** the sweep deletes fires resolved more than 30 days ago, at most 1,000 a tick. `last_dispatched_for` outlives them.
 
 ```mermaid
@@ -349,67 +351,69 @@ stateDiagram-v2
 
 #### Lateness
 
-Each schedule has a deadline policy, `lateness`, set by `schedule_task` and the operator:
+Each schedule has a deadline policy, `lateness`, set by `schedule_task` and the operator. A fire is expired when `expires_at <= now`.
 
-| `lateness` | `expires_at` | Default for |
-|-|-|-|
-| `next_occurrence` | The later of the next occurrence after the slot and the tick's `now` + 5 minutes | Recurring |
-| `grace` | The slot + `seconds`, at least 60 | — |
-| `none` | null: the fire runs however late | One-off |
+| `lateness` | `expires_at` | Default for | Allowed for |
+|-|-|-|-|
+| `next_occurrence` | The later of the next occurrence after the slot and the tick's `now` + 5 minutes | Recurring | Recurring |
+| `grace` | The slot + `seconds`, an integer from 300 to 31,536,000; for a one-off, counted from `run_at` ("join the 15:00 call" is worthless at 15:30) | — | Both |
+| `none` | null: no cutoff | One-off | Both |
 
-- **Missed slots coalesce.** The tick fires one slot per task: the latest occurrence at or before its `now`, with `missed_slots` counting the earlier ones up to 1,000 and a floor past that. The slot is the event id and the time the synthetic inbound states, with the count.
-- **Slot selection.** `latestRun` (a new helper in `cron.ts`) is croner's `previousRuns(1, next)`, `next` being the first occurrence after `now`: `previousRuns` excludes its reference, so this includes a slot equal to `now`. A slot is one UTC instant across a DST gap or fold, the instant `nextRun` yields.
-- **The floor** keeps a short-period schedule from starving: a minutely task ticked at second 50 has five minutes, not ten seconds. Fires whose deadlines overlap are resolved by supersession.
-- **The deadline is a freshness cutoff.** It can pass with no later fire dispatched. A slot already past it at the tick is inserted `skipped: expired`, and no event is owed.
-- **A one-off's `grace`** counts from `run_at`: "join the 15:00 call" is worthless at 15:30, "call mom" is not.
-- **A recurring task with no later occurrence** fires its slot and is disabled. `computeNextRun` returns the missing successor as a value, so one task's exhausted schedule fails no other task's advance.
-- **No policy fires every missed slot** ([Open questions](#open-questions)).
+- **Missed slots coalesce.** The tick fires one slot per task: the latest occurrence in `[next_run_at, now]`, both ends included, with `missed_slots` the earlier occurrences in that range. Nothing before the cursor is counted or fired. The slot is the event id and the time the synthetic inbound states, with the count.
+- **Slot selection.** `latestRun(cron, timezone, now)`, a new helper in `cron.ts`, is croner's `previousRuns(1, now + 1 ms)`: an explicit reference, exclusive in croner, so a slot equal to `now` is included. `next_run_at` is itself an occurrence at or before `now`, so the result is never below it. A slot is one UTC instant across a DST gap or fold, the instant `nextRun` yields.
+- **The five-minute floor** keeps a short-period schedule from starving: a minutely task ticked at second 50 has five minutes, not ten seconds. `grace` has the same minimum. Supersession resolves fires whose deadlines overlap, under every policy, `none` included.
+- **The deadline is a freshness cutoff.** It can pass with no later fire dispatched. A slot already expired at the tick is inserted `skipped: expired`, and no event is owed.
+- **The final slot.** The cron helpers will return a missing successor as a value, distinct from a cron or timezone that does not parse. With no occurrence after `now`, the task fires its slot, with `now` + 5 minutes as its `next_occurrence` deadline, and is disabled with its cursor left at the slot; enabling it is refused, `schedule_exhausted`. A task whose schedule does not parse is left as it is and logged at error; the other due tasks advance.
 
 #### Admission
 
-`dispatchScheduledFire` runs one transaction per delivery:
+`admitScheduledFire(deps, { taskId, scheduledFor })` is the one admission, called by the fire function's activity and by the operator's retry. One transaction:
 
-1. Lock the task row `FOR UPDATE`, the transaction's first statement, and read the fire. No task or no fire: nothing is written (the task was removed, or the fire pruned).
+1. Lock the task row `FOR UPDATE`, the transaction's first statement, and read the fire. No task or no fire: `not_found`, nothing written (the task was removed, or the fire pruned).
 2. The fire is not `owed`: return its committed verdict.
-3. An inbound is already stored under the fire's key: claim `dispatched` onto it and owe its arrival.
-4. Resolve the destination: the most recent private conversation when it is engaged or empty and has an active session; otherwise every reachable channel, rotated onto a fresh conversation.
-5. Sample `now` from the injected clock and decide; the first match wins: `expires_at <= now` is `expired`; `last_dispatched_for >= scheduled_for` is `superseded`; no destination is `no_reachable_channel`; otherwise `dispatched`.
-6. Write: for `dispatched`, the task's `last_dispatched_for`, the fire's claim, the rotation, the inbound, and the `inbound/arrived` owed event (`inbound-arrived-<inboundId>`), in that order; for a skip, the fire alone.
+3. Resolve the destination: the most recent private conversation when it is engaged or empty and has an active session; otherwise every reachable channel, rotated onto a fresh conversation.
+4. Sample `now` from the injected clock, after the lock wait and the reads and again on a `40001` retry, and decide; the first match wins: expired; `last_dispatched_for >= scheduled_for`, `superseded`; no destination, `no_reachable_channel`; otherwise `dispatched`.
+5. Write: for `dispatched`, the task's `last_dispatched_for`, the fire's claim (`WHERE status = 'owed'`), the rotation, the inbound, and the `inbound/arrived` owed event (`inbound-arrived-<inboundId>`), in that order; for a skip, the fire alone.
 
-- **One dispatch per slot, and none below a dispatched one, is enforced by rows.** Every admission of a task holds its row lock, and a dispatch writes the task row, so a second admission that read stale state fails with `40001` on the task or the fire and decides again on a fresh snapshot. No write reaches the inbound's unique key before the claim.
-- **The clock** is sampled after the lock wait and the reads, immediately before the verdict, and again on a `40001` retry. An engine retry after the commit returns the committed verdict.
+It returns `dispatched { conversationId, inboundId } | skipped { reason } | not_found`, each a committed fact that a retry returns again. A database error is thrown, for the activity's retry or the command's exit code.
+
+- **One dispatch per slot, and none below a dispatched one, is enforced by rows.** Every admission of a task holds its row lock, and a dispatch writes the task row. An admission whose snapshot is stale fails with `40001` on the task, or at the fire's conditional write, and decides again.
 - **The destination is the snapshot's.** A channel or session removed while the admission runs can leave a fire `dispatched` onto a conversation with nothing to deliver to; the turn's routing delivers to the sessions that exist. A rotation that meets a session changed under it fails with `40001` and is decided again.
-- **The task's current row is what fires.** A task disabled after the tick still fires: disabling stops new slots, not work already owed.
-- **The fire function publishes nothing.** It wakes the relay after the commit.
+- **`no_reachable_channel` is terminal**, though the condition can clear: nothing re-admits a fire when a destination returns, and a recurring task's next slot replaces it.
+- **A task disabled after the tick still fires:** disabling stops new slots, not work already owed.
 
 #### Transitions
 
 | Transition | By | Guard | Writes |
 |-|-|-|-|
-| insert → `owed` | the tick's advance transaction | the due task, locked `FOR UPDATE SKIP LOCKED`; the keyed insert, whose insert arm alone owes the event | the row; the task's `next_run_at`; the owed event |
-| insert → `skipped: expired` | the same | the slot's deadline is at or before the tick's `now` | the row, resolved |
-| `owed` → `dispatched` | the admission | `status = 'owed'`, under the task lock | step 6 |
-| `owed` → `skipped` | the admission (`expired`, `superseded`, `no_reachable_channel`); the sweep (`expired`); `cogmo schedules fires discard` (`discarded`) | `status = 'owed'`; in the sweep also `expires_at <= now` | `skip_reason`, `resolved_at` |
+| insert → `owed` | the tick's advance transaction | the due task, locked `FOR UPDATE SKIP LOCKED`; a one-off with `last_run_at` set is never due; the keyed insert, whose insert arm alone owes the event, so a retried advance owes nothing twice | the fire; the task's `last_run_at` and its `next_run_at`, or `enabled = false` for a one-off or a final slot; the owed event |
+| insert → `skipped: expired` | the same | the slot is expired at the tick's `now` | the same, without the event |
+| `owed` → `dispatched` | the admission | step 5's claim, under the task lock | step 5 |
+| `owed` → `skipped` | the admission (`expired`, `superseded`, `no_reachable_channel`); the sweep (`expired`); the operator's discard (`discarded`) | `status = 'owed'`; in the sweep also expired | `skip_reason`, `resolved_at` |
 
-`dispatched` and `skipped` are terminal. A conditional write that matches no row reports it, and the caller returns the row's verdict.
+`dispatched` and `skipped` are terminal. A conditional write that matches no row returns the fire's committed verdict.
 
-- **Enabling a fired one-off** is refused in the enable's own conditional write (`NOT (kind = 'one_off' AND last_run_at IS NOT NULL)`), as `schedule_already_fired`. A second run is a new task.
-- **The sweep** is the tick activity's second transaction, after the advance commits: at most 100 `owed` fires past `expires_at`, `FOR UPDATE SKIP LOCKED`, then the pruning. It locks fires only.
+- **Enabling** is one conditional write, refused for a one-off that has fired (`last_run_at` set) as `schedule_already_fired`, a `TransportError` the caller renders. A second run is a new task.
+- **The sweep** is the tick activity's second transaction, after the advance commits: at most 100 expired `owed` fires, `FOR UPDATE SKIP LOCKED`, then the pruning. It locks fires only, as the discard does.
 - **Lock order:** task, then fire, in the advance, the admission and a task delete's cascade.
 
 #### Unresolved fires
 
-A fire nothing claims stays `owed`: its trigger was refused or lost, or the function failed through the engine's retries, which stay as they are. The design does not re-drive it. A `fires:unresolved` check ([liveness.md](liveness.md#sources-proposed)) warns `stale` while an `owed` fire is more than 15 minutes old, and the operator settles it:
+A fire nothing claims stays `owed`: its trigger was refused or lost, or the function failed through its attempts. Nothing re-drives it; the operator does:
 
-- `cogmo schedules fires list` shows `owed` fires with their age.
-- `cogmo schedules fires retry <id>` runs the admission in the command's process. An expired fire is resolved `expired` and reported, not run; a dispatched one's arrival waits for `serve`'s relay.
-- `cogmo schedules fires discard <id>` resolves it `discarded`.
+- `cogmo schedules fires list` shows `owed` fires with their age, and the fires skipped in the last 24 hours with their reasons, so a short-period fire that failed and expired inside the warning's threshold is still seen.
+- `cogmo schedules fires retry <id>` calls the admission. An expired fire is resolved `expired` and reported, not run. A dispatched one's arrival is published by `serve`'s relay.
+- `cogmo schedules fires discard <id>` writes `skipped: discarded` on the fire alone, `WHERE status = 'owed'`.
+
+Neither command touches `owed_events`. A refused trigger keeps `events:owed` warning until `cogmo events owed discard`; retried there instead, it is delivered and reads whatever the fire has become.
+
+**`fires:unresolved`** is one check in the registry ([liveness.md](liveness.md#surface-confirmed)), component id `scheduled-task-fires`, from a store read of the oldest `owed` fire's age, under the read rules of `events:owed` ([owed-events.md](owed-events.md#liveness-confirmed)): a 10 s deadline, one read in flight, the last result aged. It warns `stale` when no read has succeeded for over 5 minutes or the oldest `owed` fire is over 15 minutes old, `observedValue` the age in seconds, and passes otherwise.
 
 An automatic re-drive is deferred. It needs an exhaustion signal the outbox cannot give, since a settled owed event says the publisher accepted it, not that a handler ran: either the engine's durable failure report for the fire's run, or a cutoff accepted as abandoning work still queued.
 
 #### On Temporal
 
-`scheduled-task-fire` is a `defineFunction` on `agent/scheduled-task.fire` with a lane of one per `taskId`. It declares no idempotency key, so its job id is the event id and a slot is one job. Its one activity is the admission, three attempts, verdicts returned as outcomes through `resultActivity`; it has no `emit`. A redelivery past the namespace's retention starts a second run, which reads the resolved fire.
+`scheduled-task-fire` is a `defineFunction` on `agent/scheduled-task.fire` with a lane of one per `taskId`, which spares lock waits; the rows carry correctness. It declares no idempotency key, so its job id is the event id and a slot is one job. Its one activity is the admission: `startToCloseTimeout` 1 minute, three attempts, the admission's union returned as the result, a thrown error retried. It has no `emit`. An attempt retried on a newer build, or a redelivery past the namespace's retention, reads the fire as any delivery does.
 
 #### Failure modes
 
@@ -417,59 +421,56 @@ An automatic re-drive is deferred. It needs an exhaustion signal the outbox cann
 |-|-|-|
 | The advance transaction rolls back | No fire, no event, the task still due | The next tick fires the slot its `now` yields. |
 | Crash after the advance commits | `owed`, its event `pending` | The relay publishes it ([owed-events.md](owed-events.md)). |
-| The publisher or the engine is down for hours | `owed`, one fire per slot ticked | On recovery each is admitted: past its deadline `expired`, below a dispatched slot `superseded`. With `none`, every fire still `owed` runs, oldest slot not guaranteed first. |
-| The trigger is refused, the engine drops the event, or the function exhausts its retries | `owed` | `fires:unresolved` warns after 15 minutes; the operator retries or discards. A fire with a deadline is `expired` by the sweep. |
+| The publisher or the engine is down for hours | `owed`, one fire per slot ticked | On recovery each is admitted: expired past its deadline, `superseded` at or below a dispatched slot. Fires with no deadline run in the order delivered, so the first admitted supersedes the older ones. |
+| The trigger is refused, the engine drops the event, or the function exhausts its attempts | `owed` | `fires:unresolved` warns after 15 minutes; a fire with a deadline is expired by the sweep and listed with its reason. |
 | Crash after the claim statement, before the commit | `owed` | The transaction rolls back whole: no inbound, no arrival, no rotation, no `last_dispatched_for`. |
 | The admission commits and its result is lost | `dispatched`, the arrival owed | The retry returns the verdict; the relay publishes the arrival. |
-| The arrival's publish keeps failing | `dispatched`, the arrival `pending` | `events:owed` warns. |
-| A redelivery past the engine's dedup window | Unchanged | It reads a resolved fire; a skipped fire stays skipped. |
-| A late fire first delivered after a newer one dispatched | `skipped: superseded` or `expired` | `last_dispatched_for`, which pruning does not erase. |
 | Two admissions of one task at once, same fire or not | One decides after the other | The task lock, and `40001` for the one whose snapshot is stale. |
-| The sweep and an admission act on one fire | One of the two | The sweep skips a locked fire; a fire changed under either snapshot raises `40001`. |
-| A `40001` retry of the advance | One fire per slot, one event | The unique key; only the insert arm owes. |
-| The task removed while its fire is `owed` | No fire | Delete and admission take the task lock. Delete first: the delivery finds nothing. Admission first: the inbound and its owed arrival are committed, and the cascade removes only the fire. |
-| A channel or session removed around the admission | `skipped: no_reachable_channel`, or `dispatched` | As [Admission](#admission) allows. |
+| A discard or the sweep races an admission of one fire | One of the two | Each writes `WHERE status = 'owed'`. If the skip commits first, the admission's claim fails before any inbound or rotation; if the claim does, the skip returns `dispatched` and cancels nothing. |
+| The task removed while its fire is `owed` | No fire | Delete and admission take the task lock. Delete first: `not_found`. Admission first: the inbound and its owed arrival are committed, and the cascade removes only the fire. |
 | The clock steps back | A fire past `expires_at` reads live | It is `superseded` if a later slot dispatched; otherwise it runs once, late. |
-| The clock steps forward | Fires `expired` early; the tick's slot is ahead of real time | **Residual:** occurrences between real time and the stepped clock fire only as that one slot. |
+| The clock steps forward | Fires expired early; the tick's slot is ahead of real time | **Residual:** occurrences between real time and the stepped clock fire only as that one slot. |
 
 #### Rollout
 
-The slices land on the train after the plan's slice 2 moves `scheduled-task-fire` to Temporal ([orchestration-temporal.md](orchestration-temporal.md#migration-plan-proposed)) and before the major is released.
+The slices land on the train after the plan's slice 2 moves `scheduled-task-fire` to Temporal ([orchestration-temporal.md](orchestration-temporal.md#migration-plan-proposed)) and before the major is released. In each, the tick, the event's schema, the owed-event parser and the fire function change together.
 
 | Slice | Content |
 |-|-|
-| 1 | The table and enum, `last_dispatched_for`, the event's two-field payload; the tick's insert and sweep; the admission, with the arrival owed; the enable guard; the missing-successor outcome; `fires:unresolved`; `cogmo schedules fires`. `scheduled_task_fires` joins [data-model.md](data-model.md) and store-pattern.md's table. Every fire has a null `expires_at`, and a `catchup_missed` task is exempt from supersession until slice 2. |
-| 2 | Lateness: `lateness` replaces `catchup_missed` (recurring rows become `next_occurrence`, one-offs and catch-up rows `none`); the tick fires the latest slot with `missed_slots` and `expires_at`; `schedule_task` takes `lateness`. |
+| 1 | The table and enum, `last_dispatched_for`, the two-field event; the tick's insert and sweep; the admission, with the arrival owed; the due pick's and the enable's one-off guards, with a migration that disables one-offs already fired; the final-slot outcome; `fires:unresolved`; `cogmo schedules fires`. `scheduled_task_fires` joins [data-model.md](data-model.md) and store-pattern.md's table. Every fire has a null `expires_at`. A `catchup_missed` task skips the supersession check and writes `last_dispatched_for` as the greater of the two slots. |
+| 2 | Lateness. A migration fills `lateness` from the existing columns (recurring `next_occurrence`; one-offs and `catchup_missed` rows `none`), leaves every cursor as it is, and drops `catchup_missed`. The tick fires the latest slot with `missed_slots` and `expires_at`; `schedule_task` takes `lateness`. |
 | 3 | With S12: the lateness rule on `skill_cron_fires` ([skills.md → Cron fires](skills.md#cron-fires-proposed)). |
 
-**At the cutover** nothing of a fire is in flight. A fire the last Inngest release had sent is the cutover's listed loss ([Cutover residuals](orchestration-temporal.md#cutover-residuals)), `owed_events` ships empty, and no Inngest run's memoized step resumes in the major. So no fire event exists without a row. A slot that release dispatched has an inbound and no fire; the tick never records it again, since its task's cursor is past it and a fired one-off cannot be enabled. Landing after the major's release instead would need an adoption path for events recorded without a row, which this design does not specify.
+**Breaking in slice 2:** `schedule_task` refuses `catchupMissed`, and a migrated catch-up task with a backlog fires its latest slot once on the first tick, not one slot a tick.
+
+**No legacy fire trigger is imported on a supported upgrade.** A fire the last Inngest release had sent is the cutover's listed loss ([Cutover residuals](orchestration-temporal.md#cutover-residuals)), `owed_events` ships empty, and no Inngest run's memoized step resumes in the major. A slot that release fired is never fired again: a recurring task's cursor is past it, and a fired one-off is disabled by slice 1's migration and never due.
 
 #### Testing
 
 | Tier | Covers |
 |-|-|
-| Store, PGlite | The keyed insert returns one row and reports its insert arm; each transition matches no row from another state; the CHECKs reject a half-set skip; the cascade; pruning leaves `owed` fires and stops at its limit; the enable's guard. |
-| `dispatchScheduledFire`, fake deps and clock | Red first, against the existing interface: a fire skipped `no_reachable_channel` is dispatched by a second delivery once a channel is reachable; a fire of a removed task dispatches; a fire delivered after a newer one dispatched runs; the reuse path dispatches onto a conversation with no session. Then: the verdict order at exact deadline equality; the clock sampled after the reads; the write order; a resolved fire writes nothing; an inbound under the key is adopted and its arrival owed; expiry across a clock stepped back and forward. |
-| Tick, fake deps | Fire and event roll back with the advance; the latest slot and `missed_slots`, checked against forward enumeration for fixed-time and interval expressions, across a DST gap and fold; `expires_at` per policy and the floor; a slot born expired owes nothing; a missing successor disables one task and advances the rest (red first: it rolls the batch back); the sweep. |
-| Fire function | A failing activity leaves the fire `owed`; the function sends no event; the publisher failing after the commit leaves the arrival owed. Its workflow history joins `replay.test.ts`. |
-| Integration, real driver | Two concurrent admissions of one fire, and of two fires of one task, leave one dispatch each as the rules allow, the loser's `40001` retried; a delete racing an admission, both orders. |
+| Store, PGlite | The keyed insert returns one row and reports its insert arm; each transition matches no row from another state; the CHECKs; the cascade; pruning leaves `owed` fires and stops at its limit; the due pick and the enable refuse a fired one-off. |
+| `admitScheduledFire`, fake deps and clock | Red first, against the existing interface: a fire skipped `no_reachable_channel` is dispatched by a second delivery once a channel is reachable; a fire of a removed task dispatches; a fire delivered after a newer one dispatched runs; the reuse path dispatches onto a conversation with no session. Then: the verdict order, expiry at equality; the clock sampled after the reads; the write order; a resolved fire and a missing one write nothing; expiry across a clock stepped back and forward. |
+| Tick, fake deps | Fire and event roll back with the advance; the latest slot and `missed_slots` within `[next_run_at, now]`, checked against forward enumeration for fixed-time and interval expressions, across a DST gap and fold; `expires_at` per policy; a slot born expired owes nothing and still advances; a final slot fires and disables one task while the rest advance (red first: it rolls the batch back); an unparseable schedule; the sweep. |
+| Fire function and CLI | A failing activity leaves the fire `owed`; no event is sent; the publisher failing after the commit leaves the arrival owed; retry and discard against each fire state. The workflow's history joins `replay.test.ts`. |
+| Integration, real driver | Two concurrent admissions of one fire, and of two fires of one task; a discard racing an admission, and a delete racing one, both orders; each loser's `40001` or empty write as specified. |
 
 #### Open questions
 
-1. **The per-schedule deadline's shape.** One `lateness` policy with three kinds, default `next_occurrence` floored at 5 minutes for recurring. Alternatives: a bare grace duration on every schedule; no floor. Recommendation: as specified. The next occurrence needs no number and scales with the schedule, and the floor is the one constant.
-2. **The one-off default.** `none`, with `grace` when the creating tool judges the time to be the point; or a fixed grace for all one-offs. Recommendation: `none`. A reminder dropped in silence is the worse failure, and a late one states the time it was meant for.
-3. **Catch-up.** Dropping `catchup_missed` removes a shipped option. Keeping it means a policy that fires every missed slot, one a tick in slot order, exempt from supersession, admitted in whatever order the relay delivers, and never closing its lag on a minutely schedule. Recommendation: drop it; `none` covers "run it however late", and no task replays a stored prompt once per missed day.
-4. **No automatic re-drive.** A fire nothing claims waits for the operator, shown by a check. Recommendation: accept; revisit with a durable failure signal if unresolved fires recur.
-5. **Skills take the lateness rule only.** Their fire's recovery stays S12's, so the two tickers differ there until S12 settles it. Recommendation: accept the split.
+1. **Dropping `catchup_missed`.** Breaking: an outage produces one invocation per task, not one per missed slot. Recommendation: drop; `none` covers "run it however late".
+2. **The defaults:** a recurring cutoff at the next occurrence with a five-minute floor, and no cutoff for a one-off unless its creator sets `grace`. Recommendation: both.
+3. **`no_reachable_channel` is terminal** even if a destination returns. Recommendation: accept; a queue of undelivered fires (todo.md → Scheduling) would add a held state in its place.
+4. **Manual recovery** for a fire nothing claims. Recommendation: accept; revisit with a durable failure signal if such fires recur.
+5. **Skills take the lateness rule only;** their fire's recovery is S12's. Recommendation: accept.
 
 ### Idempotency, drift, catch-up
 
 | Concern | Approach |
 |-|-|
-| Idempotency | Event `id = ${task_id}:${next_run_at.toISOString()}`, from the row. The advance records the fire as an owed event in its transaction ([owed-events.md](owed-events.md)), so a commit whose activity result is lost keeps its fire. The advance has one attempt; the next tick finds the row advanced and records nothing, and a republish carries the same key. |
+| Idempotency | Event `id = ${task_id}:${next_run_at.toISOString()}`, from the row. The advance records the fire as an owed event in its transaction ([owed-events.md](owed-events.md)), so a commit whose activity result is lost keeps its fire. The advance has one attempt; the next tick finds the row advanced and records nothing, and a republish carries the same key. `[proposed]` The id's slot is the fire's `scheduled_for` ([Fires](#fires-proposed)). |
 | Drift | The next occurrence is searched from the tick's `now` (`computeAdvance`, `src/agent/scheduling/ticker.ts`), or from the just-fired `next_run_at` under catch-up, in the task's timezone. Occurrences are the cron's own instants, so a late tick shifts none. |
 | Catch-up on outage | Default: fire-latest-only. After downtime the ticker finds `next_run_at <= now()` and emits one event using *that* `next_run_at`. The scheduled-for timestamp goes into the prompt so the model can be self-aware. `catchup_missed: true` rows backfill every missed occurrence. `[proposed]` [Fires → Lateness](#lateness). |
-| Multi-user from day 1 | `user_id NOT NULL`. The fire event carries `{ userId, profileId, taskId }`; `Service` is scoped to that user just like for an inbound turn. |
+| Multi-user from day 1 | `user_id NOT NULL`. The fire event carries `{ userId, profileId, taskId }`; `Service` is scoped to that user just like for an inbound turn. `[proposed]` The event carries `taskId` and `scheduledFor`; the admission reads the rest from the task. |
 | Schema evolution | Append-only column policy; `next_run_at` is recomputed from `cron` on every fire, so editing the row mid-flight is safe. |
 
 ### Industry precedents
