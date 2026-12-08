@@ -1,17 +1,19 @@
 /**
  * Scheduled-task ticker. A one-minute Temporal Schedule runs
- * `scheduledTaskTickerWorkflow` (`ticker.workflow.ts`), which:
+ * `scheduledTaskTickerWorkflow` (`ticker.workflow.ts`), whose one activity:
  *
  *   1. Locks every enabled `scheduled_tasks` row whose `next_run_at <= now()`
  *      via `FOR UPDATE SKIP LOCKED`, so a tick that overlaps another
  *      transaction doesn't double-pick a row.
  *   2. For each row: computes the next occurrence in the user's tz (or
- *      flips `enabled=false` for one-offs) and writes both back inside
- *      the same transaction, returning the per-row fire payloads as the
- *      activity's result, which Temporal records.
- *   3. Emits `agent/scheduled-task.fire` per payload through the `emit`
- *      activity. Each event carries `id = ${taskId}:${scheduledFor}`, from
- *      the row, so a retried emit lands once on either engine.
+ *      flips `enabled=false` for one-offs) and writes both back.
+ *   3. Records one `agent/scheduled-task.fire` per row as an owed event, id
+ *      `${taskId}:${scheduledFor}` from the row, in the same transaction
+ *      (design/owed-events.md), and wakes the relay after the commit.
+ *
+ * An advance that commits keeps its fires whatever happens to the activity
+ * afterwards: the relay publishes them. The activity has one attempt, and
+ * the next tick finds the rows advanced and records nothing.
  *
  * Catch-up semantics:
  *   - `catchup_missed = false` (default): on missed ticks, fire once
@@ -32,14 +34,18 @@
  */
 
 import type { Transactor } from "../../db/index.js";
+import { buildScheduledTaskFireEvent, type ScheduledTaskFireData } from "../../inngest/events.js";
+import { logger } from "../../logger.js";
 import { defineFunction } from "../../temporal/flow/define.js";
+import type { OwedEventRelay } from "../../temporal/owed/relay.js";
+import { type OwedEventStore, refusedOf } from "../../temporal/store/index.js";
 import type { AgentStore, ScheduledTask } from "../store/index.js";
 import { computeNextRun } from "./cron.js";
 
 /**
  * Hard cap on rows picked per tick. Personal-scale single-user usage is
- * dozens-not-hundreds, so 100 is generous; the cap bounds the activity's
- * result and the emitted batch, both of which Temporal records in history.
+ * dozens-not-hundreds, so 100 is generous; the cap bounds the transaction
+ * and the owed events it records.
  */
 const TICK_BATCH_SIZE = 100;
 
@@ -52,23 +58,17 @@ export const scheduledTaskTickerFunction = defineFunction({
 export interface SchedulingTickerDeps {
   runInTx: Transactor;
   store: Pick<AgentStore, "lockDueScheduledTasks" | "advanceScheduledTask">;
+  owedEvents: Pick<OwedEventStore, "record">;
+  relay: Pick<OwedEventRelay, "wake">;
   /** Override for tests. Defaults to `() => new Date()`. */
   now?: () => Date;
   /** Override for tests to inject a smaller batch size. */
   batchSize?: number;
 }
 
-/** Payload mirror of `scheduledTaskFire.data`. */
-export interface ScheduledFirePayload {
-  taskId: string;
-  userId: string;
-  profileId: string;
-  scheduledFor: string;
-  prompt: string;
-}
-
 export interface SchedulingTickerActivities {
-  advanceDueScheduledTasks(): Promise<ScheduledFirePayload[]>;
+  /** How many rows the tick advanced, each fire owed. */
+  advanceDueScheduledTasks(): Promise<{ picked: number }>;
 }
 
 export function createSchedulingTickerActivities(
@@ -78,27 +78,35 @@ export function createSchedulingTickerActivities(
 }
 
 /**
- * Lock the due rows, advance each, and return the fire payloads in the order
- * they were locked: one transaction, so a failure leaves every row due.
+ * Lock the due rows, advance each, and owe their fires in lock order: one
+ * transaction, so a failure leaves every row due and nothing owed.
  */
-async function advanceDueScheduledTasks(
-  deps: SchedulingTickerDeps,
-): Promise<ScheduledFirePayload[]> {
+async function advanceDueScheduledTasks(deps: SchedulingTickerDeps): Promise<{ picked: number }> {
   const now = (deps.now ?? (() => new Date()))();
   const batchSize = deps.batchSize ?? TICK_BATCH_SIZE;
 
-  return deps.runInTx(async (tx) => {
+  const { picked, refused } = await deps.runInTx(async (tx) => {
     const due = await deps.store.lockDueScheduledTasks(tx, { now, limit: batchSize });
-    const events: ScheduledFirePayload[] = [];
+    if (due.length === 0) return { picked: 0, refused: [] };
     for (const row of due) {
-      events.push(buildFirePayload(row));
       await deps.store.advanceScheduledTask(tx, row.id, computeAdvance(row, now));
     }
-    return events;
+    const recorded = await deps.owedEvents.record(
+      tx,
+      due.map((row) => buildScheduledTaskFireEvent(firePayload(row))),
+    );
+    return { picked: due.length, refused: refusedOf(recorded) };
   });
+
+  // An earlier record under a refused id waits for an operator; the advance stands.
+  for (const { eventId, reason } of refused) {
+    logger.warn({ eventId, reason }, "owed scheduled-task fire is refused");
+  }
+  if (picked > 0) void deps.relay.wake();
+  return { picked };
 }
 
-function buildFirePayload(row: ScheduledTask): ScheduledFirePayload {
+function firePayload(row: ScheduledTask): ScheduledTaskFireData {
   return {
     taskId: row.id,
     userId: row.userId,

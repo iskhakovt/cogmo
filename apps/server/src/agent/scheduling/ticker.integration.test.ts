@@ -1,6 +1,6 @@
 /**
  * `scheduled-task-ticker` on the dev server: its Schedule's run advances the
- * due rows in one attempt and emits each fire with the row's id.
+ * due rows in one attempt, and the advance owes their fires.
  */
 
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
@@ -12,28 +12,7 @@ import {
   runCronOnce,
   startFlowHarness,
 } from "../../temporal/test/harness.js";
-import {
-  type ScheduledFirePayload,
-  type SchedulingTickerActivities,
-  scheduledTaskTickerFunction,
-} from "./ticker.js";
-
-const FIRES: ScheduledFirePayload[] = [
-  {
-    taskId: "019d0000-0000-7000-8000-00000000000a",
-    userId: "019d0000-0000-7000-8000-0000000000a1",
-    profileId: "019d0000-0000-7000-8000-0000000000b1",
-    scheduledFor: "2026-06-01T08:00:00.000Z",
-    prompt: "a",
-  },
-  {
-    taskId: "019d0000-0000-7000-8000-00000000000b",
-    userId: "019d0000-0000-7000-8000-0000000000a1",
-    profileId: "019d0000-0000-7000-8000-0000000000b1",
-    scheduledFor: "2026-06-01T08:30:00.000Z",
-    prompt: "b",
-  },
-];
+import { type SchedulingTickerActivities, scheduledTaskTickerFunction } from "./ticker.js";
 
 const advance = vi.fn<SchedulingTickerActivities["advanceDueScheduledTasks"]>();
 const activities: SchedulingTickerActivities = { advanceDueScheduledTasks: advance };
@@ -53,29 +32,23 @@ afterAll(async () => {
 });
 
 describe("scheduledTaskTickerWorkflow", () => {
-  it("emits one fire per advanced row, keyed '<taskId>:<scheduledFor>'", async () => {
-    advance.mockResolvedValueOnce(FIRES);
+  it("advances once and sends nothing itself: the advance owes the fires", async () => {
+    advance.mockResolvedValueOnce({ picked: 2 });
 
     const run = await runCronOnce(flow, scheduledTaskTickerFunction);
 
     expect(await run.result).toEqual({ picked: 2 });
     expect(advance).toHaveBeenCalledTimes(1);
-    expect(flow.inngestSent.map(({ name, id }) => ({ name, id }))).toEqual([
-      { name: "agent/scheduled-task.fire", id: `${FIRES[0]?.taskId}:2026-06-01T08:00:00.000Z` },
-      { name: "agent/scheduled-task.fire", id: `${FIRES[1]?.taskId}:2026-06-01T08:30:00.000Z` },
-    ]);
-    expect(flow.inngestSent.map((event) => event.data)).toEqual(FIRES);
+    expect(flow.inngestSent).toEqual([]);
     await recordHistory(flow, "scheduled-task-ticker", run.workflowId, null);
   });
 
-  it("emits nothing when no row is due", async () => {
-    advance.mockResolvedValueOnce([]);
-    const sent = flow.inngestSent.length;
+  it("returns nothing picked when no row is due", async () => {
+    advance.mockResolvedValueOnce({ picked: 0 });
 
     const run = await runCronOnce(flow, scheduledTaskTickerFunction);
 
     expect(await run.result).toEqual({ picked: 0 });
-    expect(flow.inngestSent).toHaveLength(sent);
   });
 
   it("gives a failed advance one attempt: the next tick re-locks its rows", async () => {

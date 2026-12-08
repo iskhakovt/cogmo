@@ -27,7 +27,7 @@ Post-commit emits, classified by the rule. "Plan slice" is [orchestration-tempor
 | `coding/task/plan-approved` (the Approve tap) | `transport/namespaces/coding.ts:64`, after `approvePlanIfPending` commits | Lost until the user taps again (`planGateEmission`, `agent/coding/plan-gate.ts:29`) | Owed |
 | `coding/task/start` | `agent/coding/start-coding-task.ts:43`, after `admitCodingTask` commits in the `delegate_coding` tool, and again for a recovered `queued` task (`agent/coding/service.ts:126`) | A failed send fails the row `start_emit_failed` and tells the model, ambiguously | Owed |
 | `pipeline/stage.due` | `agent/pipeline/start-run.ts:134`, after `insertOrRecoverRun` commits in the `start_pipeline` tool | A failed send leaves the run `running` with no stage | Owed |
-| `agent/scheduled-task.fire`, `skills/cron.fire` | The tickers' workflows on plan slice 2 (`agent/scheduling/ticker.workflow.ts`, `skills/cron-ticker.workflow.ts`), after the advance commits | An advance that commits and loses its result loses its fires | Owed, recorded with the advance |
+| `agent/scheduled-task.fire`, `skills/cron.fire` | The tickers' advance activities (`agent/scheduling/ticker.ts`, `skills/cron-ticker.ts`), with the advance | Recorded in the advance's transaction (slice 3); a retry after the commit finds nothing due | Owed, recorded with the advance |
 | `conversation/boundary/pending` | `boundary.start` (`transport/namespaces/boundary.ts`), after the hold row commits | `start` logs a failed send and returns the committed hold (slice 1), so Telegram keeps the hold instead of its fallback (`transport/adapters/telegram/inbound-dispatch.ts`) opening a fresh conversation beside it | Reconcile: the janitor resolves the hold past expiry and grace |
 | `coding/task/plan-approved` (in run) | `agent/coding/plan-gate-stage.ts:148` | A step after the stamp's step | `emit`, plan slice 5 |
 | `coding/task/cli-done`, `verify-complete`, `pushed`, `pr-opened` | `agent/coding/execute-outcomes.ts:262`, `verify-orchestrator.ts:446`, `verify-publish.ts:230`, `:305` | Steps after the transition's step | `emit`, plan slice 5 |
@@ -52,8 +52,8 @@ A relayed event can arrive twice, late, or after a newer one. Ids absorb only pa
 | `coding/task/start` | The plan orchestrator | Conditional claim `queued → planning` (`agent/coding/task-lifecycle.ts:29`). |
 | `coding/task/plan-approved` | The execute orchestrator | Conditional claim `awaiting_approval → executing` (`:30`). Gap: `claimTask` also adopts a row at the target claimed by the same run id; plan slice 5 must keep a redelivery past retention, whose run id derives from the same event id, from reading as a resume. |
 | `pipeline/stage.due` | The stage runner | Skips unless the run is `running` at that stage and iteration (`agent/pipeline/stage-runner.ts:167`). The check precedes the agentic stage and nothing claims the stage, so two deliveries running at once both pass it; only the conversation lane, which holds a whole run (plan slice 6), serializes them, and the second then finds the cursor moved. |
-| `agent/scheduled-task.fire` | The fire handler | `dispatchScheduledFire` returns the inbound already stored under `<taskId>:<scheduledFor>` (`agent/scheduling/dispatch-fire.ts:54`); its re-announced arrival meets the turn's guard. |
-| `skills/cron.fire` | The skill cron fire | `skill_runs.idempotency_key` `skill-cron:<skillId>:<scheduledFor>` (`skills/cron-fire-handler.ts:119`). |
+| `agent/scheduled-task.fire` | The fire handler | `dispatchScheduledFire` returns the inbound already stored under `<taskId>:<scheduledFor>` (`agent/scheduling/dispatch-fire.ts:54`); its re-announced arrival meets the turn's guard. A fire first delivered after a newer one of its task runs late, as a missed fire does. |
+| `skills/cron.fire` | The skill cron fire | `skill_runs.idempotency_key` `skill-cron:<skillId>:<scheduledFor>` (`skills/cron-fire-handler.ts:119`). A fire first delivered after a newer one of its skill runs late, on the skill as deployed then. |
 
 An event joins `OWED_EVENT_TYPES` only with a row here.
 
@@ -99,10 +99,10 @@ stateDiagram-v2
 | `pending` | deleted | The publisher accepted the event | `DELETE … WHERE id = ANY($ids) AND status = 'pending' RETURNING id`, in its own transaction |
 | `pending` | `pending` | The publisher threw anything but `PublishRefusedError` | — |
 | `pending` | `refused` | A check error, `PublishRefusedError`, or an unparseable row | `UPDATE … SET status = 'refused', refusal_reason, refusal_issues WHERE id = $1 AND status = 'pending'`, returning whether it happened |
-| `refused` | `pending` | Operator retry, after a fix is deployed | `UPDATE … SET status = 'pending', refusal_reason = NULL, refusal_issues = NULL WHERE event_id = $1 AND status = 'refused'` |
-| `refused` | deleted | Operator discard | `DELETE … WHERE event_id = $1 AND status = 'refused'` |
+| `refused` | `pending` | `cogmo events owed retry <event-id>`, after a fix is deployed; the CLI wakes no relay, so the running `serve`'s relay tries it again on a later pass | `UPDATE … SET status = 'pending', refusal_reason = NULL, refusal_issues = NULL WHERE event_id = $1 AND status = 'refused'` |
+| `refused` | deleted | `cogmo events owed discard <event-id>`; an edge that records the same event id again owes it again | `DELETE … WHERE event_id = $1 AND status = 'refused'` |
 
-Illegal: any write outside these guards; each conditional statement reports zero rows to the loser. A stale `settle` meeting a row an operator returned to `pending` deletes it after publishing the same payload, which the guards make safe; a stale `refuse` returns it to `refused`, where it still warns.
+Illegal: any write outside these guards; each conditional statement reports zero rows to the loser, and the operator's retry and discard report it as `stale` (the row is pending) or `not_found`. A stale `settle` meeting a row an operator returned to `pending` deletes it after publishing the same payload, which the guards make safe; a stale `refuse` returns it to `refused`, where it still warns.
 
 ## Recording `[confirmed]`
 
@@ -129,7 +129,13 @@ export interface OwedEventStore {
   settle(tx: Transaction, ids: ReadonlyArray<string>): Promise<number>;
   refuse(tx: Transaction, id: string, refusal: Refusal): Promise<{ kind: "refused" } | { kind: "stale" }>;
   backlog(tx: Transaction): Promise<{ oldestPendingAt: Date | null; refused: number }>;
+  // The operator's surface: refused rows with the event's name, never its data, and the pending count.
+  inspect(tx: Transaction): Promise<OwedEventsView>;
+  retry(tx: Transaction, eventId: string): Promise<OperatorOutcome>;   // refused → pending
+  discard(tx: Transaction, eventId: string): Promise<OperatorOutcome>; // refused → deleted
 }
+// `stale`: the row is pending; `not_found`: no row holds the id.
+export type OperatorOutcome = { kind: "transitioned" } | { kind: "stale" } | { kind: "not_found" };
 
 // temporal/owed/relay.ts
 export interface OwedEventRelay {
@@ -208,6 +214,7 @@ A `refused` outcome means an earlier record under the same id was refused and is
 | Re-record of an id already relayed | A new `pending` row | Republished; the guards decide. |
 | Record of an id that is `refused` | `refused`, unchanged | The owing transaction commits; the caller sees `refused`; the warning stands. |
 | Record under an existing id with a different payload | Rolled back | Invariant violation, thrown: a builder minted one id for two events. |
+| A skill redeployed onto a slot whose fire is still pending, after the clock stepped back past it | The tick's advance rolled back, every due skill with it | The same throw: the fire's payload carries the deployed `gitSha`, so the slot's id meets a different payload. Each tick fails until the pending row publishes. Residual: it needs a backwards clock step and a deploy inside one publisher outage. |
 | Two transactions record one id | One row | The loser's conflict arm raises `40001`, and its retry compares against the winner's row. |
 | A deploy with rows pending | `pending` | The new build relays them. Schemas change additively, and an event type stays in `OWED_EVENT_TYPES` while a row can hold it ([Versioning](orchestration-temporal.md#versioning)). |
 | A rollback to a build without the table | `pending`, unread | Residual: the events arrive late after the roll-forward; the guards decide what they still mean. |
@@ -219,7 +226,7 @@ One check in the registry ([liveness.md](liveness.md#surface-confirmed)), `event
 
 - `warn`, reason `stale`, when no read has succeeded for over 5 minutes. `observedValue` is the seconds since the last success (or the check's start).
 - `warn`, reason `stale`, when the oldest pending row is over 5 minutes old. `observedValue` is its age in seconds.
-- `warn`, reason `failed`, while any row is `refused`. `output` names the count, never the event's data.
+- `warn`, reason `failed`, while any row is `refused`. `output` names the count, never the event's data; `cogmo events owed list` names the rows.
 - `pass` otherwise.
 
 An observable gauge `cogmo.owed_events.oldest_pending_age` (unit `s`, 0 when none) lets a backend alert without trusting cogmo's verdict.
@@ -228,8 +235,9 @@ An observable gauge `cogmo.owed_events.oldest_pending_age` (unit `s`, 0 when non
 
 | Tier | Covers |
 |-|-|
-| Store, PGlite | `record` twice under one id leaves one row and returns `owed`; over a `refused` row returns `refused`; a different payload under one id throws; a payload its schema rejects throws. `listDue` honours the cursor, order and limit, skips `refused`, and returns a raw-SQL bad row as `unparseable` beside parsed ones. `settle` and `refuse` report zero rows for a row in another state. `chk_owed_events_refusal` rejects each half-set refusal. |
+| Store, PGlite | `record` twice under one id leaves one row and returns `owed`; over a `refused` row returns `refused`; a different payload under one id throws; a payload its schema rejects throws. `listDue` honours the cursor, order and limit, skips `refused`, and returns a raw-SQL bad row as `unparseable` beside parsed ones. `settle` and `refuse` report zero rows for a row in another state; `retry` and `discard` move a refused row once and report a pending row `stale` and an unknown id `not_found`; `inspect` returns a refused row's name without its data, and null for a name that is no JSON string. `chk_owed_events_refusal` rejects each half-set refusal. |
 | Relay, fake deps and timers | Publish then settle; a batch throw falls back row by row, settles the good rows, refuses a `PublishRefusedError` row `invalid_event`, passes an untyped failure, and ends after three in a row; check and parse refusals; a `settle` failure leaves the row; the bound holds before each batch and each single publish, bar a pass's first publish and a failed batch's first single; a one-row batch is not sent again singly; three failing rows ahead of a good one leave it published by the second pass; a second `stop()` returns at once; a wake during a pass queues one more; `stop()` awaits the pass; a throwing store read doesn't stop the timer, and a pass that throws doesn't stop the next. |
+| `cogmo events owed`, fake store | The exit-code matrix: help (0) and a rejected command line (2) load nothing; each outcome of `retry` and `discard` has its message, 0 or 1; control and format characters in an event id, a name or issues print as spaces. |
 | Each adopting use case | Red first, against today's interface: the publisher throws after the commit, and the event is still owed afterwards (today it is lost). The record rolls back with its transaction. Each consumer guard has a test delivering its event twice and late. |
 | Integration | One file: an inbound committed with the publisher failing, then a pass after it recovers starts the consumer's workflow once, with a second loop woken alongside; on the real driver, the keyed insert and the `40001` on a concurrent `settle`. |
 

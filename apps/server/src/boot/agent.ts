@@ -30,6 +30,7 @@ import { inngest } from "../inngest/index.js";
 import { LARGEST_ATTACHMENT_BUDGET_BYTES } from "../llm/attachment-limits.js";
 import type { McpRegistryImpl } from "../mcp/registry.js";
 import type { SkillRunnerImpl } from "../skills/runner.js";
+import type { OwedEventRelay } from "../temporal/owed/relay.js";
 import { adapterModules } from "../transport/adapters/index.js";
 import type { DeliveryRouter } from "../transport/delivery-router.js";
 import { createDbVoiceResolver } from "../voice/resolver.js";
@@ -109,6 +110,7 @@ export interface AgentFunctionWiring {
   codingServiceFactory: (conversationId: string) => CodingService;
   skillRunner: SkillRunnerImpl;
   mcpRegistry: McpRegistryImpl;
+  owedRelay: Pick<OwedEventRelay, "wake">;
 }
 
 export function createAgentFunctions(
@@ -124,6 +126,7 @@ export function createAgentFunctions(
     codingServiceFactory,
     skillRunner,
     mcpRegistry,
+    owedRelay,
   } = wiring;
   const { tools, imageToolsLoader, promptSource } = agentTools;
 
@@ -211,11 +214,13 @@ export function createAgentFunctions(
   const handleMessageReconcile = createHandleMessageReconcile(inngest);
 
   // Scheduled-task ticker — static 1-min cron that locks due rows from
-  // `scheduled_tasks` and fans out `agent/scheduled-task.fire` events.
+  // `scheduled_tasks` and owes their `agent/scheduled-task.fire` events.
   // See `src/agent/scheduling/ticker.ts`.
   const activities = createSchedulingTickerActivities({
     runInTx: core.runInTx,
     store: core.agentStore,
+    owedEvents: core.owedEventStore,
+    relay: owedRelay,
   });
 
   // Scheduled-task fire handler — receives `agent/scheduled-task.fire`,

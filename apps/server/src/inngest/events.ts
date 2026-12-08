@@ -827,9 +827,9 @@ export function buildModelCatalogRefreshRequested(requestId: string) {
  * `prompt` as the user-role message into the agent loop. See
  * design/scheduling.md → Agent Self-Scheduling.
  *
- * The event `id` (set by the ticker, not in the schema) is
- * `${taskId}:${scheduledFor}`, from the row — both engines dedupe on it,
- * so a retried emit of the same row produces a no-op.
+ * The event `id` is `${taskId}:${scheduledFor}`, from the row
+ * (`buildScheduledTaskFireEvent`): the ticker owes it with the advance
+ * (design/owed-events.md), and both engines dedupe a republish on it.
  *
  * `scheduledFor` is the timestamp the row was *supposed* to fire at —
  * threaded into the prompt by the fire handler so the model is
@@ -846,6 +846,12 @@ export const scheduledTaskFire = eventType("agent/scheduled-task.fire", {
   }),
 });
 
+export type ScheduledTaskFireData = z.infer<typeof scheduledTaskFire.schema>;
+
+export function buildScheduledTaskFireEvent(data: ScheduledTaskFireData) {
+  return { ...scheduledTaskFire.create(data), id: `${data.taskId}:${data.scheduledFor}` };
+}
+
 /**
  * One fire of a skill whose manifest declared a `schedule:` cron expression.
  * Emitted by the `skill-cron-ticker` (1-min cron) for each row whose
@@ -853,9 +859,9 @@ export const scheduledTaskFire = eventType("agent/scheduled-task.fire", {
  * the skill by id, no-ops if it has been disabled/deregistered since the tick
  * locked the row, and otherwise invokes the skill with empty inputs.
  *
- * The event `id` (set by the ticker, not in the schema) is
- * `${skillId}:${scheduledFor}`, from the row — both engines dedupe on it,
- * so a retried emit of the same row produces a no-op.
+ * The event `id` is `${skillId}:${scheduledFor}`, from the row
+ * (`buildSkillCronFireEvent`): the ticker owes it with the advance
+ * (design/owed-events.md), and both engines dedupe a republish on it.
  *
  * `gitSha` is the deploy pinned at lock time. The fire handler does not
  * enforce it against the current row's `git_sha` — `runner.invoke` reads
@@ -876,6 +882,12 @@ export const skillCronFire = eventType("skills/cron.fire", {
     scheduledFor: z.string(), // ISO 8601 UTC
   }),
 });
+
+export type SkillCronFireData = z.infer<typeof skillCronFire.schema>;
+
+export function buildSkillCronFireEvent(data: SkillCronFireData) {
+  return { ...skillCronFire.create(data), id: `${data.skillId}:${data.scheduledFor}` };
+}
 
 // --- User-defined pipelines (design/pipelines.md → Execution Model) ---
 

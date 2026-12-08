@@ -245,19 +245,14 @@ const scheduledTaskTickerFunction = defineFunction({
 });
 
 // Activity: lock the due rows (FOR UPDATE SKIP LOCKED, LIMIT 100), advance
-// each via croner, and return the fire payloads, all in one transaction.
-async function advanceDueScheduledTasks(deps): Promise<ScheduledFirePayload[]> { /* … */ }
+// each via croner, and record one owed `agent/scheduled-task.fire` per row,
+// id `${taskId}:${scheduledFor}`, all in one transaction (owed-events.md);
+// then wake the relay, which publishes them.
+async function advanceDueScheduledTasks(deps): Promise<{ picked: number }> { /* … */ }
 
-// Workflow: one attempt at the advance, then an emit that retries until accepted.
+// Workflow: one attempt at the advance. The fires are owed by its commit.
 export async function scheduledTaskTickerWorkflow(_args: CronArgs) {
-  const fires = await advanceDueScheduledTasks();
-  if (fires.length === 0) return { picked: 0 };
-  await emit(fires.map((fire) => ({
-    name: "agent/scheduled-task.fire",
-    id: `${fire.taskId}:${fire.scheduledFor}`, // the row's id: both engines dedupe on it
-    data: fire,
-  })));
-  return { picked: fires.length };
+  return advanceDueScheduledTasks();
 }
 ```
 
@@ -326,7 +321,7 @@ When a fire event lands, the fire handler dispatches the synthetic inbound, then
 
 | Concern | Approach |
 |-|-|
-| Idempotency | Event `id = ${task_id}:${next_run_at.toISOString()}`, from the row. The advance commits in the activity before the workflow emits, so a retried emit carries the same key and a later tick finds the row advanced. |
+| Idempotency | Event `id = ${task_id}:${next_run_at.toISOString()}`, from the row. The advance records the fire as an owed event in its transaction ([owed-events.md](owed-events.md)), so a commit whose activity result is lost keeps its fire. The advance has one attempt; the next tick finds the row advanced and records nothing, and a republish carries the same key. |
 | Drift | Each fire computes the next occurrence by passing the just-fired `next_run_at` to `croner.nextRun(after)` in the user's tz — anchored to the schedule, not to `now()`. |
 | Catch-up on outage | Default: fire-latest-only. After downtime the ticker finds `next_run_at <= now()` and emits one event using *that* `next_run_at`. The scheduled-for timestamp goes into the prompt so the model can be self-aware. `catchup_missed: true` rows backfill every missed occurrence. |
 | Multi-user from day 1 | `user_id NOT NULL`. The fire event carries `{ userId, profileId, taskId }`; `Service` is scoped to that user just like for an inbound turn. |

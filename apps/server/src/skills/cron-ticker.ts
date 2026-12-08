@@ -1,23 +1,21 @@
 /**
  * Skill cron ticker. A one-minute Temporal Schedule runs
- * `skillCronTickerWorkflow` (`cron-ticker.workflow.ts`), which:
+ * `skillCronTickerWorkflow` (`cron-ticker.workflow.ts`), whose one activity:
  *
  *   1. Locks every non-disabled `skills` row whose `schedule IS NOT NULL`
  *      and `next_run_at <= now()` via `FOR UPDATE SKIP LOCKED`, so a tick
  *      that overlaps another transaction doesn't double-pick a row.
  *   2. For each row: stamps `last_fired_at` to the row's stale fire time
  *      and advances `next_run_at` to the first occurrence after `now()` in
- *      the configured timezone, all inside the same transaction, returning
- *      the per-row fire payloads as the activity's result.
- *   3. Emits `skills/cron.fire` per payload through the `emit` activity. Each
- *      event carries `id = ${skillId}:${scheduledFor}`, from the row, so a
- *      retried emit lands once on either engine.
+ *      the configured timezone.
+ *   3. Records one `skills/cron.fire` per row as an owed event, id
+ *      `${skillId}:${scheduledFor}` from the row, in the same transaction
+ *      (design/owed-events.md), and wakes the relay after the commit.
  *
- * The advance commits before the emit, so an advanced row is no longer due
- * and no later tick re-locks it: the run's own emit is what delivers its
- * fire, and it retries until the event is accepted. One residual loses the
- * fire: the advance commits but Temporal never records the activity's result
- * (the worker dies first), so the retry finds the row not due.
+ * An advanced row is no longer due and no later tick re-locks it, so the
+ * owed event is what delivers its fire: the relay publishes it whatever
+ * happens to the activity after the commit, and a retry finds the row
+ * advanced and records nothing.
  *
  * Skills don't have a `catchup_missed` policy — a row whose `next_run_at`
  * is multiple days in the past fires once with that stale timestamp and
@@ -27,22 +25,26 @@
  *
  * Parallel to `src/agent/scheduling/ticker.ts` which serves the
  * `scheduled_tasks` table. Shared design: same FOR UPDATE SKIP LOCKED
- * pattern, same per-event id shape. Separate tables and events because the
- * dispatch semantics differ (skills are host-scoped, `runner.invoke` instead
- * of synthetic-inbound rotation). See design/skills.md → Invocation.
+ * pattern, same per-event id shape, same owed fires. Separate tables and
+ * events because the dispatch semantics differ (skills are host-scoped,
+ * `runner.invoke` instead of synthetic-inbound rotation). See
+ * design/skills.md → Invocation.
  */
 
 import { computeNextRun } from "../agent/scheduling/cron.js";
 import type { Transactor } from "../db/index.js";
+import { buildSkillCronFireEvent, type SkillCronFireData } from "../inngest/events.js";
+import { logger } from "../logger.js";
 import { defineFunction } from "../temporal/flow/define.js";
+import type { OwedEventRelay } from "../temporal/owed/relay.js";
+import { type OwedEventStore, refusedOf } from "../temporal/store/index.js";
 import type { SkillRow, SkillStore } from "./store/index.js";
 
 /**
  * Hard cap on rows picked per tick. Personal-scale single-user usage is
- * dozens-not-hundreds; 100 bounds the activity's result and the emitted
- * batch, both recorded in history. Matches the `scheduled-task-ticker` cap
- * by design — the two cron systems share a load profile and we want one
- * knob to tune.
+ * dozens-not-hundreds; 100 bounds the transaction and the owed events it
+ * records. Matches the `scheduled-task-ticker` cap by design — the two cron
+ * systems share a load profile and we want one knob to tune.
  */
 const TICK_BATCH_SIZE = 100;
 
@@ -55,6 +57,8 @@ export const skillCronTickerFunction = defineFunction({
 export interface SkillCronTickerDeps {
   runInTx: Transactor;
   store: Pick<SkillStore, "lockDueScheduledSkills" | "advanceSkillSchedule">;
+  owedEvents: Pick<OwedEventStore, "record">;
+  relay: Pick<OwedEventRelay, "wake">;
   /**
    * IANA timezone used to evaluate `manifest.schedule` cron expressions
    * when advancing `next_run_at`. Wired from `env.USER_TIMEZONE`.
@@ -66,16 +70,9 @@ export interface SkillCronTickerDeps {
   batchSize?: number;
 }
 
-/** Payload mirror of `skillCronFire.data`. */
-export interface SkillFirePayload {
-  skillId: string;
-  skillName: string;
-  gitSha: string;
-  scheduledFor: string;
-}
-
 export interface SkillCronTickerActivities {
-  advanceDueSkillSchedules(): Promise<SkillFirePayload[]>;
+  /** How many rows the tick advanced, each fire owed. */
+  advanceDueSkillSchedules(): Promise<{ picked: number }>;
 }
 
 export function createSkillCronTickerActivities(
@@ -85,27 +82,36 @@ export function createSkillCronTickerActivities(
 }
 
 /**
- * Lock the due rows, advance each, and return the fire payloads in the order
- * they were locked: one transaction, so a failure leaves every row due.
+ * Lock the due rows, advance each, and owe their fires in lock order: one
+ * transaction, so a failure leaves every row due and nothing owed.
  */
-async function advanceDueSkillSchedules(deps: SkillCronTickerDeps): Promise<SkillFirePayload[]> {
+async function advanceDueSkillSchedules(deps: SkillCronTickerDeps): Promise<{ picked: number }> {
   const now = (deps.now ?? (() => new Date()))();
   const batchSize = deps.batchSize ?? TICK_BATCH_SIZE;
 
-  return deps.runInTx(async (tx) => {
+  const { picked, refused } = await deps.runInTx(async (tx) => {
     const due = await deps.store.lockDueScheduledSkills(tx, { now, limit: batchSize });
-    const events: SkillFirePayload[] = [];
+    if (due.length === 0) return { picked: 0, refused: [] };
+    const fires: SkillCronFireData[] = [];
     for (const row of due) {
       assertScheduledRow(row);
-      events.push(buildFirePayload(row));
+      fires.push(firePayload(row));
       await deps.store.advanceSkillSchedule(
         tx,
         row.id,
         computeAdvance(row, now, deps.userTimezone),
       );
     }
-    return events;
+    const recorded = await deps.owedEvents.record(tx, fires.map(buildSkillCronFireEvent));
+    return { picked: due.length, refused: refusedOf(recorded) };
   });
+
+  // An earlier record under a refused id waits for an operator; the advance stands.
+  for (const { eventId, reason } of refused) {
+    logger.warn({ eventId, reason }, "owed skill cron fire is refused");
+  }
+  if (picked > 0) void deps.relay.wake();
+  return { picked };
 }
 
 /**
@@ -126,7 +132,7 @@ function assertScheduledRow(
   }
 }
 
-function buildFirePayload(row: SkillRow & { nextRunAt: Date }): SkillFirePayload {
+function firePayload(row: SkillRow & { nextRunAt: Date }): SkillCronFireData {
   return {
     skillId: row.id,
     skillName: row.name,

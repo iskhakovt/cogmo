@@ -1810,7 +1810,7 @@ Skills are invoked three ways:
 | Trigger | Source | Handling |
 |-|-|-|
 | **Manual (agent tool)** | LLM calls the skill's own tool (one tool per skill — see below) | The tool handler calls `runner.invoke` inside its durable tool step → dispatcher → worker → result returned to the LLM |
-| **Cron** | The single one-minute ticker (`skill-cron-ticker`, a Temporal cron), which locks due `skills` rows, advances them and emits one `skills/cron.fire` per row, id `${skillId}:${scheduledFor}` | Dispatcher → worker. Result handled by skill itself (posts to channel, writes memory, etc.) |
+| **Cron** | The single one-minute ticker (`skill-cron-ticker`, a Temporal cron), which locks due `skills` rows, advances them and owes one `skills/cron.fire` per row in the same transaction, id `${skillId}:${scheduledFor}` ([owed-events.md](owed-events.md)) | Dispatcher → worker. Result handled by skill itself (posts to channel, writes memory, etc.) |
 | **Event-driven** (future) | Inngest event subscription | Same path as cron |
 
 Manual invocations are synchronous from the LLM's perspective — tool result returned before the next turn. Cron invocations are fire-and-forget; skill output is whatever side effects the skill itself emits.
@@ -1871,19 +1871,19 @@ run finished pausing at attempt 0 ──▶ attempt 1 inserted retry_owed ──
 | Transition | By | Guard | Writes |
 |-|-|-|-|
 | insert → `owed` | the ticker's advance activity, in the transaction that advances `next_run_at` | the due `skills` row, locked `FOR UPDATE SKIP LOCKED`; `ON CONFLICT (skill_id, scheduled_for, attempt) DO UPDATE` with a no-op SET | the row, `due_at = scheduled_for` |
-| `owed` (re-emit) | each later tick, for an `owed` row whose `due_at` is more than one tick past | `status = 'owed'` | nothing; the tick returns the row with its due rows, and the fan-out sends it under its bus id again |
+| `owed` (re-emit) | each later tick, for an `owed` row whose `due_at` is more than one tick past | `status = 'owed'` | nothing; the tick records the fire as an owed event under its bus id again, in its transaction, and the relay publishes it ([owed-events.md](owed-events.md)) |
 | `owed` → `skipped: expired` | the tick, for an `owed` row whose `due_at` is more than 1 h past | `status = 'owed'` | `skip_reason`, `resolved_at` |
 | `owed` → `dispatched` | `skill-cron-fire`'s dispatch step, in `startOrRecoverRun`'s transaction | `status = 'owed'`; an event with no row (sent by a build before this table) inserts it `owed` first | `run_id` |
 | `owed` → `skipped` | the same step, for a runner rejection or a skill it cannot fire; a retryable `wasm_packages_unavailable` (and `[proposed]` `sandbox_unavailable`) only on the handler's final attempt, since earlier attempts throw so Inngest retries; a terminal one (`wheel_unavailable`, `hash_mismatch`) at once | `status = 'owed'` | `skip_reason`, `skip_detail`, `resolved_at` |
 | `owed` → `skipped: handler_failed` | `skill-cron-fire`'s `onFailure` | `status = 'owed'` | as above |
 | `dispatched` → `completed` | the run's finish transition, the sweeper's included, in its transaction | `status = 'dispatched' AND run_id = $run` | `resolved_at`; at attempt 0 with a pausing `error_kind`, the attempt-1 row, `retry_owed`, `due_at` the backoff's end |
-| `retry_owed` → `owed` | the ticker, once `due_at` has passed | `status = 'retry_owed'` | the fan-out sends it |
+| `retry_owed` → `owed` | the ticker, once `due_at` has passed | `status = 'retry_owed'` | the fire recorded as an owed event under its bus id, in the tick's transaction; the relay publishes it |
 
 **Per-state data.** `run_id` is set iff `dispatched` or `completed`, `skip_reason` iff `skipped`, `resolved_at` iff `skipped` or `completed` (CHECKs); `retry_owed` occurs only at attempt 1. Single fields, so they keep their natural types. `skills.last_fired_at` keeps recording the tick; the fire's own record is the row, so "why didn't the 09:00 digest run" is a query.
 
 | Failure mode | State left | Why it is safe, or the residual |
 |-|-|-|
-| The emit fails, or the process dies, after the advance commits | `owed` | the workflow's emit retries with the advance's recorded result; where the result was never recorded, the next tick re-emits the row |
+| The publish fails, or the process dies, after the advance commits | `owed` | the advance recorded the event as owed in its transaction, and the relay publishes it ([owed-events.md](owed-events.md)); the next tick re-emits the row too |
 | A re-emit of an event the bus already holds | `owed` or later | the bus drops the duplicate id within 24 h; a re-emit the handler receives meets the dispatch guard, which reads the row past `owed` and writes nothing |
 | The handler fails after its retries | `skipped: handler_failed` | its `onFailure`; re-emits stop with the row past `owed` |
 | `onFailure` is lost too, or the handler never receives the event | `owed` for up to an hour past `due_at` | each tick re-emits it, deduplicated by the bus; an hour past `due_at` the tick skips it `expired`, so a fire never runs more than an hour late |
