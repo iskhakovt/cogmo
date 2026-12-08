@@ -158,7 +158,7 @@ const outcome = await deps.runInTx(async (tx) => {
 void deps.relay.wake();
 ```
 
-A `refused` outcome means an earlier record under the same id was refused and is waiting for an operator: the use case's commit stands, and it logs the outcome. A use case that `EventPublisher.send`s an owable event after a commit is the bug class; `OWED_EVENT_TYPES` names the events review checks for.
+A `refused` outcome means an earlier record under the same id was refused and is waiting for an operator. Where an id can recur (a ticker's fire, stamped with its slot), the use case's commit stands and it logs the outcome after the commit. Where every id is new in the transaction (an inbound's arrival, a boundary's resolution), the outcome is an invariant violation and the use case throws. A use case that `EventPublisher.send`s an owable event after a commit is the bug class; `OWED_EVENT_TYPES` names the events review checks for.
 
 ## Relay `[confirmed]`
 
