@@ -39,6 +39,30 @@ export function refusedOf(
   );
 }
 
+/** A refused row as an operator sees it: the event's name, never its data. */
+export interface RefusedRow {
+  id: string;
+  eventId: string;
+  /** `event.name` when it is a JSON string, null otherwise. */
+  name: string | null;
+  reason: OwedEventRefusal;
+  issues: string;
+  createdAt: Date;
+}
+
+/** The owed events an operator acts on, and how far the relay is behind. */
+export interface OwedEventsView {
+  /** Oldest first. */
+  refused: ReadonlyArray<RefusedRow>;
+  pending: { count: number; oldestAt: Date | null };
+}
+
+/**
+ * An operator's conditional write on a refused row, keyed on the event id:
+ * `stale` when the row is pending, `not_found` when no row holds the id.
+ */
+export type OperatorOutcome = { kind: "transitioned" } | { kind: "stale" } | { kind: "not_found" };
+
 export type DueRow =
   | { kind: "parsed"; row: OwedRow }
   | { kind: "unparseable"; id: string; eventId: string; issues: string };
@@ -65,6 +89,12 @@ export interface OwedEventStore {
   ): Promise<{ kind: "refused" } | { kind: "stale" }>;
   /** When the oldest pending row was recorded, and how many rows are refused. */
   backlog(tx: Transaction): Promise<{ oldestPendingAt: Date | null; refused: number }>;
+  /** Every refused row, and the pending rows' count and oldest creation. */
+  inspect(tx: Transaction): Promise<OwedEventsView>;
+  /** Return a refused row to `pending`, clearing its refusal. */
+  retry(tx: Transaction, eventId: string): Promise<OperatorOutcome>;
+  /** Delete a refused row. */
+  discard(tx: Transaction, eventId: string): Promise<OperatorOutcome>;
 }
 
 function issuesOf(error: { issues: ReadonlyArray<{ path: PropertyKey[]; message: string }> }) {
@@ -187,5 +217,63 @@ export class DrizzleOwedEventStore implements OwedEventStore {
       .from(owedEvents)
       .where(eq(owedEvents.status, "refused"));
     return { oldestPendingAt: pending?.oldest ?? null, refused: refused?.value ?? 0 };
+  }
+
+  async inspect(tx: Transaction): Promise<OwedEventsView> {
+    const refused = await tx
+      .select({
+        id: owedEvents.id,
+        eventId: owedEvents.eventId,
+        // The name alone, and only a string one: the event's data never leaves the database here.
+        name: sql<
+          string | null
+        >`CASE WHEN jsonb_typeof(${owedEvents.event} -> 'name') = 'string' THEN ${owedEvents.event} ->> 'name' END`,
+        reason: owedEvents.refusalReason,
+        issues: owedEvents.refusalIssues,
+        createdAt: owedEvents.createdAt,
+      })
+      .from(owedEvents)
+      .where(eq(owedEvents.status, "refused"))
+      .orderBy(asc(owedEvents.id));
+    const [pending] = await tx
+      .select({ count: count(), oldestAt: min(owedEvents.createdAt) })
+      .from(owedEvents)
+      .where(eq(owedEvents.status, "pending"));
+    return {
+      refused: refused.map(({ reason, issues, ...row }): RefusedRow => {
+        // chk_owed_events_refusal requires both on every refused row.
+        if (reason === null || issues === null) {
+          throw new Error(`owed events: refused ${row.eventId} has no refusal`);
+        }
+        return { ...row, reason, issues };
+      }),
+      pending: { count: pending?.count ?? 0, oldestAt: pending?.oldestAt ?? null },
+    };
+  }
+
+  async retry(tx: Transaction, eventId: string): Promise<OperatorOutcome> {
+    const updated = await tx
+      .update(owedEvents)
+      .set({ status: "pending", refusalReason: null, refusalIssues: null })
+      .where(and(eq(owedEvents.eventId, eventId), eq(owedEvents.status, "refused")))
+      .returning({ id: owedEvents.id });
+    return updated.length === 0 ? this.#missed(tx, eventId) : { kind: "transitioned" };
+  }
+
+  async discard(tx: Transaction, eventId: string): Promise<OperatorOutcome> {
+    const deleted = await tx
+      .delete(owedEvents)
+      .where(and(eq(owedEvents.eventId, eventId), eq(owedEvents.status, "refused")))
+      .returning({ id: owedEvents.id });
+    return deleted.length === 0 ? this.#missed(tx, eventId) : { kind: "transitioned" };
+  }
+
+  /** Why a conditional write on `eventId` touched no row. */
+  async #missed(tx: Transaction, eventId: string): Promise<OperatorOutcome> {
+    const [row] = await tx
+      .select({ id: owedEvents.id })
+      .from(owedEvents)
+      .where(eq(owedEvents.eventId, eventId));
+    return row === undefined ? { kind: "not_found" } : { kind: "stale" };
   }
 }
