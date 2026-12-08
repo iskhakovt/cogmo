@@ -1,0 +1,1 @@
+Resolving a session boundary treats a `refused` outcome from recording its owed events as an invariant violation and throws, rolling the resolution back, as storing an inbound does: every event id in that transaction is new.
