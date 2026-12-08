@@ -37,7 +37,7 @@ Post-commit emits, classified by the rule. "Plan slice" is [orchestration-tempor
 | `conversation/cooldown/cleared` | `transport/namespaces/cooldown-cleared.ts:32` | Telemetry ([agent-resilience.md](agent-resilience.md) → Telemetry) | Disposable |
 | `skills/deploy/outcome` | `skills/deploy/announce-outcome.ts:28` | Caught and logged; `/skills` lists the deploy | Disposable |
 | `pipeline/gate.resolved` | `transport/namespaces/pipelines.ts:62`; nothing commits before it | The tap fails; the user taps again | Command |
-| `inbound/ready` (`origin: settlement`) `[proposed]` | A turn's Complete or Fail ([turn-batching.md](turn-batching.md#admission)), when rows were deferred to the turn or it was abandoned | Not emitted | Owed, recorded with the settlement: the use case emits from within, for `recover-conversation` and the reconciler as well as the turn |
+| `inbound/ready` (`origin: settlement`) `[proposed]` | A turn's Complete when rows were deferred to it, or its Fail as abandoned ([turn-batching.md](turn-batching.md#admission)) | Not emitted | Owed, recorded with the settlement: the use case emits from within, for the turn and for the reconciler |
 | `adapter/direct/outbound` | `transport/adapters/direct.ts:126` | Delivery, not a notification | Out of scope; plan slice 7 replaces it |
 
 Once `handle-message` and the coding orchestrators are workflows, their emits use `emit` and none is owed. The owed rows stay: edges have no workflow, and `coding/task/start` and `pipeline/stage.due` are emitted from inside tool use cases, whose handlers return text, not events.
