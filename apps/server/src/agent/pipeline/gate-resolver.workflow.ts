@@ -9,14 +9,11 @@
  * a tap is never failed.
  */
 
+import { log, proxyActivities, workflowInfo } from "@temporalio/workflow";
 import {
-  ActivityFailure,
-  isCancellation,
-  log,
-  proxyActivities,
-  workflowInfo,
-} from "@temporalio/workflow";
-import { applicationFailureOf } from "../../temporal/activity-failure.js";
+  applicationFailureOf,
+  rethrowUnlessActivityFailure,
+} from "../../temporal/activity-failure.js";
 import type { FlowActivities } from "../../temporal/flow/activities.js";
 import type { FlowEventOf } from "../../temporal/flow/types.js";
 import type { PipelineGateActivities } from "./gate-functions.js";
@@ -28,11 +25,15 @@ import {
 } from "./gate-resolver.js";
 import type { FailedResolutionInspection, ResolveGateOutcome } from "./resolve-gate.js";
 
-const { resolvePipelineGate, inspectFailedPipelineGate, notifyPipelineGate } =
-  proxyActivities<PipelineGateActivities>({
-    startToCloseTimeout: "1m",
-    retry: { maximumAttempts: 3 },
-  });
+const { resolvePipelineGate, notifyPipelineGate } = proxyActivities<PipelineGateActivities>({
+  startToCloseTimeout: "1m",
+  retry: { maximumAttempts: 3 },
+});
+
+const { inspectFailedPipelineGate } = proxyActivities<PipelineGateActivities>({
+  startToCloseTimeout: "1m",
+  retry: { maximumAttempts: 2 },
+});
 
 const { emit } = proxyActivities<FlowActivities>({
   startToCloseTimeout: "30s",
@@ -50,7 +51,7 @@ async function send(
   try {
     await notifyPipelineGate({ conversationId, text: followUps.notice });
   } catch (error) {
-    if (isCancellation(error) || !(error instanceof ActivityFailure)) throw error;
+    rethrowUnlessActivityFailure(error);
     log.warn("pipeline gate notice not delivered after retries", logContext);
   }
 }
@@ -65,7 +66,7 @@ export async function pipelineGateResolverWorkflow(
   try {
     outcome = await resolvePipelineGate({ runId, gateKey, decision, resolverRunId });
   } catch (error) {
-    if (isCancellation(error) || !(error instanceof ActivityFailure)) throw error;
+    rethrowUnlessActivityFailure(error);
     const failure = applicationFailureOf(error);
     log.error("gate resolution failed after retries", { ...logContext, failure: failure?.type });
     const inspection = await inspectFailedPipelineGate({

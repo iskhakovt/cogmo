@@ -140,8 +140,8 @@ describe("DrizzlePipelineRunStore", () => {
     });
   });
 
-  describe("listRunsAt", () => {
-    it("lists the runs in a status created before the bound, oldest first, with their definitions", async () => {
+  describe("listRunsParkedAtGate", () => {
+    it("lists the runs parked at a gate created before the bound, oldest first, with their definitions", async () => {
       const older = await seedRun("plan-gate");
       const newer = await seedRun("plan-gate");
       const running = await seedRun();
@@ -158,10 +158,7 @@ describe("DrizzlePipelineRunStore", () => {
       await createdAt(late.run.id, "2026-12-08T12:00:00Z");
 
       const listed = await tx((trx) =>
-        runStore.listRunsAt(trx, {
-          status: "waiting_gate",
-          createdBefore: new Date("2026-12-08T12:00:00Z"),
-        }),
+        runStore.listRunsParkedAtGate(trx, { createdBefore: new Date("2026-12-08T12:00:00Z") }),
       );
 
       expect(listed.map(({ run }) => run.id)).toEqual([older.run.id, newer.run.id]);

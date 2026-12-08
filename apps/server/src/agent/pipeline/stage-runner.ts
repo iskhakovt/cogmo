@@ -256,7 +256,6 @@ export function createPipelineStageRunner(deps: PipelineStageRunnerDeps) {
             conversationId,
             pipelineName: definition.name,
             stageId,
-            prompt: stage.instructions ?? "",
             iteration,
             gate,
           }),

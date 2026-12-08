@@ -3,8 +3,10 @@
  * every active session on the run's conversation, as a `post_pipeline_gate`
  * action of the session's channel (design/transport/adapters.md → Channel
  * actions). A channel whose adapter doesn't post gates answers `unsupported`.
- * Tried once: the gate's waiter owns the timeout, so a post that fails or
- * never happens cannot wedge the run, and a retry could post it twice.
+ * The gate's instructions are read from the run's pinned definition, not
+ * carried on the event. Tried once: the gate's waiter owns the timeout, so a
+ * post that fails or never happens cannot wedge the run, and a retry could
+ * post it twice.
  */
 
 import type { Transactor } from "../db/index.js";
@@ -33,6 +35,8 @@ export interface PipelineGatePromptDeps {
   runInTx: Transactor;
   transportStore: Pick<TransportStore, "getActiveSessionsForConversation">;
   channelActions: ChannelActions;
+  /** The gate stage's instructions, or null when the run or the stage is gone. */
+  gateInstructions(args: { runId: string; stageId: string }): Promise<string | null>;
 }
 
 export function createPipelineGatePromptActivities(
@@ -40,6 +44,8 @@ export function createPipelineGatePromptActivities(
 ): PipelineGatePromptActivities {
   return {
     async postPipelineGatePrompt(gate) {
+      const prompt = await deps.gateInstructions({ runId: gate.runId, stageId: gate.stageId });
+      if (prompt === null) return [];
       const sessions = await deps.runInTx((tx) =>
         deps.transportStore.getActiveSessionsForConversation(tx, gate.conversationId),
       );
@@ -52,7 +58,7 @@ export function createPipelineGatePromptActivities(
           gateKey: gate.gateKey,
           pipelineName: gate.pipelineName,
           stageId: gate.stageId,
-          prompt: gate.prompt,
+          prompt,
           timeoutMs: gate.timeoutMs,
         });
         posts.push({ channelId, result });

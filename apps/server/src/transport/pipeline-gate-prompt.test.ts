@@ -14,12 +14,15 @@ const GATE: PipelineGatePendingData = {
   conversationId: "conv-1",
   pipelineName: "issue-to-pr",
   stageId: "approve",
-  prompt: "Approve the plan?",
   timeoutMs: 3_600_000,
   onTimeout: { kind: "abort" },
 };
 
-function setup(sessions: Array<{ channelId: string; platformAddress: string }>) {
+function setup(
+  sessions: Array<{ channelId: string; platformAddress: string }>,
+  instructions: string | null = "Approve the plan?",
+) {
+  const gateInstructions = vi.fn().mockResolvedValue(instructions);
   const transportStore = mockTransportStore({
     getActiveSessionsForConversation: vi.fn().mockResolvedValue(sessions),
   });
@@ -28,8 +31,9 @@ function setup(sessions: Array<{ channelId: string; platformAddress: string }>) 
     runInTx: fakeRunInTx,
     transportStore,
     channelActions,
+    gateInstructions,
   });
-  return { activities, transportStore, channelActions };
+  return { activities, transportStore, channelActions, gateInstructions };
 }
 
 describe("pipelineGatePromptFunction", () => {
@@ -46,8 +50,8 @@ describe("pipelineGatePromptFunction", () => {
 });
 
 describe("postPipelineGatePrompt", () => {
-  it("posts the gate to every active session on the run's conversation, through its channel", async () => {
-    const { activities, transportStore, channelActions } = setup([
+  it("posts the gate, with the pinned definition's instructions, to every active session on the run's conversation", async () => {
+    const { activities, transportStore, channelActions, gateInstructions } = setup([
       { channelId: "tg", platformAddress: "4242" },
       { channelId: "web", platformAddress: "web-1" },
     ]);
@@ -57,6 +61,7 @@ describe("postPipelineGatePrompt", () => {
 
     const posts = await activities.postPipelineGatePrompt(GATE);
 
+    expect(gateInstructions).toHaveBeenCalledWith({ runId: "run-1", stageId: "approve" });
     expect(transportStore.getActiveSessionsForConversation).toHaveBeenCalledWith(
       expect.anything(),
       "conv-1",
@@ -84,6 +89,17 @@ describe("postPipelineGatePrompt", () => {
       },
       { channelId: "web", result: { kind: "unsupported" } },
     ]);
+  });
+
+  it("posts nothing when the run or its gate stage is gone", async () => {
+    const { activities, transportStore, channelActions } = setup(
+      [{ channelId: "tg", platformAddress: "4242" }],
+      null,
+    );
+
+    expect(await activities.postPipelineGatePrompt(GATE)).toEqual([]);
+    expect(transportStore.getActiveSessionsForConversation).not.toHaveBeenCalled();
+    expect(channelActions.perform).not.toHaveBeenCalled();
   });
 
   it("posts nothing when the conversation has no active session", async () => {

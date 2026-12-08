@@ -61,8 +61,8 @@ function parked(
 }
 
 function setup(runs: PipelineRunWithDefinition[]) {
-  const runStore = mock<Pick<PipelineRunStore, "listRunsAt">>();
-  runStore.listRunsAt.mockResolvedValue(runs);
+  const runStore = mock<Pick<PipelineRunStore, "listRunsParkedAtGate">>();
+  runStore.listRunsParkedAtGate.mockResolvedValue(runs);
   const dispatcher = mock<Pick<Dispatcher, "startRun">>();
   dispatcher.startRun.mockResolvedValue(ok(undefined));
   return { deps: { runInTx: fakeRunInTx, runStore, dispatcher }, runStore, dispatcher };
@@ -73,8 +73,7 @@ describe("rearmGateWaiters", () => {
     const { deps, runStore } = setup([]);
 
     expect(await rearmGateWaiters(deps, bounds)).toEqual(ok(0));
-    expect(runStore.listRunsAt).toHaveBeenCalledWith(expect.anything(), {
-      status: "waiting_gate",
+    expect(runStore.listRunsParkedAtGate).toHaveBeenCalledWith(expect.anything(), {
       createdBefore: cutoverAt,
     });
   });
@@ -112,7 +111,6 @@ describe("rearmGateWaiters", () => {
             conversationId: "conv-run-1",
             pipelineName: "issue-to-pr",
             stageId: "approve",
-            prompt: "Approve the plan?",
             timeoutMs: 2 * 60 * 60 * 1000,
             onTimeout: { kind: "remind", maxReminders: 3, finalAction: "abort" },
           },

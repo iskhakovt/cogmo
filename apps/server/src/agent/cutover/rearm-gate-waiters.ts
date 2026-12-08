@@ -8,7 +8,7 @@ import type { CutoverBounds } from "./run-cutover.js";
 
 export interface RearmGateWaitersDeps {
   runInTx: Transactor;
-  runStore: Pick<PipelineRunStore, "listRunsAt">;
+  runStore: Pick<PipelineRunStore, "listRunsParkedAtGate">;
   /** The dispatcher on the Temporal client: the re-arm reaches Temporal alone. */
   dispatcher: Pick<Dispatcher, "startRun">;
 }
@@ -27,7 +27,7 @@ export async function rearmGateWaiters(
   bounds: CutoverBounds,
 ): Promise<Result<number, DispatchError>> {
   const parked = await deps.runInTx((tx) =>
-    deps.runStore.listRunsAt(tx, { status: "waiting_gate", createdBefore: bounds.cutoverAt }),
+    deps.runStore.listRunsParkedAtGate(tx, { createdBefore: bounds.cutoverAt }),
   );
   let started = 0;
   for (const { run, definition } of parked) {
@@ -45,7 +45,6 @@ export async function rearmGateWaiters(
       conversationId: run.conversationId,
       pipelineName: definition.name,
       stageId: stage.id,
-      prompt: stage.instructions ?? "",
       iteration: run.iteration,
       gate: stage.gate,
     });

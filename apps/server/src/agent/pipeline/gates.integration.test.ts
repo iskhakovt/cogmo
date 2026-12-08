@@ -1,7 +1,8 @@
 /**
  * A gate checkpoint's functions on the dev server: the waiter's reminders and
- * timeout, its cancel by the gate's settlement, the resolver's follow-ups and
- * its failure path, and the keyboard post. The activities are fakes that
+ * timeout, its cancel by the gate's settlement and its check that the run is
+ * still parked, the resolver's follow-ups and its failure path, and the
+ * keyboard post. The activities are fakes that
  * record their calls; the resolve returns the outcome a test sets for its run.
  */
 
@@ -12,6 +13,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
 import { buildPipelineGateTapEvent, pipelineGateKey } from "../../inngest/events.js";
 import { FLOW_CAPS, flowWorkflowId } from "../../temporal/flow/dispatcher.js";
+import { laneStateQuery } from "../../temporal/flow/messages.js";
 import {
   type FlowHarness,
   recordHistory,
@@ -40,6 +42,9 @@ const notices: Array<{ conversationId: string; text: string }> = [];
 const outcomes = new Map<string, ResolveGateOutcome>();
 /** Notices that fail for good. */
 const undeliverable = new Set<string>();
+/** Runs that have left their gate; every other run reads as parked. */
+const leftGate = new Set<string>();
+const parkedChecks: string[] = [];
 
 const base = { conversationId: "conv-1", pipelineName: "issue-to-pr" };
 
@@ -57,6 +62,10 @@ const activities: PipelineGateActivities = {
     return args.failParkedRunWith === null
       ? { kind: "parked" }
       : { kind: "failed", conversationId: "conv-1" };
+  },
+  isPipelineGateParked: async ({ runId }) => {
+    parkedChecks.push(runId);
+    return !leftGate.has(runId);
   },
   notifyPipelineGate: async (notice) => {
     if (undeliverable.has(notice.text)) {
@@ -81,6 +90,7 @@ const promptActivities = createPipelineGatePromptActivities({
       .mockResolvedValue([{ channelId: "tg", platformAddress: "4242" }]),
   }),
   channelActions,
+  gateInstructions: vi.fn().mockResolvedValue("Approve the plan?"),
 });
 
 beforeAll(async () => {
@@ -111,14 +121,17 @@ async function resultOf(workflowId: string): Promise<unknown> {
   return flow.temporal.client.workflow.getHandle(workflowId).result();
 }
 
-function gate(onTimeout: NonNullable<Stage["gate"]>["onTimeout"], timeoutMs: number) {
+function gate(
+  onTimeout: NonNullable<Stage["gate"]>["onTimeout"],
+  timeoutMs: number,
+  conversationId = "conv-1",
+) {
   const runId = randomUUID();
   const event = gatePendingEvent({
     runId,
-    conversationId: "conv-1",
+    conversationId,
     pipelineName: "issue-to-pr",
     stageId: "approve",
-    prompt: "Approve the plan?",
     iteration: 0,
     gate: { timeout: "1m", onTimeout },
   });
@@ -143,9 +156,12 @@ describe("pipeline-gate-waiter", () => {
     const waiterId = `pipeline-gate-waiter:${gateKey}`;
 
     expect(await resultOf(waiterId)).toEqual({
+      kind: "timed_out",
       gateKey,
       decision: "timeout_proceed",
     });
+    // Checked before each reminder and before the timeout.
+    expect(parkedChecks.filter((id) => id === runId)).toHaveLength(3);
 
     expect(notices).toContainEqual({
       conversationId: "conv-1",
@@ -181,6 +197,24 @@ describe("pipeline-gate-waiter", () => {
     await recordHistory(flow, "pipeline-gate-waiter-timeout", waiterId, null);
     await recordHistory(flow, "pipeline-gate-resolver", resolverId(timeoutId), null);
     await recordHistory(flow, "pipeline-gate-prompt", `pipeline-gate-prompt:${pending.id}`, null);
+  });
+
+  it("ends without reminding or emitting once its run has left the gate unsettled", async () => {
+    const { runId, gateKey, pending } = gate(
+      { kind: "remind", maxReminders: 2, finalAction: "abort" },
+      200,
+      "conv-left",
+    );
+    leftGate.add(runId);
+    expect((await flow.dispatcher.emit([pending])).isOk()).toBe(true);
+    const waiterId = `pipeline-gate-waiter:${gateKey}`;
+
+    expect(await resultOf(waiterId)).toEqual({ kind: "left_gate", gateKey });
+    expect(parkedChecks.filter((id) => id === runId)).toHaveLength(1);
+    expect(notices.filter((n) => n.conversationId === "conv-left")).toEqual([]);
+    const timeoutId = `${pending.id}:pipeline-gate-waiter:emit-timeout-resolution`;
+    expect(await statusOf(resolverId(timeoutId))).toBeNull();
+    await recordHistory(flow, "pipeline-gate-waiter-left-gate", waiterId, null);
   });
 
   it("is cancelled once a tap's resolution settles the gate, and emits nothing", async () => {
@@ -267,6 +301,18 @@ describe("pipeline-gate-resolver", () => {
     expect(notices.map((n) => n.text)).toContain(
       "⚠️ Your decision at this checkpoint couldn't be applied. The checkpoint is still open and will resolve on its timeout.",
     );
+
+    // The same button again is the same event id, so the same resolver run id,
+    // which the server refuses while it retains the first: nothing is retried.
+    const lane = flow.temporal.client.workflow.getHandle(
+      flowWorkflowId("lane:pipeline-gate-resolver", runId),
+    );
+    await until(async () => (await lane.describe()).status.name === "COMPLETED", 15_000);
+    expect(
+      (await flow.dispatcher.emit([{ name: tap.name, id: tap.id, data: tap.data }])).isOk(),
+    ).toBe(true);
+    await until(async () => (await lane.query(laneStateQuery)).duplicates === 1, 15_000);
+    expect(resolves.filter((r) => r.runId === runId)).toHaveLength(1);
   });
 
   it("completes a committed resolution though its notice can't be delivered", async () => {

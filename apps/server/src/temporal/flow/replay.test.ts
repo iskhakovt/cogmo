@@ -35,6 +35,7 @@ const EXPECTED = [
   "pipeline-gate-prompt",
   "pipeline-gate-resolver",
   "pipeline-gate-resolver-failed",
+  "pipeline-gate-waiter-left-gate",
   "pipeline-gate-waiter-timeout",
   "run-branch-sweep-cron",
   "run-branch-sweep-repo",

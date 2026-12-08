@@ -14,10 +14,11 @@ import type { TransportContext } from "./context.js";
 export interface PipelinesNamespace {
   /**
    * Emit `pipeline/gate.resolved`, keyed on the gate and the decision, if
-   * `gateToken` names the gate the run is parked on, so a leftover button from an earlier gate is refused. The
-   * tapper is identified before the run is looked up, so an unknown tapper
-   * learns nothing about which runs exist. The status check is advisory;
-   * the resolver's conditional flip decides races.
+   * `gateToken` names the gate the run is parked on, so a leftover button
+   * from an earlier gate is refused. The tapper is identified before the run
+   * is looked up, so an unknown tapper learns nothing about which runs exist.
+   * The status check is advisory; the resolver's conditional flip decides
+   * races.
    */
   resolveGate(
     runId: string,

@@ -212,7 +212,6 @@ describe("createPipelineStageRunner", () => {
           conversationId: "conv-1",
           pipelineName: "plan-then-build",
           stageId: "approve",
-          prompt: "Approve the plan?",
           timeoutMs: 2 * 86_400_000,
           onTimeout: { kind: "remind", maxReminders: 1, finalAction: "abort" },
         },

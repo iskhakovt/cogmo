@@ -970,8 +970,6 @@ export const pipelineGatePending = eventType("pipeline/gate.pending", {
     // schema doesn't import domain code; events.test.ts pins the two together.
     pipelineName: z.string().max(64),
     stageId: z.string().max(64),
-    /** The gate's prose instructions — rendered above the keyboard. */
-    prompt: z.string(),
     timeoutMs: z.number().int().positive(),
     onTimeout: z.discriminatedUnion("kind", [
       z.object({ kind: z.literal("proceed") }),

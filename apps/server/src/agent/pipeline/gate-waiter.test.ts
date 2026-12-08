@@ -11,7 +11,6 @@ function pendingEvent(onTimeout: PipelineGatePendingData["onTimeout"]) {
       conversationId: "conv-1",
       pipelineName: "issue-to-pr",
       stageId: "plan-gate",
-      prompt: "Approve the plan?",
       timeoutMs: 3_600_000,
       onTimeout,
     },

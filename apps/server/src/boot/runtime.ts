@@ -20,6 +20,7 @@ import { rearmIdleTimers } from "../agent/cutover/rearm-idle-timers.js";
 import { runCutover } from "../agent/cutover/run-cutover.js";
 import { createIdleTimerActivities, idleTimerFunction } from "../agent/idle-timer.js";
 import { pipelineGateFunctions } from "../agent/pipeline/gate-functions.js";
+import { loadGateInstructions } from "../agent/pipeline/load-gate-instructions.js";
 import { scheduledTaskTickerFunction } from "../agent/scheduling/ticker.js";
 import { createWebTools } from "../agent/web-tools.js";
 import { env } from "../env.js";
@@ -244,6 +245,8 @@ export async function bootstrapRuntime(
       runInTx: core.runInTx,
       transportStore: core.transportStore,
       channelActions: transport.channelActions,
+      gateInstructions: (args) =>
+        loadGateInstructions({ runInTx: core.runInTx, runStore: core.pipelineRunStore }, args),
     }),
   };
 

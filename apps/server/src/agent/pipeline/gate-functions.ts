@@ -10,6 +10,7 @@
 import { buildPipelineGatePendingEvent, pipelineGateKey } from "../../inngest/events.js";
 import { defineFunction, type RegisteredFunction } from "../../temporal/flow/define.js";
 import type { DeliveryRouter } from "../../transport/delivery-router.js";
+import { isGateParked } from "./is-gate-parked.js";
 import {
   type FailedResolutionInspection,
   type GateClaimArgs,
@@ -51,18 +52,16 @@ export function gatePendingEvent(args: {
   conversationId: string;
   pipelineName: string;
   stageId: string;
-  prompt: string;
   iteration: number;
   gate: NonNullable<Stage["gate"]>;
 }) {
-  const { runId, conversationId, pipelineName, stageId, prompt, iteration, gate } = args;
+  const { runId, conversationId, pipelineName, stageId, iteration, gate } = args;
   return buildPipelineGatePendingEvent({
     runId,
     gateKey: pipelineGateKey(runId, stageId, iteration),
     conversationId,
     pipelineName,
     stageId,
-    prompt,
     timeoutMs: parseDurationMs(gate.timeout),
     onTimeout: gate.onTimeout,
   });
@@ -75,12 +74,14 @@ export interface PipelineGateActivities {
   inspectFailedPipelineGate(
     args: GateClaimArgs & { failParkedRunWith: PipelineRunFailure | null },
   ): Promise<FailedResolutionInspection>;
+  /** Whether the run is still parked on the gate: the waiter's check before it fires. */
+  isPipelineGateParked(args: { runId: string; gateKey: string }): Promise<boolean>;
   /** Tell the run's conversation about its gate. */
   notifyPipelineGate(args: { conversationId: string; text: string }): Promise<void>;
 }
 
 export interface PipelineGateActivityDeps extends ResolveGateDeps {
-  runStore: ResolveGateDeps["runStore"] & Pick<PipelineRunStore, "failRun">;
+  runStore: ResolveGateDeps["runStore"] & Pick<PipelineRunStore, "failRun" | "getRun">;
   deliveryRouter: Pick<DeliveryRouter, "notifyConversation">;
 }
 
@@ -90,6 +91,7 @@ export function createPipelineGateActivities(
   return {
     resolvePipelineGate: (args) => resolveGate(deps, args),
     inspectFailedPipelineGate: (args) => inspectFailedResolution(deps, args),
+    isPipelineGateParked: (args) => isGateParked(deps, args),
     notifyPipelineGate: ({ conversationId, text }) =>
       deps.deliveryRouter.notifyConversation(conversationId, text),
   };

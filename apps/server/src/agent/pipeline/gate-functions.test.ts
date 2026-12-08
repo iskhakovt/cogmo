@@ -15,7 +15,6 @@ const PENDING = gatePendingEvent({
   conversationId: "conv-1",
   pipelineName: "issue-to-pr",
   stageId: "approve",
-  prompt: "Approve the plan?",
   iteration: 0,
   gate: { timeout: "2h", onTimeout: { kind: "remind", maxReminders: 2, finalAction: "abort" } },
 });
@@ -85,7 +84,6 @@ describe("gatePendingEvent", () => {
         conversationId: "conv-1",
         pipelineName: "issue-to-pr",
         stageId: "approve",
-        prompt: "Approve the plan?",
         timeoutMs: 7_200_000,
         onTimeout: { kind: "remind", maxReminders: 2, finalAction: "abort" },
       },
@@ -125,5 +123,20 @@ describe("createPipelineGateActivities", () => {
       }),
     ).toEqual({ kind: "not_found" });
     expect(runStore.getRunWithDefinition).toHaveBeenCalledWith(expect.anything(), "run-1");
+  });
+
+  it("checks the gate through isGateParked", async () => {
+    const runStore = mock<PipelineRunStore>();
+    runStore.getRun.mockResolvedValue(undefined);
+    const activities = createPipelineGateActivities({
+      runInTx: fakeRunInTx,
+      runStore,
+      deliveryRouter: { notifyConversation: vi.fn() },
+    });
+
+    expect(
+      await activities.isPipelineGateParked({ runId: "run-1", gateKey: "run-1:approve:0" }),
+    ).toBe(false);
+    expect(runStore.getRun).toHaveBeenCalledWith(expect.anything(), "run-1");
   });
 });

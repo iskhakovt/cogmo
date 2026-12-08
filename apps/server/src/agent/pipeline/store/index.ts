@@ -359,13 +359,13 @@ export interface PipelineRunStore {
   getRunWithDefinition(tx: Transaction, id: string): Promise<PipelineRunWithDefinition | undefined>;
 
   /**
-   * Every run in `status` created before `createdBefore`, joined to its
-   * pinned definition, oldest first: the cutover's re-arm
+   * Every run parked at `waiting_gate` created before `createdBefore`, joined
+   * to its pinned definition, oldest first: the cutover's re-arm
    * (design/orchestration-temporal.md → Cutover).
    */
-  listRunsAt(
+  listRunsParkedAtGate(
     tx: Transaction,
-    args: { status: PipelineRunStatus; createdBefore: Date },
+    args: { createdBefore: Date },
   ): Promise<PipelineRunWithDefinition[]>;
 
   /**
@@ -519,16 +519,19 @@ export class DrizzlePipelineRunStore implements PipelineRunStore {
     return rows[0];
   }
 
-  async listRunsAt(
+  async listRunsParkedAtGate(
     tx: Transaction,
-    args: { status: PipelineRunStatus; createdBefore: Date },
+    args: { createdBefore: Date },
   ): Promise<PipelineRunWithDefinition[]> {
     return tx
       .select({ run: pipelineRuns, definition: pipelineDefinitions })
       .from(pipelineRuns)
       .innerJoin(pipelineDefinitions, eq(pipelineRuns.definitionId, pipelineDefinitions.id))
       .where(
-        and(eq(pipelineRuns.status, args.status), lt(pipelineRuns.createdAt, args.createdBefore)),
+        and(
+          eq(pipelineRuns.status, "waiting_gate"),
+          lt(pipelineRuns.createdAt, args.createdBefore),
+        ),
       )
       .orderBy(asc(pipelineRuns.createdAt), asc(pipelineRuns.id));
   }
