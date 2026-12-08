@@ -1864,20 +1864,31 @@ See [Run failures](#run-failures): the `error_kind` class decides retry, notific
 ```
 advance ─▶ owed ──dispatch──▶ dispatched ──run finished──▶ completed
                      ├──skip──────────▶ skipped
-                     └──handler failed, or 1 h past due_at──▶ skipped
+                     └──handler failed, or past expires_at──▶ skipped
 run finished pausing at attempt 0 ──▶ attempt 1 inserted retry_owed ──due──▶ owed
 ```
 
 | Transition | By | Guard | Writes |
 |-|-|-|-|
-| insert → `owed` | the ticker's advance activity, in the transaction that advances `next_run_at` | the due `skills` row, locked `FOR UPDATE SKIP LOCKED`; `ON CONFLICT (skill_id, scheduled_for, attempt) DO UPDATE` with a no-op SET | the row, `due_at = scheduled_for` |
+| insert → `owed` | the ticker's advance activity, in the transaction that advances `next_run_at` | the due `skills` row, locked `FOR UPDATE SKIP LOCKED`; `ON CONFLICT (skill_id, scheduled_for, attempt) DO UPDATE` with a no-op SET | the row at the latest due slot, `due_at = scheduled_for`, `missed_slots`, `expires_at` |
 | `owed` (re-emit) | each later tick, for an `owed` row whose `due_at` is more than one tick past | `status = 'owed'` | nothing; the tick records the fire as an owed event under its bus id again, in its transaction, and the relay publishes it ([owed-events.md](owed-events.md)) |
-| `owed` → `skipped: expired` | the tick, for an `owed` row whose `due_at` is more than 1 h past | `status = 'owed'` | `skip_reason`, `resolved_at` |
-| `owed` → `dispatched` | `skill-cron-fire`'s dispatch step, in `startOrRecoverRun`'s transaction | `status = 'owed'`; an event with no row (sent by a build before this table) inserts it `owed` first | `run_id` |
+| `owed` → `skipped: expired` | the tick, for an `owed` row past its deadline, and the dispatch step | `status = 'owed' AND expires_at <= now` | `skip_reason`, `resolved_at` |
+| `owed` → `dispatched` | `skill-cron-fire`'s dispatch step, in `startOrRecoverRun`'s transaction | `status = 'owed' AND (expires_at IS NULL OR expires_at > now)`; an event with no row (sent by a build before this table) inserts it `owed` first, with a null `expires_at` | `run_id` |
 | `owed` → `skipped` | the same step, for a runner rejection or a skill it cannot fire; a retryable `wasm_packages_unavailable` (and `[proposed]` `sandbox_unavailable`) only on the handler's final attempt, since earlier attempts throw so Inngest retries; a terminal one (`wheel_unavailable`, `hash_mismatch`) at once | `status = 'owed'` | `skip_reason`, `skip_detail`, `resolved_at` |
 | `owed` → `skipped: handler_failed` | `skill-cron-fire`'s `onFailure` | `status = 'owed'` | as above |
-| `dispatched` → `completed` | the run's finish transition, the sweeper's included, in its transaction | `status = 'dispatched' AND run_id = $run` | `resolved_at`; at attempt 0 with a pausing `error_kind`, the attempt-1 row, `retry_owed`, `due_at` the backoff's end |
-| `retry_owed` → `owed` | the ticker, once `due_at` has passed | `status = 'retry_owed'` | the fire recorded as an owed event under its bus id, in the tick's transaction; the relay publishes it |
+| `dispatched` → `completed` | the run's finish transition, the sweeper's included, in its transaction | `status = 'dispatched' AND run_id = $run` | `resolved_at`; at attempt 0 with a pausing `error_kind`, the attempt-1 row, `retry_owed`, `due_at` the backoff's end, `expires_at` attempt 0's, `missed_slots` 0 |
+| `retry_owed` → `owed` | the ticker, once `due_at` has passed | `status = 'retry_owed'`, and the deadline not passed | the fire recorded as an owed event under its bus id, in the tick's transaction; the relay publishes it |
+| `retry_owed` → `skipped: expired` | the ticker, once `due_at` has passed | `status = 'retry_owed' AND expires_at <= now` | `skip_reason`, `resolved_at` |
+
+**Lateness.** A skill's fire follows [scheduling.md → Lateness](scheduling.md#lateness) as a `next_occurrence` schedule: the tick fires the latest due slot, counts the earlier ones in `missed_slots`, and sets `expires_at` to the later of the next occurrence in `USER_TIMEZONE` and the tick's `now` + 5 minutes. `expires_at` is null only on a row adopted from an event. A retry whose backoff ends past the deadline is skipped, not promoted.
+
+**S12 settles**, before this section is confirmed:
+
+- Recovery of a fire nothing claims. The re-emit above repeats an id the engine has already accepted and drops, and `handler_failed` ends a fire a later delivery could run; a scheduled task's fire stays `owed` and is shown to the operator ([scheduling.md → Unresolved fires](scheduling.md#unresolved-fires)).
+- A fire left `dispatched` when its run reaches `executed` and the host stops before the finish.
+- Run-as, sha and schedule read in transactions separate from the claim, across a deploy or rollback.
+- Supersession after a deploy rewrites `next_run_at`: a task's guard is its highest dispatched slot on the task row ([scheduling.md → Admission](scheduling.md#admission)).
+- A schedule with no later occurrence, and a changed `USER_TIMEZONE` against a stored `next_run_at`.
 
 **Per-state data.** `run_id` is set iff `dispatched` or `completed`, `skip_reason` iff `skipped`, `resolved_at` iff `skipped` or `completed` (CHECKs); `retry_owed` occurs only at attempt 1. Single fields, so they keep their natural types. `skills.last_fired_at` keeps recording the tick; the fire's own record is the row, so "why didn't the 09:00 digest run" is a query.
 
@@ -1886,7 +1897,7 @@ run finished pausing at attempt 0 ──▶ attempt 1 inserted retry_owed ──
 | The publish fails, or the process dies, after the advance commits | `owed` | the advance recorded the event as owed in its transaction, and the relay publishes it ([owed-events.md](owed-events.md)); the next tick re-emits the row too |
 | A re-emit of an event the bus already holds | `owed` or later | the bus drops the duplicate id within 24 h; a re-emit the handler receives meets the dispatch guard, which reads the row past `owed` and writes nothing |
 | The handler fails after its retries | `skipped: handler_failed` | its `onFailure`; re-emits stop with the row past `owed` |
-| `onFailure` is lost too, or the handler never receives the event | `owed` for up to an hour past `due_at` | each tick re-emits it, deduplicated by the bus; an hour past `due_at` the tick skips it `expired`, so a fire never runs more than an hour late |
+| `onFailure` is lost too, or the handler never receives the event | `owed` until `expires_at` | each tick re-emits it, deduplicated by the bus; at `expires_at` the tick skips it `expired` |
 | A run's finish transaction fails | `dispatched` | the run's finish and the fire's completion commit together or not at all |
 | A dispatched run is swept | `completed`; for `host_lost` at attempt 0, the attempt-1 row `retry_owed` | the sweeper's finish is a run finish |
 | Two ticks at once | one row per key | the Schedule's overlap `SKIP`, `SKIP LOCKED` and the unique key |
@@ -2686,6 +2697,8 @@ skill_cron_fires (
   attempt       INT NOT NULL,                 -- 0 the fire, 1 the pausing re-fire; CHECK attempt IN (0, 1) AND (status <> 'retry_owed' OR attempt = 1)
   status        skill_cron_fire_status NOT NULL,
   due_at        TIMESTAMPTZ NOT NULL,         -- scheduled_for at attempt 0; the backoff's end at attempt 1
+  missed_slots  INT NOT NULL,                 -- earlier slots coalesced into this one; 0 at attempt 1
+  expires_at    TIMESTAMPTZ,                  -- nullable: the deadline (scheduling.md → Lateness); attempt 1 copies attempt 0's; null on a row adopted from an event
   run_id        UUID REFERENCES skill_runs(id),  -- nullable: set iff status IN ('dispatched', 'completed') (CHECK)
   skip_reason   skill_cron_skip_reason,       -- nullable: set iff status = 'skipped' (CHECK)
   skip_detail   TEXT,                         -- nullable: the rejection's text, when it has one
