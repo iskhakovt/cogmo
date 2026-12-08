@@ -62,13 +62,25 @@ export async function createTestDatabase(): Promise<{
   };
 }
 
-/** Truncate all public tables. */
+/**
+ * Empty every public table.
+ *
+ * Deletes rather than truncates: a `TRUNCATE` gives each table and index a
+ * new relation file, so emptying the schema's ~50 tables that way costs
+ * 50–100 ms per call even when they are already empty, against about 1 ms for
+ * the deletes. Store tests call this before or after every test. Foreign-key
+ * triggers are off for the deletes (`session_replication_role = replica`, which
+ * PGlite's superuser may set), so the tables need no particular order. The
+ * setting is transaction-local, so it ends with the statement. No table uses a
+ * sequence, so there is no identity to restart.
+ */
 export async function truncateAll(db: Database): Promise<void> {
   await db.execute(sql`
     DO $$ DECLARE r RECORD;
     BEGIN
+      PERFORM set_config('session_replication_role', 'replica', true);
       FOR r IN (SELECT tablename FROM pg_tables WHERE schemaname = 'public') LOOP
-        EXECUTE 'TRUNCATE TABLE ' || quote_ident(r.tablename) || ' RESTART IDENTITY CASCADE';
+        EXECUTE format('DELETE FROM %I', r.tablename);
       END LOOP;
     END $$;
   `);
