@@ -71,7 +71,7 @@ export interface ServeStages<B> {
   startWebUi(boot: B): Promise<NonNullable<ServeResources["web"]>>;
   startConnectors(boot: B): Promise<ServeResources["connectors"]>;
   startInngest(boot: B): Promise<InngestEndpoint>;
-  /** Stop the owed-event relay ahead of the drain, so no pass publishes during it. Bounded, and never rejects. */
+  /** Stop the owed-event relay ahead of the drain, so no pass starts a publish during it. Bounded, and never rejects. */
   stopRelay(boot: B): Promise<void>;
   /** Bounded, and never rejects. */
   teardown(boot: B, started: Started): Promise<void>;
