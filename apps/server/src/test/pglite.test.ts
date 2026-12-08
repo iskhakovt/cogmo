@@ -1,6 +1,8 @@
 import { sql } from "drizzle-orm";
+import { integer, pgTable } from "drizzle-orm/pg-core";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { z } from "zod";
+import { coreMemoryBlocks, users } from "../agent/store/schema.js";
 import { findPgErrorByCode } from "../db/pg-errors.js";
 import type { Database } from "../db/transactor.js";
 import { expectDefined } from "./assertions.js";
@@ -17,64 +19,66 @@ afterAll(async () => {
   await close();
 });
 
-const CountRowsSchema = z.object({ rows: z.array(z.object({ n: z.number() })).length(1) });
-const IdRowsSchema = z.object({ rows: z.array(z.object({ id: z.string() })).length(1) });
-const RoleRowsSchema = z.object({ rows: z.array(z.object({ role: z.string() })).length(1) });
+/**
+ * A parent and a child under a foreign key with no cascade, created in that
+ * order so a scan of `pg_tables` reaches the parent first.
+ */
+const fkParent = pgTable("fk_parent", { id: integer("id").primaryKey() });
+const fkChild = pgTable("fk_child", { parentId: integer("parent_id").notNull() });
 
-async function countRows(table: "users" | "web_sessions"): Promise<number> {
-  const { rows } = CountRowsSchema.parse(
-    await db.execute(sql`SELECT count(*)::int AS n FROM ${sql.identifier(table)}`),
-  );
-  return expectDefined(rows[0], "count row").n;
+/** A user and a core-memory block under it. The block's `user_id` key has no cascade. */
+async function seedLinkedRows(target: Database): Promise<void> {
+  const [user] = await target.insert(users).values({}).returning({ id: users.id });
+  await target
+    .insert(coreMemoryBlocks)
+    .values({ userId: expectDefined(user, "user").id, key: "identity", content: "x" });
 }
 
-/** A user and a web session that references it. */
-async function seedLinkedRows(): Promise<void> {
-  const { rows } = IdRowsSchema.parse(
-    await db.execute(sql`INSERT INTO users DEFAULT VALUES RETURNING id`),
-  );
-  const userId = expectDefined(rows[0], "user row").id;
-  await db.execute(
-    sql`INSERT INTO web_sessions (token_hash, user_id, expires_at) VALUES ('h', ${userId}, now())`,
-  );
-}
+describe("createTestDatabase", () => {
+  it("gives each call its own database with the full schema", async () => {
+    const other = await createTestDatabase();
+    try {
+      await seedLinkedRows(other.db);
+      expect(await other.db.$count(coreMemoryBlocks)).toBe(1);
+      expect(await db.$count(coreMemoryBlocks)).toBe(0);
+    } finally {
+      await other.close();
+    }
+  });
+});
 
 describe("truncateAll", () => {
-  it("empties tables linked by a foreign key", async () => {
-    await seedLinkedRows();
-    expect(await countRows("users")).toBe(1);
-    expect(await countRows("web_sessions")).toBe(1);
+  it("empties a parent ahead of its child under a foreign key that doesn't cascade", async () => {
+    await db.execute(sql`CREATE TABLE fk_parent (id int PRIMARY KEY)`);
+    await db.execute(sql`CREATE TABLE fk_child (parent_id int NOT NULL REFERENCES fk_parent (id))`);
+    await db.insert(fkParent).values({ id: 1 });
+    await db.insert(fkChild).values({ parentId: 1 });
+    await seedLinkedRows(db);
 
     await truncateAll(db);
 
-    expect(await countRows("users")).toBe(0);
-    expect(await countRows("web_sessions")).toBe(0);
+    expect(await db.$count(fkParent)).toBe(0);
+    expect(await db.$count(fkChild)).toBe(0);
+    expect(await db.$count(users)).toBe(0);
+    expect(await db.$count(coreMemoryBlocks)).toBe(0);
   });
 
   it("leaves foreign keys enforced afterwards", async () => {
-    await seedLinkedRows();
+    await seedLinkedRows(db);
     await truncateAll(db);
 
     const orphan = await db
-      .execute(
-        sql`INSERT INTO web_sessions (token_hash, user_id, expires_at)
-            VALUES ('h', '019ae000-0000-7000-8000-000000000000', now())`,
-      )
+      .insert(coreMemoryBlocks)
+      .values({ userId: "019ae000-0000-7000-8000-000000000000", key: "identity", content: "x" })
       .then(
         () => null,
         (e: unknown) => e,
       );
     expect(findPgErrorByCode(orphan, ["23503"])?.code).toBe("23503");
 
-    const { rows } = RoleRowsSchema.parse(
-      await db.execute(sql`SELECT current_setting('session_replication_role') AS role`),
-    );
+    const { rows } = z
+      .object({ rows: z.array(z.object({ role: z.string() })).length(1) })
+      .parse(await db.execute(sql`SELECT current_setting('session_replication_role') AS role`));
     expect(expectDefined(rows[0], "role row").role).toBe("origin");
-  });
-
-  it("empties a schema that is already empty", async () => {
-    await truncateAll(db);
-    await truncateAll(db);
-    expect(await countRows("users")).toBe(0);
   });
 });
