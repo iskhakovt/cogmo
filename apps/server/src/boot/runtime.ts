@@ -9,11 +9,14 @@
 
 import { lookup } from "node:dns/promises";
 import { metrics } from "@opentelemetry/api";
+import { match } from "ts-pattern";
 import {
   runBranchSweepCronFunction,
   runBranchSweepRepoFunction,
 } from "../agent/coding/cleanup-orphan-run-branches.js";
 import { codingLeafFunctions } from "../agent/coding/leaf-functions.js";
+import { rearmIdleTimers } from "../agent/cutover/rearm-idle-timers.js";
+import { runCutover } from "../agent/cutover/run-cutover.js";
 import { createIdleTimerActivities, idleTimerFunction } from "../agent/idle-timer.js";
 import { scheduledTaskTickerFunction } from "../agent/scheduling/ticker.js";
 import { createWebTools } from "../agent/web-tools.js";
@@ -21,6 +24,7 @@ import { env } from "../env.js";
 import { channelChecks } from "../liveness/channel-check.js";
 import { OWED_EVENTS_CHECK_BOUNDS, owedEventsCheck } from "../liveness/owed-events-check.js";
 import { type Liveness, LivenessRegistry, SYSTEM_CLOCK } from "../liveness/registry.js";
+import { logger } from "../logger.js";
 import { sandboxReaperFunction } from "../sandbox/reaper.js";
 import { skillCronTickerFunction } from "../skills/cron-ticker.js";
 import { skillVenvsReaperFunction } from "../skills/deps-reaper-function.js";
@@ -28,6 +32,7 @@ import { skillsMirrorReconcileFunction } from "../skills/mirror-reconcile.js";
 import type { SkillRunnerImpl } from "../skills/runner.js";
 import { skillRunsSweeperFunction } from "../skills/runs-sweeper.js";
 import type { RegisteredFunction } from "../temporal/flow/define.js";
+import type { Dispatcher } from "../temporal/flow/dispatcher.js";
 import { OWED_RELAY_BOUNDS, startOwedEventRelay } from "../temporal/owed/relay.js";
 import { boundaryFunctions } from "../transport/boundary/functions.js";
 import { createAgentFunctions, createAgentTools, createConversationTriggers } from "./agent.js";
@@ -67,6 +72,39 @@ export function temporalFunctions(): RegisteredFunction[] {
   ];
 }
 
+/** Run the cutover; a cutover error fails the boot. */
+async function cutoverAtBoot(
+  core: CoreDeps,
+  dispatcher: Dispatcher,
+  idleTimeoutMs: number,
+): Promise<void> {
+  const deps = { runInTx: core.runInTx, agentStore: core.agentStore, dispatcher, idleTimeoutMs };
+  const outcome = await runCutover(
+    { bootstrapLock: core.bootstrapLock, runInTx: core.runInTx, store: core.agentStore },
+    { steps: [{ name: "idle-timer", rearm: (bounds) => rearmIdleTimers(deps, bounds) }] },
+  );
+  if (outcome.isErr()) {
+    throw match(outcome.error)
+      .with(
+        { kind: "rearm_refused" },
+        ({ step, error }) =>
+          new Error(`the cutover's ${step} re-arm was refused: ${JSON.stringify(error)}`),
+      )
+      .with(
+        { kind: "completed_elsewhere" },
+        ({ status }) =>
+          new Error(
+            `another boot moved the cutover to '${status}' during this boot's re-arm, after this boot's bootstrap lock connection was lost; restart this process`,
+          ),
+      )
+      .exhaustive();
+  }
+  match(outcome.value)
+    .with({ kind: "rearmed" }, ({ rearmed }) => logger.info({ rearmed }, "cutover re-arm done"))
+    .with({ kind: "already_done" }, () => undefined)
+    .exhaustive();
+}
+
 export async function bootstrapRuntime(
   core: CoreDeps,
   sandbox: SandboxDeps,
@@ -100,6 +138,11 @@ export async function bootstrapRuntime(
   const timing = sessionTiming();
   const mcpRegistry = await startMcpRegistry(core);
   const triggers = createConversationTriggers(core, agentTools);
+
+  // The cutover's re-arm, under the bootstrap lock, before the relay and the
+  // channels admit anything and before `serve` starts the worker
+  // (design/orchestration-temporal.md → Cutover → Boot).
+  await cutoverAtBoot(core, orchestration.dispatcher, timing.idleTimeoutMs);
 
   // Before the channels start, so an edge's first tap has a relay to wake.
   const owedRelay = startOwedEventRelay({

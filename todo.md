@@ -5,6 +5,7 @@
 ### Orchestration (design/orchestration-temporal.md)
 
 - [ ] `p1` Move orchestration from Inngest to Temporal on the `next-major` release train: slices 1–7 of [design/orchestration-temporal.md](design/orchestration-temporal.md) → Migration plan, each moving its functions wholesale with their boot re-arm. `handle-message`'s own design review, against that doc's entry criteria, comes before slice 6. Its Open questions lead with the owner decisions the plan needs.
+- [ ] `p1` Before the major is released: the cutover's boot guard that refuses to start while a non-terminal `coding_tasks` row holds a `git-remote` assignment (design/orchestration-temporal.md → Cutover, the `stopped → rearming` row; design/sandbox.md → Operator upgrade). The cutover row and runner ship without it; it lands with the Daytona removal, and without it a refused upgrade has no untouched database to go back to.
 
 ### Coding delegation & sandbox
 
