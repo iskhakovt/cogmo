@@ -236,7 +236,7 @@ The step is safe to add under runs in flight: the router and the timers plan no 
 
 Residuals:
 
-- A window that fires as a newer inbound N commits, before N's own arrival is routed, runs N's turn then; a concurrent inbound with a lower id that commits after that turn's `load-inbound` is behind the cursor and gets no turn, a blindness of the cursor to ids committing out of order that admission has with any trigger.
+- A window that fires as a newer inbound N commits, before N's own arrival is routed, runs N's turn then; a concurrent inbound with a lower id that commits after that turn's `load-inbound` is behind the cursor and gets no turn, a blindness of the cursor to ids committing out of order that admission has with any trigger. [turn-batching.md](../turn-batching.md) `[proposed]` replaces the cursor as the batch boundary with explicit membership; the cursor stays the turn's name.
 - Under cooldown, that window and N's own each send a cooldown notice, as any two windows do while inbounds stay unbatched ([agent-resilience.md](../agent-resilience.md#in-cooldown-reply-confirmed)).
 
 ### Adapter: Event Emission

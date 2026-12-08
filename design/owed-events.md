@@ -37,6 +37,7 @@ Post-commit emits, classified by the rule. "Plan slice" is [orchestration-tempor
 | `conversation/cooldown/cleared` | `transport/namespaces/cooldown-cleared.ts:32` | Telemetry ([agent-resilience.md](agent-resilience.md) → Telemetry) | Disposable |
 | `skills/deploy/outcome` | `skills/deploy/announce-outcome.ts:28` | Caught and logged; `/skills` lists the deploy | Disposable |
 | `pipeline/gate.resolved` | `transport/namespaces/pipelines.ts:62`; nothing commits before it | The tap fails; the user taps again | Command |
+| `inbound/ready` (`origin: settlement`) `[proposed]` | A turn's Complete or Fail ([turn-batching.md](turn-batching.md#admission)), when rows were deferred to the turn or it was abandoned | Not emitted | Owed, recorded with the settlement: the use case emits from within, for `recover-conversation` and the reconciler as well as the turn |
 | `adapter/direct/outbound` | `transport/adapters/direct.ts:126` | Delivery, not a notification | Out of scope; plan slice 7 replaces it |
 
 Once `handle-message` and the coding orchestrators are workflows, their emits use `emit` and none is owed. The owed rows stay: edges have no workflow, and `coding/task/start` and `pipeline/stage.due` are emitted from inside tool use cases, whose handlers return text, not events.
@@ -54,6 +55,7 @@ A relayed event can arrive twice, late, or after a newer one. Ids absorb only pa
 | `pipeline/stage.due` | The stage runner | Skips unless the run is `running` at that stage and iteration (`agent/pipeline/stage-runner.ts:167`). The check precedes the agentic stage and nothing claims the stage, so two deliveries running at once both pass it; only the conversation lane, which holds a whole run (plan slice 6), serializes them, and the second then finds the cursor moved. |
 | `agent/scheduled-task.fire` | The fire handler | `dispatchScheduledFire` returns the inbound already stored under `<taskId>:<scheduledFor>` (`agent/scheduling/dispatch-fire.ts:54`); its re-announced arrival meets the turn's guard. A fire first delivered after a newer one of its task runs late, as a missed fire does. |
 | `skills/cron.fire` | The skill cron fire | `skill_runs.idempotency_key` `skill-cron:<skillId>:<scheduledFor>` (`skills/cron-fire-handler.ts:119`). A fire first delivered after a newer one of its skill runs late, on the skill as deployed then. |
+| `inbound/ready` (`origin: settlement`) `[proposed]` | Admission, directly: no debounce window | The wake names the settled turn, and admission may take only that turn's deferred rows (and an abandoned turn's own) that are still `pending`. A duplicate, or one delivered after a newer turn took them, finds none and skips; a newer arrival is never in the set, so it keeps its own window ([turn-batching.md](turn-batching.md#admission)). |
 
 An event joins `OWED_EVENT_TYPES` only with a row here.
 

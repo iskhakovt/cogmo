@@ -36,6 +36,7 @@ Read `design/` for the full picture. Key docs:
 | [crash-recovery.md](design/crash-recovery.md) | Durability map of `handle-message`, what re-executes on retry, test contract |
 | [context-management.md](design/context-management.md) | Token counting, compaction pipeline, model registry |
 | [prompt-caching.md](design/prompt-caching.md) | Byte-stable prompt prefix, per-turn context on the user message, provider-neutral cache intent, usage accounting |
+| [turn-batching.md](design/turn-batching.md) | Which inbounds a chat turn consumes — per-inbound batching status, the `turns` execution record, admission, one open turn per conversation, the settlement wake |
 | [transport/](design/transport/) | Messaging architecture — adapters, sessions, debounce, routing, identity |
 | [voice.md](design/voice.md) | Voice messages — speech-to-text inbound, text-to-speech outbound, pluggable providers |
 | [operator-facade.md](design/operator-facade.md) | Plan to split `Transport` into the channel contract and an operator-command surface |
