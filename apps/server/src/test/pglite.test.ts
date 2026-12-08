@@ -20,13 +20,13 @@ afterAll(async () => {
 });
 
 /**
- * A parent and a child under a foreign key with no cascade, created in that
- * order so a scan of `pg_tables` reaches the parent first.
+ * Two tables whose rows reference each other under foreign keys with no
+ * cascade, so neither can be emptied first while the keys are checked.
  */
-const fkParent = pgTable("fk_parent", { id: integer("id").primaryKey() });
-const fkChild = pgTable("fk_child", { parentId: integer("parent_id").notNull() });
+const fkA = pgTable("fk_a", { id: integer("id").primaryKey(), bId: integer("b_id") });
+const fkB = pgTable("fk_b", { id: integer("id").primaryKey(), aId: integer("a_id").notNull() });
 
-/** A user and a core-memory block under it. The block's `user_id` key has no cascade. */
+/** A user and a core-memory block under it. The block's `user_id` foreign key has no cascade. */
 async function seedLinkedRows(target: Database): Promise<void> {
   const [user] = await target.insert(users).values({}).returning({ id: users.id });
   await target
@@ -48,17 +48,21 @@ describe("createTestDatabase", () => {
 });
 
 describe("truncateAll", () => {
-  it("empties a parent ahead of its child under a foreign key that doesn't cascade", async () => {
-    await db.execute(sql`CREATE TABLE fk_parent (id int PRIMARY KEY)`);
-    await db.execute(sql`CREATE TABLE fk_child (parent_id int NOT NULL REFERENCES fk_parent (id))`);
-    await db.insert(fkParent).values({ id: 1 });
-    await db.insert(fkChild).values({ parentId: 1 });
+  it("empties tables whose rows reference each other", async () => {
+    await db.execute(sql`CREATE TABLE fk_a (id int PRIMARY KEY, b_id int)`);
+    await db.execute(
+      sql`CREATE TABLE fk_b (id int PRIMARY KEY, a_id int NOT NULL REFERENCES fk_a (id))`,
+    );
+    await db.execute(sql`ALTER TABLE fk_a ADD FOREIGN KEY (b_id) REFERENCES fk_b (id)`);
+    await db.insert(fkA).values({ id: 1 });
+    await db.insert(fkB).values({ id: 1, aId: 1 });
+    await db.update(fkA).set({ bId: 1 });
     await seedLinkedRows(db);
 
     await truncateAll(db);
 
-    expect(await db.$count(fkParent)).toBe(0);
-    expect(await db.$count(fkChild)).toBe(0);
+    expect(await db.$count(fkA)).toBe(0);
+    expect(await db.$count(fkB)).toBe(0);
     expect(await db.$count(users)).toBe(0);
     expect(await db.$count(coreMemoryBlocks)).toBe(0);
   });

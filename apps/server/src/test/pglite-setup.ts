@@ -9,21 +9,27 @@ import type { TestProject } from "vitest/node";
 import * as schema from "../db/schemas.js";
 
 /**
- * Global setup for every project that calls `createTestDatabase()`
- * (`./pglite.ts`): applies the schema once with `pushSchema` and dumps the
- * data directory, which each test database restores instead of pushing the
- * schema itself. PGlite bundles PostgreSQL 18, so the schema's `uuidv7()` PK
- * default resolves against core, as on the `pgvector/pgvector:pg18` image.
+ * Global setup behind `createTestDatabase()` (`./pglite.ts`): applies the
+ * schema once with `pushSchema` and dumps the data directory, which each test
+ * database restores. PGlite bundles PostgreSQL 18, so the schema's `uuidv7()`
+ * PK default resolves against core, as on the `pgvector/pgvector:pg18` image.
  */
 export async function setup(project: TestProject): Promise<() => Promise<void>> {
   const dir = await mkdtemp(join(tmpdir(), "cogmo-pglite-"));
-  const client = new PGlite();
-  // biome-ignore lint/suspicious/noExplicitAny: pushSchema expects PgDatabase<any>
-  const { apply } = await pushSchema(schema, drizzle({ client, schema }) as any);
-  await apply();
+  const removeDir = () => rm(dir, { recursive: true, force: true });
   const snapshot = join(dir, "schema.tar");
-  await writeFile(snapshot, Buffer.from(await (await client.dumpDataDir("none")).arrayBuffer()));
-  await client.close();
+  const client = new PGlite();
+  try {
+    // biome-ignore lint/suspicious/noExplicitAny: pushSchema expects PgDatabase<any>
+    const { apply } = await pushSchema(schema, drizzle({ client, schema }) as any);
+    await apply();
+    await writeFile(snapshot, Buffer.from(await (await client.dumpDataDir("none")).arrayBuffer()));
+  } catch (e) {
+    await removeDir();
+    throw e;
+  } finally {
+    await client.close();
+  }
   project.provide("pgliteSnapshot", snapshot);
-  return () => rm(dir, { recursive: true, force: true });
+  return removeDir;
 }
