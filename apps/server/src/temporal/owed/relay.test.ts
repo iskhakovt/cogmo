@@ -75,6 +75,9 @@ function fakeStore(inboundIds: ReadonlyArray<string | null>) {
     settle,
     refuse,
     backlog: vi.fn(),
+    inspect: vi.fn(),
+    retry: vi.fn(),
+    discard: vi.fn(),
   };
   const pending = () => rows.filter((r) => r.status === "pending").map((r) => r.eventId);
   const refused = () =>
