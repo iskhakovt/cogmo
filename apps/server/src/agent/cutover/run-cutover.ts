@@ -2,6 +2,7 @@ import { err, ok, type Result } from "neverthrow";
 import { match } from "ts-pattern";
 import type { BootstrapLock } from "../../db/bootstrap-lock.js";
 import type { Transactor } from "../../db/index.js";
+import { logger } from "../../logger.js";
 import type { DispatchError } from "../../temporal/flow/dispatcher.js";
 import type { Cutover, CutoverStore } from "../store/index.js";
 import type { CutoverStatusValue } from "../store/schema.js";
@@ -93,10 +94,11 @@ async function rearm(
       { kind: "transitioned" },
       (): Result<CutoverOutcome, CutoverError> => ok({ kind: "rearmed", rearmed: [...rearmed] }),
     )
-    .with(
-      { kind: "stale" },
-      ({ status }): Result<CutoverOutcome, CutoverError> =>
-        err({ kind: "completed_elsewhere", status }),
-    )
+    .with({ kind: "stale" }, ({ status }): Result<CutoverOutcome, CutoverError> => {
+      // Logged here as well as returned: the lock's unlock rejects on the
+      // dead connection and that rejection replaces this result.
+      logger.error({ cutoverId: cutover.id, status }, "cutover completed by another boot");
+      return err({ kind: "completed_elsewhere", status });
+    })
     .exhaustive();
 }

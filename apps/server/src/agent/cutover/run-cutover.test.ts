@@ -30,9 +30,9 @@ function rowStore(stop: Date | null) {
     return { ...state.row };
   });
   store.findCutoverStop.mockResolvedValue(stop);
-  store.completeCutover.mockImplementation(async () => {
+  store.completeCutover.mockImplementation(async (_tx, id) => {
     const row = state.row;
-    if (row === null) throw new Error("no cutover row");
+    if (row === null || row.id !== id) throw new Error("no cutover row");
     if (row.status !== "rearming") return { kind: "stale", status: row.status };
     state.row = { ...row, status: "done" };
     return { kind: "transitioned" };
