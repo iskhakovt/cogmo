@@ -202,6 +202,16 @@ export interface TranscriptStore {
   ): Promise<{ id: string; lastInboundMessageId: string } | undefined>;
 
   /**
+   * Each conversation whose newest chat reply, the row
+   * `getLastAssistantMessage` reads, was created strictly after `since`, with
+   * that reply's id. Ordered by the reply's id.
+   */
+  listConversationsAnsweredSince(
+    tx: Transaction,
+    since: Date,
+  ): Promise<ReadonlyArray<{ conversationId: string; messageId: string }>>;
+
+  /**
    * The newest assistant row newer than `afterMessageId` (any row when
    * `null`) carrying `inboundId` as its cursor — the final reply of a
    * committed `persist-new-messages` for that batch — and whether its content
@@ -499,6 +509,36 @@ export class DrizzleTranscriptStore implements TranscriptStore {
       .orderBy(desc(messages.id))
       .limit(1);
     return rows[0];
+  }
+
+  async listConversationsAnsweredSince(
+    tx: Transaction,
+    since: Date,
+  ): Promise<ReadonlyArray<{ conversationId: string; messageId: string }>> {
+    // The newest chat reply of every conversation, as `getLastAssistantMessage`
+    // reads it; the bound applies to that reply alone, so an older reply in
+    // range never stands in for a newer one out of it.
+    const newest = await tx
+      .selectDistinctOn([messages.conversationId], {
+        conversationId: messages.conversationId,
+        messageId: messages.id,
+        createdAt: messages.createdAt,
+      })
+      .from(messages)
+      .leftJoin(inboundMessages, eq(inboundMessages.id, messages.lastInboundMessageId))
+      .where(
+        and(
+          eq(messages.role, "assistant"),
+          or(isNull(inboundMessages.source), ne(inboundMessages.source, "pipeline")),
+        ),
+      )
+      .orderBy(messages.conversationId, desc(messages.id));
+    return R.pipe(
+      newest,
+      R.filter((reply) => reply.createdAt.getTime() > since.getTime()),
+      R.sortBy((reply) => reply.messageId),
+      R.map(({ conversationId, messageId }) => ({ conversationId, messageId })),
+    );
   }
 
   async findLastAssistantMessageByInbound(
