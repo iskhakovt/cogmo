@@ -66,6 +66,8 @@ export type TransportError =
    * user gets a clean error rather than a raw PG 22P02.
    */
   | { code: "schedule_id_malformed"; id: string }
+  /** `enable` on a one-off that has fired: a second run is a new task. */
+  | { code: "schedule_already_fired"; id: string }
   /**
    * `evolution.triggerReflection` was called on a deployment that didn't
    * wire a reflection trigger (test setups, future deployments that

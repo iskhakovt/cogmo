@@ -100,26 +100,45 @@ export function validateCron(
   return ok(undefined);
 }
 
+/** A stored schedule croner refuses: its expression or its timezone does not parse. */
+export interface CronUnparseable {
+  kind: "unparseable";
+  message: string;
+}
+
 /**
- * Compute the next occurrence of a cron expression in an IANA timezone,
- * strictly after `after`. Assumes the expression and timezone have
- * already been validated via `validateCron` — does not re-run the
- * field-count or interval checks, and rethrows croner's parse errors
- * unmodified for the "shouldn't happen" path.
- *
- * Throws `Error` if the expression has no future occurrence (croner
- * returns null) — this is genuinely unreachable for our recurring crons
- * but the type forces us to handle the case.
+ * The next occurrence of a cron expression in an IANA timezone, strictly
+ * after `after`: `null` when it has none, an error when the expression or
+ * the timezone does not parse. Checks no field count or interval; a stored
+ * row was validated by `validateCron` when it was written.
+ */
+export function nextOccurrence(
+  expression: string,
+  timezone: string,
+  after: Date,
+): Result<Date | null, CronUnparseable> {
+  try {
+    return ok(new Cron(expression, { timezone, paused: true }).nextRun(after));
+  } catch (e) {
+    // croner throws on a pattern it can't parse at construction, and on an
+    // unknown timezone at the first date it converts.
+    return err({ kind: "unparseable", message: e instanceof Error ? e.message : String(e) });
+  }
+}
+
+/**
+ * {@link nextOccurrence} for a schedule validated in this call path: throws
+ * when it does not parse or has no occurrence after `after`, both bugs there.
  */
 export function computeNextRun(expression: string, timezone: string, after: Date): Date {
-  const cron = new Cron(expression, { timezone, paused: true });
-  const next = cron.nextRun(after);
-  if (!next) {
+  const next = nextOccurrence(expression, timezone, after);
+  if (next.isErr()) throw new Error(`cron expression "${expression}": ${next.error.message}`);
+  if (next.value === null) {
     throw new Error(
       `cron expression "${expression}" (${timezone}) has no occurrence after ${after.toISOString()}`,
     );
   }
-  return next;
+  return next.value;
 }
 
 /**

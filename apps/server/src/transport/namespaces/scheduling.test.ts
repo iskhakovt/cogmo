@@ -41,6 +41,7 @@ function makeTask(overrides: Partial<ScheduledTask> = {}): ScheduledTask {
     prompt: "morning briefing",
     nextRunAt: new Date("2026-06-01T09:00:00Z"),
     lastRunAt: null,
+    lastDispatchedFor: null,
     enabled: true,
     catchupMissed: false,
     source: "agent",
@@ -111,11 +112,7 @@ describe("Transport.scheduling.disable", () => {
     expect(result.isOk()).toBe(true);
     if (result.isErr()) throw new Error("unreachable");
     expect(result.value).toEqual({ id: TASK_ID, alreadyAtState: false });
-    expect(agentStore.setScheduledTaskEnabled).toHaveBeenCalledWith(
-      expect.anything(),
-      TASK_ID,
-      false,
-    );
+    expect(agentStore.disableScheduledTask).toHaveBeenCalledWith(expect.anything(), TASK_ID);
   });
 
   it("is idempotent on already-disabled rows (alreadyAtState=true, no store write)", async () => {
@@ -127,7 +124,8 @@ describe("Transport.scheduling.disable", () => {
     expect(result.isOk()).toBe(true);
     if (result.isErr()) throw new Error("unreachable");
     expect(result.value.alreadyAtState).toBe(true);
-    expect(agentStore.setScheduledTaskEnabled).not.toHaveBeenCalled();
+    expect(agentStore.disableScheduledTask).not.toHaveBeenCalled();
+    expect(agentStore.enableScheduledTask).not.toHaveBeenCalled();
   });
 
   it("refuses cross-user ids with schedule_not_found (opaque, doesn't leak existence)", async () => {
@@ -141,7 +139,8 @@ describe("Transport.scheduling.disable", () => {
     // Same code as unknown id — adversary can't distinguish
     // "doesn't exist" from "owned by another user".
     expect(result.error).toEqual({ code: "schedule_not_found", id: TASK_ID });
-    expect(agentStore.setScheduledTaskEnabled).not.toHaveBeenCalled();
+    expect(agentStore.disableScheduledTask).not.toHaveBeenCalled();
+    expect(agentStore.enableScheduledTask).not.toHaveBeenCalled();
   });
 
   it("returns schedule_not_found for unknown ids", async () => {
@@ -166,7 +165,8 @@ describe("Transport.scheduling.disable", () => {
     // No DB calls — the UUID-shape gate fires before identity check
     // and store lookup.
     expect(agentStore.getScheduledTask).not.toHaveBeenCalled();
-    expect(agentStore.setScheduledTaskEnabled).not.toHaveBeenCalled();
+    expect(agentStore.disableScheduledTask).not.toHaveBeenCalled();
+    expect(agentStore.enableScheduledTask).not.toHaveBeenCalled();
   });
 
   it("rejects unknown handles with identity_rejected (after UUID-shape check)", async () => {
@@ -188,11 +188,21 @@ describe("Transport.scheduling.enable", () => {
     expect(result.isOk()).toBe(true);
     if (result.isErr()) throw new Error("unreachable");
     expect(result.value).toEqual({ id: TASK_ID, alreadyAtState: false });
-    expect(agentStore.setScheduledTaskEnabled).toHaveBeenCalledWith(
-      expect.anything(),
-      TASK_ID,
-      true,
+    expect(agentStore.enableScheduledTask).toHaveBeenCalledWith(expect.anything(), TASK_ID);
+  });
+
+  it("refuses a one-off that has fired with schedule_already_fired", async () => {
+    const agentStore = mockAgentStore();
+    vi.mocked(agentStore.getScheduledTask).mockResolvedValue(
+      makeTask({ kind: "one_off", cron: null, enabled: false, lastRunAt: new Date() }),
     );
+    vi.mocked(agentStore.enableScheduledTask).mockResolvedValue({ kind: "already_fired" });
+    const scheduling = makeScheduling({ agentStore });
+
+    const result = await scheduling.enable(KNOWN_HANDLE, TASK_ID);
+    expect(result.isErr()).toBe(true);
+    if (result.isOk()) throw new Error("unreachable");
+    expect(result.error).toEqual({ code: "schedule_already_fired", id: TASK_ID });
   });
 
   it("is idempotent on already-enabled rows", async () => {
@@ -204,7 +214,8 @@ describe("Transport.scheduling.enable", () => {
     expect(result.isOk()).toBe(true);
     if (result.isErr()) throw new Error("unreachable");
     expect(result.value.alreadyAtState).toBe(true);
-    expect(agentStore.setScheduledTaskEnabled).not.toHaveBeenCalled();
+    expect(agentStore.disableScheduledTask).not.toHaveBeenCalled();
+    expect(agentStore.enableScheduledTask).not.toHaveBeenCalled();
   });
 });
 

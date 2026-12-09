@@ -244,10 +244,11 @@ const scheduledTaskTickerFunction = defineFunction({
   cron: { schedule: "* * * * *", paused: false },
 });
 
-// Activity: lock the due rows (FOR UPDATE SKIP LOCKED, LIMIT 100), advance
-// each via croner, and record one owed `agent/scheduled-task.fire` per row,
-// id `${taskId}:${scheduledFor}`, all in one transaction (owed-events.md);
-// then wake the relay, which publishes them.
+// Activity: lock the due rows (FOR UPDATE SKIP LOCKED, LIMIT 100), and for
+// each write the fire of its slot, advance it via croner, and owe its
+// `agent/scheduled-task.fire`, id `${taskId}:${scheduledFor}`, all in one
+// transaction (owed-events.md); then wake the relay, which publishes them,
+// and sweep the fires in a second transaction (Fires).
 async function advanceDueScheduledTasks(deps): Promise<{ picked: number }> { /* … */ }
 
 // Workflow: one attempt at the advance. The fires are owed by its commit.
@@ -257,13 +258,15 @@ export async function scheduledTaskTickerWorkflow(_args: CronArgs) {
 ```
 
 ```typescript
-// Fire handler: synthetic conversation turn. Re-enters the agent loop.
+// Fire handler: one step runs the fire's admission (Fires → Admission), which
+// commits the synthetic inbound with its owed `inbound/arrived`; the turn
+// re-enters the agent loop from there. The inbound states the slot so the
+// model can say "this was meant for 09:00, now 10:30".
 const scheduledTaskFire = inngest.createFunction(
-  { id: "scheduled-task-fire", triggers: [{ event: "agent/scheduled-task.fire" }] },
-  async ({ event, step }) => {
-    // Identical shape to inbound message processing, minus transport.
-    // Prompt body includes scheduledFor so the model can say "this was meant for 09:00, now 10:30".
-  },
+  { id: "scheduled-task-fire", retries: 2, concurrency: { limit: 1, key: "event.data.taskId" },
+    triggers: [{ event: "agent/scheduled-task.fire" }] },
+  async ({ event, step }) =>
+    step.run("admit", () => admitScheduledFire(deps, event.data)),
 );
 ```
 
@@ -302,7 +305,7 @@ When a fire event lands, the fire handler dispatches the synthetic inbound, then
 
 **Synthetic inbound shape.** `inbound_messages.source` is an enum (`'user' | 'scheduled' | 'pipeline'`) that records the origin. Scheduled rows carry `channel_session_id IS NULL` (no originating session) and an `idempotency_key TEXT NOT NULL` (`${taskId}:${scheduledFor}`); user rows are the reverse. A check constraint enforces the link for every non-user source and a partial unique index on `idempotency_key` rejects duplicate inserts. The content carries the stored prompt and the scheduled-for timestamp so the model can render "this was meant for 09:00, it's now 10:30" without an extra system-prompt round-trip.
 
-**Dispatch idempotency.** The handler wraps the rotate-and-persist sequence in one transaction and pre-checks `findInboundByIdempotencyKey` at entry. A retry that lands after a successful commit (worker died between tx commit and Inngest step ack) short-circuits to the existing inbound's `(conversationId, inboundId)` and emits the same `inbound/arrived` event id downstream. The partial unique index is the database-level safety net for concurrent retries. `[proposed]` [Fires](#fires-proposed) replaces this guard.
+**Dispatch idempotency.** `[proposed]` The fire's row is the guard ([Fires](#fires-proposed)): the admission claims it in the transaction that rotates and persists the inbound, and a retry that lands after the commit reads the claim and returns the committed inbound's `(conversationId, inboundId)` without writing. The partial unique index on `idempotency_key` is the database-level safety net.
 
 **Routing for scheduled turns.** `RoutingContext.kind` is `'broadcast'` when any inbound in the turn's range is `source='scheduled'`. `DeliveryRouter.prepare()` skips source routing in this mode and delivers to every reachable session on the conversation — source routing would find nothing for a synthetic inbound with no originating session. The `receive: 'all'` overlay for private conversations still applies, so Web UI tabs watching the conversation receive the response too. `broadcast` is rejected on `isPrivate=false` conversations to prevent leaking proactive context into group threads; scheduled fires only target private conversations.
 
@@ -433,11 +436,11 @@ An automatic re-drive is deferred. It needs an exhaustion signal the outbox cann
 
 #### Rollout
 
-The slices land on the train after the plan's slice 2 moves `scheduled-task-fire` to Temporal ([orchestration-temporal.md](orchestration-temporal.md#migration-plan-proposed)) and before the major is released. In each, the tick, the event's schema, the owed-event parser and the fire function change together.
+The slices land on the train before the major is released. Slice 1 lands with `scheduled-task-fire` on Inngest, one step running the admission; the plan's slice 2 moves it to Temporal as [On Temporal](#on-temporal) describes ([orchestration-temporal.md](orchestration-temporal.md#migration-plan-proposed)). In each, the tick, the event's schema, the owed-event parser and the fire function change together.
 
 | Slice | Content |
 |-|-|
-| 1 | The table and enum, `last_dispatched_for`, the two-field event; the tick's insert and sweep; the admission, with the arrival owed; the due pick's and the enable's one-off guards, with a migration that disables one-offs already fired; a missing successor or an unparseable schedule handled per task, so neither fails the batch; `fires:unresolved`; `cogmo schedules fires`. `scheduled_task_fires` joins [data-model.md](data-model.md) and store-pattern.md's table. Every fire has a null `expires_at`. A recurring task with no occurrence after `now` fires the slot at its cursor and stays enabled with the cursor at its next due occurrence, so each remaining slot fires, one a tick, and the task is disabled with the last. A `catchup_missed` task skips the supersession check and writes `last_dispatched_for` as the greater of the two slots. |
+| 1 | The table and enum, `last_dispatched_for`, the two-field event; the tick's insert and sweep; the admission, with the arrival owed; the due pick's and the enable's one-off guards, with a migration that disables one-offs already fired; a missing successor or an unparseable schedule handled per task, so neither fails the batch; `fires:unresolved`; `cogmo schedules fires`. `scheduled_task_fires` joins [data-model.md](data-model.md) and store-pattern.md's table. Every fire has a null `expires_at` and `missed_slots` 0: the tick fires the slot at the cursor, as before. A recurring task with no occurrence after `now` fires the slot at its cursor and stays enabled with the cursor at its next due occurrence, so each remaining slot fires, one a tick, and the task is disabled with the last. A `catchup_missed` task skips the supersession check and writes `last_dispatched_for` as the greater of the two slots. |
 | 2 | Lateness. A migration fills `lateness` from the existing columns (recurring `next_occurrence`; one-offs and `catchup_missed` rows `none`), leaves every cursor as it is, and drops `catchup_missed`. The tick fires the latest slot with `missed_slots` and `expires_at`; `schedule_task` takes `lateness`. |
 | 3 | With S12: the lateness rule on `skill_cron_fires` ([skills.md → Cron fires](skills.md#cron-fires-proposed)). |
 
@@ -471,9 +474,9 @@ The slices land on the train after the plan's slice 2 moves `scheduled-task-fire
 | Concern | Approach |
 |-|-|
 | Idempotency | Event `id = ${task_id}:${next_run_at.toISOString()}`, from the row. The advance records the fire as an owed event in its transaction ([owed-events.md](owed-events.md)), so a commit whose activity result is lost keeps its fire. The advance has one attempt; the next tick finds the row advanced and records nothing, and a republish carries the same key. `[proposed]` The id's slot is the fire's `scheduled_for` ([Fires](#fires-proposed)). |
-| Drift | The next occurrence is searched from the tick's `now` (`computeAdvance`, `src/agent/scheduling/ticker.ts`), or from the just-fired `next_run_at` under catch-up, in the task's timezone. Occurrences are the cron's own instants, so a late tick shifts none. |
+| Drift | The next occurrence is searched from the tick's `now` (`planRow`, `src/agent/scheduling/ticker.ts`), or from the just-fired `next_run_at` under catch-up, in the task's timezone. Occurrences are the cron's own instants, so a late tick shifts none. |
 | Catch-up on outage | Default: fire-latest-only. After downtime the ticker finds `next_run_at <= now()` and emits one event using *that* `next_run_at`. The scheduled-for timestamp goes into the prompt so the model can be self-aware. `catchup_missed: true` rows backfill every missed occurrence. `[proposed]` [Fires → Lateness](#lateness). |
-| Multi-user from day 1 | `user_id NOT NULL`. The fire event carries `{ userId, profileId, taskId }`; `Service` is scoped to that user just like for an inbound turn. `[proposed]` The event carries `taskId` and `scheduledFor`; the admission reads the rest from the task. |
+| Multi-user from day 1 | `user_id NOT NULL`; `Service` is scoped to the task's user just like for an inbound turn. `[proposed]` The event carries `taskId` and `scheduledFor`; the admission reads the rest from the task. |
 | Schema evolution | Append-only column policy; `next_run_at` is recomputed from `cron` on every fire, so editing the row mid-flight is safe. |
 
 ### Industry precedents

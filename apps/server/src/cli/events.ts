@@ -8,6 +8,7 @@ import { match } from "ts-pattern";
 import type { Transactor } from "../db/index.js";
 import type { OperatorOutcome, OwedEventStore, RefusedRow } from "../temporal/store/index.js";
 import { identifier } from "./args.js";
+import { formatAge } from "./format.js";
 import type { CliIo, LoadDeps } from "./run.js";
 
 export interface EventsCliDeps {
@@ -92,15 +93,6 @@ function refusedLine(row: RefusedRow, now: Date): string {
  */
 function printable(value: string): string {
   return value.replace(/[\p{Cc}\p{Cf}]/gu, " ").replace(/\s+/g, " ");
-}
-
-/** Whole seconds, minutes, hours or days since `since`, rounded down. */
-function formatAge(now: Date, since: Date): string {
-  const seconds = Math.max(0, Math.floor((now.getTime() - since.getTime()) / 1000));
-  if (seconds < 60) return `${seconds}s`;
-  if (seconds < 3_600) return `${Math.floor(seconds / 60)}m`;
-  if (seconds < 86_400) return `${Math.floor(seconds / 3_600)}h`;
-  return `${Math.floor(seconds / 86_400)}d`;
 }
 
 async function retry(args: { eventId: string }, deps: EventsCliDeps, io: CliIo): Promise<number> {

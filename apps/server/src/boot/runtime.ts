@@ -25,6 +25,7 @@ import { scheduledTaskTickerFunction } from "../agent/scheduling/ticker.js";
 import { createWebTools } from "../agent/web-tools.js";
 import { env } from "../env.js";
 import { channelChecks } from "../liveness/channel-check.js";
+import { FIRES_CHECK_BOUNDS, firesCheck } from "../liveness/fires-check.js";
 import { OWED_EVENTS_CHECK_BOUNDS, owedEventsCheck } from "../liveness/owed-events-check.js";
 import { type Liveness, LivenessRegistry, SYSTEM_CLOCK } from "../liveness/registry.js";
 import { logger } from "../logger.js";
@@ -203,8 +204,17 @@ export async function bootstrapRuntime(
     wall: () => SYSTEM_CLOCK.wall(),
     bounds: OWED_EVENTS_CHECK_BOUNDS,
   });
+  const firesUnresolved = firesCheck({
+    oldestOwedFireAt: () => core.runInTx((tx) => core.agentStore.oldestOwedFireAt(tx)),
+    wall: () => SYSTEM_CLOCK.wall(),
+    bounds: FIRES_CHECK_BOUNDS,
+  });
   const registry = LivenessRegistry.start(
-    [...channelChecks(transport.adapters, transport.unsupportedChannels), owedCheck],
+    [
+      ...channelChecks(transport.adapters, transport.unsupportedChannels),
+      owedCheck,
+      firesUnresolved,
+    ],
     { meter, clock: SYSTEM_CLOCK },
   );
   const liveness: Liveness = {

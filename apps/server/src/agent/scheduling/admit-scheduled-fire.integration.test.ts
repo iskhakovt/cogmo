@@ -1,0 +1,272 @@
+/// <reference path="../../../test/vitest.d.ts" />
+
+/**
+ * The fire admission's races on two real connections (design/scheduling.md →
+ * Fires → Failure modes): PGlite has one, so the unit tier cannot. The winner
+ * holds its transaction open until the loser, run through the transactor,
+ * waits on a lock; each loser's REPEATABLE READ snapshot predates the
+ * winner's commit, so it fails with `40001` and decides again.
+ */
+
+import { randomBytes } from "node:crypto";
+import { eq } from "drizzle-orm";
+import { drizzle } from "drizzle-orm/postgres-js";
+import postgres from "postgres";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import * as schema from "../../db/schemas.js";
+import { type Transactor, transactor } from "../../db/transactor.js";
+import { DrizzleOwedEventStore } from "../../temporal/store/index.js";
+import { owedEvents } from "../../temporal/store/schema.js";
+import { expectDefined, expectOk } from "../../test/assertions.js";
+import { fileDatabaseUrl, fileDefaultUserId } from "../../test/integration-file.js";
+import { DrizzleTransportStore } from "../../transport/store/index.js";
+import { inboundMessages } from "../../transport/store/schema.js";
+import { DrizzleAgentStore } from "../store/index.js";
+import { type AdmitScheduledFireDeps, admitScheduledFire } from "./admit-scheduled-fire.js";
+import { discardScheduledFire } from "./discard-scheduled-fire.js";
+
+const agentStore = new DrizzleAgentStore();
+const transportStore = new DrizzleTransportStore();
+const owedStore = new DrizzleOwedEventStore();
+const NOW = new Date("2026-05-14T09:30:00.000Z");
+
+let winnerSql: ReturnType<typeof postgres>;
+let loserSql: ReturnType<typeof postgres>;
+let observerSql: ReturnType<typeof postgres>;
+let loserPid: number;
+let observer: Transactor;
+
+beforeAll(async () => {
+  // One backend per client, so the loser's transaction runs on the pid polled below.
+  winnerSql = postgres(fileDatabaseUrl(), { max: 1 });
+  loserSql = postgres(fileDatabaseUrl(), { max: 1 });
+  observerSql = postgres(fileDatabaseUrl(), { max: 1 });
+  const [row] = await loserSql<{ pid: number }[]>`SELECT pg_backend_pid() AS pid`;
+  loserPid = expectDefined(row, "loser pid").pid;
+  observer = transactor(drizzle(observerSql, { schema }));
+});
+
+afterAll(async () => {
+  await Promise.all([winnerSql.end(), loserSql.end(), observerSql.end()]);
+});
+
+function deps(runInTx: Transactor): AdmitScheduledFireDeps {
+  return {
+    runInTx,
+    agentStore,
+    transportStore,
+    owedEvents: owedStore,
+    idleTimeoutMs: 5 * 60_000,
+    clock: () => NOW,
+  };
+}
+
+/** A task with a reachable channel and the owed fires of `slots`. */
+async function seed(slots: ReadonlyArray<Date>) {
+  return observer(async (tx) => {
+    const tag = randomBytes(4).toString("hex");
+    const userId = fileDefaultUserId();
+    const profile = await agentStore
+      .createProfile(tx, {
+        userId,
+        name: `fires-${tag}`,
+        basePrompt: "be helpful",
+        model: "claude-test",
+        toolSet: [],
+      })
+      .then(expectOk);
+    const channel = await transportStore.createChannel(tx, {
+      type: `it-fires-${tag}`,
+      credentials: {},
+      identityMode: "fixed",
+    });
+    const prior = await agentStore.createConversation(tx, {
+      userId,
+      profileId: profile.id,
+      isPrivate: true,
+    });
+    await transportStore.swapSession(tx, channel.id, `addr-${tag}`, {
+      conversationId: prior.id,
+      receive: "routed",
+    });
+    const task = await agentStore.createScheduledTask(tx, {
+      userId,
+      profileId: profile.id,
+      kind: "recurring",
+      cron: "0 * * * *",
+      timezone: "UTC",
+      prompt: "hourly",
+      nextRunAt: new Date("2026-05-14T11:00:00.000Z"),
+      enabled: true,
+      catchupMissed: false,
+      source: "wizard",
+    });
+    const fireIds: string[] = [];
+    for (const scheduledFor of slots) {
+      const { fire } = await agentStore.insertOrRecoverFire(tx, {
+        taskId: task.id,
+        scheduledFor,
+        missedSlots: 0,
+        expiresAt: null,
+      });
+      fireIds.push(fire.id);
+    }
+    return { taskId: task.id, fireIds };
+  });
+}
+
+/**
+ * The winner runs in a transaction it commits once the loser, run through
+ * the transactor, waits on a lock.
+ */
+async function race<W, L>(
+  winner: (runInTx: Transactor) => Promise<W>,
+  loser: (runInTx: Transactor) => Promise<L>,
+) {
+  let attempts = 0;
+  const counted: Transactor = (cb) =>
+    transactor(drizzle(loserSql, { schema }))((t) => {
+      attempts += 1;
+      return cb(t);
+    });
+  const { won, outcome } = await drizzle(winnerSql, { schema }).transaction(
+    async (trx) => {
+      const won = await winner((cb) => cb(trx));
+      const outcome = loser(counted).then(
+        (value) => ({ kind: "fulfilled" as const, value }),
+        (error: unknown) => ({ kind: "rejected" as const, error }),
+      );
+      await vi.waitFor(
+        async () => {
+          const [activity] = await observerSql<{ wait: string | null }[]>`
+            SELECT wait_event_type AS wait FROM pg_stat_activity WHERE pid = ${loserPid}`;
+          expect(activity?.wait).toBe("Lock");
+        },
+        { timeout: 5_000, interval: 10 },
+      );
+      return { won, outcome };
+    },
+    { isolationLevel: "repeatable read" },
+  );
+  return { won, lost: await outcome, attempts };
+}
+
+const SLOT = new Date("2026-05-14T09:00:00.000Z");
+const LATER = new Date("2026-05-14T10:00:00.000Z");
+const admitArgs = (taskId: string, slot = SLOT) => ({ taskId, scheduledFor: slot.toISOString() });
+
+async function task(taskId: string) {
+  return observer((tx) => agentStore.getScheduledTask(tx, taskId));
+}
+
+async function fire(fireId: string) {
+  return observer((tx) => agentStore.getFire(tx, fireId));
+}
+
+describe("admitScheduledFire against concurrent writers (real Postgres)", () => {
+  it("two admissions of one fire: the loser's 40001 retry returns the winner's dispatch", async () => {
+    const { taskId } = await seed([SLOT]);
+    const { won, lost, attempts } = await race(
+      (runInTx) => admitScheduledFire(deps(runInTx), admitArgs(taskId)),
+      (runInTx) => admitScheduledFire(deps(runInTx), admitArgs(taskId)),
+    );
+
+    expect(won.kind).toBe("dispatched");
+    expect(lost).toEqual({ kind: "fulfilled", value: won });
+    expect(attempts).toBe(2);
+    const inbounds = await observer((tx) =>
+      tx
+        .select({ id: inboundMessages.id })
+        .from(inboundMessages)
+        .where(eq(inboundMessages.idempotencyKey, `${taskId}:${SLOT.toISOString()}`)),
+    );
+    expect(inbounds).toHaveLength(1);
+  });
+
+  it("two fires of one task: the older slot's loser retries into superseded", async () => {
+    const { taskId, fireIds } = await seed([SLOT, LATER]);
+    const { won, lost, attempts } = await race(
+      (runInTx) => admitScheduledFire(deps(runInTx), admitArgs(taskId, LATER)),
+      (runInTx) => admitScheduledFire(deps(runInTx), admitArgs(taskId, SLOT)),
+    );
+
+    expect(won.kind).toBe("dispatched");
+    expect(lost).toEqual({ kind: "fulfilled", value: { kind: "skipped", reason: "superseded" } });
+    expect(attempts).toBe(2);
+    expect((await task(taskId))?.lastDispatchedFor).toEqual(LATER);
+    expect(await fire(expectDefined(fireIds[0], "older")))?.toMatchObject({
+      status: "skipped",
+      skipReason: "superseded",
+    });
+  });
+
+  it("a discard first: the admission's claim fails with 40001 and its retry reads discarded", async () => {
+    const { taskId, fireIds } = await seed([SLOT]);
+    const fireId = expectDefined(fireIds[0], "fire");
+    const { won, lost, attempts } = await race(
+      (runInTx) => discardScheduledFire({ runInTx, agentStore, clock: () => NOW }, { fireId }),
+      (runInTx) => admitScheduledFire(deps(runInTx), admitArgs(taskId)),
+    );
+
+    expect(won).toEqual({ kind: "discarded" });
+    expect(lost).toEqual({ kind: "fulfilled", value: { kind: "skipped", reason: "discarded" } });
+    expect(attempts).toBe(2);
+    // The first attempt's cursor write rolled back with its failed claim.
+    expect((await task(taskId))?.lastDispatchedFor).toBeNull();
+  });
+
+  it("an admission first: the discard's write fails with 40001 and its retry reads dispatched", async () => {
+    const { taskId, fireIds } = await seed([SLOT]);
+    const fireId = expectDefined(fireIds[0], "fire");
+    const { won, lost, attempts } = await race(
+      (runInTx) => admitScheduledFire(deps(runInTx), admitArgs(taskId)),
+      (runInTx) => discardScheduledFire({ runInTx, agentStore, clock: () => NOW }, { fireId }),
+    );
+
+    expect(won.kind).toBe("dispatched");
+    expect(lost).toEqual({ kind: "fulfilled", value: { kind: "dispatched" } });
+    expect(attempts).toBe(2);
+    expect((await fire(fireId))?.status).toBe("dispatched");
+  });
+
+  it("a delete first: the admission's task lock fails with 40001 and its retry is not_found", async () => {
+    const { taskId } = await seed([SLOT]);
+    const { lost, attempts } = await race(
+      (runInTx) => runInTx((tx) => agentStore.deleteScheduledTask(tx, taskId)),
+      (runInTx) => admitScheduledFire(deps(runInTx), admitArgs(taskId)),
+    );
+
+    expect(lost).toEqual({ kind: "fulfilled", value: { kind: "not_found" } });
+    expect(attempts).toBe(2);
+  });
+
+  it("an admission first: the delete waits, retries past 40001, and cascades the fire alone", async () => {
+    const { taskId, fireIds } = await seed([SLOT]);
+    const { won, lost, attempts } = await race(
+      (runInTx) => admitScheduledFire(deps(runInTx), admitArgs(taskId)),
+      (runInTx) => runInTx((tx) => agentStore.deleteScheduledTask(tx, taskId)),
+    );
+
+    assertDispatched(won);
+    expect(lost.kind).toBe("fulfilled");
+    expect(attempts).toBe(2);
+    expect(await fire(expectDefined(fireIds[0], "fire"))).toBeUndefined();
+    const inbound = await observer((tx) =>
+      tx.select().from(inboundMessages).where(eq(inboundMessages.id, won.inboundId)),
+    );
+    expect(inbound).toHaveLength(1);
+    const arrival = await observer((tx) =>
+      tx
+        .select({ eventId: owedEvents.eventId })
+        .from(owedEvents)
+        .where(eq(owedEvents.eventId, `inbound-arrived-${won.inboundId}`)),
+    );
+    expect(arrival).toHaveLength(1);
+  });
+});
+
+function assertDispatched<V extends { kind: string }>(
+  verdict: V,
+): asserts verdict is Extract<V, { kind: "dispatched" }> {
+  expect(verdict.kind).toBe("dispatched");
+}

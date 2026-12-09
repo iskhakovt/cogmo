@@ -1,3 +1,4 @@
+import { sql } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
 import type { Database, Transactor } from "../../db/index.js";
@@ -7,8 +8,8 @@ import type { OwedEventRelay } from "../../temporal/owed/relay.js";
 import { DrizzleOwedEventStore, type OwedEventStore } from "../../temporal/store/index.js";
 import { assertKind, expectOk } from "../../test/assertions.js";
 import { createTestDatabase, truncateAll } from "../../test/pglite.js";
-import type { AgentStore } from "../store/index.js";
-import { DrizzleAgentStore } from "../store/index.js";
+import { DrizzleAgentStore, type ScheduledTaskFire } from "../store/index.js";
+import { scheduledTaskFires } from "../store/schema.js";
 import {
   createSchedulingTickerActivities,
   type SchedulingTickerDeps,
@@ -154,15 +155,10 @@ describe("advanceDueScheduledTasks", () => {
       now: () => new Date("2026-06-01T09:00:00Z"),
     });
 
-    expect(events.map((e) => e.taskId)).toEqual([t1.id, t2.id]);
-    expect(events[0]).toEqual({
-      taskId: t1.id,
-      userId,
-      profileId,
-      scheduledFor: "2026-06-01T08:00:00.000Z",
-      prompt: "earlier",
-    });
-    expect(events[1]?.prompt).toBe("later");
+    expect(events).toEqual([
+      { taskId: t1.id, scheduledFor: "2026-06-01T08:00:00.000Z" },
+      { taskId: t2.id, scheduledFor: "2026-06-01T08:30:00.000Z" },
+    ]);
   });
 
   it("advances next_run_at to the first occurrence AFTER now() by default (catchup_missed=false)", async () => {
@@ -301,13 +297,40 @@ describe("advanceDueScheduledTasks", () => {
     expect(events[0]?.scheduledFor).not.toBe(now.toISOString());
   });
 
+  it("fires a final slot and disables its task while the rest of the batch advances", async () => {
+    const { userId, profileId } = await seedUserAndProfile();
+    // 31 February never occurs, so the cursor's slot is the task's last.
+    const final = await seedRecurring(userId, profileId, {
+      cron: "0 0 31 2 *",
+      nextRunAt: new Date("2026-06-01T08:00:00Z"),
+    });
+    const other = await seedRecurring(userId, profileId, {
+      nextRunAt: new Date("2026-06-01T08:30:00Z"),
+    });
+
+    const events = await tick({ runInTx: tx, store, now: () => new Date("2026-06-01T09:30:00Z") });
+
+    expect(events.map((e) => [e.taskId, e.scheduledFor])).toEqual([
+      [final.id, "2026-06-01T08:00:00.000Z"],
+      [other.id, "2026-06-01T08:30:00.000Z"],
+    ]);
+    const finalAfter = await tx((trx) => store.getScheduledTask(trx, final.id));
+    expect(finalAfter).toMatchObject({
+      enabled: false,
+      nextRunAt: new Date("2026-06-01T08:00:00Z"),
+      lastRunAt: new Date("2026-06-01T08:00:00Z"),
+    });
+    const otherAfter = await tx((trx) => store.getScheduledTask(trx, other.id));
+    expect(otherAfter?.nextRunAt.toISOString()).toBe("2026-06-02T09:00:00.000Z");
+  });
+
   it("throws loudly if the store yields a recurring row with cron=null (defense in depth)", async () => {
     // The DB CHECK rejects this combination at insert time, so it
     // should be unreachable. But if a future change drops the CHECK
     // or a raw-SQL admin bypass somehow creates the invariant
     // violation, the ticker must throw rather than silently advance
     // next_run_at to itself (infinite no-op loop).
-    const fakeStore = mock<Pick<AgentStore, "lockDueScheduledTasks" | "advanceScheduledTask">>();
+    const fakeStore = mock<SchedulingTickerDeps["store"]>();
     fakeStore.lockDueScheduledTasks.mockResolvedValue([
       {
         id: "task-malformed",
@@ -319,6 +342,7 @@ describe("advanceDueScheduledTasks", () => {
         prompt: "x",
         nextRunAt: new Date("2026-06-01T09:00:00Z"),
         lastRunAt: null,
+        lastDispatchedFor: null,
         enabled: true,
         catchupMissed: false,
         source: "manual",
@@ -375,13 +399,7 @@ describe("advanceDueScheduledTasks's owed fires", () => {
       {
         id: `${task.id}:2026-06-01T08:00:00.000Z`,
         name: "agent/scheduled-task.fire",
-        data: {
-          taskId: task.id,
-          userId,
-          profileId,
-          scheduledFor: "2026-06-01T08:00:00.000Z",
-          prompt: "earlier",
-        },
+        data: { taskId: task.id, scheduledFor: "2026-06-01T08:00:00.000Z" },
       },
     ]);
   });
@@ -517,6 +535,204 @@ describe("advanceDueScheduledTasks's owed fires", () => {
     } finally {
       warn.mockRestore();
     }
+  });
+});
+
+describe("advanceDueScheduledTasks's fires", () => {
+  const NOW = new Date("2026-06-01T09:00:00Z");
+
+  async function fireRows() {
+    return db.select().from(scheduledTaskFires);
+  }
+
+  it("writes the slot's fire owed, with no deadline and no missed slots", async () => {
+    const { userId, profileId } = await seedUserAndProfile();
+    const task = await seedRecurring(userId, profileId, {
+      nextRunAt: new Date("2026-06-01T08:00:00Z"),
+    });
+
+    await tick({ runInTx: tx, store, now: () => NOW });
+
+    expect(await fireRows()).toEqual([
+      expect.objectContaining({
+        taskId: task.id,
+        scheduledFor: new Date("2026-06-01T08:00:00Z"),
+        status: "owed",
+        missedSlots: 0,
+        expiresAt: null,
+        skipReason: null,
+        resolvedAt: null,
+      }),
+    ]);
+  });
+
+  it("rolls the fire and its event back with the advance", async () => {
+    const { userId, profileId } = await seedUserAndProfile();
+    const task = await seedRecurring(userId, profileId, {
+      nextRunAt: new Date("2026-06-01T08:00:00Z"),
+    });
+    const owedEvents = mock<Pick<OwedEventStore, "record">>();
+    owedEvents.record.mockRejectedValue(new Error("db blip"));
+    const relay = mock<Pick<OwedEventRelay, "wake">>();
+
+    await expect(
+      advanceDueScheduledTasks({ runInTx: tx, store, owedEvents, relay, now: () => NOW }),
+    ).rejects.toThrow("db blip");
+
+    expect(await fireRows()).toEqual([]);
+    const after = await tx((trx) => store.getScheduledTask(trx, task.id));
+    expect(after?.nextRunAt).toEqual(new Date("2026-06-01T08:00:00Z"));
+  });
+
+  it("owes nothing for a slot whose fire exists: only the insert arm owes", async () => {
+    const { userId, profileId } = await seedUserAndProfile();
+    const slot = new Date("2026-06-01T08:00:00Z");
+    const task = await seedRecurring(userId, profileId, { nextRunAt: slot });
+    await tx((trx) =>
+      store.insertOrRecoverFire(trx, {
+        taskId: task.id,
+        scheduledFor: slot,
+        missedSlots: 0,
+        expiresAt: null,
+      }),
+    );
+
+    const record = vi.fn<OwedEventStore["record"]>();
+    const { picked } = await advanceDueScheduledTasks({
+      runInTx: tx,
+      store,
+      owedEvents: { record },
+      relay: { wake: async () => undefined },
+      now: () => NOW,
+    });
+
+    expect(picked).toBe(1);
+    expect(record).not.toHaveBeenCalled();
+    expect(await fireRows()).toHaveLength(1);
+    const after = await tx((trx) => store.getScheduledTask(trx, task.id));
+    expect(after?.nextRunAt).toEqual(new Date("2026-06-02T09:00:00Z"));
+  });
+
+  it("disables a task whose schedule does not parse, fires nothing for it, and advances the rest", async () => {
+    const { userId, profileId } = await seedUserAndProfile();
+    const broken = await seedRecurring(userId, profileId, {
+      cron: "0 9 * * *",
+      nextRunAt: new Date("2026-06-01T07:00:00Z"),
+    });
+    await db.execute(
+      sql`UPDATE scheduled_tasks SET timezone = 'Nowhere/Bad' WHERE id = ${broken.id}`,
+    );
+    const other = await seedRecurring(userId, profileId, {
+      nextRunAt: new Date("2026-06-01T08:00:00Z"),
+    });
+    const error = vi.spyOn(logger, "error").mockImplementation(() => undefined);
+    const owed: OwedEvent[] = [];
+
+    try {
+      const { picked } = await advanceDueScheduledTasks({
+        runInTx: tx,
+        store,
+        owedEvents: {
+          record: (trx, events) => {
+            owed.push(...events);
+            return owedStore.record(trx, events);
+          },
+        },
+        relay: { wake: async () => undefined },
+        now: () => NOW,
+      });
+
+      expect(picked).toBe(2);
+      expect(owed.map((event) => event.data)).toEqual([
+        { taskId: other.id, scheduledFor: "2026-06-01T08:00:00.000Z" },
+      ]);
+      const brokenAfter = await tx((trx) => store.getScheduledTask(trx, broken.id));
+      expect(brokenAfter).toMatchObject({
+        enabled: false,
+        nextRunAt: new Date("2026-06-01T07:00:00Z"),
+        lastRunAt: null,
+      });
+      expect(error).toHaveBeenCalledWith(
+        { taskId: broken.id, err: expect.stringContaining("Nowhere/Bad") },
+        "scheduled task's schedule does not parse; disabled",
+      );
+    } finally {
+      error.mockRestore();
+    }
+  });
+
+  it("drains the slots left before a schedule's last occurrence one a tick, then disables it", async () => {
+    // croner searches no further than the year 2999: a yearly cron's last slot.
+    const { userId, profileId } = await seedUserAndProfile();
+    const task = await seedRecurring(userId, profileId, {
+      cron: "0 0 1 1 *",
+      nextRunAt: new Date("2998-01-01T00:00:00Z"),
+    });
+    const later = new Date("2999-06-01T00:00:00Z");
+
+    expect(await tick({ runInTx: tx, store, now: () => later })).toEqual([
+      { taskId: task.id, scheduledFor: "2998-01-01T00:00:00.000Z" },
+    ]);
+    expect(await tx((trx) => store.getScheduledTask(trx, task.id))).toMatchObject({
+      enabled: true,
+      nextRunAt: new Date("2999-01-01T00:00:00Z"),
+    });
+
+    expect(await tick({ runInTx: tx, store, now: () => later })).toEqual([
+      { taskId: task.id, scheduledFor: "2999-01-01T00:00:00.000Z" },
+    ]);
+    expect(await tx((trx) => store.getScheduledTask(trx, task.id))).toMatchObject({
+      enabled: false,
+      nextRunAt: new Date("2999-01-01T00:00:00Z"),
+      lastRunAt: new Date("2999-01-01T00:00:00Z"),
+    });
+    expect(await tick({ runInTx: tx, store, now: () => later })).toEqual([]);
+  });
+
+  it("never picks a one-off that has fired, even re-enabled", async () => {
+    const { userId, profileId } = await seedUserAndProfile();
+    const task = await seedOneOff(userId, profileId, new Date("2026-06-01T08:00:00Z"));
+    expect(await tick({ runInTx: tx, store, now: () => NOW })).toHaveLength(1);
+    await db.execute(sql`UPDATE scheduled_tasks SET enabled = true WHERE id = ${task.id}`);
+
+    expect(await tick({ runInTx: tx, store, now: () => NOW })).toEqual([]);
+  });
+
+  it("sweeps after the advance: expires owed fires past their deadline and prunes old resolved ones", async () => {
+    const { userId, profileId } = await seedUserAndProfile();
+    const task = await seedRecurring(userId, profileId, {
+      nextRunAt: new Date("2099-01-01T00:00:00Z"),
+    });
+    const insert = (scheduledFor: Date, expiresAt: Date | null) =>
+      tx((trx) =>
+        store.insertOrRecoverFire(trx, {
+          taskId: task.id,
+          scheduledFor,
+          missedSlots: 0,
+          expiresAt,
+        }),
+      );
+    const expired = await insert(new Date("2026-05-31T09:00:00Z"), NOW);
+    const live = await insert(new Date("2026-05-31T10:00:00Z"), null);
+    const old = await insert(new Date("2026-04-01T09:00:00Z"), null);
+    await tx((trx) => store.claimFire(trx, old.fire.id, new Date("2026-04-01T09:01:00Z")));
+    const recent = await insert(new Date("2026-05-20T09:00:00Z"), null);
+    await tx((trx) => store.claimFire(trx, recent.fire.id, new Date("2026-05-20T09:01:00Z")));
+
+    await tick({ runInTx: tx, store, now: () => NOW });
+
+    const byId = new Map<string, ScheduledTaskFire | undefined>();
+    for (const { fire } of [expired, live, old, recent]) {
+      byId.set(fire.id, await tx((trx) => store.getFire(trx, fire.id)));
+    }
+    expect(byId.get(expired.fire.id)).toMatchObject({
+      status: "skipped",
+      skipReason: "expired",
+      resolvedAt: NOW,
+    });
+    expect(byId.get(live.fire.id)?.status).toBe("owed");
+    expect(byId.get(old.fire.id)).toBeUndefined();
+    expect(byId.get(recent.fire.id)?.status).toBe("dispatched");
   });
 });
 

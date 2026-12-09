@@ -1,4 +1,5 @@
 import { err, ok, type Result } from "neverthrow";
+import { match } from "ts-pattern";
 import type { ScheduledTaskSummary } from "../../agent/scheduling/scheduling-service.js";
 import type { ScheduledTask } from "../../agent/store/index.js";
 import type { Transaction } from "../../db/index.js";
@@ -50,7 +51,8 @@ export interface SchedulingNamespace {
   ): Promise<Result<{ id: string; alreadyAtState: boolean }, TransportError>>;
   /**
    * Re-enable a previously-disabled scheduled task. Idempotent on
-   * already-enabled rows (`alreadyAtState: true`).
+   * already-enabled rows (`alreadyAtState: true`). Refuses a one-off that
+   * has fired with `schedule_already_fired`: a second run is a new task.
    */
   enable(
     platformUserHandle: string,
@@ -158,8 +160,21 @@ export function createScheduling(deps: TransportContext): SchedulingNamespace {
       if (row.enabled === enabled) {
         return ok({ id, alreadyAtState: true });
       }
-      await agentStore.setScheduledTaskEnabled(tx, id, enabled);
-      return ok({ id, alreadyAtState: false });
+      if (!enabled) {
+        await agentStore.disableScheduledTask(tx, id);
+        return ok({ id, alreadyAtState: false });
+      }
+      const outcome = await agentStore.enableScheduledTask(tx, id);
+      return (
+        match(outcome)
+          .with({ kind: "enabled" }, () => ok({ id, alreadyAtState: false }))
+          .with({ kind: "already_fired" }, () =>
+            err({ code: "schedule_already_fired" as const, id }),
+          )
+          // Read in this transaction just above: a concurrent delete raises 40001 first.
+          .with({ kind: "not_found" }, () => err({ code: "schedule_not_found" as const, id }))
+          .exhaustive()
+      );
     });
   }
 }

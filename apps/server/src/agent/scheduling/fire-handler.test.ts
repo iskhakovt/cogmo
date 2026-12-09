@@ -1,276 +1,232 @@
 /**
- * Fire-handler unit tests via `InngestTestEngine`, mocking the stores.
- * Companion to `src/agent/scheduling/dispatch-fire.test.ts` — that file
- * pins the use-case logic; this one pins the Inngest wiring around it.
+ * The fire handler's Inngest wiring over the real agent and owed-event stores
+ * on PGlite; the transport store is a stub. `admit-scheduled-fire.test.ts`
+ * pins the admission's decisions.
  */
 
 import { InngestTestEngine } from "@inngest/test";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { ok } from "neverthrow";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
-import type { Transactor } from "../../db/index.js";
+import type { Database, Transactor } from "../../db/index.js";
 import { inngest } from "../../inngest/client.js";
 import type { EventPublisher } from "../../inngest/durable.js";
-import { mockAgentStore, mockTransportStore } from "../../test/factories.js";
-import { buildSyntheticInboundContent } from "./dispatch-fire.js";
-import { createScheduledTaskFireHandler } from "./fire-handler.js";
+import { buildScheduledTaskFireEvent } from "../../inngest/events.js";
+import type { OwedEventRelay } from "../../temporal/owed/relay.js";
+import { startOwedEventRelay } from "../../temporal/owed/relay.js";
+import { DrizzleOwedEventStore } from "../../temporal/store/index.js";
+import { assertKind, expectOk } from "../../test/assertions.js";
+import { mockTransportStore } from "../../test/factories.js";
+import { createTestDatabase, truncateAll } from "../../test/pglite.js";
+import { DrizzleAgentStore } from "../store/index.js";
+import { createScheduledTaskFireHandler, type ScheduledTaskFireDeps } from "./fire-handler.js";
 
-afterEach(() => {
-  vi.useRealTimers();
+let db: Database;
+let tx: Transactor;
+let close: () => Promise<void>;
+const store = new DrizzleAgentStore();
+const owedStore = new DrizzleOwedEventStore();
+
+beforeAll(async () => {
+  ({ db, tx, close } = await createTestDatabase());
 });
 
-const FAKE_TX = { __mockTx: true } as never;
-const runInTx: Transactor = (cb) => cb(FAKE_TX);
+afterEach(async () => {
+  await truncateAll(db);
+});
 
-const baseEvent = {
-  name: "agent/scheduled-task.fire",
-  data: {
-    taskId: "task-1",
-    userId: "user-1",
-    profileId: "profile-1",
-    scheduledFor: "2026-05-14T09:00:00.000Z",
-    prompt: "morning briefing",
-  },
-} as const;
+afterAll(async () => {
+  await close();
+});
 
-const idleTimeoutMs = 5 * 60_000;
+const SLOT = new Date("2026-05-14T09:00:00.000Z");
+const CHANNEL = {
+  channelId: "ch-1",
+  channelType: "telegram",
+  platformAddress: "42",
+  receive: "routed" as const,
+};
 
-function deps(over: {
-  agent?: Parameters<typeof mockAgentStore>[0];
-  transport?: Parameters<typeof mockTransportStore>[0];
-}) {
-  return {
-    runInTx,
-    agentStore: mockAgentStore(over.agent),
-    transportStore: mockTransportStore(over.transport),
-    idleTimeoutMs,
-    publisher: mock<EventPublisher>(),
+/** A task whose slot the tick fired: the task advanced, the fire `owed`. */
+async function seedFire(): Promise<{ taskId: string; fireId: string }> {
+  const userId = (await tx((trx) => store.createUser(trx))).id;
+  const profileId = (
+    await tx((trx) =>
+      store
+        .createProfile(trx, {
+          userId,
+          name: "test",
+          basePrompt: "be helpful",
+          model: "claude-test",
+          toolSet: [],
+        })
+        .then(expectOk),
+    )
+  ).id;
+  const task = await tx((trx) =>
+    store.createScheduledTask(trx, {
+      userId,
+      profileId,
+      kind: "recurring",
+      cron: "0 9 * * *",
+      timezone: "UTC",
+      prompt: "morning briefing",
+      nextRunAt: new Date("2026-05-15T09:00:00.000Z"),
+      enabled: true,
+      catchupMissed: false,
+      source: "wizard",
+    }),
+  );
+  const { fire } = await tx((trx) =>
+    store.insertOrRecoverFire(trx, {
+      taskId: task.id,
+      scheduledFor: SLOT,
+      missedSlots: 0,
+      expiresAt: null,
+    }),
+  );
+  return { taskId: task.id, fireId: fire.id };
+}
+
+function deps(over: { transport?: Parameters<typeof mockTransportStore>[0] } = {}) {
+  const relay = mock<Pick<OwedEventRelay, "wake">>();
+  relay.wake.mockResolvedValue(undefined);
+  const d: ScheduledTaskFireDeps = {
+    runInTx: tx,
+    agentStore: store,
+    transportStore: mockTransportStore({
+      findReachableChannelsForUserProfile: vi.fn().mockResolvedValue([CHANNEL]),
+      persistInbound: vi.fn().mockResolvedValue({ id: "019d0000-0000-7000-8000-000000000001" }),
+      ...over.transport,
+    }),
+    owedEvents: owedStore,
+    idleTimeoutMs: 5 * 60_000,
+    clock: () => new Date("2026-05-14T09:01:00.000Z"),
+    relay,
   };
+  return { d, relay };
+}
+
+function run(d: ScheduledTaskFireDeps, taskId: string) {
+  const event = buildScheduledTaskFireEvent({ taskId, scheduledFor: SLOT.toISOString() });
+  return new InngestTestEngine({
+    function: createScheduledTaskFireHandler(d, inngest),
+    events: [{ name: event.name, data: event.data, id: event.id }],
+  }).execute();
+}
+
+async function pendingEvents() {
+  const due = await tx((trx) => owedStore.listDue(trx, { afterId: null, limit: 10 }));
+  return due.map((row) => {
+    assertKind(row, "parsed");
+    return row.row;
+  });
 }
 
 describe("createScheduledTaskFireHandler", () => {
-  it("reuses an engaged conversation (last message inside idle window)", async () => {
-    vi.useFakeTimers();
-    vi.setSystemTime(new Date("2026-05-14T09:01:00.000Z"));
+  it("admits the fire, owes its arrival, wakes the relay and sends nothing itself", async () => {
+    const { taskId, fireId } = await seedFire();
+    const { d, relay } = deps();
 
-    const d = deps({
-      agent: {
-        findMostRecentConversationForUserProfile: vi.fn().mockResolvedValue({
-          id: "conv-existing",
-          lastMessageAt: new Date("2026-05-14T09:00:30.000Z"), // 30s ago
-        }),
-      },
-      transport: {
-        persistInbound: vi.fn().mockResolvedValue({ id: "inbound-7" }),
-      },
+    const { result } = await run(d, taskId);
+
+    expect(result).toMatchObject({
+      kind: "dispatched",
+      inboundId: "019d0000-0000-7000-8000-000000000001",
     });
-    const fn = createScheduledTaskFireHandler(d, inngest);
-
-    const { result, ctx } = await new InngestTestEngine({
-      function: fn,
-      events: [baseEvent],
-    }).execute();
-
-    expect(result).toEqual({
-      status: "dispatched",
-      conversationId: "conv-existing",
-      inboundId: "inbound-7",
-    });
-    // Reuse path: no rotation
-    expect(d.transportStore.findReachableChannelsForUserProfile).not.toHaveBeenCalled();
-    expect(d.transportStore.swapSession).not.toHaveBeenCalled();
-    expect(d.agentStore.createConversation).not.toHaveBeenCalled();
-
-    expect(d.transportStore.persistInbound).toHaveBeenCalledWith(expect.anything(), {
-      source: "scheduled",
-      idempotencyKey: `${baseEvent.data.taskId}:${baseEvent.data.scheduledFor}`,
-      conversationId: "conv-existing",
-      content: buildSyntheticInboundContent(baseEvent.data.scheduledFor, baseEvent.data.prompt),
-      platformTs: new Date(baseEvent.data.scheduledFor),
-    });
-
-    expect(d.publisher.send).toHaveBeenCalledWith(
+    expect((await tx((trx) => store.getFire(trx, fireId)))?.status).toBe("dispatched");
+    expect(await pendingEvents()).toEqual([
       expect.objectContaining({
-        name: "inbound/arrived",
-        data: { conversationId: "conv-existing", inboundMessageId: "inbound-7" },
-        id: "fire:inbound-7",
+        eventId: "inbound-arrived-019d0000-0000-7000-8000-000000000001",
+        event: expect.objectContaining({ name: "inbound/arrived" }),
       }),
-    );
-    expect(ctx.step.run).toHaveBeenCalledWith("trigger-handle-message", expect.any(Function));
+    ]);
+    expect(relay.wake).toHaveBeenCalledOnce();
   });
 
-  it("rotates to a fresh conversation when the prior one is idle", async () => {
-    vi.useFakeTimers();
-    vi.setSystemTime(new Date("2026-05-14T09:00:00.000Z"));
+  it("leaves the fire owed and owes nothing when the admission fails", async () => {
+    const { taskId, fireId } = await seedFire();
+    const { d, relay } = deps({
+      transport: { persistInbound: vi.fn().mockRejectedValue(new Error("db blip")) },
+    });
 
-    const d = deps({
-      agent: {
-        findMostRecentConversationForUserProfile: vi.fn().mockResolvedValue({
-          id: "conv-stale",
-          lastMessageAt: new Date("2026-05-13T22:00:00.000Z"), // ~11 hours ago
-        }),
-        createConversation: vi.fn().mockResolvedValue({ id: "conv-fresh" }),
-      },
-      transport: {
-        findReachableChannelsForUserProfile: vi.fn().mockResolvedValue([
-          { channelId: "ch-tg", platformAddress: "chat-42", receive: "routed" },
-          { channelId: "ch-web", platformAddress: "tab-7", receive: "all" },
-        ]),
-        swapSession: vi.fn().mockResolvedValue({ id: "session-new", closedIds: [] }),
-        persistInbound: vi.fn().mockResolvedValue({ id: "inbound-9" }),
+    const { error } = await run(d, taskId);
+
+    expect(error).toBeDefined();
+    expect((await tx((trx) => store.getFire(trx, fireId)))?.status).toBe("owed");
+    expect(await pendingEvents()).toEqual([]);
+    expect(relay.wake).not.toHaveBeenCalled();
+  });
+
+  it("returns a skip without waking the relay", async () => {
+    const { taskId } = await seedFire();
+    const { d, relay } = deps({
+      transport: { findReachableChannelsForUserProfile: vi.fn().mockResolvedValue([]) },
+    });
+
+    const { result } = await run(d, taskId);
+
+    expect(result).toEqual({ kind: "skipped", reason: "no_reachable_channel" });
+    expect(relay.wake).not.toHaveBeenCalled();
+  });
+
+  it("leaves the arrival owed when the publisher fails after the admission commits", async () => {
+    const { taskId } = await seedFire();
+    const { d } = deps();
+    await run(d, taskId);
+    const publisher = mock<EventPublisher>();
+    publisher.send.mockRejectedValue(new Error("engine down"));
+
+    const relay = startOwedEventRelay({
+      runInTx: tx,
+      store: owedStore,
+      publisher,
+      dispatcher: { concerns: () => false, check: async () => ok(undefined) },
+      bounds: {
+        periodMs: 60_000,
+        batchSize: 10,
+        passMs: 5_000,
+        publishMs: 1_000,
+        failedPublishesPerPass: 1,
       },
     });
-    const fn = createScheduledTaskFireHandler(d, inngest);
+    try {
+      await relay.wake();
+    } finally {
+      await relay.stop();
+    }
+
+    expect(publisher.send).toHaveBeenCalled();
+    expect(await pendingEvents()).toHaveLength(1);
+  });
+
+  it("does not re-run the admission when Inngest replays its cached step", async () => {
+    const { taskId } = await seedFire();
+    const { d } = deps();
+    const lock = vi.spyOn(d.agentStore, "lockScheduledTask");
+    const cached = {
+      kind: "dispatched",
+      conversationId: "conv-cached",
+      inboundId: "inbound-cached",
+    };
+    const event = buildScheduledTaskFireEvent({ taskId, scheduledFor: SLOT.toISOString() });
 
     const { result } = await new InngestTestEngine({
-      function: fn,
-      events: [baseEvent],
+      function: createScheduledTaskFireHandler(d, inngest),
+      events: [{ name: event.name, data: event.data, id: event.id }],
+      steps: [{ id: "admit", handler: () => cached }],
     }).execute();
 
-    expect(result).toEqual({
-      status: "dispatched",
-      conversationId: "conv-fresh",
-      inboundId: "inbound-9",
-    });
-
-    // Created a new conversation with the task's user+profile
-    expect(d.agentStore.createConversation).toHaveBeenCalledWith(expect.anything(), {
-      userId: "user-1",
-      profileId: "profile-1",
-      isPrivate: true,
-    });
-
-    // Rotated every reachable channel onto the new conversation, preserving receive mode
-    expect(d.transportStore.swapSession).toHaveBeenCalledTimes(2);
-    expect(d.transportStore.swapSession).toHaveBeenNthCalledWith(
-      1,
-      expect.anything(),
-      "ch-tg",
-      "chat-42",
-      { conversationId: "conv-fresh", receive: "routed" },
-    );
-    expect(d.transportStore.swapSession).toHaveBeenNthCalledWith(
-      2,
-      expect.anything(),
-      "ch-web",
-      "tab-7",
-      { conversationId: "conv-fresh", receive: "all" },
-    );
-
-    // Synthetic inbound on the new conversation, no originating session
-    expect(d.transportStore.persistInbound).toHaveBeenCalledWith(expect.anything(), {
-      source: "scheduled",
-      idempotencyKey: `${baseEvent.data.taskId}:${baseEvent.data.scheduledFor}`,
-      conversationId: "conv-fresh",
-      content: buildSyntheticInboundContent(baseEvent.data.scheduledFor, baseEvent.data.prompt),
-      platformTs: new Date(baseEvent.data.scheduledFor),
-    });
-  });
-
-  it("rotates when there is no prior conversation at all", async () => {
-    const d = deps({
-      agent: {
-        findMostRecentConversationForUserProfile: vi.fn().mockResolvedValue(undefined),
-        createConversation: vi.fn().mockResolvedValue({ id: "conv-first" }),
-      },
-      transport: {
-        findReachableChannelsForUserProfile: vi
-          .fn()
-          .mockResolvedValue([
-            { channelId: "ch-tg", platformAddress: "chat-42", receive: "routed" },
-          ]),
-        swapSession: vi.fn().mockResolvedValue({ id: "session-new", closedIds: [] }),
-        persistInbound: vi.fn().mockResolvedValue({ id: "inbound-1" }),
-      },
-    });
-    const fn = createScheduledTaskFireHandler(d, inngest);
-
-    const { result } = await new InngestTestEngine({
-      function: fn,
-      events: [baseEvent],
-    }).execute();
-
-    expect(result).toMatchObject({ status: "dispatched", conversationId: "conv-first" });
-    expect(d.transportStore.swapSession).toHaveBeenCalledTimes(1);
-  });
-
-  it("skips with reason 'no_reachable_channel' when nothing can deliver", async () => {
-    const d = deps({
-      agent: {
-        findMostRecentConversationForUserProfile: vi.fn().mockResolvedValue(undefined),
-      },
-      transport: {
-        findReachableChannelsForUserProfile: vi.fn().mockResolvedValue([]),
-      },
-    });
-    const fn = createScheduledTaskFireHandler(d, inngest);
-
-    const { result } = await new InngestTestEngine({
-      function: fn,
-      events: [baseEvent],
-    }).execute();
-
-    expect(result).toEqual({ status: "skipped", reason: "no_reachable_channel" });
-    expect(d.transportStore.persistInbound).not.toHaveBeenCalled();
-    expect(d.publisher.send).not.toHaveBeenCalled();
-  });
-
-  it("synthetic content carries the scheduled-for timestamp header", () => {
-    const content = buildSyntheticInboundContent("2026-05-14T09:00:00.000Z", "morning briefing");
-    expect(content).toBe(
-      "[Scheduled task — fire time was 2026-05-14T09:00:00.000Z]\n\nmorning briefing",
-    );
+    expect(result).toEqual(cached);
+    expect(lock).not.toHaveBeenCalled();
   });
 
   it("pins the function configuration (event trigger, retries, concurrency)", () => {
-    const fn = createScheduledTaskFireHandler(deps({}), inngest);
+    const fn = createScheduledTaskFireHandler(deps().d, inngest);
 
     expect(fn.opts.id).toBe("scheduled-task-fire");
     expect(fn.opts.retries).toBe(2);
     expect(fn.opts.concurrency).toEqual({ limit: 1, key: "event.data.taskId" });
-    expect(fn.opts.triggers).toHaveLength(1);
     expect(fn.opts.triggers?.[0]).toMatchObject({ event: "agent/scheduled-task.fire" });
-  });
-
-  it("does NOT re-run dispatch when Inngest replays with a cached step result", async () => {
-    // A retry that finds `dispatch` cached must NOT re-run the use case
-    // — otherwise the rotation path would create a second conversation.
-    const d = deps({
-      agent: {
-        findMostRecentConversationForUserProfile: vi
-          .fn()
-          .mockRejectedValue(new Error("must not run")),
-        createConversation: vi.fn().mockRejectedValue(new Error("must not run")),
-      },
-      transport: {
-        persistInbound: vi.fn().mockRejectedValue(new Error("must not run")),
-      },
-    });
-    const fn = createScheduledTaskFireHandler(d, inngest);
-
-    await new InngestTestEngine({
-      function: fn,
-      events: [baseEvent],
-      steps: [
-        {
-          id: "dispatch",
-          handler: () => ({
-            status: "dispatched",
-            conversationId: "conv-cached",
-            inboundId: "inbound-cached",
-          }),
-        },
-      ],
-    }).execute();
-
-    expect(d.agentStore.findMostRecentConversationForUserProfile).not.toHaveBeenCalled();
-    expect(d.agentStore.createConversation).not.toHaveBeenCalled();
-    expect(d.transportStore.persistInbound).not.toHaveBeenCalled();
-    expect(d.publisher.send).toHaveBeenCalledWith(
-      expect.objectContaining({
-        name: "inbound/arrived",
-        data: { conversationId: "conv-cached", inboundMessageId: "inbound-cached" },
-        id: "fire:inbound-cached",
-      }),
-    );
   });
 });

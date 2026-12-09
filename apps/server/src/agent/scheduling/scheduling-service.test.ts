@@ -254,7 +254,7 @@ describe("SchedulingService.create — cap enforcement", () => {
     expect(first.isOk()).toBe(true);
     if (first.isErr()) throw new Error("unreachable");
     // Disable the first row.
-    await tx((trx) => store.setScheduledTaskEnabled(trx, first.value.id, false));
+    await tx((trx) => store.disableScheduledTask(trx, first.value.id));
     // Try to add another — should still hit the cap, even though the first is disabled.
     const second = await service.create({ kind: "recurring", cron: "0 10 * * *", prompt: "b" });
     expect(second.isErr()).toBe(true);

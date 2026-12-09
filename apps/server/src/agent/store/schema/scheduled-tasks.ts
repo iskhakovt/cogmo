@@ -17,10 +17,9 @@ import { users } from "./users.js";
 /**
  * `scheduled_tasks.kind` — recurrence discriminator. `recurring` rows carry a
  * non-null `cron` and re-advance `next_run_at` on every fire. `one_off` rows
- * carry `cron IS NULL` and flip `enabled = false` after firing (no second
- * fire). One-offs ≤1y typically skip the table entirely via
- * `inngest.send({ ts })`; this kind is for >1y delays or one-shots the agent
- * wants to inspect/cancel before they fire. See design/scheduling.md.
+ * carry `cron IS NULL` and flip `enabled = false` after firing; one whose
+ * `last_run_at` is set is never due again and can't be re-enabled. See
+ * design/scheduling.md → One-offs.
  */
 export const scheduleKind = pgEnum("schedule_kind", ["recurring", "one_off"]);
 export type ScheduleKindValue = (typeof scheduleKind.enumValues)[number];
@@ -39,9 +38,10 @@ export type ScheduleSourceValue = (typeof scheduleSource.enumValues)[number];
  * `schedule_task` / `list_tasks` / `remove_task` agent tools, the setup
  * wizard's recurring-tasks step (morning briefing and friends), and any
  * ingestion polling. The 1-min ticker (`scheduled-task-ticker`, a Temporal
- * cron) reads this table with `FOR UPDATE SKIP LOCKED` and advances
- * `next_run_at` in the same tx, then emits one `agent/scheduled-task.fire`
- * event per due row with id `${id}:${next_run_at.toISOString()}`. See design/scheduling.md → Agent Self-Scheduling.
+ * cron) reads this table with `FOR UPDATE SKIP LOCKED`, advances
+ * `next_run_at`, and writes one `scheduled_task_fires` row per due row with
+ * its owed `agent/scheduled-task.fire`, in one tx. See design/scheduling.md →
+ * Agent Self-Scheduling and Fires.
  *
  * `cron` is nullable: required for `kind='recurring'`, must be NULL for
  * `kind='one_off'`. The CHECK below pins this at the DB layer using
@@ -75,6 +75,9 @@ export const scheduledTasks = pgTable(
     prompt: text("prompt").notNull(), // replayed as user-role message into the agent loop on fire
     nextRunAt: timestamp("next_run_at", { withTimezone: true }).notNull(),
     lastRunAt: timestamp("last_run_at", { withTimezone: true }), // null = never fired
+    // The highest slot an admission dispatched; null = none yet. Outlives the
+    // fires the sweep prunes (design/scheduling.md → Admission).
+    lastDispatchedFor: timestamp("last_dispatched_for", { withTimezone: true }),
     enabled: boolean("enabled").notNull(),
     catchupMissed: boolean("catchup_missed").notNull(),
     source: scheduleSource("source").notNull(),

@@ -225,17 +225,19 @@ export function createAgentFunctions(
     }),
   };
 
-  // Scheduled-task fire handler — receives `agent/scheduled-task.fire`,
-  // reuses the user's engaged conversation or rotates onto a fresh one,
-  // persists a synthetic inbound, and re-enters the pipeline via
-  // `inbound/arrived`. See `src/agent/scheduling/fire-handler.ts`.
+  // Scheduled-task fire handler — receives `agent/scheduled-task.fire` and
+  // admits the fire: a synthetic inbound on the engaged conversation or a
+  // fresh one, with its `inbound/arrived` owed. See
+  // `src/agent/scheduling/fire-handler.ts`.
   const scheduledTaskFire = createScheduledTaskFireHandler(
     {
       runInTx: core.runInTx,
       agentStore: core.agentStore,
       transportStore: core.transportStore,
+      owedEvents: core.owedEventStore,
       idleTimeoutMs: timing.idleTimeoutMs,
-      publisher,
+      clock: () => new Date(),
+      relay: owedRelay,
     },
     inngest,
   );
