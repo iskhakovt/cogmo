@@ -204,7 +204,7 @@ describe("ClaudeCodeBackend.plan", () => {
     // see design/coding-delegation.md → Per-callsite exec timeouts.
     expect(opts).toEqual({
       attachStdin: true,
-      env: { CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1" },
+      env: { CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1", CLAUDE_CODE_DISABLE_FEATURE_FLAGS: "1" },
       timeoutMs: 30 * 60 * 1000,
       idleTimeoutMs: 5 * 60 * 1000,
     });
@@ -388,7 +388,7 @@ describe("ClaudeCodeBackend.execute", () => {
     expect(cmd).not.toContain("plan");
   });
 
-  it("runs with background tasks disabled and the timeout pair", async () => {
+  it("runs with background tasks and feature flags disabled and the timeout pair", async () => {
     const { container, execStreaming } = fakeContainer(EXECUTE_FIXTURE);
     const backend = new ClaudeCodeBackend();
     await collect(backend.execute({ task: taskWithSession, repo, container }, sessionId));
@@ -396,7 +396,7 @@ describe("ClaudeCodeBackend.execute", () => {
     const [, opts] = expectDefined(execStreaming.mock.calls[0], "execStreaming call");
     expect(opts).toEqual({
       attachStdin: true,
-      env: { CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1" },
+      env: { CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1", CLAUDE_CODE_DISABLE_FEATURE_FLAGS: "1" },
       timeoutMs: 30 * 60 * 1000,
       idleTimeoutMs: 5 * 60 * 1000,
     });
