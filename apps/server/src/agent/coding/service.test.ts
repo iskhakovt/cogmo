@@ -163,7 +163,6 @@ describe("createCodingService", () => {
         goal: "g",
         triggerSource: "user",
         backend: "claude",
-        allowPrivilegedRunc: false,
       }),
     );
 
@@ -299,7 +298,6 @@ describe("createCodingService", () => {
         goal: "x".repeat(20),
         triggerSource: "user",
         backend: "claude",
-        allowPrivilegedRunc: false,
         idempotencyKey: key,
       }),
     );
@@ -346,7 +344,6 @@ describe("createCodingService", () => {
         goal: "x".repeat(20),
         triggerSource: "user",
         backend: "claude",
-        allowPrivilegedRunc: false,
         idempotencyKey: key,
       }),
     );
@@ -570,7 +567,6 @@ describe("createCodingService", () => {
         goal: "first",
         triggerSource: "user",
         backend: "claude",
-        allowPrivilegedRunc: false,
       }),
     );
 

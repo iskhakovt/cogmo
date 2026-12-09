@@ -134,7 +134,7 @@ The wasm tier runs each task in a forked child process under Node's permission m
 
 The container tier runs on a pool of reusable workers, so an invocation that finds a warm one skips the 1–2 s container start. The runner builds the pool on the first container-tier invocation, keeps `min` workers (0 by default) and tears it down at `shutdown()` ([Sizing](#sizing-confirmed) → Lazy pool init).
 
-Implementation lives across two trees. The TypeScript host in `src/skills/worker-sysbox/` (`pool.ts` for lifecycle, `worker.ts` wraps a long-lived `SandboxSession` running the python supervisor) and the Python runtime in `images/skills/` (a real `cogmo_skills_runtime` package with `pyproject.toml`, `uv.lock`, ruff + pyrefly + pytest, multi-stage Docker build that bakes the venv into `cogmo-skills:<version>` at `/opt/cogmo-skills/.venv`). The TS worker spawns the supervisor via `python3 -I -u -m cogmo_skills_runtime` — `__main__.py` calls `supervisor.main()`.
+Implementation lives across two trees. The TypeScript host in `src/skills/worker-container/` (`pool.ts` for lifecycle, `worker.ts` wraps a long-lived `SandboxSession` running the python supervisor) and the Python runtime in `images/skills/` (a real `cogmo_skills_runtime` package with `pyproject.toml`, `uv.lock`, ruff + pyrefly + pytest, multi-stage Docker build that bakes the venv into `cogmo-skills:<version>` at `/opt/cogmo-skills/.venv`). The TS worker spawns the supervisor via `python3 -I -u -m cogmo_skills_runtime` — `__main__.py` calls `supervisor.main()`.
 
 The container tier runs on the local-Docker backend only. The worker needs a stdin-attached exec that streams both ways, and Daytona's PTY exec buffers stdin until it ends ([sandbox.md → Streaming exec](sandbox.md#streaming-exec-confirmed)), so the supervisor never starts there and worker creation fails at the handshake.
 
@@ -142,8 +142,8 @@ The container tier runs on the local-Docker backend only. The worker needs a std
 
 | Piece | Responsibility |
 |-|-|
-| **Pool manager** (`SysboxWorkerPool`) | Lease idle workers to tasks; queue beyond `max`. Scale between `min` and `max` on demand. Replace a dead worker at once, back up to `min`. Retire workers after N tasks or T ms age. Sweep idle workers above `min`. The shell around a pure state machine; see [Pool lifecycle](#pool-lifecycle-confirmed). |
-| **Worker** (`SysboxSkillWorker`) | One container with a `SandboxSession`, reused across many tasks and skills, so nothing per task is staged at container start: the File workspace's staging `[proposed]` happens per task, in a directory the relay owns. Spawns the python supervisor process ONCE at create-time via `session.execStreaming` and refuses it unless it announces the host's protocol version. `invoke()` returns once the supervisor's `task_exited` confirms the task's processes are gone, or the worker dies. |
+| **Pool manager** (`ContainerWorkerPool`) | Lease idle workers to tasks; queue beyond `max`. Scale between `min` and `max` on demand. Replace a dead worker at once, back up to `min`. Retire workers after N tasks or T ms age. Sweep idle workers above `min`. The shell around a pure state machine; see [Pool lifecycle](#pool-lifecycle-confirmed). |
+| **Worker** (`ContainerSkillWorker`) | One container with a `SandboxSession`, reused across many tasks and skills, so nothing per task is staged at container start: the File workspace's staging `[proposed]` happens per task, in a directory the relay owns. Spawns the python supervisor process ONCE at create-time via `session.execStreaming` and refuses it unless it announces the host's protocol version. `invoke()` returns once the supervisor's `task_exited` confirms the task's processes are gone, or the worker dies. |
 | **Supervisor** (`supervisor.py`) | Long-lived python process inside the container; it holds the host channel but never reads it. Per task it forks a **relay**, which forks the **task process** before reading anything from the host; see [State reset between tasks](#state-reset-between-tasks-confirmed). After the relay exits it kills and reaps its whole subtree, then sends `task_exited`. EOF on stdin = clean shutdown. `[proposed]` It forks the egress bridge before the first relay ([Egress proxy](#egress-proxy-proposed) → [Session socket](#session-socket), S7), and empties the task's writable paths between the sweep and `task_exited` ([Inter-task wipe](#inter-task-wipe-proposed), S14). |
 | **Dispatcher** | The shell around a worker's state machine; see [Host-side worker lifecycle](#host-side-worker-lifecycle-confirmed). One per worker (NOT per task), reused across the worker's lifetime. Per-task `CtxHandler` is supplied at each `invoke()` call so the run id, manifest, and audit hooks scope to that task; a ctx call is served only by the handler of the running task that issued it. |
 
@@ -211,7 +211,7 @@ Each worker channel, in both tiers, is one pure state machine (`src/skills/worke
 
 ### Pool lifecycle `[confirmed]`
 
-The pool's bookkeeping is a second pure state machine (`src/skills/worker-sysbox/pool-state.ts`) over `{ phase, workers, spawning, queue, earlyDeaths, spawnFailed }`, each worker `idle`, `leased`, `refused` (it refused a grant; its `died` is on the way) or `dead` as the pool last heard. `transition(state, event)` returns the next state and the effects to carry out — spawn, grant, reject, retire, release, tear down, log — and `SysboxWorkerPool` is its shell.
+The pool's bookkeeping is a second pure state machine (`src/skills/worker-container/pool-state.ts`) over `{ phase, workers, spawning, queue, earlyDeaths, spawnFailed }`, each worker `idle`, `leased`, `refused` (it refused a grant; its `died` is on the way) or `dead` as the pool last heard. `transition(state, event)` returns the next state and the effects to carry out — spawn, grant, reject, retire, release, tear down, log — and `ContainerWorkerPool` is its shell.
 
 | Event | From |
 |-|-|
@@ -292,7 +292,7 @@ S14's. Skills are written by the agent and reviewed by agents, and any of them m
 
 ### Sizing `[confirmed]`
 
-`DEFAULT_POOL_OPTIONS` in `src/skills/worker-sysbox/pool.ts`, and the env values boot passes over them:
+`DEFAULT_POOL_OPTIONS` in `src/skills/worker-container/pool.ts`, and the env values boot passes over them:
 
 | Parameter | Default | Env override | Notes |
 |-|-|-|-|
@@ -2822,7 +2822,7 @@ In code the transitions take values — `ExecutedOutcome` (`{ kind: "output", ou
 | Manifest + classifier | `manifest.ts`, `classifier.ts`, `ast-classifier.ts`, `ast-rules.ts`, `risk-reasons.ts`, `capabilities.ts` | `SKILL.md` frontmatter parsing + risk-tier assignment (tree-sitter static analysis) with its reasons, against the deployment's enforcement flags |
 | Register-time gates | `skill-gates.ts`, `python-parser.ts`, `python-ast.ts`, `http-destination.ts`, `deploy/check-register-body.ts` | The four stages register runs before its transaction ([Register-time gates](#register-time-gates-confirmed-except-where-marked)); the shared tree-sitter parser and AST readers the gates and the classifier use; the URL parse and host match the gates and `ctx-handler` share |
 | Dependency stack | `deps.ts`, `deps-reaper*.ts`, `pyodide-compat.ts` | Lockfile compile + verify at register, venv populate + activate at invoke, unreachable-venv reaper, wasm-tier Pyodide compat check |
-| Workers (container tier) | `worker-sysbox/` | container host + in-container supervisor + warm pool |
+| Workers (container tier) | `worker-container/` | container host + in-container supervisor + warm pool |
 | Workers (wasm tier) | `worker-wasm/` | `host.ts` forks one permissioned child per task (`child-entry.ts`: IPC, interrupt, process group; `pyodide-worker.ts`: the Pyodide thread), the IPC transport, `process-groups.ts` (orphan records and the boot reap), `wheel-cache.ts` (hash-verified wheels and the built-ins' verified download), `wasm-lint.ts`; the child's Python in `py/` (the `ctx` SDK, the dependency installer), embedded in the bundle |
 | Worker channel + ctx RPC | `worker-state.ts`, `dispatcher.ts`, `ctx-handler.ts`, `protocol.ts` | Worker channel state machine and the shell that drives it, ctx RPC serving, Zod-validated frames |
 | Cron scheduler | `cron-ticker.ts` (+ `.workflow.ts`), `cron-fire-handler.ts` | Per-minute Temporal tick + per-skill cron invocation on Inngest |

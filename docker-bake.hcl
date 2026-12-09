@@ -3,7 +3,7 @@
 //
 //   - cogmo          — the runtime app image (root Dockerfile)
 //   - cogmo-devbase  — task base image for coding-delegation
-//   - cogmo-skills   — task base image for tier-2 sysbox skills
+//   - cogmo-skills   — task base image for container-tier skills
 //
 // All three release together at the same `VERSION` (semver from
 // semantic-release / dunamai). The runtime app baked from `cogmo:1.46.0`
@@ -16,7 +16,7 @@
 //     calls (one per image) emit per-target bake-files with `tags` (semver
 //     + `latest`) + OCI labels; bake-action layers them on top of this
 //     file, so the empty `*-meta` stubs below populate at runtime.
-//   - sysbox-e2e.yml: VERSION=test, --load skills. No platform override
+//   - container-e2e.yml: VERSION=test, --load skills. No platform override
 //     needed (skills is already amd64-only by default).
 //   - Local: `docker buildx bake skills` builds with default tag :dev.
 //     For cogmo, bake `cogmo-e2e` (native platform, no GHA cache).
@@ -65,7 +65,7 @@ variable "CLAUDE_CODE_VERSION" {
 }
 
 // Default group builds every image — used by publish.yml on release.
-// Per-image targeting (`--targets skills`) is for the sysbox-e2e
+// Per-image targeting (`--targets skills`) is for the Container E2E
 // build→test loop.
 group "default" {
   targets = ["cogmo", "devbase", "skills"]
@@ -74,7 +74,7 @@ group "default" {
 // Per-image meta targets. publish.yml's three `metadata-action` calls each
 // emit a JSON bake-file that redefines the corresponding `*-meta` with
 // release tags + OCI labels; bake-action layers them on top of this file.
-// Workflows without metadata-action (PR check, sysbox-e2e, local) fall
+// Workflows without metadata-action (PR check, Container E2E, local) fall
 // through to these in-file fallback tags.
 target "cogmo-meta" {
   tags = ["${REGISTRY}/cogmo:${VERSION}"]
@@ -89,9 +89,8 @@ target "skills-meta" {
 target "_common" {
   // Multi-arch is the production default. Apple Silicon dev machines plus
   // Graviton / Ampere / Hetzner CAX cloud consumers all pull the right
-  // layer transparently. devbase and skills override to amd64-only below
-  // because sysbox itself is amd64-only today; flip when sysbox grows
-  // arm64 support.
+  // layer transparently. devbase and skills override to amd64-only below:
+  // only their amd64 builds run in CI.
   platforms = ["linux/amd64", "linux/arm64"]
 }
 
@@ -154,8 +153,8 @@ target "devbase" {
     UV_VERSION          = "${UV_VERSION}"
     UV_DIGEST           = "${UV_DIGEST}"
   }
-  // Sysbox amd64-only today — see _common comment. Single-platform cache
-  // scope matches the platform.
+  // amd64-only — see _common comment. Single-platform cache scope matches
+  // the platform.
   platforms  = ["linux/amd64"]
   cache-from = ["type=gha,scope=devbase-amd64"]
   cache-to   = ["type=gha,scope=devbase-amd64,mode=max"]

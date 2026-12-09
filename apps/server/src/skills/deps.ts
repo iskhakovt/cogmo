@@ -323,7 +323,7 @@ export const INSTALL_TIMEOUT_MS = 180_000;
  * --require-hashes --only-binary=:all:` for the lockfile's own content: a pin
  * with no wheel this interpreter and platform can install, or a hash the
  * lockfile does not carry or that does not match. Pinned against the image's
- * uv by `deps.sysbox.integration.test.ts`.
+ * uv by `deps.container.integration.test.ts`.
  */
 const UV_LOCKFILE_REFUSALS: readonly RegExp[] = [
   /has no usable wheels/,

@@ -8,8 +8,8 @@
  * Threat model reminder (per `ast-classifier.ts`): this is a UX gate,
  * not a security boundary. Tests assert false-positive avoidance for
  * benign idioms and the deliberate-false-negative case for dynamic
- * imports (we *expect* `__import__("os")` to slip through; sysbox
- * carries the actual security weight).
+ * imports (we *expect* `__import__("os")` to slip through; the
+ * container carries the actual security weight).
  */
 
 import * as R from "remeda";

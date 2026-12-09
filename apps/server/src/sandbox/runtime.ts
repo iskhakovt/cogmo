@@ -2,12 +2,12 @@ import { err, ok, type Result } from "neverthrow";
 import { z } from "zod";
 import type { DockerFacade } from "./docker-facade.js";
 
-export type SandboxRuntime = "sysbox" | "runc";
-
-/** Maps the env-level `SANDBOX_RUNTIME` ("sysbox" | "runc") to the actual Docker runtime name. */
-export function dockerRuntimeName(r: SandboxRuntime): "sysbox-runc" | "runc" {
-  return r === "sysbox" ? "sysbox-runc" : "runc";
-}
+/**
+ * The OCI runtime every Local-Docker container runs under, task containers
+ * and their children alike: their `HostConfig.Runtime`, and the
+ * `containers.runtime` their rows record (design/sandbox.md → Runtime).
+ */
+export const OCI_RUNTIME = "runc";
 
 const SecurityOptionsSchema = z.object({
   SecurityOptions: z.array(z.string()).nullable(),
@@ -33,23 +33,19 @@ export function rootlessFromInfo(
 }
 
 /**
- * Confirm the configured runtime is registered on the host Docker daemon.
+ * Confirm {@link OCI_RUNTIME} is registered on the host Docker daemon.
  * Throws — never falls back. The caller surfaces this at startup so
- * misconfiguration fails loudly rather than silently downgrading isolation.
+ * misconfiguration fails loudly.
  */
-export async function assertRuntimeAvailable(
-  docker: DockerFacade,
-  runtime: SandboxRuntime,
-): Promise<void> {
-  const target = dockerRuntimeName(runtime);
+export async function assertRuntimeAvailable(docker: DockerFacade): Promise<void> {
   const info = await docker.info();
   const runtimes = info.Runtimes ?? {};
-  if (!(target in runtimes)) {
+  if (!(OCI_RUNTIME in runtimes)) {
     const registered = Object.keys(runtimes).join(", ") || "<none>";
     throw new Error(
-      `SANDBOX_RUNTIME=${runtime} requires Docker runtime '${target}' to be registered, ` +
-        `but the daemon only knows: ${registered}. Install sysbox via the .deb package, or ` +
-        `set SANDBOX_RUNTIME=runc explicitly to opt into the unisolated runtime (dev/CI only).`,
+      `The sandbox requires Docker runtime '${OCI_RUNTIME}' to be registered, ` +
+        `but the daemon only knows: ${registered}. The sandbox runs on a rootless Docker ` +
+        `daemon, which registers runc by default (design/sandbox.md → Runtime).`,
     );
   }
 }

@@ -105,7 +105,6 @@ async function seedTask(repo: CodingRepoRow): Promise<CodingTaskRow> {
       goal: "do a thing",
       triggerSource: "user",
       backend: "claude",
-      allowPrivilegedRunc: false,
     }),
   );
 }
@@ -311,7 +310,6 @@ async function seedEvolutionTask(repo: CodingRepoRow, triggerRef: string): Promi
       triggerSource: "evolution",
       triggerRef,
       backend: "claude",
-      allowPrivilegedRunc: false,
     }),
   );
 }
@@ -754,7 +752,6 @@ describe("runCodingTask", () => {
         goal: `${namePrefix} task`,
         triggerSource: "user",
         backend: "claude",
-        allowPrivilegedRunc: false,
       }),
     );
   }
@@ -907,7 +904,6 @@ describe("runCodingTask", () => {
         triggerSource: "evolution",
         triggerRef: "evo-1",
         backend: "claude",
-        allowPrivilegedRunc: false,
       }),
     );
 
@@ -1248,7 +1244,6 @@ describe("runCodingTask", () => {
         goal: "g",
         triggerSource: "user",
         backend: "claude",
-        allowPrivilegedRunc: false,
       }),
     );
 
@@ -1536,7 +1531,6 @@ async function seedExecutableTask(
       goal: "execute me",
       triggerSource: "user",
       backend: "claude",
-      allowPrivilegedRunc: false,
     }),
   );
   await parkCodingTaskAt(tx, store, task.id, "planning");

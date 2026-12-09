@@ -18,7 +18,7 @@ import {
   TaskInvokeSchema,
   withheldOutcome,
 } from "../protocol.js";
-import { type InvokeParams, SysboxSkillWorker } from "./worker.js";
+import { ContainerSkillWorker, type InvokeParams } from "./worker.js";
 
 const SUPERVISOR_READY = JSON.stringify({ type: "supervisor_ready", protocolVersion: 7 });
 
@@ -168,10 +168,10 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe("SysboxSkillWorker", () => {
+describe("ContainerSkillWorker", () => {
   it("ensures image, creates session, spawns supervisor exec at construction", async () => {
     const { sandbox, calls } = buildFakeSandbox();
-    const worker = await SysboxSkillWorker.create({
+    const worker = await ContainerSkillWorker.create({
       workerId: "w-1",
       sandbox,
       image: "python:3.14-slim",
@@ -187,10 +187,10 @@ describe("SysboxSkillWorker", () => {
   });
 
   it("starts the supervisor isolated, so modules in its task-writable cwd never load", async () => {
-    // Why `-I`: see `SUPERVISOR_CMD`. The sysbox tier plants a module and
-    // runs a task that imports it (`runner.sysbox.integration.test.ts`).
+    // Why `-I`: see `SUPERVISOR_CMD`. The container suite plants a module and
+    // runs a task that imports it (`runner.container.integration.test.ts`).
     const { sandbox, session } = buildFakeSandbox();
-    await SysboxSkillWorker.create({
+    await ContainerSkillWorker.create({
       workerId: "w-isolated",
       sandbox,
       image: "cogmo-skills:test",
@@ -204,7 +204,7 @@ describe("SysboxSkillWorker", () => {
 
   it("merges per-skill resource overrides on top of defaults", async () => {
     const { sandbox } = buildFakeSandbox();
-    await SysboxSkillWorker.create({
+    await ContainerSkillWorker.create({
       workerId: "w-2",
       sandbox,
       image: "python:3.14-slim",
@@ -224,7 +224,7 @@ describe("SysboxSkillWorker", () => {
 
   it("creates the worker's session without a Docker socket", async () => {
     const { sandbox } = buildFakeSandbox();
-    await SysboxSkillWorker.create({
+    await ContainerSkillWorker.create({
       workerId: "w-socket",
       sandbox,
       image: "python:3.14-slim",
@@ -235,7 +235,7 @@ describe("SysboxSkillWorker", () => {
 
   it("passes depsCacheVolumeName through to sandbox.create as depsCacheVolume", async () => {
     const { sandbox } = buildFakeSandbox();
-    await SysboxSkillWorker.create({
+    await ContainerSkillWorker.create({
       workerId: "w-vol",
       sandbox,
       image: "cogmo-skills:test",
@@ -251,7 +251,7 @@ describe("SysboxSkillWorker", () => {
 
   it("omits depsCacheVolume from sandbox.create when volume name absent", async () => {
     const { sandbox } = buildFakeSandbox();
-    await SysboxSkillWorker.create({
+    await ContainerSkillWorker.create({
       workerId: "w-novol",
       sandbox,
       image: "cogmo-skills:test",
@@ -267,7 +267,7 @@ describe("SysboxSkillWorker", () => {
     const bundle = buildFakeSandbox();
     vi.mocked(bundle.session.execStreaming).mockRejectedValueOnce(new Error("exec failed"));
     await expect(
-      SysboxSkillWorker.create({
+      ContainerSkillWorker.create({
         workerId: "w-fail",
         sandbox: bundle.sandbox,
         image: "python:3.14-slim",
@@ -294,8 +294,8 @@ describe("SysboxSkillWorker", () => {
       }));
     }
 
-    function create(bundle: FakeSandboxBundle): Promise<SysboxSkillWorker> {
-      return SysboxSkillWorker.create({
+    function create(bundle: FakeSandboxBundle): Promise<ContainerSkillWorker> {
+      return ContainerSkillWorker.create({
         workerId: "w-hs",
         sandbox: bundle.sandbox,
         image: "cogmo-skills:old",
@@ -381,7 +381,7 @@ describe("SysboxSkillWorker", () => {
       const bundle = buildFakeSandbox();
       silentSupervisor(bundle);
       const lifetime = new AbortController();
-      const created = SysboxSkillWorker.create({
+      const created = ContainerSkillWorker.create({
         workerId: "w-closed",
         sandbox: bundle.sandbox,
         image: "cogmo-skills:test",
@@ -401,7 +401,7 @@ describe("SysboxSkillWorker", () => {
   describe("state transitions", () => {
     it("tryAcquire flips idle → busy and rejects when not idle", async () => {
       const { sandbox } = buildFakeSandbox();
-      const w = await SysboxSkillWorker.create({
+      const w = await ContainerSkillWorker.create({
         workerId: "w-3",
         sandbox,
         image: "python:3.14-slim",
@@ -414,7 +414,7 @@ describe("SysboxSkillWorker", () => {
 
     it("release flips busy → idle (and is a no-op from any other state)", async () => {
       const { sandbox } = buildFakeSandbox();
-      const w = await SysboxSkillWorker.create({
+      const w = await ContainerSkillWorker.create({
         workerId: "w-4",
         sandbox,
         image: "python:3.14-slim",
@@ -432,7 +432,7 @@ describe("SysboxSkillWorker", () => {
 
     it("retire makes the worker dead; idempotent; no-op once disposed", async () => {
       const { sandbox } = buildFakeSandbox();
-      const w = await SysboxSkillWorker.create({
+      const w = await ContainerSkillWorker.create({
         workerId: "w-5",
         sandbox,
         image: "python:3.14-slim",
@@ -451,21 +451,21 @@ describe("SysboxSkillWorker", () => {
   describe("invoke", () => {
     it("rejects when called outside busy state", async () => {
       const { sandbox } = buildFakeSandbox();
-      const w = await SysboxSkillWorker.create({
+      const w = await ContainerSkillWorker.create({
         workerId: "w-6",
         sandbox,
         image: "python:3.14-slim",
         expiresAt: new Date(Date.now() + 60_000),
       });
       await expect(w.invoke(invokeParams("t-1"))).rejects.toThrow(
-        /SysboxSkillWorker.invoke: cannot invoke on a worker that is idle: acquire it first/,
+        /ContainerSkillWorker.invoke: cannot invoke on a worker that is idle: acquire it first/,
       );
     });
 
     it("happy path: increments taskCount, returns task_result, stays busy", async () => {
       const bundle = buildFakeSandbox();
       autoRespond(bundle, { ok: true, output: { x: 1 } });
-      const w = await SysboxSkillWorker.create({
+      const w = await ContainerSkillWorker.create({
         workerId: "w-7",
         sandbox: bundle.sandbox,
         image: "python:3.14-slim",
@@ -485,7 +485,7 @@ describe("SysboxSkillWorker", () => {
       autoRespond(bundle, { ok: true, output: { x: 1 } });
       const sent: TaskInvoke[] = [];
       bundle.stdin.on("data", (chunk: Buffer) => sent.push(...taskInvokesIn(chunk)));
-      const w = await SysboxSkillWorker.create({
+      const w = await ContainerSkillWorker.create({
         workerId: "w-gate",
         sandbox: bundle.sandbox,
         image: "python:3.14-slim",
@@ -512,7 +512,7 @@ describe("SysboxSkillWorker", () => {
       const bundle = buildFakeSandbox();
       const sent: TaskInvoke[] = [];
       bundle.stdin.on("data", (chunk: Buffer) => sent.push(...taskInvokesIn(chunk)));
-      const w = await SysboxSkillWorker.create({
+      const w = await ContainerSkillWorker.create({
         workerId: "w-gate-dies",
         sandbox: bundle.sandbox,
         image: "python:3.14-slim",
@@ -542,7 +542,7 @@ describe("SysboxSkillWorker", () => {
         errorKind: "wall_clock_exceeded",
         error: "wall_clock_exceeded",
       });
-      const w = await SysboxSkillWorker.create({
+      const w = await ContainerSkillWorker.create({
         workerId: "w-walltime",
         sandbox: bundle.sandbox,
         image: "python:3.14-slim",
@@ -562,7 +562,7 @@ describe("SysboxSkillWorker", () => {
     it("`isolation: recycle` retires the worker after the task runs", async () => {
       const bundle = buildFakeSandbox();
       autoRespond(bundle, { ok: true, output: null });
-      const w = await SysboxSkillWorker.create({
+      const w = await ContainerSkillWorker.create({
         workerId: "w-recycle",
         sandbox: bundle.sandbox,
         image: "python:3.14-slim",
@@ -619,7 +619,7 @@ describe("SysboxSkillWorker", () => {
         }
       });
 
-      const w = await SysboxSkillWorker.create({
+      const w = await ContainerSkillWorker.create({
         workerId: "w-deps",
         sandbox: bundle.sandbox,
         image: "cogmo-skills:test",
@@ -672,7 +672,7 @@ describe("SysboxSkillWorker", () => {
         taskInvokes.push(...taskInvokesIn(chunk));
       });
 
-      const w = await SysboxSkillWorker.create({
+      const w = await ContainerSkillWorker.create({
         workerId: "w-deps-fail",
         sandbox: bundle.sandbox,
         image: "cogmo-skills:test",
@@ -701,7 +701,7 @@ describe("SysboxSkillWorker", () => {
 
     it("fails a task on a worker that died after its lease as a value, populating nothing", async () => {
       const bundle = buildFakeSandbox();
-      const w = await SysboxSkillWorker.create({
+      const w = await ContainerSkillWorker.create({
         workerId: "w-dead-leased",
         sandbox: bundle.sandbox,
         image: "cogmo-skills:test",
@@ -745,7 +745,7 @@ describe("SysboxSkillWorker", () => {
         bundle.stdout.write(`${SUPERVISOR_READY}\n`);
         return fakeExecHandle({ stdin: bundle.stdin, stdout: bundle.stdout });
       });
-      const w = await SysboxSkillWorker.create({
+      const w = await ContainerSkillWorker.create({
         workerId: "w-venv-death",
         sandbox: bundle.sandbox,
         image: "cogmo-skills:test",
@@ -769,7 +769,7 @@ describe("SysboxSkillWorker", () => {
 
     it("returns only once the supervisor confirms the task's processes exited", async () => {
       const bundle = buildFakeSandbox();
-      const w = await SysboxSkillWorker.create({
+      const w = await ContainerSkillWorker.create({
         workerId: "w-exit",
         sandbox: bundle.sandbox,
         image: "cogmo-skills:test",
@@ -797,7 +797,7 @@ describe("SysboxSkillWorker", () => {
 
     it("keeps a delivered result when the supervisor's output closes before task_exited", async () => {
       const bundle = buildFakeSandbox();
-      const w = await SysboxSkillWorker.create({
+      const w = await ContainerSkillWorker.create({
         workerId: "w-eof",
         sandbox: bundle.sandbox,
         image: "cogmo-skills:test",
@@ -815,7 +815,7 @@ describe("SysboxSkillWorker", () => {
 
     it("fails the task when the supervisor's output closes before its result", async () => {
       const bundle = buildFakeSandbox();
-      const w = await SysboxSkillWorker.create({
+      const w = await ContainerSkillWorker.create({
         workerId: "w-eof-early",
         sandbox: bundle.sandbox,
         image: "cogmo-skills:test",
@@ -840,7 +840,7 @@ describe("SysboxSkillWorker", () => {
       process.on("uncaughtException", uncaught);
       try {
         const bundle = buildFakeSandbox();
-        const w = await SysboxSkillWorker.create({
+        const w = await ContainerSkillWorker.create({
           workerId: "w-socket-error",
           sandbox: bundle.sandbox,
           image: "cogmo-skills:test",
@@ -869,7 +869,7 @@ describe("SysboxSkillWorker", () => {
 
     it("keeps a delivered result when the host watchdog fires before task_exited", async () => {
       const bundle = buildFakeSandbox();
-      const w = await SysboxSkillWorker.create({
+      const w = await ContainerSkillWorker.create({
         workerId: "w-hung-after",
         sandbox: bundle.sandbox,
         image: "cogmo-skills:test",
@@ -891,7 +891,7 @@ describe("SysboxSkillWorker", () => {
 
     it("retires itself when its supervisor dies while idle", async () => {
       const bundle = buildFakeSandbox();
-      const w = await SysboxSkillWorker.create({
+      const w = await ContainerSkillWorker.create({
         workerId: "w-idle-death",
         sandbox: bundle.sandbox,
         image: "cogmo-skills:test",
@@ -918,7 +918,7 @@ describe("SysboxSkillWorker", () => {
           bundle.stdout.write(taskExited(invoke.id));
         }
       });
-      const w = await SysboxSkillWorker.create({
+      const w = await ContainerSkillWorker.create({
         workerId: "w-late",
         sandbox: bundle.sandbox,
         image: "cogmo-skills:test",
@@ -943,7 +943,7 @@ describe("SysboxSkillWorker", () => {
       // `supervisor_unresponsive` and dies.
       const bundle = buildFakeSandbox();
       // No autoRespond — stub stays silent.
-      const w = await SysboxSkillWorker.create({
+      const w = await ContainerSkillWorker.create({
         workerId: "w-hung",
         sandbox: bundle.sandbox,
         image: "python:3.14-slim",
@@ -977,7 +977,7 @@ describe("SysboxSkillWorker", () => {
   describe("dispose", () => {
     it("closes dispatcher, calls exec.dispose, calls sandbox.delete; idempotent", async () => {
       const bundle = buildFakeSandbox();
-      const w = await SysboxSkillWorker.create({
+      const w = await ContainerSkillWorker.create({
         workerId: "w-10",
         sandbox: bundle.sandbox,
         image: "python:3.14-slim",
@@ -995,7 +995,7 @@ describe("SysboxSkillWorker", () => {
     it("swallows sandbox.delete failures during dispose", async () => {
       const { sandbox } = buildFakeSandbox();
       vi.mocked(sandbox.delete).mockRejectedValue(new Error("daemon vanished"));
-      const w = await SysboxSkillWorker.create({
+      const w = await ContainerSkillWorker.create({
         workerId: "w-11",
         sandbox,
         image: "python:3.14-slim",
@@ -1026,7 +1026,7 @@ describe("SysboxSkillWorker", () => {
       };
       vi.mocked(bundle.session.execStreaming).mockResolvedValue(failingExec);
 
-      const w = await SysboxSkillWorker.create({
+      const w = await ContainerSkillWorker.create({
         workerId: "w-exec-fail",
         sandbox: bundle.sandbox,
         image: "python:3.14-slim",
@@ -1042,7 +1042,7 @@ describe("SysboxSkillWorker", () => {
   describe("death", () => {
     it("resolves dead the moment its supervisor goes away", async () => {
       const bundle = buildFakeSandbox();
-      const w = await SysboxSkillWorker.create({
+      const w = await ContainerSkillWorker.create({
         workerId: "w-dead",
         sandbox: bundle.sandbox,
         image: "cogmo-skills:test",
@@ -1058,7 +1058,7 @@ describe("SysboxSkillWorker", () => {
     it("dies when its signal aborts, closing the supervisor's stdin", async () => {
       const bundle = buildFakeSandbox();
       const lifetime = new AbortController();
-      const w = await SysboxSkillWorker.create({
+      const w = await ContainerSkillWorker.create({
         workerId: "w-signal",
         sandbox: bundle.sandbox,
         image: "cogmo-skills:test",
@@ -1074,7 +1074,7 @@ describe("SysboxSkillWorker", () => {
     it("creates nothing once its signal has aborted", async () => {
       const bundle = buildFakeSandbox();
       await expect(
-        SysboxSkillWorker.create({
+        ContainerSkillWorker.create({
           workerId: "w-aborted",
           sandbox: bundle.sandbox,
           image: "cogmo-skills:test",
@@ -1094,7 +1094,7 @@ describe("SysboxSkillWorker", () => {
         return bundle.session;
       });
       await expect(
-        SysboxSkillWorker.create({
+        ContainerSkillWorker.create({
           workerId: "w-aborting",
           sandbox: bundle.sandbox,
           image: "cogmo-skills:test",
@@ -1110,7 +1110,7 @@ describe("SysboxSkillWorker", () => {
   describe("clocks", () => {
     it("idleMs and ageMs clamp at zero for clocks that go backwards", async () => {
       const { sandbox } = buildFakeSandbox();
-      const w = await SysboxSkillWorker.create({
+      const w = await ContainerSkillWorker.create({
         workerId: "w-12",
         sandbox,
         image: "python:3.14-slim",

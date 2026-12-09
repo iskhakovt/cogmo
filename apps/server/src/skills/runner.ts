@@ -59,12 +59,12 @@ import type {
   SkillsMirrorStatus,
 } from "./store/index.js";
 import { wallClockSOf } from "./wall-clock.js";
-import { makeSandboxCpythonChecks } from "./worker-sysbox/check-session.js";
+import { makeSandboxCpythonChecks } from "./worker-container/check-session.js";
 import {
   type ContainerSchemaImporter,
   makeSandboxSchemaImporter,
-} from "./worker-sysbox/schema-import.js";
-import { makeSandboxSkillTests } from "./worker-sysbox/test-session.js";
+} from "./worker-container/schema-import.js";
+import { makeSandboxSkillTests } from "./worker-container/test-session.js";
 import {
   createWasmProbe,
   createWasmSchemaImporter,
@@ -274,7 +274,7 @@ export interface SkillRunnerOptions {
    */
   releaseVersion: string;
   /**
-   * Sandbox handle for running container-tier (sysbox) skills. Optional —
+   * Sandbox handle for running container-tier skills. Optional —
    * deployments without `SANDBOX_RUNTIME` set leave it undefined; container
    * skills are then rejected with `sandbox_unavailable` at invoke time.
    * Wasm-tier (Pyodide) skills work either way.

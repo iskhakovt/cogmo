@@ -11,13 +11,13 @@ import {
 } from "../../sandbox/index.js";
 import { sendingGate } from "../../test/factories.js";
 import type { CtxHandler } from "../dispatcher.js";
-import { runOnSysboxContainer } from "./host.js";
-import { SysboxSkillWorker } from "./worker.js";
+import { runOnContainer } from "./host.js";
+import { ContainerSkillWorker } from "./worker.js";
 
 /**
- * `runOnSysboxContainer` is the resource-override one-shot path — used by
+ * `runOnContainer` is the resource-override one-shot path — used by
  * skills that declare `resources.{cpu_shares,memory_mb}` and bypass the
- * warm pool. Internally it builds a `SysboxSkillWorker`, acquires it,
+ * warm pool. Internally it builds a `ContainerSkillWorker`, acquires it,
  * invokes the task, and disposes. The lifecycle (create → invoke →
  * dispose, including dispose-on-error) is what these tests pin.
  */
@@ -128,12 +128,12 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe("runOnSysboxContainer", () => {
+describe("runOnContainer", () => {
   it("creates worker, invokes, returns result, and disposes — happy path", async () => {
     const bundle = buildFakeSandbox();
     autoRespond(bundle, { ok: true, output: { x: 7 } });
 
-    const result = await runOnSysboxContainer({
+    const result = await runOnContainer({
       taskId: "task-happy",
       run: { id: "run-1", key: "key-1" },
       skillName: "echo",
@@ -160,7 +160,7 @@ describe("runOnSysboxContainer", () => {
     const bundle = buildFakeSandbox();
     autoRespond(bundle, { ok: true, output: null });
 
-    await runOnSysboxContainer({
+    await runOnContainer({
       taskId: "task-res",
       run: { id: "run-1", key: "key-1" },
       skillName: "heavy",
@@ -197,7 +197,7 @@ describe("runOnSysboxContainer", () => {
       }
     });
 
-    await runOnSysboxContainer({
+    await runOnContainer({
       taskId: "task-iso",
       run: { id: "run-1", key: "key-1" },
       skillName: "iso",
@@ -222,7 +222,7 @@ describe("runOnSysboxContainer", () => {
     autoRespond(bundle, { ok: true, output: null });
     const before = Date.now();
 
-    await runOnSysboxContainer({
+    await runOnContainer({
       taskId: "task-ttl",
       run: { id: "run-1", key: "key-1" },
       skillName: "any",
@@ -263,7 +263,7 @@ describe("runOnSysboxContainer", () => {
       execStreaming: vi.fn().mockRejectedValue(new Error("exec blew up")),
     } as unknown as SandboxSession<LocalDockerSessionState>);
 
-    const result = await runOnSysboxContainer({
+    const result = await runOnContainer({
       taskId: "task-fail",
       run: { id: "run-1", key: "key-1" },
       skillName: "any",
@@ -289,7 +289,7 @@ describe("runOnSysboxContainer", () => {
     const bundle = buildFakeSandbox();
     vi.mocked(bundle.sandbox.create).mockRejectedValue(new Error("daemon unreachable"));
 
-    const result = await runOnSysboxContainer({
+    const result = await runOnContainer({
       taskId: "task-no-create",
       run: { id: "run-1", key: "key-1" },
       skillName: "any",
@@ -312,13 +312,13 @@ describe("runOnSysboxContainer", () => {
   it("fails the task unsent when the fresh worker refuses its lease, and disposes it", async () => {
     // A worker that died between its handshake and the lease: a stand-in, as
     // the race is the worker's own state.
-    const worker = mock<SysboxSkillWorker>();
+    const worker = mock<ContainerSkillWorker>();
     worker.tryAcquire.mockReturnValue(err("cannot acquire a worker that is dead"));
     worker.dispose.mockResolvedValue(undefined);
-    vi.spyOn(SysboxSkillWorker, "create").mockResolvedValue(worker);
+    vi.spyOn(ContainerSkillWorker, "create").mockResolvedValue(worker);
     const dispatch = sendingGate();
 
-    const result = await runOnSysboxContainer({
+    const result = await runOnContainer({
       taskId: "task-dead-lease",
       run: { id: "run-1", key: "key-1" },
       skillName: "echo",
@@ -347,7 +347,7 @@ describe("runOnSysboxContainer", () => {
     autoRespond(bundle, { ok: true, output: { x: 7 } });
 
     await expect(
-      runOnSysboxContainer({
+      runOnContainer({
         taskId: "task-gate-throws",
         run: { id: "run-1", key: "key-1" },
         skillName: "echo",
@@ -371,7 +371,7 @@ describe("runOnSysboxContainer", () => {
     vi.mocked(bundle.sandbox.delete).mockRejectedValue(new Error("daemon vanished"));
 
     // Despite dispose failing, the original result is preserved.
-    const result = await runOnSysboxContainer({
+    const result = await runOnContainer({
       taskId: "task-bad-dispose",
       run: { id: "run-1", key: "key-1" },
       skillName: "any",

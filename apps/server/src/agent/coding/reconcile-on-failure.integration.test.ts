@@ -149,7 +149,6 @@ async function seedRepoAndTask(initialStatus: "planning" | "executing" | "failed
       goal: "reconcile test",
       triggerSource: "user",
       backend: "claude",
-      allowPrivilegedRunc: false,
     }),
   );
   // Insert returns the row in `queued` — bump to the requested status.

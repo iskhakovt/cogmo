@@ -76,7 +76,7 @@ export function createCodingService(
       if (!deps.sandboxAvailable) {
         return rejected(
           "Coding delegation is unavailable — the sandbox module is not initialized. " +
-            "Set SANDBOX_RUNTIME (sysbox in prod, runc for dev/CI) and restart Cogmo.",
+            "Set SANDBOX_RUNTIME=runc and restart Cogmo.",
         );
       }
 

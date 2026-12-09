@@ -2,7 +2,7 @@
  * The policy for `POST /containers/create` (design/sandbox.md → Proxy
  * Design → Create policy). It builds a new body rather than patching the
  * one it received: the allowlisted fields as sent, the Cogmo labels, the
- * scope's runtime and cgroup parent, the task's resource limits,
+ * OCI runtime, the scope's cgroup parent, the task's resource limits,
  * `no-new-privileges` and the child's capability fields, the inspected image id,
  * the published ports bound to the daemon's publish address, and the
  * networks it names rewritten to the task's full ids.
@@ -16,6 +16,7 @@
 
 import { err, ok, type Result, ResultAsync } from "neverthrow";
 import * as R from "remeda";
+import { OCI_RUNTIME } from "../runtime.js";
 import type { ResourceLimits } from "../types.js";
 import { type CheckedMount, type CreateBody, CreateBodySchema } from "./body-schemas.js";
 import {
@@ -36,7 +37,6 @@ import {
 import { isHostPlatform } from "./platform.js";
 import { denied, type ProxyRejection } from "./rejection.js";
 import { effectiveLimits, limitResources, type ResourceFields } from "./resources.js";
-import { checkSysboxEnv } from "./sysbox-env.js";
 import type { DaemonLookups, ImageFacts, TaskAnchor, TaskScope } from "./types.js";
 
 /**
@@ -89,7 +89,7 @@ export function applyContainerCreatePolicy(
   const query = forwardedQuery(request.query);
   return parseBody(request.body, CreateBodySchema)
     .andThen((body) =>
-      checkCreateFields(body, scope)
+      checkCreateFields(body)
         .andThen(() => createSources(body))
         .andThen((sources) =>
           limitResources(body.HostConfig ?? {}, scope.resourceLimits).map((resources) => ({
@@ -102,7 +102,6 @@ export function applyContainerCreatePolicy(
     .asyncAndThen(({ body, sources, resources }) =>
       new ResultAsync(checkPlatform(query.get("platform"), lookups))
         .andThen(() => new ResultAsync(lookups.inspectImage(body.Image)))
-        .andThen((image) => checkSysboxEnv(image.env, "the image's Config.Env").map(() => image))
         .andThen((image) =>
           new ResultAsync(taskNetworksByRef(networks, sources.networks)).andThen((named) =>
             rewriteNetworks(body, named).map((rewritten) => ({ image, rewritten })),
@@ -231,7 +230,7 @@ function rebuild(
         PortBindings:
           bindings === null || address === null ? bindings : bindPublishedPorts(bindings, address),
       }),
-      Runtime: scope.runtime,
+      Runtime: OCI_RUNTIME,
       CgroupParent: scope.cgroupParent,
       ...childPrivileges(host),
       ...resources,

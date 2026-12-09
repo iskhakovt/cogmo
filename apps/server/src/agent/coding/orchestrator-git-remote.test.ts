@@ -180,7 +180,6 @@ async function seedTask(repo: CodingRepoRow): Promise<CodingTaskRow> {
       goal: "do a thing",
       triggerSource: "user",
       backend: "claude",
-      allowPrivilegedRunc: false,
     }),
   );
 }

@@ -52,7 +52,7 @@ interface SkillRunnerOwnership {
  * Used by both `cogmo serve` (where the runner is shared between
  * handle-message's `register_skill` tool and the channel adapters' `/skill`
  * admin commands) and `cogmo skills` (where the CLI drives it directly).
- * Container (sysbox/Daytona) skill execution requires a non-null `invoke`
+ * Container (Local-Docker/Daytona) skill execution requires a non-null `invoke`
  * sandbox; the CLI passes none and accepts that container invocations throw
  * at call time, while its register still runs its sessions.
  */

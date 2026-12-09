@@ -64,7 +64,6 @@ async function seedRepoAndTask(): Promise<{ taskId: string }> {
       goal: "test",
       triggerSource: "user",
       backend: "claude",
-      allowPrivilegedRunc: false,
     }),
   );
   return { taskId: task.id };

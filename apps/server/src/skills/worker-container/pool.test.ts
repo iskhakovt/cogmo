@@ -8,9 +8,9 @@ import { seededRandom } from "../../test/seeded-random.js";
 import type { CtxHandler } from "../dispatcher.js";
 import type { Death } from "../worker-state.js";
 import {
+  ContainerWorkerPool,
+  type ContainerWorkerPoolOptions,
   DEFAULT_POOL_OPTIONS,
-  SysboxWorkerPool,
-  type SysboxWorkerPoolOptions,
   type WorkerHandle,
 } from "./pool.js";
 import type { InvokeParams, InvokeResult, WorkerStatus } from "./worker.js";
@@ -74,7 +74,7 @@ function fakeWorker(workerId: string, opts: FakeWorkerOptions = {}): FakeWorker 
     retire: () => end({ cause: "host", reason: "retired" }),
     invoke: async (params) => {
       const result = await (opts.invoke ?? succeed)(params);
-      // Counted once the task returns, as `SysboxSkillWorker` does.
+      // Counted once the task returns, as `ContainerSkillWorker` does.
       taskCount += 1;
       lastUsed = now();
       if (!result.workerReusable) worker.die("not reusable");
@@ -116,10 +116,10 @@ function invokeParams(taskId: string): InvokeParams {
 
 /** A pool of fake workers whose sweep runs only when the test calls it. */
 function poolWith(
-  opts: Partial<SysboxWorkerPoolOptions> & Pick<SysboxWorkerPoolOptions, "createWorker">,
-): { pool: Promise<SysboxWorkerPool>; sweep: () => void } {
+  opts: Partial<ContainerWorkerPoolOptions> & Pick<ContainerWorkerPoolOptions, "createWorker">,
+): { pool: Promise<ContainerWorkerPool>; sweep: () => void } {
   const sweeps: Array<() => void> = [];
-  const pool = SysboxWorkerPool.create({
+  const pool = ContainerWorkerPool.create({
     sandbox: mock<SandboxClient>(),
     image: "fake:test",
     ...DEFAULT_POOL_OPTIONS,
@@ -190,7 +190,7 @@ function buildPoolHarness(opts: {
   };
 }
 
-describe("SysboxWorkerPool", () => {
+describe("ContainerWorkerPool", () => {
   it("eagerly spawns `min` workers on create", async () => {
     const h = buildPoolHarness({ poolOptions: { min: 2, max: 3 } });
     const pool = await h.pool;
@@ -1458,7 +1458,7 @@ describe("SysboxWorkerPool", () => {
   });
 });
 
-describe("SysboxWorkerPool under random deaths and spawn failures", () => {
+describe("ContainerWorkerPool under random deaths and spawn failures", () => {
   async function ticks(n: number): Promise<void> {
     for (let i = 0; i < n; i++) await new Promise<void>((r) => setImmediate(r));
   }
@@ -1497,7 +1497,7 @@ describe("SysboxWorkerPool under random deaths and spawn failures", () => {
     /** The fault has cleared: spawns land, and workers and tasks live. */
     let healthy = false;
     let now = 0;
-    let pool: SysboxWorkerPool | undefined;
+    let pool: ContainerWorkerPool | undefined;
     let disposeCalled = false;
     let disposing: Promise<void> | undefined;
     /** Microtasks from the next spawn or task completion to the midway dispose. */
