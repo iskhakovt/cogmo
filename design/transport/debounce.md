@@ -65,7 +65,7 @@ interface DebounceConfig {
 | unset | set | Pure throttle, fire every N ms |
 | unset | unset | No debounce — router emits `inbound/ready` directly |
 
-[turn-batching.md](../turn-batching.md#busy-policy) `[proposed]` replaces `resumePolicy` with the busy policy (`TURN_BUSY_POLICY`: `queue`, `hold`, `interrupt`): `debounce` becomes `queue`, `await_input` becomes `hold`, and `flush` is dropped. Its "Messages that arrive while a turn runs" supersedes the "Messages during processing" scenarios below.
+[turn-batching.md](../turn-batching.md#busy-policy) `[proposed]` replaces `resumePolicy` with the busy policy (`TURN_BUSY_POLICY`: `queue`, `hold`, `interrupt`): `debounce` becomes `queue`, `await_input` becomes `hold`, and `flush` is dropped in favour of `queue`. Its "Messages that arrive while a turn runs" supersedes the "Messages during processing" scenarios below.
 
 ### Functions
 
