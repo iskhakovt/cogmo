@@ -140,11 +140,13 @@ const CLAUDE_TOTAL_TIMEOUT_MS = 30 * 60 * 1000;
 const CLAUDE_IDLE_TIMEOUT_MS = 5 * 60 * 1000;
 
 /**
- * Background tasks off, so the CLI exits at its `result`. See
+ * Background tasks off, so the CLI exits at its `result`; remote feature
+ * flags off, so its tool list is the version's own in every session. See
  * design/coding-delegation.md → CLI invocation contract.
  */
 const CLAUDE_ENV: Readonly<Record<string, string>> = {
   CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1",
+  CLAUDE_CODE_DISABLE_FEATURE_FLAGS: "1",
 };
 
 interface ClaudeCodeBackendOptions {
