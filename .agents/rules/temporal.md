@@ -75,13 +75,15 @@ slice that moves it.
   (`src/temporal/activity-failure.ts`): the error union the schema parses, or
   `{ kind: "internal" }`, for an exhaustive match. It catches only where that is the designed failure channel,
   as [inngest.md](inngest.md) requires of `step.run`.
-- **An activity's error union holds enums and ids only.** The worker's
-  activity interceptor (`src/temporal/scrub-failures.ts`) logs what an
-  activity threw, with its ids, and removes the message, cause and stack,
-  which can quote a query's parameters. A typed error's type and details
-  reach history unchanged, so they hold kinds, ids, counts and statuses, never
-  text from a user, a provider or a parser: log that text where it is
-  produced.
+- **An activity's error union holds kinds, ids, counts and statuses only.**
+  The worker's activity interceptor (`src/temporal/scrub-failures.ts`) logs
+  what an activity's execution threw, with its ids, and replaces the message
+  with the failure's type, dropping the cause and stack, which can quote a
+  query's parameters. A typed error's type and details reach history
+  unchanged, so they must hold no text from a user, a provider or a parser:
+  log that text where it is produced. A result the SDK fails to encode after
+  the activity returns is outside the interceptor, so a result holds ids and
+  verdicts too.
 - **The workflow's own cancellation is never swallowed.** A catch that can
   see it rethrows on `isCancellation(error)` once it has mapped the failures
   it is designed for (`report` in `src/temporal/flow/lane.workflow.ts`). A

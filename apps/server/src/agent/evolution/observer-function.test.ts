@@ -1,7 +1,10 @@
-import { ApplicationFailure } from "@temporalio/common";
-import { describe, expect, it, vi } from "vitest";
+import { Context } from "@temporalio/activity";
+import { ApplicationFailure, CancelledFailure } from "@temporalio/common";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { mock } from "vitest-mock-extended";
 import type { Transactor } from "../../db/index.js";
 import { ProviderConfigError } from "../../llm/resolver.js";
+import { logger } from "../../logger.js";
 import {
   mockAgentStore,
   mockProvider,
@@ -81,6 +84,39 @@ describe("createObserverActivities", () => {
       message: "config",
       nonRetryable: true,
       details: [{ kind: "config" }],
+    });
+  });
+
+  describe("a heartbeating step that throws", () => {
+    const error = new Error('select failed: params: "Lives in Berlin"');
+
+    async function thrownWith(signal: AbortSignal): Promise<unknown> {
+      vi.spyOn(Context, "current").mockReturnValue(mock<Context>({ cancellationSignal: signal }));
+      const activities = createObserverActivities(
+        deps({ getPendingMemories: vi.fn().mockRejectedValue(error) }),
+      );
+      return activities
+        .retainPendingMemoryBatch({ userId: "user-1", rows: [] })
+        .catch((e: unknown) => e);
+    }
+
+    afterEach(() => {
+      vi.restoreAllMocks();
+    });
+
+    it("fails as a cancellation, without the thrown message, once the activity is cancelled", async () => {
+      vi.spyOn(logger, "warn").mockImplementation(() => undefined);
+      const cancel = new AbortController();
+      cancel.abort();
+
+      const thrown = await thrownWith(cancel.signal);
+
+      expect(thrown).toBeInstanceOf(CancelledFailure);
+      expect(String(thrown)).not.toContain("Lives in Berlin");
+    });
+
+    it("fails as itself while the activity runs", async () => {
+      expect(await thrownWith(new AbortController().signal)).toBe(error);
     });
   });
 });

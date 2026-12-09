@@ -169,11 +169,14 @@ async function planRunBranchSweep(deps: CleanupOrphanRunBranchesDeps, repoId: st
   return outcome.ok ? outcome.value : outcome.error;
 }
 
-function deleteRunBranch(
+/** A delete against the repo's remote as a plan of it reads now, unless `remoteDigest` is given. */
+async function deleteRunBranch(
   deps: CleanupOrphanRunBranchesDeps,
-  args: { repoId: string; taskId: string },
+  args: { repoId: string; taskId: string; remoteDigest?: string },
 ) {
-  return createRunBranchSweepActivities(deps).deleteRunBranch(args);
+  const plan = await planRunBranchSweep(sweepDeps(fakeOctokit([])), args.repoId);
+  const remoteDigest = args.remoteDigest ?? (plan.kind === "planned" ? plan.remoteDigest : "none");
+  return createRunBranchSweepActivities(deps).deleteRunBranch({ ...args, remoteDigest });
 }
 
 describe("run-branch sweep functions", () => {
@@ -227,6 +230,7 @@ describe("planRunBranchSweep", () => {
 
     expect(plan).toEqual({
       kind: "planned",
+      remoteDigest: expect.stringMatching(/^[0-9a-f]{64}$/),
       stale: [oldTask.id],
       skipped: 0,
       deferred: 0,
@@ -303,6 +307,20 @@ describe("planRunBranchSweep", () => {
     const plan = await planRunBranchSweep(sweepDeps(oct), repo.id);
 
     expect(plan).toMatchObject({ kind: "planned", stale: [orphanRef], skipped: 0 });
+  });
+
+  it("keeps a ref whose suffix is no task id, counted and not named", async () => {
+    const repo = await seedRepo();
+    const orphanRef = "019d0000-0000-7000-8000-000000000abc";
+
+    const oct = fakeOctokit([
+      "refs/heads/cogmo/run/feature-x",
+      `refs/heads/cogmo/run/${orphanRef}`,
+    ]);
+    const plan = await planRunBranchSweep(sweepDeps(oct), repo.id);
+
+    expect(plan).toMatchObject({ kind: "planned", stale: [orphanRef], skipped: 1, deferred: 0 });
+    expect(JSON.stringify(plan)).not.toContain("feature-x");
   });
 
   it("plans nothing when the repo lists no run-branch refs", async () => {
@@ -487,6 +505,28 @@ describe("deleteRunBranch", () => {
         taskId: "t",
       }),
     ).toEqual({ ok: true, value: { kind: "repo_gone" } });
+    expect(oct.calls.deleteRef).not.toHaveBeenCalled();
+  });
+
+  it("deletes nothing where the repo's remote changed after the plan", async () => {
+    const repo = await seedRepo();
+    const taskId = "019d0000-0000-7000-8000-000000000abc";
+    const oct = fakeOctokit([`refs/heads/cogmo/run/${taskId}`]);
+    const plan = await planRunBranchSweep(sweepDeps(oct), repo.id);
+    if (plan.kind !== "planned") throw new Error(`expected a plan, got ${plan.kind}`);
+    expect(JSON.stringify(plan)).not.toContain("github.com");
+
+    await tx((trx) =>
+      store.updateRepoRemoteUrl(trx, repo.id, "https://github.com/owner/elsewhere.git"),
+    );
+
+    expect(
+      await deleteRunBranch(sweepDeps(oct), {
+        repoId: repo.id,
+        taskId,
+        remoteDigest: plan.remoteDigest,
+      }),
+    ).toEqual({ ok: true, value: { kind: "remote_changed" } });
     expect(oct.calls.deleteRef).not.toHaveBeenCalled();
   });
 

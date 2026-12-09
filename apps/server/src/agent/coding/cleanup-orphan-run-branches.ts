@@ -38,7 +38,9 @@ import type { SecretsStore } from "../../secrets/store/index.js";
 import { type ActivityOutcome, resultActivity } from "../../temporal/activity.js";
 import { defineFunction } from "../../temporal/flow/define.js";
 import { heartbeating } from "../../temporal/heartbeat.js";
+import { sha256 } from "../../util/canonical-json.js";
 import { describeError } from "../../util/describe-error.js";
+import { isUuid } from "../../util/uuid.js";
 import { runBranchFor } from "./git-as-transport.js";
 import { parseRemoteUrl } from "./open-pr.js";
 import type { RunBranchSweepError } from "./run-branch-sweep-error.js";
@@ -102,26 +104,33 @@ interface RunBranchRemote {
 
 /**
  * What one repo's sweep will do: the stale refs to delete this run, by task
- * id, oldest first; how many it keeps; and how many stale refs past the cap
- * it leaves to the next run. Ids and counts only: the repo's remote is
- * resolved inside each activity, out of history.
+ * id, oldest first; how many it keeps, a ref named for no task id among them;
+ * and how many stale refs past the cap it leaves to the next run. The repo's
+ * remote is resolved inside each activity, out of history; `remoteDigest`
+ * names the remote the plan was made against, so a delete refuses a remote
+ * that changed since.
  */
 export type RunBranchSweepPlan =
   | { kind: "repo_gone" }
   | { kind: "unparseable_remote" }
-  | { kind: "planned"; stale: string[]; skipped: number; deferred: number };
+  | { kind: "planned"; remoteDigest: string; stale: string[]; skipped: number; deferred: number };
 
 /** What one delete did: a ref already gone counts as deleted. */
-export type RunBranchDelete = { kind: "deleted" } | { kind: "repo_gone" | "unparseable_remote" };
+export type RunBranchDelete =
+  | { kind: "deleted" }
+  | { kind: "repo_gone" | "unparseable_remote" | "remote_changed" };
+
+interface RunBranchDeleteArgs {
+  repoId: string;
+  taskId: string;
+  remoteDigest: string;
+}
 
 /** Every failure is thrown (`SWEEP_ERRORS`), so no outcome carries an error. */
 export interface RunBranchSweepActivities {
   listRunBranchSweepRepos(): Promise<string[]>;
   planRunBranchSweep(repoId: string): Promise<ActivityOutcome<RunBranchSweepPlan, never>>;
-  deleteRunBranch(args: {
-    repoId: string;
-    taskId: string;
-  }): Promise<ActivityOutcome<RunBranchDelete, never>>;
+  deleteRunBranch(args: RunBranchDeleteArgs): Promise<ActivityOutcome<RunBranchDelete, never>>;
 }
 
 /** `deps` is null where coding is off: the cron then finds no repo to sweep. */
@@ -140,7 +149,7 @@ export function createRunBranchSweepActivities(
           : heartbeating(() => planRunBranchSweep(deps, repoId)),
       SWEEP_ERRORS,
     ),
-    deleteRunBranch: resultActivity(async (args: { repoId: string; taskId: string }) => {
+    deleteRunBranch: resultActivity(async (args: RunBranchDeleteArgs) => {
       if (deps === null) throw new Error("run-branch sweep: coding is not configured");
       return deleteRunBranch(deps, args);
     }, SWEEP_ERRORS),
@@ -179,9 +188,20 @@ async function planRunBranchSweep(
     (e) => githubFailure(e, { repoId }),
   );
   if (refs.isErr()) return err(refs.error);
-  const taskIds = refs.value.map((r) => r.ref.replace(/^refs\/heads\/cogmo\/run\//, ""));
+  // A suffix that is no task id is kept: it is no run branch of a task, and
+  // its name stays out of the plan.
+  const taskIds = refs.value
+    .map((r) => r.ref.replace(/^refs\/heads\/cogmo\/run\//, ""))
+    .filter(isUuid);
+  const foreign = refs.value.length - taskIds.length;
   if (taskIds.length === 0) {
-    return ok({ kind: "planned", stale: [], skipped: 0, deferred: 0 });
+    return ok({
+      kind: "planned",
+      remoteDigest: remote.digest,
+      stale: [],
+      skipped: foreign,
+      deferred: 0,
+    });
   }
 
   // One query for every ref. The retention clock starts at approval: a run
@@ -209,20 +229,25 @@ async function planRunBranchSweep(
   }
   return ok({
     kind: "planned",
+    remoteDigest: remote.digest,
     stale: stale.slice(0, MAX_DELETES_PER_RUN),
-    skipped: taskIds.length - stale.length,
+    skipped: refs.value.length - stale.length,
     deferred,
   });
 }
 
-/** Delete one run branch. A ref already gone (GitHub's 404 or 422) is deleted. */
+/**
+ * Delete one run branch from the remote its plan was made against. A ref
+ * already gone (GitHub's 404 or 422) is deleted.
+ */
 async function deleteRunBranch(
   deps: CleanupOrphanRunBranchesDeps,
-  args: { repoId: string; taskId: string },
+  args: RunBranchDeleteArgs,
 ): Promise<Result<RunBranchDelete, RunBranchSweepError>> {
   const { repoId, taskId } = args;
   const remote = await loadRemote(deps, repoId);
   if (remote.kind !== "remote") return ok(remote);
+  if (remote.digest !== args.remoteDigest) return ok({ kind: "remote_changed" });
   const ref = `heads/${runBranchFor(taskId)}`;
   const taskLog = log.child({ repoId, taskId, ref });
   const octokit = await githubClient(deps, remote.identityName);
@@ -240,11 +265,17 @@ async function deleteRunBranch(
   }
 }
 
-/** The repo's remote from its row, or why it has none to sweep. */
+/**
+ * The repo's remote from its row, or why it has none to sweep. `digest`
+ * stands for the remote and its identity in history without naming them.
+ */
 async function loadRemote(
   deps: CleanupOrphanRunBranchesDeps,
   repoId: string,
-): Promise<({ kind: "remote" } & RunBranchRemote) | { kind: "repo_gone" | "unparseable_remote" }> {
+): Promise<
+  | ({ kind: "remote"; digest: string } & RunBranchRemote)
+  | { kind: "repo_gone" | "unparseable_remote" }
+> {
   const row = await deps.runInTx((tx) => deps.store.getRepoById(tx, repoId));
   if (!row) return { kind: "repo_gone" };
   const parsed = parseRemoteUrl(row.remoteUrl);
@@ -252,7 +283,8 @@ async function loadRemote(
     log.warn({ repoId, remoteUrl: row.remoteUrl }, "sweep-repo: cannot parse remote");
     return { kind: "unparseable_remote" };
   }
-  return { kind: "remote", ...parsed, identityName: row.identityName };
+  const digest = sha256(JSON.stringify([row.remoteUrl, row.identityName]));
+  return { kind: "remote", digest, ...parsed, identityName: row.identityName };
 }
 
 async function githubClient(

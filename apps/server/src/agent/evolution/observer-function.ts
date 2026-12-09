@@ -6,6 +6,7 @@
  * compartment description or memory content passes through workflow history.
  */
 
+import { ApplicationFailure, CancelledFailure } from "@temporalio/common";
 import { err, ok, type Result } from "neverthrow";
 import type { Transactor } from "../../db/index.js";
 import type { LlmProvider } from "../../llm/provider.js";
@@ -263,13 +264,42 @@ export function createObserverActivities(deps: ObserverDeps): ObserverCalls {
   return {
     ...plain,
     observeCorrectionTurn: (args) =>
-      heartbeating((signal) => cancellable(signal).observeCorrectionTurn(args)),
+      heartbeatingStep("observeCorrectionTurn", (signal) =>
+        cancellable(signal).observeCorrectionTurn(args),
+      ),
     consolidateCorrectionRules: (args) =>
-      heartbeating((signal) => cancellable(signal).consolidateCorrectionRules(args)),
+      heartbeatingStep("consolidateCorrectionRules", (signal) =>
+        cancellable(signal).consolidateCorrectionRules(args),
+      ),
     observeMemoryTurn: (args) =>
-      heartbeating((signal) => cancellable(signal).observeMemoryTurn(args)),
+      heartbeatingStep("observeMemoryTurn", (signal) =>
+        cancellable(signal).observeMemoryTurn(args),
+      ),
     classifyPendingMemoryBatch: (args) =>
-      heartbeating((signal) => cancellable(signal).classifyPendingMemoryBatch(args)),
-    retainPendingMemoryBatch: (args) => heartbeating(() => plain.retainPendingMemoryBatch(args)),
+      heartbeatingStep("classifyPendingMemoryBatch", (signal) =>
+        cancellable(signal).classifyPendingMemoryBatch(args),
+      ),
+    retainPendingMemoryBatch: (args) =>
+      heartbeatingStep("retainPendingMemoryBatch", () => plain.retainPendingMemoryBatch(args)),
   };
+}
+
+/**
+ * A heartbeating step whose throw after its cancellation is the cancellation:
+ * once the activity's signal has aborted, an untyped throw (a model call cut
+ * off mid-stream, a statement on a closed connection) fails as a message-free
+ * `CancelledFailure`, which the worker reports as the cancellation, pause or
+ * reset. The worker logs the throw; a typed failure passes unchanged.
+ */
+function heartbeatingStep<T>(step: string, work: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  return heartbeating(async (signal) => {
+    try {
+      return await work(signal);
+    } catch (error) {
+      const passes = error instanceof ApplicationFailure || error instanceof CancelledFailure;
+      if (!signal.aborted || passes) throw error;
+      logger.warn({ err: error, step }, "observer: step threw after its cancellation");
+      throw new CancelledFailure(`${step} cancelled`);
+    }
+  });
 }

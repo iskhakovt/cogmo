@@ -34,9 +34,13 @@ import {
 import type { CodingStore } from "./store/index.js";
 
 const REPOS = ["repo-a", "repo-b", "repo-c", "repo-d"];
+/** Task ids, in the order of their age. */
+const BROKEN = "019d0000-0000-7000-8000-000000000001";
+const FINE = "019d0000-0000-7000-8000-000000000002";
+const FLAKY = "019d0000-0000-7000-8000-000000000003";
 /** Each repo's `cogmo/run/*` refs, by task id; no task row matches, so every one is stale. */
 const REFS: Record<string, string[]> = {
-  "repo-a": ["flaky", "broken", "fine"],
+  "repo-a": [FLAKY, BROKEN, FINE],
   "repo-c": [],
 };
 const IDENTITY = JSON.stringify({
@@ -88,8 +92,8 @@ const octokit = {
     deleteRef: async ({ ref }: { ref: string }) => {
       const taskId = ref.replace("heads/cogmo/run/", "");
       deletes.push(taskId);
-      if (taskId === "broken") throw githubError(403);
-      if (taskId === "flaky" && deletes.filter((id) => id === "flaky").length === 1) {
+      if (taskId === BROKEN) throw githubError(403);
+      if (taskId === FLAKY && deletes.filter((id) => id === FLAKY).length === 1) {
         throw githubError(502);
       }
       return { status: 204 };
@@ -187,7 +191,7 @@ describe("the orphan run-branch sweep", () => {
     expect(results.get(sweepId("repo-c"))).toEqual(done("repo-c", 0, 0));
     expect(planning.max).toBe(2);
     // Oldest first; the 403 once, the 502 retried.
-    expect(deletes).toEqual(["broken", "fine", "flaky", "flaky"]);
+    expect(deletes).toEqual([BROKEN, FINE, FLAKY, FLAKY]);
 
     const failure = await flow.temporal.client.workflow
       .getHandle(sweepId("repo-d"))
