@@ -302,13 +302,13 @@ When a fire event lands, the fire handler dispatches the synthetic inbound, then
 
 **Synthetic inbound shape.** `inbound_messages.source` is an enum (`'user' | 'scheduled' | 'pipeline'`) that records the origin. Scheduled rows carry `channel_session_id IS NULL` (no originating session) and an `idempotency_key TEXT NOT NULL` (`${taskId}:${scheduledFor}`); user rows are the reverse. A check constraint enforces the link for every non-user source and a partial unique index on `idempotency_key` rejects duplicate inserts. The content carries the stored prompt and the scheduled-for timestamp so the model can render "this was meant for 09:00, it's now 10:30" without an extra system-prompt round-trip.
 
-**Dispatch idempotency.** The handler wraps the rotate-and-persist sequence in one transaction and pre-checks `findInboundByIdempotencyKey` at entry. A retry that lands after a successful commit (worker died between tx commit and Inngest step ack) short-circuits to the existing inbound's `(conversationId, inboundId)` and emits the same `inbound/arrived` event id downstream. The partial unique index is the database-level safety net for concurrent retries. `[proposed]` [Fires](#fires-proposed) replaces this guard.
+**Dispatch idempotency.** The handler wraps the rotate-and-persist sequence in one transaction and pre-checks `findInboundByIdempotencyKey` at entry. A retry that lands after a successful commit (worker died between tx commit and Inngest step ack) short-circuits to the existing inbound's `(conversationId, inboundId)` and emits the same `inbound/arrived` event id downstream. The partial unique index is the database-level safety net for concurrent retries. `[proposed]` [Fires](#fires-confirmed) replaces this guard.
 
 **Routing for scheduled turns.** `RoutingContext.kind` is `'broadcast'` when any inbound in the turn's range is `source='scheduled'`. `DeliveryRouter.prepare()` skips source routing in this mode and delivers to every reachable session on the conversation — source routing would find nothing for a synthetic inbound with no originating session. The `receive: 'all'` overlay for private conversations still applies, so Web UI tabs watching the conversation receive the response too. `broadcast` is rejected on `isPrivate=false` conversations to prevent leaking proactive context into group threads; scheduled fires only target private conversations.
 
 **Authority for scheduled turns** `[proposed]`. `source='scheduled'` also limits what the turn's tools may do ([agents.md → Turn Authority](agents.md#turn-authority-proposed)). The limit comes from the turn's inbound rows, not from who created the task: a wizard or CLI task's fire reads content no more trusted than an agent-created one's.
 
-### Fires `[proposed]`
+### Fires `[confirmed]`
 
 **Unit.** A fire: one slot of one task, a `scheduled_task_fires` row keyed `(task_id, scheduled_for)`. The tick writes it, one admission claims it, and every delivery of its event, duplicate, late or out of order, reads what the first one committed.
 
@@ -461,16 +461,13 @@ The slices land on the train after the plan's slice 2 moves `scheduled-task-fire
 2. **The defaults:** a recurring cutoff at the next occurrence with a five-minute floor, and no cutoff for a one-off unless its creator sets `grace`.
 3. **`no_reachable_channel` is terminal**, even if a destination returns. A queue of undelivered fires (todo.md → Scheduling) would add a held state in its place.
 4. **Recovery of a fire nothing claims is manual**, through `fires:unresolved` and `cogmo schedules fires`; revisit with a durable failure signal if such fires recur.
-
-#### Open questions
-
-1. **Skills take the lateness rule only;** their fire's recovery is S12's. Recommendation: accept.
+5. **Skills take the lateness rule only;** their fire's recovery is S12's.
 
 ### Idempotency, drift, catch-up
 
 | Concern | Approach |
 |-|-|
-| Idempotency | Event `id = ${task_id}:${next_run_at.toISOString()}`, from the row. The advance records the fire as an owed event in its transaction ([owed-events.md](owed-events.md)), so a commit whose activity result is lost keeps its fire. The advance has one attempt; the next tick finds the row advanced and records nothing, and a republish carries the same key. `[proposed]` The id's slot is the fire's `scheduled_for` ([Fires](#fires-proposed)). |
+| Idempotency | Event `id = ${task_id}:${next_run_at.toISOString()}`, from the row. The advance records the fire as an owed event in its transaction ([owed-events.md](owed-events.md)), so a commit whose activity result is lost keeps its fire. The advance has one attempt; the next tick finds the row advanced and records nothing, and a republish carries the same key. `[proposed]` The id's slot is the fire's `scheduled_for` ([Fires](#fires-confirmed)). |
 | Drift | The next occurrence is searched from the tick's `now` (`computeAdvance`, `src/agent/scheduling/ticker.ts`), or from the just-fired `next_run_at` under catch-up, in the task's timezone. Occurrences are the cron's own instants, so a late tick shifts none. |
 | Catch-up on outage | Default: fire-latest-only. After downtime the ticker finds `next_run_at <= now()` and emits one event using *that* `next_run_at`. The scheduled-for timestamp goes into the prompt so the model can be self-aware. `catchup_missed: true` rows backfill every missed occurrence. `[proposed]` [Fires → Lateness](#lateness). |
 | Multi-user from day 1 | `user_id NOT NULL`. The fire event carries `{ userId, profileId, taskId }`; `Service` is scoped to that user just like for an inbound turn. `[proposed]` The event carries `taskId` and `scheduledFor`; the admission reads the rest from the task. |
