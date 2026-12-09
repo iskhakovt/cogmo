@@ -772,6 +772,8 @@ export class DrizzleTransportStore implements TransportStore {
   }
 
   async persistInbound(tx: Transaction, params: PersistInboundParams): Promise<{ id: string }> {
+    // A chat inbound waits for a turn; a pipeline stage's prompt is no turn's
+    // (chk_inbound_batch_exempt).
     const row =
       params.source === "user"
         ? {
@@ -780,6 +782,7 @@ export class DrizzleTransportStore implements TransportStore {
             conversationId: params.conversationId,
             content: params.content,
             platformTs: params.platformTs,
+            batchStatus: "pending" as const,
           }
         : {
             source: params.source,
@@ -787,6 +790,7 @@ export class DrizzleTransportStore implements TransportStore {
             conversationId: params.conversationId,
             content: params.content,
             platformTs: params.platformTs,
+            batchStatus: params.source === "pipeline" ? ("exempt" as const) : ("pending" as const),
           };
     return single(
       await tx.insert(inboundMessages).values(row).returning({ id: inboundMessages.id }),

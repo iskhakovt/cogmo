@@ -1,0 +1,476 @@
+import { and, asc, eq, inArray, isNull, sql } from "drizzle-orm";
+import * as R from "remeda";
+import { match } from "ts-pattern";
+import { single } from "../../db/helpers.js";
+import type { Transaction } from "../../db/index.js";
+import { inboundMessages } from "../../transport/store/schema.js";
+import type { InboundContent } from "../conversation/inbound-content.js";
+import {
+  type CooldownState,
+  conversations,
+  type TurnBatchSourceValue,
+  type TurnFailureKindValue,
+  type TurnSettlementWakeValue,
+  turns,
+} from "./schema.js";
+
+export type TurnBatchSource = TurnBatchSourceValue;
+export type TurnFailureKind = TurnFailureKindValue;
+
+interface TurnFields {
+  id: string;
+  executionKey: string;
+  conversationId: string;
+  batchSource: TurnBatchSource;
+  /** The rows the turn admitted, in id order. Never empty. */
+  inboundIds: ReadonlyArray<string>;
+  /** Rows other wakes authorised while the turn was open. */
+  deferredIds: ReadonlyArray<string>;
+  settlementWake: TurnSettlementWakeValue;
+  /** The `lastErroredAt` of the elapsed cooldown the turn probes; null when it probes none. */
+  probedCooldownEpoch: string | null;
+  /** Null until the turn's user row is written. */
+  userMessageId: string | null;
+  createdAt: Date;
+}
+
+/** One admitted turn, by state (design/turn-batching.md → States). */
+export type Turn =
+  | (TurnFields & { status: "open" })
+  | (TurnFields & { status: "completed"; userMessageId: string; replyMessageId: string })
+  | (TurnFields & { status: "failed"; failureKind: TurnFailureKind });
+
+/**
+ * A guarded write on a turn: `stale` with the turn as found when its guard
+ * no longer holds, `not_found` when no turn has the key.
+ */
+export type TurnStateTransition =
+  | { kind: "transitioned"; turn: Turn }
+  | { kind: "stale"; turn: Turn }
+  | { kind: "not_found" };
+
+/** The conversation as its write found it, and the transaction's clock. */
+export interface LockedConversation {
+  cooldownState: CooldownState | null;
+  /** The database's `now()`: the transaction's start. */
+  now: Date;
+}
+
+/** A chat inbound waiting for a turn. */
+export interface PendingInbound {
+  id: string;
+  source: TurnBatchSource;
+}
+
+/** An admitted inbound row, as the turn reads it. */
+export interface TurnInboundRow {
+  id: string;
+  content: InboundContent;
+  source: TurnBatchSource;
+}
+
+/** What Admit writes. */
+export interface NewTurn {
+  executionKey: string;
+  conversationId: string;
+  batchSource: TurnBatchSource;
+  /** Pending rows of the conversation; never empty. */
+  inboundIds: ReadonlyArray<string>;
+  deferredIds: ReadonlyArray<string>;
+  probedCooldownEpoch: string | null;
+}
+
+/**
+ * The `turns` rows and the batching of chat inbounds (design/turn-batching.md):
+ * each transition writes the turn and its rows together. Every caller opens
+ * its transaction with {@link TurnStore.lockConversationForTurn}, which
+ * serializes them per conversation. A write over named inbound ids whose row
+ * count differs from them throws: the conversation write makes it impossible.
+ */
+export interface TurnStore {
+  /**
+   * The conversation write: an UPDATE with a no-op SET of a non-key column,
+   * so its lock is `FOR NO KEY UPDATE` and an inbound insert's foreign-key
+   * check doesn't wait on it. Two overlapping ones conflict on the row and the
+   * later fails `40001`. Undefined when the conversation doesn't exist.
+   */
+  lockConversationForTurn(
+    tx: Transaction,
+    conversationId: string,
+  ): Promise<LockedConversation | undefined>;
+
+  findTurnByExecutionKey(tx: Transaction, executionKey: string): Promise<Turn | undefined>;
+
+  getTurn(tx: Transaction, turnId: string): Promise<Turn | undefined>;
+
+  /** The conversation's open turn, if any: at most one (`uq_turns_open`). */
+  findOpenTurn(tx: Transaction, conversationId: string): Promise<Turn | undefined>;
+
+  /** The conversation's pending chat inbounds, in id order. */
+  listPendingInbound(
+    tx: Transaction,
+    conversationId: string,
+  ): Promise<ReadonlyArray<PendingInbound>>;
+
+  /** Whether the conversation has a waiting row: a `pending` or `claimed` chat inbound. */
+  hasWaitingInbound(tx: Transaction, conversationId: string): Promise<boolean>;
+
+  /** These inbound rows, in id order. Throws when one is missing or is no chat row. */
+  listInboundRows(
+    tx: Transaction,
+    ids: ReadonlyArray<string>,
+  ): Promise<ReadonlyArray<TurnInboundRow>>;
+
+  /** Admit: a new `open` turn, its rows `pending` → `claimed`. */
+  admitTurn(tx: Transaction, turn: NewTurn): Promise<Turn>;
+
+  /** Defer: `open` → `open`, appending the ids it doesn't hold yet to `deferred_ids`. */
+  deferToTurn(
+    tx: Transaction,
+    turnId: string,
+    ids: ReadonlyArray<string>,
+  ): Promise<TurnStateTransition>;
+
+  /** The turn's user row, on an `open` turn that has none yet. */
+  setTurnUserMessage(
+    tx: Transaction,
+    turnId: string,
+    userMessageId: string,
+  ): Promise<TurnStateTransition>;
+
+  /**
+   * Complete: `open` → `completed` with its reply, its rows `claimed` →
+   * `answered`, and `settlement_wake` `owed` when rows were deferred to it.
+   */
+  completeTurn(
+    tx: Transaction,
+    turnId: string,
+    replyMessageId: string,
+  ): Promise<TurnStateTransition>;
+
+  /**
+   * Fail: `open` → `failed`, its rows back to `pending`, and `settlement_wake`
+   * `owed` for `abandoned`.
+   */
+  failTurn(
+    tx: Transaction,
+    executionKey: string,
+    failureKind: TurnFailureKind,
+  ): Promise<TurnStateTransition>;
+
+  /** Consume: `settlement_wake` `owed` → `consumed`; the status is untouched. */
+  consumeSettlementWake(tx: Transaction, turnId: string): Promise<TurnStateTransition>;
+
+  /**
+   * Clear the conversation's cooldown when it is still the epoch `epoch`
+   * names; true when it cleared one. A newer epoch is kept.
+   */
+  clearCooldownEpoch(tx: Transaction, conversationId: string, epoch: string): Promise<boolean>;
+}
+
+type TurnRow = typeof turns.$inferSelect;
+
+function rowToTurn(row: TurnRow): Turn {
+  const fields: TurnFields = {
+    id: row.id,
+    executionKey: row.executionKey,
+    conversationId: row.conversationId,
+    batchSource: row.batchSource,
+    inboundIds: [...row.inboundIds],
+    deferredIds: [...row.deferredIds],
+    settlementWake: row.settlementWake,
+    probedCooldownEpoch: row.probedCooldownEpoch,
+    userMessageId: row.userMessageId,
+    createdAt: row.createdAt,
+  };
+  return match(row.status)
+    .with("open", (): Turn => ({ ...fields, status: "open" }))
+    .with("completed", (): Turn => {
+      // chk_turns_reply and chk_turns_user_message set both on a completed turn.
+      if (row.replyMessageId === null || row.userMessageId === null) {
+        throw new Error(`turn ${row.id}: completed without its rows`);
+      }
+      return {
+        ...fields,
+        status: "completed",
+        userMessageId: row.userMessageId,
+        replyMessageId: row.replyMessageId,
+      };
+    })
+    .with("failed", (): Turn => {
+      // chk_turns_failure_kind sets it on a failed turn.
+      if (row.failureKind === null) throw new Error(`turn ${row.id}: failed with no kind`);
+      return { ...fields, status: "failed", failureKind: row.failureKind };
+    })
+    .exhaustive();
+}
+
+/** A chat row's source: pending and claimed rows are never a pipeline's (chk_inbound_batch_exempt). */
+function chatSource(id: string, source: TurnBatchSource | "pipeline"): TurnBatchSource {
+  if (source === "pipeline") throw new Error(`inbound ${id}: a pipeline row in a chat batch`);
+  return source;
+}
+
+function assertRowCount(written: number, expected: number, what: string): void {
+  if (written !== expected) {
+    throw new Error(`${what}: wrote ${written} inbound rows of ${expected}`);
+  }
+}
+
+export class DrizzleTurnStore implements TurnStore {
+  async lockConversationForTurn(
+    tx: Transaction,
+    conversationId: string,
+  ): Promise<LockedConversation | undefined> {
+    const rows = await tx
+      .update(conversations)
+      // A no-op SET of a non-key column: the lock is FOR NO KEY UPDATE.
+      .set({ isPrivate: sql`${conversations.isPrivate}` })
+      .where(eq(conversations.id, conversationId))
+      .returning({
+        cooldownState: conversations.cooldownState,
+        now: sql<Date>`now()`.mapWith(turns.createdAt),
+      });
+    const row = rows[0];
+    if (row === undefined) return undefined;
+    return { cooldownState: row.cooldownState, now: row.now };
+  }
+
+  async findTurnByExecutionKey(tx: Transaction, executionKey: string): Promise<Turn | undefined> {
+    const rows = await tx.select().from(turns).where(eq(turns.executionKey, executionKey));
+    return rows[0] === undefined ? undefined : rowToTurn(rows[0]);
+  }
+
+  async getTurn(tx: Transaction, turnId: string): Promise<Turn | undefined> {
+    const rows = await tx.select().from(turns).where(eq(turns.id, turnId));
+    return rows[0] === undefined ? undefined : rowToTurn(rows[0]);
+  }
+
+  async findOpenTurn(tx: Transaction, conversationId: string): Promise<Turn | undefined> {
+    const rows = await tx
+      .select()
+      .from(turns)
+      .where(and(eq(turns.conversationId, conversationId), eq(turns.status, "open")));
+    return rows[0] === undefined ? undefined : rowToTurn(rows[0]);
+  }
+
+  async listPendingInbound(
+    tx: Transaction,
+    conversationId: string,
+  ): Promise<ReadonlyArray<PendingInbound>> {
+    const rows = await tx
+      .select({ id: inboundMessages.id, source: inboundMessages.source })
+      .from(inboundMessages)
+      .where(
+        and(
+          eq(inboundMessages.conversationId, conversationId),
+          eq(inboundMessages.batchStatus, "pending"),
+        ),
+      )
+      .orderBy(asc(inboundMessages.id));
+    return rows.map((row) => ({ id: row.id, source: chatSource(row.id, row.source) }));
+  }
+
+  async hasWaitingInbound(tx: Transaction, conversationId: string): Promise<boolean> {
+    const rows = await tx
+      .select({ id: inboundMessages.id })
+      .from(inboundMessages)
+      .where(
+        and(
+          eq(inboundMessages.conversationId, conversationId),
+          inArray(inboundMessages.batchStatus, ["pending", "claimed"]),
+        ),
+      )
+      .limit(1);
+    return rows.length > 0;
+  }
+
+  async listInboundRows(
+    tx: Transaction,
+    ids: ReadonlyArray<string>,
+  ): Promise<ReadonlyArray<TurnInboundRow>> {
+    if (ids.length === 0) return [];
+    const rows = await tx
+      .select({
+        id: inboundMessages.id,
+        content: inboundMessages.content,
+        source: inboundMessages.source,
+      })
+      .from(inboundMessages)
+      .where(inArray(inboundMessages.id, [...ids]))
+      .orderBy(asc(inboundMessages.id));
+    if (rows.length !== R.unique(ids).length) {
+      throw new Error(`inbound rows: found ${rows.length} of ${ids.length}`);
+    }
+    return rows.map((row) => ({ ...row, source: chatSource(row.id, row.source) }));
+  }
+
+  async admitTurn(tx: Transaction, turn: NewTurn): Promise<Turn> {
+    const inboundIds = R.sortBy(R.unique(turn.inboundIds), R.identity());
+    const row = single(
+      await tx
+        .insert(turns)
+        .values({
+          executionKey: turn.executionKey,
+          conversationId: turn.conversationId,
+          status: "open",
+          batchSource: turn.batchSource,
+          inboundIds,
+          deferredIds: R.unique(turn.deferredIds),
+          settlementWake: "none",
+          probedCooldownEpoch: turn.probedCooldownEpoch,
+        })
+        .returning(),
+    );
+    const claimed = await tx
+      .update(inboundMessages)
+      .set({ batchStatus: "claimed", turnId: row.id })
+      .where(
+        and(
+          inArray(inboundMessages.id, inboundIds),
+          eq(inboundMessages.conversationId, turn.conversationId),
+          eq(inboundMessages.batchStatus, "pending"),
+        ),
+      )
+      .returning({ id: inboundMessages.id });
+    assertRowCount(claimed.length, inboundIds.length, `admit turn ${row.id}`);
+    return rowToTurn(row);
+  }
+
+  async deferToTurn(
+    tx: Transaction,
+    turnId: string,
+    ids: ReadonlyArray<string>,
+  ): Promise<TurnStateTransition> {
+    const found = await this.getTurn(tx, turnId);
+    if (found === undefined) return { kind: "not_found" };
+    if (found.status !== "open") return { kind: "stale", turn: found };
+    const rows = await tx
+      .update(turns)
+      .set({ deferredIds: R.unique([...found.deferredIds, ...ids]) })
+      .where(and(eq(turns.id, turnId), eq(turns.status, "open")))
+      .returning();
+    return this.#outcome(tx, turnId, rows);
+  }
+
+  async setTurnUserMessage(
+    tx: Transaction,
+    turnId: string,
+    userMessageId: string,
+  ): Promise<TurnStateTransition> {
+    const rows = await tx
+      .update(turns)
+      .set({ userMessageId })
+      .where(and(eq(turns.id, turnId), eq(turns.status, "open"), isNull(turns.userMessageId)))
+      .returning();
+    return this.#outcome(tx, turnId, rows);
+  }
+
+  async completeTurn(
+    tx: Transaction,
+    turnId: string,
+    replyMessageId: string,
+  ): Promise<TurnStateTransition> {
+    const found = await this.getTurn(tx, turnId);
+    if (found === undefined) return { kind: "not_found" };
+    if (found.status !== "open") return { kind: "stale", turn: found };
+    const rows = await tx
+      .update(turns)
+      .set({
+        status: "completed",
+        replyMessageId,
+        settlementWake: found.deferredIds.length > 0 ? "owed" : "none",
+      })
+      .where(and(eq(turns.id, turnId), eq(turns.status, "open")))
+      .returning();
+    const outcome = await this.#outcome(tx, turnId, rows);
+    if (outcome.kind !== "transitioned") return outcome;
+    const answered = await tx
+      .update(inboundMessages)
+      .set({ batchStatus: "answered" })
+      .where(
+        and(
+          inArray(inboundMessages.id, [...found.inboundIds]),
+          eq(inboundMessages.turnId, turnId),
+          eq(inboundMessages.batchStatus, "claimed"),
+        ),
+      )
+      .returning({ id: inboundMessages.id });
+    assertRowCount(answered.length, found.inboundIds.length, `complete turn ${turnId}`);
+    return outcome;
+  }
+
+  async failTurn(
+    tx: Transaction,
+    executionKey: string,
+    failureKind: TurnFailureKind,
+  ): Promise<TurnStateTransition> {
+    const rows = await tx
+      .update(turns)
+      .set({
+        status: "failed",
+        failureKind,
+        settlementWake: failureKind === "abandoned" ? "owed" : "none",
+      })
+      .where(and(eq(turns.executionKey, executionKey), eq(turns.status, "open")))
+      .returning();
+    const row = rows[0];
+    if (row === undefined) {
+      const found = await this.findTurnByExecutionKey(tx, executionKey);
+      return found === undefined ? { kind: "not_found" } : { kind: "stale", turn: found };
+    }
+    const released = await tx
+      .update(inboundMessages)
+      .set({ batchStatus: "pending", turnId: null })
+      .where(
+        and(
+          inArray(inboundMessages.id, [...row.inboundIds]),
+          eq(inboundMessages.turnId, row.id),
+          eq(inboundMessages.batchStatus, "claimed"),
+        ),
+      )
+      .returning({ id: inboundMessages.id });
+    assertRowCount(released.length, row.inboundIds.length, `fail turn ${row.id}`);
+    return { kind: "transitioned", turn: rowToTurn(row) };
+  }
+
+  async consumeSettlementWake(tx: Transaction, turnId: string): Promise<TurnStateTransition> {
+    const rows = await tx
+      .update(turns)
+      .set({ settlementWake: "consumed" })
+      .where(and(eq(turns.id, turnId), eq(turns.settlementWake, "owed")))
+      .returning();
+    return this.#outcome(tx, turnId, rows);
+  }
+
+  async clearCooldownEpoch(
+    tx: Transaction,
+    conversationId: string,
+    epoch: string,
+  ): Promise<boolean> {
+    const rows = await tx
+      .update(conversations)
+      .set({ cooldownState: null })
+      .where(
+        and(
+          eq(conversations.id, conversationId),
+          // Drizzle has no operator for a JSON field; the epoch binds as a string.
+          eq(sql<string>`${conversations.cooldownState}->>'lastErroredAt'`, epoch),
+        ),
+      )
+      .returning({ id: conversations.id });
+    return rows.length > 0;
+  }
+
+  /** A guarded write's outcome: the written row, or the row as it stands. */
+  async #outcome(
+    tx: Transaction,
+    turnId: string,
+    written: ReadonlyArray<TurnRow>,
+  ): Promise<TurnStateTransition> {
+    const row = written[0];
+    if (row !== undefined) return { kind: "transitioned", turn: rowToTurn(row) };
+    const found = await this.getTurn(tx, turnId);
+    return found === undefined ? { kind: "not_found" } : { kind: "stale", turn: found };
+  }
+}

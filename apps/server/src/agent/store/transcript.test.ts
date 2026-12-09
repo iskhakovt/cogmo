@@ -546,6 +546,7 @@ describe("DrizzleTranscriptStore", () => {
         .insert(inboundMessages)
         .values({
           source: "scheduled",
+          batchStatus: "pending",
           idempotencyKey: "task-1:2026-09-12T09:00:00.000Z",
           conversationId,
           content: "briefing",
@@ -568,6 +569,7 @@ describe("DrizzleTranscriptStore", () => {
         .insert(inboundMessages)
         .values({
           source: "pipeline",
+          batchStatus: "exempt",
           idempotencyKey: "pipeline:run-1:draft:0",
           conversationId,
           content: "stage prompt",
@@ -790,6 +792,7 @@ describe("DrizzleTranscriptStore", () => {
           .insert(inboundMessages)
           .values({
             source: "pipeline",
+            batchStatus: "exempt",
             idempotencyKey: "pipeline:run-1:draft:0",
             conversationId: seeded.conversationId,
             content: "stage prompt",
@@ -1161,6 +1164,7 @@ describe("DrizzleTranscriptStore", () => {
       await db.insert(inboundMessages).values({
         id: IN_3,
         source: "pipeline",
+        batchStatus: "exempt",
         idempotencyKey: "pipeline:run-1:draft:0",
         conversationId,
         content: "stage prompt",

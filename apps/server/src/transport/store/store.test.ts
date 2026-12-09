@@ -529,6 +529,7 @@ describe("DrizzleTransportStore", () => {
         tx(async (trx) => {
           await trx.insert(inboundMessagesTable).values({
             source: "scheduled",
+            batchStatus: "pending",
             conversationId,
             content: "ping",
             platformTs: new Date(),
@@ -586,6 +587,54 @@ describe("DrizzleTransportStore", () => {
       expect(unbatched.map((r) => r.id)).toEqual([user.id]);
     });
 
+    it("writes a chat inbound pending with no turn, and a pipeline-stage inbound exempt", async () => {
+      const channelId = await seedChannel();
+      const { conversationId } = await seedConversation();
+      const sessionId = await seedSession(channelId, conversationId, "addr-1");
+      const user = await tx((trx) =>
+        store.persistInbound(trx, {
+          source: "user",
+          channelSessionId: sessionId,
+          conversationId,
+          content: "hello",
+          platformTs: new Date(),
+        }),
+      );
+      const fire = await tx((trx) =>
+        store.persistInbound(trx, {
+          source: "scheduled",
+          idempotencyKey: "task-1:2026-09-12T09:00:00.000Z",
+          conversationId,
+          content: "briefing",
+          platformTs: new Date(),
+        }),
+      );
+      const stage = await tx((trx) =>
+        store.persistInbound(trx, {
+          source: "pipeline",
+          idempotencyKey: "pipeline:run-1:draft:0",
+          conversationId,
+          content: "stage prompt",
+          platformTs: new Date(),
+        }),
+      );
+
+      const rows = await db
+        .select({
+          id: inboundMessagesTable.id,
+          batchStatus: inboundMessagesTable.batchStatus,
+          turnId: inboundMessagesTable.turnId,
+        })
+        .from(inboundMessagesTable)
+        .where(eq(inboundMessagesTable.conversationId, conversationId))
+        .orderBy(inboundMessagesTable.id);
+      expect(rows).toEqual([
+        { id: user.id, batchStatus: "pending", turnId: null },
+        { id: fire.id, batchStatus: "pending", turnId: null },
+        { id: stage.id, batchStatus: "exempt", turnId: null },
+      ]);
+    });
+
     it("getNewestInboundId returns the conversation's newest chat inbound", async () => {
       const channelId = await seedChannel();
       const { conversationId } = await seedConversation();
@@ -628,6 +677,7 @@ describe("DrizzleTransportStore", () => {
         tx(async (trx) => {
           await trx.insert(inboundMessagesTable).values({
             source: "pipeline",
+            batchStatus: "exempt",
             conversationId,
             content: "stage prompt",
             platformTs: new Date(),

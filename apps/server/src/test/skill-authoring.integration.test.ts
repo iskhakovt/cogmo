@@ -1089,6 +1089,7 @@ async function sendInbound(
     content,
     platformTs: new Date(),
     source: "user",
+    batchStatus: "pending",
   });
 }
 

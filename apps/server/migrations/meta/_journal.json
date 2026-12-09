@@ -715,6 +715,27 @@
       "when": 1796780250275,
       "tag": "0101_scheduled_tasks_lateness",
       "breakpoints": true
+    },
+    {
+      "idx": 102,
+      "version": "7",
+      "when": 1796847002820,
+      "tag": "0102_turn_batching_columns",
+      "breakpoints": true
+    },
+    {
+      "idx": 103,
+      "version": "7",
+      "when": 1796847013551,
+      "tag": "0103_turn_batching_backfill",
+      "breakpoints": true
+    },
+    {
+      "idx": 104,
+      "version": "7",
+      "when": 1796847033773,
+      "tag": "0104_turn_batching",
+      "breakpoints": true
     }
   ]
 }

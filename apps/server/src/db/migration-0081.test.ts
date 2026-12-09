@@ -298,6 +298,7 @@ describe("migration turn_observations", () => {
       .insert(inboundMessages)
       .values({
         source: "scheduled",
+        batchStatus: "pending",
         idempotencyKey: `task:${randomUUID()}`,
         conversationId: conv.id,
         content: "briefing",

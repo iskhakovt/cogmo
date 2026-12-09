@@ -325,6 +325,23 @@ export function mockAgentStore(overrides?: Partial<AgentStore>): AgentStore {
     }),
     completeCutover: vi.fn().mockResolvedValue({ kind: "transitioned" }),
     findCutoverStop: vi.fn().mockResolvedValue(null),
+    // A conversation with no turn and nothing pending.
+    lockConversationForTurn: vi
+      .fn()
+      .mockResolvedValue({ cooldownState: null, now: new Date("2026-09-25T08:14:00.000Z") }),
+    findTurnByExecutionKey: vi.fn().mockResolvedValue(undefined),
+    getTurn: vi.fn().mockResolvedValue(undefined),
+    findOpenTurn: vi.fn().mockResolvedValue(undefined),
+    listPendingInbound: vi.fn().mockResolvedValue([]),
+    hasWaitingInbound: vi.fn().mockResolvedValue(false),
+    listInboundRows: vi.fn().mockResolvedValue([]),
+    admitTurn: vi.fn().mockRejectedValue(new Error("mockAgentStore: admitTurn not stubbed")),
+    deferToTurn: vi.fn().mockResolvedValue({ kind: "not_found" }),
+    setTurnUserMessage: vi.fn().mockResolvedValue({ kind: "not_found" }),
+    completeTurn: vi.fn().mockResolvedValue({ kind: "not_found" }),
+    failTurn: vi.fn().mockResolvedValue({ kind: "not_found" }),
+    consumeSettlementWake: vi.fn().mockResolvedValue({ kind: "not_found" }),
+    clearCooldownEpoch: vi.fn().mockResolvedValue(false),
     // --- Admin (Chunk 3) ---
     listProfiles: vi.fn().mockResolvedValue([]),
     getProfileOwner: vi.fn().mockResolvedValue(null),
