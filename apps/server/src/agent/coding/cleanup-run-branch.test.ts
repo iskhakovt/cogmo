@@ -7,7 +7,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest
 import { mock } from "vitest-mock-extended";
 import type { Database, Transactor } from "../../db/index.js";
 import type { SecretsStore } from "../../secrets/store/index.js";
-import { assertKind, expectOk } from "../../test/assertions.js";
+import { expectOk } from "../../test/assertions.js";
 import { createTestDatabase, truncateAll } from "../../test/pglite.js";
 import { deleteRunBranch } from "./cleanup-run-branch.js";
 import { DrizzleCodingStore } from "./store/index.js";
@@ -192,8 +192,7 @@ describe("deleteRunBranch", () => {
       { runInTx: tx, store, secretsStore, octokitFactory: () => octokit },
       { taskId },
     );
-    assertKind(result, "unavailable");
-    expect(result.detail).toContain("not configured");
+    expect(result).toEqual({ kind: "unavailable", reason: "identity_unavailable" });
   });
 
   it("resolves to unavailable when the repo's remote URL does not parse (no octokit call)", async () => {
@@ -212,9 +211,6 @@ describe("deleteRunBranch", () => {
       },
       { taskId },
     );
-    expect(result).toEqual({
-      kind: "unavailable",
-      detail: "cannot parse remote: not-a-url-at-all",
-    });
+    expect(result).toEqual({ kind: "unavailable", reason: "unparseable_remote" });
   });
 });

@@ -1188,7 +1188,7 @@ describe("runCodingTask", () => {
     expect(planStream.failed).toEqual([`Unexpected error: ${masked}`]);
     expect((await tx((trx) => store.getTask(trx, task.id)))?.failureDetail).toBe(masked);
     expect(fakeInngestShared.send).toHaveBeenCalledWith(
-      expect.objectContaining({ data: { taskId: task.id, ...failure } }),
+      expect.objectContaining({ data: { taskId: task.id, reason: failure.reason } }),
     );
   });
 
@@ -1754,7 +1754,7 @@ describe("runCodingExecute", () => {
     expect(stream.failed).toEqual([`Unexpected error: ${masked}`]);
     expect((await tx((trx) => store.getTask(trx, task.id)))?.failureDetail).toBe(masked);
     expect(fakeInngestShared.send).toHaveBeenCalledWith(
-      expect.objectContaining({ data: { taskId: task.id, ...failure } }),
+      expect.objectContaining({ data: { taskId: task.id, reason: failure.reason } }),
     );
   });
 

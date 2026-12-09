@@ -142,14 +142,12 @@ describe("coding/task/failed", () => {
   it("accepts exactly the reasons coding_tasks.failure_reason stores", () => {
     expect(codingTaskFailed.schema.shape.reason.options).toEqual([...CODING_TASK_FAILURE_REASONS]);
     expect(
-      codingTaskFailed.schema.safeParse({ taskId: "t", reason: "verify_failed", detail: "exit 1" })
-        .success,
+      codingTaskFailed.schema.safeParse({ taskId: "t", reason: "verify_failed" }).success,
     ).toBe(true);
     expect(
       codingTaskFailed.schema.safeParse({
         taskId: "t",
         reason: "verify failed (exit 1)",
-        detail: "",
       }).success,
     ).toBe(false);
   });

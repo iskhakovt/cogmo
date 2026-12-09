@@ -34,7 +34,6 @@ import { recordTurnAttempt } from "./observation/record-turn-attempt.js";
 import { releaseHeldTurns } from "./observation/release-held-turns.js";
 import type { ObserverLog } from "./observation/settled.js";
 import { OBSERVER_STEP_DISPOSITIONS, type ObserverStepError } from "./observation/step-error.js";
-import { withoutContent } from "./observation/without-content.js";
 import type { LoadedFire, ObserverCalls } from "./observer.js";
 
 export function observerFunction(): RegisteredFunction {
@@ -262,51 +261,15 @@ export function createObserverActivities(deps: ObserverDeps): ObserverCalls {
   const plain = observerCalls(deps, null);
   const cancellable = (signal: AbortSignal) => observerCalls(deps, signal);
   return {
-    loadObserverFire: (args) =>
-      withoutContent("loadObserverFire", plain.loadObserverFire(args), null),
-    discoverCorrectionTurns: (args) =>
-      withoutContent("discoverCorrectionTurns", plain.discoverCorrectionTurns(args), null),
+    ...plain,
     observeCorrectionTurn: (args) =>
-      heartbeating((signal) =>
-        withoutContent(
-          "observeCorrectionTurn",
-          cancellable(signal).observeCorrectionTurn(args),
-          signal,
-        ),
-      ),
-    recordObservationAttempt: (args) =>
-      withoutContent("recordObservationAttempt", plain.recordObservationAttempt(args), null),
+      heartbeating((signal) => cancellable(signal).observeCorrectionTurn(args)),
     consolidateCorrectionRules: (args) =>
-      heartbeating((signal) =>
-        withoutContent(
-          "consolidateCorrectionRules",
-          cancellable(signal).consolidateCorrectionRules(args),
-          signal,
-        ),
-      ),
-    discoverMemoryTurns: (args) =>
-      withoutContent("discoverMemoryTurns", plain.discoverMemoryTurns(args), null),
+      heartbeating((signal) => cancellable(signal).consolidateCorrectionRules(args)),
     observeMemoryTurn: (args) =>
-      heartbeating((signal) =>
-        withoutContent("observeMemoryTurn", cancellable(signal).observeMemoryTurn(args), signal),
-      ),
-    loadPendingMemoryBatch: (args) =>
-      withoutContent("loadPendingMemoryBatch", plain.loadPendingMemoryBatch(args), null),
+      heartbeating((signal) => cancellable(signal).observeMemoryTurn(args)),
     classifyPendingMemoryBatch: (args) =>
-      heartbeating((signal) =>
-        withoutContent(
-          "classifyPendingMemoryBatch",
-          cancellable(signal).classifyPendingMemoryBatch(args),
-          signal,
-        ),
-      ),
-    retainPendingMemoryBatch: (args) =>
-      heartbeating((signal) =>
-        withoutContent("retainPendingMemoryBatch", plain.retainPendingMemoryBatch(args), signal),
-      ),
-    deletePendingMemoryBatch: (args) =>
-      withoutContent("deletePendingMemoryBatch", plain.deletePendingMemoryBatch(args), null),
-    recordObserverEvent: (args) =>
-      withoutContent("recordObserverEvent", plain.recordObserverEvent(args), null),
+      heartbeating((signal) => cancellable(signal).classifyPendingMemoryBatch(args)),
+    retainPendingMemoryBatch: (args) => heartbeating(() => plain.retainPendingMemoryBatch(args)),
   };
 }

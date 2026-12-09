@@ -2,7 +2,6 @@ import { ApplicationFailure } from "@temporalio/common";
 import { describe, expect, it, vi } from "vitest";
 import type { Transactor } from "../../db/index.js";
 import { ProviderConfigError } from "../../llm/resolver.js";
-import { logger } from "../../logger.js";
 import {
   mockAgentStore,
   mockProvider,
@@ -55,29 +54,6 @@ describe("observerFunction", () => {
 });
 
 describe("createObserverActivities", () => {
-  it("fails a step without the message of what it threw, and logs the error", async () => {
-    const error = new Error('insert failed: params: "Lives in Berlin"');
-    const logged = vi.spyOn(logger, "error").mockImplementation(() => undefined);
-    const activities = createObserverActivities(
-      deps({ deletePendingMemories: vi.fn().mockRejectedValue(error) }),
-    );
-
-    const thrown = await activities
-      .deletePendingMemoryBatch({ ids: ["pending-1"] })
-      .catch((e: unknown) => e);
-
-    expect(thrown).toBeInstanceOf(ApplicationFailure);
-    expect(thrown).toMatchObject({
-      message: "deletePendingMemoryBatch failed; the worker logged its error",
-      nonRetryable: false,
-    });
-    expect(logged).toHaveBeenCalledWith(
-      { err: error, step: "deletePendingMemoryBatch" },
-      "observer: step failed",
-    );
-    logged.mockRestore();
-  });
-
   it("fails the fire on a model that doesn't resolve, typed `config` and not retried", async () => {
     const resolveProvider = vi.fn().mockRejectedValue(new ProviderConfigError("no route for m"));
     const activities = createObserverActivities(

@@ -93,8 +93,8 @@ export interface CleanupOrphanRunBranchesDeps {
   now?: () => Date;
 }
 
-/** A repo's remote, and the identity name its token is stored under: no secret. */
-export interface RunBranchRemote {
+/** A repo's remote, and the identity name its token is stored under. */
+interface RunBranchRemote {
   owner: string;
   repo: string;
   identityName: string;
@@ -103,27 +103,25 @@ export interface RunBranchRemote {
 /**
  * What one repo's sweep will do: the stale refs to delete this run, by task
  * id, oldest first; how many it keeps; and how many stale refs past the cap
- * it leaves to the next run.
+ * it leaves to the next run. Ids and counts only: the repo's remote is
+ * resolved inside each activity, out of history.
  */
 export type RunBranchSweepPlan =
   | { kind: "repo_gone" }
   | { kind: "unparseable_remote" }
-  | {
-      kind: "planned";
-      remote: RunBranchRemote;
-      stale: string[];
-      skipped: number;
-      deferred: number;
-    };
+  | { kind: "planned"; stale: string[]; skipped: number; deferred: number };
+
+/** What one delete did: a ref already gone counts as deleted. */
+export type RunBranchDelete = { kind: "deleted" } | { kind: "repo_gone" | "unparseable_remote" };
 
 /** Every failure is thrown (`SWEEP_ERRORS`), so no outcome carries an error. */
 export interface RunBranchSweepActivities {
   listRunBranchSweepRepos(): Promise<string[]>;
   planRunBranchSweep(repoId: string): Promise<ActivityOutcome<RunBranchSweepPlan, never>>;
   deleteRunBranch(args: {
-    remote: RunBranchRemote;
+    repoId: string;
     taskId: string;
-  }): Promise<ActivityOutcome<void, never>>;
+  }): Promise<ActivityOutcome<RunBranchDelete, never>>;
 }
 
 /** `deps` is null where coding is off: the cron then finds no repo to sweep. */
@@ -142,7 +140,7 @@ export function createRunBranchSweepActivities(
           : heartbeating(() => planRunBranchSweep(deps, repoId)),
       SWEEP_ERRORS,
     ),
-    deleteRunBranch: resultActivity(async (args: { remote: RunBranchRemote; taskId: string }) => {
+    deleteRunBranch: resultActivity(async (args: { repoId: string; taskId: string }) => {
       if (deps === null) throw new Error("run-branch sweep: coding is not configured");
       return deleteRunBranch(deps, args);
     }, SWEEP_ERRORS),
@@ -159,15 +157,9 @@ async function planRunBranchSweep(
   repoId: string,
 ): Promise<Result<RunBranchSweepPlan, RunBranchSweepError>> {
   const now = (deps.now ?? (() => new Date()))();
-  const row = await deps.runInTx((tx) => deps.store.getRepoById(tx, repoId));
+  const remote = await loadRemote(deps, repoId);
   // Deleted between the cron's listing and this sweep: the next week's sweep skips it.
-  if (!row) return ok({ kind: "repo_gone" });
-  const parsed = parseRemoteUrl(row.remoteUrl);
-  if (!parsed) {
-    log.warn({ repoId, remoteUrl: row.remoteUrl }, "sweep-repo: cannot parse remote");
-    return ok({ kind: "unparseable_remote" });
-  }
-  const remote: RunBranchRemote = { ...parsed, identityName: row.identityName };
+  if (remote.kind !== "remote") return ok(remote);
   const octokit = await githubClient(deps, remote.identityName);
   if (octokit.isErr()) return err(octokit.error);
 
@@ -184,12 +176,12 @@ async function planRunBranchSweep(
       ref: RUN_BRANCH_REF_PREFIX,
       per_page: 100,
     }),
-    githubFailure,
+    (e) => githubFailure(e, { repoId }),
   );
   if (refs.isErr()) return err(refs.error);
   const taskIds = refs.value.map((r) => r.ref.replace(/^refs\/heads\/cogmo\/run\//, ""));
   if (taskIds.length === 0) {
-    return ok({ kind: "planned", remote, stale: [], skipped: 0, deferred: 0 });
+    return ok({ kind: "planned", stale: [], skipped: 0, deferred: 0 });
   }
 
   // One query for every ref. The retention clock starts at approval: a run
@@ -217,7 +209,6 @@ async function planRunBranchSweep(
   }
   return ok({
     kind: "planned",
-    remote,
     stale: stale.slice(0, MAX_DELETES_PER_RUN),
     skipped: taskIds.length - stale.length,
     deferred,
@@ -227,24 +218,41 @@ async function planRunBranchSweep(
 /** Delete one run branch. A ref already gone (GitHub's 404 or 422) is deleted. */
 async function deleteRunBranch(
   deps: CleanupOrphanRunBranchesDeps,
-  args: { remote: RunBranchRemote; taskId: string },
-): Promise<Result<void, RunBranchSweepError>> {
-  const { remote, taskId } = args;
+  args: { repoId: string; taskId: string },
+): Promise<Result<RunBranchDelete, RunBranchSweepError>> {
+  const { repoId, taskId } = args;
+  const remote = await loadRemote(deps, repoId);
+  if (remote.kind !== "remote") return ok(remote);
   const ref = `heads/${runBranchFor(taskId)}`;
-  const taskLog = log.child({ taskId, ref });
+  const taskLog = log.child({ repoId, taskId, ref });
   const octokit = await githubClient(deps, remote.identityName);
   if (octokit.isErr()) return err(octokit.error);
   try {
     await octokit.value.git.deleteRef({ owner: remote.owner, repo: remote.repo, ref });
     taskLog.info({ repo: remote.repo }, "swept orphan run-branch");
-    return ok(undefined);
+    return ok({ kind: "deleted" });
   } catch (e) {
     if (e instanceof RequestError && (e.status === 404 || e.status === 422)) {
       taskLog.info({ status: e.status }, "run-branch already gone");
-      return ok(undefined);
+      return ok({ kind: "deleted" });
     }
-    return err(githubFailure(e));
+    return err(githubFailure(e, { repoId, taskId }));
   }
+}
+
+/** The repo's remote from its row, or why it has none to sweep. */
+async function loadRemote(
+  deps: CleanupOrphanRunBranchesDeps,
+  repoId: string,
+): Promise<({ kind: "remote" } & RunBranchRemote) | { kind: "repo_gone" | "unparseable_remote" }> {
+  const row = await deps.runInTx((tx) => deps.store.getRepoById(tx, repoId));
+  if (!row) return { kind: "repo_gone" };
+  const parsed = parseRemoteUrl(row.remoteUrl);
+  if (!parsed) {
+    log.warn({ repoId, remoteUrl: row.remoteUrl }, "sweep-repo: cannot parse remote");
+    return { kind: "unparseable_remote" };
+  }
+  return { kind: "remote", ...parsed, identityName: row.identityName };
 }
 
 async function githubClient(
@@ -255,10 +263,11 @@ async function githubClient(
     resolveGitHubIdentity(tx, deps.secretsStore, identityName),
   );
   if (identity.isErr()) {
-    return err({
-      kind: "identity_unavailable",
-      detail: describeResolveIdentityError(identity.error),
-    });
+    log.warn(
+      { identityName, error: describeResolveIdentityError(identity.error) },
+      "sweep-repo: identity unavailable",
+    );
+    return err({ kind: "identity_unavailable" });
   }
   const { pat } = identity.value;
   return ok(deps.octokitFactory?.(pat) ?? new Octokit({ auth: pat }));
@@ -267,13 +276,15 @@ async function githubClient(
 /**
  * A GitHub call's failure: a 4xx is `github_rejected`, except a 429 or a
  * 403 that is a rate limit (a `retry-after`, or no requests left), which with
- * a 5xx or a network failure is `github_unavailable`.
+ * a 5xx or a network failure is `github_unavailable`. The error's text is
+ * logged here, with `ids`.
  */
-function githubFailure(e: unknown): RunBranchSweepError {
+function githubFailure(e: unknown, ids: Record<string, string>): RunBranchSweepError {
+  log.warn({ ...ids, error: describeError(e) }, "sweep-repo: GitHub call failed");
   if (e instanceof RequestError && e.status >= 400 && e.status < 500 && !isRateLimit(e)) {
-    return { kind: "github_rejected", status: e.status, detail: describeError(e) };
+    return { kind: "github_rejected", status: e.status };
   }
-  return { kind: "github_unavailable", detail: describeError(e) };
+  return { kind: "github_unavailable" };
 }
 
 function isRateLimit(e: RequestError): boolean {

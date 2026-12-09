@@ -27,7 +27,7 @@ const ROW: BoundaryPendingRow = {
 const RESOLVED: BoundaryResolvedData = {
   boundaryId: "b1",
   channelId: "tg-ch",
-  platformAddress: "42",
+  channelSessionId: "session-1",
   promptMessageId: "9001",
   resolvedConversationId: "conv-1",
   reason: "waiter_timeout",
@@ -159,7 +159,7 @@ describe("listExpiredBoundaries", () => {
 });
 
 describe("editBoundaryPrompt", () => {
-  it("asks the channel the event names to edit the prompt, and returns its verdict", async () => {
+  it("edits the prompt at the address of the session the resolution bound, and returns the verdict", async () => {
     const channelActions = mock<ChannelActions>();
     const performed = {
       kind: "performed",
@@ -167,9 +167,20 @@ describe("editBoundaryPrompt", () => {
       outcome: "edited",
     } as const;
     channelActions.perform.mockResolvedValue(performed);
-    const { editBoundaryPrompt } = createBoundaryActivities(deps({ channelActions }));
+    const getSession = vi.fn().mockResolvedValue({
+      id: "session-1",
+      channelId: "tg-ch",
+      platformAddress: "42",
+      conversationId: "conv-1",
+      status: "active",
+      receive: "routed",
+    });
+    const { editBoundaryPrompt } = createBoundaryActivities(
+      deps({ channelActions, transportStore: mockTransportStore({ getSession }) }),
+    );
 
     expect(await editBoundaryPrompt(RESOLVED)).toEqual(performed);
+    expect(getSession).toHaveBeenCalledWith(expect.anything(), "session-1");
     expect(channelActions.perform).toHaveBeenCalledWith("tg-ch", {
       kind: "edit_boundary_prompt",
       boundaryId: "b1",
@@ -177,5 +188,18 @@ describe("editBoundaryPrompt", () => {
       promptMessageId: "9001",
       reason: "waiter_timeout",
     });
+  });
+
+  it("edits nothing once the session's row went with its channel", async () => {
+    const channelActions = mock<ChannelActions>();
+    const { editBoundaryPrompt } = createBoundaryActivities(
+      deps({
+        channelActions,
+        transportStore: mockTransportStore({ getSession: vi.fn().mockResolvedValue(undefined) }),
+      }),
+    );
+
+    expect(await editBoundaryPrompt(RESOLVED)).toEqual({ kind: "no_channel" });
+    expect(channelActions.perform).not.toHaveBeenCalled();
   });
 });

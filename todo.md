@@ -5,6 +5,9 @@
 ### Orchestration (design/orchestration-temporal.md)
 
 - [ ] `p1` Move orchestration from Inngest to Temporal on the `next-major` release train: slices 1–7 of [design/orchestration-temporal.md](design/orchestration-temporal.md) → Migration plan, each moving its functions wholesale with their boot re-arm. `handle-message`'s own design review, against that doc's entry criteria, comes before slice 6. Its Open questions lead with the owner decisions the plan needs.
+- [ ] `p2` Keep user-authored labels out of workflow history (.agents/rules/temporal.md → Activities): `pipelineName` and `stageId` in `pipeline/gate.pending`, the gate resolver's outcome, the notice text built in the gate workflow, and the gate waiter's workflow id; `skillName` in `skills/cron.fire` and the fire's skip detail; custom compartment names and `profileClass` in the observer's tags; `prUrl` in `coding/task/pr-opened`. Pass ids and resolve the label inside the activity.
+- [ ] `p2` Each slice that moves a function to Temporal strips content from what becomes history: `conversation/errored.errorMessage` (provider error text), the Direct adapter's events (slice 7 deletes them), `coding/task/failure-notice`'s `detail` and `branch`, `skills/deploy/outcome`'s description and `errors`, and the step results that become activity results: `handle-message`'s LLM iterations, tool results and frozen turn inputs, and the coding orchestrators' plan text.
+- [ ] `p3` Test the orphan run-branch sweep workflow's branch for a delete that returns `repo_gone` or `unparseable_remote` (`agent/coding/cleanup-orphan-run-branches.ts`).
 
 ### Coding delegation & sandbox
 

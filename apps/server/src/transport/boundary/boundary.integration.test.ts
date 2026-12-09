@@ -36,7 +36,7 @@ function resolvedData(hold: HoldRef, reason: BoundaryResolvedData["reason"]): Bo
   return {
     boundaryId: hold.boundaryId,
     channelId: hold.channelId,
-    platformAddress: "42",
+    channelSessionId: `session-${hold.boundaryId}`,
     promptMessageId: "9001",
     resolvedConversationId: `conv-${hold.boundaryId}`,
     reason,
@@ -80,9 +80,7 @@ function hold(): HoldRef {
 }
 
 async function pend(ref: HoldRef, timeoutMs: number): Promise<void> {
-  const emitted = await flow.dispatcher.emit([
-    buildBoundaryPendingEvent({ ...ref, platformAddress: "42", timeoutMs }),
-  ]);
+  const emitted = await flow.dispatcher.emit([buildBoundaryPendingEvent({ ...ref, timeoutMs })]);
   expect(emitted.isOk()).toBe(true);
 }
 

@@ -10,7 +10,7 @@ import type { EventPublisher } from "../../inngest/durable.js";
 import { GitHubIdentitySchema } from "../../secrets/github.js";
 import type { SecretsStore } from "../../secrets/store/index.js";
 import { bootstrapSkillsRepo, SKILLS_CODING_REPO_NAME } from "../../skills/repo.js";
-import type { RegisterResult, SkillRunner } from "../../skills/runner.js";
+import type { SkillRunner } from "../../skills/runner.js";
 import { expectOk } from "../../test/assertions.js";
 import { parkCodingTaskAt } from "../../test/coding-fixtures.js";
 import { createTestDatabase, truncateAll } from "../../test/pglite.js";
@@ -140,8 +140,7 @@ describe("autoRegisterSkill", () => {
       { taskId },
     );
 
-    expect(result.kind).toBe("skipped");
-    if (result.kind === "skipped") expect(result.reason).toMatch(/not the skills repo/);
+    expect(result).toEqual({ kind: "skipped", reason: "not_skills_repo" });
     expect(skillRunner.register).not.toHaveBeenCalled();
   });
 
@@ -159,8 +158,7 @@ describe("autoRegisterSkill", () => {
       },
       { taskId: "01900000-0000-7000-8000-000000000000" },
     );
-    expect(result.kind).toBe("skipped");
-    if (result.kind === "skipped") expect(result.reason).toMatch(/task row not found/);
+    expect(result).toEqual({ kind: "skipped", reason: "task_not_found" });
     expect(skillRunner.register).not.toHaveBeenCalled();
   });
 
@@ -179,7 +177,7 @@ describe("autoRegisterSkill", () => {
       },
       { taskId },
     );
-    expect(result.kind).toBe("skipped");
+    expect(result).toEqual({ kind: "skipped", reason: "identity_unavailable" });
     expect(skillRunner.register).not.toHaveBeenCalled();
   });
 
@@ -200,8 +198,7 @@ describe("autoRegisterSkill", () => {
       },
       { taskId },
     );
-    expect(result.kind).toBe("skipped");
-    if (result.kind === "skipped") expect(result.reason).toMatch(/worktree_assignment is null/);
+    expect(result).toEqual({ kind: "skipped", reason: "task_never_started" });
     expect(skillRunner.register).not.toHaveBeenCalled();
   });
 
@@ -211,7 +208,7 @@ describe("autoRegisterSkill", () => {
 
     // `riskTier` on RegisterResult is auto-derived from declared effects,
     // distinct from the manifest's `tier` (wasm | container).
-    const registerResult: RegisterResult = liveRegisterResult({ name: "btc-spot" });
+    const registerResult = liveRegisterResult({ name: "btc-spot" });
     const skillRunner = mock<SkillRunner>();
     skillRunner.register.mockResolvedValue(registerResult);
     const publisher = mock<EventPublisher>();
@@ -229,11 +226,13 @@ describe("autoRegisterSkill", () => {
       { taskId },
     );
 
-    expect(result.kind).toBe("registered");
-    if (result.kind === "registered") {
-      expect(result.branch).toBe(branch);
-      expect(result.result).toBe(registerResult);
-    }
+    // Ids and the status: the result is the workflow's, in history.
+    expect(result).toEqual({
+      kind: "registered",
+      status: "live",
+      skillId: registerResult.skillId,
+      deployId: registerResult.deployId,
+    });
     // No conversation on the task: the owner is the origin.
     expect(skillRunner.register).toHaveBeenCalledWith({
       branch,
@@ -425,8 +424,7 @@ describe("autoRegisterSkill", () => {
       },
       { taskId },
     );
-    expect(result.kind).toBe("skipped");
-    if (result.kind === "skipped") expect(result.reason).toMatch(/unsafe branch/);
+    expect(result).toEqual({ kind: "skipped", reason: "unsafe_branch" });
     expect(skillRunner.register).not.toHaveBeenCalled();
   });
 

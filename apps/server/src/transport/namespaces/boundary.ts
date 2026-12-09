@@ -130,7 +130,6 @@ export function createBoundary(deps: BoundaryDeps): BoundaryNamespace {
           buildBoundaryPendingEvent({
             boundaryId: id,
             channelId,
-            platformAddress: params.platformAddress,
             timeoutMs: params.timeoutMs,
           }),
         );

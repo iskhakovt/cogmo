@@ -95,8 +95,17 @@ async function deleteStale(
   let errors = 0;
   for (const taskId of plan.stale) {
     try {
-      await deleteRunBranch({ remote: plan.remote, taskId });
-      deleted++;
+      const outcome = await deleteRunBranch({ repoId, taskId });
+      // Every failure is thrown, so the outcome's error side is empty.
+      const done = outcome.ok ? outcome.value : outcome.error;
+      match(done)
+        .with({ kind: "deleted" }, () => deleted++)
+        // The repo's row went, or its remote changed, after the plan: the next week's run re-plans.
+        .with({ kind: P.union("repo_gone", "unparseable_remote") }, ({ kind }) => {
+          log.warn("sweep-repo: delete-ref found no remote — continuing", { repoId, taskId, kind });
+          errors++;
+        })
+        .exhaustive();
     } catch (error) {
       // One bad ref doesn't block the rest of this week's sweep; the next
       // week's picks it up again.

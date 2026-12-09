@@ -103,7 +103,7 @@ describe("boundary.start", () => {
       expect.objectContaining({
         name: "conversation/boundary/pending",
         id: "boundary-pending-b1",
-        data: { boundaryId: "b1", channelId: "ch-1", platformAddress: "chat-X", timeoutMs: 30_000 },
+        data: { boundaryId: "b1", channelId: "ch-1", timeoutMs: 30_000 },
       }),
     );
   });

@@ -61,3 +61,36 @@ export async function sandboxStackWorkflow(shapes: unknown[]): Promise<number[]>
     R.sortBy(R.identity()),
   );
 }
+
+export interface ThrowingActivities {
+  /** Throws what the test planned for the call, `untyped` or `typed`. */
+  throwing(kind: "untyped" | "typed"): Promise<void>;
+}
+
+const { throwing } = proxyActivities<ThrowingActivities>({
+  startToCloseTimeout: "10s",
+  retry: { initialInterval: "10ms", maximumAttempts: 2 },
+});
+
+/** One activity failure as the workflow sees it: every message, type and stack on its chain. */
+export async function activityFailureWorkflow(kind: "untyped" | "typed"): Promise<unknown[]> {
+  try {
+    await throwing(kind);
+    return [];
+  } catch (error) {
+    const chain: unknown[] = [];
+    for (let cause = error; cause instanceof Error; cause = cause.cause) {
+      chain.push({
+        name: cause.name,
+        message: cause.message,
+        stack: cause.stack ?? "",
+        ...(cause instanceof ApplicationFailure && {
+          type: cause.type,
+          nonRetryable: cause.nonRetryable,
+          details: cause.details,
+        }),
+      });
+    }
+    return chain;
+  }
+}

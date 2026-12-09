@@ -214,7 +214,7 @@ describe("emit", () => {
         data: {
           boundaryId: "b1",
           channelId: "c",
-          platformAddress: "p",
+          channelSessionId: "s",
           promptMessageId: "m",
           resolvedConversationId: "v",
           reason: "user_fresh",

@@ -327,7 +327,6 @@ export const boundaryPendingEvent = eventType("conversation/boundary/pending", {
   schema: z.object({
     boundaryId: z.string(),
     channelId: z.string(),
-    platformAddress: z.string(),
     timeoutMs: z.number().int().positive(),
   }),
 });
@@ -361,9 +360,11 @@ const boundaryResolvedReasons = [
  * landed in — the prior id for `resume`/`resume_target`, a freshly
  * created id for `fresh`/`waiter_timeout`.
  *
- * `promptMessageId` is the channel-side id of the prompt message the adapter
- * posted, copied off the holding row before it's deleted. The owning adapter's
- * editor uses it to rewrite the prompt to its outcome and strip the
+ * `channelSessionId` is the session the resolution bound, whose row holds
+ * the chat's address; the event carries ids only, since it is a workflow's
+ * argument. `promptMessageId` is the channel-side id of the prompt message the
+ * adapter posted, copied off the holding row before it's deleted. The owning
+ * adapter's editor uses it to rewrite the prompt to its outcome and strip the
  * keyboard — so a resolved hold doesn't linger as an open question (including
  * the timeout path, where no channel callback runs).
  */
@@ -371,7 +372,7 @@ export const boundaryResolvedEvent = eventType("conversation/boundary/resolved",
   schema: z.object({
     boundaryId: z.string(),
     channelId: z.string(),
-    platformAddress: z.string(),
+    channelSessionId: z.string(),
     promptMessageId: z.string(),
     resolvedConversationId: z.string(),
     reason: z.enum(boundaryResolvedReasons),
@@ -589,8 +590,8 @@ const codingTaskFailureReasons = [
  * Coding delegation — task entered the `failed` terminal state in any
  * orchestrator (plan, execute, verify). Cleanup subscribers (run-branch
  * deletion, future telemetry) consume this without re-checking the row.
- * `reason` and `detail` mirror the row's `failure_reason` and
- * `failure_detail` so subscribers don't have to fetch them. Emitted exactly
+ * `reason` mirrors the row's `failure_reason`; the free-text
+ * `failure_detail` stays on the row, out of the event. Emitted exactly
  * once per terminal-failure transition; the conditional UPDATE upstream
  * guarantees idempotency.
  */
@@ -598,7 +599,6 @@ export const codingTaskFailed = eventType("coding/task/failed", {
   schema: z.object({
     taskId: z.string(),
     reason: z.enum(codingTaskFailureReasons),
-    detail: z.string(),
   }),
 });
 

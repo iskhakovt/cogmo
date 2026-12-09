@@ -16,6 +16,7 @@
  * provenance, not as an approval step.
  */
 
+import { match, P } from "ts-pattern";
 import type { Transactor } from "../../db/index.js";
 import type { EventPublisher } from "../../inngest/durable.js";
 import { logger } from "../../logger.js";
@@ -55,9 +56,37 @@ export interface AutoRegisterSkillDeps {
   skillsRepoPath: string;
 }
 
+/** Why a task's PR registers nothing. */
+export type AutoRegisterSkipReason =
+  | "task_not_found"
+  | "repo_not_found"
+  | "not_skills_repo"
+  | "task_never_started"
+  | "identity_unavailable"
+  | "unsafe_branch";
+
+/**
+ * What a register attempt did, as ids and enums: it is the workflow's result,
+ * in history. The register's names, description and errors stay in its deploy
+ * row, the worker's log and the `skills/deploy/outcome` it announces.
+ */
 export type AutoRegisterResult =
-  | { kind: "skipped"; reason: string }
-  | { kind: "registered"; branch: string; result: RegisterResult };
+  | { kind: "skipped"; reason: AutoRegisterSkipReason }
+  | {
+      kind: "registered";
+      status: RegisterResult["status"];
+      skillId: string | null;
+      deployId: string | null;
+    };
+
+function skipped(
+  taskId: string,
+  reason: AutoRegisterSkipReason,
+  detail: Record<string, unknown>,
+): Extract<AutoRegisterResult, { kind: "skipped" }> {
+  log.info({ taskId, reason, ...detail }, "auto-register skipped");
+  return { kind: "skipped", reason };
+}
 
 export async function autoRegisterSkill(
   deps: AutoRegisterSkillDeps,
@@ -66,24 +95,18 @@ export async function autoRegisterSkill(
   // One tx for (task, repo, identity, conversation) — atomic snapshot.
   const snapshot = await deps.runInTx(async (tx) => {
     const task = await deps.store.getTask(tx, args.taskId);
-    if (!task) return { kind: "skipped" as const, reason: "task row not found" };
+    if (!task) return skipped(args.taskId, "task_not_found", {});
     const repo = await deps.store.getRepoById(tx, task.repoId);
-    if (!repo) return { kind: "skipped" as const, reason: "repo row not found" };
+    if (!repo) return skipped(args.taskId, "repo_not_found", { repoId: task.repoId });
     if (repo.name !== SKILLS_CODING_REPO_NAME) {
-      return { kind: "skipped" as const, reason: `not the skills repo (name=${repo.name})` };
+      return skipped(args.taskId, "not_skills_repo", { repo: repo.name });
     }
-    if (!task.worktreeAssignment) {
-      return {
-        kind: "skipped" as const,
-        reason: "worktree_assignment is null (task never started)",
-      };
-    }
+    if (!task.worktreeAssignment) return skipped(args.taskId, "task_never_started", {});
     const identityResult = await resolveGitHubIdentity(tx, deps.secretsStore, repo.identityName);
     if (identityResult.isErr()) {
-      return {
-        kind: "skipped" as const,
-        reason: describeResolveIdentityError(identityResult.error),
-      };
+      return skipped(args.taskId, "identity_unavailable", {
+        error: describeResolveIdentityError(identityResult.error),
+      });
     }
     // The conversation that asked for the skill; a task with none (an
     // automated trigger) deploys as the owner. One that doesn't resolve is an
@@ -114,7 +137,7 @@ export async function autoRegisterSkill(
   // Refuse anything outside the orchestrator's per-task namespace —
   // `git fetch +<branch>:<branch>` against `main` would clobber the bare repo's main.
   if (!branch.startsWith("cogmo/") || branch === "cogmo/" || branch.includes("..")) {
-    return { kind: "skipped", reason: `unsafe branch name: ${branch}` };
+    return skipped(args.taskId, "unsafe_branch", { branch });
   }
   // Address remote by URL, not name — see fetchDefaultBranchTip.
   await withGitAskpass(identity.pat, async (env) => {
@@ -147,5 +170,18 @@ export async function autoRegisterSkill(
       { result, conversationId, announceRejections: true },
     );
   }
-  return { kind: "registered", branch, result };
+  return match(result)
+    .with({ status: P.union("live", "pending_approval") }, ({ status, skillId, deployId }) => ({
+      kind: "registered" as const,
+      status,
+      skillId,
+      deployId,
+    }))
+    .with({ status: P.union("no_op", "rejected") }, ({ status }) => ({
+      kind: "registered" as const,
+      status,
+      skillId: null,
+      deployId: null,
+    }))
+    .exhaustive();
 }
