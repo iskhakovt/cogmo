@@ -1,14 +1,14 @@
 import type { SandboxClient } from "../../sandbox/index.js";
 import {
+  ContainerWorkerPool,
+  type ContainerWorkerPoolOptions,
   DEFAULT_POOL_OPTIONS,
-  SysboxWorkerPool,
-  type SysboxWorkerPoolOptions,
-} from "../worker-sysbox/pool.js";
+} from "../worker-container/pool.js";
 
 /** The pool sizing a runner may override. */
 export type WarmPoolSizing = Partial<
   Pick<
-    SysboxWorkerPoolOptions,
+    ContainerWorkerPoolOptions,
     | "min"
     | "max"
     | "recycleAfterTasks"
@@ -27,8 +27,8 @@ export class LazyWarmPool {
   #image: string;
   #depsCacheVolumeName: string | undefined;
   #sizing: WarmPoolSizing | undefined;
-  #pool: SysboxWorkerPool | undefined;
-  #poolPromise: Promise<SysboxWorkerPool> | undefined;
+  #pool: ContainerWorkerPool | undefined;
+  #poolPromise: Promise<ContainerWorkerPool> | undefined;
   /** Set by `shutdown()`: no pool starts after it, since nothing would dispose it. */
   #disposed = false;
 
@@ -48,7 +48,7 @@ export class LazyWarmPool {
    * the next caller retries — a transient sandbox failure doesn't poison the
    * runner permanently.
    */
-  async ensure(sandbox: SandboxClient): Promise<SysboxWorkerPool> {
+  async ensure(sandbox: SandboxClient): Promise<ContainerWorkerPool> {
     if (this.#disposed) {
       throw new Error("SkillRunnerImpl: container pool requested after shutdown");
     }
@@ -56,7 +56,7 @@ export class LazyWarmPool {
     if (this.#poolPromise) return this.#poolPromise;
     this.#poolPromise = (async () => {
       try {
-        const pool = await SysboxWorkerPool.create({
+        const pool = await ContainerWorkerPool.create({
           sandbox,
           image: this.#image,
           ...DEFAULT_POOL_OPTIONS,

@@ -1,6 +1,7 @@
 import { match } from "ts-pattern";
-import type { BoundaryResolvedData, BoundaryResolvedReason } from "../../../inngest/events.js";
 import { logger } from "../../../logger.js";
+import type { BoundaryResolvedReason } from "../../boundary/resolved-reason.js";
+import type { ChannelAction, ChannelActionOutcomes } from "../../types.js";
 
 /**
  * Final text the idle-boundary prompt is rewritten to once its hold resolves.
@@ -35,50 +36,36 @@ export type EditBoundaryPromptMessage = (
   opts: { reply_markup: { inline_keyboard: never[] } },
 ) => Promise<unknown>;
 
-export type EditResolvedBoundaryPromptResult =
-  | { edited: true }
-  | { edited: false; reason: "other_channel" | "edit_failed" };
-
 /**
- * Per-channel handler for `conversation/boundary/resolved`. Rewrites the
+ * The Telegram adapter's `edit_boundary_prompt` action. Rewrites the
  * idle-boundary prompt message to its outcome and strips the inline keyboard,
  * so a resolved hold never lingers as an unanswered question with stale
  * buttons — whether it resolved by button tap, `/new` / `/resume` during the
  * hold, or waiter timeout. The timeout path is the one that can't clean up
- * itself: no channel callback runs, so this listener is its only chance.
+ * itself: no channel callback runs, so this edit is its only chance.
  *
- * Extracted from the Telegram adapter setup so the glyph mapping + send guard
- * is unit-testable without an Inngest runtime. Best-effort: a deleted prompt
- * or a rejected edit (message too old, bot blocked) logs at warn and returns
- * `edit_failed` rather than throwing — the resolution already happened and is
- * not undone by a failed edit.
+ * Best-effort: a deleted prompt or a rejected edit (message too old, bot
+ * blocked) logs at warn and returns `edit_failed` rather than throwing — the
+ * resolution already happened and is not undone by a failed edit.
  */
 export async function editResolvedBoundaryPrompt(args: {
-  event: BoundaryResolvedData;
-  channelId: string;
+  action: Extract<ChannelAction, { kind: "edit_boundary_prompt" }>;
   editMessageText: EditBoundaryPromptMessage;
-}): Promise<EditResolvedBoundaryPromptResult> {
-  const { event, channelId, editMessageText } = args;
-
-  // `boundary/resolved` fans out to every channel's listener; act only on the
-  // prompt this channel actually posted.
-  if (event.channelId !== channelId) {
-    return { edited: false, reason: "other_channel" };
-  }
-
+}): Promise<ChannelActionOutcomes["edit_boundary_prompt"]> {
+  const { action, editMessageText } = args;
   try {
     await editMessageText(
-      event.platformAddress,
-      Number(event.promptMessageId),
-      boundaryOutcomeText(event.reason),
+      action.platformAddress,
+      Number(action.promptMessageId),
+      boundaryOutcomeText(action.reason),
       { reply_markup: { inline_keyboard: [] } },
     );
-    return { edited: true };
+    return "edited";
   } catch (err) {
     logger.warn(
-      { err, boundaryId: event.boundaryId, promptMessageId: event.promptMessageId },
+      { err, boundaryId: action.boundaryId, promptMessageId: action.promptMessageId },
       "telegram: failed to edit resolved boundary prompt",
     );
-    return { edited: false, reason: "edit_failed" };
+    return "edit_failed";
   }
 }

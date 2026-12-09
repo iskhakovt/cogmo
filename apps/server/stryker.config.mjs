@@ -12,7 +12,6 @@ export default {
     "src/sandbox/proxy/create-fields.ts",
     "src/sandbox/proxy/resources.ts",
     "src/sandbox/proxy/platform.ts",
-    "src/sandbox/proxy/sysbox-env.ts",
     "src/sandbox/proxy/exec-policy.ts",
     "src/secrets/store/index.ts",
   ],

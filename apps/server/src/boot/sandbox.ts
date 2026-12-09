@@ -20,14 +20,14 @@ import {
   type SessionSandbox,
 } from "../sandbox/index.js";
 import { fetchRootless } from "../sandbox/proxy/daemon-lookups.js";
-import { rootlessFromInfo, type SandboxRuntime } from "../sandbox/runtime.js";
+import { OCI_RUNTIME, rootlessFromInfo } from "../sandbox/runtime.js";
 import { storeChildContainers } from "../sandbox/store-child-containers.js";
 import { storeContainerRows } from "../sandbox/store-container-rows.js";
 import { storeTaskNetworks } from "../sandbox/store-task-networks.js";
 import { storeTaskVolumes } from "../sandbox/store-task-volumes.js";
 import { LOCAL_DOCKER_CAPABILITIES } from "../sandbox/supervisor.js";
 import { InMemoryVolumeNameLock } from "../sandbox/volume-name-lock.js";
-import { DEFAULT_RESOURCE_LIMITS as SKILLS_DEFAULT_RESOURCE_LIMITS } from "../skills/worker-sysbox/host.js";
+import { DEFAULT_RESOURCE_LIMITS as SKILLS_DEFAULT_RESOURCE_LIMITS } from "../skills/worker-container/host.js";
 import { abortable } from "../util/abortable.js";
 import { describeError } from "../util/describe-error.js";
 import {
@@ -54,7 +54,6 @@ type SandboxConfig = Pick<
 /** A Local-Docker backend's configuration. */
 interface LocalDockerChoice {
   backend: "local-docker";
-  runtime: SandboxRuntime;
   /** `SANDBOX_ALLOW_ROOTFUL_DAEMON`: start on a daemon running as root, with a warning. */
   allowRootfulDaemon: boolean;
 }
@@ -79,11 +78,7 @@ async function selectSandboxBackend(
     .returnType<Promise<SandboxBackendChoice>>()
     .with("local-docker", async () =>
       config.SANDBOX_RUNTIME
-        ? {
-            backend: "local-docker",
-            runtime: config.SANDBOX_RUNTIME,
-            allowRootfulDaemon: config.SANDBOX_ALLOW_ROOTFUL_DAEMON,
-          }
+        ? { backend: "local-docker", allowRootfulDaemon: config.SANDBOX_ALLOW_ROOTFUL_DAEMON }
         : { backend: "none", reason: "runtime_unset" },
     )
     .with("daytona", async () => {
@@ -285,7 +280,7 @@ export async function bootstrapSandbox(
 /** Stage 2 on Local-Docker: the instance row, the socket proxy, and the crash reconcile. */
 async function bootstrapLocalDocker(
   core: CoreDeps,
-  { runtime, allowRootfulDaemon }: LocalDockerChoice,
+  { allowRootfulDaemon }: LocalDockerChoice,
   clock: BootClock,
 ): Promise<SandboxDeps> {
   // Fail-fast: both dirs receive per-task writes (proxy sockets,
@@ -329,7 +324,6 @@ async function bootstrapLocalDocker(
     docker,
     store: core.sandboxStore,
     runInTx: core.runInTx,
-    runtime,
     instanceId: instance.id,
     volumeNameLock,
     proxy,
@@ -339,7 +333,7 @@ async function bootstrapLocalDocker(
   scheduleReconcileCrashedInstances(localDocker, instance.id);
   logger.info(
     {
-      runtime,
+      runtime: OCI_RUNTIME,
       instanceId: instance.id,
       proxySocketDir: env.SANDBOX_PROXY_SOCKET_DIR,
     },
@@ -474,7 +468,7 @@ export async function bootstrapCliSandbox(
  */
 function localDockerCliSandbox(
   core: Pick<CoreDeps, "runInTx" | "sandboxStore">,
-  { runtime, allowRootfulDaemon }: LocalDockerChoice,
+  { allowRootfulDaemon }: LocalDockerChoice,
   opts: CliSandboxOptions,
 ): CliSandbox {
   /** The open instance row, and the close every caller awaits once one starts. */
@@ -524,7 +518,6 @@ function localDockerCliSandbox(
         docker,
         store: core.sandboxStore,
         runInTx: core.runInTx,
-        runtime,
         instanceId: instance.id,
         // The CLI runs no proxy and no reaper, so its sessions' cascades are the lock's only holders.
         volumeNameLock: new InMemoryVolumeNameLock(),

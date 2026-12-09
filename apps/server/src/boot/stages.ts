@@ -31,6 +31,9 @@ import type { VolumeNameLock } from "../sandbox/volume-name-lock.js";
 import type { DrizzleSecretsStore } from "../secrets/store/index.js";
 import type { SkillRunnerImpl, SkillRunnerOptions } from "../skills/runner.js";
 import type { DrizzleSkillStore } from "../skills/store/index.js";
+import type { OwedEventRelay } from "../temporal/owed/relay.js";
+import type { DrizzleOwedEventStore } from "../temporal/store/index.js";
+import type { TemporalWorkerOptions } from "../temporal/worker.js";
 import type { WebStreamRegistry } from "../transport/adapters/web/stream-registry.js";
 import type { AttachmentStore } from "../transport/attachment-store.js";
 import type { startChannels } from "../transport/registry.js";
@@ -168,6 +171,7 @@ export interface CoreDeps {
   secretsStore: DrizzleSecretsStore;
   webSessionStore: DrizzleWebSessionStore;
   connectorStore: DrizzleConnectorStore;
+  owedEventStore: DrizzleOwedEventStore;
   /** Bootstrap login token, derived from the master key. Stored nowhere. */
   webLoginToken: string;
   s3Client: S3Client;
@@ -249,7 +253,7 @@ export interface SkillRunnerSandboxes {
 /**
  * Skill runner + its construction inputs. Returned by `bootstrapSkillRunner`.
  *
- * Container (sysbox / Daytona) skills only run when its `invoke` sandbox is
+ * Container (Local-Docker / Daytona) skills only run when its `invoke` sandbox is
  * non-null. `cogmo skills` gets a runner that supports wasm (Pyodide) skills +
  * every admin subcommand (list / register / approve / deny / rollback /
  * deregister); container invocations throw a clear "no sandbox configured"
@@ -260,7 +264,7 @@ export interface SkillRunnerHandle {
 }
 
 /**
- * Inngest functions + transport adapters + per-runtime resources. Returned
+ * Inngest functions, Temporal activities, transport adapters and per-runtime resources. Returned
  * by `bootstrapRuntime` for `cogmo serve`. Carries everything the orchestrator
  * needs to handle messages and the long-lived bookkeeping (MCP registry,
  * sandbox reaper) that must NOT run from a one-shot CLI.
@@ -268,6 +272,8 @@ export interface SkillRunnerHandle {
 export interface RuntimeDeps {
   // biome-ignore lint/suspicious/noExplicitAny: Inngest function types vary by trigger
   functions: any[];
+  /** The domain's Temporal activities, which `cogmo serve`'s worker registers. */
+  temporalActivities: TemporalWorkerOptions["activities"];
   adapters: Awaited<ReturnType<typeof startChannels>>["adapters"];
   /** Every check, read by `/health` and the gauge; `cogmo serve` stops its tick on shutdown. */
   liveness: Liveness;
@@ -286,4 +292,6 @@ export interface RuntimeDeps {
   webStreamRegistry: WebStreamRegistry;
   /** Coding progress streams; `cogmo serve` closes their sweep on shutdown. */
   codingStreams: Pick<CodingStreamingRegistry, "close">;
+  /** Relays owed events to the publisher; `cogmo serve` stops it first on shutdown. */
+  owedRelay: OwedEventRelay;
 }

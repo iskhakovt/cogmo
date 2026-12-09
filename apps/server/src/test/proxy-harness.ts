@@ -216,7 +216,6 @@ export const SCOPE: TaskScope = {
   taskId: TASK_ID,
   anchor: { rowId: OWN_ROW.id, dockerId: OWN.id },
   parentDepth: 0,
-  runtime: "sysbox-runc",
   cgroupParent: "cogmo-task-abc.slice",
   instanceId: "019d0000-0000-7000-8000-0000000000ff",
   resourceLimits: { cpus: 2, memory_bytes: 1024 ** 3, pids: 256 },

@@ -154,11 +154,6 @@ export class FakeDaytonaSandboxClient implements SandboxClient<DaytonaSessionSta
         "FakeDaytonaSandboxClient.create: SessionSpec.homeVolume is unused — managed backends auto-persist FS",
       );
     }
-    if (spec.allowPrivilegedRunc) {
-      throw new Error(
-        "FakeDaytonaSandboxClient.create: SessionSpec.allowPrivilegedRunc is Local-Docker-specific",
-      );
-    }
 
     this.#createCallSpecs.push(spec);
     const sandboxId = `sb-fake-${this.#nextId++}`;

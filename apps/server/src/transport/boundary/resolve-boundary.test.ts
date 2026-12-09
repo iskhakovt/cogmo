@@ -1,5 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
+import { mock } from "vitest-mock-extended";
 import type { Transactor } from "../../db/index.js";
+import type { OwedEvent } from "../../temporal/owed/events.js";
+import type { OwedEventRelay } from "../../temporal/owed/relay.js";
+import type { OwedEventStore } from "../../temporal/store/index.js";
+import { expectDefined } from "../../test/assertions.js";
 import { mockAgentStore, mockTransportStore } from "../../test/factories.js";
 import type { BoundaryPendingRow } from "../store/index.js";
 import { resolveBoundary } from "./resolve-boundary.js";
@@ -29,8 +34,10 @@ function makeDeps(
     transportOverrides?: Parameters<typeof mockTransportStore>[0];
   } = {},
 ) {
-  const sendSpy = vi.fn().mockResolvedValue(undefined);
-  const inngest = { send: sendSpy } as never as import("inngest").Inngest;
+  const owedEvents = mock<OwedEventStore>();
+  owedEvents.record.mockResolvedValue([]);
+  const relay = mock<OwedEventRelay>();
+  relay.wake.mockResolvedValue(undefined);
   const rowToReturn = overrides.rowAtRead ? overrides.rowAtRead.row : baseRow;
   const transportStore = mockTransportStore({
     getBoundaryPendingById: vi.fn().mockResolvedValue(rowToReturn),
@@ -78,19 +85,26 @@ function makeDeps(
       runInTx: fakeRunInTx,
       transportStore,
       agentStore,
-      inngest,
+      owedEvents,
+      relay,
       channelId: "ch-1",
       defaultProfileId: "profile-default",
     },
-    sendSpy,
+    owedEvents,
+    relay,
     transportStore,
     agentStore,
   };
 }
 
+/** The events the resolve recorded, across its `record` calls. */
+function recordedEvents(owedEvents: ReturnType<typeof mock<OwedEventStore>>): OwedEvent[] {
+  return owedEvents.record.mock.calls.flatMap(([, events]) => [...events]);
+}
+
 describe("resolveBoundary", () => {
-  it("resume: swaps to prior conversation, drains buffer, emits inbound events", async () => {
-    const { deps, sendSpy, transportStore } = makeDeps();
+  it("resume: swaps to prior conversation, drains buffer, owes inbound events", async () => {
+    const { deps, owedEvents, relay, transportStore } = makeDeps();
 
     const res = await resolveBoundary(deps, {
       boundaryId: "b1",
@@ -125,22 +139,26 @@ describe("resolveBoundary", () => {
     );
     expect(transportStore.deleteBoundaryPending).toHaveBeenCalledWith(expect.anything(), "b1");
 
-    // 2 inbound/arrived + 1 boundary/resolved
-    expect(sendSpy).toHaveBeenCalledTimes(3);
-    const arrivedCalls = sendSpy.mock.calls.filter(([e]) => e?.name === "inbound/arrived");
-    expect(arrivedCalls).toHaveLength(2);
-    expect(arrivedCalls[0]?.[0]?.data).toEqual({
+    // 2 inbound/arrived + 1 boundary/resolved, recorded in the resolve's transaction.
+    expect(owedEvents.record).toHaveBeenCalledOnce();
+    expect(owedEvents.record).toHaveBeenCalledWith(FAKE_TX, expect.anything());
+    const recorded = recordedEvents(owedEvents);
+    expect(recorded.map((e) => e.name)).toEqual([
+      "inbound/arrived",
+      "inbound/arrived",
+      "conversation/boundary/resolved",
+    ]);
+    const [first, second, resolved] = recorded;
+    expect(expectDefined(first, "first arrival").data).toEqual({
       conversationId: "conv-prior",
       inboundMessageId: "inbound-1",
     });
-    // Dedup id so a retry after partial-emit crash doesn't double-fire the router.
-    expect(arrivedCalls[0]?.[0]?.id).toBe("inbound-arrived-inbound-1");
-    expect(arrivedCalls[1]?.[0]?.id).toBe("inbound-arrived-inbound-2");
-    const resolvedCalls = sendSpy.mock.calls.filter(
-      ([e]) => e?.name === "conversation/boundary/resolved",
-    );
-    expect(resolvedCalls).toHaveLength(1);
-    expect(resolvedCalls[0]?.[0]?.data).toEqual({
+    // Ids from the rows the transaction wrote: a re-record lands on the same row.
+    expect(first?.id).toBe("inbound-arrived-inbound-1");
+    expect(second?.id).toBe("inbound-arrived-inbound-2");
+    expect(resolved?.id).toBe("boundary-resolved-b1");
+    expect(relay.wake).toHaveBeenCalledOnce();
+    expect(expectDefined(resolved, "boundary/resolved").data).toEqual({
       boundaryId: "b1",
       channelId: "ch-1",
       platformAddress: "chat-X",
@@ -212,7 +230,7 @@ describe("resolveBoundary", () => {
   });
 
   it("returns boundary_not_found when the row is already gone (race with another resolver)", async () => {
-    const { deps, sendSpy } = makeDeps({ rowAtRead: { row: undefined } });
+    const { deps, owedEvents, relay } = makeDeps({ rowAtRead: { row: undefined } });
 
     const res = await resolveBoundary(deps, {
       boundaryId: "b1",
@@ -222,11 +240,12 @@ describe("resolveBoundary", () => {
 
     expect(res.isErr()).toBe(true);
     expect(res._unsafeUnwrapErr()).toEqual({ code: "boundary_not_found" });
-    expect(sendSpy).not.toHaveBeenCalled();
+    expect(owedEvents.record).not.toHaveBeenCalled();
+    expect(relay.wake).not.toHaveBeenCalled();
   });
 
   it("resume: returns access_denied when prior conversation belongs to a different user", async () => {
-    const { deps, sendSpy } = makeDeps({
+    const { deps, owedEvents } = makeDeps({
       agentOverrides: {
         getConversation: vi.fn().mockResolvedValue({
           id: "conv-prior",
@@ -247,7 +266,7 @@ describe("resolveBoundary", () => {
 
     expect(res.isErr()).toBe(true);
     expect(res._unsafeUnwrapErr()).toEqual({ code: "access_denied" });
-    expect(sendSpy).not.toHaveBeenCalled();
+    expect(owedEvents.record).not.toHaveBeenCalled();
   });
 
   it("resume: returns access_denied for a non-private target, as /resume does", async () => {
@@ -271,6 +290,68 @@ describe("resolveBoundary", () => {
     expect(res._unsafeUnwrapErr()).toEqual({ code: "access_denied" });
     expect(transportStore.swapSession).not.toHaveBeenCalled();
     expect(transportStore.deleteBoundaryPending).not.toHaveBeenCalled();
+  });
+
+  it("owes its events in the transaction, so the resolution stands whatever the publisher does", async () => {
+    const { deps, owedEvents, relay } = makeDeps();
+    // The relay's pass, which publishes, fails; the call neither awaits nor sees it.
+    relay.wake.mockReturnValue(new Promise(() => {}));
+
+    const res = await resolveBoundary(deps, {
+      boundaryId: "b1",
+      choice: { kind: "resume-prior" },
+      reason: "user_resume",
+    });
+
+    expect(res.isOk()).toBe(true);
+    expect(recordedEvents(owedEvents).map((e) => e.id)).toEqual([
+      "inbound-arrived-inbound-1",
+      "inbound-arrived-inbound-2",
+      "boundary-resolved-b1",
+    ]);
+  });
+
+  it("records in the hold's transaction: a failed record fails the resolve and wakes nothing", async () => {
+    const order: string[] = [];
+    const { deps, owedEvents, relay, transportStore } = makeDeps();
+    owedEvents.record.mockImplementation(async () => {
+      order.push("record");
+      throw new Error("serialization failure");
+    });
+    vi.mocked(transportStore.deleteBoundaryPending).mockImplementation(async () => {
+      order.push("delete");
+    });
+
+    await expect(
+      resolveBoundary(deps, {
+        boundaryId: "b1",
+        choice: { kind: "resume-prior" },
+        reason: "user_resume",
+      }),
+    ).rejects.toThrow("serialization failure");
+
+    // The record shares the hold's delete's transaction, so both roll back together.
+    expect(order).toEqual(["delete", "record"]);
+    expect(owedEvents.record).toHaveBeenCalledWith(FAKE_TX, expect.anything());
+    expect(relay.wake).not.toHaveBeenCalled();
+  });
+
+  it("throws out of the transaction when a fresh event id reads as refused", async () => {
+    const { deps, owedEvents, relay } = makeDeps();
+    owedEvents.record.mockResolvedValue([
+      { kind: "refused", eventId: "boundary-resolved-b1", reason: "invalid_event" },
+    ]);
+
+    await expect(
+      resolveBoundary(deps, {
+        boundaryId: "b1",
+        choice: { kind: "resume-prior" },
+        reason: "user_resume",
+      }),
+    ).rejects.toThrow(
+      "owed event boundary-resolved-b1 refused (invalid_event) before its boundary resolved",
+    );
+    expect(relay.wake).not.toHaveBeenCalled();
   });
 
   it("resume: returns identity_rejected when the handle isn't known on this channel", async () => {

@@ -137,7 +137,7 @@ describe("taskSessionSpec", () => {
     };
     return taskSessionSpec({
       sandbox: { capabilities },
-      task: { id: TASK_ID, allowPrivilegedRunc: false },
+      task: { id: TASK_ID },
       repo: codingRepoRow(),
       assignment,
       identityPat: undefined,

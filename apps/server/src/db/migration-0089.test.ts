@@ -77,9 +77,9 @@ async function insertTask(status: "queued" | "verifying"): Promise<string> {
     status === "queued" ? sql`NULL, NULL, NULL` : sql`'1. step', now(), 'run-before-0089'`;
   const task = IdRowsSchema.parse(
     await db.execute(sql`
-      INSERT INTO coding_tasks (repo_id, goal, trigger_source, backend, allow_privileged_runc,
+      INSERT INTO coding_tasks (repo_id, goal, trigger_source, backend,
         status, plan, plan_approved_at, claimed_by_run_id)
-      VALUES (${expectDefined(repo, "repo").id}, 'g', 'user', 'claude', false, ${status}, ${lifecycle})
+      VALUES (${expectDefined(repo, "repo").id}, 'g', 'user', 'claude', ${status}, ${lifecycle})
       RETURNING id
     `),
   ).rows[0];

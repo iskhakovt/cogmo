@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 import { ok } from "neverthrow";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { mock } from "vitest-mock-extended";
 import type { Database, Transactor } from "../../db/index.js";
 import {
   type ExecStreamingHandle,
@@ -14,6 +15,8 @@ import {
   type SandboxSession,
 } from "../../sandbox/index.js";
 import { DrizzleSandboxStore } from "../../sandbox/store/index.js";
+import type { OwedEventRelay } from "../../temporal/owed/relay.js";
+import type { OwedEventStore } from "../../temporal/store/index.js";
 import { expectDefined, expectOk } from "../../test/assertions.js";
 import { codingAuthSecrets, parkCodingTaskAt } from "../../test/coding-fixtures.js";
 import {
@@ -395,7 +398,8 @@ describe("coding flow — plan → approve → execute → pending_verify", () =
       }),
       codingStore: store,
       inngest: { send: transportInngestSend } as any,
-      inboundArrived: { create: vi.fn() } as any,
+      owedEvents: mock<OwedEventStore>(),
+      owedRelay: mock<OwedEventRelay>(),
       attachments: {} as any,
       idleTimeoutMs: 0,
     });
@@ -492,7 +496,6 @@ describe("coding flow — plan → approve → execute → pending_verify", () =
         triggerSource: "evolution",
         triggerRef: "evo-1",
         backend: "claude",
-        allowPrivilegedRunc: false,
       }),
     );
 
@@ -571,7 +574,6 @@ describe("coding flow — plan → approve → execute → pending_verify", () =
         goal: "g",
         triggerSource: "user",
         backend: "claude",
-        allowPrivilegedRunc: false,
       }),
     );
     await parkCodingTaskAt(tx, store, task.id, "awaiting_approval");
@@ -595,7 +597,8 @@ describe("coding flow — plan → approve → execute → pending_verify", () =
       }),
       codingStore: store,
       inngest: { send: transportInngestSend } as any,
-      inboundArrived: { create: vi.fn() } as any,
+      owedEvents: mock<OwedEventStore>(),
+      owedRelay: mock<OwedEventRelay>(),
       attachments: {} as any,
       idleTimeoutMs: 0,
     });
@@ -673,7 +676,6 @@ describe("coding flow — plan → approve → execute → pending_verify", () =
         goal: "g".repeat(20),
         triggerSource: "user",
         backend: "claude",
-        allowPrivilegedRunc: false,
       }),
     );
 

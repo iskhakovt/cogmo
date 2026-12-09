@@ -1,6 +1,6 @@
 import { match } from "ts-pattern";
 import type { z } from "zod";
-import { type Durable, fromStepTools } from "../../inngest/durable.js";
+import { type Durable, runFromStepTools } from "../../inngest/durable.js";
 import { directInbound, directOutbound } from "../../inngest/events.js";
 import { logger } from "../../logger.js";
 import {
@@ -112,7 +112,7 @@ export async function setup(deps: AdapterDeps): Promise<AdapterSetupResult> {
   const inboundFn = inngest.createFunction(
     { id: "direct-inbound", triggers: [directInbound] },
     async ({ event, step }) =>
-      handleDirectInbound({ transport }, event.data, fromStepTools(step).run),
+      handleDirectInbound({ transport }, event.data, runFromStepTools(step)),
   );
 
   return {

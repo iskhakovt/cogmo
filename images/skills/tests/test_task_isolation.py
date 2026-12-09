@@ -49,8 +49,8 @@ class _Supervisor:
         if patch is not None:
             argv = ["-c", f"from cogmo_skills_runtime import supervisor\n{patch}\nsupervisor.main()\n"]
         # The host's flags, `SUPERVISOR_CMD` in
-        # `apps/server/src/skills/worker-sysbox/worker.ts`; `worker.test.ts`
-        # pins them and the sysbox tier runs them. `-I` ignores `PYTHONPATH`,
+        # `apps/server/src/skills/worker-container/worker.ts`; `worker.test.ts`
+        # pins them and the container suites run them. `-I` ignores `PYTHONPATH`,
         # so the package resolves as in the image: installed in the
         # interpreter's environment.
         self.proc = subprocess.Popen(

@@ -93,6 +93,7 @@ import * as schema from "../db/schemas.js";
 import { type BootstrapOptions, bootstrap } from "../index.js";
 import { directOutbound } from "../inngest/events.js";
 import { AnthropicProvider } from "../llm/anthropic.js";
+import { logger } from "../logger.js";
 import { DaytonaSandboxClient, snapshotNameFor } from "../sandbox/daytona/client.js";
 import { deriveMasterKey, encrypt, parseMasterKey, toBase64 } from "../secrets/encryption.js";
 import { withGitAskpass } from "../secrets/git-askpass.js";
@@ -100,6 +101,11 @@ import { secrets } from "../secrets/store/schema.js";
 import { getMainSha, runGitIn } from "../skills/git-ops.js";
 import { bootstrapSkillsRepo } from "../skills/repo.js";
 import { skillRuns, skills } from "../skills/store/schema.js";
+import {
+  createTemporalWorker,
+  productionWorkflowBundle,
+  type TemporalWorker,
+} from "../temporal/worker.js";
 import { channelSessions, channels, inboundMessages } from "../transport/store/schema.js";
 import { expectDefined } from "./assertions.js";
 import { printBakeTarget, withArgDefaults } from "./bake.js";
@@ -107,6 +113,7 @@ import { CASSETTE_CHAT_MODEL, pinOrgProfileToCassetteModel } from "./cassette-mo
 import { DaytonaMock, type DaytonaMockOptions } from "./daytona-mock.js";
 import { fileDatabaseUrl, fileDefaultUserId, fileLlmockUrl } from "./integration-file.js";
 import { workerInngestBaseUrl } from "./worker-inngest.js";
+import { fileTemporal } from "./worker-temporal.js";
 
 const execFileP = promisify(execFileCb);
 
@@ -159,6 +166,8 @@ describe.skipIf(!RUNNABLE)("skill-authoring e2e", { timeout: 40 * 60_000 }, () =
   let bootstrapResult: Awaited<ReturnType<typeof bootstrap>>;
   let db: ReturnType<typeof drizzle<typeof schema>>;
   let connection: Awaited<ReturnType<typeof connect>>;
+  /** The file's Temporal worker, which runs `coding-auto-register-skill`. */
+  let temporalWorker: { worker: TemporalWorker; running: Promise<void> } | undefined;
   let defaultUserId: string;
   let inngestBaseUrl: string;
   /** GitHub remote we push test branches to. From `COGMO_TEST_SKILLS_REMOTE`. */
@@ -328,16 +337,37 @@ describe.skipIf(!RUNNABLE)("skill-authoring e2e", { timeout: 40 * 60_000 }, () =
         },
       ],
     });
+    // The worker `cogmo serve` runs, without its Schedule reconcile, which
+    // would delete the Schedules of other files sharing the namespace.
+    const { temporal, dispatcher, publisher } = bootstrapResult.orchestration;
+    const worker = await createTemporalWorker({
+      connection: temporal.connection,
+      namespace: temporal.namespace,
+      taskQueue: fileTemporal().taskQueue,
+      dispatcher,
+      publisher,
+      activities: bootstrapResult.temporalActivities,
+      workflowBundle: await productionWorkflowBundle(logger),
+      shutdownGraceTime: "1s",
+      logger,
+      sinks: {},
+    });
+    temporalWorker = { worker, running: worker.run() };
   }, 10 * 60_000);
 
   afterAll(async () => {
     if (RECORDABLE && mock) await mock.endScenario();
     if (connection) await connection.close();
+    if (temporalWorker) {
+      temporalWorker.worker.shutdown();
+      await temporalWorker.running;
+    }
     if (bootstrapResult) {
       for (const { adapter } of bootstrapResult.adapters) await adapter.stop();
       await bootstrapResult.skillRunner.shutdown();
       await bootstrapResult.mcpRegistry.stop();
       if (bootstrapResult.sandbox) await bootstrapResult.sandbox.shutdown();
+      await bootstrapResult.orchestration.temporal.close();
     }
     if (mock) await mock.stop();
     // gh CLI cleanup runs BEFORE closing the DB pool so a future
@@ -416,7 +446,7 @@ describe.skipIf(!RUNNABLE)("skill-authoring e2e", { timeout: 40 * 60_000 }, () =
     }
 
     // Skill registered. It is stdlib-only, so `lockfileHash` is null;
-    // `runner.sysbox.integration.test.ts` covers a skill with a lockfile.
+    // `runner.container.integration.test.ts` covers a skill with a lockfile.
     const skillRow = await waitForSkill(db, "btc-spot", 60_000);
     expect(skillRow.name).toBe("btc-spot");
 

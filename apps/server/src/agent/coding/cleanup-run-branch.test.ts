@@ -1,18 +1,15 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { InngestTestEngine } from "@inngest/test";
 import { RequestError } from "@octokit/request-error";
 import { sql } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
 import type { Database, Transactor } from "../../db/index.js";
-import { inngest } from "../../inngest/client.js";
-import { codingTaskFailed, codingTaskPrOpened } from "../../inngest/events.js";
 import type { SecretsStore } from "../../secrets/store/index.js";
 import { assertKind, expectOk } from "../../test/assertions.js";
 import { createTestDatabase, truncateAll } from "../../test/pglite.js";
-import { createRunBranchCleanupSubscriber, deleteRunBranch } from "./cleanup-run-branch.js";
+import { deleteRunBranch } from "./cleanup-run-branch.js";
 import { DrizzleCodingStore } from "./store/index.js";
 
 let db: Database;
@@ -67,7 +64,6 @@ async function seedRepoAndTask(): Promise<{ taskId: string }> {
       goal: "test",
       triggerSource: "user",
       backend: "claude",
-      allowPrivilegedRunc: false,
     }),
   );
   return { taskId: task.id };
@@ -219,117 +215,6 @@ describe("deleteRunBranch", () => {
     expect(result).toEqual({
       kind: "unavailable",
       detail: "cannot parse remote: not-a-url-at-all",
-    });
-  });
-});
-
-describe("createRunBranchCleanupSubscriber", () => {
-  function engineFor(
-    octokit: unknown,
-    event: { name: "coding/task/failed" | "coding/task/pr-opened"; data: object },
-    memo: { "delete-run-branch": unknown } | null,
-  ) {
-    const fn = createRunBranchCleanupSubscriber(
-      {
-        runInTx: tx,
-        store,
-        secretsStore: fakeSecretsStore(validIdentity),
-        octokitFactory: () => octokit as never,
-      },
-      inngest,
-    );
-    return new InngestTestEngine({
-      function: fn,
-      events: [event],
-      ...(memo !== null && {
-        steps: [{ id: "delete-run-branch", handler: () => memo["delete-run-branch"] }],
-      }),
-    });
-  }
-
-  it("pins the triggers and an idempotency key that carries the event name", () => {
-    const fn = createRunBranchCleanupSubscriber(
-      { runInTx: tx, store, secretsStore: fakeSecretsStore(validIdentity) },
-      inngest,
-    );
-    expect(fn.opts.id).toBe("coding-cleanup-run-branch");
-    expect(fn.opts.triggers).toEqual([codingTaskPrOpened, codingTaskFailed]);
-    expect(fn.opts.idempotency).toBe('event.name + "-" + event.data.taskId');
-  });
-
-  it("keeps the run branch on coding/task/failed, the only copy of a git-remote task's work", async () => {
-    const { taskId } = await seedRepoAndTask();
-    const octokit = { git: { deleteRef: vi.fn(async () => ({ status: 204 })) } };
-
-    const { result, error } = await engineFor(
-      octokit,
-      {
-        name: "coding/task/failed",
-        data: { taskId, reason: "verify_failed", detail: "exit 1" },
-      },
-      null,
-    ).execute();
-
-    expect(error).toBeUndefined();
-    expect(result).toEqual({ kind: "kept" });
-    expect(octokit.git.deleteRef).not.toHaveBeenCalled();
-  });
-
-  it("keeps on a failed event replayed with an earlier build's delete-run-branch memo", async () => {
-    const { taskId } = await seedRepoAndTask();
-    const octokit = { git: { deleteRef: vi.fn(async () => ({ status: 204 })) } };
-
-    const { result, error } = await engineFor(
-      octokit,
-      {
-        name: "coding/task/failed",
-        data: { taskId, reason: "verify_failed", detail: "exit 1" },
-      },
-      { "delete-run-branch": { deleted: true } },
-    ).execute();
-
-    expect(error).toBeUndefined();
-    expect(result).toEqual({ kind: "kept" });
-    expect(octokit.git.deleteRef).not.toHaveBeenCalled();
-  });
-
-  it("returns an earlier build's delete-run-branch memo on pr-opened without deleting again", async () => {
-    const { taskId } = await seedRepoAndTask();
-    const octokit = { git: { deleteRef: vi.fn(async () => ({ status: 204 })) } };
-
-    const { result, error } = await engineFor(
-      octokit,
-      {
-        name: "coding/task/pr-opened",
-        data: { taskId, prUrl: "https://github.com/owner/example/pull/1", prNumber: 1 },
-      },
-      { "delete-run-branch": { deleted: false, reason: "already gone (404)" } },
-    ).execute();
-
-    expect(error).toBeUndefined();
-    expect(result).toEqual({ deleted: false, reason: "already gone (404)" });
-    expect(octokit.git.deleteRef).not.toHaveBeenCalled();
-  });
-
-  it("deletes the run branch on coding/task/pr-opened", async () => {
-    const { taskId } = await seedRepoAndTask();
-    const octokit = { git: { deleteRef: vi.fn(async () => ({ status: 204 })) } };
-
-    const { result, error } = await engineFor(
-      octokit,
-      {
-        name: "coding/task/pr-opened",
-        data: { taskId, prUrl: "https://github.com/owner/example/pull/1", prNumber: 1 },
-      },
-      null,
-    ).execute();
-
-    expect(error).toBeUndefined();
-    expect(result).toEqual({ kind: "deleted" });
-    expect(octokit.git.deleteRef).toHaveBeenCalledExactlyOnceWith({
-      owner: "owner",
-      repo: "example",
-      ref: `heads/cogmo/run/${taskId}`,
     });
   });
 });

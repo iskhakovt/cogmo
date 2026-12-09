@@ -1,5 +1,38 @@
-import { describe, expect, it } from "vitest";
-import { ConnectorLeaseSecondsSchema, ModelCatalogUrlSchema, ServiceUrlSchema } from "./env.js";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  ConnectorLeaseSecondsSchema,
+  ModelCatalogUrlSchema,
+  ServiceAddressSchema,
+  ServiceUrlSchema,
+} from "./env.js";
+
+describe("SANDBOX_RUNTIME", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.restoreAllMocks();
+  });
+
+  /** `env.ts` evaluated afresh under `value`, and what `createEnv` reports to `console.error`. */
+  function loadEnv(value: string) {
+    vi.stubEnv("SANDBOX_RUNTIME", value);
+    vi.resetModules();
+    const reported = vi.spyOn(console, "error").mockImplementation(() => {});
+    return { loaded: import("./env.js"), reported };
+  }
+
+  it("accepts runc", async () => {
+    const { env } = await loadEnv("runc").loaded;
+
+    expect(env.SANDBOX_RUNTIME).toBe("runc");
+  });
+
+  it("refuses sysbox", async () => {
+    const { loaded, reported } = loadEnv("sysbox");
+
+    await expect(loaded).rejects.toThrow();
+    expect(JSON.stringify(reported.mock.calls)).toContain("SANDBOX_RUNTIME");
+  });
+});
 
 describe("ServiceUrlSchema", () => {
   it.each([
@@ -25,6 +58,30 @@ describe("ServiceUrlSchema", () => {
 
   it("still rejects a value that isn't a URL", () => {
     expect(ServiceUrlSchema.safeParse("not a url").success).toBe(false);
+  });
+});
+
+describe("ServiceAddressSchema", () => {
+  it.each(["temporal:7233", "10.0.0.5:7233", "[::1]:7233", "localhost:7233"])(
+    "accepts %s",
+    (value) => {
+      expect(ServiceAddressSchema.safeParse(value).success).toBe(true);
+    },
+  );
+
+  it.each([
+    ["no port", "temporal"],
+    ["a scheme", "http://temporal:7233"],
+    ["a path", "temporal:7233/api"],
+    ["credentials", "operator:s3cret@temporal:7233"],
+    ["something that isn't an address", "not an address"],
+  ])("rejects %s without echoing it in the issue", (_label, value) => {
+    const result = ServiceAddressSchema.safeParse(value);
+
+    expect(result.success).toBe(false);
+    const issues = JSON.stringify(result.error?.issues);
+    expect(issues).toMatch(/must be host:port/);
+    expect(issues).not.toContain("s3cret");
   });
 });
 

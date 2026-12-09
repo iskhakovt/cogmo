@@ -2,6 +2,7 @@ import { createEnv } from "@t3-oss/env-core";
 import { z } from "zod";
 import { LITELLM_REGISTRY_URL, OPENROUTER_MODELS_URL } from "./llm/catalog-urls.js";
 import { resolveEnvFile } from "./secrets/env-file.js";
+import { refineTemporalTlsEnv, temporalTlsEnvFields } from "./temporal/tls.js";
 
 /**
  * Default Cogmo-baked image references. Two cases:
@@ -64,6 +65,27 @@ export const ServiceUrlSchema = z
     },
     { message: "must not embed credentials (user:password@) — use the service's key variable" },
   );
+
+/**
+ * A gRPC service address, `host:port`: no scheme, path or credentials. The
+ * issue message never echoes the value.
+ */
+export const ServiceAddressSchema = z.string().refine(
+  (value) => {
+    const asUrl = `grpc://${value}`;
+    if (!URL.canParse(asUrl)) return false;
+    const url = new URL(asUrl);
+    return (
+      url.port !== "" &&
+      url.username === "" &&
+      url.password === "" &&
+      url.pathname === "" &&
+      url.search === "" &&
+      url.hash === ""
+    );
+  },
+  { message: "must be host:port, with no scheme, path or credentials (e.g. temporal:7233)" },
+);
 
 /**
  * Full runtime env, validated at module load. Server entrypoints (`cogmo
@@ -176,6 +198,21 @@ export const env = createEnv({
     INNGEST_EVENT_KEY: z.string().optional(),
     INNGEST_SIGNING_KEY: z.string().optional(),
     INNGEST_BASE_URL: ServiceUrlSchema,
+    /** The Temporal frontend's gRPC address (design/orchestration-temporal.md → Deployment). */
+    TEMPORAL_ADDRESS: ServiceAddressSchema,
+    /**
+     * The namespace cogmo's workflows run in. It must exist before boot
+     * (`checkTemporal`); its retention is the idempotency window of event
+     * fan-out.
+     */
+    TEMPORAL_NAMESPACE: z.string().min(1).default("cogmo"),
+    /** The task queue the in-process worker polls and every workflow starts on. */
+    TEMPORAL_TASK_QUEUE: z.string().min(1).default("cogmo"),
+    /**
+     * TLS and mutual TLS to the frontend (src/temporal/tls.ts). Unset, the
+     * connection is plaintext; the TLS files need `TEMPORAL_TLS=true`.
+     */
+    ...temporalTlsEnvFields,
     TAVILY_API_KEY: z.string().optional(),
     OPENROUTER_API_KEY: z.string().optional(),
     FAL_API_KEY: z.string().optional(),
@@ -252,13 +289,13 @@ export const env = createEnv({
      */
     SANDBOX_BACKEND: z.enum(["local-docker", "daytona"]).default("local-docker"),
     /**
-     * OCI runtime for sandbox containers. Optional — when unset, the sandbox
+     * OCI runtime for sandbox containers: `runc`, on a rootless Docker daemon
+     * (design/sandbox.md → Runtime). Optional — when unset, the sandbox
      * module does not initialize (coding-delegation features fail with a
-     * clear error on first use). No silent fallback to `runc` — explicit
-     * configuration only. Prod = `sysbox`; dev/CI integration = `runc`.
-     * Only consulted when `SANDBOX_BACKEND=local-docker`.
+     * clear error on first use). Only consulted when
+     * `SANDBOX_BACKEND=local-docker`.
      */
-    SANDBOX_RUNTIME: z.enum(["sysbox", "runc"]).optional(),
+    SANDBOX_RUNTIME: z.enum(["runc"]).optional(),
     /**
      * Daytona Cloud / self-hosted API base URL. Default = Daytona Cloud
      * (`https://app.daytona.io/api`). Only consulted when
@@ -276,7 +313,7 @@ export const env = createEnv({
      * Override with the env var at deploy time to roll back to a specific build.
      */
     COGMO_DEVBASE_IMAGE: z.string().min(1).default(defaultDevbaseImage()),
-    /** Base image for container (sysbox) skill workers. Same model as devbase. */
+    /** Base image for container-tier skill workers. Same model as devbase. */
     COGMO_SKILLS_IMAGE: z.string().min(1).default(defaultSkillsImage()),
     /**
      * Always-warm container worker count. Default `0` — workers exist iff
@@ -388,6 +425,7 @@ export const env = createEnv({
       .positive()
       .default(10 * 60_000),
   },
+  createFinalSchema: (shape) => z.object(shape).superRefine(refineTemporalTlsEnv),
   runtimeEnv: resolved,
   emptyStringAsUndefined: true,
 });

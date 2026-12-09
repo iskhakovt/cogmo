@@ -536,7 +536,7 @@ describe("makeSandboxLockfileCompiler", () => {
 
 describe("isLockfileContentRefusal", () => {
   // Each as uv 0.13.6 writes it from `uv pip sync --require-hashes --only-binary=:all:`;
-  // deps.sysbox.integration.test.ts reproduces them with the image's uv.
+  // deps.container.integration.test.ts reproduces them with the image's uv.
   it.each([
     "error: No solution found when resolving dependencies\n  cause: Because docopt==0.6.2 has no usable wheels and you require docopt==0.6.2, we can conclude that your requirements are unsatisfiable.",
     "error: No solution found when resolving dependencies\n  cause: Because pywin32==306 has no wheels with a matching Python ABI tag (e.g., `cp314`) and you require pywin32==306, we can conclude that your requirements are unsatisfiable.",
@@ -746,9 +746,9 @@ describe("ensureVenvPopulated", () => {
   });
 
   it("runs from / with uv's config discovery off, so uv ignores config a task planted in $HOME", async () => {
-    // Why: see `DEPENDENCY_EXEC_OPTIONS`. The sysbox tier plants a
+    // Why: see `DEPENDENCY_EXEC_OPTIONS`. The container suite plants a
     // `.python-version` and a user `uv.toml` and populates
-    // (`runner.sysbox.integration.test.ts`).
+    // (`runner.container.integration.test.ts`).
     const exec = makeFakeExec();
     const session = mock<SandboxSession>();
     session.execStreaming.mockResolvedValue(exec.handle);

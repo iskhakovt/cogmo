@@ -586,6 +586,42 @@ describe("DrizzleTransportStore", () => {
       expect(unbatched.map((r) => r.id)).toEqual([user.id]);
     });
 
+    it("getNewestInboundId returns the conversation's newest chat inbound", async () => {
+      const channelId = await seedChannel();
+      const { conversationId } = await seedConversation();
+      const { conversationId: otherConversationId } = await seedConversation();
+      const sessionId = await seedSession(channelId, conversationId, "addr-1");
+      expect(await tx((trx) => store.getNewestInboundId(trx, conversationId))).toBeNull();
+
+      const persistUser = (conversation: string, content: string) =>
+        tx((trx) =>
+          store.persistInbound(trx, {
+            source: "user",
+            channelSessionId: sessionId,
+            conversationId: conversation,
+            content,
+            platformTs: new Date(),
+          }),
+        );
+      await persistUser(conversationId, "first");
+      // UUIDv7 is time-ordered per millisecond — ensure distinct timestamps
+      await new Promise((r) => setTimeout(r, 2));
+      const newest = await persistUser(conversationId, "second");
+      await new Promise((r) => setTimeout(r, 2));
+      await persistUser(otherConversationId, "elsewhere");
+      await tx((trx) =>
+        store.persistInbound(trx, {
+          source: "pipeline",
+          idempotencyKey: "pipeline:run-1:draft:0",
+          conversationId,
+          content: "stage prompt",
+          platformTs: new Date(),
+        }),
+      );
+
+      expect(await tx((trx) => store.getNewestInboundId(trx, conversationId))).toBe(newest.id);
+    });
+
     it("rejects a pipeline inbound without a key at the DB constraint", async () => {
       const { conversationId } = await seedConversation();
       await expect(
@@ -1642,10 +1678,35 @@ describe("DrizzleTransportStore", () => {
       );
 
       const cutoff = new Date("2026-05-19T12:00:00Z");
-      const expired = await tx((trx) => store.listExpiredBoundaryPending(trx, cutoff));
+      const expired = await tx((trx) => store.listExpiredBoundaryPending(trx, cutoff, 10));
       expect(expired).toHaveLength(1);
       expect(expired[0]?.id).toBe(expiredId);
       expect(expired[0]?.platformAddress).toBe("chat-old");
+    });
+
+    it("listExpiredBoundaryPending returns at most `limit` rows, oldest expiry first", async () => {
+      const channelId = await seedChannel();
+      const { conversationId } = await seedConversation();
+      const create = (platformAddress: string, expiresAt: Date) =>
+        tx((trx) =>
+          store.createBoundaryPending(trx, {
+            channelId,
+            platformAddress,
+            platformUserHandle: "u-1",
+            priorConversationId: conversationId,
+            promptMessageId: "tg:1",
+            bufferedInbounds: [{ content: "x", platformTs: "2026-05-19T10:00:00.000Z" }],
+            expiresAt,
+          }),
+        );
+      await create("chat-c", new Date("2026-05-19T11:30:00Z"));
+      const oldest = await create("chat-a", new Date("2026-05-19T11:00:00Z"));
+      const middle = await create("chat-b", new Date("2026-05-19T11:15:00Z"));
+
+      const cutoff = new Date("2026-05-19T12:00:00Z");
+      const batch = await tx((trx) => store.listExpiredBoundaryPending(trx, cutoff, 2));
+
+      expect(batch.map((row) => row.id)).toEqual([oldest.id, middle.id]);
     });
 
     it("appendBoundaryBuffer is a no-op for a missing id", async () => {

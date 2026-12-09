@@ -43,7 +43,7 @@ import { codingTasks } from "./store/schema.js";
 let connection: Awaited<ReturnType<typeof connect>>;
 let testInngest: Inngest;
 // Captured events carry `id` so tests can pin the idempotency key the
-// reconcile wrapper sets via `step.sendEvent({..., id})`. Without this
+// reconcile wrapper's emit step sets (`{..., id}`). Without this
 // projection, a regression that drops the `id` (and quietly relies on
 // the bus default of a server-minted UUID) would pass the data-shape
 // assertions and only surface in production as duplicate emits on
@@ -66,7 +66,7 @@ beforeAll(async () => {
   testInngest = new Inngest({ id: "cogmo-reconcile-itest", isDev: true });
 
   const reconcileFn = createCodingTaskReconcile(
-    { runInTx: transactor(db), store: new DrizzleCodingStore() },
+    { runInTx: transactor(db), store: new DrizzleCodingStore(), publisher: testInngest },
     testInngest,
   );
   const captureFailed = testInngest.createFunction(
@@ -149,7 +149,6 @@ async function seedRepoAndTask(initialStatus: "planning" | "executing" | "failed
       goal: "reconcile test",
       triggerSource: "user",
       backend: "claude",
-      allowPrivilegedRunc: false,
     }),
   );
   // Insert returns the row in `queued` — bump to the requested status.

@@ -27,7 +27,7 @@ Used when `idleTimeoutMs >= 1000` (Inngest's minimum debounce period) and `maxWa
 }
 ```
 
-Inngest coalesces same-key events at the queue layer. Two `inbound/arrived` events arriving milliseconds apart for the same conversation produce **one** router run, with `event` set to the last event in the burst. The router emits a single `inbound/ready` and returns. No idle/maxwait timer functions exist in this path.
+Inngest coalesces same-key events at the queue layer. Two `inbound/arrived` events arriving milliseconds apart for the same conversation produce **one** router run, with `event` set to the last event in the burst. The router emits a single `inbound/ready` and returns, triggered by the conversation's newest inbound ([The window's trigger](#the-windows-trigger)). No idle/maxwait timer functions exist in this path.
 
 This is the cancel-race-free path. It replaces the cancel-based state machine for the configs we actually run in production.
 
@@ -87,14 +87,14 @@ inngest.createFunction({
   if (events.length === 0)
     events.push({ name: "inbound/ready", data: { conversationId, triggerInboundId: inboundMessageId } });
 
-  await step.sendEvent("route", events);
+  await fromStepTools(step, publisher).sendEvent("route", events);
   return { emitted: events.map(e => e.name) };
 });
 ```
 
 #### debounce-idle & debounce-maxwait
 
-Both share the same handler — sleep for `timeoutMs`, then emit `inbound/ready`. The only difference is the `cancelOn` config: idle resets on each new message, maxwait doesn't.
+Both share the same handler — sleep for `timeoutMs`, then emit `inbound/ready`. Two differences: the `cancelOn` config (idle resets on each new message, maxwait doesn't), and the trigger. The idle timer closes the conversation's window, so it fires with the conversation's newest inbound ([The window's trigger](#the-windows-trigger)); a maxwait timer fires with the inbound that started it, which the staleness guard absorbs once a turn has batched it.
 
 ```typescript
 function buildDebounceTimer(id: string, trigger: string, cancelOn: CancelOn[]) {
@@ -104,7 +104,7 @@ function buildDebounceTimer(id: string, trigger: string, cancelOn: CancelOn[]) {
     cancelOn,
   }, async ({ event, step }) => {
     await step.sleep("wait", `${event.data.timeoutMs}ms`);
-    await step.sendEvent("fire", {
+    await fromStepTools(step, publisher).sendEvent("fire", {
       name: "inbound/ready",
       data: {
         conversationId: event.data.conversationId,
@@ -192,7 +192,7 @@ inngest.createFunction({
     case "flush":
       // Process any remaining unbatched messages immediately (no debounce wait).
       // null triggerInboundId skips the staleness guard.
-      await step.sendEvent("flush", {
+      await fromStepTools(step, publisher).sendEvent("flush", {
         name: "inbound/ready",
         data: { conversationId, triggerInboundId: null },
       });
@@ -215,6 +215,29 @@ inngest.createFunction({
   };
 });
 ```
+
+#### The window's trigger
+
+A window fires with the conversation's newest committed inbound, not the last event it happened to receive: a `newest-inbound` step reads it (`TransportStore.getNewestInboundId`, `pipeline` inbounds excluded) and the emit carries the greater of it and the event's own id. An `inbound/arrived` can reach a window late, after newer inbounds: the owed-event relay retries a failed publish after newer rows for the conversation are published ([owed-events.md](../owed-events.md#relay-confirmed)). Native debounce hands the router only that late event, and a late `debounce/idle` cancels the newer inbound's idle timer, so without the read the window would fire with the late id, the staleness guard (or, under `await_input`, guard 2) would skip it, and the newer inbound would sit unanswered until another message arrived.
+
+```
+t=0   msg1 committed; its inbound/arrived fails and is owed
+t=1   msg2 → window → inbound/ready(msg2) → turn batches msg1 + msg2
+t=10  msg3 → inbound/arrived → window opens
+t=11  relay publishes msg1's inbound/arrived → the window's last event
+t=14  window closes → newest inbound = msg3 → inbound/ready(msg3) → turn batches msg3
+```
+
+A late arrival after the newer inbound's window has fired opens a window of its own, fires with that newest inbound, and the staleness guard skips it once a turn has batched it. One relayed into a window with no newer message is a late turn for its own inbound, unless under `await_input` it is above the cursor but older than the last reply, where it waits for fresh input as that policy says.
+
+The read is a memoized step, so every invocation emits the id it returned. A re-run of the read after a crash, before Inngest recorded it, may return a newer id; only the emit that follows the recorded read is sent. A retried emit re-sends the same trigger, and the staleness guard and the conversation concurrency key absorb the duplicate. `routeInbound`'s direct emit (no debounce) is not a window and keeps the event's id: every inbound gets its own `inbound/ready` there.
+
+The step is safe to add under runs in flight: the router and the timers plan no parallel group, so no step of theirs is requested by name ([inngest.md](../../.agents/rules/inngest.md)), and a run resumed by the new build meets `newest-inbound` as its next unmemoized step and runs it. A sleeping idle timer resumes into it; a router or timer that had already sent its emit runs one unused read.
+
+Residuals:
+
+- A window that fires as a newer inbound N commits, before N's own arrival is routed, runs N's turn then; a concurrent inbound with a lower id that commits after that turn's `load-inbound` is behind the cursor and gets no turn, a blindness of the cursor to ids committing out of order that admission has with any trigger.
+- Under cooldown, that window and N's own each send a cooldown notice, as any two windows do while inbounds stay unbatched ([agent-resilience.md](../agent-resilience.md#in-cooldown-reply-confirmed)).
 
 ### Adapter: Event Emission
 
@@ -392,6 +415,8 @@ The legacy state machine exists only to cover three modes that native Inngest de
 - sub-second debounce (Inngest's minimum is 1s; not used in any realistic config)
 - maxwait-only (`idleTimeoutMs == 0, maxWaitMs > 0`) — pure throttle (not used)
 
-If none of these turn out to be load-bearing — i.e. tests adopt a small minimum like 1s and no production deployment ever wants sub-second or maxwait-only — collapse to **native-only**: delete `debounce-idle`, `debounce-maxwait`, the `debounce/idle` / `debounce/maxwait` / `debounce/cancel` events, and the legacy branch in `createDebounceFunctions`. The router becomes a 15-line function with native debounce config and a single `step.sendEvent`.
+If none of these turn out to be load-bearing — i.e. tests adopt a small minimum like 1s and no production deployment ever wants sub-second or maxwait-only — collapse to **native-only**: delete `debounce-idle`, `debounce-maxwait`, the `debounce/idle` / `debounce/maxwait` / `debounce/cancel` events, and the legacy branch in `createDebounceFunctions`. The router becomes a 15-line function with native debounce config and a single `Durable.sendEvent`.
 
-Trigger to revisit: when changing the debounce config schema, when the legacy code path next breaks, or after ~6 months of no production use of the edge modes. The `debounce/cancel` event is already dead code and can be deleted independently of this migration when nothing else changes in this area.
+The move to Temporal on the `next-major` train carries this out: its slice 3 deletes the state machine and its events, and one debounce window takes any period ([orchestration-temporal.md](../orchestration-temporal.md) → Migration plan).
+
+Trigger to revisit, until then: when changing the debounce config schema, when the legacy code path next breaks, or after ~6 months of no production use of the edge modes. The `debounce/cancel` event is already dead code and can be deleted independently of this migration when nothing else changes in this area.

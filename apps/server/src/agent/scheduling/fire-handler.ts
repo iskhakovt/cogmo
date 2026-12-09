@@ -10,13 +10,17 @@
  */
 
 import type { Inngest } from "inngest";
+import type { EventPublisher } from "../../inngest/durable.js";
 import { inboundArrived, scheduledTaskFire } from "../../inngest/events.js";
 import { logger } from "../../logger.js";
 import { type DispatchScheduledFireDeps, dispatchScheduledFire } from "./dispatch-fire.js";
 
 const log = logger.child({ component: "scheduling.fire-handler" });
 
-export type ScheduledTaskFireDeps = DispatchScheduledFireDeps;
+export interface ScheduledTaskFireDeps extends DispatchScheduledFireDeps {
+  /** What the fire's `inbound/arrived` goes through, to both engines. */
+  publisher: EventPublisher;
+}
 
 export function createScheduledTaskFireHandler(deps: ScheduledTaskFireDeps, inngest: Inngest) {
   return inngest.createFunction(
@@ -54,12 +58,14 @@ export function createScheduledTaskFireHandler(deps: ScheduledTaskFireDeps, inng
         return result;
       }
 
-      await step.sendEvent("trigger-handle-message", {
-        ...inboundArrived.create({
-          conversationId: result.conversationId,
-          inboundMessageId: result.inboundId,
-        }),
-        id: `fire:${result.inboundId}`,
+      await step.run("trigger-handle-message", async () => {
+        await deps.publisher.send({
+          ...inboundArrived.create({
+            conversationId: result.conversationId,
+            inboundMessageId: result.inboundId,
+          }),
+          id: `fire:${result.inboundId}`,
+        });
       });
 
       log.info(

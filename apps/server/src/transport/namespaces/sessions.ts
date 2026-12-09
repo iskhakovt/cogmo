@@ -1,8 +1,9 @@
 import { err, ok, type Result } from "neverthrow";
 import { match } from "ts-pattern";
 import type { InboundContent } from "../../agent/conversation/inbound-content.js";
-import type { EventPublisher } from "../../inngest/durable.js";
-import type { inboundArrived as InboundArrivedEvent } from "../../inngest/events.js";
+import { buildInboundArrivedEvent } from "../../inngest/events.js";
+import type { OwedEventRelay } from "../../temporal/owed/relay.js";
+import type { OwedEventStore } from "../../temporal/store/index.js";
 import type { AttachmentStore } from "../attachment-store.js";
 import { createSession, type OpenedSession } from "../sessions/create-session.js";
 import { resolveSession } from "../sessions/resolve-session.js";
@@ -49,7 +50,9 @@ export interface TransportSessions {
   /** Close the address's active session, if any, in one statement. */
   closeActiveSession(platformAddress: string): Promise<CloseActiveSessionOutcome>;
   /**
-   * Persist an inbound on an active session and emit `inbound/arrived`.
+   * Persist an inbound on an active session and owe its `inbound/arrived`
+   * in the same transaction (design/owed-events.md); the relay publishes it
+   * after the commit, so the call succeeds whatever the publisher does.
    * The session row is read under a share lock, so a close that commits
    * between the caller's `resolveSession` and this write is seen (or raises
    * `40001` and is seen on the retry): a closed session is refused as
@@ -76,8 +79,8 @@ export interface TransportSessions {
 export function createSessions(
   deps: TransportContext & {
     defaultProfileId: string;
-    inngest: EventPublisher;
-    inboundArrived: typeof InboundArrivedEvent;
+    owedEvents: OwedEventStore;
+    relay: Pick<OwedEventRelay, "wake">;
     attachments: AttachmentStore;
     idleTimeoutMs: number;
     sessionReceive: "routed" | "all";
@@ -89,8 +92,8 @@ export function createSessions(
     transportStore,
     agentStore,
     defaultProfileId,
-    inngest,
-    inboundArrived,
+    owedEvents,
+    relay,
     attachments,
     idleTimeoutMs,
     sessionReceive,
@@ -171,11 +174,22 @@ export function createSessions(
               platformTs,
               source: "user",
             });
-            return {
-              kind: "persisted",
-              conversationId: session.conversationId,
-              inboundId: inbound.id,
-            } as const;
+            const recorded = await owedEvents.record(tx, [
+              buildInboundArrivedEvent({
+                conversationId: session.conversationId,
+                inboundMessageId: inbound.id,
+              }),
+            ]);
+            for (const owed of recorded) {
+              match(owed)
+                .with({ kind: "owed" }, () => undefined)
+                // The id derives from the row inserted just above, so nothing recorded it before.
+                .with({ kind: "refused" }, ({ eventId }) => {
+                  throw new Error(`owed event ${eventId} refused before its inbound existed`);
+                })
+                .exhaustive();
+            }
+            return { kind: "persisted" } as const;
           })
           .exhaustive();
       });
@@ -183,10 +197,8 @@ export function createSessions(
       return match(outcome)
         .with({ kind: "not_found" }, () => err({ code: "session_not_found" as const, sessionId }))
         .with({ kind: "closed" }, () => err({ code: "session_closed" as const, sessionId }))
-        .with({ kind: "persisted" }, async ({ conversationId, inboundId }) => {
-          await inngest.send(
-            inboundArrived.create({ conversationId, inboundMessageId: inboundId }),
-          );
+        .with({ kind: "persisted" }, () => {
+          void relay.wake();
           return ok(undefined);
         })
         .exhaustive();

@@ -8,7 +8,7 @@ Some of cogmo's work fails by not happening: a Telegram receive loop that has ex
 2. Surface: `/health`'s top-level `status` stays public, and `checks` appears only for a valid web session ([Surface](#surface-confirmed)).
 3. Polling state: the supervisor's `PollingState` gains a receive sub-state and its projection's fields ([Telegram receive loop](#telegram-receive-loop-confirmed)).
 4. Cron storage: `src/liveness/` with `cron_heartbeats` and its boot baseline ([Cron heartbeats](#cron-heartbeats-proposed)), plus a `cogmo.cron.last_tick` gauge.
-5. Cron builder: `createCronFunction` with a final heartbeat step; `sandbox-reaper` and `model-catalog-refresh` leave design/architecture.md's single-step list; replayed log lines are accepted.
+5. Cron builder: `createCronFunction` with a final heartbeat step; `model-catalog-refresh` leaves design/architecture.md's single-step list; replayed log lines are accepted.
 6. Thresholds: 90 s stale, 5 min wedged, two 409s in a row; a cron overdue 5 min past the second tick after its reference, or 30 min past the next tick for a period of a day or more.
 7. Sequencing: on Inngest now; [Under Temporal](#under-temporal-proposed) covers the move.
 
@@ -18,6 +18,8 @@ Some of cogmo's work fails by not happening: a Telegram receive loop that has ex
 |-|-|-|
 | Telegram adapter | Yes: polling goes down on a 401 or a setup rejection, a second poller keeps it restarting, grammY retries other `getUpdates` errors forever, and a hung handler stalls it | `telegram:polling`, one entry per channel row |
 | Cron-triggered functions | Yes: #427, two months without a fire | `crons:heartbeat`, one entry per function |
+| Owed-event relay | Yes: a stopped loop or an engine down leaves recorded events unpublished, and a refused event waits for an operator | `events:owed`, one entry ([owed-events.md](owed-events.md#liveness-confirmed)) |
+| Scheduled-task fires | Yes: a fire nothing claims stays `owed` | `fires:unresolved`, one entry ([scheduling.md](scheduling.md#unresolved-fires)) |
 | Inngest connect worker | Yes, but a per-minute ticker goes overdue whatever stopped it | none; `connection.state` could name the cause `[research]` |
 | Direct and web adapters | No loop: direct runs on an Inngest function, web writes to the SSE registry in the server that answers `/health` | none |
 | Connector server | No: an inbound gRPC server; a connector that never dials in surfaces as `unavailable` at dispatch | none |
@@ -256,11 +258,11 @@ Owned by `liveness/store/` in `src/liveness/`, which also holds the registry, it
 - After the handler returns, on every return path, a final step `cron-heartbeat` records the tick through the `Durable` port. A run whose work throws records nothing; `model-catalog-refresh` records only for `inngest/scheduled.timer`, not `model-catalog/refresh.requested`.
 - The tick is the cron event's `data.scheduledAt`, the scheduled occurrence (verified against Inngest server v1.52.0), read through a Zod schema since the SDK types cron data as `{ cron }`. It is durable, so a late or retried step records the same tick.
 - `recordCronTick` runs `UPDATE … SET last_tick = GREATEST(last_tick, $tick::timestamptz)`, the tick passed as its ISO string, since a raw `sql` fragment skips the column's driver mapping. It runs with `SET LOCAL lock_timeout = '2s'` and `statement_timeout = '5s'` under a 10 s deadline that also covers acquiring a connection, so a ticker with concurrency 1 never queues behind a stuck write. It returns `Result<{ kind: "recorded" } | { kind: "no_row" }, WriteError>`.
-- The step never throws, since six of the nine crons run with `retries: 0`, which Inngest applies to each step. It returns `recorded`, `no_row`, `write_failed` (an error or the deadline) or `no_tick` (no `scheduledAt`), logging each of the last three at warn.
+- The step never throws, since a cron may run with `retries: 0`, which Inngest applies to each step. It returns `recorded`, `no_row`, `write_failed` (an error or the deadline) or `no_tick` (no `scheduledAt`), logging each of the last three at warn.
 
 **Baseline.** Once `bootstrapRuntime` has built the functions, it inserts a row per recorded cron through `ON CONFLICT (function_id) DO UPDATE` with a no-op SET, `RETURNING` every row, so an existing row keeps its `created_at` and tick. The order is fixed: the baseline, the registry seeded from its rows, then the web UI and connector server, then `connect` (`main.ts`). So no cron runs before its row exists, and every cron has a verdict before any request reads one. The baseline runs under the tick write's bounds, and an error or timeout fails boot, so a held row lock stalls boot for at most 10 s. Failing beats degrading: a database that can't take one write in 10 s fails the first request too, and boot fails closed on such a dependency (design/infrastructure.md → Boot-Time Blocking Policy).
 
-**Replays.** The step adds one boundary per run, so a bare-body log line repeats once more, and one after the last step logs twice (`ticker fan-out`). `sandbox-reaper` runs `runReap` and its log in a `reap` step. About 6,200 updates a day, on an unindexed column.
+**Replays.** The step adds one boundary per run, so a bare-body log line repeats once more, and one after the last step logs twice. About 6,200 updates a day, on an unindexed column.
 
 **Check.** An evaluation reads an entry `overdue` past a cutoff counted from its reference, `last_tick` or else `created_at`:
 
@@ -279,8 +281,7 @@ Ticks come from croner in UTC, like Inngest's; a cron given Inngest's `jitter` n
 | d | Two runs at once | The later tick | `GREATEST` keeps it monotone; a `40001` is retried by the transactor. |
 | e | The final step runs long after the work | The run's own tick | The tick comes from the event, so a late write can't make a stopped cron look fresh. |
 | f | A run in flight across the deploy that adds the step | Recorded, or not at all | In connect mode `serve` drains in-flight requests, each one step: a run the old build completes records nothing, one missed tick, and one cut between steps records on the new build. HTTP serve mode doesn't await its requests (`main.ts`), so a cut step is retried where the function allows. |
-| f′ | A run resumed by a build with another step plan: a rollback without `cron-heartbeat`, or `skill-venvs-reaper`, whose `reap` step depends on current config | Unchanged | The request fails `step-not-found` and the run fails. Residual: one missed tick, which warns for a cron of a day or more. |
-| f″ | `sandbox-reaper` across the deploy | Unchanged | Its old build has no step to replay; with `retries: 0` a cut-off run fails. A retry would reap again, harmlessly. |
+| f′ | A run resumed by a build with another step plan: a rollback without `cron-heartbeat` | Unchanged | The request fails `step-not-found` and the run fails. Residual: one missed tick, which warns for a cron of a day or more. |
 | g | The Inngest server down across ticks | Unchanged, or recorded late | Whether Inngest runs a missed tick is undocumented; the rule doesn't depend on it. Residual: a warning lasts until the next served tick, up to a period after recovery. |
 | h | A cron never fired since the deploy that added it | Baseline only | Timed from `created_at`, which every boot keeps. |
 | i | A cron removed from code | Stale row | Not checked. Its enum value stays: Postgres can't drop one in place. |
@@ -293,10 +294,10 @@ On the move in design/orchestration-temporal.md:
 
 | Part | On Temporal |
 |-|-|
-| The table, baseline, registry and overdue rule | Unchanged: the key is the function id, which `defineFunction` keeps, and the tick is the Schedule's scheduled time, which the workflow id `cron:<functionId>:<scheduled time>` carries. |
+| The table, baseline, registry and overdue rule | Unchanged: the key is the function id, which `defineFunction` keeps, and the tick is the Schedule's scheduled time, which the run reads from `TemporalScheduledStartTime`. |
 | `createCronFunction` and its final step | Rewritten: `defineFunction`'s `cron` records the cron on `CronHeartbeats`, and a final activity writes the tick with the same bounds and outcomes. |
 | The event-name gate | Rewritten: the model-catalog refresh's jobs carry their origin, so only the Schedule's job records a tick, never an operator refresh. |
-| A moved cron between deploys N and N+1 | The row and baseline stay. Under the normal drain the Schedule is paused until N+1, so a per-minute cron reads `overdue` after about 7 minutes: true, since no tick runs on either engine, an outage the plan bounds by N+1. Accepted. Under the fallback the Schedule starts unpaused at N, and Temporal's ticks record without a gap. |
+| The cutover's downtime, from the old process's stop to the major's worker | The row and baseline stay, so a per-minute cron reads `overdue` after about 7 minutes of it: true, since no tick runs. Accepted. The first Schedule tick records. |
 | The architecture.md edits | Superseded by the flow layer's. |
 
 ## Alerting `[proposed]`
@@ -313,6 +314,8 @@ On the move in design/orchestration-temporal.md:
 cogmo_check_status{job="cogmo", status="warn"} == 1                                        # for 5m
 absent_over_time(cogmo_check_status{job="cogmo", check="crons:heartbeat", status="pass"}[10m])  # cogmo silent
 ```
+
+`cogmo.owed_events.oldest_pending_age` gives the oldest pending owed event's age in seconds, 0 when none is pending, so a backend can alert on a relay that stopped without trusting cogmo's own evaluation.
 
 `cogmo.cron.last_tick` gives each cron's last served tick, or its baseline before the first, in seconds since the epoch, with `component_id` as above; its unit `s` makes it `cogmo_cron_last_tick_seconds` after translation, so a backend can alert on `time() -` it without trusting cogmo's own evaluation.
 
@@ -343,7 +346,7 @@ Messaging the owner when the loop warns works only for a 409 or a wedged handler
 0. Operator: a log rule on the supervisor's lines.
 1. Operator: an OTLP metrics pipeline in any collector in front of the metrics backend; confirm the gauge's name.
 2. cogmo: `src/liveness/` with the registry, the gauge and the verdict lines; `/health`'s public `status` and session-gated `checks`; the required `liveness()`, `null` from direct, web and the adapter test stubs; `startChannels` reporting every row; the receive sub-state; the token registered with the logger, and `%2Fbot` in `util/redact-secrets.ts`. Update deploy.md (Health check, Observability), design/web-ui.md's `/health` line, Polling Supervision, and AGENTS.md → Module Structure.
-3. cogmo: `cron_heartbeats`, the baseline, `createCronFunction` for every cron and the check; `sandbox-reaper` and `model-catalog-refresh` onto `fromStepTools`. Update design/architecture.md → Orchestration Coupling (the Functions row and the single-step list), `refresh-function.ts`'s header, design/data-model.md and `.agents/rules/store-pattern.md`. Confirm in the integration tier that the dev server's cron events carry `scheduledAt`, and run `recordCronTick` on postgres-js.
+3. cogmo: `cron_heartbeats`, the baseline, `createCronFunction` for every cron and the check; `model-catalog-refresh` onto `fromStepTools`. Update design/architecture.md → Orchestration Coupling (the Functions row and the single-step list), `refresh-function.ts`'s header, design/data-model.md and `.agents/rules/store-pattern.md`. Confirm in the integration tier that the dev server's cron events carry `scheduledAt`, and run `recordCronTick` on postgres-js.
 4. Operator: the gauge rules, retiring the log rule.
 5. cogmo, once an operator's collector carries metrics: the `cogmo.cron.last_tick` gauge.
 6. The web UI strip.

@@ -30,7 +30,8 @@ Read `design/` for the full picture. Key docs:
 | [evolution.md](design/evolution.md) | 6-stage self-evolution ladder, safety patterns |
 | [observation.md](design/observation.md) | Observer by turn — turn unit, per-turn state machine, failure modes, backfill, rollout |
 | [scheduling.md](design/scheduling.md) | Inngest, event-driven orchestration, job types, agent self-scheduling |
-| [orchestration-temporal.md](design/orchestration-temporal.md) | Plan for moving orchestration from Inngest to Temporal (decided, when engineering time allows) — engine evaluation, declarative flow layer, activity step model, turn state per iteration, migration slices |
+| [orchestration-temporal.md](design/orchestration-temporal.md) | Plan for moving orchestration from Inngest to Temporal (decided, shipping in the next major release) — engine evaluation, declarative flow layer, activity step model, turn state per iteration, migration slices |
+| [owed-events.md](design/owed-events.md) | Owed events (transactional outbox) — recording an event in the committing transaction, the relay, and the rule for choosing it over the `emit` activity, a reconcile or catch-and-log |
 | [agents.md](design/agents.md) | Agentic loop, sub-agents, crash recovery |
 | [crash-recovery.md](design/crash-recovery.md) | Durability map of `handle-message`, what re-executes on retry, test contract |
 | [context-management.md](design/context-management.md) | Token counting, compaction pipeline, model registry |
@@ -103,6 +104,7 @@ Other tracking docs:
 | `src/transport/` | Channel adapters (Direct, Telegram, Web), delivery router, attachment store, session management, identity | Transport — how messages arrive and responses are delivered |
 | `src/db/` | Connection pool, transaction helper | Pure infrastructure — no schemas, no business logic |
 | `src/inngest/` | Inngest client, event definitions, the `Durable` step port and its `fromStepTools` adapter, `EventPublisher` | Orchestration infrastructure — client setup, event schemas and the port use cases plan steps through; no business logic. See [design/architecture.md](design/architecture.md) → Orchestration Coupling |
+| `src/temporal/` | Temporal client and worker, the flow layer (`defineFunction`, dispatcher, lane and debounce-window workflows, Schedule reconcile), the dual publisher, the `resultActivity` wrapper, the workflow bundle entry; owed events: the `owed_events` store other modules record into inside their transactions, the event list and the relay loop (`owed/`) | Orchestration infrastructure — client setup, flow control, the activity error contract and the publisher's durability; no business logic. A domain workflow lives in its owning module as `<name>.workflow.ts`. See [design/orchestration-temporal.md](design/orchestration-temporal.md) and [design/owed-events.md](design/owed-events.md) |
 | `src/llm/` | LLM provider interface, SDK adapters (Anthropic, OpenAI-compatible), canonical types (ContentBlock, StreamEvent, ImageBlock) | Single LLM call — provider abstraction, request/response translation |
 | `src/memory/` | Memory provider interface, Hindsight adapter | Memory access — provider abstraction, HTTP client |
 | `src/cli/` | `cogmo` operator commands — one cmd-ts command tree per command group, the shared runner (`run.ts`) and argument parsers (`args.ts`) | Transport edge — parses the command line and calls use-cases; a handler loads its own dependencies and resolves to the exit code. Domain modules never import from here. |
@@ -118,7 +120,7 @@ Other tracking docs:
 | `src/web/` | Web UI server — promoted health router, oRPC admin API over `Transport`, fail-closed session auth (`web_sessions`), static SPA serving | Transport edge — a thin HTTP/RPC adapter that calls `Transport`/use-cases, no domain logic |
 | `src/util/` | Cross-cutting pure helpers (retry, etc.) | Stateless utilities only — no I/O ownership, no domain logic. If a helper needs DI, it belongs in a domain module instead. |
 
-**Infrastructure modules (`db/`, `inngest/`, `llm/`, `memory/`) contain only core setup and abstractions.** Business logic that uses them lives in domain modules (`agent/`, `transport/`, `skills/`, `sandbox/`, `mcp/`, …). Example: the Inngest event definitions live in `src/inngest/events.ts`, but the `handle-message` orchestrator function that uses them lives in `src/agent/`. Every Inngest function lives in the domain module that owns its work, never in `src/inngest/`.
+**Infrastructure modules (`db/`, `inngest/`, `temporal/`, `llm/`, `memory/`) contain only core setup and abstractions.** Business logic that uses them lives in domain modules (`agent/`, `transport/`, `skills/`, `sandbox/`, `mcp/`, …). Example: the Inngest event definitions live in `src/inngest/events.ts`, but the `handle-message` orchestrator function that uses them lives in `src/agent/`. Every Inngest function lives in the domain module that owns its work, never in `src/inngest/`.
 
 ## Store Pattern
 
@@ -163,7 +165,7 @@ Constraints every sub-agent brief must carry, and how to run several without the
 
 After making changes, run: `pnpm typecheck && pnpm lint && pnpm test`
 
-**Conformance review:** the `cogmo-review` skill checks a change against these rules (idioms, architecture, state machines, Inngest, data, tests, bookkeeping) with `cogmo-review code <PR | branch | range>`, and a design doc against [state-machines.md](.agents/rules/state-machines.md) with `cogmo-review design <path>`. Its checklist is [reviewer.md](.agents/skills/cogmo-review/reviewer.md); Claude Code runs it in the read-only `cogmo-reviewer` agent. Run it before opening a PR and before approving a design, alongside a bug review (`/code-review` in Claude Code).
+**Conformance review:** the `cogmo-review` skill checks a change against these rules (idioms, architecture, state machines, Inngest, Temporal, data, tests, bookkeeping) with `cogmo-review code <PR | branch | range>`, and a design doc against [state-machines.md](.agents/rules/state-machines.md) with `cogmo-review design <path>`. Its checklist is [reviewer.md](.agents/skills/cogmo-review/reviewer.md); Claude Code runs it in the read-only `cogmo-reviewer` agent. Run it before opening a PR and before approving a design, alongside a bug review (`/code-review` in Claude Code).
 
 **Bug fixes: verify-then-act.** Prove the symptom (failing test or repro steps), identify root cause, propose fix, write a regression test. No shotgun debugging.
 
@@ -188,6 +190,10 @@ Anything with a lifecycle is an explicit state machine: a durable unit, a `pgEnu
 ## Inngest
 
 Replay model (per-boundary re-invocation on success), what belongs in a step, step-id determinism, tool durability policy. See [.agents/rules/inngest.md](.agents/rules/inngest.md).
+
+## Temporal
+
+Workflow determinism and sandbox imports, activities as idempotent use cases with explicit timeouts and attempts, the `Result`-to-failure contract, signals and continue-as-new, versioning, ids from durable state, `defineFunction`, and moving a function off Inngest. See [.agents/rules/temporal.md](.agents/rules/temporal.md).
 
 ## Protobuf
 

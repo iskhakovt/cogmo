@@ -8,10 +8,9 @@
  * channel renders as a coding-task failure.
  */
 
-import type { Inngest } from "inngest";
 import type { Transactor } from "../../db/index.js";
 import type { EventPublisher } from "../../inngest/durable.js";
-import { buildCodingTaskFailureNoticeEvent, codingTaskFailed } from "../../inngest/events.js";
+import { buildCodingTaskFailureNoticeEvent } from "../../inngest/events.js";
 import { logger } from "../../logger.js";
 import { SKILLS_CODING_REPO_NAME } from "../../skills/repo.js";
 import type { CodingStore } from "./store/index.js";
@@ -62,7 +61,7 @@ const ANNOUNCED: Readonly<Record<CodingTaskFailureReason, boolean>> = {
 
 /**
  * Emits the notice under `failure-notice-<taskId>`, so a re-run after a lost
- * step result posts nothing twice. A task with no conversation (an automated
+ * activity result posts nothing twice. A task with no conversation (an automated
  * trigger) has nowhere to post it.
  */
 export async function announceTaskFailure(
@@ -99,21 +98,4 @@ export async function announceTaskFailure(
   );
   log.info({ taskId, reason: failed.reason }, "announced the task's failure");
   return { kind: "announced" };
-}
-
-/**
- * Inngest function on `coding/task/failed`, durable for the run in its one
- * step, keyed per task as every `coding/task/failed` subscriber is, so a
- * repeat emit for one task collapses to one run.
- */
-export function createTaskFailureAnnouncer(deps: AnnounceTaskFailureDeps, inngest: Inngest) {
-  return inngest.createFunction(
-    {
-      id: "coding-announce-task-failure",
-      idempotency: "event.data.taskId",
-      triggers: [codingTaskFailed],
-    },
-    async ({ event, step }) =>
-      await step.run("emit-failure-notice", () => announceTaskFailure(deps, event.data)),
-  );
 }

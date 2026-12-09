@@ -14,10 +14,11 @@ import { tsupOptions } from "../../tsup.config.js";
  * the host lands in, with its Pyodide worker beside it. The child runs under
  * `--permission` with read access to its own directory and the Pyodide
  * distribution only, so neither file may import anything but Node's
- * built-ins. Only the label-gated e2e tier runs the image build, so this runs
- * the build itself: in-process, through tsup's API, so no bundled copy of the
- * config lands beside it in the source tree. Entries resolve from the cwd,
- * which Vitest sets to the server package.
+ * built-ins. The Temporal worker reads its prebuilt workflow bundle the same
+ * way, from `./workflow-bundle.js`. Only the label-gated e2e tier runs the
+ * image build, so this runs the build itself: in-process, through tsup's API,
+ * so no bundled copy of the config lands beside it in the source tree.
+ * Entries resolve from the cwd, which Vitest sets to the server package.
  */
 
 /** The specifier `host.ts` resolves against its module URL in the build. */
@@ -25,6 +26,9 @@ const CHILD_SPECIFIER = "./wasm-child.mjs";
 
 /** The child's files, which `child-bundle.ts` emits side by side. */
 const CHILD_FILES = ["wasm-child.mjs", "wasm-pyodide-worker.mjs"];
+
+/** The specifier `productionWorkflowBundle` resolves against its module URL in the build. */
+const WORKFLOW_BUNDLE_SPECIFIER = "./workflow-bundle.js";
 
 /** A full bundle; generous so a loaded runner doesn't fail it on time. */
 const BUILD_TIMEOUT_MS = 120_000;
@@ -99,5 +103,20 @@ describe("tsup build", () => {
     expect(sources[1]).toContain("async def call_run(");
     expect(sources[1]).toContain("class _CogmoBridge:");
     expect(sources[1]).toContain("async def _install_wheels(mount, files):");
+  });
+
+  it("emits the Temporal workflow bundle beside the bundle that reads it", () => {
+    const readers = emittedBundles().filter((f) =>
+      readFileSync(f, "utf8").includes(`"${WORKFLOW_BUNDLE_SPECIFIER}"`),
+    );
+    const bundles = readers.map((f) =>
+      fileURLToPath(new URL(WORKFLOW_BUNDLE_SPECIFIER, pathToFileURL(f))),
+    );
+
+    expect(readers).not.toEqual([]);
+    expect(bundles.filter((f) => !existsSync(f)).map((f) => relative(outDir, f))).toEqual([]);
+    const code = readFileSync(join(outDir, "workflow-bundle.js"), "utf8");
+    for (const workflow of ["laneWorkflow", "debounceWindowWorkflow", "cronTickWorkflow"])
+      expect(code).toContain(workflow);
   });
 });

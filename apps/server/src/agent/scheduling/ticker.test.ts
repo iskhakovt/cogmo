@@ -1,14 +1,19 @@
-import { InngestTestEngine } from "@inngest/test";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
 import type { Database, Transactor } from "../../db/index.js";
-import { inngest } from "../../inngest/client.js";
-import { expectOk } from "../../test/assertions.js";
-import { fakeRunInTx, makeStepRun, spyOnInngestSend } from "../../test/factories.js";
+import { logger } from "../../logger.js";
+import type { OwedEvent } from "../../temporal/owed/events.js";
+import type { OwedEventRelay } from "../../temporal/owed/relay.js";
+import { DrizzleOwedEventStore, type OwedEventStore } from "../../temporal/store/index.js";
+import { assertKind, expectOk } from "../../test/assertions.js";
 import { createTestDatabase, truncateAll } from "../../test/pglite.js";
 import type { AgentStore } from "../store/index.js";
 import { DrizzleAgentStore } from "../store/index.js";
-import { createScheduledTaskTicker, runScheduledTaskTick } from "./ticker.js";
+import {
+  createSchedulingTickerActivities,
+  type SchedulingTickerDeps,
+  scheduledTaskTickerFunction,
+} from "./ticker.js";
 
 let db: Database;
 let tx: Transactor;
@@ -27,9 +32,6 @@ afterEach(async () => {
 afterAll(async () => {
   await close();
 });
-
-// Runs each step body inline, as the orchestrator tests do.
-const stepRun = makeStepRun();
 
 async function seedUserAndProfile(): Promise<{ userId: string; profileId: string }> {
   const userId = (await tx((trx) => store.createUser(trx))).id;
@@ -93,19 +95,48 @@ async function seedOneOff(userId: string, profileId: string, nextRunAt: Date) {
   );
 }
 
-describe("runScheduledTaskTick", () => {
-  it("returns no events when nothing is due", async () => {
+const owedStore = new DrizzleOwedEventStore();
+
+/** One tick's activity over `deps`. */
+function advanceDueScheduledTasks(deps: SchedulingTickerDeps) {
+  return createSchedulingTickerActivities(deps).advanceDueScheduledTasks();
+}
+
+/** One tick over `deps` with the owed-event store and a relay; resolves to the fires it owed, in order. */
+async function tick(deps: Omit<SchedulingTickerDeps, "owedEvents" | "relay">) {
+  const owed: OwedEvent[] = [];
+  const relay = mock<Pick<OwedEventRelay, "wake">>();
+  relay.wake.mockResolvedValue(undefined);
+  const { picked } = await advanceDueScheduledTasks({
+    ...deps,
+    owedEvents: {
+      record: (trx, events) => {
+        owed.push(...events);
+        return owedStore.record(trx, events);
+      },
+    },
+    relay,
+  });
+  expect(picked).toBe(owed.length);
+  return owed
+    .filter((event) => event.name === "agent/scheduled-task.fire")
+    .map((event) => event.data);
+}
+
+describe("advanceDueScheduledTasks", () => {
+  it("owes no fire when nothing is due", async () => {
     const { userId, profileId } = await seedUserAndProfile();
     await seedRecurring(userId, profileId, { nextRunAt: new Date("2099-01-01T00:00:00Z") });
 
-    const events = await runScheduledTaskTick(
-      { runInTx: tx, store, now: () => new Date("2026-06-01T09:00:00Z") },
-      stepRun,
-    );
+    const events = await tick({
+      runInTx: tx,
+      store,
+      now: () => new Date("2026-06-01T09:00:00Z"),
+    });
     expect(events).toEqual([]);
   });
 
-  it("emits a fan-out payload for each due row, in next_run_at order", async () => {
+  it("owes a fire for each due row, in next_run_at order", async () => {
     const { userId, profileId } = await seedUserAndProfile();
     const t1 = await seedRecurring(userId, profileId, {
       nextRunAt: new Date("2026-06-01T08:00:00Z"),
@@ -117,10 +148,11 @@ describe("runScheduledTaskTick", () => {
       prompt: "later",
     });
 
-    const events = await runScheduledTaskTick(
-      { runInTx: tx, store, now: () => new Date("2026-06-01T09:00:00Z") },
-      stepRun,
-    );
+    const events = await tick({
+      runInTx: tx,
+      store,
+      now: () => new Date("2026-06-01T09:00:00Z"),
+    });
 
     expect(events.map((e) => e.taskId)).toEqual([t1.id, t2.id]);
     expect(events[0]).toEqual({
@@ -142,10 +174,11 @@ describe("runScheduledTaskTick", () => {
       nextRunAt: new Date("2026-06-01T09:00:00Z"),
     });
 
-    const events = await runScheduledTaskTick(
-      { runInTx: tx, store, now: () => new Date("2026-06-04T08:00:00Z") },
-      stepRun,
-    );
+    const events = await tick({
+      runInTx: tx,
+      store,
+      now: () => new Date("2026-06-04T08:00:00Z"),
+    });
 
     expect(events).toHaveLength(1);
     expect(events[0]?.scheduledFor).toBe("2026-06-01T09:00:00.000Z");
@@ -165,10 +198,11 @@ describe("runScheduledTaskTick", () => {
       catchupMissed: true,
     });
 
-    const events = await runScheduledTaskTick(
-      { runInTx: tx, store, now: () => new Date("2026-06-04T08:00:00Z") },
-      stepRun,
-    );
+    const events = await tick({
+      runInTx: tx,
+      store,
+      now: () => new Date("2026-06-04T08:00:00Z"),
+    });
 
     expect(events).toHaveLength(1);
     expect(events[0]?.scheduledFor).toBe("2026-06-01T09:00:00.000Z");
@@ -181,10 +215,11 @@ describe("runScheduledTaskTick", () => {
     const { userId, profileId } = await seedUserAndProfile();
     const task = await seedOneOff(userId, profileId, new Date("2026-06-01T09:00:00Z"));
 
-    const events = await runScheduledTaskTick(
-      { runInTx: tx, store, now: () => new Date("2026-06-01T09:30:00Z") },
-      stepRun,
-    );
+    const events = await tick({
+      runInTx: tx,
+      store,
+      now: () => new Date("2026-06-01T09:30:00Z"),
+    });
 
     expect(events).toHaveLength(1);
     expect(events[0]?.taskId).toBe(task.id);
@@ -196,10 +231,11 @@ describe("runScheduledTaskTick", () => {
     expect(after?.nextRunAt.toISOString()).toBe("2026-06-01T09:00:00.000Z");
 
     // A second tick after the row is disabled is a no-op.
-    const events2 = await runScheduledTaskTick(
-      { runInTx: tx, store, now: () => new Date("2027-01-01T00:00:00Z") },
-      stepRun,
-    );
+    const events2 = await tick({
+      runInTx: tx,
+      store,
+      now: () => new Date("2027-01-01T00:00:00Z"),
+    });
     expect(events2).toEqual([]);
   });
 
@@ -210,10 +246,11 @@ describe("runScheduledTaskTick", () => {
       enabled: false,
     });
 
-    const events = await runScheduledTaskTick(
-      { runInTx: tx, store, now: () => new Date("2026-06-01T09:00:00Z") },
-      stepRun,
-    );
+    const events = await tick({
+      runInTx: tx,
+      store,
+      now: () => new Date("2026-06-01T09:00:00Z"),
+    });
     expect(events).toEqual([]);
   });
 
@@ -230,17 +267,21 @@ describe("runScheduledTaskTick", () => {
       nextRunAt: new Date("2026-01-01T03:00:00Z"),
     });
 
-    const events = await runScheduledTaskTick(
-      { runInTx: tx, store, now: () => new Date("2026-06-01T09:00:00Z"), batchSize: 2 },
-      stepRun,
-    );
+    const events = await tick({
+      runInTx: tx,
+      store,
+      now: () => new Date("2026-06-01T09:00:00Z"),
+      batchSize: 2,
+    });
     expect(events).toHaveLength(2);
 
     // A second tick (still within "now") picks up the remaining row.
-    const events2 = await runScheduledTaskTick(
-      { runInTx: tx, store, now: () => new Date("2026-06-01T09:00:00Z"), batchSize: 2 },
-      stepRun,
-    );
+    const events2 = await tick({
+      runInTx: tx,
+      store,
+      now: () => new Date("2026-06-01T09:00:00Z"),
+      batchSize: 2,
+    });
     expect(events2).toHaveLength(1);
   });
 
@@ -254,7 +295,7 @@ describe("runScheduledTaskTick", () => {
     await seedRecurring(userId, profileId, { nextRunAt: stale });
 
     const now = new Date("2026-06-04T08:00:00Z");
-    const events = await runScheduledTaskTick({ runInTx: tx, store, now: () => now }, stepRun);
+    const events = await tick({ runInTx: tx, store, now: () => now });
 
     expect(events[0]?.scheduledFor).toBe(stale.toISOString());
     expect(events[0]?.scheduledFor).not.toBe(now.toISOString());
@@ -286,148 +327,207 @@ describe("runScheduledTaskTick", () => {
     ]);
 
     await expect(
-      runScheduledTaskTick(
-        {
-          runInTx: tx,
-          store: fakeStore,
-          now: () => new Date("2026-06-01T09:30:00Z"),
-        },
-        stepRun,
-      ),
+      tick({
+        runInTx: tx,
+        store: fakeStore,
+        now: () => new Date("2026-06-01T09:30:00Z"),
+      }),
     ).rejects.toThrow(/kind='recurring' but cron is null/);
     // And NEVER advances the row (the throw fires before advanceScheduledTask).
     expect(fakeStore.advanceScheduledTask).not.toHaveBeenCalled();
   });
 });
 
-// --- Inngest function-level tests (replay, idempotency, configuration) ---
+describe("advanceDueScheduledTasks's owed fires", () => {
+  async function owedRows() {
+    const due = await tx((trx) => owedStore.listDue(trx, { afterId: null, limit: 100 }));
+    return due.map((row) => {
+      assertKind(row, "parsed");
+      return { id: row.row.eventId, ...row.row.event };
+    });
+  }
 
-describe("createScheduledTaskTicker (Inngest wiring)", () => {
-  let sendSpy: ReturnType<typeof spyOnInngestSend>;
-  beforeEach(() => {
-    sendSpy = spyOnInngestSend(inngest);
-    sendSpy.mockResolvedValue({ ids: ["fake"] });
-  });
-  afterEach(() => {
-    sendSpy.mockRestore();
-  });
+  function relay() {
+    const relay = mock<Pick<OwedEventRelay, "wake">>();
+    relay.wake.mockResolvedValue(undefined);
+    return relay;
+  }
 
-  it("pins the function configuration (cron, retries, concurrency)", () => {
-    const fn = createScheduledTaskTicker(
-      { runInTx: fakeRunInTx, store: mock<AgentStore>() },
-      inngest,
-    );
-    // `opts` is a public readonly field on InngestFunction.
-    expect(fn.opts.id).toBe("scheduled-task-ticker");
-    expect(fn.opts.retries).toBe(0);
-    expect(fn.opts.concurrency).toEqual({ limit: 1 });
-    expect(fn.opts.triggers).toEqual([{ cron: "* * * * *" }]);
-  });
-
-  it("emits one event per due row with idempotency key '<taskId>:<scheduledFor>'", async () => {
-    // The event id is THE mechanism Inngest uses to dedup the same
-    // fire across ticker retries. Regression-guard the format —
-    // dropping the id would produce silent double-fires.
-    const fakeStore = mock<AgentStore>();
-    fakeStore.lockDueScheduledTasks.mockResolvedValue([
-      {
-        id: "task-A",
-        userId: "user-1",
-        profileId: "profile-1",
-        kind: "recurring",
-        cron: "0 9 * * *",
-        timezone: "UTC",
-        prompt: "a",
-        nextRunAt: new Date("2026-06-01T08:00:00Z"),
-        lastRunAt: null,
-        enabled: true,
-        catchupMissed: false,
-        source: "agent",
-        createdAt: new Date("2026-06-01T00:00:00Z"),
-      },
-      {
-        id: "task-B",
-        userId: "user-1",
-        profileId: "profile-1",
-        kind: "one_off",
-        cron: null,
-        timezone: "UTC",
-        prompt: "b",
-        nextRunAt: new Date("2026-06-01T08:30:00Z"),
-        lastRunAt: null,
-        enabled: true,
-        catchupMissed: false,
-        source: "agent",
-        createdAt: new Date("2026-06-01T00:00:00Z"),
-      },
-    ]);
-    fakeStore.advanceScheduledTask.mockResolvedValue(undefined);
-
-    const fn = createScheduledTaskTicker(
-      {
-        runInTx: tx,
-        store: fakeStore,
-        now: () => new Date("2026-06-01T09:00:00Z"),
-      },
-      inngest,
-    );
-
-    await new InngestTestEngine({
-      function: fn,
-      events: [{ name: "inngest/function.invoked", data: {} } as never],
-    }).execute();
-
-    // Two events, each with the deterministic id.
-    expect(sendSpy).toHaveBeenCalledTimes(1);
-    const call = sendSpy.mock.calls[0]?.[0] as {
-      payload: Array<{ id: string; data: { taskId: string; scheduledFor: string } }>;
+  it("records each fire as owed with the advance, so a retry that finds nothing due keeps them", async () => {
+    const { userId, profileId } = await seedUserAndProfile();
+    const task = await seedRecurring(userId, profileId, {
+      nextRunAt: new Date("2026-06-01T08:00:00Z"),
+      prompt: "earlier",
+    });
+    const deps = {
+      runInTx: tx,
+      store,
+      owedEvents: owedStore,
+      relay: relay(),
+      now: () => new Date("2026-06-01T09:00:00Z"),
     };
-    expect(call.payload).toHaveLength(2);
-    for (const event of call.payload) {
-      expect(event.id).toBe(`${event.data.taskId}:${event.data.scheduledFor}`);
-    }
-    // Specific keys, ordered as locked.
-    expect(call.payload.map((e) => e.id)).toEqual([
-      "task-A:2026-06-01T08:00:00.000Z",
-      "task-B:2026-06-01T08:30:00.000Z",
+
+    // The first attempt commits and its result is lost; the retry finds the row advanced.
+    await advanceDueScheduledTasks(deps);
+    await advanceDueScheduledTasks(deps);
+
+    expect(await owedRows()).toEqual([
+      {
+        id: `${task.id}:2026-06-01T08:00:00.000Z`,
+        name: "agent/scheduled-task.fire",
+        data: {
+          taskId: task.id,
+          userId,
+          profileId,
+          scheduledFor: "2026-06-01T08:00:00.000Z",
+          prompt: "earlier",
+        },
+      },
     ]);
   });
 
-  it("does NOT re-run lock-and-advance when Inngest replays with a cached step result", async () => {
-    // Crash-recovery invariant: a ticker retry that finds
-    // `lock-and-advance` already cached must NOT call
-    // lockDueScheduledTasks again — that would double-lock + advance
-    // the same rows whose state has already moved on.
-    const fakeStore = mock<AgentStore>();
-    // If the body runs, the test should see this — but it shouldn't.
-    fakeStore.lockDueScheduledTasks.mockResolvedValue([]);
+  it("wakes the relay once the advance has committed", async () => {
+    const { userId, profileId } = await seedUserAndProfile();
+    await seedRecurring(userId, profileId, { nextRunAt: new Date("2026-06-01T08:00:00Z") });
+    let committed = false;
+    const runInTx: Transactor = async (cb) => {
+      const result = await tx(cb);
+      committed = true;
+      return result;
+    };
+    const woken = relay();
+    const committedAtWake: boolean[] = [];
+    woken.wake.mockImplementation(async () => {
+      committedAtWake.push(committed);
+    });
 
-    const fn = createScheduledTaskTicker(
-      { runInTx: tx, store: fakeStore, now: () => new Date() },
-      inngest,
-    );
+    await advanceDueScheduledTasks({
+      runInTx,
+      store,
+      owedEvents: owedStore,
+      relay: woken,
+      now: () => new Date("2026-06-01T09:00:00Z"),
+    });
 
-    // Inject a cached lock-and-advance step that returns one event.
-    // The function body must use this cached value, not re-execute.
-    const cachedEvents = [
+    expect(committedAtWake).toEqual([true]);
+  });
+
+  it("neither records nor wakes when nothing is due", async () => {
+    const woken = relay();
+
+    await advanceDueScheduledTasks({
+      runInTx: tx,
+      store,
+      owedEvents: owedStore,
+      relay: woken,
+      now: () => new Date("2026-06-01T09:00:00Z"),
+    });
+
+    expect(await owedRows()).toEqual([]);
+    expect(woken.wake).not.toHaveBeenCalled();
+  });
+
+  it("rolls the advance back when the record fails", async () => {
+    const { userId, profileId } = await seedUserAndProfile();
+    const task = await seedRecurring(userId, profileId, {
+      nextRunAt: new Date("2026-06-01T08:00:00Z"),
+    });
+    const owedEvents = mock<Pick<OwedEventStore, "record">>();
+    owedEvents.record.mockRejectedValue(new Error("db blip"));
+    const woken = relay();
+
+    await expect(
+      advanceDueScheduledTasks({
+        runInTx: tx,
+        store,
+        owedEvents,
+        relay: woken,
+        now: () => new Date("2026-06-01T09:00:00Z"),
+      }),
+    ).rejects.toThrow("db blip");
+
+    const after = await tx((trx) => store.getScheduledTask(trx, task.id));
+    expect(after?.nextRunAt.toISOString()).toBe("2026-06-01T08:00:00.000Z");
+    expect(woken.wake).not.toHaveBeenCalled();
+  });
+
+  it("keeps the advance when a fire's id is refused, waiting for an operator", async () => {
+    const { userId, profileId } = await seedUserAndProfile();
+    const task = await seedRecurring(userId, profileId, {
+      nextRunAt: new Date("2026-06-01T08:00:00Z"),
+    });
+    const owedEvents = mock<Pick<OwedEventStore, "record">>();
+    owedEvents.record.mockResolvedValue([
       {
-        taskId: "task-cached",
-        userId: "user-1",
-        profileId: "profile-1",
-        scheduledFor: "2026-06-01T09:00:00.000Z",
-        prompt: "cached",
+        kind: "refused",
+        eventId: `${task.id}:2026-06-01T08:00:00.000Z`,
+        reason: "invalid_event",
       },
-    ];
-    await new InngestTestEngine({
-      function: fn,
-      events: [{ name: "inngest/function.invoked", data: {} } as never],
-      steps: [{ id: "lock-and-advance", handler: () => cachedEvents }],
-    }).execute();
+    ]);
+    const woken = relay();
 
-    // The store's lock + advance methods were never touched on the replay.
-    expect(fakeStore.lockDueScheduledTasks).not.toHaveBeenCalled();
-    expect(fakeStore.advanceScheduledTask).not.toHaveBeenCalled();
-    // But the fan-out still went out using the cached events.
-    expect(sendSpy).toHaveBeenCalledTimes(1);
+    await advanceDueScheduledTasks({
+      runInTx: tx,
+      store,
+      owedEvents,
+      relay: woken,
+      now: () => new Date("2026-06-01T09:00:00Z"),
+    });
+
+    const after = await tx((trx) => store.getScheduledTask(trx, task.id));
+    expect(after?.nextRunAt.toISOString()).toBe("2026-06-02T09:00:00.000Z");
+    expect(woken.wake).toHaveBeenCalledOnce();
+  });
+
+  it("logs a refused fire once, after the commit, when the transaction is retried", async () => {
+    const { userId, profileId } = await seedUserAndProfile();
+    const task = await seedRecurring(userId, profileId, {
+      nextRunAt: new Date("2026-06-01T08:00:00Z"),
+    });
+    const eventId = `${task.id}:2026-06-01T08:00:00.000Z`;
+    const owedEvents = mock<Pick<OwedEventStore, "record">>();
+    owedEvents.record.mockResolvedValue([{ kind: "refused", eventId, reason: "invalid_event" }]);
+    // The first attempt rolls back, as a serialization failure's does, and the transactor retries.
+    const rollback = new Error("serialization failure");
+    const runInTx: Transactor = async (cb) => {
+      await tx(async (trx) => {
+        await cb(trx);
+        throw rollback;
+      }).catch((error: unknown) => {
+        if (error !== rollback) throw error;
+      });
+      return tx(cb);
+    };
+    const warn = vi.spyOn(logger, "warn").mockImplementation(() => undefined);
+
+    try {
+      await advanceDueScheduledTasks({
+        runInTx,
+        store,
+        owedEvents,
+        relay: relay(),
+        now: () => new Date("2026-06-01T09:00:00Z"),
+      });
+
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(warn).toHaveBeenCalledWith(
+        { eventId, reason: "invalid_event" },
+        "owed scheduled-task fire is refused",
+      );
+    } finally {
+      warn.mockRestore();
+    }
+  });
+});
+
+describe("scheduledTaskTickerFunction", () => {
+  it("is a cron alone, every minute", () => {
+    expect(scheduledTaskTickerFunction).toMatchObject({
+      id: "scheduled-task-ticker",
+      workflowType: "scheduledTaskTickerWorkflow",
+      trigger: null,
+      lane: null,
+      cron: { schedule: "* * * * *", paused: false },
+    });
   });
 });

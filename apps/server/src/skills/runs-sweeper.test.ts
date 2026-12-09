@@ -1,20 +1,21 @@
 /**
  * `sweepStuckRuns` over the real store on PGlite: which runs a sweep finishes
  * and as what, that a run moving on between the listing and its own UPDATE
- * is left alone, and that `skill-runs-sweeper` runs the sweep as its one
- * step, which a replay takes from its memoized result.
+ * is left alone, and that `skill-runs-sweeper`'s activity runs it as of now.
  */
 
-import { InngestTestEngine } from "@inngest/test";
 import { eq } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { mock } from "vitest-mock-extended";
 import { profiles, users } from "../agent/store/schema.js";
 import type { Database, Transactor } from "../db/index.js";
-import { inngest } from "../inngest/client.js";
 import { expectDefined } from "../test/assertions.js";
 import { createTestDatabase, truncateAll } from "../test/pglite.js";
-import { createSkillRunsSweeper, sweepStuckRuns } from "./runs-sweeper.js";
+import {
+  createSkillRunsSweeperActivities,
+  skillRunsSweeperFunction,
+  sweepStuckRuns,
+} from "./runs-sweeper.js";
 import { DrizzleSkillStore, type SkillRunIdentity, type SkillStore } from "./store/index.js";
 import { skillRuns } from "./store/schema.js";
 
@@ -147,32 +148,21 @@ describe("sweepStuckRuns", () => {
   });
 });
 
-describe("createSkillRunsSweeper", () => {
-  it("runs the sweep as its one step", async () => {
-    const stuck = await run("2026-01-01T00:00:00Z");
-    const fn = createSkillRunsSweeper({ store, runInTx: tx }, inngest);
-
-    const { result } = await new InngestTestEngine({
-      function: fn,
-      events: [{ name: "inngest/function.invoked", data: {} }],
-    }).execute();
-
-    expect(result).toEqual({ hostLost: [stuck], resultLost: [] });
+describe("skill-runs-sweeper", () => {
+  it("is a cron alone, every 5 minutes", () => {
+    expect(skillRunsSweeperFunction).toMatchObject({
+      id: "skill-runs-sweeper",
+      workflowType: "skillRunsSweeperWorkflow",
+      trigger: null,
+      lane: null,
+      cron: { schedule: "*/5 * * * *", paused: false },
+    });
   });
 
-  it("returns a memoized sweep on replay without touching the store", async () => {
-    const replayStore = mock<Pick<SkillStore, "listStuckRuns" | "sweepRun">>();
-    const fn = createSkillRunsSweeper({ store: replayStore, runInTx: tx }, inngest);
-    const memoized = { hostLost: ["run-1"], resultLost: [] };
+  it("sweeps as of the activity's start", async () => {
+    const stuck = await run("2026-01-01T00:00:00Z");
+    const { sweepStuckSkillRuns } = createSkillRunsSweeperActivities({ store, runInTx: tx });
 
-    const { result } = await new InngestTestEngine({
-      function: fn,
-      events: [{ name: "inngest/function.invoked", data: {} }],
-      steps: [{ id: "sweep", handler: () => memoized }],
-    }).execute();
-
-    expect(result).toEqual(memoized);
-    expect(replayStore.listStuckRuns).not.toHaveBeenCalled();
-    expect(replayStore.sweepRun).not.toHaveBeenCalled();
+    expect(await sweepStuckSkillRuns()).toEqual({ hostLost: [stuck], resultLost: [] });
   });
 });

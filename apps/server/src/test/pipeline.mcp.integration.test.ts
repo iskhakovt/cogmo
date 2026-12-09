@@ -75,6 +75,7 @@ afterAll(async () => {
   if (bootstrapped) {
     if (mcpServerId) await bootstrapped.mcpRegistry.removeServer(mcpServerId);
     await bootstrapped.mcpRegistry.stop();
+    await bootstrapped.orchestration.temporal.close();
   }
 });
 

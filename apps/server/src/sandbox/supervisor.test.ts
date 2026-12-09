@@ -218,7 +218,6 @@ describe("LocalDockerSandboxClient — proxy wiring", () => {
       docker,
       store,
       runInTx: tx,
-      runtime: "runc",
       instanceId: inst.id,
       proxy,
     });
@@ -240,7 +239,6 @@ describe("LocalDockerSandboxClient — proxy wiring", () => {
     expect(registers).toHaveLength(1);
     const reg0 = expectDefined(registers[0], "the register");
     expect(reg0.anchor).toBeNull();
-    expect(reg0.runtime).toBe("runc");
     // The anchor names the registration the register answered for.
     expect(anchors).toEqual([
       {
@@ -273,6 +271,11 @@ describe("LocalDockerSandboxClient — proxy wiring", () => {
     // slice on demand and aborts here if systemd refuses (e.g. on a
     // non-systemd host).
     expect(create0.HostConfig?.CgroupParent).toBe(expectedSlice);
+    // It runs under runc, which its row records.
+    expect(create0.HostConfig?.Runtime).toBe("runc");
+    expect(await tx((trx) => store.getContainer(trx, handle.state.containerRowId))).toMatchObject({
+      runtime: "runc",
+    });
   });
 
   it.each([
@@ -314,7 +317,6 @@ describe("LocalDockerSandboxClient — proxy wiring", () => {
       docker,
       store,
       runInTx: tx,
-      runtime: "runc",
       instanceId: inst.id,
       proxy,
     });
@@ -348,7 +350,6 @@ describe("LocalDockerSandboxClient — proxy wiring", () => {
       docker,
       store,
       runInTx: tx,
-      runtime: "runc",
       instanceId: inst.id,
       proxy,
     });
@@ -388,7 +389,6 @@ describe("LocalDockerSandboxClient — proxy wiring", () => {
       docker,
       store,
       runInTx: tx,
-      runtime: "runc",
       instanceId: inst.id,
       proxy,
     });
@@ -418,7 +418,6 @@ describe("LocalDockerSandboxClient — proxy wiring", () => {
       docker,
       store,
       runInTx: tx,
-      runtime: "runc",
       instanceId: inst.id,
       proxy,
     });
@@ -446,7 +445,6 @@ describe("LocalDockerSandboxClient — proxy wiring", () => {
         docker,
         store,
         runInTx: tx,
-        runtime: "runc",
         instanceId: inst.id,
         proxy,
       });
@@ -473,7 +471,6 @@ describe("LocalDockerSandboxClient — proxy wiring", () => {
       docker,
       store,
       runInTx: tx,
-      runtime: "runc",
       instanceId: inst.id,
       proxy,
     });
@@ -502,7 +499,6 @@ describe("LocalDockerSandboxClient — proxy wiring", () => {
       docker,
       store,
       runInTx: tx,
-      runtime: "runc",
       instanceId: inst.id,
       proxy,
     });
@@ -539,7 +535,6 @@ describe("LocalDockerSandboxClient — proxy wiring", () => {
       docker,
       store,
       runInTx: tx,
-      runtime: "runc",
       instanceId: inst.id,
       proxy,
     });
@@ -582,7 +577,6 @@ describe("LocalDockerSandboxClient — proxy wiring", () => {
       docker,
       store,
       runInTx: tx,
-      runtime: "runc",
       instanceId: inst.id,
       // proxy intentionally omitted
     });
@@ -615,7 +609,6 @@ describe("LocalDockerSandboxClient — proxy wiring", () => {
       docker,
       store,
       runInTx: tx,
-      runtime: "runc",
       instanceId: inst.id,
       proxy,
     });
@@ -690,7 +683,6 @@ describe("LocalDockerSandboxClient — proxy wiring", () => {
           docker,
           store,
           runInTx: tx,
-          runtime: "runc",
           instanceId,
           proxy,
         });
@@ -728,7 +720,6 @@ describe("LocalDockerSandboxClient — proxy wiring", () => {
       docker,
       store,
       runInTx: tx,
-      runtime: "runc",
       instanceId: inst.id,
     });
 
@@ -770,7 +761,6 @@ describe("LocalDockerSandboxClient — proxy wiring", () => {
       docker,
       store,
       runInTx: tx,
-      runtime: "runc",
       instanceId: inst.id,
       askpassBaseDir: baseDir,
     });
@@ -834,7 +824,6 @@ describe("LocalDockerSandboxClient — proxy wiring", () => {
       docker,
       store,
       runInTx: tx,
-      runtime: "runc",
       instanceId: inst.id,
       askpassBaseDir: baseDir,
     });
@@ -868,7 +857,6 @@ describe("LocalDockerSandboxClient — proxy wiring", () => {
       docker,
       store,
       runInTx: tx,
-      runtime: "runc",
       instanceId: inst.id,
     });
 
@@ -898,7 +886,6 @@ describe("LocalDockerSandboxClient — proxy wiring", () => {
       docker,
       store,
       runInTx: tx,
-      runtime: "runc",
       instanceId: inst.id,
     });
     await sandbox.create({
@@ -927,7 +914,6 @@ describe("LocalDockerSandboxClient — proxy wiring", () => {
       docker,
       store,
       runInTx: tx,
-      runtime: "runc",
       instanceId: inst.id,
     });
     await sandbox.create({
@@ -953,7 +939,6 @@ describe("LocalDockerSandboxClient — proxy wiring", () => {
       docker,
       store,
       runInTx: tx,
-      runtime: "runc",
       instanceId: inst.id,
       proxy,
     });
@@ -983,7 +968,6 @@ describe("LocalDockerSandboxClient — container row transitions", () => {
       docker,
       store,
       runInTx: tx,
-      runtime: "runc",
       instanceId: inst.id,
     });
     const session = await sandbox.create(SPEC);
@@ -1010,7 +994,6 @@ describe("LocalDockerSandboxClient — container row transitions", () => {
       docker,
       store,
       runInTx: tx,
-      runtime: "runc",
       instanceId: inst.id,
     });
     // A `starting` row: the daemon has the container and a `create()` is
@@ -1062,7 +1045,6 @@ describe("LocalDockerSandboxClient — container row transitions", () => {
       docker,
       store,
       runInTx: tx,
-      runtime: "runc",
       instanceId: inst.id,
     });
     // A cascade finishes the row between `start` being issued and the
@@ -1088,7 +1070,6 @@ describe("LocalDockerSandboxClient — container row transitions", () => {
       docker,
       store,
       runInTx: tx,
-      runtime: "runc",
       instanceId: "019d0000-0000-7000-8000-000000000bad",
       proxy,
     });
@@ -1116,7 +1097,6 @@ describe("LocalDockerSandboxClient — container row transitions", () => {
       docker,
       store,
       runInTx: tx,
-      runtime: "runc",
       instanceId: inst.id,
       proxy,
     });
@@ -1149,7 +1129,6 @@ describe("LocalDockerSandboxClient — container row transitions", () => {
       docker,
       store,
       runInTx: tx,
-      runtime: "runc",
       instanceId: inst.id,
       proxy,
     });
@@ -1186,7 +1165,6 @@ describe("LocalDockerSandboxClient — container row transitions", () => {
         taskId: TASK_ID,
         anchor: null,
         parentDepth: 0,
-        runtime: "runc",
         cgroupParent: "cogmo-task-other.slice",
         instanceId: inst.id,
         resourceLimits: RESOURCE_LIMITS,
@@ -1200,7 +1178,6 @@ describe("LocalDockerSandboxClient — container row transitions", () => {
       docker,
       store,
       runInTx: tornDownThenFailing,
-      runtime: "runc",
       instanceId: inst.id,
       proxy,
     });
@@ -1244,7 +1221,6 @@ describe("LocalDockerSandboxClient — container row transitions", () => {
             taskId: TASK_ID,
             anchor: null,
             parentDepth: 0,
-            runtime: "runc",
             cgroupParent: "cogmo-task-other.slice",
             instanceId: inst.id,
             resourceLimits: RESOURCE_LIMITS,
@@ -1259,7 +1235,6 @@ describe("LocalDockerSandboxClient — container row transitions", () => {
       docker,
       store,
       runInTx: tornDownAfterInsert,
-      runtime: "runc",
       instanceId: inst.id,
       proxy,
     });
@@ -1292,7 +1267,6 @@ describe("LocalDockerSandboxClient — container row transitions", () => {
       docker,
       store,
       runInTx: tx,
-      runtime: "runc",
       instanceId: inst.id,
       proxy,
     });
@@ -1316,7 +1290,6 @@ describe("LocalDockerSandboxClient — container row transitions", () => {
       docker,
       store,
       runInTx: tx,
-      runtime: "runc",
       instanceId: inst.id,
       proxy,
     });
@@ -1359,7 +1332,6 @@ describe("LocalDockerSandboxClient — container row transitions", () => {
       docker,
       store,
       runInTx: tx,
-      runtime: "runc",
       instanceId: inst.id,
       proxy,
     });
@@ -1386,7 +1358,6 @@ describe("LocalDockerSandboxClient — container row transitions", () => {
       docker,
       store,
       runInTx: tx,
-      runtime: "runc",
       instanceId: inst.id,
       proxy,
     });
@@ -1420,7 +1391,6 @@ describe("LocalDockerSandboxClient — container row transitions", () => {
       docker,
       store,
       runInTx: tx,
-      runtime: "runc",
       instanceId: inst.id,
       proxy,
     });
@@ -1452,7 +1422,6 @@ describe("LocalDockerSandboxClient — container row transitions", () => {
       docker,
       store,
       runInTx: tx,
-      runtime: "runc",
       instanceId: inst.id,
       proxy,
     });
@@ -1475,7 +1444,6 @@ describe("LocalDockerSandboxClient — container row transitions", () => {
       docker,
       store,
       runInTx: tx,
-      runtime: "runc",
       instanceId: "019d0000-0000-7000-8000-000000000bad",
       proxy,
     });
@@ -1532,7 +1500,6 @@ describe("LocalDockerSandboxClient — execStreaming.dispose()", () => {
       docker,
       store,
       runInTx: tx,
-      runtime: "runc",
       instanceId: inst.id,
     });
 
@@ -1597,7 +1564,6 @@ describe("LocalDockerSandboxClient — execStreaming.dispose()", () => {
       docker,
       store,
       runInTx: tx,
-      runtime: "runc",
       instanceId: inst.id,
     });
     const session = await sandbox.create({
@@ -1674,7 +1640,6 @@ describe("LocalDockerSandboxClient — execStreaming.dispose()", () => {
       docker,
       store,
       runInTx: tx,
-      runtime: "runc",
       instanceId: inst.id,
     });
     const session = await sandbox.create({
@@ -1957,7 +1922,6 @@ describe("LocalDockerSandboxClient — resume + tryResumeByTaskId (crash recover
       docker,
       store,
       runInTx: tx,
-      runtime: "runc",
       instanceId: inst.id,
     });
 
@@ -1981,7 +1945,6 @@ describe("LocalDockerSandboxClient — resume + tryResumeByTaskId (crash recover
       docker,
       store,
       runInTx: tx,
-      runtime: "runc",
       instanceId: inst.id,
     });
 
@@ -2010,7 +1973,6 @@ describe("LocalDockerSandboxClient — resume + tryResumeByTaskId (crash recover
       docker,
       store,
       runInTx: tx,
-      runtime: "runc",
       instanceId: inst.id,
     });
 
@@ -2032,7 +1994,6 @@ describe("LocalDockerSandboxClient — resume + tryResumeByTaskId (crash recover
       docker,
       store,
       runInTx: tx,
-      runtime: "runc",
       instanceId: inst.id,
     });
 
@@ -2066,7 +2027,6 @@ describe("LocalDockerSandboxClient — resume + tryResumeByTaskId (crash recover
       docker,
       store,
       runInTx: tx,
-      runtime: "runc",
       instanceId: inst.id,
     });
 
@@ -2114,7 +2074,6 @@ describe("LocalDockerSandboxClient — resume + tryResumeByTaskId (crash recover
       docker,
       store,
       runInTx: tx,
-      runtime: "runc",
       instanceId: inst.id,
     });
 
@@ -2174,7 +2133,6 @@ describe("LocalDockerSandboxClient — resume + tryResumeByTaskId (crash recover
       docker,
       store,
       runInTx: tx,
-      runtime: "runc",
       instanceId: inst.id,
     });
 
@@ -2211,7 +2169,6 @@ describe("LocalDockerSandboxClient — resume + tryResumeByTaskId (crash recover
       docker,
       store,
       runInTx: tx,
-      runtime: "runc",
       instanceId: inst.id,
     });
 
@@ -2245,7 +2202,6 @@ describe("LocalDockerSandboxClient — resume + tryResumeByTaskId (crash recover
       docker,
       store,
       runInTx: tx,
-      runtime: "runc",
       instanceId: inst.id,
     });
 
@@ -2272,7 +2228,6 @@ describe("LocalDockerSandboxClient — reconcileCrashedInstances", () => {
       docker,
       store,
       runInTx: tx,
-      runtime: "runc",
       instanceId: current.id,
     });
 
@@ -2296,7 +2251,6 @@ describe("LocalDockerSandboxClient — reconcileCrashedInstances", () => {
       docker,
       store,
       runInTx: tx,
-      runtime: "runc",
       instanceId: current.id,
     });
 
@@ -2326,7 +2280,6 @@ describe("LocalDockerSandboxClient — reconcileCrashedInstances", () => {
       docker,
       store,
       runInTx: tx,
-      runtime: "runc",
       instanceId: current.id,
     });
 
@@ -2356,7 +2309,6 @@ describe("LocalDockerSandboxClient — reconcileCrashedInstances", () => {
       docker,
       store,
       runInTx: tx,
-      runtime: "runc",
       instanceId: current.id,
     });
 
@@ -2383,7 +2335,6 @@ describe("LocalDockerSandboxClient — reconcileCrashedInstances", () => {
       docker,
       store,
       runInTx: tx,
-      runtime: "runc",
       instanceId: current.id,
     });
 
@@ -2436,7 +2387,6 @@ describe("LocalDockerSandboxClient — reconcileCrashedInstances", () => {
       docker,
       store,
       runInTx: tx,
-      runtime: "runc",
       instanceId: current.id,
     });
 
@@ -2462,7 +2412,6 @@ describe("LocalDockerSandboxClient — reconcileCrashedInstances", () => {
       docker,
       store,
       runInTx: tx,
-      runtime: "runc",
       instanceId: current.id,
     });
 
@@ -2485,7 +2434,6 @@ describe("LocalDockerSandboxClient — ensureImagePresent (first-boot image pull
       docker,
       store,
       runInTx: tx,
-      runtime: "runc",
       instanceId: inst.id,
     });
 
@@ -2513,7 +2461,6 @@ describe("LocalDockerSandboxClient — ensureImagePresent (first-boot image pull
       docker,
       store,
       runInTx: tx,
-      runtime: "runc",
       instanceId: inst.id,
     });
 
@@ -2534,7 +2481,6 @@ describe("LocalDockerSandboxClient — ensureImagePresent (first-boot image pull
       docker,
       store,
       runInTx: tx,
-      runtime: "runc",
       instanceId: inst.id,
     });
 
@@ -2560,7 +2506,6 @@ describe("LocalDockerSandboxClient — ensureImagePresent (first-boot image pull
       docker,
       store,
       runInTx: tx,
-      runtime: "runc",
       instanceId: inst.id,
     });
 
@@ -2666,7 +2611,6 @@ describe("LocalDockerSandboxClient — networks and volumes", () => {
       docker,
       store,
       runInTx: tx,
-      runtime: "runc",
       instanceId: inst.id,
     });
 
@@ -2707,7 +2651,6 @@ describe("LocalDockerSandboxClient — networks and volumes", () => {
       docker,
       store,
       runInTx: tx,
-      runtime: "runc",
       instanceId: current.id,
     });
 
@@ -2742,7 +2685,6 @@ describe("LocalDockerSandboxClient — networks and volumes", () => {
       docker,
       store,
       runInTx: tx,
-      runtime: "runc",
       instanceId: inst.id,
       volumeNameLock,
     });
@@ -2773,7 +2715,6 @@ describe("LocalDockerSandboxClient — networks and volumes", () => {
       docker,
       store,
       runInTx: tx,
-      runtime: "runc",
       instanceId: current.id,
       volumeNameLock: busy,
     });
@@ -2807,7 +2748,6 @@ describe("LocalDockerSandboxClient — networks and volumes", () => {
       docker,
       store,
       runInTx: tx,
-      runtime: "runc",
       instanceId: current.id,
       volumeNameLock: new InMemoryVolumeNameLock(),
     });
@@ -2836,7 +2776,6 @@ describe("LocalDockerSandboxClient — networks and volumes", () => {
       docker,
       store,
       runInTx: tx,
-      runtime: "runc",
       instanceId: current.id,
       volumeNameLock: new InMemoryVolumeNameLock(),
     });
@@ -2860,7 +2799,6 @@ describe("LocalDockerSandboxClient — networks and volumes", () => {
       docker,
       store,
       runInTx: tx,
-      runtime: "runc",
       instanceId: current.id,
       volumeNameLock: new InMemoryVolumeNameLock(),
     });
@@ -2895,7 +2833,6 @@ describe("LocalDockerSandboxClient — networks and volumes", () => {
         docker,
         store,
         runInTx: tx,
-        runtime: "runc",
         instanceId: inst.id,
       });
 
@@ -2948,7 +2885,6 @@ describe("LocalDockerSandboxClient — networks and volumes", () => {
       docker,
       store,
       runInTx: tx,
-      runtime: "runc",
       instanceId: inst.id,
     });
 
@@ -2975,7 +2911,6 @@ describe("LocalDockerSandboxClient — networks and volumes", () => {
         docker,
         store,
         runInTx: tx,
-        runtime: "runc",
         instanceId: inst.id,
       });
 
@@ -2998,7 +2933,6 @@ describe("LocalDockerSandboxClient — networks and volumes", () => {
       docker,
       store,
       runInTx: tx,
-      runtime: "runc",
       instanceId: current.id,
       volumeNameLock: new InMemoryVolumeNameLock(),
     });
@@ -3031,7 +2965,6 @@ describe("LocalDockerSandboxClient — networks and volumes", () => {
         docker,
         store,
         runInTx: tx,
-        runtime: "runc",
         instanceId: current.id,
         volumeNameLock: new InMemoryVolumeNameLock(),
       });

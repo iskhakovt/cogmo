@@ -55,7 +55,7 @@ ARG CLAUDE_CODE_VERSION
 # advisories by days to weeks and accumulates a large CVE surface on the
 # `ubuntu-24.04` tag. Hadolint's DL3005 disagrees with this on the premise
 # that maintainers keep base images patched; in practice they don't, and
-# this image runs inside sysbox sandboxes where every patch we can apply
+# this image runs inside sandbox containers where every patch we can apply
 # at build time tightens the userland surface.
 # hadolint ignore=DL3005
 RUN apt-get update \

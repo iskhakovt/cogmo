@@ -134,7 +134,7 @@ The wasm tier runs each task in a forked child process under Node's permission m
 
 The container tier runs on a pool of reusable workers, so an invocation that finds a warm one skips the 1–2 s container start. The runner builds the pool on the first container-tier invocation, keeps `min` workers (0 by default) and tears it down at `shutdown()` ([Sizing](#sizing-confirmed) → Lazy pool init).
 
-Implementation lives across two trees. The TypeScript host in `src/skills/worker-sysbox/` (`pool.ts` for lifecycle, `worker.ts` wraps a long-lived `SandboxSession` running the python supervisor) and the Python runtime in `images/skills/` (a real `cogmo_skills_runtime` package with `pyproject.toml`, `uv.lock`, ruff + pyrefly + pytest, multi-stage Docker build that bakes the venv into `cogmo-skills:<version>` at `/opt/cogmo-skills/.venv`). The TS worker spawns the supervisor via `python3 -I -u -m cogmo_skills_runtime` — `__main__.py` calls `supervisor.main()`.
+Implementation lives across two trees. The TypeScript host in `src/skills/worker-container/` (`pool.ts` for lifecycle, `worker.ts` wraps a long-lived `SandboxSession` running the python supervisor) and the Python runtime in `images/skills/` (a real `cogmo_skills_runtime` package with `pyproject.toml`, `uv.lock`, ruff + pyrefly + pytest, multi-stage Docker build that bakes the venv into `cogmo-skills:<version>` at `/opt/cogmo-skills/.venv`). The TS worker spawns the supervisor via `python3 -I -u -m cogmo_skills_runtime` — `__main__.py` calls `supervisor.main()`.
 
 The container tier runs on the local-Docker backend only. The worker needs a stdin-attached exec that streams both ways, and Daytona's PTY exec buffers stdin until it ends ([sandbox.md → Streaming exec](sandbox.md#streaming-exec-confirmed)), so the supervisor never starts there and worker creation fails at the handshake.
 
@@ -142,8 +142,8 @@ The container tier runs on the local-Docker backend only. The worker needs a std
 
 | Piece | Responsibility |
 |-|-|
-| **Pool manager** (`SysboxWorkerPool`) | Lease idle workers to tasks; queue beyond `max`. Scale between `min` and `max` on demand. Replace a dead worker at once, back up to `min`. Retire workers after N tasks or T ms age. Sweep idle workers above `min`. The shell around a pure state machine; see [Pool lifecycle](#pool-lifecycle-confirmed). |
-| **Worker** (`SysboxSkillWorker`) | One container with a `SandboxSession`, reused across many tasks and skills, so nothing per task is staged at container start: the File workspace's staging `[proposed]` happens per task, in a directory the relay owns. Spawns the python supervisor process ONCE at create-time via `session.execStreaming` and refuses it unless it announces the host's protocol version. `invoke()` returns once the supervisor's `task_exited` confirms the task's processes are gone, or the worker dies. |
+| **Pool manager** (`ContainerWorkerPool`) | Lease idle workers to tasks; queue beyond `max`. Scale between `min` and `max` on demand. Replace a dead worker at once, back up to `min`. Retire workers after N tasks or T ms age. Sweep idle workers above `min`. The shell around a pure state machine; see [Pool lifecycle](#pool-lifecycle-confirmed). |
+| **Worker** (`ContainerSkillWorker`) | One container with a `SandboxSession`, reused across many tasks and skills, so nothing per task is staged at container start: the File workspace's staging `[proposed]` happens per task, in a directory the relay owns. Spawns the python supervisor process ONCE at create-time via `session.execStreaming` and refuses it unless it announces the host's protocol version. `invoke()` returns once the supervisor's `task_exited` confirms the task's processes are gone, or the worker dies. |
 | **Supervisor** (`supervisor.py`) | Long-lived python process inside the container; it holds the host channel but never reads it. Per task it forks a **relay**, which forks the **task process** before reading anything from the host; see [State reset between tasks](#state-reset-between-tasks-confirmed). After the relay exits it kills and reaps its whole subtree, then sends `task_exited`. EOF on stdin = clean shutdown. `[proposed]` It forks the egress bridge before the first relay ([Egress proxy](#egress-proxy-proposed) → [Session socket](#session-socket), S7), and empties the task's writable paths between the sweep and `task_exited` ([Inter-task wipe](#inter-task-wipe-proposed), S14). |
 | **Dispatcher** | The shell around a worker's state machine; see [Host-side worker lifecycle](#host-side-worker-lifecycle-confirmed). One per worker (NOT per task), reused across the worker's lifetime. Per-task `CtxHandler` is supplied at each `invoke()` call so the run id, manifest, and audit hooks scope to that task; a ctx call is served only by the handler of the running task that issued it. |
 
@@ -211,7 +211,7 @@ Each worker channel, in both tiers, is one pure state machine (`src/skills/worke
 
 ### Pool lifecycle `[confirmed]`
 
-The pool's bookkeeping is a second pure state machine (`src/skills/worker-sysbox/pool-state.ts`) over `{ phase, workers, spawning, queue, earlyDeaths, spawnFailed }`, each worker `idle`, `leased`, `refused` (it refused a grant; its `died` is on the way) or `dead` as the pool last heard. `transition(state, event)` returns the next state and the effects to carry out — spawn, grant, reject, retire, release, tear down, log — and `SysboxWorkerPool` is its shell.
+The pool's bookkeeping is a second pure state machine (`src/skills/worker-container/pool-state.ts`) over `{ phase, workers, spawning, queue, earlyDeaths, spawnFailed }`, each worker `idle`, `leased`, `refused` (it refused a grant; its `died` is on the way) or `dead` as the pool last heard. `transition(state, event)` returns the next state and the effects to carry out — spawn, grant, reject, retire, release, tear down, log — and `ContainerWorkerPool` is its shell.
 
 | Event | From |
 |-|-|
@@ -292,7 +292,7 @@ S14's. Skills are written by the agent and reviewed by agents, and any of them m
 
 ### Sizing `[confirmed]`
 
-`DEFAULT_POOL_OPTIONS` in `src/skills/worker-sysbox/pool.ts`, and the env values boot passes over them:
+`DEFAULT_POOL_OPTIONS` in `src/skills/worker-container/pool.ts`, and the env values boot passes over them:
 
 | Parameter | Default | Env override | Notes |
 |-|-|-|-|
@@ -357,7 +357,7 @@ $COGMO_SKILLS_PATH/                # default /var/lib/cogmo/skills (configurable
 |-|-|-|
 | The process dies after `update-ref`, before the push | `behind` | the reconcile pushes within a tick |
 | `update-ref` lands, then the transaction fails to commit | `main` ahead of `local_sha`, in any status | the next reconcile tick, or the boot, reads `main` with the row locked and marks it, and a `behind` row is pushed: the remote mirrors `main` even while `main` holds a commit the database does not run. **Residual**: the manual rewind of such a `main` ([Deploy lifecycle](#deploy-lifecycle-confirmed) → failure modes, the `update-ref` row) leaves the remote ahead, so the next push records `diverged` until a forced push |
-| A tick fails (git, the database) | as the tick left it | `retries: 0`; the next tick repeats it. `concurrency: 1` keeps two ticks apart. A deploy's push racing a tick, or the boot's reconcile racing a tick of a serve still connected during a deploy, is the "A deploy's push and the reconcile's at once" row, since each reads `main` under the row lock |
+| A tick fails (git, the database) | as the tick left it | one attempt; the next tick repeats it. The Schedule skips a tick while the last one runs, which keeps two ticks apart. A deploy's push racing a tick, or the boot's reconcile racing a tick of a serve still connected during a deploy, is the "A deploy's push and the reconcile's at once" row, since each reads `main` under the row lock |
 | The boot's reconcile fails (the remote unreachable; each remote call gives up after 60 s, and fails rather than prompts: `GIT_TERMINAL_PROMPT=0`, and `-o BatchMode=yes` right after the executable of the ssh command git would run, ahead of its own options; in a command not read up to an executable named `ssh` (a wrapper, a list, a command substitution, `${…}` or backtick up to the executable, a part the reader can't follow) it is appended, so an explicit `-o BatchMode=no` there wins and a prompt holds the call until its cap) | `behind`, or `diverged` as it was | `cogmo serve` starts anyway, and the next tick repeats it. **Residual**: until a push lands, a draft on a git-remote backend branches from the stale remote, and its register is `non_fast_forward` |
 | A push is rejected and the remote then cannot be read | `behind`, as before the push | nothing is recorded, since a diverged and a newer remote can't be told apart; the next tick pushes again |
 | A deploy commits between the reconcile's read of a hand-pushed remote and its write | `diverged`, `local_sha` past the remote's `main` | the deploy's push syncs it; if that fails, the next tick finds the remote an ancestor and records `behind` |
@@ -714,7 +714,7 @@ Each is a single field — a timestamp, a foreign key — so it keeps its natura
 | a deploy transaction in flight across the migration | its row `pending_approval` or terminal, both legal | the two `ALTER COLUMN … TYPE` steps rewrite `skill_deploys`, and a table rewrite is not MVCC-safe: a REPEATABLE READ transaction whose snapshot predates the rewrite and first reads `skill_deploys` after the migration commits sees it empty — register's pending guard sees no pending row (the duplicate-pending case under "two `register`s of one skill at once" below), approve's pre-read returns `deploy_not_found`, deny reports `not_found`. **Residual**, benign at single-user scale. `skill_runs` is altered in place and is unaffected |
 | a future writer violates a CHECK at runtime (`23514`) | the deploy transaction rolls back before `applyFilesystem`, so `main` and `skills` are untouched | the error surfaces as the throw it is — a bug in the writer, not a value |
 
-Who repeats a deploy: the Inngest auto-register caller runs `register` in one step with `retries: 0`. The `register_skill` tool is `durable: true` inside `handle-message`'s tool step (`retries: 2`); the loop hands it a `ToolCallContext.idempotencyKey`, which the handler drops, and `register` takes no key, so a crash after the commit and before Inngest records the step runs `register` again (failure modes). The two callers never register one branch: the auto-register deploys a coding task's branch when its PR opens, and the agent's guidance reserves `register_skill` for a branch that reached the repo another way; a second register of a live tip is a `no_op`, of a pending one the `pending_deploy_exists` rejection, which `register_skill` does not announce. Every other repeat is an operator's.
+Who repeats a deploy: the coding-task auto-register (`coding-auto-register-skill`, on Temporal) runs `register` in one activity with one attempt. The `register_skill` tool is `durable: true` inside `handle-message`'s tool step (`retries: 2`); the loop hands it a `ToolCallContext.idempotencyKey`, which the handler drops, and `register` takes no key, so a crash after the commit and before Inngest records the step runs `register` again (failure modes). The two callers never register one branch: the auto-register deploys a coding task's branch when its PR opens, and the agent's guidance reserves `register_skill` for a branch that reached the repo another way; a second register of a live tip is a `no_op`, of a pending one the `pending_deploy_exists` rejection, which `register_skill` does not announce. Every other repeat is an operator's.
 
 | Failure mode | State left | Why it is safe, or the residual |
 |-|-|-|
@@ -1692,7 +1692,7 @@ Backend dispatch happens through the `SandboxCapabilities.depsCacheSharing` flag
 
 **`per-sandbox` backends (Daytona).** No shared volume is mounted. Each sandbox writes `/skill-venvs/` to its own container-local ephemeral disk, populates lazily on first use, and discards everything on `sandbox.delete()`. This is forced by what Daytona offers: Volumes are mountpoint-s3 FUSE mounts, which lack hardlinks, general rename(2), and O_RDWR on existing files ([mountpoint-s3 SEMANTICS](https://github.com/awslabs/mountpoint-s3/blob/main/doc/SEMANTICS.md)). uv's content-addressed cache and the populate script's atomic publish both require those ops; on the volume they fail durably with `EPERM`. The capability flag advertises this fact to the runner, which drops `depsCacheVolumeName` regardless of operator config, and to `DaytonaSandboxClient.create` itself, which rejects a `SessionSpec.depsCacheVolume` outright so wiring bugs fail fast instead of wedging skill registration.
 
-The trade-off on `per-sandbox`: each pool worker pays one cold populate per `(lockfile-hash, py-abi)` pair it sees over its lifetime (typically seconds — `httpx`-class deps are ~5 MB). With `max=3` workers (`COGMO_SKILLS_POOL_MIN` defaults to 0) and `recycleAfterTasks=500`, the worst case is N skills × 3 workers × first-invoke populate, amortised over thousands of subsequent invokes. At personal scale this is in-line with the existing Daytona snapshot warm-up cost. Cross-sandbox dep dedup (snapshot-per-lockfile bake, or per-hash pool restructure) is not built: the Daytona backend is decided for removal ([sandbox.md → Daytona Removal](sandbox.md#daytona-removal)). The `skill-venvs-reaper` Inngest cron similarly checks the capability and no-ops on `per-sandbox` backends — each sandbox's `/skill-venvs/` is already disposed with its container.
+The trade-off on `per-sandbox`: each pool worker pays one cold populate per `(lockfile-hash, py-abi)` pair it sees over its lifetime (typically seconds — `httpx`-class deps are ~5 MB). With `max=3` workers (`COGMO_SKILLS_POOL_MIN` defaults to 0) and `recycleAfterTasks=500`, the worst case is N skills × 3 workers × first-invoke populate, amortised over thousands of subsequent invokes. At personal scale this is in-line with the existing Daytona snapshot warm-up cost. Cross-sandbox dep dedup (snapshot-per-lockfile bake, or per-hash pool restructure) is not built: the Daytona backend is decided for removal ([sandbox.md → Daytona Removal](sandbox.md#daytona-removal)). The `skill-venvs-reaper` cron similarly checks the capability and no-ops on `per-sandbox` backends — each sandbox's `/skill-venvs/` is already disposed with its container.
 
 The `-py<major>.<minor>` suffix encodes the runtime's Python ABI so an image bump that changes Python minor (e.g. `python:3.14-slim` -> `python:3.15-slim`) routes to a fresh venv: populate writes `<hash>-py3.15/`, the task process activates the same. The stale `<hash>-py3.14/` orphans cleanly and (on `shared-volume` backends) the reaper sweeps it on the next tick. Host doesn't need to know the image's ABI: the populator and the reaper run `/opt/cogmo-skills/.venv/bin/python3 -I -m cogmo_skills_runtime.abi` (`PYTHON_ABI_TAG_COMMAND` in `deps.ts`), and the task process calls the same `python_abi_tag()`, in the runtime they share. `-I` keeps the cwd off `sys.path` and ignores `PYTHON*` variables, so `-m` runs the image's module whichever directory the script runs in; without it, a `cogmo_skills_runtime` in the cwd would run instead.
 
@@ -1722,7 +1722,7 @@ First task using a given lockfile hash populates the venv. Concurrent populators
 
 The register-time compile and the populate and reap scripts run from `/` with `UV_NO_CONFIG=1` (`DEPENDENCY_EXEC_OPTIONS` in `deps.ts`). The image's working directory is `$HOME`, which tasks on a warm worker share and can write ([State reset between tasks](#state-reset-between-tasks-confirmed)). uv reads a `uv.toml`, `pyproject.toml` or `.python-version` from the cwd and its parents (a project's `requires-python` even with discovery off), and `~/.config/uv/` from any cwd, so a file a task left there could choose the interpreter or index for the venv a later task runs in.
 
-Failure during steps 2-4 leaves an orphaned `<hash>-py<X.Y>.tmp.<workerId>/` directory. The populate script itself opportunistically sweeps `.tmp.*` entries older than 10 minutes at the top of every populate run — the per-hash reaper (`skill-venvs-reaper` Inngest cron) targets only published `<hash>-py<X.Y>/` directories (sha256 hex + ABI suffix), never in-flight tmp dirs.
+Failure during steps 2-4 leaves an orphaned `<hash>-py<X.Y>.tmp.<workerId>/` directory. The populate script itself opportunistically sweeps `.tmp.*` entries older than 10 minutes at the top of every populate run — the per-hash reaper (the `skill-venvs-reaper` cron) targets only published `<hash>-py<X.Y>/` directories (sha256 hex + ABI suffix), never in-flight tmp dirs.
 
 `--only-binary=:all:` forbids source distributions by default — sdists require a build toolchain in the sandbox and run arbitrary `setup.py` code at install. A skill declaring a package available only as sdist fails at its first populate: the register-time compile does not pass `--only-binary` yet, and may build an sdist to read its metadata (todo.md → Skills autonomy). Sdist support is a future opt-in (`allow_sdist: true` in the manifest) when a real driver appears; its tier is decided then.
 
@@ -1810,7 +1810,7 @@ Skills are invoked three ways:
 | Trigger | Source | Handling |
 |-|-|-|
 | **Manual (agent tool)** | LLM calls the skill's own tool (one tool per skill — see below) | The tool handler calls `runner.invoke` inside its durable tool step → dispatcher → worker → result returned to the LLM |
-| **Cron** | The single one-minute ticker (`skill-cron-ticker`), which locks due `skills` rows, advances them and fans out one `skills/cron.fire` per row | Dispatcher → worker. Result handled by skill itself (posts to channel, writes memory, etc.) |
+| **Cron** | The single one-minute ticker (`skill-cron-ticker`, a Temporal cron), which locks due `skills` rows, advances them and owes one `skills/cron.fire` per row in the same transaction, id `${skillId}:${scheduledFor}` ([owed-events.md](owed-events.md)) | Dispatcher → worker. Result handled by skill itself (posts to channel, writes memory, etc.) |
 | **Event-driven** (future) | Inngest event subscription | Same path as cron |
 
 Manual invocations are synchronous from the LLM's perspective — tool result returned before the next turn. Cron invocations are fire-and-forget; skill output is whatever side effects the skill itself emits.
@@ -1862,34 +1862,45 @@ See [Run failures](#run-failures): the `error_kind` class decides retry, notific
 **Unit.** A `skill_cron_fires` row, keyed `(skill_id, scheduled_for, attempt)`: attempt 0 is the fire the schedule owed, attempt 1 its one re-fire after a pausing run ([Run failures](#run-failures)). Their bus ids are the ticker's `${skillId}:${scheduledFor}` and `${skillId}:${scheduledFor}:retry`. Its status is `skill_cron_fire_status`, and a skipped fire records `skill_cron_skip_reason`: the fire handler's reasons (`skill_not_found`, `not_scheduled`, `skill_disabled`, `invalid_inputs`, `sandbox_unavailable`, `inflight`), plus `handler_failed` and `expired`. S12 owns it (todo.md → Skills autonomy).
 
 ```
-lock-and-advance ─▶ owed ──dispatch──▶ dispatched ──run finished──▶ completed
+advance ─▶ owed ──dispatch──▶ dispatched ──run finished──▶ completed
                      ├──skip──────────▶ skipped
-                     └──handler failed, or 1 h past due_at──▶ skipped
+                     └──handler failed, or past expires_at──▶ skipped
 run finished pausing at attempt 0 ──▶ attempt 1 inserted retry_owed ──due──▶ owed
 ```
 
 | Transition | By | Guard | Writes |
 |-|-|-|-|
-| insert → `owed` | the ticker's `lock-and-advance`, in the transaction that advances `next_run_at` | the due `skills` row, locked `FOR UPDATE SKIP LOCKED`; `ON CONFLICT (skill_id, scheduled_for, attempt) DO UPDATE` with a no-op SET | the row, `due_at = scheduled_for` |
-| `owed` (re-emit) | each later tick, for an `owed` row whose `due_at` is more than one tick past | `status = 'owed'` | nothing; the tick returns the row with its due rows, and the fan-out sends it under its bus id again |
-| `owed` → `skipped: expired` | the tick, for an `owed` row whose `due_at` is more than 1 h past | `status = 'owed'` | `skip_reason`, `resolved_at` |
-| `owed` → `dispatched` | `skill-cron-fire`'s dispatch step, in `startOrRecoverRun`'s transaction | `status = 'owed'`; an event with no row (sent by a build before this table) inserts it `owed` first | `run_id` |
+| insert → `owed` | the ticker's advance activity, in the transaction that advances `next_run_at` | the due `skills` row, locked `FOR UPDATE SKIP LOCKED`; `ON CONFLICT (skill_id, scheduled_for, attempt) DO UPDATE` with a no-op SET | the row at the latest due slot, `due_at = scheduled_for`, `missed_slots`, `expires_at` |
+| `owed` (re-emit) | each later tick, for an `owed` row whose `due_at` is more than one tick past | `status = 'owed'` | nothing; the tick records the fire as an owed event under its bus id again, in its transaction, and the relay publishes it ([owed-events.md](owed-events.md)) |
+| `owed` → `skipped: expired` | the tick, for an `owed` row past its deadline, and the dispatch step | `status = 'owed' AND expires_at <= now` | `skip_reason`, `resolved_at` |
+| `owed` → `dispatched` | `skill-cron-fire`'s dispatch step, in `startOrRecoverRun`'s transaction | `status = 'owed' AND (expires_at IS NULL OR expires_at > now)`; an event with no row (sent by a build before this table) inserts it `owed` first, with a null `expires_at` and `missed_slots` 0 | `run_id` |
 | `owed` → `skipped` | the same step, for a runner rejection or a skill it cannot fire; a retryable `wasm_packages_unavailable` (and `[proposed]` `sandbox_unavailable`) only on the handler's final attempt, since earlier attempts throw so Inngest retries; a terminal one (`wheel_unavailable`, `hash_mismatch`) at once | `status = 'owed'` | `skip_reason`, `skip_detail`, `resolved_at` |
 | `owed` → `skipped: handler_failed` | `skill-cron-fire`'s `onFailure` | `status = 'owed'` | as above |
-| `dispatched` → `completed` | the run's finish transition, the sweeper's included, in its transaction | `status = 'dispatched' AND run_id = $run` | `resolved_at`; at attempt 0 with a pausing `error_kind`, the attempt-1 row, `retry_owed`, `due_at` the backoff's end |
-| `retry_owed` → `owed` | the ticker, once `due_at` has passed | `status = 'retry_owed'` | the fan-out sends it |
+| `dispatched` → `completed` | the run's finish transition, the sweeper's included, in its transaction | `status = 'dispatched' AND run_id = $run` | `resolved_at`; at attempt 0 with a pausing `error_kind`, the attempt-1 row, `retry_owed`, `due_at` the backoff's end, `expires_at` attempt 0's, `missed_slots` 0 |
+| `retry_owed` → `owed` | the ticker, once `due_at` has passed | `status = 'retry_owed'`, and the deadline not passed | the fire recorded as an owed event under its bus id, in the tick's transaction; the relay publishes it |
+| `retry_owed` → `skipped: expired` | the ticker, once `due_at` has passed | `status = 'retry_owed' AND expires_at <= now` | `skip_reason`, `resolved_at` |
+
+**Lateness.** A skill's fire follows [scheduling.md → Lateness](scheduling.md#lateness) as a `next_occurrence` schedule: the tick fires the latest due slot, counts the earlier ones in `missed_slots`, and sets `expires_at` to the later of the next occurrence in `USER_TIMEZONE` and the tick's `now` + 5 minutes. `expires_at` is null only on a row adopted from an event. A retry whose backoff ends past the deadline is skipped, not promoted.
+
+**S12 settles**, before this section is confirmed:
+
+- Recovery of a fire nothing claims. The re-emit above repeats an id the engine has already accepted and drops, and `handler_failed` ends a fire a later delivery could run; a scheduled task's fire stays `owed` and is shown to the operator ([scheduling.md → Unresolved fires](scheduling.md#unresolved-fires)).
+- A fire left `dispatched` when its run reaches `executed` and the host stops before the finish.
+- Run-as, sha and schedule read in transactions separate from the claim, across a deploy or rollback.
+- Supersession after a deploy rewrites `next_run_at`: a task's guard is its highest dispatched slot on the task row ([scheduling.md → Admission](scheduling.md#admission)).
+- A schedule with no later occurrence, and a changed `USER_TIMEZONE` against a stored `next_run_at`.
 
 **Per-state data.** `run_id` is set iff `dispatched` or `completed`, `skip_reason` iff `skipped`, `resolved_at` iff `skipped` or `completed` (CHECKs); `retry_owed` occurs only at attempt 1. Single fields, so they keep their natural types. `skills.last_fired_at` keeps recording the tick; the fire's own record is the row, so "why didn't the 09:00 digest run" is a query.
 
 | Failure mode | State left | Why it is safe, or the residual |
 |-|-|-|
-| The fan-out send fails, or the process dies, after `lock-and-advance` commits | `owed` | the ticker's retries replay the memoized advance and send again; past them, the next tick re-emits the row |
+| The publish fails, or the process dies, after the advance commits | `owed` | the advance recorded the event as owed in its transaction, and the relay publishes it ([owed-events.md](owed-events.md)); the next tick re-emits the row too |
 | A re-emit of an event the bus already holds | `owed` or later | the bus drops the duplicate id within 24 h; a re-emit the handler receives meets the dispatch guard, which reads the row past `owed` and writes nothing |
 | The handler fails after its retries | `skipped: handler_failed` | its `onFailure`; re-emits stop with the row past `owed` |
-| `onFailure` is lost too, or the handler never receives the event | `owed` for up to an hour past `due_at` | each tick re-emits it, deduplicated by the bus; an hour past `due_at` the tick skips it `expired`, so a fire never runs more than an hour late |
+| `onFailure` is lost too, or the handler never receives the event | `owed` until `expires_at` | each tick re-emits it, deduplicated by the bus; at `expires_at` the tick skips it `expired` |
 | A run's finish transaction fails | `dispatched` | the run's finish and the fire's completion commit together or not at all |
 | A dispatched run is swept | `completed`; for `host_lost` at attempt 0, the attempt-1 row `retry_owed` | the sweeper's finish is a run finish |
-| Two ticks at once | one row per key | concurrency 1, `SKIP LOCKED` and the unique key |
+| Two ticks at once | one row per key | the Schedule's overlap `SKIP`, `SKIP LOCKED` and the unique key |
 | A deploy, disable or schedule change between the tick and the dispatch | `skipped` with its reason, or `dispatched` at the sha the run reads | the reason is a column, not a log line |
 | A run in flight across the deploy that ships the table | the handler inserts the row from its event | the dispatch row's guard |
 
@@ -2686,6 +2697,8 @@ skill_cron_fires (
   attempt       INT NOT NULL,                 -- 0 the fire, 1 the pausing re-fire; CHECK attempt IN (0, 1) AND (status <> 'retry_owed' OR attempt = 1)
   status        skill_cron_fire_status NOT NULL,
   due_at        TIMESTAMPTZ NOT NULL,         -- scheduled_for at attempt 0; the backoff's end at attempt 1
+  missed_slots  INT NOT NULL,                 -- earlier slots coalesced into this one; 0 at attempt 1
+  expires_at    TIMESTAMPTZ,                  -- nullable: the deadline (scheduling.md → Lateness); attempt 1 copies attempt 0's; null on a row adopted from an event
   run_id        UUID REFERENCES skill_runs(id),  -- nullable: set iff status IN ('dispatched', 'completed') (CHECK)
   skip_reason   skill_cron_skip_reason,       -- nullable: set iff status = 'skipped' (CHECK)
   skip_detail   TEXT,                         -- nullable: the rejection's text, when it has one
@@ -2809,10 +2822,10 @@ In code the transitions take values — `ExecutedOutcome` (`{ kind: "output", ou
 | Manifest + classifier | `manifest.ts`, `classifier.ts`, `ast-classifier.ts`, `ast-rules.ts`, `risk-reasons.ts`, `capabilities.ts` | `SKILL.md` frontmatter parsing + risk-tier assignment (tree-sitter static analysis) with its reasons, against the deployment's enforcement flags |
 | Register-time gates | `skill-gates.ts`, `python-parser.ts`, `python-ast.ts`, `http-destination.ts`, `deploy/check-register-body.ts` | The four stages register runs before its transaction ([Register-time gates](#register-time-gates-confirmed-except-where-marked)); the shared tree-sitter parser and AST readers the gates and the classifier use; the URL parse and host match the gates and `ctx-handler` share |
 | Dependency stack | `deps.ts`, `deps-reaper*.ts`, `pyodide-compat.ts` | Lockfile compile + verify at register, venv populate + activate at invoke, unreachable-venv reaper, wasm-tier Pyodide compat check |
-| Workers (container tier) | `worker-sysbox/` | container host + in-container supervisor + warm pool |
+| Workers (container tier) | `worker-container/` | container host + in-container supervisor + warm pool |
 | Workers (wasm tier) | `worker-wasm/` | `host.ts` forks one permissioned child per task (`child-entry.ts`: IPC, interrupt, process group; `pyodide-worker.ts`: the Pyodide thread), the IPC transport, `process-groups.ts` (orphan records and the boot reap), `wheel-cache.ts` (hash-verified wheels and the built-ins' verified download), `wasm-lint.ts`; the child's Python in `py/` (the `ctx` SDK, the dependency installer), embedded in the bundle |
 | Worker channel + ctx RPC | `worker-state.ts`, `dispatcher.ts`, `ctx-handler.ts`, `protocol.ts` | Worker channel state machine and the shell that drives it, ctx RPC serving, Zod-validated frames |
-| Cron scheduler | `cron-ticker.ts`, `cron-fire-handler.ts` | Per-minute Inngest tick + per-skill cron invocation |
+| Cron scheduler | `cron-ticker.ts` (+ `.workflow.ts`), `cron-fire-handler.ts` | Per-minute Temporal tick + per-skill cron invocation on Inngest |
 | Git plumbing | `git-ops.ts`, `repo.ts`, `skill-files.ts`, `cogmo-commits.ts`, `migrate-layout.ts`, `mirror-reconcile.ts` | Bare-repo bootstrap, remote configuration, plumbing wrappers; a skill's files at a sha (`skills/<name>/` or, before the layout commit, the root); the commits Cogmo makes under its own identity; the boot's layout move; the remote's mirror state and its 10-minute reconcile |
 | Remote configuration | `configure-remote*.ts` | Skills-repo remote setup and its prompts, shared by the setup wizard and `cogmo migrate-skills-remote` |
 | Agent surface | `skills-tool.ts`, `skills-service.ts`, `skill-tool-builder.ts`, `skills-keyboard.ts` | Per-turn tool list registration, per-conversation service, Anthropic SDK descriptor build, the Telegram approve/deny and disable keyboards (the message itself is the Telegram adapter's `skills-deploy-outcome-poster.ts`) |
@@ -2829,7 +2842,7 @@ The public interface is `SkillRunner` (`src/skills/runner.ts`), summarized in [W
 |-|-|
 | [sandbox.md](sandbox.md) | The container tier workers are containers created via the `Sandbox` interface — same supervisor, proxy, reaper, cgroup parent. |
 | [coding-delegation.md](coding-delegation.md) | A draft authors through coding tasks on the skills repo, a user-owned bare repo at `$COGMO_SKILLS_PATH`, on the same worktree and branch flow; every skill-repo coding task belongs to a draft. |
-| [scheduling.md](scheduling.md) | Cron-triggered skills use Inngest cron. Manual/event skills use Inngest events. |
+| [scheduling.md](scheduling.md) | Cron-triggered skills tick on a Temporal Schedule and fire through Inngest events. Manual/event skills use Inngest events. |
 | [evolution.md](evolution.md) | Skill creation is stage 2+ evolution. A skill reaches `main` through the authoring pipeline's gates ([Authoring pipeline](#authoring-pipeline-proposed)); `approve` holds a deploy only for classes the owner opted into. |
 | [integrations.md](integrations.md) | Voyager skill-library concept, SKILL.md standard, description-embedding retrieval, MCP tool registration. |
 | [memory.md](memory.md) | Skills access memory via the `Service` interface. |

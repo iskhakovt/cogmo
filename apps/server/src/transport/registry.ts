@@ -7,12 +7,14 @@ import type { TriggerReflectionResult } from "../agent/evolution/trigger-reflect
 import type { PipelineRunStore } from "../agent/pipeline/store/index.js";
 import type { AgentStore } from "../agent/store/index.js";
 import type { Transactor } from "../db/index.js";
-import type { inboundArrived as InboundArrivedEvent } from "../inngest/events.js";
+import type { EventPublisher } from "../inngest/durable.js";
 import { logger } from "../logger.js";
 import type { McpRegistry } from "../mcp/registry.js";
 import type { SecretsStore } from "../secrets/store/index.js";
 import type { SkillRunner } from "../skills/runner.js";
 import type { SkillStore } from "../skills/store/index.js";
+import type { OwedEventRelay } from "../temporal/owed/relay.js";
+import type { OwedEventStore } from "../temporal/store/index.js";
 import type { BoundaryConfig } from "./adapter-module.js";
 import { adaptersByType } from "./adapters/index.js";
 import type { WebStreamRegistry } from "./adapters/web/stream-registry.js";
@@ -32,8 +34,13 @@ export interface RegistryDeps {
   codingStore?: CodingStore;
   /** Optional — when omitted, adapters skip coding-progress wiring. */
   codingStreamingRegistry?: Pick<CodingStreamingRegistry, "subscribe">;
+  /** Registers adapters' Inngest functions. */
   inngest: Inngest;
-  inboundArrived: typeof InboundArrivedEvent;
+  /** What each channel's Transport emits through. */
+  publisher: EventPublisher;
+  /** Where each channel's Transport records the events it owes, and the relay it wakes after. */
+  owedEvents: OwedEventStore;
+  owedRelay: Pick<OwedEventRelay, "wake">;
   attachments: AttachmentStore;
   idleTimeoutMs: number;
   boundary: BoundaryConfig;
@@ -146,8 +153,9 @@ export async function startChannels(deps: RegistryDeps): Promise<RegistryResult>
       ...(deps.mcpRegistry && { mcpRegistry: deps.mcpRegistry }),
       ...(deps.triggerReflection && { triggerReflection: deps.triggerReflection }),
       ...(deps.compactConversation && { compactConversation: deps.compactConversation }),
-      inngest: deps.inngest,
-      inboundArrived: deps.inboundArrived,
+      inngest: deps.publisher,
+      owedEvents: deps.owedEvents,
+      owedRelay: deps.owedRelay,
       attachments: deps.attachments,
       idleTimeoutMs: deps.idleTimeoutMs,
     });
@@ -180,7 +188,6 @@ export async function startChannels(deps: RegistryDeps): Promise<RegistryResult>
       ...(deps.skillStore && {
         skillsDeploy: { runInTx: deps.runInTx, transportStore: deps.transportStore },
       }),
-      pipelineGate: { runInTx: deps.runInTx, transportStore: deps.transportStore },
       ...(deps.webStream && { webStream: deps.webStream }),
     });
 

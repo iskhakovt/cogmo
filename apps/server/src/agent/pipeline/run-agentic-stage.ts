@@ -25,7 +25,7 @@ import type { Logger } from "pino";
 import * as R from "remeda";
 import { match } from "ts-pattern";
 import type { Transactor } from "../../db/index.js";
-import { inngest } from "../../inngest/client.js";
+import type { EventPublisher } from "../../inngest/durable.js";
 import { isRetriableProviderError } from "../../llm/fallback.js";
 import { resolveLimits } from "../../llm/models.js";
 import {
@@ -104,6 +104,8 @@ import type { PipelineDefinition, Stage } from "./types.js";
 
 export interface AgenticStageDeps {
   runInTx: Transactor;
+  /** What the stage's skills service emits through. */
+  publisher: EventPublisher;
   agentStore: AgentStore;
   transportStore: TransportStore;
   resolveProvider: LlmProviderResolver;
@@ -322,7 +324,7 @@ export async function runAgenticStage(
       skills: deps.skillRunner
         ? createSkillsService({
             runner: deps.skillRunner,
-            inngest,
+            inngest: deps.publisher,
             conversationId,
             origin: { userId: ctx.userId, profileId: ctx.profileId },
           })
