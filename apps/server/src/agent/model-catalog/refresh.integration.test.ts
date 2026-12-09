@@ -8,6 +8,7 @@
 
 import { randomUUID } from "node:crypto";
 import { WorkflowNotFoundError } from "@temporalio/client";
+import { defaultPayloadConverter } from "@temporalio/common";
 import { err, ok, type Result } from "neverthrow";
 import type { Logger } from "pino";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
@@ -35,8 +36,8 @@ import type { ModelCatalogRefreshError, ModelCatalogRefreshed } from "./refresh-
 const refreshed: ModelCatalogRefreshed = {
   models: 3_180,
   fetchedAt: "2026-09-28T06:17:00.000Z",
-  added: [],
-  addedCount: 0,
+  added: ["claude-sonnet-5-5"],
+  addedCount: 1,
   openRouter: { kind: "off" },
 };
 
@@ -113,6 +114,20 @@ describe("model-catalog-refresh", () => {
 
     await result(runId);
     expect(refresh).toHaveBeenCalledTimes(1);
+    // History holds the refresh's counts, without the model keys it added.
+    const history = await flow.temporal.client.workflow.getHandle(runId).fetchHistory();
+    const results = (history.events ?? [])
+      .flatMap((event) => event.activityTaskCompletedEventAttributes?.result?.payloads ?? [])
+      .map((payload) => defaultPayloadConverter.fromPayload(payload));
+    expect(results).toContainEqual({
+      ok: true,
+      value: {
+        models: refreshed.models,
+        fetchedAt: refreshed.fetchedAt,
+        addedCount: 1,
+        openRouter: { kind: "off" },
+      },
+    });
     await recordHistory(flow, "model-catalog-refresh", runId, null);
   });
 
