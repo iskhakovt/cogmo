@@ -363,7 +363,7 @@ Each schedule has a deadline policy, `lateness`, set by `schedule_task` and the 
 - **Slot selection.** `latestRun(cron, timezone, now)`, a new helper in `cron.ts`, is croner's `previousRuns(1, now + 1 ms)`: an explicit reference, exclusive in croner, so a slot equal to `now` is included. `next_run_at` is itself an occurrence at or before `now`, so the result is never below it. A slot is one UTC instant across a DST gap or fold, the instant `nextRun` yields.
 - **The five-minute floor** keeps a short-period schedule from starving: a minutely task ticked at second 50 has five minutes, not ten seconds. `grace` has the same minimum. Supersession resolves fires whose deadlines overlap, under every policy, `none` included.
 - **The deadline is a freshness cutoff.** It can pass with no later fire dispatched. A slot already expired at the tick is inserted `skipped: expired`, and no event is owed.
-- **The final slot.** The cron helpers will return a missing successor as a value, distinct from a cron or timezone that does not parse. With no occurrence after `now`, the task fires its slot, with `now` + 5 minutes as its `next_occurrence` deadline, and is disabled with its cursor left at the slot; enabling it is refused, `schedule_exhausted`. A task whose schedule does not parse is disabled, logged at error with its id and the parse error, and fires nothing; the other due tasks advance, and `list_tasks` and `/schedules` show it disabled.
+- **The final slot.** The cron helpers will return a missing successor as a value, distinct from a cron or timezone that does not parse. With no occurrence after `now`, the task fires its slot, with `now` + 5 minutes as its `next_occurrence` deadline, and is disabled with its cursor set to that slot; enabling it is refused, `schedule_exhausted`. A task whose schedule does not parse is disabled, logged at error with its id and the parse error, and fires nothing; the other due tasks advance, and `list_tasks` and `/schedules` show it disabled.
 
 #### Admission
 
@@ -386,7 +386,7 @@ It returns `dispatched { conversationId, inboundId } | skipped { reason } | not_
 
 | Transition | By | Guard | Writes |
 |-|-|-|-|
-| insert → `owed` | the tick's advance transaction | the due task, locked `FOR UPDATE SKIP LOCKED`; a one-off with `last_run_at` set is never due; the keyed insert, whose insert arm alone owes the event, so a retried advance owes nothing twice | the fire; the task's `last_run_at` and its `next_run_at`, or `enabled = false` for a one-off or a final slot; the owed event |
+| insert → `owed` | the tick's advance transaction | the due task, locked `FOR UPDATE SKIP LOCKED`; a one-off with `last_run_at` set is never due; the keyed insert, whose insert arm alone owes the event, so a retried advance owes nothing twice | the fire; the task's `last_run_at`; `next_run_at` moved to the next occurrence after `now`, or for a one-off or a final slot `enabled = false` with `next_run_at` set to the fired slot; the owed event |
 | insert → `skipped: expired` | the same | the slot is expired at the tick's `now` | the same, without the event |
 | `owed` → `dispatched` | the admission | step 5's claim, under the task lock | step 5 |
 | `owed` → `skipped` | the admission (`expired`, `superseded`, `no_reachable_channel`); the sweep (`expired`); the operator's discard (`discarded`) | `status = 'owed'`; in the sweep also expired | `skip_reason`, `resolved_at` |
@@ -443,7 +443,7 @@ The slices land on the train after the plan's slice 2 moves `scheduled-task-fire
 
 **Breaking in slice 2:** `schedule_task` refuses `catchupMissed`, and a migrated catch-up task with a backlog fires its latest slot once on the first tick, not one slot a tick.
 
-**No legacy fire trigger is imported on a supported upgrade.** A fire the last Inngest release had sent is the cutover's listed loss ([Cutover residuals](orchestration-temporal.md#cutover-residuals)), `owed_events` ships empty, and no Inngest run's memoized step resumes in the major. A slot that release fired is never fired again: a recurring task's cursor is past it, and a fired one-off is disabled by slice 1's migration and never due.
+**No legacy fire trigger is imported on a supported upgrade.** The supported upgrade is from the last Inngest release to the major: the train's intermediate commits are never deployed, so no event of an earlier slice's shape is in flight when a later one lands. A fire the last Inngest release had sent is the cutover's listed loss ([Cutover residuals](orchestration-temporal.md#cutover-residuals)), `owed_events` ships empty, and no Inngest run's memoized step resumes in the major. A slot that release fired is never fired again: a recurring task's cursor is past it, and a fired one-off is disabled by slice 1's migration and never due.
 
 #### Testing
 
@@ -457,7 +457,7 @@ The slices land on the train after the plan's slice 2 moves `scheduled-task-fire
 
 #### Decisions
 
-1. **`catchup_missed` is dropped.** Breaking: an outage produces one invocation per task, not one per missed slot; `none` covers "run it however late".
+1. **`catchup_missed` is dropped.** Breaking: slots that pile up behind the tick's cursor produce one fire per task, for the latest, not one per missed slot; `none` covers "run it however late". Fires already owed when delivery stalls are separate fires and each is admitted on its own.
 2. **The defaults:** a recurring cutoff at the next occurrence with a five-minute floor, and no cutoff for a one-off unless its creator sets `grace`.
 3. **`no_reachable_channel` is terminal**, even if a destination returns. A queue of undelivered fires (todo.md → Scheduling) would add a held state in its place.
 4. **Recovery of a fire nothing claims is manual**, through `fires:unresolved` and `cogmo schedules fires`; revisit with a durable failure signal if such fires recur.
