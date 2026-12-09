@@ -89,7 +89,7 @@ async function seedFire(
       prompt: "p",
       nextRunAt: new Date("2026-05-15T09:00:00.000Z"),
       enabled: true,
-      catchupMissed: false,
+      lateness: { kind: "next_occurrence" },
       source: "wizard",
     }),
   );
@@ -99,6 +99,7 @@ async function seedFire(
       scheduledFor,
       missedSlots: 0,
       expiresAt: null,
+      initial: { status: "owed" },
     }),
   );
   if (state === "dispatched") await tx((trx) => store.claimFire(trx, fire.id, NOW));

@@ -17,26 +17,34 @@
  * afterwards: the relay publishes them. The activity has one attempt, and
  * the next tick finds the rows advanced and owes nothing.
  *
- * The advance, per row:
- *   - A one-off fires its slot and is disabled.
- *   - A recurring row fires its slot and moves to the first occurrence after
- *     `now`, or, with `catchup_missed`, after the slot, so a backlog drains
- *     one slot a tick. With no occurrence after `now` it moves to the next
- *     after the slot, so each remaining slot fires a tick at a time, and
- *     with none after the slot it is disabled, its cursor left at the slot.
+ * The advance, per row (design/scheduling.md → Fires → Lateness):
+ *   - A one-off fires its slot, `next_run_at`, and is disabled.
+ *   - A recurring row fires the latest occurrence in `[next_run_at, now]`,
+ *     counting the earlier ones as its `missed_slots`, and moves to the
+ *     first occurrence after `now`. With none, it is disabled, its cursor
+ *     left at the slot.
+ *   - The fire's `expires_at` follows the task's `lateness`. A slot already
+ *     past it is written `skipped: expired` and owes nothing.
  *   - A recurring row whose cron or timezone does not parse fires nothing
  *     and is disabled, logged at error after the commit; the rest advance.
  */
 
-import { match } from "ts-pattern";
+import { Result } from "neverthrow";
+import { match, P } from "ts-pattern";
 import type { Transaction, Transactor } from "../../db/index.js";
 import { buildScheduledTaskFireEvent } from "../../inngest/events.js";
 import { logger } from "../../logger.js";
 import { defineFunction } from "../../temporal/flow/define.js";
 import type { OwedEventRelay } from "../../temporal/owed/relay.js";
 import { type OwedEventStore, refusedOf } from "../../temporal/store/index.js";
-import type { AgentStore, ScheduledTask } from "../store/index.js";
-import { nextOccurrence } from "./cron.js";
+import {
+  type AgentStore,
+  type InsertedFire,
+  type Lateness,
+  MAX_MISSED_SLOTS,
+  type ScheduledTask,
+} from "../store/index.js";
+import { countRuns, latestRun, nextOccurrence } from "./cron.js";
 
 /**
  * Hard cap on rows picked per tick. Personal-scale single-user usage is
@@ -44,6 +52,9 @@ import { nextOccurrence } from "./cron.js";
  * and the owed events it records.
  */
 const TICK_BATCH_SIZE = 100;
+
+/** The shortest `next_occurrence` deadline, from the tick's `now`. */
+const DEADLINE_FLOOR_MS = 5 * 60_000;
 
 /** Owed fires one sweep expires at most. */
 const SWEEP_EXPIRE_LIMIT = 100;
@@ -90,7 +101,14 @@ export function createSchedulingTickerActivities(
 
 /** What the advance does with one due row. */
 type RowPlan =
-  | { kind: "fire"; slot: Date; nextRunAt: Date; disable: boolean }
+  | {
+      kind: "fire";
+      slot: Date;
+      missedSlots: number;
+      expiresAt: Date | null;
+      nextRunAt: Date;
+      disable: boolean;
+    }
   | { kind: "unparseable"; message: string };
 
 /**
@@ -110,8 +128,8 @@ async function advanceDueScheduledTasks(deps: SchedulingTickerDeps): Promise<{ p
       const plan = planRow(row, now);
       await match(plan)
         .with({ kind: "fire" }, async (fire) => {
-          match(await advanceWithFire(tx, deps, row.id, fire))
-            .with("inserted", () =>
+          match(await advanceWithFire(tx, deps, row.id, fire, now))
+            .with({ kind: "inserted", fire: { status: "owed" } }, () =>
               owed.push(
                 buildScheduledTaskFireEvent({
                   taskId: row.id,
@@ -119,7 +137,12 @@ async function advanceDueScheduledTasks(deps: SchedulingTickerDeps): Promise<{ p
                 }),
               ),
             )
-            .with("recovered", () => undefined)
+            // Born expired: no event. Recovered: its insert arm owed it.
+            .with(
+              { kind: "inserted", fire: { status: P.union("dispatched", "skipped") } },
+              () => undefined,
+            )
+            .with({ kind: "recovered" }, () => undefined)
             .exhaustive();
         })
         .with({ kind: "unparseable" }, async ({ message }) => {
@@ -153,33 +176,45 @@ async function advanceDueScheduledTasks(deps: SchedulingTickerDeps): Promise<{ p
 
 /**
  * Write the slot's fire and advance the row, returning the keyed insert's
- * arm: the insert arm alone owes the fire's event, so a retried advance owes
- * nothing twice.
+ * arm and row: the insert arm alone owes the fire's event, so a retried
+ * advance owes nothing twice, and only for a fire born `owed`.
  */
 async function advanceWithFire(
   tx: Transaction,
   deps: SchedulingTickerDeps,
   taskId: string,
   fire: Extract<RowPlan, { kind: "fire" }>,
-): Promise<"inserted" | "recovered"> {
+  now: Date,
+): Promise<InsertedFire> {
+  const expired = fire.expiresAt !== null && fire.expiresAt.getTime() <= now.getTime();
   const written = await deps.store.insertOrRecoverFire(tx, {
     taskId,
     scheduledFor: fire.slot,
-    missedSlots: 0,
-    expiresAt: null,
+    missedSlots: fire.missedSlots,
+    expiresAt: fire.expiresAt,
+    initial: expired ? { status: "expired", resolvedAt: now } : { status: "owed" },
   });
   await deps.store.advanceScheduledTask(tx, taskId, {
     lastRunAt: fire.slot,
     nextRunAt: fire.nextRunAt,
     disable: fire.disable,
   });
-  return written.kind;
+  return written;
 }
 
 function planRow(row: ScheduledTask, now: Date): RowPlan {
-  const slot = row.nextRunAt;
   // One-off: fire and disable; `next_run_at` stays at the slot.
-  if (row.kind === "one_off") return { kind: "fire", slot, nextRunAt: slot, disable: true };
+  if (row.kind === "one_off") {
+    const slot = row.nextRunAt;
+    return {
+      kind: "fire",
+      slot,
+      missedSlots: 0,
+      expiresAt: deadline(row.lateness, { slot, next: null, now }),
+      nextRunAt: slot,
+      disable: true,
+    };
+  }
   if (row.cron === null) {
     // Unreachable given chk_scheduled_tasks_cron; throwing beats advancing
     // `next_run_at` to itself. An empty cron passes the CHECK and is
@@ -189,16 +224,52 @@ function planRow(row: ScheduledTask, now: Date): RowPlan {
     );
   }
   const cron = row.cron;
-  const after = (anchor: Date) => nextOccurrence(cron, row.timezone, anchor);
-  const anchored = after(row.catchupMissed ? slot : now);
-  if (anchored.isErr()) return { kind: "unparseable", message: anchored.error.message };
-  if (anchored.value !== null) {
-    return { kind: "fire", slot, nextRunAt: anchored.value, disable: false };
-  }
-  // Nothing after the anchor: drain the remaining slots one a tick, then stop.
-  const following = row.catchupMissed ? anchored : after(slot);
-  if (following.isErr()) return { kind: "unparseable", message: following.error.message };
-  return following.value === null
-    ? { kind: "fire", slot, nextRunAt: slot, disable: true }
-    : { kind: "fire", slot, nextRunAt: following.value, disable: false };
+  const plan = Result.combine([
+    latestRun(cron, row.timezone, now),
+    nextOccurrence(cron, row.timezone, now),
+  ]).andThen(([latest, next]) => {
+    // `next_run_at` is an occurrence at or before `now`, so the latest is never below it.
+    const slot =
+      latest !== null && latest.getTime() > row.nextRunAt.getTime() ? latest : row.nextRunAt;
+    return countRuns(cron, row.timezone, {
+      from: row.nextRunAt,
+      before: slot,
+      cap: MAX_MISSED_SLOTS,
+    }).map(
+      (missedSlots): RowPlan => ({
+        kind: "fire",
+        slot,
+        missedSlots,
+        // The slot is the latest occurrence at or before `now`, so the next after it is `next`.
+        expiresAt: deadline(row.lateness, { slot, next, now }),
+        // With no occurrence after `now`, the slot is the last: disable at it.
+        nextRunAt: next ?? slot,
+        disable: next === null,
+      }),
+    );
+  });
+  return plan.match(
+    (fire) => fire,
+    (error): RowPlan => ({ kind: "unparseable", message: error.message }),
+  );
+}
+
+/**
+ * A fire's `expires_at` under its task's lateness: `next_occurrence`, the
+ * later of the next occurrence after the slot and `now` plus five minutes
+ * (the floor alone for a final slot); `grace`, the slot plus its seconds;
+ * `none`, no cutoff.
+ */
+function deadline(
+  lateness: Lateness,
+  at: { slot: Date; next: Date | null; now: Date },
+): Date | null {
+  return match(lateness)
+    .with({ kind: "next_occurrence" }, () => {
+      const floor = at.now.getTime() + DEADLINE_FLOOR_MS;
+      return new Date(at.next === null ? floor : Math.max(at.next.getTime(), floor));
+    })
+    .with({ kind: "grace" }, ({ seconds }) => new Date(at.slot.getTime() + seconds * 1000))
+    .with({ kind: "none" }, () => null)
+    .exhaustive();
 }

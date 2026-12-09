@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { computeNextRun, MIN_CRON_INTERVAL_SECONDS, validateCron } from "./cron.js";
+import {
+  computeNextRun,
+  countRuns,
+  latestRun,
+  MIN_CRON_INTERVAL_SECONDS,
+  validateCron,
+} from "./cron.js";
 
 describe("validateCron", () => {
   it("accepts a standard 5-field cron in a valid IANA tz", () => {
@@ -224,5 +230,115 @@ describe("computeNextRun", () => {
 describe("MIN_CRON_INTERVAL_SECONDS", () => {
   it("is 60 — minute granularity of standard 5-field cron", () => {
     expect(MIN_CRON_INTERVAL_SECONDS).toBe(60);
+  });
+});
+
+describe("latestRun", () => {
+  const at = (iso: string) => new Date(iso);
+
+  it("includes an occurrence exactly at `at`, and excludes it a millisecond before", () => {
+    expect(latestRun("0 9 * * *", "UTC", at("2026-06-01T09:00:00Z"))._unsafeUnwrap()).toEqual(
+      at("2026-06-01T09:00:00Z"),
+    );
+    expect(latestRun("0 9 * * *", "UTC", at("2026-06-01T08:59:59.999Z"))._unsafeUnwrap()).toEqual(
+      at("2026-05-31T09:00:00Z"),
+    );
+  });
+
+  it("yields the instant nextRun yields across a DST gap: 01:30 London on the spring-forward day is 01:00 UTC", () => {
+    expect(
+      latestRun("30 1 * * *", "Europe/London", at("2026-03-29T12:00:00Z"))._unsafeUnwrap(),
+    ).toEqual(at("2026-03-29T01:00:00Z"));
+  });
+
+  it("yields the first of a fold's two local times: 01:30 BST, not 01:30 GMT", () => {
+    expect(
+      latestRun("30 1 * * *", "Europe/London", at("2026-10-25T12:00:00Z"))._unsafeUnwrap(),
+    ).toEqual(at("2026-10-25T00:30:00Z"));
+  });
+
+  it("is null for a cron with no occurrence", () => {
+    expect(latestRun("0 0 31 2 *", "UTC", at("2026-06-01T00:00:00Z"))._unsafeUnwrap()).toBeNull();
+  });
+
+  it("is an error for a timezone that does not parse", () => {
+    expect(latestRun("0 9 * * *", "Nowhere/Bad", at("2026-06-01T00:00:00Z")).isErr()).toBe(true);
+  });
+});
+
+describe("countRuns", () => {
+  const range = (from: string, before: string, cap: number) => ({
+    from: new Date(from),
+    before: new Date(before),
+    cap,
+  });
+
+  it("counts an occurrence exactly at `from`, and none at `before`", () => {
+    expect(
+      countRuns(
+        "0 9 * * *",
+        "UTC",
+        range("2026-06-01T09:00:00Z", "2026-06-03T09:00:00Z", 1000),
+      )._unsafeUnwrap(),
+    ).toBe(2);
+  });
+
+  it("counts nothing in an empty range", () => {
+    expect(
+      countRuns(
+        "0 9 * * *",
+        "UTC",
+        range("2026-06-01T09:00:00Z", "2026-06-01T09:00:00Z", 1000),
+      )._unsafeUnwrap(),
+    ).toBe(0);
+  });
+
+  it("counts the DST-gap day once, at the instant after the gap", () => {
+    // 03-28 01:30Z, 03-29 01:00Z (02:00 BST), 03-30 00:30Z.
+    expect(
+      countRuns(
+        "30 1 * * *",
+        "Europe/London",
+        range("2026-03-28T01:30:00Z", "2026-03-31T00:00:00Z", 1000),
+      )._unsafeUnwrap(),
+    ).toBe(3);
+  });
+
+  it("counts the DST-fold day once", () => {
+    // 10-24 00:30Z, 10-25 00:30Z (the first 01:30), 10-26 01:30Z.
+    expect(
+      countRuns(
+        "30 1 * * *",
+        "Europe/London",
+        range("2026-10-24T00:30:00Z", "2026-10-27T00:00:00Z", 1000),
+      )._unsafeUnwrap(),
+    ).toBe(3);
+  });
+
+  it("counts nothing for a cron with no occurrence in range", () => {
+    expect(
+      countRuns(
+        "0 0 31 2 *",
+        "UTC",
+        range("2026-01-01T00:00:00Z", "2027-01-01T00:00:00Z", 1000),
+      )._unsafeUnwrap(),
+    ).toBe(0);
+  });
+
+  it("stops at the cap", () => {
+    // 1,440 minutely occurrences in the day.
+    const day = range("2026-06-01T00:00:00Z", "2026-06-02T00:00:00Z", 1000);
+    expect(countRuns("* * * * *", "UTC", day)._unsafeUnwrap()).toBe(1000);
+    expect(countRuns("* * * * *", "UTC", { ...day, cap: 5000 })._unsafeUnwrap()).toBe(1440);
+  });
+
+  it("is an error for a cron that does not parse", () => {
+    expect(
+      countRuns(
+        "not a cron",
+        "UTC",
+        range("2026-06-01T00:00:00Z", "2026-06-02T00:00:00Z", 10),
+      ).isErr(),
+    ).toBe(true);
   });
 });

@@ -74,7 +74,7 @@ async function seedFire(): Promise<{ taskId: string; fireId: string }> {
       prompt: "morning briefing",
       nextRunAt: new Date("2026-05-15T09:00:00.000Z"),
       enabled: true,
-      catchupMissed: false,
+      lateness: { kind: "next_occurrence" },
       source: "wizard",
     }),
   );
@@ -84,6 +84,7 @@ async function seedFire(): Promise<{ taskId: string; fireId: string }> {
       scheduledFor: SLOT,
       missedSlots: 0,
       expiresAt: null,
+      initial: { status: "owed" },
     }),
   );
   return { taskId: task.id, fireId: fire.id };

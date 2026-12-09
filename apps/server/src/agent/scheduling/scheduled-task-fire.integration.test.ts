@@ -125,7 +125,7 @@ async function seed(): Promise<{ taskId: string; fireId: string }> {
       prompt: "hourly",
       nextRunAt: new Date("2026-05-14T10:00:00.000Z"),
       enabled: true,
-      catchupMissed: false,
+      lateness: { kind: "next_occurrence" },
       source: "wizard",
     });
     const { fire } = await agentStore.insertOrRecoverFire(tx, {
@@ -133,6 +133,7 @@ async function seed(): Promise<{ taskId: string; fireId: string }> {
       scheduledFor: new Date(SLOT),
       missedSlots: 0,
       expiresAt: null,
+      initial: { status: "owed" },
     });
     return { taskId: task.id, fireId: fire.id };
   });

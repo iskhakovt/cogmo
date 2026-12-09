@@ -117,11 +117,54 @@ export function nextOccurrence(
   timezone: string,
   after: Date,
 ): Result<Date | null, CronUnparseable> {
+  return parsed(expression, timezone).map((cron) => cron.nextRun(after));
+}
+
+/**
+ * The latest occurrence at or before `at`: `null` when it has none, an error
+ * when the expression or the timezone does not parse. croner's reference is
+ * exclusive, so it is asked from `at` + 1 ms.
+ */
+export function latestRun(
+  expression: string,
+  timezone: string,
+  at: Date,
+): Result<Date | null, CronUnparseable> {
+  return parsed(expression, timezone).map(
+    (cron) => cron.previousRuns(1, new Date(at.getTime() + 1))[0] ?? null,
+  );
+}
+
+/**
+ * How many occurrences fall in `[from, before)`, counting no further than
+ * `cap`: forward enumeration, so a count matches the slots `nextOccurrence`
+ * would have yielded one by one.
+ */
+export function countRuns(
+  expression: string,
+  timezone: string,
+  range: { from: Date; before: Date; cap: number },
+): Result<number, CronUnparseable> {
+  return parsed(expression, timezone).map((cron) => {
+    let count = 0;
+    let run = cron.nextRun(new Date(range.from.getTime() - 1));
+    while (run !== null && run.getTime() < range.before.getTime() && count < range.cap) {
+      count += 1;
+      run = cron.nextRun(run);
+    }
+    return count;
+  });
+}
+
+/** A croner instance, or the parse error the expression or the timezone raises. */
+function parsed(expression: string, timezone: string): Result<Cron, CronUnparseable> {
   try {
-    return ok(new Cron(expression, { timezone, paused: true }).nextRun(after));
-  } catch (e) {
+    const cron = new Cron(expression, { timezone, paused: true });
     // croner throws on a pattern it can't parse at construction, and on an
     // unknown timezone at the first date it converts.
+    cron.nextRun(new Date(0));
+    return ok(cron);
+  } catch (e) {
     return err({ kind: "unparseable", message: e instanceof Error ? e.message : String(e) });
   }
 }

@@ -263,7 +263,7 @@ export function mockAgentStore(overrides?: Partial<AgentStore>): AgentStore {
       nextRunAt: new Date(0),
       lastRunAt: null,
       enabled: true,
-      catchupMissed: false,
+      lateness: { kind: "next_occurrence" },
       source: "agent",
       createdAt: new Date(0),
     }),

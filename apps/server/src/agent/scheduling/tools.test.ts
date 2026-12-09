@@ -125,22 +125,31 @@ describe("scheduleTask tool", () => {
     });
   });
 
-  it("threads catchupMissed through to the service (nested in recurring schedule)", async () => {
+  it.each([
+    { kind: "next_occurrence" as const },
+    { kind: "grace" as const, seconds: 600 },
+    { kind: "none" as const },
+  ])("threads a recurring $kind lateness through to the service", async (lateness) => {
     const create = vi.fn().mockResolvedValue(ok({ id: "task-3", nextRunAt: new Date() }));
-    const service = buildService({ create });
 
-    // catchupMissed now lives inside `schedule` (recurring branch) — see
-    // tools.ts schema. Passing it at top level would fail Zod parse
-    // (handled in the schema-rejection tests below).
     await scheduleTask.handler(
-      {
-        schedule: { kind: "recurring", cron: "0 9 * * *", catchupMissed: true },
-        prompt: "x",
-      },
-      service,
+      { schedule: { kind: "recurring", cron: "0 9 * * *", lateness }, prompt: "x" },
+      buildService({ create }),
     );
 
-    expect(create).toHaveBeenCalledWith(expect.objectContaining({ catchupMissed: true }));
+    expect(create).toHaveBeenCalledWith(expect.objectContaining({ lateness }));
+  });
+
+  it("threads a one-off's grace through to the service", async () => {
+    const create = vi.fn().mockResolvedValue(ok({ id: "task-4", nextRunAt: new Date() }));
+    const lateness = { kind: "grace" as const, seconds: 1800 };
+
+    await scheduleTask.handler(
+      { schedule: { kind: "one_off", runAt: "2099-01-01T00:00:00Z", lateness }, prompt: "x" },
+      buildService({ create }),
+    );
+
+    expect(create).toHaveBeenCalledWith(expect.objectContaining({ lateness }));
   });
 
   it("omits optional fields from the service call when not provided (no undefined props)", async () => {
@@ -154,7 +163,7 @@ describe("scheduleTask tool", () => {
 
     const [args] = create.mock.calls[0] ?? [];
     expect(args).not.toHaveProperty("timezone");
-    expect(args).not.toHaveProperty("catchupMissed");
+    expect(args).not.toHaveProperty("lateness");
   });
 
   // --- Error rendering: each SchedulingError kind rejects with helpful LLM-readable text ---
@@ -192,6 +201,11 @@ describe("scheduleTask tool", () => {
       "invalid runAt",
       { kind: "invalid_run_at", runAt: "nope", message: "not parseable" },
       /invalid runAt 'nope'.*not parseable/,
+    ],
+    [
+      "grace out of range",
+      { kind: "invalid_grace", seconds: 10, minSeconds: 300, maxSeconds: 31_536_000 },
+      /grace of 10s is out of range.*from 300 to 31536000/,
     ],
     [
       "task cap exceeded",
@@ -383,18 +397,60 @@ describe("Tool schemas reject malformed input", () => {
     expect(create).not.toHaveBeenCalled();
   });
 
-  it("scheduleTask: rejects catchupMissed on the one_off branch (schema-unrepresentable)", async () => {
-    // catchupMissed lives inside the recurring schema. Passing it
-    // alongside `kind: "one_off"` should fail Zod discriminator parse.
+  it.each([
+    { kind: "recurring", cron: "0 9 * * *", catchupMissed: true },
+    { kind: "recurring", cron: "0 9 * * *", catchupMissed: false },
+    { kind: "one_off", runAt: "2099-01-01T00:00:00Z", catchupMissed: true },
+  ])("scheduleTask: refuses catchupMissed on a $kind schedule", async (schedule) => {
     const create = vi.fn();
+    const result = await scheduleTask.handler({ schedule, prompt: "x" }, buildService({ create }));
+    const { message } = result._unsafeUnwrapErr();
+    expect(message).toContain("catchupMissed");
+    expect(message).toContain("lateness");
+    expect(create).not.toHaveBeenCalled();
+  });
+
+  it("scheduleTask: refuses a top-level catchupMissed, pointing at lateness", async () => {
+    const create = vi.fn().mockResolvedValue(ok({ id: "task-5", nextRunAt: new Date() }));
     const result = await scheduleTask.handler(
-      {
-        schedule: { kind: "one_off", runAt: "2099-01-01T00:00:00Z", catchupMissed: true },
-        prompt: "x",
-      },
+      { schedule: { kind: "recurring", cron: "0 9 * * *" }, prompt: "x", catchupMissed: true },
       buildService({ create }),
     );
-    expect(result._unsafeUnwrapErr().message).toContain("catchupMissed");
+    const { message } = result._unsafeUnwrapErr();
+    expect(message).toContain("catchupMissed");
+    expect(message).toContain("lateness");
+    expect(create).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [
+      "a next_occurrence lateness on a one-off",
+      { kind: "one_off", runAt: "2099-01-01T00:00:00Z", lateness: { kind: "next_occurrence" } },
+    ],
+    [
+      "a grace under five minutes",
+      { kind: "recurring", cron: "0 9 * * *", lateness: { kind: "grace", seconds: 299 } },
+    ],
+    [
+      "a grace over a year",
+      { kind: "recurring", cron: "0 9 * * *", lateness: { kind: "grace", seconds: 31_536_001 } },
+    ],
+    [
+      "a grace in fractional seconds",
+      {
+        kind: "one_off",
+        runAt: "2099-01-01T00:00:00Z",
+        lateness: { kind: "grace", seconds: 600.5 },
+      },
+    ],
+    [
+      "a grace with no seconds",
+      { kind: "recurring", cron: "0 9 * * *", lateness: { kind: "grace" } },
+    ],
+  ])("scheduleTask: refuses %s", async (_label, schedule) => {
+    const create = vi.fn();
+    const result = await scheduleTask.handler({ schedule, prompt: "x" }, buildService({ create }));
+    expect(result.isErr()).toBe(true);
     expect(create).not.toHaveBeenCalled();
   });
 
