@@ -110,7 +110,6 @@ describe("pipeline/gate.pending bounds", () => {
     conversationId: "conv-1",
     pipelineName: "p",
     stageId: "s",
-    prompt: "Approve?",
     timeoutMs: 60_000,
     onTimeout: { kind: "abort" as const },
   };

@@ -36,7 +36,7 @@ Post-commit emits, classified by the rule. "Plan slice" is [orchestration-tempor
 | `coding/task/failure-notice` | `agent/coding/announce-task-failure.ts:91`; it reads, commits nothing | An activity | `emit` semantics: the activity retries |
 | `conversation/cooldown/cleared` | `transport/namespaces/cooldown-cleared.ts:32` | Telemetry ([agent-resilience.md](agent-resilience.md) → Telemetry) | Disposable |
 | `skills/deploy/outcome` | `skills/deploy/announce-outcome.ts:28` | Caught and logged; `/skills` lists the deploy | Disposable |
-| `pipeline/gate.resolved` | `transport/namespaces/pipelines.ts:62`; nothing commits before it | The tap fails; the user taps again | Command |
+| `pipeline/gate.resolved` | `transport/namespaces/pipelines.ts:63`, keyed on the gate and the decision; nothing commits before it | The tap fails; the user taps again, onto the same id | Command |
 | `inbound/ready` (`origin: settlement`) `[proposed]` | A turn's Complete when rows were deferred to it, or its Fail as abandoned ([turn-batching.md](turn-batching.md#admission)) | Not emitted | Owed, recorded with the settlement: the use case emits from within, for the turn and for the reconciler |
 | `adapter/direct/outbound` | `transport/adapters/direct.ts:126` | Delivery, not a notification | Out of scope; plan slice 7 replaces it |
 
@@ -160,7 +160,7 @@ const outcome = await deps.runInTx(async (tx) => {
 void deps.relay.wake();
 ```
 
-A `refused` outcome means an earlier record under the same id was refused and is waiting for an operator: the use case's commit stands, and it logs the outcome. A use case that `EventPublisher.send`s an owable event after a commit is the bug class; `OWED_EVENT_TYPES` names the events review checks for.
+A `refused` outcome means an earlier record under the same id was refused and is waiting for an operator. Where an id can recur (a ticker's fire, stamped with its slot), the use case's commit stands and it logs the outcome after the commit. Where every id is new in the transaction (an inbound's arrival, a boundary's resolution), the outcome is an invariant violation and the use case throws. A use case that `EventPublisher.send`s an owable event after a commit is the bug class; `OWED_EVENT_TYPES` names the events review checks for.
 
 ## Relay `[confirmed]`
 

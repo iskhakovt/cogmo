@@ -2,7 +2,6 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   type CodingTaskFailureNoticeData,
   codingTaskFailureNotice,
-  pipelineGatePending,
   type SkillsDeployOutcomeData,
   skillsDeployOutcome,
 } from "../../../inngest/events.js";
@@ -22,28 +21,6 @@ vi.mock("grammy", async () => (await import("../../../test/telegram/grammy-mock.
 describe("telegramFunctions", () => {
   beforeEach(() => {
     resetGrammyMock();
-  });
-
-  describe("pipeline gate", () => {
-    it("registers the pipeline gate poster on pipeline/gate.pending when gate deps are supplied", async () => {
-      const inngest = mockInngest();
-      await setup({
-        channelId: "tg-ch",
-        credentials: { token: "fake" },
-        transport: mockTransport(),
-        attachments: mockAttachmentStore(),
-        inngest,
-        boundary: { promptTimeoutMs: 30000, minUserTurns: 3 },
-        pipelineGate: { runInTx: fakeRunInTx, transportStore: mockTransportStore() },
-      });
-
-      const opts = vi.mocked(inngest.createFunction).mock.calls.map((call) => call[0]);
-      expect(opts).toContainEqual({
-        id: "telegram-pipeline-gate-tg-ch",
-        triggers: [pipelineGatePending],
-        retries: 0,
-      });
-    });
   });
 
   describe("skill deploy outcome", () => {

@@ -1,16 +1,14 @@
-/** The Inngest functions a Telegram channel serves: coding progress, skill deploy outcomes and coding failure notices, pipeline gates. */
+/** The Inngest functions a Telegram channel serves: coding progress, skill deploy outcomes and coding failure notices. */
 
 import type { Bot } from "grammy";
 import { startCodingProgressSubscriber } from "../../../agent/coding/progress-subscriber.js";
 import {
   codingTaskFailureNotice,
   codingTaskStart,
-  pipelineGatePending,
   skillsDeployOutcome,
 } from "../../../inngest/events.js";
 import type { AdapterDeps, AdapterSetupResult } from "../../adapter-module.js";
 import { postCodingFailureNotice } from "./coding-failure-notice-poster.js";
-import { postPipelineGateKeyboard } from "./pipeline-gate-poster.js";
 import { postSkillsDeployOutcome } from "./skills-deploy-outcome-poster.js";
 
 export function telegramFunctions(deps: AdapterDeps, bot: Bot): AdapterSetupResult["functions"] {
@@ -99,31 +97,6 @@ export function telegramFunctions(deps: AdapterDeps, bot: Bot): AdapterSetupResu
             runInTx,
             transportStore,
             sendMessage: (chatId, text) => bot.api.sendMessage(chatId, text),
-          }),
-      ),
-    );
-  }
-
-  // Pipeline gate checkpoint — post the Approve / Cancel keyboard to this
-  // channel's session on the run conversation when a run parks on a gate.
-  // The gate's waiter owns the timeout, so a post that fails or never
-  // happens cannot wedge the run.
-  if (deps.pipelineGate) {
-    const { runInTx, transportStore } = deps.pipelineGate;
-    functions.push(
-      inngest.createFunction(
-        {
-          id: `telegram-pipeline-gate-${channelId}`,
-          triggers: [pipelineGatePending],
-          retries: 0,
-        },
-        async ({ event }) =>
-          postPipelineGateKeyboard({
-            event: event.data,
-            channelId,
-            runInTx,
-            transportStore,
-            sendMessage: (chatId, text, opts) => bot.api.sendMessage(chatId, text, opts),
           }),
       ),
     );

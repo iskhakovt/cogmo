@@ -202,6 +202,16 @@ export interface TranscriptStore {
   ): Promise<{ id: string; lastInboundMessageId: string } | undefined>;
 
   /**
+   * Each conversation whose newest chat reply created before `before`, chosen
+   * as `getLastAssistantMessage` chooses it, was created after `after`, with
+   * that reply's id; both bounds exclusive. Ordered by the reply's id.
+   */
+  listConversationsAnsweredSince(
+    tx: Transaction,
+    bounds: { after: Date; before: Date },
+  ): Promise<ReadonlyArray<{ conversationId: string; messageId: string }>>;
+
+  /**
    * The newest assistant row newer than `afterMessageId` (any row when
    * `null`) carrying `inboundId` as its cursor — the final reply of a
    * committed `persist-new-messages` for that batch — and whether its content
@@ -499,6 +509,51 @@ export class DrizzleTranscriptStore implements TranscriptStore {
       .orderBy(desc(messages.id))
       .limit(1);
     return rows[0];
+  }
+
+  async listConversationsAnsweredSince(
+    tx: Transaction,
+    bounds: { after: Date; before: Date },
+  ): Promise<ReadonlyArray<{ conversationId: string; messageId: string }>> {
+    const { after, before } = bounds;
+    // Only a conversation with an assistant row in the window can have its
+    // newest chat reply there.
+    const active = tx
+      .selectDistinct({ conversationId: messages.conversationId })
+      .from(messages)
+      .where(
+        and(
+          eq(messages.role, "assistant"),
+          gt(messages.createdAt, after),
+          lt(messages.createdAt, before),
+        ),
+      );
+    // Each one's newest chat reply before `before`, as `getLastAssistantMessage`
+    // reads it; `after` bounds that reply alone, so an older reply in the
+    // window never stands in for a newer one out of it.
+    const newest = tx
+      .selectDistinctOn([messages.conversationId], {
+        conversationId: messages.conversationId,
+        messageId: messages.id,
+        createdAt: messages.createdAt,
+      })
+      .from(messages)
+      .leftJoin(inboundMessages, eq(inboundMessages.id, messages.lastInboundMessageId))
+      .where(
+        and(
+          inArray(messages.conversationId, active),
+          eq(messages.role, "assistant"),
+          or(isNull(inboundMessages.source), ne(inboundMessages.source, "pipeline")),
+          lt(messages.createdAt, before),
+        ),
+      )
+      .orderBy(messages.conversationId, desc(messages.id))
+      .as("newest_reply");
+    return tx
+      .select({ conversationId: newest.conversationId, messageId: newest.messageId })
+      .from(newest)
+      .where(gt(newest.createdAt, after))
+      .orderBy(asc(newest.messageId));
   }
 
   async findLastAssistantMessageByInbound(

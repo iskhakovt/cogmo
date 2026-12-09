@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
 import { inngest } from "../../inngest/client.js";
 import { conversationTurnConcurrency } from "../../inngest/concurrency.js";
+import type { EventPublisher } from "../../inngest/durable.js";
 import { pipelineStageDue, responseReady } from "../../inngest/events.js";
 import {
   directStep,
@@ -15,6 +16,9 @@ import type { AgenticStageOutcome } from "./run-agentic-stage.js";
 import { createPipelineStageRunner } from "./stage-runner.js";
 import type { PipelineRunStatus, PipelineRunStore } from "./store/index.js";
 import type { PipelineDefinition } from "./types.js";
+
+/** What the runner emits through; `clearMocks` empties its calls before each test. */
+const publisher = mock<EventPublisher>();
 
 let sendSpy: ReturnType<typeof spyOnInngestSend>;
 beforeEach(() => {
@@ -87,6 +91,7 @@ function harness(outcome?: AgenticStageOutcome) {
     runInTx: fakeRunInTx,
     runStore,
     deliveryRouter: { notifyConversation },
+    publisher,
     executeAgenticStage,
   });
   return { fn, runStore, notifyConversation, executeAgenticStage };
@@ -125,8 +130,8 @@ describe("createPipelineStageRunner", () => {
       output: artifact,
       toStage: "approve",
     });
-    expect(ctx.step.sendEvent).toHaveBeenCalledWith(
-      "emit-next-stage",
+    expect(ctx.step.run).toHaveBeenCalledWith("emit-next-stage", expect.any(Function));
+    expect(publisher.send).toHaveBeenCalledWith(
       expect.objectContaining({
         name: "pipeline/stage.due",
         data: { runId: RUN_ID, conversationId: "conv-1", stageId: "approve", iteration: 0 },
@@ -154,8 +159,8 @@ describe("createPipelineStageRunner", () => {
       expect.anything(),
       expect.anything(),
     );
-    expect(ctx.step.sendEvent).toHaveBeenCalledWith(
-      "emit-next-stage",
+    expect(ctx.step.run).toHaveBeenCalledWith("emit-next-stage", expect.any(Function));
+    expect(publisher.send).toHaveBeenCalledWith(
       expect.objectContaining({
         data: { runId: RUN_ID, conversationId: "conv-1", stageId: "approve", iteration: 0 },
       }),
@@ -167,7 +172,7 @@ describe("createPipelineStageRunner", () => {
     runStore.completeRun.mockResolvedValue({ kind: "advanced" });
     const t = new InngestTestEngine({ function: fn, events: [stageDue("build")] });
 
-    const { result, ctx } = await t.execute({
+    const { result } = await t.execute({
       steps: [{ id: "load-run", handler: () => snapshot({ currentStage: "build" }) }],
     });
 
@@ -177,7 +182,7 @@ describe("createPipelineStageRunner", () => {
       fromStage: "build",
       output: null,
     });
-    expect(ctx.step.sendEvent).not.toHaveBeenCalled();
+    expect(publisher.send).not.toHaveBeenCalled();
     expect(notifyConversation).toHaveBeenCalledWith(
       "conv-1",
       '✅ Pipeline "plan-then-build" completed.',
@@ -196,8 +201,8 @@ describe("createPipelineStageRunner", () => {
     expect(result).toEqual({ status: "waiting_gate" });
     expect(runStore.parkAtGate).toHaveBeenCalledWith(expect.anything(), RUN_ID);
     expect(executeAgenticStage).not.toHaveBeenCalled();
-    expect(ctx.step.sendEvent).toHaveBeenCalledWith(
-      "emit-gate-pending",
+    expect(ctx.step.run).toHaveBeenCalledWith("emit-gate-pending", expect.any(Function));
+    expect(publisher.send).toHaveBeenCalledWith(
       expect.objectContaining({
         name: "pipeline/gate.pending",
         id: `pipeline-gate-pending-${RUN_ID}:approve:0`,
@@ -207,7 +212,6 @@ describe("createPipelineStageRunner", () => {
           conversationId: "conv-1",
           pipelineName: "plan-then-build",
           stageId: "approve",
-          prompt: "Approve the plan?",
           timeoutMs: 2 * 86_400_000,
           onTimeout: { kind: "remind", maxReminders: 1, finalAction: "abort" },
         },
@@ -224,14 +228,14 @@ describe("createPipelineStageRunner", () => {
     const { fn, runStore, executeAgenticStage } = harness();
     const t = new InngestTestEngine({ function: fn, events: [stageDue("draft")] });
 
-    const { result, ctx } = await t.execute({
+    const { result } = await t.execute({
       steps: [{ id: "load-run", handler: () => snapshot(overrides) }],
     });
 
     expect(result).toEqual({ status: "skipped", reason: "stale" });
     expect(executeAgenticStage).not.toHaveBeenCalled();
     expect(runStore.advanceStage).not.toHaveBeenCalled();
-    expect(ctx.step.sendEvent).not.toHaveBeenCalled();
+    expect(publisher.send).not.toHaveBeenCalled();
   });
 
   it("skips a delivery for a run that does not exist", async () => {
@@ -251,7 +255,7 @@ describe("createPipelineStageRunner", () => {
     runStore.failRunAt.mockResolvedValue({ kind: "failed", conversationId: "conv-1" });
     const t = new InngestTestEngine({ function: fn, events: [stageDue("draft")] });
 
-    const { result, ctx } = await t.execute({
+    const { result } = await t.execute({
       steps: [{ id: "load-run", handler: () => snapshot() }],
     });
 
@@ -262,7 +266,7 @@ describe("createPipelineStageRunner", () => {
       failure,
     );
     expect(runStore.advanceStage).not.toHaveBeenCalled();
-    expect(ctx.step.sendEvent).not.toHaveBeenCalled();
+    expect(publisher.send).not.toHaveBeenCalled();
     expect(notifyConversation).toHaveBeenCalledWith(
       "conv-1",
       '❌ Pipeline "plan-then-build" failed at stage "draft": the stage\'s result did not match its declared output (/title is required)',
@@ -317,12 +321,12 @@ describe("createPipelineStageRunner", () => {
     });
     const t = new InngestTestEngine({ function: fn, events: [stageDue("draft")] });
 
-    const { result, ctx } = await t.execute({
+    const { result } = await t.execute({
       steps: [{ id: "load-run", handler: () => snapshot() }],
     });
 
     expect(result).toEqual({ status: "skipped", reason: "stale" });
-    expect(ctx.step.sendEvent).not.toHaveBeenCalled();
+    expect(publisher.send).not.toHaveBeenCalled();
   });
 
   it("fails a run whose definition reaches a wait stage", async () => {
@@ -468,8 +472,8 @@ describe("createPipelineStageRunner", () => {
       });
 
       expect(result).toEqual({ status: "waiting_gate" });
-      expect(ctx.step.sendEvent).toHaveBeenCalledWith(
-        "emit-gate-pending",
+      expect(ctx.step.run).toHaveBeenCalledWith("emit-gate-pending", expect.any(Function));
+      expect(publisher.send).toHaveBeenCalledWith(
         expect.objectContaining({ id: `pipeline-gate-pending-${RUN_ID}:approve:0` }),
       );
     });
@@ -479,12 +483,12 @@ describe("createPipelineStageRunner", () => {
       runStore.parkAtGate.mockResolvedValue(at("waiting_gate", "sign-off", 0));
       const t = new InngestTestEngine({ function: fn, events: [stageDue("approve")] });
 
-      const { result, ctx } = await t.execute({
+      const { result } = await t.execute({
         steps: [{ id: "load-run", handler: () => snapshot({ currentStage: "approve" }) }],
       });
 
       expect(result).toEqual({ status: "skipped", reason: "stale" });
-      expect(ctx.step.sendEvent).not.toHaveBeenCalled();
+      expect(publisher.send).not.toHaveBeenCalled();
     });
 
     it("re-sends the next stage when the advance had already committed", async () => {
@@ -497,8 +501,8 @@ describe("createPipelineStageRunner", () => {
       });
 
       expect(result).toEqual({ status: "advanced", nextStage: "approve" });
-      expect(ctx.step.sendEvent).toHaveBeenCalledWith(
-        "emit-next-stage",
+      expect(ctx.step.run).toHaveBeenCalledWith("emit-next-stage", expect.any(Function));
+      expect(publisher.send).toHaveBeenCalledWith(
         expect.objectContaining({ id: `pipeline-stage-due-${RUN_ID}-approve-0` }),
       );
     });
@@ -537,12 +541,12 @@ describe("createPipelineStageRunner", () => {
       runStore.advanceStage.mockResolvedValue(at("running", "build", 0));
       const t = new InngestTestEngine({ function: fn, events: [stageDue("draft")] });
 
-      const { result, ctx } = await t.execute({
+      const { result } = await t.execute({
         steps: [{ id: "load-run", handler: () => snapshot() }],
       });
 
       expect(result).toEqual({ status: "skipped", reason: "stale" });
-      expect(ctx.step.sendEvent).not.toHaveBeenCalled();
+      expect(publisher.send).not.toHaveBeenCalled();
     });
   });
 

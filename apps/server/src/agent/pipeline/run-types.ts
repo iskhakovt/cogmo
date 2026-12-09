@@ -36,9 +36,10 @@ export const StageOutputsSchema = z.record(z.string(), StageArtifactSchema);
 export type StageOutputs = z.infer<typeof StageOutputsSchema>;
 
 /**
- * The resolution that claimed the run's latest gate. `resolverRunId` is its
- * Inngest function run, stable across that run's retries, so a re-run step
- * recognises its own claim. Written with the `waiting_gate → running` flip.
+ * The resolution that claimed the run's latest gate. `resolverRunId` is the
+ * resolving workflow's id, stable across its activity's retries, so a re-run
+ * activity recognises its own claim. Written with the `waiting_gate → running`
+ * flip.
  */
 export const GateResolutionSchema = z
   .object({ gateKey: z.string().min(1), resolverRunId: z.string().min(1) })

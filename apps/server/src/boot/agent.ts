@@ -14,8 +14,7 @@ import { createObserver, triggerReflection } from "../agent/evolution/index.js";
 import { createHandleMessage } from "../agent/handle-message.js";
 import { ImageToolsLoader } from "../agent/image-tools-loader.js";
 import { runStreamingAgentLoop } from "../agent/loop.js";
-import { createPipelineGateResolver } from "../agent/pipeline/gate-resolver.js";
-import { createPipelineGateWaiter } from "../agent/pipeline/gate-waiter.js";
+import { createPipelineGateActivities } from "../agent/pipeline/gate-functions.js";
 import { type AgenticStageDeps, runAgenticStage } from "../agent/pipeline/run-agentic-stage.js";
 import { createPipelineStageRunner } from "../agent/pipeline/stage-runner.js";
 import { DefaultPromptSource } from "../agent/prompt.js";
@@ -185,18 +184,13 @@ export function createAgentFunctions(
   // User-defined pipeline runs (design/pipelines.md → Execution Model): one
   // short function per stage, gates parked in the DB behind a timeout waiter,
   // and a resolver that owns the `waiting_gate` transition for taps and
-  // timeouts alike.
+  // timeouts alike. The gates' functions run on Temporal.
   const pipelineStageRunner = createPipelineStageRunner({
     runInTx: core.runInTx,
     runStore: core.pipelineRunStore,
     deliveryRouter,
+    publisher,
     executeAgenticStage: (args, steps, log) => runAgenticStage(turnDeps, args, steps, log),
-  });
-  const pipelineGateWaiter = createPipelineGateWaiter({ deliveryRouter });
-  const pipelineGateResolver = createPipelineGateResolver({
-    runInTx: core.runInTx,
-    runStore: core.pipelineRunStore,
-    deliveryRouter,
   });
 
   const observer = createObserver(observerDeps(core));
@@ -204,6 +198,7 @@ export function createAgentFunctions(
   const recoverConversation = createRecoverConversation({
     runInTx: core.runInTx,
     agentStore: core.agentStore,
+    publisher,
   });
 
   // Worker-death reconcile — subscribes to `inngest/function.failed` and
@@ -211,17 +206,24 @@ export function createAgentFunctions(
   // (`id: errored-${runId}`) when `handle-message`'s `onFailure` couldn't
   // fire (Inngest connect-mode worker-death class). Mirrors the coding
   // reconciler shape. See design/agent-resilience.md → Triggers.
-  const handleMessageReconcile = createHandleMessageReconcile(inngest);
+  const handleMessageReconcile = createHandleMessageReconcile(inngest, publisher);
 
   // Scheduled-task ticker — static 1-min cron that locks due rows from
   // `scheduled_tasks` and owes their `agent/scheduled-task.fire` events.
   // See `src/agent/scheduling/ticker.ts`.
-  const activities = createSchedulingTickerActivities({
-    runInTx: core.runInTx,
-    store: core.agentStore,
-    owedEvents: core.owedEventStore,
-    relay: owedRelay,
-  });
+  const activities = {
+    ...createSchedulingTickerActivities({
+      runInTx: core.runInTx,
+      store: core.agentStore,
+      owedEvents: core.owedEventStore,
+      relay: owedRelay,
+    }),
+    ...createPipelineGateActivities({
+      runInTx: core.runInTx,
+      runStore: core.pipelineRunStore,
+      deliveryRouter,
+    }),
+  };
 
   // Scheduled-task fire handler — receives `agent/scheduled-task.fire`,
   // reuses the user's engaged conversation or rotates onto a fresh one,
@@ -241,8 +243,6 @@ export function createAgentFunctions(
   return {
     handleMessage,
     pipelineStageRunner,
-    pipelineGateWaiter,
-    pipelineGateResolver,
     observer,
     recoverConversation,
     handleMessageReconcile,

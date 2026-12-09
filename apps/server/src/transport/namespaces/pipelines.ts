@@ -2,7 +2,7 @@ import { err, ok, type Result } from "neverthrow";
 import { gateToken } from "../../agent/pipeline/gate-keyboard.js";
 import type { PipelineRunStore } from "../../agent/pipeline/store/index.js";
 import type { EventPublisher } from "../../inngest/durable.js";
-import { pipelineGateKey, pipelineGateResolved } from "../../inngest/events.js";
+import { buildPipelineGateTapEvent, pipelineGateKey } from "../../inngest/events.js";
 import type { TransportError } from "../transport-error.js";
 import type { TransportContext } from "./context.js";
 
@@ -13,11 +13,12 @@ import type { TransportContext } from "./context.js";
  */
 export interface PipelinesNamespace {
   /**
-   * Emit `pipeline/gate.resolved` if `gateToken` names the gate the run is
-   * parked on, so a leftover button from an earlier gate is refused. The
-   * tapper is identified before the run is looked up, so an unknown tapper
-   * learns nothing about which runs exist. The status check is advisory;
-   * the resolver's conditional flip decides races.
+   * Emit `pipeline/gate.resolved`, keyed on the gate and the decision, if
+   * `gateToken` names the gate the run is parked on, so a leftover button
+   * from an earlier gate is refused. The tapper is identified before the run
+   * is looked up, so an unknown tapper learns nothing about which runs exist.
+   * The status check is advisory; the resolver's conditional flip decides
+   * races.
    */
   resolveGate(
     runId: string,
@@ -60,7 +61,7 @@ export function createPipelines(
       if (checked.isErr()) return err(checked.error);
       const { gateKey, conversationId, pipelineName, stageId } = checked.value;
       await inngest.send(
-        pipelineGateResolved.create({
+        buildPipelineGateTapEvent({
           runId,
           gateKey,
           conversationId,

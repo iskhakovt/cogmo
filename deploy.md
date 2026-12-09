@@ -634,3 +634,15 @@ docker pull ghcr.io/iskhakovt/cogmo:<new-version>
 docker stop cogmo && docker rm cogmo
 # re-run the `serve` command from "Bootstrap sequence" step 3 with the new tag
 ```
+
+### Upgrading to the Temporal major
+
+The major release that moves orchestration from Inngest to Temporal hands work over once, at its first boot ([design](design/orchestration-temporal.md#cutover-proposed)). Nothing can confirm Inngest is idle, so that boot abandons what Inngest holds and re-arms what it can from the database; what it can't rebuild is lost if it is in flight ([residuals](design/orchestration-temporal.md#cutover-residuals)). Upgrade at a quiet moment: no reply being written, no coding task, pipeline stage or approval prompt in progress.
+
+1. Set up Temporal's databases, server and namespace ([Temporal](#temporal)).
+2. Move any client that posts to Inngest's event API off it: a post after the stop is lost. Then stop `serve`, then Inngest, then Redis. Keep Inngest's and Redis's data.
+3. Back up the database and the skills repo (`COGMO_SKILLS_PATH`) together: the major's boot commits its toolchain to the repo and records that in the database.
+4. Start the major's `serve`. Its first boot applies migrations, records the cutover in `orchestration_cutovers`, re-arms, moves the row to `done`, and only then starts the Temporal worker and takes messages. The release itself refuses to boot over work only the previous release can finish, and says which.
+5. Confirm: the log has `cutover re-arm done` once and `temporal worker running`; `SELECT status FROM orchestration_cutovers` reads `done`; a message is answered, crons tick, and no workflow is stuck retrying a workflow task. Then retire Inngest and Redis.
+
+**Going back.** Stop every instance of the major first: a boot still running can move the row to `done`. Then read the row. While it is missing or `rearming`, the major has taken no work: restore both backups, give Temporal an empty start for a later attempt (drop and set up its two databases and its namespace again, which assumes the Temporal instance serves cogmo alone, as [Temporal](#temporal) sets it up; dropping them on a shared instance takes every other namespace with them), start Redis, then Inngest, on their kept data, then the previous release. The one case needing no restore is a boot the release refused before its migrations ran, which wrote nothing: start Redis, Inngest and the previous release. Any other failed boot may have migrated the database or committed to the skills repo, so restore. From `done` on, the way out is forward only: a restore would lose work the major has taken.

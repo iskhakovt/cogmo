@@ -36,16 +36,18 @@ function isVerdictFor<K extends ChannelActionKind>(
 export function createChannelActions(
   adapters: ReadonlyMap<string, { adapter: Adapter | StreamingAdapter }>,
 ): ChannelActions {
-  return {
-    async perform(channelId, action) {
-      const entry = adapters.get(channelId);
-      if (entry === undefined) return { kind: "no_channel" };
-      if (entry.adapter.act === undefined) return { kind: "unsupported" };
-      // The action may come from workflow history; the adapter receives only a valid one.
-      const verdict = await entry.adapter.act(ChannelActionSchema.parse(action));
-      if (isVerdictFor(verdict, action.kind)) return verdict;
-      // An adapter's verdict names the action it answers; another kind is a bug in the adapter.
-      throw new Error(`channel ${channelId} answered a ${action.kind} action with another kind`);
-    },
-  };
+  async function perform<A extends ChannelAction>(
+    channelId: string,
+    action: A,
+  ): Promise<ChannelActionResult<A["kind"]>> {
+    const entry = adapters.get(channelId);
+    if (entry === undefined) return { kind: "no_channel" };
+    if (entry.adapter.act === undefined) return { kind: "unsupported" };
+    // The action may come from workflow history; the adapter receives only a valid one.
+    const verdict = await entry.adapter.act(ChannelActionSchema.parse(action));
+    if (isVerdictFor<A["kind"]>(verdict, action.kind)) return verdict;
+    // An adapter's verdict names the action it answers; another kind is a bug in the adapter.
+    throw new Error(`channel ${channelId} answered a ${action.kind} action with another kind`);
+  }
+  return { perform };
 }

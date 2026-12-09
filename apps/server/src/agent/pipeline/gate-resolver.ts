@@ -1,64 +1,47 @@
 /**
- * Inngest function for `pipeline/gate.resolved`: applies the resolution in
- * one step, then sends its follow-ups (`pipeline/gate.settled`, the next
- * stage, a notice), each in its own step. Per-run concurrency of one, so a
- * tap and a timeout for the same gate queue and the second reads `stale`.
+ * What `pipeline-gate-resolver` does once a resolution has an outcome: the
+ * events it emits and the notice the run's conversation hears. Pure, so its
+ * workflow bundles it (`gate-resolver.workflow.ts`).
  *
- * A stale outcome whose recorded claim is this function run's own is a re-run
- * after the commit: it re-sends what the first run may have lost, while the
- * run still sits where its effect left it. Otherwise another resolution won
- * and sent its own follow-ups; this one stays silent, except to tell a tap
- * its decision didn't take.
+ * A stale outcome whose recorded claim is this resolution's own is a re-run
+ * after the commit: it re-sends what the first attempt may have lost, while
+ * the run still sits where its effect left it. Otherwise another resolution
+ * won and sent its own follow-ups; this one stays silent, except to tell a
+ * tap its decision didn't take.
  *
- * `onFailure` inspects the run under the failed run's id. Still parked means
- * nothing committed: a tap is told the gate resolves on its timeout, and a
- * timeout, with no waiter left, fails the run. The check and the failure
- * share one transaction, since `onFailure` runs outside the per-run
- * concurrency and a tap can claim the gate in between. Moved on, it sends the
- * follow-ups the stale path would, so a failure never stops a moving run.
+ * A resolution that failed for good is inspected under its own claim. Still
+ * parked means nothing committed: a tap is told the gate resolves on its
+ * timeout, and a timeout, with no waiter left, has failed the run. Moved on,
+ * it sends the follow-ups the stale path would, so a failure never stops a
+ * moving run.
  */
 
-import { match, P } from "ts-pattern";
-import { inngest as inngestClient } from "../../inngest/client.js";
-import { type Durable, fromStepTools } from "../../inngest/durable.js";
-import {
-  buildPipelineStageDueEvent,
-  type PipelineGateDecision,
-  pipelineGateResolved,
-  pipelineGateSettled,
-} from "../../inngest/events.js";
-import { logger } from "../../logger.js";
-import type { DeliveryRouter } from "../../transport/delivery-router.js";
-import { notifyAfterRetries } from "./notify.js";
-import {
-  inspectFailedResolution,
-  type ResolveGateDeps,
-  type ResolveGateOutcome,
-  resolveGate,
-} from "./resolve-gate.js";
-import type { PipelineRunStore } from "./store/index.js";
-
-const log = logger.child({ component: "pipeline.gate-resolver" });
+import { match } from "ts-pattern";
+import type { DefinedEvent } from "../../inngest/durable.js";
+import type { PipelineGateDecision } from "../../inngest/events.js";
+import type { FlowEventOf } from "../../temporal/flow/types.js";
+import type { FailedResolutionInspection, ResolveGateOutcome } from "./resolve-gate.js";
 
 const TOO_LATE =
   "⌛ That decision arrived after the checkpoint had already been resolved, so it was not applied.";
 const RUN_STOPPED = "⌛ That decision wasn't applied: the pipeline run has already stopped.";
-
-export interface PipelineGateResolverDeps extends ResolveGateDeps {
-  runStore: ResolveGateDeps["runStore"] & Pick<PipelineRunStore, "failRun">;
-  deliveryRouter: Pick<DeliveryRouter, "notifyConversation">;
-}
+const TAP_FAILED =
+  "⚠️ Your decision at this checkpoint couldn't be applied. The checkpoint is still open and will resolve on its timeout.";
+const TIMEOUT_FAILED =
+  "❌ A pipeline checkpoint's timeout couldn't be applied, so the run has stopped.";
 
 type StaleOutcome = Extract<ResolveGateOutcome, { kind: "stale" }>;
 
-interface GateResolution {
-  runId: string;
-  gateKey: string;
-  conversationId: string;
-  decision: PipelineGateDecision;
+/** A follow-up event, keyed: every workflow id it reaches derives from its id. */
+export type GateFollowUpEvent = DefinedEvent & { id: string };
+
+/** What a resolution sends once its outcome is known. */
+export interface GateFollowUps {
+  events: GateFollowUpEvent[];
+  notice: string | null;
 }
 
-function isTap(decision: PipelineGateDecision): boolean {
+export function isTap(decision: PipelineGateDecision): boolean {
   return decision === "approved" || decision === "cancelled";
 }
 
@@ -152,106 +135,52 @@ export function gateNotice(
 
 /**
  * Settle the gate's waiter, send the next stage when this resolution advanced
- * the run (or, as its own re-run, finds it still `running` there; deduped on
- * the run cursor), and deliver the notice.
+ * the run (or, as its own re-run, finds it still `running` there), and the
+ * notice. `pipeline/gate.settled` is keyed on the resolution's event; the next
+ * stage on the run cursor, the id `buildPipelineStageDueEvent` gives it.
  */
-async function sendFollowUps(
-  step: Pick<Durable, "run" | "sendEvent">,
-  deliveryRouter: PipelineGateResolverDeps["deliveryRouter"],
-  resolution: GateResolution,
+export function gateFollowUps(
+  event: FlowEventOf<"pipeline/gate.resolved">,
   outcome: ResolveGateOutcome,
-): Promise<void> {
-  const { runId, gateKey, conversationId, decision } = resolution;
-  if (outcome.kind !== "not_found") {
-    await step.sendEvent("emit-gate-settled", pipelineGateSettled.create({ runId, gateKey }));
-  }
-
+): GateFollowUps {
+  const { runId, gateKey, conversationId, decision } = event.data;
+  const settled: GateFollowUpEvent[] =
+    outcome.kind === "not_found"
+      ? []
+      : [
+          {
+            name: "pipeline/gate.settled",
+            id: `${event.id}:pipeline-gate-resolver:emit-gate-settled`,
+            data: { runId, gateKey },
+          },
+        ];
   const due =
     outcome.kind !== "stale"
       ? outcome
       : outcome.status === "running"
         ? effectInPlace(decision, outcome)
         : null;
-  if (due?.kind === "advanced") {
-    await step.sendEvent(
-      "emit-next-stage",
-      buildPipelineStageDueEvent({
-        runId,
-        conversationId,
-        stageId: due.nextStage,
-        iteration: due.iteration,
-      }),
-    );
-  }
-
-  const notice = gateNotice(decision, outcome);
-  if (notice !== null) {
-    await notifyAfterRetries(step, "notify", deliveryRouter, conversationId, notice, {
-      runId,
-      gateKey,
-    });
-  }
+  const nextStage: GateFollowUpEvent[] =
+    due?.kind === "advanced"
+      ? [
+          {
+            name: "pipeline/stage.due",
+            id: `pipeline-stage-due-${runId}-${due.nextStage}-${due.iteration}`,
+            data: { runId, conversationId, stageId: due.nextStage, iteration: due.iteration },
+          },
+        ]
+      : [];
+  return { events: [...settled, ...nextStage], notice: gateNotice(decision, outcome) };
 }
 
-export function createPipelineGateResolver(deps: PipelineGateResolverDeps) {
-  return inngestClient.createFunction(
-    {
-      id: "pipeline-gate-resolver",
-      triggers: [pipelineGateResolved],
-      retries: 2,
-      concurrency: { limit: 1, key: "event.data.runId" },
-      onFailure: async ({ event, error, step }) => {
-        const resolution = event.data.event.data;
-        const { runId, gateKey, conversationId, decision } = resolution;
-        const durable = fromStepTools(step);
-        log.error({ err: error, runId, gateKey, decision }, "gate resolution failed after retries");
-        const inspection = await durable.run("inspect-gate", () =>
-          inspectFailedResolution(deps, {
-            runId,
-            gateKey,
-            resolverRunId: event.data.run_id,
-            failParkedRunWith: isTap(decision)
-              ? null
-              : { reason: "gate_resolution_error", detail: error.name },
-          }),
-        );
-
-        await match(inspection)
-          .with({ kind: "parked" }, () =>
-            notifyAfterRetries(
-              durable,
-              "notify-tap-failed",
-              deps.deliveryRouter,
-              conversationId,
-              "⚠️ Your decision at this checkpoint couldn't be applied. The checkpoint is still open and will resolve on its timeout.",
-              { runId, gateKey },
-            ),
-          )
-          .with({ kind: "failed" }, () =>
-            notifyAfterRetries(
-              durable,
-              "notify-run-failed",
-              deps.deliveryRouter,
-              conversationId,
-              "❌ A pipeline checkpoint's timeout couldn't be applied, so the run has stopped.",
-              { runId, gateKey },
-            ),
-          )
-          .with({ kind: P.union("stale", "not_found") }, (outcome) =>
-            sendFollowUps(durable, deps.deliveryRouter, resolution, outcome),
-          )
-          .exhaustive();
-      },
-    },
-    async ({ event, step, runId: resolverRunId }) => {
-      const resolution = event.data;
-      const { runId, gateKey, decision } = resolution;
-      const durable = fromStepTools(step);
-      const outcome = await durable.run("resolve-gate", () =>
-        resolveGate(deps, { runId, gateKey, decision, resolverRunId }),
-      );
-      await sendFollowUps(durable, deps.deliveryRouter, resolution, outcome);
-      return outcome;
-    },
-  );
+/** The follow-ups of a resolution that failed for good, from where its inspection found the run. */
+export function failedResolutionFollowUps(
+  event: FlowEventOf<"pipeline/gate.resolved">,
+  inspection: FailedResolutionInspection,
+): GateFollowUps {
+  return match(inspection)
+    .with({ kind: "parked" }, () => ({ events: [], notice: TAP_FAILED }))
+    .with({ kind: "failed" }, () => ({ events: [], notice: TIMEOUT_FAILED }))
+    .with({ kind: "stale" }, { kind: "not_found" }, (outcome) => gateFollowUps(event, outcome))
+    .exhaustive();
 }

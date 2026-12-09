@@ -87,7 +87,7 @@ inngest.createFunction({
   if (events.length === 0)
     events.push({ name: "inbound/ready", data: { conversationId, triggerInboundId: inboundMessageId } });
 
-  await step.sendEvent("route", events);
+  await fromStepTools(step, publisher).sendEvent("route", events);
   return { emitted: events.map(e => e.name) };
 });
 ```
@@ -104,7 +104,7 @@ function buildDebounceTimer(id: string, trigger: string, cancelOn: CancelOn[]) {
     cancelOn,
   }, async ({ event, step }) => {
     await step.sleep("wait", `${event.data.timeoutMs}ms`);
-    await step.sendEvent("fire", {
+    await fromStepTools(step, publisher).sendEvent("fire", {
       name: "inbound/ready",
       data: {
         conversationId: event.data.conversationId,
@@ -192,7 +192,7 @@ inngest.createFunction({
     case "flush":
       // Process any remaining unbatched messages immediately (no debounce wait).
       // null triggerInboundId skips the staleness guard.
-      await step.sendEvent("flush", {
+      await fromStepTools(step, publisher).sendEvent("flush", {
         name: "inbound/ready",
         data: { conversationId, triggerInboundId: null },
       });
@@ -415,7 +415,7 @@ The legacy state machine exists only to cover three modes that native Inngest de
 - sub-second debounce (Inngest's minimum is 1s; not used in any realistic config)
 - maxwait-only (`idleTimeoutMs == 0, maxWaitMs > 0`) — pure throttle (not used)
 
-If none of these turn out to be load-bearing — i.e. tests adopt a small minimum like 1s and no production deployment ever wants sub-second or maxwait-only — collapse to **native-only**: delete `debounce-idle`, `debounce-maxwait`, the `debounce/idle` / `debounce/maxwait` / `debounce/cancel` events, and the legacy branch in `createDebounceFunctions`. The router becomes a 15-line function with native debounce config and a single `step.sendEvent`.
+If none of these turn out to be load-bearing — i.e. tests adopt a small minimum like 1s and no production deployment ever wants sub-second or maxwait-only — collapse to **native-only**: delete `debounce-idle`, `debounce-maxwait`, the `debounce/idle` / `debounce/maxwait` / `debounce/cancel` events, and the legacy branch in `createDebounceFunctions`. The router becomes a 15-line function with native debounce config and a single `Durable.sendEvent`.
 
 The move to Temporal on the `next-major` train carries this out: its slice 3 deletes the state machine and its events, and one debounce window takes any period ([orchestration-temporal.md](../orchestration-temporal.md) → Migration plan).
 
