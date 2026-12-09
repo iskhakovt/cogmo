@@ -33,6 +33,7 @@ import { Readable } from "node:stream";
 import { promisify } from "node:util";
 import type { Octokit } from "@octokit/rest";
 import { ok } from "neverthrow";
+import type { StartedTestContainer } from "testcontainers";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
 import { z } from "zod";
@@ -62,8 +63,9 @@ import {
   deleteGiteaBranch,
   GITEA_USER,
   giteaBranchSha,
+  initGitea,
   type StartedGitea,
-  startGitea,
+  startGiteaContainer,
 } from "../../test/gitea.js";
 import { createTestDatabase, truncateAll } from "../../test/pglite.js";
 import { type CodingBackend, DrizzleCodingStore } from "./store/index.js";
@@ -78,12 +80,14 @@ const stepRun = makeStepRun();
 const GITEA_REPO = "fixture";
 const GITEA_DEFAULT_BRANCH = "main";
 
+let giteaContainer: StartedTestContainer | undefined;
 let gitea: StartedGitea | undefined;
 let giteaUrl: string;
 let giteaPat: string;
 
 async function setUpGitea(): Promise<{ url: string; pat: string }> {
-  const started = await startGitea();
+  giteaContainer = await startGiteaContainer();
+  const started = await initGitea(giteaContainer);
   gitea = started;
   await createGiteaRepo(started, {
     name: GITEA_REPO,
@@ -337,7 +341,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await close();
-  if (gitea) await gitea.container.stop();
+  if (giteaContainer) await giteaContainer.stop();
   rmSync(HOST_ASKPASS_BASE, { recursive: true, force: true });
 });
 

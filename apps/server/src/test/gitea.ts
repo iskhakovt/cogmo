@@ -7,7 +7,6 @@
 import type { StartedTestContainer } from "testcontainers";
 import { z } from "zod";
 import { gitea as giteaContainer } from "../../dev/containers.js";
-import { logger } from "../logger.js";
 
 export const GITEA_USER = "cogmo-test";
 const GITEA_PASSWORD = "Cogmo-Test-Password-1234567890";
@@ -26,22 +25,20 @@ export interface StartedGitea {
   readonly token: string;
 }
 
-/** Starts Gitea with {@link GITEA_USER} and its token; stops the container if either step fails. */
-export async function startGitea(): Promise<StartedGitea> {
-  const container = await giteaContainer().start();
-  try {
-    const port = container.getMappedPort(GITEA_PORT);
-    const url = `http://${container.getHost()}:${port}`;
-    const token = await createAdminToken(container, url);
-    return { container, port, url, token };
-  } catch (error) {
-    await container
-      .stop()
-      .catch((stopError: unknown) =>
-        logger.warn({ err: stopError }, "gitea: stopping a failed start failed"),
-      );
-    throw error;
-  }
+/**
+ * Starts the Gitea container. The caller owns stopping it, so it holds the
+ * handle before {@link initGitea} can fail.
+ */
+export async function startGiteaContainer(): Promise<StartedTestContainer> {
+  return giteaContainer().start();
+}
+
+/** Creates {@link GITEA_USER} and its token on a started Gitea container. */
+export async function initGitea(container: StartedTestContainer): Promise<StartedGitea> {
+  const port = container.getMappedPort(GITEA_PORT);
+  const url = `http://${container.getHost()}:${port}`;
+  const token = await createAdminToken(container, url);
+  return { container, port, url, token };
 }
 
 async function createAdminToken(container: StartedTestContainer, url: string): Promise<string> {

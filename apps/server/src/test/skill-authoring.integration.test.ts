@@ -57,6 +57,7 @@ import { and, desc, eq, ne } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/postgres-js";
 import { connect } from "inngest/connect";
 import { ok } from "neverthrow";
+import type { StartedTestContainer } from "testcontainers";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { codingTasks } from "../agent/coding/store/schema.js";
@@ -95,8 +96,9 @@ import {
   createGiteaRepo,
   GITEA_USER,
   giteaBranchSha,
+  initGitea,
   type StartedGitea,
-  startGitea,
+  startGiteaContainer,
 } from "./gitea.js";
 import { fileDatabaseUrl, fileDefaultUserId, fileLlmockUrl } from "./integration-file.js";
 import { runTeardown, type TeardownStep } from "./teardown.js";
@@ -163,6 +165,7 @@ describe.skipIf("skip" in daemon)("skill-authoring e2e", { timeout: 40 * 60_000 
   let temporalWorker: { worker: TemporalWorker; running: Promise<void> } | undefined;
   let defaultUserId: string;
   let inngestBaseUrl: string;
+  let giteaContainer: StartedTestContainer | undefined;
   let gitea: StartedGitea | undefined;
   /** Where the test process and the task container both reach Gitea. */
   let giteaForward: Forwarder | undefined;
@@ -187,7 +190,8 @@ describe.skipIf("skip" in daemon)("skill-authoring e2e", { timeout: 40 * 60_000 
     await buildTaskImage(hoisted.taskImage, daemon.rootless);
     taskImageBuilt = true;
 
-    gitea = await startGitea();
+    giteaContainer = await startGiteaContainer();
+    gitea = await initGitea(giteaContainer);
     await createGiteaRepo(gitea, { name: SKILLS_REPO, autoInit: false, defaultBranch: "main" });
     giteaForward = await forwardOnHostAddress(daemon.hostAddress, {
       host: gitea.container.getHost(),
@@ -302,6 +306,13 @@ describe.skipIf("skip" in daemon)("skill-authoring e2e", { timeout: 40 * 60_000 
     // Every step runs, in order, whatever an earlier one did; the failures
     // are reported together at the end.
     await runTeardown([
+      // First, so no relay pass publishes to a closed endpoint or client.
+      [
+        "owed-event relay",
+        async () => {
+          if (bootstrapResult) await bootstrapResult.owedRelay.stop();
+        },
+      ],
       ["inngest connection", async () => connection?.close()],
       [
         "temporal worker",
@@ -337,7 +348,7 @@ describe.skipIf("skip" in daemon)("skill-authoring e2e", { timeout: 40 * 60_000 
         },
       ],
       ["gitea forwarder", async () => giteaForward?.close()],
-      ["gitea", async () => gitea?.container.stop()],
+      ["gitea", async () => giteaContainer?.stop()],
       ["database", async () => db?.$client.end()],
       ["worktrees dir", () => rm(hoisted.worktreesDir, { recursive: true, force: true })],
     ]);
@@ -431,13 +442,16 @@ describe.skipIf("skip" in daemon)("skill-authoring e2e", { timeout: 40 * 60_000 
     const price = (run.output as { price?: unknown } | null)?.price;
     expect(price).toBe(STUB_BTC_USD);
 
-    // And that figure reaches the user. No turn-one reply carries it, so the
-    // match is turn two's reply and not a late event from turn one.
-    const shown = [String(STUB_BTC_USD), STUB_BTC_USD.toLocaleString("en-US")];
-    await waitForOutbound(
-      (e) => e.platformAddress === sessionId && shown.some((p) => e.content.includes(p)),
-      { from: turnTwoFrom, timeoutMs: 60_000 },
+    // And that figure reaches the user, as a number of its own (`$164,725`
+    // doesn't match). No turn-one reply carries it, so the match is turn
+    // two's reply and not a late event from turn one.
+    const figure = new RegExp(
+      `(?<![\\d,.])(?:${STUB_BTC_USD}|${STUB_BTC_USD.toLocaleString("en-US")})(?!\\d|,\\d)`,
     );
+    await waitForOutbound((e) => e.platformAddress === sessionId && figure.test(e.content), {
+      from: turnTwoFrom,
+      timeoutMs: 60_000,
+    });
   });
 });
 
@@ -554,13 +568,18 @@ async function seedRemoteMain(remoteUrl: string, token: string): Promise<void> {
   }
 }
 
-/** One teardown step per service the boot started, each stopped on its own. */
+/**
+ * One teardown step per service the boot started after the workers, each
+ * stopped on its own, in `shutdownServe`'s order.
+ */
 function bootstrapTeardown(booted: Awaited<ReturnType<typeof bootstrap>>): TeardownStep[] {
   const { sandbox } = booted;
   return [
+    ["liveness", async () => booted.liveness.stop()],
     ...booted.adapters.map(
       ({ adapter }, i): TeardownStep => [`adapter ${i}`, async () => adapter.stop()],
     ),
+    ["coding streams", async () => booted.codingStreams.close()],
     ["skill runner", async () => booted.skillRunner.shutdown()],
     ["mcp registry", async () => booted.mcpRegistry.stop()],
     ["sandbox", async () => sandbox?.shutdown()],
