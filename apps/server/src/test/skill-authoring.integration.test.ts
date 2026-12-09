@@ -442,11 +442,11 @@ describe.skipIf("skip" in daemon)("skill-authoring e2e", { timeout: 40 * 60_000 
     const price = (run.output as { price?: unknown } | null)?.price;
     expect(price).toBe(STUB_BTC_USD);
 
-    // And that figure reaches the user, as a number of its own (`$164,725`
-    // doesn't match). No turn-one reply carries it, so the match is turn
-    // two's reply and not a late event from turn one.
+    // And that figure reaches the user, as a number of its own: not part of
+    // `$164,725`, `-$64,725` or `$64,725.99`. No turn-one reply carries it, so
+    // the match is turn two's reply and not a late event from turn one.
     const figure = new RegExp(
-      `(?<![\\d,.])(?:${STUB_BTC_USD}|${STUB_BTC_USD.toLocaleString("en-US")})(?!\\d|,\\d)`,
+      `(?<![\\d,.]|-\\$?)(?:${STUB_BTC_USD}|${STUB_BTC_USD.toLocaleString("en-US")})(?!\\d|,\\d|\\.\\d*[1-9])`,
     );
     await waitForOutbound((e) => e.platformAddress === sessionId && figure.test(e.content), {
       from: turnTwoFrom,
@@ -580,8 +580,8 @@ function bootstrapTeardown(booted: Awaited<ReturnType<typeof bootstrap>>): Teard
       ({ adapter }, i): TeardownStep => [`adapter ${i}`, async () => adapter.stop()],
     ),
     ["coding streams", async () => booted.codingStreams.close()],
-    ["skill runner", async () => booted.skillRunner.shutdown()],
     ["mcp registry", async () => booted.mcpRegistry.stop()],
+    ["skill runner", async () => booted.skillRunner.shutdown()],
     ["sandbox", async () => sandbox?.shutdown()],
     ["temporal client", async () => booted.orchestration.temporal.close()],
   ];
