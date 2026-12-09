@@ -122,10 +122,7 @@ export default defineConfig({
           // pessimising `unit` by capping it at 2, or removing the
           // pyodide cap by inheriting unit's default — both bad).
           // Running pyodide in groupOrder 1 lets each tier keep its own
-          // worker config. Sequential isn't a regression: empirically
-          // CI's Unit Tests check is marginally faster than the
-          // previous interleaved layout (no cross-tier disk/CPU
-          // contention).
+          // worker config.
           name: "unit-pyodide",
           environment: "node",
           include: PYODIDE_HEAVY_UNIT_GLOBS,
