@@ -2859,7 +2859,7 @@ The public interface is `SkillRunner` (`src/skills/runner.ts`), summarized in [W
 |-|-|
 | [sandbox.md](sandbox.md) | The container tier workers are containers created via the `Sandbox` interface — same supervisor, proxy, reaper, cgroup parent. |
 | [coding-delegation.md](coding-delegation.md) | A draft authors through coding tasks on the skills repo, a user-owned bare repo at `$COGMO_SKILLS_PATH`, on the same worktree and branch flow; every skill-repo coding task belongs to a draft. |
-| [scheduling.md](scheduling.md) | Cron-triggered skills tick on a Temporal Schedule and fire through Inngest events. Manual/event skills use Inngest events. |
+| [scheduling.md](scheduling.md) | Cron-triggered skills tick on a Temporal Schedule, and each fire runs on its skill's Temporal lane. Manual/event skills use Inngest events. |
 | [evolution.md](evolution.md) | Skill creation is stage 2+ evolution. A skill reaches `main` through the authoring pipeline's gates ([Authoring pipeline](#authoring-pipeline-proposed)); `approve` holds a deploy only for classes the owner opted into. |
 | [integrations.md](integrations.md) | Voyager skill-library concept, SKILL.md standard, description-embedding retrieval, MCP tool registration. |
 | [memory.md](memory.md) | Skills access memory via the `Service` interface. |
