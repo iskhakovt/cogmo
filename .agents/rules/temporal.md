@@ -54,8 +54,8 @@ slice that moves it.
   describes them. History records workflow and activity arguments, activity
   results, signal payloads, failure messages and details, and so every event
   that triggers a Temporal function or that a workflow emits. Workflow state
-  and query results are rebuilt from history and readable by any client of
-  the namespace, so they hold none either.
+  is rebuilt from that history, and a query hands what its handler returns
+  to any client of the namespace, so neither holds any.
 - **Every `proxyActivities` sets `startToCloseTimeout` and
   `retry.maximumAttempts`.** The SDK's default is unlimited, which only `emit`
   and `startRun` keep: they depend on nothing but the Temporal server. A
