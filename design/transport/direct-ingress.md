@@ -37,11 +37,13 @@ The status route reads durable rows only, and builds on [turn-batching.md](../tu
 | `state` | Read from | Means |
 |-|-|-|
 | `pending` | `batch_status = 'pending'`, and no `failed` turn is the newest of the conversation's turns whose `inbound_ids` hold the row | No turn has taken it yet |
-| `running` | `claimed`; its `turn_id`'s turn is `open` | A turn holds it |
+| `running` | `claimed`, whatever its turn's status | A turn holds it |
 | `answered` | `answered`; its `turn_id`'s turn is `completed` | `{ messageId, text }`: `reply_message_id` and its row's text, an empty string for a reply that is only images |
 | `failed` | `pending`, and that newest turn is `failed` | `{ failureKind }`. Not terminal: the row waits for the next wake, which retries it ([turn-batching.md → After a failure](../turn-batching.md#after-a-failure)) |
 
 An inbound is answered by exactly one turn and a turn has one reply, so `messageId` is the one id every delivery of that reply carries.
+
+The table covers the turn statuses turn batching defines through slice 4. Slice 6 adds `paused`, which reads `running` here since the turn keeps its claim, and with the interrupt policy a turn that ends without a reply after taking the row; its review gives that row's state its member of `DirectStatus`, and the schema's consumers handle a state they don't know as `running`.
 
 `DirectReply`, a Zod schema in `packages/contracts`: `{ seq, kind: "reply" | "voice" | "notice", messageId?, text, images?: { data, mediaType }[], voice?: { data, mediaType } }`, bytes base64. `reply` and `voice` entries carry the reply row's `messageId`; a `notice` (`notifyConversation`) carries none. The adapter receives it through an optional delivery context, `{ messageId }`, that the turn's `DeliveryHandle` passes to `deliver` and `sendVoice`: the turn's `reply_message_id`, which `deliverReply` holds from `persistTurn`. It is an additive change to the `Adapter` contract (`transport/types.ts:110`); `notifyConversation` passes none.
 
