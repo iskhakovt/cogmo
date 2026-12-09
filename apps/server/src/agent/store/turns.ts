@@ -95,7 +95,9 @@ export interface NewTurn {
  * Complete, Fail and Consume take the {@link LockedConversation} that
  * {@link TurnStore.lockConversationForTurn} returns, which serializes them per
  * conversation. A write over named inbound ids whose row count differs from
- * them throws: the conversation write makes it impossible.
+ * the rows that exist throws: the conversation write makes it impossible. A
+ * row may be gone, since removing a channel deletes its inbound rows whatever
+ * their status; a turn's transitions and reads work on the rows that are left.
  */
 export interface TurnStore {
   /**
@@ -131,7 +133,7 @@ export interface TurnStore {
   /** Whether the conversation has a waiting row: a `pending` or `claimed` chat inbound. */
   hasWaitingInbound(tx: Transaction, conversationId: string): Promise<boolean>;
 
-  /** These inbound rows, in id order. Throws when one is missing or is no chat row. */
+  /** These inbound rows that exist, in id order. Throws when one is no chat row. */
   listInboundRows(
     tx: Transaction,
     ids: ReadonlyArray<string>,
@@ -348,9 +350,6 @@ export class DrizzleTurnStore implements TurnStore {
       .from(inboundMessages)
       .where(inArray(inboundMessages.id, [...ids]))
       .orderBy(asc(inboundMessages.id));
-    if (rows.length !== R.unique(ids).length) {
-      throw new Error(`inbound rows: found ${rows.length} of ${ids.length}`);
-    }
     return rows.map((row) => ({ ...row, source: chatSource(row.id, row.source) }));
   }
 
@@ -437,6 +436,7 @@ export class DrizzleTurnStore implements TurnStore {
       .returning();
     const outcome = await this.#outcome(tx, turnId, rows);
     if (outcome.kind !== "transitioned") return outcome;
+    const left = await this.#countRows(tx, found.inboundIds);
     const answered = await tx
       .update(inboundMessages)
       .set({ batchStatus: "answered" })
@@ -448,7 +448,7 @@ export class DrizzleTurnStore implements TurnStore {
         ),
       )
       .returning({ id: inboundMessages.id });
-    assertRowCount(answered.length, found.inboundIds.length, `complete turn ${turnId}`);
+    assertRowCount(answered.length, left, `complete turn ${turnId}`);
     return outcome;
   }
 
@@ -480,6 +480,7 @@ export class DrizzleTurnStore implements TurnStore {
       assertLockedConversation(locked, found);
       return { kind: "stale", turn: found };
     }
+    const left = await this.#countRows(tx, row.inboundIds);
     const released = await tx
       .update(inboundMessages)
       .set({ batchStatus: "pending", turnId: null })
@@ -491,7 +492,7 @@ export class DrizzleTurnStore implements TurnStore {
         ),
       )
       .returning({ id: inboundMessages.id });
-    assertRowCount(released.length, row.inboundIds.length, `fail turn ${row.id}`);
+    assertRowCount(released.length, left, `fail turn ${row.id}`);
     return { kind: "transitioned", turn: rowToTurn(row) };
   }
 
@@ -530,6 +531,16 @@ export class DrizzleTurnStore implements TurnStore {
   }
 
   /** The turn, which must be the locked conversation's. */
+  /** How many of these inbound rows exist. */
+  async #countRows(tx: Transaction, ids: ReadonlyArray<string>): Promise<number> {
+    if (ids.length === 0) return 0;
+    const rows = await tx
+      .select({ id: inboundMessages.id })
+      .from(inboundMessages)
+      .where(inArray(inboundMessages.id, [...ids]));
+    return rows.length;
+  }
+
   async #lockedTurn(
     tx: Transaction,
     locked: LockedConversation,

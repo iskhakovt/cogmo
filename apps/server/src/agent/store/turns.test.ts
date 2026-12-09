@@ -183,7 +183,7 @@ describe("DrizzleTurnStore", () => {
   });
 
   describe("listInboundRows", () => {
-    it("returns the rows in id order, and throws for a missing or pipeline row", async () => {
+    it("returns the rows that exist in id order, and throws for a pipeline row", async () => {
       const conv = await seedConversation(tx);
       const a = await inbound(conv);
       const b = await inbound(conv);
@@ -194,9 +194,9 @@ describe("DrizzleTurnStore", () => {
         [a, "prompt scheduled", "scheduled"],
         [b, "prompt scheduled", "scheduled"],
       ]);
-      await expect(tx((trx) => store.listInboundRows(trx, [a, randomUUID()]))).rejects.toThrow(
-        /found 1 of 2/,
-      );
+      // A deleted row (its channel removed) is left out.
+      const rest = await tx((trx) => store.listInboundRows(trx, [a, randomUUID()]));
+      expect(rest.map((r) => r.id)).toEqual([a]);
       await expect(tx((trx) => store.listInboundRows(trx, [stage]))).rejects.toThrow(/pipeline/);
     });
   });
@@ -397,6 +397,27 @@ describe("DrizzleTurnStore", () => {
       });
     });
 
+    it("answers the rows that are left when one was deleted", async () => {
+      const conv = await seedConversation(tx);
+      const a = await inbound(conv);
+      const b = await inbound(conv);
+      const turn = await openWithUserRow(conv, [a, b]);
+      // Removing a channel deletes its inbound rows whatever their batch status.
+      await db.delete(inboundMessages).where(eq(inboundMessages.id, a));
+      const reply = await message(conv, "assistant", b);
+
+      const done = await tx(async (trx) =>
+        store.completeTurn(trx, await lock(trx, conv), turn.id, reply),
+      );
+
+      assertKind(done, "transitioned");
+      expect(done.turn.status).toBe("completed");
+      expect(await batchStatuses([a, b])).toEqual([
+        undefined,
+        { status: "answered", turnId: turn.id },
+      ]);
+    });
+
     it("throws when a row left its claim", async () => {
       const conv = await seedConversation(tx);
       const a = await inbound(conv);
@@ -438,6 +459,35 @@ describe("DrizzleTurnStore", () => {
       );
       assertKind(again, "stale");
       expect(again.turn.status).toBe("failed");
+    });
+
+    it("releases the rows that are left when one was deleted", async () => {
+      const conv = await seedConversation(tx);
+      const a = await inbound(conv);
+      const b = await inbound(conv);
+      const turn = await admit(conv, { inboundIds: [a, b] });
+      await db.delete(inboundMessages).where(eq(inboundMessages.id, a));
+
+      const failed = await tx(async (trx) =>
+        store.failTurn(trx, await lock(trx, conv), turn.executionKey, "internal"),
+      );
+
+      assertKind(failed, "transitioned");
+      expect(await batchStatuses([a, b])).toEqual([undefined, { status: "pending", turnId: null }]);
+    });
+
+    it("throws when a row left its claim", async () => {
+      const conv = await seedConversation(tx);
+      const a = await inbound(conv);
+      const turn = await admit(conv, { inboundIds: [a] });
+      // Bypass the store: the state only a bug could leave.
+      await db.execute(sql`UPDATE inbound_messages SET batch_status = 'answered' WHERE id = ${a}`);
+
+      await expect(
+        tx(async (trx) =>
+          store.failTurn(trx, await lock(trx, conv), turn.executionKey, "internal"),
+        ),
+      ).rejects.toThrow(/wrote 0 inbound rows of 1/);
     });
 
     it("abandoned: releases the rows and owes the wake", async () => {

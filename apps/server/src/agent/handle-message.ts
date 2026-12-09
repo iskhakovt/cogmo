@@ -1,10 +1,9 @@
-import { NonRetriableError } from "inngest";
-import { match } from "ts-pattern";
+import { match, P } from "ts-pattern";
 import type { Transactor } from "../db/index.js";
 import { inngest } from "../inngest/client.js";
 import { conversationTurnConcurrency } from "../inngest/concurrency.js";
 import { type EventPublisher, fromStepTools } from "../inngest/durable.js";
-import { inboundReady } from "../inngest/events.js";
+import { type InboundReadyData, inboundReady } from "../inngest/events.js";
 import type { LlmProviderResolver } from "../llm/resolver.js";
 import { logger } from "../logger.js";
 import type { McpRegistry } from "../mcp/registry.js";
@@ -409,28 +408,20 @@ export function createHandleMessage(deps: HandleMessageDeps) {
 
 /**
  * The wake an `inbound/ready` carries. An event with no `origin` is a
- * `window` wake; a settlement wake names its turn.
+ * `window` wake.
  */
-function wakeOf(data: {
-  triggerInboundId: string | null;
-  origin?: "window" | "maxwait" | "settlement" | undefined;
-  turnId?: string | undefined;
-}): Wake {
-  return match(data.origin ?? "window")
+function wakeOf(data: InboundReadyData): Wake {
+  return match(data)
     .returnType<Wake>()
-    .with("window", () => ({ origin: "window", triggerInboundId: data.triggerInboundId }))
-    .with("maxwait", () => {
-      if (data.triggerInboundId === null) {
-        throw new NonRetriableError("inbound/ready: a maxwait wake with no trigger");
-      }
-      return { origin: "maxwait", triggerInboundId: data.triggerInboundId };
-    })
-    .with("settlement", () => {
-      if (data.turnId === undefined) {
-        throw new NonRetriableError("inbound/ready: a settlement wake with no turn");
-      }
-      return { origin: "settlement", turnId: data.turnId };
-    })
+    .with({ origin: P.optional("window") }, ({ triggerInboundId }) => ({
+      origin: "window",
+      triggerInboundId,
+    }))
+    .with({ origin: "maxwait" }, ({ triggerInboundId }) => ({
+      origin: "maxwait",
+      triggerInboundId,
+    }))
+    .with({ origin: "settlement" }, ({ turnId }) => ({ origin: "settlement", turnId }))
     .exhaustive();
 }
 

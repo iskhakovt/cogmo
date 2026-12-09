@@ -88,7 +88,7 @@ A turn that fails (`recover-conversation`'s Fail, after the run's retries) retur
 |-|-|
 | `load-inbound` re-runs after its admission committed, with a row arrived since or the turn failed since | Finds the turn by its execution key and returns its recorded rows; the new row waits for its own wake |
 | `create-user-message` re-runs after its commit | Finds `user_message_id` set and writes nothing |
-| `persist-new-messages` re-runs after its first attempt committed | The turn reads `completed`: `persisted` with the stored reply's id, no duplicate rows; the emits, delivery and `send-response` run for it |
+| `persist-new-messages` re-runs after its first attempt committed | The turn reads `completed`: `persisted` with the stored reply's id, no duplicate rows; the emits, delivery and `send-response` run for it. Residual: the re-run returns `clearedCooldownEpoch: null`, so a cooldown the first attempt cleared emits no `conversation/cooldown/cleared`; the event is telemetry, and the cleared cooldown stands |
 | Persist commits, and the run then fails for good (delivery, `send-response`) | `recover-conversation`'s Fail reads `completed`: no cooldown, no failure notice, rows `answered` |
 
 Residuals:

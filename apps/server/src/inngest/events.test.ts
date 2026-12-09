@@ -12,6 +12,7 @@ import {
   codingTaskFailed,
   deriveCauseClass,
   inboundArrived,
+  inboundReady,
   pipelineGatePending,
   pipelineStageDue,
   responseReady,
@@ -28,6 +29,33 @@ describe("inboundArrived", () => {
     expect(event.name).toBe("inbound/arrived");
     expect(event.data.conversationId).toBe("conv-1");
     expect(event.data.inboundMessageId).toBe("inbound-1");
+  });
+});
+
+describe("inbound/ready", () => {
+  const base = { conversationId: "conv-1" };
+
+  it("parses one shape per origin", () => {
+    for (const data of [
+      { ...base, triggerInboundId: "in-1" },
+      { ...base, triggerInboundId: null, origin: "window" },
+      { ...base, triggerInboundId: "in-1", origin: "maxwait" },
+      { ...base, triggerInboundId: null, origin: "settlement", turnId: "turn-1" },
+    ]) {
+      expect(inboundReady.schema.parse(data)).toEqual(data);
+    }
+  });
+
+  it("refuses a settlement wake without its turn, and a turn on any other wake", () => {
+    for (const data of [
+      { ...base, triggerInboundId: null, origin: "settlement" },
+      { ...base, triggerInboundId: "in-1", turnId: "turn-1" },
+      { ...base, triggerInboundId: "in-1", origin: "window", turnId: "turn-1" },
+      { ...base, triggerInboundId: "in-1", origin: "maxwait", turnId: "turn-1" },
+      { ...base, triggerInboundId: null, origin: "maxwait" },
+    ]) {
+      expect(inboundReady.schema.safeParse(data).success).toBe(false);
+    }
   });
 });
 

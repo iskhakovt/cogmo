@@ -916,6 +916,36 @@ describe("createHandleMessage", () => {
     expect(notifyConversation).not.toHaveBeenCalled();
   });
 
+  it("onFailure still notifies when this failure's own Fail ran first and the turn reads failed", async () => {
+    // `emit-conversation-errored` precedes `notify-user`, so the
+    // `recover-conversation` it triggers can fail the turn before the notice:
+    // `failed` is this report's own Fail, and the notice is its only one.
+    const notifyConversation = vi.fn();
+    const findTurnByExecutionKey = vi
+      .fn()
+      .mockResolvedValue(turnFixture("failed", { executionKey: "inngest:run-failed-5" }));
+    const deps = mockDeps({
+      deliveryRouter: mockDeliveryRouter({ notifyConversation }),
+      agentStore: mockAgentStore({ findTurnByExecutionKey }),
+    });
+    const stepRun = vi
+      .fn()
+      .mockImplementation(async (_id: string, body: () => Promise<unknown>) => body());
+
+    await invokeInngestOnFailure<HandleMessageFailureCtx>(createHandleMessage(deps), {
+      event: {
+        data: {
+          run_id: "run-failed-5",
+          event: { data: { conversationId: "conv-5", triggerInboundId: "inbound-5" } },
+        },
+      },
+      error: new Error("provider down"),
+      step: { run: stepRun },
+    });
+
+    expect(notifyConversation).toHaveBeenCalledTimes(1);
+  });
+
   // Notification is best-effort. If `notifyConversation` throws (e.g. DB
   // outage on session lookup), the handler must NOT propagate the error —
   // `conversation/errored` has already been emitted (the durable signal is

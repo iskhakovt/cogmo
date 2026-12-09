@@ -1,6 +1,6 @@
 import { match } from "ts-pattern";
 import type { Durable } from "../../inngest/durable.js";
-import { type InboundReadyOrigin, inboundReady } from "../../inngest/events.js";
+import { type InboundReadyData, inboundReady } from "../../inngest/events.js";
 import { debounceWaitMs } from "../../metrics.js";
 import { durableSleepMs } from "./durable-sleep.js";
 import { type NewestTriggerDeps, newestTrigger } from "./newest-trigger.js";
@@ -36,22 +36,20 @@ export async function fireDebounceTimer(
   const { conversationId, inboundMessageId } = args;
   const ms = durableSleepMs(args.timeoutMs);
   await step.sleep("wait", `${ms}ms`);
-  const triggerInboundId = await match(args.kind)
-    .with("idle", () => newestTrigger(step, deps, { conversationId, inboundMessageId }))
-    .with("maxwait", async () => inboundMessageId)
-    .exhaustive();
-  await step.sendEvent(
-    "fire",
-    inboundReady.create({
+  const data = await match(args.kind)
+    .returnType<Promise<InboundReadyData>>()
+    .with("idle", async () => ({
       conversationId,
-      triggerInboundId,
-      origin: match(args.kind)
-        .returnType<InboundReadyOrigin>()
-        .with("idle", () => "window")
-        .with("maxwait", () => "maxwait")
-        .exhaustive(),
-    }),
-  );
+      triggerInboundId: await newestTrigger(step, deps, { conversationId, inboundMessageId }),
+      origin: "window",
+    }))
+    .with("maxwait", async () => ({
+      conversationId,
+      triggerInboundId: inboundMessageId,
+      origin: "maxwait",
+    }))
+    .exhaustive();
+  await step.sendEvent("fire", inboundReady.create(data));
   await step.run("record-wait", async () => {
     debounceWaitMs.record(ms, { kind: args.kind });
   });

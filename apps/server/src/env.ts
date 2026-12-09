@@ -81,7 +81,11 @@ export const ResumePolicySchema = z
     });
   });
 
-/** `TURN_BUSY_POLICY`: `queue`; `interrupt` is refused until the turn workflow ships it. */
+/**
+ * `TURN_BUSY_POLICY`: `queue`; `interrupt` is refused until the turn workflow
+ * ships it. It defaults to `queue` because `queue` is the only accepted
+ * value: a deployment that sets nothing gets the one behaviour there is.
+ */
 export const TurnBusyPolicySchema = z
   .enum(["queue", "interrupt"])
   .default("queue")

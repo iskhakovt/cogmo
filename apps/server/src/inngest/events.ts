@@ -408,27 +408,43 @@ export const debounceCancel = eventType("debounce/cancel", {
 });
 
 /**
- * What woke an `inbound/ready` (design/turn-batching.md → Admission): a closed
- * debounce `window` (the router, the idle timer, `routeInbound`'s direct
- * emit), a `maxwait` timer, or a turn's `settlement`. An event without one
- * reads as `window`.
+ * A wake for the conversation's turn (design/turn-batching.md → Admission),
+ * one shape per origin: what woke it is a closed debounce `window` (the
+ * router, the idle timer, `routeInbound`'s direct emit), a `maxwait` timer,
+ * or a turn's `settlement`. A `window` wake
+ * (or one with no origin) carries the inbound it fired with, null for an
+ * event that names none; a `maxwait` wake the inbound that started its
+ * timer; a `settlement` wake no trigger and the settled turn's id. The
+ * shapes are strict, so no wake carries another origin's field.
  */
-export const INBOUND_READY_ORIGINS = ["window", "maxwait", "settlement"] as const;
-export type InboundReadyOrigin = (typeof INBOUND_READY_ORIGINS)[number];
+export const InboundReadySchema = z.union([
+  z
+    .object({
+      conversationId: z.string(),
+      triggerInboundId: z.string().nullable(),
+      origin: z.literal("window").optional(),
+    })
+    .strict(),
+  z
+    .object({
+      conversationId: z.string(),
+      triggerInboundId: z.string(),
+      origin: z.literal("maxwait"),
+    })
+    .strict(),
+  z
+    .object({
+      conversationId: z.string(),
+      triggerInboundId: z.null(),
+      origin: z.literal("settlement"),
+      turnId: z.string(),
+    })
+    .strict(),
+]);
 
-/**
- * A wake for the conversation's turn. `triggerInboundId` is the inbound a
- * window or maxwait wake fired with, null for a settlement wake, which names
- * its settled turn in `turnId`.
- */
-export const inboundReady = eventType("inbound/ready", {
-  schema: z.object({
-    conversationId: z.string(),
-    triggerInboundId: z.string().nullable(),
-    origin: z.enum(INBOUND_READY_ORIGINS).optional(),
-    turnId: z.string().optional(),
-  }),
-});
+export type InboundReadyData = z.infer<typeof InboundReadySchema>;
+
+export const inboundReady = eventType("inbound/ready", { schema: InboundReadySchema });
 
 /**
  * A settled turn's wake for the rows deferred to it, with id

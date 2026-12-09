@@ -85,6 +85,9 @@ export async function reportTurnFailure(
       const turn = await deps.runInTx((tx) =>
         deps.agentStore.findTurnByExecutionKey(tx, executionKey),
       );
+      // A `failed` turn still gets the notice: the `recover-conversation` this
+      // report triggered can run Fail before this step, and a run has one
+      // `onFailure`, so it is this failure's only notice.
       if (turn?.status === "completed") {
         turnLogger.warn("onFailure: the turn's reply committed; no failure notice");
         return;

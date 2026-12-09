@@ -42,6 +42,7 @@ export interface AdmitWakeDeps {
     | "admitTurn"
     | "deferToTurn"
     | "consumeSettlementWake"
+    | "failTurn"
   >;
 }
 
@@ -81,7 +82,7 @@ export type AdmitWakeError = { kind: "conversation_not_found" };
 /**
  * Steps 1–5 of Admission, in one transaction that opens with the conversation
  * write, so every input is read after it: a replay returns the turn its key
- * recorded; a settlement wake runs Consume first; a wake with no authorised
+ * recorded, with the rows that are left (none left fails it, and is `none`); a settlement wake runs Consume first; a wake with no authorised
  * row is `none`; an open turn takes the rows by Defer; an open cooldown
  * claims nothing; otherwise Admit takes the authorised rows of the oldest
  * row's class and defers the other class to the new turn.
@@ -97,7 +98,18 @@ export async function admitWake(
 
     const replayed = await turnStore.findTurnByExecutionKey(tx, args.executionKey);
     if (replayed !== undefined) {
-      return ok({ kind: "admitted", turn: await admittedTurn(tx, deps, replayed) });
+      const turn = await admittedTurn(tx, deps, replayed);
+      if (turn.rows.length > 0) return ok({ kind: "admitted", turn });
+      // Every row was deleted with its channel: nothing is left to answer, so
+      // the turn settles and the conversation is free.
+      if (replayed.status === "open") {
+        const failed = await turnStore.failTurn(tx, locked, args.executionKey, "internal");
+        // The conversation write holds the open turn open for the transaction.
+        if (failed.kind !== "transitioned") {
+          throw new Error(`admission: Fail of emptied turn ${replayed.id} read ${failed.kind}`);
+        }
+      }
+      return ok({ kind: "none" });
     }
 
     const authority = await authorisedRows(tx, deps, locked, args.wake);

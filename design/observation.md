@@ -78,10 +78,10 @@ An unanswered **chat** turn's words reach the next chat turn, which admits its r
 
 ### Late replies
 
-`conversationTurnConcurrency` counts executing steps, not runs (`src/inngest/concurrency.ts`), so a failed turn's retry can run between a younger turn's steps. Before `turns`, a retry could persist a reply for inbounds the younger turn already re-batched, and one user sentence was observed in two turns; a contradiction counted in both retires a learning rule ("any other turn retires").
+`conversationTurnConcurrency` counts executing steps, not runs (`src/inngest/concurrency.ts`), so a failed turn's retry can run between a younger turn's steps. In history that predates `turns`, such a retry may hold a reply for inbounds the younger turn re-batched, so one user sentence sits in two turn rows; observed in both, a contradiction counted twice retires a learning rule ("any other turn retires").
 
 - **Root fix: explicit membership** ([turn-batching.md](turn-batching.md)). Admission claims rows into one `turns` row per run, so no two runs answer one batch; a run whose turn failed while it lived reads `failed` before each iteration and at persist, and writes nothing ([crash-recovery.md](crash-recovery.md#late-replies-confirmed) → Late replies).
-- **PR 0**, before it, recorded the batch range on the turn row and refused a late reply whose inbounds a later turn covered. History written under it keeps its range.
+- **Batch range.** A turn row that predates `turns` carries its batch range where PR 0 wrote one, which the Covered test reads.
 - **Backstop here.** `superseded` is the Covered test, evaluated at discovery once both turn rows exist and the covering turn is answered, so it catches history from before `turns` (by the range, or the row-order fallback before PR 0). The covering turn observes the words once. Residual: facts in the superseded reply's tool output are not extracted.
 
 Pipeline stage turns need neither: admission never claims `pipeline` inbounds (`batch_status` `exempt`).
@@ -1072,7 +1072,7 @@ When 1b merges, this document's sections move to `[confirmed]`; [Slice 1a](#slic
 
 **Side bugs**, separate fixes found while designing this:
 
-- A mixed user+scheduled batch, which a failed scheduled turn followed by a user message produced, failed the user's turn on every retry. Fixed by [turn-batching.md](turn-batching.md#admission): a batch is one source class.
+- A scheduled fire's rows and a user message never share a batch: a batch is one source class ([turn-batching.md](turn-batching.md#admission)), so a failed fire followed by a user message fails no turn of the user's.
 
 ## Decisions
 

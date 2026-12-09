@@ -22,6 +22,7 @@
  * a recovery cascade.
  */
 
+import { match } from "ts-pattern";
 import type { Transactor } from "../db/index.js";
 import { inngest } from "../inngest/client.js";
 import { type EventPublisher, fromStepTools } from "../inngest/durable.js";
@@ -80,66 +81,69 @@ export function createRecoverConversation(deps: RecoverConversationDeps) {
           { runInTx, turnStore: agentStore, conversationStore: agentStore },
           { conversationId, executionKey: turnExecutionKey(runId), now },
         );
+        // A step returns JSON: the Result as a tagged object.
         return outcome.match(
-          (value) => value,
-          (error) => error,
+          (value) => ({ ok: true as const, value }),
+          (error) => ({ ok: false as const, error }),
         );
       });
 
-      if (failed.kind === "conversation_not_found") {
-        logger.warn(
-          { conversationId, errorClass, errorMessage },
-          "recover-conversation: conversation not found",
-        );
-        return { status: "skipped", reason: "conversation_not_found" };
-      }
-      if (failed.kind === "settled") {
-        // The turn completed (its reply committed before the failure) or a
-        // report already failed it: no cooldown, nothing to announce.
-        logger.warn(
-          { conversationId, runId, errorClass, turnStatus: failed.status },
-          "recover-conversation: the run's turn already settled; cooldown not armed",
-        );
-        return { status: "skipped", reason: "turn_settled" };
-      }
-      const result = failed;
+      return match(failed)
+        .with({ ok: false, error: { kind: "conversation_not_found" } }, () => {
+          logger.warn(
+            { conversationId, errorClass, errorMessage },
+            "recover-conversation: conversation not found",
+          );
+          return { status: "skipped", reason: "conversation_not_found" } as const;
+        })
+        .with({ ok: true, value: { kind: "settled" } }, ({ value }) => {
+          // The turn completed (its reply committed before the failure) or a
+          // report already failed it: no cooldown, nothing to announce.
+          logger.warn(
+            { conversationId, runId, errorClass, turnStatus: value.status },
+            "recover-conversation: the run's turn already settled; cooldown not armed",
+          );
+          return { status: "skipped", reason: "turn_settled" } as const;
+        })
+        .with({ ok: true, value: { kind: "armed" } }, async ({ value: { state } }) => {
+          // Telemetry — emit AFTER the write step succeeds so the event
+          // can't fire on a rolled-back tx. Separate step so the explicit
+          // bus-dedup `id` (`cooldown-entered-${runId}`) is the only thing
+          // protecting against double-emit on outer-retry of this function;
+          // `retries: 0` makes that protection load-bearing only when a
+          // second emitter for the same failed run lands (none today, but
+          // the helper bakes the id in so future ones can't drift).
+          // See design/agent-resilience.md → Telemetry.
+          await fromStepTools(step, publisher).sendEvent(
+            "emit-cooldown-entered",
+            buildConversationCooldownEnteredEvent({
+              conversationId,
+              runId,
+              lastErroredAt: state.lastErroredAt,
+              cooldownSeconds: state.cooldownSeconds,
+              consecutiveFailures: state.consecutiveFailures,
+              causeClass: deriveCauseClass(errorClass),
+            }),
+          );
 
-      // Telemetry — emit AFTER the write step succeeds so the event
-      // can't fire on a rolled-back tx. Separate step so the explicit
-      // bus-dedup `id` (`cooldown-entered-${runId}`) is the only thing
-      // protecting against double-emit on outer-retry of this function;
-      // `retries: 0` makes that protection load-bearing only when a
-      // second emitter for the same failed run lands (none today, but
-      // the helper bakes the id in so future ones can't drift).
-      // See design/agent-resilience.md → Telemetry.
-      await fromStepTools(step, publisher).sendEvent(
-        "emit-cooldown-entered",
-        buildConversationCooldownEnteredEvent({
-          conversationId,
-          runId,
-          lastErroredAt: result.state.lastErroredAt,
-          cooldownSeconds: result.state.cooldownSeconds,
-          consecutiveFailures: result.state.consecutiveFailures,
-          causeClass: deriveCauseClass(errorClass),
-        }),
-      );
-
-      logger.warn(
-        {
-          conversationId,
-          errorClass,
-          causeClass: providerCauseClass,
-          errorMessage,
-          cooldownSeconds: result.state.cooldownSeconds,
-          consecutiveFailures: result.state.consecutiveFailures,
-        },
-        "recover-conversation: cooldown armed",
-      );
-      return {
-        status: "cooldown_armed",
-        cooldownSeconds: result.state.cooldownSeconds,
-        consecutiveFailures: result.state.consecutiveFailures,
-      };
+          logger.warn(
+            {
+              conversationId,
+              errorClass,
+              causeClass: providerCauseClass,
+              errorMessage,
+              cooldownSeconds: state.cooldownSeconds,
+              consecutiveFailures: state.consecutiveFailures,
+            },
+            "recover-conversation: cooldown armed",
+          );
+          return {
+            status: "cooldown_armed",
+            cooldownSeconds: state.cooldownSeconds,
+            consecutiveFailures: state.consecutiveFailures,
+          } as const;
+        })
+        .exhaustive();
     },
   );
 }
