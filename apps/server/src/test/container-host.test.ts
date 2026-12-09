@@ -8,7 +8,7 @@ function dockerError(statusCode: number): Error {
   return Object.assign(new Error(`(HTTP code ${statusCode})`), { statusCode });
 }
 
-function dockerWithImage(inspect: () => Promise<unknown>): Docker {
+function dockerWithImage(inspect: () => Promise<Docker.ImageInspectInfo>): Docker {
   const image = mock<Docker.Image>();
   image.inspect.mockImplementation(inspect);
   const docker = mock<Docker>();
@@ -20,7 +20,7 @@ describe("imagePresent", () => {
   it("is true when inspect answers", async () => {
     expect(
       await imagePresent(
-        dockerWithImage(async () => ({})),
+        dockerWithImage(async () => mock<Docker.ImageInspectInfo>()),
         "img",
       ),
     ).toBe(true);
@@ -58,9 +58,11 @@ describe("removeIgnoringNotFound", () => {
 describe("resolveContainerHost", () => {
   afterEach(() => vi.unstubAllEnvs());
 
-  function dockerWith(securityOptions: string[] | null, gateway: string | undefined): Docker {
+  function dockerWith(securityOptions: string[] | null, gateway: string): Docker {
     const network = mock<Docker.Network>();
-    network.inspect.mockResolvedValue({ IPAM: { Config: [{ Gateway: gateway }] } });
+    network.inspect.mockResolvedValue(
+      mock<Docker.NetworkInspectInfo>({ IPAM: { Config: [{ Gateway: gateway }] } }),
+    );
     const docker = mock<Docker>();
     docker.info.mockResolvedValue({ SecurityOptions: securityOptions });
     docker.getNetwork.mockReturnValue(network);
