@@ -18,6 +18,7 @@ import { codingLeafFunctions } from "../agent/coding/leaf-functions.js";
 import { rearmGateWaiters } from "../agent/cutover/rearm-gate-waiters.js";
 import { rearmIdleTimers } from "../agent/cutover/rearm-idle-timers.js";
 import { runCutover } from "../agent/cutover/run-cutover.js";
+import { observerFunction } from "../agent/evolution/index.js";
 import { createIdleTimerActivities, idleTimerFunction } from "../agent/idle-timer.js";
 import { pipelineGateFunctions } from "../agent/pipeline/gate-functions.js";
 import { loadGateInstructions } from "../agent/pipeline/load-gate-instructions.js";
@@ -78,6 +79,7 @@ export function temporalFunctions(): RegisteredFunction[] {
     idleTimerFunction(sessionTiming().idleTimeoutMs),
     ...pipelineGateFunctions(),
     pipelineGatePromptFunction,
+    observerFunction(),
   ];
 }
 
@@ -219,7 +221,6 @@ export async function bootstrapRuntime(
   // biome-ignore lint/suspicious/noExplicitAny: Inngest function types vary by trigger
   const functions: any[] = [
     agent.handleMessage,
-    agent.observer,
     agent.recoverConversation,
     agent.handleMessageReconcile,
     agent.scheduledTaskFire,

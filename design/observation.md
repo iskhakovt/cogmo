@@ -208,11 +208,11 @@ stateDiagram-v2
 | `held_extracted` | `extracted` | `releaseHeldTurns` | `WHERE id = ANY($1) AND status = 'held_extracted'`, for turns whose extraction's profile no binding unseen rule holds | — (extraction kept) |
 | `pending` | `extracted` | `extractTurn` | `WHERE id = $1 AND status = 'pending'` | `extraction` (carrying `runId`) |
 | `pending` | `skipped` (`empty`) | `extractTurn` | `WHERE id = $1 AND status = 'pending'` | `skip_reason` |
-| `pending`, `extracted` | same status | `recordTurnAttempt` | `WHERE id = $1 AND status = $from AND attempts = $seen`, both from the failed step's memoized `turn_failure` | `attempts + 1`, `failure_kind`, `failure_message` |
+| `pending`, `extracted` | same status | `recordTurnAttempt` | `WHERE id = $1 AND status = $from AND attempts = $seen`, both from the failed step's recorded `turn_failure` | `attempts + 1`, `failure_kind`, `failure_message` |
 | `pending`, `extracted` | `failed` | `recordTurnAttempt` | Same guard. Taken when `attempts + 1 = MAX_ATTEMPTS` (3) or the failure is terminal for the turn. | `attempts + 1`, `failure_kind`, `failure_message`; extraction kept |
 | `extracted` | `applied` | `applyTurnCorrections` / `retainTurnMemories` | `WHERE id = $1 AND status = 'extracted'`. For corrections, the first statement of the transaction that writes the rules. | — |
 
-`$from` and `$seen` come from the memoized outcome of the step that failed (extract sets `from: "pending"`, apply `from: "extracted"`), so a replayed attempt step matches nothing and records once, and a row another run moved on matches nothing either.
+`$from` and `$seen` come from the recorded outcome of the step that failed (extract sets `from: "pending"`, apply `from: "extracted"`), so a replayed attempt step matches nothing and records once, and a row another run moved on matches nothing either.
 
 **Illegal**, so no store method expresses them:
 
@@ -221,23 +221,21 @@ stateDiagram-v2
 - `pending → applied` without an extraction, for a row written from 1b on (an `applied` row of [Slice 1a](#slice-1a) has none, and the CHECK exempts it);
 - `held` or `held_extracted` in the corrections phase, which the CHECK rejects.
 
-Every transition is a store method returning whether it moved, `{ kind: "transitioned" } | { kind: "stale"; status }`, the shape of `DrizzleCodingStore.transitionTaskStatus`. A stale transition is an expected outcome, not an `Err`. Each use case owns one group of transitions, as [Files](#types-and-boundaries-proposed) lists. Re-entry guards live inside the steps, and the bare body branches only on memoized outcomes ([inngest.md](../.agents/rules/inngest.md) → Never gate the bare body on state your own steps mutate).
+Every transition is a store method returning whether it moved, `{ kind: "transitioned" } | { kind: "stale"; status }`, the shape of `DrizzleCodingStore.transitionTaskStatus`. A stale transition is an expected outcome, not an `Err`. Each use case owns one group of transitions, as [Files](#types-and-boundaries-proposed) lists. Re-entry guards live inside the steps, and the workflow branches only on their recorded outcomes.
 
 ### One turn, one phase, one fire
 
-The function is registered as `observer-v2`, triggered by `conversation/idle` and `observer/backlog`, with `concurrency: { limit: 1, key: "event.data.conversationId" }`. Like `conversationTurnConcurrency` (`src/inngest/concurrency.ts`), that limit counts executing steps, not runs, so two fires of one conversation (and a `/reflect`) can interleave between steps. Correctness rests on the guarded transitions, not on serialization. `singleton` is not used: its `skip` mode drops an idle trigger that arrives mid-run, which strands the turn behind it on a dormant conversation.
+The `observer` function ([Steps](#steps)) is triggered by `conversation/idle` and `observer/backlog`, on a lane of one run per conversation: a trigger that arrives mid-run queues behind it. A `/reflect` can run beside a lane run, so correctness rests on the guarded transitions, not on serialization. A change to a step's result shape is additive, and a change to the steps a run issues goes behind `patched()`.
 
-Step ids carry a version, `observe-v1-…`. A change to a step's outcome shape bumps it, so a run in flight across that deploy re-runs the step's body against the DB rather than parsing a memoized value it can't read.
-
-| Step id | Body | Returns (memoized) |
+| Step | Body | Returns (recorded) |
 |-|-|-|
 | `discover-turns` | `discoverTurns` (list open turn groups in SQL, insert rows for undiscovered turns, reopen answered `unanswered` skips), then `releaseHeldTurns`, then one read for the daily budget and the plan of both phases. Each runs in its own transaction and is idempotent. | `ObservationPlan`: per phase, up to the cap of turn refs, plus `remaining` |
-| `observe-v1-<phase>-extract-<observationId>` | Read the row. If it is `extracted` (by any run), return `stored`. If terminal, `held` or `held_extracted`, return that. Otherwise render the turn and its context, check for a binding unseen rule, call the model, check evidence, and write `pending → extracted` with this run's id. If that UPDATE comes back `stale`, return `taken`. | `StepResult<ExtractOutcome>` |
-| `observe-v1-<phase>-apply-<observationId>` | Read the stored extraction from the row, not from step state. Corrections: one transaction moves `extracted → applied` and then writes the rules. Memories: re-check `held`, `retainBatch` with positional document ids, then `extracted → applied`. | `StepResult<ApplyOutcome>` |
-| `observe-v1-<phase>-attempt-<observationId>` | Runs when extract or apply returned a `turn_failure`. Records the attempt with `$seen` from that result. | `AttemptOutcome` |
+| `extractTurn` | Read the row. If it is `extracted` (by any run), return `stored`. If terminal, `held` or `held_extracted`, return that. Otherwise render the turn and its context, check for a binding unseen rule, call the model, check evidence, and write `pending → extracted` with this run's id. If that UPDATE comes back `stale`, return `taken`. | `StepResult<ExtractOutcome>` |
+| `applyTurn` | Read the stored extraction from the row, not from the step's arguments. Corrections: one transaction moves `extracted → applied` and then writes the rules. Memories: re-check `held`, `retainBatch` with positional document ids, then `extracted → applied`. | `StepResult<ApplyOutcome>` |
+| `recordObservationAttempt` | Runs when extract or apply returned a `turn_failure`. Records the attempt with `$seen` from that result. | `AttemptOutcome` |
 | `request-follow-up` | Sends `observer/backlog` with event id `observer-follow-up:<runId>` and `chain + 1`, immediately or delayed ([Follow-ups](#follow-ups-proposed)) | — |
 
-`observationId` is the DB-minted id from the memoized plan, and `runId` is Inngest's, stable across a run's invocations. Step ids never contain model output, a clock or a fresh uuid.
+Steps take the DB-minted `observationId` from the recorded plan, and `runId` is the workflow id. No step argument is model output, a clock or a fresh uuid.
 
 **Per phase, the body walks the planned turns in order and stops the phase at the first outcome that isn't a clean move:**
 
@@ -248,20 +246,20 @@ Step ids carry a version, `observe-v1-…`. A change to a step's outcome shape b
 | `taken` | Stop the phase: another live run is ahead on this turn |
 | `Err` `turn_failure` | Attempt step, then stop the phase (whether `retryLater` or `failed`) |
 | `Err` `paused` | Stop the phase; delayed follow-up |
-| A step that throws (after the harness's retries) | Stop the phase as `paused` (`unavailable`); delayed follow-up |
+| A step that throws (after its attempts) | Stop the phase as `paused` (`unavailable`); delayed follow-up |
 
 Stopping at a `failed` turn bounds a misclassified account-wide error to one `failed` turn per phase per fire.
 
 ## Types and Boundaries `[proposed]`
 
-Sealed unions, matched with ts-pattern `.exhaustive()`. Expected failures are tagged values in a `Result`; a throw is a step failure for Inngest to retry or an invariant violation ([code-style.md](../.agents/rules/code-style.md) → Error handling). Branded value types and readonly data, as in [tooling.md](tooling.md#kotlin-developer-patterns).
+Sealed unions, matched with ts-pattern `.exhaustive()`. Expected failures are tagged values in a `Result`; a throw is a step failure for Temporal to retry or an invariant violation ([code-style.md](../.agents/rules/code-style.md) → Error handling). Branded value types and readonly data, as in [tooling.md](tooling.md#kotlin-developer-patterns).
 
 ```typescript
 // Value types
 type ConversationId = Brand<string, "ConversationId">;
 type TurnCursor = Brand<string, "TurnCursor">;            // messages.last_inbound_message_id
 type TurnObservationId = Brand<string, "TurnObservationId">;
-type ObservationRunId = Brand<string, "ObservationRunId">; // Inngest runId; a fresh uuid per /reflect call
+type ObservationRunId = Brand<string, "ObservationRunId">; // the workflow id; a fresh uuid per /reflect call
 type ObservationPhase = "corrections" | "memories";        // pgEnum observation_phase
 type TurnKind = "chat" | "scheduled" | "pipeline";         // pgEnum turn_kind
 type SkipReason =                                          // pgEnum observation_skip_reason
@@ -351,7 +349,7 @@ type AttemptOutcome =
   | { readonly kind: "failed"; readonly attempts: number }
   | { readonly kind: "stale" };                                 // the row moved since `seen`
 
-// What an extract or apply step memoizes; the bare body branches only on it.
+// What an extract or apply step returns; the workflow branches only on it.
 // Zod-parsed on every invocation, like a durable tool's memo.
 type StepResult<T> =
   | { readonly kind: "ok"; readonly value: T }
@@ -414,7 +412,7 @@ Rows match top to bottom. `OutputCutOffError`, `ToolArgsCutOffError` and `Missin
 | Any other 4xx | `rejected` |
 | `AllProvidersFailedError`, no status, 408, 425, 429, 5xx (what `isRetriableProviderError` in `src/llm/fallback.ts` retries) | `"transient"` |
 
-`"transient"` rethrows the original error, so Inngest retries the step. `isRetriableProviderError` says only whether to try the next provider and treats every other 4xx alike; the classifier adds whether the turn caused it. `ProviderConfigError` is resolved per turn (the turn's profile picks the model), so it pauses the phase rather than becoming a `NonRetriableError` for the whole fire, as `observer.ts` does today. A database error other than the `40001` the transactor retries is not classified: it throws, as a step failure. Store transitions return plain outcome unions; the Observer touches none of the `agent/store/errors.ts` `Err` variants except consolidation's `rule_group_changed`, unchanged.
+`"transient"` rethrows the original error, so Temporal retries the step. `isRetriableProviderError` says only whether to try the next provider and treats every other 4xx alike; the classifier adds whether the turn caused it. `ProviderConfigError` is resolved per turn (the turn's profile picks the model), so it pauses the phase rather than failing the whole fire, as `loadObserverFire` does ([Steps](#steps)). A database error other than the `40001` the transactor retries is not classified: it throws, as a step failure. Store transitions return plain outcome unions; the Observer touches none of the `agent/store/errors.ts` `Err` variants except consolidation's `rule_group_changed`, unchanged.
 
 **Aggregate invariants** (`ConversationObservation.from` throws on a read that breaks one):
 
@@ -424,10 +422,7 @@ Rows match top to bottom. `OutputCutOffError`, `ToolArgsCutOffError` and `Missin
 4. Held turns (`held`, `held_extracted`) neither block a phase nor take a place in its plan. Otherwise a run of held third-party turns would fill every plan and starve the turns after them. Holding a fact from turn 5 doesn't change what turn 6 means, so order matters less for facts.
 5. Dispositions are decided newest turn first, and every turn covering an open turn is either among the groups read or has its rows read.
 
-**Where a throw lands.** A `"transient"` failure or an invariant violation throws out of the step. The harness is `ObserverStepHarness`:
-
-- **Inngest** retries the step. When it fails for good, its `StepError` reaches the body, which catches it around extract and apply only and stops the phase as `paused` (`unavailable`), logged at error and listed in `failedPhases`. That is the [inngest.md](../.agents/rules/inngest.md) carve-out: every expected non-transient failure is an `Err` value, so the catch target is exactly "threw, out of retries", the designed pause channel.
-- **Sync** (`/reflect`, `src/agent/evolution/trigger-reflection.ts`) calls the body once with no retries and no memoization. A throw is caught at the same place and pauses the phase. Attempts never depend on the throw path: they come from `turn_failure` errors, which both harnesses return alike.
+**Where a throw lands.** A `"transient"` failure or an invariant violation throws out of the step. Temporal retries it; once it fails for good, `settle` returns it as a value ([Steps](#steps)), and the walk stops the phase as `paused` (`unavailable`), logged at error and listed in `failedPhases`. Every expected non-transient failure is an `Err` value, so that value means exactly "threw, out of its attempts". `/reflect` calls each step once and lets a throw reach the user. Attempts never depend on the throw path: they come from `turn_failure` errors, which both engines return alike.
 
 **Files** (`src/agent/evolution/observation/`), each a pure module or the use case for one group of transitions ([state-machines.md](../.agents/rules/state-machines.md)):
 
@@ -445,7 +440,7 @@ Rows match top to bottom. `OutputCutOffError`, `ToolArgsCutOffError` and `Missin
 | `retain-turn-memories.ts` | `retainTurnMemories` | `extracted` → `applied`/`held_extracted` (memories) |
 | `record-turn-attempt.ts` | `recordTurnAttempt` | `pending`/`extracted` → same or `failed` |
 
-`observer.ts` keeps only Inngest wiring and the per-fire loop, with consolidation and the drain unchanged.
+`observer.ts` keeps the per-fire sequence and `observer-function.ts` its activities, with consolidation and the drain unchanged.
 
 **Store.** `TurnObservationStore` / `DrizzleTurnObservationStore` in `src/agent/store/turn-observations.ts`, with `turn-observations.test.ts` beside it: stateless, `tx` first, per [store-pattern.md](../.agents/rules/store-pattern.md). The Observer's use cases depend on it directly, with the narrow `TranscriptStore` and `SteeringRuleStore` they also call. Its reads are `listOpenTurnGroups`, `listTurnObservations` and `getTurnObservation`, plus one method per row of the transition table. The daily budget reads `EvolutionEventStore.countTurnCallsSince` ([Follow-ups](#follow-ups-proposed)). `listOpenTurnGroups` groups in SQL (`GROUP BY last_inbound_message_id`, with min row id, first assistant id, batch range, whether the turn is answered, whether it is last (no later non-pipeline turn row, as in [Disposition at discovery](#disposition-at-discovery)), and the cursors of the later non-pipeline turn rows covering it, with the row-order fallback, the turn-row test being `NOT_TURN_ROW_JSONPATH`), restricted by `notExists` to cursors lacking a terminal row in some phase. A terminal row is `applied`, `failed`, or `skipped` with a reason other than `unanswered`, the complement of the partial index. `listTurnObservations` reads the rows of those groups and of their covering turns, and the aggregate decides `superseded` from both. Rendering reads a turn and its context through a new `TranscriptStore.listTurnMessages(tx, conversationId, cursors)`. A fire reads its open turns, not the transcript.
 
@@ -552,7 +547,7 @@ The same user words count in one turn: a superseded turn is skipped ([Late repli
 
 **Chain budget.** `conversation/idle` and `/reflect` start a chain at 0. A follow-up carries `chain + 1`, and none is sent at `MAX_FOLLOW_UP_CHAIN` (20, about 200 turns per phase). An idle fire starts a new chain, so an active conversation keeps draining.
 
-**Daily budget.** `discover-turns` counts the user's turn model calls in the last 24 hours: `EvolutionEventStore.countTurnCallsSince` sums `turns.corrections.modelCalls + turns.memories.modelCalls` over the audit rows of the user's conversations created in the window. A fire counts `modelCalls` from its memoized extract results: one per `extracted`, `taken` or `Err` other than `daily_budget`, which overcounts a turn that failed before its call. Row state can't serve: a row has one `updated_at`, so a retried attempt and a `taken` loser's call leave no trace on it. At `OBSERVER_TURN_CALLS_PER_DAY` (400), both phases pause as `daily_budget`. The check runs once per fire, in `discover-turns`, so a fire under the cap makes up to `2 × TURNS_PER_PHASE_PER_FIRE` (20) calls past it, and concurrent fires of different conversations each do: the overshoot is at most 20 per fire in flight at the crossing. Residual undercount: calls of fires still in flight or that died before their audit row (at most `2 × TURNS_PER_PHASE_PER_FIRE` per such fire), and transient throws Inngest retried inside a step (at most the step retry count per planned turn).
+**Daily budget.** `discover-turns` counts the user's turn model calls in the last 24 hours: `EvolutionEventStore.countTurnCallsSince` sums `turns.corrections.modelCalls + turns.memories.modelCalls` over the audit rows of the user's conversations created in the window. A fire counts `modelCalls` from its recorded extract results: one per `extracted`, `taken` or `Err` other than `daily_budget`, which overcounts a turn that failed before its call. Row state can't serve: a row has one `updated_at`, so a retried attempt and a `taken` loser's call leave no trace on it. At `OBSERVER_TURN_CALLS_PER_DAY` (400), both phases pause as `daily_budget`. The check runs once per fire, in `discover-turns`, so a fire under the cap makes up to `2 × TURNS_PER_PHASE_PER_FIRE` (20) calls past it, and concurrent fires of different conversations each do: the overshoot is at most 20 per fire in flight at the crossing. Residual undercount: calls of fires still in flight or that died before their audit row (at most `2 × TURNS_PER_PHASE_PER_FIRE` per such fire), and transient throws Temporal retried inside a step (at most one per planned turn).
 
 **Dormant conversations.** Discovery runs only when a fire runs, and fires follow `conversation/idle` (after `response/ready`, `src/agent/idle-timer.ts`), a follow-up, or `/reflect`. A transient failure on a conversation's last fire is retried by the delayed follow-up, within the chain budget. Past that, and for the pending backlog of a conversation nobody returns to, the policy is: no sweep. The backlog waits for the conversation's next turn or a `/reflect`, and `BACKFILL_MAX_AGE` keeps old dormant history out of the backlog altogether.
 
@@ -562,18 +557,18 @@ The same user words count in one turn: a superseded turn is skipped ([Late repli
 |-|-|-|-|
 | 1 | Inside the extract step, before the model returns | `pending` | Nothing is written. The step retry calls the model again, which is the one billable re-run. |
 | 2 | After the model, before the `extracted` UPDATE commits | `pending` | Same as 1 |
-| 3 | After `extracted` commits, before Inngest records the step | `extracted` | The re-run reads the row, returns `stored`, and calls no model |
-| 4 | Between extract and apply | `extracted` | The re-invocation replays extract from cache and runs apply, which reads the extraction from the row |
+| 3 | After `extracted` commits, before Temporal records the step | `extracted` | The re-run reads the row, returns `stored`, and calls no model |
+| 4 | Between extract and apply | `extracted` | The rebuilt workflow replays extract from history and runs apply, which reads the extraction from the row |
 | 5 | Inside the corrections apply transaction | `extracted` (rolled back) | The rule writes and the transition roll back together. The retry applies once. |
-| 6 | After the apply transaction commits, before Inngest records the step | `applied` | The re-run's guarded UPDATE matches no row, returns `alreadyApplied`, and writes nothing. A row another run moved to `failed` returns `stale`. |
+| 6 | After the apply transaction commits, before Temporal records the step | `applied` | The re-run's guarded UPDATE matches no row, returns `alreadyApplied`, and writes nothing. A row another run moved to `failed` returns `stale`. |
 | 7 | Hindsight acknowledges the retain, then the step fails before `extracted → applied` | `extracted` | The retry re-sends the stored items under the same document ids, which Hindsight replaces, then transitions |
 | 8 | A transient throw (provider, Hindsight, database) out of the step's retries | Unchanged, no attempt | The phase pauses (`unavailable`), with a delayed follow-up. An `extracted` row is re-sent from the stored extraction, with no model call. |
 | 9 | A run dies with a row `extracted` (retain out of retries, a `/reflect` crash between extract and apply, an uncaught error) | `extracted` | The next fire's extract step returns `stored` and applies it. Apply is guarded and retains are idempotent, so the row doesn't wait for the run that wrote it. |
 | 10 | Turn-caused failure (`parse`, `rejected`) | `pending`/`extracted`, `attempts + 1`; `failed` at 3 | The phase stops for this fire to keep order, with a delayed follow-up. A turn that always fails holds its phase for at most 3 fires, then is passed. |
 | 11 | Terminal turn failure (`context_overflow`, `refusal`, `output_cut_off`) | `failed` at once, extraction kept if any | The phase stops for this fire, so at most one turn per phase per fire fails this way |
 | 12 | Account or config failure (`auth`, `billing`, `model_not_found`, `config`) | Unchanged | No attempt. The phase pauses for this fire, so an expired key or removed model fails no turns. Delayed follow-ups retry within the chain budget, then the next idle resumes. |
-| 13 | Function-level retry (an error outside a step) | Unchanged | Steps replay from cache, the DB is the authority, and every transition is guarded |
-| 14 | A run in flight across a deploy that changes a step's outcome shape | Whatever the DB holds | The versioned step id is new, so its body re-runs against the DB: discovery is an idempotent upsert, extract returns `stored`/terminal for moved rows, apply is guarded. Residual: a `pending` turn whose model call was in flight is billed once more. |
+| 13 | A worker rebuilds the workflow | Unchanged | Steps replay from history, the DB is the authority, and every transition is guarded |
+| 14 | A run in flight across a deploy that changes a step's outcome shape | Whatever the DB holds | The shape changes additively, so the new build reads the recorded results; a change to the steps the run issues goes behind `patched()`. An activity in flight re-runs on the new build against the DB: discovery is an idempotent upsert, extract returns `stored`/terminal for moved rows, apply is guarded. Residual: a `pending` turn whose model call was in flight is billed once more. |
 | 15 | A run of the transcript-era `observer` in flight across the PR 1 deploy | The old run can't resume: its function id is no longer served | Its corrections may have committed while its audit row is lost or lands after the backfill read `evolution_events`, so the backfill leaves those turns `pending` and they reinforce once more. Residual: bounded by the fires in flight at the deploy; the concurrency limit counts steps, not runs, so a conversation can have more than one. |
 | 16 | Concurrent `/reflect` and an idle fire | Each row moves once | Both may call the model for the same `pending` turn. The first `extracted` UPDATE wins, and the loser gets `taken` and stops that phase. Writes happen once (5, 6), and retains are idempotent. Residual: one duplicate model call per phase. |
 | 17 | A turn's persist transaction commits after discovery's snapshot | Not discovered this fire | No cursor runs past it. The next fire's anti-join finds it. |
@@ -631,7 +626,7 @@ interface TurnsPayload { readonly corrections: PhaseTurnCounts; readonly memorie
 
 ## Backlog and Backfill `[proposed]`
 
-**Cap.** `TURNS_PER_PHASE_PER_FIRE = 10`. A fire plans at most 3 steps per turn per phase, about 60 steps with the fixed ones, and the bare body replays without model calls.
+**Cap.** `TURNS_PER_PHASE_PER_FIRE = 10`. A fire plans at most 3 steps per turn per phase, about 60 steps with the fixed ones.
 
 **Cost.** One model call per turn per phase, against one per fire today. Each call repeats the system prompt (instructions, the profile's rule list, channel types) and adds one turn plus capped context. For a 20-turn conversation with a ~2k-token system prompt and ~1.5k tokens per turn with context, that is ~70k input tokens per phase against ~32k for one transcript call: about 2–3× input, plus 20 small outputs instead of one. Prompt caching is upside, not baseline: rule labels change after applies, channel types vary per turn, and short prompts fall below providers' minimum cacheable length. The prompt puts the static instructions first and the rules and channel types after, so what can cache does. PR 1 ships one turn per call and measures against this estimate; batching k turns per call (each turn keeping its row) comes only if real days exceed it.
 
@@ -711,7 +706,7 @@ The cursor is this design's: a turn's `turn_observations` row, keyed on `(conver
 |-|-|-|
 | Unit | Answered turns by cursor, kind from the inbound, `not_user_speech` for scheduled and pipeline turns | `superseded`, covering turns, and `unanswered` skip rows that reopen (1b). An unanswered turn gets no row until a reply makes it answered. |
 | States | `pending`, `applied`, `failed`, `skipped` (`not_user_speech`, `empty`, `backfilled`, `aged_out`) | `held`, `held_extracted`, `extracted` and the stored extraction (PR 2) |
-| Steps | `discover-turns`, then one `observe-v1-corrections-<observationId>` per planned turn, holding extraction and apply; `observe-v1-corrections-exhausted-<observationId>` after a turn's step fails for good outside the extraction (the rules read, prompt build and provider call) | Separate extract, apply and attempt steps (1b) |
+| Steps | `discoverCorrectionTurns`, then one `observeCorrectionTurn` per planned turn, holding extraction and apply; `recordObservationAttempt` after a turn's step fails for good outside the extraction (the rules read, prompt build and provider call) ([Steps](#steps)) | Separate extract, apply and attempt steps (1b) |
 | Context | The turn answered before, its user text and final reply, each capped at 1,500 characters, head and tail | The summary, two turns, token budgets, truncating the turn (1b) |
 | Failures | Turn-caused throws classified (`classifyTurnFailure`) and counted; a step that fails for good outside the extraction (loading, applying or skipping the turn) counted as `exhausted`; `MAX_TURN_ATTEMPTS` (3) counts fail the turn. Anything else the extraction throws, bugs included, is not counted. | `PhasePause` values and delayed follow-ups (1b) |
 | Profile and channels | The conversation's current profile and active channel types | The turn's profile and `turn_contexts` channel types (1b) |
@@ -754,7 +749,7 @@ stateDiagram-v2
 | — | `pending`; `skipped` (`not_user_speech`) for a scheduled or pipeline turn | `discoverTurns` | `INSERT … ON CONFLICT (conversation_id, turn_cursor, phase) DO UPDATE` with a no-op SET | Row, `attempts = 0` |
 | `pending` | `applied` | `applyTurnCorrections`, the first statement of the transaction that writes the rules | `WHERE id = $1 AND status = 'pending'` | — |
 | `pending` | `skipped` (`empty`) | `skipEmptyTurn`, for a turn row with no user text, before any model call | Same | `skip_reason` |
-| `pending` | `pending` | `recordTurnAttempt`, short of the cap: from the turn step on a turn-caused failure, `$seen` read at the step's start; from the exhausted step, `$seen` the memoized plan's count | `WHERE id = $1 AND status = 'pending' AND attempts = $seen` | `attempts + 1`, `failure_kind`, `failure_message` |
+| `pending` | `pending` | `recordTurnAttempt`, short of the cap: from the turn step on a turn-caused failure, `$seen` read at the step's start; from the exhausted step, `$seen` the recorded plan's count | `WHERE id = $1 AND status = 'pending' AND attempts = $seen` | `attempts + 1`, `failure_kind`, `failure_message` |
 | `pending` | `failed` | Same, at `attempts + 1 = 3` or on a terminal failure (`context_overflow`, `refusal`, `output_cut_off`) | Same | Same |
 | — | `skipped` (`backfilled`, `aged_out`) | Migration `0081_turn_observations` | — | Row |
 
@@ -762,20 +757,18 @@ Any other transition is illegal, and no store method writes one: nothing leaves 
 
 ### One fire
 
-`discover-turns` inserts the undiscovered turns' rows and reads the plan in one transaction, so a retry plans from the rows it wrote. The body walks the plan in turn order, one step per turn, matching each `TurnOutcome` exhaustively:
+`discoverCorrectionTurns` inserts the undiscovered turns' rows and reads the plan in one transaction, so a retry plans from the rows it wrote. `walkTurns` walks the plan in turn order, one step per turn, matching each `TurnOutcome` exhaustively:
 
 | Outcome | Then |
 |-|-|
 | `applied`, `skipped` (`empty`), `done` (the row had left `pending` before the step began) | Next turn |
 | `taken` (this step's guarded write lost to another run) | Stop the phase |
 | `retryLater`, `failed` | Stop the phase: within one plan, a later turn is never applied ahead of an earlier one that can still succeed |
-| A turn's step failed for good with `ExtractionUnavailableError` (the rules read, prompt build or provider call threw something not placed as the turn's) | Stop the phase as failed, counting nothing |
-| A turn's step failed for good with anything else | `observe-v1-corrections-exhausted-<observationId>` counts it against the turn; stop the phase as failed |
-| `discover-turns` failed for good | Stop the phase as failed |
+| A turn's step failed for good with an uncounted kind ([Steps](#steps)): the rules read, prompt build or provider call threw something not placed as the turn's, the provider didn't load or resolve, or the worker was lost | Stop the phase as failed, counting nothing |
+| A turn's step failed for good with anything else | `recordObservationAttempt` counts it against the turn; stop the phase as failed |
+| `discoverCorrectionTurns` failed for good | Stop the phase as failed |
 
-A phase that stops as failed is named in `failedPhases`; the turns it applied keep their counts, and the fire's later phases run. The catch is around the phase's steps alone, the [inngest.md](../.agents/rules/inngest.md) carve-out: every expected failure inside a step is a value, so a `StepError` is "threw, out of retries", and its `name` is the thrown error's. The exhausted step is planned only after the memoized failure, so every replay plans it again. `/reflect`'s harness has no retries and no `StepError`: a throw reaches the user who asked, and nothing is counted.
-
-Replays: a fire with N planned turns has N + 10 to N + 15 steps. The bare body calls no model, and step ids come from the memoized plan's DB-minted ids, so every replay plans the same steps.
+A phase that stops as failed is named in `failedPhases`; the turns it applied keep their counts, and the fire's later phases run. Every expected failure inside a step is a value, so a failed step is "threw, out of its attempts", read as a value ([Steps](#steps)). `/reflect` has no retries: a throw reaches the user who asked, and nothing is counted.
 
 ### Keys
 
@@ -792,23 +785,23 @@ Every write a turn's corrections make commits with its row's `pending → applie
 | # | Crash, race or deploy | State left | Why it is safe, or the residual |
 |-|-|-|-|
 | a | Inside a turn's step before its apply commits: the model call in flight, or between the model and the commit | `pending` | The retry calls the model again, the one billable re-run; nothing was written |
-| b | After the apply commits, before Inngest records the step | `applied` | The re-run reads the row at its start, returns `done`, and calls no model |
+| b | After the apply commits, before Temporal records the step | `applied` | The re-run reads the row at its start, returns `done`, and calls no model |
 | c | A database error inside the apply transaction | `pending` | The rule writes roll back with the move; the step retries, and the model is billed again |
 | d | A turn-caused failure, and a crash after its attempt commits | `pending` with `attempts + 1`, or `failed` | The re-run reads the new count and is the next attempt. A crash can spend one attempt early. |
 | e | The extraction throws something the classifier doesn't place as the turn's, out of the step's retries: anything thrown by the rules read, the prompt build or the provider call (an outage, a rate limit, an expired key, billing, an unknown model, a network failure, which undici reports as `TypeError: fetch failed`), bugs included | `pending`, uncounted | The phase stops for the fire, and later fires retry the turn. Residual until 1b's `PhasePause`: while the cause lasts, the conversation's walk stalls at that turn, one model call per step attempt per fire; a bug in that region stalls it until fixed. |
 | e′ | A 400 or other 4xx that no rule places as the turn's: the overflow messages the classifier knows are Anthropic's "prompt is too long" and "exceed context limit" and OpenAI's and OpenRouter's "maximum context length" and `context_length_exceeded` | `pending`, uncounted | As row e. Residual: a request the provider will always reject for this turn (an overflow worded otherwise, a parameter the turn's size breaks) stalls the conversation's walk for good. 1b's classification decides it. |
 | e″ | A turn's step fails for good with something thrown outside the extraction: loading the turn, applying it, or skipping it (a database error, a bug) | `pending` with `attempts + 1` (`exhausted`), or `failed` at 3 | The exhausted step counts it, guarded on the plan's count, so a re-run counts once. A turn that keeps failing holds the conversation's later turns for at most `MAX_TURN_ATTEMPTS` fires, then is passed. Cost: at most 3 fires × 2 step attempts × 2 `chatTyped` calls (one repair retry), about 12 billed calls, when the failure lands after the model call. |
-| f | Two fires at once for one conversation: `/reflect` beside an idle fire, or two idle fires interleaving steps (the concurrency limit counts steps, not runs) | Each row moves once | Discovery is an idempotent upsert, and an insert racing it raises `40001`, which the transactor retries. Both may call the model for one turn. The first apply commits; the second's guarded UPDATE waits on the row lock, raises `40001`, and its retry finds the row `applied`: it returns `taken`, writes nothing and stops its phase. Residual: one duplicate model call. |
+| f | Two fires at once for one conversation: `/reflect` beside an idle fire (the lane runs one idle fire at a time) | Each row moves once | Discovery is an idempotent upsert, and an insert racing it raises `40001`, which the transactor retries. Both may call the model for one turn. The first apply commits; the second's guarded UPDATE waits on the row lock, raises `40001`, and its retry finds the row `applied`: it returns `taken`, writes nothing and stops its phase. Residual: one duplicate model call. |
 | g | A turn's reply commits after discovery's snapshot | Not discovered this fire | No mark runs past it; the next fire's anti-join finds it |
-| h | A run of the transcript-era build in flight across the deploy | Whatever the database holds | Its memoized `extract-corrections` is never requested; `discover-turns` and the turn steps run against the rows. Residual: if that step committed its writes before the deploy, its audit row isn't written yet, so the backfill left its turns `pending`: they reinforce once more, and a contradicting one either retires the rule its first reading reset (the marker moved to a backfilled turn of the conversation) or, where the conversation had no backfilled turn and the marker is NULL, resets it again. The fires in flight at the deploy bound it; the concurrency limit counts steps, so a conversation can have more than one. |
-| i | A run in flight across a later deploy that changes `TurnOutcome` | — | The step id's version moves to `observe-v2-`, so the body re-runs against the row |
+| h | A run of an earlier engine's build in flight across the deploy that moves the Observer | Whatever the database holds | It never resumes. Its turns stay at their rows' state and wait for the conversation's next fire, which plans them as any other. |
+| i | A run in flight across a later deploy that changes `TurnOutcome` | — | `TurnOutcome` is an activity result in history: it changes additively, and a change to the steps the workflow issues goes behind `patched()` ([Steps](#steps), row e) |
 | j | Backfill | See [Backfill](#backfill) | Residuals as in Backlog and Backfill: a straddling turn is observed again; a fire that committed corrections and then recorded `failedPhases: ["corrections"]` leaves its turns to reinforce once more; a contradiction re-observed from such a turn retires the rule its first reading reset; a whole turn that committed after the fire read larger ids is `backfilled` unobserved |
 | k | A late reply in the window PR 0 can't see, an unanswered turn a late retry answers, or history written before PR 0 within the last 30 days | Both turns `pending`, then `applied` | The user's words count in both turns, for good: 1b decides `superseded` at discovery, so a turn 1a already applied stays applied. 1a removes the backstop the full design gives this history. |
 | l | A rollback to the previous build after the migration | Its writes land on `contradicted_in_conversation_id` | That build's graduation clears only the conversation column, so a rule carrying a turn marker would fail the CHECK on it: the rollback procedure ([infrastructure.md](infrastructure.md) → Rolling back the Observer's turn cursor) runs `UPDATE steering_rules SET contradicted_in_turn_id = NULL` first. Its next contradiction of a reset rule then resets again rather than retiring. Residual: a process of the old build outliving the migration fails its graduations of marked rules until it stops. |
 | l′ | A roll forward after such a rollback | The rows the migration wrote; nothing for the rollback's fires | The old build wrote no `turn_observations` rows and the backfill doesn't run again, so every turn it read is discovered `pending` and applied a second time: its corrections reinforce once more, and a contradiction it applied (keyed on the conversation, which the new build ignores) resets the rule once more. Residual of the same class as row k, bounded by the turns the rollback's fires read. The roll forward clears the conversation column on every marker write. |
 | m | More pending turns than the cap | `pending` | The next idle fire or `/reflect` takes them, oldest first. A dormant conversation keeps them until its next turn. |
 | n | A rule merged or retired between extraction and apply | `applied` | `upsertCorrection` returns `stale`, counted as `unknownRuleReinforcementsSkipped` |
-| o | A function-level retry (an error outside a step) | Unchanged | As the main table's row 13: steps replay from cache, the database is the authority, and every transition is guarded |
+| o | A worker rebuilds the workflow (cache eviction, restart) | Unchanged | It replays from history: recorded steps return their results without re-running, the database is the authority, and every transition is guarded |
 
 **Re-read cost.** Each fire, discovery scans every message row of the conversation twice, ids, roles and cursors and no content: `listUndiscoveredTurns`'s anti-join and `listOpenTurns`'s turn starts. Content is read for the planned turns and each one's context turn. A model call per turn replaces one per fire over the whole transcript.
 
@@ -824,7 +817,7 @@ Each fire extracts facts from the turns no fire has observed for memories, one m
 |-|-|-|
 | Unit | Answered turns by cursor, as 1a. Every kind is observed, scheduled and pipeline turns included ([Decisions](#decisions)) | `superseded`, `unanswered` (1b) |
 | States | `pending`, `held`, `held_extracted`, `extracted`, `applied`, `failed`, `skipped` (`empty`, `backfilled`, `aged_out`); the stored extraction | — |
-| Steps | `discover-memory-turns`, then one `observe-v1-memories-<observationId>` per planned turn, running extraction and retain; `observe-v1-memories-exhausted-<observationId>` as 1a's | Separate extract, apply and attempt steps (1b) |
+| Steps | `discoverMemoryTurns`, then one `observeMemoryTurn` per planned turn, running extraction and retain; `recordObservationAttempt` as 1a's ([Steps](#steps)) | Separate extract, apply and attempt steps (1b) |
 | Context | 1a's: the turn answered before, its user text and final reply, capped | 1b's budget |
 | Failures | 1a's classification of the extraction call; a throw from the retain uncounted; `exhausted` as 1a's, guarded on the status and count the plan read | `PhasePause`, `rejected` (1b) |
 | Profile | The conversation's current profile when the turn is extracted: its model and the rules it sees. The extraction records it, with its `profile_class` and whether it sees the user's rules | The turn's profile (1b) |
@@ -838,7 +831,7 @@ Each fire extracts facts from the turns no fire has observed for memories, one m
 ```typescript
 interface MemoriesExtraction {
   readonly phase: "memories";
-  readonly runId: string;             // Inngest's run id; a fresh uuid per /reflect. Provenance.
+  readonly runId: string;             // the workflow id; a fresh uuid per /reflect. Provenance.
   readonly profileId: string;         // the profile the extraction ran under
   readonly profileClass: string | null; // its class, tagged on every fact
   readonly seesUserRules: boolean;    // whether its prompt could list the user's rules (admitsFirstParty)
@@ -925,13 +918,13 @@ Held rows leave the plan, so they never fill the cap. A `held_extracted` row sta
 
 ### One fire
 
-`discover-memory-turns` runs `releaseHeldTurns` in one transaction. 1a's `discoverTurns` then runs for the phase in another, inserting the undiscovered turns' rows and reading the plan. The plan holds the `pending` and `extracted` turns, oldest first, up to `TURNS_PER_PHASE`, each with its status and attempt count. A turn's step:
+`discoverMemoryTurns` runs `releaseHeldTurns` in one transaction. 1a's `discoverTurns` then runs for the phase in another, inserting the undiscovered turns' rows and reading the plan. The plan holds the `pending` and `extracted` turns, oldest first, up to `TURNS_PER_PHASE`, each with its status and attempt count. A turn's step:
 
 1. Reads the row. A row in neither `pending` nor `extracted` returns `done`.
 2. On a `pending` row it reads the fire's memory rules, and a bound fire holds the row. A turn that renders no text is `skipped` (`empty`). Otherwise the step calls the extraction, checks the evidence and stores the extraction (`pending → extracted`).
 3. On an `extracted` row, read at the start or just stored, it reads the extracting profile's rules, and holds the row when that profile is bound and the extraction holds a fact. Otherwise `retainBatch` sends the stored items, unless there are none, and the row moves `extracted → applied`.
 
-The retain runs outside any transaction. A throw from it is rethrown as `RetainUnavailableError`: Hindsight unreachable, or a 5xx or 4xx after the adapter's retries. The step retries it. Once the retries are spent, the row stays `extracted`, uncounted, and the next fire re-sends the stored items without a model call. A 4xx isn't counted against the turn because it can be account-wide: a removed bank, or a document id Hindsight refuses.
+The retain runs outside any transaction. A throw from it returns `retain_unavailable`: Hindsight unreachable, or a 5xx or 4xx after the adapter's retries. The step retries it. Once the retries are spent, the row stays `extracted`, uncounted, and the next fire re-sends the stored items without a model call. A 4xx isn't counted against the turn because it can be account-wide: a removed bank, or a document id Hindsight refuses.
 
 The walk matches each outcome as 1a's does, and `held` is a clean move:
 
@@ -940,11 +933,11 @@ The walk matches each outcome as 1a's does, and `held` is a clean move:
 | `applied`, `held`, `skipped` (`empty`), `done` | Next turn |
 | `taken` | Stop the phase |
 | `retryLater`, `failed` | Stop the phase |
-| A turn's step failed for good with `ExtractionUnavailableError` or `RetainUnavailableError` | Stop the phase as failed, counting nothing |
-| A turn's step failed for good with anything else | `observe-v1-memories-exhausted-<observationId>` counts it against the turn on the plan's status and count; stop the phase as failed |
-| `discover-memory-turns` failed for good | Stop the phase as failed |
+| A turn's step failed for good with an uncounted kind, `retain_unavailable` and the compartments' load among them | Stop the phase as failed, counting nothing |
+| A turn's step failed for good with anything else | `recordObservationAttempt` counts it against the turn on the plan's status and count; stop the phase as failed |
+| `discoverMemoryTurns` failed for good | Stop the phase as failed |
 
-The memories phase runs after corrections and consolidation. A fire runs 8 steps when nothing is planned, staged or failed; otherwise at most N + M + 15 for N corrections and M memories turns planned, each walk stopping at its first outcome that isn't a clean move. The bare body calls no model, and every step id comes from a memoized plan's DB-minted ids.
+The memories phase runs after corrections and consolidation, then the drain. A fire with nothing planned or staged runs 4 steps and writes no audit row; each planned turn adds one, each walk stopping at its first outcome that isn't a clean move.
 
 **Files** (`src/agent/evolution/observation/`), one use case per group of transitions:
 
@@ -992,7 +985,7 @@ The CHECK is added after the DML, so a row it refuses rolls the file back.
 | a | Inside the step, before `pending → extracted` commits | `pending` | The retry calls the model again, the one billable re-run; nothing was written |
 | b | After `extracted` commits, before Hindsight acknowledges | `extracted` | The retry reads the row, calls no model, and retains the stored items |
 | c | Hindsight acknowledges, then the step fails before `extracted → applied` commits | `extracted` | The retry re-sends the same items under the same document ids and tags, which Hindsight replaces, then moves the row. Residual: if a rule binding the extracting profile appears in between, the retry moves the row to `held_extracted` with its facts already retained. |
-| d | After `applied`, `held`, `held_extracted` or `skipped` commits, before Inngest records the step | That status | The re-run returns `done`. Residual: the audit row counts neither the facts of a turn applied this way nor a turn held this way. |
+| d | After `applied`, `held`, `held_extracted` or `skipped` commits, before Temporal records the step | That status | The re-run returns `done`. Residual: the audit row counts neither the facts of a turn applied this way nor a turn held this way. |
 | e | A turn-caused extraction failure | `pending` with `attempts + 1`, or `failed` | As 1a's row d |
 | f | The extraction throws something the classifier doesn't place | `pending`, uncounted | As 1a's row e |
 | g | The retain throws, out of the step's retries | `extracted`, uncounted | The phase stops for the fire, and later fires re-send from the stored extraction. Residual until 1b classifies Hindsight's refusals: a batch Hindsight always refuses stalls the conversation's memories walk. |
@@ -1001,16 +994,61 @@ The CHECK is added after the DML, so a row it refuses rolls the file back.
 | j | A memory rule set after the extraction's rules read, under a profile that sees the user's rules | `applied` | Residual: the extraction was prompted without the rule, so the rule binds from the next turn on |
 | k | Between `releaseHeldTurns` and `discoverTurns`, which commit separately | Rows released, no plan recorded | The step's retry finds nothing to release and plans the released rows |
 | l | A turn's reply commits after discovery's snapshot | Not discovered this fire | As 1a's row g |
-| m | A run of the transcript-era build in flight across the deploy | Whatever the database holds | Its memoized `load-history` and `extract-memories` are never requested again, and its memoized corrections plan, which carries no status, is read as `pending`, all a 1a plan holds. The Observer plans no parallel group, so no step is requested by name. Residual: if `extract-memories` retained before the deploy, its audit row isn't written, so the backfill gave its turns no row. Those turns are retained again under turn document ids, beside the transcript-era documents. The fires in flight at the deploy bound it. |
+| m | A run of an earlier engine's build in flight across the deploy that moves the Observer | Whatever the database holds | As 1a's row h |
 | n | A run in flight across a later deploy that changes `MemoryTurnOutcome` | — | As 1a's row i |
 | o | A rollback to the previous build after the migrations | Memories rows unread | That build reads only corrections rows and retains from the whole transcript under fresh ids. Its writes satisfy the CHECK, and it parses the audit rows 2a writes. Residual on rolling forward: the turns its fires read get memories rows `pending` and are retained again under turn document ids. |
 | p | Backfill | Backfill above | Backlog and Backfill's residuals: a straddling turn is retained again; a fire whose retain Hindsight acknowledged before its step failed for good recorded 0, so its turns are retained again; a whole turn that committed after the fire read larger ids is `backfilled` unobserved |
 | q | Hindsight accepts an async retain, then fails processing it server-side | `applied` | As the main table's row 19 |
 | r | More open turns than the cap, or held turns, on a conversation nobody returns to | `pending`, `extracted`, `held` | As 1a's row m. A held turn waits for a fire whose profile isn't bound. |
 | s | The conversation's profile changes between fires | Each turn extracted under the fire's profile | Residual until 1b: a turn's facts follow the rules, and carry the class, of the profile the conversation had when the turn was extracted |
-| t | A function-level retry | Unchanged | As 1a's row o |
+| t | A worker rebuilds the workflow | Unchanged | As 1a's row o |
 
 **Re-read cost.** Each phase's discovery and plan scan the conversation's message rows (ids, roles and cursors) as 1a's do. Content is read for the planned turns and each one's context turn.
+
+<a id="steps"></a>
+
+## Steps `[confirmed]`
+
+One sequence runs a fire: `runObserver` (`src/agent/evolution/observer.ts`), pure, over `ObserverCalls`, the fire's steps. Two engines implement them:
+
+- **`conversation/idle`** starts `observerWorkflow` (`observer.workflow.ts`), the `observer` function (`observer-function.ts`): a lane, one run at a time per conversation, each step an activity. Database steps get a 1-minute `startToCloseTimeout`; the model and Hindsight steps (`observeCorrectionTurn`, `observeMemoryTurn`, `consolidateCorrectionRules`, `classifyPendingMemoryBatch`, `retainPendingMemoryBatch`) 15 minutes, heartbeating every 10 seconds under a one-minute `heartbeatTimeout` and aborting their provider calls on the activity's cancellation. A Hindsight retain takes no signal, so a cancel waits for one in flight, which is idempotent by document id; a turn's retain that has not answered in two minutes reads as `retain_unavailable`, so a hung Hindsight leaves the attempt uncounted. Each step has 2 attempts. `runId` is the workflow id.
+- **`/reflect`** (`trigger-reflection.ts`) calls the same steps directly, once each, with a fresh uuid as `runId`. A step's failure reaches the user who asked and counts nothing: an `ObserverStepError` as the same typed kind the workflow reads, and any other throw as it was thrown, where the workflow reads `internal`.
+
+| Step | Reads and writes |
+|-|-|
+| `loadObserverFire` | The conversation, its profile and active channel types, in one transaction; resolves the profile's model. No conversation or profile: the fire returns `skipped`. A model that doesn't resolve fails the run with a non-retryable `config` failure, before any phase, and writes no audit row. |
+| `discoverCorrectionTurns`, `discoverMemoryTurns` | Discovery and the plan ([Slice 1a](#slice-1a), [Slice 2a](#slice-2a) → One fire) |
+| `observeCorrectionTurn`, `observeMemoryTurn` | One planned turn, by its row, after loading the provider and, for memories, the compartments |
+| `recordObservationAttempt` | The `exhausted` count after a turn's step failed for good |
+| `consolidateCorrectionRules` | Consolidation, when the active rule count crosses its threshold |
+| `loadPendingMemoryBatch`, `classifyPendingMemoryBatch`, `retainPendingMemoryBatch`, `deletePendingMemoryBatch` | The drain: the batch's ids, then the classifier's labels per id, then the retain of the classified rows, returning the ids it retained, then the delete of those and the withheld rows. Each step re-reads its rows by id: a classified row the retain left out, deleted since by another fire's drain, is neither deleted nor counted in `drained`. |
+| `recordObserverEvent` | The audit row, with the conversation's message count |
+
+**Payloads.** A step takes and returns ids, counts, labels and verdicts. Message text, extractions and memory content stay in Postgres, and history holds none of it. Compartment descriptions and the turn's provider are loaded inside the step that uses them.
+
+**Failures are values.** A step that can fail for a reason that isn't the turn's returns a `Result` with `ObserverStepError` (`observation/step-error.ts`), which `resultActivity` converts once, on both engines:
+
+| Kind | When | Disposition |
+|-|-|-|
+| `extraction_unavailable` | The extraction throws something `classifyTurnFailure` doesn't place as the turn's; or, in a turn step, the provider or the compartments don't load | Retryable |
+| `retain_unavailable` | Hindsight refuses or misses a turn's retain | Retryable |
+| `config` | The model doesn't resolve (`ProviderConfigError`), in any step | Non-retryable |
+
+`ObserverSteps.settle` runs a step and returns `{ ok: true, value }` or `{ ok: false, failure }`, where `failure` is the step and a kind: one of the above, `timed_out` for a start-to-close timeout, `worker_lost` for a heartbeat timeout, or `internal` for anything else (`readStepFailure`). In the workflow the step's own cancellation rethrows; `/reflect`'s `settle` rethrows every failure. A turn walk counts `internal` and `timed_out` against the turn (`countsAgainstTurn`), recording `<step>: <kind>` as the attempt's message: a turn whose step runs past its timeout on every attempt would otherwise hold the walk for good. Every other kind leaves the turn uncounted. Inside consolidation and the drain, any failure, the provider's and the compartments' included, costs that phase. A failed step's phase is named in `failedPhases`, and the fire's later phases and audit row still run.
+
+**Messages stay in the worker.** A failure crosses history as its kind. An activity that throws anything untyped logs the error and fails with `<step> failed; the worker logged its error`, since a database error's message can carry a statement's bound parameters (`withoutContent`). A `CancelledFailure` passes unchanged, and anything thrown once the activity's cancellation has aborted becomes one with no message of its own, so the worker reports the cancellation.
+
+**Failure modes of the steps.** Each turn's row is its re-entry guard ([Slice 1a](#slice-1a), [Slice 2a](#slice-2a) → Failure modes), so a step's second attempt finds what its first committed.
+
+| # | Crash, race or deploy | State left | Why it is safe, or the residual |
+|-|-|-|-|
+| a | A step commits, then its attempt fails before Temporal records the result | The committed state | The retry reads the rows and changes nothing twice: discovery upserts, a turn returns `done`, a drain re-classifies and re-retains under the row's id as document id, a delete deletes nothing |
+| b | `recordObserverEvent` commits, then its attempt fails | Two audit rows | Residual: `evolution_events` records no run id to key on, so the retry inserts a second row for the fire, and a read that sums audit rows counts the fire twice |
+| c | A worker dies inside a model or Hindsight step | Unchanged | The missed heartbeat fails the attempt within a minute and the retry runs elsewhere |
+| c′ | A turn step runs past its start-to-close timeout on both attempts | `pending` or `extracted` with `attempts + 1` (`exhausted`), or `failed` at 3 | `timed_out` counts, so a turn that always runs too long is given up after `MAX_TURN_ATTEMPTS` fires rather than holding the walk |
+| c″ | A turn step's heartbeats stop on both attempts | The row as the last attempt left it, uncounted | `worker_lost` is not the turn's: the phase fails, and a later fire retries the turn. An `extracted` row is re-sent from its stored extraction. |
+| d | Two runs at once for one conversation: `/reflect` beside a lane run | Each row moves once | As Slice 1a's row f |
+| e | A deploy with a run open | The run continues | The workflow replays its history on the new build; a change to the steps it issues goes behind `patched()` ([temporal.md](../.agents/rules/temporal.md) → Versioning) |
 
 
 ## Rollout `[proposed]`
@@ -1030,7 +1068,7 @@ Each PR is shippable and reviewable on its own. Migration numbers shift if other
 
    Tests: the premise (two fires over one transcript reinforce once), Failure Modes rows a, b, e, e″, f and h as tests, (b) and (h) as replay tests with `@inngest/test` `steps:`, the classification matrix, the migration's backfill, and the learning-loop cassette re-recorded.
 
-   1b. **The rest of the corrections phase**: `ConversationObservation`, `superseded` and `unanswered`; separate extract, apply and attempt steps; `PhasePause` and `callExtractionModel`; the turn's profile and channel types; the context budget; the per-fire loop as `observer-v2` with the `observer/backlog` event, follow-ups, chain and daily budgets (`EvolutionEventStore.countTurnCallsSince`); `turns.corrections` in the audit row, `/learned`, `/reflect` and the web table; `follow_up` added to the `evolution_trigger` pgEnum and `EvolutionTriggerSchema`, and the corrections variant of `extraction`, with a CHECK that exempts the corrections rows applied before it, in a generated migration; the memories variant keeps parsing 2a's rows. Tests: each remaining Failure Modes row that applies to corrections as a replay test, each `TurnFailure` and `PhasePause` to its transition, the sync-harness throw mapping, and a concurrent-apply test on the real driver.
+   1b. **The rest of the corrections phase**: `ConversationObservation`, `superseded` and `unanswered`; separate extract, apply and attempt steps; `PhasePause` and `callExtractionModel`; the turn's profile and channel types; the context budget; the `observer/backlog` trigger, follow-ups, chain and daily budgets (`EvolutionEventStore.countTurnCallsSince`); `turns.corrections` in the audit row, `/learned`, `/reflect` and the web table; `follow_up` added to the `evolution_trigger` pgEnum and `EvolutionTriggerSchema`, and the corrections variant of `extraction`, with a CHECK that exempts the corrections rows applied before it, in a generated migration; the memories variant keeps parsing 2a's rows. Tests: each remaining Failure Modes row that applies to corrections as a replay test, each `TurnFailure` and `PhasePause` to its transition, `/reflect`'s throw, and a concurrent-apply test on the real driver.
 2. **Memories by turn**, as [Slice 2a](#slice-2a) specifies, ahead of 1b:
    - the memories phase on 1a's machine: `held` and `held_extracted`, the stored extraction, positional document ids, and evidence;
    - `0093_observation_memories_values` and `0094_observation_memories`, generated, with the memories backfill inline in the second;

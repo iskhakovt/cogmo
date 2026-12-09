@@ -76,11 +76,8 @@ import type { CoreMemoryBlock } from "../service.js";
 import { type AgentStore, DrizzleAgentStore } from "../store/index.js";
 import type { SteeringRuleStatusValue } from "../store/schema.js";
 import { type StoredMessage, toStoredMessage } from "../stored-content.js";
-import {
-  addExtractionResults,
-  type ExtractionResult,
-  NO_CORRECTIONS,
-} from "./extract-corrections.js";
+import type { ExtractionResult } from "./extract-corrections.js";
+import { addExtractionResults, NO_CORRECTIONS } from "./extraction-result.js";
 import { discoverTurns } from "./observation/discover-turns.js";
 import { observeTurnCorrections } from "./observation/observe-turn-corrections.js";
 
@@ -367,7 +364,7 @@ describe.skipIf(LIVE_API_KEY === undefined)(
             );
             let extracted: ExtractionResult = NO_CORRECTIONS;
             for (const turn of plan.turns) {
-              const outcome = await observeTurnCorrections(
+              const observed = await observeTurnCorrections(
                 {
                   provider: usage.metered(provider),
                   model: EXTRACTION_MODEL,
@@ -381,6 +378,10 @@ describe.skipIf(LIVE_API_KEY === undefined)(
                   activeChannelTypes: CHANNEL_TYPES,
                 },
               );
+              if (observed.isErr()) {
+                throw new Error(`turn ${turn.observationId} ended ${observed.error.kind}`);
+              }
+              const outcome = observed.value;
               if (outcome.kind === "applied") {
                 extracted = addExtractionResults(extracted, outcome.result);
               } else if (outcome.kind !== "skipped") {

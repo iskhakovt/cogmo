@@ -346,7 +346,7 @@ Auto-recall and `memory_recall` tool search **all networks** — no network filt
 
 ## Observer Pattern (Post-Conversation Extraction) `[confirmed]`
 
-Adopted from Mastra's 94.87% LongMemEval approach. The Observer is an Inngest function triggered by `conversation/idle`. It has two extraction phases:
+Adopted from Mastra's 94.87% LongMemEval approach. The Observer is a Temporal function triggered by `conversation/idle` ([observation.md](observation.md#steps) → Steps). It has two extraction phases:
 
 1. **Correction extraction** (Stage 1 evolution) — already implemented. Extracts behavioral corrections, persists as steering rules with graduation.
 2. **Memory extraction** — extracts facts from conversation, classifies into networks, retains to Hindsight with tags.
