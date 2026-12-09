@@ -1,5 +1,5 @@
 /**
- * Observe one planned turn's memories: the body of one durable step
+ * Observe one planned turn's memories: the body of one step
  * (design/observation.md → Slice 2a → One fire). The row is the re-entry
  * guard: a `pending` turn is extracted and its facts stored before any is
  * retained, so a re-run of an `extracted` turn re-sends them without a model
@@ -7,6 +7,7 @@
  * `storeTurnExtraction`, `retainTurnMemories` and `recordTurnAttempt`.
  */
 
+import { err, ok, type Result } from "neverthrow";
 import { match } from "ts-pattern";
 import { logger } from "../../../logger.js";
 import {
@@ -21,15 +22,17 @@ import {
   extractTurnMemories,
   type MemoryExtractionDeps,
 } from "../extract-memories.js";
-import { classifyTurnFailure, ExtractionUnavailableError } from "./failure.js";
+import { classifyTurnFailure } from "./failure.js";
 import { holdTurn } from "./hold-turn.js";
 import { recordTurnAttempt } from "./record-turn-attempt.js";
 import {
   type RetainTurnMemoriesArgs,
   type RetainTurnMemoriesDeps,
+  type RetainUnavailable,
   retainTurnMemories,
 } from "./retain-turn-memories.js";
 import { skipEmptyTurn } from "./skip-empty-turn.js";
+import type { ObserverStepError } from "./step-error.js";
 import { storeTurnExtraction } from "./store-turn-extraction.js";
 import type { StoredMemory } from "./turn-extraction.js";
 import type { MemoryTurnOutcome } from "./turn-outcome.js";
@@ -66,10 +69,15 @@ type Loaded =
       rows: ReadonlyArray<TurnMessage>;
     };
 
+/** A failure that isn't the turn's: the row stays as it is. */
+type Unavailable =
+  | Extract<ObserverStepError, { kind: "extraction_unavailable" }>
+  | RetainUnavailable;
+
 export async function observeTurnMemories(
   deps: ObserveTurnMemoriesDeps,
   args: ObserveTurnMemoriesArgs,
-): Promise<MemoryTurnOutcome> {
+): Promise<Result<MemoryTurnOutcome, Unavailable>> {
   const { store } = deps;
   const { fire, turn } = args;
   const loaded = await deps.runInTx(async (tx): Promise<Loaded> => {
@@ -100,8 +108,8 @@ export async function observeTurnMemories(
       .exhaustive();
   });
   return match(loaded)
-    .returnType<Promise<MemoryTurnOutcome>>()
-    .with({ kind: "done" }, async (done) => done)
+    .returnType<Promise<Result<MemoryTurnOutcome, Unavailable>>>()
+    .with({ kind: "done" }, async (done) => ok(done))
     .with({ kind: "extracted" }, () => retainTurnMemories(deps, args))
     .with({ kind: "pending" }, (pending) => observePending(deps, args, pending))
     .exhaustive();
@@ -111,7 +119,7 @@ async function observePending(
   deps: ObserveTurnMemoriesDeps,
   args: ObserveTurnMemoriesArgs,
   loaded: Extract<Loaded, { kind: "pending" }>,
-): Promise<MemoryTurnOutcome> {
+): Promise<Result<MemoryTurnOutcome, Unavailable>> {
   const { fire, turn } = args;
   const observationId = turn.observationId;
   if (bindsUnseenUserRule(loaded.rules, fire.seesUserRules)) {
@@ -119,11 +127,11 @@ async function observePending(
       { ...fire, observationId },
       "observer: turn's memories held — a user's memory rule binds a profile that can't see it",
     );
-    return holdTurn(deps, { observationId });
+    return ok(await holdTurn(deps, { observationId }));
   }
   const rendered = renderTurn(loaded.rows, turn.cursor);
   // Nothing a fact could quote: no model call.
-  if (rendered.transcript.trim() === "") return skipEmptyTurn(deps, { observationId });
+  if (rendered.transcript.trim() === "") return ok(await skipEmptyTurn(deps, { observationId }));
 
   const text = {
     turn: rendered.transcript,
@@ -132,20 +140,23 @@ async function observePending(
   let extracted: ReadonlyArray<ExtractedMemory>;
   try {
     extracted = await extractTurnMemories(text, loaded.rules, deps);
-  } catch (err) {
-    const failure = classifyTurnFailure(err);
-    // Not the turn's doing: the step retries it, and the row stays as it is.
-    if (failure === null) throw new ExtractionUnavailableError(err);
-    logger.warn(
-      { err, conversationId: fire.conversationId, observationId },
-      "observer: turn's memory extraction failed",
+  } catch (error) {
+    const failure = classifyTurnFailure(error);
+    const attrs = { err: error, conversationId: fire.conversationId, observationId };
+    if (failure === null) {
+      // Not the turn's doing: the step retries it, and the row stays as it is.
+      logger.warn(attrs, "observer: memory extraction unavailable");
+      return err({ kind: "extraction_unavailable" });
+    }
+    logger.warn(attrs, "observer: turn's memory extraction failed");
+    return ok(
+      await recordTurnAttempt(deps, {
+        observationId,
+        from: "pending",
+        seen: loaded.attempts,
+        failure,
+      }),
     );
-    return recordTurnAttempt(deps, {
-      observationId,
-      from: "pending",
-      seen: loaded.attempts,
-      failure,
-    });
   }
 
   // Tool results and forwarded text count: facts come from tool output too.
@@ -170,8 +181,8 @@ async function observePending(
     },
   });
   return match(result)
-    .returnType<Promise<MemoryTurnOutcome>>()
-    .with({ kind: "stale" }, async ({ status }) => ({ kind: "taken", status }))
+    .returnType<Promise<Result<MemoryTurnOutcome, Unavailable>>>()
+    .with({ kind: "stale" }, async ({ status }) => ok({ kind: "taken", status }))
     .with({ kind: "stored" }, () => retainTurnMemories(deps, args))
     .exhaustive();
 }

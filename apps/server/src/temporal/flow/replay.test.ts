@@ -32,6 +32,7 @@ const EXPECTED = [
   "lane-continue-as-new",
   "lane-failures",
   "model-catalog-refresh",
+  "observer",
   "pipeline-gate-prompt",
   "pipeline-gate-resolver",
   "pipeline-gate-resolver-failed",

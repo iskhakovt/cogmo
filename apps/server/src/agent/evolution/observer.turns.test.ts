@@ -18,7 +18,8 @@ import { createTestDatabase, truncateAll } from "../../test/pglite.js";
 import { inboundMessages } from "../../transport/store/schema.js";
 import { DrizzleAgentStore } from "../store/index.js";
 import { messages, steeringRules } from "../store/schema.js";
-import { type ObserverDeps, type ObserverStepHarness, runObserver } from "./observer.js";
+import { type ObserverRun, observerSteps, runObserver } from "./observer.js";
+import { createObserverCalls, type ObserverDeps, observerLog } from "./observer-function.js";
 
 let db: Database;
 let tx: Transactor;
@@ -37,7 +38,17 @@ afterAll(async () => {
   await close();
 });
 
-const syncStep: ObserverStepHarness = { run: (_id, fn) => fn() };
+/** One fire over direct calls, as `/reflect` runs it. */
+function fire(
+  event: { data: { conversationId: string } },
+  observerDeps: ObserverDeps,
+  run: Omit<ObserverRun, "conversationId">,
+): ReturnType<typeof runObserver> {
+  const steps = observerSteps(createObserverCalls(observerDeps), (_step, err) => {
+    throw err;
+  });
+  return runObserver({ conversationId: event.data.conversationId, ...run }, steps, observerLog);
+}
 
 /** The user's words the scripted correction quotes. */
 const CORRECTION = "Shorter please, you're far too verbose.";
@@ -194,8 +205,8 @@ describe("runObserver over the transcript it has already read", () => {
     const provider = scriptedProvider([REINFORCE_CONCISE]);
     const event = { data: { conversationId: seeded.conversationId } };
 
-    await runObserver(event, syncStep, deps(provider), { triggeredBy: "idle", runId: "run-1" });
-    await runObserver(event, syncStep, deps(provider), { triggeredBy: "idle", runId: "run-1" });
+    await fire(event, deps(provider), { triggeredBy: "idle", runId: "run-1" });
+    await fire(event, deps(provider), { triggeredBy: "idle", runId: "run-1" });
 
     expect(await ruleState(ruleId)).toEqual({ status: "learning", observationCount: 1 });
   });
@@ -216,11 +227,11 @@ describe("runObserver over the transcript it has already read", () => {
     const event = { data: { conversationId: seeded.conversationId } };
     await seedTurn(seeded, "Compare trams and buses.", "- Trams: rails\n- Buses: roads");
     await seedTurn(seeded, "Please, no bullet points.", "Understood.");
-    await runObserver(event, syncStep, deps(provider), { triggeredBy: "idle", runId: "run-1" });
+    await fire(event, deps(provider), { triggeredBy: "idle", runId: "run-1" });
     expect(await ruleState(ruleId)).toEqual({ status: "learning", observationCount: 0 });
 
     await seedTurn(seeded, "Again: no bullet points, ever.", "Sorry, plain sentences.");
-    await runObserver(event, syncStep, deps(provider), { triggeredBy: "idle", runId: "run-1" });
+    await fire(event, deps(provider), { triggeredBy: "idle", runId: "run-1" });
 
     expect(await ruleState(ruleId)).toMatchObject({ status: "retired" });
   });
@@ -230,14 +241,14 @@ describe("runObserver over the transcript it has already read", () => {
     const event = { data: { conversationId: seeded.conversationId } };
     await seedTurn(seeded, "Tell me about Lisbon.", "Lisbon is a city of seven hills.");
     await seedTurn(seeded, "And Porto?", "Porto sits on the Douro.");
-    await runObserver(event, syncStep, deps(scriptedProvider([])), {
+    await fire(event, deps(scriptedProvider([])), {
       triggeredBy: "idle",
       runId: "run-1",
     });
     await seedTurn(seeded, CORRECTION, "Porto: river, port wine.");
     const provider = scriptedProvider([]);
 
-    await runObserver(event, syncStep, deps(provider), { triggeredBy: "idle", runId: "run-1" });
+    await fire(event, deps(provider), { triggeredBy: "idle", runId: "run-1" });
 
     const turns = correctionMessages(provider).map(
       (m) => /<turn>\n([\s\S]*)\n<\/turn>/.exec(m)?.[1],
@@ -261,12 +272,10 @@ describe("runObserver over the transcript it has already read", () => {
     await seedTurn(seeded, "Thanks.", "You're welcome.");
     const provider = scriptedProvider([]);
 
-    await runObserver(
-      { data: { conversationId: seeded.conversationId } },
-      syncStep,
-      deps(provider),
-      { triggeredBy: "idle", runId: "run-1" },
-    );
+    await fire({ data: { conversationId: seeded.conversationId } }, deps(provider), {
+      triggeredBy: "idle",
+      runId: "run-1",
+    });
 
     const turns = correctionMessages(provider).map(
       (m) => /<turn>\n([\s\S]*)\n<\/turn>/.exec(m)?.[1],
@@ -304,11 +313,11 @@ describe("runObserver over the facts it has already retained", () => {
     const provider = scriptedProvider([], () => [HOMELAB_FACT]);
     const event = { data: { conversationId: seeded.conversationId } };
 
-    await runObserver(event, syncStep, deps(provider, memory), {
+    await fire(event, deps(provider, memory), {
       triggeredBy: "idle",
       runId: "run-1",
     });
-    await runObserver(event, syncStep, deps(provider, memory), {
+    await fire(event, deps(provider, memory), {
       triggeredBy: "idle",
       runId: "run-2",
     });
@@ -322,9 +331,8 @@ describe("runObserver over the facts it has already retained", () => {
     await seedTurn(seeded, "Thanks.", "You're welcome.");
     const memory = { retainBatch: vi.fn().mockResolvedValue(undefined) };
 
-    await runObserver(
+    await fire(
       { data: { conversationId: seeded.conversationId } },
-      syncStep,
       deps(
         scriptedProvider([], () => [HOMELAB_FACT]),
         memory,
@@ -346,14 +354,14 @@ describe("runObserver over the facts it has already retained", () => {
     const event = { data: { conversationId: seeded.conversationId } };
     await seedTurn(seeded, "Tell me about Lisbon.", "Lisbon is a city of seven hills.");
     await seedTurn(seeded, "And Porto?", "Porto sits on the Douro.");
-    await runObserver(event, syncStep, deps(scriptedProvider([])), {
+    await fire(event, deps(scriptedProvider([])), {
       triggeredBy: "idle",
       runId: "run-1",
     });
     await seedTurn(seeded, "And Braga?", "Braga is the oldest city.");
     const provider = scriptedProvider([]);
 
-    await runObserver(event, syncStep, deps(provider), { triggeredBy: "idle", runId: "run-2" });
+    await fire(event, deps(provider), { triggeredBy: "idle", runId: "run-2" });
 
     expect(memoryMessages(provider)).toEqual([
       "<earlier_conversation>\nUser: And Porto?\n\nAssistant: Porto sits on the Douro.\n</earlier_conversation>\n\n<turn>\nUser: And Braga?\n\nAssistant: Braga is the oldest city.\n</turn>",
@@ -364,7 +372,7 @@ describe("runObserver over the facts it has already retained", () => {
     const seeded = await seedConversation();
     const event = { data: { conversationId: seeded.conversationId } };
     await seedTurn(seeded, "My homelab IP is 10.0.10.10.", "Noted.");
-    await runObserver(event, syncStep, deps(scriptedProvider([])), {
+    await fire(event, deps(scriptedProvider([])), {
       triggeredBy: "idle",
       runId: "run-1",
     });
@@ -372,9 +380,8 @@ describe("runObserver over the facts it has already retained", () => {
     const memory = { retainBatch: vi.fn().mockResolvedValue(undefined) };
 
     // The model reads the earlier turn as new and reports its fact again.
-    await runObserver(
+    await fire(
       event,
-      syncStep,
       deps(
         scriptedProvider([], () => [HOMELAB_FACT]),
         memory,
