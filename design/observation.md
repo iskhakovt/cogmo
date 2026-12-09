@@ -78,6 +78,8 @@ An unanswered **chat** turn's words reach the next chat turn, which re-batches i
 
 ### Late replies
 
+[turn-batching.md](turn-batching.md#what-reads-the-turn) `[confirmed]` replaces superseded turns with explicit membership: a row has one owner, and the Observer reads completed turns, keeping the Covered test for rows that predate `turns`. Its first build, ahead of plan slice 3, rewrites this section.
+
 `conversationTurnConcurrency` counts executing steps, not runs (`src/inngest/concurrency.ts`), so a failed turn's retry can run between a younger turn's steps. `admitTurn`'s staleness guard (`src/agent/handle-message/admit-turn.ts`) compares against the memoized `last-assistant` step, so a retry doesn't see the younger turn, and its `persist-new-messages` writes a reply for inbounds the younger turn already re-batched. Without handling, one user sentence is observed in two turns, and a contradiction counted in both retires a learning rule ("any other turn retires").
 
 Four parts:
