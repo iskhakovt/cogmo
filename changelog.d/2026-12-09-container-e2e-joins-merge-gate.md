@@ -1,1 +1,1 @@
-Container E2E is in the merge gate: CI calls `container-e2e.yml` as a reusable workflow on every code change, on PRs and pushes to `main`, so a failing container suite blocks the merge. Its own push and PR triggers and path filter are gone; dispatch still runs it by hand.
+Container E2E is in the merge gate: CI calls `container-e2e.yml` as a reusable workflow on every push to `main` and every PR that changes code, so a failing container suite blocks the merge. Its own push and PR triggers and path filter are gone; dispatch still runs it by hand.

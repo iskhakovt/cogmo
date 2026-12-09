@@ -40,7 +40,7 @@ Consequences:
 |-|-|-|-|
 | CI (`ci.yml`) | PR opened, synchronize, reopened; push to `main` | Yes, as `Required Checks` | Change detection, PR title, schema ⇒ design doc, typecheck + lint + knip, connector contract, hadolint, skills runtime (Python), unit, web, integration, Container E2E; E2E on `main` and while a PR carries the `e2e` label |
 | E2E Request (`e2e-request.yml`) | PR labeled | No | On the `e2e` label, waits for the newest CI run on the head and reruns it if it passed (Target layout item 1) |
-| Container E2E (`container-e2e.yml`) | Called by CI when code changed; dispatch | Yes, through CI | The suites that run task containers, against this commit's skills and devbase images, under `runc` on a rootless daemon ([sandbox.md → Runtime](sandbox.md#runtime-confirmed)) it starts beside the runner's own, with `COGMO_TEST_HOST_ADDRESS` set; a skipped test fails it |
+| Container E2E (`container-e2e.yml`) | Called by CI on a push to `main` or a PR that changes code; dispatch | Yes, through CI | The suites that run task containers, against this commit's skills and devbase images, under `runc` on a rootless daemon ([sandbox.md → Runtime](sandbox.md#runtime-confirmed)) it starts beside the runner's own, with `COGMO_TEST_HOST_ADDRESS` set; a skipped test fails it |
 | CodeQL | PR to `main`, push to `main`, weekly | No | Static analysis |
 | Dependency Review | PR | No | Flags vulnerable new dependencies |
 | Dependency Audit | Weekly, dispatch | n/a | `pnpm audit --prod`, opening or updating an issue on findings |
