@@ -19,22 +19,27 @@ The Direct channel's door once Inngest leaves: an authenticated HTTP edge on cog
 
 **The caller's key lives on the inbound row.** `inbound_messages.idempotency_key` holds `direct:<key>`: the actor is the channel's one owner and the prefix names the operation, the scope [temporal.md → Ids and events](../../.agents/rules/temporal.md) asks for. The CHECK `chk_inbound_source_session` (`transport/store/schema.ts:176-180`) becomes: a `user` row has a session and an optional key; any other source has no session and a key. Keys never expire; a reused key answers from its row while the row exists. Open question 4.
 
-**Replies are a process-local feed, read by long poll.** Direct delivers whole messages, so one JSON response per batch serves it as well as a stream would. Loss is detectable through the status route. Open question 5.
+**Replies are a process-local feed, read by long poll.** Direct delivers whole messages, so one JSON response per batch serves it as well as a stream would. The reply's text is also read durably, from the status route. Open question 5.
 
 ## Routes
 
 | Route | Input | Success | Refusals |
 |-|-|-|-|
 | `POST /api/direct/messages` | Header `Idempotency-Key`, 1–255 printable ASCII. Body `{ address, text, sentAt }`: `address` 1–200 chars, `text` non-empty, `sentAt` ISO 8601 | `202 { conversationId, inboundMessageId }`; a replay returns the stored values with `Idempotent-Replayed: true` | `400` missing key or bad body · `401` · `403` identity rejected · `413` over 64 KiB (`web/body.ts:8`) · `422` key reused with a different payload · `503` not provisioned or shutting down |
-| `GET /api/direct/messages/{inboundMessageId}` | — | `200 { conversationId, reply: { messageId, text } \| null }` | `401` · `404` |
+| `GET /api/direct/messages/{inboundMessageId}` | — | `200 { reply: { messageId, text } \| null }` | `401` · `404` unknown, or not on a Direct session |
 | `GET /api/direct/replies` | `address`; `after` cursor, optional; `wait` seconds, 0–25 | `200 { cursor, replies: DirectReply[] }`, empty when `wait` elapses | `400` · `401` · `429` past 16 open polls |
 | `DELETE /api/direct/sessions/{address}` | — | `200 { closedSessionId \| null }` | `401` · `503` |
 
 `/new` is the `DELETE` route: a control command never calls `emit` ([adapters.md](adapters.md)). Text `/new` on the messages route is an ordinary message.
 
-`reply` is the assistant turn row whose batch (`first_inbound_message_id` to `last_inbound_message_id`, `agent/store/schema/transcript.ts:37-43`) covers the inbound, read by the same range rule as `isCursorRebatched` (`agent/store/transcript.ts:593`); `null` until it commits.
+The status route answers only for an inbound row whose session is on the Direct channel; Web and Telegram rows share the table and are `404`. It returns no conversation id, which the receipt already gave. `reply` comes from a new store method, `AgentStore.findReplyToInbound(tx, conversationId, inboundId)`:
 
-`DirectReply`, a Zod schema in `packages/contracts`: `{ seq, kind: "reply" | "voice" | "notice", messageId?, batch?: { first, last }, text, images?: { data, mediaType }[], voice?: { data, mediaType } }`, bytes base64. `reply` and `voice` entries carry the reply row's `messageId` and the inbound range it answers; a `notice` (`notifyConversation`) carries neither. The adapter receives those through an optional delivery context that the turn's `DeliveryHandle` passes to `deliver` and `sendVoice`, an additive change to the `Adapter` contract (`transport/types.ts:110`).
+1. The turn's user row: the newest user turn row (the `findUserMessageByInbound` filter, `agent/store/transcript.ts:428-450`) whose batch covers the inbound, `first_inbound_message_id <= id <= last_inbound_message_id`, a null first covering every earlier id.
+2. Its reply: the newest assistant row with that row's `last_inbound_message_id` and a real `output_tokens`. `insertMessages` writes the batch's last inbound on every row of a turn and the `UNKNOWN_OUTPUT_TOKENS` sentinel on all but the final row (`transcript.ts:466-480`); newest, because an insert re-run after its commit leaves a second copy, and the run that wrote it is the one that delivers.
+
+The row's id is the `messageId` `persistTurn` returns and the feed's entries carry. `null` means not yet answered, or never: a failed turn writes no transcript row, only a `notice` to the feed (`agent/handle-message/report-turn-failure.ts:76-85`), so a turn that will not answer looks pending to a client that missed the notice. Residual; a durable per-turn row with a status, as proposed for turn batching, would close it.
+
+`DirectReply`, a Zod schema in `packages/contracts`: `{ seq, kind: "reply" | "voice" | "notice", messageId?, text, images?: { data, mediaType }[], voice?: { data, mediaType } }`, bytes base64. `reply` and `voice` entries carry the reply row's `messageId`; a `notice` (`notifyConversation`) carries none. The adapter receives it through an optional delivery context that the turn's `DeliveryHandle` passes to `deliver` and `sendVoice`, an additive change to the `Adapter` contract (`transport/types.ts:110`).
 
 ## Inbound
 
@@ -66,11 +71,11 @@ A request whose key names a row reads it and writes nothing. Everything after `a
 **Unit:** one delivery, held in `DirectReplies` (`transport/adapters/direct/replies.ts`), the batch counterpart of `WebStreamRegistry`. In memory, so no `pgEnum` and no table; its states are `held` and `evicted`.
 
 - **Cursor:** `<epoch>:<seq>`. `epoch` is minted at process start; `seq` counts deliveries across the process, so a cursor means the same for every address. No cursor, or one from another epoch, returns everything held for the address.
-- **Correlation:** a client keeps the entries whose `batch` covers its `inboundMessageId`. A held reply to an earlier message, which a cursor-less first poll returns, does not match. Voice follows its text as a separate `voice` entry with the same `messageId`; no entry marks a turn's end, since the adapter is not told when the turn ends. A client that wants the voice waits for it by `messageId`.
+- **Correlation:** the status route names the reply's `messageId`; a client keeps the feed entries with that id, so a held reply to an earlier message, which a cursor-less first poll returns, does not match. Voice is a separate later `voice` entry with the same id. Duplicates are dropped by `(messageId, kind)`. No entry marks a turn's end: the adapter is not told when one ends.
 - **Readers:** polls read and never consume, so two pollers on one address both see every entry. At most 16 polls are open; a disconnect releases its slot.
 - **Wait:** at most 25 seconds, under nginx's 60-second `proxy_read_timeout` and Cloudflare's 100-second limit. A poll returns as soon as a delivery for its address lands; shutdown ends open polls with an empty `200` ([infrastructure.md → Shutdown](../infrastructure.md#shutdown-confirmed)).
 - **Retention:** per address the newest 32 entries, each for 15 minutes, and 64 MiB in total, oldest evicted first.
-- **Loss is visible.** A client whose status read shows a `reply` and whose feed holds no entry with that `messageId` knows the delivery was lost and has the reply's text from the status read. Images and voice of a lost delivery are not recoverable.
+- **Text is durable; the feed carries the rest live.** `persistTurn` commits the reply before `deliverReply` runs (`agent/handle-message.ts:359-393`), so a status read can show a reply whose entries have not landed yet, and no durable row records a delivery. A client therefore takes the reply's text from the status route and waits on the feed only for images and voice, up to a deadline of its own; it never infers loss from an empty feed. An attachment missing at that deadline is late or lost, and the client cannot tell which. A change of `epoch` between its polls says entries may have been dropped, not that one was.
 
 The console sends with `COGMO_URL` and `COGMO_DIRECT_TOKEN` and reads the feed for its address.
 
@@ -82,13 +87,13 @@ The console sends with `COGMO_URL` and `COGMO_DIRECT_TOKEN` and reads the feed f
 | Process dies after the commit, before the response | Row, owed event | The retry replays; the relay publishes the event ([owed-events.md → Relay](../owed-events.md#relay-confirmed)). |
 | Two requests with one key at once, any addresses | One row, one session | The insert arbitrates and the loser's transaction rolls back whole; its retry replays or refuses. |
 | A close commits on the session mid-transaction | Nothing from the request | `40001`; the retry lands on the address's current session. |
-| A reply with no reader | Held, then evicted | Residual: images and voice are lost; the status read keeps the text. |
-| Process restart mid-turn | New epoch, empty feed | The turn resumes and delivers into the new feed, which the old cursor reads in full. Residual: entries unread at the restart are gone; the status read shows which replies they were. |
-| `deliverReply` retried after its delivery landed | Two entries, one `messageId` | The client drops the second by `messageId`. |
+| A reply with no reader | Held, then evicted | Residual: its images and voice are gone; the status route keeps the text. |
+| Process restart mid-turn | New epoch, empty feed | The turn resumes and delivers into the new feed, which the old cursor reads in full. Residual: entries unread at the restart are gone, and their attachments with them; the text stays on the status route. |
+| `deliverReply` retried after its delivery landed | Two entries of one `(messageId, kind)` | The client drops the second. A retried notice has no id and shows twice. |
 | A retried `DELETE` after a newer message opened a session | That session closed | Residual: the next message starts another conversation; a sequential client never retries across sends. |
 | A client posting to Inngest's event API after the cutover | Lost | Clients move before the cutover ([Cutover residuals](../orchestration-temporal.md#cutover-residuals)). |
 
-Cost bounds: an accept is one transaction of up to three attempts and no model call; a status read is one query; the feed holds at most 64 MiB, and each of at most 16 polls holds a connection for 25 seconds.
+Cost bounds: an accept is one transaction of up to three attempts and no model call; a status read is two queries; the feed holds at most 64 MiB, and each of at most 16 polls holds a connection for 25 seconds.
 
 ## Rollout
 
@@ -101,7 +106,8 @@ Breaking, in the major: an external client that posts `adapter/direct/inbound` o
 ## Tests
 
 - **Unit, `acceptKeyed` (PGlite):** accept; replay; `payload_mismatch` on each of text, `sentAt` and address, with nothing written; `identity_rejected`; the new CHECK's four cases, and a migration test over existing rows.
-- **Unit, routes:** bearer only, a cookie alone `401`; a header-less POST passes (no CSRF gate); `400`, `413`, `422`, `429`; the replay header; the status read before and after the reply; the token differs from the web login token.
+- **Unit, routes:** bearer only, a cookie alone `401`; a header-less POST passes (no CSRF gate); `400`, `413`, `422`, `429`; the replay header; the status route `404` on a Web or Telegram inbound; the token differs from the web login token.
+- **Unit, `findReplyToInbound` (PGlite):** `null` before the reply; the final row, not an intermediate tool row; an inbound in the middle of a batch and at each end; the newer of two copies; a later turn's reply not matched.
 - **Unit, `DirectReplies`:** cursor order and epoch; two pollers; the poll cap and release on disconnect; wake, `wait` and shutdown; the three caps; `reply`, `voice` and `notice` entries with their context.
 - **Integration:** one key at two unused addresses at once on the real driver leaves one row, one session, one owed event; the image and voice round trips over the feed; one turn over HTTP.
 - **E2e:** `smoke.e2e`'s turn through the ingress, asserted on the feed.
@@ -122,4 +128,4 @@ Breaking, in the major: an external client that posts `adapter/direct/inbound` o
 2. **Accept in the request, or publish `adapter/direct/inbound` with the caller's key as its id?** Publishing keeps a `direct-inbound` function on Temporal and needs no schema change, but dedup then lasts only the namespace's retention, and the payload check needs a store of its own. Recommended: accept in the request.
 3. **A derived token, or revocable per-client tokens?** A token table like `connectors` gives per-client revocation and rotation without a release; it is a data-model change. With the derived token, one token reaches every address and rotating it breaks every client. Recommended: derived, until a second client needs its own.
 4. **Relax `chk_inbound_source_session` for keyed user rows?** A data-model change, needed only if question 2 is answered "accept in the request". Recommended: yes.
-5. **Process-local feed or a durable outbox?** In memory, a restart or a reader late by 15 minutes loses images and voice; the status read keeps the text, so the loss is visible. A table keeps everything, at the cost of a schema, a retention sweeper and object storage for the bytes. Recommended: in memory, for a console and tests that read within seconds.
+5. **Process-local feed or a durable outbox?** In memory, a restart or a reader late by 15 minutes loses images and voice, and a client cannot tell a lost attachment from a late one; the status route keeps the text. A table keeps everything, at the cost of a schema, a retention sweeper and object storage for the bytes. Recommended: in memory, for a console and tests that read within seconds.
