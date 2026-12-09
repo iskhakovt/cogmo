@@ -34,6 +34,45 @@ describe("SANDBOX_RUNTIME", () => {
   });
 });
 
+describe("the busy policy", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.restoreAllMocks();
+  });
+
+  /** `env.ts` evaluated afresh under `vars`, and what `createEnv` reports to `console.error`. */
+  function loadEnv(vars: Record<string, string>) {
+    for (const [name, value] of Object.entries(vars)) vi.stubEnv(name, value);
+    vi.resetModules();
+    const reported = vi.spyOn(console, "error").mockImplementation(() => {});
+    return { loaded: import("./env.js"), reported };
+  }
+
+  it("queues by default", async () => {
+    const { env } = await loadEnv({}).loaded;
+
+    expect(env.TURN_BUSY_POLICY).toBe("queue");
+  });
+
+  it("refuses interrupt until the turn workflow ships it", async () => {
+    const { loaded, reported } = loadEnv({ TURN_BUSY_POLICY: "interrupt" });
+
+    await expect(loaded).rejects.toThrow();
+    expect(JSON.stringify(reported.mock.calls)).toContain("TURN_BUSY_POLICY=interrupt is reserved");
+  });
+
+  it.each([
+    ["debounce", "debounce needs nothing set"],
+    ["flush", "flush needs nothing set"],
+    ["await_input", "await_input is no longer supported"],
+  ])("refuses DEBOUNCE_RESUME_POLICY=%s, naming its replacement", async (value, outcome) => {
+    const { loaded, reported } = loadEnv({ DEBOUNCE_RESUME_POLICY: value });
+
+    await expect(loaded).rejects.toThrow();
+    expect(JSON.stringify(reported.mock.calls)).toContain(outcome);
+  });
+});
+
 describe("ServiceUrlSchema", () => {
   it.each([
     "http://hindsight:8888",

@@ -3,7 +3,11 @@ import * as R from "remeda";
 import { match } from "ts-pattern";
 import { single } from "../../db/helpers.js";
 import type { Transaction } from "../../db/index.js";
-import { inboundMessages } from "../../transport/store/schema.js";
+import {
+  type InboundBatchStatus,
+  type InboundMessageSource,
+  inboundMessages,
+} from "../../transport/store/schema.js";
 import type { InboundContent } from "../conversation/inbound-content.js";
 import {
   type CooldownState,
@@ -49,8 +53,14 @@ export type TurnStateTransition =
   | { kind: "stale"; turn: Turn }
   | { kind: "not_found" };
 
-/** The conversation as its write found it, and the transaction's clock. */
+/**
+ * The conversation as its write found it, and the transaction's clock. Every
+ * transition that settles the conversation's batching takes it, so a
+ * transaction can only Admit, Defer, Complete, Fail or Consume after it took
+ * the conversation write, and only on that conversation's turns.
+ */
 export interface LockedConversation {
+  conversationId: string;
   cooldownState: CooldownState | null;
   /** The database's `now()`: the transaction's start. */
   now: Date;
@@ -69,12 +79,11 @@ export interface TurnInboundRow {
   source: TurnBatchSource;
 }
 
-/** What Admit writes. */
+/** What Admit writes, on the locked conversation. */
 export interface NewTurn {
   executionKey: string;
-  conversationId: string;
   batchSource: TurnBatchSource;
-  /** Pending rows of the conversation; never empty. */
+  /** Pending rows of the conversation, every one of `batchSource`; never empty. */
   inboundIds: ReadonlyArray<string>;
   deferredIds: ReadonlyArray<string>;
   probedCooldownEpoch: string | null;
@@ -82,10 +91,11 @@ export interface NewTurn {
 
 /**
  * The `turns` rows and the batching of chat inbounds (design/turn-batching.md):
- * each transition writes the turn and its rows together. Every caller opens
- * its transaction with {@link TurnStore.lockConversationForTurn}, which
- * serializes them per conversation. A write over named inbound ids whose row
- * count differs from them throws: the conversation write makes it impossible.
+ * each transition writes the turn and its rows together. Admit, Defer,
+ * Complete, Fail and Consume take the {@link LockedConversation} that
+ * {@link TurnStore.lockConversationForTurn} returns, which serializes them per
+ * conversation. A write over named inbound ids whose row count differs from
+ * them throws: the conversation write makes it impossible.
  */
 export interface TurnStore {
   /**
@@ -106,6 +116,12 @@ export interface TurnStore {
   /** The conversation's open turn, if any: at most one (`uq_turns_open`). */
   findOpenTurn(tx: Transaction, conversationId: string): Promise<Turn | undefined>;
 
+  /** An inbound's batching status and source; undefined when no row has the id. */
+  getInboundBatching(
+    tx: Transaction,
+    inboundId: string,
+  ): Promise<{ batchStatus: InboundBatchStatus; source: InboundMessageSource } | undefined>;
+
   /** The conversation's pending chat inbounds, in id order. */
   listPendingInbound(
     tx: Transaction,
@@ -121,12 +137,19 @@ export interface TurnStore {
     ids: ReadonlyArray<string>,
   ): Promise<ReadonlyArray<TurnInboundRow>>;
 
-  /** Admit: a new `open` turn, its rows `pending` → `claimed`. */
-  admitTurn(tx: Transaction, turn: NewTurn): Promise<Turn>;
+  /**
+   * Admit: a new `open` turn, its rows `pending` → `claimed`. Throws where a
+   * row is not a pending one of `batchSource`. The conversation write
+   * serializes admissions, so `uq_turns_open` and the execution key's
+   * uniqueness hold before the insert (design/turn-batching.md → Schema,
+   * → The conversation write); a conflict on either is an invariant violation.
+   */
+  admitTurn(tx: Transaction, locked: LockedConversation, turn: NewTurn): Promise<Turn>;
 
   /** Defer: `open` → `open`, appending the ids it doesn't hold yet to `deferred_ids`. */
   deferToTurn(
     tx: Transaction,
+    locked: LockedConversation,
     turnId: string,
     ids: ReadonlyArray<string>,
   ): Promise<TurnStateTransition>;
@@ -144,6 +167,7 @@ export interface TurnStore {
    */
   completeTurn(
     tx: Transaction,
+    locked: LockedConversation,
     turnId: string,
     replyMessageId: string,
   ): Promise<TurnStateTransition>;
@@ -154,18 +178,23 @@ export interface TurnStore {
    */
   failTurn(
     tx: Transaction,
+    locked: LockedConversation,
     executionKey: string,
     failureKind: TurnFailureKind,
   ): Promise<TurnStateTransition>;
 
   /** Consume: `settlement_wake` `owed` → `consumed`; the status is untouched. */
-  consumeSettlementWake(tx: Transaction, turnId: string): Promise<TurnStateTransition>;
+  consumeSettlementWake(
+    tx: Transaction,
+    locked: LockedConversation,
+    turnId: string,
+  ): Promise<TurnStateTransition>;
 
   /**
    * Clear the conversation's cooldown when it is still the epoch `epoch`
    * names; true when it cleared one. A newer epoch is kept.
    */
-  clearCooldownEpoch(tx: Transaction, conversationId: string, epoch: string): Promise<boolean>;
+  clearCooldownEpoch(tx: Transaction, locked: LockedConversation, epoch: string): Promise<boolean>;
 }
 
 type TurnRow = typeof turns.$inferSelect;
@@ -211,6 +240,15 @@ function chatSource(id: string, source: TurnBatchSource | "pipeline"): TurnBatch
   return source;
 }
 
+/** A transition on a turn of another conversation than the locked one is a bug. */
+function assertLockedConversation(locked: LockedConversation, turn: Turn): void {
+  if (turn.conversationId !== locked.conversationId) {
+    throw new Error(
+      `turn ${turn.id}: conversation ${turn.conversationId}, locked ${locked.conversationId}`,
+    );
+  }
+}
+
 function assertRowCount(written: number, expected: number, what: string): void {
   if (written !== expected) {
     throw new Error(`${what}: wrote ${written} inbound rows of ${expected}`);
@@ -233,7 +271,7 @@ export class DrizzleTurnStore implements TurnStore {
       });
     const row = rows[0];
     if (row === undefined) return undefined;
-    return { cooldownState: row.cooldownState, now: row.now };
+    return { conversationId, cooldownState: row.cooldownState, now: row.now };
   }
 
   async findTurnByExecutionKey(tx: Transaction, executionKey: string): Promise<Turn | undefined> {
@@ -252,6 +290,17 @@ export class DrizzleTurnStore implements TurnStore {
       .from(turns)
       .where(and(eq(turns.conversationId, conversationId), eq(turns.status, "open")));
     return rows[0] === undefined ? undefined : rowToTurn(rows[0]);
+  }
+
+  async getInboundBatching(
+    tx: Transaction,
+    inboundId: string,
+  ): Promise<{ batchStatus: InboundBatchStatus; source: InboundMessageSource } | undefined> {
+    const rows = await tx
+      .select({ batchStatus: inboundMessages.batchStatus, source: inboundMessages.source })
+      .from(inboundMessages)
+      .where(eq(inboundMessages.id, inboundId));
+    return rows[0];
   }
 
   async listPendingInbound(
@@ -305,14 +354,14 @@ export class DrizzleTurnStore implements TurnStore {
     return rows.map((row) => ({ ...row, source: chatSource(row.id, row.source) }));
   }
 
-  async admitTurn(tx: Transaction, turn: NewTurn): Promise<Turn> {
+  async admitTurn(tx: Transaction, locked: LockedConversation, turn: NewTurn): Promise<Turn> {
     const inboundIds = R.sortBy(R.unique(turn.inboundIds), R.identity());
     const row = single(
       await tx
         .insert(turns)
         .values({
           executionKey: turn.executionKey,
-          conversationId: turn.conversationId,
+          conversationId: locked.conversationId,
           status: "open",
           batchSource: turn.batchSource,
           inboundIds,
@@ -328,7 +377,8 @@ export class DrizzleTurnStore implements TurnStore {
       .where(
         and(
           inArray(inboundMessages.id, inboundIds),
-          eq(inboundMessages.conversationId, turn.conversationId),
+          eq(inboundMessages.conversationId, locked.conversationId),
+          eq(inboundMessages.source, turn.batchSource),
           eq(inboundMessages.batchStatus, "pending"),
         ),
       )
@@ -339,10 +389,11 @@ export class DrizzleTurnStore implements TurnStore {
 
   async deferToTurn(
     tx: Transaction,
+    locked: LockedConversation,
     turnId: string,
     ids: ReadonlyArray<string>,
   ): Promise<TurnStateTransition> {
-    const found = await this.getTurn(tx, turnId);
+    const found = await this.#lockedTurn(tx, locked, turnId);
     if (found === undefined) return { kind: "not_found" };
     if (found.status !== "open") return { kind: "stale", turn: found };
     const rows = await tx
@@ -368,10 +419,11 @@ export class DrizzleTurnStore implements TurnStore {
 
   async completeTurn(
     tx: Transaction,
+    locked: LockedConversation,
     turnId: string,
     replyMessageId: string,
   ): Promise<TurnStateTransition> {
-    const found = await this.getTurn(tx, turnId);
+    const found = await this.#lockedTurn(tx, locked, turnId);
     if (found === undefined) return { kind: "not_found" };
     if (found.status !== "open") return { kind: "stale", turn: found };
     const rows = await tx
@@ -402,6 +454,7 @@ export class DrizzleTurnStore implements TurnStore {
 
   async failTurn(
     tx: Transaction,
+    locked: LockedConversation,
     executionKey: string,
     failureKind: TurnFailureKind,
   ): Promise<TurnStateTransition> {
@@ -412,12 +465,20 @@ export class DrizzleTurnStore implements TurnStore {
         failureKind,
         settlementWake: failureKind === "abandoned" ? "owed" : "none",
       })
-      .where(and(eq(turns.executionKey, executionKey), eq(turns.status, "open")))
+      .where(
+        and(
+          eq(turns.executionKey, executionKey),
+          eq(turns.conversationId, locked.conversationId),
+          eq(turns.status, "open"),
+        ),
+      )
       .returning();
     const row = rows[0];
     if (row === undefined) {
       const found = await this.findTurnByExecutionKey(tx, executionKey);
-      return found === undefined ? { kind: "not_found" } : { kind: "stale", turn: found };
+      if (found === undefined) return { kind: "not_found" };
+      assertLockedConversation(locked, found);
+      return { kind: "stale", turn: found };
     }
     const released = await tx
       .update(inboundMessages)
@@ -434,7 +495,13 @@ export class DrizzleTurnStore implements TurnStore {
     return { kind: "transitioned", turn: rowToTurn(row) };
   }
 
-  async consumeSettlementWake(tx: Transaction, turnId: string): Promise<TurnStateTransition> {
+  async consumeSettlementWake(
+    tx: Transaction,
+    locked: LockedConversation,
+    turnId: string,
+  ): Promise<TurnStateTransition> {
+    const found = await this.#lockedTurn(tx, locked, turnId);
+    if (found === undefined) return { kind: "not_found" };
     const rows = await tx
       .update(turns)
       .set({ settlementWake: "consumed" })
@@ -445,7 +512,7 @@ export class DrizzleTurnStore implements TurnStore {
 
   async clearCooldownEpoch(
     tx: Transaction,
-    conversationId: string,
+    locked: LockedConversation,
     epoch: string,
   ): Promise<boolean> {
     const rows = await tx
@@ -453,13 +520,24 @@ export class DrizzleTurnStore implements TurnStore {
       .set({ cooldownState: null })
       .where(
         and(
-          eq(conversations.id, conversationId),
+          eq(conversations.id, locked.conversationId),
           // Drizzle has no operator for a JSON field; the epoch binds as a string.
           eq(sql<string>`${conversations.cooldownState}->>'lastErroredAt'`, epoch),
         ),
       )
       .returning({ id: conversations.id });
     return rows.length > 0;
+  }
+
+  /** The turn, which must be the locked conversation's. */
+  async #lockedTurn(
+    tx: Transaction,
+    locked: LockedConversation,
+    turnId: string,
+  ): Promise<Turn | undefined> {
+    const found = await this.getTurn(tx, turnId);
+    if (found !== undefined) assertLockedConversation(locked, found);
+    return found;
   }
 
   /** A guarded write's outcome: the written row, or the row as it stands. */

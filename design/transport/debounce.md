@@ -33,7 +33,7 @@ This is the cancel-race-free path. It replaces the cancel-based state machine fo
 
 ### Path 2 — legacy state machine (fallback) `[confirmed]`
 
-Used when the config doesn't fit native debounce: `idleTimeoutMs == 0` (no-debounce mode), sub-second debounce, or maxwait-only. Up to four Inngest functions per inbound message (router, idle timer, maxwait timer, orchestrator), entry guards on the orchestrator, and resume logic at the end of each orchestrator run. The cancel-listener race documented below applies to this path; the orchestrator's stale-trigger guard mops up duplicates after the fact.
+Used when the config doesn't fit native debounce: `idleTimeoutMs == 0` (no-debounce mode), sub-second debounce, or maxwait-only. Up to four Inngest functions per inbound message (router, idle timer, maxwait timer, orchestrator). The cancel-listener race documented below applies to this path; admission absorbs the duplicate wakes after the fact.
 
 ### Events
 
@@ -42,7 +42,7 @@ Used when the config doesn't fit native debounce: `idleTimeoutMs == 0` (no-debou
 | `inbound/arrived` | conversationId, inboundMessageId | Adapter | debounce-router |
 | `debounce/idle` | conversationId, inboundMessageId, timeoutMs | debounce-router | debounce-idle (cancelOn: debounce/idle, debounce/cancel) |
 | `debounce/maxwait` | conversationId, inboundMessageId, timeoutMs | debounce-router | debounce-maxwait (cancelOn: debounce/cancel) |
-| `inbound/ready` | conversationId, triggerInboundId (nullable) | debounce functions, debounce-router (no debounce), orchestrator (flush) | handle-message |
+| `inbound/ready` | conversationId, triggerInboundId (nullable), origin (`window`, `maxwait`, `settlement`; absent reads as `window`), turnId (a settlement wake's) | debounce functions, debounce-router (no debounce), a turn's Complete (settlement wake, [turn-batching.md](../turn-batching.md#admission)) | handle-message |
 | `debounce/cancel` | conversationId | orchestrator (optional, not emitted currently) | debounce-idle, debounce-maxwait (cancelOn) |
 | `response/ready` | conversationId, messageId | orchestrator | respond function |
 
@@ -54,7 +54,6 @@ Org-level setting (per-user overrides possible later). Hardcoded for v0 — move
 interface DebounceConfig {
   idleTimeoutMs?: number;   // resets on each message — "user stopped typing"
   maxWaitMs?: number;       // hard deadline — "don't wait forever"
-  resumePolicy: "debounce" | "flush" | "await_input";
 }
 ```
 
@@ -65,7 +64,7 @@ interface DebounceConfig {
 | unset | set | Pure throttle, fire every N ms |
 | unset | unset | No debounce — router emits `inbound/ready` directly |
 
-[turn-batching.md](../turn-batching.md#busy-policy) `[confirmed]` replaces `resumePolicy` with the busy policy (`TURN_BUSY_POLICY`: `queue` by default, and `interrupt` from plan slice 6): `debounce` and `flush` become `queue`, and `await_input` is dropped. Its first build, ahead of plan slice 3, rewrites this section and replaces the "Messages during processing" scenarios below with its "Messages that arrive while a turn runs".
+What happens to a message that arrives while a turn runs is the busy policy, `TURN_BUSY_POLICY` ([turn-batching.md → Busy policy](../turn-batching.md#busy-policy)): `queue`, the default and the only value before plan slice 6. Boot refuses a set `DEBOUNCE_RESUME_POLICY`, naming each old value's replacement.
 
 ### Functions
 
@@ -96,7 +95,7 @@ inngest.createFunction({
 
 #### debounce-idle & debounce-maxwait
 
-Both share the same handler — sleep for `timeoutMs`, then emit `inbound/ready`. Two differences: the `cancelOn` config (idle resets on each new message, maxwait doesn't), and the trigger. The idle timer closes the conversation's window, so it fires with the conversation's newest inbound ([The window's trigger](#the-windows-trigger)); a maxwait timer fires with the inbound that started it, which the staleness guard absorbs once a turn has batched it.
+Both share the same handler — sleep for `timeoutMs`, then emit `inbound/ready`. Two differences: the `cancelOn` config (idle resets on each new message, maxwait doesn't), and the trigger. The idle timer closes the conversation's window, so it fires with the conversation's newest inbound and `origin: window` ([The window's trigger](#the-windows-trigger)); a maxwait timer fires with the inbound that started it and `origin: maxwait`, which admission skips as `stale` once a turn has claimed that inbound.
 
 ```typescript
 function buildDebounceTimer(id: string, trigger: string, cancelOn: CancelOn[]) {
@@ -123,7 +122,7 @@ const debounceIdle = buildDebounceTimer("debounce-idle", "debounce/idle", [
 ]);
 
 // MaxWait: lives unconditionally. Every message gets its own timer.
-// Most get rejected as obsolete by the orchestrator's staleness guard.
+// Most are skipped as `stale`: a turn already claimed their inbound.
 const debounceMaxwait = buildDebounceTimer("debounce-maxwait", "debounce/maxwait", [
   { event: "debounce/cancel", match: "data.conversationId" },
 ]);
@@ -131,115 +130,32 @@ const debounceMaxwait = buildDebounceTimer("debounce-maxwait", "debounce/maxwait
 
 #### handle-message (orchestrator)
 
-**Critical:** This single function handles the ENTIRE message processing pipeline end-to-end: load unbatched inbound messages, batch into a turn, run the agent, persist the response, emit delivery events, and apply resume policy. All within `conversationTurnConcurrency` — a limit of 1 on an env-scoped key per conversation, shared with `pipeline-stage-runner` — so one turn, chat batch or pipeline stage, runs at a time per conversation and no two of its steps run in parallel. Ordering is best-effort by run age: a step retried after an error can run between two steps of a younger turn (see `src/inngest/concurrency.ts`).
+This single function runs a turn end to end: admit a batch, run the agent, persist the response, emit delivery events. All within `conversationTurnConcurrency` — a limit of 1 on an env-scoped key per conversation, shared with `pipeline-stage-runner` — so one turn, chat batch or pipeline stage, runs at a time per conversation and no two of its steps run in parallel. Ordering is best-effort by run age: a step retried after an error can run between two steps of a younger turn (see `src/inngest/concurrency.ts`).
 
-```typescript
-inngest.createFunction({
-  id: "handle-message",
-  triggers: [{ event: "inbound/ready" }],
-  concurrency: conversationTurnConcurrency, // env-scoped, keyed on conversationId
-}, async ({ event, step }) => {
-  const { conversationId, triggerInboundId } = event.data;
-
-  // ──── ENTRY GUARDS ────
-  // Load last message and last assistant message. Both needed:
-  // - lastMsg: detect dangling user turn (error recovery)
-  // - lastResponse: cursor chain (staleness, await_input, inbound loading)
-  const lastMsg = await step.run("last-msg", () => getLastMessage(conversationId));
-  const lastResponse = await step.run("last-response", () => getLastAssistantMessage(conversationId));
-  const config = await step.run("config", () => getDebounceConfig());
-
-  // Invariant: last message should be an assistant response (or null for first message).
-  // A dangling user turn means the previous run failed mid-processing.
-  // Log error and resume — inbound loading uses lastResponse's cursor,
-  // which re-includes the dangling turn's inbound messages.
-  if (lastMsg?.role === "user") {
-    logger.error({ conversationId, messageId: lastMsg.id }, "resuming unreplied user turn");
-  }
-
-  // Guard 1 — Staleness: the trigger inbound message was already batched
-  // into a previous turn. Nothing to do. (null trigger = flush, skip this check.)
-  if (triggerInboundId !== null && triggerInboundId <= lastResponse?.lastInboundMessageId) {
-    return { status: "skipped", reason: "stale" };
-  }
-
-  // Guard 2 — Await_input: the trigger inbound was created before the last
-  // assistant response. This means it was buffered while the agent was busy — skip.
-  // UUIDv7 IDs are monotonically time-ordered across tables — comparing
-  // inbound_messages.id with messages.id is safe, no clock skew.
-  if (config.resumePolicy === "await_input"
-      && triggerInboundId < lastResponse?.id) {
-    return { status: "skipped", reason: "await_input" };
-  }
-
-  // ──── PROCESSING ────
-  // ... load unbatched inbound messages
-  //     WHERE id > lastResponse.lastInboundMessageId (null = no lower bound, load all)
-  // ... create user message turn (set lastInboundMessageId = max inbound id)
-  // ... load conversation history
-  // ... assemble system prompt
-  // ... run agent loop
-  // ... persist assistant response (set lastInboundMessageId = same)
-  // ... emit response/ready { conversationId, messageId }
-
-  // ──── RESUME POLICY ────
-  // Applied after every response. Downstream is idempotent — safe to always run.
-  switch (config.resumePolicy) {
-    case "debounce":
-      // Do nothing. Debounce functions emitted inbound/ready events that are
-      // queued behind the concurrency lock. They'll fire when this run ends.
-      // If no debounce events are queued, the next inbound/arrived will
-      // start a new debounce cycle.
-      break;
-    case "flush":
-      // Process any remaining unbatched messages immediately (no debounce wait).
-      // null triggerInboundId skips the staleness guard.
-      await fromStepTools(step, publisher).sendEvent("flush", {
-        name: "inbound/ready",
-        data: { conversationId, triggerInboundId: null },
-      });
-      break;
-    case "await_input":
-      // Nothing needed — guard 2 catches all queued/future inbound/ready events.
-      // Optional: emit debounce/cancel to kill sleeping debounce functions early,
-      // reducing wasted orchestrator invocations. Not required for correctness.
-      break;
-  }
-
-  const userMsg = ...;      // user message created from batched inbound messages (PROCESSING section)
-  const assistantMsg = ...;  // assistant response from agent loop (PROCESSING section)
-
-  return {
-    status: "processed",
-    userMessageId: userMsg.id,
-    responseMessageId: assistantMsg.id,
-    recovered: lastMsg?.role === "user",
-  };
-});
-```
+Admission decides in one transaction whether the wake opens a turn and which pending rows it claims, with explicit outcomes: `admitted`, `none` (nothing the wake may admit is pending), `stale` (a maxwait wake whose inbound a turn already claimed), `deferred` (a turn is open and takes the rows for its settlement wake) and `cooldown`. Membership is explicit: the turn's `turns` row names its rows, so a row is answered once whatever order ids commit in ([turn-batching.md → Admission](../turn-batching.md#admission)). Nothing runs after the reply for messages that arrived during the turn: their own wakes, queued behind the turn or woken by its Complete, admit them.
 
 #### The window's trigger
 
-A window fires with the conversation's newest committed inbound, not the last event it happened to receive: a `newest-inbound` step reads it (`TransportStore.getNewestInboundId`, `pipeline` inbounds excluded) and the emit carries the greater of it and the event's own id. An `inbound/arrived` can reach a window late, after newer inbounds: the owed-event relay retries a failed publish after newer rows for the conversation are published ([owed-events.md](../owed-events.md#relay-confirmed)). Native debounce hands the router only that late event, and a late `debounce/idle` cancels the newer inbound's idle timer, so without the read the window would fire with the late id, the staleness guard (or, under `await_input`, guard 2) would skip it, and the newer inbound would sit unanswered until another message arrived.
+A window fires with the conversation's newest committed inbound, not the last event it happened to receive: a `newest-inbound` step reads it (`TransportStore.getNewestInboundId`, `pipeline` inbounds excluded) and the emit carries the greater of it and the event's own id. An `inbound/arrived` can reach a window late, after newer inbounds: the owed-event relay retries a failed publish after newer rows for the conversation are published ([owed-events.md](../owed-events.md#relay-confirmed)). Native debounce hands the router only that late event, and a late `debounce/idle` cancels the newer inbound's idle timer, so without the read the window would fire with the late id. The cooldown notice reads the trigger, so the read also keeps a late arrival from deciding whether a wake sends one.
 
 ```
 t=0   msg1 committed; its inbound/arrived fails and is owed
-t=1   msg2 → window → inbound/ready(msg2) → turn batches msg1 + msg2
+t=1   msg2 → window → inbound/ready(msg2) → turn claims msg1 + msg2
 t=10  msg3 → inbound/arrived → window opens
 t=11  relay publishes msg1's inbound/arrived → the window's last event
-t=14  window closes → newest inbound = msg3 → inbound/ready(msg3) → turn batches msg3
+t=14  window closes → newest inbound = msg3 → inbound/ready(msg3) → turn claims msg3
 ```
 
-A late arrival after the newer inbound's window has fired opens a window of its own, fires with that newest inbound, and the staleness guard skips it once a turn has batched it. One relayed into a window with no newer message is a late turn for its own inbound, unless under `await_input` it is above the cursor but older than the last reply, where it waits for fresh input as that policy says.
+A late arrival after the newer inbound's window has fired opens a window of its own, fires with that newest inbound, and admits `none` once a turn has claimed it. One relayed into a window with no newer message is a late turn for its own inbound if that inbound is still `pending`.
 
-The read is a memoized step, so every invocation emits the id it returned. A re-run of the read after a crash, before Inngest recorded it, may return a newer id; only the emit that follows the recorded read is sent. A retried emit re-sends the same trigger, and the staleness guard and the conversation concurrency key absorb the duplicate. `routeInbound`'s direct emit (no debounce) is not a window and keeps the event's id: every inbound gets its own `inbound/ready` there.
+The read is a memoized step, so every invocation emits the id it returned. A re-run of the read after a crash, before Inngest recorded it, may return a newer id; only the emit that follows the recorded read is sent. A retried emit re-sends the same trigger, and admission absorbs the duplicate: the rows it would take are claimed. `routeInbound`'s direct emit (no debounce) is not a window and keeps the event's id: every inbound gets its own `inbound/ready` there.
 
 The step is safe to add under runs in flight: the router and the timers plan no parallel group, so no step of theirs is requested by name ([inngest.md](../../.agents/rules/inngest.md)), and a run resumed by the new build meets `newest-inbound` as its next unmemoized step and runs it. A sleeping idle timer resumes into it; a router or timer that had already sent its emit runs one unused read.
 
 Residuals:
 
-- A window that fires as a newer inbound N commits, before N's own arrival is routed, runs N's turn then; a concurrent inbound with a lower id that commits after that turn's `load-inbound` is behind the cursor and gets no turn, a blindness of the cursor to ids committing out of order that admission has with any trigger. [turn-batching.md](../turn-batching.md) `[confirmed]` replaces the cursor as the batch boundary with explicit membership in its first build, ahead of plan slice 3; the cursor stays the turn's name.
-- Under cooldown, that window and N's own each send a cooldown notice, as any two windows do while inbounds stay unbatched ([agent-resilience.md](../agent-resilience.md#in-cooldown-reply-confirmed)).
+- A window that fires as a newer inbound N commits, before N's own arrival is routed, runs N's turn then, and N's own wake finds nothing. A row with a lower id that commits after that admission stays `pending` and is admitted by its own wake.
+- Under cooldown, that window and N's own each send a cooldown notice when a `user` row triggered them, as any two windows do while the rows stay `pending` ([agent-resilience.md](../agent-resilience.md#in-cooldown-reply-confirmed)).
 
 ### Adapter: Event Emission
 
@@ -265,10 +181,10 @@ t=1  msg2 → inbound/arrived → router → debounce/idle + debounce/maxwait
 t=2  msg3 → inbound/arrived → router → debounce/idle + debounce/maxwait
      → idle-B KILLED, idle-C(2s), maxwait-C(30s)
 t=4  idle-C fires → inbound/ready(trigger=msg3)
-     → orchestrator: msg3 > cursor → process msg1+2+3
-t=30 maxwait-A fires → inbound/ready(trigger=msg1) → msg1 ≤ cursor → DROP
-t=31 maxwait-B fires → inbound/ready(trigger=msg2) → DROP
-t=32 maxwait-C fires → inbound/ready(trigger=msg3) → DROP
+     → orchestrator: admits msg1+2+3
+t=30 maxwait-A fires → inbound/ready(trigger=msg1) → msg1 claimed → stale
+t=31 maxwait-B fires → inbound/ready(trigger=msg2) → stale
+t=32 maxwait-C fires → inbound/ready(trigger=msg3) → stale
 ```
 
 ### User keeps typing past maxWait
@@ -277,55 +193,23 @@ t=32 maxwait-C fires → inbound/ready(trigger=msg3) → DROP
 t=0   msg1 → inbound/arrived → router → idle-A(30s), maxwait-A(10s)
 t=5   msg2 → inbound/arrived → router → idle-A KILLED, idle-B(30s), maxwait-B(10s)
 t=10  maxwait-A fires → inbound/ready(trigger=msg1)
-      → orchestrator: msg1 > cursor → process msg1+msg2
-t=15  maxwait-B fires → inbound/ready(trigger=msg2) → msg2 ≤ cursor → DROP
-t=35  idle-B fires → inbound/ready(trigger=msg2) → DROP
+      → orchestrator: admits msg1+msg2
+t=15  maxwait-B fires → inbound/ready(trigger=msg2) → msg2 claimed → stale
+t=35  idle-B fires → inbound/ready(trigger=msg2) → nothing pending → none
 ```
 
-### Messages during processing (debounce resume)
+### Messages during processing
 
 ```
 t=0   msg1 → inbound/arrived → router → idle + maxwait → fires at t=2
-t=2   inbound/ready(msg1) → orchestrator starts
+t=2   inbound/ready(msg1) → orchestrator starts, turn T1 claims msg1
 t=5   msg2 → inbound/arrived → router → idle-D(2s), maxwait-D(30s)
 t=7   idle-D fires → inbound/ready(msg2) → QUEUED (concurrency lock)
-t=30  orchestrator finishes → resume=debounce → do nothing
-      → lock releases → queued inbound/ready(msg2) fires
-      → msg2 > cursor → process msg2
+t=30  T1 completes → lock releases → queued inbound/ready(msg2) fires
+      → admits msg2
 ```
 
-### Messages during processing (flush resume)
-
-```
-t=0   msg1 → inbound/arrived → router → idle + maxwait → fires at t=2
-t=2   orchestrator starts
-t=5   msg2 → inbound/arrived → router → idle + maxwait
-t=7   idle fires → inbound/ready(msg2) → QUEUED
-t=30  orchestrator finishes → resume=flush
-      → emit inbound/ready(trigger=null)
-      → QUEUED (behind msg2's event)
-      → msg2's event fires → processes msg2
-      → flush event fires → no leftover → DROP
-```
-
-### Messages during processing (await_input resume)
-
-```
-t=0   msg1 → inbound/arrived → router → idle + maxwait → fires at t=2
-t=2   orchestrator starts (creates user msg + assistant response)
-t=5   msg2 → inbound/arrived → router → idle + maxwait
-t=7   idle fires → inbound/ready(msg2) → QUEUED (concurrency lock)
-t=30  orchestrator finishes → resume=await_input → do nothing
-      → lock releases → queued inbound/ready(msg2) fires
-      → guard 2: msg2.id < lastResponse.id → SKIP
-t=35  maxwait fires → inbound/ready(msg2) → guard 2 → SKIP
-
-t=60  msg3 → inbound/arrived → router → idle + maxwait → fires
-      → inbound/ready(msg3)
-      → guard 2: msg3.id > lastResponse.id → PROCESS msg2 + msg3
-```
-
-Guard 2 catches all buffered events — both queued (from concurrency lock) and late (from maxwait timers). `cancelOn` only cancels running/sleeping functions, NOT queued invocations (Inngest docs). Guard 2 handles both: `triggerInboundId < lastResponse.id` means the inbound was created before the response. When msg3 arrives (after the response), its ID is greater → guard passes → processes all unbatched (including msg2).
+A wake that reaches admission while T1 is open (the concurrency key is best-effort) Defers msg2 to T1, and T1's Complete records the settlement wake that admits it. [turn-batching.md → Messages that arrive while a turn runs](../turn-batching.md#messages-that-arrive-while-a-turn-runs) has the failure case.
 
 ### Race condition: cancelOn vs sendEvent (legacy path only)
 
@@ -345,7 +229,7 @@ debounce sleep completes → sendEvent starts executing → inbound/arrived arri
 
 **Issue #121** documented Window 1: Telegram's automatic long-message split delivered two messages 7 ms apart, both `debounce-idle` runs survived the cancel race, both `debounce-maxwait` runs always survive (no cancel by design), and `handle-message` ran 4× for one user turn.
 
-**Mitigation in the legacy path:** The staleness guard (`triggerInboundId <= cursor`) catches leaked events. First valid event processes everything; leaked events get caught at the orchestrator's entry guard and skipped. Wasted Inngest runs but no duplicate replies — assuming the first run succeeds and writes an assistant message that advances the cursor. If the first run fails before persisting, the guard never engages and every duplicate retries until something else stops them.
+**Mitigation in the legacy path:** Admission absorbs leaked events. The first wake claims every pending row; a leaked one finds them claimed and skips (`none`, or `stale` for a maxwait timer), or Defers to the open turn. Wasted Inngest runs but no duplicate replies, whether or not the first run succeeds: a failed turn returns its rows to `pending` and arms the cooldown, which the leaked wakes then meet.
 
 **Eliminated in the native path:** Inngest's native debounce dedupes at enqueue time using the debounce key, not via post-start cancel listeners. No race window exists.
 
@@ -360,14 +244,7 @@ Each fire records at most one sample, in its own `record-wait` step after the em
 
 ### Are the guards now obsolete?
 
-Two pieces — different answers:
-
-- **`cancelOn` on the legacy timers** is obsolete in the native path (no timer functions exist to cancel) and still load-bearing in the legacy path (sub-second / edge configs).
-- **Staleness guard in `handle-message`** (`triggerInboundId <= lastAssistant.lastInboundMessageId` → skip) is **not obsolete**, even though it's unreachable under normal operation in the native path. Reasons to keep it:
-  - Legacy path still exercises it.
-  - Inngest queues are durable with no default TTL — after a long outage, queued `inbound/ready` events drain on recovery and may now be stale relative to whatever else advanced the cursor.
-  - One already-loaded DB column comparison; the brittleness of removing a backstop costs more than keeping six lines.
-  - Coupling: removing the guard belongs with the future native-only migration, not with the introduction of the native fast path.
+`cancelOn` on the legacy timers is obsolete in the native path (no timer functions exist to cancel) and still load-bearing in the legacy path (sub-second / edge configs). Admission's `stale` skip for a maxwait wake goes with the legacy timers (plan slice 3).
 
 ## Inngest Concurrency Queue
 
@@ -376,13 +253,11 @@ When `inbound/ready` fires while the orchestrator is busy (concurrency limit 1 p
 - Queue is persistent, FIFO ordered
 - Queued invocations fire automatically when the slot opens
 - No TTL by default (configurable via `timeouts.start`)
-- This is what makes `resumePolicy: "debounce"` work without explicit resume logic
+- This is what makes the `queue` busy policy work without explicit resume logic
 
-## Dangling User Turn Recovery
+## Failed Turn Recovery
 
-When the orchestrator finds `lastMsg.role === "user"` (previous run failed mid-processing), it logs an error and falls through to processing. The dangling user turn's `lastInboundMessageId` cursor is past its inbound messages — using it as the lower bound would skip them.
-
-**Resolution:** Always use the last **assistant** message's `lastInboundMessageId` as the lower bound for loading unbatched inbound messages. In the recovery case, this re-includes the dangling turn's inbound messages plus any new ones. In the normal case (lastMsg is assistant), it's the same as using lastMsg directly. See [response-routing.md](response-routing.md) — source routing uses the same assistant-cursor chain for the same reason.
+A turn that fails returns its rows to `pending` and arms the cooldown (`recover-conversation`'s Fail, [turn-batching.md → After a failure](../turn-batching.md#after-a-failure)). The first wake after the lapse admits them with whatever arrived since. The failed turn's user row stays in the transcript; the next turn writes its own.
 
 ## response/ready
 
@@ -405,7 +280,7 @@ inbound_messages (
 );
 ```
 
-`conversation_id` is denormalized from `channel_sessions` — set once at persist time, never mutated. Avoids a join when loading unbatched messages (`WHERE conversation_id = ? AND id > cursor`).
+`conversation_id` is denormalized from `channel_sessions` — set once at persist time, never mutated. Avoids a join when admission reads the pending rows (`WHERE conversation_id = ? AND batch_status = 'pending'`, `idx_inbound_pending`). Each row's `batch_status` and `turn_id` are its place in turn batching ([turn-batching.md → Schema](../turn-batching.md#schema)).
 
 User is derived from `conversation.userId`, not stored on the inbound message.
 

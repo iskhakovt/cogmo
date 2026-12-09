@@ -94,6 +94,25 @@ async function insertInbound(
   return id;
 }
 
+/** A user inbound on a session of its own: `source = 'user'` carries a session and no key. */
+async function insertUserInbound(conversationId: string, n: number): Promise<string> {
+  const id = inboundId(n);
+  await db.execute(sql`
+    INSERT INTO channels (type, credentials, identity_mode) VALUES ('web', '{}', 'fixed')
+    ON CONFLICT DO NOTHING
+  `);
+  await db.execute(sql`
+    WITH s AS (
+      INSERT INTO channel_sessions (channel_id, platform_address, conversation_id, status, receive)
+      SELECT id, ${`addr-${n}`}, ${conversationId}, 'active', 'routed' FROM channels
+      RETURNING id
+    )
+    INSERT INTO inbound_messages (id, conversation_id, channel_session_id, content, platform_ts, source)
+    SELECT ${id}, ${conversationId}, s.id, '"x"'::jsonb, now(), 'user'::inbound_message_source FROM s
+  `);
+  return id;
+}
+
 async function insertMessage(
   conv: { conversationId: string; profileId: string },
   row: { n: number; role: "user" | "assistant"; cursor: string },
@@ -194,6 +213,46 @@ describe("migrations 0102–0104", () => {
     await migrate();
 
     expect(await statuses()).toEqual({ [waiting]: "pending", [old]: "legacy" });
+  });
+
+  it("classify user rows as scheduled ones, over several conversations at once", async () => {
+    const first = await seedConversation(tx);
+    const second = {
+      ...first,
+      conversationId: (
+        await tx((trx) =>
+          new DrizzleConversationStore().createConversation(trx, {
+            userId: first.userId,
+            profileId: first.profileId,
+            isPrivate: true,
+          }),
+        )
+      ).id,
+    };
+    // Interleaved ids: each conversation reads its own greatest cursor.
+    const a1 = await insertUserInbound(first.conversationId, 1);
+    const b1 = await insertUserInbound(second.conversationId, 2);
+    const a2 = await insertInbound(first.conversationId, 3, "scheduled");
+    const b2 = await insertUserInbound(second.conversationId, 4);
+    const a3 = await insertUserInbound(first.conversationId, 5);
+    const b3 = await insertInbound(second.conversationId, 6, "pipeline");
+    const b4 = await insertUserInbound(second.conversationId, 7);
+    await insertMessage(first, { n: 1, role: "assistant", cursor: a2 });
+    await insertMessage(second, { n: 2, role: "assistant", cursor: b2 });
+    // A stage reply in the second conversation, above everything: no cover.
+    await insertMessage(second, { n: 3, role: "assistant", cursor: b3 });
+
+    await migrate();
+
+    expect(await statuses()).toEqual({
+      [a1]: "legacy",
+      [b1]: "legacy",
+      [a2]: "legacy",
+      [b2]: "legacy",
+      [a3]: "pending",
+      [b3]: "exempt",
+      [b4]: "pending",
+    });
   });
 
   it("then refuse a missing status, a pipeline row that isn't exempt, and a claim with no turn", async () => {

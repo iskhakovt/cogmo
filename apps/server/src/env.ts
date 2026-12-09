@@ -1,4 +1,5 @@
 import { createEnv } from "@t3-oss/env-core";
+import { match } from "ts-pattern";
 import { z } from "zod";
 import { LITELLM_REGISTRY_URL, OPENROUTER_MODELS_URL } from "./llm/catalog-urls.js";
 import { resolveEnvFile } from "./secrets/env-file.js";
@@ -48,6 +49,46 @@ for (const name of [
  * `setTimeout` honours is 2^31 - 1 ms, and a longer one fires at once.
  */
 export const ConnectorLeaseSecondsSchema = z.coerce.number().int().positive().max(2_147_483);
+
+/**
+ * `DEBOUNCE_RESUME_POLICY`: any set value refuses boot with what replaces it.
+ * `debounce` and `flush` need nothing set, since a message whose window fired
+ * during a turn is answered right after it; `await_input` has no replacement.
+ */
+export const ResumePolicySchema = z
+  .string()
+  .optional()
+  .superRefine((value, ctx) => {
+    if (value === undefined) return;
+    ctx.addIssue({
+      code: "custom",
+      message: match(value)
+        .with(
+          "debounce",
+          "flush",
+          () =>
+            `DEBOUNCE_RESUME_POLICY is removed; ${value} needs nothing set, since messages sent during a turn are answered right after it. Unset it.`,
+        )
+        .with(
+          "await_input",
+          () =>
+            "DEBOUNCE_RESUME_POLICY=await_input is no longer supported: messages sent during a turn are answered right after it. Unset it.",
+        )
+        .otherwise(
+          () =>
+            "DEBOUNCE_RESUME_POLICY is removed; TURN_BUSY_POLICY sets what happens to messages sent during a turn. Unset it.",
+        ),
+    });
+  });
+
+/** `TURN_BUSY_POLICY`: `queue`; `interrupt` is refused until the turn workflow ships it. */
+export const TurnBusyPolicySchema = z
+  .enum(["queue", "interrupt"])
+  .default("queue")
+  .refine((value) => value !== "interrupt", {
+    message:
+      "TURN_BUSY_POLICY=interrupt is reserved and not supported yet; set queue or leave it unset.",
+  });
 
 /**
  * A service base URL without `user:password@` — credentials go in the
@@ -261,7 +302,15 @@ export const env = createEnv({
     SESSION_IDLE_TIMEOUT_MINUTES: z.coerce.number().default(60),
     DEBOUNCE_IDLE_SECONDS: z.coerce.number().default(3),
     DEBOUNCE_MAXWAIT_SECONDS: z.coerce.number().default(30),
-    DEBOUNCE_RESUME_POLICY: z.enum(["debounce", "flush", "await_input"]).default("debounce"),
+    /** Boot refuses any value, naming what replaces it ({@link ResumePolicySchema}). */
+    DEBOUNCE_RESUME_POLICY: ResumePolicySchema,
+    /**
+     * What happens to a chat message that arrives while a turn holds its
+     * conversation (design/turn-batching.md → Busy policy). `queue`: the next
+     * turn answers it once the open one settles. `interrupt` is reserved for
+     * the turn workflow and refused until it ships.
+     */
+    TURN_BUSY_POLICY: TurnBusyPolicySchema,
     /**
      * Wait (seconds) for a user response on the "Resume previous / Start
      * fresh" boundary prompt before defaulting to fresh. Long enough for a

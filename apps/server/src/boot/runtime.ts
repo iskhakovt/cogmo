@@ -248,11 +248,7 @@ export async function bootstrapRuntime(
     ...agent.activities,
     ...skills.activities,
     ...coding.codingActivities,
-    ...createIdleTimerActivities({
-      runInTx: core.runInTx,
-      agentStore: core.agentStore,
-      transportStore: core.transportStore,
-    }),
+    ...createIdleTimerActivities({ runInTx: core.runInTx, agentStore: core.agentStore }),
     ...createPipelineGatePromptActivities({
       runInTx: core.runInTx,
       transportStore: core.transportStore,

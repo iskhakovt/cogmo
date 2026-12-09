@@ -407,12 +407,45 @@ export const debounceCancel = eventType("debounce/cancel", {
   schema: z.object({ conversationId: z.string() }),
 });
 
+/**
+ * What woke an `inbound/ready` (design/turn-batching.md → Admission): a closed
+ * debounce `window` (the router, the idle timer, `routeInbound`'s direct
+ * emit), a `maxwait` timer, or a turn's `settlement`. An event without one
+ * reads as `window`.
+ */
+export const INBOUND_READY_ORIGINS = ["window", "maxwait", "settlement"] as const;
+export type InboundReadyOrigin = (typeof INBOUND_READY_ORIGINS)[number];
+
+/**
+ * A wake for the conversation's turn. `triggerInboundId` is the inbound a
+ * window or maxwait wake fired with, null for a settlement wake, which names
+ * its settled turn in `turnId`.
+ */
 export const inboundReady = eventType("inbound/ready", {
   schema: z.object({
     conversationId: z.string(),
     triggerInboundId: z.string().nullable(),
+    origin: z.enum(INBOUND_READY_ORIGINS).optional(),
+    turnId: z.string().optional(),
   }),
 });
+
+/**
+ * A settled turn's wake for the rows deferred to it, with id
+ * `turn-settled-<turnId>`: recorded as an owed event in the settling
+ * transaction (design/turn-batching.md → The wake).
+ */
+export function buildTurnSettledEvent(data: { conversationId: string; turnId: string }) {
+  return {
+    ...inboundReady.create({
+      conversationId: data.conversationId,
+      triggerInboundId: null,
+      origin: "settlement",
+      turnId: data.turnId,
+    }),
+    id: `turn-settled-${data.turnId}`,
+  };
+}
 
 /**
  * Coding delegation — orchestrator entry point. The delegate_coding tool

@@ -43,13 +43,14 @@ import {
   mockTransportStore,
   mockVoiceBundle,
   mockVoiceResolver,
+  pendingInbound,
   scriptedStream,
   TEST_PREFIX_VIOLATION,
   turnContextSent,
+  turnFixture,
 } from "../test/factories.js";
 import { liveRegisterResult } from "../test/skills-fixtures.js";
 import type { StreamDeliveryError } from "../transport/delivery-router.js";
-import type { TransportStore } from "../transport/store/index.js";
 import { createAttachmentReader } from "./attachments/attachment-reader.js";
 import { compactionPolicy } from "./context.js";
 import type { InboundContent } from "./conversation/inbound-content.js";
@@ -62,7 +63,14 @@ import type { ImageToolsLoader } from "./image-tools-loader.js";
 import { runStreamingAgentLoop, type StepRunner } from "./loop.js";
 import { memoryTools } from "./memory-tools.js";
 import { DefaultPromptSource } from "./prompt.js";
-import type { StoredTurnContext, SystemPromptSnapshot, TranscriptRow } from "./store/index.js";
+import type {
+  AgentStore,
+  StoredTurnContext,
+  SystemPromptSnapshot,
+  TranscriptRow,
+} from "./store/index.js";
+import type { CooldownState } from "./store/schema.js";
+import type { TurnBatchSource } from "./store/turns.js";
 import type { StoredContent, StoredMessage } from "./stored-content.js";
 import { ToolRegistry, type ToolSpec } from "./tools.js";
 import { baseDigest, PrefixViolationError, type TranscriptHead } from "./transcript-head.js";
@@ -112,7 +120,8 @@ function mockDeps(overrides?: Partial<HandleMessageDeps>): HandleMessageDeps {
       upload: vi.fn().mockResolvedValue("inbound/test.jpg"),
       download: vi.fn().mockResolvedValue(Buffer.from("fake-image")),
     }),
-    debounceConfig: { idleTimeoutMs: 0, maxWaitMs: 0, resumePolicy: "debounce" as const },
+    owedEvents: mock<HandleMessageDeps["owedEvents"]>(),
+    relay: mock<HandleMessageDeps["relay"]>(),
     deliveryRouter: mockDeliveryRouter(),
     runStreamingAgentLoop: vi.fn<typeof runStreamingAgentLoop>().mockResolvedValue(
       finishedLoop({
@@ -136,12 +145,41 @@ const testEvent: { data: InboundReadyData } = {
 
 const testRunId = "run-123";
 
+/**
+ * A conversation in `cooldownState`, read alike by `load-conversation` and by
+ * the admission's conversation write, whose clock is the test's.
+ */
+function coolingConversation(cooldownState: CooldownState): Partial<AgentStore> {
+  return {
+    getConversation: vi.fn().mockResolvedValue({
+      id: "conv-1",
+      userId: "user-1",
+      profileId: "profile-1",
+      isPrivate: true,
+      cooldownState,
+      voiceMode: null,
+    }),
+    lockConversationForTurn: vi.fn(async (_tx, conversationId: string) => ({
+      conversationId,
+      cooldownState,
+      now: new Date(),
+    })),
+  };
+}
+
+/** The conversation's pending rows, which the run admits into `turn-1`; a row is `user` unless it says. */
+function inbound(
+  rows: ReadonlyArray<{ id: string; content: InboundContent; source?: TurnBatchSource }>,
+) {
+  return pendingInbound(rows.map((row) => ({ source: "user" as const, ...row })));
+}
+
 describe("createHandleMessage", () => {
   it("shares the conversation-turn concurrency with pipeline stage turns", () => {
     expect(createHandleMessage(mockDeps()).opts.concurrency).toBe(conversationTurnConcurrency);
   });
 
-  it("loads unbatched inbound messages via transportStore", async () => {
+  it("admits the conversation's pending rows into a turn keyed on the run", async () => {
     const deps = mockDeps();
     await invokeInngestFn<HandleMessageCtx>(createHandleMessage(deps), {
       event: testEvent,
@@ -149,10 +187,22 @@ describe("createHandleMessage", () => {
       runId: testRunId,
     });
 
-    expect(deps.transportStore.getUnbatchedInbound).toHaveBeenCalledWith(
+    expect(deps.agentStore.admitTurn).toHaveBeenCalledWith(
       expect.anything(),
-      "conv-1",
-      null,
+      expect.objectContaining({ conversationId: "conv-1" }),
+      {
+        executionKey: `inngest:${testRunId}`,
+        batchSource: "user",
+        inboundIds: ["inbound-1"],
+        deferredIds: [],
+        probedCooldownEpoch: null,
+      },
+    );
+    expect(deps.agentStore.completeTurn).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ conversationId: "conv-1" }),
+      "turn-1",
+      "msg-1",
     );
   });
 
@@ -333,14 +383,14 @@ describe("createHandleMessage", () => {
     );
   });
 
-  it("writes the batch's range on the turn row", async () => {
+  it("writes the batch's last inbound on the user row and records the row on the turn", async () => {
     const deps = mockDeps({
-      transportStore: mockTransportStore({
-        getUnbatchedInbound: vi.fn().mockResolvedValue([
+      agentStore: mockAgentStore(
+        inbound([
           { id: "inbound-1", content: "first" },
           { id: "inbound-2", content: "second" },
         ]),
-      }),
+      ),
     });
     await invokeInngestFn<HandleMessageCtx>(createHandleMessage(deps), {
       event: testEvent,
@@ -352,9 +402,14 @@ describe("createHandleMessage", () => {
       expect.anything(),
       expect.objectContaining({
         role: "user",
-        firstInboundMessageId: "inbound-1",
+        firstInboundMessageId: null,
         lastInboundMessageId: "inbound-2",
       }),
+    );
+    expect(deps.agentStore.setTurnUserMessage).toHaveBeenCalledWith(
+      expect.anything(),
+      "turn-1",
+      "msg-1",
     );
   });
 
@@ -463,9 +518,7 @@ describe("createHandleMessage", () => {
       conversationId: "conv-1",
       runId: "run-123",
       isPrivate: true,
-      maxInboundId: "inbound-1",
-      prevCursor: null,
-      kind: "reply",
+      routing: { kind: "reply", inboundIds: ["inbound-1"] },
       streamOpts: { chunkChars: 4000, allowEdits: true },
     });
   });
@@ -588,10 +641,10 @@ describe("createHandleMessage", () => {
     expect(handle.abort).toHaveBeenCalledWith("Bad Request");
   });
 
-  it("fails without retrying when the turn's row isn't on its inbound cursor", async () => {
+  it("fails without retrying when the turn's user row is missing", async () => {
     const deps = mockDeps({
       agentStore: mockAgentStore({
-        findUserMessageByInbound: vi.fn().mockResolvedValue(undefined),
+        findUserMessage: vi.fn().mockResolvedValue(undefined),
       }),
     });
 
@@ -602,7 +655,7 @@ describe("createHandleMessage", () => {
     });
 
     await expect(failure).rejects.toBeInstanceOf(NonRetriableError);
-    await expect(failure).rejects.toThrow("no user row on inbound inbound-1");
+    await expect(failure).rejects.toThrow("conversation conv-1 has no user row msg-1");
     expect(deps.runStreamingAgentLoop).not.toHaveBeenCalled();
   });
 
@@ -706,6 +759,11 @@ describe("createHandleMessage", () => {
             .fn()
             .mockResolvedValue({ id: "m2", lastInboundMessageId: "inbound-0" }),
           listUserRowsAfter: vi.fn().mockResolvedValue([pdfRow]),
+          findTurnByExecutionKey: vi
+            .fn()
+            .mockResolvedValue(
+              turnFixture("failed", { executionKey: "inngest:run-refused", userMessageId: "m3" }),
+            ),
         }),
         transportStore: mockTransportStore({
           rejectAttachmentOriginals: vi.fn(async () => {
@@ -827,6 +885,35 @@ describe("createHandleMessage", () => {
         causeClass: null,
       },
     });
+  });
+
+  it("onFailure tells no one to try again when the run's turn completed", async () => {
+    const notifyConversation = vi.fn();
+    const findTurnByExecutionKey = vi
+      .fn()
+      .mockResolvedValue(turnFixture("completed", { executionKey: "inngest:run-failed-4" }));
+    const deps = mockDeps({
+      deliveryRouter: mockDeliveryRouter({ notifyConversation }),
+      agentStore: mockAgentStore({ findTurnByExecutionKey }),
+    });
+    const stepRun = vi
+      .fn()
+      .mockImplementation(async (_id: string, body: () => Promise<unknown>) => body());
+
+    await invokeInngestOnFailure<HandleMessageFailureCtx>(createHandleMessage(deps), {
+      event: {
+        data: {
+          run_id: "run-failed-4",
+          event: { data: { conversationId: "conv-4", triggerInboundId: "inbound-4" } },
+        },
+      },
+      error: new Error("delivery failed"),
+      step: { run: stepRun },
+    });
+
+    // The errored event still goes out; recovery reads the turn and arms nothing.
+    expect(vi.mocked(deps.publisher.send)).toHaveBeenCalledTimes(1);
+    expect(notifyConversation).not.toHaveBeenCalled();
   });
 
   // Notification is best-effort. If `notifyConversation` throws (e.g. DB
@@ -981,12 +1068,7 @@ describe("createHandleMessage", () => {
       // History must contain at least one user message — handle-message
       // overrides the trailing user message with resolved blocks.
       agentStore: mockAgentStore({
-        listMessages: vi
-          .fn()
-          .mockResolvedValue([{ id: "msg-1", role: "user", content: "summarize this document" }]),
-      }),
-      transportStore: mockTransportStore({
-        getUnbatchedInbound: vi.fn().mockResolvedValue([
+        ...inbound([
           {
             id: "inbound-1",
             content: [
@@ -1000,6 +1082,9 @@ describe("createHandleMessage", () => {
             ],
           },
         ]),
+        listMessages: vi
+          .fn()
+          .mockResolvedValue([{ id: "msg-1", role: "user", content: "summarize this document" }]),
       }),
       attachments: mockAttachmentStore({
         upload: vi.fn().mockResolvedValue("inbound/x"),
@@ -1035,12 +1120,7 @@ describe("createHandleMessage", () => {
   it("omits name on resolved DocumentBlock when inbound block had no name", async () => {
     const deps = mockDeps({
       agentStore: mockAgentStore({
-        listMessages: vi
-          .fn()
-          .mockResolvedValue([{ id: "msg-1", role: "user", content: "see attached" }]),
-      }),
-      transportStore: mockTransportStore({
-        getUnbatchedInbound: vi.fn().mockResolvedValue([
+        ...inbound([
           {
             id: "inbound-1",
             content: [
@@ -1052,6 +1132,9 @@ describe("createHandleMessage", () => {
             ],
           },
         ]),
+        listMessages: vi
+          .fn()
+          .mockResolvedValue([{ id: "msg-1", role: "user", content: "see attached" }]),
       }),
       attachments: mockAttachmentStore({
         upload: vi.fn().mockResolvedValue("inbound/x"),
@@ -1277,17 +1360,10 @@ describe("createHandleMessage", () => {
     const notifyConversation = vi.fn().mockResolvedValue(undefined);
     const deps = mockDeps({
       agentStore: mockAgentStore({
-        getConversation: vi.fn().mockResolvedValue({
-          id: "conv-1",
-          userId: "user-1",
-          profileId: "profile-1",
-          isPrivate: true,
-          cooldownState: {
-            lastErroredAt: futureLastErroredAt,
-            cooldownSeconds: 60,
-            consecutiveFailures: 1,
-          },
-          voiceMode: null,
+        ...coolingConversation({
+          lastErroredAt: futureLastErroredAt,
+          cooldownSeconds: 60,
+          consecutiveFailures: 1,
         }),
       }),
       deliveryRouter: mockDeliveryRouter({ notifyConversation }),
@@ -1313,17 +1389,10 @@ describe("createHandleMessage", () => {
     const longAgo = new Date(Date.now() - 10 * 60_000).toISOString();
     const deps = mockDeps({
       agentStore: mockAgentStore({
-        getConversation: vi.fn().mockResolvedValue({
-          id: "conv-1",
-          userId: "user-1",
-          profileId: "profile-1",
-          isPrivate: true,
-          cooldownState: {
-            lastErroredAt: longAgo,
-            cooldownSeconds: 60,
-            consecutiveFailures: 1,
-          },
-          voiceMode: null,
+        ...coolingConversation({
+          lastErroredAt: longAgo,
+          cooldownSeconds: 60,
+          consecutiveFailures: 1,
         }),
       }),
     });
@@ -1348,23 +1417,16 @@ describe("createHandleMessage", () => {
     vi.setSystemTime(new Date("2026-05-19T12:00:00.000Z"));
     const longAgo = "2026-05-19T11:50:00.000Z";
     try {
-      const clearCooldown = vi.fn();
+      const clearCooldownEpoch = vi.fn().mockResolvedValue(true);
       const step = mockStep();
       const deps = mockDeps({
         agentStore: mockAgentStore({
-          getConversation: vi.fn().mockResolvedValue({
-            id: "conv-1",
-            userId: "user-1",
-            profileId: "profile-1",
-            isPrivate: true,
-            cooldownState: {
-              lastErroredAt: longAgo,
-              cooldownSeconds: 60,
-              consecutiveFailures: 1,
-            },
-            voiceMode: null,
+          ...coolingConversation({
+            lastErroredAt: longAgo,
+            cooldownSeconds: 60,
+            consecutiveFailures: 1,
           }),
-          clearCooldown,
+          clearCooldownEpoch,
         }),
       });
       await invokeInngestFn<HandleMessageCtx>(createHandleMessage(deps), {
@@ -1372,7 +1434,11 @@ describe("createHandleMessage", () => {
         step,
         runId: testRunId,
       });
-      expect(clearCooldown).toHaveBeenCalledWith(expect.anything(), "conv-1");
+      expect(clearCooldownEpoch).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({ conversationId: "conv-1" }),
+        longAgo,
+      );
       // `conversation/cooldown/cleared` fires after persist commits.
       // Filter (not `.find`) so a double-fire regression surfaces as
       // `toHaveLength(2)`.
@@ -1403,46 +1469,32 @@ describe("createHandleMessage", () => {
     }
   });
 
-  // Closed state (no prior cooldown) — successful turns must NOT
-  // unconditionally hit clearCooldown; otherwise every turn writes a
-  // pointless UPDATE.
-  it("does not call clearCooldown on a successful turn from Closed state", async () => {
-    const clearCooldown = vi.fn();
-    const deps = mockDeps({
-      agentStore: mockAgentStore({ clearCooldown }),
-    });
+  // Closed state (no prior cooldown): the turn probed no epoch, so a
+  // successful turn writes no clear.
+  it("does not clear a cooldown on a successful turn from Closed state", async () => {
+    const deps = mockDeps();
     await invokeInngestFn<HandleMessageCtx>(createHandleMessage(deps), {
       event: testEvent,
       step: mockStep(),
       runId: testRunId,
     });
-    expect(clearCooldown).not.toHaveBeenCalled();
+    expect(deps.agentStore.clearCooldownEpoch).not.toHaveBeenCalled();
   });
 
-  // Cooldown + no inbounds (e.g. a debounce flush with the queue already
-  // drained) must NOT fire a reply. Sending "I hit an error" without a
-  // triggering user message would be spurious. Exit via the `no_messages`
-  // path instead.
-  it("does not deliver the cooldown reply when there are no unbatched inbounds", async () => {
+  // Cooldown with nothing pending must NOT fire a reply: "I hit an error"
+  // without a triggering user message would be spurious. The admission
+  // exits `none` before it reads the cooldown.
+  it("does not deliver the cooldown reply when nothing is pending", async () => {
     const futureLastErroredAt = new Date(Date.now() - 5_000).toISOString();
     const notifyConversation = vi.fn().mockResolvedValue(undefined);
     const deps = mockDeps({
       agentStore: mockAgentStore({
-        getConversation: vi.fn().mockResolvedValue({
-          id: "conv-1",
-          userId: "user-1",
-          profileId: "profile-1",
-          isPrivate: true,
-          cooldownState: {
-            lastErroredAt: futureLastErroredAt,
-            cooldownSeconds: 60,
-            consecutiveFailures: 1,
-          },
-          voiceMode: null,
+        ...inbound([]),
+        ...coolingConversation({
+          lastErroredAt: futureLastErroredAt,
+          cooldownSeconds: 60,
+          consecutiveFailures: 1,
         }),
-      }),
-      transportStore: mockTransportStore({
-        getUnbatchedInbound: vi.fn().mockResolvedValue([]),
       }),
       deliveryRouter: mockDeliveryRouter({ notifyConversation }),
     });
@@ -1451,7 +1503,7 @@ describe("createHandleMessage", () => {
       step: mockStep(),
       runId: testRunId,
     });
-    expect(result).toEqual({ status: "skipped", reason: "no_messages" });
+    expect(result).toEqual({ status: "skipped", reason: "none" });
     expect(notifyConversation).not.toHaveBeenCalled();
   });
 
@@ -1467,17 +1519,10 @@ describe("createHandleMessage", () => {
     const notifyConversation = vi.fn().mockRejectedValue(new Error("transport unreachable"));
     const deps = mockDeps({
       agentStore: mockAgentStore({
-        getConversation: vi.fn().mockResolvedValue({
-          id: "conv-1",
-          userId: "user-1",
-          profileId: "profile-1",
-          isPrivate: true,
-          cooldownState: {
-            lastErroredAt: futureLastErroredAt,
-            cooldownSeconds: 60,
-            consecutiveFailures: 1,
-          },
-          voiceMode: null,
+        ...coolingConversation({
+          lastErroredAt: futureLastErroredAt,
+          cooldownSeconds: 60,
+          consecutiveFailures: 1,
         }),
       }),
       deliveryRouter: mockDeliveryRouter({ notifyConversation }),
@@ -1494,7 +1539,30 @@ describe("createHandleMessage", () => {
     expect(deps.runStreamingAgentLoop).not.toHaveBeenCalled();
   });
 
-  it("skips processing when triggerInboundId is stale", async () => {
+  it("skips a maxwait wake whose inbound an earlier turn claimed", async () => {
+    const agentStore = mockAgentStore();
+    vi.mocked(agentStore.getInboundBatching).mockResolvedValue({
+      batchStatus: "answered",
+      source: "user",
+    });
+    const deps = mockDeps({ agentStore });
+
+    const result = await invokeInngestFn<HandleMessageCtx>(createHandleMessage(deps), {
+      event: {
+        data: { conversationId: "conv-1", triggerInboundId: "inbound-1", origin: "maxwait" },
+      },
+      step: mockStep(),
+      runId: testRunId,
+    });
+
+    expect(result).toEqual({ status: "skipped", reason: "stale" });
+    expect(deps.runStreamingAgentLoop).not.toHaveBeenCalled();
+    expect(agentStore.admitTurn).not.toHaveBeenCalled();
+  });
+
+  it("answers a pending row whose id is below the last reply's cursor", async () => {
+    // A late-committing inbound: the reply that went out before it committed
+    // carries a higher cursor, and the row is still pending.
     const deps = mockDeps({
       agentStore: mockAgentStore({
         getLastAssistantMessage: vi
@@ -1504,23 +1572,16 @@ describe("createHandleMessage", () => {
     });
 
     const result = await invokeInngestFn<HandleMessageCtx>(createHandleMessage(deps), {
-      event: { data: { conversationId: "conv-1", triggerInboundId: "inbound-3" } },
+      event: { data: { conversationId: "conv-1", triggerInboundId: "inbound-1" } },
       step: mockStep(),
       runId: testRunId,
     });
 
-    expect(result).toEqual({ status: "skipped", reason: "stale" });
-    expect(deps.runStreamingAgentLoop).not.toHaveBeenCalled();
+    expect(result).toEqual({ status: "processed", conversationId: "conv-1" });
   });
 
-  it("skips with null triggerInboundId (flush) — does NOT trigger staleness guard", async () => {
-    const deps = mockDeps({
-      agentStore: mockAgentStore({
-        getLastAssistantMessage: vi
-          .fn()
-          .mockResolvedValue({ id: "msg-2", lastInboundMessageId: "inbound-5" }),
-      }),
-    });
+  it("admits on a window wake that names no trigger", async () => {
+    const deps = mockDeps();
 
     const result = await invokeInngestFn<HandleMessageCtx>(createHandleMessage(deps), {
       event: { data: { conversationId: "conv-1", triggerInboundId: null } },
@@ -1528,16 +1589,11 @@ describe("createHandleMessage", () => {
       runId: testRunId,
     });
 
-    // Should process, not skip — null trigger bypasses staleness guard
     expect(result).toEqual({ status: "processed", conversationId: "conv-1" });
   });
 
   describe("announcing the reply", () => {
-    const flushDeps = (publisher: EventPublisher) =>
-      mockDeps({
-        publisher,
-        debounceConfig: { idleTimeoutMs: 3000, maxWaitMs: 30000, resumePolicy: "flush" as const },
-      });
+    const publishing = (publisher: EventPublisher) => mockDeps({ publisher });
 
     beforeEach(() => {
       vi.stubEnv("RETRY_DISABLED", "false");
@@ -1572,7 +1628,7 @@ describe("createHandleMessage", () => {
         err({ kind: "invalid_event", event: "response/ready", issues: "bad" }),
       );
       const inngestLeg = mock<EventPublisher>();
-      const deps = flushDeps(createDualPublisher({ inngest: inngestLeg, dispatcher }));
+      const deps = publishing(createDualPublisher({ inngest: inngestLeg, dispatcher }));
 
       const outcome = await settle(deps, mockStep());
 
@@ -1584,10 +1640,8 @@ describe("createHandleMessage", () => {
       });
       expect(counted).toEqual([[1, { reason: "refused" }]]);
       expect(dispatcher.check).toHaveBeenCalledTimes(1);
-      // Only the flush reaches Inngest: the refused reply event never does.
-      expect(inngestLeg.send).toHaveBeenCalledExactlyOnceWith(
-        expect.objectContaining({ name: "inbound/ready" }),
-      );
+      // The refused reply event never reaches Inngest.
+      expect(inngestLeg.send).not.toHaveBeenCalled();
     });
 
     it("announces the reply when a transient failure clears within the budget", async () => {
@@ -1596,84 +1650,35 @@ describe("createHandleMessage", () => {
       publisher.send.mockResolvedValue(undefined);
       const step = mockStep();
 
-      const outcome = await settle(flushDeps(publisher), step);
+      const outcome = await settle(publishing(publisher), step);
 
       expect(outcome).toEqual({
         ok: true,
         value: { status: "processed", conversationId: "conv-1" },
       });
-      // Two announce attempts, then the flush.
-      expect(publisher.send).toHaveBeenCalledTimes(3);
+      // Two announce attempts.
+      expect(publisher.send).toHaveBeenCalledTimes(2);
     });
 
     it("completes the turn unannounced once the budget is spent", async () => {
       const announceFailures = vi.spyOn(replyAnnounceFailures, "add");
       const publisher = mock<EventPublisher>();
       const unreachable = new Error("temporal unreachable");
-      // The announce's four attempts fail; the flush that follows goes through.
-      publisher.send
-        .mockRejectedValueOnce(unreachable)
-        .mockRejectedValueOnce(unreachable)
-        .mockRejectedValueOnce(unreachable)
-        .mockRejectedValueOnce(unreachable)
-        .mockResolvedValue(undefined);
+      // Every one of the announce's four attempts fails.
+      publisher.send.mockRejectedValue(unreachable);
       const step = mockStep();
 
-      const outcome = await settle(flushDeps(publisher), step);
+      const outcome = await settle(publishing(publisher), step);
 
       expect(outcome).toEqual({
         ok: true,
         value: { status: "processed", conversationId: "conv-1" },
       });
-      expect(publisher.send).toHaveBeenCalledTimes(5);
+      expect(publisher.send).toHaveBeenCalledTimes(4);
       const counted = [...announceFailures.mock.calls];
       announceFailures.mockRestore();
       expect(counted).toEqual([[1, { reason: "unreachable" }]]);
-      expect(step.run).toHaveBeenCalledWith("flush", expect.any(Function));
-      expect(publisher.send).toHaveBeenLastCalledWith(
-        expect.objectContaining({ name: "inbound/ready" }),
-      );
     });
-  });
-
-  it("emits flush event when resume policy is flush", async () => {
-    const step = mockStep();
-    const deps = mockDeps({
-      debounceConfig: { idleTimeoutMs: 3000, maxWaitMs: 30000, resumePolicy: "flush" as const },
-    });
-
-    await invokeInngestFn<HandleMessageCtx>(createHandleMessage(deps), {
-      event: testEvent,
-      step,
-      runId: testRunId,
-    });
-
-    expect(step.run).toHaveBeenCalledWith("flush", expect.any(Function));
-    expect(deps.publisher.send).toHaveBeenCalledWith(
-      expect.objectContaining({
-        name: "inbound/ready",
-        data: { conversationId: "conv-1", triggerInboundId: null },
-      }),
-    );
-  });
-
-  it("does not emit flush when resume policy is debounce", async () => {
-    const step = mockStep();
-    const deps = mockDeps({
-      debounceConfig: { idleTimeoutMs: 3000, maxWaitMs: 30000, resumePolicy: "debounce" as const },
-    });
-
-    await invokeInngestFn<HandleMessageCtx>(createHandleMessage(deps), {
-      event: testEvent,
-      step,
-      runId: testRunId,
-    });
-
-    // Only send-response, no flush
-    expect(step.run).not.toHaveBeenCalledWith("flush", expect.anything());
-    expect(deps.publisher.send).not.toHaveBeenCalledWith(
-      expect.objectContaining({ name: "inbound/ready" }),
-    );
   });
 
   it("skips countTokens when fast path detects under budget", async () => {
@@ -2870,6 +2875,12 @@ describe("createHandleMessage", () => {
       const deps = mockDeps({
         voiceResolver: mockVoiceResolver(mockVoiceBundle({ stt: sttProvider })),
         agentStore: mockAgentStore({
+          ...inbound([
+            {
+              id: "inbound-1",
+              content: [{ type: "voice", path: "inbound/v.ogg", mediaType: "audio/ogg" }],
+            },
+          ]),
           insertMessage,
           listMessages: vi
             .fn()
@@ -2878,14 +2889,6 @@ describe("createHandleMessage", () => {
         attachments: mockAttachmentStore({
           upload: vi.fn().mockResolvedValue("inbound/x"),
           download: vi.fn().mockResolvedValue(Buffer.from("ogg-bytes")),
-        }),
-        transportStore: mockTransportStore({
-          getUnbatchedInbound: vi.fn().mockResolvedValue([
-            {
-              id: "inbound-1",
-              content: [{ type: "voice", path: "inbound/v.ogg", mediaType: "audio/ogg" }],
-            },
-          ]),
         }),
       });
 
@@ -2913,6 +2916,12 @@ describe("createHandleMessage", () => {
       const deps = mockDeps({
         voiceResolver: mockVoiceResolver(mockVoiceBundle({ stt: sttProvider })),
         agentStore: mockAgentStore({
+          ...inbound([
+            {
+              id: "inbound-1",
+              content: [{ type: "voice", path: "inbound/v.ogg", mediaType: "audio/ogg" }],
+            },
+          ]),
           listMessages: vi
             .fn()
             .mockResolvedValue([{ id: "msg-1", role: "user", content: "speak" }]),
@@ -2920,14 +2929,6 @@ describe("createHandleMessage", () => {
         attachments: mockAttachmentStore({
           upload: vi.fn().mockResolvedValue("inbound/x"),
           download: vi.fn().mockResolvedValue(Buffer.from("bytes")),
-        }),
-        transportStore: mockTransportStore({
-          getUnbatchedInbound: vi.fn().mockResolvedValue([
-            {
-              id: "inbound-1",
-              content: [{ type: "voice", path: "inbound/v.ogg", mediaType: "audio/ogg" }],
-            },
-          ]),
         }),
       });
 
@@ -3117,6 +3118,15 @@ describe("createHandleMessage", () => {
       const deps = mockDeps({
         voiceResolver: mockVoiceResolver(mockVoiceBundle({ stt: sttProvider })),
         agentStore: mockAgentStore({
+          ...inbound([
+            {
+              id: "inbound-1",
+              content: [
+                { type: "text", text: "check this out" },
+                { type: "voice", path: "inbound/v.ogg", mediaType: "audio/ogg" },
+              ],
+            },
+          ]),
           insertMessage,
           listMessages: vi
             .fn()
@@ -3127,17 +3137,6 @@ describe("createHandleMessage", () => {
         attachments: mockAttachmentStore({
           upload: vi.fn().mockResolvedValue("inbound/x"),
           download: vi.fn().mockResolvedValue(Buffer.from("ogg-bytes")),
-        }),
-        transportStore: mockTransportStore({
-          getUnbatchedInbound: vi.fn().mockResolvedValue([
-            {
-              id: "inbound-1",
-              content: [
-                { type: "text", text: "check this out" },
-                { type: "voice", path: "inbound/v.ogg", mediaType: "audio/ogg" },
-              ],
-            },
-          ]),
         }),
       });
 
@@ -3185,6 +3184,12 @@ describe("createHandleMessage", () => {
         voiceResolver: mockVoiceResolver(mockVoiceBundle({ tts: ttsProvider, stt: sttProvider })),
         // Profile defaults to auto — mirror inbound
         agentStore: mockAgentStore({
+          ...inbound([
+            {
+              id: "inbound-1",
+              content: [{ type: "voice", path: "inbound/v.ogg", mediaType: "audio/ogg" }],
+            },
+          ]),
           getProfile: vi.fn().mockResolvedValue({
             id: "profile-1",
             userId: null,
@@ -3209,12 +3214,6 @@ describe("createHandleMessage", () => {
         deliveryRouter: mockDeliveryRouter({ prepare: vi.fn().mockResolvedValue(handle) }),
         transportStore: mockTransportStore({
           // Voice inbound — last inbound was voice, so auto mirrors true.
-          getUnbatchedInbound: vi.fn().mockResolvedValue([
-            {
-              id: "inbound-1",
-              content: [{ type: "voice", path: "inbound/v.ogg", mediaType: "audio/ogg" }],
-            },
-          ]),
           getVoiceMaxReplyChars: vi.fn().mockResolvedValue(700),
         }),
       });
@@ -3257,6 +3256,19 @@ describe("createHandleMessage", () => {
       const deps = mockDeps({
         voiceResolver: mockVoiceResolver(mockVoiceBundle({ tts: ttsProvider, stt: sttProvider })),
         agentStore: mockAgentStore({
+          ...inbound([
+            {
+              id: "inbound-1",
+              content: [
+                {
+                  type: "voice",
+                  path: "inbound/v.ogg",
+                  mediaType: "audio/ogg",
+                  forwarded: { origin: "user", from: "Alice", sentAt: "2020-09-13T12:26:40.000Z" },
+                },
+              ],
+            },
+          ]),
           getProfile: vi.fn().mockResolvedValue({
             id: "profile-1",
             userId: null,
@@ -3277,19 +3289,6 @@ describe("createHandleMessage", () => {
         }),
         deliveryRouter: mockDeliveryRouter({ prepare: vi.fn().mockResolvedValue(handle) }),
         transportStore: mockTransportStore({
-          getUnbatchedInbound: vi.fn().mockResolvedValue([
-            {
-              id: "inbound-1",
-              content: [
-                {
-                  type: "voice",
-                  path: "inbound/v.ogg",
-                  mediaType: "audio/ogg",
-                  forwarded: { origin: "user", from: "Alice", sentAt: "2020-09-13T12:26:40.000Z" },
-                },
-              ],
-            },
-          ]),
           getVoiceMaxReplyChars: vi.fn().mockResolvedValue(700),
         }),
       });
@@ -3323,6 +3322,16 @@ describe("createHandleMessage", () => {
       const deps = mockDeps({
         voiceResolver: mockVoiceResolver(mockVoiceBundle({ tts: ttsProvider, stt: sttProvider })),
         agentStore: mockAgentStore({
+          ...inbound([
+            {
+              id: "inbound-1",
+              content: [{ type: "voice", path: "inbound/v.ogg", mediaType: "audio/ogg" }],
+            },
+            {
+              id: "inbound-2",
+              content: "actually wait, type response please",
+            },
+          ]),
           getProfile: vi.fn().mockResolvedValue({
             id: "profile-1",
             userId: null,
@@ -3342,18 +3351,6 @@ describe("createHandleMessage", () => {
           download: vi.fn().mockResolvedValue(Buffer.from("ogg-bytes")),
         }),
         deliveryRouter: mockDeliveryRouter({ prepare: vi.fn().mockResolvedValue(handle) }),
-        transportStore: mockTransportStore({
-          getUnbatchedInbound: vi.fn().mockResolvedValue([
-            {
-              id: "inbound-1",
-              content: [{ type: "voice", path: "inbound/v.ogg", mediaType: "audio/ogg" }],
-            },
-            {
-              id: "inbound-2",
-              content: "actually wait, type response please",
-            },
-          ]),
-        }),
       });
 
       await invokeInngestFn<HandleMessageCtx>(createHandleMessage(deps), {
@@ -3388,6 +3385,13 @@ describe("createHandleMessage", () => {
       const deps = mockDeps({
         voiceResolver: mockVoiceResolver(mockVoiceBundle({ tts: ttsProvider, stt: sttProvider })),
         agentStore: mockAgentStore({
+          ...inbound([
+            { id: "inbound-1", content: "let me think out loud" },
+            {
+              id: "inbound-2",
+              content: [{ type: "voice", path: "inbound/v.ogg", mediaType: "audio/ogg" }],
+            },
+          ]),
           getProfile: vi.fn().mockResolvedValue({
             id: "profile-1",
             userId: null,
@@ -3408,13 +3412,6 @@ describe("createHandleMessage", () => {
         }),
         deliveryRouter: mockDeliveryRouter({ prepare: vi.fn().mockResolvedValue(handle) }),
         transportStore: mockTransportStore({
-          getUnbatchedInbound: vi.fn().mockResolvedValue([
-            { id: "inbound-1", content: "let me think out loud" },
-            {
-              id: "inbound-2",
-              content: [{ type: "voice", path: "inbound/v.ogg", mediaType: "audio/ogg" }],
-            },
-          ]),
           getVoiceMaxReplyChars: vi.fn().mockResolvedValue(700),
         }),
       });
@@ -3735,10 +3732,7 @@ describe("createHandleMessage", () => {
   });
 
   describe("auto-recall query on a turn with attachments", () => {
-    const inboundWith = (content: InboundContent) =>
-      mockTransportStore({
-        getUnbatchedInbound: vi.fn().mockResolvedValue([{ id: "inbound-1", content }]),
-      });
+    const inboundWith = (content: InboundContent) => inbound([{ id: "inbound-1", content }]);
     const PICTURE: InboundContent = [
       { type: "image", path: "inbound/cat.jpg", mediaType: "image/jpeg" },
       { type: "text", text: "what breed is the cat in this picture?" },
@@ -3746,7 +3740,7 @@ describe("createHandleMessage", () => {
 
     it("queries with the turn's text, not its blocks", async () => {
       const memory = mockMemoryProvider();
-      const deps = mockDeps({ memory, transportStore: inboundWith(PICTURE) });
+      const deps = mockDeps({ memory, agentStore: mockAgentStore(inboundWith(PICTURE)) });
 
       await invokeInngestFn<HandleMessageCtx>(createHandleMessage(deps), {
         event: testEvent,
@@ -3765,10 +3759,8 @@ describe("createHandleMessage", () => {
       const memory = mockMemoryProvider();
       const deps = mockDeps({
         memory,
-        transportStore: inboundWith([
-          { type: "image", path: "inbound/cat.jpg", mediaType: "image/jpeg" },
-        ]),
         agentStore: mockAgentStore({
+          ...inboundWith([{ type: "image", path: "inbound/cat.jpg", mediaType: "image/jpeg" }]),
           getProfile: vi.fn().mockResolvedValue({
             id: "profile-1",
             userId: null,
@@ -3811,9 +3803,7 @@ describe("createHandleMessage", () => {
       overrides: Partial<HandleMessageDeps> = {},
     ): Promise<StoredContent> {
       const deps = mockDeps({
-        transportStore: mockTransportStore({
-          getUnbatchedInbound: vi.fn().mockResolvedValue([{ id: "inbound-1", content }]),
-        }),
+        agentStore: mockAgentStore(inbound([{ id: "inbound-1", content }])),
         ...overrides,
       });
       await invokeInngestFn<HandleMessageCtx>(createHandleMessage(deps), {
@@ -3918,12 +3908,14 @@ describe("createHandleMessage", () => {
 
     async function runTurn(content: InboundContent, overrides: Partial<HandleMessageDeps> = {}) {
       const memory = mockMemoryProvider();
+      const { agentStore, ...rest } = overrides;
       const deps = mockDeps({
+        agentStore: {
+          ...(agentStore ?? mockAgentStore()),
+          ...inbound([{ id: "inbound-1", content }]),
+        },
         memory,
-        transportStore: mockTransportStore({
-          getUnbatchedInbound: vi.fn().mockResolvedValue([{ id: "inbound-1", content }]),
-        }),
-        ...overrides,
+        ...rest,
       });
       await invokeInngestFn<HandleMessageCtx>(createHandleMessage(deps), {
         event: testEvent,
@@ -4015,19 +4007,15 @@ describe("createHandleMessage", () => {
 
     // Substantive enough that the default `heuristic` gate runs the recall.
     const recallingInbound = () =>
-      mockTransportStore({
-        getUnbatchedInbound: vi
-          .fn()
-          .mockResolvedValue([
-            { id: "inbound-1", content: "tell me about my homelab setup", source: "user" },
-          ]),
-      });
+      mockAgentStore(
+        inbound([{ id: "inbound-1", content: "tell me about my homelab setup", source: "user" }]),
+      );
 
     it("degrades to a prompt with no recalled context and counts the failure against the bank", async () => {
       const memory = mockMemoryProvider({
         recall: vi.fn().mockRejectedValue(new Error("recall 500: reranker unreachable")),
       });
-      const deps = mockDeps({ memory, transportStore: recallingInbound() });
+      const deps = mockDeps({ memory, agentStore: recallingInbound() });
 
       await invokeInngestFn<HandleMessageCtx>(createHandleMessage(deps), {
         event: testEvent,
@@ -4054,7 +4042,7 @@ describe("createHandleMessage", () => {
         .mockResolvedValueOnce({ memories: [] });
       const deps = mockDeps({
         memory: mockMemoryProvider({ recall }),
-        transportStore: recallingInbound(),
+        agentStore: recallingInbound(),
       });
       const fn = createHandleMessage(deps);
 
@@ -4663,10 +4651,10 @@ describe("createHandleMessage", () => {
   // directly: mockStep's passthrough runs the wrapper body, so the
   // rejection type IS what Inngest would see.
   describe("stepRun wrapper retry policy", () => {
-    async function captureStepRun(transportStore?: TransportStore): Promise<StepRunner> {
+    async function captureStepRun(agentStore?: AgentStore): Promise<StepRunner> {
       let captured: StepRunner | undefined;
       const deps = mockDeps({
-        ...(transportStore !== undefined && { transportStore }),
+        ...(agentStore !== undefined && { agentStore }),
         runStreamingAgentLoop: vi.fn<typeof runStreamingAgentLoop>(async (params) => {
           captured = params.stepRun;
           return finishedLoop({
@@ -4718,12 +4706,12 @@ describe("createHandleMessage", () => {
     it("translates deterministic provider 4xx on llm-iter steps to NonRetriableError", async () => {
       // A batch of two: the turn's cursor is its last inbound, not the trigger.
       const stepRun = await captureStepRun(
-        mockTransportStore({
-          getUnbatchedInbound: vi.fn().mockResolvedValue([
+        mockAgentStore(
+          inbound([
             { id: "inbound-1", content: "hello", source: "user" },
             { id: "inbound-2", content: "and this", source: "user" },
           ]),
-        }),
+        ),
       );
       const badRequest = Object.assign(new Error("Bad Request"), { status: 400 });
       let caught: unknown;
@@ -4884,7 +4872,7 @@ describe("durable conversation summaries", () => {
         getLastTokens: vi.fn().mockResolvedValue({ inputTokens: 800_000, outputTokens: 2_000 }),
         listMessages: vi.fn().mockResolvedValue(overrides.messages ?? rows(8)),
         // The last user row of rows(7) and rows(8).
-        findUserMessageByInbound: turnRow("m7"),
+        findUserMessage: turnRow("m7"),
       }),
     });
     return { deps, chat };
@@ -4918,7 +4906,7 @@ describe("durable conversation summaries", () => {
       agentStore: mockAgentStore({
         getLastTokens: vi.fn().mockResolvedValue({ inputTokens: 1_000, outputTokens: 100 }),
         listMessages: vi.fn().mockResolvedValue(rows(8)),
-        findUserMessageByInbound: turnRow("m7"),
+        findUserMessage: turnRow("m7"),
       }),
     });
 
@@ -4980,7 +4968,7 @@ describe("durable conversation summaries", () => {
         getHistoryAfter: vi
           .fn()
           .mockResolvedValue([{ id: "m5", role: "user", content: "and then" }]),
-        findUserMessageByInbound: turnRow("m5"),
+        findUserMessage: turnRow("m5"),
       }),
     });
 
@@ -5034,7 +5022,7 @@ describe("durable conversation summaries", () => {
       createdAt: new Date(),
     });
     vi.mocked(deps.agentStore.getHistoryAfter).mockResolvedValue(rows(6));
-    vi.mocked(deps.agentStore.findUserMessageByInbound).mockResolvedValue({
+    vi.mocked(deps.agentStore.findUserMessage).mockResolvedValue({
       id: "m5",
       createdAt: MOCK_MESSAGE_CREATED_AT,
     });
@@ -5171,7 +5159,7 @@ describe("durable conversation summaries", () => {
         agentStore: mockAgentStore({
           getLastTokens: vi.fn().mockResolvedValue({ inputTokens: 1_000, outputTokens: 100 }),
           listMessages: vi.fn().mockResolvedValue(rows(8)),
-          findUserMessageByInbound: turnRow("m7"),
+          findUserMessage: turnRow("m7"),
         }),
       });
       recallingAgain(deps);
@@ -5743,7 +5731,7 @@ describe("system prompt snapshot", () => {
         agentStore: mockAgentStore({
           getLastTokens: vi.fn().mockResolvedValue({ inputTokens: 800_000, outputTokens: 2_000 }),
           listMessages: vi.fn().mockResolvedValue(rows),
-          findUserMessageByInbound: vi
+          findUserMessage: vi
             .fn()
             .mockResolvedValue({ id: "m7", createdAt: MOCK_MESSAGE_CREATED_AT }),
           getLatestSystemPromptSnapshot: vi.fn().mockResolvedValue(snapshot({ configDigest })),
@@ -5950,7 +5938,7 @@ describe("transcript head check", () => {
       runStreamingAgentLoop,
       agentStore: mockAgentStore({
         listMessages: vi.fn().mockResolvedValue([FIRST]),
-        findUserMessageByInbound: vi
+        findUserMessage: vi
           .fn()
           .mockResolvedValue({ id: "m1", createdAt: MOCK_MESSAGE_CREATED_AT }),
       }),
@@ -6148,7 +6136,7 @@ describe("transcript head check", () => {
     const deps = laterTurn(editedReply(await firstTurn()), [], {});
     const loaded = await loadTurnHistory(deps, {
       conversationId: "conv-1",
-      turnInboundId: "inbound-1",
+      turnRow: { kind: "message", id: "msg-1" },
     });
 
     await run(deps, directStep({ "load-turn-transcript": R.omit(loaded, ["heads"]) }, null));

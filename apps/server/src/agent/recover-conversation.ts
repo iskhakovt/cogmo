@@ -1,7 +1,10 @@
 /**
- * Auto-repair cooldown writer. Listens for `conversation/errored` and
- * writes the next `cooldown_state` blob so `handle-message`'s entry guard
- * starts skipping inbounds until the cooldown elapses.
+ * Auto-repair cooldown writer. Listens for `conversation/errored` and runs
+ * Fail as `internal` for the failed run's turn (design/turn-batching.md →
+ * States): the turn `failed` with its rows back to `pending`, and the next
+ * `cooldown_state` blob, so admission claims nothing until the cooldown
+ * elapses. A run whose turn already settled — its reply committed before the
+ * failure — arms nothing.
  *
  * Triggered by `handle-message.onFailure` after Inngest retries exhaust
  * (or immediately on a `NonRetriableError`). Bus-level dedup on
@@ -9,11 +12,10 @@
  * `onFailure` and the worker-death reconcile path emit for the same
  * failed turn (see design/agent-resilience.md → Triggers).
  *
- * Read-modify-write: reads the prior blob (if any), feeds it to
- * `nextCooldownState` (60s base → 2× → 1h cap), writes the result.
- * REPEATABLE READ keeps the read/write consistent; the transactor's
- * once-retry covers the 40001 case if a second errored event somehow
- * slips past bus dedup.
+ * Read-modify-write behind the conversation write: reads the prior blob (if
+ * any), feeds it to `nextCooldownState` (60s base → 2× → 1h cap), writes the
+ * result. The write serializes it with admissions and Completes, and the
+ * transactor's retry covers the `40001` that follows.
  *
  * `retries: 0` — one shot per failure event. If this function itself
  * fails mid-run, Inngest's standard alerting catches it; we don't want
@@ -29,12 +31,15 @@ import {
   deriveCauseClass,
 } from "../inngest/events.js";
 import { logger } from "../logger.js";
-import { nextCooldownState } from "./cooldown.js";
 import type { ConversationStore } from "./store/index.js";
+import type { TurnStore } from "./store/turns.js";
+import { turnExecutionKey } from "./turn/execution-key.js";
+import { failTurn } from "./turn/fail-turn.js";
 
 export interface RecoverConversationDeps {
   runInTx: Transactor;
-  agentStore: ConversationStore;
+  agentStore: Pick<ConversationStore, "writeCooldownState"> &
+    Pick<TurnStore, "lockConversationForTurn" | "failTurn">;
   publisher: EventPublisher;
 }
 
@@ -67,30 +72,37 @@ export function createRecoverConversation(deps: RecoverConversationDeps) {
         errorMessage,
       } = event.data;
 
-      const result = await step.run("write-cooldown", async () => {
-        // Capture `now` outside `runInTx` so a 40001 retry inside the
-        // transactor reuses the same anchor (recover-conversation has
-        // `retries: 0`, but the transactor's own once-retry would
-        // otherwise re-anchor `lastErroredAt` by a few ms across attempts).
+      const failed = await step.run("write-cooldown", async () => {
+        // Captured outside the transaction so a 40001 retry inside the
+        // transactor reuses the same anchor for `lastErroredAt`.
         const now = new Date();
-        return runInTx(async (tx) => {
-          const conv = await agentStore.getConversation(tx, conversationId);
-          if (!conv) {
-            return { kind: "not_found" as const };
-          }
-          const next = nextCooldownState(conv.cooldownState, now);
-          await agentStore.writeCooldownState(tx, conversationId, next);
-          return { kind: "wrote" as const, state: next };
-        });
+        const outcome = await failTurn(
+          { runInTx, turnStore: agentStore, conversationStore: agentStore },
+          { conversationId, executionKey: turnExecutionKey(runId), now },
+        );
+        return outcome.match(
+          (value) => value,
+          (error) => error,
+        );
       });
 
-      if (result.kind === "not_found") {
+      if (failed.kind === "conversation_not_found") {
         logger.warn(
           { conversationId, errorClass, errorMessage },
           "recover-conversation: conversation not found",
         );
         return { status: "skipped", reason: "conversation_not_found" };
       }
+      if (failed.kind === "settled") {
+        // The turn completed (its reply committed before the failure) or a
+        // report already failed it: no cooldown, nothing to announce.
+        logger.warn(
+          { conversationId, runId, errorClass, turnStatus: failed.status },
+          "recover-conversation: the run's turn already settled; cooldown not armed",
+        );
+        return { status: "skipped", reason: "turn_settled" };
+      }
+      const result = failed;
 
       // Telemetry — emit AFTER the write step succeeds so the event
       // can't fire on a rolled-back tx. Separate step so the explicit

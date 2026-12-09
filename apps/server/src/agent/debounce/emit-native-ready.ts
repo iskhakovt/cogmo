@@ -27,7 +27,10 @@ export async function emitNativeReady(
 ): Promise<{ mode: "native"; triggerInboundId: string }> {
   const { conversationId, inboundMessageId, triggeredAt } = args;
   const triggerInboundId = await newestTrigger(step, deps, { conversationId, inboundMessageId });
-  await step.sendEvent("ready", inboundReady.create({ conversationId, triggerInboundId }));
+  await step.sendEvent(
+    "ready",
+    inboundReady.create({ conversationId, triggerInboundId, origin: "window" }),
+  );
   if (triggeredAt !== undefined) {
     await step.run("record-wait", async () => {
       debounceWaitMs.record(Math.max(0, Date.now() - triggeredAt), { kind: "native" });

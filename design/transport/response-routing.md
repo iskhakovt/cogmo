@@ -19,8 +19,10 @@ The orchestrator emits `response/ready` after persisting the assistant message. 
 
 Which channel session(s) receive the response. `RoutingContext.kind` selects the primary set:
 
-- `"reply"` — source routing: every session that contributed an inbound in this turn's range. Default for user-authored turns.
-- `"broadcast"` — every reachable session on the conversation. Used when the turn was triggered by a scheduled fire — the synthetic inbound has no originating session to source-route against, so delivery falls back to "wherever this conversation is reachable right now."
+The turn's `batch_source` picks the kind (`turnRouting`, `src/agent/handle-message/inbound-batch.ts`):
+
+- `"reply"` — source routing: every session that sent one of the turn's `inbound_ids`. The kind of a `user` batch.
+- `"broadcast"` — every reachable session on the conversation. The kind of a `scheduled` batch — a scheduled fire's inbound has no originating session to source-route against, so delivery falls back to "wherever this conversation is reachable right now." A batch holds one class, so a scheduled fire never decides the routing of a user's message.
 
 All strategies filter to active sessions (`status = 'active'`, not expired). Both modes still apply the `receive: 'all'` overlay for private conversations, so Web UI tabs watching the conversation always get the response.
 
@@ -51,29 +53,18 @@ What the UI displays (unread badges, notifications, filtering by channel) is a c
 
 ## Source Routing
 
-Find which inbound messages this response covers, then trace back to their channel sessions.
-
-The range is bounded by consecutive **assistant** messages' `lastInboundMessageId` cursors — not user messages, because a dangling user turn (error recovery) would break the chain.
+The inbound rows this response covers are the turn's `inbound_ids` ([turn-batching.md](../turn-batching.md#what-reads-the-turn)), not a cursor range: a lower-id row that committed after a later reply belongs to the turn that admitted it. Source routing traces them back to their channel sessions (`TransportStore.getSourceSessions`).
 
 ```sql
--- 1. Find the previous assistant message's cursor (lower bound, NULL for first response)
-SELECT last_inbound_message_id FROM messages
-WHERE conversation_id = ?
-  AND role = 'assistant'
-  AND id < ?  -- current assistant message id
-ORDER BY id DESC LIMIT 1;
-
--- 2. Find source channel sessions in the range
 -- DISTINCT here is for illustration only — in practice, each strategy
 -- collects session IDs independently and dedup happens at the final stage
 -- programmatically (e.g. source + lastInbound + web UI → collect all → dedup)
 SELECT DISTINCT im.channel_session_id FROM inbound_messages im
 JOIN channel_sessions cs ON cs.id = im.channel_session_id
 WHERE im.conversation_id = ?
-  AND (? IS NULL OR im.id > ?)  -- prev cursor, NULL = no lower bound
-  AND im.id <= ?                -- this assistant's last_inbound_message_id
+  AND im.id = ANY(?)            -- the turn's inbound_ids
   AND cs.status = 'active'
-  AND (cs.expires_at IS NULL OR cs.expires_at > now());
+  AND cs.receive <> 'none';
 ```
 
 ## Respond Function

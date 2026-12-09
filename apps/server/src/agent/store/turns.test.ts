@@ -2,15 +2,15 @@ import { randomUUID } from "node:crypto";
 import { eq, sql } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { z } from "zod";
-import type { Database, Transactor } from "../../db/index.js";
+import type { Database, Transaction, Transactor } from "../../db/index.js";
 import { constraintNameOf, findPgErrorByCode } from "../../db/pg-errors.js";
 import { seedConversation } from "../../test/agent-store-fixtures.js";
-import { assertKind } from "../../test/assertions.js";
+import { assertKind, expectDefined } from "../../test/assertions.js";
 import { createTestDatabase, truncateAll } from "../../test/pglite.js";
 import { inboundMessages } from "../../transport/store/schema.js";
 import { DrizzleConversationStore } from "./conversations.js";
 import { DrizzleTranscriptStore } from "./transcript.js";
-import { DrizzleTurnStore, type NewTurn } from "./turns.js";
+import { DrizzleTurnStore, type LockedConversation, type NewTurn } from "./turns.js";
 
 const NowRowsSchema = z.object({ rows: z.array(z.object({ now: z.string() })) });
 
@@ -83,10 +83,9 @@ async function batchStatuses(ids: ReadonlyArray<string>): Promise<ReadonlyArray<
   });
 }
 
-function newTurn(conv: Seeded, over: Partial<NewTurn> & Pick<NewTurn, "inboundIds">): NewTurn {
+function newTurn(over: Partial<NewTurn> & Pick<NewTurn, "inboundIds">): NewTurn {
   return {
     executionKey: `inngest:${randomUUID()}`,
-    conversationId: conv.conversationId,
     batchSource: "scheduled",
     deferredIds: [],
     probedCooldownEpoch: null,
@@ -95,7 +94,15 @@ function newTurn(conv: Seeded, over: Partial<NewTurn> & Pick<NewTurn, "inboundId
 }
 
 async function admit(conv: Seeded, over: Partial<NewTurn> & Pick<NewTurn, "inboundIds">) {
-  return tx((trx) => store.admitTurn(trx, newTurn(conv, over)));
+  return tx(async (trx) => store.admitTurn(trx, await lock(trx, conv), newTurn(over)));
+}
+
+/** The conversation write, as every transition's transaction opens. */
+async function lock(trx: Transaction, conv: Seeded): Promise<LockedConversation> {
+  return expectDefined(
+    await store.lockConversationForTurn(trx, conv.conversationId),
+    "the conversation",
+  );
 }
 
 /** An open turn with a user row: ready to complete. */
@@ -170,7 +177,7 @@ describe("DrizzleTurnStore", () => {
       const turn = await openWithUserRow(conv, [a]);
       expect(await tx((trx) => store.hasWaitingInbound(trx, conv.conversationId))).toBe(true);
       const reply = await message(conv, "assistant", a);
-      await tx((trx) => store.completeTurn(trx, turn.id, reply));
+      await tx(async (trx) => store.completeTurn(trx, await lock(trx, conv), turn.id, reply));
       expect(await tx((trx) => store.hasWaitingInbound(trx, conv.conversationId))).toBe(false);
     });
   });
@@ -241,6 +248,42 @@ describe("DrizzleTurnStore", () => {
       expect(await batchStatuses([a])).toEqual([{ status: "pending", turnId: null }]);
     });
 
+    it("throws, writing nothing, when a named row is not of the batch's source", async () => {
+      const conv = await seedConversation(tx);
+      const a = await inbound(conv);
+      await expect(admit(conv, { inboundIds: [a], batchSource: "user" })).rejects.toThrow(
+        /wrote 0 inbound rows of 1/,
+      );
+      expect(await batchStatuses([a])).toEqual([{ status: "pending", turnId: null }]);
+    });
+
+    it("throws on a transition of another conversation's turn", async () => {
+      const conv = await seedConversation(tx);
+      const other = {
+        ...conv,
+        conversationId: (
+          await tx((trx) =>
+            new DrizzleConversationStore().createConversation(trx, {
+              userId: conv.userId,
+              profileId: conv.profileId,
+              isPrivate: true,
+            }),
+          )
+        ).id,
+      };
+      const turn = await admit(conv, { inboundIds: [await inbound(conv)] });
+
+      await expect(
+        tx(async (trx) => store.deferToTurn(trx, await lock(trx, other), turn.id, [])),
+      ).rejects.toThrow(/locked/);
+      await expect(
+        tx(async (trx) =>
+          store.failTurn(trx, await lock(trx, other), turn.executionKey, "internal"),
+        ),
+      ).rejects.toThrow(/locked/);
+    });
+
+    // The conversation write keeps this unreachable; the index holds it regardless.
     it("refuses a second open turn on the conversation", async () => {
       const conv = await seedConversation(tx);
       const a = await inbound(conv);
@@ -262,19 +305,27 @@ describe("DrizzleTurnStore", () => {
       const [a, b, c] = [await inbound(conv), await inbound(conv), await inbound(conv)];
       const turn = await openWithUserRow(conv, [a]);
 
-      const first = await tx((trx) => store.deferToTurn(trx, turn.id, [b]));
+      const first = await tx(async (trx) =>
+        store.deferToTurn(trx, await lock(trx, conv), turn.id, [b]),
+      );
       assertKind(first, "transitioned");
       expect(first.turn.deferredIds).toEqual([b]);
-      const second = await tx((trx) => store.deferToTurn(trx, turn.id, [b, c]));
+      const second = await tx(async (trx) =>
+        store.deferToTurn(trx, await lock(trx, conv), turn.id, [b, c]),
+      );
       assertKind(second, "transitioned");
       expect(second.turn.deferredIds).toEqual([b, c]);
 
       const reply = await message(conv, "assistant", a);
-      await tx((trx) => store.completeTurn(trx, turn.id, reply));
-      const late = await tx((trx) => store.deferToTurn(trx, turn.id, [c]));
+      await tx(async (trx) => store.completeTurn(trx, await lock(trx, conv), turn.id, reply));
+      const late = await tx(async (trx) =>
+        store.deferToTurn(trx, await lock(trx, conv), turn.id, [c]),
+      );
       assertKind(late, "stale");
       expect(late.turn.status).toBe("completed");
-      expect(await tx((trx) => store.deferToTurn(trx, randomUUID(), [c]))).toEqual({
+      expect(
+        await tx(async (trx) => store.deferToTurn(trx, await lock(trx, conv), randomUUID(), [c])),
+      ).toEqual({
         kind: "not_found",
       });
     });
@@ -303,7 +354,9 @@ describe("DrizzleTurnStore", () => {
       const turn = await openWithUserRow(conv, [a]);
       const reply = await message(conv, "assistant", a);
 
-      const done = await tx((trx) => store.completeTurn(trx, turn.id, reply));
+      const done = await tx(async (trx) =>
+        store.completeTurn(trx, await lock(trx, conv), turn.id, reply),
+      );
 
       assertKind(done, "transitioned");
       expect(done.turn).toMatchObject({
@@ -320,18 +373,26 @@ describe("DrizzleTurnStore", () => {
       const a = await inbound(conv);
       const b = await inbound(conv);
       const turn = await openWithUserRow(conv, [a]);
-      await tx((trx) => store.deferToTurn(trx, turn.id, [b]));
+      await tx(async (trx) => store.deferToTurn(trx, await lock(trx, conv), turn.id, [b]));
       const reply = await message(conv, "assistant", a);
 
-      const done = await tx((trx) => store.completeTurn(trx, turn.id, reply));
+      const done = await tx(async (trx) =>
+        store.completeTurn(trx, await lock(trx, conv), turn.id, reply),
+      );
       assertKind(done, "transitioned");
       expect(done.turn.settlementWake).toBe("owed");
       expect(await batchStatuses([b])).toEqual([{ status: "pending", turnId: null }]);
 
-      const again = await tx((trx) => store.completeTurn(trx, turn.id, reply));
+      const again = await tx(async (trx) =>
+        store.completeTurn(trx, await lock(trx, conv), turn.id, reply),
+      );
       assertKind(again, "stale");
       expect(again.turn.status).toBe("completed");
-      expect(await tx((trx) => store.completeTurn(trx, randomUUID(), reply))).toEqual({
+      expect(
+        await tx(async (trx) =>
+          store.completeTurn(trx, await lock(trx, conv), randomUUID(), reply),
+        ),
+      ).toEqual({
         kind: "not_found",
       });
     });
@@ -344,9 +405,9 @@ describe("DrizzleTurnStore", () => {
       await db.execute(sql`UPDATE inbound_messages SET batch_status = 'answered' WHERE id = ${a}`);
       const reply = await message(conv, "assistant", a);
 
-      await expect(tx((trx) => store.completeTurn(trx, turn.id, reply))).rejects.toThrow(
-        /wrote 0 inbound rows of 1/,
-      );
+      await expect(
+        tx(async (trx) => store.completeTurn(trx, await lock(trx, conv), turn.id, reply)),
+      ).rejects.toThrow(/wrote 0 inbound rows of 1/);
     });
   });
 
@@ -357,7 +418,9 @@ describe("DrizzleTurnStore", () => {
       const b = await inbound(conv);
       const turn = await admit(conv, { inboundIds: [a, b] });
 
-      const failed = await tx((trx) => store.failTurn(trx, turn.executionKey, "internal"));
+      const failed = await tx(async (trx) =>
+        store.failTurn(trx, await lock(trx, conv), turn.executionKey, "internal"),
+      );
 
       assertKind(failed, "transitioned");
       expect(failed.turn).toMatchObject({
@@ -370,7 +433,9 @@ describe("DrizzleTurnStore", () => {
         { status: "pending", turnId: null },
       ]);
       // A second report reads stale.
-      const again = await tx((trx) => store.failTurn(trx, turn.executionKey, "internal"));
+      const again = await tx(async (trx) =>
+        store.failTurn(trx, await lock(trx, conv), turn.executionKey, "internal"),
+      );
       assertKind(again, "stale");
       expect(again.turn.status).toBe("failed");
     });
@@ -380,7 +445,9 @@ describe("DrizzleTurnStore", () => {
       const a = await inbound(conv);
       const turn = await admit(conv, { inboundIds: [a] });
 
-      const failed = await tx((trx) => store.failTurn(trx, turn.executionKey, "abandoned"));
+      const failed = await tx(async (trx) =>
+        store.failTurn(trx, await lock(trx, conv), turn.executionKey, "abandoned"),
+      );
 
       assertKind(failed, "transitioned");
       expect(failed.turn).toMatchObject({ failureKind: "abandoned", settlementWake: "owed" });
@@ -392,13 +459,19 @@ describe("DrizzleTurnStore", () => {
       const a = await inbound(conv);
       const turn = await openWithUserRow(conv, [a]);
       const reply = await message(conv, "assistant", a);
-      await tx((trx) => store.completeTurn(trx, turn.id, reply));
+      await tx(async (trx) => store.completeTurn(trx, await lock(trx, conv), turn.id, reply));
 
-      const late = await tx((trx) => store.failTurn(trx, turn.executionKey, "internal"));
+      const late = await tx(async (trx) =>
+        store.failTurn(trx, await lock(trx, conv), turn.executionKey, "internal"),
+      );
       assertKind(late, "stale");
       expect(late.turn.status).toBe("completed");
       expect(await batchStatuses([a])).toEqual([{ status: "answered", turnId: turn.id }]);
-      expect(await tx((trx) => store.failTurn(trx, "inngest:unknown", "internal"))).toEqual({
+      expect(
+        await tx(async (trx) =>
+          store.failTurn(trx, await lock(trx, conv), "inngest:unknown", "internal"),
+        ),
+      ).toEqual({
         kind: "not_found",
       });
     });
@@ -410,20 +483,32 @@ describe("DrizzleTurnStore", () => {
       const a = await inbound(conv);
       const b = await inbound(conv);
       const owing = await admit(conv, { inboundIds: [a] });
-      await tx((trx) => store.failTurn(trx, owing.executionKey, "abandoned"));
+      await tx(async (trx) =>
+        store.failTurn(trx, await lock(trx, conv), owing.executionKey, "abandoned"),
+      );
 
-      const consumed = await tx((trx) => store.consumeSettlementWake(trx, owing.id));
+      const consumed = await tx(async (trx) =>
+        store.consumeSettlementWake(trx, await lock(trx, conv), owing.id),
+      );
       assertKind(consumed, "transitioned");
       expect(consumed.turn).toMatchObject({ status: "failed", settlementWake: "consumed" });
-      const again = await tx((trx) => store.consumeSettlementWake(trx, owing.id));
+      const again = await tx(async (trx) =>
+        store.consumeSettlementWake(trx, await lock(trx, conv), owing.id),
+      );
       assertKind(again, "stale");
       expect(again.turn.settlementWake).toBe("consumed");
 
       const plain = await admit(conv, { inboundIds: [b] });
-      const none = await tx((trx) => store.consumeSettlementWake(trx, plain.id));
+      const none = await tx(async (trx) =>
+        store.consumeSettlementWake(trx, await lock(trx, conv), plain.id),
+      );
       assertKind(none, "stale");
       expect(none.turn.settlementWake).toBe("none");
-      expect(await tx((trx) => store.consumeSettlementWake(trx, randomUUID()))).toEqual({
+      expect(
+        await tx(async (trx) =>
+          store.consumeSettlementWake(trx, await lock(trx, conv), randomUUID()),
+        ),
+      ).toEqual({
         kind: "not_found",
       });
     });
@@ -447,16 +532,16 @@ describe("DrizzleTurnStore", () => {
       );
 
       expect(
-        await tx((trx) =>
-          store.clearCooldownEpoch(trx, conv.conversationId, "2026-06-01T09:00:00.000Z"),
+        await tx(async (trx) =>
+          store.clearCooldownEpoch(trx, await lock(trx, conv), "2026-06-01T09:00:00.000Z"),
         ),
       ).toBe(false);
       expect(
         (await tx((trx) => conversations.getConversation(trx, conv.conversationId)))?.cooldownState,
       ).toEqual(epoch("2026-06-01T09:05:00.000Z"));
       expect(
-        await tx((trx) =>
-          store.clearCooldownEpoch(trx, conv.conversationId, "2026-06-01T09:05:00.000Z"),
+        await tx(async (trx) =>
+          store.clearCooldownEpoch(trx, await lock(trx, conv), "2026-06-01T09:05:00.000Z"),
         ),
       ).toBe(true);
       expect(

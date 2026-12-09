@@ -1,0 +1,60 @@
+/**
+ * The turn's user row (design/turn-batching.md → What reads the turn): the
+ * insert and `turns.user_message_id` in one transaction, so a re-run after
+ * the commit finds the id set and writes nothing. One user row per execution.
+ */
+
+import { err, ok, type Result } from "neverthrow";
+import { match } from "ts-pattern";
+import type { Transactor } from "../../db/index.js";
+import type { TranscriptStore } from "../store/index.js";
+import type { TurnStore } from "../store/turns.js";
+
+export interface RecordTurnUserMessageDeps {
+  runInTx: Transactor;
+  turnStore: Pick<TurnStore, "getTurn" | "setTurnUserMessage">;
+  transcriptStore: Pick<TranscriptStore, "insertMessage">;
+}
+
+/** The user row, as `insertMessage` writes it on the turn's conversation. */
+export type TurnUserRow = Omit<
+  Parameters<TranscriptStore["insertMessage"]>[1],
+  "conversationId" | "role" | "firstInboundMessageId"
+>;
+
+export interface RecordTurnUserMessageArgs {
+  conversationId: string;
+  turnId: string;
+  row: TurnUserRow;
+}
+
+/** The turn settled before its user row was written: a failed turn's rows are released. */
+export type RecordTurnUserMessageError = { kind: "turn_settled" };
+
+export async function recordTurnUserMessage(
+  deps: RecordTurnUserMessageDeps,
+  args: RecordTurnUserMessageArgs,
+): Promise<Result<{ userMessageId: string }, RecordTurnUserMessageError>> {
+  return deps.runInTx(async (tx) => {
+    const turn = await deps.turnStore.getTurn(tx, args.turnId);
+    if (turn === undefined) throw new Error(`user row: no turn ${args.turnId}`);
+    if (turn.userMessageId !== null) return ok({ userMessageId: turn.userMessageId });
+    if (turn.status !== "open") return err({ kind: "turn_settled" });
+    const inserted = await deps.transcriptStore.insertMessage(tx, {
+      ...args.row,
+      conversationId: args.conversationId,
+      role: "user",
+      // A turn with a `turns` row names its batch there.
+      firstInboundMessageId: null,
+    });
+    const set = await deps.turnStore.setTurnUserMessage(tx, turn.id, inserted.id);
+    return match(set)
+      .returnType<Result<{ userMessageId: string }, RecordTurnUserMessageError>>()
+      .with({ kind: "transitioned" }, () => ok({ userMessageId: inserted.id }))
+      .with({ kind: "stale" }, { kind: "not_found" }, ({ kind }) => {
+        // Read open with no user row in this transaction a statement ago.
+        throw new Error(`user row: turn ${turn.id} read ${kind}`);
+      })
+      .exhaustive();
+  });
+}

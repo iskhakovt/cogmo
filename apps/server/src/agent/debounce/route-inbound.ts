@@ -31,7 +31,13 @@ export async function routeInbound(
   const events =
     timers.length > 0
       ? timers
-      : [inboundReady.create({ conversationId, triggerInboundId: inboundMessageId })];
+      : [
+          inboundReady.create({
+            conversationId,
+            triggerInboundId: inboundMessageId,
+            origin: "window",
+          }),
+        ];
 
   await step.sendEvent("route", events);
   return { mode: "legacy", emitted: events.map((e) => e.name) };

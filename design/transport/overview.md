@@ -73,7 +73,7 @@ messages (
   profile_id               UUID FK → profiles NOT NULL,  -- active profile for the turn this row belongs to
   model                    TEXT NOT NULL,        -- model active for the turn; legacy backfill = '<legacy>' sentinel
   last_inbound_message_id  UUID NOT NULL,        -- attribution cursor. See debounce.md.
-  first_inbound_message_id UUID,                 -- handle-message turn rows: the batch's first inbound. See Inbound Message / Message Attribution.
+  first_inbound_message_id UUID,                 -- handle-message turn rows written before `turns`: the batch's first inbound. See Message Attribution.
   transcript_head          JSONB,                -- TranscriptHeadSchema; assistant rows. See prompt-caching.md → Head check.
   created_at               TIMESTAMPTZ NOT NULL DEFAULT now()
 );
@@ -120,9 +120,9 @@ Sequential handoff — channel side is done writing before orchestrator reads. T
 Shared core — same for all platforms. The agent never knows which platform the message came from.
 
 1. Receive `inbound/ready` event (from debounce layer)
-2. Load unbatched inbound messages (`WHERE conversationId = ? AND id > lastResponse.lastInboundMessageId`, where `lastResponse` is the previous assistant message — null = load all)
+2. Admit the conversation's `pending` inbound rows into a `turns` row, or defer them to the open turn, or claim nothing in cooldown — one transaction behind the conversation write ([turn-batching.md → Admission](../turn-batching.md#admission))
 3. Read the conversation's current `profile_id`; resolve `profile.model`. This is the snapshot used for the entire turn.
-4. Batch into one user `messages` row (set `lastInboundMessageId` = max inbound ID; stamp `profile_id` + `model` from the turn snapshot)
+4. Batch the turn's rows into one user `messages` row (set `lastInboundMessageId` = max inbound ID; stamp `profile_id` + `model` from the turn snapshot) and record it as the turn's `user_message_id`
 5. Load conversation history
 6. Assemble system prompt (profile base prompt + steering rules + memories)
 7. Run agentic loop using the snapshotted model
@@ -174,7 +174,7 @@ WHERE conversation_id = ?
 
 No join table, no FK from inbound to messages. Both tables stay immutable (insert-only). The cursor is set once at message creation.
 
-**Batch range.** A `handle-message` turn row (the user row `create-user-message` writes) also carries `first_inbound_message_id`, the batch's first inbound, so `[first_inbound_message_id, last_inbound_message_id]` is the batch that turn re-read. It is NULL on every other row (assistant, tool and harness rows, pipeline stage prompts) and on turn rows written before the column existed. `persist-new-messages` reads it to refuse a late reply whose inbounds a later turn re-batched, and each `llm-iter<N>` step of `handle-message` to stop one before it streams ([crash-recovery.md](../crash-recovery.md#late-replies-confirmed) → Late replies).
+**Batch membership.** A `handle-message` turn's rows are the `inbound_ids` of its `turns` row, and each row's `batch_status` says whether it waits (`pending`), belongs to an open turn (`claimed`, with `turn_id`), or was answered ([turn-batching.md](../turn-batching.md)). The cursor range above stays the attribution of history. Turn rows written before `turns` carry `first_inbound_message_id`, the batch's first inbound, so `[first_inbound_message_id, last_inbound_message_id]` is the batch that turn re-read; the Observer's Covered test reads it for that history only ([observation.md](../observation.md)). Nothing writes it for a turn with a `turns` row, and it is NULL on every other row.
 
 **Why ID cursor over timestamp?** Monotonic UUIDv7, no clock skew, no precision edge cases. Same pattern as Kafka offsets and Stripe settlement cursors.
 

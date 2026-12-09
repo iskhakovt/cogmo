@@ -1,6 +1,6 @@
 import { match } from "ts-pattern";
 import type { Durable } from "../../inngest/durable.js";
-import { inboundReady } from "../../inngest/events.js";
+import { type InboundReadyOrigin, inboundReady } from "../../inngest/events.js";
 import { debounceWaitMs } from "../../metrics.js";
 import { durableSleepMs } from "./durable-sleep.js";
 import { type NewestTriggerDeps, newestTrigger } from "./newest-trigger.js";
@@ -20,7 +20,7 @@ export interface FireDebounceTimerArgs {
  * the emit means no cancel arrived. An idle timer closes the conversation's
  * window, so it fires with the conversation's newest inbound
  * ({@link newestTrigger}); a maxwait timer fires with the inbound that started
- * it, which admission skips as `stale` once a turn has batched it.
+ * it, which admission skips as `stale` once that inbound is not pending.
  *
  * Sleep and histogram sample share one millisecond value, and it is a whole
  * number of seconds, so "how long did debounce hold this turn" reads the same
@@ -40,7 +40,18 @@ export async function fireDebounceTimer(
     .with("idle", () => newestTrigger(step, deps, { conversationId, inboundMessageId }))
     .with("maxwait", async () => inboundMessageId)
     .exhaustive();
-  await step.sendEvent("fire", inboundReady.create({ conversationId, triggerInboundId }));
+  await step.sendEvent(
+    "fire",
+    inboundReady.create({
+      conversationId,
+      triggerInboundId,
+      origin: match(args.kind)
+        .returnType<InboundReadyOrigin>()
+        .with("idle", () => "window")
+        .with("maxwait", () => "maxwait")
+        .exhaustive(),
+    }),
+  );
   await step.run("record-wait", async () => {
     debounceWaitMs.record(ms, { kind: args.kind });
   });

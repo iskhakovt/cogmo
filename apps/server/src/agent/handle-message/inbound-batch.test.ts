@@ -3,8 +3,8 @@ import {
   batchCursors,
   type InboundRow,
   renderUserContent,
-  routingKindOf,
   substituteTranscripts,
+  turnRouting,
 } from "./inbound-batch.js";
 
 function row(id: string, content: InboundRow["content"], source: InboundRow["source"] = "user") {
@@ -26,19 +26,13 @@ describe("batchCursors", () => {
   });
 });
 
-describe("routingKindOf", () => {
-  it("replies to a user batch", () => {
-    expect(routingKindOf("conv", [row("a", "x"), row("b", "y")])).toBe("reply");
+describe("turnRouting", () => {
+  it("replies to the sessions that sent a user batch", () => {
+    expect(turnRouting("user", ["a", "b"])).toEqual({ kind: "reply", inboundIds: ["a", "b"] });
   });
 
   it("broadcasts a scheduled batch", () => {
-    expect(routingKindOf("conv", [row("a", "x", "scheduled")])).toBe("broadcast");
-  });
-
-  it("refuses a batch that mixes user and scheduled rows", () => {
-    expect(() => routingKindOf("conv", [row("a", "x"), row("b", "y", "scheduled")])).toThrow(
-      "mixed-source inbound batch in conversation conv: 1/2 scheduled",
-    );
+    expect(turnRouting("scheduled", ["a"])).toEqual({ kind: "broadcast" });
   });
 });
 

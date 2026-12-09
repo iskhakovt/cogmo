@@ -1,3 +1,4 @@
+import { NonRetriableError } from "inngest";
 import { match } from "ts-pattern";
 import type { Transactor } from "../db/index.js";
 import { inngest } from "../inngest/client.js";
@@ -9,6 +10,8 @@ import { logger } from "../logger.js";
 import type { McpRegistry } from "../mcp/registry.js";
 import type { MemoryProvider } from "../memory/provider.js";
 import type { SkillRunner } from "../skills/runner.js";
+import type { OwedEventRelay } from "../temporal/owed/relay.js";
+import type { OwedEventStore } from "../temporal/store/index.js";
 import type { AttachmentStore } from "../transport/attachment-store.js";
 import type { DeliveryRouter } from "../transport/delivery-router.js";
 import type { TransportStore } from "../transport/store/index.js";
@@ -16,7 +19,6 @@ import type { VoiceProviderResolver } from "../voice/resolver.js";
 import type { AttachmentReader } from "./attachments/attachment-reader.js";
 import type { NormalizeArrivalDeps } from "./attachments/normalize-arrival.js";
 import type { CodingService } from "./coding/service.js";
-import type { DebounceConfig } from "./debounce.js";
 import { admitTurn } from "./handle-message/admit-turn.js";
 import { announceReply } from "./handle-message/announce-reply.js";
 import { assembleTurnContext } from "./handle-message/assemble-turn-context.js";
@@ -26,8 +28,7 @@ import { compactTurn } from "./handle-message/compact-turn.js";
 import { deliverReply } from "./handle-message/deliver-reply.js";
 import { finalizeTurnContext } from "./handle-message/finalize-turn-context.js";
 import { freezeTurnInputs } from "./handle-message/freeze-turn-inputs.js";
-import { batchCursors, routingKindOf } from "./handle-message/inbound-batch.js";
-import { isTurnSuperseded } from "./handle-message/is-turn-superseded.js";
+import { batchCursors, turnRouting } from "./handle-message/inbound-batch.js";
 import { loadTurnTranscript } from "./handle-message/load-turn-transcript.js";
 import { persistTurn } from "./handle-message/persist-turn.js";
 import { recordUserMessage } from "./handle-message/record-user-message.js";
@@ -45,6 +46,8 @@ import type { StoredContent } from "./stored-content.js";
 import { historyStart } from "./system-prompt-snapshot.js";
 import type { ToolRegistry } from "./tools.js";
 import type { PrefixViolationPolicy } from "./transcript-head.js";
+import type { Wake } from "./turn/admit-wake.js";
+import { turnExecutionKey } from "./turn/execution-key.js";
 import { createTurnStepRunner } from "./turn-step-runner.js";
 
 export interface HandleMessageDeps {
@@ -80,8 +83,11 @@ export interface HandleMessageDeps {
   attachmentReader: AttachmentReader;
   /** Screens and normalizes inbound images at arrival. */
   images: NormalizeArrivalDeps["images"];
-  debounceConfig: DebounceConfig;
   deliveryRouter: DeliveryRouter;
+  /** Where Complete records a settled turn's wake, in its transaction. */
+  owedEvents: Pick<OwedEventStore, "record">;
+  /** Woken after a Complete that recorded a wake commits. */
+  relay: Pick<OwedEventRelay, "wake">;
   runStreamingAgentLoop: (params: StreamingAgentLoopParams) => Promise<StreamingLoopOutcome>;
   /**
    * Optional factory that constructs a coding service scoped to this turn's
@@ -177,24 +183,25 @@ export function createHandleMessage(deps: HandleMessageDeps) {
     async ({ event, step, runId }) => {
       const { conversationId, triggerInboundId } = event.data;
       const durable = fromStepTools(step, deps.publisher);
+      const wake = wakeOf(event.data);
 
       // Per-turn child logger — every emission inside the agent loop inherits
       // `runId` + `conversationId` so the evolution failure-reflector can join
       // logs to `conversation/degraded` events. See design/agent-resilience.md.
       const turnLogger = logger.child({ runId, conversationId });
 
-      const admission = await admitTurn(
-        durable,
-        { ...deps, resumePolicy: deps.debounceConfig.resumePolicy },
-        { conversationId, triggerInboundId, turnLogger },
-      );
+      const admission = await admitTurn(durable, deps, {
+        conversationId,
+        executionKey: turnExecutionKey(runId),
+        wake,
+        turnLogger,
+      });
       if (admission.kind === "skipped") {
         return { status: "skipped", reason: admission.reason };
       }
-      const { conv, lastAssistant, snapshot, inboundMessages } = admission;
+      const { conv, snapshot, turn, inboundMessages } = admission;
       const { userId, profileId } = conv;
       const { maxInboundId, firstInboundId } = batchCursors(inboundMessages);
-      const routingKind = routingKindOf(conversationId, inboundMessages);
 
       // Voice bundle resolved once per turn (one indexed singleton read +
       // two secret lookups; cached by content hash inside the resolver so
@@ -209,15 +216,15 @@ export function createHandleMessage(deps: HandleMessageDeps) {
         inboundMessages,
         voiceBundle,
         snapshot,
+        turnId: turn.id,
         maxInboundId,
-        firstInboundId,
       });
 
       // The rows the turn loaded. The transcript the loop sends opens from
       // them once the epoch is settled: `finalized.transcript`.
       const transcript = await loadTurnTranscript(durable, deps, {
         conversationId,
-        turnInboundId: maxInboundId,
+        turnId: turn.id,
       });
 
       const frozen = await freezeTurnInputs(durable, deps, {
@@ -226,11 +233,10 @@ export function createHandleMessage(deps: HandleMessageDeps) {
         userId,
         profileId,
         conversation: conv,
-        routing: {
-          maxInboundId,
-          prevCursor: lastAssistant?.lastInboundMessageId ?? null,
-          kind: routingKind,
-        },
+        routing: turnRouting(
+          turn.batchSource,
+          inboundMessages.map((row) => row.id),
+        ),
         voiceBundle,
         lastInboundContent: inboundMessages.at(-1)?.content ?? "",
       });
@@ -321,7 +327,6 @@ export function createHandleMessage(deps: HandleMessageDeps) {
         turnLogger,
       });
 
-      const lastAnsweredMessageId = lastAssistant?.id ?? null;
       const looped = await runTurnLoop(durable, stepRun, deps.runStreamingAgentLoop, {
         conversationId,
         turnModel,
@@ -330,20 +335,16 @@ export function createHandleMessage(deps: HandleMessageDeps) {
         service,
         delivery,
         firstInboundId,
-        superseded: () =>
-          isTurnSuperseded(deps, {
-            conversationId,
-            cursor: maxInboundId,
-            afterMessageId: lastAnsweredMessageId,
-          }),
+        turnFailed: async () => {
+          const found = await deps.runInTx((tx) => deps.agentStore.getTurn(tx, turn.id));
+          return found?.status === "failed";
+        },
         prefixViolation: deps.prefixViolation,
         turnLogger,
       });
-      if (looped.kind === "superseded") {
-        // Another reply owned this batch's inbounds before an iteration
-        // streamed; the persist check would refuse this turn's reply.
-        turnLogger.warn("another reply owns this turn's inbounds; stopped before streaming");
-        return { status: "skipped" as const, reason: "superseded" as const };
+      if (looped.kind === "turn_failed") {
+        turnLogger.warn("the turn failed while its run lived; stopped before streaming");
+        return { status: "skipped" as const, reason: "turn_failed" as const };
       }
       const { result, unstreamed } = looped;
 
@@ -361,9 +362,8 @@ export function createHandleMessage(deps: HandleMessageDeps) {
         runId,
         triggerInboundId,
         snapshot,
+        turnId: turn.id,
         maxInboundId,
-        lastAnsweredMessageId,
-        priorCooldown: conv.cooldownState,
         result,
         // The view the turn's requests sent starts after any summary it stored.
         view: {
@@ -374,11 +374,10 @@ export function createHandleMessage(deps: HandleMessageDeps) {
       });
 
       return match(persisted)
-        .with({ kind: "superseded" }, async () => {
-          // Another reply owns this batch's inbounds; nothing was persisted,
-          // so nothing is delivered or announced.
-          turnLogger.warn("another reply owns this turn's inbounds; reply not persisted");
-          return { status: "skipped" as const, reason: "superseded" as const };
+        .with({ kind: "turn_failed" }, async () => {
+          // Nothing was persisted, so nothing is delivered or announced.
+          turnLogger.warn("the turn failed while its run lived; reply not persisted");
+          return { status: "skipped" as const, reason: "turn_failed" as const };
         })
         .with({ kind: "persisted" }, async ({ messageId }) => {
           await deliverReply(durable, deps, {
@@ -398,23 +397,41 @@ export function createHandleMessage(deps: HandleMessageDeps) {
             announceReply(deps, { conversationId, messageId, turnLogger }),
           );
 
-          // ──── RESUME POLICY ────
-
-          if (deps.debounceConfig.resumePolicy === "flush") {
-            // Process any remaining unbatched messages immediately (no debounce wait)
-            await durable.sendEvent(
-              "flush",
-              inboundReady.create({ conversationId, triggerInboundId: null }),
-            );
-          }
-          // "debounce": queued inbound/ready events fire naturally when concurrency lock releases
-          // "await_input": guard 2 catches all buffered events; new input triggers fresh debounce
-
+          // Rows that arrived during the turn are answered after it: their
+          // wakes wait behind it on the concurrency key, and rows deferred
+          // to it have the settlement wake Complete recorded.
           return { status: "processed" as const, conversationId };
         })
         .exhaustive();
     },
   );
+}
+
+/**
+ * The wake an `inbound/ready` carries. An event with no `origin` is a
+ * `window` wake; a settlement wake names its turn.
+ */
+function wakeOf(data: {
+  triggerInboundId: string | null;
+  origin?: "window" | "maxwait" | "settlement" | undefined;
+  turnId?: string | undefined;
+}): Wake {
+  return match(data.origin ?? "window")
+    .returnType<Wake>()
+    .with("window", () => ({ origin: "window", triggerInboundId: data.triggerInboundId }))
+    .with("maxwait", () => {
+      if (data.triggerInboundId === null) {
+        throw new NonRetriableError("inbound/ready: a maxwait wake with no trigger");
+      }
+      return { origin: "maxwait", triggerInboundId: data.triggerInboundId };
+    })
+    .with("settlement", () => {
+      if (data.turnId === undefined) {
+        throw new NonRetriableError("inbound/ready: a settlement wake with no turn");
+      }
+      return { origin: "settlement", turnId: data.turnId };
+    })
+    .exhaustive();
 }
 
 /** A stored row's size in characters, as the compaction estimate reads new content. */

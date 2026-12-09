@@ -965,36 +965,6 @@ describe("DrizzleTranscriptStore", () => {
       return id;
     }
 
-    function rebatched(
-      conversationId: string,
-      cursor: string,
-      afterMessageId: string | null,
-    ): Promise<boolean> {
-      return tx((trx) => store.isCursorRebatched(trx, { conversationId, cursor, afterMessageId }));
-    }
-
-    /** An assistant reply on `cursor`; returns the final row's id. */
-    async function reply(
-      conversationId: string,
-      stamp: { profileId: string; model: string },
-      cursor: string,
-      texts: ReadonlyArray<string>,
-    ): Promise<string> {
-      const { id } = await tx((trx) =>
-        store.insertMessages(trx, {
-          conversationId,
-          messages: texts.map((text) => ({
-            role: "assistant" as const,
-            content: [{ type: "text" as const, text }],
-          })),
-          lastInboundMessageId: cursor,
-          lastMessageOutputTokens: 1,
-          ...stamp,
-        }),
-      );
-      return id;
-    }
-
     it("insertMessage stores the batch's first inbound", async () => {
       const { conversationId, stamp } = await seedConversation(tx);
       const id = await userRow(conversationId, stamp, IN_2, IN_1, "words");
@@ -1006,207 +976,32 @@ describe("DrizzleTranscriptStore", () => {
       expect(row).toEqual({ first: IN_1 });
     });
 
-    it("findLastAssistantMessageByInbound returns the newest reply on the cursor and whether it matches", async () => {
-      const { conversationId, stamp } = await seedConversation(tx);
-      await userRow(conversationId, stamp, IN_2, IN_1, "words");
-      await reply(conversationId, stamp, IN_2, ["first reply", "final reply"]);
-      const duplicateFinal = await reply(conversationId, stamp, IN_2, ["rerun reply"]);
-      await reply(conversationId, stamp, IN_3, ["next turn"]);
-
-      const find = (inboundId: string, text: string) =>
-        tx((trx) =>
-          store.findLastAssistantMessageByInbound(trx, {
-            conversationId,
-            inboundId,
-            afterMessageId: null,
-            content: [{ type: "text", text }],
-          }),
-        );
-      expect(await find(IN_2, "rerun reply")).toEqual({ id: duplicateFinal, sameContent: true });
-      expect(await find(IN_2, "another run's reply")).toEqual({
-        id: duplicateFinal,
-        sameContent: false,
-      });
-      expect(await find(IN_4, "rerun reply")).toBeUndefined();
-    });
-
-    it("findLastAssistantMessageByInbound compares content as the column stores it", async () => {
-      // Key order doesn't make a reply different.
-      const { conversationId, stamp } = await seedConversation(tx);
-      const { id } = await tx((trx) =>
-        store.insertMessages(trx, {
-          conversationId,
-          messages: [
-            {
-              role: "assistant",
-              content: [{ type: "tool_use", id: "t1", name: "search", input: { b: 1, a: 2 } }],
-            },
-          ],
-          lastInboundMessageId: IN_2,
-          lastMessageOutputTokens: 1,
-          ...stamp,
-        }),
-      );
-
-      expect(
-        await tx((trx) =>
-          store.findLastAssistantMessageByInbound(trx, {
-            conversationId,
-            inboundId: IN_2,
-            afterMessageId: null,
-            content: [{ type: "tool_use", id: "t1", name: "search", input: { a: 2, b: 1 } }],
-          }),
-        ),
-      ).toEqual({ id, sameContent: true });
-    });
-
-    it("findLastAssistantMessageByInbound reads only rows newer than afterMessageId", async () => {
-      const { conversationId, stamp } = await seedConversation(tx);
-      const older = await reply(conversationId, stamp, IN_2, ["old reply"]);
-
-      expect(
-        await tx((trx) =>
-          store.findLastAssistantMessageByInbound(trx, {
-            conversationId,
-            inboundId: IN_2,
-            afterMessageId: older,
-            content: [{ type: "text", text: "old reply" }],
-          }),
-        ),
-      ).toBeUndefined();
-    });
-
-    it("isCursorAnswered is true once a reply carries the cursor", async () => {
-      const { conversationId, stamp } = await seedConversation(tx);
-      const answered = (cursor: string, afterMessageId: string | null) =>
-        tx((trx) => store.isCursorAnswered(trx, { conversationId, cursor, afterMessageId }));
-      const turnRow = await userRow(conversationId, stamp, IN_2, IN_1, "words");
-
-      // The turn's own user row is not a reply.
-      expect(await answered(IN_2, null)).toBe(false);
-      await reply(conversationId, stamp, IN_2, ["reply"]);
-      expect(await answered(IN_2, turnRow)).toBe(true);
-      expect(await answered(IN_3, null)).toBe(false);
-    });
-
-    it("isCursorAnswered reads only rows newer than afterMessageId", async () => {
-      const { conversationId, stamp } = await seedConversation(tx);
-      const older = await reply(conversationId, stamp, IN_2, ["old reply"]);
-
-      expect(
-        await tx((trx) =>
-          store.isCursorAnswered(trx, { conversationId, cursor: IN_2, afterMessageId: older }),
-        ),
-      ).toBe(false);
-    });
-
-    it("isCursorAnswered ignores another conversation's replies", async () => {
+    it("findUserMessage returns the conversation's user row by id", async () => {
       const { userId, profileId, conversationId, stamp } = await seedConversation(tx);
       const other = await tx((trx) =>
         conversationStore.createConversation(trx, { userId, profileId, isPrivate: true }),
       );
-      await reply(other.id, stamp, IN_2, ["reply"]);
-
-      expect(
-        await tx((trx) =>
-          store.isCursorAnswered(trx, { conversationId, cursor: IN_2, afterMessageId: null }),
-        ),
-      ).toBe(false);
-    });
-
-    it("isCursorRebatched reads only rows newer than afterMessageId", async () => {
-      const { conversationId, stamp } = await seedConversation(tx);
-      await userRow(conversationId, stamp, IN_3, IN_1, "words");
-      const answered = await reply(conversationId, stamp, IN_1, ["answer"]);
-
-      expect(await rebatched(conversationId, IN_2, null)).toBe(true);
-      expect(await rebatched(conversationId, IN_2, answered)).toBe(false);
-    });
-
-    it("isCursorRebatched is false while no later turn row exists", async () => {
-      const { conversationId, stamp } = await seedConversation(tx);
-      // The turn's own row, and a duplicate from a re-run insert.
-      await userRow(conversationId, stamp, IN_2, IN_1, "words");
-      await userRow(conversationId, stamp, IN_2, IN_1, "words");
-
-      expect(await rebatched(conversationId, IN_2, null)).toBe(false);
-    });
-
-    it("isCursorRebatched is true when a later turn row's batch holds the cursor", async () => {
-      const { conversationId, stamp } = await seedConversation(tx);
-      await userRow(conversationId, stamp, IN_2, IN_1, "words");
-      await userRow(conversationId, stamp, IN_3, IN_1, "words");
-
-      expect(await rebatched(conversationId, IN_2, null)).toBe(true);
-      // The range start is inclusive: a batch starting at the cursor holds it.
-      expect(await rebatched(conversationId, IN_1, null)).toBe(true);
-    });
-
-    it("isCursorRebatched is false for a later turn whose batch starts above the cursor", async () => {
-      const { conversationId, stamp } = await seedConversation(tx);
-      await userRow(conversationId, stamp, IN_2, IN_1, "words");
-      await userRow(conversationId, stamp, IN_4, IN_3, "words");
-
-      expect(await rebatched(conversationId, IN_2, null)).toBe(false);
-    });
-
-    it("isCursorRebatched counts a later turn row with no range start", async () => {
-      // A turn row with no range start.
-      const { conversationId, stamp } = await seedConversation(tx);
-      await userRow(conversationId, stamp, IN_2, IN_1, "words");
-      await userRow(conversationId, stamp, IN_3, null, "words");
-
-      expect(await rebatched(conversationId, IN_2, null)).toBe(true);
-    });
-
-    it("isCursorRebatched ignores a later pipeline stage prompt", async () => {
-      const { conversationId, stamp } = await seedConversation(tx);
-      await db.insert(inboundMessages).values({
-        id: IN_3,
-        source: "pipeline",
-        batchStatus: "exempt",
-        idempotencyKey: "pipeline:run-1:draft:0",
-        conversationId,
-        content: "stage prompt",
-        platformTs: new Date(),
-      });
-      await userRow(conversationId, stamp, IN_2, IN_1, "words");
-      await userRow(conversationId, stamp, IN_3, null, "stage prompt");
-
-      expect(await rebatched(conversationId, IN_2, null)).toBe(false);
-    });
-
-    it("isCursorRebatched ignores later rows that are not turn rows", async () => {
-      const { conversationId, stamp } = await seedConversation(tx);
-      await userRow(conversationId, stamp, IN_2, IN_1, "words");
-      await userRow(conversationId, stamp, IN_3, null, [
-        { type: "tool_result", toolUseId: "t1", content: "out" },
-      ]);
-      await userRow(conversationId, stamp, IN_3, null, [
-        { type: "text", text: "continue", harness: "continuation" },
-      ]);
-      await tx((trx) =>
+      const own = await userRow(conversationId, stamp, IN_2, null, "words");
+      const elsewhere = await userRow(other.id, stamp, IN_3, null, "words");
+      const { id: assistant } = await tx((trx) =>
         store.insertMessages(trx, {
           conversationId,
           messages: [{ role: "assistant", content: [{ type: "text", text: "reply" }] }],
-          lastInboundMessageId: IN_3,
+          lastInboundMessageId: IN_4,
           lastMessageOutputTokens: 1,
           ...stamp,
         }),
       );
 
-      expect(await rebatched(conversationId, IN_2, null)).toBe(false);
-    });
-
-    it("isCursorRebatched ignores another conversation's turn rows", async () => {
-      const { userId, profileId, conversationId, stamp } = await seedConversation(tx);
-      const other = await tx((trx) =>
-        conversationStore.createConversation(trx, { userId, profileId, isPrivate: true }),
-      );
-      await userRow(conversationId, stamp, IN_2, IN_1, "words");
-      await userRow(other.id, stamp, IN_3, IN_1, "words");
-
-      expect(await rebatched(conversationId, IN_2, null)).toBe(false);
+      expect(await tx((trx) => store.findUserMessage(trx, conversationId, own))).toMatchObject({
+        id: own,
+      });
+      expect(
+        await tx((trx) => store.findUserMessage(trx, conversationId, elsewhere)),
+      ).toBeUndefined();
+      expect(
+        await tx((trx) => store.findUserMessage(trx, conversationId, assistant)),
+      ).toBeUndefined();
     });
   });
 

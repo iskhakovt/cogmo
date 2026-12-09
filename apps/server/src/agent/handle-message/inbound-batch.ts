@@ -1,5 +1,8 @@
+import { match } from "ts-pattern";
+import type { TurnRouting } from "../../transport/delivery-router.js";
 import type { InboundMessageSource } from "../../transport/store/schema.js";
 import { type InboundContent, renderInboundText } from "../conversation/inbound-content.js";
+import type { TurnBatchSource } from "../store/turns.js";
 
 /** One row of the turn's inbound batch, as `load-inbound` returns it. */
 export interface InboundRow {
@@ -16,14 +19,11 @@ export interface SubstitutedInbound {
 }
 
 /**
- * The batch's cursors. `maxInboundId` is the last inbound the turn consumes:
- * the cursor its rows are written with. `firstInboundId` is the low-water
- * mark, the turn token: it doesn't move when a re-delivered turn reloads a
- * batch that has grown, since the batch always starts after the last message
- * the previous assistant turn consumed, so its first id is the same on every
- * delivery of the same logical turn. `triggerInboundId` is not — Inngest hands
- * debounce the LAST event of a burst, so another message arriving before the
- * turn succeeds re-fires it with a different trigger over a grown batch.
+ * The batch's cursors, in id order over the turn's admitted rows.
+ * `maxInboundId` is the batch's greatest id: the cursor its rows are written
+ * with, and the turn's name for what is keyed on it. `firstInboundId` is its
+ * least, the tool-retry token: the admitted rows are fixed once the turn
+ * opens, so it is the same on every attempt of the turn.
  *
  * Both are empty only for an empty batch, which admission never lets through.
  */
@@ -38,26 +38,19 @@ export function batchCursors(inboundMessages: ReadonlyArray<InboundRow>): {
 }
 
 /**
- * How the turn's reply is routed. A batch is either all-user or
- * all-scheduled — never mixed. The debounce stages user inbounds; scheduled
- * fires emit their own `inbound/arrived` independently after persisting a
- * single synthetic row, so the two paths can't legitimately interleave into
- * one turn. A mixed batch would mean a fire landed in a user-batched turn (or
- * vice versa) and the routing kind would silently pick the wrong path — fail
- * fast instead. Scheduled inbounds have no originating session for source
- * routing, so they broadcast to every reachable session.
+ * How the turn's reply is routed, by its batch's class: a `user` batch
+ * replies to the sessions that sent it, a `scheduled` one has no originating
+ * session and broadcasts to every reachable one.
  */
-export function routingKindOf(
-  conversationId: string,
-  inboundMessages: ReadonlyArray<InboundRow>,
-): "reply" | "broadcast" {
-  const scheduledCount = inboundMessages.filter((m) => m.source === "scheduled").length;
-  if (scheduledCount > 0 && scheduledCount !== inboundMessages.length) {
-    throw new Error(
-      `mixed-source inbound batch in conversation ${conversationId}: ${scheduledCount}/${inboundMessages.length} scheduled`,
-    );
-  }
-  return scheduledCount > 0 ? "broadcast" : "reply";
+export function turnRouting(
+  batchSource: TurnBatchSource,
+  inboundIds: ReadonlyArray<string>,
+): TurnRouting {
+  return match(batchSource)
+    .returnType<TurnRouting>()
+    .with("user", () => ({ kind: "reply", inboundIds }))
+    .with("scheduled", () => ({ kind: "broadcast" }))
+    .exhaustive();
 }
 
 /**

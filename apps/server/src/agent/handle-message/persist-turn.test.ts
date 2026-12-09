@@ -6,13 +6,13 @@ import type { Message } from "../../llm/types.js";
 import { logger } from "../../logger.js";
 import { agentIterations, promptPrefixViolations } from "../../metrics.js";
 import { expectDefined } from "../../test/assertions.js";
-import { FAKE_TX } from "../../test/factories.js";
+import { FAKE_TX, turnFixture } from "../../test/factories.js";
 import { fakeDurable } from "../../test/fake-durable.js";
 import type { AgentLoopResult } from "../loop.js";
-import type { AgentStore } from "../store/index.js";
 import type { CooldownState } from "../store/schema.js";
+import type { Turn } from "../store/turns.js";
 import { baseDigest, type LoopRequests, TranscriptHasher } from "../transcript-head.js";
-import { type PersistTurnArgs, persistTurn } from "./persist-turn.js";
+import { type PersistTurnArgs, type PersistTurnDeps, persistTurn } from "./persist-turn.js";
 
 const ELAPSED_COOLDOWN: CooldownState = {
   lastErroredAt: "2026-10-01T08:00:00.000Z",
@@ -43,29 +43,44 @@ const ARGS: PersistTurnArgs = {
   runId: "run-1",
   triggerInboundId: "in-2",
   snapshot: { profileId: "profile", model: "model-a" },
+  turnId: "turn-1",
   maxInboundId: "in-2",
-  lastAnsweredMessageId: "asst-prev",
-  // An elapsed cooldown and a degraded result, so both emits are planned
-  // whenever the turn persists.
-  priorCooldown: ELAPSED_COOLDOWN,
   result: RESULT,
   view: { historyStart: "m1", compacted: false },
   turnLogger: logger,
 };
 
+const LOCKED = { conversationId: "conv", cooldownState: ELAPSED_COOLDOWN, now: new Date() };
+
 interface Setup {
   /** Step results from an earlier invocation, by step id. */
   memo?: Readonly<Record<string, unknown>>;
-  /** The newest assistant row already on the turn's cursor. */
-  existingReply?: { id: string; sameContent: boolean };
-  rebatched?: boolean;
+  /** The turn as the persist transaction finds it; open, probing the elapsed cooldown, by default. */
+  turn?: Turn;
+  /** Whether rows were deferred to the turn, so Complete owes a settlement wake. */
+  owesWake?: boolean;
 }
 
 function setup(opts: Setup) {
-  const agentStore = mock<AgentStore>();
-  agentStore.findLastAssistantMessageByInbound.mockResolvedValue(opts.existingReply);
-  agentStore.isCursorRebatched.mockResolvedValue(opts.rebatched ?? false);
+  const agentStore = mock<PersistTurnDeps["agentStore"]>();
+  const open: Turn = {
+    ...turnFixture("open"),
+    probedCooldownEpoch: ELAPSED_COOLDOWN.lastErroredAt,
+  };
+  agentStore.lockConversationForTurn.mockResolvedValue(LOCKED);
+  agentStore.getTurn.mockResolvedValue(opts.turn ?? open);
   agentStore.insertMessages.mockResolvedValue({ id: "asst-new" });
+  agentStore.completeTurn.mockResolvedValue({
+    kind: "transitioned",
+    turn: {
+      ...turnFixture("completed"),
+      settlementWake: opts.owesWake === true ? "owed" : "none",
+    },
+  });
+  agentStore.clearCooldownEpoch.mockResolvedValue(true);
+  const owedEvents = mock<PersistTurnDeps["owedEvents"]>();
+  const relay = mock<PersistTurnDeps["relay"]>();
+  relay.wake.mockResolvedValue(undefined);
   const transactions: string[] = [];
   const runInTx: Transactor = (cb) => {
     transactions.push("tx");
@@ -74,8 +89,10 @@ function setup(opts: Setup) {
   const step = fakeDurable({ memo: opts.memo ?? {} });
   return {
     step,
-    deps: { runInTx, agentStore },
+    deps: { runInTx, agentStore, owedEvents, relay },
     agentStore,
+    owedEvents,
+    relay,
     transactions,
     emitted: () =>
       step
@@ -92,130 +109,140 @@ afterEach(() => {
 const BOTH_EMITS = ["emit-cooldown-cleared", "emit-conversation-degraded"];
 
 describe("persistTurn", () => {
-  it("persists a turn no later turn re-batched, and emits what it settles", async () => {
+  it("completes the open turn with its rows, clears the epoch it probed, and emits what it settles", async () => {
     const record = vi.spyOn(agentIterations, "record");
-    const { step, deps, agentStore, transactions, emitted } = setup({});
+    const { step, deps, agentStore, owedEvents, transactions, emitted } = setup({});
 
     const outcome = await persistTurn(step, deps, ARGS);
 
-    expect(outcome).toEqual({ kind: "persisted", messageId: "asst-new" });
-    // Both reads are bounded to rows newer than the reply admission found.
-    expect(agentStore.findLastAssistantMessageByInbound).toHaveBeenCalledWith(FAKE_TX, {
-      conversationId: "conv",
-      inboundId: "in-2",
-      afterMessageId: "asst-prev",
-      content: [{ type: "text", text: "reply" }],
+    expect(outcome).toEqual({
+      kind: "persisted",
+      messageId: "asst-new",
+      clearedCooldownEpoch: ELAPSED_COOLDOWN.lastErroredAt,
     });
-    expect(agentStore.isCursorRebatched).toHaveBeenCalledWith(FAKE_TX, {
-      conversationId: "conv",
-      cursor: "in-2",
-      afterMessageId: "asst-prev",
-    });
+    expect(agentStore.lockConversationForTurn).toHaveBeenCalledWith(FAKE_TX, "conv");
     expect(agentStore.insertMessages).toHaveBeenCalledWith(
       FAKE_TX,
       expect.objectContaining({ conversationId: "conv", lastInboundMessageId: "in-2" }),
     );
-    expect(agentStore.clearCooldown).toHaveBeenCalledWith(FAKE_TX, "conv");
-    // The checks and the write share one transaction.
+    expect(agentStore.completeTurn).toHaveBeenCalledWith(FAKE_TX, LOCKED, "turn-1", "asst-new");
+    expect(agentStore.clearCooldownEpoch).toHaveBeenCalledWith(
+      FAKE_TX,
+      LOCKED,
+      ELAPSED_COOLDOWN.lastErroredAt,
+    );
+    expect(owedEvents.record).not.toHaveBeenCalled();
+    // The rows, the turn and the cooldown share one transaction.
     expect(transactions).toHaveLength(1);
     expect(emitted()).toEqual(BOTH_EMITS);
     expect(record).toHaveBeenCalledTimes(1);
   });
 
-  it("writes nothing when a later turn re-batched the cursor, and reports only the degradation", async () => {
+  it("keeps a newer cooldown: no clear, no cleared event", async () => {
+    const { step, deps, agentStore, emitted } = setup({});
+    agentStore.clearCooldownEpoch.mockResolvedValue(false);
+
+    expect(await persistTurn(step, deps, ARGS)).toMatchObject({ clearedCooldownEpoch: null });
+    expect(emitted()).toEqual(["emit-conversation-degraded"]);
+  });
+
+  it("records the settlement wake in the transaction and wakes the relay after it", async () => {
+    const { step, deps, owedEvents, relay } = setup({ owesWake: true });
+
+    await persistTurn(step, deps, ARGS);
+
+    expect(owedEvents.record).toHaveBeenCalledWith(FAKE_TX, [
+      expect.objectContaining({
+        name: "inbound/ready",
+        id: "turn-settled-turn-1",
+        data: {
+          conversationId: "conv",
+          triggerInboundId: null,
+          origin: "settlement",
+          turnId: "turn-1",
+        },
+      }),
+    ]);
+    expect(relay.wake).toHaveBeenCalledOnce();
+  });
+
+  it("writes nothing for a turn that failed while its run lived, and reports only the degradation", async () => {
     const record = vi.spyOn(agentIterations, "record");
-    const { step, deps, agentStore, emitted } = setup({ rebatched: true });
+    const { step, deps, agentStore, emitted } = setup({ turn: turnFixture("failed") });
 
     const outcome = await persistTurn(step, deps, ARGS);
 
-    expect(outcome).toEqual({ kind: "superseded" });
+    expect(outcome).toEqual({ kind: "turn_failed" });
     expect(agentStore.insertMessages).not.toHaveBeenCalled();
-    expect(agentStore.clearCooldown).not.toHaveBeenCalled();
+    expect(agentStore.clearCooldownEpoch).not.toHaveBeenCalled();
     // The degraded apology already streamed; the cooldown was not cleared.
     expect(emitted()).toEqual(["emit-conversation-degraded"]);
     // The loop ran in this attempt.
     expect(record).toHaveBeenCalledTimes(1);
   });
 
-  it("emits nothing for a superseded turn that didn't degrade", async () => {
-    const { step, deps, emitted } = setup({ rebatched: true });
+  it("emits nothing for a failed turn that didn't degrade", async () => {
+    const { step, deps, emitted } = setup({ turn: turnFixture("failed") });
     const undegraded = R.omit(RESULT, ["degraded"]);
 
     expect(await persistTurn(step, deps, { ...ARGS, result: undegraded })).toEqual({
-      kind: "superseded",
+      kind: "turn_failed",
     });
     expect(emitted()).toEqual([]);
   });
 
-  it("is superseded when another run of the same batch already persisted a different reply", async () => {
+  it("returns the stored reply on a re-run after the commit, writing and recording nothing", async () => {
     const record = vi.spyOn(agentIterations, "record");
-    const { step, deps, agentStore, emitted } = setup({
-      existingReply: { id: "asst-other", sameContent: false },
-    });
+    const { step, deps, agentStore } = setup({ turn: turnFixture("completed") });
 
     const outcome = await persistTurn(step, deps, ARGS);
 
-    expect(outcome).toEqual({ kind: "superseded" });
-    expect(agentStore.isCursorRebatched).not.toHaveBeenCalled();
-    expect(agentStore.insertMessages).not.toHaveBeenCalled();
-    expect(agentStore.clearCooldown).not.toHaveBeenCalled();
-    expect(emitted()).toEqual(["emit-conversation-degraded"]);
-    expect(record).toHaveBeenCalledTimes(1);
-  });
-
-  it("returns its own committed reply on a re-run after commit, even with a covering turn since", async () => {
-    // The first attempt committed, then a younger turn's row landed before
-    // the step's retry. The reply check runs first and finds this run's own
-    // reply, so the re-run settles the turn it already persisted.
-    const record = vi.spyOn(agentIterations, "record");
-    const { step, deps, agentStore, emitted } = setup({
-      existingReply: { id: "asst-final", sameContent: true },
-      rebatched: true,
+    expect(outcome).toEqual({
+      kind: "persisted",
+      messageId: "msg-reply-1",
+      clearedCooldownEpoch: null,
     });
-
-    const outcome = await persistTurn(step, deps, ARGS);
-
-    expect(outcome).toEqual({ kind: "persisted", messageId: "asst-final" });
-    expect(agentStore.isCursorRebatched).not.toHaveBeenCalled();
     expect(agentStore.insertMessages).not.toHaveBeenCalled();
-    expect(agentStore.clearCooldown).not.toHaveBeenCalled();
-    expect(emitted()).toEqual(BOTH_EMITS);
-    // The attempt that wrote the rows recorded the sample.
+    expect(agentStore.completeTurn).not.toHaveBeenCalled();
     expect(record).not.toHaveBeenCalled();
   });
 
-  it("reads an { id } memo as persisted", async () => {
+  it("replays a persisted memo without reading the turn", async () => {
     const { step, deps, agentStore, emitted } = setup({
-      memo: { "persist-new-messages": { id: "asst-legacy" } },
+      memo: {
+        "persist-new-messages": {
+          kind: "persisted",
+          messageId: "asst-new",
+          clearedCooldownEpoch: ELAPSED_COOLDOWN.lastErroredAt,
+        },
+      },
     });
 
-    const outcome = await persistTurn(step, deps, ARGS);
-
-    expect(outcome).toEqual({ kind: "persisted", messageId: "asst-legacy" });
-    expect(agentStore.findLastAssistantMessageByInbound).not.toHaveBeenCalled();
-    expect(agentStore.insertMessages).not.toHaveBeenCalled();
+    expect(await persistTurn(step, deps, ARGS)).toMatchObject({ messageId: "asst-new" });
+    expect(agentStore.getTurn).not.toHaveBeenCalled();
     expect(emitted()).toEqual(BOTH_EMITS);
   });
 
-  it("replays a superseded memo without recording or clearing", async () => {
+  it("replays a turn_failed memo without recording", async () => {
     const record = vi.spyOn(agentIterations, "record");
     const { step, deps, agentStore, emitted } = setup({
-      memo: { "persist-new-messages": { kind: "superseded" } },
+      memo: { "persist-new-messages": { kind: "turn_failed" } },
     });
 
-    const outcome = await persistTurn(step, deps, ARGS);
-
-    expect(outcome).toEqual({ kind: "superseded" });
+    expect(await persistTurn(step, deps, ARGS)).toEqual({ kind: "turn_failed" });
     expect(agentStore.insertMessages).not.toHaveBeenCalled();
     expect(emitted()).toEqual(["emit-conversation-degraded"]);
     expect(record).not.toHaveBeenCalled();
   });
 
-  it("rejects a memo of neither shape", async () => {
-    const { step, deps } = setup({ memo: { "persist-new-messages": { kind: "lost" } } });
+  it.each([{ kind: "lost" }, { id: "asst-legacy" }])(
+    "rejects a memo of another shape: %o",
+    async (memo) => {
+      const { step, deps } = setup({ memo: { "persist-new-messages": memo } });
 
-    await expect(persistTurn(step, deps, ARGS)).rejects.toThrow();
-  });
+      await expect(persistTurn(step, deps, ARGS)).rejects.toThrow();
+    },
+  );
 
   describe("transcript heads", () => {
     const HISTORY: Message = { role: "user", content: "read a.txt" };
@@ -317,15 +344,15 @@ describe("persistTurn", () => {
 
     it("counts no in-turn violation where the turn wrote no heads", async () => {
       const add = vi.spyOn(promptPrefixViolations, "add");
-      const superseded = setup({ rebatched: true });
+      const failed = setup({ turn: turnFixture("failed") });
 
-      await persistTurn(superseded.step, superseded.deps, {
+      await persistTurn(failed.step, failed.deps, {
         ...ARGS,
         result: toolTurn({ violatedAt: 1 }),
       });
       expect(add).not.toHaveBeenCalled();
 
-      const rerun = setup({ existingReply: { id: "asst-final", sameContent: true } });
+      const rerun = setup({ turn: turnFixture("completed") });
       await persistTurn(rerun.step, rerun.deps, { ...ARGS, result: toolTurn({ violatedAt: 1 }) });
       expect(add).not.toHaveBeenCalled();
     });
@@ -336,7 +363,13 @@ describe("persistTurn", () => {
       await persistTurn(clean.step, clean.deps, { ...ARGS, result: toolTurn() });
 
       const replayed = setup({
-        memo: { "persist-new-messages": { kind: "persisted", messageId: "asst-new" } },
+        memo: {
+          "persist-new-messages": {
+            kind: "persisted",
+            messageId: "asst-new",
+            clearedCooldownEpoch: null,
+          },
+        },
       });
       await persistTurn(replayed.step, replayed.deps, {
         ...ARGS,
