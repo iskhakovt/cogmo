@@ -13,7 +13,7 @@
  */
 
 import { err, ok, type Result } from "neverthrow";
-import { match } from "ts-pattern";
+import { match, P } from "ts-pattern";
 import type { Transactor } from "../db/index.js";
 import { type ActivityOutcome, resultActivity } from "../temporal/activity.js";
 import { defineFunction } from "../temporal/flow/define.js";
@@ -26,7 +26,7 @@ import {
 } from "./cron-fire-outcome.js";
 import { describeInvokeRejection, type SkillInvokeRejection } from "./invoke-rejection.js";
 import type { SkillRunAs } from "./run-as.js";
-import type { SkillRunner } from "./runner.js";
+import type { SkillRunner, SkillRunResult } from "./runner.js";
 import type { SkillRunIdentity, SkillStore } from "./store/index.js";
 
 export const skillCronFireFunction = defineFunction({
@@ -39,10 +39,20 @@ export const skillCronFireFunction = defineFunction({
 export interface SkillCronFireDeps {
   runner: SkillRunner;
   runInTx: Transactor;
-  store: Pick<SkillStore, "getSkillById">;
+  store: Pick<SkillStore, "getSkillById" | "getRunByIdempotencyKey">;
   /** The scoped services for a stored identity (`resolveSkillRunAs`). */
   resolveRunAs(identity: SkillRunIdentity): Promise<SkillRunAs>;
+  /** Resolves after `ms`; rejects early once `signal` aborts. */
+  sleep(ms: number, signal: AbortSignal): Promise<void>;
 }
+
+/** How often a fire whose run is in flight reads the run again. */
+const SETTLE_POLL_MS = 5_000;
+
+/** A rejection the fire acts on: an `inflight` one is waited out. */
+type SettledRejection = Exclude<SkillInvokeRejection, { kind: "inflight" }>;
+
+type InvokeOptions = Parameters<SkillRunner["invoke"]>[0] & { idempotencyKey: string };
 
 /** The fire, as `skills/cron.fire` carries it. */
 export interface SkillCronFireArgs {
@@ -63,7 +73,7 @@ export interface SkillCronFireActivities {
  * attempt. A wheel with no pure build or a hash the lockfile does not carry
  * is terminal for the lockfile, and retries can't repair the rest.
  */
-function retriesClear(rejection: SkillInvokeRejection): boolean {
+function retriesClear(rejection: SettledRejection): boolean {
   return match(rejection)
     .with({ kind: "wasm_packages_unavailable" }, ({ error }) =>
       match(error.kind)
@@ -83,14 +93,13 @@ function retriesClear(rejection: SkillInvokeRejection): boolean {
       { kind: "disabled" },
       { kind: "invalid_inputs" },
       { kind: "sandbox_unavailable" },
-      { kind: "inflight" },
       () => false,
     )
     .exhaustive();
 }
 
 /** The skip a runner rejection becomes. */
-function skipReason(rejection: SkillInvokeRejection): SkillCronSkipReason {
+function skipReason(rejection: SettledRejection): SkillCronSkipReason {
   return match(rejection.kind)
     .returnType<SkillCronSkipReason>()
     .with("not_found", () => "skill_not_found")
@@ -98,7 +107,44 @@ function skipReason(rejection: SkillInvokeRejection): SkillCronSkipReason {
     .with("invalid_inputs", () => "invalid_inputs")
     .with("sandbox_unavailable", () => "sandbox_unavailable")
     .with("wasm_packages_unavailable", () => "wasm_packages_unavailable")
-    .with("inflight", () => "inflight")
+    .exhaustive();
+}
+
+/** Read the key's run until it leaves `started` and `dispatched`. */
+async function waitUntilSettled(
+  deps: SkillCronFireDeps,
+  idempotencyKey: string,
+  signal: AbortSignal,
+): Promise<void> {
+  for (;;) {
+    await deps.sleep(SETTLE_POLL_MS, signal);
+    const run = await deps.runInTx((tx) => deps.store.getRunByIdempotencyKey(tx, idempotencyKey));
+    const inFlight = match(run?.recoveryPoint)
+      .with("started", "dispatched", () => true)
+      .with("executed", "finished", undefined, () => false)
+      .exhaustive();
+    if (!inFlight) return;
+  }
+}
+
+/**
+ * Invoke under the fire's key. A run in flight under it, another attempt's
+ * still executing or one a crash left, is waited out until it finishes or the
+ * sweeper closes it, and the key's recovery then gives its result.
+ */
+async function invokeSettled(
+  deps: SkillCronFireDeps,
+  opts: InvokeOptions,
+  signal: AbortSignal,
+): Promise<Result<SkillRunResult, SettledRejection>> {
+  const invoked = await deps.runner.invoke(opts);
+  if (invoked.isOk()) return ok(invoked.value);
+  return match(invoked.error)
+    .with({ kind: "inflight" }, async () => {
+      await waitUntilSettled(deps, opts.idempotencyKey, signal);
+      return invokeSettled(deps, opts, signal);
+    })
+    .with({ kind: P.not("inflight") }, async (rejection) => err(rejection))
     .exhaustive();
 }
 
@@ -112,11 +158,13 @@ function skipReason(rejection: SkillInvokeRejection): SkillCronSkipReason {
  * `runner.invoke` with it, and the recovery_point state machine takes over:
  * a cached terminal result returns without touching the runtime; executed but
  * not finished finalizes only; in flight (a crash or a concurrent attempt) is
- * an `inflight` rejection, skipped so the operator can investigate.
+ * waited out until `signal` aborts, so the fire holds its skill's lane as long
+ * as the run lives and ends with the run's result.
  */
 export async function dispatchSkillCronFire(
   deps: SkillCronFireDeps,
   args: SkillCronFireArgs,
+  signal: AbortSignal,
 ): Promise<Result<SkillCronFireResult, SkillCronFireError>> {
   const { skillId, skillName, scheduledFor } = args;
   const skill = await deps.runInTx((tx) => deps.store.getSkillById(tx, skillId));
@@ -137,13 +185,17 @@ export async function dispatchSkillCronFire(
     userId: skill.runAsUserId,
     profileId: skill.runAsProfileId,
   });
-  const invoked = await deps.runner.invoke({
-    name: skillName,
-    inputs: {},
-    trigger: "cron",
-    idempotencyKey: `skill-cron:${skillId}:${scheduledFor}`,
-    runAs,
-  });
+  const invoked = await invokeSettled(
+    deps,
+    {
+      name: skillName,
+      inputs: {},
+      trigger: "cron",
+      idempotencyKey: `skill-cron:${skillId}:${scheduledFor}`,
+      runAs,
+    },
+    signal,
+  );
   if (invoked.isOk()) {
     return ok({ status: "completed", runId: invoked.value.runId, runStatus: invoked.value.status });
   }
@@ -154,16 +206,17 @@ export async function dispatchSkillCronFire(
 }
 
 /**
- * The fire as an activity. It heartbeats while the skill runs; the runner
- * takes no cancellation, so a cancel lands when the invocation returns, and an
- * attempt started meanwhile meets the run's recovery point as `inflight`. The
- * workflow's result for that fire then reads skipped while the run row records
- * the run (design/skills.md → Stuck runs).
+ * The fire as an activity. It heartbeats while the skill runs and while it
+ * waits out a run in flight, and the wait aborts on the activity's
+ * cancellation. The runner takes no cancellation, so a cancel during the
+ * invocation lands when it returns; an attempt started meanwhile, after a
+ * lost heartbeat, waits for that invocation's run (design/skills.md → Stuck
+ * runs).
  */
 export function createSkillCronFireActivities(deps: SkillCronFireDeps): SkillCronFireActivities {
   const dispatch = resultActivity(
-    (args: SkillCronFireArgs) => dispatchSkillCronFire(deps, args),
+    (args: SkillCronFireArgs, signal: AbortSignal) => dispatchSkillCronFire(deps, args, signal),
     SKILL_CRON_FIRE_DISPOSITIONS,
   );
-  return { dispatchSkillCronFire: (args) => heartbeating(() => dispatch(args)) };
+  return { dispatchSkillCronFire: (args) => heartbeating((signal) => dispatch(args, signal)) };
 }

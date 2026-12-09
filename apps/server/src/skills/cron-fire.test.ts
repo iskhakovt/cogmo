@@ -6,6 +6,7 @@
  * `cron-fire.integration.test.ts` runs it on the flow layer.
  */
 
+import { setTimeout as sleepFor } from "node:timers/promises";
 import { err, ok } from "neverthrow";
 import { describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
@@ -17,13 +18,18 @@ import {
 } from "./cron-fire.js";
 import type { SkillRunAs, SkillRunServices } from "./run-as.js";
 import type { SkillRunner } from "./runner.js";
-import type { SkillRow, SkillStore } from "./store/index.js";
+import type { SkillRow, SkillRunRecoveryPoint, SkillRunRow, SkillStore } from "./store/index.js";
 
 const FIRE = {
   skillId: "skill-1",
   skillName: "morning-brief",
   scheduledFor: "2026-06-01T09:00:00.000Z",
 };
+
+/** The activity's cancellation, never aborted unless a test aborts its own. */
+const SIGNAL = new AbortController().signal;
+
+const KEY = `skill-cron:${FIRE.skillId}:${FIRE.scheduledFor}`;
 
 const RUN_AS_USER = "019d0000-0000-7000-8000-0000000000a7";
 const RUN_AS_PROFILE = "019d0000-0000-7000-8000-0000000000b7";
@@ -61,7 +67,8 @@ function deps(runner: SkillRunner, row: SkillRow | null = skillRow()) {
   const store = mock<SkillStore>();
   store.getSkillById.mockResolvedValue(row ?? undefined);
   const resolveRunAs = vi.fn<SkillCronFireDeps["resolveRunAs"]>().mockResolvedValue(RUN_AS);
-  return { runner, runInTx: fakeRunInTx, store, resolveRunAs };
+  const sleep = vi.fn<SkillCronFireDeps["sleep"]>().mockResolvedValue(undefined);
+  return { runner, runInTx: fakeRunInTx, store, resolveRunAs, sleep };
 }
 
 /** A runner whose `invoke` resolves to `result`. */
@@ -75,7 +82,7 @@ describe("dispatchSkillCronFire", () => {
   it("invokes the runner with empty inputs and trigger='cron', returns completed/success", async () => {
     const runner = runnerReturning(ok({ runId: "run-7", status: "success", output: {} }));
 
-    const result = await dispatchSkillCronFire(deps(runner), FIRE);
+    const result = await dispatchSkillCronFire(deps(runner), FIRE, SIGNAL);
 
     expect(result._unsafeUnwrap()).toEqual({
       status: "completed",
@@ -97,7 +104,7 @@ describe("dispatchSkillCronFire", () => {
     const runner = runnerReturning(ok({ runId: "run-8", status: "success", output: {} }));
     const d = deps(runner);
 
-    await dispatchSkillCronFire(d, FIRE);
+    await dispatchSkillCronFire(d, FIRE, SIGNAL);
 
     expect(d.store.getSkillById).toHaveBeenCalledWith(expect.anything(), "skill-1");
     expect(d.resolveRunAs).toHaveBeenCalledWith({
@@ -110,7 +117,7 @@ describe("dispatchSkillCronFire", () => {
   it("skips with reason 'skill_not_found' when the row is gone before its identity is read", async () => {
     const runner = mock<SkillRunner>();
 
-    const result = await dispatchSkillCronFire(deps(runner, null), FIRE);
+    const result = await dispatchSkillCronFire(deps(runner, null), FIRE, SIGNAL);
 
     expect(result._unsafeUnwrap()).toEqual({ status: "skipped", reason: "skill_not_found" });
     expect(runner.invoke).not.toHaveBeenCalled();
@@ -120,7 +127,7 @@ describe("dispatchSkillCronFire", () => {
     const runner = mock<SkillRunner>();
     const d = deps(runner, skillRow({ disabled: true, runAsUserId: null, runAsProfileId: null }));
 
-    const result = await dispatchSkillCronFire(d, FIRE);
+    const result = await dispatchSkillCronFire(d, FIRE, SIGNAL);
 
     expect(result._unsafeUnwrap()).toEqual({ status: "skipped", reason: "skill_disabled" });
     expect(runner.invoke).not.toHaveBeenCalled();
@@ -133,7 +140,7 @@ describe("dispatchSkillCronFire", () => {
       skillRow({ schedule: null, nextRunAt: null, runAsUserId: null, runAsProfileId: null }),
     );
 
-    const result = await dispatchSkillCronFire(d, FIRE);
+    const result = await dispatchSkillCronFire(d, FIRE, SIGNAL);
 
     expect(result._unsafeUnwrap()).toEqual({ status: "skipped", reason: "not_scheduled" });
     expect(d.resolveRunAs).not.toHaveBeenCalled();
@@ -145,7 +152,7 @@ describe("dispatchSkillCronFire", () => {
     const d = deps(runner);
     d.resolveRunAs.mockRejectedValue(new Error("skill run-as profile p-1 not found"));
 
-    await expect(dispatchSkillCronFire(d, FIRE)).rejects.toThrow(/profile p-1 not found/);
+    await expect(dispatchSkillCronFire(d, FIRE, SIGNAL)).rejects.toThrow(/profile p-1 not found/);
     expect(runner.invoke).not.toHaveBeenCalled();
   });
 
@@ -154,7 +161,7 @@ describe("dispatchSkillCronFire", () => {
       ok({ runId: "run-err", status: "error", errorKind: "skill_raised", error: "boom" }),
     );
 
-    const result = await dispatchSkillCronFire(deps(runner), FIRE);
+    const result = await dispatchSkillCronFire(deps(runner), FIRE, SIGNAL);
 
     expect(result._unsafeUnwrap()).toEqual({
       status: "completed",
@@ -191,12 +198,6 @@ describe("dispatchSkillCronFire", () => {
       detail: expect.stringContaining("required property 'x'"),
     },
     {
-      // A prior attempt under the fire's key still marked started.
-      rejection: { kind: "inflight", name: "morning-brief", runId: "run-stuck" } as const,
-      reason: "inflight",
-      detail: expect.stringContaining("run-stuck"),
-    },
-    {
       // Terminal for the lockfile: skipped at once, without spending retries.
       rejection: {
         kind: "wasm_packages_unavailable",
@@ -209,7 +210,7 @@ describe("dispatchSkillCronFire", () => {
   ])("skips a $rejection.kind rejection as '$reason'", async ({ rejection, reason, detail }) => {
     const runner = runnerReturning(err(rejection));
 
-    const result = await dispatchSkillCronFire(deps(runner), FIRE);
+    const result = await dispatchSkillCronFire(deps(runner), FIRE, SIGNAL);
 
     expect(result._unsafeUnwrap()).toEqual({ status: "skipped", reason, detail });
   });
@@ -223,7 +224,7 @@ describe("dispatchSkillCronFire", () => {
       }),
     );
 
-    const result = await dispatchSkillCronFire(deps(runner), FIRE);
+    const result = await dispatchSkillCronFire(deps(runner), FIRE, SIGNAL);
 
     expect(result._unsafeUnwrapErr()).toEqual({
       kind: "wasm_packages_unavailable",
@@ -237,9 +238,104 @@ describe("dispatchSkillCronFire", () => {
     const runner = mock<SkillRunner>();
     runner.invoke.mockRejectedValue(new Error("registry lookup failed: skill not found in cache"));
 
-    await expect(dispatchSkillCronFire(deps(runner), FIRE)).rejects.toThrow(
+    await expect(dispatchSkillCronFire(deps(runner), FIRE, SIGNAL)).rejects.toThrow(
       /registry lookup failed/,
     );
+  });
+});
+
+/** The fire's run row at `recoveryPoint`. */
+function runRow(recoveryPoint: SkillRunRecoveryPoint): SkillRunRow {
+  const settled = recoveryPoint === "executed" || recoveryPoint === "finished";
+  return {
+    id: "run-1",
+    skillId: FIRE.skillId,
+    trigger: "cron",
+    inputs: {},
+    status: recoveryPoint === "finished" ? "error" : "running",
+    output: null,
+    error: recoveryPoint === "finished" ? "swept: no runtime dispatched the run" : null,
+    errorKind: recoveryPoint === "finished" ? "host_lost" : null,
+    resourceUsage: settled ? { wallClockMs: 1, peakMemoryBytes: null } : null,
+    idempotencyKey: KEY,
+    recoveryPoint,
+    deadlineAt: null,
+    gitSha: "0123456789abcdef0123456789abcdef01234567",
+    runAsUserId: RUN_AS_USER,
+    runAsProfileId: RUN_AS_PROFILE,
+    shadow: false,
+    createdAt: new Date("2026-06-01T09:00:01Z"),
+    finishedAt: settled ? new Date("2026-06-01T09:05:00Z") : null,
+  };
+}
+
+const INFLIGHT = err({ kind: "inflight", name: "morning-brief", runId: "run-1" } as const);
+
+describe("dispatchSkillCronFire, when its key's run is in flight", () => {
+  it("waits for the run to settle and returns what its recovery gives", async () => {
+    const runner = mock<SkillRunner>();
+    runner.invoke
+      .mockResolvedValueOnce(INFLIGHT)
+      .mockResolvedValueOnce(ok({ runId: "run-1", status: "success", output: {} }));
+    const d = deps(runner);
+    d.store.getRunByIdempotencyKey
+      .mockResolvedValueOnce(runRow("dispatched"))
+      .mockResolvedValueOnce(runRow("executed"));
+
+    const result = await dispatchSkillCronFire(d, FIRE, SIGNAL);
+
+    expect(result._unsafeUnwrap()).toEqual({
+      status: "completed",
+      runId: "run-1",
+      runStatus: "success",
+    });
+    expect(d.store.getRunByIdempotencyKey).toHaveBeenCalledTimes(2);
+    expect(d.store.getRunByIdempotencyKey).toHaveBeenCalledWith(expect.anything(), KEY);
+    expect(d.sleep).toHaveBeenCalledTimes(2);
+    expect(d.sleep).toHaveBeenCalledWith(expect.any(Number), SIGNAL);
+    expect(runner.invoke).toHaveBeenCalledTimes(2);
+    expect(runner.invoke).toHaveBeenLastCalledWith(
+      expect.objectContaining({ idempotencyKey: KEY }),
+    );
+  });
+
+  it("returns the swept outcome once the sweeper finishes the run", async () => {
+    const runner = mock<SkillRunner>();
+    runner.invoke.mockResolvedValueOnce(INFLIGHT).mockResolvedValueOnce(
+      ok({
+        runId: "run-1",
+        status: "error",
+        errorKind: "host_lost",
+        error: "swept: no runtime dispatched the run",
+      }),
+    );
+    const d = deps(runner);
+    d.store.getRunByIdempotencyKey.mockResolvedValueOnce(runRow("finished"));
+
+    const result = await dispatchSkillCronFire(d, FIRE, SIGNAL);
+
+    expect(result._unsafeUnwrap()).toEqual({
+      status: "completed",
+      runId: "run-1",
+      runStatus: "error",
+    });
+    expect(runner.invoke).toHaveBeenCalledTimes(2);
+  });
+
+  it("rejects promptly when the activity is cancelled during the wait", async () => {
+    const runner = mock<SkillRunner>();
+    runner.invoke.mockResolvedValue(INFLIGHT);
+    const d = deps(runner);
+    d.store.getRunByIdempotencyKey.mockResolvedValue(runRow("dispatched"));
+    d.sleep.mockImplementation((ms, signal) => sleepFor(ms, undefined, { signal }));
+    const cancel = new AbortController();
+
+    const dispatched = dispatchSkillCronFire(d, FIRE, cancel.signal);
+    await vi.waitFor(() => expect(d.sleep).toHaveBeenCalled());
+    cancel.abort(new Error("activity cancelled"));
+
+    await expect(dispatched).rejects.toThrow();
+    expect(runner.invoke).toHaveBeenCalledOnce();
   });
 });
 

@@ -15,8 +15,9 @@ import { SkillCronFireErrorSchema, type SkillCronFireResult } from "./cron-fire-
 const { dispatchSkillCronFire } = proxyActivities<SkillCronFireActivities>({
   // A run may wait at `started` up to the sweeper's 15 minutes (worker init,
   // populate, the pool's queue), then run up to the manifest's 600 s wall
-  // clock, then finish.
-  startToCloseTimeout: "30m",
+  // clock and its 60 s grace, then finish. A retry that waits out a run in
+  // flight may also wait for the sweeper's 5-minute tick to close it.
+  startToCloseTimeout: "35m",
   heartbeatTimeout: "1m",
   // 15 s, then 30 s: room for a CDN or a sandbox transient to clear before
   // the fire is skipped or failed.

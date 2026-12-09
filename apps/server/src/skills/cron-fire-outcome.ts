@@ -12,8 +12,7 @@ export type SkillCronSkipReason =
   | "skill_disabled"
   | "invalid_inputs"
   | "sandbox_unavailable"
-  | "wasm_packages_unavailable"
-  | "inflight";
+  | "wasm_packages_unavailable";
 
 export type SkillCronFireResult =
   | { status: "completed"; runId: string; runStatus: "success" | "error" }

@@ -9,6 +9,7 @@
  */
 
 import { randomUUID } from "node:crypto";
+import { setTimeout as sleepFor } from "node:timers/promises";
 import { WorkflowNotFoundError } from "@temporalio/client";
 import { err, ok } from "neverthrow";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
@@ -79,6 +80,7 @@ beforeAll(async () => {
           runInTx: fakeRunInTx,
           store,
           resolveRunAs: async () => RUN_AS,
+          sleep: (ms, signal) => sleepFor(ms, undefined, { signal }),
         }),
       },
     },

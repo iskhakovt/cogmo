@@ -20,8 +20,7 @@ const log = logger.child({ component: "skills.tool-builder" });
  * than re-firing the skill's side effects. Naming it lets the model surface an
  * honest verdict instead of an opaque failure. The `started` marker is written
  * *before* execution, so how far the earlier attempt got is genuinely unknown
- * — the message says so rather than claiming partial completion. Reason
- * string matches `skill-cron-fire`'s `"inflight"`.
+ * — the message says so rather than claiming partial completion.
  */
 function inflightRejection(name: string, runId: string): ToolRejection {
   log.warn({ skillName: name, runId }, "skill tool invocation refused — prior run still in flight");
@@ -139,7 +138,7 @@ export function buildSkillToolSpec(
     inputSchema: def.inputs,
     handler: async (input, service, ctx) => {
       // A run refused as in flight reaches the model as a rejection naming
-      // the run, the verdict `skill-cron-fire` gives it.
+      // the run.
       const invoked = await runner.invoke({
         name: def.name,
         inputs: input,

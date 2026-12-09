@@ -2,6 +2,7 @@
  * Stage 3: the skill runner, and the skill crons `cogmo serve` registers.
  */
 
+import { setTimeout as sleepFor } from "node:timers/promises";
 import { ResultAsync } from "neverthrow";
 import { env } from "../env.js";
 import { logger } from "../logger.js";
@@ -146,6 +147,7 @@ export function createSkillFunctions(
     runInTx: core.runInTx,
     store: core.skillStore,
     resolveRunAs: (identity) => resolveSkillRunAs(core, identity),
+    sleep: (ms, signal) => sleepFor(ms, undefined, { signal }),
   });
 
   // Daily reaper that sweeps unreachable `/skill-venvs/<hash>/` dirs after
