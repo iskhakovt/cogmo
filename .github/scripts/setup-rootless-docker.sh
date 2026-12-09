@@ -95,8 +95,9 @@ echo "::group::Published port range"
 # dockerd picks a published port from the ephemeral range of RootlessKit's
 # network namespace, and RootlessKit then binds it in the host's, where an
 # outgoing connection may hold it: both ranges default to 32768-60999. dockerd
-# doesn't try another port when that bind fails, so give it a range the host
-# never assigns from. It reads the range when it first publishes a port.
+# doesn't try another port when that bind fails, so give it a range outside the
+# host's default one, which the runner keeps. It reads the range when it first
+# publishes a port.
 state="${XDG_RUNTIME_DIR}/dockerd-rootless"
 child="/proc/$(<"${state}/child_pid")"
 # With --detach-netns, the default since Docker 29.5, the namespace is a file
