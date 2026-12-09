@@ -65,7 +65,7 @@ interface DebounceConfig {
 | unset | set | Pure throttle, fire every N ms |
 | unset | unset | No debounce — router emits `inbound/ready` directly |
 
-[turn-batching.md](../turn-batching.md#busy-policy) `[proposed]` replaces `resumePolicy` with the busy policy (`TURN_BUSY_POLICY`: `queue`, and `interrupt` from slice 6): `debounce` and `flush` become `queue`, and `await_input` is dropped. Its "Messages that arrive while a turn runs" supersedes the "Messages during processing" scenarios below.
+[turn-batching.md](../turn-batching.md#busy-policy) `[confirmed]` replaces `resumePolicy` with the busy policy (`TURN_BUSY_POLICY`: `queue` by default, and `interrupt` from plan slice 6): `debounce` and `flush` become `queue`, and `await_input` is dropped. Its first build, ahead of plan slice 3, rewrites this section and replaces the "Messages during processing" scenarios below with its "Messages that arrive while a turn runs".
 
 ### Functions
 
@@ -238,7 +238,7 @@ The step is safe to add under runs in flight: the router and the timers plan no 
 
 Residuals:
 
-- A window that fires as a newer inbound N commits, before N's own arrival is routed, runs N's turn then; a concurrent inbound with a lower id that commits after that turn's `load-inbound` is behind the cursor and gets no turn, a blindness of the cursor to ids committing out of order that admission has with any trigger. [turn-batching.md](../turn-batching.md) `[proposed]` replaces the cursor as the batch boundary with explicit membership; the cursor stays the turn's name.
+- A window that fires as a newer inbound N commits, before N's own arrival is routed, runs N's turn then; a concurrent inbound with a lower id that commits after that turn's `load-inbound` is behind the cursor and gets no turn, a blindness of the cursor to ids committing out of order that admission has with any trigger. [turn-batching.md](../turn-batching.md) `[confirmed]` replaces the cursor as the batch boundary with explicit membership in its first build, ahead of plan slice 3; the cursor stays the turn's name.
 - Under cooldown, that window and N's own each send a cooldown notice, as any two windows do while inbounds stay unbatched ([agent-resilience.md](../agent-resilience.md#in-cooldown-reply-confirmed)).
 
 ### Adapter: Event Emission

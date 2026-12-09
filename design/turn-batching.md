@@ -1,4 +1,4 @@
-# Turn Batching `[proposed]`
+# Turn Batching `[confirmed]`
 
 Which inbound messages a chat turn consumes, which turn owns them, and what wakes the rest. Admission's time guards and the debounce paths are in [transport/debounce.md](transport/debounce.md), the turn's durability map in [crash-recovery.md](crash-recovery.md), the Observer's turn unit in [observation.md](observation.md). Paths are relative to `apps/server/`.
 
@@ -19,7 +19,7 @@ A turn's batch is a range of ids. The last chat reply records `messages.last_inb
 | (c) Read below the oldest in-flight transaction (`pg_snapshot_xmin`) | Only with the cursor moved to transaction-id space: a writer takes its xid before it allocates its inbound's id | Unchanged | Any long transaction in the cluster delays every turn |
 | (d) Keep the cursor, sweep for orphans | Not fixable: a stranded row inside an answered range looks batched | Unchanged | — |
 
-**Recommendation: (a)**, as two records:
+**Chosen: (a)**, as two records:
 
 - **Inbound rows hold current ownership and settlement.**
 - **A `turns` row per admitted turn holds the execution record**: the key, the status, the admitted ids (immutable) and the user and reply row ids. It is the row [orchestration-temporal.md](orchestration-temporal.md#turn-proposed) plans for slice 6, in the shape that slice extends.
@@ -104,7 +104,7 @@ stateDiagram-v2
 | **Admit**: — → `open`; `pending` → `claimed` | The admission step | The [admission](#admission) decision. Then `UPDATE … WHERE id = ANY($ids) AND batch_status = 'pending'`. | The turn with `inbound_ids`, `batch_source`, the probed epoch, `settlement_wake = 'none'`, and as `deferred_ids` the authorised rows of the other source class; `turn_id` on each row |
 | **Defer**: `open` → `open` | The admission step, for a wake that finds a turn open | `WHERE id = $1 AND status = 'open'` | The wake's authorised rows appended to `deferred_ids` |
 | **Complete**: `open` → `completed`; `claimed` → `answered` | The persist step | `WHERE id = $1 AND status = 'open'`, then the rows `WHERE turn_id = $1 AND batch_status = 'claimed'` | The reply rows, `reply_message_id`, the cooldown cleared `WHERE` its `lastErroredAt` is the probed one; when `deferred_ids` is not empty, the wake and `settlement_wake = 'owed'` |
-| **Fail**: `open` → `failed`; `claimed` → `pending` | `recover-conversation` for a reported run (`internal`); the [reconciler](#the-reconciler) for an owner that ended with no report (`abandoned`) | `WHERE execution_key = $1 AND status = 'open'` | `failure_kind`, `turn_id` to NULL on its rows, the cooldown armed (`internal` only), the wake and `settlement_wake = 'owed'` (`abandoned` only) |
+| **Fail**: `open` → `failed`; `claimed` → `pending` | `recover-conversation` for a reported run (`internal`); the [reconciler](#the-reconciler-proposed) for an owner that ended with no report (`abandoned`) | `WHERE execution_key = $1 AND status = 'open'` | `failure_kind`, `turn_id` to NULL on its rows, the cooldown armed (`internal` only), the wake and `settlement_wake = 'owed'` (`abandoned` only) |
 | **Consume**: `settlement_wake` `owed` → `consumed` on a terminal turn | The admission step, for the settlement wake naming the turn, whatever the admission's outcome | `WHERE id = $1 AND settlement_wake = 'owed'` | `settlement_wake`; `status` is untouched |
 
 Illegal: every other transition, including `pending` → `answered`, any change of a terminal turn's `status`, and any write to a terminal turn but Consume. Each is a `tx`-first store method returning `transitioned`, `stale` with the status found, or `not_found`, one use-case file each, matched with `.exhaustive()` ([state-machines.md](../.agents/rules/state-machines.md)). A write over named inbound ids whose row count differs from them is an invariant violation and throws; a guarded turn write that matches no row is `stale` where the turn exists and `not_found` where it doesn't.
@@ -300,9 +300,9 @@ Nothing writes or reads `messages.first_inbound_message_id` for a turn with a `t
 | `40001` three times in one step | As before the step | The step fails into the engine's retries |
 | A later turn holds a failed turn's rows | A new turn, its own user row | Residual: a keyed tool effect of the failed turn repeats unless the call lands at the same coordinates with the same arguments |
 
-### The reconciler
+### The reconciler `[proposed]`
 
-One, on the Temporal path, in slice 6: a Schedule that, every few minutes, reads the turns that hold the conversation (`open`, and slice 6's `paused`) and fails as `abandoned` each whose workflow the server reports closed or does not know. Fail, the release and the wake are one transaction, and the wake admits the turn's own and deferred rows, since `abandoned` arms no cooldown; the turn's child rows are deleted after it and independently of retention, by a scan of terminal turns that still have child rows, so a crash between the two is picked up. The closure rule reads the workflow, not the turn's age, so a healthy long turn is never closed; an activity of a terminated workflow can still be running, which is the residual above.
+One, on the Temporal path, built and reviewed with slice 6: a Schedule that, every few minutes, reads the turns that hold the conversation (`open`, and slice 6's `paused`) and fails as `abandoned` each whose workflow the server reports closed or does not know. Fail, the release and the wake are one transaction, and the wake admits the turn's own and deferred rows, since `abandoned` arms no cooldown; the turn's child rows are deleted after it and independently of retention, by a scan of terminal turns that still have child rows, so a crash between the two is picked up. The closure rule reads the workflow, not the turn's age, so a healthy long turn is never closed; an activity of a terminated workflow can still be running, which is the residual above.
 
 The Inngest function has no reconciler: an unreported owner there leaves its conversation deferred, on train builds that are never released.
 
@@ -338,7 +338,7 @@ No `turns` row is open after the migration, so the re-arm needs no release.
 
 1. **This design, on the Inngest function, ahead of slice 3**: schema, backfill, the store transitions and use cases, admission (reading the cooldown against the database's `now()`), the readers above, and the busy policy with `queue`: `TURN_BUSY_POLICY` in the env schema with `interrupt` reserved and refused, boot refusing a set `DEBOUNCE_RESUME_POLICY` with each old value's replacement, the `flush` emit deleted. The use cases are engine-neutral; the step wrappers are what slice 6 replaces. Landing it with slice 6 would put the fix behind that slice's design review and build slices 3 and 4 on the cursor. It rewrites, in the same PR:
    - debounce.md, crash-recovery.md, observation.md, agent-resilience.md, transport/overview.md, transport/response-routing.md, data-model.md, deploy.md's `DEBOUNCE_RESUME_POLICY` row, and the `agent/store/` row of store-pattern.md;
-   - owed-events.md: the inventory and guard rows for the settlement wake to `[confirmed]`, `inbound/arrived`'s guard and Order without the cursor's `stale`;
+   - owed-events.md: the build tag dropped from the settlement wake's inventory and guard rows, `inbound/arrived`'s guard and Order without the cursor's `stale`;
    - orchestration-temporal.md: "Batch ownership stays where it is", the user row keyed on conversation and last inbound and shared across turns (with the `todo.md` entry), the `superseded` status and reason, `failTurn` releasing its rows, the sweeper keeping `turns` rows, and the cutover's "Inbounds past the batch cursor".
 2. **Slice 3** writes its re-arm query over waiting rows and deletes `origin: maxwait` and its guard with the legacy timers.
 3. **Slice 4** moves `recover-conversation` with Fail inside its keyed cooldown write, and adds the lapse wake ([After a failure](#after-a-failure)): `lastErroredAt` stamped with the database's `now()`, `conversation/cooldown/lapse-armed` emitted at count 1, the `cooldown-lapse-wake` function with `checkCooldownLapse` and its loop, and `origin: cooldown_lapse` in `inbound/ready`'s schema. Admission and `turns` are unchanged.
@@ -388,11 +388,8 @@ Unit tier, PGlite and `@inngest/test`:
 - **Cutover loss accepted**: `legacy` holes, pending rows outside the re-arm bounds, replies whose delivery the stop interrupted.
 - **Cooldown notice**: one per window wake a `user` row triggered that meets the cooldown, as agent-resilience.md has it, best-effort, no ledger. Settlement and lapse wakes send none.
 - **Abandonment**: a reconciler tick of a few minutes; no failed-attempt history, with `turns` rows kept past slice 6's sweep.
-
-## Open questions
-
-1. **Drop `await_input` in the major.** Observed: a message sent while the agent is answering is answered right after, never held until the person writes again. Recommendation: yes. It is opt-in, and holding correctly needs an explicit held row state, a second function on every arrival, and rules for the races between them.
-2. **Retry failed messages automatically once the cooldown lapses**, changing agent-resilience.md's `[confirmed]` rule that they wait for the user. Observed: after a failure notice, the reply to the failed messages arrives about a minute later without the person doing anything; if that retry fails too, the next message or fire retries after the cooldown, at most one an hour. Recommendation: yes, with one lapse-driven retry per failure streak ([After a failure](#after-a-failure)).
-3. **When the lapse wake fires.** Recommendation: on every first failure of a streak. The alternative fires it only when the failed turn left `scheduled` or deferred rows pending, so a person's own failed message waits for their next one unless a fire arrives; fewer replies the person didn't prompt, one more rule.
-4. **Default policy `queue`.** Observed: a second message mid-turn is answered after the first reply. Recommendation: yes; `interrupt` discards the stream in flight and bills its tokens.
-5. **The interrupt outline's decisions**: one owner; release before the user row, keep progress after it; `scheduled` rows neither interrupt nor are interrupted; an unlaned request recorded per wake, Postgres deciding. Recommendation: adopt, with the full state machine reviewed in slice 6 ([Interrupt](#interrupt-slice-6-proposed)).
+- **`await_input` is dropped** in the major. A message sent while the agent is answering is answered right after, never held until the person writes again.
+- **Failed messages retry automatically once the cooldown lapses**, one lapse-driven retry per failure streak ([After a failure](#after-a-failure)), changing agent-resilience.md's rule that they wait for the user. A retry that fails too waits for the next message or fire, at most one an hour.
+- **The lapse wake fires on every first failure of a streak**, whatever the failed turn left pending.
+- **`queue` is the default busy policy.** A second message mid-turn is answered after the first reply.
+- **Interrupt's outline is adopted** ([Interrupt](#interrupt-slice-6-proposed)): one owner; release before the user row, keep progress after it; `scheduled` rows neither interrupt nor are interrupted; an unlaned request recorded per wake, Postgres deciding. Its full state machine is reviewed with slice 6.
