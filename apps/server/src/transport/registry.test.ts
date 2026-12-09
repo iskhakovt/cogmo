@@ -1,7 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
+import { mock } from "vitest-mock-extended";
 import type { Transactor } from "../db/index.js";
-import { inboundArrived } from "../inngest/events.js";
+import type { EventPublisher } from "../inngest/durable.js";
 import { logger } from "../logger.js";
+import type { OwedEventRelay } from "../temporal/owed/relay.js";
+import type { OwedEventStore } from "../temporal/store/index.js";
 import {
   mockAgentStore,
   mockAttachmentStore,
@@ -33,7 +36,9 @@ describe("startChannels", () => {
         transportStore,
         agentStore: mockAgentStore(),
         inngest: mockInngest(),
-        inboundArrived,
+        publisher: mock<EventPublisher>(),
+        owedEvents: mock<OwedEventStore>(),
+        owedRelay: mock<OwedEventRelay>(),
         attachments: mockAttachmentStore(),
         idleTimeoutMs: 60_000,
         boundary: { promptTimeoutMs: 60_000, minUserTurns: 1 },

@@ -1,14 +1,18 @@
-import { InngestTestEngine } from "@inngest/test";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
-import { z } from "zod";
 import { profiles, users } from "../agent/store/schema.js";
 import type { Database, Transactor } from "../db/index.js";
-import { inngest } from "../inngest/client.js";
-import { expectDefined } from "../test/assertions.js";
-import { fakeRunInTx, makeStepRun, spyOnInngestSend } from "../test/factories.js";
+import { logger } from "../logger.js";
+import type { OwedEvent } from "../temporal/owed/events.js";
+import type { OwedEventRelay } from "../temporal/owed/relay.js";
+import { DrizzleOwedEventStore, type OwedEventStore } from "../temporal/store/index.js";
+import { assertKind, expectDefined } from "../test/assertions.js";
 import { createTestDatabase, truncateAll } from "../test/pglite.js";
-import { createSkillCronTicker, runSkillCronTick } from "./cron-ticker.js";
+import {
+  createSkillCronTickerActivities,
+  type SkillCronTickerDeps,
+  skillCronTickerFunction,
+} from "./cron-ticker.js";
 import {
   DrizzleSkillStore,
   type InsertSkillParams,
@@ -46,9 +50,6 @@ afterAll(async () => {
   await close();
 });
 
-// Runs each step body inline, as the orchestrator tests do.
-const stepRun = makeStepRun();
-
 const SHA = "0123456789abcdef0123456789abcdef01234567";
 
 async function seedScheduled(overrides: Partial<InsertSkillParams> = {}) {
@@ -70,23 +71,46 @@ async function seedScheduled(overrides: Partial<InsertSkillParams> = {}) {
   );
 }
 
-describe("runSkillCronTick", () => {
-  it("returns no events when nothing is due", async () => {
+const owedStore = new DrizzleOwedEventStore();
+
+/** One tick's activity over `deps`. */
+function advanceDueSkillSchedules(deps: SkillCronTickerDeps) {
+  return createSkillCronTickerActivities(deps).advanceDueSkillSchedules();
+}
+
+/** One tick over `deps` with the owed-event store and a relay; resolves to the fires it owed, in order. */
+async function tick(deps: Omit<SkillCronTickerDeps, "owedEvents" | "relay">) {
+  const owed: OwedEvent[] = [];
+  const relay = mock<Pick<OwedEventRelay, "wake">>();
+  relay.wake.mockResolvedValue(undefined);
+  const { picked } = await advanceDueSkillSchedules({
+    ...deps,
+    owedEvents: {
+      record: (trx, events) => {
+        owed.push(...events);
+        return owedStore.record(trx, events);
+      },
+    },
+    relay,
+  });
+  expect(picked).toBe(owed.length);
+  return owed.filter((event) => event.name === "skills/cron.fire").map((event) => event.data);
+}
+
+describe("advanceDueSkillSchedules", () => {
+  it("owes no fire when nothing is due", async () => {
     await seedScheduled({ scheduleNextRunAt: new Date("2099-01-01T00:00:00Z") });
 
-    const events = await runSkillCronTick(
-      {
-        runInTx: tx,
-        store,
-        userTimezone: "UTC",
-        now: () => new Date("2026-06-01T09:00:00Z"),
-      },
-      stepRun,
-    );
+    const events = await tick({
+      runInTx: tx,
+      store,
+      userTimezone: "UTC",
+      now: () => new Date("2026-06-01T09:00:00Z"),
+    });
     expect(events).toEqual([]);
   });
 
-  it("emits one event per due row in next_run_at order, carrying skillId/skillName/gitSha", async () => {
+  it("owes one fire per due row in next_run_at order, carrying skillId/skillName/gitSha", async () => {
     const a = await seedScheduled({
       name: "later",
       schedule: "30 8 * * *",
@@ -98,15 +122,12 @@ describe("runSkillCronTick", () => {
       scheduleNextRunAt: new Date("2026-06-01T08:00:00Z"),
     });
 
-    const events = await runSkillCronTick(
-      {
-        runInTx: tx,
-        store,
-        userTimezone: "UTC",
-        now: () => new Date("2026-06-01T09:00:00Z"),
-      },
-      stepRun,
-    );
+    const events = await tick({
+      runInTx: tx,
+      store,
+      userTimezone: "UTC",
+      now: () => new Date("2026-06-01T09:00:00Z"),
+    });
 
     expect(events.map((e) => e.skillId)).toEqual([b.id, a.id]);
     expect(events[0]).toEqual({
@@ -126,15 +147,12 @@ describe("runSkillCronTick", () => {
       scheduleNextRunAt: new Date("2026-06-01T09:00:00Z"),
     });
 
-    const events = await runSkillCronTick(
-      {
-        runInTx: tx,
-        store,
-        userTimezone: "UTC",
-        now: () => new Date("2026-06-04T08:00:00Z"),
-      },
-      stepRun,
-    );
+    const events = await tick({
+      runInTx: tx,
+      store,
+      userTimezone: "UTC",
+      now: () => new Date("2026-06-04T08:00:00Z"),
+    });
     expect(events).toHaveLength(1);
     expect(events[0]?.scheduledFor).toBe("2026-06-01T09:00:00.000Z");
 
@@ -152,10 +170,12 @@ describe("runSkillCronTick", () => {
     await seedScheduled({ scheduleNextRunAt: stale });
 
     const now = new Date("2026-06-04T08:00:00Z");
-    const events = await runSkillCronTick(
-      { runInTx: tx, store, userTimezone: "UTC", now: () => now },
-      stepRun,
-    );
+    const events = await tick({
+      runInTx: tx,
+      store,
+      userTimezone: "UTC",
+      now: () => now,
+    });
     expect(events[0]?.scheduledFor).toBe(stale.toISOString());
     expect(events[0]?.scheduledFor).not.toBe(now.toISOString());
   });
@@ -166,15 +186,12 @@ describe("runSkillCronTick", () => {
     });
     await tx((trx) => store.disableSkill(trx, row.id));
 
-    const events = await runSkillCronTick(
-      {
-        runInTx: tx,
-        store,
-        userTimezone: "UTC",
-        now: () => new Date("2026-06-01T09:00:00Z"),
-      },
-      stepRun,
-    );
+    const events = await tick({
+      runInTx: tx,
+      store,
+      userTimezone: "UTC",
+      now: () => new Date("2026-06-01T09:00:00Z"),
+    });
     expect(events).toEqual([]);
   });
 
@@ -195,16 +212,13 @@ describe("runSkillCronTick", () => {
       scheduleNextRunAt: new Date("2026-01-01T03:00:00Z"),
     });
 
-    const events = await runSkillCronTick(
-      {
-        runInTx: tx,
-        store,
-        userTimezone: "UTC",
-        now: () => new Date("2026-06-01T09:00:00Z"),
-        batchSize: 2,
-      },
-      stepRun,
-    );
+    const events = await tick({
+      runInTx: tx,
+      store,
+      userTimezone: "UTC",
+      now: () => new Date("2026-06-01T09:00:00Z"),
+      batchSize: 2,
+    });
     expect(events).toHaveLength(2);
   });
 
@@ -235,208 +249,194 @@ describe("runSkillCronTick", () => {
     ]);
 
     await expect(
-      runSkillCronTick(
-        {
-          runInTx: tx,
-          store: fakeStore,
-          userTimezone: "UTC",
-          now: () => new Date("2026-06-01T09:30:00Z"),
-        },
-        stepRun,
-      ),
+      tick({
+        runInTx: tx,
+        store: fakeStore,
+        userTimezone: "UTC",
+        now: () => new Date("2026-06-01T09:30:00Z"),
+      }),
     ).rejects.toThrow(/invariant violated/);
     expect(fakeStore.advanceSkillSchedule).not.toHaveBeenCalled();
   });
 });
 
-/** The event Inngest triggers a cron function with. */
-const CRON_TICK = { name: "inngest/scheduled.timer", data: { cron: "* * * * *" } };
-
-/** The `_send` argument of a `fan-out` batch; only the dedup ids are read. */
-const FanOutArgsSchema = z.object({ payload: z.array(z.object({ id: z.string() })) });
-
-describe("createSkillCronTicker (Inngest wiring)", () => {
-  let sendSpy: ReturnType<typeof spyOnInngestSend>;
-  beforeEach(() => {
-    sendSpy = spyOnInngestSend(inngest);
-    sendSpy.mockResolvedValue({ ids: ["fake"] });
-  });
-  afterEach(() => {
-    sendSpy.mockRestore();
-  });
-
-  it("pins the function configuration (cron, retries, concurrency)", () => {
-    const fn = createSkillCronTicker(
-      {
-        runInTx: fakeRunInTx,
-        store: mock<SkillStore>(),
-        userTimezone: "UTC",
-      },
-      inngest,
-    );
-    expect(fn.opts.id).toBe("skill-cron-ticker");
-    expect(fn.opts.retries).toBe(3);
-    expect(fn.opts.concurrency).toEqual({ limit: 1 });
-    expect(fn.opts.triggers).toEqual([{ cron: "* * * * *" }]);
-  });
-
-  it("emits one event per due row with idempotency key '<skillId>:<scheduledFor>'", async () => {
-    // The event id is the Inngest event-bus dedup mechanism — regressions
-    // that drop or alter the key shape produce silent double-fires.
-    const fakeStore = mock<SkillStore>();
-    fakeStore.lockDueScheduledSkills.mockResolvedValue([
-      {
-        id: "skill-A",
-        name: "alpha",
-        tier: "wasm",
-        riskTier: "auto",
-        effects: [],
-        schedule: "0 9 * * *",
-        nextRunAt: new Date("2026-06-01T08:00:00Z"),
-        runAsUserId: "019d0000-0000-7000-8000-0000000000a1",
-        runAsProfileId: "019d0000-0000-7000-8000-0000000000b1",
-        lastFiredAt: null,
-        gitSha: SHA,
-        lockfileHash: null,
-        inputs: { type: "object", properties: {} },
-        outputs: null,
-        disabled: false,
-        createdAt: new Date("2026-06-01T00:00:00Z"),
-      },
-      {
-        id: "skill-B",
-        name: "beta",
-        tier: "container",
-        riskTier: "notify",
-        effects: ["reads_filesystem"],
-        schedule: "30 9 * * *",
-        nextRunAt: new Date("2026-06-01T08:30:00Z"),
-        runAsUserId: "019d0000-0000-7000-8000-0000000000a1",
-        runAsProfileId: "019d0000-0000-7000-8000-0000000000b1",
-        lastFiredAt: null,
-        gitSha: SHA,
-        lockfileHash: null,
-        inputs: { type: "object", properties: {} },
-        outputs: null,
-        disabled: false,
-        createdAt: new Date("2026-06-01T00:00:00Z"),
-      },
-    ]);
-    fakeStore.advanceSkillSchedule.mockResolvedValue(undefined);
-
-    const fn = createSkillCronTicker(
-      {
-        runInTx: tx,
-        store: fakeStore,
-        userTimezone: "UTC",
-        now: () => new Date("2026-06-01T09:00:00Z"),
-      },
-      inngest,
-    );
-
-    await new InngestTestEngine({
-      function: fn,
-      events: [CRON_TICK],
-    }).execute();
-
-    expect(sendSpy).toHaveBeenCalledTimes(1);
-    const call = sendSpy.mock.calls[0]?.[0] as {
-      payload: Array<{ id: string; data: { skillId: string; scheduledFor: string } }>;
-    };
-    expect(call.payload).toHaveLength(2);
-    expect(call.payload.map((e) => e.id)).toEqual([
-      "skill-A:2026-06-01T08:00:00.000Z",
-      "skill-B:2026-06-01T08:30:00.000Z",
-    ]);
-    for (const event of call.payload) {
-      expect(event.id).toBe(`${event.data.skillId}:${event.data.scheduledFor}`);
-    }
-  });
-
-  /**
-   * One ticker run as the Inngest server drives it: `lock-and-advance` runs
-   * and is memoized, then each attempt replays it and runs `fan-out`. A
-   * failed `fan-out` is retried while its budget lasts; the server gives
-   * each step `retries + 1` attempts.
-   */
-  async function runTick(fn: ReturnType<typeof createSkillCronTicker>): Promise<void> {
-    const engine = new InngestTestEngine({
-      function: fn,
-      events: [CRON_TICK],
+describe("advanceDueSkillSchedules's owed fires", () => {
+  async function owedRows() {
+    const due = await tx((trx) => owedStore.listDue(trx, { afterId: null, limit: 100 }));
+    return due.map((row) => {
+      assertKind(row, "parsed");
+      return { id: row.row.eventId, ...row.row.event };
     });
-    const advanced = await engine.executeStep("lock-and-advance");
-    const attempts = expectDefined(fn.opts.retries, "retries") + 1;
-    let lastError: unknown;
-    for (let attempt = 0; attempt < attempts; attempt++) {
-      // A fresh array per attempt: the engine appends every step it ran to
-      // the one it is given, which would memoize the failed `fan-out`.
-      const steps = [{ id: "lock-and-advance", handler: () => advanced.result }];
-      const { error } = await engine.execute({ steps });
-      if (error === undefined) return;
-      lastError = error;
-    }
-    // Every attempt failed: surface the run's error instead of an empty delivery.
-    throw lastError;
   }
 
-  it("delivers an advanced row's fire when the fan-out fails once", async () => {
-    // `lock-and-advance` commits the advance before `fan-out` sends, so the
-    // next minute's tick no longer finds the row due: the run's own retry
-    // is the only path that still delivers this fire.
-    const row = await seedScheduled({
-      schedule: "0 8 * * *",
-      scheduleNextRunAt: new Date("2026-06-01T08:00:00Z"),
-    });
-    sendSpy.mockRejectedValueOnce(new Error("event API unreachable"));
-    const tickAt = (iso: string) =>
-      createSkillCronTicker(
-        { runInTx: tx, store, userTimezone: "UTC", now: () => new Date(iso) },
-        inngest,
-      );
+  function relay() {
+    const relay = mock<Pick<OwedEventRelay, "wake">>();
+    relay.wake.mockResolvedValue(undefined);
+    return relay;
+  }
 
-    await runTick(tickAt("2026-06-01T09:00:00Z"));
-    await runTick(tickAt("2026-06-01T09:01:00Z"));
+  it("records each fire as owed with the advance, so a retry that finds nothing due keeps them", async () => {
+    const row = await seedScheduled({ scheduleNextRunAt: new Date("2026-06-01T08:00:00Z") });
+    const deps = {
+      runInTx: tx,
+      store,
+      owedEvents: owedStore,
+      relay: relay(),
+      userTimezone: "UTC",
+      now: () => new Date("2026-06-01T09:00:00Z"),
+    };
 
-    const delivered = sendSpy.mock.calls.flatMap(([arg], i) => {
-      if (sendSpy.mock.settledResults[i]?.type !== "fulfilled") return [];
-      return FanOutArgsSchema.parse(arg).payload.map((event) => event.id);
-    });
-    expect(delivered).toEqual([`${row.id}:2026-06-01T08:00:00.000Z`]);
+    // The first attempt commits and its result is lost; the retry finds the row advanced.
+    await advanceDueSkillSchedules(deps);
+    await advanceDueSkillSchedules(deps);
+
+    expect(await owedRows()).toEqual([
+      {
+        id: `${row.id}:2026-06-01T08:00:00.000Z`,
+        name: "skills/cron.fire",
+        data: {
+          skillId: row.id,
+          skillName: "morning-brief",
+          gitSha: SHA,
+          scheduledFor: "2026-06-01T08:00:00.000Z",
+        },
+      },
+    ]);
   });
 
-  it("does NOT re-run lock-and-advance when Inngest replays with a cached step result", async () => {
-    // Replay-safety: a ticker retry that finds `lock-and-advance` cached
-    // must NOT call lockDueScheduledSkills again — that would double-lock +
-    // double-advance the same rows whose state has already moved on.
-    const fakeStore = mock<SkillStore>();
-    fakeStore.lockDueScheduledSkills.mockResolvedValue([]);
+  it("wakes the relay once the advance has committed", async () => {
+    await seedScheduled({ scheduleNextRunAt: new Date("2026-06-01T08:00:00Z") });
+    let committed = false;
+    const runInTx: Transactor = async (cb) => {
+      const result = await tx(cb);
+      committed = true;
+      return result;
+    };
+    const woken = relay();
+    const committedAtWake: boolean[] = [];
+    woken.wake.mockImplementation(async () => {
+      committedAtWake.push(committed);
+    });
 
-    const fn = createSkillCronTicker(
-      {
+    await advanceDueSkillSchedules({
+      runInTx,
+      store,
+      owedEvents: owedStore,
+      relay: woken,
+      userTimezone: "UTC",
+      now: () => new Date("2026-06-01T09:00:00Z"),
+    });
+
+    expect(committedAtWake).toEqual([true]);
+  });
+
+  it("neither records nor wakes when nothing is due", async () => {
+    const woken = relay();
+
+    await advanceDueSkillSchedules({
+      runInTx: tx,
+      store,
+      owedEvents: owedStore,
+      relay: woken,
+      userTimezone: "UTC",
+      now: () => new Date("2026-06-01T09:00:00Z"),
+    });
+
+    expect(await owedRows()).toEqual([]);
+    expect(woken.wake).not.toHaveBeenCalled();
+  });
+
+  it("rolls the advance back when the record fails", async () => {
+    const row = await seedScheduled({ scheduleNextRunAt: new Date("2026-06-01T08:00:00Z") });
+    const owedEvents = mock<Pick<OwedEventStore, "record">>();
+    owedEvents.record.mockRejectedValue(new Error("db blip"));
+    const woken = relay();
+
+    await expect(
+      advanceDueSkillSchedules({
         runInTx: tx,
-        store: fakeStore,
+        store,
+        owedEvents,
+        relay: woken,
         userTimezone: "UTC",
-        now: () => new Date(),
-      },
-      inngest,
-    );
+        now: () => new Date("2026-06-01T09:00:00Z"),
+      }),
+    ).rejects.toThrow("db blip");
 
-    const cachedEvents = [
-      {
-        skillId: "skill-cached",
-        skillName: "cached",
-        gitSha: SHA,
-        scheduledFor: "2026-06-01T09:00:00.000Z",
-      },
-    ];
-    await new InngestTestEngine({
-      function: fn,
-      events: [CRON_TICK],
-      steps: [{ id: "lock-and-advance", handler: () => cachedEvents }],
-    }).execute();
+    const after = await tx((trx) => store.getSkillById(trx, row.id));
+    expect(after?.nextRunAt?.toISOString()).toBe("2026-06-01T08:00:00.000Z");
+    expect(woken.wake).not.toHaveBeenCalled();
+  });
 
-    expect(fakeStore.lockDueScheduledSkills).not.toHaveBeenCalled();
-    expect(fakeStore.advanceSkillSchedule).not.toHaveBeenCalled();
-    expect(sendSpy).toHaveBeenCalledTimes(1);
+  it("keeps the advance when a fire's id is refused, waiting for an operator", async () => {
+    const row = await seedScheduled({ scheduleNextRunAt: new Date("2026-06-01T08:00:00Z") });
+    const owedEvents = mock<Pick<OwedEventStore, "record">>();
+    owedEvents.record.mockResolvedValue([
+      { kind: "refused", eventId: `${row.id}:2026-06-01T08:00:00.000Z`, reason: "invalid_event" },
+    ]);
+    const woken = relay();
+
+    await advanceDueSkillSchedules({
+      runInTx: tx,
+      store,
+      owedEvents,
+      relay: woken,
+      userTimezone: "UTC",
+      now: () => new Date("2026-06-01T09:00:00Z"),
+    });
+
+    const after = await tx((trx) => store.getSkillById(trx, row.id));
+    expect(after?.nextRunAt?.toISOString()).toBe("2026-06-02T09:00:00.000Z");
+    expect(woken.wake).toHaveBeenCalledOnce();
+  });
+
+  it("logs a refused fire once, after the commit, when the transaction is retried", async () => {
+    const row = await seedScheduled({ scheduleNextRunAt: new Date("2026-06-01T08:00:00Z") });
+    const eventId = `${row.id}:2026-06-01T08:00:00.000Z`;
+    const owedEvents = mock<Pick<OwedEventStore, "record">>();
+    owedEvents.record.mockResolvedValue([{ kind: "refused", eventId, reason: "invalid_event" }]);
+    // The first attempt rolls back, as a serialization failure's does, and the transactor retries.
+    const rollback = new Error("serialization failure");
+    const runInTx: Transactor = async (cb) => {
+      await tx(async (trx) => {
+        await cb(trx);
+        throw rollback;
+      }).catch((error: unknown) => {
+        if (error !== rollback) throw error;
+      });
+      return tx(cb);
+    };
+    const warn = vi.spyOn(logger, "warn").mockImplementation(() => undefined);
+
+    try {
+      await advanceDueSkillSchedules({
+        runInTx,
+        store,
+        owedEvents,
+        relay: relay(),
+        userTimezone: "UTC",
+        now: () => new Date("2026-06-01T09:00:00Z"),
+      });
+
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(warn).toHaveBeenCalledWith(
+        { eventId, reason: "invalid_event" },
+        "owed skill cron fire is refused",
+      );
+    } finally {
+      warn.mockRestore();
+    }
+  });
+});
+
+describe("skillCronTickerFunction", () => {
+  it("is a cron alone, every minute", () => {
+    expect(skillCronTickerFunction).toMatchObject({
+      id: "skill-cron-ticker",
+      workflowType: "skillCronTickerWorkflow",
+      trigger: null,
+      lane: null,
+      cron: { schedule: "* * * * *", paused: false },
+    });
   });
 });

@@ -1,15 +1,16 @@
 /// <reference path="../../test/vitest.d.ts" />
 
 /**
- * The pipeline run engine against a real Inngest dev server and real
- * Postgres: `startPipelineRun` → `pipeline-stage-runner` → a parked gate →
- * `pipeline-gate-resolver` → completion, through the functions `bootstrap()`
- * registers.
+ * The pipeline run engine against a real Inngest dev server, the Temporal
+ * dev server and real Postgres: `startPipelineRun` → `pipeline-stage-runner`
+ * (Inngest) → a parked gate → `pipeline-gate-resolver` (Temporal) →
+ * completion, through the functions and activities `bootstrap()` registers.
  *
- * What this proves over the unit tier: the stage runner and resolver under
- * real step replays, the first stage's wait for the starting chat turn, the
- * event wiring (stage.due dedup ids, `pipeline/gate.settled`, the waiter's
- * timeout), and the gate claim against Postgres rather than PGlite.
+ * What this proves over the unit tier: the stage runner under real step
+ * replays, the first stage's wait for the starting chat turn, the event
+ * wiring across the engines (stage.due dedup ids, `pipeline/gate.settled`,
+ * the waiter's timeout), and the gate claim against Postgres rather than
+ * PGlite.
  *
  * The model is a canned stub: stage turns reply with fixed text, so the
  * assertions are about the engine, not model output.
@@ -26,11 +27,11 @@ import { profiles } from "../agent/store/schema.js";
 import { db } from "../db/index.js";
 import { bootstrap } from "../index.js";
 import {
+  buildPipelineGateTapEvent,
   directInbound,
   directOutbound,
   inboundReady,
   pipelineGateKey,
-  pipelineGateResolved,
   pipelineGateSettled,
   pipelineStageDue,
   responseReady,
@@ -38,9 +39,16 @@ import {
 import { anthropicAttachmentLimits } from "../llm/attachment-limits.js";
 import type { LlmProvider } from "../llm/provider.js";
 import type { ChatParams, LlmResponse } from "../llm/types.js";
+import { logger } from "../logger.js";
+import {
+  createTemporalWorker,
+  productionWorkflowBundle,
+  type TemporalWorker,
+} from "../temporal/worker.js";
 import { channelSessions, channels, inboundMessages } from "../transport/store/schema.js";
 import { expectDefined, expectOk } from "./assertions.js";
 import { createIsolatedUser } from "./isolated-user.js";
+import { fileTemporal } from "./worker-temporal.js";
 
 const DRAFT_REPLY = "Draft: add a retry around the flaky call.";
 const BUILD_REPLY = "Built: the retry is in.";
@@ -104,6 +112,7 @@ const stubProvider: LlmProvider = {
 
 let app: Awaited<ReturnType<typeof bootstrap>>;
 let connection: Awaited<ReturnType<typeof connect>>;
+let temporalWorker: { worker: TemporalWorker; running: Promise<void> } | undefined;
 let userId: string;
 let directChannelId: string;
 let telegramChannelId: string;
@@ -145,6 +154,22 @@ beforeAll(async () => {
   connection = await connect({
     apps: [{ client: app.inngest, functions: [...app.functions, ...captures] }],
   });
+  // The worker `cogmo serve` runs, without its Schedule reconcile, which
+  // would delete the Schedules of other files sharing the namespace.
+  const { temporal, dispatcher, publisher } = app.orchestration;
+  const worker = await createTemporalWorker({
+    connection: temporal.connection,
+    namespace: temporal.namespace,
+    taskQueue: fileTemporal().taskQueue,
+    dispatcher,
+    publisher,
+    activities: app.temporalActivities,
+    workflowBundle: await productionWorkflowBundle(logger),
+    shutdownGraceTime: "1s",
+    logger,
+    sinks: {},
+  });
+  temporalWorker = { worker, running: worker.run() };
 
   // Private user: every row this file asserts on hangs off this user.
   userId = await createIsolatedUser(db);
@@ -161,6 +186,11 @@ beforeAll(async () => {
 
 afterAll(async () => {
   if (connection) await connection.close();
+  if (temporalWorker) {
+    temporalWorker.worker.shutdown();
+    await temporalWorker.running;
+  }
+  await app?.orchestration.temporal.close();
 });
 
 type Gate = NonNullable<Stage["gate"]>;
@@ -323,8 +353,9 @@ describe("pipeline run engine", () => {
     await waitForOutbound(seeded.directAddress, DRAFT_REPLY);
 
     const gateKey = pipelineGateKey(runId, "approve", 0);
-    await app.inngest.send(
-      pipelineGateResolved.create({ runId, gateKey, conversationId, decision: "approved" }),
+    // A tap emits through the publisher, which routes it to the resolver on Temporal.
+    await app.orchestration.publisher.send(
+      buildPipelineGateTapEvent({ runId, gateKey, conversationId, decision: "approved" }),
     );
 
     const completed = await waitForRun(
@@ -337,7 +368,10 @@ describe("pipeline run engine", () => {
       draft: { kind: "text", text: DRAFT_REPLY },
       build: { kind: "text", text: BUILD_REPLY },
     });
-    expect(completed.gateResolution).toEqual({ gateKey, resolverRunId: expect.any(String) });
+    expect(completed.gateResolution).toEqual({
+      gateKey,
+      resolverRunId: expect.stringMatching(/^pipeline-gate-resolver:/),
+    });
     await waitForOutbound(seeded.directAddress, `✅ Pipeline "${seeded.name}" completed.`);
 
     // The waiter's cancel went out once for this gate, and each stage was
@@ -392,7 +426,7 @@ describe("pipeline run engine", () => {
     });
     expect(completed.gateResolution).toEqual({
       gateKey: pipelineGateKey(runId, "approve", 0),
-      resolverRunId: expect.any(String),
+      resolverRunId: expect.stringMatching(/^pipeline-gate-resolver:/),
     });
     await waitForOutbound(
       seeded.directAddress,
@@ -454,8 +488,8 @@ describe("pipeline run engine", () => {
         20_000,
       );
       expect(parked.stageOutputs).toEqual({ draft: { kind: "text", text: DRAFT_REPLY } });
-      await app.inngest.send(
-        pipelineGateResolved.create({
+      await app.orchestration.publisher.send(
+        buildPipelineGateTapEvent({
           runId,
           gateKey: pipelineGateKey(runId, "approve", 0),
           conversationId,

@@ -18,10 +18,10 @@ export interface CodingRun {
   runId: string;
   stepRun: Durable["run"];
   /**
-   * Durable bus emit. The failure channel uses it so a transient send blip
-   * surfaces as a function failure (caught by the `coding-task-reconcile`
-   * system-event subscriber) rather than a silently-swallowed
-   * `coding/task/failed` event.
+   * Durable emit (`Durable.sendEvent`). The failure channel uses it so a transient send
+   * blip surfaces as a function failure (caught by the
+   * `coding-task-reconcile` system-event subscriber) rather than a
+   * silently-swallowed `coding/task/failed` event.
    */
   stepSendEvent: Durable["sendEvent"];
   log: Logger;

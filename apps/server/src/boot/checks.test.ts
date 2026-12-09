@@ -22,6 +22,7 @@ import {
   checkInngestAuth,
   checkS3Bucket,
   checkS3KeyPair,
+  checkTemporal,
   checkUuidv7,
   HindsightCompatSchema,
   loadHindsightCompat,
@@ -30,6 +31,7 @@ import {
   runHindsightChecks,
   type S3BucketTarget,
   systemBootClock,
+  type TemporalProbe,
 } from "./checks.js";
 
 interface FakeClock extends BootClock {
@@ -1243,5 +1245,192 @@ describe("checkHindsightVersion", () => {
 
   it("hard-fails when the server reports a version semver can't parse or coerce", async () => {
     await expect(check(memoryReporting("not-a-version"))).rejects.toThrow(BootCheckError);
+  });
+});
+
+describe("checkTemporal", () => {
+  const temporalTarget = { address: "temporal:7233", namespace: "cogmo" };
+
+  /** A gRPC status error, as the native client raises it. */
+  function grpcError(code: number, message: string): Error {
+    return Object.assign(new Error(message), { code, details: message, metadata: {} });
+  }
+
+  function probe(overrides: Partial<TemporalProbe<string>> = {}) {
+    return {
+      connect: vi.fn<TemporalProbe<string>["connect"]>().mockResolvedValue("connection"),
+      describeNamespace: vi
+        .fn<TemporalProbe<string>["describeNamespace"]>()
+        .mockResolvedValue(undefined),
+      close: vi.fn<TemporalProbe<string>["close"]>().mockResolvedValue(undefined),
+      ...overrides,
+    };
+  }
+
+  it("returns the connection once the namespace is described", async () => {
+    const temporal = probe();
+
+    await expect(checkTemporal(temporal, temporalTarget, context())).resolves.toBe("connection");
+    expect(temporal.describeNamespace).toHaveBeenCalledWith(
+      "connection",
+      "cogmo",
+      expect.any(AbortSignal),
+    );
+    expect(temporal.close).not.toHaveBeenCalled();
+  });
+
+  it("fails at once on a missing namespace, naming the fix, and closes the connection", async () => {
+    const clock = fakeClock();
+    const temporal = probe({
+      describeNamespace: vi.fn().mockRejectedValue(grpcError(5, "Namespace cogmo is not found.")),
+    });
+
+    const err = await checkTemporal(temporal, temporalTarget, context(clock)).catch(
+      (e: unknown) => e,
+    );
+
+    expect(err).toBeInstanceOf(BootCheckError);
+    expect(String(err)).toMatch(/no namespace "cogmo".*temporal operator namespace create/);
+    expect(clock.sleeps).toEqual([]);
+    expect(temporal.close).toHaveBeenCalledWith("connection");
+  });
+
+  it.each([7, 16])("fails at once when the server refuses the call (gRPC %i)", async (code) => {
+    const clock = fakeClock();
+    const temporal = probe({
+      describeNamespace: vi.fn().mockRejectedValue(grpcError(code, "denied")),
+    });
+
+    await expect(checkTemporal(temporal, temporalTarget, context(clock))).rejects.toThrow(
+      /refused DescribeNamespace/,
+    );
+    expect(clock.sleeps).toEqual([]);
+    expect(temporal.close).toHaveBeenCalledWith("connection");
+  });
+
+  it("retries a server it can't reach, and passes once it connects", async () => {
+    const clock = fakeClock();
+    const temporal = probe({
+      connect: vi
+        .fn<TemporalProbe<string>["connect"]>()
+        .mockRejectedValueOnce(new Error("Connection refused"))
+        .mockResolvedValue("connection"),
+    });
+
+    await expect(checkTemporal(temporal, temporalTarget, context(clock))).resolves.toBe(
+      "connection",
+    );
+    expect(clock.sleeps).toEqual([1_000]);
+  });
+
+  it("keeps a connection across attempts while the namespace call is unavailable", async () => {
+    const clock = fakeClock();
+    const temporal = probe({
+      describeNamespace: vi
+        .fn<TemporalProbe<string>["describeNamespace"]>()
+        .mockRejectedValueOnce(grpcError(14, "unavailable"))
+        .mockResolvedValue(undefined),
+    });
+
+    await expect(checkTemporal(temporal, temporalTarget, context(clock))).resolves.toBe(
+      "connection",
+    );
+    expect(temporal.connect).toHaveBeenCalledTimes(1);
+    expect(temporal.describeNamespace).toHaveBeenCalledTimes(2);
+  });
+
+  // The native client's message for each refusal, as the SDK's core reports it.
+  it.each([
+    [
+      "no client certificate",
+      'Failed to call GetSystemInfo: code: \'Unknown error\', message: "transport error", source: tonic::transport::Error(Transport, hyper::Error(Io, Custom { kind: InvalidData, error: "received fatal alert: CertificateRequired" }))',
+    ],
+    [
+      "a client certificate from another CA",
+      'Failed to call GetSystemInfo: code: \'Unknown error\', message: "transport error", source: tonic::transport::Error(Transport, hyper::Error(Io, Custom { kind: InvalidData, error: "received fatal alert: UnknownCA" }))',
+    ],
+    [
+      "an untrusted server certificate",
+      "tonic::transport::Error(Transport, ConnectError(Custom { kind: InvalidData, error: InvalidCertificate(UnknownIssuer) }))",
+    ],
+    [
+      "a server name the certificate doesn't carry",
+      'tonic::transport::Error(Transport, ConnectError(Custom { kind: InvalidData, error: InvalidCertificate(NotValidForNameContext { expected: DnsName("temporal"), presented: ["DnsName(\\"temporal-frontend\\")"] }) }))',
+    ],
+    [
+      "a plaintext server",
+      "tonic::transport::Error(Transport, ConnectError(Custom { kind: InvalidData, error: InvalidMessage(InvalidContentType) }))",
+    ],
+    ["a key the client can't parse", "tonic::transport::Error(Transport, PrivateKeyParseError)"],
+    [
+      "a key that doesn't match the client certificate",
+      "tonic::transport::Error(Transport, InconsistentKeys(KeyMismatch))",
+    ],
+    ["a server name that is no DNS name", "invalid server name: InvalidDnsNameError"],
+  ])("fails at once when the TLS handshake fails: %s", async (_case, message) => {
+    const clock = fakeClock();
+    const temporal = probe({ connect: vi.fn().mockRejectedValue(new Error(message)) });
+
+    const err = await checkTemporal(temporal, temporalTarget, context(clock)).catch(
+      (e: unknown) => e,
+    );
+
+    expect(err).toBeInstanceOf(BootCheckError);
+    expect(String(err)).toMatch(/temporal:7233 failed the TLS handshake.*TEMPORAL_TLS/);
+    expect(clock.sleeps).toEqual([]);
+    expect(temporal.connect).toHaveBeenCalledTimes(1);
+  });
+
+  it("retries a connection the server resets, which a restarting server also does", async () => {
+    const clock = fakeClock();
+    const temporal = probe({
+      connect: vi
+        .fn<TemporalProbe<string>["connect"]>()
+        .mockRejectedValueOnce(
+          new Error(
+            "Failed to call GetSystemInfo: code: 'Unknown error', message: \"transport error\", source: tonic::transport::Error(Transport, hyper::Error(Io, Kind(ConnectionReset)))",
+          ),
+        )
+        .mockResolvedValue("connection"),
+    });
+
+    await expect(checkTemporal(temporal, temporalTarget, context(clock))).resolves.toBe(
+      "connection",
+    );
+    expect(clock.sleeps).toEqual([1_000]);
+  });
+
+  it("fails closed at the deadline, naming the address, when it never connects", async () => {
+    const temporal = probe({
+      connect: vi.fn().mockRejectedValue(new Error("Connection refused")),
+    });
+
+    await expect(checkTemporal(temporal, temporalTarget, context())).rejects.toThrow(
+      /within 60s.*temporal:7233 → .*Connection refused/,
+    );
+    expect(temporal.close).not.toHaveBeenCalled();
+  });
+
+  it("closes a connection that arrives after its attempt timed out", async () => {
+    const clock = fakeClock();
+    let connectLate: (connection: string) => void = () => {};
+    const temporal = probe({
+      connect: vi
+        .fn<TemporalProbe<string>["connect"]>()
+        .mockReturnValueOnce(
+          new Promise((resolve) => {
+            connectLate = resolve;
+          }),
+        )
+        .mockResolvedValue("second"),
+    });
+
+    const checked = checkTemporal(temporal, temporalTarget, context(clock));
+    await vi.waitFor(() => expect(temporal.connect).toHaveBeenCalledTimes(1));
+    clock.expire();
+    await expect(checked).resolves.toBe("second");
+    connectLate("first");
+    await vi.waitFor(() => expect(temporal.close).toHaveBeenCalledWith("first"));
+    expect(temporal.close).not.toHaveBeenCalledWith("second");
   });
 });

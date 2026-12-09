@@ -1,7 +1,9 @@
+import { match } from "ts-pattern";
 import type { Durable } from "../../inngest/durable.js";
 import { inboundReady } from "../../inngest/events.js";
 import { debounceWaitMs } from "../../metrics.js";
 import { durableSleepMs } from "./durable-sleep.js";
+import { type NewestTriggerDeps, newestTrigger } from "./newest-trigger.js";
 
 export interface FireDebounceTimerArgs {
   /** Which timer this is, as the wait histogram labels it. */
@@ -14,8 +16,11 @@ export interface FireDebounceTimerArgs {
 
 /**
  * An idle or maxwait timer's run: sleep out the wait, then emit
- * `inbound/ready` for the inbound that started it. Cancellation is the
- * function's (`cancelOn`), so reaching the emit means no cancel arrived.
+ * `inbound/ready`. Cancellation is the function's (`cancelOn`), so reaching
+ * the emit means no cancel arrived. An idle timer closes the conversation's
+ * window, so it fires with the conversation's newest inbound
+ * ({@link newestTrigger}); a maxwait timer fires with the inbound that started
+ * it, which admission skips as `stale` once a turn has batched it.
  *
  * Sleep and histogram sample share one millisecond value, and it is a whole
  * number of seconds, so "how long did debounce hold this turn" reads the same
@@ -25,17 +30,17 @@ export interface FireDebounceTimerArgs {
  */
 export async function fireDebounceTimer(
   step: Pick<Durable, "run" | "sendEvent" | "sleep">,
+  deps: NewestTriggerDeps,
   args: FireDebounceTimerArgs,
 ): Promise<void> {
+  const { conversationId, inboundMessageId } = args;
   const ms = durableSleepMs(args.timeoutMs);
   await step.sleep("wait", `${ms}ms`);
-  await step.sendEvent(
-    "fire",
-    inboundReady.create({
-      conversationId: args.conversationId,
-      triggerInboundId: args.inboundMessageId,
-    }),
-  );
+  const triggerInboundId = await match(args.kind)
+    .with("idle", () => newestTrigger(step, deps, { conversationId, inboundMessageId }))
+    .with("maxwait", async () => inboundMessageId)
+    .exhaustive();
+  await step.sendEvent("fire", inboundReady.create({ conversationId, triggerInboundId }));
   await step.run("record-wait", async () => {
     debounceWaitMs.record(ms, { kind: args.kind });
   });

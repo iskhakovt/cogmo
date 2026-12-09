@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
 import type { Transactor } from "../../db/index.js";
 import { inngest } from "../../inngest/client.js";
+import type { EventPublisher } from "../../inngest/durable.js";
 import { logger } from "../../logger.js";
 import { spyOnInngestSend } from "../../test/factories.js";
 import {
@@ -36,7 +37,7 @@ function basePayload(
 
 describe("reconcileCodingTaskFailure", () => {
   // `reconciled` carries `failureReason` so the durable wrapper
-  // (`createCodingTaskReconcile`) can pass it to `step.sendEvent`. The
+  // (`createCodingTaskReconcile`) can pass it to its emit step. The
   // pure function does NOT emit — that's the wrapper's job. See the
   // PR #267 review for the bug trace that motivated this split.
   it("flips non-terminal coding_tasks row to failed and returns the failureReason for the wrapper to emit", async () => {
@@ -177,7 +178,7 @@ describe("reconcileCodingTaskFailure", () => {
     );
 
     // Pin on both the DB write (what gets persisted) and the returned
-    // `failureReason` (what the wrapper passes to step.sendEvent). The
+    // `failureReason` (what the wrapper passes to its emit step). The
     // two MUST be the same string — divergence would mean the
     // post-mortem reason in `coding_tasks.failure_reason` and the
     // event payload disagree.
@@ -221,7 +222,7 @@ describe("reconcileCodingTaskFailure", () => {
 //
 // The durability fix split the work into two `step.*` calls:
 //   step 1: `step.run("reconcile", ...)` — caches the DB write result.
-//   step 2: `step.sendEvent("emit-failed", ...)` — durable bus emit
+//   step 2: `step.run("emit-failed", ...)` — a durable publisher send
 //           with `id: "reconcile-${run_id}"` as the idempotency key.
 //
 // These tests pin the split — that the emit is durable, runs only on
@@ -257,7 +258,11 @@ describe("createCodingTaskReconcile — durable wrapper", () => {
   it("on a reconciled memo predating `failure`: reads its text as the run_terminated detail and emits once under 'reconcile-' + run_id", async () => {
     const store = mock<CodingStore>();
     const fn = createCodingTaskReconcile(
-      { runInTx: ((cb) => cb({ __mockTx: true } as never)) as Transactor, store },
+      {
+        runInTx: ((cb) => cb({ __mockTx: true } as never)) as Transactor,
+        store,
+        publisher: inngest,
+      },
       inngest,
     );
     // Pre-stub the DB step as already-cached with a `reconciled`
@@ -303,7 +308,10 @@ describe("createCodingTaskReconcile — durable wrapper", () => {
 
   it("refuses a reconciled memo that carries no failure instead of emitting an empty one", async () => {
     const store = mock<CodingStore>();
-    const fn = createCodingTaskReconcile({ runInTx: fakeRunInTx, store }, inngest);
+    const fn = createCodingTaskReconcile(
+      { runInTx: fakeRunInTx, store, publisher: inngest },
+      inngest,
+    );
     const engine = new InngestTestEngine({
       function: fn,
       events: [
@@ -327,9 +335,57 @@ describe("createCodingTaskReconcile — durable wrapper", () => {
     expect(sendSpy).not.toHaveBeenCalled();
   });
 
-  it("on reconciled: invokes step.sendEvent exactly once with the memoized failure", async () => {
+  it("on reconciled: emits through the publisher in its `emit-failed` step", async () => {
     const store = mock<CodingStore>();
-    const fn = createCodingTaskReconcile({ runInTx: fakeRunInTx, store }, inngest);
+    const publisher = mock<EventPublisher>();
+    publisher.send.mockResolvedValue(undefined);
+    const fn = createCodingTaskReconcile({ runInTx: fakeRunInTx, store, publisher }, inngest);
+    const reconciled = {
+      id: "reconcile",
+      handler: () => ({
+        status: "reconciled" as const,
+        taskId: "task-004",
+        failure: { reason: "run_terminated" as const, detail: "worker gone" },
+      }),
+    };
+    const event = makeFailureEvent({
+      taskId: "task-004",
+      runId: "run-ddd",
+      functionId: "cogmo-coding-task-verify",
+    });
+
+    const { error } = await new InngestTestEngine({
+      function: fn,
+      events: [event],
+      steps: [reconciled],
+    }).execute();
+
+    expect(error).toBeUndefined();
+    expect(publisher.send).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        name: "coding/task/failed",
+        id: "reconcile-run-ddd",
+        data: { taskId: "task-004", reason: "run_terminated", detail: "worker gone" },
+      }),
+    );
+    expect(sendSpy).not.toHaveBeenCalled();
+
+    publisher.send.mockClear();
+    const memoized = await new InngestTestEngine({
+      function: fn,
+      events: [event],
+      steps: [reconciled, { id: "emit-failed", handler: () => undefined }],
+    }).execute();
+    expect(memoized.error).toBeUndefined();
+    expect(publisher.send).not.toHaveBeenCalled();
+  });
+
+  it("on reconciled: emits exactly once with the memoized failure", async () => {
+    const store = mock<CodingStore>();
+    const fn = createCodingTaskReconcile(
+      { runInTx: fakeRunInTx, store, publisher: inngest },
+      inngest,
+    );
     const engine = new InngestTestEngine({
       function: fn,
       events: [
@@ -365,7 +421,10 @@ describe("createCodingTaskReconcile — durable wrapper", () => {
 
   it("masks a reason a step stored unmasked before it emits", async () => {
     const store = mock<CodingStore>();
-    const fn = createCodingTaskReconcile({ runInTx: fakeRunInTx, store }, inngest);
+    const fn = createCodingTaskReconcile(
+      { runInTx: fakeRunInTx, store, publisher: inngest },
+      inngest,
+    );
     const engine = new InngestTestEngine({
       function: fn,
       events: [
@@ -406,7 +465,11 @@ describe("createCodingTaskReconcile — durable wrapper", () => {
     async (reason) => {
       const store = mock<CodingStore>();
       const fn = createCodingTaskReconcile(
-        { runInTx: ((cb) => cb({ __mockTx: true } as never)) as Transactor, store },
+        {
+          runInTx: ((cb) => cb({ __mockTx: true } as never)) as Transactor,
+          store,
+          publisher: inngest,
+        },
         inngest,
       );
       const cachedResult =

@@ -4,11 +4,12 @@
  *
  * Orchestration is Inngest (design/architecture.md → Orchestration Coupling):
  * functions are defined with `inngest.createFunction` in the domain module
- * that owns them, as thin controllers. A controller calls `fromStepTools(step)`
- * once and hands the resulting `Durable` to its use cases, which see only the
- * four primitives they use, typed against the events this project defines in
- * `events.ts`. Replay semantics are Inngest's and are not abstracted:
- * `.agents/rules/inngest.md` applies to every call through this port.
+ * that owns them, as thin controllers. A controller calls
+ * `fromStepTools(step, publisher)` once and hands the resulting `Durable` to
+ * its use cases, which see only the four primitives they use, typed against
+ * the events this project defines in `events.ts`. Replay semantics are
+ * Inngest's and are not abstracted: `.agents/rules/inngest.md` applies to
+ * every call through this port.
  */
 
 import type { EventType, GetStepTools, StandardSchemaV1 } from "inngest";
@@ -52,8 +53,10 @@ type EventBatch = DefinedEvent | DefinedEvent[];
 
 /**
  * Publishes events outside any step: the part of the Inngest client a deps bag
- * needs when it only emits. Inside a function, emit with `Durable.sendEvent`,
- * which is memoized per step id; `send` is not, so it re-fires on every replay.
+ * needs when it only emits. The publisher boot hands domain code reaches
+ * Inngest, and the Temporal dispatcher for an event a registered Temporal
+ * function concerns (`createDualPublisher`). `send` is not memoized, so inside
+ * a function it re-fires on every replay unless it sits in a step.
  */
 export interface EventPublisher {
   send(events: EventBatch): Promise<unknown>;
@@ -124,7 +127,13 @@ export interface Durable {
    * `StepError` on every later invocation.
    */
   run<T>(id: string, body: () => Promise<T & JsonSafe<T>>): Promise<T>;
-  /** Emit one event or a batch, once per run for each `id`. */
+  /**
+   * Emit one event or a batch through the publisher, inside the step `id`, so
+   * it reaches Inngest and any Temporal function the event concerns. The step
+   * memoizes the send, not delivery: a retry after the send and before the
+   * step is recorded sends again, so an event a consumer must not see twice
+   * carries an `id` from durable state.
+   */
   sendEvent(id: string, events: EventBatch): Promise<void>;
   /** Suspend the run for `duration`, at Inngest's one-second resolution. */
   sleep(id: string, duration: Duration): Promise<void>;
@@ -136,27 +145,23 @@ export interface Durable {
 }
 
 /** The parts of an Inngest handler's `step` the adapter maps. */
-type InngestStep = Pick<
-  GetStepTools<typeof inngest>,
-  "run" | "sendEvent" | "sleep" | "waitForEvent"
->;
+type InngestStep = Pick<GetStepTools<typeof inngest>, "run" | "sleep" | "waitForEvent">;
 
 /**
- * Map an Inngest handler's `step` onto the port. Each method forwards to the
- * matching step tool when called, and `run` returns the step tool's own
- * promise, so step ids, their order, retries and rejections are Inngest's.
+ * Map an Inngest handler's `step` onto the port. `run`, `sleep` and
+ * `waitForEvent` forward to the matching step tool when called and return its
+ * own promise, so step ids, their order, retries and rejections are Inngest's.
+ * `sendEvent` is a `run` step whose body sends through `publisher`.
  */
-export function fromStepTools(step: InngestStep): Durable {
+export function fromStepTools(step: InngestStep, publisher: EventPublisher): Durable {
+  const run = runFromStepTools(step);
   return {
-    // Inngest types a step result as `Jsonify<T>`, what `T` becomes after the
-    // JSON round-trip through its state store. `run`'s `JsonSafe<T>` check
-    // rejects the shapes that round-trip changes, so for a `T` that passes it
-    // the two coincide, up to the cases `JsonSafe` lists as unseen; the cast
-    // restates that for a compiler that can't relate `Jsonify<T>` to an
-    // unresolved `T`.
-    run: <T>(id: string, body: () => Promise<T & JsonSafe<T>>) => step.run(id, body) as Promise<T>,
+    run,
+    // A replay returns the step's memoized result, which this discards.
     sendEvent: async (id, batch) => {
-      await step.sendEvent(id, batch);
+      await run(id, async () => {
+        await publisher.send(batch);
+      });
     },
     sleep: (id, duration) => step.sleep(id, duration),
     // Inngest's `WaitForEventResult` is a conditional over the options type,
@@ -165,4 +170,15 @@ export function fromStepTools(step: InngestStep): Durable {
     waitForEvent: <E extends DefinedEventType>(id: string, options: WaitForEventOptions<E>) =>
       step.waitForEvent(id, options) as Promise<ReceivedEvent<E> | null>,
   };
+}
+
+/** The port's `run` alone, for a handler that plans no other step. */
+export function runFromStepTools(step: Pick<InngestStep, "run">): Durable["run"] {
+  // Inngest types a step result as `Jsonify<T>`, what `T` becomes after the
+  // JSON round-trip through its state store. `run`'s `JsonSafe<T>` check
+  // rejects the shapes that round-trip changes, so for a `T` that passes it
+  // the two coincide, up to the cases `JsonSafe` lists as unseen; the cast
+  // restates that for a compiler that can't relate `Jsonify<T>` to an
+  // unresolved `T`.
+  return <T>(id: string, body: () => Promise<T & JsonSafe<T>>) => step.run(id, body) as Promise<T>;
 }

@@ -5,11 +5,12 @@ import type { PipelineRunStore } from "../agent/pipeline/store/index.js";
 import type { AgentStore } from "../agent/store/index.js";
 import type { Transactor } from "../db/index.js";
 import type { EventPublisher } from "../inngest/durable.js";
-import type { inboundArrived as InboundArrivedEvent } from "../inngest/events.js";
 import type { McpRegistry } from "../mcp/registry.js";
 import type { SecretsStore } from "../secrets/store/index.js";
 import type { SkillRunner } from "../skills/runner.js";
 import type { SkillStore } from "../skills/store/index.js";
+import type { OwedEventRelay } from "../temporal/owed/relay.js";
+import type { OwedEventStore } from "../temporal/store/index.js";
 import type { AttachmentStore } from "./attachment-store.js";
 import { type BoundaryNamespace, createBoundary } from "./namespaces/boundary.js";
 import { type ChatsNamespace, createChats } from "./namespaces/chats.js";
@@ -135,7 +136,9 @@ export interface TransportDeps {
    */
   compactConversation?: (conversationId: string) => Promise<CompactConversationResult>;
   inngest: EventPublisher;
-  inboundArrived: typeof InboundArrivedEvent;
+  /** Where the namespaces record the events they owe (design/owed-events.md), and the relay they wake after the commit. */
+  owedEvents: OwedEventStore;
+  owedRelay: Pick<OwedEventRelay, "wake">;
   attachments: AttachmentStore;
   idleTimeoutMs: number;
   /**
@@ -164,14 +167,20 @@ export function createTransport(deps: TransportDeps): Transport {
     ...createSessions({
       ...ctx,
       defaultProfileId: deps.defaultProfileId,
-      inngest,
-      inboundArrived: deps.inboundArrived,
+      owedEvents: deps.owedEvents,
+      relay: deps.owedRelay,
       attachments: deps.attachments,
       idleTimeoutMs: deps.idleTimeoutMs,
       sessionReceive: deps.sessionReceive ?? "routed",
     }),
     senders: createSenders(ctx),
-    boundary: createBoundary({ ...ctx, inngest, defaultProfileId: deps.defaultProfileId }),
+    boundary: createBoundary({
+      ...ctx,
+      inngest,
+      owedEvents: deps.owedEvents,
+      relay: deps.owedRelay,
+      defaultProfileId: deps.defaultProfileId,
+    }),
     conversations: createConversations({
       ...ctx,
       defaultProfileId: deps.defaultProfileId,

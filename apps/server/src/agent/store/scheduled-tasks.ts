@@ -119,18 +119,17 @@ export interface ScheduledTaskStore {
   /**
    * Lock and return up to `limit` rows whose `next_run_at <= now` and that
    * are enabled, in `next_run_at` order. Uses `FOR UPDATE SKIP LOCKED` so
-   * concurrent ticker runs (e.g. a retried Inngest step) don't double-pick
+   * a concurrent transaction (a tick that starts while a timed-out tick's
+   * transaction is still open) doesn't double-pick
    * the same row. Caller MUST advance every returned row in the same
    * transaction via `advanceScheduledTask` before commit, otherwise the
    * row will re-fire on the next tick.
    *
    * Replay-safety note: this method does NOT need to be deterministic
-   * across invocations — its return value is captured inside the
-   * ticker's `step.run("lock-and-advance", ...)`, and Inngest replays
-   * the cached step result on retry rather than re-invoking the body.
-   * `now` is just the timestamp the caller snapshots once (outside
-   * `step.run`) and passes in so the SQL predicate is explicit, not a
-   * determinism mechanism.
+   * across invocations — its return value is the ticker's activity
+   * result, which Temporal records, so the workflow never re-reads it.
+   * `now` is just the timestamp the caller snapshots once and passes in
+   * so the SQL predicate is explicit, not a determinism mechanism.
    */
   lockDueScheduledTasks(
     tx: Transaction,

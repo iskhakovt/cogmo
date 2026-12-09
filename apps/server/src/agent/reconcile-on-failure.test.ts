@@ -1,6 +1,8 @@
 import { InngestTestEngine } from "@inngest/test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { mock } from "vitest-mock-extended";
 import { inngest } from "../inngest/client.js";
+import type { EventPublisher } from "../inngest/durable.js";
 import { buildConversationErroredEvent } from "../inngest/events.js";
 import { logger } from "../logger.js";
 import { expectDefined } from "../test/assertions.js";
@@ -92,7 +94,7 @@ describe("decideReconcile", () => {
 
 // ─── Wrapper-level: createHandleMessageReconcile ─────────────────────
 //
-// The wrapper makes ONE durable call — `step.sendEvent("emit-errored", ...)` —
+// The wrapper makes ONE durable call — `sendEvent("emit-errored", ...)` —
 // only on the reconciled branch. The decision function is pure (no DB)
 // so there's no `step.run("reconcile", ...)` like the coding variant has.
 // These tests pin (a) the emit fires only on reconciled, (b) the explicit
@@ -121,6 +123,9 @@ function makeFailureEvent(args: {
 }
 
 describe("createHandleMessageReconcile — durable wrapper", () => {
+  // The emit goes through the publisher; the client's own send is spied to
+  // prove nothing bypasses it.
+  const publisher = mock<EventPublisher>();
   let sendSpy: ReturnType<typeof spyOnInngestSend>;
 
   beforeEach(() => {
@@ -132,7 +137,7 @@ describe("createHandleMessageReconcile — durable wrapper", () => {
   });
 
   it("on reconciled: emits conversation/errored exactly once with idempotency id 'errored-' + run_id", async () => {
-    const fn = createHandleMessageReconcile(inngest);
+    const fn = createHandleMessageReconcile(inngest, publisher);
     const engine = new InngestTestEngine({
       function: fn,
       events: [
@@ -147,29 +152,28 @@ describe("createHandleMessageReconcile — durable wrapper", () => {
 
     await engine.execute();
 
-    expect(sendSpy).toHaveBeenCalledTimes(1);
-    const sendCall = expectDefined(sendSpy.mock.calls[0]?.[0], "first send call");
+    expect(publisher.send).toHaveBeenCalledTimes(1);
+    expect(sendSpy).not.toHaveBeenCalled();
+    const sendCall = expectDefined(publisher.send.mock.calls[0]?.[0], "first send call");
     expect(sendCall).toMatchObject({
-      payload: {
-        name: "conversation/errored",
-        // SAME id `onFailure` uses — bus-level dedup ensures
-        // `recover-conversation` runs exactly once regardless of whether
-        // `onFailure` or this reconcile got to the event bus first.
-        id: "errored-run-aaa",
-        data: {
-          conversationId: "conv-1",
-          runId: "run-aaa",
-          triggerInboundId: "inbound-1",
-          errorClass: "WorkerDeath",
-          causeClass: null,
-          errorMessage: expect.stringContaining("decoy failure"),
-        },
+      name: "conversation/errored",
+      // SAME id `onFailure` uses — bus-level dedup ensures
+      // `recover-conversation` runs exactly once regardless of whether
+      // `onFailure` or this reconcile got to the event bus first.
+      id: "errored-run-aaa",
+      data: {
+        conversationId: "conv-1",
+        runId: "run-aaa",
+        triggerInboundId: "inbound-1",
+        errorClass: "WorkerDeath",
+        causeClass: null,
+        errorMessage: expect.stringContaining("decoy failure"),
       },
     });
   });
 
   it("propagates null triggerInboundId (flush-triggered run that died) into the emitted event", async () => {
-    const fn = createHandleMessageReconcile(inngest);
+    const fn = createHandleMessageReconcile(inngest, publisher);
     const engine = new InngestTestEngine({
       function: fn,
       events: [
@@ -184,17 +188,15 @@ describe("createHandleMessageReconcile — durable wrapper", () => {
 
     await engine.execute();
 
-    const sendCall = expectDefined(sendSpy.mock.calls[0]?.[0], "first send call");
-    expect(sendCall).toMatchObject({
-      payload: { data: { triggerInboundId: null } },
-    });
+    const sendCall = expectDefined(publisher.send.mock.calls[0]?.[0], "first send call");
+    expect(sendCall).toMatchObject({ data: { triggerInboundId: null } });
   });
 
   it.each([
     ["not_handle_message", "coding-task-start", "conv-1"],
     ["missing_conversation_id", "cogmo-handle-message", undefined],
   ])("on skipped (reason=%s): does NOT emit", async (_reason, functionId, conversationId) => {
-    const fn = createHandleMessageReconcile(inngest);
+    const fn = createHandleMessageReconcile(inngest, publisher);
     const engine = new InngestTestEngine({
       function: fn,
       events: [
@@ -208,6 +210,7 @@ describe("createHandleMessageReconcile — durable wrapper", () => {
     });
 
     await engine.execute();
+    expect(publisher.send).not.toHaveBeenCalled();
     expect(sendSpy).not.toHaveBeenCalled();
   });
 
@@ -219,7 +222,7 @@ describe("createHandleMessageReconcile — durable wrapper", () => {
   // prior strict-inner-event-name check as exactly the silent skip
   // this test now guards against.
   it("reconciles on worker-death even when the inner event name is not inbound/ready", async () => {
-    const fn = createHandleMessageReconcile(inngest);
+    const fn = createHandleMessageReconcile(inngest, publisher);
     const engine = new InngestTestEngine({
       function: fn,
       events: [
@@ -233,13 +236,11 @@ describe("createHandleMessageReconcile — durable wrapper", () => {
       ],
     });
     await engine.execute();
-    const sendCall = expectDefined(sendSpy.mock.calls[0]?.[0], "first send call");
+    const sendCall = expectDefined(publisher.send.mock.calls[0]?.[0], "first send call");
     expect(sendCall).toMatchObject({
-      payload: {
-        name: "conversation/errored",
-        id: "errored-run-future",
-        data: { conversationId: "conv-1", runId: "run-future" },
-      },
+      name: "conversation/errored",
+      id: "errored-run-future",
+      data: { conversationId: "conv-1", runId: "run-future" },
     });
   });
 
@@ -248,7 +249,7 @@ describe("createHandleMessageReconcile — durable wrapper", () => {
   // a regular `onFailure`. Pin the prefix so future edits don't drop the
   // run_id / function_id markers.
   it("errorMessage carries run_id and function_id for traceability", async () => {
-    const fn = createHandleMessageReconcile(inngest);
+    const fn = createHandleMessageReconcile(inngest, publisher);
     const engine = new InngestTestEngine({
       function: fn,
       events: [
@@ -261,11 +262,9 @@ describe("createHandleMessageReconcile — durable wrapper", () => {
       ],
     });
     await engine.execute();
-    expect(expectDefined(sendSpy.mock.calls[0]?.[0], "first send call")).toMatchObject({
-      payload: {
-        data: {
-          errorMessage: expect.stringMatching(/run_id 01XYZ.*function_id cogmo-handle-message/),
-        },
+    expect(expectDefined(publisher.send.mock.calls[0]?.[0], "first send call")).toMatchObject({
+      data: {
+        errorMessage: expect.stringMatching(/run_id 01XYZ.*function_id cogmo-handle-message/),
       },
     });
   });

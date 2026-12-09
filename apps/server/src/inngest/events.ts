@@ -18,24 +18,21 @@ export type InboundArrivedData = z.infer<typeof inboundArrived.schema>;
 
 /**
  * Build an `inbound/arrived` event payload with a bus-dedup `id` keyed on
- * the inbound message — used wherever the emit may be retried after a
- * partial-progress failure (e.g. `resolveBoundary` emits N events in a
- * loop; an Inngest step.run retry after a mid-loop crash would re-emit
- * already-sent ones without this dedup). One inbound row, one router run,
- * regardless of how many times the emit path retries.
- *
- * `transport.emit` doesn't go through here because its emit is a single
- * send after a single insert — there's no partial-progress shape to
- * idempotently retry.
+ * the inbound message, `inbound-arrived-<inboundMessageId>`
+ * (design/orchestration-temporal.md → Event fan-out). `resolveBoundary`
+ * owes one per drained inbound, and the relay may publish one more than once
+ * (design/owed-events.md): one inbound row, one router run, however often it
+ * is published. `transport.emit` owes one per inbound it persists.
  */
 export function buildInboundArrivedEvent(data: InboundArrivedData) {
   return { ...inboundArrived.create(data), id: `inbound-arrived-${data.inboundMessageId}` };
 }
 
 /**
- * Fired when the orchestrator has persisted an assistant response.
- * Notification only — delivery is handled inline by the DeliveryRouter.
- * Consumed by: Observer (correction extraction), metrics, logging.
+ * Fired when the orchestrator has persisted an assistant response, with id
+ * `response-ready-<messageId>`. Notification only — delivery is handled
+ * inline by the DeliveryRouter. Consumed by: the idle timer, the pipeline
+ * stage runner's origin-turn wait.
  */
 export const responseReady = eventType("response/ready", {
   schema: z.object({
@@ -74,11 +71,11 @@ export const conversationIdle = eventType("conversation/idle", {
  * system-generated apology and can retry. See design/agent-resilience.md →
  * Off-ramps + Degraded reply.
  *
- * Emitted via `step.sendEvent` right after the durable persist step that
- * writes the degraded assistant message — same pattern as
- * `conversation/errored` in `onFailure`. Inngest's bus-level dedup on the
- * named step provides exactly-once delivery; no explicit idempotency `id`
- * needed.
+ * Emitted via `Durable.sendEvent` right after the durable persist step that
+ * writes the degraded assistant message, the step shape
+ * `conversation/errored` has in `onFailure`. The step sends once, with
+ * at-least-once delivery: unlike that event this one carries no `id`, so a
+ * retry after the send and before the step is recorded delivers a duplicate.
  *
  * `subtype` carries the classifier verdict when the loop exited through a
  * Class C / D tagged off-ramp (`empty_end_turn`, `stream_truncation`,
@@ -299,7 +296,7 @@ export function calculateElapsedCooldown(lastErroredAt: string): number {
  * `buildConversationCooldownEnteredEvent` — the dedup contract is
  * symmetric across all `conversation/*` events, and a missing id is
  * always a bug in the caller (Inngest's at-least-once delivery on
- * `step.sendEvent` would otherwise produce duplicate events; same risk
+ * `Durable.sendEvent` would otherwise produce duplicate events; same risk
  * for caller-side retries through `inngest.send`).
  *
  * Canonical id shape: `cooldown-cleared-${conversationId}-${lastErroredAt}`
@@ -320,11 +317,11 @@ export function buildConversationCooldownClearedEvent(
  * The Telegram adapter has stashed an inbound in `boundary_pending` and
  * sent the user a "Resume previous / Start fresh" prompt. The waiter
  * function (`boundary-waiter`) consumes this and starts the timeout.
- * `cancelOn` `boundary/resolved` ends the wait early when the user taps
- * a button (or runs `/new` / `/resume` while the hold is open).
+ * `boundary/resolved` cancels the wait when the user taps a button (or
+ * runs `/new` / `/resume` while the hold is open).
  *
- * Dedup id is `boundary-pending-${boundaryId}` so a retry of the
- * boundary-creating tx (Inngest at-least-once) doesn't start two waiters.
+ * The waiter's run id derives from `boundaryId`, so a resend starts no
+ * second waiter.
  */
 export const boundaryPendingEvent = eventType("conversation/boundary/pending", {
   schema: z.object({
@@ -342,10 +339,23 @@ export function buildBoundaryPendingEvent(data: BoundaryPendingData) {
 }
 
 /**
+ * How a hold was resolved (`boundaryResolvedReason` in
+ * `src/transport/boundary/resolved-reason.ts`). The event schema doesn't import
+ * domain code; events.test.ts pins the two together.
+ */
+const boundaryResolvedReasons = [
+  "user_resume",
+  "user_resume_target",
+  "user_fresh",
+  "user_command",
+  "waiter_timeout",
+] as const;
+
+/**
  * Fired when a boundary hold has been resolved — by user button tap,
  * by `/new` or `/resume` during the hold, or by waiter timeout falling
- * back to "fresh." Cancels the waiter (`cancelOn`) and is observability
- * for downstream consumers (no orchestrator dependency yet).
+ * back to "fresh." Cancels the waiter and starts `boundary-prompt-edit`,
+ * which rewrites the prompt on the channel that posted it.
  *
  * `resolvedConversationId` carries the conversation the buffered inbounds
  * landed in — the prior id for `resume`/`resume_target`, a freshly
@@ -353,19 +363,10 @@ export function buildBoundaryPendingEvent(data: BoundaryPendingData) {
  *
  * `promptMessageId` is the channel-side id of the prompt message the adapter
  * posted, copied off the holding row before it's deleted. The owning adapter's
- * listener uses it to rewrite the prompt to its outcome and strip the
+ * editor uses it to rewrite the prompt to its outcome and strip the
  * keyboard — so a resolved hold doesn't linger as an open question (including
  * the timeout path, where no channel callback runs).
  */
-export const boundaryResolvedReason = [
-  "user_resume",
-  "user_resume_target",
-  "user_fresh",
-  "user_command",
-  "waiter_timeout",
-] as const;
-export type BoundaryResolvedReason = (typeof boundaryResolvedReason)[number];
-
 export const boundaryResolvedEvent = eventType("conversation/boundary/resolved", {
   schema: z.object({
     boundaryId: z.string(),
@@ -373,7 +374,7 @@ export const boundaryResolvedEvent = eventType("conversation/boundary/resolved",
     platformAddress: z.string(),
     promptMessageId: z.string(),
     resolvedConversationId: z.string(),
-    reason: z.enum(boundaryResolvedReason),
+    reason: z.enum(boundaryResolvedReasons),
     drainedInboundCount: z.number().int().nonnegative(),
   }),
 });
@@ -679,11 +680,11 @@ export const inngestFunctionFailed = eventType("inngest/function.failed", {
 
 /**
  * Coding delegation — weekly orphan-run-branch sweep fan-out. The cron
- * lists managed coding repos and emits one event per repo so each repo's
- * cleanup runs in its own retry/observability lane (per Inngest's fan-out
- * idiom). Per-repo handlers query origin for `cogmo/run/*` refs, join with
- * the `coding_tasks` table, and delete refs whose task row is terminal +
- * older than 7 days OR has no row at all.
+ * lists managed coding repos and emits one event per repo, id
+ * `<cron trigger id>:<functionId>:fan-out-<repoId>`, so each repo's sweep
+ * runs as its own run on the sweep's lane. Each sweep queries origin for
+ * `cogmo/run/*` refs, joins with the `coding_tasks` table, and deletes refs
+ * whose task row is terminal + older than 7 days OR has no row at all.
  */
 export const codingRunBranchSweepRepo = eventType("coding/run-branch-sweep/repo", {
   schema: z.object({
@@ -807,6 +808,18 @@ export const modelCatalogRefreshRequested = eventType("model-catalog/refresh.req
 });
 
 /**
+ * One operator request, `requestId` naming it. No row records a request: the
+ * command invocation is the unit, so it mints the id once, and a second
+ * invocation is a second request.
+ */
+export function buildModelCatalogRefreshRequested(requestId: string) {
+  return {
+    ...modelCatalogRefreshRequested.create({}),
+    id: `model-catalog-refresh-requested-${requestId}`,
+  };
+}
+
+/**
  * One fire of a user/agent-defined scheduled task. Emitted by the
  * `scheduled-task-ticker` (1-min cron) for each row whose `next_run_at`
  * has passed and is still enabled. The fire handler builds a synthetic
@@ -814,9 +827,9 @@ export const modelCatalogRefreshRequested = eventType("model-catalog/refresh.req
  * `prompt` as the user-role message into the agent loop. See
  * design/scheduling.md → Agent Self-Scheduling.
  *
- * The event `id` (set by the ticker, not in the schema) is
- * `${taskId}:${scheduledFor}` — Inngest dedup'es per id within its
- * window, so a ticker retry that re-emits the same row produces a no-op.
+ * The event `id` is `${taskId}:${scheduledFor}`, from the row
+ * (`buildScheduledTaskFireEvent`): the ticker owes it with the advance
+ * (design/owed-events.md), and both engines dedupe a republish on it.
  *
  * `scheduledFor` is the timestamp the row was *supposed* to fire at —
  * threaded into the prompt by the fire handler so the model is
@@ -833,6 +846,12 @@ export const scheduledTaskFire = eventType("agent/scheduled-task.fire", {
   }),
 });
 
+export type ScheduledTaskFireData = z.infer<typeof scheduledTaskFire.schema>;
+
+export function buildScheduledTaskFireEvent(data: ScheduledTaskFireData) {
+  return { ...scheduledTaskFire.create(data), id: `${data.taskId}:${data.scheduledFor}` };
+}
+
 /**
  * One fire of a skill whose manifest declared a `schedule:` cron expression.
  * Emitted by the `skill-cron-ticker` (1-min cron) for each row whose
@@ -840,9 +859,9 @@ export const scheduledTaskFire = eventType("agent/scheduled-task.fire", {
  * the skill by id, no-ops if it has been disabled/deregistered since the tick
  * locked the row, and otherwise invokes the skill with empty inputs.
  *
- * The event `id` (set by the ticker, not in the schema) is
- * `${skillId}:${scheduledFor}` — Inngest dedup'es per id within its window,
- * so a ticker retry that re-emits the same row produces a no-op.
+ * The event `id` is `${skillId}:${scheduledFor}`, from the row
+ * (`buildSkillCronFireEvent`): the ticker owes it with the advance
+ * (design/owed-events.md), and both engines dedupe a republish on it.
  *
  * `gitSha` is the deploy pinned at lock time. The fire handler does not
  * enforce it against the current row's `git_sha` — `runner.invoke` reads
@@ -863,6 +882,12 @@ export const skillCronFire = eventType("skills/cron.fire", {
     scheduledFor: z.string(), // ISO 8601 UTC
   }),
 });
+
+export type SkillCronFireData = z.infer<typeof skillCronFire.schema>;
+
+export function buildSkillCronFireEvent(data: SkillCronFireData) {
+  return { ...skillCronFire.create(data), id: `${data.skillId}:${data.scheduledFor}` };
+}
 
 // --- User-defined pipelines (design/pipelines.md → Execution Model) ---
 
@@ -930,9 +955,10 @@ export function parsePipelineGateKey(gateKey: string): { stageId: string; iterat
 
 /**
  * A run has parked on a `gate` stage (`status = waiting_gate`). Two
- * independent consumers: the channel adapter posts the Approve / Cancel
- * keyboard, and `pipeline-gate-waiter` sleeps out the timeout (re-arming
- * for reminders) and resolves with the declared `onTimeout` action.
+ * independent consumers: `pipeline-gate-prompt` posts the Approve / Cancel
+ * keyboard through the run conversation's channels, and
+ * `pipeline-gate-waiter` sleeps out the timeout (re-arming for reminders) and
+ * resolves with the declared `onTimeout` action.
  */
 export const pipelineGatePending = eventType("pipeline/gate.pending", {
   schema: z.object({
@@ -944,8 +970,6 @@ export const pipelineGatePending = eventType("pipeline/gate.pending", {
     // schema doesn't import domain code; events.test.ts pins the two together.
     pipelineName: z.string().max(64),
     stageId: z.string().max(64),
-    /** The gate's prose instructions — rendered above the keyboard. */
-    prompt: z.string(),
     timeoutMs: z.number().int().positive(),
     onTimeout: z.discriminatedUnion("kind", [
       z.object({ kind: z.literal("proceed") }),
@@ -963,6 +987,7 @@ export const pipelineGatePending = eventType("pipeline/gate.pending", {
 
 export type PipelineGatePendingData = z.infer<typeof pipelineGatePending.schema>;
 
+/** Keyed on the gate: the waiter's run id and every id it emits derive from it. */
 export function buildPipelineGatePendingEvent(data: PipelineGatePendingData) {
   return { ...pipelineGatePending.create(data), id: `pipeline-gate-pending-${data.gateKey}` };
 }
@@ -981,11 +1006,10 @@ export type PipelineGateDecision = (typeof pipelineGateDecisions)[number];
  * `pipeline-gate-resolver`, which moves the run out of `waiting_gate` and
  * advances or cancels it, then emits `pipeline/gate.settled`.
  *
- * Deliberately NOT bus-deduped on the gate key: a tap and a timeout racing
- * for the same gate carry different decisions, and the resolver's
- * conditional `waiting_gate → running` transition is what picks the winner.
- * A dedup id would silently drop whichever landed second before the resolver
- * could tell the user their tap came too late.
+ * Its id carries the decision as well as the gate: a tap and a timeout racing
+ * for the same gate are different events, both reach the resolver, and its
+ * conditional `waiting_gate → running` transition picks the winner, so a
+ * losing tap still hears that it came too late.
  */
 export const pipelineGateResolved = eventType("pipeline/gate.resolved", {
   schema: z.object({
@@ -997,11 +1021,27 @@ export const pipelineGateResolved = eventType("pipeline/gate.resolved", {
   }),
 });
 
+export type PipelineGateResolvedData = z.infer<typeof pipelineGateResolved.schema>;
+
 /**
- * The run has left this gate. `pipeline-gate-resolver` emits it once its step
- * has committed, or from `onFailure` once the run is found moved on; the
- * gate's waiter cancels on it. A resolution that fails before committing
- * emits nothing, so the gate's timeout stays armed.
+ * A tap's resolution, one id per intent: this decision on this gate. A
+ * repeated tap of the same button lands on the same id, so it re-sends a
+ * failed send and is dropped once delivered.
+ */
+export function buildPipelineGateTapEvent(
+  data: PipelineGateResolvedData & { decision: "approved" | "cancelled" },
+) {
+  return {
+    ...pipelineGateResolved.create(data),
+    id: `pipeline-gate-resolved-${data.gateKey}-${data.decision}`,
+  };
+}
+
+/**
+ * The run has left this gate. `pipeline-gate-resolver` emits it once its
+ * resolution has committed, or once it finds the run moved on after its
+ * resolution failed; the gate's waiter cancels on it. A resolution that fails
+ * before committing emits nothing, so the gate's timeout stays armed.
  */
 export const pipelineGateSettled = eventType("pipeline/gate.settled", {
   schema: z.object({

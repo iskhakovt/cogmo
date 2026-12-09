@@ -27,6 +27,18 @@ The design doc carries, before any implementation:
 - **Idempotency keys come from durable state**: the unit id, a phase, a position in a memoized step result. Never from model output, a clock or a fresh uuid ([inngest.md](inngest.md)).
 - **One use-case file per transition** ([store-pattern.md](store-pattern.md)), not one orchestrator that owns every state.
 
+## Workflow-internal units
+
+A unit whose state lives in Temporal workflow history (a lane, a debounce window, a fan-out) follows the rules above, mapped ([temporal.md](temporal.md)):
+
+- **Durable id:** the workflow id, derived from an event id or a key in event data.
+- **Status:** the server's execution status plus a workflow-local discriminated union, readable through a query handler (`laneStateQuery`, `windowStateQuery` in `src/temporal/flow/messages.ts`).
+- **The guard:** the id plus a start policy (`REJECT_DUPLICATE`, `signalWithStart`), decided by the server atomically; the caller branches on what it returns.
+- **Per-state data:** workflow arguments and signal payloads, Zod-parsed in the dispatcher before they are sent.
+- **Why it failed:** a failed job is reported as `flow/function.failed` with a `reason` from a closed union, which the domain row it concerns maps to its own enum.
+
+History holds orchestration state only: a queue, a timer, a loop position, ids and verdicts. The namespace deletes it after retention and nothing else can query it, so every domain lifecycle stays a Postgres row.
+
 ## Review
 
 Review the state machine as a whole, not commit by commit: a per-commit review sees each new state alone and misses the combinations, which is where these bugs live.

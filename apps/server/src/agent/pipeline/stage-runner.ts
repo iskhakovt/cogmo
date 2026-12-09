@@ -26,17 +26,16 @@ import { match, P } from "ts-pattern";
 import type { Transactor } from "../../db/index.js";
 import { inngest as inngestClient } from "../../inngest/client.js";
 import { conversationTurnConcurrency } from "../../inngest/concurrency.js";
-import { fromStepTools } from "../../inngest/durable.js";
+import { type EventPublisher, fromStepTools } from "../../inngest/durable.js";
 import {
-  buildPipelineGatePendingEvent,
   buildPipelineStageDueEvent,
-  pipelineGateKey,
   pipelineStageDue,
   responseReady,
 } from "../../inngest/events.js";
 import { logger } from "../../logger.js";
 import type { DeliveryRouter } from "../../transport/delivery-router.js";
 import { createTurnStepRunner } from "../turn-step-runner.js";
+import { gatePendingEvent } from "./gate-functions.js";
 import { notifyAfterRetries } from "./notify.js";
 import type {
   AgenticStageArgs,
@@ -51,7 +50,7 @@ import {
   type PipelineRunStore,
   type StageFailure,
 } from "./store/index.js";
-import { PipelineDefinitionSchema, parseDurationMs } from "./types.js";
+import { PipelineDefinitionSchema } from "./types.js";
 
 /**
  * What the `fail-run` step can replay. A run in flight across a deploy
@@ -78,6 +77,8 @@ export interface PipelineStageRunnerDeps {
     "getRunWithDefinition" | "parkAtGate" | "advanceStage" | "completeRun" | "failRunAt"
   >;
   deliveryRouter: Pick<DeliveryRouter, "notifyConversation">;
+  /** What the function's emits go through. */
+  publisher: EventPublisher;
   executeAgenticStage: (
     args: AgenticStageArgs,
     steps: AgenticStageSteps,
@@ -102,7 +103,7 @@ export function createPipelineStageRunner(deps: PipelineStageRunnerDeps) {
       // error is in the log.
       onFailure: async ({ event, error, step }) => {
         const { runId, stageId, iteration } = event.data.event.data;
-        const durable = fromStepTools(step);
+        const durable = fromStepTools(step, deps.publisher);
         const log = logger.child({ component: "pipeline.stage-runner", runId, stageId });
         log.error({ err: error }, "pipeline stage failed after retries");
         const failed = await durable.run<FailRunStepResult>("fail-run", () =>
@@ -136,7 +137,7 @@ export function createPipelineStageRunner(deps: PipelineStageRunnerDeps) {
     },
     async ({ event, step, runId: inngestRunId }) => {
       const { runId, stageId, iteration } = event.data;
-      const durable = fromStepTools(step);
+      const durable = fromStepTools(step, deps.publisher);
       const log = logger.child({
         component: "pipeline.stage-runner",
         runId,
@@ -250,15 +251,13 @@ export function createPipelineStageRunner(deps: PipelineStageRunnerDeps) {
         }
         await durable.sendEvent(
           "emit-gate-pending",
-          buildPipelineGatePendingEvent({
+          gatePendingEvent({
             runId,
-            gateKey: pipelineGateKey(runId, stageId, iteration),
             conversationId,
             pipelineName: definition.name,
             stageId,
-            prompt: stage.instructions ?? "",
-            timeoutMs: parseDurationMs(gate.timeout),
-            onTimeout: gate.onTimeout,
+            iteration,
+            gate,
           }),
         );
         return { status: "waiting_gate" as const };

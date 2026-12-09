@@ -217,7 +217,7 @@ When a subtype's budget exhausts or the classifier returns `degrade` (refusal go
 
 > I had trouble generating a clean response — the model returned an output I couldn't process. Could you rephrase or try again?
 
-The degraded reply is persisted as a normal assistant message (role `assistant`, single `text` block). Conversation status stays `active`. `conversation/degraded` is emitted right after the durable persist step as a separate `step.sendEvent` call — Inngest's step-level exactly-once delivery covers it, same pattern as `conversation/errored` is dispatched from `onFailure`. No explicit idempotency `id` needed.
+The degraded reply is persisted as a normal assistant message (role `assistant`, single `text` block). Conversation status stays `active`. `conversation/degraded` is emitted right after the durable persist step as a separate `Durable.sendEvent` step, the step shape `conversation/errored` has in `onFailure`: once per step, with at-least-once delivery. Unlike that event it carries no `id`, so a retry after the send and before the step is recorded delivers a duplicate.
 
 **Persistence boundary on a degraded turn:**
 
@@ -428,7 +428,7 @@ No separate degrade event — the cluster trigger is a repair. The follow-on deg
 
 ## Telemetry `[confirmed]`
 
-Every repair attempt and every degrade decision emits a structured log line (Pino `logger.warn`, **not** an Inngest event — these do not transit `step.sendEvent` and need no idempotency `id`):
+Every repair attempt and every degrade decision emits a structured log line (Pino `logger.warn`, **not** an Inngest event — these do not transit `Durable.sendEvent` and need no idempotency `id`):
 
 ```typescript
 { event: "agent.repair", subtype, instructions: { kind: "continuation_prompt" | "json_repair" | "feedback_injection" | "disable_stream" } }

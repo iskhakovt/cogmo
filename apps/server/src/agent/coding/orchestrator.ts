@@ -135,7 +135,11 @@ const NO_PLAN_PRODUCED: TaskFailure = {
  * that doesn't match what's persisted, and replay the streamed plan too.
  * Failures are terminal for the task; the user re-delegates.
  */
-export function createCodingOrchestrator(deps: CodingOrchestratorDeps, inngest: Inngest) {
+export function createCodingOrchestrator(
+  deps: CodingOrchestratorDeps,
+  inngest: Inngest,
+  publisher: EventPublisher,
+) {
   return inngest.createFunction(
     {
       id: "coding-task-start",
@@ -145,7 +149,7 @@ export function createCodingOrchestrator(deps: CodingOrchestratorDeps, inngest: 
       concurrency: { limit: 1, key: "event.data.taskId" },
     },
     async ({ event, step, runId }) => {
-      const durable = fromStepTools(step);
+      const durable = fromStepTools(step, publisher);
       return runCodingTask({
         taskId: event.data.taskId,
         runId,
@@ -168,7 +172,11 @@ export function createCodingOrchestrator(deps: CodingOrchestratorDeps, inngest: 
  * Also consumes `coding/task/presubmit-refused`, a skills-repo fix pass: a
  * fresh session in a fresh sandbox, with no plan gate.
  */
-export function createCodingExecuteOrchestrator(deps: CodingOrchestratorDeps, inngest: Inngest) {
+export function createCodingExecuteOrchestrator(
+  deps: CodingOrchestratorDeps,
+  inngest: Inngest,
+  publisher: EventPublisher,
+) {
   return inngest.createFunction(
     {
       id: "coding-task-execute",
@@ -177,7 +185,7 @@ export function createCodingExecuteOrchestrator(deps: CodingOrchestratorDeps, in
       concurrency: { limit: 1, key: "event.data.taskId" },
     },
     async ({ event, step, runId }) => {
-      const durable = fromStepTools(step);
+      const durable = fromStepTools(step, publisher);
       // Matched on the payload, not the name: the SDK's event union also
       // carries `inngest/function.invoked`, whose data is either payload.
       const trigger = match(event.data)
@@ -192,7 +200,7 @@ export function createCodingExecuteOrchestrator(deps: CodingOrchestratorDeps, in
         deps,
         stepRun: durable.run,
         stepSendEvent: durable.sendEvent,
-        inngest,
+        inngest: publisher,
       });
     },
   );

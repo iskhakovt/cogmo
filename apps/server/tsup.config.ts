@@ -1,5 +1,7 @@
+import pino from "pino";
 import { defineConfig, type Options } from "tsup";
 import { buildWasmChild } from "./src/skills/worker-wasm/child-bundle.js";
+import { writeWorkflowBundle } from "./src/temporal/worker.js";
 
 const OUT_DIR = "dist";
 
@@ -36,7 +38,13 @@ export function tsupOptions(outDir: string): Options {
     // bundle the host is bundled into, so it goes at the output's root. It is
     // its own self-contained esbuild bundle, since under `--permission` it
     // can read nothing from `node_modules` (`child-bundle.ts`).
-    onSuccess: () => buildWasmChild({ sourceDir: "src/skills/worker-wasm", outDir }),
+    // The Temporal workflow bundle goes there too: the worker reads
+    // `./workflow-bundle.js` beside the bundle it lands in, so the image
+    // never runs the bundler (`productionWorkflowBundle`).
+    onSuccess: async () => {
+      await buildWasmChild({ sourceDir: "src/skills/worker-wasm", outDir });
+      await writeWorkflowBundle(outDir, pino({ level: "warn" }));
+    },
   };
 }
 

@@ -3,6 +3,7 @@
 export * from "./schema/compartments.js";
 export * from "./schema/conversations.js";
 export * from "./schema/core-memory.js";
+export * from "./schema/cutovers.js";
 export * from "./schema/evolution-events.js";
 export * from "./schema/image-providers.js";
 export * from "./schema/llm-providers.js";
