@@ -60,6 +60,7 @@ turns (
   deferred_ids           UUID[] NOT NULL,         -- rows other wakes authorised while this turn was open; may be empty
   wake_consumed          BOOLEAN NOT NULL,        -- an admission has processed this turn's settlement wake
   probed_cooldown_epoch  TEXT,                    -- cooldown_state.lastErroredAt of the elapsed cooldown the turn probes
+  deferred_lapse_epoch   TEXT,                    -- from slice 4: the epoch of a lapse wake that Deferred to this turn; set once
   user_message_id        UUID FK → messages,      -- NULL until the user row is written; set in completed (CHECK)
   reply_message_id       UUID FK → messages       -- set exactly in completed (CHECK)
 )
@@ -94,7 +95,7 @@ stateDiagram-v2
 |-|-|-|-|
 | — → `pending` / `exempt` | `persistInbound`, by `source` | The CHECK | The row |
 | **Admit**: — → `open`; `pending` → `claimed` | The admission step | The [admission](#admission) decision. Then `UPDATE … WHERE id = ANY($ids) AND batch_status = 'pending'`. | The turn with `inbound_ids`, `batch_source`, the probed epoch, and as `deferred_ids` the authorised rows of the other source class; `turn_id` on each row |
-| **Defer**: `open` → `open` | The admission step, for a wake that finds a turn open | `WHERE id = $1 AND status = 'open'` | The wake's authorised rows appended to `deferred_ids` |
+| **Defer**: `open` → `open` | The admission step, for a wake that finds a turn open | `WHERE id = $1 AND status = 'open'` | The wake's authorised rows appended to `deferred_ids`; for a lapse wake, its epoch as `deferred_lapse_epoch` where null |
 | **Complete**: `open` → `completed`; `claimed` → `answered` | The persist step | `WHERE id = $1 AND status = 'open'`, then the rows `WHERE turn_id = $1 AND batch_status = 'claimed'` | The reply rows, `reply_message_id`, the cooldown cleared `WHERE` its `lastErroredAt` is the probed one, the wake |
 | **Fail**: `open` → `failed`; `claimed` → `pending` | `recover-conversation` for a reported run (`internal`); the [reconciler](#the-reconciler) for an owner that ended with no report (`abandoned`) | `WHERE execution_key = $1 AND status = 'open'` | `failure_kind`, `turn_id` to NULL on its rows, the cooldown armed (`internal` only), the wake (`abandoned` only) |
 
@@ -114,7 +115,7 @@ One step, one transaction, explicit outcomes. "May this wake start a turn" is de
    - Any other wake (`origin` `window`: the router, the idle timer and `routeInbound`'s direct emit; `maxwait`; from slice 4 `cooldown_lapse`, [After a failure](#after-a-failure)): every pending chat row, after the time guards. A maxwait wake whose own inbound is not `pending` is `stale`, since a maxwait timer fires with the inbound that started it while a newer inbound sits in its idle window (`src/agent/debounce/fire-debounce-timer.ts:39-42`). Residual: a row that commits during an open window, or a lower-id row committing late, can be taken before its own window fires; it is answered early, with its neighbours, and its own wake finds nothing.
    - No authorised row: `none`. A duplicate or late settlement wake ends here.
 3. **Open owner.** A turn is open: Defer, `deferred`.
-4. **Cooldown**, against the step's clock; a lapse wake reads it by epoch instead ([After a failure](#after-a-failure)). Open: `cooldown`, no claim; the rows stay `pending`.
+4. **Cooldown**, against the step's clock; a lapse wake, and a settlement wake whose turn has a `deferred_lapse_epoch`, read it by that epoch instead ([After a failure](#after-a-failure)). Open: `cooldown`, no claim; the rows stay `pending`.
 5. **Admit** the authorised rows of the oldest one's source class (`user` or `scheduled`) as `batch_source`, recording an elapsed cooldown as the probed epoch. Authorised rows of the other class go to the turn's `deferred_ids`: the wake that qualified covers them. A batch is one class, so routing reads `batch_source` and the mixed-batch throw in `routingKindOf` (`src/agent/handle-message/inbound-batch.ts:50-61`) goes.
 
 A skip writes no `turns` row; its lost result is decided again. A batch has no row cap: it is what one person sent while a turn or a cooldown ran, and compaction bounds the request.
@@ -205,7 +206,7 @@ Consumption needs no flag: a duplicate finds the rows `claimed` or `answered`; a
 | The cooldown write commits, its result is lost | Cooldown armed once | The keyed write returns the same epoch and count on retry. |
 | The server's clock runs ahead of cogmo's | The probe a few seconds early | Harmless: admission reads the epoch, not the clock. |
 | The emit is retried, or the wake delivered twice | Rows `claimed`, `answered`, or a newer epoch | As above. |
-| The wake meets an open turn | `deferred` | Its rows join that turn's `deferred_ids` and settle with it. |
+| The wake meets an open turn | `deferred`, `deferred_lapse_epoch` set | Its rows join that turn's `deferred_ids`. The turn probed no cooldown and can't clear it, so its settlement wake reads the cooldown by that epoch as the lapse wake would; without it, an early wake's rows would meet the cooldown at settlement and, on a quiet conversation, wait indefinitely. |
 | The retry the lapse wake admitted fails | Rows `pending`, `consecutiveFailures = 2` | No second lapse wake; the next message or fire retries after the cooldown. Residual: on a quiet conversation the rows wait. |
 | A cooldown armed before the cutover | `pending` | Residual: no lapse wake; the next window wake admits them. |
 
@@ -311,7 +312,7 @@ No `turns` row is open after the migration, so the re-arm needs no release.
    - owed-events.md: the inventory and guard rows for the settlement wake to `[confirmed]`, `inbound/arrived`'s guard and Order without the cursor's `stale`;
    - orchestration-temporal.md: "Batch ownership stays where it is", the user row keyed on conversation and last inbound and shared across turns (with the `todo.md` entry), the `superseded` status and reason, `failTurn` releasing its rows, the sweeper keeping `turns` rows, and the cutover's "Inbounds past the batch cursor".
 2. **Slice 3** writes its re-arm query over waiting rows and deletes `origin: maxwait` and its guard with the legacy timers.
-3. **Slice 4** moves `recover-conversation` with Fail inside its keyed cooldown write, and adds the lapse wake ([After a failure](#after-a-failure)): the first-failure check, the sleep and the emit, `origin: cooldown_lapse` in `inbound/ready`'s schema, its admission branch.
+3. **Slice 4** moves `recover-conversation` with Fail inside its keyed cooldown write, and adds the lapse wake ([After a failure](#after-a-failure)): the first-failure check, the sleep and the emit, `origin: cooldown_lapse` in `inbound/ready`'s schema, its admission branch, and `turns.deferred_lapse_epoch` (null on existing rows).
 4. **Slice 6** adds `paused`, its reasons and kinds and its child tables to `turns`, with `workflow_id` as `execution_key`. Its review settles what this design leaves to it: `paused` holds the conversation as `open` does (the unique index and the open-owner read cover both, and a paused turn keeps its claim); Fail runs in `failTurn` and `report-turn-failure`, arming the cooldown before the lane releases; the reconciler. The lane leaves `deferred` reachable only behind an unreconciled owner. It adds `interrupt` ([Interrupt](#interrupt-slice-6-proposed)), settling that section's list, and lifts boot's refusal of the value; under that policy it answers that review's "whether a newer inbound supersedes a paused turn".
 5. **An open-turn check** in [liveness.md](liveness.md): the oldest waiting row with no open turn outside cooldown, and the oldest `open` turn.
 
@@ -331,7 +332,7 @@ Unit tier, PGlite and `@inngest/test`:
 - **Wake authority.** A maxwait wake for an answered inbound during another's idle window: `stale`, in and out of cooldown. A window wake with a lower-id pending row: admitted. A row committed during an open window is taken early, and its own wake then finds nothing.
 - **After a failure.** An `internal` Fail returns its rows and deferred rows to `pending`; a wake during the cooldown claims nothing, and one a `user` row triggered sends one notice; the first wake after the lapse, a fire's included, admits every pending chat row as one batch per class.
 - **Busy policy config.** Boot refuses a set `DEBOUNCE_RESUME_POLICY` with the outcome for each of `debounce`, `flush` and `await_input`, and refuses `TURN_BUSY_POLICY=interrupt` before slice 6.
-- **Lapse wake** (slice 4). Emitted for a first failure (`consecutiveFailures = 1`) and not for a second; admitted on its own epoch even when admission's clock reads the cooldown open; on a cleared cooldown it admits what is pending; on a newer epoch it is `none`; a duplicate after its turn completed or failed admits nothing it shouldn't; it meets an open turn and defers; it sends no notice. Repeated failures: three failures in a row produce exactly one lapse-driven retry. Red, against the first build: a failed row stays `pending` past the lapse on a quiet conversation.
+- **Lapse wake** (slice 4). Emitted for a first failure (`consecutiveFailures = 1`) and not for a second; admitted on its own epoch even when admission's clock reads the cooldown open; on a cleared cooldown it admits what is pending; on a newer epoch it is `none`; a duplicate after its turn completed or failed admits nothing it shouldn't; it meets an open turn, defers and records its epoch, and that turn's settlement wake admits the rows even when admission's clock reads the cooldown open (a failure reported late, after another turn opened); it sends no notice. Repeated failures: three failures in a row produce exactly one lapse-driven retry. Red, against the first build: a failed row stays `pending` past the lapse on a quiet conversation.
 - **Cooldown notice.** A wake triggered by a `user` row in cooldown sends one; a fire's wake that authorises an older pending `user` row sends none; settlement and lapse wakes send none.
 - **Interrupt** is tested with slice 6, against the state machine its review settles.
 - **Cooldown.** A wake in cooldown claims nothing and leaves the rows `pending`. A probe clears its own epoch and leaves a newer one.
