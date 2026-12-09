@@ -119,7 +119,7 @@ One step, one transaction, explicit outcomes. "May this wake start a turn" is de
 
 A skip writes no `turns` row; its lost result is decided again. A batch has no row cap: it is what one person sent while a turn or a cooldown ran, and compaction bounds the request.
 
-**The wake.** Complete with `deferred_ids` not empty, and Fail as `abandoned`, record one owed `inbound/ready` (`origin: settlement`, the turn's id, event id `turn-settled-<turnId>`) in the settling transaction: the use case emits from within, for the turn and for the reconciler ([owed-events.md](owed-events.md)). A settlement wake admits at most one turn, whose own settlement wakes what it left; the chain ends when no authorised row is `pending`. An `internal` Fail records no settlement wake: it arms the cooldown, and its rows, own and deferred, wait `pending` for the next wake after the lapse, from slice 4 the lapse wake for a streak's first failure ([After a failure](#after-a-failure)). `abandoned` arms no cooldown and nothing told the user: its wake admits the turn's own and deferred rows at once.
+**The wake.** Complete with `deferred_ids` not empty, and Fail as `abandoned`, record one owed `inbound/ready` (`origin: settlement`, the turn's id, event id `turn-settled-<turnId>`) in the settling transaction: the use case emits from within, for the turn and for the reconciler ([owed-events.md](owed-events.md)). A settlement wake admits at most one turn, whose own settlement wakes what it left; the chain ends when no authorised row is `pending`. An `internal` Fail records no settlement wake: it arms the cooldown, and its rows, own and deferred, wait `pending` for the next wake after the lapse, from slice 4 the lapse wake for a streak's first failure ([After a failure](#after-a-failure)). `abandoned` arms no cooldown and nothing told the user: its wake authorises the turn's own and deferred rows at once.
 
 **The cooldown notice** is best-effort, one per window wake that reaches step 4 and whose trigger is a `user` row: one per user debounce batch, as [agent-resilience.md](agent-resilience.md#in-cooldown-reply-confirmed) has it. The predicate is the wake's trigger, not the rows, so a wake a fire triggered sends none even when it authorises a pending `user` row. Settlement and lapse wakes send none. Residuals: a repeat when the notify step's result is lost, and a lost notice when the send fails.
 
@@ -179,15 +179,17 @@ An `internal` Fail returns the turn's rows to `pending` and arms the cooldown; t
 
 **What bounds automatic retries.** The cooldown starts at 60 s and doubles per consecutive failure to a cap of 3600 s, while `consecutiveFailures` grows without limit (`agent/cooldown.ts`, [agent-resilience.md](agent-resilience.md#cooldown-curve-confirmed)). So the cooldown bounds their rate, at one an hour, not their number. Retries driven by real wakes (a message, a fire) are bounded by those arrivals, as today. A lapse wake on every epoch would retry hourly with nobody writing, so **the lapse wake fires only for the first failure of a streak** (`consecutiveFailures = 1`): one automatic retry per streak, about a minute after the failure. If that retry fails, the rows wait for the next message or fire.
 
+**The quiet-conversation residual**: `pending` rows with no wake coming wait for the next message or fire, and on a conversation with neither they stay unanswered.
+
 **The lapse wake** (slice 4). `recover-conversation` runs Fail inside its keyed cooldown write, which returns the epoch (`lastErroredAt`) and `consecutiveFailures`. When that count is 1, the workflow sleeps the cooldown's length on a server timer, then runs `check-cooldown-lapse`, a read of the conversation's cooldown against the database's `now()`:
 
 | The cooldown | Result | The workflow |
 |-|-|-|
 | Its own epoch, still open | `{ kind: "wait", remainingMs }` | Sleeps `max(remainingMs, 1 s)` and checks again |
 | Its own epoch, elapsed; or cleared (a success, `/repair`, `/model`, `/profile`) | `{ kind: "lapsed" }` | Emits `inbound/ready` with `origin: cooldown_lapse`, event id `cooldown-lapse-<conversationId>-<epoch>`, through the `emit` activity |
-| A newer epoch | `{ kind: "superseded" }` | Ends and emits nothing. A newer epoch at count 1 has its own lapse wake; above 1, its rows wait for the next message or fire. |
+| A newer epoch | `{ kind: "superseded" }` | Ends and emits nothing. A newer epoch at count 1 has its own lapse wake; above 1, the quiet-conversation residual. |
 
-The loop runs at most five checks, each with `startToCloseTimeout` 30 s and `maximumAttempts` 5. A fifth `wait`, or a check that fails every attempt, ends the wake with an error log, and the rows wait for the next message or fire. `remainingMs` is measured on the database's clock, so a second `wait` takes that clock stepping back.
+The loop runs at most five checks, each with `startToCloseTimeout` 30 s and `maximumAttempts` 5; any of them may return `lapsed` and emit. A fifth check that returns `wait`, or a check that fails every attempt, ends the wake with an error log: the quiet-conversation residual. `remainingMs` is measured on the database's clock, so a second `wait` takes that clock stepping back.
 
 **One clock.** Admission reads the cooldown against its transaction's `now()`, and from slice 4 the cooldown write stamps `lastErroredAt` with it, so arming, the check and admission share the database's clock. Today both use the process clock: `const guardNow = new Date()` (`admit-turn.ts:173`) and `const now = new Date()` (`recover-conversation.ts:75`); `isInCooldown(state, now)` (`agent/cooldown.ts:42`) keeps its signature and is passed the database's time. `now()` is the transaction's start, and an admission the emit woke starts after the check committed, so it reads a time at or after the check's: a lapse wake never meets its own epoch open. The lapse wake is therefore an ordinary wake. Admission has no branch for it and sends it no notice, since it has no trigger row. `origin: cooldown_lapse` stays as the event's variant for a wake with neither a trigger row (`window`) nor a turn (`settlement`); no rule reads it.
 
@@ -202,17 +204,16 @@ The loop runs at most five checks, each with `startToCloseTimeout` 30 s and `max
 
 | Crash or race | State left | Why it is safe, or the residual |
 |-|-|-|
-| `recover-conversation` dies during a sleep, a deploy lands, or no worker runs across the lapse | Timer pending | The timer is the server's; the workflow resumes, late, and the check finds the epoch elapsed. |
+| `recover-conversation` dies during a sleep, a deploy lands, or no worker runs across the lapse | Timer pending | The timer is the server's; the workflow resumes, late, and checks. |
 | The cooldown write commits, its result is lost | Cooldown armed once | The keyed write returns the same epoch and count on retry. |
-| The check's result is lost | Nothing written | The check is a read; its retry reads again, and any answer it gives is current. |
-| The emit is retried, or the wake delivered twice | An ordinary wake | The event id dedups the emit within retention. A second delivery decides as any wake does: it admits or defers pending chat rows, each owed a turn anyway, or meets a cooldown and leaves them `pending`. At worst it takes a row before its own window, the [authority](#admission) residual. |
-| The wake meets an open turn | `deferred` | Its rows join `deferred_ids`. After a Complete or an `abandoned` Fail, the settlement wake: `none` if another wake took the rows; Defers if another turn is open; otherwise it reads a clock later than the check's, finds the epoch elapsed or cleared unless a newer one was armed, and admits. An `internal` Fail arms a newer epoch: at count 1 it has its own lapse wake; above 1 the rows wait for the next message or fire. |
-| The turn the lapse wake admitted is abandoned | `failed`, rows `pending` | `abandoned` arms nothing. Its settlement wake, for its own and deferred rows: `none` if another wake took them; Defers if another turn opened; otherwise the epoch is elapsed unless a newer one was armed, and it admits. |
-| The turn the lapse wake admitted fails `internal` | Rows `pending` | The epoch still armed: count 2, no second lapse wake; the next message or fire retries after the cooldown. Residual: on a quiet conversation the rows wait. Cleared meanwhile (`/repair`, `/model`, `/profile`): a fresh streak at count 1, with its own lapse wake. |
-| `/repair` clears the epoch, then a new streak arms E2 at count 1, while a turn is open | E1's check `superseded`, or its wake already deferred | E2's lapse wake defers to the turn or admits after it. The turn's settlement wake, before E2 lapses: `none` if its rows were taken; Defers if another turn is open; otherwise it meets the cooldown and is spent, and E2's wake admits the rows. |
-| The database's clock steps back between the check and the admission | Rows `pending` | Residual: an admission that reaches the cooldown check reads the epoch open and answers `cooldown`; the rows wait for the next message or fire. One that finds a turn open Defers, and that turn's settlement decides. |
-| Five checks, or a check failing every attempt | Rows `pending` | Residual, logged: as above. |
-| A cooldown armed before the cutover | `pending` | Residual: no lapse wake; the next window wake admits them. |
+| The check's result is lost | Nothing written | The check is a read; its retry reads again. |
+| The emit is retried, or the wake delivered twice | An ordinary wake | The event id dedups the emit within retention; a second delivery goes through Admission. |
+| The wake meets an open turn | Its rows in that turn's `deferred_ids` | A Complete or an `abandoned` Fail records a settlement wake, which goes through Admission at a time after the check's. An `internal` Fail records none and arms a newer epoch: the next row. |
+| A newer epoch is armed while the lapse wake runs or after it emitted (a failure reported late, or a probe failing) | Rows `pending` | Its count is 1 only if the older epoch was cleared first (`/repair`, `/model`, `/profile`, a probe's Complete): its own lapse wake, which goes through Admission. Above 1, the quiet-conversation residual. An older check still running reads `superseded`. |
+| The turn the lapse wake admitted is abandoned | `failed`, rows `pending`, no cooldown armed | Its settlement wake goes through Admission. |
+| The database's clock steps back | Rows `pending` | Residual: a lapse wake that reaches Admission's cooldown step can read its own epoch open; its rows then fall to the quiet-conversation residual. |
+| A fifth check returns `wait`, or a check fails every attempt | No wake, logged | Residual: the quiet-conversation residual. |
+| A cooldown armed before the cutover | Rows `pending` | Residual: no lapse wake; the quiet-conversation residual. |
 
 ### Interrupt (slice 6) `[proposed]`
 
@@ -258,21 +259,20 @@ Nothing writes or reads `messages.first_inbound_message_id` for a turn with a `t
 |-|-|-|
 | The admission transaction dies before its commit | Nothing | The retry decides afresh |
 | It commits and the engine doesn't record it | Turn `open`, rows `claimed` | Replay returns the same ids and epoch, whatever arrived since |
-| A skip's result is lost | At most a Defer, and a settlement wake spent | Decided again: a spent settlement wake is `none`, leaving what its first decision wrote; appending the same ids twice changes nothing a wake reads |
-| Two admissions at once, or an admission and a settlement, or a cooldown write | One serial order | The conversation write: `40001` on the later, which re-reads every input. A Defer lands before the settlement, whose [wake rule](#admission) covers it, or re-decides against no open turn. |
+| A skip's result is lost | At most a Defer, and a settlement wake spent | The retry goes through Admission again; what the first decision wrote stands, and appending the same ids twice changes nothing a wake reads |
+| Two admissions at once, or an admission and a settlement, or a cooldown write | One serial order | The conversation write: `40001` on the later, which goes through Admission again on inputs it re-reads |
 | Between the claim and the reply: STT, a provider call or a keyed tool effect runs and its result is lost | Turn `open` | The step retries inside the same turn and batch. Re-billing and the per-tool windows are [crash-recovery.md](crash-recovery.md)'s. |
 | `create-user-message` commits unrecorded | `user_message_id` set | The re-run inserts nothing |
 | The persist transaction dies | No reply, no answer; the claim, the user row and what streamed remain | The retry persists |
 | It commits unrecorded | `completed`, `answered` | The re-run returns the stored reply id |
-| The run fails for good after the reply committed (delivery, `response/ready`) | `completed` | Fail reads `stale`: no cooldown, no "try again". Residual: batch targets undelivered and the idle timer unarmed. The wake was recorded with the reply. |
+| The run fails for good after the reply committed (delivery, `response/ready`) | `completed` | Fail reads `stale`: no cooldown, no "try again". Residual: batch targets undelivered and the idle timer unarmed. The settlement wake, if `deferred_ids` held any, was recorded with the reply; with none there is nothing to wake, since the turn's rows are `answered` and every other row has its own wake. |
 | The run fails for good before a reply | `failed`, rows `pending`, cooldown armed | One transaction, no settlement wake: its own and deferred rows wait for the next wake after the lapse ([After a failure](#after-a-failure)). A second report, or `write-cooldown` re-run after its commit, reads `stale` and arms nothing. |
-| The run fails before admission | No turn | `not_found` arms the cooldown; a re-run can advance it twice until slice 4 keys that write. Residual: a report delayed past a later turn's completion arms one cooldown that nothing caused; it lapses or the next probe clears it. |
-| The owner ends with no report, or its report's consumer fails | `open`; every wake with an authorised row Defers | The reconciler. Until it runs the conversation waits; the open-turn check shows it. |
+| The run fails before admission | No turn | `not_found` arms the cooldown; a re-run can advance it twice until slice 4 keys that write. Residual: a report delayed past a later turn's completion arms one cooldown that nothing caused; it lapses or the next probe clears it, and the rows it holds back have the wakes [After a failure](#after-a-failure) lists. |
+| The owner ends with no report, or its report's consumer fails | `open` | The reconciler fails it `abandoned`, and its settlement wake goes through Admission. Until then the conversation waits; the open-turn check shows it. |
 | An abandoned turn's handler is still alive | `failed`, rows released | It stops at its next status read. Residual: it can finish a stream or a tool effect after the release. |
 | An obsolete probe completes after a newer cooldown was armed | Cooldown kept | The clear names its epoch |
-| An inbound commits after the admission's snapshot | `pending` | Its arrival event wakes it; deferred, it is in the open turn's `deferred_ids` |
-| The settlement wake is published twice | `wake_consumed` | The first admission spent it: `none` |
-| The settlement wake's first delivery arrives after newer turns | `wake_consumed` | In step order: `none` if no authorised row is still `pending`; else Defers to an open turn, meets a cooldown, or admits |
+| An inbound commits after the admission's snapshot | `pending` | Its own arrival event goes through Admission |
+| The settlement wake is published twice, or its first delivery is late | `wake_consumed` | A duplicate finds it spent: `none`. A late first delivery goes through Admission. |
 | `40001` three times in one step | As before the step | The step fails into the engine's retries |
 | A later turn holds a failed turn's rows | A new turn, its own user row | Residual: a keyed tool effect of the failed turn repeats unless the call lands at the same coordinates with the same arguments |
 
