@@ -58,8 +58,7 @@ export interface WasmReapHost {
  *   construction; all clients live next to the agent loop that consumes
  *   them).
  * - `sandboxClientOverride` → read by `bootstrapSandbox` (skips env-driven
- *   backend selection so tests can wire `FakeDaytonaSandboxClient`
- *   without hitting Daytona Cloud or a self-hosted compose).
+ *   backend selection so a test can wire its own sandbox client).
  * - `bootClockOverride` → read by `bootstrapSandbox` (the deadline of its
  *   Docker daemon reads).
  * - `skillCtxHttpOverride`, `wasmReapHostOverride` → read by
@@ -102,11 +101,10 @@ export interface BootstrapOptions {
   voiceFetchOverride?: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
   /**
    * Inject a fully-constructed sandbox client — skips backend selection
-   * entirely (no env read, no secret read, no Docker handle). Used by
-   * the bootstrap-daytona integration test to wire
-   * `FakeDaytonaSandboxClient` so the daytona arm + cleanup-cron arm of
-   * `bootstrapRuntime` exercise without paying for Daytona Cloud or
-   * pulling a 10-service self-hosted compose. The override is treated
+   * entirely (no env read, no secret read, no Docker handle). The
+   * bootstrap-daytona test wires `FakeDaytonaSandboxClient` through it, and
+   * the skill-authoring suite a `LocalDockerSandboxClient` it created
+   * against its own instance row. The override is treated
    * as a coding-capable backend: `sandbox` AND `codingSandbox` both
    * resolve to it (the orchestrator branches on `capabilities`, not
    * backend identity). `instanceId` is the one the client was created
