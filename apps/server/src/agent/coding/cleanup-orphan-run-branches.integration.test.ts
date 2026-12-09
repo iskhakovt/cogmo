@@ -110,6 +110,7 @@ const activities = createRunBranchSweepActivities({
   runInTx,
   store,
   secretsStore,
+  remoteDigestKey: new Uint8Array(32),
   octokitFactory: () => octokit as never,
 });
 

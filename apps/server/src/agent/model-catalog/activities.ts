@@ -19,8 +19,11 @@ import type {
  */
 type RefreshFailure = { kind: ModelCatalogRefreshError["kind"] };
 
-/** The refresh's summary as history holds it, OpenRouter's failure reduced to its kind. */
-type ModelCatalogRefreshReport = Omit<ModelCatalogRefreshed, "openRouter"> & {
+/**
+ * The refresh's summary as history holds it: counts, with OpenRouter's failure
+ * reduced to its kind. The sample of added model keys stays in the log.
+ */
+type ModelCatalogRefreshReport = Omit<ModelCatalogRefreshed, "openRouter" | "added"> & {
   openRouter:
     | Exclude<OpenRouterOutcome, { kind: "failed" }>
     | { kind: "failed"; error: RefreshFailure; carried: number };
@@ -71,7 +74,10 @@ async function refreshAndReport(
   return ok(report(refreshed));
 }
 
-function report(refreshed: ModelCatalogRefreshed): ModelCatalogRefreshReport {
+function report({
+  added: _sample,
+  ...refreshed
+}: ModelCatalogRefreshed): ModelCatalogRefreshReport {
   return {
     ...refreshed,
     openRouter: match(refreshed.openRouter)

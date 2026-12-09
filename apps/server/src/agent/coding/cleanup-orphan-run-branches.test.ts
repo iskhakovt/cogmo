@@ -11,6 +11,7 @@ import type { SecretsStore } from "../../secrets/store/index.js";
 import { expectOk } from "../../test/assertions.js";
 import { parkCodingTaskAt } from "../../test/coding-fixtures.js";
 import { createTestDatabase, truncateAll } from "../../test/pglite.js";
+import { sha256 } from "../../util/canonical-json.js";
 import {
   type CleanupOrphanRunBranchesDeps,
   createRunBranchSweepActivities,
@@ -120,11 +121,14 @@ function fakeOctokit(refs: string[]): { factory: () => unknown; calls: OctokitFa
   };
 }
 
+const REMOTE_DIGEST_KEY = new Uint8Array(32).fill(7);
+
 function sweepDeps(oct: { factory: () => unknown }): CleanupOrphanRunBranchesDeps {
   return {
     runInTx: tx,
     store,
     secretsStore: fakeSecretsStore(),
+    remoteDigestKey: REMOTE_DIGEST_KEY,
     octokitFactory: oct.factory as never,
   };
 }
@@ -228,6 +232,10 @@ describe("planRunBranchSweep", () => {
     const oct = fakeOctokit([`refs/heads/cogmo/run/${oldTask.id}`]);
     const plan = await planRunBranchSweep(sweepDeps(oct), repo.id);
 
+    // The digest is keyed: a reader of history cannot test a guessed remote against it.
+    expect(plan).not.toMatchObject({
+      remoteDigest: sha256(JSON.stringify([repo.remoteUrl, repo.identityName])),
+    });
     expect(plan).toEqual({
       kind: "planned",
       remoteDigest: expect.stringMatching(/^[0-9a-f]{64}$/),

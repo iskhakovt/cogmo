@@ -28,6 +28,7 @@
  * of its work on git-remote, so the window is the user's time to fetch it.
  */
 
+import { createHmac } from "node:crypto";
 import { RequestError } from "@octokit/request-error";
 import { Octokit } from "@octokit/rest";
 import { err, ok, type Result, ResultAsync } from "neverthrow";
@@ -38,7 +39,6 @@ import type { SecretsStore } from "../../secrets/store/index.js";
 import { type ActivityOutcome, resultActivity } from "../../temporal/activity.js";
 import { defineFunction } from "../../temporal/flow/define.js";
 import { heartbeating } from "../../temporal/heartbeat.js";
-import { sha256 } from "../../util/canonical-json.js";
 import { describeError } from "../../util/describe-error.js";
 import { isUuid } from "../../util/uuid.js";
 import { runBranchFor } from "./git-as-transport.js";
@@ -90,6 +90,12 @@ export interface CleanupOrphanRunBranchesDeps {
   runInTx: Transactor;
   store: CodingStore;
   secretsStore: SecretsStore;
+  /**
+   * Keys the digest a plan names its remote by. Random per process, so a
+   * reader of history cannot test a guessed remote against a digest; a plan
+   * made before a restart reads `remote_changed` and the next run re-plans.
+   */
+  remoteDigestKey: Uint8Array;
   octokitFactory?: (pat: string) => Octokit;
   /** Override for tests. Defaults to `() => new Date()`. */
   now?: () => Date;
@@ -283,7 +289,9 @@ async function loadRemote(
     log.warn({ repoId, remoteUrl: row.remoteUrl }, "sweep-repo: cannot parse remote");
     return { kind: "unparseable_remote" };
   }
-  const digest = sha256(JSON.stringify([row.remoteUrl, row.identityName]));
+  const digest = createHmac("sha256", deps.remoteDigestKey)
+    .update(JSON.stringify([row.remoteUrl, row.identityName]))
+    .digest("hex");
   return { kind: "remote", digest, ...parsed, identityName: row.identityName };
 }
 

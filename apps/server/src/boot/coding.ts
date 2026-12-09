@@ -4,6 +4,7 @@
  * functions registered when a coding-capable sandbox is configured.
  */
 
+import { randomBytes } from "node:crypto";
 import { ClaudeCodeBackend } from "../agent/coding/claude.js";
 import { createRunBranchSweepActivities } from "../agent/coding/cleanup-orphan-run-branches.js";
 import { findEndedCodingTasks } from "../agent/coding/find-ended-coding-tasks.js";
@@ -150,6 +151,7 @@ export function createCodingRuntime(
             runInTx: core.runInTx,
             store: core.codingStore,
             secretsStore: core.secretsStore,
+            remoteDigestKey: randomBytes(32),
             ...(opts.octokitFactory && { octokitFactory: opts.octokitFactory }),
           }
         : null,

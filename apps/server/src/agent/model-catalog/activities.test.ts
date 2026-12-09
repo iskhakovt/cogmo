@@ -28,7 +28,8 @@ describe("refreshModelCatalog", () => {
     const log = mockLog();
     const { refreshModelCatalog } = createModelCatalogActivities({ refresh, log });
 
-    await expect(refreshModelCatalog()).resolves.toEqual({ ok: true, value: refreshed });
+    const { added: _names, ...summary } = refreshed;
+    await expect(refreshModelCatalog()).resolves.toEqual({ ok: true, value: summary });
     expect(refresh).toHaveBeenCalledTimes(1);
     expect(log.info).toHaveBeenCalledWith(refreshed, "model catalog refreshed");
     expect(log.warn).not.toHaveBeenCalled();
@@ -94,7 +95,9 @@ describe("refreshModelCatalog", () => {
     await expect(refreshModelCatalog()).resolves.toEqual({
       ok: true,
       value: {
-        ...refreshed,
+        models: refreshed.models,
+        fetchedAt: refreshed.fetchedAt,
+        addedCount: refreshed.addedCount,
         openRouter: { kind: "failed", error: { kind: "unavailable" }, carried: 451 },
       },
     });
