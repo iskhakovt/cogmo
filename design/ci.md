@@ -13,7 +13,7 @@ What the GitHub Actions setup must guarantee, how GitHub evaluates the merge gat
 | R5 | **Doc-only PRs pass in about a minute.** | Met: `changes` path filter |
 | R6 | **E2E** runs on every push to `main`. On a PR that changes code it runs on request, without a new commit, and a requested E2E that fails blocks the merge. | Met once the request's rerun starts: the `e2e` label, read live by every CI run (Target layout item 1 → Residuals) |
 | R7 | **Release only from a green `main` HEAD.** | Met: `release.yml` waits up to 5 min for every non-Codecov check on HEAD; `skip_ci_check` overrides |
-| R8 | **Deterministic and secret-free.** PR CI makes no live provider calls and needs no secret beyond optional Docker Hub pull auth, so Dependabot and fork PRs pass. | Met for Dependabot: record/replay fixtures ([testing.md](testing.md)). A fork PR fails each `dorny/test-reporter` step, which needs `checks: write` |
+| R8 | **Deterministic and secret-free.** PR CI makes no live provider calls and needs no secret beyond optional Docker Hub pull auth, so Dependabot and fork PRs pass. | Met except fork PRs that change code: record/replay fixtures ([testing.md](testing.md)), but a fork's read-only token fails each `dorny/test-reporter` step those PRs run |
 | R9 | **Supply chain.** Actions pinned to SHAs, `permissions: {}` by default, workflow linting, dependency review, CodeQL, the weekly audit, the 7-day release-age soak. | Met except workflow linting: no actionlint or zizmor |
 | R10 | **Flakes are explained, not retried** (`.agents/rules/testing.md`). A failure on code that also passed is surfaced and tracked. | Partly: nothing retries, but a flake is noticed only by whoever reruns it |
 | R11 | **Gate latency** under 10 min at p90. | Not met: median 8.7 min, p90 12.3 min |
@@ -115,7 +115,7 @@ Keep the shape: one `ci.yml`, path filtering inside it, one aggregator. It is th
 6. **Container E2E in the gate** `[confirmed]`.
    - Container E2E is a reusable workflow (`workflow_call`, plus `workflow_dispatch` for manual runs, since CI takes none). CI calls it on every push to `main` and every PR that changes code; it has no push or PR trigger and no path filter of its own. The skill-authoring suite, which moves there ([sandbox.md](sandbox.md#daytona-removal) → Daytona Removal, slice 1), boots the whole server, so a narrower path list would miss changes that break it.
    - The calling job is in the aggregator's `needs:` and an allowed skip. It grants `contents: read` and `checks: write`, since a called workflow can't exceed its caller's permissions and CI's default is none. The called workflow sets no `concurrency`, so only CI's group cancels it. A called workflow gets no secrets unless its caller passes them, so the calling job passes the Docker Hub secrets by name, and Container E2E declares them under `workflow_call.secrets`.
-   - **Cost.** One more job on every code PR. It takes about 3.5 min and runs beside Unit Tests (median 8.4 min), so it isn't the gate's critical path.
+   - **Cost.** One more job on every code PR. It takes about 3.5 min and runs beside Unit Tests (median 8.4 min), so on a typical run it isn't the gate's critical path.
 7. **Dependabot.** The `labels: []` entries go. `[confirmed]`
 
 ## Not adopted `[proposed]`
