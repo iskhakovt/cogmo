@@ -5,11 +5,11 @@
  * the turn's row (design/observation.md → Slices 1a and 2a). Anything else
  * thrown by the extraction (the rules read, the prompt build or the provider
  * call: an outage, a rate limit, an expired key, an unknown model, a 4xx no
- * rule places, bugs included) is returned as `extraction_unavailable`, and
- * anything the memories retain throws as `retain_unavailable`: the step
+ * rule places, bugs included) is returned as `extraction_unavailable`, and a
+ * throw from the memories retain returns `retain_unavailable`: the step
  * retries it, the fire gives up on the phase, and the row stays as it was.
- * What a turn's step throws elsewhere (loading the turn, a transition) is
- * counted.
+ * Which of a turn step's failures count against the turn is
+ * `countsAgainstTurn` (`walk-turns.ts`).
  */
 
 import { match } from "ts-pattern";

@@ -6,7 +6,6 @@
  * compartment description or memory content passes through workflow history.
  */
 
-import { ApplicationFailure, CancelledFailure } from "@temporalio/common";
 import { err, ok, type Result } from "neverthrow";
 import type { Transactor } from "../../db/index.js";
 import type { LlmProvider } from "../../llm/provider.js";
@@ -35,6 +34,7 @@ import { recordTurnAttempt } from "./observation/record-turn-attempt.js";
 import { releaseHeldTurns } from "./observation/release-held-turns.js";
 import type { ObserverLog } from "./observation/settled.js";
 import { OBSERVER_STEP_DISPOSITIONS, type ObserverStepError } from "./observation/step-error.js";
+import { withoutContent } from "./observation/without-content.js";
 import type { LoadedFire, ObserverCalls } from "./observer.js";
 
 export function observerFunction(): RegisteredFunction {
@@ -97,7 +97,7 @@ async function loadForTurn<T>(
   try {
     return await load();
   } catch (error) {
-    logger.warn({ err: error, conversationId }, "observer: a turn step's inputs didn't load");
+    logger.error({ err: error, conversationId }, "observer: a turn step's inputs didn't load");
     return err({ kind: "extraction_unavailable" });
   }
 }
@@ -255,23 +255,6 @@ export function createObserverCalls(deps: ObserverDeps): ObserverCalls {
 }
 
 /**
- * Fails an activity without the message of what it threw, which can carry a
- * statement's bound parameters (a turn's facts, a rule's text): the worker
- * logs the error, and history keeps the step's name. A failure
- * `resultActivity` typed, whose message is its kind, and a cancellation pass
- * as they are.
- */
-async function withoutContent<T>(step: keyof ObserverCalls, work: Promise<T>): Promise<T> {
-  try {
-    return await work;
-  } catch (error) {
-    if (error instanceof ApplicationFailure || error instanceof CancelledFailure) throw error;
-    logger.error({ err: error, step }, "observer: step failed");
-    throw ApplicationFailure.create({ message: `${step} failed; the worker logged its error` });
-  }
-}
-
-/**
  * The steps as activities. A call to a model or to Hindsight heartbeats and
  * aborts its model calls on the activity's cancellation.
  */
@@ -279,44 +262,51 @@ export function createObserverActivities(deps: ObserverDeps): ObserverCalls {
   const plain = observerCalls(deps, null);
   const cancellable = (signal: AbortSignal) => observerCalls(deps, signal);
   return {
-    loadObserverFire: (args) => withoutContent("loadObserverFire", plain.loadObserverFire(args)),
+    loadObserverFire: (args) =>
+      withoutContent("loadObserverFire", plain.loadObserverFire(args), null),
     discoverCorrectionTurns: (args) =>
-      withoutContent("discoverCorrectionTurns", plain.discoverCorrectionTurns(args)),
+      withoutContent("discoverCorrectionTurns", plain.discoverCorrectionTurns(args), null),
     observeCorrectionTurn: (args) =>
       heartbeating((signal) =>
-        withoutContent("observeCorrectionTurn", cancellable(signal).observeCorrectionTurn(args)),
+        withoutContent(
+          "observeCorrectionTurn",
+          cancellable(signal).observeCorrectionTurn(args),
+          signal,
+        ),
       ),
     recordObservationAttempt: (args) =>
-      withoutContent("recordObservationAttempt", plain.recordObservationAttempt(args)),
+      withoutContent("recordObservationAttempt", plain.recordObservationAttempt(args), null),
     consolidateCorrectionRules: (args) =>
       heartbeating((signal) =>
         withoutContent(
           "consolidateCorrectionRules",
           cancellable(signal).consolidateCorrectionRules(args),
+          signal,
         ),
       ),
     discoverMemoryTurns: (args) =>
-      withoutContent("discoverMemoryTurns", plain.discoverMemoryTurns(args)),
+      withoutContent("discoverMemoryTurns", plain.discoverMemoryTurns(args), null),
     observeMemoryTurn: (args) =>
       heartbeating((signal) =>
-        withoutContent("observeMemoryTurn", cancellable(signal).observeMemoryTurn(args)),
+        withoutContent("observeMemoryTurn", cancellable(signal).observeMemoryTurn(args), signal),
       ),
     loadPendingMemoryBatch: (args) =>
-      withoutContent("loadPendingMemoryBatch", plain.loadPendingMemoryBatch(args)),
+      withoutContent("loadPendingMemoryBatch", plain.loadPendingMemoryBatch(args), null),
     classifyPendingMemoryBatch: (args) =>
       heartbeating((signal) =>
         withoutContent(
           "classifyPendingMemoryBatch",
           cancellable(signal).classifyPendingMemoryBatch(args),
+          signal,
         ),
       ),
     retainPendingMemoryBatch: (args) =>
-      heartbeating(() =>
-        withoutContent("retainPendingMemoryBatch", plain.retainPendingMemoryBatch(args)),
+      heartbeating((signal) =>
+        withoutContent("retainPendingMemoryBatch", plain.retainPendingMemoryBatch(args), signal),
       ),
     deletePendingMemoryBatch: (args) =>
-      withoutContent("deletePendingMemoryBatch", plain.deletePendingMemoryBatch(args)),
+      withoutContent("deletePendingMemoryBatch", plain.deletePendingMemoryBatch(args), null),
     recordObserverEvent: (args) =>
-      withoutContent("recordObserverEvent", plain.recordObserverEvent(args)),
+      withoutContent("recordObserverEvent", plain.recordObserverEvent(args), null),
   };
 }

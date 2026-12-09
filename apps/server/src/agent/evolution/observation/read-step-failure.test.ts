@@ -21,16 +21,16 @@ function activityFailure(cause: Error): ActivityFailure {
 }
 
 describe("readStepFailure", () => {
-  it.each([TimeoutType.START_TO_CLOSE, TimeoutType.HEARTBEAT])(
-    "reads a timeout (%s) as timed_out, not the turn's failure",
-    (timeoutType) => {
-      const timeout = new TimeoutFailure("activity timed out", undefined, timeoutType);
-      expect(readStepFailure("observeMemoryTurn", activityFailure(timeout))).toEqual({
-        step: "observeMemoryTurn",
-        kind: "timed_out",
-      });
-    },
-  );
+  it.each([
+    [TimeoutType.START_TO_CLOSE, "timed_out"],
+    [TimeoutType.HEARTBEAT, "worker_lost"],
+  ] as const)("reads a timeout of type %s as %s", (timeoutType, kind) => {
+    const timeout = new TimeoutFailure("activity timed out", undefined, timeoutType);
+    expect(readStepFailure("observeMemoryTurn", activityFailure(timeout))).toEqual({
+      step: "observeMemoryTurn",
+      kind,
+    });
+  });
 
   it.each(["extraction_unavailable", "retain_unavailable", "config"] as const)(
     "reads a returned %s as its kind",

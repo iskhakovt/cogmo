@@ -123,7 +123,7 @@ describe("walkTurns", () => {
     expect(walked.failed).toBe(false);
   });
 
-  it.each(["extraction_unavailable", "retain_unavailable", "config", "timed_out"] as const)(
+  it.each(["extraction_unavailable", "retain_unavailable", "config", "worker_lost"] as const)(
     "counts nothing against a turn whose step failed for good with %s",
     async (kind) => {
       const { store, observe, walk, ids } = setup({
@@ -140,30 +140,33 @@ describe("walkTurns", () => {
     },
   );
 
-  it("counts any other failure against the turn, on the status and count the plan read", async () => {
-    const { store, walk, ids } = setup({
-      plan: {
-        turns: [turn("obs-1", { status: "extracted", attempts: 2 }), turn("obs-2")],
-        remaining: 0,
-      },
-      failing: new Map([["observe:obs-1", "internal"]]),
-    });
+  it.each(["internal", "timed_out"] as const)(
+    "counts %s against the turn, on the status and count the plan read",
+    async (kind) => {
+      const { store, walk, ids } = setup({
+        plan: {
+          turns: [turn("obs-1", { status: "extracted", attempts: 2 }), turn("obs-2")],
+          remaining: 0,
+        },
+        failing: new Map([["observe:obs-1", kind]]),
+      });
 
-    const walked = await walk();
+      const walked = await walk();
 
-    expect(ids).toEqual(["discover", "observe:obs-1", "attempt:obs-1"]);
-    expect(store.recordTurnAttempt).toHaveBeenCalledWith(FAKE_TX, {
-      id: "obs-1",
-      from: "extracted",
-      seen: 2,
-      failure: { kind: "exhausted", message: "observe:obs-1: internal" },
-      giveUp: true,
-    });
-    expect(walked).toMatchObject({
-      outcomes: [{ kind: "failed", attempts: 3, failure: "exhausted" }],
-      failed: true,
-    });
-  });
+      expect(ids).toEqual(["discover", "observe:obs-1", "attempt:obs-1"]);
+      expect(store.recordTurnAttempt).toHaveBeenCalledWith(FAKE_TX, {
+        id: "obs-1",
+        from: "extracted",
+        seen: 2,
+        failure: { kind: "exhausted", message: `observe:obs-1: ${kind}` },
+        giveUp: true,
+      });
+      expect(walked).toMatchObject({
+        outcomes: [{ kind: "failed", attempts: 3, failure: "exhausted" }],
+        failed: true,
+      });
+    },
+  );
 
   it("stops the phase as failed when recording the attempt fails for good too", async () => {
     const { observe, walk, ids } = setup({

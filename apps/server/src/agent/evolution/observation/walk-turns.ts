@@ -101,13 +101,14 @@ export async function walkTurns<P extends WalkablePlan, O extends { kind: Outcom
 /**
  * Whether a turn step's failure counts against the turn, so a turn that keeps
  * failing is given up after `MAX_TURN_ATTEMPTS` fires. A provider, Hindsight,
- * a model that doesn't resolve or a timeout isn't the turn's: the turn stays
- * as it is for a later fire.
+ * a model that doesn't resolve or a lost worker isn't the turn's: the turn
+ * stays as it is for a later fire. A step that ran past its timeout on every
+ * attempt counts, or a turn that always does would hold the walk for good.
  */
 function countsAgainstTurn(kind: StepFailureKind): boolean {
   return match(kind)
-    .with("extraction_unavailable", "retain_unavailable", "config", "timed_out", () => false)
-    .with("internal", () => true)
+    .with("extraction_unavailable", "retain_unavailable", "config", "worker_lost", () => false)
+    .with("internal", "timed_out", () => true)
     .exhaustive();
 }
 

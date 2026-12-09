@@ -93,6 +93,7 @@ export interface ObserverOutcome {
  */
 type Converted<T> = ActivityOutcome<T, never>;
 
+/** No Observer error kind is an `outcome`, so a converted call's error side is empty. */
 function settledValue<T>(outcome: Converted<T>): T {
   return outcome.ok ? outcome.value : outcome.error;
 }
@@ -400,9 +401,9 @@ async function drainPending(
   // Each row is tagged with its own staging profile's class, so a batch that
   // mixes rows staged by different profiles keeps each one's speaker
   // isolation whichever conversation's fire drains it. A batch that is all
-  // withheld has nothing to retain. The counts are of the rows the retain
-  // read: one another fire's drain deleted since is neither retained nor
-  // counted.
+  // withheld has nothing to retain. The delete and the counts take the rows
+  // the retain read, and the withheld ones: a classified row it left out is
+  // neither deleted nor counted.
   let retainedIds: ReadonlySet<string> = new Set();
   if (rows.length > 0) {
     const retained = await steps.settle("retainPendingMemoryBatch", (c) =>
@@ -411,11 +412,11 @@ async function drainPending(
     if (!retained.ok) return { phase: fail(retained.failure), staged };
     retainedIds = new Set(retained.value);
   }
+  const drained = rows.filter((r) => retainedIds.has(r.id));
   const deleted = await steps.settle("deletePendingMemoryBatch", (c) =>
-    c.deletePendingMemoryBatch({ ids: [...rows.map((r) => r.id), ...withheld] }),
+    c.deletePendingMemoryBatch({ ids: [...drained.map((r) => r.id), ...withheld] }),
   );
   if (!deleted.ok) return { phase: fail(deleted.failure), staged };
-  const drained = rows.filter((r) => retainedIds.has(r.id));
   return {
     phase: done({
       drained: drained.length,

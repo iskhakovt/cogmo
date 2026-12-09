@@ -505,6 +505,23 @@ describe("runObserver phase isolation", () => {
     expect(result).toMatchObject({ drained: { drained: 1, byNetwork: { bank: 1 } } });
   });
 
+  it("deletes only the rows its retain returned, never a classified row it left out", async () => {
+    const other: PendingMemory = { ...expectDefined(PENDING[0], "pending row"), id: "pending-2" };
+    const getPendingMemories = vi
+      .fn<AgentStore["getPendingMemories"]>()
+      .mockResolvedValueOnce([...PENDING, other])
+      .mockResolvedValueOnce([...PENDING, other])
+      .mockResolvedValue(PENDING);
+    const deps = observerDeps({ provider: routedProvider(), store: { getPendingMemories } });
+
+    await fire(exhaustedRetriesStep(), deps, { triggeredBy: "idle", runId: "run-1" });
+
+    expect(deps.agentStore.deletePendingMemories).toHaveBeenCalledOnce();
+    expect(deps.agentStore.deletePendingMemories).toHaveBeenCalledWith(expect.anything(), [
+      "pending-1",
+    ]);
+  });
+
   it("propagates a failure that did not come from a step with exhausted retries", async () => {
     // `/reflect` runs the Observer through a harness with no retries; its
     // caller surfaces the error to the user instead of reporting zeros.

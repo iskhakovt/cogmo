@@ -764,7 +764,7 @@ Any other transition is illegal, and no store method writes one: nothing leaves 
 | `applied`, `skipped` (`empty`), `done` (the row had left `pending` before the step began) | Next turn |
 | `taken` (this step's guarded write lost to another run) | Stop the phase |
 | `retryLater`, `failed` | Stop the phase: within one plan, a later turn is never applied ahead of an earlier one that can still succeed |
-| A turn's step failed for good with any kind but `internal` ([Steps](#steps)): the rules read, prompt build or provider call threw something not placed as the turn's, the provider didn't load or resolve, or the step timed out | Stop the phase as failed, counting nothing |
+| A turn's step failed for good with an uncounted kind ([Steps](#steps)): the rules read, prompt build or provider call threw something not placed as the turn's, the provider didn't load or resolve, or the worker was lost | Stop the phase as failed, counting nothing |
 | A turn's step failed for good with anything else | `recordObservationAttempt` counts it against the turn; stop the phase as failed |
 | `discoverCorrectionTurns` failed for good | Stop the phase as failed |
 
@@ -933,7 +933,7 @@ The walk matches each outcome as 1a's does, and `held` is a clean move:
 | `applied`, `held`, `skipped` (`empty`), `done` | Next turn |
 | `taken` | Stop the phase |
 | `retryLater`, `failed` | Stop the phase |
-| A turn's step failed for good with any kind but `internal`, `retain_unavailable` and the compartments' load among them | Stop the phase as failed, counting nothing |
+| A turn's step failed for good with an uncounted kind, `retain_unavailable` and the compartments' load among them | Stop the phase as failed, counting nothing |
 | A turn's step failed for good with anything else | `recordObservationAttempt` counts it against the turn on the plan's status and count; stop the phase as failed |
 | `discoverMemoryTurns` failed for good | Stop the phase as failed |
 
@@ -1012,7 +1012,7 @@ The CHECK is added after the DML, so a row it refuses rolls the file back.
 One sequence runs a fire: `runObserver` (`src/agent/evolution/observer.ts`), pure, over `ObserverCalls`, the fire's steps. Two engines implement them:
 
 - **`conversation/idle`** starts `observerWorkflow` (`observer.workflow.ts`), the `observer` function (`observer-function.ts`): a lane, one run at a time per conversation, each step an activity. Database steps get a 1-minute `startToCloseTimeout`; the model and Hindsight steps (`observeCorrectionTurn`, `observeMemoryTurn`, `consolidateCorrectionRules`, `classifyPendingMemoryBatch`, `retainPendingMemoryBatch`) 15 minutes, heartbeating every 10 seconds under a one-minute `heartbeatTimeout` and aborting their provider calls on the activity's cancellation. A Hindsight retain takes no signal, so a cancel waits for one in flight, which is idempotent by document id. Each step has 2 attempts. `runId` is the workflow id.
-- **`/reflect`** (`trigger-reflection.ts`) calls the same steps directly, once each, with a fresh uuid as `runId`. A step's failure, typed as the activity's is, reaches the user who asked, and counts nothing.
+- **`/reflect`** (`trigger-reflection.ts`) calls the same steps directly, once each, with a fresh uuid as `runId`. A step's failure reaches the user who asked and counts nothing: an `ObserverStepError` as the same typed kind the workflow reads, and any other throw as it was thrown, where the workflow reads `internal`.
 
 | Step | Reads and writes |
 |-|-|
@@ -1021,7 +1021,7 @@ One sequence runs a fire: `runObserver` (`src/agent/evolution/observer.ts`), pur
 | `observeCorrectionTurn`, `observeMemoryTurn` | One planned turn, by its row, after loading the provider and, for memories, the compartments |
 | `recordObservationAttempt` | The `exhausted` count after a turn's step failed for good |
 | `consolidateCorrectionRules` | Consolidation, when the active rule count crosses its threshold |
-| `loadPendingMemoryBatch`, `classifyPendingMemoryBatch`, `retainPendingMemoryBatch`, `deletePendingMemoryBatch` | The drain: the batch's ids, then the classifier's labels per id, then the retain of the classified rows, returning the ids it retained, then their delete. Each step re-reads its rows by id, and `drained` counts only the rows the retain read: a row another fire's drain deleted since is neither retained nor counted. |
+| `loadPendingMemoryBatch`, `classifyPendingMemoryBatch`, `retainPendingMemoryBatch`, `deletePendingMemoryBatch` | The drain: the batch's ids, then the classifier's labels per id, then the retain of the classified rows, returning the ids it retained, then the delete of those and the withheld rows. Each step re-reads its rows by id: a classified row the retain left out, deleted since by another fire's drain, is neither deleted nor counted in `drained`. |
 | `recordObserverEvent` | The audit row, with the conversation's message count |
 
 **Payloads.** A step takes and returns ids, counts, labels and verdicts. Message text, extractions and memory content stay in Postgres, and history holds none of it. Compartment descriptions and the turn's provider are loaded inside the step that uses them.
@@ -1034,9 +1034,9 @@ One sequence runs a fire: `runObserver` (`src/agent/evolution/observer.ts`), pur
 | `retain_unavailable` | Hindsight refuses or misses a turn's retain | Retryable |
 | `config` | The model doesn't resolve (`ProviderConfigError`), in any step | Non-retryable |
 
-`ObserverSteps.settle` runs a step and returns `{ ok: true, value }` or `{ ok: false, failure }`, where `failure` is the step and a kind: one of the above, `timed_out` for a start-to-close or heartbeat timeout, or `internal` for anything else (`readStepFailure`). In the workflow the step's own cancellation rethrows; `/reflect`'s `settle` rethrows every failure. A turn walk counts only `internal` against the turn, recording `<step>: internal` as the attempt's message; every other kind leaves the turn uncounted. Inside consolidation and the drain, any failure, the provider's and the compartments' included, costs that phase. A failed step's phase is named in `failedPhases`, and the fire's later phases and audit row still run.
+`ObserverSteps.settle` runs a step and returns `{ ok: true, value }` or `{ ok: false, failure }`, where `failure` is the step and a kind: one of the above, `timed_out` for a start-to-close timeout, `worker_lost` for a heartbeat timeout, or `internal` for anything else (`readStepFailure`). In the workflow the step's own cancellation rethrows; `/reflect`'s `settle` rethrows every failure. A turn walk counts `internal` and `timed_out` against the turn (`countsAgainstTurn`), recording `<step>: <kind>` as the attempt's message: a turn whose step runs past its timeout on every attempt would otherwise hold the walk for good. Every other kind leaves the turn uncounted. Inside consolidation and the drain, any failure, the provider's and the compartments' included, costs that phase. A failed step's phase is named in `failedPhases`, and the fire's later phases and audit row still run.
 
-**Messages stay in the worker.** A failure crosses history as its kind. An activity that throws anything untyped logs the error and fails with `<step> failed; the worker logged its error`, since a database error's message can carry a statement's bound parameters.
+**Messages stay in the worker.** A failure crosses history as its kind. An activity that throws anything untyped logs the error and fails with `<step> failed; the worker logged its error`, since a database error's message can carry a statement's bound parameters (`withoutContent`). A `CancelledFailure`, and anything thrown once the activity's cancellation has aborted, passes unchanged, so the worker reports the cancellation.
 
 **Failure modes of the steps.** Each turn's row is its re-entry guard ([Slice 1a](#slice-1a), [Slice 2a](#slice-2a) → Failure modes), so a step's second attempt finds what its first committed.
 
@@ -1045,7 +1045,8 @@ One sequence runs a fire: `runObserver` (`src/agent/evolution/observer.ts`), pur
 | a | A step commits, then its attempt fails before Temporal records the result | The committed state | The retry reads the rows and changes nothing twice: discovery upserts, a turn returns `done`, a drain re-classifies and re-retains under the row's id as document id, a delete deletes nothing |
 | b | `recordObserverEvent` commits, then its attempt fails | Two audit rows | Residual: `evolution_events` records no run id to key on, so the retry inserts a second row for the fire, and a read that sums audit rows counts the fire twice |
 | c | A worker dies inside a model or Hindsight step | Unchanged | The missed heartbeat fails the attempt within a minute and the retry runs elsewhere |
-| c′ | A turn step times out after its attempts, start-to-close or heartbeat | The row as the last attempt left it, uncounted | `timed_out` is not the turn's: the phase fails, and a later fire retries the turn. An `extracted` row is re-sent from its stored extraction. |
+| c′ | A turn step runs past its start-to-close timeout on both attempts | `pending` or `extracted` with `attempts + 1` (`exhausted`), or `failed` at 3 | `timed_out` counts, so a turn that always runs too long is given up after `MAX_TURN_ATTEMPTS` fires rather than holding the walk |
+| c″ | A turn step's heartbeats stop on both attempts | The row as the last attempt left it, uncounted | `worker_lost` is not the turn's: the phase fails, and a later fire retries the turn. An `extracted` row is re-sent from its stored extraction. |
 | d | Two runs at once for one conversation: `/reflect` beside a lane run | Each row moves once | As Slice 1a's row f |
 | e | A deploy with a run open | The run continues | The workflow replays its history on the new build; a change to the steps it issues goes behind `patched()` ([temporal.md](../.agents/rules/temporal.md) → Versioning) |
 
