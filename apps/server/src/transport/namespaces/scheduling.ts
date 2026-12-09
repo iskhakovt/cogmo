@@ -1,5 +1,6 @@
 import { err, ok, type Result } from "neverthrow";
 import { match } from "ts-pattern";
+import { nextOccurrence } from "../../agent/scheduling/cron.js";
 import type { ScheduledTaskSummary } from "../../agent/scheduling/scheduling-service.js";
 import type { ScheduledTask } from "../../agent/store/index.js";
 import type { Transaction } from "../../db/index.js";
@@ -52,7 +53,8 @@ export interface SchedulingNamespace {
   /**
    * Re-enable a previously-disabled scheduled task. Idempotent on
    * already-enabled rows (`alreadyAtState: true`). Refuses a one-off that
-   * has fired with `schedule_already_fired`: a second run is a new task.
+   * has fired with `schedule_already_fired`, and a recurring task with no
+   * occurrence after now with `schedule_exhausted`: a second run is a new task.
    */
   enable(
     platformUserHandle: string,
@@ -164,6 +166,7 @@ export function createScheduling(deps: TransportContext): SchedulingNamespace {
         await agentStore.disableScheduledTask(tx, id);
         return ok({ id, alreadyAtState: false });
       }
+      if (exhausted(row, new Date())) return err({ code: "schedule_exhausted" as const, id });
       const outcome = await agentStore.enableScheduledTask(tx, id);
       return (
         match(outcome)
@@ -177,6 +180,17 @@ export function createScheduling(deps: TransportContext): SchedulingNamespace {
       );
     });
   }
+}
+
+/**
+ * A recurring task whose schedule has no occurrence after `now`: the tick
+ * disabled it at its final slot. One whose schedule does not parse is left to
+ * the tick, which disables it again and logs why.
+ */
+function exhausted(row: ScheduledTask, now: Date): boolean {
+  if (row.cron === null) return false;
+  const next = nextOccurrence(row.cron, row.timezone, now);
+  return next.isOk() && next.value === null;
 }
 
 /**

@@ -205,6 +205,21 @@ describe("Transport.scheduling.enable", () => {
     expect(result.error).toEqual({ code: "schedule_already_fired", id: TASK_ID });
   });
 
+  it("refuses a recurring task with no occurrence left with schedule_exhausted", async () => {
+    const agentStore = mockAgentStore();
+    // February 30th never comes.
+    vi.mocked(agentStore.getScheduledTask).mockResolvedValue(
+      makeTask({ cron: "0 9 30 2 *", enabled: false }),
+    );
+    const scheduling = makeScheduling({ agentStore });
+
+    const result = await scheduling.enable(KNOWN_HANDLE, TASK_ID);
+    expect(result.isErr()).toBe(true);
+    if (result.isOk()) throw new Error("unreachable");
+    expect(result.error).toEqual({ code: "schedule_exhausted", id: TASK_ID });
+    expect(agentStore.enableScheduledTask).not.toHaveBeenCalled();
+  });
+
   it("is idempotent on already-enabled rows", async () => {
     const agentStore = mockAgentStore();
     vi.mocked(agentStore.getScheduledTask).mockResolvedValue(makeTask({ enabled: true }));

@@ -153,7 +153,7 @@ async function race<W, L>(
 
 const SLOT = new Date("2026-05-14T09:00:00.000Z");
 const LATER = new Date("2026-05-14T10:00:00.000Z");
-const admitArgs = (taskId: string, slot = SLOT) => ({ taskId, scheduledFor: slot.toISOString() });
+const admitArgs = (taskId: string, slot: Date) => ({ taskId, scheduledFor: slot.toISOString() });
 
 async function task(taskId: string) {
   return observer((tx) => agentStore.getScheduledTask(tx, taskId));
@@ -167,8 +167,8 @@ describe("admitScheduledFire against concurrent writers (real Postgres)", () => 
   it("two admissions of one fire: the loser's 40001 retry returns the winner's dispatch", async () => {
     const { taskId } = await seed([SLOT]);
     const { won, lost, attempts } = await race(
-      (runInTx) => admitScheduledFire(deps(runInTx), admitArgs(taskId)),
-      (runInTx) => admitScheduledFire(deps(runInTx), admitArgs(taskId)),
+      (runInTx) => admitScheduledFire(deps(runInTx), admitArgs(taskId, SLOT)),
+      (runInTx) => admitScheduledFire(deps(runInTx), admitArgs(taskId, SLOT)),
     );
 
     expect(won.kind).toBe("dispatched");
@@ -205,7 +205,7 @@ describe("admitScheduledFire against concurrent writers (real Postgres)", () => 
     const fireId = expectDefined(fireIds[0], "fire");
     const { won, lost, attempts } = await race(
       (runInTx) => discardScheduledFire({ runInTx, agentStore, clock: () => NOW }, { fireId }),
-      (runInTx) => admitScheduledFire(deps(runInTx), admitArgs(taskId)),
+      (runInTx) => admitScheduledFire(deps(runInTx), admitArgs(taskId, SLOT)),
     );
 
     expect(won).toEqual({ kind: "discarded" });
@@ -219,7 +219,7 @@ describe("admitScheduledFire against concurrent writers (real Postgres)", () => 
     const { taskId, fireIds } = await seed([SLOT]);
     const fireId = expectDefined(fireIds[0], "fire");
     const { won, lost, attempts } = await race(
-      (runInTx) => admitScheduledFire(deps(runInTx), admitArgs(taskId)),
+      (runInTx) => admitScheduledFire(deps(runInTx), admitArgs(taskId, SLOT)),
       (runInTx) => discardScheduledFire({ runInTx, agentStore, clock: () => NOW }, { fireId }),
     );
 
@@ -233,7 +233,7 @@ describe("admitScheduledFire against concurrent writers (real Postgres)", () => 
     const { taskId } = await seed([SLOT]);
     const { lost, attempts } = await race(
       (runInTx) => runInTx((tx) => agentStore.deleteScheduledTask(tx, taskId)),
-      (runInTx) => admitScheduledFire(deps(runInTx), admitArgs(taskId)),
+      (runInTx) => admitScheduledFire(deps(runInTx), admitArgs(taskId, SLOT)),
     );
 
     expect(lost).toEqual({ kind: "fulfilled", value: { kind: "not_found" } });
@@ -243,7 +243,7 @@ describe("admitScheduledFire against concurrent writers (real Postgres)", () => 
   it("an admission first: the delete waits, retries past 40001, and cascades the fire alone", async () => {
     const { taskId, fireIds } = await seed([SLOT]);
     const { won, lost, attempts } = await race(
-      (runInTx) => admitScheduledFire(deps(runInTx), admitArgs(taskId)),
+      (runInTx) => admitScheduledFire(deps(runInTx), admitArgs(taskId, SLOT)),
       (runInTx) => runInTx((tx) => agentStore.deleteScheduledTask(tx, taskId)),
     );
 

@@ -45,8 +45,12 @@ export async function discardScheduledFire(
         });
         // An admission or sweep that commits after this snapshot raises 40001
         // on the write, so a fire read as owed is written.
-        if (written.kind === "stale") throw new Error(`fire ${id}: read as owed, written as not`);
-        return { kind: "discarded" };
+        return match(written)
+          .with({ kind: "transitioned" }, (): DiscardOutcome => ({ kind: "discarded" }))
+          .with({ kind: "stale" }, () => {
+            throw new Error(`fire ${id}: read as owed, written as not`);
+          })
+          .exhaustive();
       })
       .exhaustive();
   });

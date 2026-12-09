@@ -28,6 +28,7 @@ import { rotateSessions } from "../../transport/sessions/rotate-sessions.js";
 import type { ReachableChannel, TransportStore } from "../../transport/store/index.js";
 import type {
   AgentStore,
+  FireTransition,
   ScheduledTask,
   ScheduledTaskFire,
   ScheduledTaskFireSkipReason,
@@ -90,14 +91,21 @@ export async function admitScheduledFire(
   args: AdmitScheduledFireArgs,
 ): Promise<AdmissionVerdict> {
   const scheduledFor = new Date(args.scheduledFor);
-  if (Number.isNaN(scheduledFor.getTime())) return { kind: "not_found" };
-  const eventId = buildScheduledTaskFireEvent(args).id;
+  // The event's schema and the fire's row both carry an ISO 8601 instant.
+  if (Number.isNaN(scheduledFor.getTime())) {
+    throw new Error(`fire of task ${args.taskId}: slot ${args.scheduledFor} is no instant`);
+  }
 
   return deps.runInTx(async (tx): Promise<AdmissionVerdict> => {
     const task = await deps.agentStore.lockScheduledTask(tx, args.taskId);
     if (task === undefined) return { kind: "not_found" };
     const fire = await deps.agentStore.findFire(tx, args.taskId, scheduledFor);
     if (fire === undefined) return { kind: "not_found" };
+    // The inbound's key is the fire's own, whatever spelling of the slot the event carried.
+    const eventId = buildScheduledTaskFireEvent({
+      taskId: fire.taskId,
+      scheduledFor: fire.scheduledFor.toISOString(),
+    }).id;
     if (fire.status !== "owed") return committedVerdict(tx, deps, fire, eventId);
 
     const destination = await readDestination(tx, deps, task);
@@ -266,8 +274,13 @@ async function committedVerdict(
  * task's lock. A concurrent discard or sweep that commits after the snapshot
  * raises `40001` on the write, so matching no row is an invariant violation.
  */
-function assertTransitioned(outcome: { kind: "transitioned" } | { kind: "stale" }, id: string) {
-  if (outcome.kind === "stale") throw new Error(`fire ${id}: read as owed, written as not`);
+function assertTransitioned(outcome: FireTransition, id: string): void {
+  match(outcome)
+    .with({ kind: "transitioned" }, () => undefined)
+    .with({ kind: "stale" }, () => {
+      throw new Error(`fire ${id}: read as owed, written as not`);
+    })
+    .exhaustive();
 }
 
 export function buildSyntheticInboundContent(scheduledFor: string, prompt: string): string {

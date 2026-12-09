@@ -1,4 +1,17 @@
-import { and, asc, count, desc, eq, getTableColumns, isNull, lte, ne, or, sql } from "drizzle-orm";
+import {
+  and,
+  asc,
+  count,
+  desc,
+  eq,
+  getTableColumns,
+  gt,
+  isNull,
+  lte,
+  ne,
+  or,
+  sql,
+} from "drizzle-orm";
 import { single } from "../../db/helpers.js";
 import type { Transaction } from "../../db/index.js";
 import { scheduledTasks } from "./schema.js";
@@ -127,7 +140,8 @@ export interface ScheduledTaskStore {
   /**
    * Lock and return up to `limit` rows whose `next_run_at <= now` and that
    * are enabled, in `next_run_at` order; a one-off that has fired
-   * (`last_run_at` set) is never due. Uses `FOR UPDATE SKIP LOCKED` so
+   * (`last_run_at` set), or a task whose `next_run_at` is not after its
+   * `last_run_at` (disabled at its final slot), is never due. Uses `FOR UPDATE SKIP LOCKED` so
    * a concurrent transaction (a tick that starts while a timed-out tick's
    * transaction is still open) doesn't double-pick
    * the same row. Caller MUST advance every returned row in the same
@@ -185,6 +199,17 @@ export interface ScheduledTaskStore {
 /** Not a one-off that has fired: the due pick's and the enable's guard. */
 function notFiredOneOff() {
   return or(ne(scheduledTasks.kind, "one_off"), isNull(scheduledTasks.lastRunAt));
+}
+
+/**
+ * The cursor is a slot not yet fired. A task disabled at its final slot keeps
+ * the cursor there, so a row enabled past the enable's refusal fires nothing.
+ */
+function cursorNotFired() {
+  return or(
+    isNull(scheduledTasks.lastRunAt),
+    gt(scheduledTasks.nextRunAt, scheduledTasks.lastRunAt),
+  );
 }
 
 /** Column values shared by both scheduled-task insert paths. */
@@ -344,6 +369,7 @@ export class DrizzleScheduledTaskStore implements ScheduledTaskStore {
           eq(scheduledTasks.enabled, true),
           lte(scheduledTasks.nextRunAt, params.now),
           notFiredOneOff(),
+          cursorNotFired(),
         ),
       )
       .orderBy(asc(scheduledTasks.nextRunAt))

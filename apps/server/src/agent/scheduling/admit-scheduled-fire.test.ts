@@ -71,12 +71,12 @@ function world(): World {
     calls: [],
     now: NOW,
   };
-  owe(w, SLOT);
+  owe(w, SLOT, null);
   return w;
 }
 
 /** The tick's insert of the fire of `slot`, `owed`. */
-function owe(w: World, slot: string, expiresAt: Date | null = null): void {
+function owe(w: World, slot: string, expiresAt: Date | null): void {
   w.fires.set(slot, {
     id: `fire-${slot}`,
     taskId: "task-1",
@@ -203,7 +203,7 @@ function deps(w: World): AdmitScheduledFireDeps {
   };
 }
 
-function deliver(w: World, scheduledFor = SLOT) {
+function deliver(w: World, scheduledFor: string) {
   return admitScheduledFire(deps(w), { taskId: "task-1", scheduledFor });
 }
 
@@ -225,29 +225,29 @@ describe("admitScheduledFire: what the existing dispatch got wrong", () => {
   it("a fire skipped no_reachable_channel stays skipped when a channel becomes reachable", async () => {
     const w = world();
     w.reachable = [];
-    expect(await deliver(w)).toEqual({ kind: "skipped", reason: "no_reachable_channel" });
+    expect(await deliver(w, SLOT)).toEqual({ kind: "skipped", reason: "no_reachable_channel" });
     w.reachable = [CHANNEL];
-    expect(await deliver(w)).toEqual({ kind: "skipped", reason: "no_reachable_channel" });
+    expect(await deliver(w, SLOT)).toEqual({ kind: "skipped", reason: "no_reachable_channel" });
   });
 
   it("a fire of a removed task is not_found", async () => {
     const w = world();
     w.task = undefined;
-    expect(await deliver(w)).toEqual({ kind: "not_found" });
+    expect(await deliver(w, SLOT)).toEqual({ kind: "not_found" });
   });
 
   it("a fire delivered after a newer one dispatched is superseded", async () => {
     const w = world();
-    owe(w, "2026-05-14T10:00:00.000Z");
+    owe(w, "2026-05-14T10:00:00.000Z", null);
     expect((await deliver(w, "2026-05-14T10:00:00.000Z")).kind).toBe("dispatched");
-    expect(await deliver(w)).toEqual({ kind: "skipped", reason: "superseded" });
+    expect(await deliver(w, SLOT)).toEqual({ kind: "skipped", reason: "superseded" });
   });
 
   it("an engaged conversation with no active session is not reused: the fire rotates", async () => {
     const w = world();
     w.conversation = { id: "conv-engaged", lastMessageAt: new Date(NOW.getTime() - 30_000) };
     w.activeSessions = [];
-    const verdict = await deliver(w);
+    const verdict = await deliver(w, SLOT);
     expect(verdict).toMatchObject({ kind: "dispatched", conversationId: "conv-new-1" });
   });
 });
@@ -255,7 +255,7 @@ describe("admitScheduledFire: what the existing dispatch got wrong", () => {
 describe("admitScheduledFire", () => {
   it("dispatches onto a fresh conversation: the inbound, its owed arrival, the claim and the cursor", async () => {
     const w = world();
-    const verdict = await deliver(w);
+    const verdict = await deliver(w, SLOT);
 
     expect(verdict).toEqual({
       kind: "dispatched",
@@ -280,7 +280,7 @@ describe("admitScheduledFire", () => {
 
   it("writes the cursor, the claim, the rotation, the inbound and the arrival, in that order", async () => {
     const w = world();
-    await deliver(w);
+    await deliver(w, SLOT);
     expect(writes(w)).toEqual([
       "setLastDispatchedFor",
       "claimFire",
@@ -293,7 +293,7 @@ describe("admitScheduledFire", () => {
 
   it("locks the task first, then reads, then samples the clock, then writes", async () => {
     const w = world();
-    await deliver(w);
+    await deliver(w, SLOT);
     expect(w.calls.slice(0, 7)).toEqual([
       "lockScheduledTask",
       "findFire",
@@ -309,7 +309,10 @@ describe("admitScheduledFire", () => {
     const w = world();
     w.conversation = { id: "conv-engaged", lastMessageAt: new Date(NOW.getTime() - 30_000) };
     w.activeSessions = ["session-1"];
-    expect(await deliver(w)).toMatchObject({ kind: "dispatched", conversationId: "conv-engaged" });
+    expect(await deliver(w, SLOT)).toMatchObject({
+      kind: "dispatched",
+      conversationId: "conv-engaged",
+    });
     expect(w.calls).not.toContain("createConversation");
     expect(w.calls).not.toContain("swapSession");
   });
@@ -318,14 +321,20 @@ describe("admitScheduledFire", () => {
     const w = world();
     w.conversation = { id: "conv-empty", lastMessageAt: null };
     w.activeSessions = ["session-1"];
-    expect(await deliver(w)).toMatchObject({ kind: "dispatched", conversationId: "conv-empty" });
+    expect(await deliver(w, SLOT)).toMatchObject({
+      kind: "dispatched",
+      conversationId: "conv-empty",
+    });
   });
 
   it("rotates off an idle conversation, judged by the clock sampled after the reads", async () => {
     const w = world();
     w.conversation = { id: "conv-idle", lastMessageAt: new Date(NOW.getTime() - idleTimeoutMs) };
     w.activeSessions = ["session-1"];
-    expect(await deliver(w)).toMatchObject({ kind: "dispatched", conversationId: "conv-new-1" });
+    expect(await deliver(w, SLOT)).toMatchObject({
+      kind: "dispatched",
+      conversationId: "conv-new-1",
+    });
   });
 
   it("decides expired before superseded before no_reachable_channel", async () => {
@@ -334,12 +343,12 @@ describe("admitScheduledFire", () => {
     owe(all, SLOT, NOW);
     all.task = task({ lastDispatchedFor: new Date("2026-05-14T10:00:00.000Z") });
     all.reachable = [];
-    expect(await deliver(all)).toEqual({ kind: "skipped", reason: "expired" });
+    expect(await deliver(all, SLOT)).toEqual({ kind: "skipped", reason: "expired" });
 
     const two = world();
     two.task = task({ lastDispatchedFor: new Date(SLOT) });
     two.reachable = [];
-    expect(await deliver(two)).toEqual({ kind: "skipped", reason: "superseded" });
+    expect(await deliver(two, SLOT)).toEqual({ kind: "skipped", reason: "superseded" });
     expect(writes(two)).toEqual(["skipFire"]);
   });
 
@@ -347,13 +356,13 @@ describe("admitScheduledFire", () => {
     const at = world();
     at.fires.clear();
     owe(at, SLOT, NOW);
-    expect(await deliver(at)).toEqual({ kind: "skipped", reason: "expired" });
+    expect(await deliver(at, SLOT)).toEqual({ kind: "skipped", reason: "expired" });
     expect(at.fires.get(SLOT)).toMatchObject({ status: "skipped", resolvedAt: NOW });
 
     const inside = world();
     inside.fires.clear();
     owe(inside, SLOT, new Date(NOW.getTime() + 1));
-    expect((await deliver(inside)).kind).toBe("dispatched");
+    expect((await deliver(inside, SLOT)).kind).toBe("dispatched");
   });
 
   it("runs a fire past its deadline once the clock steps back before it", async () => {
@@ -361,7 +370,7 @@ describe("admitScheduledFire", () => {
     w.fires.clear();
     owe(w, SLOT, new Date("2026-05-14T09:30:00.000Z"));
     w.now = new Date("2026-05-14T09:10:00.000Z");
-    expect((await deliver(w)).kind).toBe("dispatched");
+    expect((await deliver(w, SLOT)).kind).toBe("dispatched");
   });
 
   it("expires a fire early once the clock steps forward past its deadline", async () => {
@@ -369,29 +378,29 @@ describe("admitScheduledFire", () => {
     w.fires.clear();
     owe(w, SLOT, new Date("2026-05-14T09:30:00.000Z"));
     w.now = new Date("2026-05-14T11:00:00.000Z");
-    expect(await deliver(w)).toEqual({ kind: "skipped", reason: "expired" });
+    expect(await deliver(w, SLOT)).toEqual({ kind: "skipped", reason: "expired" });
   });
 
   it("supersedes a slot equal to the highest dispatched", async () => {
     const w = world();
     w.task = task({ lastDispatchedFor: new Date(SLOT) });
-    expect(await deliver(w)).toEqual({ kind: "skipped", reason: "superseded" });
+    expect(await deliver(w, SLOT)).toEqual({ kind: "skipped", reason: "superseded" });
   });
 
   it("runs every slot of a catchup_missed task, keeping the greater slot as the cursor", async () => {
     const w = world();
     const newer = new Date("2026-05-14T10:00:00.000Z");
     w.task = task({ catchupMissed: true, lastDispatchedFor: newer });
-    expect((await deliver(w)).kind).toBe("dispatched");
+    expect((await deliver(w, SLOT)).kind).toBe("dispatched");
     expect(w.task?.lastDispatchedFor).toEqual(newer);
   });
 
   it("returns a dispatched fire's committed verdict and writes nothing", async () => {
     const w = world();
-    const first = await deliver(w);
+    const first = await deliver(w, SLOT);
     w.calls = [];
     w.reachable = [];
-    expect(await deliver(w)).toEqual(first);
+    expect(await deliver(w, SLOT)).toEqual(first);
     expect(writes(w)).toEqual([]);
   });
 
@@ -403,27 +412,35 @@ describe("admitScheduledFire", () => {
       skipReason: "discarded",
       resolvedAt: NOW,
     });
-    expect(await deliver(w)).toEqual({ kind: "skipped", reason: "discarded" });
+    expect(await deliver(w, SLOT)).toEqual({ kind: "skipped", reason: "discarded" });
     expect(writes(w)).toEqual([]);
   });
 
   it("returns not_found for a missing fire and writes nothing", async () => {
     const w = world();
     w.fires.clear();
-    expect(await deliver(w)).toEqual({ kind: "not_found" });
+    expect(await deliver(w, SLOT)).toEqual({ kind: "not_found" });
     expect(writes(w)).toEqual([]);
   });
 
-  it("returns not_found for a slot that is no instant", async () => {
+  it("throws for a slot that is no instant: the event's schema admits only one", async () => {
     const w = world();
-    expect(await deliver(w, "not-a-date")).toEqual({ kind: "not_found" });
+    await expect(deliver(w, "not-a-date")).rejects.toThrow(/not-a-date/);
     expect(w.calls).toEqual([]);
+  });
+
+  it("keys the inbound by the fire's slot, however the event spells it", async () => {
+    const w = world();
+    const first = await deliver(w, "2026-05-14T09:00:00Z");
+
+    expect([...w.inbounds.keys()]).toEqual([`task-1:${SLOT}`]);
+    expect(await deliver(w, SLOT)).toEqual(first);
   });
 
   it("throws when the arrival's id is refused: the id is new in this transaction", async () => {
     const w = world();
     w.recordOutcome = "refused";
-    await expect(deliver(w)).rejects.toThrow(/refused before its inbound existed/);
+    await expect(deliver(w, SLOT)).rejects.toThrow(/refused before its inbound existed/);
   });
 
   it("throws when a fire read as owed matches no row on its claim", async () => {

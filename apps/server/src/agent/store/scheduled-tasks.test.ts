@@ -359,6 +359,32 @@ describe("DrizzleScheduledTaskStore", () => {
     expect(due.map((row) => row.id)).toEqual([unfired.id]);
   });
 
+  it("lockDueScheduledTasks never picks a recurring task whose cursor is the slot it fired, even enabled", async () => {
+    const { userId, profileId } = await seed();
+    const slot = new Date("2026-06-01T08:00:00Z");
+    const exhausted = await tx((trx) =>
+      store.createScheduledTask(trx, recurringParams(userId, profileId, { nextRunAt: slot })),
+    );
+    const advanced = await tx((trx) =>
+      store.createScheduledTask(trx, recurringParams(userId, profileId, { nextRunAt: slot })),
+    );
+    // Disabled at its final slot, then enabled outside the enable's refusal.
+    await tx((trx) =>
+      store.advanceScheduledTask(trx, exhausted.id, { lastRunAt: slot, nextRunAt: slot }),
+    );
+    await tx((trx) =>
+      store.advanceScheduledTask(trx, advanced.id, {
+        lastRunAt: new Date("2026-05-31T08:00:00Z"),
+        nextRunAt: slot,
+      }),
+    );
+
+    const due = await tx((trx) =>
+      store.lockDueScheduledTasks(trx, { now: new Date("2026-06-02T00:00:00Z"), limit: 10 }),
+    );
+    expect(due.map((row) => row.id)).toEqual([advanced.id]);
+  });
+
   it("lockScheduledTask returns the row, undefined for an unknown id", async () => {
     const { userId, profileId } = await seed();
     const created = await tx((trx) =>

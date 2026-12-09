@@ -836,7 +836,7 @@ export function buildModelCatalogRefreshRequested(requestId: string) {
 export const scheduledTaskFire = eventType("agent/scheduled-task.fire", {
   schema: z.object({
     taskId: z.string(),
-    scheduledFor: z.string(), // ISO 8601 UTC
+    scheduledFor: z.iso.datetime(), // ISO 8601 UTC
   }),
 });
 

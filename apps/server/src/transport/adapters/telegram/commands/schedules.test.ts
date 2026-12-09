@@ -215,6 +215,18 @@ describe("handleSchedules", () => {
     expect(reply).toContain("can't be enabled again");
   });
 
+  it("enable: maps schedule_exhausted to a reply that asks for a new task", async () => {
+    const transport = transportWith({
+      scheduling: {
+        enable: vi.fn().mockResolvedValue(err({ code: "schedule_exhausted", id: TASK_ID_A })),
+      },
+    });
+    const ctx = mkCtx(`enable ${TASK_ID_A}`);
+    await handleSchedules(transport, ctx);
+    const reply = (ctx.reply.mock.calls[0]?.[0] ?? "") as string;
+    expect(reply).toContain("has no run left");
+  });
+
   it("enable: dispatches and confirms 'enabled'", async () => {
     const enable = vi.fn().mockResolvedValue(ok({ id: TASK_ID_A, alreadyAtState: false }));
     const transport = transportWith({ scheduling: { enable } });

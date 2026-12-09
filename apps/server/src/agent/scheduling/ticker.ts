@@ -110,14 +110,17 @@ async function advanceDueScheduledTasks(deps: SchedulingTickerDeps): Promise<{ p
       const plan = planRow(row, now);
       await match(plan)
         .with({ kind: "fire" }, async (fire) => {
-          if (await advanceWithFire(tx, deps, row.id, fire)) {
-            owed.push(
-              buildScheduledTaskFireEvent({
-                taskId: row.id,
-                scheduledFor: fire.slot.toISOString(),
-              }),
-            );
-          }
+          match(await advanceWithFire(tx, deps, row.id, fire))
+            .with("inserted", () =>
+              owed.push(
+                buildScheduledTaskFireEvent({
+                  taskId: row.id,
+                  scheduledFor: fire.slot.toISOString(),
+                }),
+              ),
+            )
+            .with("recovered", () => undefined)
+            .exhaustive();
         })
         .with({ kind: "unparseable" }, async ({ message }) => {
           await deps.store.disableScheduledTask(tx, row.id);
@@ -149,16 +152,16 @@ async function advanceDueScheduledTasks(deps: SchedulingTickerDeps): Promise<{ p
 }
 
 /**
- * Write the slot's fire and advance the row. True on the fire's insert arm,
- * which alone owes its event: a slot fired before (a re-enabled task at a
- * cursor it already fired) owes nothing twice.
+ * Write the slot's fire and advance the row, returning the keyed insert's
+ * arm: the insert arm alone owes the fire's event, so a retried advance owes
+ * nothing twice.
  */
 async function advanceWithFire(
   tx: Transaction,
   deps: SchedulingTickerDeps,
   taskId: string,
   fire: Extract<RowPlan, { kind: "fire" }>,
-): Promise<boolean> {
+): Promise<"inserted" | "recovered"> {
   const written = await deps.store.insertOrRecoverFire(tx, {
     taskId,
     scheduledFor: fire.slot,
@@ -170,16 +173,17 @@ async function advanceWithFire(
     nextRunAt: fire.nextRunAt,
     disable: fire.disable,
   });
-  return written.kind === "inserted";
+  return written.kind;
 }
 
 function planRow(row: ScheduledTask, now: Date): RowPlan {
   const slot = row.nextRunAt;
   // One-off: fire and disable; `next_run_at` stays at the slot.
   if (row.kind === "one_off") return { kind: "fire", slot, nextRunAt: slot, disable: true };
-  if (!row.cron) {
+  if (row.cron === null) {
     // Unreachable given chk_scheduled_tasks_cron; throwing beats advancing
-    // `next_run_at` to itself.
+    // `next_run_at` to itself. An empty cron passes the CHECK and is
+    // unparseable below.
     throw new Error(
       `scheduled_task ${row.id}: kind='recurring' but cron is null — CHECK constraint should have rejected this row`,
     );

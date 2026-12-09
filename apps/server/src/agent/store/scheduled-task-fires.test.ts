@@ -62,7 +62,7 @@ async function seedTask(): Promise<string> {
   return task.id;
 }
 
-async function insert(taskId: string, scheduledFor = SLOT, expiresAt: Date | null = null) {
+async function insert(taskId: string, scheduledFor: Date, expiresAt: Date | null) {
   return tx((trx) =>
     fires.insertOrRecoverFire(trx, { taskId, scheduledFor, missedSlots: 0, expiresAt }),
   );
@@ -75,7 +75,7 @@ async function get(id: string): Promise<ScheduledTaskFire> {
 describe("DrizzleScheduledTaskFireStore", () => {
   it("inserts an owed fire once and recovers the committed row on the same slot", async () => {
     const taskId = await seedTask();
-    const first = await insert(taskId);
+    const first = await insert(taskId, SLOT, null);
     expect(first.kind).toBe("inserted");
     expect(first.fire).toMatchObject({
       taskId,
@@ -85,7 +85,7 @@ describe("DrizzleScheduledTaskFireStore", () => {
     });
 
     await tx((trx) => fires.claimFire(trx, first.fire.id, NOW));
-    const again = await insert(taskId);
+    const again = await insert(taskId, SLOT, null);
     expect(again.kind).toBe("recovered");
     expect(again.fire).toMatchObject({ id: first.fire.id, status: "dispatched", resolvedAt: NOW });
 
@@ -95,7 +95,7 @@ describe("DrizzleScheduledTaskFireStore", () => {
 
   it("finds a fire by its slot", async () => {
     const taskId = await seedTask();
-    const { fire } = await insert(taskId);
+    const { fire } = await insert(taskId, SLOT, null);
     expect((await tx((trx) => fires.findFire(trx, taskId, SLOT)))?.id).toBe(fire.id);
     expect(
       await tx((trx) => fires.findFire(trx, taskId, new Date("2026-06-02T09:00:00Z"))),
@@ -104,8 +104,8 @@ describe("DrizzleScheduledTaskFireStore", () => {
 
   it("claims an owed fire, and matches no row from dispatched or skipped", async () => {
     const taskId = await seedTask();
-    const owed = await insert(taskId);
-    const skipped = await insert(taskId, new Date("2026-06-02T09:00:00Z"));
+    const owed = await insert(taskId, SLOT, null);
+    const skipped = await insert(taskId, new Date("2026-06-02T09:00:00Z"), null);
     await tx((trx) =>
       fires.skipFire(trx, skipped.fire.id, { reason: "discarded", resolvedAt: NOW }),
     );
@@ -126,8 +126,8 @@ describe("DrizzleScheduledTaskFireStore", () => {
 
   it("skips an owed fire with its reason, and matches no row from dispatched or skipped", async () => {
     const taskId = await seedTask();
-    const owed = await insert(taskId);
-    const dispatched = await insert(taskId, new Date("2026-06-02T09:00:00Z"));
+    const owed = await insert(taskId, SLOT, null);
+    const dispatched = await insert(taskId, new Date("2026-06-02T09:00:00Z"), null);
     await tx((trx) => fires.claimFire(trx, dispatched.fire.id, NOW));
 
     expect(
@@ -197,7 +197,7 @@ describe("DrizzleScheduledTaskFireStore", () => {
 
   it("deleting the task removes its fires", async () => {
     const taskId = await seedTask();
-    const { fire } = await insert(taskId);
+    const { fire } = await insert(taskId, SLOT, null);
     await tx((trx) => tasks.deleteScheduledTask(trx, taskId));
     expect(await tx((trx) => fires.getFire(trx, fire.id))).toBeUndefined();
   });
@@ -241,13 +241,13 @@ describe("DrizzleScheduledTaskFireStore", () => {
     const cutoff = new Date("2026-05-02T00:00:00Z");
     const ids: string[] = [];
     for (const hour of [1, 2, 3]) {
-      const { fire } = await insert(taskId, new Date(`2026-04-30T0${hour}:00:00Z`));
+      const { fire } = await insert(taskId, new Date(`2026-04-30T0${hour}:00:00Z`), null);
       await tx((trx) => fires.claimFire(trx, fire.id, old));
       ids.push(fire.id);
     }
-    const recent = await insert(taskId, new Date("2026-05-03T00:00:00Z"));
+    const recent = await insert(taskId, new Date("2026-05-03T00:00:00Z"), null);
     await tx((trx) => fires.claimFire(trx, recent.fire.id, new Date("2026-05-03T00:00:00Z")));
-    const owed = await insert(taskId, new Date("2026-04-29T00:00:00Z"));
+    const owed = await insert(taskId, new Date("2026-04-29T00:00:00Z"), null);
 
     expect(
       await tx((trx) => fires.pruneResolvedFires(trx, { resolvedBefore: cutoff, limit: 2 })),
@@ -266,8 +266,8 @@ describe("DrizzleScheduledTaskFireStore", () => {
   it("reports the oldest owed fire's creation, null when none is owed", async () => {
     const taskId = await seedTask();
     expect(await tx((trx) => fires.oldestOwedFireAt(trx))).toBeNull();
-    const first = await insert(taskId, new Date("2026-06-01T01:00:00Z"));
-    await insert(taskId, new Date("2026-06-01T02:00:00Z"));
+    const first = await insert(taskId, new Date("2026-06-01T01:00:00Z"), null);
+    await insert(taskId, new Date("2026-06-01T02:00:00Z"), null);
     expect(await tx((trx) => fires.oldestOwedFireAt(trx))).toEqual(first.fire.createdAt);
     await tx((trx) => fires.claimFire(trx, first.fire.id, NOW));
     const after = await tx((trx) => fires.oldestOwedFireAt(trx));
@@ -276,10 +276,10 @@ describe("DrizzleScheduledTaskFireStore", () => {
 
   it("inspects owed fires and the fires skipped since the window opened", async () => {
     const taskId = await seedTask();
-    const owed = await insert(taskId, new Date("2026-06-01T01:00:00Z"));
-    const recentSkip = await insert(taskId, new Date("2026-06-01T02:00:00Z"));
-    const oldSkip = await insert(taskId, new Date("2026-06-01T03:00:00Z"));
-    const dispatched = await insert(taskId, new Date("2026-06-01T04:00:00Z"));
+    const owed = await insert(taskId, new Date("2026-06-01T01:00:00Z"), null);
+    const recentSkip = await insert(taskId, new Date("2026-06-01T02:00:00Z"), null);
+    const oldSkip = await insert(taskId, new Date("2026-06-01T03:00:00Z"), null);
+    const dispatched = await insert(taskId, new Date("2026-06-01T04:00:00Z"), null);
     await tx((trx) =>
       fires.skipFire(trx, recentSkip.fire.id, { reason: "superseded", resolvedAt: NOW }),
     );

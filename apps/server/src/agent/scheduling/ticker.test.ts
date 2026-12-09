@@ -661,6 +661,49 @@ describe("advanceDueScheduledTasks's fires", () => {
     }
   });
 
+  it("disables a task whose cron is empty as one that does not parse, and advances the rest", async () => {
+    const { userId, profileId } = await seedUserAndProfile();
+    const broken = await seedRecurring(userId, profileId, {
+      nextRunAt: new Date("2026-06-01T07:00:00Z"),
+    });
+    await db.execute(sql`UPDATE scheduled_tasks SET cron = '' WHERE id = ${broken.id}`);
+    const other = await seedRecurring(userId, profileId, {
+      nextRunAt: new Date("2026-06-01T08:00:00Z"),
+    });
+    const error = vi.spyOn(logger, "error").mockImplementation(() => undefined);
+    const owed: OwedEvent[] = [];
+
+    try {
+      const { picked } = await advanceDueScheduledTasks({
+        runInTx: tx,
+        store,
+        owedEvents: {
+          record: (trx, events) => {
+            owed.push(...events);
+            return owedStore.record(trx, events);
+          },
+        },
+        relay: { wake: async () => undefined },
+        now: () => NOW,
+      });
+
+      expect(picked).toBe(2);
+      expect(owed.map((event) => event.data)).toEqual([
+        { taskId: other.id, scheduledFor: "2026-06-01T08:00:00.000Z" },
+      ]);
+      expect(await tx((trx) => store.getScheduledTask(trx, broken.id))).toMatchObject({
+        enabled: false,
+        lastRunAt: null,
+      });
+      expect(error).toHaveBeenCalledWith(
+        { taskId: broken.id, err: expect.any(String) },
+        "scheduled task's schedule does not parse; disabled",
+      );
+    } finally {
+      error.mockRestore();
+    }
+  });
+
   it("drains the slots left before a schedule's last occurrence one a tick, then disables it", async () => {
     // croner searches no further than the year 2999: a yearly cron's last slot.
     const { userId, profileId } = await seedUserAndProfile();
@@ -686,6 +729,20 @@ describe("advanceDueScheduledTasks's fires", () => {
       nextRunAt: new Date("2999-01-01T00:00:00Z"),
       lastRunAt: new Date("2999-01-01T00:00:00Z"),
     });
+    expect(await tick({ runInTx: tx, store, now: () => later })).toEqual([]);
+  });
+
+  it("never fires an exhausted task's last slot again, re-enabled after its fire was pruned", async () => {
+    const { userId, profileId } = await seedUserAndProfile();
+    const task = await seedRecurring(userId, profileId, {
+      cron: "0 0 1 1 *",
+      nextRunAt: new Date("2999-01-01T00:00:00Z"),
+    });
+    const later = new Date("2999-06-01T00:00:00Z");
+    expect(await tick({ runInTx: tx, store, now: () => later })).toHaveLength(1);
+    await db.execute(sql`DELETE FROM scheduled_task_fires WHERE task_id = ${task.id}`);
+    await db.execute(sql`UPDATE scheduled_tasks SET enabled = true WHERE id = ${task.id}`);
+
     expect(await tick({ runInTx: tx, store, now: () => later })).toEqual([]);
   });
 

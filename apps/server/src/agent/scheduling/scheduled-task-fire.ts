@@ -7,6 +7,7 @@
  * with its owed `inbound/arrived`, and wakes the relay that publishes it.
  */
 
+import { match } from "ts-pattern";
 import { defineFunction } from "../../temporal/flow/define.js";
 import type { OwedEventRelay } from "../../temporal/owed/relay.js";
 import {
@@ -39,7 +40,10 @@ export function createScheduledTaskFireActivities(
   return {
     admitScheduledFire: async (args) => {
       const verdict = await admitScheduledFire(deps, args);
-      if (verdict.kind === "dispatched") void deps.relay.wake();
+      match(verdict)
+        .with({ kind: "dispatched" }, () => void deps.relay.wake())
+        .with({ kind: "skipped" }, { kind: "not_found" }, () => undefined)
+        .exhaustive();
       return verdict;
     },
   };
