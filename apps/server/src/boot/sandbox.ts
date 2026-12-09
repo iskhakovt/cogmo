@@ -231,8 +231,7 @@ export async function bootstrapSandbox(
   // local-docker-specific (queries the daemon via dockerode) and skips
   // registration when `sandboxDocker === null`.
   if (opts.sandboxClientOverride) {
-    const sandbox = opts.sandboxClientOverride;
-    const sandboxInstanceId = randomUUID();
+    const { client: sandbox, instanceId: sandboxInstanceId } = opts.sandboxClientOverride;
     scheduleReconcileCrashedInstances(sandbox, sandboxInstanceId);
     logger.info(
       { backendId: sandbox.backendId, instanceId: sandboxInstanceId },

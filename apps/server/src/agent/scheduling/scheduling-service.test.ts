@@ -122,23 +122,42 @@ describe("SchedulingService.create — recurring", () => {
     expect(rows[0]?.timezone).toBe("Europe/London");
   });
 
-  it("defaults catchupMissed to false", async () => {
+  it("defaults lateness to next_occurrence", async () => {
     const { userId, service } = await seed();
     await service.create({ kind: "recurring", cron: "0 9 * * *", prompt: "x" });
     const rows = await tx((trx) => store.listScheduledTasks(trx, userId));
-    expect(rows[0]?.catchupMissed).toBe(false);
+    expect(rows[0]?.lateness).toEqual({ kind: "next_occurrence" });
   });
 
-  it("honours catchupMissed=true", async () => {
+  it("stores the lateness asked for", async () => {
     const { userId, service } = await seed();
     await service.create({
       kind: "recurring",
       cron: "0 9 * * *",
-      catchupMissed: true,
+      lateness: { kind: "grace", seconds: 900 },
       prompt: "x",
     });
     const rows = await tx((trx) => store.listScheduledTasks(trx, userId));
-    expect(rows[0]?.catchupMissed).toBe(true);
+    expect(rows[0]?.lateness).toEqual({ kind: "grace", seconds: 900 });
+  });
+
+  it("refuses a grace outside five minutes to a year as a value, writing nothing", async () => {
+    const { userId, service } = await seed();
+    for (const seconds of [299, 31_536_001, 600.5]) {
+      const result = await service.create({
+        kind: "recurring",
+        cron: "0 9 * * *",
+        lateness: { kind: "grace", seconds },
+        prompt: "x",
+      });
+      expect(result._unsafeUnwrapErr()).toEqual({
+        kind: "invalid_grace",
+        seconds,
+        minSeconds: 300,
+        maxSeconds: 31_536_000,
+      });
+    }
+    expect(await tx((trx) => store.listScheduledTasks(trx, userId))).toEqual([]);
   });
 });
 
@@ -198,15 +217,33 @@ describe("SchedulingService.create — one_off", () => {
     expect(result.error.kind).toBe("invalid_run_at");
   });
 
-  it("forces catchupMissed=false for one-offs (recurring-only flag)", async () => {
+  it("rejects a runAt whose UTC instant falls past the year 9999", async () => {
+    const { service } = await seed();
+    // 10000-01-01T00:30Z in UTC: no four-digit ISO instant, which the fire's event requires.
+    const runAt = "9999-12-31T23:30:00-01:00";
+    const result = await service.create({ kind: "one_off", runAt, prompt: "x" });
+
+    expect(result._unsafeUnwrapErr()).toMatchObject({ kind: "invalid_run_at", runAt });
+  });
+
+  it("defaults a one-off's lateness to none, and stores a grace asked for", async () => {
     const { userId, service } = await seed();
     await service.create({
       kind: "one_off",
       runAt: new Date(Date.now() + 60_000).toISOString(),
-      prompt: "x",
+      prompt: "none",
+    });
+    await service.create({
+      kind: "one_off",
+      runAt: new Date(Date.now() + 120_000).toISOString(),
+      prompt: "grace",
+      lateness: { kind: "grace", seconds: 1800 },
     });
     const rows = await tx((trx) => store.listScheduledTasks(trx, userId));
-    expect(rows[0]?.catchupMissed).toBe(false);
+    expect(Object.fromEntries(rows.map((row) => [row.prompt, row.lateness]))).toEqual({
+      none: { kind: "none" },
+      grace: { kind: "grace", seconds: 1800 },
+    });
   });
 });
 
@@ -254,7 +291,7 @@ describe("SchedulingService.create — cap enforcement", () => {
     expect(first.isOk()).toBe(true);
     if (first.isErr()) throw new Error("unreachable");
     // Disable the first row.
-    await tx((trx) => store.setScheduledTaskEnabled(trx, first.value.id, false));
+    await tx((trx) => store.disableScheduledTask(trx, first.value.id));
     // Try to add another — should still hit the cap, even though the first is disabled.
     const second = await service.create({ kind: "recurring", cron: "0 10 * * *", prompt: "b" });
     expect(second.isErr()).toBe(true);

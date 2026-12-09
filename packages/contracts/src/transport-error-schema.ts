@@ -85,6 +85,8 @@ export const TransportErrorSchema = z.discriminatedUnion("code", [
   z.object({ code: z.literal("mcp_connection_failed"), serverId: z.string(), reason: z.string() }),
   z.object({ code: z.literal("schedule_not_found"), id: z.string() }),
   z.object({ code: z.literal("schedule_id_malformed"), id: z.string() }),
+  z.object({ code: z.literal("schedule_already_fired"), id: z.string() }),
+  z.object({ code: z.literal("schedule_exhausted"), id: z.string() }),
   z.object({ code: z.literal("evolution_unavailable") }),
   z.object({ code: z.literal("compaction_unavailable") }),
   z.object({ code: z.literal("compaction_failed"), reason: z.string().nullable() }),

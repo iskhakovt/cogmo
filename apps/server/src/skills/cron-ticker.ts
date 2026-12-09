@@ -17,7 +17,7 @@
  * happens to the activity after the commit, and a retry finds the row
  * advanced and records nothing.
  *
- * Skills don't have a `catchup_missed` policy — a row whose `next_run_at`
+ * Skills don't have a `lateness` policy — a row whose `next_run_at`
  * is multiple days in the past fires once with that stale timestamp and
  * the row's `next_run_at` then skips forward to the first occurrence after
  * `now()`. Operators can observe the latency via `last_fired_at` if needed;

@@ -6,7 +6,7 @@
  * `AgentStore` is mocked.
  */
 
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AgentStore, ScheduledTask } from "../../agent/store/index.js";
 import type { Transactor } from "../../db/index.js";
 import { mockAgentStore, mockTransportStore } from "../../test/factories.js";
@@ -41,8 +41,9 @@ function makeTask(overrides: Partial<ScheduledTask> = {}): ScheduledTask {
     prompt: "morning briefing",
     nextRunAt: new Date("2026-06-01T09:00:00Z"),
     lastRunAt: null,
+    lastDispatchedFor: null,
     enabled: true,
-    catchupMissed: false,
+    lateness: { kind: "next_occurrence" },
     source: "agent",
     createdAt: new Date("2026-05-14T18:00:00Z"),
     ...overrides,
@@ -75,7 +76,7 @@ describe("Transport.scheduling.list", () => {
     expect(result.value).toHaveLength(2);
     expect(result.value[0]).toMatchObject({ id: TASK_ID, prompt: "a", enabled: true });
     expect(result.value[1]).toMatchObject({ enabled: false });
-    // Projection drops userId/profileId/source/catchupMissed.
+    // Projection drops userId/profileId/source/lateness.
     expect(result.value[0]).not.toHaveProperty("userId");
     expect(result.value[0]).not.toHaveProperty("profileId");
     expect(result.value[0]).not.toHaveProperty("source");
@@ -111,11 +112,7 @@ describe("Transport.scheduling.disable", () => {
     expect(result.isOk()).toBe(true);
     if (result.isErr()) throw new Error("unreachable");
     expect(result.value).toEqual({ id: TASK_ID, alreadyAtState: false });
-    expect(agentStore.setScheduledTaskEnabled).toHaveBeenCalledWith(
-      expect.anything(),
-      TASK_ID,
-      false,
-    );
+    expect(agentStore.disableScheduledTask).toHaveBeenCalledWith(expect.anything(), TASK_ID);
   });
 
   it("is idempotent on already-disabled rows (alreadyAtState=true, no store write)", async () => {
@@ -127,7 +124,8 @@ describe("Transport.scheduling.disable", () => {
     expect(result.isOk()).toBe(true);
     if (result.isErr()) throw new Error("unreachable");
     expect(result.value.alreadyAtState).toBe(true);
-    expect(agentStore.setScheduledTaskEnabled).not.toHaveBeenCalled();
+    expect(agentStore.disableScheduledTask).not.toHaveBeenCalled();
+    expect(agentStore.enableScheduledTask).not.toHaveBeenCalled();
   });
 
   it("refuses cross-user ids with schedule_not_found (opaque, doesn't leak existence)", async () => {
@@ -141,7 +139,8 @@ describe("Transport.scheduling.disable", () => {
     // Same code as unknown id — adversary can't distinguish
     // "doesn't exist" from "owned by another user".
     expect(result.error).toEqual({ code: "schedule_not_found", id: TASK_ID });
-    expect(agentStore.setScheduledTaskEnabled).not.toHaveBeenCalled();
+    expect(agentStore.disableScheduledTask).not.toHaveBeenCalled();
+    expect(agentStore.enableScheduledTask).not.toHaveBeenCalled();
   });
 
   it("returns schedule_not_found for unknown ids", async () => {
@@ -166,7 +165,8 @@ describe("Transport.scheduling.disable", () => {
     // No DB calls — the UUID-shape gate fires before identity check
     // and store lookup.
     expect(agentStore.getScheduledTask).not.toHaveBeenCalled();
-    expect(agentStore.setScheduledTaskEnabled).not.toHaveBeenCalled();
+    expect(agentStore.disableScheduledTask).not.toHaveBeenCalled();
+    expect(agentStore.enableScheduledTask).not.toHaveBeenCalled();
   });
 
   it("rejects unknown handles with identity_rejected (after UUID-shape check)", async () => {
@@ -188,11 +188,70 @@ describe("Transport.scheduling.enable", () => {
     expect(result.isOk()).toBe(true);
     if (result.isErr()) throw new Error("unreachable");
     expect(result.value).toEqual({ id: TASK_ID, alreadyAtState: false });
-    expect(agentStore.setScheduledTaskEnabled).toHaveBeenCalledWith(
-      expect.anything(),
-      TASK_ID,
-      true,
+    expect(agentStore.enableScheduledTask).toHaveBeenCalledWith(expect.anything(), TASK_ID);
+  });
+
+  it("refuses a one-off that has fired with schedule_already_fired", async () => {
+    const agentStore = mockAgentStore();
+    vi.mocked(agentStore.getScheduledTask).mockResolvedValue(
+      makeTask({ kind: "one_off", cron: null, enabled: false, lastRunAt: new Date() }),
     );
+    vi.mocked(agentStore.enableScheduledTask).mockResolvedValue({ kind: "already_fired" });
+    const scheduling = makeScheduling({ agentStore });
+
+    const result = await scheduling.enable(KNOWN_HANDLE, TASK_ID);
+    expect(result.isErr()).toBe(true);
+    if (result.isOk()) throw new Error("unreachable");
+    expect(result.error).toEqual({ code: "schedule_already_fired", id: TASK_ID });
+  });
+
+  describe("a recurring task at its final slot", () => {
+    // croner searches no further than the year 2999: a yearly cron's last slot.
+    const FINAL = new Date("2999-01-01T00:00:00Z");
+
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    async function enableAt(now: Date, task: Partial<ScheduledTask>) {
+      vi.useFakeTimers({ now, toFake: ["Date"] });
+      const agentStore = mockAgentStore();
+      vi.mocked(agentStore.getScheduledTask).mockResolvedValue(
+        makeTask({ cron: "0 0 1 1 *", enabled: false, nextRunAt: FINAL, ...task }),
+      );
+      vi.mocked(agentStore.enableScheduledTask).mockResolvedValue({ kind: "enabled" });
+      const result = await makeScheduling({ agentStore }).enable(KNOWN_HANDLE, TASK_ID);
+      return { result, agentStore };
+    }
+
+    it("refuses it once the slot has fired, with schedule_exhausted", async () => {
+      const { result, agentStore } = await enableAt(new Date("2999-06-01T00:00:00Z"), {
+        lastRunAt: FINAL,
+      });
+
+      expect(result._unsafeUnwrapErr()).toEqual({ code: "schedule_exhausted", id: TASK_ID });
+      expect(agentStore.enableScheduledTask).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ["still ahead", new Date("2998-06-01T00:00:00Z"), null],
+      ["due exactly now", FINAL, null],
+      ["past and never fired", new Date("2999-06-01T00:00:00Z"), new Date("2998-01-01T00:00:00Z")],
+    ])("enables it while the slot is %s: the tick fires it", async (_label, now, lastRunAt) => {
+      const { result, agentStore } = await enableAt(now, { lastRunAt });
+
+      expect(result._unsafeUnwrap()).toEqual({ id: TASK_ID, alreadyAtState: false });
+      expect(agentStore.enableScheduledTask).toHaveBeenCalledWith(expect.anything(), TASK_ID);
+    });
+
+    it("enables a task whose schedule does not parse: the tick disables it again", async () => {
+      const { result } = await enableAt(new Date("2999-06-01T00:00:00Z"), {
+        timezone: "Nowhere/Bad",
+        lastRunAt: FINAL,
+      });
+
+      expect(result._unsafeUnwrap()).toEqual({ id: TASK_ID, alreadyAtState: false });
+    });
   });
 
   it("is idempotent on already-enabled rows", async () => {
@@ -204,7 +263,8 @@ describe("Transport.scheduling.enable", () => {
     expect(result.isOk()).toBe(true);
     if (result.isErr()) throw new Error("unreachable");
     expect(result.value.alreadyAtState).toBe(true);
-    expect(agentStore.setScheduledTaskEnabled).not.toHaveBeenCalled();
+    expect(agentStore.disableScheduledTask).not.toHaveBeenCalled();
+    expect(agentStore.enableScheduledTask).not.toHaveBeenCalled();
   });
 });
 

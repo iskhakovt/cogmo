@@ -3,7 +3,7 @@ import type { Database, Transactor } from "../../db/index.js";
 import { expectOk } from "../../test/assertions.js";
 import { createTestDatabase, truncateAll } from "../../test/pglite.js";
 import { DrizzleProfileStore } from "./profiles.js";
-import { DrizzleScheduledTaskStore, type ScheduledTask } from "./scheduled-tasks.js";
+import { DrizzleScheduledTaskStore, type Lateness, type ScheduledTask } from "./scheduled-tasks.js";
 import { DrizzleUserStore } from "./users.js";
 
 let db: Database;
@@ -46,6 +46,9 @@ async function seed(): Promise<{ userId: string; profileId: string }> {
   return { userId, profileId };
 }
 
+const NEXT_OCCURRENCE: Lateness = { kind: "next_occurrence" };
+const NO_CUTOFF: Lateness = { kind: "none" };
+
 function recurringParams(
   userId: string,
   profileId: string,
@@ -60,8 +63,23 @@ function recurringParams(
     prompt: "morning briefing",
     nextRunAt: overrides.nextRunAt ?? new Date("2026-06-01T08:00:00Z"),
     enabled: overrides.enabled ?? true,
-    catchupMissed: false,
+    lateness: NEXT_OCCURRENCE,
     source: "wizard" as const,
+  };
+}
+
+function oneOffParams(userId: string, profileId: string, nextRunAt: Date) {
+  return {
+    userId,
+    profileId,
+    kind: "one_off" as const,
+    cron: null,
+    timezone: "UTC",
+    prompt: "once",
+    nextRunAt,
+    enabled: true,
+    lateness: NO_CUTOFF,
+    source: "agent" as const,
   };
 }
 
@@ -94,7 +112,7 @@ describe("DrizzleScheduledTaskStore", () => {
       timezone: "Europe/London",
       prompt: "morning briefing",
       enabled: true,
-      catchupMissed: false,
+      lateness: { kind: "next_occurrence" },
       source: "wizard",
       lastRunAt: null,
     });
@@ -117,7 +135,7 @@ describe("DrizzleScheduledTaskStore", () => {
         prompt: "remind me",
         nextRunAt: new Date("2026-07-04T12:00:00Z"),
         enabled: true,
-        catchupMissed: false,
+        lateness: { kind: "none" },
         source: "agent",
       }),
     );
@@ -149,12 +167,48 @@ describe("DrizzleScheduledTaskStore", () => {
         prompt: "x",
         nextRunAt: new Date(),
         enabled: true,
-        catchupMissed: false,
+        lateness: { kind: "none" },
         source: "manual",
       }),
     ).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(Error);
     expect(flattenErrorChain(err)).toMatch(/chk_scheduled_tasks_cron/);
+  });
+
+  it("round-trips a grace lateness, and refuses a next_occurrence one on a one-off", async () => {
+    const { userId, profileId } = await seed();
+    const grace = await tx((trx) =>
+      store.createScheduledTask(trx, {
+        ...oneOffParams(userId, profileId, new Date("2026-07-04T12:00:00Z")),
+        lateness: { kind: "grace", seconds: 1800 },
+      }),
+    );
+    expect((await tx((trx) => store.getScheduledTask(trx, grace.id)))?.lateness).toEqual({
+      kind: "grace",
+      seconds: 1800,
+    });
+
+    const err = await tx((trx) =>
+      store.createScheduledTask(trx, {
+        ...oneOffParams(userId, profileId, new Date("2026-07-04T12:00:00Z")),
+        lateness: { kind: "next_occurrence" },
+      }),
+    ).catch((e: unknown) => e);
+    expect(flattenErrorChain(err)).toMatch(/chk_scheduled_tasks_lateness/);
+  });
+
+  it("refuses a grace outside five minutes to a year at the store boundary", async () => {
+    const { userId, profileId } = await seed();
+    for (const seconds of [299, 31_536_001, 600.5]) {
+      await expect(
+        tx((trx) =>
+          store.createScheduledTask(trx, {
+            ...recurringParams(userId, profileId),
+            lateness: { kind: "grace", seconds },
+          }),
+        ),
+      ).rejects.toThrow();
+    }
   });
 
   it("returns undefined for an unknown id", async () => {
@@ -270,28 +324,128 @@ describe("DrizzleScheduledTaskStore", () => {
     expect(disabled?.enabled).toBe(false);
   });
 
-  it("setScheduledTaskEnabled flips the flag and is idempotent", async () => {
+  it("disableScheduledTask and enableScheduledTask flip the flag, each idempotent", async () => {
     const { userId, profileId } = await seed();
     const created = await tx((trx) =>
       store.createScheduledTask(trx, recurringParams(userId, profileId)),
     );
 
-    await tx((trx) => store.setScheduledTaskEnabled(trx, created.id, false));
+    await tx((trx) => store.disableScheduledTask(trx, created.id));
+    await tx((trx) => store.disableScheduledTask(trx, created.id));
     expect((await tx((trx) => store.getScheduledTask(trx, created.id)))?.enabled).toBe(false);
 
-    await tx((trx) => store.setScheduledTaskEnabled(trx, created.id, false));
-    expect((await tx((trx) => store.getScheduledTask(trx, created.id)))?.enabled).toBe(false);
-
-    await tx((trx) => store.setScheduledTaskEnabled(trx, created.id, true));
+    expect(await tx((trx) => store.enableScheduledTask(trx, created.id))).toEqual({
+      kind: "enabled",
+    });
+    expect(await tx((trx) => store.enableScheduledTask(trx, created.id))).toEqual({
+      kind: "enabled",
+    });
     expect((await tx((trx) => store.getScheduledTask(trx, created.id)))?.enabled).toBe(true);
   });
 
-  it("setScheduledTaskEnabled on an unknown id is a no-op (no throw)", async () => {
-    await expect(
-      tx((trx) =>
-        store.setScheduledTaskEnabled(trx, "00000000-0000-7000-8000-000000000000", false),
-      ),
-    ).resolves.toBeUndefined();
+  it("disableScheduledTask on an unknown id is a no-op; enableScheduledTask reports not_found", async () => {
+    const unknown = "00000000-0000-7000-8000-000000000000";
+    await expect(tx((trx) => store.disableScheduledTask(trx, unknown))).resolves.toBeUndefined();
+    expect(await tx((trx) => store.enableScheduledTask(trx, unknown))).toEqual({
+      kind: "not_found",
+    });
+  });
+
+  it("refuses to enable a one-off that has fired, and enables one that has not", async () => {
+    const { userId, profileId } = await seed();
+    const slot = new Date("2026-06-01T09:00:00Z");
+    const fired = await tx((trx) =>
+      store.createScheduledTask(trx, oneOffParams(userId, profileId, slot)),
+    );
+    const unfired = await tx((trx) =>
+      store.createScheduledTask(trx, oneOffParams(userId, profileId, slot)),
+    );
+    await tx((trx) =>
+      store.advanceScheduledTask(trx, fired.id, {
+        lastRunAt: slot,
+        nextRunAt: slot,
+        disable: true,
+      }),
+    );
+    await tx((trx) => store.disableScheduledTask(trx, unfired.id));
+
+    expect(await tx((trx) => store.enableScheduledTask(trx, fired.id))).toEqual({
+      kind: "already_fired",
+    });
+    expect((await tx((trx) => store.getScheduledTask(trx, fired.id)))?.enabled).toBe(false);
+    expect(await tx((trx) => store.enableScheduledTask(trx, unfired.id))).toEqual({
+      kind: "enabled",
+    });
+  });
+
+  it("lockDueScheduledTasks never picks a one-off that has fired, even enabled", async () => {
+    const { userId, profileId } = await seed();
+    const slot = new Date("2026-06-01T09:00:00Z");
+    const fired = await tx((trx) =>
+      store.createScheduledTask(trx, oneOffParams(userId, profileId, slot)),
+    );
+    const unfired = await tx((trx) =>
+      store.createScheduledTask(trx, oneOffParams(userId, profileId, slot)),
+    );
+    // A fired one-off left enabled: the state the migration disables.
+    await tx((trx) =>
+      store.advanceScheduledTask(trx, fired.id, { lastRunAt: slot, nextRunAt: slot }),
+    );
+
+    const due = await tx((trx) =>
+      store.lockDueScheduledTasks(trx, { now: new Date("2026-06-02T00:00:00Z"), limit: 10 }),
+    );
+    expect(due.map((row) => row.id)).toEqual([unfired.id]);
+  });
+
+  it("lockDueScheduledTasks never picks a recurring task whose cursor is the slot it fired, even enabled", async () => {
+    const { userId, profileId } = await seed();
+    const slot = new Date("2026-06-01T08:00:00Z");
+    const exhausted = await tx((trx) =>
+      store.createScheduledTask(trx, recurringParams(userId, profileId, { nextRunAt: slot })),
+    );
+    const advanced = await tx((trx) =>
+      store.createScheduledTask(trx, recurringParams(userId, profileId, { nextRunAt: slot })),
+    );
+    // Disabled at its final slot, then enabled outside the enable's refusal.
+    await tx((trx) =>
+      store.advanceScheduledTask(trx, exhausted.id, { lastRunAt: slot, nextRunAt: slot }),
+    );
+    await tx((trx) =>
+      store.advanceScheduledTask(trx, advanced.id, {
+        lastRunAt: new Date("2026-05-31T08:00:00Z"),
+        nextRunAt: slot,
+      }),
+    );
+
+    const due = await tx((trx) =>
+      store.lockDueScheduledTasks(trx, { now: new Date("2026-06-02T00:00:00Z"), limit: 10 }),
+    );
+    expect(due.map((row) => row.id)).toEqual([advanced.id]);
+  });
+
+  it("lockScheduledTask returns the row, undefined for an unknown id", async () => {
+    const { userId, profileId } = await seed();
+    const created = await tx((trx) =>
+      store.createScheduledTask(trx, recurringParams(userId, profileId)),
+    );
+    expect((await tx((trx) => store.lockScheduledTask(trx, created.id)))?.id).toBe(created.id);
+    expect(
+      await tx((trx) => store.lockScheduledTask(trx, "00000000-0000-7000-8000-000000000000")),
+    ).toBeUndefined();
+  });
+
+  it("setLastDispatchedFor records the slot; a new task has none", async () => {
+    const { userId, profileId } = await seed();
+    const created = await tx((trx) =>
+      store.createScheduledTask(trx, recurringParams(userId, profileId)),
+    );
+    expect(created.lastDispatchedFor).toBeNull();
+    const slot = new Date("2026-06-01T09:00:00Z");
+    await tx((trx) => store.setLastDispatchedFor(trx, created.id, slot));
+    expect((await tx((trx) => store.getScheduledTask(trx, created.id)))?.lastDispatchedFor).toEqual(
+      slot,
+    );
   });
 
   it("advanceScheduledTask on an unknown id is a no-op (no throw)", async () => {
@@ -321,7 +475,7 @@ describe("DrizzleScheduledTaskStore", () => {
         prompt: "x",
         nextRunAt: new Date(),
         enabled: true,
-        catchupMissed: false,
+        lateness: { kind: "next_occurrence" },
         source: "agent",
       }),
     ).catch((e: unknown) => e);
@@ -341,7 +495,7 @@ describe("DrizzleScheduledTaskStore", () => {
         prompt: "x",
         nextRunAt: new Date(),
         enabled: true,
-        catchupMissed: false,
+        lateness: { kind: "next_occurrence" },
         source: "agent",
       }),
     ).catch((e: unknown) => e);
@@ -375,7 +529,7 @@ describe("DrizzleScheduledTaskStore", () => {
     const disabled = await tx((trx) =>
       store.createScheduledTask(trx, recurringParams(userId, profileId, { cron: "0 11 * * *" })),
     );
-    await tx((trx) => store.setScheduledTaskEnabled(trx, disabled.id, false));
+    await tx((trx) => store.disableScheduledTask(trx, disabled.id));
 
     // Disabled row counted — no graveyard bypass.
     expect(await tx((trx) => store.countScheduledTasks(trx, userId))).toBe(3);

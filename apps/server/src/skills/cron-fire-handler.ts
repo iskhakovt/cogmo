@@ -4,9 +4,9 @@
  * and otherwise invokes it via {@link SkillRunner} as the row's run-as
  * identity.
  *
- * Parallel to `src/agent/scheduling/fire-handler.ts`. Same per-row
- * `concurrency: { limit: 1, key: "event.data.skillId" }` posture: if the
- * ticker's event-bus dedup misses, the function-level cap keeps two fires
+ * Parallel to `src/agent/scheduling/scheduled-task-fire.ts`, one run at a
+ * time per row: `concurrency: { limit: 1, key: "event.data.skillId" }`. If
+ * the ticker's event-bus dedup misses, the function-level cap keeps two fires
  * for the same skill from racing inside the runner pool.
  *
  * Cron-fired invocations pass an empty inputs object — the skill's inputs
