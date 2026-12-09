@@ -129,7 +129,7 @@ Real provider APIs, for behaviour a replayed fixture can't show — recorded fix
 | Its `presubmit_verdict` is `passed`, on the tip its PR names, and the PR's head is the task's branch | The verdict's risk tier, the tip's sha |
 | A `skills` row named `btc-spot` exists | Tool arguments the model chose |
 | The skill's newest finished `skill_runs` row has `status: "success"` and `output.price` equal to the stand-in network's figure | Number of edits the CLI makes |
-| An `adapter/direct/outbound` event to the session, sent after turn two's request, carries a price-shaped number | Exact reply text, wall-clock duration |
+| An `adapter/direct/outbound` event to the session, sent after turn two's request, carries the stand-in network's figure | Exact reply text, wall-clock duration |
 
 **What runs and what replays.** Only Anthropic's `/v1/messages` replays, for the host agent loop and the in-container CLI alike, from the suite's one cassette; the CLI reaches the file's llmock at `COGMO_TEST_HOST_ADDRESS`, or the bridge gateway on a rootful daemon, as in `claude-cli.integration.test.ts`. Everything else runs in both modes: the task container and its CLI, git, the pre-submit, register, Temporal, Inngest and the skill's run. The CLI's tool calls execute against the replayed answers, so the commit the container pushes in replay is the one the pre-submit judges.
 

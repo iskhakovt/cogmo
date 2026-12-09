@@ -5,7 +5,6 @@
 
 import type Docker from "dockerode";
 import { z } from "zod";
-import { logger } from "../logger.js";
 import { fileLlmockUrl } from "./integration-file.js";
 
 export interface ContainerHost {
@@ -18,10 +17,10 @@ const DockerInfoSchema = z.object({ SecurityOptions: z.array(z.string()).nullish
 const DockerNotFoundSchema = z.object({ statusCode: z.literal(404) });
 
 /**
- * `COGMO_TEST_HOST_ADDRESS` when set, else the default bridge gateway. A
- * rootless daemon's bridge gateway is RootlessKit's, which nothing on the
- * host listens on, so there the variable is required and its absence is a
- * skip reason.
+ * `COGMO_TEST_HOST_ADDRESS` when set, else the default bridge gateway; set
+ * but empty throws. A rootless daemon's bridge gateway is RootlessKit's, which
+ * nothing on the host listens on, so there the variable is required and its
+ * absence is a skip reason.
  */
 export async function resolveContainerHost(
   docker: Docker,
@@ -29,7 +28,10 @@ export async function resolveContainerHost(
   const info = DockerInfoSchema.parse(await docker.info());
   const rootless = (info.SecurityOptions ?? []).some((o) => o.includes("name=rootless"));
   const configured = process.env.COGMO_TEST_HOST_ADDRESS;
-  if (configured !== undefined) return { rootless, hostAddress: configured };
+  if (configured !== undefined) {
+    if (configured.trim() === "") throw new Error("COGMO_TEST_HOST_ADDRESS is set but empty");
+    return { rootless, hostAddress: configured };
+  }
   if (rootless) {
     return {
       skip: "rootless Docker: containers cannot reach a host-bound mock (set COGMO_TEST_HOST_ADDRESS)",
@@ -58,16 +60,13 @@ function isDockerNotFound(error: unknown): boolean {
 
 /**
  * Runs a teardown removal: a 404 means there was nothing to remove; any other
- * failure is logged with `what`, so a leak shows in the run's output.
+ * failure rejects, so the teardown running it fails.
  */
-export async function removeIgnoringNotFound(
-  what: string,
-  remove: () => Promise<unknown>,
-): Promise<void> {
+export async function removeIgnoringNotFound(remove: () => Promise<unknown>): Promise<void> {
   try {
     await remove();
   } catch (error) {
-    if (!isDockerNotFound(error)) logger.warn({ err: error, what }, "teardown: removal failed");
+    if (!isDockerNotFound(error)) throw error;
   }
 }
 

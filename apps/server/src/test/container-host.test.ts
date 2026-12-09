@@ -1,7 +1,6 @@
 import type Docker from "dockerode";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
-import { logger } from "../logger.js";
 import { imagePresent, removeIgnoringNotFound, resolveContainerHost } from "./container-host.js";
 
 function dockerError(statusCode: number): Error {
@@ -39,19 +38,15 @@ describe("imagePresent", () => {
 });
 
 describe("removeIgnoringNotFound", () => {
-  afterEach(() => vi.restoreAllMocks());
-
-  it("stays quiet when the thing is already gone", async () => {
-    const warn = vi.spyOn(logger, "warn");
-    await removeIgnoringNotFound("volume v", () => Promise.reject(dockerError(404)));
-    expect(warn).not.toHaveBeenCalled();
+  it("resolves when the thing is already gone", async () => {
+    await expect(
+      removeIgnoringNotFound(() => Promise.reject(dockerError(404))),
+    ).resolves.toBeUndefined();
   });
 
-  it("logs any other failure with what it was removing, and resolves", async () => {
-    const warn = vi.spyOn(logger, "warn");
+  it("rejects with any other failure", async () => {
     const inUse = dockerError(409);
-    await removeIgnoringNotFound("volume v", () => Promise.reject(inUse));
-    expect(warn).toHaveBeenCalledWith({ err: inUse, what: "volume v" }, expect.any(String));
+    await expect(removeIgnoringNotFound(() => Promise.reject(inUse))).rejects.toBe(inUse);
   });
 });
 
@@ -75,6 +70,13 @@ describe("resolveContainerHost", () => {
       rootless: true,
       hostAddress: "192.0.2.10",
     });
+  });
+
+  it("throws when it is set but empty", async () => {
+    vi.stubEnv("COGMO_TEST_HOST_ADDRESS", "");
+    await expect(resolveContainerHost(dockerWith(null, "172.17.0.1"))).rejects.toThrow(
+      "COGMO_TEST_HOST_ADDRESS is set but empty",
+    );
   });
 
   it("skips on a rootless daemon without it", async () => {

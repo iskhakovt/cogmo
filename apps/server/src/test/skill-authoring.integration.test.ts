@@ -99,6 +99,7 @@ import {
   startGitea,
 } from "./gitea.js";
 import { fileDatabaseUrl, fileDefaultUserId, fileLlmockUrl } from "./integration-file.js";
+import { runTeardown, type TeardownStep } from "./teardown.js";
 import { workerInngestBaseUrl } from "./worker-inngest.js";
 import { fileTemporal } from "./worker-temporal.js";
 
@@ -179,7 +180,9 @@ describe.skipIf("skip" in daemon)("skill-authoring e2e", { timeout: 40 * 60_000 
     inngestBaseUrl = workerInngestBaseUrl();
     defaultUserId = fileDefaultUserId();
     db = drizzle({ connection: fileDatabaseUrl(), schema });
-    await mkdir(hoisted.worktreesDir, { recursive: true, mode: 0o700 });
+    // Named by pid, so clear what a crashed run with the same pid left.
+    await rm(hoisted.worktreesDir, { recursive: true, force: true });
+    await mkdir(hoisted.worktreesDir, { mode: 0o700 });
 
     await buildTaskImage(hoisted.taskImage, daemon.rootless);
     taskImageBuilt = true;
@@ -308,18 +311,31 @@ describe.skipIf("skip" in daemon)("skill-authoring e2e", { timeout: 40 * 60_000 
           await temporalWorker.running;
         },
       ],
+      ...(bootstrapResult ? bootstrapTeardown(bootstrapResult) : []),
+      ["task containers", () => removeTaskContainers(sandboxInstanceId)],
       [
-        "bootstrap",
+        "task volumes",
+        () =>
+          runTeardown(
+            [...taskIds].map((taskId): TeardownStep => {
+              const volume = `cogmo-task-home-${taskId}`;
+              return [
+                `volume ${volume}`,
+                () =>
+                  removeIgnoringNotFound(() => docker.getVolume(volume).remove({ force: true })),
+              ];
+            }),
+          ),
+      ],
+      [
+        "task image",
         async () => {
-          if (!bootstrapResult) return;
-          for (const { adapter } of bootstrapResult.adapters) await adapter.stop();
-          await bootstrapResult.skillRunner.shutdown();
-          await bootstrapResult.mcpRegistry.stop();
-          if (bootstrapResult.sandbox) await bootstrapResult.sandbox.shutdown();
-          await bootstrapResult.orchestration.temporal.close();
+          if (!taskImageBuilt) return;
+          await removeIgnoringNotFound(() =>
+            docker.getImage(hoisted.taskImage).remove({ force: true }),
+          );
         },
       ],
-      ["daemon leftovers", () => removeLeftovers({ sandboxInstanceId, taskIds, taskImageBuilt })],
       ["gitea forwarder", async () => giteaForward?.close()],
       ["gitea", async () => gitea?.container.stop()],
       ["database", async () => db?.$client.end()],
@@ -415,14 +431,13 @@ describe.skipIf("skip" in daemon)("skill-authoring e2e", { timeout: 40 * 60_000 
     const price = (run.output as { price?: unknown } | null)?.price;
     expect(price).toBe(STUB_BTC_USD);
 
-    // And the number reaches the user. Anchored on tens-of-thousands shape
-    // so years / HTTP codes don't false-positive.
-    const replyRe = /\$?\s?\d{2,3}[,.]?\d{3}|\$?\d+k/i;
-    const reply = await waitForOutbound(
-      (e) => replyRe.test(e.content) && e.platformAddress === sessionId,
+    // And that figure reaches the user. No turn-one reply carries it, so the
+    // match is turn two's reply and not a late event from turn one.
+    const shown = [String(STUB_BTC_USD), STUB_BTC_USD.toLocaleString("en-US")];
+    await waitForOutbound(
+      (e) => e.platformAddress === sessionId && shown.some((p) => e.content.includes(p)),
       { from: turnTwoFrom, timeoutMs: 60_000 },
     );
-    expect(reply.content).toMatch(replyRe);
   });
 });
 
@@ -512,24 +527,6 @@ function portOf(server: Server): number {
   return address.port;
 }
 
-/**
- * Runs every teardown step in order, each whatever the ones before it did,
- * then throws one error naming each step that failed.
- */
-async function runTeardown(
-  steps: ReadonlyArray<readonly [string, () => Promise<unknown>]>,
-): Promise<void> {
-  const failures: string[] = [];
-  for (const [name, step] of steps) {
-    const [outcome] = await Promise.allSettled([step()]);
-    if (outcome?.status === "rejected") {
-      logger.error({ err: outcome.reason, step: name }, "teardown step failed");
-      failures.push(name);
-    }
-  }
-  if (failures.length > 0) throw new Error(`teardown failed: ${failures.join(", ")}`);
-}
-
 /** Gives the empty Gitea repo a `main`: one empty commit, which the boot builds on. */
 async function seedRemoteMain(remoteUrl: string, token: string): Promise<void> {
   const dir = await mkdtemp(join(tmpdir(), "cogmo-skills-seed-"));
@@ -557,38 +554,35 @@ async function seedRemoteMain(remoteUrl: string, token: string): Promise<void> {
   }
 }
 
-/**
- * Removes what the run left on the daemon: task containers by the sandbox
- * instance's label, the tasks' home volumes, and the task image. Something
- * already gone is skipped; any other failure is logged.
- */
-async function removeLeftovers(made: {
-  sandboxInstanceId: string | undefined;
-  taskIds: ReadonlySet<string>;
-  taskImageBuilt: boolean;
-}): Promise<void> {
-  if (made.sandboxInstanceId !== undefined) {
-    const leftover = await docker.listContainers({
-      all: true,
-      filters: { label: [`${LABEL_MANAGED}=true`, `${LABEL_INSTANCE}=${made.sandboxInstanceId}`] },
-    });
-    for (const c of leftover) {
-      await removeIgnoringNotFound(`container ${c.Id}`, () =>
-        docker.getContainer(c.Id).remove({ force: true }),
-      );
-    }
-  }
-  for (const taskId of made.taskIds) {
-    const volume = `cogmo-task-home-${taskId}`;
-    await removeIgnoringNotFound(`volume ${volume}`, () =>
-      docker.getVolume(volume).remove({ force: true }),
-    );
-  }
-  if (made.taskImageBuilt) {
-    await removeIgnoringNotFound(`image ${hoisted.taskImage}`, () =>
-      docker.getImage(hoisted.taskImage).remove({ force: true }),
-    );
-  }
+/** One teardown step per service the boot started, each stopped on its own. */
+function bootstrapTeardown(booted: Awaited<ReturnType<typeof bootstrap>>): TeardownStep[] {
+  const { sandbox } = booted;
+  return [
+    ...booted.adapters.map(
+      ({ adapter }, i): TeardownStep => [`adapter ${i}`, async () => adapter.stop()],
+    ),
+    ["skill runner", async () => booted.skillRunner.shutdown()],
+    ["mcp registry", async () => booted.mcpRegistry.stop()],
+    ["sandbox", async () => sandbox?.shutdown()],
+    ["temporal client", async () => booted.orchestration.temporal.close()],
+  ];
+}
+
+/** Removes the task containers the sandbox instance left, each on its own. */
+async function removeTaskContainers(sandboxInstanceId: string | undefined): Promise<void> {
+  if (sandboxInstanceId === undefined) return;
+  const leftover = await docker.listContainers({
+    all: true,
+    filters: { label: [`${LABEL_MANAGED}=true`, `${LABEL_INSTANCE}=${sandboxInstanceId}`] },
+  });
+  await runTeardown(
+    leftover.map(
+      (c): TeardownStep => [
+        `container ${c.Id}`,
+        () => removeIgnoringNotFound(() => docker.getContainer(c.Id).remove({ force: true })),
+      ],
+    ),
+  );
 }
 
 /** The one endpoint the stand-in network serves. */

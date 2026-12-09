@@ -109,7 +109,7 @@ export async function giteaBranchSha(
   return BranchSchema.parse(await resp.json()).commit.id;
 }
 
-/** Deletes `branch` from `<GITEA_USER>/<repo>`; one that doesn't exist is deleted. */
+/** Deletes `branch` from `<GITEA_USER>/<repo>`; a branch that doesn't exist counts as deleted. */
 export async function deleteGiteaBranch(
   gitea: StartedGitea,
   repo: string,

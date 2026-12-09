@@ -35,6 +35,7 @@ import {
   resolveContainerHost,
 } from "../../test/container-host.js";
 import { createTestDatabase } from "../../test/pglite.js";
+import { runTeardown, type TeardownStep } from "../../test/teardown.js";
 import type { CodingEvent } from "./backend.js";
 import { ClaudeCodeBackend } from "./claude.js";
 import type { CodingRepoRow, CodingTaskRow } from "./store/index.js";
@@ -105,23 +106,44 @@ afterAll(async () => {
   // teardown that called it would mask that error with a TypeError.
   const close = closeDb;
   if (skipReason || !close) return;
-  for (const s of sandboxes) await s.shutdown();
-  for (const instanceId of testFileInstanceIds) {
-    const leftover = await docker.listContainers({
-      all: true,
-      filters: { label: [`${LABEL_MANAGED}=true`, `${LABEL_INSTANCE}=${instanceId}`] },
-    });
-    for (const c of leftover) {
-      await removeIgnoringNotFound(`container ${c.Id}`, () =>
-        docker.getContainer(c.Id).remove({ force: true }),
-      );
-    }
-  }
-  for (const v of homeVolumes) {
-    await removeIgnoringNotFound(`volume ${v}`, () => docker.getVolume(v).remove({ force: true }));
-  }
-  if (workspaceTmp) rmSync(workspaceTmp, { recursive: true, force: true });
-  await close();
+  // Every step runs whatever an earlier one did; the failures are reported
+  // together at the end.
+  await runTeardown([
+    ...sandboxes.map((s, i): TeardownStep => [`sandbox ${i}`, async () => s.shutdown()]),
+    ...testFileInstanceIds.map(
+      (instanceId): TeardownStep => [
+        `containers of ${instanceId}`,
+        async () => {
+          const leftover = await docker.listContainers({
+            all: true,
+            filters: { label: [`${LABEL_MANAGED}=true`, `${LABEL_INSTANCE}=${instanceId}`] },
+          });
+          await runTeardown(
+            leftover.map(
+              (c): TeardownStep => [
+                `container ${c.Id}`,
+                () =>
+                  removeIgnoringNotFound(() => docker.getContainer(c.Id).remove({ force: true })),
+              ],
+            ),
+          );
+        },
+      ],
+    ),
+    ...homeVolumes.map(
+      (v): TeardownStep => [
+        `volume ${v}`,
+        () => removeIgnoringNotFound(() => docker.getVolume(v).remove({ force: true })),
+      ],
+    ),
+    [
+      "workspace dir",
+      async () => {
+        if (workspaceTmp) rmSync(workspaceTmp, { recursive: true, force: true });
+      },
+    ],
+    ["database", close],
+  ]);
 });
 
 function uniqueName(prefix: string): string {
