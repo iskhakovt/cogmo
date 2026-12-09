@@ -431,6 +431,26 @@ export type SkillRunVerdict =
   | { status: "success"; output: unknown | null }
   | { status: "error"; error: SkillRunError };
 
+/** A cron fire's skip, as the tombstone {@link SkillStore.skipKeyedRun} writes. */
+export interface SkipKeyedRunParams {
+  skillId: string;
+  trigger: SkillRunTrigger;
+  inputs: unknown;
+  idempotencyKey: string;
+  /** Why the fire skipped: the tombstone's `error`. */
+  message: string;
+  finishedAt: Date;
+}
+
+/** Outcome of {@link SkillStore.skipKeyedRun}. */
+export type SkipKeyedRun =
+  /** The tombstone holds the key: no run can start under it. */
+  | { kind: "inserted" }
+  /** A run already held the key, in whatever state it is. */
+  | { kind: "recovered"; row: SkillRunRow }
+  /** The skill row is gone, so its foreign key refuses any run under the key. */
+  | { kind: "no_skill" };
+
 /** Outcome of {@link SkillStore.transitionToDispatched}. */
 export type DispatchRunTransition =
   | { kind: "dispatched" }
@@ -658,6 +678,14 @@ export interface SkillStore {
     tx: Transaction,
     params: NewRunParams & { idempotencyKey: string },
   ): Promise<{ kind: "new" | "recovered"; row: SkillRunRow }>;
+
+  /**
+   * Fence a skipped cron fire's key: insert a `finished` `fire_skipped` error
+   * row under it, through the keyed insert {@link startOrRecoverRun} uses, so
+   * an attempt that reaches `startOrRecoverRun` later replays the skip
+   * instead of running. A row the key already holds is recovered untouched.
+   */
+  skipKeyedRun(tx: Transaction, params: SkipKeyedRunParams): Promise<SkipKeyedRun>;
 
   /**
    * Atomic transition `started → dispatched`, writing `deadline_at`; a
@@ -1541,6 +1569,38 @@ export class DrizzleSkillStore implements SkillStore {
       .returning({ ...getTableColumns(skillRuns), inserted: sql<boolean>`(xmax = 0)` });
     const { inserted, ...row } = single(rows);
     return { kind: inserted ? "new" : "recovered", row };
+  }
+
+  async skipKeyedRun(tx: Transaction, params: SkipKeyedRunParams): Promise<SkipKeyedRun> {
+    const [skill] = await tx
+      .select({ id: skills.id })
+      .from(skills)
+      .where(eq(skills.id, params.skillId));
+    if (skill === undefined) return { kind: "no_skill" };
+    // Keyed insert: see `.agents/rules/inngest.md`. No skill code runs, as no
+    // one, so the audit columns stay null (`chk_skill_runs_audit_together`).
+    const rows = await tx
+      .insert(skillRuns)
+      .values({
+        skillId: params.skillId,
+        trigger: params.trigger,
+        inputs: params.inputs,
+        status: "error",
+        error: params.message,
+        errorKind: "fire_skipped",
+        resourceUsage: { wallClockMs: 0, peakMemoryBytes: null },
+        idempotencyKey: params.idempotencyKey,
+        recoveryPoint: "finished",
+        shadow: false,
+        finishedAt: params.finishedAt,
+      })
+      .onConflictDoUpdate({
+        target: skillRuns.idempotencyKey,
+        set: { idempotencyKey: params.idempotencyKey },
+      })
+      .returning({ ...getTableColumns(skillRuns), inserted: sql<boolean>`(xmax = 0)` });
+    const { inserted, ...row } = single(rows);
+    return inserted ? { kind: "inserted" } : { kind: "recovered", row };
   }
 
   async transitionToDispatched(

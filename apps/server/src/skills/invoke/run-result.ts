@@ -31,9 +31,10 @@ export type SkillRunResult =
  * What a run error means for whoever acts on it (design/skills.md → Run
  * failures): a `defect` counts toward auto-disable, `expected` is the
  * skill's own refusal, `pausing` may clear on a later attempt, `lost` may
- * have acted, and `legacy` predates the kinds.
+ * have acted, `legacy` predates the kinds, and `skipped` is a cron fire's
+ * skip, which ran no skill code.
  */
-export type SkillRunErrorClass = "defect" | "expected" | "pausing" | "lost" | "legacy";
+export type SkillRunErrorClass = "defect" | "expected" | "pausing" | "lost" | "legacy" | "skipped";
 
 export function skillRunErrorClass(kind: SkillRunErrorKind): SkillRunErrorClass {
   return match(kind)
@@ -62,6 +63,7 @@ export function skillRunErrorClass(kind: SkillRunErrorKind): SkillRunErrorClass 
     )
     .with("result_lost", () => "lost")
     .with("unknown", () => "legacy")
+    .with("fire_skipped", () => "skipped")
     .exhaustive();
 }
 

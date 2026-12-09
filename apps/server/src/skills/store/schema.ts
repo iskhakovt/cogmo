@@ -68,7 +68,8 @@ export const skillRunRecoveryPoint = pgEnum("skill_run_recovery_point", [
 /**
  * Why a run failed, set iff `error` is (design/skills.md → Run failures).
  * Each kind has one class (`skillRunErrorClass`); `unknown` is written only
- * by the migration, on error rows from before the column.
+ * by the migration, on error rows from before the column, and `fire_skipped`
+ * only by a cron fire's skip, as the tombstone that fences its key.
  */
 export const skillRunErrorKind = pgEnum("skill_run_error_kind", [
   "skill_raised",
@@ -86,6 +87,7 @@ export const skillRunErrorKind = pgEnum("skill_run_error_kind", [
   "host_lost",
   "result_lost",
   "unknown",
+  "fire_skipped",
 ]);
 
 /**
@@ -347,7 +349,8 @@ export const skillRuns = pgTable(
     /**
      * The audit of who ran what: the skill's sha the run executed and its
      * run-as user and profile, set together (`chk_skill_runs_audit_together`)
-     * on every new row. Null only on rows from before the columns.
+     * on every new row. Null only on rows from before the columns and on a
+     * cron fire's skip tombstone, which runs nothing as no one.
      */
     gitSha: text("git_sha"),
     runAsUserId: uuid("run_as_user_id").references(() => users.id),

@@ -2,7 +2,8 @@
  * `skill-cron-fire` on the flow layer, against the dev server: a fire runs on
  * its skill's lane, one at a time per skill; a rejection a retry may clear is
  * retried, then skipped; a failure the activity throws fails the run after
- * its retries, and the lane reports it. The activity is the real one over a
+ * its retries, and the lane reports it; both ends fence the fire's key. The
+ * activities are the real ones over a
  * mocked runner and store; `cron-fire.test.ts` pins the dispatch matrix, and
  * the runner's own tests the skill run. A skill id carrying `fast-retry`
  * shortens the retry interval through the test bundle's fault interceptor.
@@ -94,6 +95,7 @@ afterAll(async () => {
 beforeEach(() => {
   runner.invoke.mockReset();
   store.getSkillById.mockResolvedValue(ROW);
+  store.skipKeyedRun.mockResolvedValue({ kind: "inserted" });
 });
 
 /** Emit one fire of `skillId` and return its run's workflow id. */
@@ -146,6 +148,7 @@ describe("skill-cron-fire", () => {
       trigger: "cron",
       idempotencyKey: `skill-cron:${skillId}:${scheduledFor}`,
       runAs: RUN_AS,
+      signal: expect.any(AbortSignal),
     });
     // Retries spaced as Inngest's were: 15 s, then 30 s.
     const history = await flow.temporal.client.workflow.getHandle(runId).fetchHistory();
@@ -156,7 +159,6 @@ describe("skill-cron-fire", () => {
     );
     expect(Number(scheduled.retryPolicy?.initialInterval?.seconds)).toBe(15);
     expect(scheduled.retryPolicy).toMatchObject({ backoffCoefficient: 2, maximumAttempts: 3 });
-    await recordHistory(flow, "skill-cron-fire", runId, null);
   });
 
   it("retries wasm packages a retry may fetch, then skips the fire on the last attempt", {
@@ -179,17 +181,30 @@ describe("skill-cron-fire", () => {
         "skill 'morning-brief' cannot run: its wasm packages are unavailable (prefetch_failed: cdn down)",
     });
     expect(runner.invoke).toHaveBeenCalledTimes(3);
+    expect(store.skipKeyedRun).toHaveBeenCalledExactlyOnceWith(
+      expect.anything(),
+      expect.objectContaining({ message: expect.stringMatching(/^wasm_packages_unavailable: /) }),
+    );
   });
 
   it("fails the run once a thrown failure outlasts the retries, and the lane reports it", {
     timeout: 30_000,
   }, async () => {
     runner.invoke.mockRejectedValue(new Error("docker daemon unreachable"));
+    const skillId = `skill-fast-retry-${randomUUID()}`;
 
-    const runId = await fire(`skill-fast-retry-${randomUUID()}`, "2026-06-01T09:00:00.000Z");
+    const runId = await fire(skillId, "2026-06-01T09:00:00.000Z");
 
     await expect(result(runId)).rejects.toThrow();
     expect(runner.invoke).toHaveBeenCalledTimes(3);
+    // The closing activity fences the fire's key against a stalled attempt.
+    expect(store.skipKeyedRun).toHaveBeenCalledExactlyOnceWith(
+      expect.anything(),
+      expect.objectContaining({
+        idempotencyKey: `skill-cron:${skillId}:2026-06-01T09:00:00.000Z`,
+        message: "handler_failed",
+      }),
+    );
     await until(() => begun(flow.journal, `on-failure:failed:${runId}`).length === 1, 15_000);
     const [report] = begun(flow.journal, `on-failure:failed:${runId}`);
     expect(expectDefined(report, "report").data).toMatchObject({
@@ -197,6 +212,8 @@ describe("skill-cron-fire", () => {
       jobId: runId,
       reason: "failed",
     });
+    // The failure path issues every command the workflow has: the dispatch and its fence.
+    await recordHistory(flow, "skill-cron-fire", runId, null);
   });
 
   it("runs two fires of one skill one at a time", { timeout: 30_000 }, async () => {

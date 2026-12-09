@@ -7,18 +7,32 @@
  */
 
 import { setTimeout as sleepFor } from "node:timers/promises";
+import { eq } from "drizzle-orm";
 import { err, ok } from "neverthrow";
-import { describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
+import { profiles, users } from "../agent/store/schema.js";
+import type { Database, Transactor } from "../db/index.js";
+import { expectDefined } from "../test/assertions.js";
 import { fakeRunInTx, mockFilesService } from "../test/factories.js";
+import { createTestDatabase } from "../test/pglite.js";
 import {
   dispatchSkillCronFire,
+  fenceSkillCronFire,
   type SkillCronFireDeps,
   skillCronFireFunction,
 } from "./cron-fire.js";
+import { startRun } from "./invoke/start-run.js";
 import type { SkillRunAs, SkillRunServices } from "./run-as.js";
 import type { SkillRunner } from "./runner.js";
-import type { SkillRow, SkillRunRecoveryPoint, SkillRunRow, SkillStore } from "./store/index.js";
+import {
+  DrizzleSkillStore,
+  type SkillRow,
+  type SkillRunRecoveryPoint,
+  type SkillRunRow,
+  type SkillStore,
+} from "./store/index.js";
+import { skills } from "./store/schema.js";
 
 const FIRE = {
   skillId: "skill-1",
@@ -66,6 +80,7 @@ const RUN_AS: SkillRunAs = {
 function deps(runner: SkillRunner, row: SkillRow | null = skillRow()) {
   const store = mock<SkillStore>();
   store.getSkillById.mockResolvedValue(row ?? undefined);
+  store.skipKeyedRun.mockResolvedValue({ kind: "inserted" });
   const resolveRunAs = vi.fn<SkillCronFireDeps["resolveRunAs"]>().mockResolvedValue(RUN_AS);
   const sleep = vi.fn<SkillCronFireDeps["sleep"]>().mockResolvedValue(undefined);
   return { runner, runInTx: fakeRunInTx, store, resolveRunAs, sleep };
@@ -97,6 +112,8 @@ describe("dispatchSkillCronFire", () => {
       // row in `runner.invoke`'s recovery_point branch.
       idempotencyKey: `skill-cron:${FIRE.skillId}:${FIRE.scheduledFor}`,
       runAs: RUN_AS,
+      // Checked before the run row is written: a cancelled attempt starts no run.
+      signal: SIGNAL,
     });
   });
 
@@ -126,6 +143,28 @@ describe("dispatchSkillCronFire", () => {
   it("skips with reason 'skill_disabled' when the skill was disabled between tick and fire", async () => {
     const runner = mock<SkillRunner>();
     const d = deps(runner, skillRow({ disabled: true, runAsUserId: null, runAsProfileId: null }));
+
+    const result = await dispatchSkillCronFire(d, FIRE, SIGNAL);
+
+    expect(result._unsafeUnwrap()).toEqual({ status: "skipped", reason: "skill_disabled" });
+    expect(runner.invoke).not.toHaveBeenCalled();
+    expect(d.store.skipKeyedRun).toHaveBeenCalledExactlyOnceWith(expect.anything(), {
+      skillId: FIRE.skillId,
+      trigger: "cron",
+      inputs: {},
+      idempotencyKey: KEY,
+      message: "skill_disabled",
+      finishedAt: expect.any(Date),
+    });
+  });
+
+  it("skips and leaves the run when its key holds one a crash left executed", async () => {
+    const runner = mock<SkillRunner>();
+    const d = deps(runner, skillRow({ disabled: true, runAsUserId: null, runAsProfileId: null }));
+    d.store.skipKeyedRun.mockResolvedValue({ kind: "recovered", row: runRow("executed") });
+    d.store.getRunByIdempotencyKey
+      .mockResolvedValueOnce(undefined)
+      .mockResolvedValueOnce(runRow("executed"));
 
     const result = await dispatchSkillCronFire(d, FIRE, SIGNAL);
 
@@ -415,6 +454,152 @@ describe("dispatchSkillCronFire, when the fire's run already exists", () => {
     expect(result._unsafeUnwrap()).toMatchObject({ status: "completed", runId: "run-1" });
     expect(runner.invoke).toHaveBeenCalledOnce();
     expect(d.sleep).not.toHaveBeenCalled();
+  });
+});
+
+describe("dispatchSkillCronFire, when a run starts under its key after the fire read it", () => {
+  it("waits out the run instead of skipping", async () => {
+    const runner = mock<SkillRunner>();
+    const d = deps(runner, skillRow({ disabled: true, runAsUserId: null, runAsProfileId: null }));
+    // No row when the fire reads its key; a stalled attempt's by the time it skips.
+    d.store.getRunByIdempotencyKey
+      .mockResolvedValueOnce(undefined)
+      .mockResolvedValueOnce(runRow("started"))
+      .mockResolvedValueOnce(SUCCEEDED);
+    d.store.skipKeyedRun.mockResolvedValue({ kind: "recovered", row: runRow("started") });
+
+    const result = await dispatchSkillCronFire(d, FIRE, SIGNAL);
+
+    expect(result._unsafeUnwrap()).toEqual({
+      status: "completed",
+      runId: "run-1",
+      runStatus: "success",
+    });
+    expect(d.sleep).toHaveBeenCalledOnce();
+    expect(runner.invoke).not.toHaveBeenCalled();
+  });
+
+  it("skips a fire whose key holds another attempt's skip", async () => {
+    const runner = mock<SkillRunner>();
+    const d = deps(runner);
+    d.store.getRunByIdempotencyKey.mockResolvedValue({
+      ...runRow("finished"),
+      error: "skill_disabled",
+      errorKind: "fire_skipped",
+      gitSha: null,
+      runAsUserId: null,
+      runAsProfileId: null,
+    });
+
+    const result = await dispatchSkillCronFire(d, FIRE, SIGNAL);
+
+    expect(result._unsafeUnwrap()).toEqual({ status: "skipped", reason: "skill_disabled" });
+    expect(runner.invoke).not.toHaveBeenCalled();
+  });
+});
+
+describe("fenceSkillCronFire", () => {
+  it("writes the skip tombstone under the fire's key", async () => {
+    const d = deps(mock<SkillRunner>());
+
+    const fenced = await fenceSkillCronFire(d, { ...FIRE, reason: "handler_failed" });
+
+    expect(fenced).toEqual({ kind: "fenced" });
+    expect(d.store.skipKeyedRun).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ idempotencyKey: KEY, message: "handler_failed" }),
+    );
+  });
+
+  it("leaves a run the key already holds", async () => {
+    const d = deps(mock<SkillRunner>());
+    d.store.skipKeyedRun.mockResolvedValue({ kind: "recovered", row: runRow("dispatched") });
+
+    const fenced = await fenceSkillCronFire(d, {
+      ...FIRE,
+      reason: "wasm_packages_unavailable",
+      detail: "cdn down",
+    });
+
+    expect(fenced).toEqual({ kind: "recovered", runId: "run-1" });
+    expect(d.store.skipKeyedRun).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ message: "wasm_packages_unavailable: cdn down" }),
+    );
+  });
+});
+
+describe("dispatchSkillCronFire over the store", () => {
+  let db: Database;
+  let tx: Transactor;
+  let close: () => Promise<void>;
+  const store = new DrizzleSkillStore();
+
+  beforeAll(async () => {
+    ({ db, tx, close } = await createTestDatabase());
+  });
+
+  afterAll(async () => {
+    await close();
+  });
+
+  it("fences a disabled skill's skipped fire: a stalled attempt's keyed start replays the skip", async () => {
+    const [user] = await db.insert(users).values({}).returning({ id: users.id });
+    const [profile] = await db
+      .insert(profiles)
+      .values({ userId: null, name: "default", basePrompt: "", model: "m", toolSet: [] })
+      .returning({ id: profiles.id });
+    const runAs = {
+      userId: expectDefined(user, "user").id,
+      profileId: expectDefined(profile, "profile").id,
+    };
+    const skill = await tx((trx) =>
+      store.insertSkill(trx, {
+        name: "morning-brief",
+        tier: "wasm",
+        riskTier: "auto",
+        effects: [],
+        schedule: null,
+        scheduleNextRunAt: null,
+        scheduleRunAs: null,
+        gitSha: "0123456789abcdef0123456789abcdef01234567",
+        lockfileHash: null,
+        inputs: { type: "object", properties: {} },
+        outputs: null,
+      }),
+    );
+    await db.update(skills).set({ disabled: true }).where(eq(skills.id, skill.id));
+    const fire = { ...FIRE, skillId: skill.id };
+    const runner = mock<SkillRunner>();
+
+    const skipped = await dispatchSkillCronFire(
+      {
+        runner,
+        runInTx: tx,
+        store,
+        resolveRunAs: vi.fn(),
+        sleep: vi.fn(),
+      },
+      fire,
+      SIGNAL,
+    );
+
+    expect(skipped._unsafeUnwrap()).toMatchObject({ status: "skipped", reason: "skill_disabled" });
+    const stalled = await startRun(
+      { store, runInTx: tx },
+      {
+        skillId: skill.id,
+        trigger: "cron",
+        inputs: {},
+        gitSha: skill.gitSha,
+        runAs,
+        idempotencyKey: `skill-cron:${skill.id}:${FIRE.scheduledFor}`,
+      },
+    );
+    expect(stalled).toMatchObject({
+      kind: "replay",
+      result: { status: "error", errorKind: "fire_skipped" },
+    });
   });
 });
 

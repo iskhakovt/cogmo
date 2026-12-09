@@ -694,6 +694,13 @@
       "when": 1796777377502,
       "tag": "0098_drop_coding_tasks_allow_privileged_runc",
       "breakpoints": true
+    },
+    {
+      "idx": 99,
+      "version": "7",
+      "when": 1796847438898,
+      "tag": "0099_skill_run_fire_skipped",
+      "breakpoints": true
     }
   ]
 }

@@ -81,6 +81,7 @@ function runFailureMessage(
           () =>
             `skill ${name} hit a temporary failure (run ${runId}, ${errorKind}): ${error}. A later attempt may succeed.`,
         )
+        .with("skipped", () => `skill ${name} did not run (run ${runId}, ${errorKind}): ${error}`)
         .with(
           P.union("defect", "expected", "legacy"),
           () => `skill ${name} failed (run ${runId}, ${errorKind}): ${error}`,

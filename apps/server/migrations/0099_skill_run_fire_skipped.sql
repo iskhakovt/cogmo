@@ -1,0 +1,1 @@
+ALTER TYPE "public"."skill_run_error_kind" ADD VALUE 'fire_skipped';
