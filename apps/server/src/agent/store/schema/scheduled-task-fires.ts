@@ -12,6 +12,9 @@ import {
 import { pk, ts } from "../../../db/helpers.js";
 import { scheduledTasks } from "./scheduled-tasks.js";
 
+/** Earlier slots one fire counts at most (`chk_scheduled_task_fires_missed_slots`). */
+export const MAX_MISSED_SLOTS = 1_000;
+
 /** Where a fire is: waiting for its admission, or resolved one of two ways. */
 export const scheduledTaskFireStatus = pgEnum("scheduled_task_fire_status", [
   "owed",
@@ -71,7 +74,7 @@ export const scheduledTaskFires = pgTable(
     ),
     check(
       "chk_scheduled_task_fires_missed_slots",
-      sql`${t.missedSlots} >= 0 AND ${t.missedSlots} <= 1000`,
+      sql`${t.missedSlots} >= 0 AND ${t.missedSlots} <= ${sql.raw(String(MAX_MISSED_SLOTS))}`,
     ),
   ],
 );

@@ -16,7 +16,12 @@ import { single } from "../../db/helpers.js";
 import type { Transaction } from "../../db/index.js";
 import { type Lateness, scheduledTasks } from "./schema.js";
 
-export { type Lateness, MAX_GRACE_SECONDS, MIN_GRACE_SECONDS } from "./schema.js";
+export {
+  type Lateness,
+  LatenessSchema,
+  MAX_GRACE_SECONDS,
+  MIN_GRACE_SECONDS,
+} from "./schema.js";
 
 /** Mirrors the `schedule_kind` PG enum. */
 export type ScheduleKind = "recurring" | "one_off";

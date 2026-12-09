@@ -404,7 +404,21 @@ describe("Tool schemas reject malformed input", () => {
   ])("scheduleTask: refuses catchupMissed on a $kind schedule", async (schedule) => {
     const create = vi.fn();
     const result = await scheduleTask.handler({ schedule, prompt: "x" }, buildService({ create }));
-    expect(result._unsafeUnwrapErr().message).toContain("catchupMissed");
+    const { message } = result._unsafeUnwrapErr();
+    expect(message).toContain("catchupMissed");
+    expect(message).toContain("lateness");
+    expect(create).not.toHaveBeenCalled();
+  });
+
+  it("scheduleTask: refuses a top-level catchupMissed, pointing at lateness", async () => {
+    const create = vi.fn().mockResolvedValue(ok({ id: "task-5", nextRunAt: new Date() }));
+    const result = await scheduleTask.handler(
+      { schedule: { kind: "recurring", cron: "0 9 * * *" }, prompt: "x", catchupMissed: true },
+      buildService({ create }),
+    );
+    const { message } = result._unsafeUnwrapErr();
+    expect(message).toContain("catchupMissed");
+    expect(message).toContain("lateness");
     expect(create).not.toHaveBeenCalled();
   });
 

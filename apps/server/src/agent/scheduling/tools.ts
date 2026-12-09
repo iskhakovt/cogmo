@@ -26,11 +26,20 @@ import {
   type SchedulingError,
 } from "./scheduling-service.js";
 
-// `.strict()` on both branches so an LLM hallucination (e.g. a
-// `next_occurrence` lateness on a `one_off`, or any typo'd field such as a
-// `catchupMissed`) produces a Zod parse error rather than silently dropping
-// the field. The error propagates back as a `tool_result` so the LLM
-// self-corrects.
+// Strict at every level so an LLM hallucination (e.g. a `next_occurrence`
+// lateness on a `one_off`, or any typo'd field) produces a Zod parse error
+// rather than silently dropping the field. The error propagates back as a
+// `tool_result` so the LLM self-corrects.
+
+/** The refusal of an unknown key: `catchupMissed`, wherever it is, names `lateness`. */
+const unknownKeys = {
+  error: (issue: { code?: string; keys?: ReadonlyArray<string> }) =>
+    issue.code === "unrecognized_keys" && issue.keys?.includes("catchupMissed") === true
+      ? "catchupMissed is not supported: set schedule.lateness instead " +
+        "({ kind: 'next_occurrence' } | { kind: 'grace', seconds } | { kind: 'none' })"
+      : undefined,
+};
+
 const graceSchema = z
   .object({
     kind: z.literal("grace"),
@@ -47,8 +56,8 @@ const graceSchema = z
 const noneSchema = z.object({ kind: z.literal("none") }).strict();
 const nextOccurrenceSchema = z.object({ kind: z.literal("next_occurrence") }).strict();
 
-const recurringSchema = z
-  .object({
+const recurringSchema = z.strictObject(
+  {
     kind: z.literal("recurring"),
     cron: z
       .string()
@@ -67,11 +76,12 @@ const recurringSchema = z
           "'next_occurrence' (default): until the next occurrence, at least five minutes. " +
           "'grace': until the scheduled time plus `seconds`. 'none': however late.",
       ),
-  })
-  .strict();
+  },
+  unknownKeys,
+);
 
-const oneOffSchema = z
-  .object({
+const oneOffSchema = z.strictObject(
+  {
     kind: z.literal("one_off"),
     runAt: z
       .string()
@@ -88,31 +98,35 @@ const oneOffSchema = z
         "How late the fire may still run. 'none' (default): however late. " +
           "'grace': until runAt plus `seconds`, for a reminder worthless once late.",
       ),
-  })
-  .strict();
+  },
+  unknownKeys,
+);
 
-const scheduleTaskSchema = z.object({
-  schedule: z.discriminatedUnion("kind", [recurringSchema, oneOffSchema]),
-  prompt: z
-    .string()
-    .min(1)
-    .max(MAX_PROMPT_LENGTH)
-    .describe(
-      "The prompt to run when the task fires. Treated as a user-role message into " +
-        "the agent loop with the scheduled-for timestamp embedded, so the model " +
-        "knows it's running on a schedule and what it was supposed to do. " +
-        `Max ${MAX_PROMPT_LENGTH} characters.`,
-    ),
-  timezone: z
-    .string()
-    .optional()
-    .describe(
-      "IANA timezone for cron interpretation (e.g. 'Europe/London', 'America/New_York'). " +
-        "Optional — defaults to the user's configured timezone. For one-off tasks, " +
-        "this is only used for display in `list_tasks`; the runAt instant itself " +
-        "carries the timezone via its offset marker.",
-    ),
-});
+const scheduleTaskSchema = z.strictObject(
+  {
+    schedule: z.discriminatedUnion("kind", [recurringSchema, oneOffSchema]),
+    prompt: z
+      .string()
+      .min(1)
+      .max(MAX_PROMPT_LENGTH)
+      .describe(
+        "The prompt to run when the task fires. Treated as a user-role message into " +
+          "the agent loop with the scheduled-for timestamp embedded, so the model " +
+          "knows it's running on a schedule and what it was supposed to do. " +
+          `Max ${MAX_PROMPT_LENGTH} characters.`,
+      ),
+    timezone: z
+      .string()
+      .optional()
+      .describe(
+        "IANA timezone for cron interpretation (e.g. 'Europe/London', 'America/New_York'). " +
+          "Optional — defaults to the user's configured timezone. For one-off tasks, " +
+          "this is only used for display in `list_tasks`; the runAt instant itself " +
+          "carries the timezone via its offset marker.",
+      ),
+  },
+  unknownKeys,
+);
 
 export const scheduleTask = defineTool({
   name: "schedule_task",

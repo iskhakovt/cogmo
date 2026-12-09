@@ -37,7 +37,13 @@ import { logger } from "../../logger.js";
 import { defineFunction } from "../../temporal/flow/define.js";
 import type { OwedEventRelay } from "../../temporal/owed/relay.js";
 import { type OwedEventStore, refusedOf } from "../../temporal/store/index.js";
-import type { AgentStore, InsertedFire, Lateness, ScheduledTask } from "../store/index.js";
+import {
+  type AgentStore,
+  type InsertedFire,
+  type Lateness,
+  MAX_MISSED_SLOTS,
+  type ScheduledTask,
+} from "../store/index.js";
 import { countRuns, latestRun, nextOccurrence } from "./cron.js";
 
 /**
@@ -47,8 +53,6 @@ import { countRuns, latestRun, nextOccurrence } from "./cron.js";
  */
 const TICK_BATCH_SIZE = 100;
 
-/** Earlier slots one fire counts at most (`chk_scheduled_task_fires_missed_slots`). */
-const MISSED_SLOTS_CAP = 1_000;
 /** The shortest `next_occurrence` deadline, from the tick's `now`. */
 const DEADLINE_FLOOR_MS = 5 * 60_000;
 
@@ -230,7 +234,7 @@ function planRow(row: ScheduledTask, now: Date): RowPlan {
     return countRuns(cron, row.timezone, {
       from: row.nextRunAt,
       before: slot,
-      cap: MISSED_SLOTS_CAP,
+      cap: MAX_MISSED_SLOTS,
     }).map(
       (missedSlots): RowPlan => ({
         kind: "fire",

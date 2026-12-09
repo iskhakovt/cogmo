@@ -25,6 +25,7 @@ import type { Transactor } from "../../db/index.js";
 import { logger } from "../../logger.js";
 import {
   type Lateness,
+  LatenessSchema,
   MAX_GRACE_SECONDS,
   MIN_GRACE_SECONDS,
   type ScheduledTask,
@@ -228,14 +229,8 @@ export function createSchedulingService(deps: SchedulingServiceDeps): Scheduling
         lateness = args.lateness ?? { kind: "none" };
       }
 
-      if (
-        lateness.kind === "grace" &&
-        !(
-          Number.isInteger(lateness.seconds) &&
-          lateness.seconds >= MIN_GRACE_SECONDS &&
-          lateness.seconds <= MAX_GRACE_SECONDS
-        )
-      ) {
+      // The store's decoder enforces the same bounds; refuse them here as a value.
+      if (lateness.kind === "grace" && !LatenessSchema.safeParse(lateness).success) {
         return err({
           kind: "invalid_grace" as const,
           seconds: lateness.seconds,

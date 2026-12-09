@@ -422,6 +422,20 @@ describe("admitScheduledFire", () => {
     );
   });
 
+  it.each([
+    [999, "999 earlier slots missed"],
+    [1000, "at least 1000 earlier slots missed"],
+  ])("states %i missed slots as '%s'", async (missedSlots, wording) => {
+    const w = world();
+    w.fires.set(SLOT, { ...expectOwed(w), missedSlots });
+
+    await deliver(w, SLOT);
+
+    expect(w.inbounds.get(`task-1:${SLOT}`)?.content).toBe(
+      `[Scheduled task — fire time was ${SLOT}; ${wording}]\n\nmorning briefing`,
+    );
+  });
+
   it("states no missed slots when none were coalesced", async () => {
     const w = world();
     await deliver(w, SLOT);

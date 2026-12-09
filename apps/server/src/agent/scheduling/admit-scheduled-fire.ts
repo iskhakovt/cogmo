@@ -25,12 +25,13 @@ import { buildInboundArrivedEvent, buildScheduledTaskFireEvent } from "../../inn
 import type { OwedEventStore } from "../../temporal/store/index.js";
 import { rotateSessions } from "../../transport/sessions/rotate-sessions.js";
 import type { ReachableChannel, TransportStore } from "../../transport/store/index.js";
-import type {
-  AgentStore,
-  FireTransition,
-  ScheduledTask,
-  ScheduledTaskFire,
-  ScheduledTaskFireSkipReason,
+import {
+  type AgentStore,
+  type FireTransition,
+  MAX_MISSED_SLOTS,
+  type ScheduledTask,
+  type ScheduledTaskFire,
+  type ScheduledTaskFireSkipReason,
 } from "../store/index.js";
 
 export interface AdmitScheduledFireDeps {
@@ -273,7 +274,8 @@ function assertTransitioned(outcome: FireTransition, id: string): void {
 
 /**
  * The synthetic inbound's text: the slot, the earlier slots coalesced into
- * it when there are any, and the task's prompt.
+ * it when there are any ("at least" at the cap, where counting stopped), and
+ * the task's prompt.
  */
 export function buildSyntheticInboundContent(
   scheduledFor: string,
@@ -281,6 +283,8 @@ export function buildSyntheticInboundContent(
   prompt: string,
 ): string {
   const missed =
-    missedSlots === 0 ? "" : `; ${missedSlots} earlier slot${missedSlots === 1 ? "" : "s"} missed`;
+    missedSlots === 0
+      ? ""
+      : `; ${missedSlots >= MAX_MISSED_SLOTS ? "at least " : ""}${missedSlots} earlier slot${missedSlots === 1 ? "" : "s"} missed`;
   return `[Scheduled task — fire time was ${scheduledFor}${missed}]\n\n${prompt}`;
 }

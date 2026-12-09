@@ -17,6 +17,8 @@ import { single } from "../../db/helpers.js";
 import type { Transaction } from "../../db/index.js";
 import { type ScheduledTaskFireSkipReasonValue, scheduledTaskFires } from "./schema.js";
 
+export { MAX_MISSED_SLOTS } from "./schema.js";
+
 export type ScheduledTaskFireSkipReason = ScheduledTaskFireSkipReasonValue;
 
 interface FireFields {
