@@ -4,7 +4,8 @@
  * retried, then skipped; a failure the activity throws fails the run after
  * its retries, and the lane reports it. The activity is the real one over a
  * mocked runner and store; `cron-fire.test.ts` pins the dispatch matrix, and
- * the runner's own tests the skill run.
+ * the runner's own tests the skill run. A skill id carrying `fast-retry`
+ * shortens the retry interval through the test bundle's fault interceptor.
  */
 
 import { randomUUID } from "node:crypto";
@@ -144,6 +145,15 @@ describe("skill-cron-fire", () => {
       idempotencyKey: `skill-cron:${skillId}:${scheduledFor}`,
       runAs: RUN_AS,
     });
+    // Retries spaced as Inngest's were: 15 s, then 30 s.
+    const history = await flow.temporal.client.workflow.getHandle(runId).fetchHistory();
+    const scheduled = expectDefined(
+      history.events?.find((e) => e.activityTaskScheduledEventAttributes)
+        ?.activityTaskScheduledEventAttributes,
+      "the dispatch activity",
+    );
+    expect(Number(scheduled.retryPolicy?.initialInterval?.seconds)).toBe(15);
+    expect(scheduled.retryPolicy).toMatchObject({ backoffCoefficient: 2, maximumAttempts: 3 });
     await recordHistory(flow, "skill-cron-fire", runId, null);
   });
 
@@ -158,7 +168,7 @@ describe("skill-cron-fire", () => {
       }),
     );
 
-    const runId = await fire(`skill-${randomUUID()}`, "2026-06-01T09:00:00.000Z");
+    const runId = await fire(`skill-fast-retry-${randomUUID()}`, "2026-06-01T09:00:00.000Z");
 
     expect(await result(runId)).toEqual({
       status: "skipped",
@@ -174,7 +184,7 @@ describe("skill-cron-fire", () => {
   }, async () => {
     runner.invoke.mockRejectedValue(new Error("docker daemon unreachable"));
 
-    const runId = await fire(`skill-${randomUUID()}`, "2026-06-01T09:00:00.000Z");
+    const runId = await fire(`skill-fast-retry-${randomUUID()}`, "2026-06-01T09:00:00.000Z");
 
     await expect(result(runId)).rejects.toThrow();
     expect(runner.invoke).toHaveBeenCalledTimes(3);

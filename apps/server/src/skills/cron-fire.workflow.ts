@@ -18,7 +18,9 @@ const { dispatchSkillCronFire } = proxyActivities<SkillCronFireActivities>({
   // clock, then finish.
   startToCloseTimeout: "30m",
   heartbeatTimeout: "1m",
-  retry: { maximumAttempts: 3 },
+  // 15 s, then 30 s: room for a CDN or a sandbox transient to clear before
+  // the fire is skipped or failed.
+  retry: { initialInterval: "15s", backoffCoefficient: 2, maximumAttempts: 3 },
 });
 
 async function dispatch(args: SkillCronFireArgs): Promise<SkillCronFireResult> {

@@ -156,7 +156,9 @@ export async function dispatchSkillCronFire(
 /**
  * The fire as an activity. It heartbeats while the skill runs; the runner
  * takes no cancellation, so a cancel lands when the invocation returns, and an
- * attempt started meanwhile meets the run's recovery point as `inflight`.
+ * attempt started meanwhile meets the run's recovery point as `inflight`. The
+ * workflow's result for that fire then reads skipped while the run row records
+ * the run (design/skills.md → Stuck runs).
  */
 export function createSkillCronFireActivities(deps: SkillCronFireDeps): SkillCronFireActivities {
   const dispatch = resultActivity(
