@@ -386,7 +386,7 @@ It returns `dispatched { conversationId, inboundId } | skipped { reason } | not_
 
 | Transition | By | Guard | Writes |
 |-|-|-|-|
-| insert → `owed` | the tick's advance transaction | the due task, locked `FOR UPDATE SKIP LOCKED`; a one-off with `last_run_at` set is never due; the keyed insert, whose insert arm alone owes the event, so a retried advance owes nothing twice | the fire; the task's `last_run_at`; `next_run_at` moved to the next occurrence after `now`, or for a one-off or a final slot `enabled = false` with `next_run_at` set to the fired slot; the owed event |
+| insert → `owed` | the tick's advance transaction | the due task, locked `FOR UPDATE SKIP LOCKED`; a one-off with `last_run_at` set is never due; the keyed insert, whose insert arm alone owes the event, so a retried advance owes nothing twice | the fire; the task's `last_run_at`; `next_run_at` moved to the next occurrence after `now`, or for a one-off or a final slot `enabled = false` with `next_run_at` set to the fired slot; the owed event. Until slice 2, a task with no occurrence after `now` and a later slot already due stays enabled with `next_run_at` at that slot ([Rollout](#rollout)) |
 | insert → `skipped: expired` | the same | the slot is expired at the tick's `now` | the same, without the event |
 | `owed` → `dispatched` | the admission | step 5's claim, under the task lock | step 5 |
 | `owed` → `skipped` | the admission (`expired`, `superseded`, `no_reachable_channel`); the sweep (`expired`); the operator's discard (`discarded`) | `status = 'owed'`; in the sweep also expired | `skip_reason`, `resolved_at` |
