@@ -10,7 +10,7 @@
 import { eventType, Inngest } from "inngest";
 import { connect } from "inngest/connect";
 import { afterAll, beforeAll, expect, it } from "vitest";
-import { fromStepTools } from "../inngest/durable.js";
+import { runFromStepTools } from "../inngest/durable.js";
 import { createTurnStepRunner, failureCause } from "./turn-step-runner.js";
 
 const refusedTurn = eventType("test/turn-step-runner.refused");
@@ -31,7 +31,7 @@ beforeAll(async () => {
       },
     },
     async ({ step }) => {
-      const stepRun = createTurnStepRunner(fromStepTools(step).run, { cursor: "inbound-7" });
+      const stepRun = createTurnStepRunner(runFromStepTools(step), { cursor: "inbound-7" });
       await stepRun("llm-iter1", async () => {
         throw Object.assign(new Error("400 the PDF could not be read"), {
           name: "BadRequestError",

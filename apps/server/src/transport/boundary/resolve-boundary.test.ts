@@ -336,19 +336,22 @@ describe("resolveBoundary", () => {
     expect(relay.wake).not.toHaveBeenCalled();
   });
 
-  it("keeps the resolution when an event was recorded before and refused", async () => {
-    const { deps, owedEvents } = makeDeps();
+  it("throws out of the transaction when a fresh event id reads as refused", async () => {
+    const { deps, owedEvents, relay } = makeDeps();
     owedEvents.record.mockResolvedValue([
       { kind: "refused", eventId: "boundary-resolved-b1", reason: "invalid_event" },
     ]);
 
-    const res = await resolveBoundary(deps, {
-      boundaryId: "b1",
-      choice: { kind: "resume-prior" },
-      reason: "user_resume",
-    });
-
-    expect(res.isOk()).toBe(true);
+    await expect(
+      resolveBoundary(deps, {
+        boundaryId: "b1",
+        choice: { kind: "resume-prior" },
+        reason: "user_resume",
+      }),
+    ).rejects.toThrow(
+      "owed event boundary-resolved-b1 refused (invalid_event) before its boundary resolved",
+    );
+    expect(relay.wake).not.toHaveBeenCalled();
   });
 
   it("resume: returns identity_rejected when the handle isn't known on this channel", async () => {

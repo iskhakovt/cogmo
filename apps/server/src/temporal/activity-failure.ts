@@ -18,6 +18,17 @@ export function applicationFailureOf(error: unknown): ApplicationFailureInfo | n
 }
 
 /**
+ * Rethrow `error` unless it is an activity's failure: a cancellation of the
+ * workflow, or anything that isn't an activity's failure, is never the
+ * failure a workflow's catch is designed for.
+ */
+export function rethrowUnlessActivityFailure(error: unknown): asserts error is ActivityFailure {
+  if (isCancellation(error) || !(error instanceof ActivityFailure)) {
+    throw error;
+  }
+}
+
+/**
  * An activity's failure as the error union `resultActivity` threw it, parsed
  * by `schema`, for an exhaustive match. A failure it didn't type, a bug's
  * throw or a timeout, reads as `internal`. A cancellation, or an error that
@@ -29,9 +40,7 @@ export function readActivityFailure<E extends { kind: string }>(
   error: unknown,
   schema: z.ZodType<E>,
 ): E | { kind: "internal" } {
-  if (isCancellation(error) || !(error instanceof ActivityFailure)) {
-    throw error;
-  }
+  rethrowUnlessActivityFailure(error);
   const failure = applicationFailureOf(error);
   const parsed = schema.safeParse(failure?.details[0]);
   if (failure === null || !parsed.success || parsed.data.kind !== failure.type) {

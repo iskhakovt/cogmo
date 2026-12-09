@@ -20,6 +20,11 @@ const ANNOUNCE_RETRY = {
   maxRetryTimeMs: 10_000,
 };
 
+/** The id of a reply's `response/ready`, the same on every send and every re-arm. */
+export function responseReadyId(messageId: string): string {
+  return `response-ready-${messageId}`;
+}
+
 /**
  * Publish `response/ready` for a persisted, delivered reply, as
  * `response-ready-<messageId>`: Inngest's copy first, then the dispatcher's.
@@ -42,7 +47,7 @@ export async function announceReply(
       () =>
         deps.publisher.send({
           ...responseReady.create({ conversationId, messageId }),
-          id: `response-ready-${messageId}`,
+          id: responseReadyId(messageId),
         }),
       {
         ...ANNOUNCE_RETRY,

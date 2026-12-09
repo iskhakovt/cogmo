@@ -1,7 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { gateToken } from "../../../agent/pipeline/gate-keyboard.js";
-import type { PipelineGatePendingData } from "../../../inngest/events.js";
-import { fakeRunInTx, mockTransportStore } from "../../../test/factories.js";
+import type { ChannelAction } from "../../types.js";
 import {
   buildPipelineGateText,
   formatGateTimeout,
@@ -11,24 +10,16 @@ import {
 const RUN_ID = "0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b";
 const TOKEN = gateToken(`${RUN_ID}:approve:0`);
 
-const EVENT: PipelineGatePendingData = {
+const EVENT: Extract<ChannelAction, { kind: "post_pipeline_gate" }> = {
+  kind: "post_pipeline_gate",
+  platformAddress: "4242",
   runId: RUN_ID,
   gateKey: `${RUN_ID}:approve:0`,
-  conversationId: "conv-1",
   pipelineName: "issue-to-pr",
   stageId: "approve",
   prompt: "Approve the plan?",
   timeoutMs: 3 * 86_400_000,
-  onTimeout: { kind: "abort" },
 };
-
-function sessionsFor(...channelIds: string[]) {
-  return mockTransportStore({
-    getActiveSessionsForConversation: vi
-      .fn()
-      .mockResolvedValue(channelIds.map((channelId) => ({ channelId, platformAddress: "4242" }))),
-  });
-}
 
 describe("formatGateTimeout", () => {
   it.each([
@@ -65,18 +56,12 @@ describe("buildPipelineGateText", () => {
 });
 
 describe("postPipelineGateKeyboard", () => {
-  it("posts the checkpoint text with the run's keyboard to this channel's session", async () => {
+  it("posts the checkpoint text with the run's keyboard to the session's chat", async () => {
     const sendMessage = vi.fn().mockResolvedValue({ message_id: 1 });
 
-    const result = await postPipelineGateKeyboard({
-      event: EVENT,
-      channelId: "tg",
-      runInTx: fakeRunInTx,
-      transportStore: sessionsFor("web", "tg"),
-      sendMessage,
-    });
+    const outcome = await postPipelineGateKeyboard({ action: EVENT, sendMessage });
 
-    expect(result).toEqual({ posted: true });
+    expect(outcome).toBe("posted");
     expect(sendMessage).toHaveBeenCalledWith(4242, buildPipelineGateText(EVENT), {
       reply_markup: {
         inline_keyboard: [
@@ -91,30 +76,12 @@ describe("postPipelineGateKeyboard", () => {
     expect(buildPipelineGateText(EVENT)).toContain("Waiting up to 3d");
   });
 
-  it("skips when the conversation has no session on this channel", async () => {
-    const sendMessage = vi.fn();
-
-    const result = await postPipelineGateKeyboard({
-      event: EVENT,
-      channelId: "tg",
-      runInTx: fakeRunInTx,
-      transportStore: sessionsFor("web"),
-      sendMessage,
-    });
-
-    expect(result).toEqual({ posted: false, reason: "no_telegram_session" });
-    expect(sendMessage).not.toHaveBeenCalled();
-  });
-
-  it("swallows a failed send so the gate falls back to its timeout", async () => {
-    const result = await postPipelineGateKeyboard({
-      event: EVENT,
-      channelId: "tg",
-      runInTx: fakeRunInTx,
-      transportStore: sessionsFor("tg"),
+  it("returns a failed send as post_failed, so the gate falls back to its timeout", async () => {
+    const outcome = await postPipelineGateKeyboard({
+      action: EVENT,
       sendMessage: vi.fn().mockRejectedValue(new Error("403: bot was blocked by the user")),
     });
 
-    expect(result).toEqual({ posted: false, reason: "send_failed" });
+    expect(outcome).toBe("post_failed");
   });
 });

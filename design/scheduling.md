@@ -157,7 +157,7 @@ const codingTask = inngest.createFunction(
 
 ### Fan-out cron (per-item retry lanes) `[confirmed]`
 
-For crons that touch N independent items (sweep N repos, reconcile N user accounts), fan out via `step.sendEvent` to a per-item handler instead of a serial loop. Each per-item run gets its own retry budget and lane in the dashboard, and per-item failures don't block siblings.
+For crons that touch N independent items (sweep N repos, reconcile N user accounts), fan out via `Durable.sendEvent` (an emit step through the publisher) to a per-item handler instead of a serial loop. Each per-item run gets its own retry budget and lane in the dashboard, and per-item failures don't block siblings.
 
 ```typescript
 // Cron emits one event per repo
@@ -166,7 +166,7 @@ const sweepCron = inngest.createFunction(
   async ({ step }) => {
     const repos = await step.run("list-repos", () => listRepos());
     if (repos.length === 0) return { repos: 0 };
-    await step.sendEvent("fan-out",
+    await fromStepTools(step, publisher).sendEvent("fan-out",
       repos.map((r) => sweepRepoEvent.create({ repoId: r.id })));
     return { repos: repos.length };
   },

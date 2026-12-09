@@ -2,20 +2,16 @@ import {
   buildPipelineGateKeyboard,
   type PipelineGateInlineKeyboardMarkup,
 } from "../../../agent/pipeline/gate-keyboard.js";
-import type { Transactor } from "../../../db/index.js";
-import type { PipelineGatePendingData } from "../../../inngest/events.js";
 import { logger } from "../../../logger.js";
-import type { TransportStore } from "../../store/index.js";
+import type { ChannelAction, ChannelActionOutcomes } from "../../types.js";
 
-export type PipelineGateSendMessage = (
+type PostPipelineGate = Extract<ChannelAction, { kind: "post_pipeline_gate" }>;
+
+type PipelineGateSendMessage = (
   chatId: number,
   text: string,
   opts: { reply_markup: PipelineGateInlineKeyboardMarkup },
 ) => Promise<unknown>;
-
-export type PostPipelineGateKeyboardResult =
-  | { posted: true }
-  | { posted: false; reason: "no_telegram_session" | "send_failed" };
 
 const UNITS: ReadonlyArray<readonly [ms: number, suffix: string]> = [
   [604_800_000, "w"],
@@ -45,7 +41,9 @@ const TELEGRAM_MESSAGE_LIMIT = 4096;
  * send would leave the gate with no buttons. The prompt is truncated to fit;
  * the header and the deadline always survive.
  */
-export function buildPipelineGateText(event: PipelineGatePendingData): string {
+export function buildPipelineGateText(
+  event: Pick<PostPipelineGate, "pipelineName" | "stageId" | "prompt" | "timeoutMs">,
+): string {
   const header = `🚦 Pipeline "${event.pipelineName}" — checkpoint "${event.stageId}"\n\n`;
   const footer = `\n\nWaiting up to ${formatGateTimeout(event.timeoutMs)} for your decision.`;
   const room = TELEGRAM_MESSAGE_LIMIT - header.length - footer.length;
@@ -57,38 +55,28 @@ export function buildPipelineGateText(event: PipelineGatePendingData): string {
 }
 
 /**
- * Post a gate checkpoint's Approve / Cancel keyboard to this channel's
- * session on the run conversation. No session on this channel is not an
- * error — another channel's poster, or none, owns the delivery.
+ * The Telegram adapter's `post_pipeline_gate` action: the checkpoint text and
+ * its Approve / Cancel keyboard, posted to the session's chat.
  *
- * A failed send is logged and swallowed: the function runs with no retries,
- * and the gate still resolves through its waiter's timeout action, so the
- * run cannot wedge on a keyboard that never appeared.
+ * A failed send is logged and returns `post_failed`, never a throw: the gate
+ * still resolves through its waiter's timeout action, so the run cannot wedge
+ * on a keyboard that never appeared.
  */
 export async function postPipelineGateKeyboard(args: {
-  event: PipelineGatePendingData;
-  channelId: string;
-  runInTx: Transactor;
-  transportStore: Pick<TransportStore, "getActiveSessionsForConversation">;
+  action: PostPipelineGate;
   sendMessage: PipelineGateSendMessage;
-}): Promise<PostPipelineGateKeyboardResult> {
-  const { event, channelId, runInTx, transportStore, sendMessage } = args;
-  const sessions = await runInTx((tx) =>
-    transportStore.getActiveSessionsForConversation(tx, event.conversationId),
-  );
-  const session = sessions.find((s) => s.channelId === channelId);
-  if (!session) return { posted: false, reason: "no_telegram_session" };
-
+}): Promise<ChannelActionOutcomes["post_pipeline_gate"]> {
+  const { action, sendMessage } = args;
   try {
-    await sendMessage(Number(session.platformAddress), buildPipelineGateText(event), {
-      reply_markup: buildPipelineGateKeyboard(event.runId, event.gateKey),
+    await sendMessage(Number(action.platformAddress), buildPipelineGateText(action), {
+      reply_markup: buildPipelineGateKeyboard(action.runId, action.gateKey),
     });
-    return { posted: true };
+    return "posted";
   } catch (err) {
     logger.warn(
-      { err, runId: event.runId, gateKey: event.gateKey, conversationId: event.conversationId },
+      { err, runId: action.runId, gateKey: action.gateKey },
       "telegram: failed to post pipeline gate keyboard; the gate will resolve on timeout",
     );
-    return { posted: false, reason: "send_failed" };
+    return "post_failed";
   }
 }

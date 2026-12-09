@@ -188,7 +188,6 @@ export async function startChannels(deps: RegistryDeps): Promise<RegistryResult>
       ...(deps.skillStore && {
         skillsDeploy: { runInTx: deps.runInTx, transportStore: deps.transportStore },
       }),
-      pipelineGate: { runInTx: deps.runInTx, transportStore: deps.transportStore },
       ...(deps.webStream && { webStream: deps.webStream }),
     });
 
