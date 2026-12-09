@@ -455,13 +455,16 @@ The slices land on the train after the plan's slice 2 moves `scheduled-task-fire
 | Fire function and CLI | A failing activity leaves the fire `owed`; no event is sent; the publisher failing after the commit leaves the arrival owed; retry and discard against each fire state. The workflow's history joins `replay.test.ts`. |
 | Integration, real driver | Two concurrent admissions of one fire, and of two fires of one task; a discard racing an admission, and a delete racing one, both orders; each loser's `40001` or empty write as specified. |
 
+#### Decisions
+
+1. **`catchup_missed` is dropped.** Breaking: an outage produces one invocation per task, not one per missed slot; `none` covers "run it however late".
+2. **The defaults:** a recurring cutoff at the next occurrence with a five-minute floor, and no cutoff for a one-off unless its creator sets `grace`.
+3. **`no_reachable_channel` is terminal**, even if a destination returns. A queue of undelivered fires (todo.md → Scheduling) would add a held state in its place.
+4. **Recovery of a fire nothing claims is manual**, through `fires:unresolved` and `cogmo schedules fires`; revisit with a durable failure signal if such fires recur.
+
 #### Open questions
 
-1. **Dropping `catchup_missed`.** Breaking: an outage produces one invocation per task, not one per missed slot. Recommendation: drop; `none` covers "run it however late".
-2. **The defaults:** a recurring cutoff at the next occurrence with a five-minute floor, and no cutoff for a one-off unless its creator sets `grace`. Recommendation: both.
-3. **`no_reachable_channel` is terminal** even if a destination returns. Recommendation: accept; a queue of undelivered fires (todo.md → Scheduling) would add a held state in its place.
-4. **Manual recovery** for a fire nothing claims. Recommendation: accept; revisit with a durable failure signal if such fires recur.
-5. **Skills take the lateness rule only;** their fire's recovery is S12's. Recommendation: accept.
+1. **Skills take the lateness rule only;** their fire's recovery is S12's. Recommendation: accept.
 
 ### Idempotency, drift, catch-up
 
