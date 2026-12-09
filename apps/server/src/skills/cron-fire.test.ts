@@ -244,18 +244,19 @@ describe("dispatchSkillCronFire", () => {
   });
 });
 
-/** The fire's run row at `recoveryPoint`. */
+/** The fire's run row at `recoveryPoint`; a finished one was swept. */
 function runRow(recoveryPoint: SkillRunRecoveryPoint): SkillRunRow {
   const settled = recoveryPoint === "executed" || recoveryPoint === "finished";
+  const failed = recoveryPoint === "finished";
   return {
     id: "run-1",
     skillId: FIRE.skillId,
     trigger: "cron",
     inputs: {},
-    status: recoveryPoint === "finished" ? "error" : "running",
+    status: failed ? "error" : "running",
     output: null,
-    error: recoveryPoint === "finished" ? "swept: no runtime dispatched the run" : null,
-    errorKind: recoveryPoint === "finished" ? "host_lost" : null,
+    error: failed ? "swept: no runtime dispatched the run" : null,
+    errorKind: failed ? "host_lost" : null,
     resourceUsage: settled ? { wallClockMs: 1, peakMemoryBytes: null } : null,
     idempotencyKey: KEY,
     recoveryPoint,
@@ -269,16 +270,27 @@ function runRow(recoveryPoint: SkillRunRecoveryPoint): SkillRunRow {
   };
 }
 
+/** The fire's run, finished with an output. */
+const SUCCEEDED: SkillRunRow = {
+  ...runRow("finished"),
+  status: "success",
+  output: { message: "ok" },
+  error: null,
+  errorKind: null,
+};
+
 const INFLIGHT = err({ kind: "inflight", name: "morning-brief", runId: "run-1" } as const);
 
-describe("dispatchSkillCronFire, when its key's run is in flight", () => {
+describe("dispatchSkillCronFire, when the runner finds its key's run in flight", () => {
   it("waits for the run to settle and returns what its recovery gives", async () => {
     const runner = mock<SkillRunner>();
     runner.invoke
       .mockResolvedValueOnce(INFLIGHT)
       .mockResolvedValueOnce(ok({ runId: "run-1", status: "success", output: {} }));
     const d = deps(runner);
+    // No row when the fire reads its key; another attempt's row by the time it invokes.
     d.store.getRunByIdempotencyKey
+      .mockResolvedValueOnce(undefined)
       .mockResolvedValueOnce(runRow("dispatched"))
       .mockResolvedValueOnce(runRow("executed"));
 
@@ -289,9 +301,7 @@ describe("dispatchSkillCronFire, when its key's run is in flight", () => {
       runId: "run-1",
       runStatus: "success",
     });
-    expect(d.store.getRunByIdempotencyKey).toHaveBeenCalledTimes(2);
     expect(d.store.getRunByIdempotencyKey).toHaveBeenCalledWith(expect.anything(), KEY);
-    expect(d.sleep).toHaveBeenCalledTimes(2);
     expect(d.sleep).toHaveBeenCalledWith(expect.any(Number), SIGNAL);
     expect(runner.invoke).toHaveBeenCalledTimes(2);
     expect(runner.invoke).toHaveBeenLastCalledWith(
@@ -310,7 +320,9 @@ describe("dispatchSkillCronFire, when its key's run is in flight", () => {
       }),
     );
     const d = deps(runner);
-    d.store.getRunByIdempotencyKey.mockResolvedValueOnce(runRow("finished"));
+    d.store.getRunByIdempotencyKey
+      .mockResolvedValueOnce(undefined)
+      .mockResolvedValueOnce(runRow("finished"));
 
     const result = await dispatchSkillCronFire(d, FIRE, SIGNAL);
 
@@ -326,7 +338,9 @@ describe("dispatchSkillCronFire, when its key's run is in flight", () => {
     const runner = mock<SkillRunner>();
     runner.invoke.mockResolvedValue(INFLIGHT);
     const d = deps(runner);
-    d.store.getRunByIdempotencyKey.mockResolvedValue(runRow("dispatched"));
+    d.store.getRunByIdempotencyKey
+      .mockResolvedValueOnce(undefined)
+      .mockResolvedValue(runRow("dispatched"));
     d.sleep.mockImplementation((ms, signal) => sleepFor(ms, undefined, { signal }));
     const cancel = new AbortController();
 
@@ -336,6 +350,71 @@ describe("dispatchSkillCronFire, when its key's run is in flight", () => {
 
     await expect(dispatched).rejects.toThrow();
     expect(runner.invoke).toHaveBeenCalledOnce();
+  });
+});
+
+describe("dispatchSkillCronFire, when the fire's run already exists", () => {
+  const SKILL_STATES = [
+    {
+      state: "disabled",
+      row: skillRow({ disabled: true, runAsUserId: null, runAsProfileId: null }),
+    },
+    {
+      state: "unscheduled",
+      row: skillRow({ schedule: null, nextRunAt: null, runAsUserId: null, runAsProfileId: null }),
+    },
+    { state: "deleted", row: null },
+  ];
+
+  it.each(SKILL_STATES)(
+    "waits out a run in flight on a $state skill and returns the run's result",
+    async ({ row }) => {
+      const runner = mock<SkillRunner>();
+      const d = deps(runner, row);
+      d.store.getRunByIdempotencyKey
+        .mockResolvedValueOnce(runRow("dispatched"))
+        .mockResolvedValueOnce(SUCCEEDED);
+
+      const result = await dispatchSkillCronFire(d, FIRE, SIGNAL);
+
+      expect(result._unsafeUnwrap()).toEqual({
+        status: "completed",
+        runId: "run-1",
+        runStatus: "success",
+      });
+      expect(d.sleep).toHaveBeenCalledOnce();
+      expect(runner.invoke).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(SKILL_STATES)(
+    "returns a finished run's result on a $state skill, not a skip",
+    async ({ row }) => {
+      const runner = mock<SkillRunner>();
+      const d = deps(runner, row);
+      d.store.getRunByIdempotencyKey.mockResolvedValue(runRow("finished"));
+
+      const result = await dispatchSkillCronFire(d, FIRE, SIGNAL);
+
+      expect(result._unsafeUnwrap()).toEqual({
+        status: "completed",
+        runId: "run-1",
+        runStatus: "error",
+      });
+      expect(runner.invoke).not.toHaveBeenCalled();
+    },
+  );
+
+  it("finishes an executed run through the runner's keyed recovery", async () => {
+    const runner = runnerReturning(ok({ runId: "run-1", status: "success", output: {} }));
+    const d = deps(runner);
+    d.store.getRunByIdempotencyKey.mockResolvedValue(runRow("executed"));
+
+    const result = await dispatchSkillCronFire(d, FIRE, SIGNAL);
+
+    expect(result._unsafeUnwrap()).toMatchObject({ status: "completed", runId: "run-1" });
+    expect(runner.invoke).toHaveBeenCalledOnce();
+    expect(d.sleep).not.toHaveBeenCalled();
   });
 });
 

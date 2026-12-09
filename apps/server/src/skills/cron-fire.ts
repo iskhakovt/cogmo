@@ -24,10 +24,11 @@ import {
   type SkillCronFireResult,
   type SkillCronSkipReason,
 } from "./cron-fire-outcome.js";
+import { finishedVerdictOf, reconstructFinishedResult } from "./invoke/run-result.js";
 import { describeInvokeRejection, type SkillInvokeRejection } from "./invoke-rejection.js";
 import type { SkillRunAs } from "./run-as.js";
 import type { SkillRunner, SkillRunResult } from "./runner.js";
-import type { SkillRunIdentity, SkillStore } from "./store/index.js";
+import type { SkillRunIdentity, SkillRunRow, SkillStore } from "./store/index.js";
 
 export const skillCronFireFunction = defineFunction({
   id: "skill-cron-fire",
@@ -110,21 +111,29 @@ function skipReason(rejection: SettledRejection): SkillCronSkipReason {
     .exhaustive();
 }
 
-/** Read the key's run until it leaves `started` and `dispatched`. */
-async function waitUntilSettled(
+/**
+ * The key's run once it has left `started` and `dispatched`, read again every
+ * `SETTLE_POLL_MS` until it finishes or the sweeper closes it; undefined when
+ * the key has no run.
+ */
+async function settledRun(
   deps: SkillCronFireDeps,
   idempotencyKey: string,
   signal: AbortSignal,
-): Promise<void> {
+): Promise<SkillRunRow | undefined> {
   for (;;) {
-    await deps.sleep(SETTLE_POLL_MS, signal);
     const run = await deps.runInTx((tx) => deps.store.getRunByIdempotencyKey(tx, idempotencyKey));
     const inFlight = match(run?.recoveryPoint)
       .with("started", "dispatched", () => true)
       .with("executed", "finished", undefined, () => false)
       .exhaustive();
-    if (!inFlight) return;
+    if (!inFlight) return run;
+    await deps.sleep(SETTLE_POLL_MS, signal);
   }
+}
+
+function completed(run: SkillRunResult): SkillCronFireResult {
+  return { status: "completed", runId: run.runId, runStatus: run.status };
 }
 
 /**
@@ -141,7 +150,7 @@ async function invokeSettled(
   if (invoked.isOk()) return ok(invoked.value);
   return match(invoked.error)
     .with({ kind: "inflight" }, async () => {
-      await waitUntilSettled(deps, opts.idempotencyKey, signal);
+      await settledRun(deps, opts.idempotencyKey, signal);
       return invokeSettled(deps, opts, signal);
     })
     .with({ kind: P.not("inflight") }, async (rejection) => err(rejection))
@@ -154,12 +163,14 @@ async function invokeSettled(
  * blip, run-as services that don't build) is a failure the activity retries
  * untyped.
  *
- * The idempotency key is the fire's, so every attempt lands in
- * `runner.invoke` with it, and the recovery_point state machine takes over:
- * a cached terminal result returns without touching the runtime; executed but
- * not finished finalizes only; in flight (a crash or a concurrent attempt) is
- * waited out until `signal` aborts, so the fire holds its skill's lane as long
- * as the run lives and ends with the run's result.
+ * The fire's run, read by its idempotency key, comes first: a fire that has
+ * a run already started, whatever its skill's state since. A run in flight
+ * (a crash or a concurrent attempt) is waited out until `signal` aborts, so
+ * the fire holds its skill's lane as long as the run lives; a finished one
+ * gives its result as the key's recovery replays it. Only a fire with no run
+ * yet, or one left `executed`, meets the skill's checks, and every attempt
+ * lands in `runner.invoke` under the key, whose recovery point finalizes an
+ * `executed` run and recovers a row another attempt inserted after the read.
  */
 export async function dispatchSkillCronFire(
   deps: SkillCronFireDeps,
@@ -167,6 +178,14 @@ export async function dispatchSkillCronFire(
   signal: AbortSignal,
 ): Promise<Result<SkillCronFireResult, SkillCronFireError>> {
   const { skillId, skillName, scheduledFor } = args;
+  const idempotencyKey = `skill-cron:${skillId}:${scheduledFor}`;
+  const prior = match(await settledRun(deps, idempotencyKey, signal))
+    .with({ recoveryPoint: "finished" }, (run) =>
+      completed(reconstructFinishedResult(run.id, finishedVerdictOf(run))),
+    )
+    .with(P.nullish, { recoveryPoint: P.union("started", "dispatched", "executed") }, () => null)
+    .exhaustive();
+  if (prior !== null) return ok(prior);
   const skill = await deps.runInTx((tx) => deps.store.getSkillById(tx, skillId));
   if (!skill) {
     return ok({ status: "skipped", reason: "skill_not_found" });
@@ -191,14 +210,12 @@ export async function dispatchSkillCronFire(
       name: skillName,
       inputs: {},
       trigger: "cron",
-      idempotencyKey: `skill-cron:${skillId}:${scheduledFor}`,
+      idempotencyKey,
       runAs,
     },
     signal,
   );
-  if (invoked.isOk()) {
-    return ok({ status: "completed", runId: invoked.value.runId, runStatus: invoked.value.status });
-  }
+  if (invoked.isOk()) return ok(completed(invoked.value));
   const rejection = invoked.error;
   const detail = describeInvokeRejection(rejection);
   if (retriesClear(rejection)) return err({ kind: "wasm_packages_unavailable", detail });

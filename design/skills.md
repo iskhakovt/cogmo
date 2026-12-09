@@ -2340,7 +2340,7 @@ Each move is a conditional UPDATE on the row's recovery point; `[proposed]` it r
 | A keyed retry meets `dispatched` | `dispatched` | refused as `inflight` until the sweeper finishes the row, then replays the swept error |
 | A cron fire's attempt loses the orchestrator while its skill runs (the worker cut off past the activity's heartbeat timeout) | `started` or `dispatched`, then finished by the first attempt | the retry meets the row as `inflight` and waits, reading it every 5 s, until the run finishes or the sweeper closes it; the key's recovery then gives the fire the run's result, and the fire holds the skill's lane until then. A wait that outlasts the retry's 35 min timeout on the last attempt fails the fire, and the lane reports it |
 | A cron fire's attempt waits in a full container pool past the activity's 35 min timeout | `finished`, `host_lost`, swept at 15 min | the retry replays the swept error, or waits on a row not yet swept and then replays it. **Residual:** the first invocation may still sit in the pool's queue, so the skill's lane can advance while it does; the dispatch gate withholds its task once a worker frees, since the row is swept |
-| A cron fire's run finishes, the worker dies before the orchestrator records the result, and the skill is disabled or unscheduled before the retry | `finished` | **Residual:** the retry reads the skill row before keyed recovery and reports `skill_disabled` or `not_scheduled` for a fire that ran; the run row records the run |
+| A cron fire's attempt is cut off before its run row is written (preparing the runtime) or after the run reaches `executed`, and the skill is disabled, unscheduled or deleted before the retry | no row, or `executed` | **Residual:** the retry finds no finished run, so it meets the skill's checks and the fire ends skipped, freeing the skill's lane. A first attempt still preparing then writes its row and runs; an `executed` row a crash left stays unfinished |
 | A sweep fails | rows unchanged | the next tick retries; each move is guarded, so a repeat is a no-op |
 | A run in flight across the deploy that adds `dispatched` | `started` | the old `serve` drains its runs before it stops (deploy.md), so only a crashed build leaves one. **Residual:** that row may have executed, and is swept `host_lost`, so its cron fire re-fires once |
 
@@ -2804,7 +2804,7 @@ In code the transitions take values — `ExecutedOutcome` (`{ kind: "output", ou
 
 | Caller | Key shape |
 |-|-|
-| `skill-cron-fire` handler | `skill-cron:${skillId}:${scheduledFor}` — same shape as the event-bus dedup id |
+| `skill-cron-fire` handler | `skill-cron:${skillId}:${scheduledFor}` — same shape as the event-bus dedup id. The fire reads its run by this key before the skill's checks: a run in flight is waited out, a finished one gives its result whatever the skill's state since, and only a fire with no run, or one left `executed`, meets the checks before `runner.invoke` |
 | Agent-loop tool dispatch | `skill-tool:${ToolCallContext.idempotencyKey}` — the loop's key from the turn token, iteration, position and a digest of the tool name and canonical arguments (`toolCallKey`, `loop.ts`); it covers the crash between a run's commit and Inngest recording the durable tool step |
 | CLI / one-shot tests | Omit (no retry context) |
 
