@@ -11,16 +11,17 @@
  *   `resultActivity` sets to the error's kind and the typed error;
  * - for any other throw, the error's class name as the type and a generic
  *   message, retryable;
- * - for a cancellation thrown once the activity's cancellation has fired (a
- *   `CancelledFailure`, the signal's reason, an `AbortError`), a
- *   `CancelledFailure`, which the worker reports as the cancellation; any
- *   other throw after the abort fails as itself, as the worker reports it.
+ * - for a cancellation thrown once the activity's cancellation has fired, a
+ *   `CancelledFailure` or an abort error (the SDK's `isAbortError`) of its
+ *   own, so the worker reports the cancellation, pause or reset it would
+ *   have; any other throw after the abort fails as itself.
  *
  * No message of the original, no stack and no cause reach the failure.
  */
 
 import type { Context } from "@temporalio/activity";
 import { ApplicationFailure, CancelledFailure, CompleteAsyncError } from "@temporalio/common";
+import { isAbortError } from "@temporalio/common/lib/type-helpers";
 import type { ActivityInterceptorsFactory } from "@temporalio/worker";
 import type { Logger } from "pino";
 
@@ -51,9 +52,20 @@ function scrubbed(error: unknown, ctx: Context, logger: Logger): unknown {
     activityType,
     attempt,
   };
-  if (isCancellation(error, ctx.cancellationSignal)) {
+  // Once cancelled, the worker keys its verdict on the class of the throw
+  // (`Activity.run`, @temporalio/worker): a `CancelledFailure` becomes the
+  // cancellation, a pause or a reset by the cancellation's details; an abort
+  // error becomes a cancellation with no failure of its own. The same class
+  // goes on, carrying no text, so the verdict is the worker's.
+  if (ctx.cancellationSignal.aborted && error instanceof CancelledFailure) {
     logger.warn({ err: error, ...ids }, "activity cancelled");
     return withoutStack(new CancelledFailure(`${activityType} cancelled`));
+  }
+  if (ctx.cancellationSignal.aborted && isAbortError(error)) {
+    logger.warn({ err: error, ...ids }, "activity cancelled");
+    const aborted = new Error(`${activityType} aborted`);
+    aborted.name = "AbortError";
+    return withoutStack(aborted);
   }
   if (error instanceof ApplicationFailure) {
     logger.warn({ err: error, ...ids }, "activity failed");
@@ -76,21 +88,6 @@ function scrubbed(error: unknown, ctx: Context, logger: Logger): unknown {
       message: UNTYPED_MESSAGE,
       nonRetryable: false,
     }),
-  );
-}
-
-/**
- * Whether a throw is the activity's cancellation: once the signal has
- * aborted, a `CancelledFailure`, the signal's own reason, or an `AbortError`,
- * which the worker reports as cancelled. Anything else thrown after the abort
- * is the failure it is, as the worker reports it.
- */
-function isCancellation(error: unknown, signal: AbortSignal): boolean {
-  if (!signal.aborted) return false;
-  return (
-    error instanceof CancelledFailure ||
-    error === signal.reason ||
-    (error instanceof Error && error.name === "AbortError")
   );
 }
 
