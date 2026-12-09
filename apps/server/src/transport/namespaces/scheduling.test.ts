@@ -6,7 +6,7 @@
  * `AgentStore` is mocked.
  */
 
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AgentStore, ScheduledTask } from "../../agent/store/index.js";
 import type { Transactor } from "../../db/index.js";
 import { mockAgentStore, mockTransportStore } from "../../test/factories.js";
@@ -205,19 +205,53 @@ describe("Transport.scheduling.enable", () => {
     expect(result.error).toEqual({ code: "schedule_already_fired", id: TASK_ID });
   });
 
-  it("refuses a recurring task with no occurrence left with schedule_exhausted", async () => {
-    const agentStore = mockAgentStore();
-    // February 30th never comes.
-    vi.mocked(agentStore.getScheduledTask).mockResolvedValue(
-      makeTask({ cron: "0 9 30 2 *", enabled: false }),
-    );
-    const scheduling = makeScheduling({ agentStore });
+  describe("a recurring task at its final slot", () => {
+    // croner searches no further than the year 2999: a yearly cron's last slot.
+    const FINAL = new Date("2999-01-01T00:00:00Z");
 
-    const result = await scheduling.enable(KNOWN_HANDLE, TASK_ID);
-    expect(result.isErr()).toBe(true);
-    if (result.isOk()) throw new Error("unreachable");
-    expect(result.error).toEqual({ code: "schedule_exhausted", id: TASK_ID });
-    expect(agentStore.enableScheduledTask).not.toHaveBeenCalled();
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    async function enableAt(now: Date, task: Partial<ScheduledTask>) {
+      vi.useFakeTimers({ now, toFake: ["Date"] });
+      const agentStore = mockAgentStore();
+      vi.mocked(agentStore.getScheduledTask).mockResolvedValue(
+        makeTask({ cron: "0 0 1 1 *", enabled: false, nextRunAt: FINAL, ...task }),
+      );
+      vi.mocked(agentStore.enableScheduledTask).mockResolvedValue({ kind: "enabled" });
+      const result = await makeScheduling({ agentStore }).enable(KNOWN_HANDLE, TASK_ID);
+      return { result, agentStore };
+    }
+
+    it("refuses it once the slot has fired, with schedule_exhausted", async () => {
+      const { result, agentStore } = await enableAt(new Date("2999-06-01T00:00:00Z"), {
+        lastRunAt: FINAL,
+      });
+
+      expect(result._unsafeUnwrapErr()).toEqual({ code: "schedule_exhausted", id: TASK_ID });
+      expect(agentStore.enableScheduledTask).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ["still ahead", new Date("2998-06-01T00:00:00Z"), null],
+      ["due exactly now", FINAL, null],
+      ["past and never fired", new Date("2999-06-01T00:00:00Z"), new Date("2998-01-01T00:00:00Z")],
+    ])("enables it while the slot is %s: the tick fires it", async (_label, now, lastRunAt) => {
+      const { result, agentStore } = await enableAt(now, { lastRunAt });
+
+      expect(result._unsafeUnwrap()).toEqual({ id: TASK_ID, alreadyAtState: false });
+      expect(agentStore.enableScheduledTask).toHaveBeenCalledWith(expect.anything(), TASK_ID);
+    });
+
+    it("enables a task whose schedule does not parse: the tick disables it again", async () => {
+      const { result } = await enableAt(new Date("2999-06-01T00:00:00Z"), {
+        timezone: "Nowhere/Bad",
+        lastRunAt: FINAL,
+      });
+
+      expect(result._unsafeUnwrap()).toEqual({ id: TASK_ID, alreadyAtState: false });
+    });
   });
 
   it("is idempotent on already-enabled rows", async () => {

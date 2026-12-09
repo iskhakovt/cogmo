@@ -202,9 +202,15 @@ function notFiredOneOff() {
 }
 
 /**
- * The cursor is a slot not yet fired. A task disabled at its final slot keeps
- * the cursor there, so a row enabled past the enable's refusal fires nothing.
+ * Whether a task's cursor is a slot it already fired: a task disabled at its
+ * final slot keeps the cursor there. {@link cursorNotFired} is its negation,
+ * the due pick's guard, so a row enabled past the enable's refusal fires nothing.
  */
+export function cursorFired(task: Pick<ScheduledTask, "lastRunAt" | "nextRunAt">): boolean {
+  return task.lastRunAt !== null && task.nextRunAt.getTime() <= task.lastRunAt.getTime();
+}
+
+/** {@link cursorFired}'s negation, in SQL. */
 function cursorNotFired() {
   return or(
     isNull(scheduledTasks.lastRunAt),

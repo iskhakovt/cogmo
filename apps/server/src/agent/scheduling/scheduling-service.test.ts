@@ -198,6 +198,15 @@ describe("SchedulingService.create — one_off", () => {
     expect(result.error.kind).toBe("invalid_run_at");
   });
 
+  it("rejects a runAt whose UTC instant falls past the year 9999", async () => {
+    const { service } = await seed();
+    // 10000-01-01T00:30Z in UTC: no four-digit ISO instant, which the fire's event requires.
+    const runAt = "9999-12-31T23:30:00-01:00";
+    const result = await service.create({ kind: "one_off", runAt, prompt: "x" });
+
+    expect(result._unsafeUnwrapErr()).toMatchObject({ kind: "invalid_run_at", runAt });
+  });
+
   it("forces catchupMissed=false for one-offs (recurring-only flag)", async () => {
     const { userId, service } = await seed();
     await service.create({

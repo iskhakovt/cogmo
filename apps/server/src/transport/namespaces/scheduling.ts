@@ -2,7 +2,7 @@ import { err, ok, type Result } from "neverthrow";
 import { match } from "ts-pattern";
 import { nextOccurrence } from "../../agent/scheduling/cron.js";
 import type { ScheduledTaskSummary } from "../../agent/scheduling/scheduling-service.js";
-import type { ScheduledTask } from "../../agent/store/index.js";
+import { cursorFired, type ScheduledTask } from "../../agent/store/index.js";
 import type { Transaction } from "../../db/index.js";
 import { isUuid } from "../../util/uuid.js";
 import type { TransportError } from "../transport-error.js";
@@ -53,8 +53,8 @@ export interface SchedulingNamespace {
   /**
    * Re-enable a previously-disabled scheduled task. Idempotent on
    * already-enabled rows (`alreadyAtState: true`). Refuses a one-off that
-   * has fired with `schedule_already_fired`, and a recurring task with no
-   * occurrence after now with `schedule_exhausted`: a second run is a new task.
+   * has fired with `schedule_already_fired`, and a recurring task that fired
+   * its final slot with `schedule_exhausted`: a second run is a new task.
    */
   enable(
     platformUserHandle: string,
@@ -183,12 +183,13 @@ export function createScheduling(deps: TransportContext): SchedulingNamespace {
 }
 
 /**
- * A recurring task whose schedule has no occurrence after `now`: the tick
- * disabled it at its final slot. One whose schedule does not parse is left to
- * the tick, which disables it again and logs why.
+ * A recurring task that fired its final slot: no occurrence after `now`, and
+ * the cursor a slot already fired. An unfired slot, past or not, is left to
+ * the tick, as is a schedule that does not parse, which the tick disables
+ * again and logs.
  */
 function exhausted(row: ScheduledTask, now: Date): boolean {
-  if (row.cron === null) return false;
+  if (row.cron === null || !cursorFired(row)) return false;
   const next = nextOccurrence(row.cron, row.timezone, now);
   return next.isOk() && next.value === null;
 }
