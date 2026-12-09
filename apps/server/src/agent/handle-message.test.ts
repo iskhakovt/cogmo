@@ -946,6 +946,34 @@ describe("createHandleMessage", () => {
     expect(notifyConversation).toHaveBeenCalledTimes(1);
   });
 
+  it("onFailure sends no notice for a turn failed because its rows were deleted", async () => {
+    const notifyConversation = vi.fn();
+    const findTurnByExecutionKey = vi.fn().mockResolvedValue({
+      ...turnFixture("failed", { executionKey: "inngest:run-failed-6" }),
+      failureKind: "rows_deleted",
+    });
+    const deps = mockDeps({
+      deliveryRouter: mockDeliveryRouter({ notifyConversation }),
+      agentStore: mockAgentStore({ findTurnByExecutionKey }),
+    });
+    const stepRun = vi
+      .fn()
+      .mockImplementation(async (_id: string, body: () => Promise<unknown>) => body());
+
+    await invokeInngestOnFailure<HandleMessageFailureCtx>(createHandleMessage(deps), {
+      event: {
+        data: {
+          run_id: "run-failed-6",
+          event: { data: { conversationId: "conv-6", triggerInboundId: "inbound-6" } },
+        },
+      },
+      error: new Error("late failure"),
+      step: { run: stepRun },
+    });
+
+    expect(notifyConversation).not.toHaveBeenCalled();
+  });
+
   // Notification is best-effort. If `notifyConversation` throws (e.g. DB
   // outage on session lookup), the handler must NOT propagate the error —
   // `conversation/errored` has already been emitted (the durable signal is

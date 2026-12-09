@@ -1,5 +1,5 @@
 CREATE TYPE "public"."turn_batch_source" AS ENUM('user', 'scheduled');--> statement-breakpoint
-CREATE TYPE "public"."turn_failure_kind" AS ENUM('internal', 'abandoned');--> statement-breakpoint
+CREATE TYPE "public"."turn_failure_kind" AS ENUM('internal', 'abandoned', 'rows_deleted');--> statement-breakpoint
 CREATE TYPE "public"."turn_settlement_wake" AS ENUM('none', 'owed', 'consumed');--> statement-breakpoint
 CREATE TYPE "public"."turn_status" AS ENUM('open', 'completed', 'failed');--> statement-breakpoint
 CREATE TYPE "public"."inbound_batch_status" AS ENUM('pending', 'claimed', 'answered', 'legacy', 'exempt');--> statement-breakpoint

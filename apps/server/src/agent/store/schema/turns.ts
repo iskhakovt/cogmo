@@ -8,8 +8,16 @@ import { messages } from "./transcript.js";
 export const turnStatus = pgEnum("turn_status", ["open", "completed", "failed"]);
 export type TurnStatusValue = (typeof turnStatus.enumValues)[number];
 
-/** Why a turn failed: a reported run (`internal`), or an owner that ended with no report. */
-export const turnFailureKind = pgEnum("turn_failure_kind", ["internal", "abandoned"]);
+/**
+ * Why a turn failed: a reported run (`internal`), an owner that ended with no
+ * report (`abandoned`), or an admission replay that found every inbound row
+ * deleted with its channel (`rows_deleted`).
+ */
+export const turnFailureKind = pgEnum("turn_failure_kind", [
+  "internal",
+  "abandoned",
+  "rows_deleted",
+]);
 export type TurnFailureKindValue = (typeof turnFailureKind.enumValues)[number];
 
 /** The class of every inbound a turn admitted: one per batch. */

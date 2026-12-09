@@ -463,7 +463,12 @@ export class DrizzleTurnStore implements TurnStore {
       .set({
         status: "failed",
         failureKind,
-        settlementWake: failureKind === "abandoned" ? "owed" : "none",
+        // Only an abandoned turn's own rows owe a wake (chk_turns_settlement_wake).
+        settlementWake: match(failureKind)
+          .returnType<"owed" | "none">()
+          .with("abandoned", () => "owed")
+          .with("internal", "rows_deleted", () => "none")
+          .exhaustive(),
       })
       .where(
         and(
@@ -530,7 +535,6 @@ export class DrizzleTurnStore implements TurnStore {
     return rows.length > 0;
   }
 
-  /** The turn, which must be the locked conversation's. */
   /** How many of these inbound rows exist. */
   async #countRows(tx: Transaction, ids: ReadonlyArray<string>): Promise<number> {
     if (ids.length === 0) return 0;
@@ -541,6 +545,7 @@ export class DrizzleTurnStore implements TurnStore {
     return rows.length;
   }
 
+  /** The turn, which must be the locked conversation's. */
   async #lockedTurn(
     tx: Transaction,
     locked: LockedConversation,

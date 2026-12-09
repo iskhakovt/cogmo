@@ -1,6 +1,6 @@
 {
-  "id": "8b630f65-1f1c-4c1c-9966-36c156efdd6a",
-  "prevId": "218888d8-ea9b-4f6d-9ebf-5076cd751acf",
+  "id": "4765e199-a4d3-43c2-8db0-73b841588ecf",
+  "prevId": "1fad0844-cb02-488f-a601-4339d24f27ef",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
@@ -5924,7 +5924,7 @@
     "public.turn_failure_kind": {
       "name": "turn_failure_kind",
       "schema": "public",
-      "values": ["internal", "abandoned"]
+      "values": ["internal", "abandoned", "rows_deleted"]
     },
     "public.turn_settlement_wake": {
       "name": "turn_settlement_wake",

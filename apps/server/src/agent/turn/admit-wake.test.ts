@@ -300,7 +300,11 @@ describe("admitWake", () => {
       await db.delete(inboundMessages).where(eq(inboundMessages.id, a));
 
       expect(await admit(conv, "run-1", a)).toEqual({ kind: "none" });
-      expect(await onlyTurn()).toMatchObject({ status: "failed", failureKind: "internal" });
+      expect(await onlyTurn()).toMatchObject({
+        status: "failed",
+        failureKind: "rows_deleted",
+        settlementWake: "none",
+      });
       // The conversation is free for its next arrival.
       const next = await inbound(conv, "scheduled");
       expect(ids(await admit(conv, "run-2", next))).toEqual([next]);

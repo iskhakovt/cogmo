@@ -1,3 +1,4 @@
+import { match, P } from "ts-pattern";
 import type { Durable } from "../../inngest/durable.js";
 import { buildConversationErroredEvent } from "../../inngest/events.js";
 import { logger } from "../../logger.js";
@@ -85,11 +86,25 @@ export async function reportTurnFailure(
       const turn = await deps.runInTx((tx) =>
         deps.agentStore.findTurnByExecutionKey(tx, executionKey),
       );
-      // A `failed` turn still gets the notice: the `recover-conversation` this
-      // report triggered can run Fail before this step, and a run has one
-      // `onFailure`, so it is this failure's only notice.
-      if (turn?.status === "completed") {
-        turnLogger.warn("onFailure: the turn's reply committed; no failure notice");
+      // A turn failed `internal` still gets the notice: the
+      // `recover-conversation` this report triggered can run Fail before this
+      // step, and a run has one `onFailure`, so it is this failure's only
+      // notice. A completed turn has its reply, and a `rows_deleted` one has
+      // nothing left to answer.
+      const owesNotice = match(turn)
+        .with(undefined, { status: "open" }, () => true)
+        .with({ status: "failed", failureKind: P.union("internal", "abandoned") }, () => true)
+        .with(
+          { status: "failed", failureKind: "rows_deleted" },
+          { status: "completed" },
+          () => false,
+        )
+        .exhaustive();
+      if (!owesNotice) {
+        turnLogger.warn(
+          { status: turn?.status },
+          "onFailure: the turn has settled; no failure notice",
+        );
         return;
       }
       await deps.deliveryRouter.notifyConversation(
