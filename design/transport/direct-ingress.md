@@ -1,4 +1,4 @@
-# Direct ingress `[proposed]`
+# Direct ingress `[confirmed]`
 
 The Direct channel's door once Inngest leaves: an HTTP edge on cogmo's own server where registered clients send a user turn under an idempotency key, read its status from durable rows, and read replies from a feed that replaces `adapter/direct/outbound`. It is the first part of slice 7 in [orchestration-temporal.md → Migration plan](../orchestration-temporal.md#migration-plan-proposed).
 
@@ -15,6 +15,8 @@ The Direct channel's door once Inngest leaves: an HTTP edge on cogmo's own serve
 **The request writes the inbound row; no event carries it.** The route accepts the message in one transaction, as the Web channel does, and `inbound/arrived` takes its id from the row ([Event fan-out](../orchestration-temporal.md#event-fan-out)). Direct has no Inngest or Temporal function and no `adapter/direct/inbound` event.
 
 **Each client has its own revocable token.** The client is the actor: its addresses, keys, statuses and feed are its own.
+
+**Replies are durable.** Each is a `direct_replies` row with its bytes in object storage, deleted by the app's own sweep at retention ([Replies](#replies)).
 
 **The client's key lives on the inbound row.** `inbound_messages.idempotency_key` holds `direct:<clientId>:<key>`, scoped by actor and operation ([temporal.md → Ids and events](../../.agents/rules/temporal.md)). The CHECK `chk_inbound_source_session` (`transport/store/schema.ts:176-180`) becomes: a `user` row has a session and an optional key; any other source has no session and a key. Keys never expire.
 
@@ -61,7 +63,7 @@ stateDiagram-v2
 
 `/new` is the `DELETE` route: a control command never calls `emit` ([adapters.md](adapters.md)). Status codes and key semantics follow [draft-ietf-httpapi-idempotency-key-header-09](https://datatracker.ietf.org/doc/html/draft-ietf-httpapi-idempotency-key-header) and [Stripe](https://docs.stripe.com/api/idempotent_requests); the draft's `409` for a duplicate in progress has no case, since acceptance is one transaction.
 
-**Status.** The route reads durable rows and builds on [turn-batching.md](../turn-batching.md) as proposed: each inbound carries `batch_status` and `turn_id`, and each `turns` row its `status`, `failure_kind`, `inbound_ids` and, exactly in `completed`, `reply_message_id`. If that design changes, this read changes with it. `DirectStatus`, a Zod schema in `packages/contracts`:
+**Status.** The route reads durable rows and builds on [turn-batching.md](../turn-batching.md): each inbound carries `batch_status` and `turn_id`, and each `turns` row its `status`, `failure_kind`, `inbound_ids` and, exactly in `completed`, `reply_message_id`. If that design changes, this read changes with it. `DirectStatus`, a Zod schema in `packages/contracts`:
 
 | `state` | Read from | Means |
 |-|-|-|
@@ -169,14 +171,5 @@ Breaking, in the major: an external client that posts `adapter/direct/inbound` o
 ## Rejected
 
 - **A synchronous reply on the POST.** Debounce merges turns and scheduled tasks deliver unprompted, so replies are not one per message.
+- **A reply feed held in memory, retention by a bucket lifecycle rule, or objects with no rows.** In memory, a restart or a late reader loses images and voice, and a client cannot tell late from lost. A lifecycle rule lives in deployment config cogmo cannot check, differs by vendor, and must never reach `generated/`. Objects alone leave listing as the cursor, with no transaction to order it.
 - **A transaction-id horizon for the cursor** (`pg_snapshot_xmin`, as outbox readers use). It holds every reader behind the oldest open transaction on the database, not just the feed's writers.
-
-## Open question
-
-**Where the reply feed lives.** Recommended: (b), the design above. External clients poll on their own schedule and outlive restarts, and images are already in object storage, so the row adds one upload, for voice.
-
-| | (a) In memory | (b) Row + objects, app sweep | (c) Row + bucket lifecycle | (d) Objects only |
-|-|-|-|-|-|
-| Survives a restart | No | Yes | Yes | Yes |
-| Build | A buffer | The table, the counter, the sweep | (b) less the object deletes; rows still swept | An object per entry, listing as the cursor, no transactions |
-| Operator | Nothing | One retention setting | A rule on `direct-voice/` per vendor; `generated/` must never expire | A rule for everything |
