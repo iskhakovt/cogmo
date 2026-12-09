@@ -1,0 +1,1 @@
+Container E2E is in the merge gate. CI calls `container-e2e.yml` as a reusable workflow whenever a change touches code, on PRs and on pushes to `main`, and `Required Checks` waits for it, so a failure in the suites that run task containers blocks the merge. The workflow's own triggers and path filter are gone; it still runs by hand through dispatch.

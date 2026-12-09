@@ -512,6 +512,21 @@ jobs:
           path: apps/server/test-results/junit.xml
           reporter: java-junit
 
+  # The suites that run task containers, on a rootless daemon. A called
+  # workflow gets no more permissions than this job grants and no secrets but
+  # those passed here; CI's concurrency group cancels it with this run.
+  container-e2e:
+    name: Container E2E
+    needs: [changes]
+    if: needs.changes.outputs.code == 'true'
+    permissions:
+      contents: read
+      checks: write
+    uses: ./.github/workflows/container-e2e.yml
+    secrets:
+      DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+      DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+
   # Single required-status check fed into branch protection. Aggregates
   # every other job: success when all needs succeeded OR were legitimately
   # skipped (doc-only PR, push-not-PR for pr-title, no `e2e` label for
@@ -534,10 +549,11 @@ jobs:
       - web
       - integration
       - e2e
+      - container-e2e
     runs-on: ubuntu-latest
     timeout-minutes: 1
     steps:
       - uses: re-actors/alls-green@b5b5b37504aa4183270bd3d855c52a67f212be35 # v1.3.0
         with:
           jobs: ${{ toJSON(needs) }}
-          allowed-skips: pr-title,schema-docs,check,connector-proto,hadolint,skills-runtime,unit,web,integration,e2e
+          allowed-skips: pr-title,schema-docs,check,connector-proto,hadolint,skills-runtime,unit,web,integration,e2e,container-e2e

@@ -92,6 +92,7 @@ Wrong format = no release. The PR title check runs commitlint (the `pr-title` jo
 | **Skills Runtime** | ruff, pyrefly and pytest over the Python skills runtime |
 | **Web Tests** | `pnpm --filter web build` and `pnpm --filter web test` (Vitest Browser Mode on Chromium) |
 | **E2E Tests** | Bakes the `cogmo` image and runs `pnpm test:e2e` against it. Always on pushes to `main`; on a PR, in every run while the PR carries the `e2e` label |
+| **Container E2E** | Calls `.github/workflows/container-e2e.yml`: the suites that run task containers, under `runc` on a rootless Docker daemon, against the skills and devbase images the commit builds. A skipped test fails it |
 | **Required Checks** | Aggregates the jobs above; the merge gate |
 
 Labels start no CI run. Adding `e2e` runs `.github/workflows/e2e-request.yml`, which waits for the PR's newest CI run and, if it passed, reruns it; the rerun includes E2E when the PR changes code. Wait for that rerun before merging: until it starts, the earlier green run stands, and auto-merge can merge on it. If the run failed, the request reruns nothing and fails: push a fix, or use "Re-run all jobs" ("Re-run failed jobs" keeps the earlier label read).

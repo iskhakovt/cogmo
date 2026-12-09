@@ -4,39 +4,18 @@ name: Container E2E
 # skills container tier and its dependency stack, and the Claude CLI in the
 # devbase image. They run under runc on a rootless daemon, as the sandbox does
 # (design/sandbox.md → Runtime), against the skills and devbase images this
-# commit builds. Path-filtered to changes that could affect them.
+# commit builds. CI calls it whenever a change touches code, and its
+# `Required Checks` waits for it (design/ci.md → Target layout item 6). It sets
+# no concurrency of its own: CI's group cancels it with the run that called it.
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - "apps/server/src/sandbox/**"
-      - "apps/server/src/agent/coding/**"
-      - "apps/server/src/skills/**"
-      - "images/skills/**"
-      - "images/devbase/**"
-      - "docker-bake.hcl"
-      - ".github/workflows/container-e2e.yml"
-      - ".github/scripts/setup-rootless-docker.sh"
-      - "package.json"
-      - "pnpm-lock.yaml"
-  pull_request:
-    paths:
-      - "apps/server/src/sandbox/**"
-      - "apps/server/src/agent/coding/**"
-      - "apps/server/src/skills/**"
-      - "images/skills/**"
-      - "images/devbase/**"
-      - "docker-bake.hcl"
-      - ".github/workflows/container-e2e.yml"
-      - ".github/scripts/setup-rootless-docker.sh"
-      - "package.json"
-      - "pnpm-lock.yaml"
+  workflow_call:
+    secrets:
+      DOCKERHUB_USERNAME:
+        required: false
+      DOCKERHUB_TOKEN:
+        required: false
   workflow_dispatch:
-
-concurrency:
-  group: container-e2e-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 permissions: {}
 
