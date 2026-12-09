@@ -35,6 +35,8 @@ Tables are documented in the design doc that owns their domain:
 | `pipeline_definitions` | [pipelines.md](pipelines.md) | Versioned user-defined pipeline definitions (free-text source + compiled JSONB; immutable except `active`). |
 | `pipeline_runs` | [pipelines.md](pipelines.md) | Pipeline run state — pinned definition version, the run's own conversation, status, current stage and loop iteration, typed stage outputs, the latest gate's winning resolution, the `start_pipeline` call's idempotency key. |
 
+[turn-batching.md](turn-batching.md#schema) `[confirmed]` adds `inbound_messages.batch_status` and `turn_id` and a `turns` table, and ends `messages.first_inbound_message_id`'s use as a batch boundary. Its first build, ahead of plan slice 3, rewrites the `messages` and `inbound_messages` rows and adds the `turns` row.
+
 ## New Tables (Setup Infrastructure) `[confirmed]`
 
 | Table | Doc | Notes |
