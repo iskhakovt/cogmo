@@ -226,7 +226,7 @@ describe("execForReply", () => {
   });
 
   it("reads the reply past a terminal's control bytes and carriage returns on its line", async () => {
-    // A PTY-backed exec (Daytona's, for stdin) echoes the typed command, and
+    // A PTY-backed exec echoes the typed command, and
     // the shell turns bracketed paste off on the reply's own line.
     const stdout = `$ exec bash -c '…'\r\n\u001b[?2004l\r${REPLY.replace("\n", "\r\n")}`;
     const { session } = sessionPlaying({ stdout, exitCode: 0 });

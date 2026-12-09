@@ -113,11 +113,9 @@ export interface ExecResult {
  * (see `unwrapExit`).
  *
  * `dispose()` tears the exec down. Local-Docker stops the command's process
- * group (TERM, then KILL) from a second exec and closes the attach socket;
- * the Daytona PTY kills its process; a Daytona session command has its
- * session deleted, which the SDK does not document as stopping the
- * command's processes. Idempotent. Resolves once every teardown it caused
- * has finished or given up.
+ * group (TERM, then KILL) from a second exec and closes the attach socket.
+ * Idempotent. Resolves once every teardown it caused has finished or given
+ * up.
  *
  * The caller either consumes `stdout`/`stderr` to EOF or calls `dispose()`;
  * otherwise the backend may hold the connection open.

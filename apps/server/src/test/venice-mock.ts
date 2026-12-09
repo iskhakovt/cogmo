@@ -22,7 +22,7 @@
  *
  * Modes:
  * - **replay** (default, CI): unmatched requests return 503 with a
- *   re-record hint (same posture as fal-mock / daytona-mock).
+ *   re-record hint (same posture as fal-mock).
  * - **record** (local, `RECORD=1 VENICE_API_KEY=...`): passes through
  *   to real Venice, captures the response (headers + body), writes the
  *   fixture, and returns the response to the caller. Replay-ready

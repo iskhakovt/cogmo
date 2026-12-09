@@ -70,8 +70,7 @@ beforeAll(async () => {
 afterAll(async () => {
   if (connection) await connection.close();
   // Stop the registry before the test orchestrator tears down the shared
-  // MCP HTTP server so the client-side pool closes its connections cleanly
-  // (matches the pattern in bootstrap-daytona.integration.test.ts).
+  // MCP HTTP server so the client-side pool closes its connections cleanly.
   if (bootstrapped) {
     if (mcpServerId) await bootstrapped.mcpRegistry.removeServer(mcpServerId);
     await bootstrapped.mcpRegistry.stop();

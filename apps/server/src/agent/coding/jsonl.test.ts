@@ -48,7 +48,7 @@ describe("readJsonl", () => {
   });
 
   it("silently drops PTY shell preamble (echoed exec, OSC title, mode-reset)", async () => {
-    // Real-world preamble captured from a Daytona PTY shell — bash echoes
+    // The preamble a PTY shell emits ahead of the records — bash echoes
     // the typed `exec …` line in cooked mode and emits OSC title sequences
     // via PROMPT_COMMAND even with PS1 empty. Lines without a `{` are
     // non-records and must drop without raising the warn-log floor.

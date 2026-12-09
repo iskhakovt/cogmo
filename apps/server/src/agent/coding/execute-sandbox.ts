@@ -153,8 +153,7 @@ async function createExecuteSandbox(
 ): Promise<SandboxSessionState> {
   const { sandbox, defaultResourceLimits } = deps;
   const image = taskImage(args.repo, deps.devbaseImage);
-  // The delegate-gate: the boot-time snapshot warm (Daytona) or the image
-  // pull check (Local-Docker), before paying the create cost.
+  // The delegate-gate: the image pull check, before paying the create cost.
   await run.stepRun("ensure-image-present", async () => {
     await sandbox.ensureImagePresent(image, defaultResourceLimits);
   });

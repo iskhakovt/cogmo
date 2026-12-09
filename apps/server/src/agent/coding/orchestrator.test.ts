@@ -1112,14 +1112,10 @@ describe("runCodingTask", () => {
   });
 
   it("createTaskContainer throws → status=failed, deleteByTaskId sweep fires", async () => {
-    // The catch path calls `deleteByTaskId(taskId)` unconditionally — on
-    // managed backends (Daytona) the SDK's `create()` can throw while
-    // provider-side state already exists (e.g. SDK timeout fires while
-    // the snapshot build is still running, leaving a labelled sandbox
-    // alive on the provider). The unconditional sweep reaps it via the
-    // `cogmo.task` label index. On Local-Docker, create commits
-    // atomically, so a thrown create leaves no labelled containers and
-    // the sweep is a no-op — calling it costs one cheap label query.
+    // The catch path calls `deleteByTaskId(taskId)` unconditionally: a
+    // create that throws after its container exists leaves it labelled
+    // `cogmo.task`, and the sweep reaps it through that label. When
+    // nothing was left, the sweep costs one cheap label query.
     const repo = await seedRepo();
     const task = await seedTask(repo);
     const { sandbox, stopCalls } = fakeSandbox();
@@ -1197,15 +1193,12 @@ describe("runCodingTask", () => {
     // than `create-container`. A boot-warm failure that hasn't been
     // retried, or a provider outage during the orchestrator's own
     // retry, surfaces here. The catch path must still call
-    // `deleteByTaskId` unconditionally — covers the case where
-    // ensureImagePresent itself committed provider-side state (Daytona
-    // creates a labelled throwaway sandbox during snapshot build).
-    // sandbox.create() never runs.
+    // `deleteByTaskId` unconditionally. sandbox.create() never runs.
     const repo = await seedRepo();
     const task = await seedTask(repo);
     const { sandbox, createCalls, stopCalls } = fakeSandbox();
     (sandbox.ensureImagePresent as ReturnType<typeof vi.fn>).mockRejectedValueOnce(
-      new Error("daytona snapshot build_failed"),
+      new Error("image pull failed"),
     );
     const result = await runCodingTask({
       taskId: task.id,
@@ -1215,7 +1208,7 @@ describe("runCodingTask", () => {
       stepSendEvent,
     });
     expect(result.status).toBe("failed");
-    expect(result.failure?.detail).toMatch(/snapshot build_failed/);
+    expect(result.failure?.detail).toMatch(/image pull failed/);
     expect(sessionCreates(createCalls)).toHaveLength(0);
     expect(stopCalls).toEqual([...salvageReaps(task.id), task.id]);
   });
@@ -1877,7 +1870,7 @@ describe("runCodingExecute", () => {
     // Phase 3c.5 — fresh-create branch persists raw sandbox lifecycle
     // (backend + start/end ISO timestamps + reserved resources) into
     // `resource_usage.sandbox`. The schema is honest: no computed
-    // cpu_seconds, since the Daytona SDK doesn't expose actual usage.
+    // cpu_seconds, since the block records what was provisioned.
     const reloaded = await tx((trx) => store.getTask(trx, task.id));
     const sb = expectDefined(reloaded?.resourceUsage?.sandbox, "resource_usage.sandbox");
     expect(sb.backend).toBe("fake");

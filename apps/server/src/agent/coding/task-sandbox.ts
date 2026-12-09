@@ -179,8 +179,7 @@ export function taskSessionSpec(args: {
       remoteUrl: args.repo.remoteUrl,
       identityPat: args.identityPat,
     }),
-    // Managed backends (Daytona) auto-persist sandbox FS across stop/start,
-    // so an explicit homeVolume is unnecessary — and they don't honor it.
+    // A bind-mount session keeps the task's home on a named volume.
     ...(transport === "bind-mount" && {
       homeVolume: { volumeName: `${HOME_VOLUME_PREFIX}-${args.task.id}` },
     }),
@@ -264,7 +263,7 @@ export async function checkoutFeatureBranchInSandbox(
 ): Promise<void> {
   // See design/coding-delegation.md → Per-callsite exec timeouts.
   // `git checkout -B` is a fast op (~1s in steady state); the caps catch
-  // a wedged transport (Daytona WS half-close, hijacked socket stall) and
+  // a wedged transport (a hijacked socket stall) and
   // surface as a timed_out `ExecError` on `wait()` so the orchestrator's outer
   // `catch` can mark the task `failed` instead of blocking forever.
   const handle = await session.execStreaming(["git", "checkout", "-B", branch], {

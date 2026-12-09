@@ -6,31 +6,54 @@ import {
   ServiceUrlSchema,
 } from "./env.js";
 
+/** `env.ts` evaluated afresh with `name` set to `value`, and what `createEnv` reports to `console.error`. */
+function loadEnv(name: string, value: string) {
+  vi.stubEnv(name, value);
+  vi.resetModules();
+  const reported = vi.spyOn(console, "error").mockImplementation(() => {});
+  return { loaded: import("./env.js"), reported };
+}
+
 describe("SANDBOX_RUNTIME", () => {
   afterEach(() => {
     vi.unstubAllEnvs();
     vi.restoreAllMocks();
   });
 
-  /** `env.ts` evaluated afresh under `value`, and what `createEnv` reports to `console.error`. */
-  function loadEnv(value: string) {
-    vi.stubEnv("SANDBOX_RUNTIME", value);
-    vi.resetModules();
-    const reported = vi.spyOn(console, "error").mockImplementation(() => {});
-    return { loaded: import("./env.js"), reported };
-  }
-
   it("accepts runc", async () => {
-    const { env } = await loadEnv("runc").loaded;
+    const { env } = await loadEnv("SANDBOX_RUNTIME", "runc").loaded;
 
     expect(env.SANDBOX_RUNTIME).toBe("runc");
   });
 
   it("refuses sysbox", async () => {
-    const { loaded, reported } = loadEnv("sysbox");
+    const { loaded, reported } = loadEnv("SANDBOX_RUNTIME", "sysbox");
 
     await expect(loaded).rejects.toThrow();
     expect(JSON.stringify(reported.mock.calls)).toContain("SANDBOX_RUNTIME");
+  });
+});
+
+describe("SANDBOX_BACKEND", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.restoreAllMocks();
+  });
+
+  it("accepts local-docker", async () => {
+    const { env } = await loadEnv("SANDBOX_BACKEND", "local-docker").loaded;
+
+    expect(env.SANDBOX_BACKEND).toBe("local-docker");
+  });
+
+  it("refuses daytona, naming the configurations that run", async () => {
+    const { loaded, reported } = loadEnv("SANDBOX_BACKEND", "daytona");
+
+    await expect(loaded).rejects.toThrow();
+    const issues = JSON.stringify(reported.mock.calls);
+    expect(issues).toContain("SANDBOX_BACKEND");
+    expect(issues).toContain("SANDBOX_BACKEND=local-docker");
+    expect(issues).toContain("SANDBOX_RUNTIME unset");
   });
 });
 

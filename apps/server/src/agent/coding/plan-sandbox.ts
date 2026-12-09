@@ -71,10 +71,8 @@ export async function preparePlanSandbox(
     : undefined;
 
   const image = taskImage(repo, deps.devbaseImage);
-  // The delegate-gate: on Daytona this resolves once the named snapshot is
-  // ACTIVE (boot fires the same call without waiting, so a steady-state task
-  // finds it resolved); on Local-Docker it is the cheap pull check. Limits
-  // ride along so a warm first triggered here bakes them in.
+  // The delegate-gate: the cheap image pull check, before paying the create
+  // cost.
   await run.stepRun("ensure-image-present", async () => {
     await sandbox.ensureImagePresent(image, deps.defaultResourceLimits);
   });

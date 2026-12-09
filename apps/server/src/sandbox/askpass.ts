@@ -36,8 +36,7 @@ import type { GitHubIdentity } from "../secrets/github.js";
 
 const log = logger.child({ component: "sandbox.askpass" });
 
-/** Mount target inside the container. `/tmp` because the Daytona toolbox
- * uploads as the sandbox's non-root user and can't `mkdir /<anything>`. */
+/** Mount target inside the container. */
 export const CONTAINER_ASKPASS_DIR = "/tmp/cogmo-askpass";
 
 export interface AskpassMaterials {

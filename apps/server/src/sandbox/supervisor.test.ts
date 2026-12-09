@@ -1529,10 +1529,9 @@ describe("LocalDockerSandboxClient — execStreaming.dispose()", () => {
 
   // Per-callsite timeoutMs cap: the hijacked socket might hold half-open
   // (kernel keepalive lag, daemon stall) even when the in-container
-  // process has stopped writing. The Daytona-wedge equivalent for the
-  // Local-Docker backend is the same risk in a different transport. The
-  // total cap rejects `wait()` with a total-deadline `ExecError` and
-  // tears the stream down via the same path `dispose()` uses.
+  // process has stopped writing. The total cap rejects `wait()` with a
+  // total-deadline `ExecError` and tears the stream down via the same path
+  // `dispose()` uses.
   it("timeoutMs: total cap on a held-open stream rejects wait() with a total-deadline ExecError", async () => {
     const inst = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 1 }));
     const { PassThrough } = await import("node:stream");
@@ -1812,9 +1811,7 @@ describe("LocalDockerSandboxClient — execStreaming.dispose()", () => {
     }
   });
 
-  // Parity with the Daytona idle-cap test in
-  // `daytona/exec-streaming.test.ts`. The watchdog must fire when the
-  // upstream hijacked stream produces no bytes for `idleTimeoutMs` —
+  // The watchdog must fire when the upstream hijacked stream produces no bytes for `idleTimeoutMs` —
   // catches a Docker exec that hangs silently mid-stream where the
   // total cap is too generous to bound.
   it("idleTimeoutMs: cap fires when the hijacked stream emits no bytes for the idle window", async () => {

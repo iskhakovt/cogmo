@@ -3,15 +3,12 @@
  * boot starts on it; and the client `cogmo skills` builds without them.
  */
 
-import { randomUUID } from "node:crypto";
 import { hostname } from "node:os";
 import Docker from "dockerode";
 import { err, Result, ResultAsync } from "neverthrow";
 import { match } from "ts-pattern";
 import { env } from "../env.js";
 import { logger } from "../logger.js";
-import { DAYTONA_API_KEY_SECRET } from "../sandbox/daytona/auth.js";
-import { DAYTONA_CAPABILITIES } from "../sandbox/daytona/client.js";
 import { createSandboxBackend, type SandboxBackendOptions } from "../sandbox/factory.js";
 import {
   CogmoSocketProxy,
@@ -27,7 +24,6 @@ import { storeTaskNetworks } from "../sandbox/store-task-networks.js";
 import { storeTaskVolumes } from "../sandbox/store-task-volumes.js";
 import { LOCAL_DOCKER_CAPABILITIES } from "../sandbox/supervisor.js";
 import { InMemoryVolumeNameLock } from "../sandbox/volume-name-lock.js";
-import { DEFAULT_RESOURCE_LIMITS as SKILLS_DEFAULT_RESOURCE_LIMITS } from "../skills/worker-container/host.js";
 import { abortable } from "../util/abortable.js";
 import { describeError } from "../util/describe-error.js";
 import {
@@ -37,19 +33,10 @@ import {
   checkDirWritable,
   systemBootClock,
 } from "./checks.js";
-import { DEFAULT_CODING_RESOURCE_LIMITS } from "./limits.js";
-import { scheduleSandboxImageWarm } from "./sandbox-image-warm.js";
 import { type BootstrapOptions, type CoreDeps, NO_SANDBOX, type SandboxDeps } from "./stages.js";
 
 /** The backend configuration stage 2 selects from: `env`'s. */
-type SandboxConfig = Pick<
-  typeof env,
-  | "SANDBOX_BACKEND"
-  | "SANDBOX_RUNTIME"
-  | "SANDBOX_ALLOW_ROOTFUL_DAEMON"
-  | "DAYTONA_API_URL"
-  | "DAYTONA_ORGANIZATION_ID"
->;
+type SandboxConfig = Pick<typeof env, "SANDBOX_RUNTIME" | "SANDBOX_ALLOW_ROOTFUL_DAEMON">;
 
 /** A Local-Docker backend's configuration. */
 interface LocalDockerChoice {
@@ -58,38 +45,17 @@ interface LocalDockerChoice {
   allowRootfulDaemon: boolean;
 }
 
-/** The backend stage 2's selection picks, or why it picks none. */
-type SandboxBackendChoice =
-  | { backend: "none"; reason: "runtime_unset" | "daytona_key_absent" }
-  | LocalDockerChoice
-  | { backend: "daytona"; apiKey: string };
+/** The backend stage 2's selection picks: Local-Docker, or none when `SANDBOX_RUNTIME` is unset. */
+type SandboxBackendChoice = { backend: "none" } | LocalDockerChoice;
 
 /**
  * Stage 2's backend selection, which `cogmo skills` shares. The sandbox is
- * opt-in by backend: `local-docker` (the default) requires `SANDBOX_RUNTIME`,
- * and `daytona` requires `daytona_api_key` in the encrypted secrets table.
- * No silent fallback.
+ * opt-in: Local-Docker requires `SANDBOX_RUNTIME`. No silent fallback.
  */
-async function selectSandboxBackend(
-  core: Pick<CoreDeps, "runInTx" | "secretsStore">,
-  config: SandboxConfig,
-): Promise<SandboxBackendChoice> {
-  return match(config.SANDBOX_BACKEND)
-    .returnType<Promise<SandboxBackendChoice>>()
-    .with("local-docker", async () =>
-      config.SANDBOX_RUNTIME
-        ? { backend: "local-docker", allowRootfulDaemon: config.SANDBOX_ALLOW_ROOTFUL_DAEMON }
-        : { backend: "none", reason: "runtime_unset" },
-    )
-    .with("daytona", async () => {
-      const apiKey = await core.runInTx((trx) =>
-        core.secretsStore.getSecret(trx, DAYTONA_API_KEY_SECRET),
-      );
-      return apiKey
-        ? { backend: "daytona", apiKey }
-        : { backend: "none", reason: "daytona_key_absent" };
-    })
-    .exhaustive();
+function selectSandboxBackend(config: SandboxConfig): SandboxBackendChoice {
+  return config.SANDBOX_RUNTIME
+    ? { backend: "local-docker", allowRootfulDaemon: config.SANDBOX_ALLOW_ROOTFUL_DAEMON }
+    : { backend: "none" };
 }
 
 /** A Docker daemon the sandbox runs containers on. */
@@ -177,8 +143,8 @@ async function checkRootlessDaemons(
 }
 
 /**
- * Fire-and-forget orphan reaping. The per-minute sandbox reaper (local-docker)
- * and per-task TTL deletes (both backends) cover ongoing orphans; the boot-
+ * Fire-and-forget orphan reaping. The per-minute sandbox reaper and per-task
+ * TTL deletes cover ongoing orphans; the boot-
  * time pass only matters for containers labelled with a *prior* instance id
  * that the periodic reaper would also catch on its next tick. Deferring it
  * keeps `cogmo serve` startup independent of how many orphan containers the
@@ -206,8 +172,8 @@ export function scheduleReconcileCrashedInstances(client: SandboxClient, instanc
 
 /**
  * Stage 2: sandbox client + crash-instance reconciliation. Inserts a row
- * into `cogmo_instances` (local-docker backend) so other Cogmo processes
- * can see this instance is live, then schedules an asynchronous pass that
+ * into `cogmo_instances` so other Cogmo processes can see this instance is
+ * live, then schedules an asynchronous pass that
  * reaps any container labeled with a dead instance id and then closes those
  * instance rows, so the reaper's orphan pass retries what the pass could not
  * kill. The reaping is fire-and-forget — see
@@ -217,9 +183,7 @@ export function scheduleReconcileCrashedInstances(client: SandboxClient, instanc
  * containers and closes its instance row, after which the orphan pass kills
  * every container it creates (no liveness check on other instance rows).
  *
- * Returns `NO_SANDBOX` (all-null) when the configured backend is
- * unavailable: `local-docker` requires `SANDBOX_RUNTIME`; `daytona`
- * requires `daytona_api_key` in the encrypted secrets table.
+ * Returns `NO_SANDBOX` (all-null) when `SANDBOX_RUNTIME` is unset.
  */
 export async function bootstrapSandbox(
   core: CoreDeps,
@@ -245,34 +209,17 @@ export async function bootstrapSandbox(
       sandboxVolumeNameLock: null,
     };
   }
-  // Both backends are coding-capable: local-docker via host-bind-mount
-  // worktrees, daytona via git-as-transport (`cogmo/run/<task-id>` push
-  // → sandbox-side clone). `codingSandbox` is the same handle as
-  // `sandbox` whenever a backend is configured; the orchestrator
-  // branches on `capabilities.workingTreeTransport`, not backend
-  // identity. The split exists because the reaper Inngest function
-  // remains local-docker-specific (queries the Docker daemon).
-  return match(await selectSandboxBackend(core, env))
+  return match(selectSandboxBackend(env))
     .returnType<Promise<SandboxDeps>>()
-    .with({ backend: "none" }, async ({ reason }) => {
-      match(reason)
-        .with("runtime_unset", () =>
-          logger.info(
-            "SANDBOX_RUNTIME unset — sandbox module disabled (coding-delegation unavailable)",
-          ),
-        )
-        .with("daytona_key_absent", () =>
-          logger.warn(
-            `SANDBOX_BACKEND=daytona but \`${DAYTONA_API_KEY_SECRET}\` secret is absent — sandbox disabled. Run \`cogmo setup\` to add it.`,
-          ),
-        )
-        .exhaustive();
+    .with({ backend: "none" }, async () => {
+      logger.info(
+        "SANDBOX_RUNTIME unset — sandbox module disabled (coding-delegation unavailable)",
+      );
       return NO_SANDBOX;
     })
     .with({ backend: "local-docker" }, (choice) =>
       bootstrapLocalDocker(core, choice, opts.bootClockOverride ?? systemBootClock),
     )
-    .with({ backend: "daytona" }, ({ apiKey }) => bootstrapDaytona(apiKey))
     .exhaustive();
 }
 
@@ -284,10 +231,7 @@ async function bootstrapLocalDocker(
 ): Promise<SandboxDeps> {
   // Fail-fast: both dirs receive per-task writes (proxy sockets,
   // askpass material) and a permission problem on either surfaces as
-  // a generic EACCES on the first task otherwise. Askpass is also
-  // needed on the daytona backend (host-side `provisionAskpass` writes
-  // the files that `askpass-upload.ts` then uploads via the SDK), so
-  // that probe runs in both branches.
+  // a generic EACCES on the first task otherwise.
   await Promise.all([
     checkDirWritable(env.SANDBOX_PROXY_SOCKET_DIR, "SANDBOX_PROXY_SOCKET_DIR"),
     checkDirWritable(env.SANDBOX_ASKPASS_DIR, "SANDBOX_ASKPASS_DIR"),
@@ -347,54 +291,6 @@ async function bootstrapLocalDocker(
   };
 }
 
-/** Stage 2 on Daytona: the client, the crash reconcile and the image warm. */
-async function bootstrapDaytona(apiKey: string): Promise<SandboxDeps> {
-  // Host-side: `provisionAskpass` writes the per-task files that
-  // `askpass-upload.ts` then ships into the daytona sandbox.
-  await checkDirWritable(env.SANDBOX_ASKPASS_DIR, "SANDBOX_ASKPASS_DIR");
-  // Daytona needs a process-run id for label-stamping orphan
-  // detection in a future reconcile pass. We don't insert into
-  // sandbox_instances (that table FK's to local-docker
-  // `containers`) — just generate one for symmetry with the
-  // local-docker `cogmo.instance` label.
-  const sandboxInstanceId = randomUUID();
-  const sandbox = await createSandboxBackend({
-    backend: "daytona",
-    apiKey,
-    instanceId: sandboxInstanceId,
-    ...(env.DAYTONA_API_URL && { apiUrl: env.DAYTONA_API_URL }),
-    ...(env.DAYTONA_ORGANIZATION_ID && { organizationId: env.DAYTONA_ORGANIZATION_ID }),
-  });
-  scheduleReconcileCrashedInstances(sandbox, sandboxInstanceId);
-  // Fire-and-forget snapshot prewarm so the first coding-delegation /
-  // container skill task doesn't pay the multi-minute Daytona
-  // snapshot-build latency in its own request budget. Concurrent
-  // task arrivals share the in-flight promise via
-  // `ensureImagePresent`'s memoisation. Failures evict the cache so
-  // the task path retries on its own.
-  // Pair each image with its consumer's limits — baked into the
-  // snapshot at warm time; the `daytona.create({ snapshot })` path
-  // has no per-session override.
-  scheduleSandboxImageWarm(sandbox, [
-    { image: env.COGMO_DEVBASE_IMAGE, resourceLimits: DEFAULT_CODING_RESOURCE_LIMITS },
-    { image: env.COGMO_SKILLS_IMAGE, resourceLimits: SKILLS_DEFAULT_RESOURCE_LIMITS },
-  ]);
-  logger.info(
-    {
-      instanceId: sandboxInstanceId,
-      apiUrl: env.DAYTONA_API_URL ?? "https://app.daytona.io/api",
-    },
-    "daytona sandbox initialized",
-  );
-  return {
-    sandbox,
-    codingSandbox: sandbox,
-    sandboxInstanceId,
-    sandboxDocker: null,
-    sandboxVolumeNameLock: null,
-  };
-}
-
 /** The process whose `SIGINT` or `SIGTERM` closes the CLI sandbox's instance row. */
 interface CliExitSignals {
   once(signal: "SIGINT" | "SIGTERM", listener: () => void): unknown;
@@ -434,27 +330,13 @@ export interface CliSandbox {
  * ends, and a `SIGINT` or `SIGTERM` closes it before the process exits.
  */
 export async function bootstrapCliSandbox(
-  core: Pick<CoreDeps, "runInTx" | "secretsStore" | "sandboxStore">,
+  core: Pick<CoreDeps, "runInTx" | "sandboxStore">,
   opts: CliSandboxOptions,
 ): Promise<CliSandbox> {
-  return match(await selectSandboxBackend(core, opts.config))
+  return match(selectSandboxBackend(opts.config))
     .returnType<CliSandbox>()
     .with({ backend: "none" }, () => ({ sandbox: null, close: async () => {} }))
     .with({ backend: "local-docker" }, (choice) => localDockerCliSandbox(core, choice, opts))
-    .with({ backend: "daytona" }, ({ apiKey }) => ({
-      sandbox: lazySessionSandbox("daytona", DAYTONA_CAPABILITIES, () =>
-        opts.createBackend({
-          backend: "daytona",
-          apiKey,
-          instanceId: randomUUID(),
-          ...(opts.config.DAYTONA_API_URL && { apiUrl: opts.config.DAYTONA_API_URL }),
-          ...(opts.config.DAYTONA_ORGANIZATION_ID && {
-            organizationId: opts.config.DAYTONA_ORGANIZATION_ID,
-          }),
-        }),
-      ),
-      close: async () => {},
-    }))
     .exhaustive();
 }
 

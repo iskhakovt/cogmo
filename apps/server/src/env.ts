@@ -87,6 +87,21 @@ export const ServiceAddressSchema = z.string().refine(
   { message: "must be host:port, with no scheme, path or credentials (e.g. temporal:7233)" },
 );
 
+/** The OCI runtimes the sandbox accepts (design/sandbox.md → Runtime). */
+const SandboxRuntimeSchema = z.enum(["runc"]);
+
+/**
+ * The sandbox backend: `local-docker`, the only one. Any other value, such as
+ * `daytona`, is refused before a database connection, with the
+ * configurations that run.
+ */
+const SandboxBackendSchema = z.enum(["local-docker"], {
+  error: () =>
+    "the only sandbox backend is local-docker: set SANDBOX_BACKEND=local-docker with " +
+    `SANDBOX_RUNTIME=${SandboxRuntimeSchema.options.join(" or ")}, or leave SANDBOX_RUNTIME ` +
+    "unset to run without a sandbox",
+});
+
 /**
  * Full runtime env, validated at module load. Server entrypoints (`cogmo
  * serve`, `cogmo skills`) import this and get a typed `env` covering all
@@ -280,33 +295,15 @@ export const env = createEnv({
     VERSION: z.string().default("dev"),
     /** Short git SHA that `/health` reports as `releaseId`. No build step sets it; the deployment can. */
     GIT_SHA: z.string().optional(),
-    /**
-     * Selects which sandbox backend the factory wires up. `local-docker`
-     * needs `SANDBOX_RUNTIME` set; `daytona` needs `daytona_api_key`
-     * in the encrypted `secrets` table. Default `local-docker` matches
-     * the historical opt-in-via-`SANDBOX_RUNTIME` behaviour: leaving
-     * `SANDBOX_RUNTIME` unset still disables the sandbox module.
-     */
-    SANDBOX_BACKEND: z.enum(["local-docker", "daytona"]).default("local-docker"),
+    /** The sandbox backend; `SandboxBackendSchema` refuses any but `local-docker`. */
+    SANDBOX_BACKEND: SandboxBackendSchema.default("local-docker"),
     /**
      * OCI runtime for sandbox containers: `runc`, on a rootless Docker daemon
      * (design/sandbox.md → Runtime). Optional — when unset, the sandbox
      * module does not initialize (coding-delegation features fail with a
-     * clear error on first use). Only consulted when
-     * `SANDBOX_BACKEND=local-docker`.
+     * clear error on first use).
      */
-    SANDBOX_RUNTIME: z.enum(["runc"]).optional(),
-    /**
-     * Daytona Cloud / self-hosted API base URL. Default = Daytona Cloud
-     * (`https://app.daytona.io/api`). Only consulted when
-     * `SANDBOX_BACKEND=daytona`.
-     */
-    DAYTONA_API_URL: z.string().url().optional(),
-    /**
-     * Daytona organization id. Only needed when the API key is scoped
-     * to multiple orgs and the default isn't the right one.
-     */
-    DAYTONA_ORGANIZATION_ID: z.string().optional(),
+    SANDBOX_RUNTIME: SandboxRuntimeSchema.optional(),
     /**
      * Default base image for task containers when a repo has no `.devcontainer/`.
      * Computed from `process.env.VERSION` — see `defaultDevbaseImage`.
@@ -322,17 +319,15 @@ export const env = createEnv({
      * `min=0` no workers spawn until needed and the pool drops back to
      * zero after `COGMO_SKILLS_POOL_IDLE_SHUTDOWN_MS`. Trade-off:
      * first container invocation per idle period pays a cold start
-     * (~1-2 s on Local-Docker, ~30 s warm-snapshot or 60-120 s
-     * first-build on Daytona). Set `1` for steady-state ~300 ms
+     * (~1-2 s). Set `1` for steady-state ~300 ms
      * interactive latency at the cost of one always-running worker.
      */
     COGMO_SKILLS_POOL_MIN: z.coerce.number().int().nonnegative().default(0),
     /**
      * Idle threshold before warm container workers above `COGMO_SKILLS_POOL_MIN`
-     * are torn down. Default 30 minutes matches local-docker's free-worker
-     * economics. Daytona deployments should set lower (e.g. `300000` =
-     * 5 min) to release the billable sandbox sooner. Sweep cadence is
-     * fixed at 60 s — the threshold is the only consumer-tunable knob.
+     * are torn down. Default 30 minutes: an idle local worker costs only its
+     * memory. Sweep cadence is fixed at 60 s — the threshold is the only
+     * consumer-tunable knob.
      */
     COGMO_SKILLS_POOL_IDLE_SHUTDOWN_MS: z.coerce
       .number()
@@ -340,18 +335,16 @@ export const env = createEnv({
       .positive()
       .default(30 * 60 * 1000),
     /**
-     * Docker named volume (LocalDocker backend) / Daytona Volume
-     * (Daytona backend) that holds per-lockfile-hash skill virtualenvs.
+     * Docker named volume that holds per-lockfile-hash skill virtualenvs.
      * Mounted at `/skill-venvs` on every container worker — a venv
      * populated by one worker is reused by every other worker and
      * survives recycle.
      *
      * Default suits single-tenant single-host deployments. Multi-
-     * instance deployments (staging + prod on one host, multiple
-     * Cogmos on the same Daytona org) should override per-deployment
-     * (`...-staging`, `...-prod`) — otherwise the cache cross-mounts
-     * and a compromised skill on either side could pre-stage malicious
-     * `<hash>/.ready` entries the other consumes. See
+     * instance deployments (staging + prod on one host) should override
+     * per-deployment (`...-staging`, `...-prod`) — otherwise the cache
+     * cross-mounts and a compromised skill on either side could pre-stage
+     * malicious `<hash>/.ready` entries the other consumes. See
      * `design/skills.md` -> Security posture.
      */
     COGMO_SKILLS_DEPS_VOLUME: z.string().min(1).default("cogmo-skills-deps-cache"),

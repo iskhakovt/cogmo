@@ -168,9 +168,9 @@ export const PRESUBMIT_FIX_PASSES = 2;
  * The `sandbox` block is honest raw telemetry: start/end timestamps and
  * provisioned (reserved) resources. Downstream tooling computes derived
  * quantities — wall_clock = deleted_at - created_at, billable estimate
- * ≈ wall_clock × provisioned × $rate. No `cpu_seconds` field here because
- * the Daytona SDK doesn't expose actual CPU consumption per sandbox, and
- * we don't want a field whose name implies precision the data lacks.
+ * ≈ wall_clock × provisioned × $rate. No `cpu_seconds` field here: the
+ * block records what was provisioned, and a field named for consumption
+ * would imply precision the data lacks.
  */
 export const ResourceUsageSchema = z
   .object({
@@ -204,9 +204,9 @@ export const ResourceUsageSchema = z
      * Execute-phase sandbox lifecycle. Captured Cogmo-side, so it works
      * uniformly across backends without depending on per-sandbox usage
      * APIs we don't have. `backend` mirrors `SandboxClient.backendId`
-     * (free-form string — production values are `local-docker` /
-     * `daytona`; test fakes pick whatever identifier their fixture
-     * uses).
+     * (free-form string — `local-docker`, or `daytona` on rows a
+     * removed backend wrote; test fakes pick whatever identifier their
+     * fixture uses).
      */
     sandbox: z
       .object({
