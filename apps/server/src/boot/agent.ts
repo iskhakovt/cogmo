@@ -10,7 +10,7 @@ import { BUILT_IN_SERVICE_GUIDANCE, builtInToolSpecs } from "../agent/built-ins.
 import type { CodingService } from "../agent/coding/service.js";
 import { compactConversation } from "../agent/conversation/compact-conversation.js";
 import { createDocumentTools } from "../agent/document-tools.js";
-import { createObserver, triggerReflection } from "../agent/evolution/index.js";
+import { createObserverActivities, triggerReflection } from "../agent/evolution/index.js";
 import { createHandleMessage } from "../agent/handle-message.js";
 import { ImageToolsLoader } from "../agent/image-tools-loader.js";
 import { runStreamingAgentLoop } from "../agent/loop.js";
@@ -80,8 +80,7 @@ export function createConversationTriggers(
 ) {
   // Sync Observer driver injected into every Transport so `/reflect` can
   // run the Observer in-process and reply with the digest in the same turn.
-  // Shares deps with `createObserver` — the autonomous Inngest path and the
-  // manual path execute the same `runObserver` body.
+  // Shares deps and `runObserver` with the Observer's Temporal function.
   const reflectionTrigger = (conversationId: string) =>
     triggerReflection(conversationId, observerDeps(core));
 
@@ -193,8 +192,6 @@ export function createAgentFunctions(
     executeAgenticStage: (args, steps, log) => runAgenticStage(turnDeps, args, steps, log),
   });
 
-  const observer = createObserver(observerDeps(core));
-
   const recoverConversation = createRecoverConversation({
     runInTx: core.runInTx,
     agentStore: core.agentStore,
@@ -235,19 +232,19 @@ export function createAgentFunctions(
       runStore: core.pipelineRunStore,
       deliveryRouter,
     }),
+    ...createObserverActivities(observerDeps(core)),
   };
 
   return {
     handleMessage,
     pipelineStageRunner,
-    observer,
     recoverConversation,
     handleMessageReconcile,
     activities,
   };
 }
 
-/** The Observer's deps, shared by its Inngest function and the `/reflect` driver. */
+/** The Observer's deps, shared by its activities and the `/reflect` driver. */
 function observerDeps(core: CoreDeps) {
   return {
     runInTx: core.runInTx,

@@ -7,6 +7,7 @@ export {
   runBranchSweepRepoWorkflow,
 } from "../agent/coding/cleanup-orphan-run-branches.workflow.js";
 export { cleanupRunBranchWorkflow } from "../agent/coding/cleanup-run-branch.workflow.js";
+export { observerWorkflow } from "../agent/evolution/observer.workflow.js";
 export { idleTimerWorkflow } from "../agent/idle-timer.workflow.js";
 export { modelCatalogRefreshWorkflow } from "../agent/model-catalog/refresh.workflow.js";
 export { pipelineGateResolverWorkflow } from "../agent/pipeline/gate-resolver.workflow.js";
