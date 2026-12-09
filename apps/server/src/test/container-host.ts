@@ -52,7 +52,7 @@ export async function imagePresent(docker: Docker, image: string): Promise<boole
   }
 }
 
-export function isDockerNotFound(error: unknown): boolean {
+function isDockerNotFound(error: unknown): boolean {
   return DockerNotFoundSchema.safeParse(error).success;
 }
 
