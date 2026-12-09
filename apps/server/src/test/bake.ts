@@ -49,10 +49,9 @@ const SAFE_VALUE = /^[\w.:@/+-]+$/;
 
 /**
  * `dockerfile` with every `ARG` that `args` names given that value as its
- * default, for builders that take a Dockerfile but no build args (Daytona's
- * `Image.fromDockerfile`). Throws on an `ARG` left with no value at all and on
- * an arg the Dockerfile never declares, since either means the result would
- * not build what bake builds.
+ * default, for builders that take a Dockerfile but no build args. Throws on an
+ * `ARG` left with no value at all and on an arg the Dockerfile never declares,
+ * since either means the result would not build what bake builds.
  */
 export function withArgDefaults(
   dockerfile: string,

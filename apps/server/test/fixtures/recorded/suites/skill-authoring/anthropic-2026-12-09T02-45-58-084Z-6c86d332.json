@@ -8,50 +8,41 @@
         "hasToolResult": true
       },
       "response": {
-        "content": "Submitted — the plan for the btc-spot skill will show up as a separate message for your approval shortly.\n\nAnd no pressure, but whenever convenient: what's your name, what do you do, and what timezone are you in? Helps me be more useful going forward.",
+        "content": "Submitted — the btc-spot skill task is queued. You'll get a plan to approve shortly, and I'll let you know once it's live.",
         "usage": {
           "input_tokens": 2,
-          "cache_creation_input_tokens": 1051,
-          "cache_read_input_tokens": 13940,
+          "cache_creation_input_tokens": 1055,
+          "cache_read_input_tokens": 11997,
           "cache_creation": {
             "ephemeral_5m_input_tokens": 0,
-            "ephemeral_1h_input_tokens": 1051
+            "ephemeral_1h_input_tokens": 1055
           },
-          "output_tokens": 81
+          "output_tokens": 46
         }
       },
       "recordedTimings": {
-        "ttftMs": 728,
+        "ttftMs": 688,
         "interChunkDelaysMs": [
           0,
           0,
           0,
-          322,
+          119,
           0,
-          0,
-          0,
-          0,
-          0,
-          0,
-          30,
+          28,
+          45,
+          53,
           48,
-          52,
-          52,
           51,
-          54,
-          52,
-          55,
-          49,
-          54,
-          37,
-          1,
+          48,
+          0,
+          0,
           0
         ],
-        "totalDurationMs": 1585
+        "totalDurationMs": 1080
       },
       "metadata": {
-        "systemHash": "115b955b",
-        "toolsHash": "67d3fbd0"
+        "systemHash": "f48b4a3b",
+        "toolsHash": "228fdbfa"
       }
     }
   ]

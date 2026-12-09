@@ -4,84 +4,59 @@
  * Skill-authoring e2e — chat -> delegate_coding -> auto-register -> invoke.
  *
  * The single integration that proves: a user asking for a skill in chat
- * results in a new tool the agent can call on the next turn. Drives the
- * full pipeline end-to-end against record/replay cassettes:
+ * results in a new tool the agent can call on the next turn. The coding task
+ * runs on `LocalDockerSandboxClient`, in a task container whose `claude` CLI
+ * talks to the file's llmock, and pushes to a Gitea remote:
  *
- *   - `DaytonaMock` proxies all Daytona HTTP + WS traffic (snapshot
- *     lifecycle, sandbox create, fs upload, PTY frames, git clone, exec
- *     sessions, delete). The wrapper `DaytonaSandboxClient` is real;
- *     only the upstream is mocked.
- *   - llmock handles Anthropic `/v1/messages` for the host's agent loop.
- *     In-sandbox claude-cli hits real Anthropic at record time and the
- *     stream-json output gets baked into the DaytonaMock PTY frames; in
- *     replay no real sandbox runs.
+ *   - Only Anthropic `/v1/messages` replays, for the host agent loop and the
+ *     in-container CLI alike, from `test/fixtures/recorded/suites/skill-authoring/`.
+ *     The CLI's tool calls run for real, so the commit the container pushes
+ *     is the one the skills repo's pre-submit judges.
+ *   - The task image is `cogmo-devbase:test` run as the uid the test process
+ *     has in a container (`buildTaskImage`), so the task can write the host
+ *     worktree and pass git's ownership check, as the image's `vscode` does
+ *     when Cogmo itself runs in a container on the daemon.
+ *   - The skills repo's remote is a Gitea container in both modes, reached at
+ *     the host address by the test process and the task container alike. A
+ *     stub Octokit (`makeStubOctokitFactory`) answers the PR open, so neither
+ *     mode reaches GitHub.
  *   - The authored skill's `ctx.http` call is answered in-process by a
- *     stand-in network (`skillCtxHttpOverride`) in both modes, so the
- *     suite never reaches CoinGecko. The skill's allowlist and address
- *     checks still run against what the stand-in answers.
- *   - Record mode points the cogmo-skills coding repo at the throwaway
- *     GitHub repo `COGMO_TEST_SKILLS_REMOTE` names. `beforeAll`
- *     force-resets its main to an empty commit and register mirror-pushes
- *     the new skill onto it; `afterAll` closes the PR and deletes the test
- *     branches and `refs/cogmo-wip/` refs. Replay uses a local bare remote
- *     and a stub Octokit (`makeStubOctokitFactory`).
- *   - Replay's git history is the record run's: the pushed branch and its
- *     ancestry, which the record run bundles into `HISTORY_BUNDLE_PATH`.
- *     The remote and the skills repo start at the recorded `main`, and the
- *     replayed sandbox push lands the recorded tip (`landRecordedPush`), so
- *     the skills repo's pre-submit dry-runs the commit the sandbox pushed.
+ *     stand-in network (`skillCtxHttpOverride`) in both modes, so the suite
+ *     never reaches CoinGecko. The skill's allowlist and address checks
+ *     still run against what the stand-in answers.
  *
- * See `design/testing.md` -> Skill-Authoring Integration for the
- * contract.
+ * Skips unless `cogmo-devbase:test` and `cogmo-skills:test` are on the daemon
+ * (`VERSION=test docker buildx bake --load skills devbase`), and on a rootless
+ * daemon unless `COGMO_TEST_HOST_ADDRESS` names a host address its containers
+ * reach. Container E2E runs it.
  *
- * ## To re-record cassettes (operator workflow)
+ * See `design/testing.md` -> Skill-Authoring Integration for the contract.
  *
- *   1. Populate `.env` with `DAYTONA_API_KEY`, `ANTHROPIC_API_KEY`,
- *      optionally `DAYTONA_ORGANIZATION_ID`, and
- *      `COGMO_TEST_SKILLS_REMOTE=https://github.com/<owner>/<throwaway>.git`.
- *      A throwaway is strongly recommended over a production skills
- *      repo even though branches stay in the orphan namespace. Set
- *      `COGMO_DEVBASE_IMAGE` and `COGMO_SKILLS_IMAGE` to tags naming the
- *      tree (`…:rec-<sha>`): `beforeAll` builds both snapshots from this
- *      tree's Dockerfiles under those names, and reuses an active snapshot
- *      a name already has.
- *   2. `gh auth status` — the PAT comes from gh CLI's keyring. Scope
- *      requirements: `repo` (push branches, open + close PRs).
- *   3. Delete `test/fixtures/recorded/suites/skill-authoring/`: llmock
- *      records only misses, and a new sandbox run changes the host's turns.
- *   4. `RECORD=1 pnpm test:integration src/test/skill-authoring.integration.test.ts`
- *      writes the Daytona cassette, the history bundle and the llmock misses.
- *   5. Re-run without `RECORD=1` to confirm replay is byte-stable.
- *   6. Commit the refreshed fixtures: the cassette, the bundle and the
- *      llmock recordings under `test/fixtures/recorded/`.
+ * ## To re-record
  *
- * The first record run is expected to surface adjustments to the
- * scaffold (timeouts, polling cadence, assertion shapes) — that's the
- * intended feedback loop. Each iteration costs ~$1-2 in Daytona
- * compute + Anthropic tokens.
+ *   1. `ANTHROPIC_API_KEY` in the repo root's `.env`.
+ *   2. Delete `test/fixtures/recorded/suites/skill-authoring/`: llmock records
+ *      only misses.
+ *   3. `RECORD=1 COGMO_TEST_HOST_ADDRESS=<address> SANDBOX_RUNTIME=runc
+ *      TESTCONTAINERS_RYUK_DISABLED=true pnpm exec vitest run --project
+ *      integration src/test/skill-authoring.integration.test.ts`, from
+ *      `apps/server`.
+ *   4. Re-run without `RECORD=1` to confirm the replay, and commit the cassette.
  *
- * ## When the cassette needs a refresh
- *
- *   - Anthropic / OpenAI SDK bump that changes the wire shape.
- *   - `@daytona/sdk` bump that adds calls or renames endpoints.
- *   - Prompt restructure (system prompt, tool definitions, skill
- *     conventions) that the model's response would differ on.
- *   - Pinned model swap (currently `claude-haiku-4-5-20251001`).
- *   - The cogmo-skills repo's `SKILL.md` template or skill.py shape
- *     changes.
- *   - The release's skills-repo toolchain changes (`images/skills/toolchain/`,
- *     `images/skills/src/cogmo_ctx/`): replay's boot commits it over the
- *     recorded `main`, and `beforeAll` fails naming both shas.
+ * Re-record on an agent prompt, model or tool registry change, a coding
+ * prompt or CLI flag change, a `CLAUDE_CODE_VERSION` bump, or a change to
+ * what the CLI reads into its prompt (the skills repo's `CLAUDE.md`, the
+ * managed policy, the task-runner `CLAUDE.md`).
  */
 
 import { execFile as execFileCb } from "node:child_process";
-import { existsSync } from "node:fs";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { createServer, type Server, connect as tcpConnect } from "node:net";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { join } from "node:path";
 import { promisify } from "node:util";
-import { Daytona, Image } from "@daytona/sdk";
 import { Octokit } from "@octokit/rest";
+import Docker from "dockerode";
 import { and, desc, eq, ne } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/postgres-js";
 import { connect } from "inngest/connect";
@@ -90,15 +65,18 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { codingTasks } from "../agent/coding/store/schema.js";
 import { conversations, llmProviders, modelProviders, profiles } from "../agent/store/schema.js";
 import * as schema from "../db/schemas.js";
+import { transactor } from "../db/transactor.js";
 import { type BootstrapOptions, bootstrap } from "../index.js";
 import { directOutbound } from "../inngest/events.js";
 import { AnthropicProvider } from "../llm/anthropic.js";
 import { logger } from "../logger.js";
-import { DaytonaSandboxClient, snapshotNameFor } from "../sandbox/daytona/client.js";
+import { LocalDockerSandboxClient } from "../sandbox/index.js";
+import { LABEL_INSTANCE, LABEL_MANAGED } from "../sandbox/labels.js";
+import { DrizzleSandboxStore } from "../sandbox/store/index.js";
+import { InMemoryVolumeNameLock } from "../sandbox/volume-name-lock.js";
 import { deriveMasterKey, encrypt, parseMasterKey, toBase64 } from "../secrets/encryption.js";
 import { withGitAskpass } from "../secrets/git-askpass.js";
 import { secrets } from "../secrets/store/schema.js";
-import { getMainSha, runGitIn } from "../skills/git-ops.js";
 import { bootstrapSkillsRepo } from "../skills/repo.js";
 import { skillRuns, skills } from "../skills/store/schema.js";
 import {
@@ -108,40 +86,83 @@ import {
 } from "../temporal/worker.js";
 import { channelSessions, channels, inboundMessages } from "../transport/store/schema.js";
 import { expectDefined } from "./assertions.js";
-import { printBakeTarget, withArgDefaults } from "./bake.js";
 import { CASSETTE_CHAT_MODEL, pinOrgProfileToCassetteModel } from "./cassette-model.js";
-import { DaytonaMock, type DaytonaMockOptions } from "./daytona-mock.js";
+import {
+  createGiteaRepo,
+  GITEA_USER,
+  giteaBranchSha,
+  type StartedGitea,
+  startGitea,
+} from "./gitea.js";
 import { fileDatabaseUrl, fileDefaultUserId, fileLlmockUrl } from "./integration-file.js";
 import { workerInngestBaseUrl } from "./worker-inngest.js";
 import { fileTemporal } from "./worker-temporal.js";
 
 const execFileP = promisify(execFileCb);
 
-// --- Mode gating ─────────────────────────────────────────────────────
+const DEVBASE_IMAGE = "ghcr.io/iskhakovt/cogmo-devbase:test";
+const SKILLS_IMAGE = "ghcr.io/iskhakovt/cogmo-skills:test";
+const SKILLS_REPO = "skills";
 
-const SCENARIO = "skill-authoring";
-const FIXTURE_DIR = "./test/fixtures/daytona";
-const FIXTURE_PATH = `${FIXTURE_DIR}/${SCENARIO}.json`;
-// The history the record run's dry run judged, as a git bundle: `main`, and
-// the pushed tip under `RECORDED_TIP_REF`. Refresh together with the cassette.
-const HISTORY_BUNDLE_PATH = "./test/fixtures/skill-authoring-history.bundle";
-/** Outside `refs/heads/`, so no fetch of a branch names it. */
-const RECORDED_TIP_REF = "refs/recorded/tip";
 /**
- * The author cogmo commits as, in both modes, when the sandbox leaves its
- * changes uncommitted (`commit-push.ts` composes it from the identity's `login`
- * and `id`). A stand-in, so the recorded commits carry no account's name or
- * noreply address; the PAT alone authenticates the pushes.
+ * Read by `src/env.ts`, so set before anything imports it: the task image
+ * `buildTaskImage` builds, register's skills image, and a writable root for
+ * the task worktrees.
+ */
+const hoisted = await vi.hoisted(async () => {
+  const { mkdtempSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const taskImage = `cogmo-skill-authoring-task:${process.pid}`;
+  const worktreesDir = mkdtempSync(join(tmpdir(), "cogmo-skill-authoring-worktrees-"));
+  process.env.COGMO_DEVBASE_IMAGE = taskImage;
+  process.env.COGMO_SKILLS_IMAGE = "ghcr.io/iskhakovt/cogmo-skills:test";
+  process.env.COGMO_WORKTREES_DIR = worktreesDir;
+  return { taskImage, worktreesDir };
+});
+
+const IS_RECORD = process.env.RECORD === "1";
+/**
+ * The author cogmo commits as when the CLI leaves its changes uncommitted
+ * (`commit-push.ts` composes it from the identity's `login` and `id`).
  */
 const COMMIT_AUTHOR = { login: "test-user", id: "0" } as const;
-const IS_RECORD = process.env.RECORD === "1";
-const HAS_RECORDING_INPUTS =
-  !!process.env.DAYTONA_API_KEY &&
-  !!process.env.ANTHROPIC_API_KEY &&
-  !!process.env.COGMO_TEST_SKILLS_REMOTE;
-const RECORDABLE = IS_RECORD && HAS_RECORDING_INPUTS;
-const FIXTURE_EXISTS = existsSync(FIXTURE_PATH);
-const RUNNABLE = RECORDABLE || FIXTURE_EXISTS;
+
+const docker = new Docker();
+
+interface Daemon {
+  rootless: boolean;
+  /** The address the daemon's containers reach the host on. */
+  hostAddress: string;
+}
+
+/** The daemon, or why the suite can't run on it. */
+async function probeDaemon(): Promise<Daemon | { skip: string }> {
+  const info = (await docker.info()) as { SecurityOptions?: string[] | null };
+  const rootless = (info.SecurityOptions ?? []).some((o) => o.includes("name=rootless"));
+  for (const image of [DEVBASE_IMAGE, SKILLS_IMAGE]) {
+    try {
+      await docker.getImage(image).inspect();
+    } catch {
+      return { skip: `${image} not present` };
+    }
+  }
+  // Rootless Docker's bridge gateway is RootlessKit's, which nothing on the
+  // host listens on, so the CLI and git would dial a dead address.
+  const configured = process.env.COGMO_TEST_HOST_ADDRESS;
+  if (configured !== undefined) return { rootless, hostAddress: configured };
+  if (rootless) {
+    return {
+      skip: "rootless Docker: task containers cannot reach the host's llmock and Gitea (set COGMO_TEST_HOST_ADDRESS)",
+    };
+  }
+  const bridge = await docker.getNetwork("bridge").inspect();
+  const gateway = bridge.IPAM?.Config?.[0]?.Gateway;
+  if (!gateway) throw new Error("no gateway in `docker network inspect bridge`");
+  return { rootless, hostAddress: gateway };
+}
+
+const daemon = await probeDaemon();
 
 // --- Outbound capture (mirrors pipeline.integration.test.ts) ─────────
 
@@ -151,18 +172,10 @@ interface CapturedOutbound {
 }
 const capturedOutbound: CapturedOutbound[] = [];
 
-/**
- * Test-run id — encoded in sandbox/session URLs. Stable across both
- * modes so the recorded fixture's paths match what replay produces.
- * Two record runs colliding on `cogmo/run/skill-author-N` would step on
- * each other; not a concern for solo-dev recording.
- */
+/** Encoded in the session's platform address, so it is the same in every run. */
 const TEST_RUN_ID = "skill-author";
-const TASK_BRANCH_GLOB = `cogmo/run/${TEST_RUN_ID}`;
 
-describe.skipIf(!RUNNABLE)("skill-authoring e2e", { timeout: 40 * 60_000 }, () => {
-  let mock: DaytonaMock;
-  let daytonaClient: DaytonaSandboxClient;
+describe.skipIf("skip" in daemon)("skill-authoring e2e", { timeout: 40 * 60_000 }, () => {
   let bootstrapResult: Awaited<ReturnType<typeof bootstrap>>;
   let db: ReturnType<typeof drizzle<typeof schema>>;
   let connection: Awaited<ReturnType<typeof connect>>;
@@ -170,87 +183,48 @@ describe.skipIf(!RUNNABLE)("skill-authoring e2e", { timeout: 40 * 60_000 }, () =
   let temporalWorker: { worker: TemporalWorker; running: Promise<void> } | undefined;
   let defaultUserId: string;
   let inngestBaseUrl: string;
-  /** GitHub remote we push test branches to. From `COGMO_TEST_SKILLS_REMOTE`. */
-  let remoteUrl: string;
-  /** owner/repo extracted from remoteUrl, used for gh API calls. */
-  let remoteSlug: string;
-  /** Tracks branches/PRs created during the test so afterAll can clean them up. */
-  const createdBranches: string[] = [];
-  const createdPrNumbers: number[] = [];
-  /** Tmp path for the replay-mode local bare remote; removed in afterAll. */
-  let bareRemotePath: string | undefined;
-  /** The history replay is built from; unset in record mode, which writes it. */
-  let recorded: RecordedHistory | undefined;
+  let gitea: StartedGitea | undefined;
+  /** Where the test process and the task container both reach Gitea. */
+  let giteaForward: Server | undefined;
+  let sandboxInstanceId: string | undefined;
+  let taskImageBuilt = false;
   /** The bare skills repo `bootstrap()` registers and register reads. */
   let skillsPath: string;
+  const taskIds: string[] = [];
 
   beforeAll(async () => {
+    if ("skip" in daemon) return;
     inngestBaseUrl = workerInngestBaseUrl();
-    const databaseUrl = fileDatabaseUrl();
     defaultUserId = fileDefaultUserId();
-    db = drizzle({ connection: databaseUrl, schema });
+    db = drizzle({ connection: fileDatabaseUrl(), schema });
 
-    console.log(`[skill-authoring e2e] TEST_RUN_ID=${TEST_RUN_ID}`);
+    await buildTaskImage(hoisted.taskImage, daemon.rootless);
+    taskImageBuilt = true;
 
-    // Record → real GitHub. Replay → a local bare repo (file://) built from
-    // the recorded history.
-    if (RECORDABLE) {
-      // Pre-build the devbase snapshot from the local Dockerfile so the
-      // test stays self-contained — no ghcr push required. Cogmo's
-      // `ensureImagePresent` later derives the same name via
-      // `snapshotNameFor()` and short-circuits on the pre-built snapshot.
-      // Also pre-create + wait for the deps-cache volume so register's
-      // lockfile-compile sandbox doesn't race a `pending_create` volume.
-      await prebuildDaytonaPrereqs();
+    gitea = await startGitea();
+    await createGiteaRepo(gitea, { name: SKILLS_REPO, autoInit: false });
+    giteaForward = await forwardOnHostAddress(daemon.hostAddress, {
+      host: gitea.container.getHost(),
+      port: gitea.port,
+    });
+    const remoteUrl = `http://${daemon.hostAddress}:${portOf(giteaForward)}/${GITEA_USER}/${SKILLS_REPO}.git`;
+    await seedRemoteMain(remoteUrl, gitea.token);
 
-      // Reset origin/main on the throwaway skills repo so claude doesn't
-      // pull leftover SKILL.md + skill.py from a previous successful run.
-      remoteUrl = expectDefined(process.env.COGMO_TEST_SKILLS_REMOTE);
-      remoteSlug = parseGitHubSlug(remoteUrl);
-      await resetRemoteMain(remoteUrl, await readGhPat());
-    } else {
-      const bare = await createBareRemoteFromHistory();
-      remoteUrl = bare.url;
-      bareRemotePath = bare.path;
-      recorded = bare.recorded;
-      remoteSlug = "replay/local";
-    }
-
-    const mockOpts: DaytonaMockOptions = RECORDABLE
-      ? {
-          mode: "record",
-          fixturePath: FIXTURE_PATH,
-          upstreamUrl: process.env.DAYTONA_API_URL ?? "https://app.daytona.io/api",
-          upstreamApiKey: process.env.DAYTONA_API_KEY ?? "",
-          ...(process.env.DAYTONA_ORGANIZATION_ID && {
-            upstreamOrganizationId: process.env.DAYTONA_ORGANIZATION_ID,
-          }),
-        }
-      : {
-          mode: "replay",
-          fixturePath: FIXTURE_PATH,
-          onExec: landRecordedPush(expectDefined(bareRemotePath), expectDefined(recorded).tip),
-        };
-    mock = await DaytonaMock.create(mockOpts);
-    if (RECORDABLE) mock.beginScenario(SCENARIO);
-
-    // Deterministic random source keeps session IDs stable record↔replay.
-    let seq = 0;
-    daytonaClient = await DaytonaSandboxClient.create({
-      apiKey: RECORDABLE ? (process.env.DAYTONA_API_KEY ?? "") : "test-key",
-      apiUrl: mock.url,
-      instanceId: "skill-authoring",
-      random: () => `${TEST_RUN_ID}-${++seq}`,
-      ...(RECORDABLE &&
-        process.env.DAYTONA_ORGANIZATION_ID && {
-          organizationId: process.env.DAYTONA_ORGANIZATION_ID,
-        }),
+    const store = new DrizzleSandboxStore();
+    const runInTx = transactor(db);
+    const instance = await runInTx((tx) =>
+      store.insertInstance(tx, { host: "skill-authoring", pid: process.pid }),
+    );
+    sandboxInstanceId = instance.id;
+    const sandbox = await LocalDockerSandboxClient.create({
+      docker,
+      store,
+      runInTx,
+      instanceId: instance.id,
+      volumeNameLock: new InMemoryVolumeNameLock(),
+      askpassBaseDir: expectDefined(process.env.SANDBOX_ASKPASS_DIR, "SANDBOX_ASKPASS_DIR"),
     });
 
-    // Replay doesn't talk to real GitHub — file:// remote needs no PAT
-    // and the octokit stub ignores the token. Record-mode surfaces gh
-    // failures (missing OR unauthenticated) so the operator notices.
-    const pat = RECORDABLE ? await readGhPat() : "test-pat";
     const signingKeypair = await generateSigningKeypair();
 
     // Init the bare skills repo + wire origin BEFORE `bootstrap()` so
@@ -260,24 +234,22 @@ describe.skipIf(!RUNNABLE)("skill-authoring e2e", { timeout: 40 * 60_000 }, () =
       "COGMO_SKILLS_PATH not set by integration setup",
     );
     await bootstrapSkillsRepo({ path: skillsPath });
-    await setOriginAndFetch(skillsPath, remoteUrl, pat);
+    await setOriginAndFetch(skillsPath, remoteUrl, gitea.token);
 
+    // llmock forwards a record run's misses with this key; replay never
+    // reaches Anthropic.
+    const anthropicKey = IS_RECORD ? expectDefined(process.env.ANTHROPIC_API_KEY) : "test-key";
     await seedSecretsAndProvider({
       db,
-      anthropicApiKey: RECORDABLE ? expectDefined(process.env.ANTHROPIC_API_KEY) : "test-key",
+      anthropicApiKey: anthropicKey,
       llmockUrl: fileLlmockUrl(),
       identity: {
-        pat,
+        pat: gitea.token,
         sshPrivateKey: signingKeypair.privateKey,
         sshPublicKey: signingKeypair.publicKey,
         ...COMMIT_AUTHOR,
       },
     });
-
-    // 6. LLM provider override for the host's agent loop. llmock records the
-    // host's missing chat turns whenever `RECORD=1`, so it needs the key even
-    // when the Daytona cassette replays.
-    const anthropicKey = IS_RECORD ? expectDefined(process.env.ANTHROPIC_API_KEY) : "test-key";
     const provider = new AnthropicProvider(anthropicKey, fileLlmockUrl());
 
     // Auto-approve plans so the orchestrator drives plan -> execute
@@ -289,37 +261,22 @@ describe.skipIf(!RUNNABLE)("skill-authoring e2e", { timeout: 40 * 60_000 }, () =
 
     bootstrapResult = await bootstrap({
       providerOverride: provider,
-      sandboxClientOverride: daytonaClient,
-      // Both modes: the cassette covers the chat and the sandbox, not the
-      // skill's own request, so a live CoinGecko would make the run depend
-      // on its uptime and rate limits in replay and record alike.
+      sandboxClientOverride: sandbox,
+      // Both modes: the cassette covers the model, not the skill's own
+      // request, so a live CoinGecko would make the run depend on its uptime
+      // and rate limits in replay and record alike.
       skillCtxHttpOverride: makeStubSkillNetwork(),
       codingAuthOverride: async () =>
         // Pinned model + disabled thinking match `claude-cli.integration.test.ts`
-        // and keep the recorded stream-json output stable across runs.
+        // and keep the recorded requests stable across runs.
         ok({
           ANTHROPIC_API_KEY: anthropicKey,
+          ANTHROPIC_BASE_URL: llmockUrlForContainer(daemon.hostAddress),
           ANTHROPIC_MODEL: "claude-haiku-4-5-20251001",
           MAX_THINKING_TOKENS: "0",
         }),
-      // Replay-only: stub the GitHub bits the cassette can't reach. The git
-      // bits need no stub: the bare remote holds the recorded history, so
-      // every host-side fetch, the dry run's and the register's included,
-      // runs its production path.
-      ...(!RECORDABLE && { octokitFactory: makeStubOctokitFactory() }),
+      octokitFactory: makeStubOctokitFactory(),
     });
-
-    // The dry run needs `main` to be an ancestor of the recorded tip. A boot
-    // on the recorded `main` leaves it there while the release's toolchain is
-    // the recording's; a changed one is committed on top.
-    if (recorded) {
-      const main = await getMainSha(skillsPath);
-      if (main !== recorded.main) {
-        throw new Error(
-          `the boot moved the skills repo's main from the recorded ${recorded.main} to ${main}: the release's toolchain differs from the recording's, so re-record`,
-        );
-      }
-    }
 
     const captureOutbound = bootstrapResult.inngest.createFunction(
       { id: "skill-authoring-capture-outbound", triggers: [directOutbound] },
@@ -356,7 +313,6 @@ describe.skipIf(!RUNNABLE)("skill-authoring e2e", { timeout: 40 * 60_000 }, () =
   }, 10 * 60_000);
 
   afterAll(async () => {
-    if (RECORDABLE && mock) await mock.endScenario();
     if (connection) await connection.close();
     if (temporalWorker) {
       temporalWorker.worker.shutdown();
@@ -369,21 +325,15 @@ describe.skipIf(!RUNNABLE)("skill-authoring e2e", { timeout: 40 * 60_000 }, () =
       if (bootstrapResult.sandbox) await bootstrapResult.sandbox.shutdown();
       await bootstrapResult.orchestration.temporal.close();
     }
-    if (mock) await mock.stop();
-    // gh CLI cleanup runs BEFORE closing the DB pool so a future
-    // cleanup step that needs DB access doesn't hit a closed pool.
-    // Each step is tolerant of "not found" / "already closed" — the
-    // test may have failed before creating any of these.
-    if (RECORDABLE) await cleanupGitHub();
+    await removeLeftovers({ sandboxInstanceId, taskIds, taskImageBuilt });
+    if (giteaForward) giteaForward.close();
+    if (gitea) await gitea.container.stop();
     if (db) await db.$client.end();
-    // Best-effort: removing the bare-remote tmpdir is housekeeping;
-    // an ENOENT on a half-built path shouldn't fail the suite.
-    if (bareRemotePath) {
-      await rm(bareRemotePath, { recursive: true, force: true }).catch(() => undefined);
-    }
+    await rm(hoisted.worktreesDir, { recursive: true, force: true });
   });
 
   it("creates a skill via chat and invokes it on the next turn", async () => {
+    if ("skip" in daemon) return;
     // --- Turn 1: ask for the skill ----------------------------------
     // Set auto-approve on ALL profiles right before the task runs —
     // bootstrap's profile-management might reset the default profile's
@@ -418,32 +368,22 @@ describe.skipIf(!RUNNABLE)("skill-authoring e2e", { timeout: 40 * 60_000 }, () =
       inboundMessageId: await latestInboundId(db, conversationId),
     });
 
-    // Record runs span the real Daytona round-trip; replay should
-    // reach terminal status in <1m or it's silently stuck.
-    const taskTimeoutMs = RECORDABLE ? 30 * 60_000 : 60_000;
-    const task = await waitForCodingTask(db, conversationId, taskTimeoutMs);
-    // Track for cleanup before any assertion, so a failed record run still
-    // closes its PR. Branch name = `cogmo/run/<task-id>` (see `runBranchFor`).
-    createdBranches.push(`cogmo/run/${task.id}`);
-    if (task.prMetadata) createdPrNumbers.push(task.prMetadata.number);
+    // The CLI runs for real in both modes; a record run also waits on the model.
+    const task = await waitForCodingTask(db, conversationId, IS_RECORD ? 20 * 60_000 : 10 * 60_000);
+    taskIds.push(task.id);
     if (task.status !== "pr_open") {
       console.error(
-        `[skill-authoring e2e] task ended in ${task.status} — failureReason="${task.failureReason}"`,
+        `[skill-authoring e2e] task ended in ${task.status} — failureReason="${task.failureReason}" failureDetail=${JSON.stringify(task.failureDetail)}`,
       );
     }
     expect(task.status).toBe("pr_open");
-    // The dry run passed the pushed tip on the first verify run. Replay lands
-    // one recorded push, so a recording that took a fix pass fails here.
-    expect(task.presubmitVerdict).toMatchObject({ kind: "passed", fixPass: 0 });
+    // The dry run passed, after however many fix passes the recording took,
+    // on the tip the container pushed to the remote and the PR names.
+    expect(task.presubmitVerdict).toMatchObject({ kind: "passed" });
     const judged = expectDefined(task.presubmitVerdict?.sha, "the judged tip");
-    if (RECORDABLE) {
-      // The branch was cut at `baseSha`, the skills repo's `main` when the
-      // dry run read it: nothing advances `main` between the boot and the PR.
-      const main = expectDefined(task.worktreeAssignment?.baseSha, "the task's base");
-      await writeRecordedHistory(skillsPath, { main, tip: judged });
-    } else {
-      expect(judged).toBe(expectDefined(recorded).tip);
-    }
+    expect(judged).toBe(task.prMetadata?.branchSha);
+    const branch = expectDefined(task.worktreeAssignment?.branch, "the task branch");
+    expect(await giteaBranchSha(expectDefined(gitea), SKILLS_REPO, branch)).toBe(judged);
 
     // Skill registered. It is stdlib-only, so `lockfileHash` is null;
     // `runner.container.integration.test.ts` covers a skill with a lockfile.
@@ -481,158 +421,148 @@ describe.skipIf(!RUNNABLE)("skill-authoring e2e", { timeout: 40 * 60_000 }, () =
     );
     expect(reply.content).toMatch(replyRe);
   });
-
-  // --- Cleanup helper bound to the describe scope ------------------
-
-  async function cleanupGitHub(): Promise<void> {
-    for (const num of createdPrNumbers) {
-      try {
-        await execFileP("gh", [
-          "pr",
-          "close",
-          String(num),
-          "--delete-branch",
-          "--repo",
-          remoteSlug,
-        ]);
-        console.log(`[skill-authoring e2e] closed PR ${num}`);
-      } catch (err) {
-        console.warn(`[skill-authoring e2e] failed to close PR ${num}:`, (err as Error).message);
-      }
-    }
-    // Delete any orphaned test branches that gh pr close didn't catch
-    // (e.g. branches pushed before the PR was opened, or the task
-    // failed before opening a PR). Glob-match by the test run ID so
-    // we don't accidentally delete other runs' branches.
-    try {
-      const { stdout } = await execFileP("gh", [
-        "api",
-        `repos/${remoteSlug}/branches`,
-        "--paginate",
-        "--jq",
-        `.[] | select(.name | startswith("${TASK_BRANCH_GLOB}")) | .name`,
-      ]);
-      for (const branch of stdout.split("\n").filter(Boolean)) {
-        try {
-          await execFileP("gh", [
-            "api",
-            `repos/${remoteSlug}/git/refs/heads/${branch}`,
-            "-X",
-            "DELETE",
-          ]);
-          console.log(`[skill-authoring e2e] deleted branch ${branch}`);
-        } catch (err) {
-          console.warn(`[skill-authoring e2e] failed to delete ${branch}:`, (err as Error).message);
-        }
-      }
-    } catch (err) {
-      console.warn(`[skill-authoring e2e] branch list failed:`, (err as Error).message);
-    }
-    // Same for `refs/cogmo-wip/<test-uuid>*` — set on task failure.
-    try {
-      const { stdout } = await execFileP("gh", [
-        "api",
-        `repos/${remoteSlug}/git/matching-refs/cogmo-wip/${TEST_RUN_ID}`,
-        "--jq",
-        ".[] | .ref",
-      ]);
-      for (const ref of stdout.split("\n").filter(Boolean)) {
-        try {
-          // ref is `refs/cogmo-wip/<id>`; gh api wants the path AFTER `refs/`.
-          const refPath = ref.replace(/^refs\//, "");
-          await execFileP("gh", ["api", `repos/${remoteSlug}/git/refs/${refPath}`, "-X", "DELETE"]);
-          console.log(`[skill-authoring e2e] deleted WIP ref ${ref}`);
-        } catch (err) {
-          console.warn(`[skill-authoring e2e] failed to delete ${ref}:`, (err as Error).message);
-        }
-      }
-    } catch (err) {
-      console.warn(`[skill-authoring e2e] WIP ref list failed:`, (err as Error).message);
-    }
-  }
 });
 
 // --- Helpers ─────────────────────────────────────────────────────────
 
-/** The history the record run's dry run judged: `main` as it read it, and the tip. */
-interface RecordedHistory {
-  main: string;
-  tip: string;
-}
-
 /**
- * Record mode: bundle the judged history into `HISTORY_BUNDLE_PATH`. The
- * scratch repo borrows the skills repo's objects, which hold the tip once the
- * dry run has fetched it, so no ref of the skills repo moves.
+ * The task image: `cogmo-devbase:test` run as the uid the test process has
+ * in a container. A task image's `vscode` (uid 1000) is the app's own uid
+ * when Cogmo runs in a container on the daemon; here the app is the test
+ * process on the host, which a rootless daemon maps to uid 0, so `vscode`
+ * could neither write the host worktree nor pass git's ownership check.
+ * `HOME` stays where the task's home volume mounts, owned by that uid as it is
+ * by `vscode` in the image: a task runs with no capabilities, so even root
+ * can't enter a directory it doesn't own. `IS_SANDBOX=1` lets the CLI take
+ * `bypassPermissions` as root.
  */
-async function writeRecordedHistory(skillsPath: string, history: RecordedHistory): Promise<void> {
-  const scratch = await mkdtemp(join(tmpdir(), "skill-auth-history-"));
+async function buildTaskImage(tag: string, rootless: boolean): Promise<void> {
+  const user = rootless
+    ? "0:0"
+    : `${expectDefined(process.getuid?.(), "uid")}:${expectDefined(process.getgid?.(), "gid")}`;
+  const dir = await mkdtemp(join(tmpdir(), "cogmo-skill-authoring-image-"));
   try {
-    await execFileP("git", ["init", "--bare", scratch]);
     await writeFile(
-      join(scratch, "objects", "info", "alternates"),
-      `${resolve(skillsPath, "objects")}\n`,
+      join(dir, "Dockerfile"),
+      [
+        `FROM ${DEVBASE_IMAGE}`,
+        "USER 0:0",
+        `RUN chown -R ${user} /home/vscode`,
+        `USER ${user}`,
+        "ENV HOME=/home/vscode IS_SANDBOX=1",
+        "",
+      ].join("\n"),
     );
-    await runGitIn(scratch, ["update-ref", "refs/heads/main", history.main]);
-    await runGitIn(scratch, ["update-ref", RECORDED_TIP_REF, history.tip]);
-    await runGitIn(scratch, [
-      "bundle",
-      "create",
-      resolve(HISTORY_BUNDLE_PATH),
-      "refs/heads/main",
-      RECORDED_TIP_REF,
-    ]);
+    const stream = await docker.buildImage({ context: dir, src: ["Dockerfile"] }, { t: tag });
+    const output = await new Promise<ReadonlyArray<{ error?: string }>>((resolve, reject) => {
+      docker.modem.followProgress(stream, (err: Error | null, res: Array<{ error?: string }>) =>
+        err ? reject(err) : resolve(res),
+      );
+    });
+    const failed = output.find((line) => line.error !== undefined);
+    if (failed) throw new Error(`building ${tag} failed: ${failed.error}`);
   } finally {
-    await rm(scratch, { recursive: true, force: true });
+    await rm(dir, { recursive: true, force: true });
   }
 }
 
+/** llmock's URL as a task container dials it, without the `/v1` the CLI appends. */
+function llmockUrlForContainer(hostAddress: string): string {
+  const url = new URL(fileLlmockUrl());
+  url.hostname = hostAddress;
+  url.pathname = url.pathname.replace(/\/v1\/?$/, "");
+  return url.toString().replace(/\/$/, "");
+}
+
 /**
- * Replay-mode remote: a bare repo on disk holding the recorded history, with
- * `main` at the recorded `main`, which `setOriginAndFetch` gives the skills
- * repo, and the tip's objects under `RECORDED_TIP_REF`.
+ * A TCP forwarder from `hostAddress` to a port the daemon published. A daemon
+ * may publish ports on loopback only, which a task container can't reach; the
+ * test process can listen where llmock does.
  */
-async function createBareRemoteFromHistory(): Promise<{
-  url: string;
-  path: string;
-  recorded: RecordedHistory;
-}> {
-  if (!existsSync(HISTORY_BUNDLE_PATH)) {
-    throw new Error(`${HISTORY_BUNDLE_PATH} is missing: a record run writes it with the cassette`);
-  }
-  const bareDir = await mkdtemp(join(tmpdir(), "skill-auth-replay-remote-"));
+async function forwardOnHostAddress(
+  hostAddress: string,
+  published: { host: string; port: number },
+): Promise<Server> {
+  const server = createServer((inbound) => {
+    const outbound = tcpConnect(published.port, published.host);
+    inbound.pipe(outbound).pipe(inbound);
+    inbound.on("error", () => outbound.destroy());
+    outbound.on("error", () => inbound.destroy());
+  });
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, hostAddress, resolve);
+  });
+  return server;
+}
+
+function portOf(server: Server): number {
+  const address = server.address();
+  if (address === null || typeof address === "string") throw new Error("forwarder has no TCP port");
+  return address.port;
+}
+
+/** Gives the empty Gitea repo a `main`: one empty commit, which the boot builds on. */
+async function seedRemoteMain(remoteUrl: string, token: string): Promise<void> {
+  const dir = await mkdtemp(join(tmpdir(), "cogmo-skills-seed-"));
   try {
-    await execFileP("git", ["init", "--bare", "--initial-branch=main", bareDir]);
-    await runGitIn(bareDir, ["fetch", resolve(HISTORY_BUNDLE_PATH), "+refs/*:refs/*"]);
-    const at = async (ref: string) => (await runGitIn(bareDir, ["rev-parse", ref])).trim();
-    const recorded = { main: await at("refs/heads/main"), tip: await at(RECORDED_TIP_REF) };
-    return { url: `file://${bareDir}`, path: bareDir, recorded };
-  } catch (err) {
-    // Partial failure between mkdtemp and successful return: caller
-    // doesn't have `bareDir` to clean up. Drop it here, then rethrow.
-    await rm(bareDir, { recursive: true, force: true }).catch(() => undefined);
-    throw err;
+    await execFileP("git", ["init", "--initial-branch=main", dir]);
+    await execFileP("git", [
+      "-C",
+      dir,
+      "-c",
+      "user.email=skill-author-test@cogmo",
+      "-c",
+      "user.name=skill-author-test",
+      "commit",
+      "--allow-empty",
+      "-m",
+      "skill-authoring e2e: empty main",
+    ]);
+    await withGitAskpass(token, async (env) =>
+      execFileP("git", ["-C", dir, "push", remoteUrl, "HEAD:refs/heads/main"], {
+        env: { ...process.env, ...env },
+      }),
+    );
+  } finally {
+    await rm(dir, { recursive: true, force: true });
   }
 }
 
 /**
- * Replay's stand-in for the sandbox's push of the task branch, which the
- * cassette swallows: a replayed `git push origin <branch>` lands the recorded
- * tip on `<branch>` in the bare remote, as the record run's push did, before
- * the dry run fetches it. The execute run's push of the run branch
- * (`HEAD:refs/heads/cogmo/run/…`) is left alone: no host-side step reads it
- * back. Any other push throws, naming the command, rather than landing nothing.
+ * Removes what the run left on the daemon: task containers by the sandbox
+ * instance's label, the tasks' home volumes, and the task image. Each step
+ * tolerates what a failed run never created.
  */
-function landRecordedPush(remotePath: string, tip: string): (command: string) => Promise<void> {
-  return async (command) => {
-    if (!command.includes("'push'")) return;
-    const refspec = /'push' 'origin' '([^']+)'$/.exec(command)?.[1];
-    if (refspec?.startsWith("HEAD:refs/heads/cogmo/run/")) return;
-    if (refspec === undefined || refspec.includes(":")) {
-      throw new Error(`landRecordedPush: a push it does not replay: ${command}`);
+async function removeLeftovers(made: {
+  sandboxInstanceId: string | undefined;
+  taskIds: ReadonlyArray<string>;
+  taskImageBuilt: boolean;
+}): Promise<void> {
+  if (made.sandboxInstanceId !== undefined) {
+    const leftover = await docker.listContainers({
+      all: true,
+      filters: { label: [`${LABEL_MANAGED}=true`, `${LABEL_INSTANCE}=${made.sandboxInstanceId}`] },
+    });
+    for (const c of leftover) {
+      await docker
+        .getContainer(c.Id)
+        .remove({ force: true })
+        .catch(() => undefined);
     }
-    await runGitIn(remotePath, ["update-ref", `refs/heads/${refspec}`, tip]);
-  };
+  }
+  for (const taskId of made.taskIds) {
+    await docker
+      .getVolume(`cogmo-task-home-${taskId}`)
+      .remove({ force: true })
+      .catch(() => undefined);
+  }
+  if (made.taskImageBuilt) {
+    await docker
+      .getImage(hoisted.taskImage)
+      .remove({ force: true })
+      .catch(() => undefined);
+  }
 }
 
 /** The one endpoint the stand-in network serves. */
@@ -676,9 +606,9 @@ function makeStubSkillNetwork(): NonNullable<BootstrapOptions["skillCtxHttpOverr
 }
 
 /**
- * Real Octokit + stub fetch — synthesizes the GitHub calls replay can't reach.
- * The PR's head branch is already on the bare remote, where
- * `landRecordedPush` put it at the sandbox's push.
+ * Real Octokit + stub fetch — answers the GitHub calls the task makes, in both
+ * modes. The PR's head branch is already on the Gitea remote, where the task
+ * container pushed it.
  */
 function makeStubOctokitFactory(): (pat: string) => Octokit {
   const stubFetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
@@ -712,183 +642,6 @@ function makeStubOctokitFactory(): (pat: string) => Octokit {
     throw new Error(`stub octokit: unsupported ${method} ${url}`);
   };
   return (pat: string) => new Octokit({ auth: pat, request: { fetch: stubFetch } });
-}
-
-function parseGitHubSlug(url: string): string {
-  // HTTPS: https://github.com/owner/repo.git
-  // SSH: git@github.com:owner/repo.git
-  const match = url.match(/[/:]([^/:]+\/[^/]+?)(?:\.git)?$/);
-  if (!match?.[1]) {
-    throw new Error(`Cannot extract owner/repo from URL: ${url}`);
-  }
-  return match[1];
-}
-
-interface SnapshotApi {
-  get(name: string): Promise<{ state: string }>;
-  delete(snapshot: unknown): Promise<unknown>;
-  create(params: { name: string; image: unknown }): Promise<unknown>;
-}
-async function ensureSnapshot(
-  realSdk: { snapshot: SnapshotApi },
-  label: string,
-  name: string,
-  imageProvider: () => unknown,
-): Promise<void> {
-  try {
-    const existing = await realSdk.snapshot.get(name);
-    if (existing.state === "active") {
-      console.log(`[skill-authoring e2e] ${label} snapshot ${name} already active — reusing`);
-      return;
-    }
-    console.log(
-      `[skill-authoring e2e] ${label} snapshot ${name} in state ${existing.state} — deleting + rebuilding`,
-    );
-    await realSdk.snapshot.delete(existing);
-  } catch (err) {
-    if (!/not.found|404/i.test((err as Error).message)) throw err;
-  }
-  console.log(`[skill-authoring e2e] building ${label} snapshot ${name}...`);
-  await realSdk.snapshot.create({ name, image: imageProvider() });
-  console.log(`[skill-authoring e2e] ${label} snapshot ${name} ready`);
-}
-
-/**
- * Reset origin/main on the test skills repo to a single empty commit so
- * every record run starts from a clean state. Previous run's auto-register
- * mirror-pushed SKILL.md + skill.py to main, and the next run's claude
- * would clone that, see the files already present, and do nothing.
- */
-async function resetRemoteMain(remoteUrl: string, pat: string): Promise<void> {
-  const dir = await mkdtemp(join(tmpdir(), "cogmo-skills-reset-"));
-  try {
-    await execFileP("git", ["init", "--initial-branch=main", dir]);
-    await execFileP("git", ["-C", dir, "config", "user.email", "skill-author-test@cogmo"]);
-    await execFileP("git", ["-C", dir, "config", "user.name", "skill-author-test"]);
-    await execFileP("git", [
-      "-C",
-      dir,
-      "commit",
-      "--allow-empty",
-      "-m",
-      "skill-authoring e2e: reset main to empty",
-    ]);
-    await withGitAskpass(pat, async (env) =>
-      execFileP("git", ["-C", dir, "push", "--force", remoteUrl, "HEAD:refs/heads/main"], {
-        env: { ...process.env, ...env },
-      }),
-    );
-    console.log(`[skill-authoring e2e] reset ${remoteUrl} main to empty commit`);
-  } finally {
-    await rm(dir, { recursive: true, force: true });
-  }
-}
-
-async function prebuildDaytonaPrereqs(): Promise<void> {
-  const imageRef = expectDefined(
-    process.env.COGMO_DEVBASE_IMAGE,
-    "COGMO_DEVBASE_IMAGE must be set in record mode (snapshot name + cogmo override key — registry doesn't need to exist)",
-  );
-  const snapshotName = expectDefined(
-    snapshotNameFor(imageRef),
-    `snapshotNameFor(${imageRef}) returned null — COGMO_DEVBASE_IMAGE must include a non-latest tag`,
-  );
-  const depsVolumeName = expectDefined(process.env.COGMO_SKILLS_DEPS_VOLUME);
-  const apiKey = expectDefined(process.env.DAYTONA_API_KEY);
-  const realSdk = new Daytona({
-    apiKey,
-    apiUrl: process.env.DAYTONA_API_URL ?? "https://app.daytona.io/api",
-    ...(process.env.DAYTONA_ORGANIZATION_ID && {
-      organizationId: process.env.DAYTONA_ORGANIZATION_ID,
-    }),
-  });
-
-  // 1a. Devbase snapshot.
-  const devbase = await bakedDevbaseImage();
-  await ensureSnapshot(realSdk, "devbase", snapshotName, () => devbase);
-
-  // 1b. cogmo-skills snapshot, built from this tree's skills image as
-  // devbase's is: register's check session runs this commit's
-  // `cogmo_skills_runtime.check` and tools venv, which no published image
-  // carries yet. A tag naming the tree keeps an older active snapshot of the
-  // same name from standing in for it.
-  const skillsImageRef = expectDefined(
-    process.env.COGMO_SKILLS_IMAGE,
-    "COGMO_SKILLS_IMAGE must be set in record mode (snapshot name + cogmo override key — registry doesn't need to exist)",
-  );
-  const skillsSnapshotName = expectDefined(
-    snapshotNameFor(skillsImageRef),
-    `snapshotNameFor(${skillsImageRef}) returned null — COGMO_SKILLS_IMAGE must include a non-latest tag`,
-  );
-  const skills = await bakedSkillsImage();
-  await ensureSnapshot(realSdk, "cogmo-skills", skillsSnapshotName, () => skills);
-
-  // 2. Deps-cache volume — get-or-create then poll until ready. Register's
-  // lockfile-compile sandbox attaches this volume; if it's still in
-  // `pending_create` when the sandbox boots, register fails with
-  // `requirements_lock_transport_failed`.
-  console.log(`[skill-authoring e2e] ensuring deps-cache volume ${depsVolumeName} is ready...`);
-  await realSdk.volume.get(depsVolumeName, true);
-  await vi.waitFor(
-    async () => {
-      const v = await realSdk.volume.get(depsVolumeName);
-      if (v.state !== "ready") {
-        throw new Error(`deps-cache volume ${depsVolumeName} state=${v.state}`);
-      }
-    },
-    { timeout: 120_000, interval: 2000 },
-  );
-  console.log(`[skill-authoring e2e] deps-cache volume ${depsVolumeName} ready`);
-}
-
-/**
- * The devbase image as Daytona should build it. Daytona builds the Dockerfile
- * it is handed with no build args, and the toolchain versions exist only in
- * docker-bake.hcl, so they are written in as ARG defaults first.
- * `fromDockerfile` reads the file on the spot, and devbase COPYs nothing from
- * its context, so the temp directory can go straight after.
- */
-async function bakedDevbaseImage(): Promise<Image> {
-  const devbase = await printBakeTarget("devbase");
-  const dir = await mkdtemp(join(tmpdir(), "cogmo-devbase-"));
-  try {
-    const dockerfile = join(dir, "Dockerfile");
-    await writeFile(
-      dockerfile,
-      withArgDefaults(await readFile(devbase.dockerfilePath, "utf8"), devbase.args),
-    );
-    return Image.fromDockerfile(dockerfile);
-  } finally {
-    await rm(dir, { recursive: true, force: true });
-  }
-}
-
-/**
- * The skills image as Daytona should build it, with bake's args written in as
- * ARG defaults like devbase's. Its Dockerfile COPYs from `images/skills/`, and
- * `fromDockerfile` takes the context from the Dockerfile's own directory, so
- * the rendered file sits there until `fromDockerfile` has read it and listed
- * the context it uploads at `snapshot.create`.
- */
-async function bakedSkillsImage(): Promise<Image> {
-  const skills = await printBakeTarget("skills");
-  const rendered = join(dirname(skills.dockerfilePath), `.Dockerfile.daytona-${process.pid}`);
-  await writeFile(
-    rendered,
-    withArgDefaults(await readFile(skills.dockerfilePath, "utf8"), skills.args),
-  );
-  try {
-    return Image.fromDockerfile(rendered);
-  } finally {
-    await rm(rendered, { force: true });
-  }
-}
-
-async function readGhPat(): Promise<string> {
-  const { stdout } = await execFileP("gh", ["auth", "token"]);
-  const pat = stdout.trim();
-  if (!pat) throw new Error("`gh auth token` returned empty — run `gh auth login` first");
-  return pat;
 }
 
 /**
@@ -926,18 +679,16 @@ async function generateSigningKeypair(): Promise<{ privateKey: string; publicKey
 async function setOriginAndFetch(
   skillsPath: string,
   remoteUrl: string,
-  pat: string,
+  token: string,
 ): Promise<void> {
-  // Idempotent origin setup: try `remote add`, fall back to `set-url`.
   // Origin URL is stored without credentials — auth flows through the
   // askpass helper, matching how the orchestrator's own git ops work.
   await execFileP("git", ["-C", skillsPath, "remote", "add", "origin", remoteUrl]).catch(async () =>
     execFileP("git", ["-C", skillsPath, "remote", "set-url", "origin", remoteUrl]),
   );
   // Bare repo: fetch main into refs/heads/main directly so worktrees
-  // can branch from it. Uses the project's askpass helper so the PAT
-  // never lands on disk in the bare repo's config.
-  await withGitAskpass(pat, async (env) => {
+  // can branch from it.
+  await withGitAskpass(token, async (env) => {
     await execFileP(
       "git",
       ["-C", skillsPath, "fetch", "origin", "+refs/heads/main:refs/heads/main"],
@@ -1057,10 +808,8 @@ async function seedConversation(
     .insert(channelSessions)
     .values({
       channelId,
-      // Encodes TEST_RUN_ID (fixed in replay mode) rather than Date.now()
-      // so the platform address is stable across runs and DaytonaMock /
-      // any downstream fixture matching that captures it doesn't have to
-      // mask the timestamp out.
+      // Encodes TEST_RUN_ID rather than Date.now(), so the platform
+      // address is the same in every run.
       platformAddress: `skill-${TEST_RUN_ID}`,
       conversationId,
       status: "active",

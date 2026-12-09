@@ -2,6 +2,7 @@ import { existsSync, readdirSync } from "node:fs";
 import type http from "node:http";
 import { basename, join } from "node:path";
 import { type ChatCompletionRequest, LLMock } from "@copilotkit/aimock";
+import { normalizeCodingTask } from "../src/test/llmock-coding-task.js";
 import { HAPPENED_IN_RE, normalizeHappenedIn } from "../src/test/llmock-happened-in.js";
 import {
   type CassetteFixture,
@@ -85,8 +86,9 @@ const UUID_RE = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi
  */
 function normalizeContent(text: string): string {
   return (
-    // The turn context's time line and recalled memories (see its module).
-    normalizeTurnContext(text)
+    // The turn context's time line and recalled memories, and a coding
+    // task's branch and git status shas (see their modules).
+    normalizeCodingTask(normalizeTurnContext(text))
       // ISO 8601 timestamps → [TS]
       .replace(/\d{4}-\d{2}-\d{2}T[\d:.]+(\+[\d:]+|Z)/g, "[TS]")
       // UUIDs → [UUID]
