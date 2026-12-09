@@ -1,5 +1,5 @@
 {
-  "id": "4b93f47f-aa19-47dd-b27e-490a8a2849d3",
+  "id": "4358dfcb-5a7b-482e-9b4b-ad9c1fe0936c",
   "prevId": "fba66e11-940b-4b50-845f-ac4ef0189f00",
   "version": "7",
   "dialect": "postgresql",
@@ -178,6 +178,12 @@
           "type": "uuid",
           "primaryKey": false,
           "notNull": false
+        },
+        "allow_privileged_runc": {
+          "name": "allow_privileged_runc",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true
         },
         "plan": {
           "name": "plan",
@@ -4493,6 +4499,97 @@
       },
       "isRLSEnabled": false
     },
+    "public.owed_events": {
+      "name": "owed_events",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "uuidv7()"
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "event_id": {
+          "name": "event_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "event": {
+          "name": "event",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "status": {
+          "name": "status",
+          "type": "owed_event_status",
+          "typeSchema": "public",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "refusal_reason": {
+          "name": "refusal_reason",
+          "type": "owed_event_refusal",
+          "typeSchema": "public",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "refusal_issues": {
+          "name": "refusal_issues",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        }
+      },
+      "indexes": {
+        "owed_events_pending_idx": {
+          "name": "owed_events_pending_idx",
+          "columns": [
+            {
+              "expression": "id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "status = 'pending'",
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "owed_events_event_id_unique": {
+          "name": "owed_events_event_id_unique",
+          "nullsNotDistinct": false,
+          "columns": ["event_id"]
+        }
+      },
+      "policies": {},
+      "checkConstraints": {
+        "chk_owed_events_event_id": {
+          "name": "chk_owed_events_event_id",
+          "value": "\"owed_events\".\"event_id\" <> ''"
+        },
+        "chk_owed_events_refusal": {
+          "name": "chk_owed_events_refusal",
+          "value": "(\"owed_events\".\"status\" = 'refused') = (\"owed_events\".\"refusal_reason\" IS NOT NULL AND \"owed_events\".\"refusal_issues\" IS NOT NULL) AND (\"owed_events\".\"status\" = 'pending') = (\"owed_events\".\"refusal_reason\" IS NULL AND \"owed_events\".\"refusal_issues\" IS NULL)"
+        }
+      },
+      "isRLSEnabled": false
+    },
     "public.attachment_originals": {
       "name": "attachment_originals",
       "schema": "",
@@ -5575,6 +5672,16 @@
       "name": "skills_mirror_status",
       "schema": "public",
       "values": ["synced", "behind", "diverged"]
+    },
+    "public.owed_event_refusal": {
+      "name": "owed_event_refusal",
+      "schema": "public",
+      "values": ["invalid_event", "unparseable"]
+    },
+    "public.owed_event_status": {
+      "name": "owed_event_status",
+      "schema": "public",
+      "values": ["pending", "refused"]
     },
     "public.attachment_original_state": {
       "name": "attachment_original_state",

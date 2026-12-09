@@ -2095,6 +2095,64 @@ describe("TelegramAdapter", () => {
     });
   });
 
+  describe("act", () => {
+    it("edits a resolved boundary prompt to its outcome through the bot", async () => {
+      // The edit itself is covered in boundary-prompt-editor.test.ts; this
+      // pins the dispatch and the (chatId, messageId, text) order.
+      const { adapter } = await createAdapter();
+      const act = expectDefined(adapter.act, "act").bind(adapter);
+
+      const verdict = await act({
+        kind: "edit_boundary_prompt",
+        boundaryId: "b-1",
+        platformAddress: "42",
+        promptMessageId: "9001",
+        reason: "user_fresh",
+      });
+
+      expect(verdict).toEqual({
+        kind: "performed",
+        action: "edit_boundary_prompt",
+        outcome: "edited",
+      });
+      expect(mockBotApi.editMessageText).toHaveBeenCalledWith(
+        "42",
+        9001,
+        "✦ Started a fresh chat.",
+        { reply_markup: { inline_keyboard: [] } },
+      );
+    });
+
+    it("posts a parked pipeline gate's keyboard to the session's chat through the bot", async () => {
+      // The message and keyboard are covered in pipeline-gate-poster.test.ts;
+      // this pins the dispatch and the numeric chat id.
+      const { adapter } = await createAdapter();
+      const act = expectDefined(adapter.act, "act").bind(adapter);
+
+      const verdict = await act({
+        kind: "post_pipeline_gate",
+        platformAddress: "42",
+        runId: "run-1",
+        gateKey: "run-1:approve:0",
+        pipelineName: "issue-to-pr",
+        stageId: "approve",
+        prompt: "Approve the plan?",
+        timeoutMs: 3_600_000,
+      });
+
+      expect(verdict).toEqual({
+        kind: "performed",
+        action: "post_pipeline_gate",
+        outcome: "posted",
+      });
+      expect(mockBotApi.sendMessage).toHaveBeenCalledWith(
+        42,
+        expect.stringContaining("Approve the plan?"),
+        { reply_markup: expect.objectContaining({ inline_keyboard: expect.any(Array) }) },
+      );
+    });
+  });
+
   describe("sendVoice", () => {
     it("delivers OGG via Telegram's sendVoice (voice-bubble UI)", async () => {
       const { adapter } = await createAdapter();

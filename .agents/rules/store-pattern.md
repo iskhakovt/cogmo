@@ -8,7 +8,7 @@ Each domain module owns its DB access in a `store/` subdirectory:
 
 | Store | Tables |
 |-|-|
-| `agent/store/` | users, profiles, profile_classes, custom_compartments, conversations, aliases, messages, conversation_summaries, turn_contexts, system_prompt_snapshots, steering_rules, core_memory_blocks, evolution_events, pending_memories, scheduled_tasks, sub_agents, voice_config, llm_providers, model_providers, image_providers, image_models |
+| `agent/store/` | users, profiles, profile_classes, custom_compartments, conversations, aliases, messages, conversation_summaries, turn_contexts, system_prompt_snapshots, steering_rules, core_memory_blocks, evolution_events, pending_memories, scheduled_tasks, sub_agents, voice_config, llm_providers, model_providers, image_providers, image_models, orchestration_cutovers |
 | `agent/coding/store/` | coding_repos, coding_tasks |
 | `agent/model-catalog/store/` | model_catalogs |
 | `agent/pipeline/store/` | pipeline_definitions, pipeline_runs |
@@ -19,6 +19,7 @@ Each domain module owns its DB access in a `store/` subdirectory:
 | `skills/store/` | skills, skill_deploys, skill_runs, skill_context_calls, skills_repo_layout, skills_repo_mirror |
 | `web/store/` | web_sessions |
 | `connector/store/` | connectors |
+| `temporal/store/` | owed_events |
 
 **Interface boundary, not table boundary.** A store implementation can import schemas from any module — JOINs and cross-table transactions are fine. Consumers depend on the store interface and mock it in tests. The schema defines ownership (who creates/migrates the table); the interface defines access (who can read/write what).
 

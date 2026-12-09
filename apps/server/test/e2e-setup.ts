@@ -26,6 +26,10 @@ const BAKE_TIMEOUT_MS = 20 * 60_000;
 /** How long a timed-out bake gets to exit on SIGTERM before SIGKILL. */
 const BAKE_KILL_GRACE_MS = 10_000;
 
+/** The app container's Temporal namespace, which the dev server creates at start, and task queue. */
+const TEMPORAL_NAMESPACE = "cogmo";
+const TEMPORAL_TASK_QUEUE = "cogmo-e2e";
+
 /**
  * Build the app image through the same bake file CI uses, so both tiers build
  * from one definition of what goes into it. `--load` imports the result into
@@ -110,13 +114,14 @@ export async function setup({ provide }: GlobalSetupContext) {
   console.log(`llmock at ${mock.url}, reachable from containers at ${llmockBase}`);
 
   console.log("Starting containers...");
-  const [pg, _rd, inn, rfs] = await Promise.all([
+  const [pg, _rd, inn, rfs, tmp] = await Promise.all([
     c.postgres(network).start(),
     c.redis(network).start(),
     c.inngest(network).start(),
     c.rustfs(network).start(),
+    c.temporal([TEMPORAL_NAMESPACE]).withNetwork(network).withNetworkAliases("temporal").start(),
   ]);
-  containers.push(pg, _rd, inn, rfs);
+  containers.push(pg, _rd, inn, rfs, tmp);
 
   // Slim Hindsight
   const llmockUrl = `${llmockBase}/v1`;
@@ -162,7 +167,7 @@ export async function setup({ provide }: GlobalSetupContext) {
   const seedContainer = await appImage
     .withNetwork(network)
     .withCommand(["seed"])
-    .withEnvironment({ DATABASE_URL: inNetworkDatabaseUrl })
+    .withEnvironment({ DATABASE_URL: inNetworkDatabaseUrl, TEMPORAL_ADDRESS: "temporal:7233" })
     .withWaitStrategy(Wait.forLogMessage(/seed complete/i))
     .withStartupTimeout(60_000)
     .start();
@@ -249,6 +254,9 @@ export async function setup({ provide }: GlobalSetupContext) {
       S3_ACCESS_KEY: c.S3_TEST_ACCESS_KEY,
       S3_SECRET_KEY: c.S3_TEST_SECRET_KEY,
       S3_BUCKET: "cogmo-files",
+      TEMPORAL_ADDRESS: "temporal:7233",
+      TEMPORAL_NAMESPACE,
+      TEMPORAL_TASK_QUEUE,
       INNGEST_DEV: "true",
       DEBOUNCE_IDLE_SECONDS: "0",
       DEBOUNCE_MAXWAIT_SECONDS: "0",
@@ -263,7 +271,13 @@ export async function setup({ provide }: GlobalSetupContext) {
       // No fetch from GitHub on the dev server's cron tick.
       MODEL_CATALOG_URL: "off",
     })
-    .withWaitStrategy(Wait.forLogMessage(/inngest connected/i))
+    // The worker starts before Inngest connects; both lines mean a serving app.
+    .withWaitStrategy(
+      Wait.forAll([
+        Wait.forLogMessage(/temporal worker running/),
+        Wait.forLogMessage(/inngest connected/i),
+      ]),
+    )
     .withStartupTimeout(60_000)
     .start();
   containers.push(appContainer);
@@ -275,6 +289,11 @@ export async function setup({ provide }: GlobalSetupContext) {
   provide("hindsightUrl", hindsightUrl);
   provide("hindsightApiKey", c.HINDSIGHT_TEST_API_KEY);
   provide("e2eDefaultUserId", defaultUserId);
+  provide("e2eTemporal", {
+    address: `${tmp.getHost()}:${tmp.getMappedPort(7233)}`,
+    namespace: TEMPORAL_NAMESPACE,
+    taskQueue: TEMPORAL_TASK_QUEUE,
+  });
   // Exposed so tests can `docker exec` into the app container. There's no
   // way to pass the testcontainers handle itself through `provide` (not
   // JSON), so we hand back the raw ID and tests use the host docker CLI.

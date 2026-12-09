@@ -51,7 +51,7 @@ surrounding file at the ref to confirm it.
 
 Review only what the diff introduces or changes. Pre-existing code is out of
 scope unless the diff extends the pattern. Test files are code: the idiom
-items (section 1) apply to them as well as section 6.
+items (section 1) apply to them as well as section 7.
 
 ## 3a. `code` mode checklist
 
@@ -103,8 +103,8 @@ the rule (`file` + a short exact quote).
   parameters every caller passes identically.
 
 **2. Architecture & DDD, as the repo defines it** — `AGENTS.md`, `store-pattern.md`, `state-machines.md`
-- 2a Infrastructure modules (`db/`, `inngest/`, `llm/`, `memory/`, `util/`)
-  hold no domain logic.
+- 2a Infrastructure modules (`db/`, `inngest/`, `temporal/`, `llm/`,
+  `memory/`, `util/`) hold no domain logic.
 - 2b Inngest functions are thin controllers: receive, call domain use cases,
   emit. Decision logic lives in a domain module testable without Inngest.
 - 2c Stores: stateless, `tx` first, no internal `runInTx`; multi-store
@@ -141,34 +141,66 @@ the rule (`file` + a short exact quote).
 - 4g No broad catch around `step.run` outside the rule's carve-outs; StepError
   rethrown unwrapped.
 
-**5. Data** — `.agents/rules/architecture-rules.md`
-- 5a Migrations and snapshots from `pnpm db:generate` (custom data
+**5. Temporal** — `.agents/rules/temporal.md` (n/a if the diff touches no workflow, activity or flow-layer function)
+- 5a Workflow files import only `@temporalio/workflow`, `@temporalio/common`,
+  pure modules and types; no I/O, and time and randomness only from the
+  sandbox. A domain workflow is `<name>.workflow.ts` in its owning module,
+  re-exported from `src/temporal/workflows.ts`.
+- 5b Activities are use cases with deps bound at boot; idempotent on durable
+  state (the keyed-insert shape); ids in, verdicts out; no secrets in
+  arguments or results.
+- 5c Every `proxyActivities` sets `startToCloseTimeout` and
+  `retry.maximumAttempts` (unlimited only for `emit` and `startRun`); long
+  work heartbeats and aborts on cancellation; a local activity only for a
+  seconds-long call.
+- 5d A use case's `Result` converts once, through `resultActivity` with a
+  disposition per kind; a workflow reads a failure with
+  `readActivityFailure`; no catch swallows a cancellation.
+- 5e Workflow-local state is a discriminated union matched `.exhaustive()`,
+  readable through a query; signal handlers are synchronous;
+  `allHandlersFinished` is awaited before completing or continuing as new,
+  never continue-as-new inside a handler; a long-lived workflow continues as
+  new below the signal cap with a carry that fits a payload.
+- 5f A change to a shipped workflow's commands is behind `patched()`; job,
+  signal, activity-argument and result schemas change additively; a removed
+  workflow type or activity stays registered.
+- 5g Functions are declared through `defineFunction`; every event id and
+  workflow id derives from durable state through the dispatcher; an event a
+  Temporal function concerns carries an id; workflows emit through `emit`.
+- 5h A moved function is deleted from Inngest in the same PR, together with
+  every function sharing its concurrency key.
+- 5i A new or changed workflow has an integration test on the dev server and
+  a committed history replayed by `src/temporal/flow/replay.test.ts`
+  (testing.md → Temporal Tests).
+
+**6. Data** — `.agents/rules/architecture-rules.md`
+- 6a Migrations and snapshots from `pnpm db:generate` (custom data
   migrations via `--custom`); journal edited only to rename a tag.
-- 5b New columns NOT NULL unless the nullability is justified in a comment or
+- 6b New columns NOT NULL unless the nullability is justified in a comment or
   the design doc.
-- 5c JSONB through `jsonbZod` with a named schema.
-- 5d The owning design doc's schema updated in the same diff.
-- 5e `pgEnum` for closed value sets; UUIDv7 `id` + `created_at` on new tables.
-- 5f `.proto` changes, and code that reads, writes or digests connector
+- 6c JSONB through `jsonbZod` with a named schema.
+- 6d The owning design doc's schema updated in the same diff.
+- 6e `pgEnum` for closed value sets; UUIDv7 `id` + `created_at` on new tables.
+- 6f `.proto` changes, and code that reads, writes or digests connector
   messages, follow `.agents/rules/protobuf.md` (presence, oneofs, unknown
   values, no deletions in v1, keys over canonical JSON, message bounds,
   regenerated code committed).
 
-**6. Tests** — `.agents/rules/testing.md`, `AGENTS.md` → Commits & PRs
-- 6a Red is behavioural: each new test would fail against the old code for the
+**7. Tests** — `.agents/rules/testing.md`, `AGENTS.md` → Commits & PRs
+- 7a Red is behavioural: each new test would fail against the old code for the
   behaviour it names — not merely because a new symbol is missing.
-- 6b Tests target the contract, one module per file.
-- 6c Every new error path and every swallowing catch has a test.
-- 6d `mock<T>()` instead of `as any` partials (outside the rule's caveats).
-- 6e `expectDefined` / `assertKind` instead of `!` and `as` narrowing.
-- 6f Inngest functions with new steps have replay tests.
+- 7b Tests target the contract, one module per file.
+- 7c Every new error path and every swallowing catch has a test.
+- 7d `mock<T>()` instead of `as any` partials (outside the rule's caveats).
+- 7e `expectDefined` / `assertKind` instead of `!` and `as` narrowing.
+- 7f Inngest functions with new steps have replay tests.
 
-**7. Bookkeeping** — `AGENTS.md` → Task Tracking, Commits & PRs
-- 7a Completed `todo.md` entry deleted; progress.md checked off where one exists.
-- 7b One new `changelog.d/YYYY-MM-DD-<slug>.md` fragment; present tense; no
+**8. Bookkeeping** — `AGENTS.md` → Task Tracking, Commits & PRs
+- 8a Completed `todo.md` entry deleted; progress.md checked off where one exists.
+- 8b One new `changelog.d/YYYY-MM-DD-<slug>.md` fragment; present tense; no
   existing fragment edited.
-- 7c Conventional, lowercase PR title; type matches the release impact.
-- 7d PR body: what and why, no per-file breakdown or LOC counts, untested
+- 8c Conventional, lowercase PR title; type matches the release impact.
+- 8d PR body: what and why, no per-file breakdown or LOC counts, untested
   paths flagged, no backslash-escaped backticks (a heredoc-built body).
 
 ## 3b. `design` mode checklist
@@ -196,6 +228,9 @@ markers.
   thin controllers, events) and the confidence markers used correctly.
 - D10 Claims about existing code verified: name each one you checked and
   whether it held, with `file:line`.
+- D11 A unit held in workflow history maps each item above as
+  `state-machines.md` → Workflow-internal units does, and keeps domain
+  lifecycle state in Postgres.
 
 ## 4. Guardrails
 

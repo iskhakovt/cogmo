@@ -8,14 +8,18 @@ import type { CodingStreamingRegistry } from "../agent/coding/streaming-registry
 import type { CompactConversationResult } from "../agent/conversation/compact-conversation.js";
 import { createDebounceFunctions, type DebounceConfig } from "../agent/debounce.js";
 import type { TriggerReflectionResult } from "../agent/evolution/index.js";
-import { createIdleTimer } from "../agent/idle-timer.js";
 import { env } from "../env.js";
-import { inboundArrived, inngest } from "../inngest/index.js";
+import type { EventPublisher } from "../inngest/durable.js";
+import { inngest } from "../inngest/index.js";
 import type { McpRegistryImpl } from "../mcp/registry.js";
 import type { SkillRunnerImpl } from "../skills/runner.js";
+import type { OwedEventRelay } from "../temporal/owed/relay.js";
 import { WebStreamRegistry } from "../transport/adapters/web/stream-registry.js";
-import { createBoundaryJanitor } from "../transport/boundary/janitor.js";
-import { createBoundaryWaiter } from "../transport/boundary/waiter.js";
+import {
+  type BoundaryActivities,
+  createBoundaryActivities,
+} from "../transport/boundary/activities.js";
+import { type ChannelActions, createChannelActions } from "../transport/channel-actions.js";
 import { createDeliveryRouter } from "../transport/delivery-router.js";
 import { startChannels } from "../transport/registry.js";
 import { createTransport, type Transport } from "../transport/transport.js";
@@ -39,6 +43,8 @@ export function sessionTiming(): SessionTiming {
 
 /** What every Transport drives besides the stores. */
 export interface TransportWiring {
+  publisher: EventPublisher;
+  owedRelay: Pick<OwedEventRelay, "wake">;
   idleTimeoutMs: number;
   skillRunner: SkillRunnerImpl;
   mcpRegistry: McpRegistryImpl;
@@ -68,8 +74,9 @@ export async function startTransport(core: CoreDeps, wiring: TransportWiring) {
     mcpRegistry: wiring.mcpRegistry,
     triggerReflection: wiring.triggerReflection,
     compactConversation: wiring.compactConversation,
-    inngest,
-    inboundArrived,
+    inngest: wiring.publisher,
+    owedEvents: core.owedEventStore,
+    owedRelay: wiring.owedRelay,
     attachments: core.attachmentStore,
     idleTimeoutMs: wiring.idleTimeoutMs,
   };
@@ -81,6 +88,8 @@ export async function startTransport(core: CoreDeps, wiring: TransportWiring) {
     adapterMap,
   } = await startChannels({
     ...transportDeps,
+    inngest,
+    publisher: wiring.publisher,
     webStream: webStreamRegistry,
     codingStreamingRegistry: wiring.codingStreamingRegistry,
     pipelineRunStore: core.pipelineRunStore,
@@ -116,23 +125,38 @@ export async function startTransport(core: CoreDeps, wiring: TransportWiring) {
     unsupportedChannels,
     deliveryRouter,
     webTransport,
+    channelActions: createChannelActions(adapterMap),
   };
 }
 
-export function createSessionFunctions(core: CoreDeps, timing: SessionTiming) {
-  const idleTimer = createIdleTimer({ idleTimeoutMs: timing.idleTimeoutMs });
-  const debounceFunctions = createDebounceFunctions(timing.debounceConfig);
-  const boundaryDeps = {
+export function createSessionFunctions(
+  core: CoreDeps,
+  timing: SessionTiming,
+  publisher: EventPublisher,
+) {
+  const debounceFunctions = createDebounceFunctions(timing.debounceConfig, {
+    runInTx: core.runInTx,
+    transportStore: core.transportStore,
+    publisher,
+  });
+  return { debounceFunctions };
+}
+
+/** The boundary hold's activities, acting on the channels `startTransport` started. */
+export function boundaryActivities(
+  core: CoreDeps,
+  owedRelay: Pick<OwedEventRelay, "wake">,
+  channelActions: ChannelActions,
+): BoundaryActivities {
+  return createBoundaryActivities({
     runInTx: core.runInTx,
     transportStore: core.transportStore,
     agentStore: core.agentStore,
-    inngest,
+    owedEvents: core.owedEventStore,
+    relay: owedRelay,
     defaultProfileId: core.profile.id,
-  };
-  const boundaryWaiter = createBoundaryWaiter(boundaryDeps);
-  const boundaryJanitor = createBoundaryJanitor({
-    ...boundaryDeps,
-    gracePeriodMs: env.BOUNDARY_PROMPT_TIMEOUT_SECONDS * 2 * 1000,
+    // Past the waiter's own window, so the janitor doesn't race it on a normal timeout.
+    janitorGraceMs: env.BOUNDARY_PROMPT_TIMEOUT_SECONDS * 2 * 1000,
+    channelActions,
   });
-  return { idleTimer, debounceFunctions, boundaryWaiter, boundaryJanitor };
 }

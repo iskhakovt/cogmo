@@ -1,12 +1,16 @@
 import type { Result } from "neverthrow";
 import type { EventPublisher } from "../../inngest/durable.js";
-import { type BoundaryResolvedReason, buildBoundaryPendingEvent } from "../../inngest/events.js";
+import { buildBoundaryPendingEvent } from "../../inngest/events.js";
+import { logger } from "../../logger.js";
+import type { OwedEventRelay } from "../../temporal/owed/relay.js";
+import type { OwedEventStore } from "../../temporal/store/index.js";
 import {
   type BoundaryChoice,
   type BoundaryResolved,
   type ResolveBoundaryError,
   resolveBoundary,
 } from "../boundary/resolve-boundary.js";
+import type { BoundaryResolvedReason } from "../boundary/resolved-reason.js";
 import type {
   BoundaryPendingRow,
   BufferedInboundEntry,
@@ -41,7 +45,9 @@ export interface BoundaryNamespace {
   /**
    * Start a new hold: persist the boundary_pending row carrying the first
    * buffered inbound + the prompt message id, then emit
-   * `conversation/boundary/pending` so the waiter starts ticking.
+   * `conversation/boundary/pending` so the waiter starts ticking. The emit is
+   * best effort: a failure is logged and the committed hold returned, which
+   * the janitor resolves past its expiry and grace.
    * Returns the row id so the adapter can encode it into the inline-keyboard
    * `callback_data`.
    */
@@ -59,7 +65,7 @@ export interface BoundaryNamespace {
 
   /**
    * Resolve an open hold — drain its buffer, swap or create the session,
-   * emit `inbound/arrived` per drained entry + `boundary/resolved`.
+   * owe `inbound/arrived` per drained entry + `boundary/resolved`.
    * Idempotent. See `resolveBoundary` for semantics.
    */
   resolve(args: {
@@ -69,9 +75,14 @@ export interface BoundaryNamespace {
   }): Promise<Result<BoundaryResolved, ResolveBoundaryError>>;
 }
 
-export function createBoundary(
-  deps: TransportContext & { inngest: EventPublisher; defaultProfileId: string },
-): BoundaryNamespace {
+interface BoundaryDeps extends TransportContext {
+  inngest: EventPublisher;
+  owedEvents: OwedEventStore;
+  relay: Pick<OwedEventRelay, "wake">;
+  defaultProfileId: string;
+}
+
+export function createBoundary(deps: BoundaryDeps): BoundaryNamespace {
   const { channelId, runInTx, transportStore, agentStore, inngest, defaultProfileId } = deps;
   return {
     async peek(platformAddress, minUserTurns, snippetMaxChars) {
@@ -114,14 +125,19 @@ export function createBoundary(
           expiresAt,
         }),
       );
-      await inngest.send(
-        buildBoundaryPendingEvent({
-          boundaryId: id,
-          channelId,
-          platformAddress: params.platformAddress,
-          timeoutMs: params.timeoutMs,
-        }),
-      );
+      try {
+        await inngest.send(
+          buildBoundaryPendingEvent({
+            boundaryId: id,
+            channelId,
+            platformAddress: params.platformAddress,
+            timeoutMs: params.timeoutMs,
+          }),
+        );
+      } catch (err) {
+        // The hold is committed: the janitor resolves it past expiry and grace.
+        logger.warn({ err, boundaryId: id }, "boundary: announcing the hold failed");
+      }
       return { boundaryId: id };
     },
 
@@ -135,7 +151,8 @@ export function createBoundary(
           runInTx,
           transportStore,
           agentStore,
-          inngest,
+          owedEvents: deps.owedEvents,
+          relay: deps.relay,
           channelId,
           defaultProfileId,
         },

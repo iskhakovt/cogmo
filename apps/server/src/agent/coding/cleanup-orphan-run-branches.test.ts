@@ -2,6 +2,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { RequestError } from "@octokit/request-error";
+import { ApplicationFailure } from "@temporalio/common";
 import { sql } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
@@ -9,11 +10,20 @@ import type { Database, Transactor } from "../../db/index.js";
 import type { SecretsStore } from "../../secrets/store/index.js";
 import { expectOk } from "../../test/assertions.js";
 import { parkCodingTaskAt } from "../../test/coding-fixtures.js";
-import { makeStepRun } from "../../test/factories.js";
-import { fakeDurable } from "../../test/fake-durable.js";
 import { createTestDatabase, truncateAll } from "../../test/pglite.js";
-import { sweepRepo } from "./cleanup-orphan-run-branches.js";
+import {
+  type CleanupOrphanRunBranchesDeps,
+  createRunBranchSweepActivities,
+  type RunBranchRemote,
+  runBranchSweepCronFunction,
+  runBranchSweepRepoFunction,
+} from "./cleanup-orphan-run-branches.js";
 import { type CodingRepoRow, type CodingTaskRow, DrizzleCodingStore } from "./store/index.js";
+
+vi.mock("../../temporal/heartbeat.js", () => ({
+  heartbeating: <T>(work: (signal: AbortSignal) => Promise<T>) =>
+    work(new AbortController().signal),
+}));
 
 let db: Database;
 let tx: Transactor;
@@ -43,9 +53,6 @@ const validIdentity = JSON.stringify({
   login: "cogmo-bot",
   id: "12345",
 });
-
-// Runs each step body inline, as the orchestrator tests do.
-const stepRun = makeStepRun();
 
 async function seedRepo(): Promise<CodingRepoRow> {
   return tx((trx) =>
@@ -114,58 +121,132 @@ function fakeOctokit(refs: string[]): { factory: () => unknown; calls: OctokitFa
   };
 }
 
-describe("sweepRepo", () => {
-  it("deletes refs whose task is terminal AND >7d old", async () => {
-    const repo = await seedRepo();
-    const oldTask = await insertTaskWithStatus(repo.id, "pr_open");
-    // Backdate to 8 days ago.
-    const eightDaysAgo = new Date(Date.now() - 8 * 24 * 3600 * 1000);
+function sweepDeps(oct: { factory: () => unknown }): CleanupOrphanRunBranchesDeps {
+  return {
+    runInTx: tx,
+    store,
+    secretsStore: fakeSecretsStore(),
+    octokitFactory: oct.factory as never,
+  };
+}
+
+function githubError(status: number, headers: Record<string, string>): RequestError {
+  return new RequestError(`simulated ${status}`, status, {
+    request: { method: "DELETE", url: "https://api.github.com/", headers: {} },
+    response: { status, url: "https://api.github.com/", headers, data: {} },
+  });
+}
+
+/** The `ApplicationFailure` `resultActivity` throws: its type, and whether it is retried. */
+async function failureOf(run: Promise<unknown>): Promise<{ type: unknown; nonRetryable: unknown }> {
+  const error = await run.then(
+    () => null,
+    (e: unknown) => e,
+  );
+  expect(error).toBeInstanceOf(ApplicationFailure);
+  if (!(error instanceof ApplicationFailure)) throw new Error("not an ApplicationFailure");
+  return { type: error.type, nonRetryable: error.nonRetryable };
+}
+
+function missingIdentity(deps: CleanupOrphanRunBranchesDeps): CleanupOrphanRunBranchesDeps {
+  const secretsStore = mock<SecretsStore>();
+  secretsStore.getSecret.mockResolvedValue(undefined);
+  return { ...deps, secretsStore };
+}
+
+const EIGHT_DAYS_MS = 8 * 24 * 3600 * 1000;
+
+async function backdate(taskIds: string[], createdAt: Date, planApprovedAt: Date | null) {
+  for (const id of taskIds) {
     await db.execute(
-      sql`UPDATE coding_tasks SET created_at = ${eightDaysAgo}, plan_approved_at = ${eightDaysAgo} WHERE id = ${oldTask.id}`,
+      sql`UPDATE coding_tasks SET created_at = ${createdAt}, plan_approved_at = ${planApprovedAt} WHERE id = ${id}`,
     );
+  }
+}
 
-    const oct = fakeOctokit([`refs/heads/cogmo/run/${oldTask.id}`]);
-    const result = await sweepRepo(
-      {
-        runInTx: tx,
-        store,
-        secretsStore: fakeSecretsStore(),
-        octokitFactory: oct.factory as never,
-      },
-      repo.id,
-      stepRun,
-    );
+const REMOTE: RunBranchRemote = { owner: "owner", repo: "example", identityName: "default" };
 
-    expect(result.deleted).toBe(1);
-    expect(result.skipped).toBe(0);
-    expect(oct.calls.deleteRef).toHaveBeenCalledTimes(1);
-    expect(oct.calls.deleteRef.mock.calls[0]?.[0]).toEqual({
-      owner: "owner",
-      repo: "example",
-      ref: `heads/cogmo/run/${oldTask.id}`,
+async function planRunBranchSweep(deps: CleanupOrphanRunBranchesDeps, repoId: string) {
+  const outcome = await createRunBranchSweepActivities(deps).planRunBranchSweep(repoId);
+  // Every failure is thrown, so the outcome's error side is empty.
+  return outcome.ok ? outcome.value : outcome.error;
+}
+
+function deleteRunBranch(
+  deps: CleanupOrphanRunBranchesDeps,
+  args: { remote: RunBranchRemote; taskId: string },
+) {
+  return createRunBranchSweepActivities(deps).deleteRunBranch(args);
+}
+
+describe("run-branch sweep functions", () => {
+  it("are a weekly cron and a per-repo sweep on one lane, two at a time", () => {
+    expect(runBranchSweepCronFunction).toMatchObject({
+      id: "coding-orphan-run-branch-sweep-cron",
+      workflowType: "runBranchSweepCronWorkflow",
+      trigger: null,
+      lane: null,
+      cron: { schedule: "0 4 * * 0", paused: false },
+    });
+    expect(runBranchSweepRepoFunction).toMatchObject({
+      id: "coding-orphan-run-branch-sweep-repo",
+      workflowType: "runBranchSweepRepoWorkflow",
+      trigger: "coding/run-branch-sweep/repo",
+      lane: { scope: "coding-orphan-run-branch-sweep-repo", limit: 2, key: null },
+      cron: null,
     });
   });
+});
 
-  it("skips refs whose task is terminal but younger than 7d (not yet stale)", async () => {
+describe("listRunBranchSweepRepos", () => {
+  it("lists every managed repo", async () => {
     const repo = await seedRepo();
-    const recentTask = await insertTaskWithStatus(repo.id, "failed");
+    const { listRunBranchSweepRepos } = createRunBranchSweepActivities(sweepDeps(fakeOctokit([])));
+
+    expect(await listRunBranchSweepRepos()).toEqual([repo.id]);
+  });
+
+  it("finds nothing to sweep where coding is not configured", async () => {
+    await seedRepo();
+    const activities = createRunBranchSweepActivities(null);
+
+    expect(await activities.listRunBranchSweepRepos()).toEqual([]);
+    expect(await activities.planRunBranchSweep("019d0000-0000-7000-8000-000000000099")).toEqual({
+      ok: true,
+      value: { kind: "repo_gone" },
+    });
+  });
+});
+
+describe("planRunBranchSweep", () => {
+  it("judges a ref stale when its task is terminal AND >7d old", async () => {
+    const repo = await seedRepo();
+    const oldTask = await insertTaskWithStatus(repo.id, "pr_open");
+    const eightDaysAgo = new Date(Date.now() - EIGHT_DAYS_MS);
+    await backdate([oldTask.id], eightDaysAgo, eightDaysAgo);
+
+    const oct = fakeOctokit([`refs/heads/cogmo/run/${oldTask.id}`]);
+    const plan = await planRunBranchSweep(sweepDeps(oct), repo.id);
+
+    expect(plan).toEqual({
+      kind: "planned",
+      remote: { owner: "owner", repo: "example", identityName: repo.identityName },
+      stale: [oldTask.id],
+      skipped: 0,
+      deferred: 0,
+    });
+    expect(oct.calls.deleteRef).not.toHaveBeenCalled();
+  });
+
+  it("keeps refs whose task is terminal but younger than 7d (not yet stale)", async () => {
+    const repo = await seedRepo();
     // Default `created_at = now()` — within retention window.
+    const recentTask = await insertTaskWithStatus(repo.id, "failed");
 
     const oct = fakeOctokit([`refs/heads/cogmo/run/${recentTask.id}`]);
-    const result = await sweepRepo(
-      {
-        runInTx: tx,
-        store,
-        secretsStore: fakeSecretsStore(),
-        octokitFactory: oct.factory as never,
-      },
-      repo.id,
-      stepRun,
-    );
+    const plan = await planRunBranchSweep(sweepDeps(oct), repo.id);
 
-    expect(result.deleted).toBe(0);
-    expect(result.skipped).toBe(1);
-    expect(oct.calls.deleteRef).not.toHaveBeenCalled();
+    expect(plan).toMatchObject({ kind: "planned", stale: [], skipped: 1 });
   });
 
   it("keeps a failed task's branch for 7 days from approval, however long the plan waited at the gate", async () => {
@@ -173,209 +254,138 @@ describe("sweepRepo", () => {
     const task = await insertTaskWithStatus(repo.id, "failed");
     const tenDaysAgo = new Date(Date.now() - 10 * 24 * 3600 * 1000);
     const oneDayAgo = new Date(Date.now() - 24 * 3600 * 1000);
-    await db.execute(
-      sql`UPDATE coding_tasks SET created_at = ${tenDaysAgo}, plan_approved_at = ${oneDayAgo} WHERE id = ${task.id}`,
-    );
+    await backdate([task.id], tenDaysAgo, oneDayAgo);
 
     const oct = fakeOctokit([`refs/heads/cogmo/run/${task.id}`]);
-    const result = await sweepRepo(
-      {
-        runInTx: tx,
-        store,
-        secretsStore: fakeSecretsStore(),
-        octokitFactory: oct.factory as never,
-      },
-      repo.id,
-      stepRun,
-    );
+    const plan = await planRunBranchSweep(sweepDeps(oct), repo.id);
 
-    expect(result).toEqual({ repoId: repo.id, deleted: 0, skipped: 1, errors: 0 });
-    expect(oct.calls.deleteRef).not.toHaveBeenCalled();
+    expect(plan).toMatchObject({ kind: "planned", stale: [], skipped: 1 });
   });
 
-  it("deletes a failed task's branch once 7 days have passed since approval", async () => {
+  it("judges a failed task's branch stale once 7 days have passed since approval", async () => {
     const repo = await seedRepo();
     const task = await insertTaskWithStatus(repo.id, "failed");
     const tenDaysAgo = new Date(Date.now() - 10 * 24 * 3600 * 1000);
-    const eightDaysAgo = new Date(Date.now() - 8 * 24 * 3600 * 1000);
-    await db.execute(
-      sql`UPDATE coding_tasks SET created_at = ${tenDaysAgo}, plan_approved_at = ${eightDaysAgo} WHERE id = ${task.id}`,
-    );
+    await backdate([task.id], tenDaysAgo, new Date(Date.now() - EIGHT_DAYS_MS));
 
     const oct = fakeOctokit([`refs/heads/cogmo/run/${task.id}`]);
-    const result = await sweepRepo(
-      {
-        runInTx: tx,
-        store,
-        secretsStore: fakeSecretsStore(),
-        octokitFactory: oct.factory as never,
-      },
-      repo.id,
-      stepRun,
-    );
+    const plan = await planRunBranchSweep(sweepDeps(oct), repo.id);
 
-    expect(result).toEqual({ repoId: repo.id, deleted: 1, skipped: 0, errors: 0 });
+    expect(plan).toMatchObject({ kind: "planned", stale: [task.id], skipped: 0 });
   });
 
   it("falls back to created_at for a failed task that never reached approval", async () => {
     const repo = await seedRepo();
     // `failed` from `queued`: `plan_approved_at` stays null.
     const task = await insertTaskWithStatus(repo.id, "failed");
-    const eightDaysAgo = new Date(Date.now() - 8 * 24 * 3600 * 1000);
-    await db.execute(
-      sql`UPDATE coding_tasks SET created_at = ${eightDaysAgo} WHERE id = ${task.id}`,
-    );
+    await backdate([task.id], new Date(Date.now() - EIGHT_DAYS_MS), null);
     const row = await tx((trx) => store.getTask(trx, task.id));
     expect(row?.planApprovedAt).toBeNull();
 
     const oct = fakeOctokit([`refs/heads/cogmo/run/${task.id}`]);
-    const result = await sweepRepo(
-      {
-        runInTx: tx,
-        store,
-        secretsStore: fakeSecretsStore(),
-        octokitFactory: oct.factory as never,
-      },
-      repo.id,
-      stepRun,
-    );
+    const plan = await planRunBranchSweep(sweepDeps(oct), repo.id);
 
-    expect(result).toEqual({ repoId: repo.id, deleted: 1, skipped: 0, errors: 0 });
+    expect(plan).toMatchObject({ kind: "planned", stale: [task.id], skipped: 0 });
   });
 
-  it("never sweeps non-terminal tasks regardless of age (user owns stuck approvals)", async () => {
+  it("never judges non-terminal tasks stale regardless of age (user owns stuck approvals)", async () => {
     const repo = await seedRepo();
     const oldNonTerminal = await insertTaskWithStatus(repo.id, "awaiting_approval");
-    const tenDaysAgo = new Date(Date.now() - 10 * 24 * 3600 * 1000);
-    await db.execute(
-      sql`UPDATE coding_tasks SET created_at = ${tenDaysAgo} WHERE id = ${oldNonTerminal.id}`,
-    );
+    await backdate([oldNonTerminal.id], new Date(Date.now() - 10 * 24 * 3600 * 1000), null);
 
     const oct = fakeOctokit([`refs/heads/cogmo/run/${oldNonTerminal.id}`]);
-    const result = await sweepRepo(
-      {
-        runInTx: tx,
-        store,
-        secretsStore: fakeSecretsStore(),
-        octokitFactory: oct.factory as never,
-      },
-      repo.id,
-      stepRun,
-    );
+    const plan = await planRunBranchSweep(sweepDeps(oct), repo.id);
 
-    expect(result.deleted).toBe(0);
-    expect(result.skipped).toBe(1);
-    expect(oct.calls.deleteRef).not.toHaveBeenCalled();
+    expect(plan).toMatchObject({ kind: "planned", stale: [], skipped: 1 });
   });
 
-  it("deletes refs with no matching task row (foreign or DB-deleted)", async () => {
+  it("judges refs with no matching task row stale (foreign or DB-deleted)", async () => {
     const repo = await seedRepo();
     const orphanRef = "019d0000-0000-7000-8000-000000000abc";
 
     const oct = fakeOctokit([`refs/heads/cogmo/run/${orphanRef}`]);
-    const result = await sweepRepo(
-      {
-        runInTx: tx,
-        store,
-        secretsStore: fakeSecretsStore(),
-        octokitFactory: oct.factory as never,
-      },
-      repo.id,
-      stepRun,
-    );
+    const plan = await planRunBranchSweep(sweepDeps(oct), repo.id);
 
-    expect(result.deleted).toBe(1);
+    expect(plan).toMatchObject({ kind: "planned", stale: [orphanRef], skipped: 0 });
   });
 
-  it("returns zeros when the repo lists no run-branch refs", async () => {
+  it("plans nothing when the repo lists no run-branch refs", async () => {
     const repo = await seedRepo();
     const oct = fakeOctokit([]);
-    const result = await sweepRepo(
-      {
-        runInTx: tx,
-        store,
-        secretsStore: fakeSecretsStore(),
-        octokitFactory: oct.factory as never,
-      },
-      repo.id,
-      stepRun,
-    );
+    const plan = await planRunBranchSweep(sweepDeps(oct), repo.id);
 
-    expect(result).toEqual({ repoId: repo.id, deleted: 0, skipped: 0, errors: 0 });
-    expect(oct.calls.deleteRef).not.toHaveBeenCalled();
+    expect(plan).toMatchObject({ kind: "planned", stale: [], skipped: 0 });
   });
 
-  it("continues to next ref after a delete failure (one bad ref doesn't block the sweep)", async () => {
+  it("plans at most 500 deletes, oldest first, and defers the rest to the next run", async () => {
     const repo = await seedRepo();
-    const taskA = await insertTaskWithStatus(repo.id, "pr_open");
-    const taskB = await insertTaskWithStatus(repo.id, "pr_open");
-    const eightDaysAgo = new Date(Date.now() - 8 * 24 * 3600 * 1000);
-    await db.execute(
-      sql`UPDATE coding_tasks SET created_at = ${eightDaysAgo}, plan_approved_at = ${eightDaysAgo} WHERE id IN (${taskA.id}, ${taskB.id})`,
+    // No task rows: every ref is stale. Ids sort as UUIDv7s do, by age.
+    const ids = Array.from(
+      { length: 503 },
+      (_, i) => `019d0000-0000-7000-8000-${String(i).padStart(12, "0")}`,
     );
+    const oct = fakeOctokit(ids.toReversed().map((id) => `refs/heads/cogmo/run/${id}`));
 
-    // First delete throws a non-404/422 error (e.g. transient 502).
-    // Second delete succeeds. After the first throws, the loop catches
-    // and continues — so deleted=1 and errors=1, not deleted=0 with
-    // the function aborting on the first failure.
-    const oct = fakeOctokit([
-      `refs/heads/cogmo/run/${taskA.id}`,
-      `refs/heads/cogmo/run/${taskB.id}`,
-    ]);
-    let call = 0;
-    oct.calls.deleteRef.mockImplementation(async () => {
-      call++;
-      if (call === 1) throw new Error("simulated 502");
-      return { status: 204 };
-    });
+    const plan = await planRunBranchSweep(sweepDeps(oct), repo.id);
 
-    const result = await sweepRepo(
-      {
-        runInTx: tx,
-        store,
-        secretsStore: fakeSecretsStore(),
-        octokitFactory: oct.factory as never,
-      },
-      repo.id,
-      stepRun,
-    );
-
-    expect(result).toEqual({
-      repoId: repo.id,
-      deleted: 1,
-      skipped: 0,
-      errors: 1,
-    });
-    expect(oct.calls.deleteRef).toHaveBeenCalledTimes(2);
+    expect(plan).toMatchObject({ kind: "planned", stale: ids.slice(0, 500), deferred: 3 });
   });
 
-  it("returns zeros when the repo row was deleted between fan-out and sweep", async () => {
-    // Fan-out emits a list of repos; one of them could be deleted between
-    // the list query and the per-repo sweep firing. The sweeper must
-    // log-info and return zeros, NOT throw and re-poison the function.
+  it("fails without retry when the repo's identity is missing", async () => {
+    const repo = await seedRepo();
     const oct = fakeOctokit([]);
-    const result = await sweepRepo(
-      {
-        runInTx: tx,
-        store,
-        secretsStore: fakeSecretsStore(),
-        octokitFactory: oct.factory as never,
-      },
-      "019d0000-0000-7000-8000-000000000099", // unknown repoId
-      stepRun,
-    );
 
-    expect(result).toEqual({
-      repoId: "019d0000-0000-7000-8000-000000000099",
-      deleted: 0,
-      skipped: 0,
-      errors: 0,
-    });
+    expect(
+      await failureOf(
+        createRunBranchSweepActivities(missingIdentity(sweepDeps(oct))).planRunBranchSweep(repo.id),
+      ),
+    ).toEqual({ type: "identity_unavailable", nonRetryable: true });
+    expect(oct.calls.paginate).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [401, {}, "github_rejected", true],
+    [404, {}, "github_rejected", true],
+    [403, {}, "github_rejected", true],
+    [403, { "retry-after": "60" }, "github_unavailable", false],
+    [403, { "x-ratelimit-remaining": "0" }, "github_unavailable", false],
+    [429, {}, "github_unavailable", false],
+    [502, {}, "github_unavailable", false],
+  ])(
+    "fails a listing GitHub answers %i (%o) as %s, retried unless %s",
+    async (status, headers, type, nonRetryable) => {
+      const repo = await seedRepo();
+      const oct = fakeOctokit([]);
+      oct.calls.paginate.mockRejectedValue(githubError(status, headers));
+
+      expect(
+        await failureOf(createRunBranchSweepActivities(sweepDeps(oct)).planRunBranchSweep(repo.id)),
+      ).toEqual({ type, nonRetryable });
+    },
+  );
+
+  it("retries a listing that fails on the network", async () => {
+    const repo = await seedRepo();
+    const oct = fakeOctokit([]);
+    oct.calls.paginate.mockRejectedValue(new TypeError("fetch failed"));
+
+    expect(
+      await failureOf(createRunBranchSweepActivities(sweepDeps(oct)).planRunBranchSweep(repo.id)),
+    ).toEqual({ type: "github_unavailable", nonRetryable: false });
+  });
+
+  it("returns repo_gone when the repo row was deleted between fan-out and sweep", async () => {
+    // The cron lists the repos; one could be deleted before its sweep runs.
+    // The sweep must return, not throw and fail the run.
+    const oct = fakeOctokit([]);
+    const plan = await planRunBranchSweep(sweepDeps(oct), "019d0000-0000-7000-8000-000000000099");
+
+    expect(plan).toEqual({ kind: "repo_gone" });
     // Never reached the GitHub side.
     expect(oct.calls.paginate).not.toHaveBeenCalled();
   });
 
-  it("returns zeros when the repo's remote URL is unparseable", async () => {
+  it("returns unparseable_remote when the repo's remote URL is unparseable", async () => {
     // A malformed remoteUrl (e.g. someone hand-edited `coding_repos` to a
     // local path) means parseRemoteUrl returns null. The sweep must not
     // try to call GitHub.
@@ -398,118 +408,69 @@ describe("sweepRepo", () => {
     );
 
     const oct = fakeOctokit([]);
-    const result = await sweepRepo(
-      {
-        runInTx: tx,
-        store,
-        secretsStore: fakeSecretsStore(),
-        octokitFactory: oct.factory as never,
-      },
-      repo.id,
-      stepRun,
-    );
+    const plan = await planRunBranchSweep(sweepDeps(oct), repo.id);
 
-    expect(result).toEqual({ repoId: repo.id, deleted: 0, skipped: 0, errors: 0 });
+    expect(plan).toEqual({ kind: "unparseable_remote" });
     expect(oct.calls.paginate).not.toHaveBeenCalled();
   });
+});
 
-  it("treats GitHub 404 + 422 on deleteRef as 'ref already gone' (logs info, increments deleted)", async () => {
-    // GitHub returns 422 when you try to delete a ref that doesn't exist;
-    // some setups return 404. Either way the operational result is "the
-    // ref is gone, which is what we wanted" — must not increment errors.
-    const repo = await seedRepo();
-    const taskA = await insertTaskWithStatus(repo.id, "pr_open");
-    const taskB = await insertTaskWithStatus(repo.id, "pr_open");
-    const eightDaysAgo = new Date(Date.now() - 8 * 24 * 3600 * 1000);
-    await db.execute(
-      sql`UPDATE coding_tasks SET created_at = ${eightDaysAgo}, plan_approved_at = ${eightDaysAgo} WHERE id IN (${taskA.id}, ${taskB.id})`,
-    );
+describe("deleteRunBranch", () => {
+  it("deletes the task's run branch on the remote", async () => {
+    const taskId = "019d0000-0000-7000-8000-000000000abc";
+    const oct = fakeOctokit([]);
 
-    const oct = fakeOctokit([
-      `refs/heads/cogmo/run/${taskA.id}`,
-      `refs/heads/cogmo/run/${taskB.id}`,
-    ]);
-    let call = 0;
-    oct.calls.deleteRef.mockImplementation(async () => {
-      call++;
-      // First call: simulate GitHub 422; second: 404. Both swallowed.
-      const err = new RequestError("Reference does not exist", call === 1 ? 422 : 404, {
-        request: { method: "DELETE", url: "https://api.github.com/...", headers: {} },
-      });
-      throw err;
+    await deleteRunBranch(sweepDeps(oct), { remote: REMOTE, taskId });
+
+    expect(oct.calls.deleteRef).toHaveBeenCalledExactlyOnceWith({
+      owner: "owner",
+      repo: "example",
+      ref: `heads/cogmo/run/${taskId}`,
     });
-
-    const result = await sweepRepo(
-      {
-        runInTx: tx,
-        store,
-        secretsStore: fakeSecretsStore(),
-        octokitFactory: oct.factory as never,
-      },
-      repo.id,
-      stepRun,
-    );
-
-    expect(result.deleted).toBe(2); // counted as deleted (ref ended up gone)
-    expect(result.errors).toBe(0); // 404/422 are NOT errors
   });
 
-  it("replays an earlier build's full-row load-repo memo and reads retention past a load-tasks memo", async () => {
-    // An earlier build returned the whole repo row from `load-repo` and the
-    // task rows from `load-tasks`; a run in flight replays them, `Date`s
-    // already turned to ISO strings by the round-trip.
-    const repo = await seedRepo();
-    const oldTask = await insertTaskWithStatus(repo.id, "pr_open");
-    const recentTask = await insertTaskWithStatus(repo.id, "failed");
-    const eightDaysAgo = new Date(Date.now() - 8 * 24 * 3600 * 1000);
-    await db.execute(
-      sql`UPDATE coding_tasks SET created_at = ${eightDaysAgo}, plan_approved_at = ${eightDaysAgo} WHERE id = ${oldTask.id}`,
+  it.each([404, 422])("treats GitHub's %i as 'ref already gone'", async (status) => {
+    // GitHub returns 422 when you try to delete a ref that doesn't exist;
+    // some setups return 404. Either way the ref is gone, which is what we
+    // wanted, so the delete succeeds.
+    const oct = fakeOctokit([]);
+    oct.calls.deleteRef.mockRejectedValue(
+      new RequestError("Reference does not exist", status, {
+        request: { method: "DELETE", url: "https://api.github.com/...", headers: {} },
+      }),
     );
-    const tasks = await tx((trx) => store.getTasksByIds(trx, [oldTask.id, recentTask.id]));
-    // Verdicts inverted from the committed rows: a body that read this memo
-    // would skip the old task and delete the recent one.
-    const thirtyDaysAgo = new Date(Date.now() - 30 * 24 * 3600 * 1000);
-    const loadTasksMemo = tasks.map((t) =>
-      t.id === oldTask.id
-        ? { ...t, status: "executing" as const }
-        : { ...t, createdAt: thirtyDaysAgo, planApprovedAt: thirtyDaysAgo },
+
+    await expect(deleteRunBranch(sweepDeps(oct), { remote: REMOTE, taskId: "t" })).resolves.toEqual(
+      { ok: true, value: undefined },
     );
-    const memo = {
-      // Another owner than the committed row's, so the delete shows the
-      // repo came from the memo.
-      "load-repo": JSON.parse(
-        JSON.stringify({ ...repo, remoteUrl: "https://github.com/memo-owner/example.git" }),
+  });
+
+  it("fails without retry when GitHub rejects the delete", async () => {
+    const oct = fakeOctokit([]);
+    oct.calls.deleteRef.mockRejectedValue(githubError(403, {}));
+
+    expect(
+      await failureOf(deleteRunBranch(sweepDeps(oct), { remote: REMOTE, taskId: "t" })),
+    ).toEqual({ type: "github_rejected", nonRetryable: true });
+  });
+
+  it("fails for the activity's retries on a 5xx", async () => {
+    const oct = fakeOctokit([]);
+    oct.calls.deleteRef.mockRejectedValue(githubError(502, {}));
+
+    expect(
+      await failureOf(deleteRunBranch(sweepDeps(oct), { remote: REMOTE, taskId: "t" })),
+    ).toEqual({ type: "github_unavailable", nonRetryable: false });
+  });
+
+  it("fails without retry when the identity is missing", async () => {
+    const oct = fakeOctokit([]);
+
+    expect(
+      await failureOf(
+        deleteRunBranch(missingIdentity(sweepDeps(oct)), { remote: REMOTE, taskId: "t" }),
       ),
-      "load-tasks": JSON.parse(JSON.stringify(loadTasksMemo)),
-    };
-
-    const step = fakeDurable({ memo });
-    const oct = fakeOctokit([
-      `refs/heads/cogmo/run/${oldTask.id}`,
-      `refs/heads/cogmo/run/${recentTask.id}`,
-    ]);
-    const result = await sweepRepo(
-      {
-        runInTx: tx,
-        store,
-        secretsStore: fakeSecretsStore(),
-        octokitFactory: oct.factory as never,
-      },
-      repo.id,
-      step.run,
-    );
-
-    expect(step.stepIds()).toEqual([
-      "load-repo",
-      "list-run-refs",
-      "load-task-retention",
-      `delete-${oldTask.id}`,
-    ]);
-    expect(result).toEqual({ repoId: repo.id, deleted: 1, skipped: 1, errors: 0 });
-    expect(oct.calls.deleteRef).toHaveBeenCalledExactlyOnceWith({
-      owner: "memo-owner",
-      repo: "example",
-      ref: `heads/cogmo/run/${oldTask.id}`,
-    });
+    ).toEqual({ type: "identity_unavailable", nonRetryable: true });
+    expect(oct.calls.deleteRef).not.toHaveBeenCalled();
   });
 });

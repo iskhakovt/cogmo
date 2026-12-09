@@ -74,9 +74,9 @@ const IDENTITY: GitHubIdentity = {
 let sendSpy: ReturnType<typeof spyOnInngestSend>;
 
 beforeEach(() => {
-  // The engine drives `inngest._send` for `step.sendEvent`; without a stub
-  // each emit waits out an ECONNREFUSED retry against a dev server that
-  // isn't running.
+  // The tests publish through the client, whose `send` drives
+  // `inngest._send`; without a stub each emit waits out an ECONNREFUSED retry
+  // against a dev server that isn't running.
   sendSpy = spyOnInngestSend(inngest);
   sendSpy.mockResolvedValue({ ids: [] });
 });
@@ -208,7 +208,7 @@ function emittedEvents(spy: ReturnType<typeof spyOnInngestSend>) {
 describe("coding-task-verify — Inngest replay", () => {
   it("verifies, pushes, and opens the PR exactly once across the run's boundaries", async () => {
     const h = setup(verifiableTask(), null);
-    const fn = createCodingVerifyOrchestrator(h.deps, inngest);
+    const fn = createCodingVerifyOrchestrator(h.deps, inngest, inngest);
 
     const engine = new InngestTestEngine({ function: fn, events: [cliDoneEvent] });
     const { result, error } = await engine.execute();
@@ -252,7 +252,7 @@ describe("coding-task-verify — Inngest replay", () => {
 
   it("serves a cached verify verdict without re-running the suite", async () => {
     const h = setup(verifiableTask(), null);
-    const fn = createCodingVerifyOrchestrator(h.deps, inngest);
+    const fn = createCodingVerifyOrchestrator(h.deps, inngest, inngest);
 
     const engine = new InngestTestEngine({
       function: fn,
@@ -291,7 +291,7 @@ describe("coding-task-verify — Inngest replay", () => {
     // target, and the run goes on to open the PR rather than re-pushing or
     // stopping.
     const h = setup(verifiableTask({ status: "pushed" }), null);
-    const fn = createCodingVerifyOrchestrator(h.deps, inngest);
+    const fn = createCodingVerifyOrchestrator(h.deps, inngest, inngest);
 
     const engine = new InngestTestEngine({
       function: fn,
@@ -333,7 +333,7 @@ describe("coding-task-verify — Inngest replay", () => {
     // on; `transition-pr-open` reads `stale` at its own target; the run then
     // sends the `pr-opened` it owes, without a second `pulls.create`.
     const h = setup(verifiableTask({ status: "pr_open" }), null);
-    const fn = createCodingVerifyOrchestrator(h.deps, inngest);
+    const fn = createCodingVerifyOrchestrator(h.deps, inngest, inngest);
 
     const engine = new InngestTestEngine({
       function: fn,
@@ -389,7 +389,7 @@ describe("coding-task-verify — Inngest replay", () => {
     // without running identity resolution — whose failure would otherwise
     // flip an already-terminal task to `failed`.
     const h = setup(verifiableTask({ status: "pr_open" }), null);
-    const fn = createCodingVerifyOrchestrator(h.deps, inngest);
+    const fn = createCodingVerifyOrchestrator(h.deps, inngest, inngest);
 
     const engine = new InngestTestEngine({ function: fn, events: [cliDoneEvent] });
     const { result, error } = await engine.execute();
@@ -540,7 +540,7 @@ describe("coding-task-verify — Inngest replay", () => {
       async (fixPass) => {
         const h = skillsSetup(atPass(fixPass));
         provisionOnEmit(h.askpassDir);
-        const fn = createCodingVerifyOrchestrator(h.deps, inngest);
+        const fn = createCodingVerifyOrchestrator(h.deps, inngest, inngest);
 
         const { result, error } = await new InngestTestEngine({
           function: fn,
@@ -582,7 +582,7 @@ describe("coding-task-verify — Inngest replay", () => {
     it("a reap that fails inside `teardown-before-fix` is swallowed, and the hand-back still emits", async () => {
       const h = skillsSetup(atPass(0));
       vi.mocked(h.sandbox.sandbox.deleteByTaskId).mockRejectedValue(new Error("daytona 503"));
-      const fn = createCodingVerifyOrchestrator(h.deps, inngest);
+      const fn = createCodingVerifyOrchestrator(h.deps, inngest, inngest);
 
       const { result, error } = await new InngestTestEngine({
         function: fn,
@@ -604,7 +604,7 @@ describe("coding-task-verify — Inngest replay", () => {
 
     it("a refusal with no pass left fails the task presubmit_refused with its findings", async () => {
       const h = skillsSetup(atPass(2));
-      const fn = createCodingVerifyOrchestrator(h.deps, inngest);
+      const fn = createCodingVerifyOrchestrator(h.deps, inngest, inngest);
 
       const { result, error } = await new InngestTestEngine({
         function: fn,
@@ -645,7 +645,7 @@ describe("coding-task-verify — Inngest replay", () => {
           },
         }),
       );
-      const fn = createCodingVerifyOrchestrator(h.deps, inngest);
+      const fn = createCodingVerifyOrchestrator(h.deps, inngest, inngest);
 
       const { result, error } = await new InngestTestEngine({
         function: fn,
@@ -673,7 +673,7 @@ describe("coding-task-verify — Inngest replay", () => {
     it("a trigger from an earlier pass loses its claim before any failure machinery", async () => {
       // Pass 0's `cli-done`, redelivered while pass 1's execute run holds the task.
       const h = skillsSetup(atPass(1));
-      const fn = createCodingVerifyOrchestrator(h.deps, inngest);
+      const fn = createCodingVerifyOrchestrator(h.deps, inngest, inngest);
 
       const { result, error } = await new InngestTestEngine({
         function: fn,
@@ -691,7 +691,7 @@ describe("coding-task-verify — Inngest replay", () => {
 
     it("`stale` at `pending_fix` with the next count is `transition-pending-fix`'s own commit: it reaps and emits", async () => {
       const h = skillsSetup(atPass(0, { status: "pending_fix", presubmitFixPasses: 1 }));
-      const fn = createCodingVerifyOrchestrator(h.deps, inngest);
+      const fn = createCodingVerifyOrchestrator(h.deps, inngest, inngest);
 
       const { result, error } = await new InngestTestEngine({
         function: fn,
@@ -723,7 +723,7 @@ describe("coding-task-verify — Inngest replay", () => {
           },
         }),
       );
-      const fn = createCodingVerifyOrchestrator(h.deps, inngest);
+      const fn = createCodingVerifyOrchestrator(h.deps, inngest, inngest);
 
       const { error } = await new InngestTestEngine({
         function: fn,
@@ -744,15 +744,17 @@ describe("coding-task-verify — Inngest replay", () => {
      */
     async function runWithFailedStep(
       h: ReturnType<typeof skillsSetup>,
-      failing: { run: string | null; sendEvent?: string; onSend?: () => void },
+      failing: { run: string | null; emit?: string; onSend?: () => void },
     ) {
       const step = directStep({}, failing.run);
-      step.sendEvent.mockImplementation(async (id: string) => {
-        if (id !== failing.sendEvent) return { ids: [] };
+      const run = step.run.getMockImplementation();
+      // An emit is a publisher send inside a step: the send lands, then the step fails.
+      step.run.mockImplementation(async (id: string, body: () => Promise<unknown>) => {
+        if (id !== failing.emit) return run?.(id, body);
         failing.onSend?.();
         throw new StepError(id, new Error(`step "${id}" failed after retries`));
       });
-      const fn = createCodingVerifyOrchestrator(h.deps, inngest);
+      const fn = createCodingVerifyOrchestrator(h.deps, inngest, inngest);
       return invokeInngestFn(fn, { event: cliDoneEvent, step, runId: RUN_ID });
     }
 
@@ -761,7 +763,7 @@ describe("coding-task-verify — Inngest replay", () => {
 
       const result = await runWithFailedStep(h, {
         run: null,
-        sendEvent: "emit-presubmit-refused",
+        emit: "emit-presubmit-refused",
         // The send reached the bus: the fix pass provisions the same path.
         onSend: () => mkdirSync(h.askpassDir, { recursive: true }),
       });
@@ -800,7 +802,7 @@ describe("coding-task-verify — Inngest replay", () => {
         }),
       );
       mkdirSync(h.askpassDir, { recursive: true });
-      const fn = createCodingVerifyOrchestrator(h.deps, inngest);
+      const fn = createCodingVerifyOrchestrator(h.deps, inngest, inngest);
 
       const { result, error } = await new InngestTestEngine({
         function: fn,
@@ -830,7 +832,7 @@ describe("coding-task-verify — Inngest replay", () => {
         sha: tip,
         mainSha: MAIN_SHA,
       });
-      const fn = createCodingVerifyOrchestrator(h.deps, inngest);
+      const fn = createCodingVerifyOrchestrator(h.deps, inngest, inngest);
 
       const { result, error } = await new InngestTestEngine({
         function: fn,
@@ -869,7 +871,7 @@ describe("coding-task-verify — Inngest replay", () => {
     ])("a $name verdict proceeds to the PR", async ({ judged }) => {
       const h = skillsSetup(verifiableTask());
       h.skillRunner.checkRegister.mockResolvedValue(judged());
-      const fn = createCodingVerifyOrchestrator(h.deps, inngest);
+      const fn = createCodingVerifyOrchestrator(h.deps, inngest, inngest);
 
       const { result, error } = await new InngestTestEngine({
         function: fn,
@@ -894,7 +896,7 @@ describe("coding-task-verify — Inngest replay", () => {
       // row at `pushed`, which only the run's own `transition-pushed` writes,
       // and the run carries on through its memoized steps.
       const h = skillsSetup(verifiableTask({ status: "pushed" }));
-      const fn = createCodingVerifyOrchestrator(h.deps, inngest);
+      const fn = createCodingVerifyOrchestrator(h.deps, inngest, inngest);
 
       const { result, error } = await new InngestTestEngine({
         function: fn,
@@ -917,7 +919,7 @@ describe("coding-task-verify — Inngest replay", () => {
 
     it("a run that memoized a refusal past `transition-pr-open` reads `stale` at `pr_open` as passed", async () => {
       const h = skillsSetup(verifiableTask({ status: "pr_open" }));
-      const fn = createCodingVerifyOrchestrator(h.deps, inngest);
+      const fn = createCodingVerifyOrchestrator(h.deps, inngest, inngest);
 
       const { result, error } = await new InngestTestEngine({
         function: fn,
@@ -959,7 +961,7 @@ describe("coding-task-verify — Inngest replay", () => {
           failureDetail: FINDING,
         }),
       );
-      const fn = createCodingVerifyOrchestrator(h.deps, inngest);
+      const fn = createCodingVerifyOrchestrator(h.deps, inngest, inngest);
 
       const { result, error } = await new InngestTestEngine({
         function: fn,
@@ -984,7 +986,7 @@ describe("coding-task-verify — Inngest replay", () => {
       "a task another writer ended at $status ($failureReason) is left as it is, unannounced",
       async (ended) => {
         const h = skillsSetup(verifiableTask(ended));
-        const fn = createCodingVerifyOrchestrator(h.deps, inngest);
+        const fn = createCodingVerifyOrchestrator(h.deps, inngest, inngest);
 
         const { result, error } = await new InngestTestEngine({
           function: fn,
@@ -1005,7 +1007,7 @@ describe("coding-task-verify — Inngest replay", () => {
       // The step is new, so it runs where the run is: the dry run's sessions
       // are spent, and the verdict is not written on a row past `verifying`.
       const h = skillsSetup(verifiableTask({ status: "pushed" }));
-      const fn = createCodingVerifyOrchestrator(h.deps, inngest);
+      const fn = createCodingVerifyOrchestrator(h.deps, inngest, inngest);
 
       const { result, error } = await new InngestTestEngine({
         function: fn,

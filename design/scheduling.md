@@ -157,7 +157,7 @@ const codingTask = inngest.createFunction(
 
 ### Fan-out cron (per-item retry lanes) `[confirmed]`
 
-For crons that touch N independent items (sweep N repos, reconcile N user accounts), fan out via `step.sendEvent` to a per-item handler instead of a serial loop. Each per-item run gets its own retry budget and lane in the dashboard, and per-item failures don't block siblings.
+For crons that touch N independent items (sweep N repos, reconcile N user accounts), fan out via `Durable.sendEvent` (an emit step through the publisher) to a per-item handler instead of a serial loop. Each per-item run gets its own retry budget and lane in the dashboard, and per-item failures don't block siblings.
 
 ```typescript
 // Cron emits one event per repo
@@ -166,7 +166,7 @@ const sweepCron = inngest.createFunction(
   async ({ step }) => {
     const repos = await step.run("list-repos", () => listRepos());
     if (repos.length === 0) return { repos: 0 };
-    await step.sendEvent("fan-out",
+    await fromStepTools(step, publisher).sendEvent("fan-out",
       repos.map((r) => sweepRepoEvent.create({ repoId: r.id })));
     return { repos: repos.length };
   },
@@ -181,7 +181,7 @@ const perRepo = inngest.createFunction(
 );
 ```
 
-Concrete example: `src/agent/coding/cleanup-orphan-run-branches.ts` sweeps `cogmo/run/*` refs from GitHub. Cron lists repos, fans out per-repo, per-repo handler walks `listMatchingRefs` via `octokit.paginate` and runs each `git.deleteRef` in its own `step.run` so a single 5xx doesn't redo successful deletes on retry.
+Concrete example, on Temporal ([orchestration-temporal.md](orchestration-temporal.md)): `src/agent/coding/cleanup-orphan-run-branches.ts` sweeps `cogmo/run/*` refs from GitHub. The weekly cron workflow lists repos and emits one `coding/run-branch-sweep/repo` per repo through the `emit` activity, each id `<cron trigger id>:<functionId>:fan-out-<repoId>`; the per-repo function runs on one lane with limit 2. Its workflow plans the sweep in one activity (`listMatchingRefs` via `octokit.paginate`, joined with `coding_tasks`) and runs each `git.deleteRef` in an activity of its own, at most 500 a run, oldest first, so a single 5xx doesn't redo successful deletes, and a delete out of attempts is counted and passed over. A missing identity or a 4xx fails a plan or a delete at once; a network failure, a 5xx or a rate limit is retried.
 
 ### Don't return secrets through `step.run` `[confirmed]`
 
@@ -204,7 +204,7 @@ const sessionState = await step.run("create-container", async () => {
 });
 ```
 
-The inline DB read is itself idempotent (a secret decrypt has no side effects), so re-running it on replay is safe even though it's not checkpointed. Concrete examples in `src/agent/coding/plan-sandbox.ts`, `src/agent/coding/execute-sandbox.ts` and `src/agent/coding/cleanup-orphan-run-branches.ts`.
+The inline DB read is itself idempotent (a secret decrypt has no side effects), so re-running it on replay is safe even though it's not checkpointed. Concrete examples in `src/agent/coding/plan-sandbox.ts` and `src/agent/coding/execute-sandbox.ts`. Temporal records activity arguments and results in workflow history in the clear, so the same rule holds there: `src/agent/coding/cleanup-orphan-run-branches.ts` resolves the identity inside each activity that calls GitHub and passes only its name between them.
 
 ## Agent Self-Scheduling `[proposed]`
 
@@ -236,32 +236,27 @@ scheduled_tasks (
 ```
 
 ```typescript
-// Ticker: static cron, runs every minute. One per deployment.
-const scheduledTaskTicker = inngest.createFunction(
-  { id: "scheduled-task-ticker", triggers: [{ cron: "* * * * *" }] },
-  async ({ step }) => {
-    const due = await step.run("lock-due", () =>
-      runInTx(async (tx) =>
-        tx.execute(sql`
-          SELECT id, user_id, profile_id, prompt, cron, timezone, next_run_at, kind
-          FROM scheduled_tasks
-          WHERE enabled AND next_run_at <= now()
-          ORDER BY next_run_at
-          FOR UPDATE SKIP LOCKED
-          LIMIT 100
-        `).then(rows => rows.map(advance)) // computes next next_run_at via croner
-      )
-    );
-    if (due.length === 0) return { fired: 0 };
-    await step.sendEvent("fan-out", due.map(t => ({
-      name: "agent/scheduled-task.fire",
-      data: { taskId: t.id, scheduledFor: t.next_run_at.toISOString(), prompt: t.prompt, userId: t.user_id, profileId: t.profile_id },
-      id: `${t.id}:${t.next_run_at.toISOString()}`, // Inngest event idempotency key
-    })));
-    return { fired: due.length };
-  },
-);
+// Ticker: a cron function, one per deployment. Its Temporal Schedule runs the
+// workflow every minute with overlap SKIP (orchestration-temporal.md → Surface).
+const scheduledTaskTickerFunction = defineFunction({
+  id: "scheduled-task-ticker",
+  workflowType: "scheduledTaskTickerWorkflow",
+  cron: { schedule: "* * * * *", paused: false },
+});
 
+// Activity: lock the due rows (FOR UPDATE SKIP LOCKED, LIMIT 100), advance
+// each via croner, and record one owed `agent/scheduled-task.fire` per row,
+// id `${taskId}:${scheduledFor}`, all in one transaction (owed-events.md);
+// then wake the relay, which publishes them.
+async function advanceDueScheduledTasks(deps): Promise<{ picked: number }> { /* … */ }
+
+// Workflow: one attempt at the advance. The fires are owed by its commit.
+export async function scheduledTaskTickerWorkflow(_args: CronArgs) {
+  return advanceDueScheduledTasks();
+}
+```
+
+```typescript
 // Fire handler: synthetic conversation turn. Re-enters the agent loop.
 const scheduledTaskFire = inngest.createFunction(
   { id: "scheduled-task-fire", triggers: [{ event: "agent/scheduled-task.fire" }] },
@@ -326,7 +321,7 @@ When a fire event lands, the fire handler dispatches the synthetic inbound, then
 
 | Concern | Approach |
 |-|-|
-| Idempotency | Inngest event `id = ${task_id}:${next_run_at.toISOString()}`. Advance `next_run_at` inside the same tx as the emit, so a retry produces a different key. |
+| Idempotency | Event `id = ${task_id}:${next_run_at.toISOString()}`, from the row. The advance records the fire as an owed event in its transaction ([owed-events.md](owed-events.md)), so a commit whose activity result is lost keeps its fire. The advance has one attempt; the next tick finds the row advanced and records nothing, and a republish carries the same key. |
 | Drift | Each fire computes the next occurrence by passing the just-fired `next_run_at` to `croner.nextRun(after)` in the user's tz — anchored to the schedule, not to `now()`. |
 | Catch-up on outage | Default: fire-latest-only. After downtime the ticker finds `next_run_at <= now()` and emits one event using *that* `next_run_at`. The scheduled-for timestamp goes into the prompt so the model can be self-aware. `catchup_missed: true` rows backfill every missed occurrence. |
 | Multi-user from day 1 | `user_id NOT NULL`. The fire event carries `{ userId, profileId, taskId }`; `Service` is scoped to that user just like for an inbound turn. |
@@ -350,6 +345,6 @@ We use Connect + Checkpointing. No inbound ports needed.
 
 See `decisions.md` for the full eliminated options table. Key points:
 - **BullMQ:** No durable execution, no events, no HITL. Building durability on top is a known trap.
-- **Temporal:** not eliminated. It is the decided replacement for Inngest, when engineering time allows ([orchestration-temporal.md](orchestration-temporal.md)).
+- **Temporal:** not eliminated. It is the decided replacement for Inngest, shipping in the next major release ([orchestration-temporal.md](orchestration-temporal.md)).
 - **DBOS Transact:** Library approach (no extra service), MIT, PostgreSQL-only, with queues, a debouncer and cron. No event-triggered functions, and its Conductor recovery layer needs a paid key in production.
 - **Restate:** Clean API, light binary, but no cron/scheduling. Would need a separate scheduler.

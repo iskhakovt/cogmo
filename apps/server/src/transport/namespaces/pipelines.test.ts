@@ -111,9 +111,12 @@ describe("Transport.pipelines.resolveGate", () => {
           decision,
         },
       });
-      // Not bus-deduped: a tap racing the gate's timeout must reach the
-      // resolver so its conditional transition can pick the winner.
-      expect(sent).not.toMatchObject({ id: expect.anything() });
+      // Keyed on the gate and the decision: a tap racing the gate's timeout,
+      // or the other button, is a different event and still reaches the
+      // resolver, whose conditional transition picks the winner.
+      expect(sent).toMatchObject({
+        id: `pipeline-gate-resolved-${RUN_ID}:plan-gate:0-${decision}`,
+      });
     },
   );
 

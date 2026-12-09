@@ -1,5 +1,5 @@
 import type { Transactor } from "../../db/index.js";
-import { inngest } from "../../inngest/client.js";
+import type { EventPublisher } from "../../inngest/durable.js";
 import type { LlmProviderResolver } from "../../llm/resolver.js";
 import type { ToolDefinition } from "../../llm/types.js";
 import type { MemoryProvider } from "../../memory/provider.js";
@@ -18,6 +18,8 @@ import { buildTurnService } from "../turn-service.js";
 
 export interface ChatTurnServiceDeps {
   runInTx: Transactor;
+  /** What the turn's skills and pipeline services emit through. */
+  publisher: EventPublisher;
   agentStore: AgentStore;
   transportStore: TransportStore;
   memory: MemoryProvider;
@@ -57,7 +59,7 @@ export async function buildChatTurnService(
   const skillsService = deps.skillRunner
     ? createSkillsService({
         runner: deps.skillRunner,
-        inngest,
+        inngest: deps.publisher,
         conversationId,
         origin: { userId, profileId },
       })
@@ -100,7 +102,7 @@ export async function buildChatTurnService(
               runStore: deps.pipelineRunStore,
               agentStore: deps.agentStore,
               transportStore: deps.transportStore,
-              inngest,
+              inngest: deps.publisher,
               gateChannelTypes: deps.pipelineGateChannelTypes ?? new Set<string>(),
             },
             profileId,
