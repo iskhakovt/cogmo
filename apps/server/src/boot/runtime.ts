@@ -22,10 +22,12 @@ import { observerFunction } from "../agent/evolution/index.js";
 import { createIdleTimerActivities, idleTimerFunction } from "../agent/idle-timer.js";
 import { pipelineGateFunctions } from "../agent/pipeline/gate-functions.js";
 import { loadGateInstructions } from "../agent/pipeline/load-gate-instructions.js";
+import { scheduledTaskFireFunction } from "../agent/scheduling/scheduled-task-fire.js";
 import { scheduledTaskTickerFunction } from "../agent/scheduling/ticker.js";
 import { createWebTools } from "../agent/web-tools.js";
 import { env } from "../env.js";
 import { channelChecks } from "../liveness/channel-check.js";
+import { FIRES_CHECK_BOUNDS, firesCheck } from "../liveness/fires-check.js";
 import { OWED_EVENTS_CHECK_BOUNDS, owedEventsCheck } from "../liveness/owed-events-check.js";
 import { type Liveness, LivenessRegistry, SYSTEM_CLOCK } from "../liveness/registry.js";
 import { logger } from "../logger.js";
@@ -67,6 +69,7 @@ import {
 export function temporalFunctions(): RegisteredFunction[] {
   return [
     scheduledTaskTickerFunction,
+    scheduledTaskFireFunction,
     skillCronTickerFunction,
     skillCronFireFunction,
     skillRunsSweeperFunction,
@@ -207,8 +210,17 @@ export async function bootstrapRuntime(
     wall: () => SYSTEM_CLOCK.wall(),
     bounds: OWED_EVENTS_CHECK_BOUNDS,
   });
+  const firesUnresolved = firesCheck({
+    oldestOwedFireAt: () => core.runInTx((tx) => core.agentStore.oldestOwedFireAt(tx)),
+    wall: () => SYSTEM_CLOCK.wall(),
+    bounds: FIRES_CHECK_BOUNDS,
+  });
   const registry = LivenessRegistry.start(
-    [...channelChecks(transport.adapters, transport.unsupportedChannels), owedCheck],
+    [
+      ...channelChecks(transport.adapters, transport.unsupportedChannels),
+      owedCheck,
+      firesUnresolved,
+    ],
     { meter, clock: SYSTEM_CLOCK },
   );
   const liveness: Liveness = {
@@ -225,7 +237,6 @@ export async function bootstrapRuntime(
     agent.handleMessage,
     agent.recoverConversation,
     agent.handleMessageReconcile,
-    agent.scheduledTaskFire,
     agent.pipelineStageRunner,
     ...session.debounceFunctions,
     ...transport.channelFunctions,
