@@ -12,10 +12,8 @@
  *     in-container CLI alike, from `test/fixtures/recorded/suites/skill-authoring/`.
  *     The CLI's tool calls run for real, so the commit the container pushes
  *     is the one the skills repo's pre-submit judges.
- *   - The task image is `cogmo-devbase:test` run as the uid the test process
- *     has in a container (`buildTaskImage`), so the task can write the host
- *     worktree and pass git's ownership check, as the image's `vscode` does
- *     when Cogmo itself runs in a container on the daemon.
+ *   - The task image is `cogmo-devbase:test` run as the test process's uid
+ *     (`buildTaskImage`).
  *   - The skills repo's remote is a Gitea container in both modes, reached at
  *     the host address by the test process and the task container alike. A
  *     stub Octokit (`makeStubOctokitFactory`) answers the PR open, so neither
@@ -43,15 +41,13 @@
  *      `apps/server`.
  *   4. Re-run without `RECORD=1` to confirm the replay, and commit the cassette.
  *
- * Re-record on an agent prompt, model or tool registry change, a coding
- * prompt or CLI flag change, a `CLAUDE_CODE_VERSION` bump, or a change to
- * what the CLI reads into its prompt (the skills repo's `CLAUDE.md`, the
- * managed policy, the task-runner `CLAUDE.md`).
+ * When to re-record: `design/testing.md` -> Skill-Authoring Integration ->
+ * Fixtures.
  */
 
 import { execFile as execFileCb } from "node:child_process";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { createServer, type Server, connect as tcpConnect } from "node:net";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { createServer, type Server, type Socket, connect as tcpConnect } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -62,6 +58,7 @@ import { drizzle } from "drizzle-orm/postgres-js";
 import { connect } from "inngest/connect";
 import { ok } from "neverthrow";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { z } from "zod";
 import { codingTasks } from "../agent/coding/store/schema.js";
 import { conversations, llmProviders, modelProviders, profiles } from "../agent/store/schema.js";
 import * as schema from "../db/schemas.js";
@@ -88,6 +85,13 @@ import { channelSessions, channels, inboundMessages } from "../transport/store/s
 import { expectDefined } from "./assertions.js";
 import { CASSETTE_CHAT_MODEL, pinOrgProfileToCassetteModel } from "./cassette-model.js";
 import {
+  type ContainerHost,
+  imagePresent,
+  llmockUrlForContainer,
+  removeIgnoringNotFound,
+  resolveContainerHost,
+} from "./container-host.js";
+import {
   createGiteaRepo,
   GITEA_USER,
   giteaBranchSha,
@@ -106,15 +110,14 @@ const SKILLS_REPO = "skills";
 
 /**
  * Read by `src/env.ts`, so set before anything imports it: the task image
- * `buildTaskImage` builds, register's skills image, and a writable root for
- * the task worktrees.
+ * `buildTaskImage` builds, register's skills image, and the root for the task
+ * worktrees, which `beforeAll` creates, so a skipped suite leaves nothing.
  */
 const hoisted = await vi.hoisted(async () => {
-  const { mkdtempSync } = await import("node:fs");
   const { tmpdir } = await import("node:os");
   const { join } = await import("node:path");
   const taskImage = `cogmo-skill-authoring-task:${process.pid}`;
-  const worktreesDir = mkdtempSync(join(tmpdir(), "cogmo-skill-authoring-worktrees-"));
+  const worktreesDir = join(tmpdir(), `cogmo-skill-authoring-worktrees-${process.pid}`);
   process.env.COGMO_DEVBASE_IMAGE = taskImage;
   process.env.COGMO_SKILLS_IMAGE = "ghcr.io/iskhakovt/cogmo-skills:test";
   process.env.COGMO_WORKTREES_DIR = worktreesDir;
@@ -130,36 +133,12 @@ const COMMIT_AUTHOR = { login: "test-user", id: "0" } as const;
 
 const docker = new Docker();
 
-interface Daemon {
-  rootless: boolean;
-  /** The address the daemon's containers reach the host on. */
-  hostAddress: string;
-}
-
 /** The daemon, or why the suite can't run on it. */
-async function probeDaemon(): Promise<Daemon | { skip: string }> {
-  const info = (await docker.info()) as { SecurityOptions?: string[] | null };
-  const rootless = (info.SecurityOptions ?? []).some((o) => o.includes("name=rootless"));
+async function probeDaemon(): Promise<ContainerHost | { skip: string }> {
   for (const image of [DEVBASE_IMAGE, SKILLS_IMAGE]) {
-    try {
-      await docker.getImage(image).inspect();
-    } catch {
-      return { skip: `${image} not present` };
-    }
+    if (!(await imagePresent(docker, image))) return { skip: `${image} not present` };
   }
-  // Rootless Docker's bridge gateway is RootlessKit's, which nothing on the
-  // host listens on, so the CLI and git would dial a dead address.
-  const configured = process.env.COGMO_TEST_HOST_ADDRESS;
-  if (configured !== undefined) return { rootless, hostAddress: configured };
-  if (rootless) {
-    return {
-      skip: "rootless Docker: task containers cannot reach the host's llmock and Gitea (set COGMO_TEST_HOST_ADDRESS)",
-    };
-  }
-  const bridge = await docker.getNetwork("bridge").inspect();
-  const gateway = bridge.IPAM?.Config?.[0]?.Gateway;
-  if (!gateway) throw new Error("no gateway in `docker network inspect bridge`");
-  return { rootless, hostAddress: gateway };
+  return resolveContainerHost(docker);
 }
 
 const daemon = await probeDaemon();
@@ -185,29 +164,33 @@ describe.skipIf("skip" in daemon)("skill-authoring e2e", { timeout: 40 * 60_000 
   let inngestBaseUrl: string;
   let gitea: StartedGitea | undefined;
   /** Where the test process and the task container both reach Gitea. */
-  let giteaForward: Server | undefined;
+  let giteaForward: Forwarder | undefined;
   let sandboxInstanceId: string | undefined;
   let taskImageBuilt = false;
   /** The bare skills repo `bootstrap()` registers and register reads. */
   let skillsPath: string;
-  const taskIds: string[] = [];
+  /** Recorded as each task row appears, so a timed-out run's volumes go too. */
+  const taskIds = new Set<string>();
+  /** The bodies of the `POST /pulls` calls the stub Octokit answered. */
+  const pullsCreated: Array<z.infer<typeof PullsCreateSchema>> = [];
 
   beforeAll(async () => {
     if ("skip" in daemon) return;
     inngestBaseUrl = workerInngestBaseUrl();
     defaultUserId = fileDefaultUserId();
     db = drizzle({ connection: fileDatabaseUrl(), schema });
+    await mkdir(hoisted.worktreesDir, { recursive: true, mode: 0o700 });
 
     await buildTaskImage(hoisted.taskImage, daemon.rootless);
     taskImageBuilt = true;
 
     gitea = await startGitea();
-    await createGiteaRepo(gitea, { name: SKILLS_REPO, autoInit: false });
+    await createGiteaRepo(gitea, { name: SKILLS_REPO, autoInit: false, defaultBranch: "main" });
     giteaForward = await forwardOnHostAddress(daemon.hostAddress, {
       host: gitea.container.getHost(),
       port: gitea.port,
     });
-    const remoteUrl = `http://${daemon.hostAddress}:${portOf(giteaForward)}/${GITEA_USER}/${SKILLS_REPO}.git`;
+    const remoteUrl = `http://${daemon.hostAddress}:${giteaForward.port}/${GITEA_USER}/${SKILLS_REPO}.git`;
     await seedRemoteMain(remoteUrl, gitea.token);
 
     const store = new DrizzleSandboxStore();
@@ -275,7 +258,7 @@ describe.skipIf("skip" in daemon)("skill-authoring e2e", { timeout: 40 * 60_000 
           ANTHROPIC_MODEL: "claude-haiku-4-5-20251001",
           MAX_THINKING_TOKENS: "0",
         }),
-      octokitFactory: makeStubOctokitFactory(),
+      octokitFactory: makeStubOctokitFactory(pullsCreated),
     });
 
     const captureOutbound = bootstrapResult.inngest.createFunction(
@@ -313,23 +296,35 @@ describe.skipIf("skip" in daemon)("skill-authoring e2e", { timeout: 40 * 60_000 
   }, 10 * 60_000);
 
   afterAll(async () => {
-    if (connection) await connection.close();
-    if (temporalWorker) {
-      temporalWorker.worker.shutdown();
-      await temporalWorker.running;
-    }
-    if (bootstrapResult) {
-      for (const { adapter } of bootstrapResult.adapters) await adapter.stop();
-      await bootstrapResult.skillRunner.shutdown();
-      await bootstrapResult.mcpRegistry.stop();
-      if (bootstrapResult.sandbox) await bootstrapResult.sandbox.shutdown();
-      await bootstrapResult.orchestration.temporal.close();
-    }
-    await removeLeftovers({ sandboxInstanceId, taskIds, taskImageBuilt });
-    if (giteaForward) giteaForward.close();
-    if (gitea) await gitea.container.stop();
-    if (db) await db.$client.end();
-    await rm(hoisted.worktreesDir, { recursive: true, force: true });
+    // Every step runs, in order, whatever an earlier one did; the failures
+    // are reported together at the end.
+    await runTeardown([
+      ["inngest connection", async () => connection?.close()],
+      [
+        "temporal worker",
+        async () => {
+          if (!temporalWorker) return;
+          temporalWorker.worker.shutdown();
+          await temporalWorker.running;
+        },
+      ],
+      [
+        "bootstrap",
+        async () => {
+          if (!bootstrapResult) return;
+          for (const { adapter } of bootstrapResult.adapters) await adapter.stop();
+          await bootstrapResult.skillRunner.shutdown();
+          await bootstrapResult.mcpRegistry.stop();
+          if (bootstrapResult.sandbox) await bootstrapResult.sandbox.shutdown();
+          await bootstrapResult.orchestration.temporal.close();
+        },
+      ],
+      ["daemon leftovers", () => removeLeftovers({ sandboxInstanceId, taskIds, taskImageBuilt })],
+      ["gitea forwarder", async () => giteaForward?.close()],
+      ["gitea", async () => gitea?.container.stop()],
+      ["database", async () => db?.$client.end()],
+      ["worktrees dir", () => rm(hoisted.worktreesDir, { recursive: true, force: true })],
+    ]);
   });
 
   it("creates a skill via chat and invokes it on the next turn", async () => {
@@ -369,8 +364,11 @@ describe.skipIf("skip" in daemon)("skill-authoring e2e", { timeout: 40 * 60_000 
     });
 
     // The CLI runs for real in both modes; a record run also waits on the model.
-    const task = await waitForCodingTask(db, conversationId, IS_RECORD ? 20 * 60_000 : 10 * 60_000);
-    taskIds.push(task.id);
+    const task = await waitForCodingTask(db, {
+      conversationId,
+      timeoutMs: IS_RECORD ? 20 * 60_000 : 10 * 60_000,
+      seen: taskIds,
+    });
     if (task.status !== "pr_open") {
       console.error(
         `[skill-authoring e2e] task ended in ${task.status} — failureReason="${task.failureReason}" failureDetail=${JSON.stringify(task.failureDetail)}`,
@@ -384,6 +382,9 @@ describe.skipIf("skip" in daemon)("skill-authoring e2e", { timeout: 40 * 60_000 
     expect(judged).toBe(task.prMetadata?.branchSha);
     const branch = expectDefined(task.worktreeAssignment?.branch, "the task branch");
     expect(await giteaBranchSha(expectDefined(gitea), SKILLS_REPO, branch)).toBe(judged);
+    // The PR the task opened names that branch as its head.
+    expect(pullsCreated).toHaveLength(1);
+    expect(pullsCreated[0]?.head).toBe(branch);
 
     // Skill registered. It is stdlib-only, so `lockfileHash` is null;
     // `runner.container.integration.test.ts` covers a skill with a lockfile.
@@ -393,6 +394,8 @@ describe.skipIf("skip" in daemon)("skill-authoring e2e", { timeout: 40 * 60_000 
     // --- Turn 2: invoke the new skill -------------------------------
     // Names the skill: the turn tests that the new tool is offered and runs,
     // not which of it and `web_answer` the model prefers for a price.
+    // Only a reply captured after turn two's request can answer it.
+    const turnTwoFrom = capturedOutbound.length;
     await sendInbound(db, sessionId, conversationId, "What's bitcoin at? Use the btc-spot skill.");
     await sendEvent(inngestBaseUrl, "inbound/arrived", {
       conversationId,
@@ -417,7 +420,7 @@ describe.skipIf("skip" in daemon)("skill-authoring e2e", { timeout: 40 * 60_000 
     const replyRe = /\$?\s?\d{2,3}[,.]?\d{3}|\$?\d+k/i;
     const reply = await waitForOutbound(
       (e) => replyRe.test(e.content) && e.platformAddress === sessionId,
-      60_000,
+      { from: turnTwoFrom, timeoutMs: 60_000 },
     );
     expect(reply.content).toMatch(replyRe);
   });
@@ -426,15 +429,9 @@ describe.skipIf("skip" in daemon)("skill-authoring e2e", { timeout: 40 * 60_000 
 // --- Helpers ─────────────────────────────────────────────────────────
 
 /**
- * The task image: `cogmo-devbase:test` run as the uid the test process has
- * in a container. A task image's `vscode` (uid 1000) is the app's own uid
- * when Cogmo runs in a container on the daemon; here the app is the test
- * process on the host, which a rootless daemon maps to uid 0, so `vscode`
- * could neither write the host worktree nor pass git's ownership check.
- * `HOME` stays where the task's home volume mounts, owned by that uid as it is
- * by `vscode` in the image: a task runs with no capabilities, so even root
- * can't enter a directory it doesn't own. `IS_SANDBOX=1` lets the CLI take
- * `bypassPermissions` as root.
+ * The task image: `cogmo-devbase:test` run as the test process's uid in a
+ * container, with its home chowned to it. Why: `design/testing.md` ->
+ * Skill-Authoring Integration -> Task container.
  */
 async function buildTaskImage(tag: string, rootless: boolean): Promise<void> {
   const user = rootless
@@ -466,12 +463,10 @@ async function buildTaskImage(tag: string, rootless: boolean): Promise<void> {
   }
 }
 
-/** llmock's URL as a task container dials it, without the `/v1` the CLI appends. */
-function llmockUrlForContainer(hostAddress: string): string {
-  const url = new URL(fileLlmockUrl());
-  url.hostname = hostAddress;
-  url.pathname = url.pathname.replace(/\/v1\/?$/, "");
-  return url.toString().replace(/\/$/, "");
+interface Forwarder {
+  readonly port: number;
+  /** Destroys every relayed connection and resolves once the listener has closed. */
+  close(): Promise<void>;
 }
 
 /**
@@ -482,9 +477,16 @@ function llmockUrlForContainer(hostAddress: string): string {
 async function forwardOnHostAddress(
   hostAddress: string,
   published: { host: string; port: number },
-): Promise<Server> {
+): Promise<Forwarder> {
+  const sockets = new Set<Socket>();
+  const track = (socket: Socket): void => {
+    sockets.add(socket);
+    socket.once("close", () => sockets.delete(socket));
+  };
   const server = createServer((inbound) => {
     const outbound = tcpConnect(published.port, published.host);
+    track(inbound);
+    track(outbound);
     inbound.pipe(outbound).pipe(inbound);
     inbound.on("error", () => outbound.destroy());
     outbound.on("error", () => inbound.destroy());
@@ -493,13 +495,39 @@ async function forwardOnHostAddress(
     server.once("error", reject);
     server.listen(0, hostAddress, resolve);
   });
-  return server;
+  return { port: portOf(server), close: () => closeForwarder(server, sockets) };
+}
+
+function closeForwarder(server: Server, sockets: Set<Socket>): Promise<void> {
+  const closed = new Promise<void>((resolve, reject) =>
+    server.close((error) => (error ? reject(error) : resolve())),
+  );
+  for (const socket of sockets) socket.destroy();
+  return closed;
 }
 
 function portOf(server: Server): number {
   const address = server.address();
   if (address === null || typeof address === "string") throw new Error("forwarder has no TCP port");
   return address.port;
+}
+
+/**
+ * Runs every teardown step in order, each whatever the ones before it did,
+ * then throws one error naming each step that failed.
+ */
+async function runTeardown(
+  steps: ReadonlyArray<readonly [string, () => Promise<unknown>]>,
+): Promise<void> {
+  const failures: string[] = [];
+  for (const [name, step] of steps) {
+    const [outcome] = await Promise.allSettled([step()]);
+    if (outcome?.status === "rejected") {
+      logger.error({ err: outcome.reason, step: name }, "teardown step failed");
+      failures.push(name);
+    }
+  }
+  if (failures.length > 0) throw new Error(`teardown failed: ${failures.join(", ")}`);
 }
 
 /** Gives the empty Gitea repo a `main`: one empty commit, which the boot builds on. */
@@ -531,12 +559,12 @@ async function seedRemoteMain(remoteUrl: string, token: string): Promise<void> {
 
 /**
  * Removes what the run left on the daemon: task containers by the sandbox
- * instance's label, the tasks' home volumes, and the task image. Each step
- * tolerates what a failed run never created.
+ * instance's label, the tasks' home volumes, and the task image. Something
+ * already gone is skipped; any other failure is logged.
  */
 async function removeLeftovers(made: {
   sandboxInstanceId: string | undefined;
-  taskIds: ReadonlyArray<string>;
+  taskIds: ReadonlySet<string>;
   taskImageBuilt: boolean;
 }): Promise<void> {
   if (made.sandboxInstanceId !== undefined) {
@@ -545,23 +573,21 @@ async function removeLeftovers(made: {
       filters: { label: [`${LABEL_MANAGED}=true`, `${LABEL_INSTANCE}=${made.sandboxInstanceId}`] },
     });
     for (const c of leftover) {
-      await docker
-        .getContainer(c.Id)
-        .remove({ force: true })
-        .catch(() => undefined);
+      await removeIgnoringNotFound(`container ${c.Id}`, () =>
+        docker.getContainer(c.Id).remove({ force: true }),
+      );
     }
   }
   for (const taskId of made.taskIds) {
-    await docker
-      .getVolume(`cogmo-task-home-${taskId}`)
-      .remove({ force: true })
-      .catch(() => undefined);
+    const volume = `cogmo-task-home-${taskId}`;
+    await removeIgnoringNotFound(`volume ${volume}`, () =>
+      docker.getVolume(volume).remove({ force: true }),
+    );
   }
   if (made.taskImageBuilt) {
-    await docker
-      .getImage(hoisted.taskImage)
-      .remove({ force: true })
-      .catch(() => undefined);
+    await removeIgnoringNotFound(`image ${hoisted.taskImage}`, () =>
+      docker.getImage(hoisted.taskImage).remove({ force: true }),
+    );
   }
 }
 
@@ -605,25 +631,32 @@ function makeStubSkillNetwork(): NonNullable<BootstrapOptions["skillCtxHttpOverr
   };
 }
 
+/** The part of a `POST /pulls` body the suite asserts on. */
+const PullsCreateSchema = z.object({ head: z.string() });
+
 /**
  * Real Octokit + stub fetch — answers the GitHub calls the task makes, in both
- * modes. The PR's head branch is already on the Gitea remote, where the task
- * container pushed it.
+ * modes, and records each `POST /pulls` body in `pullsCreated`. The PR's head
+ * branch is already on the Gitea remote, where the task container pushed it.
  */
-function makeStubOctokitFactory(): (pat: string) => Octokit {
+function makeStubOctokitFactory(
+  pullsCreated: Array<z.infer<typeof PullsCreateSchema>>,
+): (pat: string) => Octokit {
   const stubFetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
     const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
     const method = init?.method ?? "GET";
     const pullsMatch = url.match(/\/repos\/([^/]+)\/([^/]+)\/pulls$/);
     if (method === "POST" && pullsMatch) {
       const [, owner, repo] = pullsMatch;
-      const bodyText = typeof init?.body === "string" ? init.body : "";
-      const body = bodyText ? (JSON.parse(bodyText) as { head?: string }) : {};
+      const body = PullsCreateSchema.parse(
+        JSON.parse(typeof init?.body === "string" ? init.body : "{}"),
+      );
+      pullsCreated.push(body);
       return new Response(
         JSON.stringify({
           number: 1,
           html_url: `https://github.example/${owner}/${repo}/pull/1`,
-          head: { sha: "0".repeat(40), ref: body.head ?? "" },
+          head: { sha: "0".repeat(40), ref: body.head },
         }),
         { status: 201, headers: { "content-type": "application/json" } },
       );
@@ -866,22 +899,22 @@ async function sendEvent(
   if (!resp.ok) throw new Error(`Inngest event send failed: ${resp.status} ${await resp.text()}`);
 }
 
+/** Waits for the conversation's task to end, adding each task id it sees to `seen`. */
 async function waitForCodingTask(
   db: ReturnType<typeof drizzle<typeof schema>>,
-  conversationId: string,
-  timeoutMs: number,
+  opts: { conversationId: string; timeoutMs: number; seen: Set<string> },
 ): Promise<typeof codingTasks.$inferSelect> {
   const start = Date.now();
   let lastSeenStatus = "";
   return vi.waitFor(
     async () => {
-      const rows = await db
+      const all = await db
         .select()
         .from(codingTasks)
-        .where(
-          and(eq(codingTasks.conversationId, conversationId), ne(codingTasks.status, "queued")),
-        )
+        .where(eq(codingTasks.conversationId, opts.conversationId))
         .orderBy(desc(codingTasks.createdAt));
+      for (const row of all) opts.seen.add(row.id);
+      const rows = all.filter((r) => r.status !== "queued");
       const latest = rows[0];
       if (latest && latest.status !== lastSeenStatus) {
         lastSeenStatus = latest.status;
@@ -897,7 +930,7 @@ async function waitForCodingTask(
       }
       return terminal;
     },
-    { timeout: timeoutMs, interval: 1000 },
+    { timeout: opts.timeoutMs, interval: 1000 },
   );
 }
 
@@ -939,16 +972,17 @@ async function waitForSkillRun(
   );
 }
 
+/** The first captured outbound at index `from` or later that `predicate` accepts. */
 async function waitForOutbound(
   predicate: (e: CapturedOutbound) => boolean,
-  timeoutMs: number,
+  opts: { from: number; timeoutMs: number },
 ): Promise<CapturedOutbound> {
   return vi.waitFor(
     () => {
-      const match = capturedOutbound.find(predicate);
+      const match = capturedOutbound.slice(opts.from).find(predicate);
       if (!match) throw new Error("no matching directOutbound event yet");
       return match;
     },
-    { timeout: timeoutMs, interval: 200 },
+    { timeout: opts.timeoutMs, interval: 200 },
   );
 }

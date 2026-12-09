@@ -27,8 +27,13 @@ import { LABEL_INSTANCE, LABEL_MANAGED } from "../../sandbox/labels.js";
 import { DrizzleSandboxStore } from "../../sandbox/store/index.js";
 import type { ResourceLimits } from "../../sandbox/types.js";
 import { InMemoryVolumeNameLock } from "../../sandbox/volume-name-lock.js";
-import { assertKind } from "../../test/assertions.js";
-import { fileLlmockUrl } from "../../test/integration-file.js";
+import { assertKind, expectDefined } from "../../test/assertions.js";
+import {
+  imagePresent,
+  llmockUrlForContainer,
+  removeIgnoringNotFound,
+  resolveContainerHost,
+} from "../../test/container-host.js";
 import { createTestDatabase } from "../../test/pglite.js";
 import type { CodingEvent } from "./backend.js";
 import { ClaudeCodeBackend } from "./claude.js";
@@ -47,7 +52,8 @@ let closeDb: (() => Promise<void>) | undefined;
 let store: DrizzleSandboxStore;
 let docker: Docker;
 let skipReason: string | null = null;
-let bridgeGateway: string | null = null;
+/** Where the task container reaches llmock; set once `beforeAll` finds the suite can run. */
+let hostAddress: string | null = null;
 let workspaceTmp: string | null = null;
 const sandboxes: LocalDockerSandboxClient[] = [];
 const homeVolumes: string[] = [];
@@ -63,40 +69,18 @@ beforeAll(async () => {
     );
   }
 
-  // Rootless Docker still answers `network inspect bridge` with a gateway, but it
-  // is RootlessKit's, not the host's — the CLI would dial an address nothing
-  // listens on and hang to the test timeout. `COGMO_TEST_HOST_ADDRESS` names
-  // one the containers can reach; without it, skip with a reason instead.
-  const hostAddress = process.env.COGMO_TEST_HOST_ADDRESS;
-  const info = (await docker.info()) as { SecurityOptions?: string[] };
-  if (
-    hostAddress === undefined &&
-    (info.SecurityOptions ?? []).some((o) => o.includes("name=rootless"))
-  ) {
-    skipReason =
-      "rootless Docker: the supervisor's containers cannot reach a host-bound mock (set COGMO_TEST_HOST_ADDRESS)";
+  // `exposeHostPort` would be the portable answer but maps only containers
+  // Testcontainers creates, and these come from the supervisor via dockerode.
+  const host = await resolveContainerHost(docker);
+  if ("skip" in host) {
+    skipReason = host.skip;
     return;
   }
-
-  try {
-    await docker.getImage(DEVBASE_IMAGE).inspect();
-  } catch {
+  if (!(await imagePresent(docker, DEVBASE_IMAGE))) {
     skipReason = `${DEVBASE_IMAGE} not present`;
     return;
   }
-
-  // The address the container reaches the host on: `COGMO_TEST_HOST_ADDRESS`
-  // when set, else the default bridge gateway, resolved dynamically so a
-  // custom --bip works. `exposeHostPort` would be the portable answer but maps
-  // only containers Testcontainers creates, and these come from the supervisor
-  // via dockerode.
-  const bridge = await docker.getNetwork("bridge").inspect();
-  bridgeGateway = hostAddress ?? bridge.IPAM?.Config?.[0]?.Gateway ?? null;
-  if (!bridgeGateway) {
-    throw new Error(
-      "Could not resolve docker bridge gateway IP from `docker network inspect bridge`",
-    );
-  }
+  hostAddress = host.hostAddress;
 
   ({ tx, close: closeDb } = await createTestDatabase());
   store = new DrizzleSandboxStore();
@@ -128,17 +112,13 @@ afterAll(async () => {
       filters: { label: [`${LABEL_MANAGED}=true`, `${LABEL_INSTANCE}=${instanceId}`] },
     });
     for (const c of leftover) {
-      await docker
-        .getContainer(c.Id)
-        .remove({ force: true })
-        .catch(() => {});
+      await removeIgnoringNotFound(`container ${c.Id}`, () =>
+        docker.getContainer(c.Id).remove({ force: true }),
+      );
     }
   }
   for (const v of homeVolumes) {
-    await docker
-      .getVolume(v)
-      .remove({ force: true })
-      .catch(() => {});
+    await removeIgnoringNotFound(`volume ${v}`, () => docker.getVolume(v).remove({ force: true }));
   }
   if (workspaceTmp) rmSync(workspaceTmp, { recursive: true, force: true });
   await close();
@@ -148,15 +128,8 @@ function uniqueName(prefix: string): string {
   return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 }
 
-// Swap llmock's loopback host for the docker bridge gateway and strip
-// the trailing /v1 — Anthropic's SDK appends /v1/messages back on.
-function llmockUrlForContainer(): string {
-  const llmockBaseUrl = fileLlmockUrl();
-  const parsed = new URL(llmockBaseUrl);
-  if (!bridgeGateway) throw new Error("bridgeGateway not resolved — beforeAll skipped?");
-  parsed.hostname = bridgeGateway;
-  parsed.pathname = parsed.pathname.replace(/\/v1\/?$/, "");
-  return parsed.toString().replace(/\/$/, "");
+function llmockUrl(): string {
+  return llmockUrlForContainer(expectDefined(hostAddress, "host address (beforeAll skipped?)"));
 }
 
 async function bootSandbox(): Promise<{ sandbox: LocalDockerSandboxClient; instanceId: string }> {
@@ -238,7 +211,7 @@ describe("ClaudeCodeBackend against cogmo-devbase:test", () => {
       homeVolumes.push(homeVolume);
       const taskId = "019e5000-0000-7000-8000-000000000001";
 
-      const baseUrl = llmockUrlForContainer();
+      const baseUrl = llmockUrl();
       const startedAt = Date.now();
 
       if (!workspaceTmp) throw new Error("workspaceTmp not initialized — beforeAll skipped?");
@@ -337,7 +310,7 @@ describe("ClaudeCodeBackend against cogmo-devbase:test", () => {
       homeVolumes.push(homeVolume);
       const taskId = "019e5000-0000-7000-8000-000000000002";
 
-      const baseUrl = llmockUrlForContainer();
+      const baseUrl = llmockUrl();
 
       if (!workspaceTmp) throw new Error("workspaceTmp not initialized — beforeAll skipped?");
 
