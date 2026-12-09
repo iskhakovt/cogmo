@@ -109,11 +109,11 @@ Keep the shape: one `ci.yml`, path filtering inside it, one aggregator. It is th
      - Artifact names carry the shard and `github.run_attempt`. The job takes each shard's newest blob across the run's attempts, so after "Re-run failed jobs" it merges the passing shards' earlier blobs with the rerun's.
      - It fails when a shard has no blob. A rerun shard that dies before uploading leaves its earlier blob in the report, but that shard's failure still fails the gate.
      - The merge job is in the aggregator's `needs:`, and it and the shards are allowed skips, so a doc-only PR still passes.
-   - **Job budget.** The three hadolint matrix jobs fold into one, so the shards and their merge job add one job net: 15 per run (16 with E2E) for a code PR that doesn't touch `.github/`.
+   - **Job budget.** The three hadolint matrix jobs fold into one, so the shards and their merge job add one job net to today's 14: 15 per run (16 with E2E) for a code PR that doesn't touch `.github/`.
 4. **Workflow linting (R9).** A `workflows` job, gated on `.github/**` changes, runs actionlint and zizmor. Checkouts zizmor flags set `persist-credentials: false`. `actions.lock` follows once `gh actions-lock` reaches 1.0.
 5. **Flake visibility (R10).** Every unit and integration JUnit report goes to Codecov Test Analytics, failed attempts included. A flagged test gets a todo entry and a root cause; nothing retries.
 6. **Container E2E in the gate** `[confirmed]`.
-   - Container E2E is a reusable workflow (`workflow_call`, plus `workflow_dispatch` for manual runs, since CI takes none). CI calls it on PRs and on `main` whenever `changes` reports code; it has no triggers or path filter of its own. The skill-authoring suite, which moves there ([sandbox.md](sandbox.md#daytona-removal) → Daytona Removal, slice 1), boots the whole server, so a narrower path list would miss changes that break it.
+   - Container E2E is a reusable workflow (`workflow_call`, plus `workflow_dispatch` for manual runs, since CI takes none). CI calls it on PRs and on `main` whenever `changes` reports code; it has no push or PR trigger and no path filter of its own. The skill-authoring suite, which moves there ([sandbox.md](sandbox.md#daytona-removal) → Daytona Removal, slice 1), boots the whole server, so a narrower path list would miss changes that break it.
    - The calling job is in the aggregator's `needs:` and an allowed skip. It grants `contents: read` and `checks: write`, since a called workflow can't exceed its caller's permissions and CI's default is none. The called workflow sets no `concurrency`, so only CI's group cancels it. A called workflow gets no secrets unless its caller passes them, so the calling job passes the Docker Hub secrets by name, and Container E2E declares them under `workflow_call.secrets`.
    - **Cost.** One more job on every code PR. It takes about 3.5 min and runs beside Unit Tests (median 8.4 min), so the gate gets no slower.
 7. **Dependabot.** The `labels: []` entries go. `[confirmed]`
@@ -147,7 +147,7 @@ One PR per slice, each verified on its own runs:
    - a failing container job fails `Required Checks`;
    - a push cancels the called run with CI's run.
 
-   A doc-only change skips it through the same `allowed-skips` as every other job.
+   A doc-only PR skips it, an allowed skip like every other job gated on `changes`.
 
 ## References
 
