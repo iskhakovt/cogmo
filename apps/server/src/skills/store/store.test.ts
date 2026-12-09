@@ -1164,7 +1164,8 @@ describe("DrizzleSkillStore", () => {
           trigger: "cron",
           inputs: {},
           idempotencyKey: key,
-          message: "skill_disabled",
+          skipReason: "skill_disabled",
+          message: "skill is disabled: echo",
           finishedAt: FINISHED_AT,
         }),
       );
@@ -1180,8 +1181,9 @@ describe("DrizzleSkillStore", () => {
         skillId: skill.id,
         recoveryPoint: "finished",
         status: "error",
-        error: "skill_disabled",
+        error: "skill is disabled: echo",
         errorKind: "fire_skipped",
+        skipReason: "skill_disabled",
         output: null,
         resourceUsage: { wallClockMs: 0, peakMemoryBytes: null },
         finishedAt: FINISHED_AT,
@@ -1212,6 +1214,25 @@ describe("DrizzleSkillStore", () => {
 
       assertKind(recovered, "recovered");
       expect(recovered.row).toEqual(row);
+    });
+
+    it("refuses a skip reason on any row but a skip tombstone", async () => {
+      const skill = await seedSkill();
+      const { row } = await tx((trx) =>
+        store.startOrRecoverRun(trx, {
+          ...audit(),
+          skillId: skill.id,
+          trigger: "cron",
+          inputs: {},
+          idempotencyKey: "skill-cron:abc:check",
+        }),
+      );
+
+      await expect(
+        db.update(skillRuns).set({ skipReason: "skill_disabled" }).where(eq(skillRuns.id, row.id)),
+      ).rejects.toMatchObject({
+        cause: { message: expect.stringMatching(/chk_skill_runs_skip_reason/) },
+      });
     });
 
     it("writes nothing for a skill row that is gone", async () => {

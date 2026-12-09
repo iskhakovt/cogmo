@@ -1,5 +1,5 @@
 {
-  "id": "0bf88a17-fcba-4837-9d6f-da94166ea968",
+  "id": "3ceb7fdf-7f5c-4c33-878b-e32595e73e80",
   "prevId": "10d6d682-601d-4059-a662-41e65bea3220",
   "version": "7",
   "dialect": "postgresql",
@@ -4196,6 +4196,13 @@
           "primaryKey": false,
           "notNull": false
         },
+        "skip_reason": {
+          "name": "skip_reason",
+          "type": "skill_cron_skip_reason",
+          "typeSchema": "public",
+          "primaryKey": false,
+          "notNull": false
+        },
         "resource_usage": {
           "name": "resource_usage",
           "type": "jsonb",
@@ -5799,6 +5806,20 @@
       "name": "volume_status",
       "schema": "public",
       "values": ["created", "reaped"]
+    },
+    "public.skill_cron_skip_reason": {
+      "name": "skill_cron_skip_reason",
+      "schema": "public",
+      "values": [
+        "skill_not_found",
+        "not_scheduled",
+        "skill_disabled",
+        "invalid_inputs",
+        "sandbox_unavailable",
+        "wasm_packages_unavailable",
+        "handler_failed",
+        "cancelled"
+      ]
     },
     "public.skill_deploy_status": {
       "name": "skill_deploy_status",

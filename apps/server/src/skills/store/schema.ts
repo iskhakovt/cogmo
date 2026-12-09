@@ -91,6 +91,22 @@ export const skillRunErrorKind = pgEnum("skill_run_error_kind", [
 ]);
 
 /**
+ * Why a cron fire skipped (design/skills.md → Cron fires), recorded on its
+ * skip tombstone. `handler_failed`: the fire's dispatch failed after its
+ * retries; `cancelled`: the fire was cancelled.
+ */
+export const skillCronSkipReason = pgEnum("skill_cron_skip_reason", [
+  "skill_not_found",
+  "not_scheduled",
+  "skill_disabled",
+  "invalid_inputs",
+  "sandbox_unavailable",
+  "wasm_packages_unavailable",
+  "handler_failed",
+  "cancelled",
+]);
+
+/**
  * `pending_approval` is the one non-terminal state; `live`, `denied` and
  * `rolled_back` are terminal. Approval puts the deploy `live` in the same
  * transaction, so there is no state between them.
@@ -320,6 +336,11 @@ export const skillRuns = pgTable(
     /** Set iff `error` is (`chk_skill_runs_error_kind_with_error`). */
     errorKind: skillRunErrorKind("error_kind"),
     /**
+     * Why the cron fire skipped; set iff `error_kind` is `fire_skipped`
+     * (`chk_skill_runs_skip_reason`), whose `error` keeps the detail.
+     */
+    skipReason: skillCronSkipReason("skip_reason"),
+    /**
      * Per-run wall-clock + peak-memory metrics. Null before
      * `recovery_point='executed'`; written with the executed payload, or by
      * the sweeper. Shape defined by {@link SkillRunResourceUsageSchema} in
@@ -397,6 +418,12 @@ export const skillRuns = pgTable(
     check(
       "chk_skill_runs_error_kind_with_error",
       sql`(${t.errorKind} IS NULL) = (${t.error} IS NULL)`,
+    ),
+    // A cron fire's skip tombstone, and nothing else, names its reason. `IS
+    // TRUE`: a null `error_kind` is not a skip.
+    check(
+      "chk_skill_runs_skip_reason",
+      sql`((${t.errorKind} = 'fire_skipped') IS TRUE) = (${t.skipReason} IS NOT NULL)`,
     ),
     // `deadline_at` arrives with the dispatch and stays.
     check(

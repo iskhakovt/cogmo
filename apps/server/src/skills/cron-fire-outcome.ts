@@ -5,22 +5,7 @@
  */
 
 import { z } from "zod";
-
-/**
- * Why a fire skipped. `handler_failed`: its dispatch activity failed after
- * its retries, which the workflow records before it fails.
- */
-export const SkillCronSkipReasonSchema = z.enum([
-  "skill_not_found",
-  "not_scheduled",
-  "skill_disabled",
-  "invalid_inputs",
-  "sandbox_unavailable",
-  "wasm_packages_unavailable",
-  "handler_failed",
-]);
-
-export type SkillCronSkipReason = z.infer<typeof SkillCronSkipReasonSchema>;
+import type { SkillCronSkipReason } from "./store/index.js";
 
 export type SkillCronFireResult =
   | { status: "completed"; runId: string; runStatus: "success" | "error" }

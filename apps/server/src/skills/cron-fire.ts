@@ -22,14 +22,17 @@ import {
   SKILL_CRON_FIRE_DISPOSITIONS,
   type SkillCronFireError,
   type SkillCronFireResult,
-  type SkillCronSkipReason,
-  SkillCronSkipReasonSchema,
 } from "./cron-fire-outcome.js";
 import { finishedVerdictOf, reconstructFinishedResult } from "./invoke/run-result.js";
 import { describeInvokeRejection, type SkillInvokeRejection } from "./invoke-rejection.js";
 import type { SkillRunAs } from "./run-as.js";
 import type { SkillRunner, SkillRunResult } from "./runner.js";
-import type { SkillRunIdentity, SkillRunRow, SkillStore } from "./store/index.js";
+import type {
+  SkillCronSkipReason,
+  SkillRunIdentity,
+  SkillRunRow,
+  SkillStore,
+} from "./store/index.js";
 
 export const skillCronFireFunction = defineFunction({
   id: "skill-cron-fire",
@@ -41,7 +44,7 @@ export const skillCronFireFunction = defineFunction({
 export interface SkillCronFireDeps {
   runner: SkillRunner;
   runInTx: Transactor;
-  store: Pick<SkillStore, "getSkillById" | "getRunByIdempotencyKey" | "skipKeyedRun">;
+  store: Pick<SkillStore, "getSkillById" | "getRunByIdempotencyKey" | "skipKeyedRun" | "sweepRun">;
   /** The scoped services for a stored identity (`resolveSkillRunAs`). */
   resolveRunAs(identity: SkillRunIdentity): Promise<SkillRunAs>;
   /** Resolves after `ms`; rejects early once `signal` aborts. */
@@ -69,11 +72,14 @@ export interface SkillCronSkip {
   detail?: string;
 }
 
-/** What the closing write found under the fire's key. */
+/** What the closing fence found under the fire's key. */
 export type SkillCronFenceResult =
+  /** The tombstone holds the key, written now or by an earlier attempt of the fence. */
   | { kind: "fenced" }
-  /** A run held the key; it is left as it is. */
-  | { kind: "recovered"; runId: string };
+  /** A run still at `started`, which no runtime had dispatched: closed as `host_lost`. */
+  | { kind: "closed"; runId: string }
+  /** A run that had dispatched, waited out until it settled; or one already past it. */
+  | { kind: "settled"; runId: string };
 
 export interface SkillCronFireActivities {
   dispatchSkillCronFire(
@@ -90,28 +96,13 @@ function skipped({ reason, detail }: SkillCronSkip): SkillCronFireResult {
   return { status: "skipped", reason, ...(detail !== undefined && { detail }) };
 }
 
-/** A skip as its tombstone's `error`: the reason, then the detail. */
-function skipMessage({ reason, detail }: SkillCronSkip): string {
-  return detail === undefined ? reason : `${reason}: ${detail}`;
-}
-
-/** The skip a tombstone's `error` records; only {@link skipMessage} writes one. */
-function skipOfMessage(message: string): SkillCronSkip {
-  const [head = "", ...rest] = message.split(": ");
-  const reason = SkillCronSkipReasonSchema.safeParse(head);
-  if (!reason.success) throw new Error(`cron fire tombstone has no skip reason: '${message}'`);
-  return rest.length === 0
-    ? { reason: reason.data }
-    : { reason: reason.data, detail: rest.join(": ") };
-}
-
 /** The fire's outcome from a run's result: a replayed tombstone is its skip. */
 function fireOutcome(run: SkillRunResult): SkillCronFireResult {
   return match(run)
-    .with({ status: "error", errorKind: "fire_skipped" }, ({ error }) =>
-      skipped(skipOfMessage(error)),
+    .with({ errorKind: "fire_skipped" }, ({ skipReason, error }) =>
+      skipped({ reason: skipReason, detail: error }),
     )
-    .with({ status: P.union("success", "error") }, completed)
+    .with({ status: "success" }, { errorKind: P.not("fire_skipped") }, completed)
     .exhaustive();
 }
 
@@ -120,11 +111,14 @@ function finishedOutcome(run: SkillRunRow): SkillCronFireResult {
   return fireOutcome(reconstructFinishedResult(run.id, finishedVerdictOf(run)));
 }
 
-/** Write the fire's skip tombstone under its key (design/skills.md → Stuck runs). */
+/**
+ * Write the fire's skip tombstone under its key (design/skills.md → Stuck
+ * runs). Its `error` is the detail, or the reason when there is none.
+ */
 function writeTombstone(
   deps: Pick<SkillCronFireDeps, "runInTx" | "store">,
   args: SkillCronFireArgs,
-  skip: SkillCronSkip,
+  { reason, detail }: SkillCronSkip,
 ) {
   return deps.runInTx((tx) =>
     deps.store.skipKeyedRun(tx, {
@@ -132,7 +126,8 @@ function writeTombstone(
       trigger: "cron",
       inputs: {},
       idempotencyKey: fireKey(args),
-      message: skipMessage(skip),
+      skipReason: reason,
+      message: detail ?? reason,
       finishedAt: new Date(),
     }),
   );
@@ -141,8 +136,9 @@ function writeTombstone(
 /**
  * Skip the fire, fencing its key first, so an attempt still preparing its
  * run replays the skip instead of running. A run the key already holds is
- * not skipped: it is waited out and gives its result. One left `executed`
- * stays as it is, since only the runner finishes it, and the fire skips.
+ * not skipped: a live attempt may own it, so it is waited out and gives its
+ * result. One left `executed` stays as it is, since only the runner finishes
+ * it, and the fire skips.
  */
 async function skipFire(
   deps: SkillCronFireDeps,
@@ -161,14 +157,28 @@ async function skipFire(
     .exhaustive();
 }
 
+/** The closing fence's message on a `started` run it closes. */
+const CLOSED_MESSAGE = "closed: the run's cron fire ended before a runtime dispatched it";
+
+/**
+ * Bound for the closing fence's guard on a `started` row: any row, allowing
+ * for skew between this host's clock and the database's `created_at`.
+ */
+const CLOSE_SKEW_MS = 60_000;
+
 /**
  * The closing write of a fire that ended without a skip of its own (its
- * dispatch failed after its retries, or every attempt met wasm packages a
- * retry might have fetched): the tombstone, leaving a run the key holds.
+ * dispatch failed after its retries or was cancelled, or every attempt met
+ * wasm packages a retry might have fetched). It writes the tombstone. A run
+ * the key holds belongs to an attempt the fire no longer waits for: one
+ * still at `started` is closed through the sweeper's transition, so its
+ * dispatch gate withholds the task; one that dispatched first is waited out,
+ * holding the skill's lane until it settles.
  */
 export async function fenceSkillCronFire(
-  deps: Pick<SkillCronFireDeps, "runInTx" | "store">,
+  deps: SkillCronFireDeps,
   args: SkillCronFireArgs & SkillCronSkip,
+  signal: AbortSignal,
 ): Promise<SkillCronFenceResult> {
   const { reason, detail, ...fire } = args;
   const fenced = await writeTombstone(deps, fire, {
@@ -176,9 +186,38 @@ export async function fenceSkillCronFire(
     ...(detail !== undefined && { detail }),
   });
   return match(fenced)
-    .returnType<SkillCronFenceResult>()
-    .with({ kind: P.union("inserted", "no_skill") }, () => ({ kind: "fenced" }))
-    .with({ kind: "recovered" }, ({ row }) => ({ kind: "recovered", runId: row.id }))
+    .returnType<Promise<SkillCronFenceResult>>()
+    .with({ kind: P.union("inserted", "no_skill") }, async () => ({ kind: "fenced" }))
+    .with({ kind: "recovered", row: { errorKind: "fire_skipped" } }, async () => ({
+      kind: "fenced",
+    }))
+    .with({ kind: "recovered", row: { recoveryPoint: "started" } }, async ({ row }) => {
+      const now = new Date();
+      const closed = await deps.runInTx((tx) =>
+        deps.store.sweepRun(tx, {
+          run: { id: row.id, stuckAt: "started", createdAt: row.createdAt },
+          cutoffs: { createdBefore: new Date(now.getTime() + CLOSE_SKEW_MS), deadlineBefore: now },
+          message: CLOSED_MESSAGE,
+          resourceUsage: {
+            wallClockMs: Math.max(0, now.getTime() - row.createdAt.getTime()),
+            peakMemoryBytes: null,
+          },
+          finishedAt: now,
+        }),
+      );
+      return match(closed)
+        .returnType<Promise<SkillCronFenceResult>>()
+        .with({ kind: "swept" }, async () => ({ kind: "closed", runId: row.id }))
+        .with({ kind: "moved_on" }, async () => {
+          await settledRun(deps, fireKey(fire), signal);
+          return { kind: "settled", runId: row.id };
+        })
+        .exhaustive();
+    })
+    .with({ kind: "recovered" }, async ({ row }) => {
+      await settledRun(deps, fireKey(fire), signal);
+      return { kind: "settled", runId: row.id };
+    })
     .exhaustive();
 }
 
@@ -351,6 +390,6 @@ export function createSkillCronFireActivities(deps: SkillCronFireDeps): SkillCro
   );
   return {
     dispatchSkillCronFire: (args) => heartbeating((signal) => dispatch(args, signal)),
-    fenceSkillCronFire: (args) => fenceSkillCronFire(deps, args),
+    fenceSkillCronFire: (args) => heartbeating((signal) => fenceSkillCronFire(deps, args, signal)),
   };
 }

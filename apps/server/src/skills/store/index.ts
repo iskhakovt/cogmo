@@ -28,6 +28,7 @@ import type {
 import {
   RUNNING_RUN,
   skillContextCalls,
+  type skillCronSkipReason,
   type skillDeployStatus,
   skillDeploys,
   type skillRiskTier,
@@ -102,6 +103,8 @@ export interface SkillsMirrorRow {
 export type SkillRunRecoveryPoint = (typeof skillRunRecoveryPoint.enumValues)[number];
 /** See {@link skillRunErrorKind} in schema.ts. */
 export type SkillRunErrorKind = (typeof skillRunErrorKind.enumValues)[number];
+/** See {@link skillCronSkipReason} in schema.ts. */
+export type SkillCronSkipReason = (typeof skillCronSkipReason.enumValues)[number];
 
 export interface SkillRow {
   id: string;
@@ -162,6 +165,8 @@ export interface SkillRunRow {
   error: string | null;
   /** Set iff `error` is. */
   errorKind: SkillRunErrorKind | null;
+  /** Set iff `errorKind` is `fire_skipped`. */
+  skipReason: SkillCronSkipReason | null;
   /**
    * Per-run wall-clock + peak-memory metrics. Null before
    * `recovery_point='executed'`; written with the executed payload or by
@@ -405,8 +410,10 @@ export interface ExecuteRollbackParams {
  * has an output (`chk_skill_runs_outcome`).
  */
 export type SkillRunError =
-  | { kind: Exclude<SkillRunErrorKind, "output_invalid">; message: string }
-  | { kind: "output_invalid"; message: string; output: unknown | null };
+  | { kind: Exclude<SkillRunErrorKind, "output_invalid" | "fire_skipped">; message: string }
+  | { kind: "output_invalid"; message: string; output: unknown | null }
+  /** A cron fire's skip tombstone: no skill code ran. */
+  | { kind: "fire_skipped"; message: string; skipReason: SkillCronSkipReason };
 
 /** The kinds a run that failed before its dispatch records: no skill code ran. */
 export type PreDispatchErrorKind = Extract<
@@ -437,7 +444,8 @@ export interface SkipKeyedRunParams {
   trigger: SkillRunTrigger;
   inputs: unknown;
   idempotencyKey: string;
-  /** Why the fire skipped: the tombstone's `error`. */
+  skipReason: SkillCronSkipReason;
+  /** What the reason alone doesn't say: the tombstone's `error`. */
   message: string;
   finishedAt: Date;
 }
@@ -775,6 +783,7 @@ interface OutcomeColumns {
   output: unknown | null;
   error: string | null;
   errorKind: SkillRunErrorKind | null;
+  skipReason: SkillCronSkipReason | null;
 }
 
 /**
@@ -798,14 +807,17 @@ function stuckAt(point: StuckRun["stuckAt"], cutoffs: StuckRunCutoffs): SQL | un
 
 /** A run error's columns: only an `output_invalid` keeps an output. */
 function errorColumns(error: SkillRunError): OutcomeColumns {
-  return {
-    output: match(error)
-      .with({ kind: "output_invalid" }, ({ output }) => output)
-      .with({ kind: P.not("output_invalid") }, () => null)
-      .exhaustive(),
-    error: error.message,
-    errorKind: error.kind,
-  };
+  const columns = { error: error.message, errorKind: error.kind };
+  return match(error)
+    .returnType<OutcomeColumns>()
+    .with({ kind: "output_invalid" }, ({ output }) => ({ ...columns, output, skipReason: null }))
+    .with({ kind: "fire_skipped" }, ({ skipReason }) => ({ ...columns, output: null, skipReason }))
+    .with({ kind: P.not(P.union("output_invalid", "fire_skipped")) }, () => ({
+      ...columns,
+      output: null,
+      skipReason: null,
+    }))
+    .exhaustive();
 }
 
 /**
@@ -1588,6 +1600,7 @@ export class DrizzleSkillStore implements SkillStore {
         status: "error",
         error: params.message,
         errorKind: "fire_skipped",
+        skipReason: params.skipReason,
         resourceUsage: { wallClockMs: 0, peakMemoryBytes: null },
         idempotencyKey: params.idempotencyKey,
         recoveryPoint: "finished",
@@ -1630,7 +1643,12 @@ export class DrizzleSkillStore implements SkillStore {
   ): Promise<ExecuteRunTransition> {
     const outcomeColumns = match(params.outcome)
       .returnType<OutcomeColumns>()
-      .with({ kind: "output" }, ({ output }) => ({ output, error: null, errorKind: null }))
+      .with({ kind: "output" }, ({ output }) => ({
+        output,
+        error: null,
+        errorKind: null,
+        skipReason: null,
+      }))
       .with({ kind: "error" }, ({ error }) => errorColumns(error))
       .exhaustive();
     const updated = await tx
@@ -1767,6 +1785,7 @@ export class DrizzleSkillStore implements SkillStore {
         output,
         error: null,
         errorKind: null,
+        skipReason: null,
       }))
       .with({ status: "error" }, ({ error }) => ({ status: "error", ...errorColumns(error) }))
       .exhaustive();

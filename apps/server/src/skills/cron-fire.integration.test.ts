@@ -94,9 +94,17 @@ afterAll(async () => {
 
 beforeEach(() => {
   runner.invoke.mockReset();
+  store.skipKeyedRun.mockReset();
   store.getSkillById.mockResolvedValue(ROW);
   store.skipKeyedRun.mockResolvedValue({ kind: "inserted" });
 });
+
+/** Every message on an error's cause chain. */
+function causeMessages(error: unknown): string[] {
+  const messages: string[] = [];
+  for (let cause = error; cause instanceof Error; cause = cause.cause) messages.push(cause.message);
+  return messages;
+}
 
 /** Emit one fire of `skillId` and return its run's workflow id. */
 async function fire(skillId: string, scheduledFor: string): Promise<string> {
@@ -183,7 +191,69 @@ describe("skill-cron-fire", () => {
     expect(runner.invoke).toHaveBeenCalledTimes(3);
     expect(store.skipKeyedRun).toHaveBeenCalledExactlyOnceWith(
       expect.anything(),
-      expect.objectContaining({ message: expect.stringMatching(/^wasm_packages_unavailable: /) }),
+      expect.objectContaining({
+        skipReason: "wasm_packages_unavailable",
+        message: expect.stringContaining("prefetch_failed: cdn down"),
+      }),
+    );
+  });
+
+  it("keeps the skip when the closing fence fails its attempts", { timeout: 30_000 }, async () => {
+    runner.invoke.mockResolvedValue(
+      err({
+        kind: "wasm_packages_unavailable",
+        name: ROW.name,
+        error: { kind: "prefetch_failed", message: "cdn down" },
+      }),
+    );
+    store.skipKeyedRun.mockRejectedValue(new Error("database unreachable"));
+
+    const runId = await fire(`skill-fast-retry-${randomUUID()}`, "2026-06-01T09:00:00.000Z");
+
+    expect(await result(runId)).toMatchObject({
+      status: "skipped",
+      reason: "wasm_packages_unavailable",
+    });
+    expect(store.skipKeyedRun).toHaveBeenCalledTimes(5);
+  });
+
+  it("fails with the dispatch's own failure when the closing fence fails too", {
+    timeout: 30_000,
+  }, async () => {
+    runner.invoke.mockRejectedValue(new Error("docker daemon unreachable"));
+    store.skipKeyedRun.mockRejectedValue(new Error("database unreachable"));
+
+    const runId = await fire(`skill-fast-retry-${randomUUID()}`, "2026-06-01T09:00:00.000Z");
+
+    const failure = await result(runId).then(
+      () => expect.unreachable("the fire should fail"),
+      (error: unknown) => causeMessages(error),
+    );
+    expect(failure).toContain("docker daemon unreachable");
+    expect(failure).not.toContain("database unreachable");
+    expect(store.skipKeyedRun).toHaveBeenCalledTimes(5);
+  });
+
+  it("fences the fire's key when the fire is cancelled", { timeout: 30_000 }, async () => {
+    runner.invoke.mockImplementation(
+      ({ signal }) =>
+        new Promise((_, reject) => {
+          signal?.addEventListener("abort", () => reject(signal.reason));
+        }),
+    );
+    const skillId = `skill-${randomUUID()}`;
+
+    const runId = await fire(skillId, "2026-06-01T09:00:00.000Z");
+    await until(() => runner.invoke.mock.calls.length === 1, 15_000);
+    await flow.temporal.client.workflow.getHandle(runId).cancel();
+
+    await expect(result(runId)).rejects.toThrow();
+    expect(store.skipKeyedRun).toHaveBeenCalledExactlyOnceWith(
+      expect.anything(),
+      expect.objectContaining({
+        idempotencyKey: `skill-cron:${skillId}:2026-06-01T09:00:00.000Z`,
+        skipReason: "cancelled",
+      }),
     );
   });
 
@@ -202,7 +272,7 @@ describe("skill-cron-fire", () => {
       expect.anything(),
       expect.objectContaining({
         idempotencyKey: `skill-cron:${skillId}:2026-06-01T09:00:00.000Z`,
-        message: "handler_failed",
+        skipReason: "handler_failed",
       }),
     );
     await until(() => begun(flow.journal, `on-failure:failed:${runId}`).length === 1, 15_000);

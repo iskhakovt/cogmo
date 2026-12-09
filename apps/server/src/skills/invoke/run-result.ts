@@ -1,5 +1,6 @@
 import { match, P } from "ts-pattern";
 import type {
+  SkillCronSkipReason,
   SkillRunError,
   SkillRunErrorKind,
   SkillRunRow,
@@ -16,8 +17,15 @@ export type SkillRunResult =
   | {
       runId: string;
       status: "error";
-      errorKind: Exclude<SkillRunErrorKind, "output_invalid">;
+      errorKind: Exclude<SkillRunErrorKind, "output_invalid" | "fire_skipped">;
       error: string;
+    }
+  | {
+      runId: string;
+      status: "error";
+      errorKind: "fire_skipped";
+      error: string;
+      skipReason: SkillCronSkipReason;
     }
   | {
       runId: string;
@@ -72,15 +80,20 @@ export function skillRunErrorClass(kind: SkillRunErrorKind): SkillRunErrorClass 
  * guarantees its kind, so a row without one is an invariant violation.
  */
 export function runErrorOf(
-  row: Pick<SkillRunRow, "id" | "output" | "error" | "errorKind">,
+  row: Pick<SkillRunRow, "id" | "output" | "error" | "errorKind" | "skipReason">,
 ): SkillRunError | null {
-  const { error, errorKind } = row;
+  const { error, errorKind, skipReason } = row;
   if (error === null) return null;
   if (errorKind === null) throw new Error(`skill run ${row.id} has an error and no error_kind`);
   return match(errorKind)
     .returnType<SkillRunError>()
     .with("output_invalid", (kind) => ({ kind, message: error, output: row.output }))
-    .with(P.not("output_invalid"), (kind) => ({ kind, message: error }))
+    .with("fire_skipped", (kind) => {
+      // `chk_skill_runs_skip_reason` guarantees it.
+      if (skipReason === null) throw new Error(`skill run ${row.id} is a skip with no skip_reason`);
+      return { kind, message: error, skipReason };
+    })
+    .with(P.not(P.union("output_invalid", "fire_skipped")), (kind) => ({ kind, message: error }))
     .exhaustive();
 }
 
@@ -90,7 +103,7 @@ export function runErrorOf(
  * reason on an error — so a row outside it is an invariant violation.
  */
 export function finishedVerdictOf(
-  row: Pick<SkillRunRow, "id" | "status" | "output" | "error" | "errorKind">,
+  row: Pick<SkillRunRow, "id" | "status" | "output" | "error" | "errorKind" | "skipReason">,
 ): SkillRunVerdict {
   return match(row.status)
     .returnType<SkillRunVerdict>()
@@ -136,7 +149,14 @@ function errorResult(runId: string, error: SkillRunError): SkillRunResult {
       error: message,
       ...(output !== null && { output }),
     }))
-    .with({ kind: P.not("output_invalid") }, ({ kind, message }) => ({
+    .with({ kind: "fire_skipped" }, ({ kind, message, skipReason }) => ({
+      runId,
+      status: "error",
+      errorKind: kind,
+      error: message,
+      skipReason,
+    }))
+    .with({ kind: P.not(P.union("output_invalid", "fire_skipped")) }, ({ kind, message }) => ({
       runId,
       status: "error",
       errorKind: kind,
