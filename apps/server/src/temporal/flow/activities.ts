@@ -5,12 +5,13 @@
  * rejects, is non-retryable.
  */
 
-import { ok } from "neverthrow";
+import { ok, type Result } from "neverthrow";
 import type { Logger } from "pino";
+import { match } from "ts-pattern";
 import type { DefinedEvent, EventPublisher } from "../../inngest/durable.js";
 import { flowLaneAlarms } from "../../metrics.js";
 import { type ActivityOutcome, resultActivity } from "../activity.js";
-import type { Dispatcher } from "./dispatcher.js";
+import type { DispatchError, Dispatcher } from "./dispatcher.js";
 import type { FlowEvent, FunctionFailedData, LaneAlarm } from "./types.js";
 
 /** A domain event a workflow emits: keyed, since every workflow id it reaches derives from its id. */
@@ -31,6 +32,29 @@ export interface FlowActivityDeps {
   logger: Logger;
 }
 
+/**
+ * A contract error as workflow history holds it: its kind and the event or
+ * function it names. A schema's issues quote the data they reject, so they go
+ * to the worker's log.
+ */
+type ContractError =
+  | { kind: "missing_id"; event: string }
+  | { kind: "invalid_event"; event: string }
+  | { kind: "unknown_function"; functionId: string };
+
+function forHistory(
+  logger: Logger,
+  result: Result<void, DispatchError>,
+): Result<void, ContractError> {
+  return result.mapErr((error) => {
+    logger.warn({ error }, "flow: contract error");
+    return match(error)
+      .with({ kind: "invalid_event" }, ({ kind, event }): ContractError => ({ kind, event }))
+      .with({ kind: "missing_id" }, { kind: "unknown_function" }, (contract) => contract)
+      .exhaustive();
+  });
+}
+
 const CONTRACT_ERRORS = {
   missing_id: "non_retryable",
   invalid_event: "non_retryable",
@@ -42,21 +66,24 @@ export function createFlowActivities(deps: FlowActivityDeps): FlowActivities {
   return {
     emit: resultActivity(async (events: EmittedEvent[]) => {
       // Checked here so a contract error reaches the workflow typed, not as the publisher's throw.
-      const checked = await dispatcher.check(events);
+      const checked = forHistory(logger, await dispatcher.check(events));
       if (checked.isErr()) return checked;
       await publisher.send(events);
       return ok(undefined);
     }, CONTRACT_ERRORS),
     startRun: resultActivity(
-      ({ functionId, event }: { functionId: string; event: FlowEvent }) =>
-        dispatcher.startRun(functionId, event),
+      async ({ functionId, event }: { functionId: string; event: FlowEvent }) =>
+        forHistory(logger, await dispatcher.startRun(functionId, event)),
       CONTRACT_ERRORS,
     ),
     reportFailure: resultActivity(
-      (report: FunctionFailedData) =>
-        dispatcher.emit([
-          { name: "flow/function.failed", id: `failed:${report.jobId}`, data: report },
-        ]),
+      async (report: FunctionFailedData) =>
+        forHistory(
+          logger,
+          await dispatcher.emit([
+            { name: "flow/function.failed", id: `failed:${report.jobId}`, data: report },
+          ]),
+        ),
       CONTRACT_ERRORS,
     ),
     laneAlarm: async (alarm) => {

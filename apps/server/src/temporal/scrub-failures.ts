@@ -10,9 +10,11 @@
  * - an `ApplicationFailure`'s type, retry flags and details, which
  *   `resultActivity` sets to the error's kind and the typed error;
  * - for any other throw, the error's class name as the type and a generic
- *   message, retryable as the SDK makes any untyped throw;
- * - once the activity's cancellation has fired, a `CancelledFailure`, which
- *   the worker reports as the cancellation.
+ *   message, retryable;
+ * - for a cancellation thrown once the activity's cancellation has fired (a
+ *   `CancelledFailure`, the signal's reason, an `AbortError`), a
+ *   `CancelledFailure`, which the worker reports as the cancellation; any
+ *   other throw after the abort fails as itself, as the worker reports it.
  *
  * No message of the original, no stack and no cause reach the failure.
  */
@@ -49,8 +51,8 @@ function scrubbed(error: unknown, ctx: Context, logger: Logger): unknown {
     activityType,
     attempt,
   };
-  if (!(error instanceof ApplicationFailure) && ctx.cancellationSignal.aborted) {
-    logger.debug({ err: error, ...ids }, "activity cancelled");
+  if (isCancellation(error, ctx.cancellationSignal)) {
+    logger.warn({ err: error, ...ids }, "activity cancelled");
     return withoutStack(new CancelledFailure(`${activityType} cancelled`));
   }
   if (error instanceof ApplicationFailure) {
@@ -74,6 +76,21 @@ function scrubbed(error: unknown, ctx: Context, logger: Logger): unknown {
       message: UNTYPED_MESSAGE,
       nonRetryable: false,
     }),
+  );
+}
+
+/**
+ * Whether a throw is the activity's cancellation: once the signal has
+ * aborted, a `CancelledFailure`, the signal's own reason, or an `AbortError`,
+ * which the worker reports as cancelled. Anything else thrown after the abort
+ * is the failure it is, as the worker reports it.
+ */
+function isCancellation(error: unknown, signal: AbortSignal): boolean {
+  if (!signal.aborted) return false;
+  return (
+    error instanceof CancelledFailure ||
+    error === signal.reason ||
+    (error instanceof Error && error.name === "AbortError")
   );
 }
 
