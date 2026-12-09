@@ -29,7 +29,6 @@ The Direct channel's door once Inngest leaves: an HTTP edge on cogmo's own serve
 | `status direct_client_status NOT NULL` | `active`, `revoked` |
 | `token_hash TEXT NOT NULL UNIQUE` | SHA-256 hex of a 32-byte base64url token, minted and hashed by the connector's helpers (`connector/token.ts`) moved to a shared module; the token is never stored |
 | `revoked_at TIMESTAMPTZ` | set exactly when `revoked` (CHECK) |
-| `next_reply_position BIGINT NOT NULL` | the feed's position counter ([Replies](#replies)); 0 at insert |
 
 ```mermaid
 stateDiagram-v2
@@ -40,14 +39,14 @@ stateDiagram-v2
 
 | From | To | Guard | Writes |
 |-|-|-|-|
-| — | `active` | `cogmo direct-client add <name>` | Keyed insert on the active-name index (`targetWhere` its predicate), no-op SET, `xmax = 0`: an insert prints the token once; a conflict is `name_taken` and prints nothing |
+| — | `active` | `cogmo direct-client add <name>` | Keyed insert on the active-name index (`targetWhere` its predicate), no-op SET, `xmax = 0`: an insert also writes the client's `direct_reply_cursors` row and prints the token once; a conflict is `name_taken` and prints nothing |
 | `active` | `active` | `cogmo direct-client rotate <name>`, `WHERE name = $1 AND status = 'active'` | `token_hash`; the new token printed once; no row is `not_found` |
 | `active` | `revoked` | `cogmo direct-client revoke <name>`, `WHERE name = $1 AND status = 'active'` | `status`, `revoked_at`; no row is `not_found` |
 
 `list` shows names, status and creation time. A revoked row stays; its name can be added again as a new client, which inherits nothing.
 
 - **Auth.** A request hashes its `Authorization: Bearer` token and reads the `active` row with that `token_hash`; a hash of a 256-bit secret leaks nothing through timing, as for connectors and `web_sessions`. There is no cache. The server dispatches `/api/direct/` ahead of its global CSRF gate (`web/server.ts:229`); these routes ignore cookies, so a browser has no ambient credential to send. Identity is the channel's `fixed` owner ([identity.md](identity.md)).
-- **Requests in flight.** The accept transaction takes the client row `FOR SHARE` by token hash and `active` as its first statement and refuses `unauthorized` without it. Under REPEATABLE READ a rotate or revoke committed after the snapshot makes that lock raise `40001`, and the retry finds no row; one still running makes it wait. So an accept commits before a rotate or revoke, or not at all ([PostgreSQL → Repeatable Read](https://www.postgresql.org/docs/current/transaction-iso.html#XACT-REPEATABLE-READ)). A poll re-reads the row by the same hash and `active` after gathering its page and before writing it, so a rotated-out or revoked token gets `401`.
+- **Requests in flight.** The accept transaction takes the client row `FOR SHARE` by token hash and `active` as its first statement and refuses `unauthorized` without it. Under REPEATABLE READ a rotate or revoke committed after the snapshot makes that lock raise `40001`, and the retry finds no row; one still running makes it wait. So an accept commits before a rotate or revoke, or not at all ([PostgreSQL → Repeatable Read](https://www.postgresql.org/docs/current/transaction-iso.html#XACT-REPEATABLE-READ)). Nothing else locks the client row, so only a rotate or revoke can cost an accept a retry. A poll gathers its page, then re-reads the row by the same hash and `active` in a fresh transaction: that read is the poll's authorization cutoff, and a rotated-out or revoked token gets `401`. A long poll that is waiting re-checks the same way when it wakes.
 - **Scope.** The API's `address` is the client's name for a conversation; the session's `platform_address` is `<clientId>/<address>`. Keys carry the client id, and the status and feed routes answer only for the caller's rows, `404` otherwise.
 - **Consumers.** The console reads `COGMO_URL` and `COGMO_DIRECT_TOKEN`, a token from `add`. The integration tier adds a client through the store in its setup and seeds its sessions at `<clientId>/<address>`; `smoke.e2e` runs `cogmo direct-client add` in the app container and sends its turn over HTTP.
 
@@ -90,7 +89,20 @@ It returns `Result<{ inboundMessageId, conversationId, replayed }, DirectAcceptE
 
 ## Replies
 
-**Unit:** one feed entry, a `direct_replies` row in `transport/store/`: `id`, `created_at`, `client_id` FK, `position BIGINT` (unique with `client_id`), `platform_address`, `kind direct_reply_kind` (`reply`, `voice`, `notice`), `message_id` FK (null exactly for a `notice`, CHECK), `text`, `images JSONB -- DirectReplyImagesSchema` (`{ key, mediaType }[]`), `voice JSONB -- DirectReplyVoiceSchema` (`{ key, mediaType }`, set exactly for `voice`, CHECK). Immutable: inserted once, deleted at retention.
+**Unit:** one feed entry, a `direct_replies` row in `transport/store/`. Every column is NOT NULL unless stated:
+
+| Column | |
+|-|-|
+| `id`, `created_at` | UUIDv7, `now()` |
+| `client_id` FK, `position BIGINT` | unique together |
+| `platform_address TEXT` | the session's `<clientId>/<address>` |
+| `kind direct_reply_kind` | `reply`, `voice`, `notice` |
+| `message_id` FK, nullable | null exactly for a `notice` (CHECK) |
+| `text TEXT` | empty for a `voice` entry |
+| `images JSONB -- DirectReplyImagesSchema` | `{ key, mediaType }[]`, empty but for a `reply` with images |
+| `voice JSONB -- DirectReplyVoiceSchema`, nullable | `{ key, mediaType }`, set exactly for `voice` (CHECK) |
+
+The counter is `direct_reply_cursors`: `id`, `created_at`, `client_id` FK UNIQUE, `next_position BIGINT`, all NOT NULL, `next_position` written 0 by `add`. It is a row of its own so that deliveries never lock the client row an accept locks, and one per client because a poll reads a client's whole feed. A `direct_replies` row is immutable, held until the sweep deletes it, so it has no status column.
 
 ```mermaid
 stateDiagram-v2
@@ -100,15 +112,15 @@ stateDiagram-v2
 
 | From | To | Guard | Writes |
 |-|-|-|-|
-| — | held | A delivery to a session whose address has a client prefix; for `reply` and `voice`, no entry with its `(client_id, message_id, kind)` | Voice object first; then, in one transaction, the client row `FOR UPDATE`, the existence check, `next_reply_position + 1` and the row at that position |
+| — | held | A delivery to a session whose address has a client prefix; for `reply` and `voice`, no entry with its `(client_id, message_id, kind)` | Voice object first; then, in one transaction, the client's cursor row `FOR UPDATE`, the existence check, `next_position + 1` and the row at that position |
 | held | deleted | The sweep, `created_at` older than the retention | The voice object (a missing one is done), then `DELETE … WHERE id = $1` |
 
-- **Write.** `deliver` and `sendVoice` write the entry. Images keep the `generated/` keys they have; voice goes to `direct-voice/<messageId>` through `AttachmentStore.put`, a key from durable state, so a retried step overwrites one object. The adapter learns `messageId` through an optional delivery context the turn's `DeliveryHandle` passes (`{ messageId }`, the turn's `reply_message_id`), an additive change to the `Adapter` contract (`transport/types.ts:110`). The existence check runs under the client row's lock, so a retried `reply` or `voice` lands once and consumes no position; a unique index on `(client_id, message_id, kind)` backs it.
-- **Notices** are what `notifyConversation` sends: the voice-skipped note, the cooldown notice, the turn-failure notice, pipeline notices (`deliver-reply.ts:182`, `admit-turn.ts:178`, `report-turn-failure.ts:78`, `pipeline/notify.ts:25`). They carry no durable id, and a retried step sends one again, as it does to every channel; the duplicate is accepted.
-- **Position.** Each client's counter is locked and incremented in the inserting transaction and the lock is held to commit, so the next writer waits for it, and under REPEATABLE READ raises `40001` once it commits and retries with a snapshot that sees it ([PostgreSQL → Repeatable Read](https://www.postgresql.org/docs/current/transaction-iso.html#XACT-REPEATABLE-READ)). Positions are gapless and commit in order: when a reader sees position `n`, every lower position has committed. A poll returns rows with `position > after` in order, so no cursor skips a row.
+- **Write.** `deliver` and `sendVoice` write the entry. Images keep the `generated/` keys they have; voice goes to `direct-voice/<messageId>` through `AttachmentStore.put`, a key from durable state, so a retried step overwrites one object. The adapter learns `messageId` through an optional delivery context the turn's `DeliveryHandle` passes (`{ messageId }`, the turn's `reply_message_id`), an additive change to the `Adapter` contract (`transport/types.ts:110`). The existence check runs under the cursor row's lock, so a retried `reply` or `voice` lands once and consumes no position; a unique index on `(client_id, message_id, kind)` backs it.
+- **Notices** are everything `DeliveryRouter.notifyConversation` sends. They carry no durable id, and a retried step sends one again, as it does to every channel; the duplicate is accepted.
+- **Position.** Each client's cursor row is locked and incremented in the inserting transaction and the lock is held to commit, so the next writer for that client waits for it, and under REPEATABLE READ raises `40001` once it commits and retries with a snapshot that sees it ([PostgreSQL → Repeatable Read](https://www.postgresql.org/docs/current/transaction-iso.html#XACT-REPEATABLE-READ)). Positions are gapless and commit in order: when a reader sees position `n`, every lower position has committed. A poll returns rows with `position > after` in order, so no cursor skips a row.
 - **Read.** A page holds at most 50 entries and 16 MiB of decoded bytes, one entry over the byte cap alone; `position` is its last entry's. Bytes are inlined base64 as `images: { data, mediaType }[]` and `voice: { data, mediaType }`, the shape the adapter emits today, read with `AttachmentStore.read`. An object gone (the sweep, a bucket rule) returns its entry with `expired: true` and no bytes, and the position advances. A long poll waits on an in-process signal the insert raises; cogmo is one process.
 - **Late or lost.** The text comes from the status route. `persistTurn` commits before `deliverReply` runs (`agent/handle-message.ts:359-393`), so `answered` with no entry yet is early. A delivery whose step exhausts its attempts writes no entry, and a client tells that from lateness only by its own deadline.
-- **Retention.** `direct-reply-sweep`, a `defineFunction` cron whose Schedule runs as `cron:direct-reply-sweep`, with its cron heartbeat ([liveness.md → Cron heartbeats](../liveness.md#cron-heartbeats-proposed)), runs daily: the held → deleted transition for rows older than `DIRECT_REPLY_RETENTION_DAYS` (7), then a reconcile that lists `direct-voice/` and deletes objects older than the retention with no row. `AttachmentStore` gains `list(prefix)` and `delete(path)`. Images stay: the transcript owns them.
+- **Retention.** `direct-reply-sweep`, a `defineFunction` cron whose Schedule runs as `cron:direct-reply-sweep`, with its cron heartbeat ([liveness.md → Cron heartbeats](../liveness.md#cron-heartbeats-proposed)), runs daily: the held → deleted transition for rows older than `DIRECT_REPLY_RETENTION_DAYS` (7), then a reconcile over `direct-voice/`. It deletes an object only when no row names it and its last-modified time, re-read immediately before the delete, is older than the retention. A retried delivery overwrites its key only within the delivery activity's budget: 3 attempts (`handle-message`'s `retries: 2`, which the port keeps as `maximumAttempts: 3`, [temporal.md → Activities](../../.agents/rules/temporal.md#activities)), each bounded by its `startToCloseTimeout`, minutes against a 7-day grace, so an object old enough to delete has no write coming. `AttachmentStore` gains `list(prefix)` and `delete(path)`. Images stay: the transcript owns them.
 - **Limits.** At most 16 open polls, a disconnect releasing its slot; a wait of at most 25 seconds, under nginx's 60-second `proxy_read_timeout` and Cloudflare's 100-second limit; shutdown ends open polls with an empty `200`.
 
 ## Failure modes
@@ -118,10 +130,12 @@ stateDiagram-v2
 | Process dies before the accept commits | Nothing | The client retries its key. |
 | Process dies after the commit, before the response | Row, owed event | The retry replays; the relay publishes the event ([owed-events.md → Relay](../owed-events.md#relay-confirmed)). |
 | Two requests with one key at once | One row, one session | The insert arbitrates; the loser rolls back whole. |
-| Rotate or revoke during an accept or a poll | The accept commits first or is refused; the poll answers `401` | The client row lock; the poll's re-read. |
+| Rotate or revoke during an accept | The accept commits first or is refused | The client row lock. |
+| Rotate or revoke during a poll | `401` if it commits before the poll's cutoff read | Residual: one committing after the cutoff does not stop that one response. |
+| Two deliveries for one client at once | Both entries, in commit order | The cursor row serializes them; a third consecutive `40001` throws, and the delivery step retries. |
 | `add` or `rotate` commits, the process dies before printing | A token nobody holds | `revoke` and `add` again; `rotate` again. |
 | Delivery step retried after its insert | One `reply` or `voice` entry | The unique index; the voice upload overwrites one key. A notice lands twice. |
-| Voice uploaded, the step exhausts its attempts before the insert | An object with no row | The sweep's reconcile deletes it after the retention. |
+| Voice uploaded, the step exhausts its attempts before the insert | An object with no row | The sweep's reconcile deletes it once it is older than the retention; no retry can rewrite it by then. |
 | Process restart mid-turn | Entries kept | The turn resumes and delivers; clients read on from their positions. |
 | The sweep deletes an entry's voice while a poll that selected it reads | Entry without its object | Returned `expired`; the position advances. |
 | The sweep dies between the object delete and the row delete | Row without its object | The next run deletes the row; a read meanwhile returns it `expired`. |
@@ -145,8 +159,8 @@ Breaking, in the major: an external client that posts `adapter/direct/inbound` o
 - **Unit, `direct_clients` (PGlite):** add, `name_taken`, rotate and revoke with their guards and `not_found`; the CHECK; a re-added name is a new client.
 - **Unit, `acceptKeyed` (PGlite):** accept; replay; `payload_mismatch` on each compared field with nothing written; `unauthorized` for a revoked and a rotated-out token; `identity_rejected`; the inbound CHECK's four cases and a migration test.
 - **Unit, routes:** an unknown token `401`; a cookie alone `401`; a header-less POST passes; `400`, `413`, `422`, `429`; another client's inbound, address and feed `404` or empty; each status `state`; a rotate between gathering and writing a page answers `401`.
-- **Unit, feed:** positions gapless and in order; a retried delivery lands once; the page caps; an `expired` entry; wake, `wait`, shutdown and the poll cap; a notice; the sweep's order, its resume after a crash and the orphan reconcile.
-- **Integration:** one key at two unused addresses at once, and two deliveries to one client at once, on the real driver; an accept racing a revoke; the image and voice round trips over the feed with their `mediaType`s, voice through RustFS; the legacy handler rejecting a prefixed address; one turn over HTTP.
+- **Unit, feed:** positions gapless and in order; `add` writes the cursor row; a retried delivery lands once; the page caps; an `expired` entry; wake, `wait`, shutdown and the poll cap; a notice; the sweep's order, its resume after a crash, and the reconcile sparing an object with a row or a recent last-modified time.
+- **Integration:** one key at two unused addresses at once, and two deliveries to one client at once, on the real driver; an accept racing a revoke, and racing a delivery without a retry; the image and voice round trips over the feed with their `mediaType`s, voice through RustFS; the legacy handler rejecting a prefixed address; one turn over HTTP.
 - **E2e:** `smoke.e2e`'s turn through the ingress, asserted on the feed.
 
 ## Rejected
