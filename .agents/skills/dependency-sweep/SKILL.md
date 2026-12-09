@@ -82,14 +82,14 @@ guards on its own upstream key, so only adapters with keys in `.env` re-record.
 Re-record when prompt structure, tool sets, models, or an SDK's wire format
 changed. Then **verify each cassette in replay mode**, the mode CI runs.
 
-Boot commits the toolchain (the entries `images/skills/toolchain/.cogmo/paths`
-lists, and `images/skills/src/cogmo_ctx/`) into the skills repo, so any change
-to it makes `skill-authoring.integration.test.ts` refuse to replay until it is
-re-recorded (its header has the steps): uv, `TOOL_PINS` in
-`src/skills/toolchain-codegen.ts`, pydantic, the skills image's Python,
-Dependabot patches included. The record run bills Daytona and Anthropic and
-force-resets `main` on the throwaway skills repo, so get the owner's go-ahead
-before starting the bump.
+`skill-authoring.integration.test.ts` replays only the model, so a toolchain
+change (uv, `TOOL_PINS` in `src/skills/toolchain-codegen.ts`, pydantic, the
+skills image's Python) replays as is: the CLI repeats the recorded edits and
+the pre-submit judges them on the new tree. It needs a re-record (its header
+has the steps) when what the CLI reads into its prompt changes: the skills
+repo's `CLAUDE.md` (`images/skills/toolchain/`), the managed policy, the
+task-runner `CLAUDE.md`, or a `CLAUDE_CODE_VERSION` bump. A record run calls
+Anthropic only (design/testing.md → Skill-Authoring Integration → Fixtures).
 
 Two traps:
 
