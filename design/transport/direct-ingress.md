@@ -1,126 +1,125 @@
 # Direct ingress `[proposed]`
 
-The Direct channel's door once Inngest leaves: an authenticated HTTP edge on cogmo's own server that accepts a user turn under a caller's idempotency key, and a reply feed that replaces `adapter/direct/outbound`. It is the first part of slice 7 in [orchestration-temporal.md → Migration plan](../orchestration-temporal.md#migration-plan-proposed).
+The Direct channel's door once Inngest leaves: an authenticated HTTP edge on cogmo's own server that accepts a user turn under a caller's idempotency key, a status read from durable rows, and a reply feed that replaces `adapter/direct/outbound`. It is the first part of slice 7 in [orchestration-temporal.md → Migration plan](../orchestration-temporal.md#migration-plan-proposed).
 
 ## Today
 
-- **Inbound.** A client posts `adapter/direct/inbound` to Inngest's event API (`scripts/console.ts:31-40`); `direct-inbound` (`transport/adapters/direct.ts:112-116`) runs `/new` as `closeActiveSession`, else resolves or creates the address's session and calls `transport.emit` in three steps (`:36-94`). The event carries no id, so a retried post is a second turn. Its only client is the console; no test posts it.
-- **Outbound.** `deliver` and `sendVoice` send `adapter/direct/outbound` (`direct.ts:120-159`): text and images in one event, voice in a separate one with empty content; documents are dropped. The console ignores it and polls `messages` over `DATABASE_URL` (`console.ts:68-99`). `pipeline` and `skill-authoring` register a test Inngest function that captures it (`test/pipeline.integration.test.ts:98-107`); the image and voice round trips assert on it.
-- **The integration and e2e tiers** seed `channel_sessions` and `inbound_messages` rows by hand and post `inbound/arrived` to the event API; slice 3 moves those posts to the publisher. What slice 7 moves from them is the outbound capture, and `smoke.e2e`'s door into the binary.
-- **The Web channel** already emits in the request: `POST /api/chat/:cid` calls `transport.emit` (`web/chat.ts:310`), which commits the inbound row and owes `inbound/arrived` in one transaction (`transport/namespaces/sessions.ts:163-205`, [owed-events.md](../owed-events.md)). Its adapter is streaming-only (`transport/adapters/web/index.ts:103`): no batch `deliver`, no images, no voice.
+- **Inbound.** A client posts `adapter/direct/inbound` to Inngest's event API (`scripts/console.ts:31-40`, `test/pipeline-run.integration.test.ts:459`). `direct-inbound` (`transport/adapters/direct.ts:112-116`) runs `/new` as `closeActiveSession`, else resolves or creates the address's session and calls `transport.emit`, each in its own step (`:36-94`). The event carries no id, so a retried post is a second turn.
+- **Outbound.** `deliver` and `sendVoice` send `adapter/direct/outbound` (`direct.ts:120-159`): text and images in one event, voice in a later one with empty content (`agent/handle-message/deliver-reply.ts:49-67`); documents are dropped. The console polls `messages` over `DATABASE_URL` (`console.ts:68-99`). `pipeline`, `pipeline-run` and `skill-authoring` capture the event with a test Inngest function (`test/pipeline.integration.test.ts:98-107`, `test/pipeline-run.integration.test.ts:130`).
+- **The integration and e2e tiers** otherwise seed rows by hand and post `inbound/arrived`, which slice 3 moves to the publisher. `smoke.e2e` waits on the transcript (`test/smoke.e2e.test.ts:113`).
+- **The Web channel** emits in the request: `POST /api/chat/:cid` calls `transport.emit` (`web/chat.ts:310`), which commits the inbound row and owes `inbound/arrived` in one transaction (`transport/namespaces/sessions.ts:163-205`, [owed-events.md](../owed-events.md)). Its adapter only streams (`transport/adapters/web/index.ts:103`): no batch `deliver`, images or voice.
 
 ## Decisions
 
-**Direct stays a channel; its edge moves onto the web server.** Routes under `/api/direct/` on the existing listener (`WEB_HOST`/`WEB_PORT`, [web-ui.md → Topology](../web-ui.md#topology)): no second server, no new port. Direct remains the batch adapter the integration tier delivers images and voice through, and the scriptable door for the console and automations. Open question 1.
+**Direct is a channel with its edge on the web server.** Routes under `/api/direct/` on the existing listener ([web-ui.md → Topology](../web-ui.md#topology)), which `serve` always starts; an absent SPA build affects only static routes (`web/static.ts:20`). Direct is the batch adapter the integration tier delivers images and voice through, and the scriptable door for the console and automations. Open question 1.
 
-**No `adapter/direct/inbound` event.** The route runs the inbound use case in the request, as the Web channel does. `emit` commits the inbound row and owes `inbound/arrived`, whose id derives from that row ([Event fan-out](../orchestration-temporal.md#event-fan-out)), so the caller's key protects the row, not an event: a row exists, so the "request edge with no row" id rule does not apply. `direct-inbound` and both Direct events are deleted, not moved. Open question 2.
+**The request writes the inbound row; no event carries it.** The route accepts the message in one transaction, as the Web channel does, and `inbound/arrived` takes its id from the row ([Event fan-out](../orchestration-temporal.md#event-fan-out)). The caller's key protects the row, so the "request edge with no row" id rule does not apply, and Direct has no Inngest or Temporal function. Open question 2.
 
-**Auth is a bearer token derived from the master key.** `HKDF(COGMO_MASTER_KEY, "cogmo/direct-token/v1")`, base64url, stored nowhere, constant-time compared; `cogmo direct-token` prints it. This is the web login token's mechanism ([web-ui.md → Auth and bind](../web-ui.md#auth-and-bind), `web/auth/login-token.ts`) under its own HKDF purpose, so a leaked Direct token drives the Direct channel and never mints a web session. Rotation bumps the suffix. `/api/direct/*` accepts only `Authorization: Bearer`: a session cookie there is ignored, so a browser cannot be made to send a credential, and the cookie CSRF gate does not apply. Identity is the channel's `fixed` owner ([identity.md](identity.md)). Open question 3.
+**Auth is a bearer token derived from the master key.** `HKDF(COGMO_MASTER_KEY, "cogmo/direct-token/v1")`, base64url, stored nowhere, compared in constant time; `cogmo direct-token` prints it. It is the web login token's mechanism (`web/auth/login-token.ts`) under its own purpose, so it drives Direct and never mints a web session. The server dispatches `/api/direct/` ahead of its global CSRF gate (`web/server.ts:229`): these routes read only `Authorization: Bearer` and ignore cookies, which a browser attaches unasked, so there is no ambient credential to forge. Identity is the channel's `fixed` owner ([identity.md](identity.md)). One token reaches every address. Rotating it takes a release that bumps the purpose suffix, or a master-key rotation; either breaks every client at once. Open question 3.
 
-**The caller's key lives on the inbound row.** `inbound_messages.idempotency_key` holds `direct:<key>` for a keyed user row. The CHECK `chk_inbound_source_session` (`transport/store/schema.ts:176-180`) changes to: a `user` row has a session and an optional key; any other source has no session and a key. The partial unique index stays. Keys never expire: a reused key answers from its row for as long as the row exists, which is the published expiry policy the IETF draft asks for. Open question 4.
+**The caller's key lives on the inbound row.** `inbound_messages.idempotency_key` holds `direct:<key>`: the actor is the channel's one owner and the prefix names the operation, the scope [temporal.md → Ids and events](../../.agents/rules/temporal.md) asks for. The CHECK `chk_inbound_source_session` (`transport/store/schema.ts:176-180`) becomes: a `user` row has a session and an optional key; any other source has no session and a key. Keys never expire; a reused key answers from its row while the row exists. Open question 4.
 
-**Replies are a process-local feed, read by long poll.** The adapter's `deliver` and `sendVoice` append to a per-address buffer; a client reads it with a long-poll GET and a cursor. Direct is a batch adapter, so there are no tokens to stream and SSE buys nothing over one JSON response per batch. Open question 5.
+**Replies are a process-local feed, read by long poll.** Direct delivers whole messages, so one JSON response per batch serves it as well as a stream would. Loss is detectable through the status route. Open question 5.
 
 ## Routes
 
-| Route | Body / query | Success | Refusals |
+| Route | Input | Success | Refusals |
 |-|-|-|-|
-| `POST /api/direct/messages` | Header `Idempotency-Key` (1–255 printable ASCII). Body `{ address, text, sentAt }`: `address` 1–200 chars, `text` non-empty, `sentAt` ISO 8601 | `202 { conversationId, inboundMessageId }`; a replay returns the stored row's values with `Idempotent-Replayed: true` | `400` missing key or bad body · `401` · `413` over the 64 KiB body cap (`web/body.ts:8`) · `422` key reused with a different payload · `409` session closed twice in a row · `403` identity rejected · `503` channel not provisioned or shutting down |
+| `POST /api/direct/messages` | Header `Idempotency-Key`, 1–255 printable ASCII. Body `{ address, text, sentAt }`: `address` 1–200 chars, `text` non-empty, `sentAt` ISO 8601 | `202 { conversationId, inboundMessageId }`; a replay returns the stored values with `Idempotent-Replayed: true` | `400` missing key or bad body · `401` · `403` identity rejected · `413` over 64 KiB (`web/body.ts:8`) · `422` key reused with a different payload · `503` not provisioned or shutting down |
+| `GET /api/direct/messages/{inboundMessageId}` | — | `200 { conversationId, reply: { messageId, text } \| null }` | `401` · `404` |
+| `GET /api/direct/replies` | `address`; `after` cursor, optional; `wait` seconds, 0–25 | `200 { cursor, replies: DirectReply[] }`, empty when `wait` elapses | `400` · `401` · `429` past 16 open polls |
 | `DELETE /api/direct/sessions/{address}` | — | `200 { closedSessionId \| null }` | `401` · `503` |
-| `GET /api/direct/replies` | `address`, `after` (cursor, optional), `wait` (seconds, 0–30) | `200 { cursor, replies: DirectReply[] }`, empty when `wait` elapses | `400` · `401` |
 
-`/new` becomes the `DELETE` route: a control command never calls `emit` ([adapters.md](adapters.md)). Text `/new` on the messages route is an ordinary message.
+`/new` is the `DELETE` route: a control command never calls `emit` ([adapters.md](adapters.md)). Text `/new` on the messages route is an ordinary message.
 
-`DirectReply` is today's `directOutbound` payload without `platformAddress` and with a `seq`: `{ seq, text, images?: { data, mediaType }[], voice?: { data, mediaType } }`, bytes base64. A Zod schema in `packages/contracts` is shared by the route and the console.
+`reply` is the assistant turn row whose batch (`first_inbound_message_id` to `last_inbound_message_id`, `agent/store/schema/transcript.ts:37-43`) covers the inbound, read by the same range rule as `isCursorRebatched` (`agent/store/transcript.ts:593`); `null` until it commits.
+
+`DirectReply`, a Zod schema in `packages/contracts`: `{ seq, kind: "reply" | "voice" | "notice", messageId?, batch?: { first, last }, text, images?: { data, mediaType }[], voice?: { data, mediaType } }`, bytes base64. `reply` and `voice` entries carry the reply row's `messageId` and the inbound range it answers; a `notice` (`notifyConversation`) carries neither. The adapter receives those through an optional delivery context that the turn's `DeliveryHandle` passes to `deliver` and `sendVoice`, an additive change to the `Adapter` contract (`transport/types.ts:110`).
 
 ## Inbound
 
-**Unit and durable id:** one accepted message, the `inbound_messages` row keyed `direct:<Idempotency-Key>`. The actor is the channel's one owner and the operation is the prefix, so the key is scoped by both, as [temporal.md → Ids and events](../../.agents/rules/temporal.md) requires.
+**Unit and durable id:** one accepted message, the `inbound_messages` row keyed `direct:<Idempotency-Key>`.
 
-The use case `acceptDirectMessage` (`transport/adapters/direct/`), called by a thin route in `src/web/direct.ts`:
+`Transport.acceptKeyed(platformAddress, content, platformTs, idempotencyKey)` runs one transaction over the store helpers `emit` and `createConversation` already compose (`transport/namespaces/sessions.ts:109-205`):
 
-1. **Look up the key.** Found: compare the stored row's text, `platform_ts` and its session's `platform_address` with the request. Equal is a replay (`202`); any difference is `422` and writes nothing.
-2. **Resolve or create the address's session**, as `handleDirectInbound` does today.
-3. **`emit` with the key.** `transport.emit` gains an optional `idempotencyKey`. The insert is `ON CONFLICT DO UPDATE` with a no-op SET returning `xmax = 0` ([store-pattern.md](../../.agents/rules/store-pattern.md)): an insert records the owed `inbound/arrived`; a conflict records nothing and goes back to step 1's comparison. Under REPEATABLE READ a conflict with a row committed after the snapshot raises `40001`, and the transactor's retry lands on the winner's row. `session_closed` re-resolves the address once, as today.
+1. **Look up the key.** Found: compare the stored row's text (exact), `platform_ts` (as an instant, to the millisecond) and its session's `platform_address` (exact) with the request. Equal returns the row as a replay; a difference returns `payload_mismatch`. Neither writes.
+2. **Resolve or create the address's session**, with the identity check, and take its share lock as `emit` does.
+3. **Insert the row** with `ON CONFLICT DO UPDATE` and a no-op SET, returning `xmax = 0` ([store-pattern.md](../../.agents/rules/store-pattern.md)), and record the owed `inbound/arrived`.
 
-It returns `Result<Accepted, DirectInboundError>`, `Accepted` carrying `replayed`. The error union splits what the client must change (`payload_mismatch` → `422`, `identity_rejected` → `403`) from what a retry with the same key can clear (`session_closed` → `409`, `shutting_down` → `503`). The route maps each with an exhaustive match.
+The key's lookup is the transaction's first read, and every write commits or rolls back together, so a refused or losing request leaves nothing: two first attempts with one key at two unused addresses both create a session, the second insert raises `40001` against the committed winner, its session rolls back with it, and the transactor's retry answers from step 1. A close that commits on the session after the snapshot also raises `40001`, and the retry resolves the address again. Three attempts that all serialize-fail surface as a throw, a `500`, which the client retries with its key.
+
+It returns `Result<{ inboundMessageId, conversationId, replayed }, DirectAcceptError>`, where `DirectAcceptError` is `identity_rejected` (the client must change something: `403`) or `payload_mismatch` (`422`). Session errors cannot arise inside the one transaction. The route maps both with an exhaustive match.
 
 ```mermaid
 stateDiagram-v2
-  [*] --> accepted: emit commits row + owed event
-  accepted --> accepted: same key, same payload (replay) or different payload (422)
+  [*] --> accepted: key unseen, session active
 ```
-
-The state is the row's existence, so there is no status column.
 
 | From | To | Guard | Writes |
 |-|-|-|-|
-| no row | accepted | key unseen; session active at `emit` | inbound row with key, owed `inbound/arrived`, maybe a session |
-| accepted | accepted (replay) | stored payload equals the request | none |
-| accepted | accepted (refused) | stored payload differs | none; `422` |
+| no row | accepted | key unseen; identity admitted | inbound row with key, owed `inbound/arrived`, a session when the address had none |
 
-There is no in-progress state: the row and its owed event commit together, so a concurrent duplicate either sees the committed row or loses the insert to it. Everything after `accepted` is the turn's lifecycle ([orchestration-temporal.md → Turn](../orchestration-temporal.md#turn-proposed)).
+A request whose key names a row reads it and writes nothing. Everything after `accepted` is the turn's lifecycle ([orchestration-temporal.md → Turn](../orchestration-temporal.md#turn-proposed)).
 
 ## Replies
 
-**Unit:** one delivery to one address, held in `DirectReplies` (`transport/adapters/direct/replies.ts`), the batch counterpart of `WebStreamRegistry`. Process-local and in memory: nothing about it is durable, so it carries no `pgEnum` and no table. Its states are `held` then `evicted`.
+**Unit:** one delivery, held in `DirectReplies` (`transport/adapters/direct/replies.ts`), the batch counterpart of `WebStreamRegistry`. In memory, so no `pgEnum` and no table; its states are `held` and `evicted`.
 
-- **Cursor:** `<epoch>:<seq>`, where `epoch` is minted when the process starts and `seq` counts deliveries per address. A cursor from another epoch, or none, returns everything held.
-- **Retention:** per address the newest 32 replies, each for 15 minutes, and at most 64 MiB in total, evicting the oldest first. Voice and images count at their decoded size.
-- **Long poll:** a `GET` with nothing past its cursor waits up to `wait` seconds and returns as soon as a delivery for the address lands. Shutdown ends open polls with an empty `200`, so the client polls the next process ([infrastructure.md → Shutdown](../infrastructure.md#shutdown-confirmed)).
-- **Listeners are optional.** A delivery appends whether anyone polls; a reply nobody reads in time is evicted, and the transcript keeps its text.
+- **Cursor:** `<epoch>:<seq>`. `epoch` is minted at process start; `seq` counts deliveries across the process, so a cursor means the same for every address. No cursor, or one from another epoch, returns everything held for the address.
+- **Correlation:** a client keeps the entries whose `batch` covers its `inboundMessageId`. A held reply to an earlier message, which a cursor-less first poll returns, does not match. Voice follows its text as a separate `voice` entry with the same `messageId`; no entry marks a turn's end, since the adapter is not told when the turn ends. A client that wants the voice waits for it by `messageId`.
+- **Readers:** polls read and never consume, so two pollers on one address both see every entry. At most 16 polls are open; a disconnect releases its slot.
+- **Wait:** at most 25 seconds, under nginx's 60-second `proxy_read_timeout` and Cloudflare's 100-second limit. A poll returns as soon as a delivery for its address lands; shutdown ends open polls with an empty `200` ([infrastructure.md → Shutdown](../infrastructure.md#shutdown-confirmed)).
+- **Retention:** per address the newest 32 entries, each for 15 minutes, and 64 MiB in total, oldest evicted first.
+- **Loss is visible.** A client whose status read shows a `reply` and whose feed holds no entry with that `messageId` knows the delivery was lost and has the reply's text from the status read. Images and voice of a lost delivery are not recoverable.
 
-The console sends with `COGMO_URL` and `COGMO_DIRECT_TOKEN`, then polls replies for its address; it no longer reads `DATABASE_URL` or the Inngest settings.
+The console sends with `COGMO_URL` and `COGMO_DIRECT_TOKEN` and reads the feed for its address.
 
 ## Failure modes
 
 | Crash point or race | State left | Why it is safe, or the residual |
 |-|-|-|
-| Process dies before the commit | No row; maybe an empty session | The client retries the key and lands a fresh accept; the session is resolved on retry. |
-| Process dies after the commit, before the response | Row, owed event | The retry finds the row and replays. The relay publishes the owed event. |
-| The publish fails after the commit | Row, event owed | The relay republishes it ([owed-events.md → Relay](../owed-events.md#relay-confirmed)). |
-| Two requests with one key at once | One row | The unique index decides; the loser replays, or gets `422` if its payload differs. |
-| Session closed between resolve and `emit`, twice | No row | `409`; the retry with the same key accepts on the address's current session. |
-| A reply with no listener | Held, then evicted | Residual: the feed loses it after 15 minutes or under the caps; the transcript keeps the text, not images or voice. |
-| Process restart mid-turn | New epoch, empty feed | The turn resumes in the new process and delivers into its feed; the client's old cursor reads all of it. Residual: replies held and unread at the restart are gone from the feed. |
-| `deliverReply` retried after its delivery landed | Two entries | Residual: the client sees the reply twice. |
+| Process dies before the commit | Nothing | The client retries its key. |
+| Process dies after the commit, before the response | Row, owed event | The retry replays; the relay publishes the event ([owed-events.md → Relay](../owed-events.md#relay-confirmed)). |
+| Two requests with one key at once, any addresses | One row, one session | The insert arbitrates and the loser's transaction rolls back whole; its retry replays or refuses. |
+| A close commits on the session mid-transaction | Nothing from the request | `40001`; the retry lands on the address's current session. |
+| A reply with no reader | Held, then evicted | Residual: images and voice are lost; the status read keeps the text. |
+| Process restart mid-turn | New epoch, empty feed | The turn resumes and delivers into the new feed, which the old cursor reads in full. Residual: entries unread at the restart are gone; the status read shows which replies they were. |
+| `deliverReply` retried after its delivery landed | Two entries, one `messageId` | The client drops the second by `messageId`. |
 | A retried `DELETE` after a newer message opened a session | That session closed | Residual: the next message starts another conversation; a sequential client never retries across sends. |
-| A client still posting to Inngest's event API after the cutover | Lost | Clients move before the cutover ([Cutover residuals](../orchestration-temporal.md#cutover-residuals)). |
+| A client posting to Inngest's event API after the cutover | Lost | Clients move before the cutover ([Cutover residuals](../orchestration-temporal.md#cutover-residuals)). |
 
-Cost bounds: a request is one or two transactions and no model call; the feed is capped at 64 MiB; a poll holds a connection for at most 30 seconds.
+Cost bounds: an accept is one transaction of up to three attempts and no model call; a status read is one query; the feed holds at most 64 MiB, and each of at most 16 polls holds a connection for 25 seconds.
 
 ## Rollout
 
-1. **Ingress.** The routes, `cogmo direct-token`, `emit`'s key with the CHECK migration, and `DirectReplies`. `deliver` and `sendVoice` append to the feed and still send `adapter/direct/outbound`, so nothing breaks. [deploy.md](../../deploy.md) gains the token, the routes and their exposure: the Direct ingress answers wherever the web port is reachable.
-2. **Clients.** The console moves to the routes. `pipeline` and `skill-authoring` read the feed through a handle `bootstrap()` returns instead of capturing the event; `pipeline` drives one turn through the HTTP routes. `smoke.e2e` exposes the web port, derives the token from its master key and runs its turn through the ingress.
-3. **Delete the Inngest path.** `direct-inbound`, `directInbound`, `directOutbound` and the adapter's `inngest.send`. [deploy.md → Securing internal services](../../deploy.md#securing-internal-services) drops the `adapter/direct/inbound` example; [integrations.md](../integrations.md), [overview.md](overview.md), [testing.md](../testing.md) and [architecture.md](../architecture.md) describe Direct over HTTP.
+1. **Ingress.** The routes, `cogmo direct-token`, `acceptKeyed` with the CHECK migration, the delivery context, and `DirectReplies`. `deliver` and `sendVoice` feed it and send `adapter/direct/outbound` as well. [deploy.md](../../deploy.md) gains the token, the routes and their exposure: the ingress answers wherever the web port does.
+2. **Clients.** The console moves to the routes. `pipeline`, `pipeline-run` and `skill-authoring` read the feed through a handle `bootstrap()` returns; `pipeline-run` sends its chat turn through `acceptKeyed`, and `pipeline` drives one turn over HTTP. `smoke.e2e` exposes the web port, derives the token from its master key, and asserts a feed entry for its turn.
+3. **The Inngest path goes.** `direct-inbound`, `directInbound`, `directOutbound` and the adapter's `inngest.send`. [deploy.md → Securing internal services](../../deploy.md#securing-internal-services) loses its `adapter/direct/inbound` example; [integrations.md](../integrations.md), [overview.md](overview.md), [testing.md](../testing.md) and [architecture.md](../architecture.md) describe Direct over HTTP.
 
 Breaking, in the major: an external client that posts `adapter/direct/inbound` or consumes `adapter/direct/outbound` moves to the routes before the cutover.
 
 ## Tests
 
-- **Unit, `acceptDirectMessage`:** accept; replay with the stored values; `422` on a difference in each of text, `sentAt` and address; `session_closed` re-resolved once, then `409`; a conflict on `emit` routed back to the comparison.
-- **Unit, store (PGlite):** a keyed user row inserts and conflicts through the `xmax` arm; the new CHECK accepts a keyed and an unkeyed user row and still refuses a sessionless user row and an unkeyed scheduled row; a migration test over existing rows.
-- **Unit, route:** bearer only, a cookie alone is `401`; no CSRF gate; missing key `400`; `413`; the `Idempotent-Replayed` header; the token differs from the web login token and verifies in constant time.
-- **Unit, `DirectReplies`:** cursor order; another epoch returns everything; per-address, TTL and byte caps; a poll wakes on delivery and ends on `wait` and on shutdown; text, images and voice from `deliver` and `sendVoice`.
-- **Integration:** concurrent first attempts with one key on the real driver yield one row and one owed event; the image and voice round trips over the feed; one turn through the HTTP routes.
-- **E2e:** `smoke.e2e`'s turn through the ingress and the feed.
+- **Unit, `acceptKeyed` (PGlite):** accept; replay; `payload_mismatch` on each of text, `sentAt` and address, with nothing written; `identity_rejected`; the new CHECK's four cases, and a migration test over existing rows.
+- **Unit, routes:** bearer only, a cookie alone `401`; a header-less POST passes (no CSRF gate); `400`, `413`, `422`, `429`; the replay header; the status read before and after the reply; the token differs from the web login token.
+- **Unit, `DirectReplies`:** cursor order and epoch; two pollers; the poll cap and release on disconnect; wake, `wait` and shutdown; the three caps; `reply`, `voice` and `notice` entries with their context.
+- **Integration:** one key at two unused addresses at once on the real driver leaves one row, one session, one owed event; the image and voice round trips over the feed; one turn over HTTP.
+- **E2e:** `smoke.e2e`'s turn through the ingress, asserted on the feed.
 
 ## Rejected
 
-- **Fold Direct into the Web channel.** The Web adapter streams only, with no images or voice; a script must hold an SSE stream open before sending (`web/chat.ts:300-304`), its session closes on disconnect, and cookie login needs CSRF headers a script has to fake.
+- **Fold Direct into the Web channel.** Its adapter streams only, a script must hold an SSE stream open before sending (`web/chat.ts:300-304`), the session closes on disconnect, and cookie login needs CSRF headers a script has to fake.
 - **A test-only in-process edge.** Leaves the console and automations without a door, and the e2e tier without one into the binary.
-- **Publish `adapter/direct/inbound` with the caller's id.** An event and a function between the request and a row the request can write itself; the Web channel already emits in the request.
-- **A separate idempotency table.** A second row beside one that already exists, and a cross-row transaction to keep them in step.
+- **A separate idempotency table.** A second row beside one the request already writes.
 - **A synchronous reply on the POST.** Replies are not one per message: debounce merges turns, and scheduled tasks deliver unprompted.
-- **SSE for replies.** No tokens to stream; a reconnecting stream needs the same buffer and cursor ([WHATWG HTML → Server-sent events](https://html.spec.whatwg.org/multipage/server-sent-events.html)).
-- **Webhooks.** The console would have to serve HTTP and verify signatures; a long poll needs neither ([RFC 6202](https://www.rfc-editor.org/rfc/rfc6202) on long polling's costs, which a 30-second cap and one client keep small).
-- **Status codes and key semantics** follow [draft-ietf-httpapi-idempotency-key-header-09](https://datatracker.ietf.org/doc/html/draft-ietf-httpapi-idempotency-key-header) (`400` missing, `422` reused with a different payload) and [Stripe's idempotent requests](https://docs.stripe.com/api/idempotent_requests) (parameters compared, mismatch refused); `409` for an in-progress duplicate is not needed, since acceptance commits in one transaction.
+- **SSE for replies.** Nothing to stream, and a reconnecting stream needs the same buffer and cursor ([WHATWG HTML → Server-sent events](https://html.spec.whatwg.org/multipage/server-sent-events.html)).
+- **Webhooks.** The console would have to serve HTTP and verify signatures; a capped long poll needs neither ([RFC 6202](https://www.rfc-editor.org/rfc/rfc6202)).
+- **Status codes and key semantics** follow [draft-ietf-httpapi-idempotency-key-header-09](https://datatracker.ietf.org/doc/html/draft-ietf-httpapi-idempotency-key-header) (`400` missing, `422` reused with a different payload) and [Stripe](https://docs.stripe.com/api/idempotent_requests) (parameters compared, mismatch refused); its `409` for a duplicate in progress has no case, since acceptance is one transaction.
 
 ## Open questions
 
-1. **Does Direct survive as a channel?** Recommended: yes, on the web server (above). The alternatives are rejected for what they cost the test tiers' batch delivery and the console.
-2. **Emit in the request instead of publishing `adapter/direct/inbound`.** The plan's slice 7 row names the event; this design deletes it. Recommended: emit in the request.
-3. **A derived token or revocable per-client tokens.** A token table like `connectors` (add, revoke, rotate) is a data-model change and pays off only with several clients. Recommended: derived, until a second client needs its own.
-4. **Relax `chk_inbound_source_session` for keyed user rows.** A data-model change. Recommended: yes; the alternative is the rejected separate table.
-5. **Process-local feed or a durable outbox.** A table would survive restarts and keep images and voice, at the cost of a schema, a retention sweeper and object storage for the bytes. Recommended: process-local, since its clients are a console and tests that read within seconds.
+1. **Does Direct stay a channel?** Recommended: yes, on the web server. Folding it into the Web channel or a test-only edge costs the integration tier its batch delivery and the console its door.
+2. **Accept in the request, or publish `adapter/direct/inbound` with the caller's key as its id?** Publishing keeps a `direct-inbound` function on Temporal and needs no schema change, but dedup then lasts only the namespace's retention, and the payload check needs a store of its own. Recommended: accept in the request.
+3. **A derived token, or revocable per-client tokens?** A token table like `connectors` gives per-client revocation and rotation without a release; it is a data-model change. With the derived token, one token reaches every address and rotating it breaks every client. Recommended: derived, until a second client needs its own.
+4. **Relax `chk_inbound_source_session` for keyed user rows?** A data-model change, needed only if question 2 is answered "accept in the request". Recommended: yes.
+5. **Process-local feed or a durable outbox?** In memory, a restart or a reader late by 15 minutes loses images and voice; the status read keeps the text, so the loss is visible. A table keeps everything, at the cost of a schema, a retention sweeper and object storage for the bytes. Recommended: in memory, for a console and tests that read within seconds.
