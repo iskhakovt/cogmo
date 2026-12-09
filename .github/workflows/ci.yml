@@ -513,8 +513,8 @@ jobs:
           reporter: java-junit
 
   # The suites that run task containers, on a rootless daemon. A called
-  # workflow gets no more permissions than this job grants and no secrets but
-  # those passed here.
+  # workflow gets no more permissions than this job grants and no repository
+  # secrets but those passed here.
   container-e2e:
     name: Container E2E
     needs: [changes]
