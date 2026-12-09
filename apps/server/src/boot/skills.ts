@@ -4,9 +4,8 @@
 
 import { ResultAsync } from "neverthrow";
 import { env } from "../env.js";
-import { inngest } from "../inngest/index.js";
 import { logger } from "../logger.js";
-import { createSkillCronFireHandler } from "../skills/cron-fire-handler.js";
+import { createSkillCronFireActivities } from "../skills/cron-fire.js";
 import { createSkillCronTickerActivities } from "../skills/cron-ticker.js";
 import { createSkillDepsReaperActivities } from "../skills/deps-reaper-function.js";
 import {
@@ -140,18 +139,14 @@ export function createSkillFunctions(
     userTimezone: env.USER_TIMEZONE,
   });
 
-  // Skill cron fire handler — receives `skills/cron.fire` and invokes
-  // the skill with empty inputs, as the identity stored on its row. See
-  // `src/skills/cron-fire-handler.ts`.
-  const skillCronFire = createSkillCronFireHandler(
-    {
-      runner: skillRunner,
-      runInTx: core.runInTx,
-      store: core.skillStore,
-      resolveRunAs: (identity) => resolveSkillRunAs(core, identity),
-    },
-    inngest,
-  );
+  // Skill cron fire — runs each `skills/cron.fire` with empty inputs, as the
+  // identity stored on its row. See `src/skills/cron-fire.ts`.
+  const skillCronFire = createSkillCronFireActivities({
+    runner: skillRunner,
+    runInTx: core.runInTx,
+    store: core.skillStore,
+    resolveRunAs: (identity) => resolveSkillRunAs(core, identity),
+  });
 
   // Daily reaper that sweeps unreachable `/skill-venvs/<hash>/` dirs after
   // the grace window. See `src/skills/deps-reaper-function.ts`.
@@ -176,9 +171,9 @@ export function createSkillFunctions(
   const skillsMirrorReconcile = createSkillsMirrorReconcileActivities(skillsMirrorDeps(core));
 
   return {
-    skillCronFire,
     activities: {
       ...skillCronTicker,
+      ...skillCronFire,
       ...skillDepsReaper,
       ...skillRunsSweeper,
       ...skillsMirrorReconcile,

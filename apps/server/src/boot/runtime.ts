@@ -30,6 +30,7 @@ import { OWED_EVENTS_CHECK_BOUNDS, owedEventsCheck } from "../liveness/owed-even
 import { type Liveness, LivenessRegistry, SYSTEM_CLOCK } from "../liveness/registry.js";
 import { logger } from "../logger.js";
 import { sandboxReaperFunction } from "../sandbox/reaper.js";
+import { skillCronFireFunction } from "../skills/cron-fire.js";
 import { skillCronTickerFunction } from "../skills/cron-ticker.js";
 import { skillVenvsReaperFunction } from "../skills/deps-reaper-function.js";
 import { skillsMirrorReconcileFunction } from "../skills/mirror-reconcile.js";
@@ -67,6 +68,7 @@ export function temporalFunctions(): RegisteredFunction[] {
   return [
     scheduledTaskTickerFunction,
     skillCronTickerFunction,
+    skillCronFireFunction,
     skillRunsSweeperFunction,
     skillVenvsReaperFunction,
     skillsMirrorReconcileFunction,
@@ -224,7 +226,6 @@ export async function bootstrapRuntime(
     agent.recoverConversation,
     agent.handleMessageReconcile,
     agent.scheduledTaskFire,
-    skills.skillCronFire,
     agent.pipelineStageRunner,
     ...session.debounceFunctions,
     ...transport.channelFunctions,

@@ -1,0 +1,216 @@
+/**
+ * `skill-cron-fire` on the flow layer, against the dev server: a fire runs on
+ * its skill's lane, one at a time per skill; a rejection a retry may clear is
+ * retried, then skipped; a failure the activity throws fails the run after
+ * its retries, and the lane reports it. The activity is the real one over a
+ * mocked runner and store; `cron-fire.test.ts` pins the dispatch matrix, and
+ * the runner's own tests the skill run.
+ */
+
+import { randomUUID } from "node:crypto";
+import { WorkflowNotFoundError } from "@temporalio/client";
+import { err, ok } from "neverthrow";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { mock } from "vitest-mock-extended";
+import { buildSkillCronFireEvent } from "../inngest/events.js";
+import { defineFunction } from "../temporal/flow/define.js";
+import { FLOW_CAPS, flowWorkflowId } from "../temporal/flow/dispatcher.js";
+import {
+  begun,
+  type FlowHarness,
+  recordHistory,
+  startFlowHarness,
+  until,
+  wait,
+} from "../temporal/test/harness.js";
+import { expectDefined } from "../test/assertions.js";
+import { fakeRunInTx, mockFilesService } from "../test/factories.js";
+import { createSkillCronFireActivities, skillCronFireFunction } from "./cron-fire.js";
+import type { SkillRunAs, SkillRunServices } from "./run-as.js";
+import type { SkillRunner } from "./runner.js";
+import type { SkillRow, SkillStore } from "./store/index.js";
+
+const RUN_AS: SkillRunAs = {
+  userId: "019d0000-0000-7000-8000-0000000000a7",
+  profileId: "019d0000-0000-7000-8000-0000000000b7",
+  service: { memory: mock<SkillRunServices["memory"]>(), files: mockFilesService() },
+};
+
+const ROW: SkillRow = {
+  id: "skill-1",
+  name: "morning-brief",
+  tier: "wasm",
+  riskTier: "auto",
+  effects: [],
+  schedule: "0 9 * * *",
+  nextRunAt: new Date("2026-06-02T09:00:00Z"),
+  runAsUserId: RUN_AS.userId,
+  runAsProfileId: RUN_AS.profileId,
+  lastFiredAt: null,
+  gitSha: "0123456789abcdef0123456789abcdef01234567",
+  lockfileHash: null,
+  inputs: { type: "object", properties: {} },
+  outputs: null,
+  disabled: false,
+  createdAt: new Date("2026-05-01T00:00:00Z"),
+};
+
+const runner = mock<SkillRunner>();
+const store = mock<SkillStore>();
+
+let flow: FlowHarness;
+
+beforeAll(async () => {
+  flow = await startFlowHarness(
+    [
+      skillCronFireFunction,
+      defineFunction({
+        id: "on-failure",
+        trigger: "flow/function.failed",
+        workflowType: "testHandlerWorkflow",
+      }),
+    ],
+    FLOW_CAPS,
+    {
+      activities: {
+        ...createSkillCronFireActivities({
+          runner,
+          runInTx: fakeRunInTx,
+          store,
+          resolveRunAs: async () => RUN_AS,
+        }),
+      },
+    },
+  );
+});
+
+afterAll(async () => {
+  await flow?.close();
+});
+
+beforeEach(() => {
+  runner.invoke.mockReset();
+  store.getSkillById.mockResolvedValue(ROW);
+});
+
+/** Emit one fire of `skillId` and return its run's workflow id. */
+async function fire(skillId: string, scheduledFor: string): Promise<string> {
+  const event = buildSkillCronFireEvent({
+    skillId,
+    skillName: ROW.name,
+    gitSha: ROW.gitSha,
+    scheduledFor,
+  });
+  expect((await flow.dispatcher.emit([event])).isOk()).toBe(true);
+  return flowWorkflowId("skill-cron-fire", event.id);
+}
+
+/** The run's result, once the lane has started it. */
+async function result(runId: string): Promise<unknown> {
+  const handle = flow.temporal.client.workflow.getHandle(runId);
+  await until(
+    () =>
+      handle.describe().then(
+        () => true,
+        (error: unknown) => {
+          if (error instanceof WorkflowNotFoundError) return false;
+          throw error;
+        },
+      ),
+    15_000,
+  );
+  return handle.result();
+}
+
+describe("skill-cron-fire", () => {
+  it("runs a fire as the skill's run-as identity, under the fire's key", {
+    timeout: 30_000,
+  }, async () => {
+    runner.invoke.mockResolvedValue(ok({ runId: "run-1", status: "success", output: {} }));
+    const skillId = `skill-${randomUUID()}`;
+    const scheduledFor = "2026-06-01T09:00:00.000Z";
+
+    const runId = await fire(skillId, scheduledFor);
+
+    expect(await result(runId)).toEqual({
+      status: "completed",
+      runId: "run-1",
+      runStatus: "success",
+    });
+    expect(runner.invoke).toHaveBeenCalledExactlyOnceWith({
+      name: ROW.name,
+      inputs: {},
+      trigger: "cron",
+      idempotencyKey: `skill-cron:${skillId}:${scheduledFor}`,
+      runAs: RUN_AS,
+    });
+    await recordHistory(flow, "skill-cron-fire", runId, null);
+  });
+
+  it("retries wasm packages a retry may fetch, then skips the fire on the last attempt", {
+    timeout: 30_000,
+  }, async () => {
+    runner.invoke.mockResolvedValue(
+      err({
+        kind: "wasm_packages_unavailable",
+        name: ROW.name,
+        error: { kind: "prefetch_failed", message: "cdn down" },
+      }),
+    );
+
+    const runId = await fire(`skill-${randomUUID()}`, "2026-06-01T09:00:00.000Z");
+
+    expect(await result(runId)).toEqual({
+      status: "skipped",
+      reason: "wasm_packages_unavailable",
+      detail:
+        "skill 'morning-brief' cannot run: its wasm packages are unavailable (prefetch_failed: cdn down)",
+    });
+    expect(runner.invoke).toHaveBeenCalledTimes(3);
+  });
+
+  it("fails the run once a thrown failure outlasts the retries, and the lane reports it", {
+    timeout: 30_000,
+  }, async () => {
+    runner.invoke.mockRejectedValue(new Error("docker daemon unreachable"));
+
+    const runId = await fire(`skill-${randomUUID()}`, "2026-06-01T09:00:00.000Z");
+
+    await expect(result(runId)).rejects.toThrow();
+    expect(runner.invoke).toHaveBeenCalledTimes(3);
+    await until(() => begun(flow.journal, `on-failure:failed:${runId}`).length === 1, 15_000);
+    const [report] = begun(flow.journal, `on-failure:failed:${runId}`);
+    expect(expectDefined(report, "report").data).toMatchObject({
+      functionId: "skill-cron-fire",
+      jobId: runId,
+      reason: "failed",
+    });
+  });
+
+  it("runs two fires of one skill one at a time", { timeout: 30_000 }, async () => {
+    let release = (): void => undefined;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    runner.invoke.mockImplementationOnce(async () => {
+      await held;
+      return ok({ runId: "run-a", status: "success", output: {} });
+    });
+    runner.invoke.mockResolvedValueOnce(ok({ runId: "run-b", status: "success", output: {} }));
+    const skillId = `skill-${randomUUID()}`;
+
+    const first = await fire(skillId, "2026-06-01T09:00:00.000Z");
+    const second = await fire(skillId, "2026-06-01T09:01:00.000Z");
+
+    await until(() => runner.invoke.mock.calls.length === 1, 15_000);
+    await wait(1_000);
+    expect(runner.invoke).toHaveBeenCalledOnce();
+    release();
+    expect(await result(first)).toMatchObject({ runId: "run-a" });
+    expect(await result(second)).toMatchObject({ runId: "run-b" });
+    expect(runner.invoke.mock.calls.map(([opts]) => opts.idempotencyKey)).toEqual([
+      `skill-cron:${skillId}:2026-06-01T09:00:00.000Z`,
+      `skill-cron:${skillId}:2026-06-01T09:01:00.000Z`,
+    ]);
+  });
+});

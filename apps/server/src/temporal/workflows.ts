@@ -14,6 +14,7 @@ export { pipelineGateResolverWorkflow } from "../agent/pipeline/gate-resolver.wo
 export { pipelineGateWaiterWorkflow } from "../agent/pipeline/gate-waiter.workflow.js";
 export { scheduledTaskTickerWorkflow } from "../agent/scheduling/ticker.workflow.js";
 export { sandboxReaperWorkflow } from "../sandbox/reaper.workflow.js";
+export { skillCronFireWorkflow } from "../skills/cron-fire.workflow.js";
 export { skillCronTickerWorkflow } from "../skills/cron-ticker.workflow.js";
 export { skillVenvsReaperWorkflow } from "../skills/deps-reaper.workflow.js";
 export { skillsMirrorReconcileWorkflow } from "../skills/mirror-reconcile.workflow.js";
