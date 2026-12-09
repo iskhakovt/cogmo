@@ -18,7 +18,7 @@ What the GitHub Actions setup must guarantee, how GitHub evaluates the merge gat
 | R10 | **Flakes are explained, not retried** (`.agents/rules/testing.md`). A failure on code that also passed is surfaced and tracked. | Partly: nothing retries, but a flake is noticed only by whoever reruns it |
 | R11 | **Gate latency** under 10 min at p90. | Not met: median 8.7 min, p90 12.3 min |
 
-Container E2E runs path-filtered on PRs outside the gate, so its failure doesn't block a merge. It joins R1 `[confirmed]` (Target layout item 6). Its suites run under `runc` on a rootless daemon ([sandbox.md → Runtime](sandbox.md#runtime-confirmed)) with `COGMO_TEST_HOST_ADDRESS` set, without which the Claude CLI suite skips.
+Container E2E runs path-filtered on PRs outside the gate, so its failure doesn't block a merge. It joins R1 `[confirmed]` (Target layout item 6).
 
 ## Gate semantics `[confirmed]`
 
@@ -116,7 +116,7 @@ Keep the shape: one `ci.yml`, path filtering inside it, one aggregator. It is th
 5. **Flake visibility (R10).** Every unit and integration JUnit report goes to Codecov Test Analytics, failed attempts included. A flagged test gets a todo entry and a root cause; nothing retries.
 6. **Container E2E in the gate.** Joining is `[confirmed]`.
    - Container E2E becomes a reusable workflow (`workflow_call`, plus `workflow_dispatch` for manual runs, since CI takes none). CI calls it on PRs and on `main` whenever `changes` reports code, and its own triggers and path filter go. The skill-authoring suite, which moves there ([sandbox.md](sandbox.md#daytona-removal) → Daytona Removal, slice 1), boots the whole server, so a narrower path list would miss changes that break it.
-   - The calling job is in the aggregator's `needs:` and an allowed skip. It grants `contents: read` and `checks: write`, since a called workflow can't exceed its caller's permissions and CI's default is none. The called workflow sets no `concurrency`, so only CI's group cancels it.
+   - The calling job is in the aggregator's `needs:` and an allowed skip. It grants `contents: read` and `checks: write`, since a called workflow can't exceed its caller's permissions and CI's default is none. The called workflow sets no `concurrency`, so only CI's group cancels it. It passes the Docker Hub secrets by name, which a called workflow doesn't otherwise get.
    - **Cost.** One more job on every code PR. It takes about 3 min and runs beside Unit Tests (median 8.4 min), so the gate gets no slower.
 7. **Dependabot.** The `labels: []` entries go. `[confirmed]`
 
