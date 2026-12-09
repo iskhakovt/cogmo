@@ -1,7 +1,6 @@
 /**
  * A Gitea server for integration tests that push over HTTP: the container
- * `dev/containers.ts` pins, an admin user, and a token every push and fetch
- * authenticates with.
+ * `dev/containers.ts` pins, an admin user, and a token for that user.
  */
 
 import type { StartedTestContainer } from "testcontainers";
