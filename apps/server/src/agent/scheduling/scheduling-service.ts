@@ -346,6 +346,14 @@ function parseRunAt(runAt: string): Result<Date, SchedulingError> {
       message: "runAt is not a parseable ISO 8601 timestamp",
     });
   }
+  // The fire's event carries the slot as an ISO instant, which has a four-digit year.
+  if (date.getUTCFullYear() > 9999) {
+    return err({
+      kind: "invalid_run_at" as const,
+      runAt,
+      message: "runAt must fall before the year 10000 UTC",
+    });
+  }
   if (date.getTime() <= Date.now()) {
     return err({
       kind: "invalid_run_at" as const,
