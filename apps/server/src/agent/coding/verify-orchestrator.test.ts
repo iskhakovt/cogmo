@@ -189,7 +189,6 @@ async function seedTask(opts?: {
       goal: "fix the thing",
       triggerSource: "user",
       backend: "claude",
-      allowPrivilegedRunc: false,
     }),
   );
   // The plan run allocates after its claim (`chk_coding_tasks_queued_bare`).

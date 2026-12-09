@@ -109,12 +109,6 @@ export interface SessionSpec {
   depsCacheVolume?: DepsCacheVolumeSpec;
   askpass?: AskpassSpec;
   /**
-   * Per-task escape hatch: drop sysbox isolation and run under plain `runc`.
-   * Reserved for workloads that break under sysbox (rare). Local-Docker
-   * honors the flag; backends without sysbox ignore it.
-   */
-  allowPrivilegedRunc?: boolean;
-  /**
    * Process-level env injected at container create time. Used today by
    * coding-delegation to pass `CLAUDE_CODE_OAUTH_TOKEN` (sourced from the
    * encrypted secrets table) into the Claude Code subprocess — see

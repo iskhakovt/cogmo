@@ -73,7 +73,6 @@ const SCOPE: TaskScope = {
   taskId: "019d0000-0000-7000-8000-00000000aaaa",
   anchor: { rowId: "019d0000-0000-7000-8000-00000000bbbb", dockerId: "docker-parent-abc" },
   parentDepth: 0,
-  runtime: "sysbox-runc",
   cgroupParent: "cogmo-task-abc.slice",
   instanceId: "019d0000-0000-7000-8000-0000000000ff",
   resourceLimits: { cpus: 1, memory_bytes: 1024 ** 3, pids: 128 },
@@ -260,7 +259,7 @@ describe("CogmoSocketProxy", () => {
     const createReq = expectDefined(upstreamCreates()[0], "containers/create request");
     const seen = parseContainerCreate(createReq.body);
     expect(seen.Image).toBe(IMAGE_ID);
-    expect(seen.HostConfig?.Runtime).toBe("sysbox-runc");
+    expect(seen.HostConfig?.Runtime).toBe("runc");
     expect(seen.HostConfig?.CgroupParent).toBe("cogmo-task-abc.slice");
     expect(seen.Labels?.["user.foo"]).toBe("bar");
     expect(seen.Labels?.["cogmo.managed"]).toBe("true");

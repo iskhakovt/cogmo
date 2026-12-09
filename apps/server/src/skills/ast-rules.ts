@@ -11,7 +11,7 @@ import type { SkillEffect } from "./types.js";
  *
  * Rule scope is intentionally narrow: this is a UX gate, not a
  * security boundary. A skill body can `getattr(__import__("os"),
- * "system")(...)` and bypass detection — sysbox + the `approve` tier
+ * "system")(...)` and bypass detection — the container + the `approve` tier
  * are the actual boundaries (see `ast-classifier.ts` head comment).
  */
 

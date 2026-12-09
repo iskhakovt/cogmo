@@ -37,10 +37,6 @@ const execFileP = promisify(execFile);
 const GIT_IMAGE =
   "mirror.gcr.io/alpine/git:v2.52.0@sha256:4a0e72d49596a1f5d3701aeedafdadc5c0da4062be4657c7bdc4017387f591cc";
 
-// Same rationale as supervisor.integration.test.ts: runc so dev machines
-// don't need sysbox; the sysbox-specific path runs on GHA.
-const RUNTIME = "runc";
-
 const RESOURCE_LIMITS: ResourceLimits = {
   cpus: 0.5,
   memory_bytes: 256 * 1024 * 1024,
@@ -89,7 +85,6 @@ beforeAll(async () => {
     docker,
     store,
     runInTx: tx,
-    runtime: RUNTIME,
     instanceId: inst.id,
   });
 

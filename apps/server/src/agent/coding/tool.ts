@@ -41,7 +41,7 @@ export const delegateCodingTool: ToolSpec = defineTool({
     if (!service.coding) {
       return reject(
         "Coding delegation is unavailable — the sandbox module is not initialized. " +
-          "Set SANDBOX_RUNTIME (sysbox in prod, runc for dev/CI) and restart Cogmo.",
+          "Set SANDBOX_RUNTIME=runc and restart Cogmo.",
       );
     }
     // `durable: true` already covers replays; the key closes the narrower

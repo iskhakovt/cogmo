@@ -3,7 +3,7 @@
  *
  * Runs entirely inside the task container via `container.exec`. The host
  * orchestrator never touches the worktree directly; that keeps the
- * filesystem boundary clean (sysbox / runc isolation) and lets the same
+ * filesystem boundary clean (the container's isolation) and lets the same
  * code work regardless of where the task is executing.
  *
  * Steps:

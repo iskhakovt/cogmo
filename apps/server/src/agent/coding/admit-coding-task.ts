@@ -56,7 +56,6 @@ export async function admitCodingTask(
     goal: args.goal,
     triggerSource: "user" as const,
     backend: "claude" as const,
-    allowPrivilegedRunc: false,
   };
   if (idempotencyKey === undefined) {
     return { kind: "admitted", task: await store.insertTask(tx, values) };
