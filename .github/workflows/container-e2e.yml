@@ -4,7 +4,7 @@ name: Container E2E
 # skills container tier and its dependency stack, and the Claude CLI in the
 # devbase image. They run under runc on a rootless daemon, as the sandbox does
 # (design/sandbox.md → Runtime), against the skills and devbase images this
-# commit builds. CI calls it whenever a change touches code, and its
+# commit builds. CI calls it whenever a change touches code, and CI's
 # `Required Checks` waits for it (design/ci.md → Target layout item 6). It sets
 # no concurrency of its own: CI's group cancels it with the run that called it.
 

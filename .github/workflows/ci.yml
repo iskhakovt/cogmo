@@ -514,7 +514,7 @@ jobs:
 
   # The suites that run task containers, on a rootless daemon. A called
   # workflow gets no more permissions than this job grants and no secrets but
-  # those passed here; CI's concurrency group cancels it with this run.
+  # those passed here.
   container-e2e:
     name: Container E2E
     needs: [changes]

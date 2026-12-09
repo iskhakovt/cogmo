@@ -55,7 +55,7 @@ Measured on the 150 PRs merged between 2026-10-21 and 2026-11-26, and on `main`'
 - **Latency.** The gate takes a median 8.7 min and 12.3 min at p90, from run start to `Required Checks`.
   - Unit Tests is the critical path: median 8.4 min, p90 11.7.
   - Integration takes 3.5 min, web 0.8, and typecheck + lint + knip 0.7.
-- **Concurrency.** A code PR's CI run is 14 jobs (15 with E2E), Container E2E among them. CodeQL adds 3 and Dependency Review 1. They all draw on the account's 20 concurrent jobs on the Free plan, along with parallel agent PRs.
+- **Concurrency.** A code PR's CI run is 13 jobs (14 with E2E). CodeQL adds 3, Dependency Review 1 and, on matching paths, Container E2E 1. They all draw on the account's 20 concurrent jobs on the Free plan, along with parallel agent PRs.
 - **E2E on request.** 6 merged PRs in 36 days.
 - **Flakes.** 2 of the 31 heads with several runs had runs that disagreed on identical code (#669 E2E, #779 Unit Tests). #823 and #826 (2026-11-24) did the same, and reruns hid it.
 - **`main`.** One failed push run in 100 commits (#748, Unit Tests).
@@ -112,10 +112,10 @@ Keep the shape: one `ci.yml`, path filtering inside it, one aggregator. It is th
    - **Job budget.** The three hadolint matrix jobs fold into one, so the shards and their merge job add one job net: 15 per run (16 with E2E) for a code PR that doesn't touch `.github/`.
 4. **Workflow linting (R9).** A `workflows` job, gated on `.github/**` changes, runs actionlint and zizmor. Checkouts zizmor flags set `persist-credentials: false`. `actions.lock` follows once `gh actions-lock` reaches 1.0.
 5. **Flake visibility (R10).** Every unit and integration JUnit report goes to Codecov Test Analytics, failed attempts included. A flagged test gets a todo entry and a root cause; nothing retries.
-6. **Container E2E in the gate.** Joining is `[confirmed]`.
-   - Container E2E becomes a reusable workflow (`workflow_call`, plus `workflow_dispatch` for manual runs, since CI takes none). CI calls it on PRs and on `main` whenever `changes` reports code, and its own triggers and path filter go. The skill-authoring suite, which moves there ([sandbox.md](sandbox.md#daytona-removal) → Daytona Removal, slice 1), boots the whole server, so a narrower path list would miss changes that break it.
+6. **Container E2E in the gate** `[confirmed]`.
+   - Container E2E is a reusable workflow (`workflow_call`, plus `workflow_dispatch` for manual runs, since CI takes none). CI calls it on PRs and on `main` whenever `changes` reports code; it has no triggers or path filter of its own. The skill-authoring suite, which moves there ([sandbox.md](sandbox.md#daytona-removal) → Daytona Removal, slice 1), boots the whole server, so a narrower path list would miss changes that break it.
    - The calling job is in the aggregator's `needs:` and an allowed skip. It grants `contents: read` and `checks: write`, since a called workflow can't exceed its caller's permissions and CI's default is none. The called workflow sets no `concurrency`, so only CI's group cancels it. A called workflow gets no secrets unless its caller passes them, so the calling job passes the Docker Hub secrets by name, and Container E2E declares them under `workflow_call.secrets`.
-   - **Cost.** One more job on every code PR. It takes about 4 min and runs beside Unit Tests (median 8.4 min), so the gate gets no slower.
+   - **Cost.** One more job on every code PR. It takes about 3.5 min and runs beside Unit Tests (median 8.4 min), so the gate gets no slower.
 7. **Dependabot.** The `labels: []` entries go. `[confirmed]`
 
 ## Not adopted `[proposed]`
@@ -142,7 +142,12 @@ One PR per slice, each verified on its own runs:
 3. **Unit shards** (3). Check that "Re-run failed jobs" after a failed shard merges all three, then measure gate latency over a week of PRs against R11.
 4. **Workflow linting** (4), after fixing what zizmor reports on today's workflows.
 5. **Flake visibility** (5), after confirming uploads work from Dependabot PRs, which get no repository secrets.
-6. **Container E2E in the gate** (6), ahead of the Daytona removal's slice 1. It waits for none of steps 2–5.
+6. **Container E2E in the gate** (6) `[confirmed]`. Verified on #931:
+   - a code change runs it as `Container E2E / Container suites`, and a green run passes `Required Checks`;
+   - a failing container job fails `Required Checks`;
+   - a push cancels the called run with CI's run.
+
+   A doc-only change skips it through the same `allowed-skips` as every other job.
 
 ## References
 
