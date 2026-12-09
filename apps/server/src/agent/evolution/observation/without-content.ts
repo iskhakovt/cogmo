@@ -11,9 +11,9 @@ import { logger } from "../../../logger.js";
  * statement's bound parameters (a turn's facts, a rule's text): the worker
  * logs the error, and history keeps the step's name. These pass unchanged: a
  * failure `resultActivity` typed, whose message is its kind; a
- * `CancelledFailure`; and anything thrown once `signal`, the activity's
- * cancellation, has aborted, which the worker reports as a cancellation when
- * it is a `CancelledFailure` or an `AbortError`.
+ * `CancelledFailure`. Once `signal`, the activity's cancellation, has aborted,
+ * whatever the work threw becomes a `CancelledFailure` with no message of its
+ * own, which the worker reports as the cancellation.
  */
 export async function withoutContent<T>(
   step: string,
@@ -24,7 +24,7 @@ export async function withoutContent<T>(
     return await work;
   } catch (error) {
     if (error instanceof ApplicationFailure || error instanceof CancelledFailure) throw error;
-    if (signal?.aborted === true) throw error;
+    if (signal?.aborted === true) throw new CancelledFailure(`${step} cancelled`);
     logger.error({ err: error, step }, "observer: step failed");
     throw ApplicationFailure.create({ message: `${step} failed; the worker logged its error` });
   }

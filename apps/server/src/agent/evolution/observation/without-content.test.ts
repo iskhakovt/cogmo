@@ -24,18 +24,23 @@ describe("withoutContent", () => {
     logged.mockRestore();
   });
 
-  it("lets an abort through unchanged once the activity is cancelled, so the worker reports a cancellation", async () => {
+  it("fails as a cancellation, without the thrown message, once the activity is cancelled", async () => {
     const cancel = new AbortController();
     cancel.abort();
-    const abort = new DOMException("The operation was aborted.", "AbortError");
 
-    const thrown = await withoutContent(
-      "observeMemoryTurn",
-      Promise.reject(abort),
-      cancel.signal,
-    ).catch((e: unknown) => e);
+    for (const error of [
+      new DOMException("The operation was aborted.", "AbortError"),
+      new Error("update failed: params: a turn's fact"),
+    ]) {
+      const thrown = await withoutContent(
+        "observeMemoryTurn",
+        Promise.reject(error),
+        cancel.signal,
+      ).catch((e: unknown) => e);
 
-    expect(thrown).toBe(abort);
+      expect(thrown).toBeInstanceOf(CancelledFailure);
+      expect(String(thrown)).not.toContain("a turn's fact");
+    }
   });
 
   it("passes a CancelledFailure, and a typed failure, unchanged", async () => {
