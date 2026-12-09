@@ -121,6 +121,9 @@ const hoisted = await vi.hoisted(async () => {
   const { join } = await import("node:path");
   const taskImage = `cogmo-skill-authoring-task:${process.pid}`;
   const worktreesDir = join(tmpdir(), `cogmo-skill-authoring-worktrees-${process.pid}`);
+  // The boot's toolchain commit names VERSION in its subject, which the CLI's
+  // prompt carries under `Recent commits:`; the cassette was recorded at `dev`.
+  process.env.VERSION = "dev";
   process.env.COGMO_DEVBASE_IMAGE = taskImage;
   process.env.COGMO_SKILLS_IMAGE = "ghcr.io/iskhakovt/cogmo-skills:test";
   process.env.COGMO_WORKTREES_DIR = worktreesDir;

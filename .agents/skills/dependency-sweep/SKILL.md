@@ -88,7 +88,8 @@ skills image's Python) replays as is: the CLI repeats the recorded edits and
 the pre-submit judges them on the new tree. It needs a re-record (its header
 has the steps) when what the CLI reads into its prompt changes: the skills
 repo's `CLAUDE.md` (`images/skills/toolchain/`), the managed policy, the
-task-runner `CLAUDE.md`, or a `CLAUDE_CODE_VERSION` bump. A record run calls
+task-runner `CLAUDE.md`, the subjects of the boot's commits on the skills
+repo's `main`, or a `CLAUDE_CODE_VERSION` bump. A record run calls
 Anthropic only (design/testing.md → Skill-Authoring Integration → Fixtures).
 
 Two traps:
