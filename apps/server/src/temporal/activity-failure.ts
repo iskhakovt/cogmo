@@ -33,8 +33,6 @@ export function rethrowUnlessActivityFailure(error: unknown): asserts error is A
  * by `schema`, for an exhaustive match. A failure it didn't type, a bug's
  * throw or a timeout, reads as `internal`. A cancellation, or an error that
  * isn't an activity's failure, is rethrown.
- *
- * @public read by domain workflows from migration slice 2 on.
  */
 export function readActivityFailure<E extends { kind: string }>(
   error: unknown,
