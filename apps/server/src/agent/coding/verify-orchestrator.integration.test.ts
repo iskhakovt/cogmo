@@ -37,7 +37,6 @@ import type { StartedTestContainer } from "testcontainers";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
 import { z } from "zod";
-import { gitea as giteaContainer } from "../../../dev/containers.js";
 import type { Database, Transactor } from "../../db/index.js";
 import {
   type ExecStreamingHandle,
@@ -58,6 +57,7 @@ import { expectOk } from "../../test/assertions.js";
 import { idlePresubmitDeps, parkCodingTaskAt } from "../../test/coding-fixtures.js";
 import { FakeDaytonaSandboxClient } from "../../test/daytona-sandbox-fake.js";
 import { makeStepRun, makeStepSendEvent } from "../../test/factories.js";
+import { createGiteaRepo, GITEA_USER, startGitea } from "../../test/gitea.js";
 import { createTestDatabase, truncateAll } from "../../test/pglite.js";
 import { type CodingBackend, DrizzleCodingStore } from "./store/index.js";
 import { runCodingVerify, type VerifyOrchestratorDeps } from "./verify-orchestrator.js";
@@ -68,8 +68,6 @@ const stepRun = makeStepRun();
 
 // --- Gitea bootstrap ─────────────────────────────────────────────────
 
-const GITEA_USER = "cogmo-test";
-const GITEA_PASSWORD = "Cogmo-Test-Password-1234567890";
 const GITEA_REPO = "fixture";
 const GITEA_DEFAULT_BRANCH = "main";
 
@@ -77,61 +75,11 @@ let gitea: StartedTestContainer;
 let giteaUrl: string;
 let giteaPat: string;
 
-async function startGitea(): Promise<{ url: string; pat: string }> {
-  const container = await giteaContainer().start();
-
-  const host = container.getHost();
-  const port = container.getMappedPort(3000);
-  const url = `http://${host}:${port}`;
-
-  // Create the admin user via Gitea CLI inside the container.
-  await container.exec([
-    "su",
-    "git",
-    "-c",
-    `gitea admin user create --username ${GITEA_USER} --password ${GITEA_PASSWORD} --email ${GITEA_USER}@example.com --admin --must-change-password=false`,
-  ]);
-
-  // Generate an access token via the REST endpoint (basic auth using the
-  // newly-created user). Scopes cover everything Cogmo needs in this test:
-  // create repo, push to repo, open PR.
-  const tokenResp = await fetch(`${url}/api/v1/users/${GITEA_USER}/tokens`, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Basic ${Buffer.from(`${GITEA_USER}:${GITEA_PASSWORD}`).toString("base64")}`,
-    },
-    body: JSON.stringify({
-      name: `cogmo-test-${Date.now()}`,
-      scopes: ["write:repository", "write:user"],
-    }),
-  });
-  if (!tokenResp.ok) {
-    throw new Error(`gitea token creation failed: ${tokenResp.status} ${await tokenResp.text()}`);
-  }
-  const tokenJson = (await tokenResp.json()) as { sha1: string };
-  const pat = tokenJson.sha1;
-
-  // Create the fixture repo.
-  const repoResp = await fetch(`${url}/api/v1/user/repos`, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `token ${pat}`,
-    },
-    body: JSON.stringify({
-      name: GITEA_REPO,
-      auto_init: true,
-      default_branch: GITEA_DEFAULT_BRANCH,
-      private: false,
-    }),
-  });
-  if (!repoResp.ok) {
-    throw new Error(`gitea repo creation failed: ${repoResp.status} ${await repoResp.text()}`);
-  }
-
-  gitea = container;
-  return { url, pat };
+async function setUpGitea(): Promise<{ url: string; pat: string }> {
+  const started = await startGitea();
+  gitea = started.container;
+  await createGiteaRepo(started, { name: GITEA_REPO, autoInit: true });
+  return { url: started.url, pat: started.token };
 }
 
 // --- Octokit scoped fetch ────────────────────────────────────────────
@@ -373,7 +321,7 @@ let store: DrizzleCodingStore;
 beforeAll(async () => {
   ({ db, tx, close } = await createTestDatabase());
   store = new DrizzleCodingStore();
-  ({ url: giteaUrl, pat: giteaPat } = await startGitea());
+  ({ url: giteaUrl, pat: giteaPat } = await setUpGitea());
 }, 120_000);
 
 afterAll(async () => {
