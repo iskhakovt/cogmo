@@ -36,6 +36,23 @@ export type ScheduledTaskFire =
   | (FireFields & { status: "dispatched"; resolvedAt: Date })
   | (FireFields & { status: "skipped"; skipReason: ScheduledTaskFireSkipReason; resolvedAt: Date });
 
+/** The tick's fire of one slot, before it is written. */
+export interface NewFire {
+  taskId: string;
+  scheduledFor: Date;
+  missedSlots: number;
+  /** Null: no cutoff. */
+  expiresAt: Date | null;
+  /** `owed`, or born past its deadline: `skipped: expired`, resolved at the tick's `now`. */
+  initial: { status: "owed" } | { status: "expired"; resolvedAt: Date };
+}
+
+/** The keyed insert's arm and the row it wrote or found. */
+export interface InsertedFire {
+  kind: "inserted" | "recovered";
+  fire: ScheduledTaskFire;
+}
+
 /** A conditional write on an `owed` fire: `stale` when the fire is no longer `owed`. */
 export type FireTransition = { kind: "transitioned" } | { kind: "stale" };
 
@@ -50,14 +67,12 @@ export interface FiresView {
 /** The `scheduled_task_fires` rows: the tick writes them, one admission resolves each. */
 export interface ScheduledTaskFireStore {
   /**
-   * The tick's keyed insert on `(taskId, scheduledFor)`, as `owed`:
-   * `inserted` on the insert arm, which alone owes the fire's event, and
-   * `recovered` with the committed row on a conflict.
+   * The tick's keyed insert on `(taskId, scheduledFor)`, as `owed`, or as
+   * `skipped: expired` for a slot already past its deadline: `inserted` on
+   * the insert arm, which alone owes an `owed` fire's event, and `recovered`
+   * with the committed row on a conflict.
    */
-  insertOrRecoverFire(
-    tx: Transaction,
-    params: { taskId: string; scheduledFor: Date; missedSlots: number; expiresAt: Date | null },
-  ): Promise<{ kind: "inserted" | "recovered"; fire: ScheduledTaskFire }>;
+  insertOrRecoverFire(tx: Transaction, params: NewFire): Promise<InsertedFire>;
 
   /** The fire of one slot. */
   findFire(
@@ -132,14 +147,20 @@ function rowToFire(row: FireRow): ScheduledTaskFire {
 }
 
 export class DrizzleScheduledTaskFireStore implements ScheduledTaskFireStore {
-  async insertOrRecoverFire(
-    tx: Transaction,
-    params: { taskId: string; scheduledFor: Date; missedSlots: number; expiresAt: Date | null },
-  ): Promise<{ kind: "inserted" | "recovered"; fire: ScheduledTaskFire }> {
+  async insertOrRecoverFire(tx: Transaction, params: NewFire): Promise<InsertedFire> {
+    const { initial, ...fields } = params;
+    const state = match(initial)
+      .with({ status: "owed" }, () => ({ status: "owed" as const }))
+      .with({ status: "expired" }, ({ resolvedAt }) => ({
+        status: "skipped" as const,
+        skipReason: "expired" as const,
+        resolvedAt,
+      }))
+      .exhaustive();
     // Keyed insert: see `.agents/rules/inngest.md`.
     const rows = await tx
       .insert(scheduledTaskFires)
-      .values({ ...params, status: "owed" })
+      .values({ ...fields, ...state })
       .onConflictDoUpdate({
         target: [scheduledTaskFires.taskId, scheduledTaskFires.scheduledFor],
         set: { taskId: sql`excluded.task_id` },

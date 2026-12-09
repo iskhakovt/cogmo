@@ -16,6 +16,7 @@
 import { ok } from "neverthrow";
 import { match } from "ts-pattern";
 import { z } from "zod";
+import { MAX_GRACE_SECONDS, MIN_GRACE_SECONDS } from "../store/index.js";
 import { defineTool, reject, type ToolRejection } from "../tools.js";
 import type { CronValidationError } from "./cron.js";
 import { MIN_CRON_INTERVAL_SECONDS } from "./cron.js";
@@ -25,10 +26,27 @@ import {
   type SchedulingError,
 } from "./scheduling-service.js";
 
-// `.strict()` on both branches so an LLM hallucination (e.g.
-// `catchupMissed` on a `one_off`, or any typo'd field) produces a
-// Zod parse error rather than silently dropping the field. The
-// error propagates back as a `tool_result` so the LLM self-corrects.
+// `.strict()` on both branches so an LLM hallucination (e.g. a
+// `next_occurrence` lateness on a `one_off`, or any typo'd field such as a
+// `catchupMissed`) produces a Zod parse error rather than silently dropping
+// the field. The error propagates back as a `tool_result` so the LLM
+// self-corrects.
+const graceSchema = z
+  .object({
+    kind: z.literal("grace"),
+    seconds: z
+      .number()
+      .int()
+      .min(MIN_GRACE_SECONDS)
+      .max(MAX_GRACE_SECONDS)
+      .describe(
+        `Seconds after the scheduled time the fire may still run, ${MIN_GRACE_SECONDS} to ${MAX_GRACE_SECONDS}.`,
+      ),
+  })
+  .strict();
+const noneSchema = z.object({ kind: z.literal("none") }).strict();
+const nextOccurrenceSchema = z.object({ kind: z.literal("next_occurrence") }).strict();
+
 const recurringSchema = z
   .object({
     kind: z.literal("recurring"),
@@ -40,20 +58,14 @@ const recurringSchema = z
           "'0 17 * * 5' (every Friday at 17:00). 6-field crons with seconds are not " +
           "supported — the minimum interval is one minute.",
       ),
-    // catchupMissed lives inside `recurring` rather than top-level so
-    // the schema makes `kind: "one_off"` + `catchupMissed` unrepresentable.
-    // Combined with `.strict()`, the LLM gets a clear Zod error instead
-    // of silently dropping a flag it thought it had set.
-    catchupMissed: z
-      .boolean()
+    lateness: z
+      .discriminatedUnion("kind", [nextOccurrenceSchema, graceSchema, noneSchema])
       .optional()
       .describe(
-        "Recurring only. When false (default), an outage causes one fire with the " +
-          "missed timestamp and then skip ahead to the next future occurrence. When " +
-          "true, every missed occurrence fires one-at-a-time on subsequent ticker " +
-          "ticks. Set true for tasks where backfill matters (e.g. daily report " +
-          "generation); leave false for reminders and briefings where 'one fire is " +
-          "enough'.",
+        "How late a fire may still run after an outage. Missed occurrences always " +
+          "coalesce into one fire, for the latest, which states how many it replaced. " +
+          "'next_occurrence' (default): until the next occurrence, at least five minutes. " +
+          "'grace': until the scheduled time plus `seconds`. 'none': however late.",
       ),
   })
   .strict();
@@ -68,6 +80,13 @@ const oneOffSchema = z
           "Examples: '2026-06-01T15:00:00Z' (UTC), '2026-06-01T15:00:00+01:00' " +
           "(with offset). A bare local string like '2026-06-01T15:00:00' is rejected " +
           "because the timezone would be ambiguous.",
+      ),
+    lateness: z
+      .discriminatedUnion("kind", [graceSchema, noneSchema])
+      .optional()
+      .describe(
+        "How late the fire may still run. 'none' (default): however late. " +
+          "'grace': until runAt plus `seconds`, for a reminder worthless once late.",
       ),
   })
   .strict();
@@ -124,15 +143,14 @@ export const scheduleTask = defineTool({
             cron: input.schedule.cron,
             prompt: input.prompt,
             ...(input.timezone !== undefined && { timezone: input.timezone }),
-            ...(input.schedule.catchupMissed !== undefined && {
-              catchupMissed: input.schedule.catchupMissed,
-            }),
+            ...(input.schedule.lateness !== undefined && { lateness: input.schedule.lateness }),
           } as const)
         : ({
             kind: "one_off" as const,
             runAt: input.schedule.runAt,
             prompt: input.prompt,
             ...(input.timezone !== undefined && { timezone: input.timezone }),
+            ...(input.schedule.lateness !== undefined && { lateness: input.schedule.lateness }),
           } as const);
 
     // Durability covers replay; the key covers the crash between the row
@@ -210,6 +228,11 @@ function schedulingRejection(error: SchedulingError): ToolRejection {
   const message = match(error)
     .with({ kind: "validation" }, (e) => `invalid schedule: ${formatCronValidationError(e.cause)}`)
     .with({ kind: "invalid_run_at" }, (e) => `invalid runAt '${e.runAt}'. ${e.message}`)
+    .with(
+      { kind: "invalid_grace" },
+      (e) =>
+        `grace of ${e.seconds}s is out of range: use a whole number of seconds from ${e.minSeconds} to ${e.maxSeconds}.`,
+    )
     .with(
       { kind: "prompt_too_long" },
       (e) =>

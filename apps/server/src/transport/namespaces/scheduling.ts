@@ -196,7 +196,7 @@ function exhausted(row: ScheduledTask, now: Date): boolean {
 
 /**
  * Project a `ScheduledTask` row onto the transport-layer admin entry
- * (drops `userId` + `profileId` + `source` + `catchupMissed` —
+ * (drops `userId` + `profileId` + `source` + `lateness` —
  * uninteresting at the admin surface). Kept here so adapters don't
  * import service internals.
  */

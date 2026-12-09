@@ -122,23 +122,42 @@ describe("SchedulingService.create — recurring", () => {
     expect(rows[0]?.timezone).toBe("Europe/London");
   });
 
-  it("defaults catchupMissed to false", async () => {
+  it("defaults lateness to next_occurrence", async () => {
     const { userId, service } = await seed();
     await service.create({ kind: "recurring", cron: "0 9 * * *", prompt: "x" });
     const rows = await tx((trx) => store.listScheduledTasks(trx, userId));
-    expect(rows[0]?.catchupMissed).toBe(false);
+    expect(rows[0]?.lateness).toEqual({ kind: "next_occurrence" });
   });
 
-  it("honours catchupMissed=true", async () => {
+  it("stores the lateness asked for", async () => {
     const { userId, service } = await seed();
     await service.create({
       kind: "recurring",
       cron: "0 9 * * *",
-      catchupMissed: true,
+      lateness: { kind: "grace", seconds: 900 },
       prompt: "x",
     });
     const rows = await tx((trx) => store.listScheduledTasks(trx, userId));
-    expect(rows[0]?.catchupMissed).toBe(true);
+    expect(rows[0]?.lateness).toEqual({ kind: "grace", seconds: 900 });
+  });
+
+  it("refuses a grace outside five minutes to a year as a value, writing nothing", async () => {
+    const { userId, service } = await seed();
+    for (const seconds of [299, 31_536_001, 600.5]) {
+      const result = await service.create({
+        kind: "recurring",
+        cron: "0 9 * * *",
+        lateness: { kind: "grace", seconds },
+        prompt: "x",
+      });
+      expect(result._unsafeUnwrapErr()).toEqual({
+        kind: "invalid_grace",
+        seconds,
+        minSeconds: 300,
+        maxSeconds: 31_536_000,
+      });
+    }
+    expect(await tx((trx) => store.listScheduledTasks(trx, userId))).toEqual([]);
   });
 });
 
@@ -207,15 +226,24 @@ describe("SchedulingService.create — one_off", () => {
     expect(result._unsafeUnwrapErr()).toMatchObject({ kind: "invalid_run_at", runAt });
   });
 
-  it("forces catchupMissed=false for one-offs (recurring-only flag)", async () => {
+  it("defaults a one-off's lateness to none, and stores a grace asked for", async () => {
     const { userId, service } = await seed();
     await service.create({
       kind: "one_off",
       runAt: new Date(Date.now() + 60_000).toISOString(),
-      prompt: "x",
+      prompt: "none",
+    });
+    await service.create({
+      kind: "one_off",
+      runAt: new Date(Date.now() + 120_000).toISOString(),
+      prompt: "grace",
+      lateness: { kind: "grace", seconds: 1800 },
     });
     const rows = await tx((trx) => store.listScheduledTasks(trx, userId));
-    expect(rows[0]?.catchupMissed).toBe(false);
+    expect(Object.fromEntries(rows.map((row) => [row.prompt, row.lateness]))).toEqual({
+      none: { kind: "none" },
+      grace: { kind: "grace", seconds: 1800 },
+    });
   });
 });
 

@@ -98,7 +98,7 @@ async function seed(slots: ReadonlyArray<Date>) {
       prompt: "hourly",
       nextRunAt: new Date("2026-05-14T11:00:00.000Z"),
       enabled: true,
-      catchupMissed: false,
+      lateness: { kind: "next_occurrence" },
       source: "wizard",
     });
     const fireIds: string[] = [];
@@ -108,6 +108,7 @@ async function seed(slots: ReadonlyArray<Date>) {
         scheduledFor,
         missedSlots: 0,
         expiresAt: null,
+        initial: { status: "owed" },
       });
       fireIds.push(fire.id);
     }

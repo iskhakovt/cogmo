@@ -863,10 +863,9 @@ export function buildScheduledTaskFireEvent(data: ScheduledTaskFireData) {
  * agent invocation. A rollback between tick and fire is observable in the
  * `skill_runs` row (different sha than the event payload).
  *
- * Skills don't carry a `catchup_missed` policy: schedule cron skills always
- * skip-ahead to the first occurrence after `now()` after a missed fire. The
- * agent-scheduled prompts pathway has the catchup knob because the user
- * sees the lateness; skills don't have an equivalent UX surface.
+ * Skills carry no `lateness` policy: a cron skill always skips ahead to the
+ * first occurrence after `now()` after a missed fire. Scheduled tasks have
+ * one because the user sees the lateness; skills have no equivalent surface.
  */
 export const skillCronFire = eventType("skills/cron.fire", {
   schema: z.object({

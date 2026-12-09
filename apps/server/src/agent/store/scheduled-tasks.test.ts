@@ -3,7 +3,7 @@ import type { Database, Transactor } from "../../db/index.js";
 import { expectOk } from "../../test/assertions.js";
 import { createTestDatabase, truncateAll } from "../../test/pglite.js";
 import { DrizzleProfileStore } from "./profiles.js";
-import { DrizzleScheduledTaskStore, type ScheduledTask } from "./scheduled-tasks.js";
+import { DrizzleScheduledTaskStore, type Lateness, type ScheduledTask } from "./scheduled-tasks.js";
 import { DrizzleUserStore } from "./users.js";
 
 let db: Database;
@@ -46,6 +46,9 @@ async function seed(): Promise<{ userId: string; profileId: string }> {
   return { userId, profileId };
 }
 
+const NEXT_OCCURRENCE: Lateness = { kind: "next_occurrence" };
+const NO_CUTOFF: Lateness = { kind: "none" };
+
 function recurringParams(
   userId: string,
   profileId: string,
@@ -60,7 +63,7 @@ function recurringParams(
     prompt: "morning briefing",
     nextRunAt: overrides.nextRunAt ?? new Date("2026-06-01T08:00:00Z"),
     enabled: overrides.enabled ?? true,
-    catchupMissed: false,
+    lateness: NEXT_OCCURRENCE,
     source: "wizard" as const,
   };
 }
@@ -75,7 +78,7 @@ function oneOffParams(userId: string, profileId: string, nextRunAt: Date) {
     prompt: "once",
     nextRunAt,
     enabled: true,
-    catchupMissed: false,
+    lateness: NO_CUTOFF,
     source: "agent" as const,
   };
 }
@@ -109,7 +112,7 @@ describe("DrizzleScheduledTaskStore", () => {
       timezone: "Europe/London",
       prompt: "morning briefing",
       enabled: true,
-      catchupMissed: false,
+      lateness: { kind: "next_occurrence" },
       source: "wizard",
       lastRunAt: null,
     });
@@ -132,7 +135,7 @@ describe("DrizzleScheduledTaskStore", () => {
         prompt: "remind me",
         nextRunAt: new Date("2026-07-04T12:00:00Z"),
         enabled: true,
-        catchupMissed: false,
+        lateness: { kind: "none" },
         source: "agent",
       }),
     );
@@ -164,12 +167,48 @@ describe("DrizzleScheduledTaskStore", () => {
         prompt: "x",
         nextRunAt: new Date(),
         enabled: true,
-        catchupMissed: false,
+        lateness: { kind: "none" },
         source: "manual",
       }),
     ).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(Error);
     expect(flattenErrorChain(err)).toMatch(/chk_scheduled_tasks_cron/);
+  });
+
+  it("round-trips a grace lateness, and refuses a next_occurrence one on a one-off", async () => {
+    const { userId, profileId } = await seed();
+    const grace = await tx((trx) =>
+      store.createScheduledTask(trx, {
+        ...oneOffParams(userId, profileId, new Date("2026-07-04T12:00:00Z")),
+        lateness: { kind: "grace", seconds: 1800 },
+      }),
+    );
+    expect((await tx((trx) => store.getScheduledTask(trx, grace.id)))?.lateness).toEqual({
+      kind: "grace",
+      seconds: 1800,
+    });
+
+    const err = await tx((trx) =>
+      store.createScheduledTask(trx, {
+        ...oneOffParams(userId, profileId, new Date("2026-07-04T12:00:00Z")),
+        lateness: { kind: "next_occurrence" },
+      }),
+    ).catch((e: unknown) => e);
+    expect(flattenErrorChain(err)).toMatch(/chk_scheduled_tasks_lateness/);
+  });
+
+  it("refuses a grace outside five minutes to a year at the store boundary", async () => {
+    const { userId, profileId } = await seed();
+    for (const seconds of [299, 31_536_001, 600.5]) {
+      await expect(
+        tx((trx) =>
+          store.createScheduledTask(trx, {
+            ...recurringParams(userId, profileId),
+            lateness: { kind: "grace", seconds },
+          }),
+        ),
+      ).rejects.toThrow();
+    }
   });
 
   it("returns undefined for an unknown id", async () => {
@@ -436,7 +475,7 @@ describe("DrizzleScheduledTaskStore", () => {
         prompt: "x",
         nextRunAt: new Date(),
         enabled: true,
-        catchupMissed: false,
+        lateness: { kind: "next_occurrence" },
         source: "agent",
       }),
     ).catch((e: unknown) => e);
@@ -456,7 +495,7 @@ describe("DrizzleScheduledTaskStore", () => {
         prompt: "x",
         nextRunAt: new Date(),
         enabled: true,
-        catchupMissed: false,
+        lateness: { kind: "next_occurrence" },
         source: "agent",
       }),
     ).catch((e: unknown) => e);

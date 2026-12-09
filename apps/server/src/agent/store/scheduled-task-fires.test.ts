@@ -55,7 +55,7 @@ async function seedTask(): Promise<string> {
       prompt: "p",
       nextRunAt: SLOT,
       enabled: true,
-      catchupMissed: false,
+      lateness: { kind: "next_occurrence" },
       source: "wizard",
     }),
   );
@@ -64,7 +64,13 @@ async function seedTask(): Promise<string> {
 
 async function insert(taskId: string, scheduledFor: Date, expiresAt: Date | null) {
   return tx((trx) =>
-    fires.insertOrRecoverFire(trx, { taskId, scheduledFor, missedSlots: 0, expiresAt }),
+    fires.insertOrRecoverFire(trx, {
+      taskId,
+      scheduledFor,
+      missedSlots: 0,
+      expiresAt,
+      initial: { status: "owed" },
+    }),
   );
 }
 
@@ -91,6 +97,29 @@ describe("DrizzleScheduledTaskFireStore", () => {
 
     const rows = await db.select().from(scheduledTaskFires);
     expect(rows).toHaveLength(1);
+  });
+
+  it("inserts a slot born past its deadline as skipped expired, resolved at the tick", async () => {
+    const taskId = await seedTask();
+    const written = await tx((trx) =>
+      fires.insertOrRecoverFire(trx, {
+        taskId,
+        scheduledFor: SLOT,
+        missedSlots: 2,
+        expiresAt: NOW,
+        initial: { status: "expired", resolvedAt: NOW },
+      }),
+    );
+    expect(written).toEqual({
+      kind: "inserted",
+      fire: expect.objectContaining({
+        status: "skipped",
+        skipReason: "expired",
+        resolvedAt: NOW,
+        missedSlots: 2,
+        expiresAt: NOW,
+      }),
+    });
   });
 
   it("finds a fire by its slot", async () => {
@@ -179,6 +208,7 @@ describe("DrizzleScheduledTaskFireStore", () => {
             scheduledFor: SLOT,
             missedSlots,
             expiresAt: null,
+            initial: { status: "owed" },
           }),
         ),
       ).rejects.toThrow();
@@ -190,6 +220,7 @@ describe("DrizzleScheduledTaskFireStore", () => {
           scheduledFor: SLOT,
           missedSlots: 1000,
           expiresAt: null,
+          initial: { status: "owed" },
         }),
       ),
     ).resolves.toMatchObject({ kind: "inserted" });

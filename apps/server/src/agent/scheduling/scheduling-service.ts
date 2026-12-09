@@ -23,7 +23,14 @@
 import { err, ok, type Result } from "neverthrow";
 import type { Transactor } from "../../db/index.js";
 import { logger } from "../../logger.js";
-import type { ScheduledTask, ScheduledTaskStore, ScheduleKind } from "../store/index.js";
+import {
+  type Lateness,
+  MAX_GRACE_SECONDS,
+  MIN_GRACE_SECONDS,
+  type ScheduledTask,
+  type ScheduledTaskStore,
+  type ScheduleKind,
+} from "../store/index.js";
 import { type CronValidationError, computeNextRun, isValidTimezone, validateCron } from "./cron.js";
 
 const log = logger.child({ component: "scheduling.service" });
@@ -50,6 +57,7 @@ export type SchedulingError =
   | { kind: "validation"; cause: CronValidationError }
   | { kind: "invalid_run_at"; runAt: string; message: string }
   | { kind: "prompt_too_long"; length: number; maxLength: number }
+  | { kind: "invalid_grace"; seconds: number; minSeconds: number; maxSeconds: number }
   | { kind: "task_cap_exceeded"; limit: number; current: number }
   | { kind: "not_found"; id: string };
 
@@ -61,8 +69,8 @@ export type CreateScheduleArgs =
       /** IANA timezone, e.g. "Europe/London". Defaults to the service's `defaultTimezone`. */
       timezone?: string;
       prompt: string;
-      /** If true, the ticker advances one occurrence per fire (drains backlog). Default false. */
-      catchupMissed?: boolean;
+      /** How late a fire may still run. Defaults to `next_occurrence`. */
+      lateness?: Lateness;
     }
   | {
       kind: "one_off";
@@ -71,7 +79,12 @@ export type CreateScheduleArgs =
       /** Tz for audit display only — one-offs don't recur, so DST is irrelevant. Defaults to `defaultTimezone`. */
       timezone?: string;
       prompt: string;
+      /** How late the fire may still run, `grace` counted from `runAt`. Defaults to `none`. */
+      lateness?: OneOffLateness;
     };
+
+/** A one-off has no next occurrence, so no `next_occurrence` deadline. */
+export type OneOffLateness = Exclude<Lateness, { kind: "next_occurrence" }>;
 
 /** LLM-facing summary of a scheduled task, returned by `list`. */
 export interface ScheduledTaskSummary {
@@ -192,6 +205,7 @@ export function createSchedulingService(deps: SchedulingServiceDeps): Scheduling
 
       let nextRunAt: Date;
       let cron: string | null;
+      let lateness: Lateness;
       const kind: ScheduleKind = args.kind;
 
       if (args.kind === "recurring") {
@@ -203,6 +217,7 @@ export function createSchedulingService(deps: SchedulingServiceDeps): Scheduling
         // Anchor from `now()` — the first fire is the next cron
         // occurrence after the create call lands.
         nextRunAt = computeNextRun(args.cron, timezone, new Date());
+        lateness = args.lateness ?? { kind: "next_occurrence" };
       } else {
         const parsed = parseRunAt(args.runAt);
         if (parsed.isErr()) {
@@ -210,6 +225,23 @@ export function createSchedulingService(deps: SchedulingServiceDeps): Scheduling
         }
         cron = null;
         nextRunAt = parsed.value;
+        lateness = args.lateness ?? { kind: "none" };
+      }
+
+      if (
+        lateness.kind === "grace" &&
+        !(
+          Number.isInteger(lateness.seconds) &&
+          lateness.seconds >= MIN_GRACE_SECONDS &&
+          lateness.seconds <= MAX_GRACE_SECONDS
+        )
+      ) {
+        return err({
+          kind: "invalid_grace" as const,
+          seconds: lateness.seconds,
+          minSeconds: MIN_GRACE_SECONDS,
+          maxSeconds: MAX_GRACE_SECONDS,
+        });
       }
 
       // Cap check + insert in one tx. REPEATABLE READ (the project
@@ -255,7 +287,7 @@ export function createSchedulingService(deps: SchedulingServiceDeps): Scheduling
           prompt: args.prompt,
           nextRunAt,
           enabled: true,
-          catchupMissed: args.kind === "recurring" ? (args.catchupMissed ?? false) : false,
+          lateness,
           source: "agent" as const,
         };
         let row: ScheduledTask;

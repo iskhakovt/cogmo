@@ -9,8 +9,7 @@
  *   3. Read the destination: the most recent private conversation, its
  *      active sessions, and every reachable channel.
  *   4. Sample the clock, then decide, the first match winning: `expired`;
- *      `superseded` at or below the task's highest dispatched slot (a
- *      `catchup_missed` task runs every slot and skips this check);
+ *      `superseded` at or below the task's highest dispatched slot;
  *      `no_reachable_channel`; otherwise `dispatched`.
  *   5. Write: for a dispatch, the task's `last_dispatched_for`, the fire's
  *      claim, the rotation, the inbound and its owed `inbound/arrived`, in
@@ -80,11 +79,7 @@ type Destination =
 /** What step 4 decides for an `owed` fire. */
 type Decision =
   | { kind: "skip"; reason: "expired" | "superseded" | "no_reachable_channel" }
-  | {
-      kind: "dispatch";
-      destination: Exclude<Destination, { kind: "none" }>;
-      lastDispatchedFor: Date;
-    };
+  | { kind: "dispatch"; destination: Exclude<Destination, { kind: "none" }> };
 
 export async function admitScheduledFire(
   deps: AdmitScheduledFireDeps,
@@ -136,7 +131,7 @@ function decide(
     return { kind: "skip", reason: "expired" };
   }
   const highest = task.lastDispatchedFor;
-  if (!task.catchupMissed && highest !== null && highest.getTime() >= fire.scheduledFor.getTime()) {
+  if (highest !== null && highest.getTime() >= fire.scheduledFor.getTime()) {
     return { kind: "skip", reason: "superseded" };
   }
   return match(destination)
@@ -144,14 +139,7 @@ function decide(
     .with(
       { kind: "reuse" },
       { kind: "rotate" },
-      (landing): Decision => ({
-        kind: "dispatch",
-        destination: landing,
-        lastDispatchedFor:
-          highest !== null && highest.getTime() > fire.scheduledFor.getTime()
-            ? highest
-            : fire.scheduledFor,
-      }),
+      (landing): Decision => ({ kind: "dispatch", destination: landing }),
     )
     .exhaustive();
 }
@@ -202,11 +190,11 @@ async function writeDispatch(
     eventId: string;
     now: Date;
     destination: Exclude<Destination, { kind: "none" }>;
-    lastDispatchedFor: Date;
   },
 ): Promise<AdmissionVerdict> {
   const { task, fire } = args;
-  await deps.agentStore.setLastDispatchedFor(tx, task.id, args.lastDispatchedFor);
+  // Above every slot dispatched so far: a lower one is superseded in step 4.
+  await deps.agentStore.setLastDispatchedFor(tx, task.id, fire.scheduledFor);
   assertTransitioned(await deps.agentStore.claimFire(tx, fire.id, args.now), fire.id);
 
   const conversationId = await match(args.destination)
@@ -227,7 +215,7 @@ async function writeDispatch(
     source: "scheduled",
     idempotencyKey: args.eventId,
     conversationId,
-    content: buildSyntheticInboundContent(slot, task.prompt),
+    content: buildSyntheticInboundContent(slot, fire.missedSlots, task.prompt),
     platformTs: fire.scheduledFor,
   });
   const recorded = await deps.owedEvents.record(tx, [
@@ -283,6 +271,16 @@ function assertTransitioned(outcome: FireTransition, id: string): void {
     .exhaustive();
 }
 
-export function buildSyntheticInboundContent(scheduledFor: string, prompt: string): string {
-  return `[Scheduled task — fire time was ${scheduledFor}]\n\n${prompt}`;
+/**
+ * The synthetic inbound's text: the slot, the earlier slots coalesced into
+ * it when there are any, and the task's prompt.
+ */
+export function buildSyntheticInboundContent(
+  scheduledFor: string,
+  missedSlots: number,
+  prompt: string,
+): string {
+  const missed =
+    missedSlots === 0 ? "" : `; ${missedSlots} earlier slot${missedSlots === 1 ? "" : "s"} missed`;
+  return `[Scheduled task — fire time was ${scheduledFor}${missed}]\n\n${prompt}`;
 }

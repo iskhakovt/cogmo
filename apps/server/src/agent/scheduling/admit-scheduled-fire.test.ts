@@ -50,7 +50,7 @@ function task(overrides: Partial<ScheduledTask> = {}): ScheduledTask {
     lastRunAt: new Date(SLOT),
     lastDispatchedFor: null,
     enabled: true,
-    catchupMissed: false,
+    lateness: { kind: "next_occurrence" },
     source: "wizard",
     createdAt: new Date("2026-05-01T00:00:00.000Z"),
     ...overrides,
@@ -265,7 +265,7 @@ describe("admitScheduledFire", () => {
     expect(w.inbounds.get(`task-1:${SLOT}`)).toEqual({
       id: "inbound-1",
       conversationId: "conv-new-1",
-      content: buildSyntheticInboundContent(SLOT, "morning briefing"),
+      content: buildSyntheticInboundContent(SLOT, 0, "morning briefing"),
     });
     expect(w.owed).toEqual([
       expect.objectContaining({
@@ -387,12 +387,47 @@ describe("admitScheduledFire", () => {
     expect(await deliver(w, SLOT)).toEqual({ kind: "skipped", reason: "superseded" });
   });
 
-  it("runs every slot of a catchup_missed task, keeping the greater slot as the cursor", async () => {
+  it.each([
+    { lateness: { kind: "next_occurrence" as const }, expiresAt: new Date("2026-05-15T09:00:00Z") },
+    {
+      lateness: { kind: "grace" as const, seconds: 3600 },
+      expiresAt: new Date("2026-05-14T10:00:00Z"),
+    },
+    { lateness: { kind: "none" as const }, expiresAt: null },
+  ])(
+    "supersedes an older slot delivered after a newer one dispatched, under $lateness.kind",
+    async ({ lateness, expiresAt }) => {
+      const w = world();
+      w.task = task({ lateness });
+      w.fires.clear();
+      const older = "2026-05-14T08:00:00.000Z";
+      owe(w, older, expiresAt);
+      owe(w, SLOT, expiresAt);
+
+      expect((await deliver(w, SLOT)).kind).toBe("dispatched");
+      expect(await deliver(w, older)).toEqual({ kind: "skipped", reason: "superseded" });
+      expect(w.task?.lastDispatchedFor).toEqual(new Date(SLOT));
+    },
+  );
+
+  it("states the slot and the earlier slots coalesced into it on the inbound", async () => {
     const w = world();
-    const newer = new Date("2026-05-14T10:00:00.000Z");
-    w.task = task({ catchupMissed: true, lastDispatchedFor: newer });
-    expect((await deliver(w, SLOT)).kind).toBe("dispatched");
-    expect(w.task?.lastDispatchedFor).toEqual(newer);
+    const owed = expectOwed(w);
+    w.fires.set(SLOT, { ...owed, missedSlots: 3 });
+
+    await deliver(w, SLOT);
+
+    expect(w.inbounds.get(`task-1:${SLOT}`)?.content).toBe(
+      `[Scheduled task — fire time was ${SLOT}; 3 earlier slots missed]\n\nmorning briefing`,
+    );
+  });
+
+  it("states no missed slots when none were coalesced", async () => {
+    const w = world();
+    await deliver(w, SLOT);
+    expect(w.inbounds.get(`task-1:${SLOT}`)?.content).toBe(
+      `[Scheduled task — fire time was ${SLOT}]\n\nmorning briefing`,
+    );
   });
 
   it("returns a dispatched fire's committed verdict and writes nothing", async () => {

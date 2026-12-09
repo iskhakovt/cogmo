@@ -43,7 +43,7 @@ function makeTask(overrides: Partial<ScheduledTask> = {}): ScheduledTask {
     lastRunAt: null,
     lastDispatchedFor: null,
     enabled: true,
-    catchupMissed: false,
+    lateness: { kind: "next_occurrence" },
     source: "agent",
     createdAt: new Date("2026-05-14T18:00:00Z"),
     ...overrides,
@@ -76,7 +76,7 @@ describe("Transport.scheduling.list", () => {
     expect(result.value).toHaveLength(2);
     expect(result.value[0]).toMatchObject({ id: TASK_ID, prompt: "a", enabled: true });
     expect(result.value[1]).toMatchObject({ enabled: false });
-    // Projection drops userId/profileId/source/catchupMissed.
+    // Projection drops userId/profileId/source/lateness.
     expect(result.value[0]).not.toHaveProperty("userId");
     expect(result.value[0]).not.toHaveProperty("profileId");
     expect(result.value[0]).not.toHaveProperty("source");

@@ -10,7 +10,8 @@ import {
   unique,
   uuid,
 } from "drizzle-orm/pg-core";
-import { pk, ts } from "../../../db/helpers.js";
+import { z } from "zod";
+import { jsonbZod, pk, ts } from "../../../db/helpers.js";
 import { profiles } from "./profiles.js";
 import { users } from "./users.js";
 
@@ -33,6 +34,26 @@ export type ScheduleKindValue = (typeof scheduleKind.enumValues)[number];
 export const scheduleSource = pgEnum("schedule_source", ["agent", "wizard", "manual"]);
 export type ScheduleSourceValue = (typeof scheduleSource.enumValues)[number];
 
+/** Shortest and longest `grace`: five minutes, and a year. */
+export const MIN_GRACE_SECONDS = 300;
+export const MAX_GRACE_SECONDS = 31_536_000;
+
+/**
+ * `scheduled_tasks.lateness` — how late a fire may still run
+ * (design/scheduling.md → Fires → Lateness): until the next occurrence after
+ * its slot (recurring only, `chk_scheduled_tasks_lateness`), until the slot
+ * plus `seconds`, or with no cutoff.
+ */
+export const LatenessSchema = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("next_occurrence") }),
+  z.strictObject({
+    kind: z.literal("grace"),
+    seconds: z.number().int().min(MIN_GRACE_SECONDS).max(MAX_GRACE_SECONDS),
+  }),
+  z.strictObject({ kind: z.literal("none") }),
+]);
+export type Lateness = z.infer<typeof LatenessSchema>;
+
 /**
  * User/agent-defined scheduled tasks. Source of truth for the
  * `schedule_task` / `list_tasks` / `remove_task` agent tools, the setup
@@ -53,11 +74,9 @@ export type ScheduleSourceValue = (typeof scheduleSource.enumValues)[number];
  * anchored to that tz, so DST transitions don't drift. `next_run_at` is
  * stored in UTC like every other timestamptz.
  *
- * `catchup_missed` flips the post-outage behaviour: `false` (default at the
- * tool layer) fires once with the most recent `next_run_at` regardless of
- * how many ticks were missed; `true` backfills every missed occurrence.
- * The fire handler reads the scheduled-for timestamp out of the event so
- * the model is self-aware about lateness either way.
+ * `lateness` sets each fire's deadline. The tick fires one slot per due
+ * task, the latest occurrence at or before `now`, and counts the earlier
+ * ones it coalesces; the synthetic inbound states the slot and the count.
  */
 export const scheduledTasks = pgTable(
   "scheduled_tasks",
@@ -79,7 +98,7 @@ export const scheduledTasks = pgTable(
     // fires the sweep prunes (design/scheduling.md → Admission).
     lastDispatchedFor: timestamp("last_dispatched_for", { withTimezone: true }),
     enabled: boolean("enabled").notNull(),
-    catchupMissed: boolean("catchup_missed").notNull(),
+    lateness: jsonbZod("lateness", LatenessSchema).notNull(),
     source: scheduleSource("source").notNull(),
     // Caller-supplied deterministic-per-request token. `schedule_task` runs
     // inside a durable step, so a crash between this row committing and
@@ -102,6 +121,11 @@ export const scheduledTasks = pgTable(
       // satisfies Y." Adding a third kind is unconstrained until its own
       // clause is added — same convention as `image_providers.base_url`.
       sql`(${t.kind} <> 'recurring' OR ${t.cron} IS NOT NULL) AND (${t.kind} <> 'one_off' OR ${t.cron} IS NULL)`,
+    ),
+    // A one-off has no next occurrence to expire at.
+    check(
+      "chk_scheduled_tasks_lateness",
+      sql`${t.kind} = 'recurring' OR ${t.lateness}->>'kind' <> 'next_occurrence'`,
     ),
   ],
 );

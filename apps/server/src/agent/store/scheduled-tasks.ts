@@ -14,7 +14,9 @@ import {
 } from "drizzle-orm";
 import { single } from "../../db/helpers.js";
 import type { Transaction } from "../../db/index.js";
-import { scheduledTasks } from "./schema.js";
+import { type Lateness, scheduledTasks } from "./schema.js";
+
+export { type Lateness, MAX_GRACE_SECONDS, MIN_GRACE_SECONDS } from "./schema.js";
 
 /** Mirrors the `schedule_kind` PG enum. */
 export type ScheduleKind = "recurring" | "one_off";
@@ -42,7 +44,7 @@ export interface ScheduledTask {
   /** The highest slot an admission dispatched; null until the first. */
   lastDispatchedFor: Date | null;
   enabled: boolean;
-  catchupMissed: boolean;
+  lateness: Lateness;
   source: ScheduleSource;
   createdAt: Date;
 }
@@ -74,7 +76,7 @@ export interface ScheduledTaskStore {
       prompt: string;
       nextRunAt: Date;
       enabled: boolean;
-      catchupMissed: boolean;
+      lateness: Lateness;
       source: ScheduleSource;
     },
   ): Promise<ScheduledTask>;
@@ -97,7 +99,7 @@ export interface ScheduledTaskStore {
       prompt: string;
       nextRunAt: Date;
       enabled: boolean;
-      catchupMissed: boolean;
+      lateness: Lateness;
       source: ScheduleSource;
       idempotencyKey: string;
     },
@@ -228,7 +230,7 @@ function scheduleValues(params: {
   prompt: string;
   nextRunAt: Date;
   enabled: boolean;
-  catchupMissed: boolean;
+  lateness: Lateness;
   source: ScheduleSource;
 }) {
   return {
@@ -240,7 +242,7 @@ function scheduleValues(params: {
     prompt: params.prompt,
     nextRunAt: params.nextRunAt,
     enabled: params.enabled,
-    catchupMissed: params.catchupMissed,
+    lateness: params.lateness,
     source: params.source,
   };
 }
@@ -258,7 +260,7 @@ function rowToScheduledTask(row: typeof scheduledTasks.$inferSelect): ScheduledT
     lastRunAt: row.lastRunAt,
     lastDispatchedFor: row.lastDispatchedFor,
     enabled: row.enabled,
-    catchupMissed: row.catchupMissed,
+    lateness: row.lateness,
     source: row.source,
     createdAt: row.createdAt,
   };
@@ -276,7 +278,7 @@ export class DrizzleScheduledTaskStore implements ScheduledTaskStore {
       prompt: string;
       nextRunAt: Date;
       enabled: boolean;
-      catchupMissed: boolean;
+      lateness: Lateness;
       source: ScheduleSource;
     },
   ): Promise<ScheduledTask> {
@@ -296,7 +298,7 @@ export class DrizzleScheduledTaskStore implements ScheduledTaskStore {
       prompt: string;
       nextRunAt: Date;
       enabled: boolean;
-      catchupMissed: boolean;
+      lateness: Lateness;
       source: ScheduleSource;
       idempotencyKey: string;
     },
