@@ -13,6 +13,10 @@ import { DrizzleLlmProviderStore, type LlmProviderStore } from "./llm-providers.
 import { DrizzlePendingMemoryStore, type PendingMemoryStore } from "./pending-memories.js";
 import { DrizzleProfileClassStore, type ProfileClassStore } from "./profile-classes.js";
 import { DrizzleProfileStore, type ProfileStore } from "./profiles.js";
+import {
+  DrizzleScheduledTaskFireStore,
+  type ScheduledTaskFireStore,
+} from "./scheduled-task-fires.js";
 import { DrizzleScheduledTaskStore, type ScheduledTaskStore } from "./scheduled-tasks.js";
 import { DrizzleSteeringRuleStore, type SteeringRuleStore } from "./steering-rules.js";
 import { DrizzleSubAgentStore, type SubAgentStore } from "./sub-agents.js";
@@ -31,6 +35,7 @@ export * from "./llm-providers.js";
 export * from "./pending-memories.js";
 export * from "./profile-classes.js";
 export * from "./profiles.js";
+export * from "./scheduled-task-fires.js";
 export * from "./scheduled-tasks.js";
 export * from "./steering-rules.js";
 export * from "./sub-agents.js";
@@ -51,6 +56,7 @@ export interface AgentStore
     SteeringRuleStore,
     PendingMemoryStore,
     ScheduledTaskStore,
+    ScheduledTaskFireStore,
     EvolutionEventStore,
     LlmProviderStore,
     ImageProviderStore,
@@ -71,6 +77,7 @@ export class DrizzleAgentStore implements AgentStore {
   readonly #steeringRules = new DrizzleSteeringRuleStore();
   readonly #pendingMemories = new DrizzlePendingMemoryStore();
   readonly #scheduledTasks = new DrizzleScheduledTaskStore();
+  readonly #scheduledTaskFires = new DrizzleScheduledTaskFireStore();
   readonly #evolutionEvents = new DrizzleEvolutionEventStore();
   readonly #llmProviders = new DrizzleLlmProviderStore();
   readonly #imageProviders = new DrizzleImageProviderStore();
@@ -234,12 +241,37 @@ export class DrizzleAgentStore implements AgentStore {
   readonly advanceScheduledTask = this.#scheduledTasks.advanceScheduledTask.bind(
     this.#scheduledTasks,
   );
-  readonly setScheduledTaskEnabled = this.#scheduledTasks.setScheduledTaskEnabled.bind(
+  readonly lockScheduledTask = this.#scheduledTasks.lockScheduledTask.bind(this.#scheduledTasks);
+  readonly setLastDispatchedFor = this.#scheduledTasks.setLastDispatchedFor.bind(
+    this.#scheduledTasks,
+  );
+  readonly disableScheduledTask = this.#scheduledTasks.disableScheduledTask.bind(
+    this.#scheduledTasks,
+  );
+  readonly enableScheduledTask = this.#scheduledTasks.enableScheduledTask.bind(
     this.#scheduledTasks,
   );
   readonly deleteScheduledTask = this.#scheduledTasks.deleteScheduledTask.bind(
     this.#scheduledTasks,
   );
+
+  readonly insertOrRecoverFire = this.#scheduledTaskFires.insertOrRecoverFire.bind(
+    this.#scheduledTaskFires,
+  );
+  readonly findFire = this.#scheduledTaskFires.findFire.bind(this.#scheduledTaskFires);
+  readonly getFire = this.#scheduledTaskFires.getFire.bind(this.#scheduledTaskFires);
+  readonly claimFire = this.#scheduledTaskFires.claimFire.bind(this.#scheduledTaskFires);
+  readonly skipFire = this.#scheduledTaskFires.skipFire.bind(this.#scheduledTaskFires);
+  readonly expireOwedFires = this.#scheduledTaskFires.expireOwedFires.bind(
+    this.#scheduledTaskFires,
+  );
+  readonly pruneResolvedFires = this.#scheduledTaskFires.pruneResolvedFires.bind(
+    this.#scheduledTaskFires,
+  );
+  readonly oldestOwedFireAt = this.#scheduledTaskFires.oldestOwedFireAt.bind(
+    this.#scheduledTaskFires,
+  );
+  readonly inspectFires = this.#scheduledTaskFires.inspectFires.bind(this.#scheduledTaskFires);
 
   readonly recordEvolutionEvent = this.#evolutionEvents.recordEvolutionEvent.bind(
     this.#evolutionEvents,

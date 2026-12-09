@@ -3,19 +3,15 @@
  * gauge (design/owed-events.md → Liveness): a relay that stopped shows as its
  * oldest pending row ageing, and a refused row waits for an operator.
  *
- * Each evaluation starts a backlog read unless one is still running, however
- * long past its deadline, and never awaits it: it ages the last rows read.
- * A read past its deadline or failed logs once per streak and keeps the last
- * result; one that completes late is still the newest. Once no read has
- * succeeded for longer than the stale threshold, the entry warns `stale`
- * whatever the last result said.
+ * Each evaluation starts a backlog read under `CachedRead`'s rules and ages
+ * the last rows read. Once no read has succeeded for longer than the stale
+ * threshold, the entry warns `stale` whatever the last result said.
  */
 
 import type { Meter, ObservableCallback, ObservableGauge } from "@opentelemetry/api";
 import type { Transactor } from "../db/index.js";
-import { logger } from "../logger.js";
 import type { OwedEventStore } from "../temporal/store/index.js";
-import { finishesWithin } from "../util/finishes-within.js";
+import { CachedRead } from "./cached-read.js";
 import type { CheckReading, LivenessCheck } from "./check.js";
 
 type Backlog = Awaited<ReturnType<OwedEventStore["backlog"]>>;
@@ -101,35 +97,35 @@ class OwedEventsCheckImpl implements OwedEventsCheck {
   readonly check = "events:owed";
   readonly componentId = "owed-events";
   readonly #deps: OwedEventsCheckDeps;
+  readonly #backlog: CachedRead<Backlog>;
   readonly #gauge: ObservableGauge;
   readonly #observe: ObservableCallback;
-  #backlog: Backlog | null = null;
-  /** When the last read succeeded; the check's start before the first. */
-  #readAt: Date;
-  #reading = false;
-  #failing = false;
   #observing = true;
 
   constructor(deps: OwedEventsCheckDeps) {
     this.#deps = deps;
-    this.#readAt = deps.wall();
+    this.#backlog = new CachedRead({
+      read: () => deps.runInTx((tx) => deps.store.backlog(tx)),
+      deadlineMs: deps.bounds.readDeadlineMs,
+      wall: deps.wall,
+      subject: "owed events",
+    });
     this.#gauge = deps.meter.createObservableGauge("cogmo.owed_events.oldest_pending_age", {
       description: "Seconds the oldest pending owed event has waited, 0 when none is pending",
       unit: "s",
     });
     this.#observe = (observer) => {
-      if (this.#backlog !== null) {
-        observer.observe(oldestAgeSeconds(this.#backlog, this.#deps.wall()));
-      }
+      const backlog = this.#backlog.value;
+      if (backlog !== null) observer.observe(oldestAgeSeconds(backlog, this.#deps.wall()));
     };
     this.#gauge.addCallback(this.#observe);
   }
 
   evaluate(_now: number): CheckReading {
-    this.#refresh();
+    this.#backlog.refresh();
     return owedEventsReading(
-      this.#backlog,
-      this.#readAt,
+      this.#backlog.value,
+      this.#backlog.readAt,
       this.#deps.wall(),
       this.#deps.bounds.staleAfterMs,
     );
@@ -139,46 +135,6 @@ class OwedEventsCheckImpl implements OwedEventsCheck {
     if (!this.#observing) return;
     this.#observing = false;
     this.#gauge.removeCallback(this.#observe);
-  }
-
-  #refresh(): void {
-    if (this.#reading) return;
-    this.#reading = true;
-    const { runInTx, store, bounds, wall } = this.#deps;
-    const read = Promise.try(() => runInTx((tx) => store.backlog(tx)));
-    // In flight until it settles, so a hung database holds one read, not one per tick.
-    void read
-      .then(
-        (backlog) => {
-          this.#backlog = backlog;
-          this.#readAt = wall();
-          this.#settled(null);
-        },
-        (err: unknown) => this.#settled(err),
-      )
-      .finally(() => {
-        this.#reading = false;
-      });
-    void finishesWithin(read, bounds.readDeadlineMs).then(
-      (within) => {
-        if (!within) this.#settled(new Error("the read passed its deadline"));
-      },
-      // The rejection is the read's own, settled above.
-      () => undefined,
-    );
-  }
-
-  /** Log the first failure of a streak, and the recovery after one. */
-  #settled(failure: unknown): void {
-    if (failure === null) {
-      if (this.#failing) logger.info("liveness: reading owed events recovered");
-      this.#failing = false;
-      return;
-    }
-    if (!this.#failing) {
-      logger.warn({ err: failure }, "liveness: reading owed events failed");
-    }
-    this.#failing = true;
   }
 }
 

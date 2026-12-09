@@ -820,29 +820,23 @@ export function buildModelCatalogRefreshRequested(requestId: string) {
 }
 
 /**
- * One fire of a user/agent-defined scheduled task. Emitted by the
- * `scheduled-task-ticker` (1-min cron) for each row whose `next_run_at`
- * has passed and is still enabled. The fire handler builds a synthetic
- * conversation turn under the row's `userId` + `profileId` and replays
- * `prompt` as the user-role message into the agent loop. See
- * design/scheduling.md → Agent Self-Scheduling.
+ * One fire of a user/agent-defined scheduled task: the slot of a
+ * `scheduled_task_fires` row the `scheduled-task-ticker` wrote. The fire
+ * function's admission reads the task's user, profile and prompt from the
+ * row, and the fire's state from its own (design/scheduling.md → Fires).
  *
- * The event `id` is `${taskId}:${scheduledFor}`, from the row
- * (`buildScheduledTaskFireEvent`): the ticker owes it with the advance
- * (design/owed-events.md), and both engines dedupe a republish on it.
+ * The event `id` is `${taskId}:${scheduledFor}`, the fire's key
+ * (`buildScheduledTaskFireEvent`): the ticker owes it with the advance, on
+ * the fire's insert arm only (design/owed-events.md), and both engines
+ * dedupe a republish on it.
  *
- * `scheduledFor` is the timestamp the row was *supposed* to fire at —
- * threaded into the prompt by the fire handler so the model is
- * self-aware when the ticker is late (post-outage catch-up). It is NOT
- * the wall clock at emit time.
+ * `scheduledFor` is the slot, not the wall clock at emit time, so the
+ * synthetic inbound can say how late the turn runs.
  */
 export const scheduledTaskFire = eventType("agent/scheduled-task.fire", {
   schema: z.object({
     taskId: z.string(),
-    userId: z.string(),
-    profileId: z.string(),
-    scheduledFor: z.string(), // ISO 8601 UTC
-    prompt: z.string(),
+    scheduledFor: z.iso.datetime(), // ISO 8601 UTC
   }),
 });
 
@@ -869,10 +863,9 @@ export function buildScheduledTaskFireEvent(data: ScheduledTaskFireData) {
  * agent invocation. A rollback between tick and fire is observable in the
  * `skill_runs` row (different sha than the event payload).
  *
- * Skills don't carry a `catchup_missed` policy: schedule cron skills always
- * skip-ahead to the first occurrence after `now()` after a missed fire. The
- * agent-scheduled prompts pathway has the catchup knob because the user
- * sees the lateness; skills don't have an equivalent UX surface.
+ * Skills carry no `lateness` policy: a cron skill always skips ahead to the
+ * first occurrence after `now()` after a missed fire. Scheduled tasks have
+ * one because the user sees the lateness; skills have no equivalent surface.
  */
 export const skillCronFire = eventType("skills/cron.fire", {
   schema: z.object({
