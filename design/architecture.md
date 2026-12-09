@@ -81,7 +81,7 @@ Additive-only writes. Never fail a write. Hindsight consolidates each `retain()`
 |-|-|-|
 | Orchestrator | Inngest functions + raw SDK tool dispatch | Main Node.js process (Inngest Connect) |
 | Conversation agent | `handle-message`, triggered by `inbound/ready` once debounce has batched `inbound/arrived` | Durable steps in main process |
-| Scheduled tasks | `scheduled-task-ticker` Temporal cron fanning out to `scheduled-task-fire` | Workflow and activities, then durable steps, in main process |
+| Scheduled tasks | `scheduled-task-ticker` Temporal cron fanning out to `scheduled-task-fire` | Workflows and activities in main process |
 | Ingestion agents (planned) | Inngest functions, cron-triggered | Durable steps in main process |
 | Extraction agent | Inngest function, triggered by `conversation/idle` event | Durable steps in main process |
 | Evolution supervisor (planned) | Inngest function, cron-triggered | Durable steps in main process |
@@ -106,7 +106,7 @@ Orchestration is Inngest ([scheduling.md](scheduling.md)), and the code depends 
 
 The port narrows what a use case can reach and makes it testable with an in-memory fake (`src/test/fake-durable.ts`). `Durable.run` also checks at compile time that a step's result survives the JSON round-trip through Inngest's state store, so it returns `T`, not Inngest's `Jsonify<T>`. It does not hide Inngest's execution model: replays, step-id determinism and memoized results as a contract with runs in flight ([.agents/rules/inngest.md](../.agents/rules/inngest.md)) apply through it unchanged, and `NonRetriableError` and `StepError` stay Inngest's.
 
-A handler that plans at most one step inline (`skill-cron-fire`, `handle-message-reconcile`, `scheduled-task-fire`) may call `step` directly. Multi-step handlers not yet on the port are tracked in `todo.md`: `recover-conversation` and `coding-task-reconcile` call `step` directly, and the Observer (`agent/evolution/observer.ts`) plans through its own `run`-only harness bridged with a cast, because several of its step results carry rows with `Date` fields the JSON check rejects.
+A handler that plans at most one step inline (`skill-cron-fire`, `handle-message-reconcile`) may call `step` directly. Multi-step handlers not yet on the port are tracked in `todo.md`: `recover-conversation` and `coding-task-reconcile` call `step` directly, and the Observer (`agent/evolution/observer.ts`) plans through its own `run`-only harness bridged with a cast, because several of its step results carry rows with `Date` fields the JSON check rejects.
 
 A fully engine-neutral layer is not built. Replacing Inngest would mean re-deciding function configuration, failure handling and replay semantics, not swapping an adapter, and a wrapper doesn't change that ([decisions.md](decisions.md) → Decision Table: Orchestration abstraction). An abstraction over every engine's model would cost each feature now; the decided move to Temporal re-decides those parts directly ([orchestration-temporal.md](orchestration-temporal.md)).
 

@@ -1,5 +1,5 @@
 {
-  "id": "6fe84abe-8865-41be-a993-8937309e6a0d",
+  "id": "f8e5356d-ae1f-41bf-a810-e62e77095979",
   "prevId": "47daa4c3-87d8-4d3a-9683-510a07cf0c9f",
   "version": "7",
   "dialect": "postgresql",
@@ -178,12 +178,6 @@
           "type": "uuid",
           "primaryKey": false,
           "notNull": false
-        },
-        "allow_privileged_runc": {
-          "name": "allow_privileged_runc",
-          "type": "boolean",
-          "primaryKey": false,
-          "notNull": true
         },
         "plan": {
           "name": "plan",
@@ -1745,123 +1739,6 @@
       },
       "isRLSEnabled": false
     },
-    "public.scheduled_task_fires": {
-      "name": "scheduled_task_fires",
-      "schema": "",
-      "columns": {
-        "id": {
-          "name": "id",
-          "type": "uuid",
-          "primaryKey": true,
-          "notNull": true,
-          "default": "uuidv7()"
-        },
-        "task_id": {
-          "name": "task_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "scheduled_for": {
-          "name": "scheduled_for",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "missed_slots": {
-          "name": "missed_slots",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "status": {
-          "name": "status",
-          "type": "scheduled_task_fire_status",
-          "typeSchema": "public",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "expires_at": {
-          "name": "expires_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "skip_reason": {
-          "name": "skip_reason",
-          "type": "scheduled_task_fire_skip_reason",
-          "typeSchema": "public",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "resolved_at": {
-          "name": "resolved_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "created_at": {
-          "name": "created_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "now()"
-        }
-      },
-      "indexes": {
-        "scheduled_task_fires_owed_idx": {
-          "name": "scheduled_task_fires_owed_idx",
-          "columns": [
-            {
-              "expression": "created_at",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "where": "status = 'owed'",
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        }
-      },
-      "foreignKeys": {
-        "scheduled_task_fires_task_id_scheduled_tasks_id_fk": {
-          "name": "scheduled_task_fires_task_id_scheduled_tasks_id_fk",
-          "tableFrom": "scheduled_task_fires",
-          "tableTo": "scheduled_tasks",
-          "columnsFrom": ["task_id"],
-          "columnsTo": ["id"],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
-        }
-      },
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {
-        "uq_scheduled_task_fires_slot": {
-          "name": "uq_scheduled_task_fires_slot",
-          "nullsNotDistinct": false,
-          "columns": ["task_id", "scheduled_for"]
-        }
-      },
-      "policies": {},
-      "checkConstraints": {
-        "chk_scheduled_task_fires_skip_reason": {
-          "name": "chk_scheduled_task_fires_skip_reason",
-          "value": "(\"scheduled_task_fires\".\"status\" = 'skipped') = (\"scheduled_task_fires\".\"skip_reason\" IS NOT NULL)"
-        },
-        "chk_scheduled_task_fires_resolved": {
-          "name": "chk_scheduled_task_fires_resolved",
-          "value": "(\"scheduled_task_fires\".\"status\" <> 'owed') = (\"scheduled_task_fires\".\"resolved_at\" IS NOT NULL)"
-        },
-        "chk_scheduled_task_fires_missed_slots": {
-          "name": "chk_scheduled_task_fires_missed_slots",
-          "value": "\"scheduled_task_fires\".\"missed_slots\" >= 0 AND \"scheduled_task_fires\".\"missed_slots\" <= 1000"
-        }
-      },
-      "isRLSEnabled": false
-    },
     "public.scheduled_tasks": {
       "name": "scheduled_tasks",
       "schema": "",
@@ -1918,12 +1795,6 @@
         },
         "last_run_at": {
           "name": "last_run_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "last_dispatched_for": {
-          "name": "last_dispatched_for",
           "type": "timestamp with time zone",
           "primaryKey": false,
           "notNull": false
@@ -5644,16 +5515,6 @@
       "name": "voice_mode",
       "schema": "public",
       "values": ["auto", "always", "never"]
-    },
-    "public.scheduled_task_fire_skip_reason": {
-      "name": "scheduled_task_fire_skip_reason",
-      "schema": "public",
-      "values": ["expired", "superseded", "no_reachable_channel", "discarded"]
-    },
-    "public.scheduled_task_fire_status": {
-      "name": "scheduled_task_fire_status",
-      "schema": "public",
-      "values": ["owed", "dispatched", "skipped"]
     },
     "public.schedule_kind": {
       "name": "schedule_kind",

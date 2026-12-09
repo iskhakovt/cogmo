@@ -21,6 +21,7 @@ import { runCutover } from "../agent/cutover/run-cutover.js";
 import { createIdleTimerActivities, idleTimerFunction } from "../agent/idle-timer.js";
 import { pipelineGateFunctions } from "../agent/pipeline/gate-functions.js";
 import { loadGateInstructions } from "../agent/pipeline/load-gate-instructions.js";
+import { scheduledTaskFireFunction } from "../agent/scheduling/scheduled-task-fire.js";
 import { scheduledTaskTickerFunction } from "../agent/scheduling/ticker.js";
 import { createWebTools } from "../agent/web-tools.js";
 import { env } from "../env.js";
@@ -66,6 +67,7 @@ import {
 export function temporalFunctions(): RegisteredFunction[] {
   return [
     scheduledTaskTickerFunction,
+    scheduledTaskFireFunction,
     skillCronTickerFunction,
     skillRunsSweeperFunction,
     skillVenvsReaperFunction,
@@ -232,7 +234,6 @@ export async function bootstrapRuntime(
     agent.observer,
     agent.recoverConversation,
     agent.handleMessageReconcile,
-    agent.scheduledTaskFire,
     skills.skillCronFire,
     agent.pipelineStageRunner,
     ...session.debounceFunctions,

@@ -72,7 +72,6 @@ export function codingTaskRow(overrides: Partial<CodingTaskRow> = {}): CodingTas
     worktreeAssignment: null,
     sessionId: null,
     containerId: null,
-    allowPrivilegedRunc: false,
     plan: null,
     planApprovedAt: null,
     prMetadata: null,

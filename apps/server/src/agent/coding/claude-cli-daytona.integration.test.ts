@@ -106,7 +106,6 @@ function makeTask(taskId: string): CodingTaskRow {
     },
     sessionId: null,
     containerId: null,
-    allowPrivilegedRunc: false,
     plan: null,
     planApprovedAt: null,
     prMetadata: null,

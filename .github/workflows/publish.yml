@@ -9,8 +9,8 @@ name: Publish
 # only — no tag yet. The `merge-cogmo` job then combines the per-platform
 # digests into a single multi-arch manifest under the release tag via
 # `docker buildx imagetools create`. devbase + skills are amd64-only
-# (sysbox amd64-only), so they build on a single runner with normal
-# bake + push.
+# (docker-bake.hcl → _common), so they build on a single runner with
+# normal bake + push.
 #
 # `merge-cogmo` waits on BOTH `cogmo` and `base-images` so a partial
 # publish (cogmo tagged but devbase/skills missing) can't happen. The

@@ -10,8 +10,8 @@
  * **THIS IS NOT A SECURITY BOUNDARY.** A skill can `getattr(
  * __import__("os"), "system")(...)`, alias a module under a different
  * name, or use a third-party SDK we don't have a rule for, and bypass
- * detection. The actual security boundaries are sysbox isolation
- * (container), the `effects`-driven secret allowlist (P3.4), and the
+ * detection. The actual security boundaries are the container's
+ * isolation, the `effects`-driven secret allowlist (P3.4), and the
  * `approve` tier for risky skills. AST lint serves two narrower
  * purposes:
  *
@@ -297,7 +297,7 @@ function isWriteCall(request: CtxRequest, allow: ReadonlyArray<string>): boolean
  * because we only inspect the second positional arg. Acceptable per
  * the head-comment threat model — operators wanting to slip a write
  * past the lint can already do so with `getattr(__import__("os"),
- * "system")`. Sysbox carries the security weight; AST lint is a UX
+ * "system")`. The container carries the security weight; AST lint is a UX
  * gate. If false negatives become a real problem, walk
  * `keyword_argument` children too.
  */

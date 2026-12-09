@@ -20,7 +20,7 @@ import { createPipelineStageRunner } from "../agent/pipeline/stage-runner.js";
 import { DefaultPromptSource } from "../agent/prompt.js";
 import { createHandleMessageReconcile } from "../agent/reconcile-on-failure.js";
 import { createRecoverConversation } from "../agent/recover-conversation.js";
-import { createScheduledTaskFireHandler } from "../agent/scheduling/fire-handler.js";
+import { createScheduledTaskFireActivities } from "../agent/scheduling/scheduled-task-fire.js";
 import { createSchedulingTickerActivities } from "../agent/scheduling/ticker.js";
 import { createDefaultTools, type ToolSpec } from "../agent/tools.js";
 import { env } from "../env.js";
@@ -218,19 +218,10 @@ export function createAgentFunctions(
       owedEvents: core.owedEventStore,
       relay: owedRelay,
     }),
-    ...createPipelineGateActivities({
-      runInTx: core.runInTx,
-      runStore: core.pipelineRunStore,
-      deliveryRouter,
-    }),
-  };
-
-  // Scheduled-task fire handler — receives `agent/scheduled-task.fire` and
-  // admits the fire: a synthetic inbound on the engaged conversation or a
-  // fresh one, with its `inbound/arrived` owed. See
-  // `src/agent/scheduling/fire-handler.ts`.
-  const scheduledTaskFire = createScheduledTaskFireHandler(
-    {
+    // Scheduled-task fire — admits a fire: a synthetic inbound on the engaged
+    // conversation or a fresh one, with its `inbound/arrived` owed. See
+    // `src/agent/scheduling/scheduled-task-fire.ts`.
+    ...createScheduledTaskFireActivities({
       runInTx: core.runInTx,
       agentStore: core.agentStore,
       transportStore: core.transportStore,
@@ -238,9 +229,13 @@ export function createAgentFunctions(
       idleTimeoutMs: timing.idleTimeoutMs,
       clock: () => new Date(),
       relay: owedRelay,
-    },
-    inngest,
-  );
+    }),
+    ...createPipelineGateActivities({
+      runInTx: core.runInTx,
+      runStore: core.pipelineRunStore,
+      deliveryRouter,
+    }),
+  };
 
   return {
     handleMessage,
@@ -248,7 +243,6 @@ export function createAgentFunctions(
     observer,
     recoverConversation,
     handleMessageReconcile,
-    scheduledTaskFire,
     activities,
   };
 }

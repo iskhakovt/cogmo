@@ -5,9 +5,9 @@ import type { DispatchGate, TaskRun } from "../protocol.js";
 import type { SkillSourceCacheEntry } from "../source-cache.js";
 import type { SkillRow, SkillTier } from "../store/index.js";
 import type { SkillManifest } from "../types.js";
-import { runOnSysboxContainer } from "../worker-sysbox/host.js";
-import type { SysboxWorkerPool } from "../worker-sysbox/pool.js";
-import type { InvokeResult } from "../worker-sysbox/worker.js";
+import { runOnContainer } from "../worker-container/host.js";
+import type { ContainerWorkerPool } from "../worker-container/pool.js";
+import type { InvokeResult } from "../worker-container/worker.js";
 import {
   DEFAULT_WASM_MEMORY_MB,
   type RunOnWorkerResult,
@@ -52,7 +52,7 @@ function runsOnPool(manifest: SkillManifest): boolean {
  */
 export type SkillRuntime =
   | { kind: "wasm"; packages: WasmPackages }
-  | { kind: "pool"; pool: SysboxWorkerPool }
+  | { kind: "pool"; pool: ContainerWorkerPool }
   | { kind: "one_shot"; sandbox: SandboxClient };
 
 /**
@@ -160,7 +160,7 @@ export async function dispatchToRuntime(
     ...(deps !== undefined && { deps }),
   };
   if (runtime.kind === "pool") return runtime.pool.invoke(containerTask);
-  return runOnSysboxContainer({
+  return runOnContainer({
     ...containerTask,
     ...(config.depsCacheVolumeName !== undefined && {
       depsCacheVolumeName: config.depsCacheVolumeName,
