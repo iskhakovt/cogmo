@@ -6,7 +6,7 @@ What the GitHub Actions setup must guarantee, how GitHub evaluates the merge gat
 
 | # | Requirement | Today |
 |-|-|-|
-| R1 | **One required check.** `Required Checks` aggregates every CI job, so a job joins the gate through `needs:`, never through a ruleset edit. | Met |
+| R1 | **One required check.** `Required Checks` aggregates every CI job, so a job joins the gate through `needs:`, never through a ruleset edit. | Met, except Container E2E (below) |
 | R2 | **Fail closed.** A job that errors, is cancelled, or is skipped outside an allowed case fails the gate. A broken path filter fails the run; it never skips it. | Met: alls-green, and `changes` is not an allowed skip |
 | R3 | **A CI run is a full evaluation of its commit.** The gate reads only the newest CI run (Gate semantics), so the CI workflow can't hold a run that tests less than the suite. | Met, by running the full suite on every event |
 | R4 | **No duplicate runs.** A CI run starts only for a push, an open or a reopen. An E2E request reruns the newest run instead of starting one. | Met: labels start no CI run; `e2e-request.yml` reruns the newest one |
@@ -18,7 +18,7 @@ What the GitHub Actions setup must guarantee, how GitHub evaluates the merge gat
 | R10 | **Flakes are explained, not retried** (`.agents/rules/testing.md`). A failure on code that also passed is surfaced and tracked. | Partly: nothing retries, but a flake is noticed only by whoever reruns it |
 | R11 | **Gate latency** under 10 min at p90. | Not met: median 8.7 min, p90 12.3 min |
 
-Open: Container E2E runs path-filtered on PRs but sits outside the gate, so its failure doesn't block a merge. Either it joins R1 or it stays advisory by decision.
+Container E2E runs path-filtered on PRs outside the gate, so its failure doesn't block a merge. It joins R1 `[confirmed]` (Target layout item 6).
 
 ## Gate semantics `[confirmed]`
 
@@ -111,12 +111,13 @@ Keep the shape: one `ci.yml`, path filtering inside it, one aggregator. It is th
      - Artifact names carry the shard and `github.run_attempt`. The job takes each shard's newest blob across the run's attempts, so after "Re-run failed jobs" it merges the passing shards' earlier blobs with the rerun's.
      - It fails when a shard has no blob. A rerun shard that dies before uploading leaves its earlier blob in the report, but that shard's failure still fails the gate.
      - The merge job is in the aggregator's `needs:`, and it and the shards are allowed skips, so a doc-only PR still passes.
-   - **Job budget.** The three hadolint matrix jobs fold into one, so the shards and their merge job add one job net: 14 per run (15 with E2E) for a code PR that touches neither `.github/` nor the Container E2E paths.
+   - **Job budget.** The three hadolint matrix jobs fold into one, so the shards and their merge job add one job net: 14 per run (15 with E2E) for a code PR that doesn't touch `.github/`, and one more once Container E2E joins (item 6).
 4. **Workflow linting (R9).** A `workflows` job, gated on `.github/**` changes, runs actionlint and zizmor. Checkouts zizmor flags set `persist-credentials: false`. `actions.lock` follows once `gh actions-lock` reaches 1.0.
 5. **Flake visibility (R10).** Every unit and integration JUnit report goes to Codecov Test Analytics, failed attempts included. A flagged test gets a todo entry and a root cause; nothing retries.
-6. **Container E2E in the gate (open).**
-   - Container E2E becomes a reusable workflow (`workflow_call`, plus `workflow_dispatch` for manual runs, since CI takes none). CI calls it behind a `changes` output computed from today's paths plus `ci.yml`, on PRs and on `main` alike.
-   - The calling job is in the aggregator's `needs:` and an allowed skip.
+6. **Container E2E in the gate.** Joining is `[confirmed]`.
+   - Container E2E becomes a reusable workflow (`workflow_call`, plus `workflow_dispatch` for manual runs, since CI takes none). CI calls it on PRs and on `main` whenever `changes` reports code, and its own triggers and path filter go. The skill-authoring suite, which moves there ([sandbox.md](sandbox.md#daytona-removal) → Daytona Removal, slice 1), boots the whole server, so a narrower path list would miss changes that break it.
+   - The calling job is in the aggregator's `needs:` and an allowed skip. It grants `contents: read` and `checks: write`, since a called workflow can't exceed its caller's permissions and CI's default is none. The called workflow sets no `concurrency`, so only CI's group cancels it. A called workflow gets no secrets unless its caller passes them, so the calling job passes the Docker Hub secrets by name, and Container E2E declares them under `workflow_call.secrets`.
+   - **Cost.** One more job on every code PR. It takes about 3 min and runs beside Unit Tests (median 8.4 min), so the gate gets no slower.
 7. **Dependabot.** The `labels: []` entries go. `[confirmed]`
 
 ## Not adopted `[proposed]`
@@ -143,7 +144,7 @@ One PR per slice, each verified on its own runs:
 3. **Unit shards** (3). Check that "Re-run failed jobs" after a failed shard merges all three, then measure gate latency over a week of PRs against R11.
 4. **Workflow linting** (4), after fixing what zizmor reports on today's workflows.
 5. **Flake visibility** (5), after confirming uploads work from Dependabot PRs, which get no repository secrets.
-6. **Container E2E in the gate** (6), if decided.
+6. **Container E2E in the gate** (6), ahead of the Daytona removal's slice 1. It waits for none of steps 2–5.
 
 ## References
 

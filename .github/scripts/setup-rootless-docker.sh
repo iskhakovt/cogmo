@@ -91,6 +91,23 @@ jq -e '
 ' <<<"$info" >/dev/null || fail "the daemon is not rootless with systemd cgroup limits and runc"
 echo "::endgroup::"
 
+echo "::group::Published port range"
+# dockerd picks a published port from the ephemeral range of RootlessKit's
+# network namespace, and RootlessKit then binds it in the host's, where an
+# outgoing connection may hold it: both ranges default to 32768-60999. dockerd
+# doesn't try another port when that bind fails, so give it a range outside the
+# host's default one, which the runner keeps. It reads the range when it first
+# publishes a port.
+state="${XDG_RUNTIME_DIR}/dockerd-rootless"
+child="/proc/$(<"${state}/child_pid")"
+# With --detach-netns, the default since Docker 29.5, the namespace is a file
+# mounted in the state directory, and most of the child's threads are outside
+# it.
+netns="${child}/root${state}/netns"
+sudo test -e "$netns" || netns="${child}/ns/net"
+sudo nsenter --net="$netns" sysctl -w net.ipv4.ip_local_port_range="20000 29999"
+echo "::endgroup::"
+
 # The containers reach the host through slirp4netns, which dials from the
 # host's network namespace but refuses its loopback: the address of the
 # interface the default route leaves by is one they reach.
