@@ -1,0 +1,110 @@
+{
+  "fixtures": [
+    {
+      "match": {
+        "userMessage": "<system-reminder>\n## Exited Plan Mode\n\nYou have exited plan mode. You can now make edits, run tools, and take actions.\n</system-reminder><system-reminder>\n<total_tokens>15000000 tokens left</total_tokens>\n</system-reminder>\n# Approved\nThe plan you proposed has been approved. Proceed with the implementation.\n\n# Reminders\n- Stay on the current branch and inside /workspace.\n- Git credentials are NOT available — do not `git push` or `gh pr create`.\n  Cogmo handles push and PR opening after verifying your work.\n- When you believe the task is done, run the verify command and report\n  the result. If it fails, iterate.\n\n# Verify command\necho verify",
+        "model": "claude-haiku-4-5",
+        "turnIndex": 5,
+        "hasToolResult": false
+      },
+      "response": {
+        "content": "I'll now implement the plan by adding a JSDoc comment to the greet function.",
+        "toolCalls": [
+          {
+            "name": "Edit",
+            "arguments": "{\"file_path\": \"/workspace/greet.ts\", \"old_string\": \"export function greet(name: string): string {\\n  return `Hello, ${name}!`;\\n}\", \"new_string\": \"/**\\n * Generates a greeting message for the given name.\\n * @param name The name to greet\\n * @returns A greeting string\\n */\\nexport function greet(name: string): string {\\n  return `Hello, ${name}!`;\\n}\"}",
+            "id": "toolu_01GKht9GomgeB6jeXdPwNMFR"
+          }
+        ],
+        "usage": {
+          "input_tokens": 3,
+          "cache_creation_input_tokens": 5525,
+          "cache_read_input_tokens": 18243,
+          "cache_creation": {
+            "ephemeral_5m_input_tokens": 5525,
+            "ephemeral_1h_input_tokens": 0
+          },
+          "output_tokens": 197
+        }
+      },
+      "recordedTimings": {
+        "ttftMs": 536,
+        "interChunkDelaysMs": [
+          0,
+          0,
+          0,
+          113,
+          0,
+          0,
+          0,
+          19,
+          28,
+          24,
+          29,
+          151,
+          0,
+          0,
+          275,
+          0,
+          0,
+          0,
+          0,
+          251,
+          1,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          522,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "totalDurationMs": 1950
+      },
+      "metadata": {
+        "systemHash": "2c13b89f",
+        "toolsHash": "e16dae1c"
+      }
+    }
+  ]
+}

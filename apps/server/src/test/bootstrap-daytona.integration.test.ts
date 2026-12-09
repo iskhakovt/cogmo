@@ -24,6 +24,7 @@
  * on the first container invocation, which this test doesn't fire.
  */
 
+import { randomUUID } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -35,6 +36,7 @@ import { fileLlmockUrl } from "./integration-file.js";
 
 let bootstrapResult: Awaited<ReturnType<typeof bootstrap>>;
 let fakeSandbox: FakeDaytonaSandboxClient;
+const overrideInstanceId = randomUUID();
 let fakeBaseDir: string;
 
 beforeAll(async () => {
@@ -53,7 +55,7 @@ beforeAll(async () => {
 
   bootstrapResult = await bootstrap({
     providerOverride: provider,
-    sandboxClientOverride: fakeSandbox,
+    sandboxClientOverride: { client: fakeSandbox, instanceId: overrideInstanceId },
   });
 }, 120_000);
 
@@ -83,12 +85,7 @@ describe("bootstrap with sandboxClientOverride (FakeDaytonaSandboxClient)", () =
   it("resolves sandbox + codingSandbox to the override with daytona-shape capabilities", () => {
     expect(bootstrapResult.sandbox).toBe(fakeSandbox);
     expect(bootstrapResult.codingSandbox).toBe(fakeSandbox);
-    // `randomUUID()` mints a v4 — version nibble pinned to `4` so a
-    // future swap to v7 here would fail the test instead of silently
-    // changing the wire format consumers see.
-    expect(bootstrapResult.sandboxInstanceId).toMatch(
-      /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
-    );
+    expect(bootstrapResult.sandboxInstanceId).toBe(overrideInstanceId);
     expect(bootstrapResult.sandboxDocker).toBeNull();
     expect(bootstrapResult.sandbox?.backendId).toBe("daytona-fake");
     expect(bootstrapResult.sandbox?.capabilities).toMatchObject({

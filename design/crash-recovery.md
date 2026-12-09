@@ -78,6 +78,8 @@ The non-durable regions are:
 
 ### Late replies `[confirmed]`
 
+[turn-batching.md](turn-batching.md#units) `[confirmed]` replaces the cursor as the batch boundary, and with it the range and content checks below, with explicit membership: a `turns` row per admitted turn. Its first build, ahead of plan slice 3, rewrites this section and the `load-inbound`, `create-user-message` and `persist-new-messages` rows of the durability map.
+
 `conversationTurnConcurrency` counts executing steps, not runs (`src/inngest/concurrency.ts`), so a failed turn's retry can run between a younger turn's steps. Admission's staleness guard compares against the memoized `last-assistant`, so the retry doesn't see the younger turn, which re-batched the failed turn's inbounds: `getUnbatchedInbound` loads every non-`pipeline` inbound above the newest answered cursor. Persisting the retry's reply would answer the same words twice. The design, and how the Observer uses the batch range, is in [observation.md](observation.md#late-replies); this section is the durability contract.
 
 `create-user-message` therefore records the batch's range on the turn row (`messages.first_inbound_message_id`, [transport/overview.md](transport/overview.md#inbound-message--message-attribution)). A later non-pipeline turn row B **covers** the cursor C when `B.first_inbound_message_id <= C < B.last_inbound_message_id`; a B with no range start (an unknown range) covers any C below its cursor. Pipeline stage prompts never count, by the same `source <> 'pipeline'` left join as `getLastAssistantMessage`.
