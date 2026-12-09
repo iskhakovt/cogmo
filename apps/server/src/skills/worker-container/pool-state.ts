@@ -6,7 +6,7 @@ import type { Death } from "../worker-state.js";
 /**
  * The warm pool's bookkeeping as a pure state machine. `transition` takes an
  * event and returns the next state and the effects to carry out;
- * `SysboxWorkerPool` feeds it and executes them. See `design/skills.md` →
+ * `ContainerWorkerPool` feeds it and executes them. See `design/skills.md` →
  * Pool lifecycle.
  *
  * Every transition ends in `reconcile`, which reads only the state: it

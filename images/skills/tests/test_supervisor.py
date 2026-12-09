@@ -33,7 +33,7 @@ RUN = {"id": "run-1", "key": "key-1"}
 # enabled HAVE_PIDFD_OPEN at configure time. The runtime image
 # (`python:3.14-slim`) has it; some uv-downloaded `python-build-standalone`
 # builds for Python 3.14 do not. Tests that depend on `pidfd_open` skip
-# when it's missing — the integration test (sysbox-e2e job) covers the
+# when it's missing — the integration test (Container E2E job) covers the
 # pidfd path against the actual runtime python.
 _pidfd_required = pytest.mark.skipif(
     not hasattr(os, "pidfd_open"),

@@ -131,7 +131,6 @@ describe("DrizzleCodingStore", () => {
         goal: "g",
         triggerSource: "user" as const,
         backend: "claude" as const,
-        allowPrivilegedRunc: false,
       };
 
       const first = await tx((trx) =>
@@ -166,7 +165,6 @@ describe("DrizzleCodingStore", () => {
           goal: "g",
           triggerSource: "user",
           backend: "claude",
-          allowPrivilegedRunc: false,
           idempotencyKey: "k3",
         }),
       );
@@ -408,7 +406,6 @@ describe("DrizzleCodingStore", () => {
           goal: "refactor steering rules",
           triggerSource: "user",
           backend: "claude",
-          allowPrivilegedRunc: false,
         }),
       );
       expect(row.status).toBe("queued");
@@ -423,7 +420,6 @@ describe("DrizzleCodingStore", () => {
       expect(row.prMetadata).toBeNull();
       expect(row.failureReason).toBeNull();
       expect(row.resourceUsage).toBeNull();
-      expect(row.allowPrivilegedRunc).toBe(false);
       expect(row.prMetadata).toBeNull();
     });
 
@@ -435,7 +431,6 @@ describe("DrizzleCodingStore", () => {
           goal: "a",
           triggerSource: "user",
           backend: "claude",
-          allowPrivilegedRunc: false,
         }),
       );
       const t2 = await tx((trx) =>
@@ -444,7 +439,6 @@ describe("DrizzleCodingStore", () => {
           goal: "b",
           triggerSource: "user",
           backend: "claude",
-          allowPrivilegedRunc: false,
         }),
       );
       const rows = await tx((trx) =>
@@ -467,7 +461,6 @@ describe("DrizzleCodingStore", () => {
             goal: "g",
             triggerSource: "user",
             backend: "claude",
-            allowPrivilegedRunc: false,
           }),
         );
       const queued = await insert();
@@ -502,7 +495,6 @@ describe("DrizzleCodingStore", () => {
           goal: "g",
           triggerSource: "user",
           backend: "claude",
-          allowPrivilegedRunc: false,
         }),
       );
       await parkCodingTaskAt(tx, store, t.id, "planning");
@@ -534,7 +526,6 @@ describe("DrizzleCodingStore", () => {
           goal: "g",
           triggerSource: "user",
           backend: "claude",
-          allowPrivilegedRunc: false,
         }),
       );
       await parkCodingTaskAt(tx, store, t.id, "planning");
@@ -568,7 +559,6 @@ describe("DrizzleCodingStore", () => {
           goal: "g",
           triggerSource: "user",
           backend: "claude",
-          allowPrivilegedRunc: false,
         }),
       );
       await expect(
@@ -590,7 +580,6 @@ describe("DrizzleCodingStore", () => {
             goal: "x",
             triggerSource: "user",
             backend: "claude",
-            allowPrivilegedRunc: false,
           }),
         ),
       ).rejects.toThrow();
@@ -604,7 +593,6 @@ describe("DrizzleCodingStore", () => {
           goal: "g",
           triggerSource: "user",
           backend: "claude",
-          allowPrivilegedRunc: false,
         }),
       );
 
@@ -625,7 +613,6 @@ describe("DrizzleCodingStore", () => {
           goal: "g",
           triggerSource: "user",
           backend: "claude",
-          allowPrivilegedRunc: false,
         }),
       );
       await tx((trx) =>
@@ -644,7 +631,6 @@ describe("DrizzleCodingStore", () => {
           goal: "g",
           triggerSource: "user",
           backend: "claude",
-          allowPrivilegedRunc: false,
         }),
       );
       await parkCodingTaskAt(tx, store, t.id, "pushed");
@@ -682,7 +668,6 @@ describe("DrizzleCodingStore", () => {
           goal: "g",
           triggerSource: "user",
           backend: "claude",
-          allowPrivilegedRunc: false,
         }),
       );
       await expect(
@@ -705,7 +690,6 @@ describe("DrizzleCodingStore", () => {
           goal: "g",
           triggerSource: "user",
           backend: "claude",
-          allowPrivilegedRunc: false,
         }),
       );
       await parkCodingTaskAt(tx, store, t.id, "planning");
@@ -729,7 +713,6 @@ describe("DrizzleCodingStore", () => {
           goal: "g",
           triggerSource: "user",
           backend: "claude",
-          allowPrivilegedRunc: false,
         }),
       );
       await expect(
@@ -750,7 +733,6 @@ describe("DrizzleCodingStore", () => {
           goal: "g",
           triggerSource: "user",
           backend: "claude",
-          allowPrivilegedRunc: false,
         }),
       );
       await parkCodingTaskAt(tx, store, t.id, "planning");
@@ -807,7 +789,6 @@ describe("DrizzleCodingStore", () => {
           goal: "g",
           triggerSource: "user",
           backend: "claude",
-          allowPrivilegedRunc: false,
         }),
       );
       await parkCodingTaskAt(tx, store, t.id, "planning");
@@ -840,7 +821,6 @@ describe("DrizzleCodingStore", () => {
           goal: "g",
           triggerSource: "user",
           backend: "claude",
-          allowPrivilegedRunc: false,
         }),
       );
       await parkCodingTaskAt(tx, store, t.id, "planning");
@@ -860,7 +840,6 @@ describe("DrizzleCodingStore", () => {
           goal: "g",
           triggerSource: "user",
           backend: "claude",
-          allowPrivilegedRunc: false,
         }),
       );
       await parkCodingTaskAt(tx, store, t.id, "planning");
@@ -889,7 +868,6 @@ describe("DrizzleCodingStore", () => {
           goal: "g",
           triggerSource: "user",
           backend: "claude",
-          allowPrivilegedRunc: false,
         }),
       );
       await parkCodingTaskAt(tx, store, t.id, "planning");
@@ -914,7 +892,6 @@ describe("DrizzleCodingStore", () => {
           goal: "g",
           triggerSource: "user",
           backend: "claude",
-          allowPrivilegedRunc: false,
         }),
       );
       await parkCodingTaskAt(tx, store, t.id, "pushed");
@@ -932,7 +909,6 @@ describe("DrizzleCodingStore", () => {
           goal: "g",
           triggerSource: "user",
           backend: "claude",
-          allowPrivilegedRunc: false,
         }),
       );
       const { riskTier: _, ...key } = PASSED_PRESUBMIT_VERDICT;
@@ -975,7 +951,6 @@ describe("DrizzleCodingStore", () => {
           goal: "g",
           triggerSource: "user",
           backend: "claude",
-          allowPrivilegedRunc: false,
         }),
       );
       await parkCodingTaskAt(tx, store, t.id, "verifying");
@@ -993,7 +968,6 @@ describe("DrizzleCodingStore", () => {
           goal: "g",
           triggerSource: "user",
           backend: "claude",
-          allowPrivilegedRunc: false,
         }),
       );
       await parkCodingTaskAt(tx, store, t.id, "planning");
@@ -1012,7 +986,6 @@ describe("DrizzleCodingStore", () => {
             goal: "g",
             triggerSource: "user",
             backend: "claude",
-            allowPrivilegedRunc: false,
           }),
         );
         if (status !== "queued") await parkCodingTaskAt(tx, store, t.id, status);
@@ -1038,7 +1011,6 @@ describe("DrizzleCodingStore", () => {
           goal: "g",
           triggerSource: "user",
           backend: "claude",
-          allowPrivilegedRunc: false,
         }),
       );
       expect(await tx((trx) => store.countActiveTasksForRepo(trx, a))).toBe(1);
@@ -1060,7 +1032,6 @@ describe("DrizzleCodingStore", () => {
           triggerSource: "evolution",
           triggerRef: "evo-proposal-123",
           backend: "claude",
-          allowPrivilegedRunc: false,
         }),
       );
       expect(t.triggerSource).toBe("evolution");
@@ -1075,7 +1046,6 @@ describe("DrizzleCodingStore", () => {
           goal: "g",
           triggerSource: "user",
           backend: "claude",
-          allowPrivilegedRunc: false,
         }),
       );
       expect(noConv.conversationId).toBeNull();
@@ -1088,7 +1058,6 @@ describe("DrizzleCodingStore", () => {
           goal: "g",
           triggerSource: "user",
           backend: "claude",
-          allowPrivilegedRunc: false,
         }),
       );
       expect(withConv.conversationId).toBe(convId);
@@ -1105,7 +1074,6 @@ describe("DrizzleCodingStore", () => {
           goal: "first",
           triggerSource: "user",
           backend: "claude",
-          allowPrivilegedRunc: false,
         }),
       );
       // Separate the two inserts in wall-clock time. This asserts a
@@ -1122,7 +1090,6 @@ describe("DrizzleCodingStore", () => {
           goal: "second",
           triggerSource: "user",
           backend: "claude",
-          allowPrivilegedRunc: false,
         }),
       );
       await tx((trx) =>
@@ -1132,7 +1099,6 @@ describe("DrizzleCodingStore", () => {
           goal: "other",
           triggerSource: "user",
           backend: "claude",
-          allowPrivilegedRunc: false,
         }),
       );
 
@@ -1154,7 +1120,6 @@ describe("DrizzleCodingStore", () => {
           goal: "g",
           triggerSource: "user",
           backend: "claude",
-          allowPrivilegedRunc: false,
         }),
       );
       await parkCodingTaskAt(tx, store, task.id, "awaiting_approval");
@@ -1178,7 +1143,6 @@ describe("DrizzleCodingStore", () => {
           goal: "g",
           triggerSource: "user",
           backend: "claude",
-          allowPrivilegedRunc: false,
         }),
       );
       await parkCodingTaskAt(tx, store, task.id, "awaiting_approval");
@@ -1203,7 +1167,6 @@ describe("DrizzleCodingStore", () => {
           goal: "g",
           triggerSource: "user",
           backend: "claude",
-          allowPrivilegedRunc: false,
         }),
       );
       await parkCodingTaskAt(tx, store, task.id, "planning");
@@ -1228,7 +1191,6 @@ describe("DrizzleCodingStore", () => {
           goal: "g",
           triggerSource: "user",
           backend: "claude",
-          allowPrivilegedRunc: false,
         }),
       );
       await parkCodingTaskAt(tx, store, task.id, "awaiting_approval");
@@ -1250,7 +1212,6 @@ describe("DrizzleCodingStore", () => {
           goal: "g",
           triggerSource: "user",
           backend: "claude",
-          allowPrivilegedRunc: false,
         }),
       );
       await parkCodingTaskAt(tx, store, task.id, "awaiting_approval");
@@ -1271,7 +1232,6 @@ describe("DrizzleCodingStore", () => {
           goal: "g",
           triggerSource: "user",
           backend: "claude",
-          allowPrivilegedRunc: false,
         }),
       );
       // Task is in `queued` — try to transition awaiting_approval → executing.
@@ -1310,7 +1270,6 @@ describe("DrizzleCodingStore", () => {
           goal: "g",
           triggerSource: "user",
           backend: "claude",
-          allowPrivilegedRunc: false,
         }),
       );
       await tx((trx) => store.transitionTaskStatus(trx, task.id, "queued", "planning"));
@@ -1337,7 +1296,6 @@ describe("DrizzleCodingStore", () => {
           goal: "g",
           triggerSource: "user",
           backend: "claude",
-          allowPrivilegedRunc: false,
         }),
       );
       // Simulate the in-worker catch path winning the race.
@@ -1379,7 +1337,6 @@ describe("DrizzleCodingStore", () => {
             goal: "g",
             triggerSource: "user",
             backend: "claude",
-            allowPrivilegedRunc: false,
           }),
         );
         await parkCodingTaskAt(tx, store, task.id, terminal);
@@ -1400,7 +1357,6 @@ describe("DrizzleCodingStore", () => {
           goal: "g",
           triggerSource: "user",
           backend: "claude",
-          allowPrivilegedRunc: false,
         }),
       );
       await parkCodingTaskAt(tx, store, task.id, "verifying");
@@ -1436,7 +1392,6 @@ describe("DrizzleCodingStore", () => {
             goal: "g",
             triggerSource: "user",
             backend: "claude",
-            allowPrivilegedRunc: false,
           }),
         );
         await parkCodingTaskAt(tx, store, task.id, at);
@@ -1482,7 +1437,6 @@ describe("DrizzleCodingStore", () => {
           goal: "g",
           triggerSource: "user",
           backend: "claude",
-          allowPrivilegedRunc: false,
         }),
       );
       await tx((trx) =>
@@ -1539,7 +1493,6 @@ describe("DrizzleCodingStore", () => {
           goal: "x",
           triggerSource: "user",
           backend: "claude",
-          allowPrivilegedRunc: false,
         }),
       );
       return task.id;
@@ -1565,7 +1518,6 @@ describe("DrizzleCodingStore", () => {
           goal: "x",
           triggerSource: "evolution",
           backend: "claude",
-          allowPrivilegedRunc: false,
         }),
       );
       const mode = await tx((trx) => store.getCodingAutoapproveModeForTask(trx, task.id));
@@ -1600,7 +1552,6 @@ describe("DrizzleCodingStore", () => {
           goal: "g",
           triggerSource: "user",
           backend: "claude",
-          allowPrivilegedRunc: false,
         }),
       );
       return row.id;
@@ -1849,7 +1800,6 @@ describe("DrizzleCodingStore", () => {
           goal: "g",
           triggerSource: "user",
           backend: "claude",
-          allowPrivilegedRunc: false,
         }),
       );
       await parkCodingTaskAt(tx, store, t.id, "planning");

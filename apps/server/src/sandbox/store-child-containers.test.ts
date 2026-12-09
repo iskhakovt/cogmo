@@ -66,13 +66,14 @@ async function startingChild(): Promise<{ row: TaskContainerRow; child: ChildRec
     rootTaskId: TASK_ID,
     depth: 1,
     image: "alpine",
-    runtime: "runc",
     labels: {},
     resourceLimits: LIMITS,
     ttlExpiresAt: TTL,
     instanceId: instance.id,
   };
-  const inserted = await tx((trx) => store.insertContainer(trx, { ...child, parentId: null }));
+  const inserted = await tx((trx) =>
+    store.insertContainer(trx, { ...child, runtime: "runc", parentId: null }),
+  );
   // A further child of the same task, under the row just inserted.
   return {
     row: { ...ROW, id: inserted.id, parentId: null },

@@ -1,11 +1,11 @@
 # syntax=docker/dockerfile:1
 # check=skip=InvalidDefaultArgInFrom
 #
-# cogmo-skills — base task-container image for container-tier (sysbox) skills.
+# cogmo-skills — base task-container image for container-tier skills.
 #
 # Built and published as the `skills` target of `/docker-bake.hcl` by
 # .github/workflows/publish.yml at every cogmo release. Tag tracks the
-# cogmo app version. See `design/skills.md` → "Container tier — sysbox"
+# cogmo app version. See `design/skills.md` → "Container tier"
 # for the contract.
 #
 # Built with uv: builder syncs the locked deps + builds the
@@ -103,7 +103,7 @@ ENV PYTHONUNBUFFERED=1
 # the python:3.14-slim rebuild. Hadolint's DL3005 advises against this
 # on the premise that maintainers keep base images patched; in practice
 # the slim image trails Debian DSA advisories and this image runs inside
-# sysbox sandboxes where every patch we can apply at build time tightens
+# sandbox containers where every patch we can apply at build time tightens
 # the userland surface. Cache cleanup keeps the runtime layer small.
 # hadolint ignore=DL3005
 RUN apt-get update \
@@ -117,8 +117,8 @@ RUN apt-get update \
 RUN python3 -m pip uninstall --yes --root-user-action=ignore pip
 
 # Non-root user (UID 1000, regular-user range — matches devbase's `vscode`
-# user). Sysbox already maps the in-container root to a non-root host uid
-# via user namespaces; this is defense in depth.
+# user). A rootless daemon already maps the in-container root to a non-root
+# host uid through its user namespace; this is defense in depth.
 RUN useradd -m -u 1000 -s /bin/bash cogmo
 
 # Copy just the venv from the builder, root-owned so `cogmo` can only read it.
@@ -157,7 +157,7 @@ COPY --from=toolchain /opt/cogmo-skills/toolchain /opt/cogmo-skills/toolchain
 ARG VERSION
 RUN printf '%s\n' "${VERSION}" > /opt/cogmo-skills/VERSION
 
-# Cogmo's host (`src/skills/worker-sysbox/worker.ts`) overrides the
+# Cogmo's host (`src/skills/worker-container/worker.ts`) overrides the
 # Entrypoint/Cmd at create-container time; the default below is for
 # `docker run` smoke tests. WORKDIR is the user's home so any temp
 # files the skill writes land somewhere writable.

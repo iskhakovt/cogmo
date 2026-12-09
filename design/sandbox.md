@@ -7,7 +7,7 @@ Sandbox infrastructure. Any Cogmo feature needing isolated execution uses this m
 Run arbitrary commands and downstream tooling in isolated environments. Two backend families share one abstraction:
 
 - **Local-Docker** — task containers run directly against the host's Docker daemon, with a Cogmo proxy injecting policy at every container create. Userns boundary via a rootless daemon ([Runtime](#runtime-confirmed)).
-- **Managed cloud** (Daytona) — task containers run in a third-party sandbox provider. Provider owns isolation and lifecycle; Cogmo drives via the provider's API.
+- **Managed cloud** (Daytona) — task containers run in a third-party sandbox provider. Provider owns isolation and lifecycle; Cogmo drives via the provider's API. Decided for removal, which leaves Local-Docker as the only backend ([Daytona Removal](#daytona-removal)).
 
 Both paths offer:
 
@@ -245,7 +245,7 @@ any live state ─ deadline · dispose · start_failed · stream_failed ─► s
 
 ### Discriminated options and state
 
-`SandboxClientOptions` and `SandboxSessionState` are discriminated unions keyed on `type: "local-docker" | "daytona" | …`. State is JSONB-storable per the project's `jsonbZod()` rule — a Daytona sandbox id or a Docker container id round-trips through Postgres so `resume(state)` can rejoin sessions that outlive the orchestrator process. `resume()` is the crash-recovery contract.
+`SandboxClientOptions` and `SandboxSessionState` are discriminated unions keyed on `type: "local-docker" | "daytona" | …`. State is JSON-serializable: a Daytona sandbox id or a Docker container id is memoized in the step result that created the session, so `resume(state)` can rejoin it from a later invocation. No column stores it. `resume()` is the crash-recovery contract.
 
 ### Capability flags
 
@@ -283,9 +283,11 @@ Hard transport differences (how working-tree material moves into the sandbox) li
 | `resume(state)` | container-id inspect | sandbox-id rehydrate |
 | Worktree-less sessions | yes (skills container-tier) | yes (skills container-tier) |
 
+The Daytona column goes with the backend, and the flags with it ([Daytona Removal → What stays](#what-stays-proposed)).
+
 ### Backend selection
 
-Selected at deploy time via `SANDBOX_BACKEND` env var with values `local-docker` (default) or `daytona`. Switching backends is a config change; downstream code never references a backend by name. A single Cogmo deployment runs exactly one backend — selection is process-wide, not per-task.
+Selected at deploy time via `SANDBOX_BACKEND` env var with values `local-docker` (default) or `daytona`. Switching backends is a config change; downstream code never references a backend by name. A single Cogmo deployment runs exactly one backend — selection is process-wide, not per-task. `daytona` is accepted until its removal ([Daytona Removal](#daytona-removal)).
 
 ## Local-Docker Backend
 
@@ -295,17 +297,17 @@ The local-Docker backend runs task containers as siblings on the host's Docker d
 
 Host daemon runs normally. Cogmo adds:
 
-1. **Container supervisor** — creates task containers directly against the host daemon with the configured `HostConfig.Runtime` ([Runtime](#runtime-confirmed)).
+1. **Container supervisor** — creates task containers directly against the host daemon with `HostConfig.Runtime` `runc` ([Runtime](#runtime-confirmed)).
 2. **Docker API proxy** — per task container, Cogmo allocates a Unix socket at `${SANDBOX_PROXY_SOCKET_DIR}/<task-id>-<generation>.sock` (default `/var/lib/cogmo/sockets/`, image-provisioned and chowned to the runtime user), mounted into the task container at `/var/run/docker.sock`.
-3. **Sibling-container spawn model** — when the task container (or its tooling) calls the proxy to create a child, the child is a *sibling* on the host daemon, not a truly nested container. The parent relationship lives in Docker labels, and in Cogmo's DB, where the proxy inserts each child's row (Proxy Design → Child containers). The proxy sets each child's `HostConfig.Runtime` to the task's, so every container in the tree runs under the same runtime.
+3. **Sibling-container spawn model** — when the task container (or its tooling) calls the proxy to create a child, the child is a *sibling* on the host daemon, not a truly nested container. The parent relationship lives in Docker labels, and in Cogmo's DB, where the proxy inserts each child's row (Proxy Design → Child containers). The proxy sets each child's `HostConfig.Runtime` to `runc` too, so every container in the tree runs under it.
 
 Topology 2 — nested `dockerd` inside the task container — is deferred. Only added if a specific use case requires a private daemon (rare for personal scale).
 
 ### Runtime `[confirmed]`
 
-The supported configuration runs task containers under `runc` on a rootless Docker daemon; `SANDBOX_RUNTIME=runc` turns the sandbox on. `sysbox`, and the per-task `allow_privileged_runc` override that forces `runc`, stay until sysbox's removal (todo.md).
+The supported configuration runs task containers under `runc` on a rootless Docker daemon; `SANDBOX_RUNTIME=runc`, its only value, turns the sandbox on.
 
-The sandbox boot stage (`boot/sandbox.ts`) refuses the Local-Docker backend unless every daemon it runs containers on lists `name=rootless` among its `GET /info` `SecurityOptions`, and checks before inserting the instance row. `cogmo serve` reads the daemon task containers run on (`DOCKER_HOST`) and, over `SANDBOX_HOST_DOCKER_SOCKET` as the proxy reaches it, the daemon the proxy forwards children to, which can be another. A `cogmo skills` command, whose sessions mount no Docker socket, checks the first when it first builds its client. `SANDBOX_ALLOW_ROOTFUL_DAEMON=true` accepts a rootful daemon, with one warning naming each; `sysbox` needs a rootful daemon, so it needs the flag. `SecurityOptions: null`, Docker's empty list, reads as rootful. A boot read of `/info` that fails, gives no answer within `BOOT_PROBE_DEADLINE_MS` (60 s), or isn't a JSON object whose `SecurityOptions` are a list of strings or `null` is refused even under the flag, which accepts a daemon known to run as root, not one whose mode is unknown. The proxy parses its own `/info` read by the same rule, so it publishes no port on a daemon whose answer breaks it. Tests build `LocalDockerSandboxClient` directly or boot with the sandbox off, so CI's rootful Docker needs no flag.
+The sandbox boot stage (`boot/sandbox.ts`) refuses the Local-Docker backend unless every daemon it runs containers on lists `name=rootless` among its `GET /info` `SecurityOptions`, and checks before inserting the instance row. `cogmo serve` reads the daemon task containers run on (`DOCKER_HOST`) and, over `SANDBOX_HOST_DOCKER_SOCKET` as the proxy reaches it, the daemon the proxy forwards children to, which can be another. A `cogmo skills` command, whose sessions mount no Docker socket, checks the first when it first builds its client. `SANDBOX_ALLOW_ROOTFUL_DAEMON=true` accepts a rootful daemon, with one warning naming each; `SecurityOptions: null`, Docker's empty list, reads as rootful. A boot read of `/info` that fails, gives no answer within `BOOT_PROBE_DEADLINE_MS` (60 s), or isn't a JSON object whose `SecurityOptions` are a list of strings or `null` is refused even under the flag, which accepts a daemon known to run as root, not one whose mode is unknown. The proxy parses its own `/info` read by the same rule, so it publishes no port on a daemon whose answer breaks it. Tests build `LocalDockerSandboxClient` directly or boot with the sandbox off, so CI's rootful Docker needs no flag.
 
 The daemon's user namespace is the boundary. Root in a task container maps to the daemon's host user, so a container escape lands on that user rather than host root; a kernel exploit can still reach host root. That user owns the daemon, and through it the app container and its secrets. Every container on the daemon shares one uid mapping, so a task's uid 1000 is the app's host uid too while the app runs as its image's uid 1000. [Hardening](#hardening-proposed) narrows this.
 
@@ -319,7 +321,7 @@ Tested 2026-12-02 with gVisor release-20260406 on a rootless Docker daemon; the 
 
 | Option | Verdict | Why |
 |-|-|-|
-| Sysbox | Dropped | Needs a daemon running as root, and upstream fixes lag: the Ubuntu 25.04+ AppArmor break ([nestybox/sysbox#947](https://github.com/nestybox/sysbox/issues/947)) has had only a host-profile workaround since 2025-07. Its code paths await removal (todo.md). |
+| Sysbox | Dropped | Needs a daemon running as root, and upstream fixes lag: the Ubuntu 25.04+ AppArmor break ([nestybox/sysbox#947](https://github.com/nestybox/sysbox/issues/947)) has had only a host-profile workaround since 2025-07. |
 | gVisor (`runsc`) on the rootless daemon | Blocked upstream | runsc can't create cgroups through systemd under a rootless engine: `systemd error: Permission denied`, the same systemd path [google/gvisor#11543](https://github.com/google/gvisor/issues/11543) reports failing under rootless Podman. It starts only with `--ignore-cgroups`, which leaves memory and PID limits unenforced. It reaches the proxy socket only with `--host-uds=open`. Overhead measured on the systrap platform: 2–15× on file-heavy work (`git status`, a file walk), ~4× per process spawn, ~2.7× on a TypeScript typecheck, ~460 ms per sandbox start. Revisit when rootless runsc enforces cgroups. |
 | gVisor on a daemon running as root | Rejected | Limits work, but a proxy bypass reaches host root instead of the daemon's user. |
 | VM per task (Kata, Firecracker) | Not pursued | Needs KVM, a guest's memory per task, and a new transport for the proxy, since a host Unix socket doesn't cross into a guest. One VM per worker host ([Worker split](#worker-split-proposed)) is the cheaper shape. |
@@ -328,7 +330,7 @@ Tested 2026-12-02 with gVisor release-20260406 on a rootless Docker daemon; the 
 
 In order of cost:
 
-1. **Create fields Docker and Podman both honour.** `[confirmed]` Every container the supervisor creates (a coding task, a skills worker or one-shot, the deps populate and reaper, a salvage container) runs with `SecurityOpt: ["no-new-privileges"]` and `CapDrop: ["ALL"]` (`supervisor.ts`). A proxied child's create gets `no-new-privileges` and the child set's capability fields (Create policy), and an exec the proxy forwards into the task's own container runs as the container's user (Exec policy); what that leaves a task unable to install is in [coding-delegation.md → Base Image](coding-delegation.md#base-image-proposed). The default seccomp profile stays, since it denies a container the new user namespace many kernel exploits start from. Under `sysbox-runc` the capability fields may not bind a root process (Proxy Design → Residuals). The Daytona backend sets neither field.
+1. **Create fields Docker and Podman both honour.** `[confirmed]` Every container the supervisor creates (a coding task, a skills worker or one-shot, the deps populate and reaper, a salvage container) runs with `SecurityOpt: ["no-new-privileges"]` and `CapDrop: ["ALL"]` (`supervisor.ts`). A proxied child's create gets `no-new-privileges` and the child set's capability fields (Create policy), and an exec the proxy forwards into the task's own container runs as the container's user (Exec policy); what that leaves a task unable to install is in [coding-delegation.md → Base Image](coding-delegation.md#base-image-proposed). The default seccomp profile stays, since it denies a container the new user namespace many kernel exploits start from. The Daytona backend sets neither field.
 2. **A uid range per container.** Rootless Podman with `userns = "auto"` gives each container its own slice of the user's subordinate ids, so container root maps to an id that owns nothing, not to the engine's user. Bind mounts would take `:idmap` to keep the worktree's ownership. A spike decides whether Podman becomes the supported engine: Cogmo targets one. The fallback is a second rootless Docker daemon, owned by another host user, for tasks only.
 3. **[Worker split](#worker-split-proposed).**
 
@@ -344,7 +346,7 @@ Owned by `src/sandbox/store/`.
 
 ```sql
 -- Enumerated types (Drizzle pgEnum in the store schema)
-CREATE TYPE container_runtime AS ENUM ('sysbox-runc', 'runc');
+CREATE TYPE container_runtime AS ENUM ('sysbox-runc', 'runc');  -- Cogmo writes runc; older rows may carry sysbox-runc
 CREATE TYPE container_status  AS ENUM ('starting', 'running', 'exited', 'reaped');
 CREATE TYPE container_reaped_reason AS ENUM ('ttl_expired', 'cascade', 'dead_instance', 'crash_reconcile', 'start_failed', 'unknown');
 
@@ -489,8 +491,7 @@ Slices 1 to 4 are built: the create and exec policies, the create query policy a
 |-|-|
 | `Image` | Required. A reference outside the reference grammar's characters, or with an empty, `.` or `..` path segment, is `malformed`, since it goes into the inspect's path. The proxy inspects it (`GET /images/{Image}/json`) and forwards the inspected `Id` in its place, so the image the checks ran on is the one the daemon runs, as refs are rewritten to ids elsewhere. An inspect 404 is answered directly as `not_found` (`No such image`), and the create is not forwarded. An empty `platform=` counts as absent. Any other `platform` is parsed and normalized as containerd's `platforms.Parse` and `Normalize` do it (lower-case; arch aliases such as `x86_64` → `amd64` and `aarch64` → `arm64`; arm64's `v8` and amd64's `v1` variants dropped; a lone OS or architecture completed from the daemon) and compared with the daemon's own, read from `GET /version` (`Os`/`Arch`). Anything else, including any other variant, an OS version (`linux(10.0)`) or a wildcard, is `denied`, so the inspect and the create see the same image. The child row's `image` records the name the task asked for |
 | `name`, `platform` | Dropped from the body. dockerode sends its options both as the query and as the body, and the proxy takes these two from the query only |
-| `Cmd`, `Entrypoint`, `WorkingDir`, `User`, `Hostname`, `Domainname`, `ExposedPorts`, `Healthcheck`, `StopSignal`, `StopTimeout`, `Shell`, `Tty`, `OpenStdin`, `StdinOnce`, `AttachStdin`, `AttachStdout`, `AttachStderr`, `NetworkDisabled`, `Volumes` (anonymous) | allowed |
-| `Env` | Allowed, except an entry whose name starts with `SYSBOX_` (in any case), which is `denied`: sysbox reads per-container configuration from those. Image `ENV` merges into the same OCI env, so the create is also `denied` if the inspected image's `Config.Env` has a `SYSBOX_` key |
+| `Cmd`, `Entrypoint`, `Env`, `WorkingDir`, `User`, `Hostname`, `Domainname`, `ExposedPorts`, `Healthcheck`, `StopSignal`, `StopTimeout`, `Shell`, `Tty`, `OpenStdin`, `StdinOnce`, `AttachStdin`, `AttachStdout`, `AttachStderr`, `NetworkDisabled`, `Volumes` (anonymous) | allowed |
 | `Labels` | Allowed. Keys that start with `cogmo.`, in any case, are dropped and the Cogmo labels injected |
 | `HostConfig.Memory`, `PidsLimit` | `null` or `0` is absent and set from the task's `ResourceLimits`. A negative value is `denied`, since the API reads it as unlimited (`PidsLimit: -1`), and so is a value above the task's limit |
 | CPU: `HostConfig.NanoCpus`, or `CpuQuota` with `CpuPeriod` | One quantity in either form. With neither form present (`null` or `0`), `NanoCpus` is injected from the task's limit, rounded down to whole nano-CPUs. The proxy refuses to register a task whose limits fail `ResourceLimitsSchema`, which caps `cpus` at 1,000,000, so every nano-CPU count is a safe integer. With both forms, the request is `denied`, because the daemon refuses the pair. A negative `CpuQuota` (unlimited) is `denied`, and so is a negative `NanoCpus` or `CpuPeriod`, a lone one included. CPUs are `NanoCpus / 1e9`, or `CpuQuota / CpuPeriod` with the daemon's default period of 100000 when `CpuPeriod` is absent, compared exactly with the limit's value, and above the task's limit they are `denied`. A `CpuPeriod` without `CpuQuota` is dropped |
@@ -499,7 +500,7 @@ Slices 1 to 4 are built: the create and exec policies, the create query policy a
 | `HostConfig.MemorySwap` | `null` or `0` (the CLI's default) is set to the effective `Memory`. Any other value must equal it, so `MemorySwap: -1` (unlimited swap) is `denied` |
 | `HostConfig.OomScoreAdj` | ≥ 0 |
 | `HostConfig.Ulimits` | `nofile` and `nproc` only |
-| `HostConfig.CapAdd` | The child set (`CHOWN`, `DAC_OVERRIDE`, `FOWNER`, `FSETID`, `KILL`, `NET_BIND_SERVICE`, `SETGID`, `SETUID`, `SYS_CHROOT`), plus `IPC_LOCK`, plus `SYS_NICE` when the task's runtime is `sysbox-runc`. The child set is Docker's default set without `AUDIT_WRITE`, `MKNOD`, `NET_RAW`, `SETFCAP` and `SETPCAP`; the images testcontainers starts use `CHOWN`, `SETUID` and `SETGID` to drop from root to their own user (postgres) and `SYS_CHROOT` for sshd's privilege separation (the port forwarder). testcontainers' Vault module adds `IPC_LOCK`. Under `runc`, `SYS_NICE` is `denied`, because the real capability allows `SCHED_FIFO`, which the CFS quota does not throttle. Names are read as in the `CapDrop` row. `ALL`, and anything else, is `denied` |
+| `HostConfig.CapAdd` | The child set (`CHOWN`, `DAC_OVERRIDE`, `FOWNER`, `FSETID`, `KILL`, `NET_BIND_SERVICE`, `SETGID`, `SETUID`, `SYS_CHROOT`), plus `IPC_LOCK`. The child set is Docker's default set without `AUDIT_WRITE`, `MKNOD`, `NET_RAW`, `SETFCAP` and `SETPCAP`; the images testcontainers starts use `CHOWN`, `SETUID` and `SETGID` to drop from root to their own user (postgres) and `SYS_CHROOT` for sshd's privilege separation (the port forwarder). testcontainers' Vault module adds `IPC_LOCK`. `SYS_NICE` is `denied`: it allows `SCHED_FIFO`, which the CFS quota does not throttle. Names are read as in the `CapDrop` row. `ALL`, and anything else, is `denied` |
 | `HostConfig.CapDrop` | `ALL`, or a capability the daemon knows, in any case and with or without `CAP_`. Anything else the daemon refuses (an empty or padded name, `CAP_ALL`, an unknown name) is `denied`, and so is a name outside ASCII. The child's capabilities are rebuilt as a `CapDrop` of `ALL` followed by the child's own drops, canonical, and a `CapAdd` of the capability list moby's `TweakCapabilities` computes with the child set as the default, each name once: a drop of `ALL` keeps only the adds; otherwise the drops come off the child set, then the adds go on (`childPrivileges` in `create-fields.ts`). With `ALL` among the drops the daemon's capability list is exactly the adds, so the child's own drops don't change that list: the daemon still validates them, refusing a capability its environment lacks, and stores them in `HostConfig.CapDrop` |
 | `HostConfig.GroupAdd`, `Init`, `ReadonlyRootfs`, `AutoRemove`, `ExtraHosts`, `Dns`, `DnsOptions`, `DnsSearch`, `ConsoleSize` | allowed |
 | `HostConfig.SecurityOpt` | Each entry `no-new-privileges`, `no-new-privileges:true` or `no-new-privileges=true`; any other, one that turns it off included, is `denied`. Rebuilt as `["no-new-privileges"]`, so a child that sent none runs with it |
@@ -511,10 +512,11 @@ Slices 1 to 4 are built: the create and exec policies, the create query policy a
 | `HostConfig.PortBindings` | `HostPort` must be empty or `"0"`. `HostIp` is rewritten on every binding, so a published port is not bound on the host's other interfaces. On a rootful daemon it becomes the IPv4 gateway of the `bridge` network, reachable from task containers and the host. On a rootless one (`name=rootless` in `GET /info`'s `SecurityOptions`) it becomes `127.0.0.1`: RootlessKit listens in the host's network namespace, where the gateway is not an address and the start would fail with `cannot assign requested address` |
 | `HostConfig.Tmpfs`; `HostConfig.Mounts` with `Type: tmpfs` | allowed. A tmpfs mount may set `Target`, `ReadOnly`, `Consistency` and `TmpfsOptions`; any other mount field, `Source` included, is denied when non-zero |
 | `HostConfig.Binds`; `HostConfig.Mounts` with `Type: volume` | The source must be an owned volume that already exists, its row and its labels checked as a path's volume is (Ownership): a volume the task does not own, or one missing, is `not_found`, so `docker run -v newname:/data`, which relies on the daemon creating the volume, fails. A `Binds` entry is `<name>:<path>` with at most the modes `rw`, `ro` and `nocopy` (compose sends `capproj_data:/data:rw`), its name in the local driver's grammar; `z`, `Z`, a propagation mode, an empty mode or a host path is `denied`. A volume mount names its volume in `Source`, and may set `Target`, `ReadOnly`, `VolumeOptions.NoCopy` and `VolumeOptions.Subpath`, a `Subpath` that is absolute or has a `..` segment `denied`; `VolumeOptions.Labels`, `VolumeOptions.DriverConfig`, `BindOptions` and any other field are `denied` when non-zero and dropped when zero, in any of the zero rule's forms (`Source: false` on a tmpfs mount included), since the daemon refuses a mount carrying another type's options even empty; a mount's own field of the wrong shape is `malformed`. Any other mount type is `denied`, and so is a create mounting more than 16 distinct volumes, which bounds the locks and inspects a create makes while it holds a cap slot. A source the task neither has a `created` row of nor is creating is `not_found` before the cap and the locks, so a create locks only names of its task's rows and of its task's own volume creates in flight, on any of its sockets. A name being created, as by a racing `docker volume create` of it, waits for that create's lock and is decided by the row re-read under it. The names being created are read before the rows, so a create that commits its row and settles during the read is seen by one of the two. The create holds each distinct source name's lock from its row re-read and inspect until it is answered, and sends nothing if its client goes, its task is torn down or 30 seconds pass before its checks finish, and a source inspect that 404s for a `created` row's exact `docker_id` moves that row to `gone` under it (Network and volume state machine) |
-| `HostConfig.Runtime`, `CgroupParent` | overwritten from the scope |
+| `HostConfig.Runtime` | overwritten with `runc` |
+| `HostConfig.CgroupParent` | overwritten from the scope |
 | Every other field, including `Privileged`, `VolumesFrom`, `VolumeDriver`, `Devices`, `DeviceRequests`, `DeviceCgroupRules`, `PidMode`, `UTSMode`, `UsernsMode`, `Cgroup`, `Sysctls`, `MaskedPaths`, `ReadonlyPaths`, `Links`, `PublishAllPorts`, `OomKillDisable`, `LogConfig`, `StorageOpt`, `Annotations`, `MacAddress` and the `Blkio*`, `CpuRealtime*` and `KernelMemory*` families | `denied` when non-zero |
 
-**Exec policy.** `[confirmed]` The body of `POST /containers/{id}/exec` is rebuilt the same way (`exec-policy.ts`). Allowed: `Cmd` (required, non-empty), `Env` (with the `SYSBOX_` rule), `WorkingDir`, `User`, `Tty`, `AttachStdin`, `AttachStdout`, `AttachStderr`, `DetachKeys`, `ConsoleSize` and `Detach`, which the daemon reads only from the start body but CLIs before 29 also send on the create. `Privileged`, or any other field with a non-zero value, is `denied`. On the task's own depth-0 container a non-empty `User` is `denied`, whatever it names, so the exec runs as the container's user; the proxy cannot resolve a name or uid inside it. The check runs once ownership has named the container; an exec into a child may name a `User`.
+**Exec policy.** `[confirmed]` The body of `POST /containers/{id}/exec` is rebuilt the same way (`exec-policy.ts`). Allowed: `Cmd` (required, non-empty), `Env`, `WorkingDir`, `User`, `Tty`, `AttachStdin`, `AttachStdout`, `AttachStderr`, `DetachKeys`, `ConsoleSize` and `Detach`, which the daemon reads only from the start body but CLIs before 29 also send on the create. `Privileged`, or any other field with a non-zero value, is `denied`. On the task's own depth-0 container a non-empty `User` is `denied`, whatever it names, so the exec runs as the container's user; the proxy cannot resolve a name or uid inside it. The check runs once ownership has named the container; an exec into a child may name a `User`.
 
 **Network and volume policy.** `[confirmed]` (`network-create-policy.ts`, `volume-create-policy.ts`). Both bodies are rebuilt the same way as a create body, under the same zero-value rule: a field outside the allowlist is dropped when zero, an empty list or map included, and `denied` otherwise. `CheckDuplicate`, which the daemon has ignored since API 1.44, is dropped. `Labels` are handled exactly as on a container create: keys starting with `cogmo.`, in any case, are dropped, and the Cogmo labels injected.
 
@@ -532,7 +534,7 @@ Task sockets are half-open: a client that ends its side once its request is comp
 
 `[confirmed]` Every other request goes through `http.request` as a normal request, whose response streams through `pipeline`, its status and headers sent at once rather than with the first body byte (an attached `docker run` blocks on a `wait`'s headers before it starts the container, and a quiet event stream sends no body): `logs` with `follow`, the distribution lookup, `events` through the event filter, and exec start and attach without `Upgrade`, whose JSON body is forwarded with them. The client connection stays under Node's parser, so a request pipelined after one of these is classified on its own. A raw pipe on a connection the parser still owns would not do: the parser goes on reading the client's bytes, the daemon reads them too on its kept-alive connection, and once the first request's response is detached from Node, answering the next one trips an internal assertion in Node's HTTP server, an uncaught exception. A client that ends its side is gone: Node's HTTP server ends an ordinary request's connection then, dropping an answer still owed, where Docker 29.9.3 answers a `_ping` after the client's end but ends a `wait` at once. A request whose client is gone by the time its checks pass is not sent, a child's `start`, `restart` and `DELETE` included, so they write no row; and one whose client goes before the answer is complete is closed at the daemon, except a container create and a child's `start`, `restart` and `DELETE`, which go on and write their rows (Child containers), and a network `DELETE`, which goes on, reads the answer and writes the row, as a volume `DELETE` does, which then releases its lock (Network and volume state machine). That close is the proxy's own, so it is neither logged nor answered as an upstream error.
 
-**Child containers.** `[confirmed]` On a 201 to a create, the proxy reads the child's `Id` (a 64-character hex id) and inserts the child's `containers` row in `starting` before it answers, so every later request on the child finds the row that owns it. The row records the parent (the task's depth-0 row), depth 1, the task's `root_task_id`, `runtime`, `instance_id` and `ttl_expires_at`, the image as the task named it, the Cogmo labels the policy injected, and the effective `resource_limits` (CPUs from `NanoCpus`, or `CpuQuota` over `CpuPeriod`, 100000 when absent). A failed insert is answered `record_failed` at once, and its container is removed in the background, with its anonymous volumes, so a wedged daemon does not hold the answer; a 201 that cannot be read or names no id is `daemon_failed`; any other answer is relayed with nothing inserted. A create checks the task's own row before its policy's daemon lookups, so a missing or reaped one is `unavailable` with nothing sent, and reads the task's rows again after them for the cap, so a create that settled during those lookups counts as its row.
+**Child containers.** `[confirmed]` On a 201 to a create, the proxy reads the child's `Id` (a 64-character hex id) and inserts the child's `containers` row in `starting` before it answers, so every later request on the child finds the row that owns it. The row records the parent (the task's depth-0 row), depth 1, the task's `root_task_id`, `instance_id` and `ttl_expires_at`, `runtime` `runc`, the image as the task named it, the Cogmo labels the policy injected, and the effective `resource_limits` (CPUs from `NanoCpus`, or `CpuQuota` over `CpuPeriod`, 100000 when absent). A failed insert is answered `record_failed` at once, and its container is removed in the background, with its anonymous volumes, so a wedged daemon does not hold the answer; a 201 that cannot be read or names no id is `daemon_failed`; any other answer is relayed with nothing inserted. A create checks the task's own row before its policy's daemon lookups, so a missing or reaped one is `unavailable` with nothing sent, and reads the task's rows again after them for the cap, so a create that settled during those lookups counts as its row.
 
 `start` and `restart` move the row to `running`, and `DELETE` to `exited`, on the daemon's 204 or on its 404 for a child already gone (Lifecycle row); the TTL, cascade, orphan and reconcile reaps then apply as to any row (Container state machine). A start stands when its row is `running`, or already `exited` because the child is gone; only a row a reap finished meanwhile has its container killed, and that start is answered 404. Once a child's `start`, `restart` or `DELETE` is sent, a client hang-up does not end it: the proxy reads the answer and writes the row. The row write is driven by the daemon's status line and does not wait for the body, so an answer cut short after the status still moves the row; the client gets the daemon's status when the body arrived whole, and `daemon_failed` when it did not. The proxy reaches the store and the daemon only through `ChildContainers`, which the boot stage builds with `storeChildContainers` over `insertChildContainer`, `markChildRunning`, `markChildExited` (which runs once more from `running` when a start moved the row after the ownership read) and `reconcileChildContainers`. A failed write is a value: `record_failed` (500) for an insert, `store_failed` for a transition, logged before the daemon's answer is relayed, and `store_failed` for the reconcile (`unavailable`).
 
@@ -578,8 +580,7 @@ A second `unregisterTask` for the task, or one during `close`, joins the teardow
 - `[confirmed]` A daemon that answers a volume inspect with a volume of another name gets `daemon_failed` from every reaper pass and discard, so the row stays `created` and each pass retries it, indefinitely, logging each time.
 - `[confirmed]` A named volume create's row that commits after its cut-off, once the cascade has listed the task's rows, stands `created` until the TTL pass reaps it: teardown's wait for the create is bounded, so the cascade can run first.
 - `[confirmed]` A container create cut off before its 201 releases its volume sources' locks while the daemon may still lay out the create, so a source removed in that window can come back as an unlabelled, rowless, unmanaged volume. The window is narrow: the daemon lays out a create in well under a second.
-- Under `runc` a child has no `NET_RAW` or `SETFCAP`. `ping` fails in a child whose `ping_group_range` covers none of its groups, as under a rootless daemon, and `setcap` fails in every child: testcontainers' Vault module needs `SKIP_SETCAP=true` in its env.
-- `sysbox-runc` in its default configuration gives a root process every capability in its user namespace, in a session or a child, whatever `CapAdd` and `CapDrop` say; it applies them only when configured to honour them. A task can't change how sysbox treats a child's capability fields, since the proxy denies every `SYSBOX_` variable. This rests on sysbox's documentation; every real-runtime test of the capability fields runs `runc`.
+- A child has no `NET_RAW` or `SETFCAP`. `ping` fails in a child whose `ping_group_range` covers none of its groups, as under a rootless daemon, and `setcap` fails in every child: testcontainers' Vault module needs `SKIP_SETCAP=true` in its env.
 
 **Rollout.** Once slice 5 lands, no consumer depends on a field or route this spec denies, so it ships with no enforcement flag; the list below is that end state. One shape is refused by design: a volume mount whose named volume does not exist yet (`docker run -v newname:/data`) is `not_found`, where the daemon would create the volume; compose and testcontainers create their volumes first. A network `Name` of lower-case hex, short ones such as `db` and `cafe` included, is `denied` (Network and volume policy).
 
@@ -600,15 +601,14 @@ A second `unregisterTask` for the task, or one during `close`, joins the teardow
   - case variants (`hostconfig`, `HOSTCONFIG.privileged`) are read;
   - duplicate case-folded keys, a non-ASCII key, a `__proto__` key and a string `Memory` are `malformed`;
   - a caller's `cogmo.*` labels are replaced;
-  - a `SYSBOX_` env entry is denied;
+  - `Env` passes as sent, whatever its names or the image's `Config.Env`;
   - every `CapAdd` value outside the allowlist, Docker's defaults outside the child set among them, plus `ALL` and `cap_sys_admin`, is denied;
-  - `SYS_NICE` is allowed under `sysbox-runc` and denied under `runc`;
+  - `SYS_NICE` and `cap_sys_nice` are denied;
   - a child's capabilities reach the daemon as a `CapDrop` of `ALL` followed by its own drops, canonical and once each, and the effective `CapAdd`, for no lists, a drop of `ALL` with and without adds, drops off the child set and a drop added back; a drop the daemon refuses (`""`, `" CHOWN"`, `CAP_ALL`, an unknown name) is denied; `SecurityOpt` reaches it as `["no-new-privileges"]` whether absent or in any of its on forms, and a form that turns it off is denied;
   - an exec into the task's own container naming any non-empty `User` (`root`, `0`, `0:0`, a uid, a name, a whitespace-only one) is denied before the exec create reaches the daemon, and an empty or `null` one is forwarded, as is any `User` on a child;
   - each resource cap absent or `0` (injected), at the limit (allowed), negative (`denied`) and above the limit (`denied`);
   - `MemorySwap` absent or `0` (set to `Memory`), equal (allowed), and `-1` with `Memory: 0` (`denied`);
   - `CpuQuota` with and without `CpuPeriod`, `CpuPeriod` alone, `NanoCpus` with `CpuQuota` (`denied`), and `NanoCpus` injected only when neither form is present;
-  - an image whose `Config.Env` has a `SYSBOX_` key is denied;
   - the `PortBindings` rewrite on a rootful and a rootless daemon, and a fixed `HostPort`;
   - each `NetworkMode` form;
   - `ExposedPorts`, `Volumes`, `Tmpfs`, empty-valued labels and `Entrypoint: [""]` reach the daemon unchanged;
@@ -1032,7 +1032,141 @@ Configured via environment:
 
 tRPC's HTTP client accepts a custom `fetch`, so the Unix-socket case is wired via undici's `Agent({ socketPath })`. No code difference between transports beyond the URL.
 
+## Daytona Removal
+
+### Decision `[confirmed]`
+
+Local-Docker becomes the only sandbox backend: the Daytona backend is decided for removal. Until the [slices](#slices-proposed) land, the backend stays in the tree and `SANDBOX_BACKEND=daytona` is accepted. Nothing new is built on it, and a `[proposed]` design's Daytona branch, such as skills.md's `per-sandbox` verify path, is not implemented.
+
+- **It covers part of the workload.** Daytona runs coding delegation and register's check sessions. The skills container tier can't start there: the PTY exec holds stdin until it ends ([skills.md → Warm pool](skills.md#warm-pool-confirmed)). Register's test suite never runs there, since `noNetworkSessions` is false ([skills.md → Register-time tests](skills.md#register-time-tests-confirmed-except-where-marked)), and no session reads the dependencies another populated ([skills.md → Cache layout](skills.md#cache-layout)).
+- **The isolation work covers Local-Docker.** The proxy's authorization boundary, the cgroup parent, the reaper and the lineage tables don't run on Daytona ([Out of scope for this backend](#out-of-scope-for-this-backend)), and a container a task starts inside a sandbox is invisible to Cogmo's audit.
+- **A task loses its state between stages.** Verify and every pre-submit fix pass create a fresh sandbox and clone the repo at full depth; execute reuses the plan's sandbox only while Daytona still holds it. A sandbox has no home volume and no dependency cache, so each clone reinstalls the repo's dependencies, and work moves between stages through GitHub. Local-Docker keeps one host worktree and one home volume per task. A cold snapshot build after a devbase bump takes 5–15 minutes ([Snapshot prewarm](#snapshot-prewarm-confirmed)).
+- **It carries debt.** About 1.8k lines under `src/sandbox/daytona/` and a 1.1k-line replay mock. `@daytona/sdk` 2.x has no per-client `apiUrl`, so Dependabot holds the SDK on 0.x, and the SDK is the only parent of `tar`, held on 7 with advisories fixed only in 8.
+- **It doesn't fit.** Cogmo is a single-user, self-hosted agent, and Daytona Cloud holds the repo's code, the GitHub PAT and the signing key. Running untrusted work off the core host is the [worker split](#worker-split-proposed)'s job, and it keeps the proxy.
+
+| Alternative | Why not |
+|-|-|
+| Keep Daytona for coding only, best effort | The SDK and `tar` debt stay, and Daytona retiring its v0 API forces the 2.x migration. |
+| Fix it in place: one sandbox per task, stopped and started between stages, and a shallow clone | It narrows the latency gap. Dependency caches still can't be shared across tasks, since Daytona Volumes are mountpoint-s3 FUSE with no hardlinks, and the coverage and isolation gaps stay. |
+| Another managed provider (E2B, Fly Machines, Modal) | The same class of gaps: isolation the provider owns, no host mount, credentials on a third party. |
+
+### Release `[confirmed]`
+
+The removal ships in the next major, built on the release-train branch `next-major` with the sysbox removal and the move to Temporal ([orchestration-temporal.md](orchestration-temporal.md) → Migration plan). Its PRs target `next-major`, and slice 2's title carries the `!`. `main` keeps the backend, the SDK hold and the `tar` floor until the train merges.
+
+- **No drain.** Only the finished major is deployed, and it hosts no Inngest function, so no run that began on Daytona resumes on a build without it.
+- **Order.** Slices 2 and 3 land before Temporal's slice 5, which then ports the coding orchestrators without the [steps slice 3 removes](#steps-removed).
+
+### What stays `[proposed]`
+
+A flag, field or variant with one value left is deleted. Neither later consumer needs one kept: a connector task runs through the `ConnectorJobs` port with its own `connector` assignment and never reaches `SandboxClient` ([connectors.md → Coding on a connector](connectors.md#coding-on-a-connector-proposed)), and the [worker split](#worker-split-proposed) moves the whole local backend, bind mount included, to the worker.
+
+| Abstraction | After the removal | Why |
+|-|-|-|
+| `SandboxClient` / `SandboxSession` | Stay; the `TState` type parameter goes | Coding, the skills runner, register's sessions and the deps reaper depend on the interface and fake it in tests, and boot wraps it for lazy construction. |
+| `resume(state)`, `tryResumeByTaskId`, `deleteByTaskId` | Stay | A session handle can't cross a step or activity boundary, so each one re-attaches from the recorded state; execute finds the plan's container by task id; every teardown reaps by task id. |
+| `SandboxSessionState` | One shape, `{ taskId, containerRowId, dockerId }`; the `type` discriminant, the Zod schemas and `isLocalDockerSessionState` go, and `persist-container-id` always runs | One variant. Only `serializeState` and `deserializeState` parse with the schemas. |
+| `serializeState` / `deserializeState` | Deleted | No production caller: the state lives in step and activity results, never in a column. |
+| `backendId` | Deleted; execute writes the literal `"local-docker"` to `coding_tasks.resource_usage.sandbox.backend` | One value. |
+| `workingTreeTransport` | Deleted; coding always allocates a host-path worktree | One value, `bind-mount`. |
+| `depsCacheSharing` | Deleted; the runner always mounts the shared venv volume it is given | One value, `shared-volume`. |
+| `noNetworkSessions` | Deleted; every session can state `network: "none"` | One value, `true`. |
+| `siblingContainers` | Deleted; a coding session always sets `TESTCONTAINERS_RYUK_DISABLED` | One value, `host-proxy`, and one reader. |
+| `hostBindMount`, `customImage`, `volumes` | Deleted, and `SandboxCapabilities` with them | Nothing reads them. |
+| `WorktreeSpec` | `{ hostPath }`, without a discriminant | One variant. |
+| `SessionSpec.homeVolume`, `depsCacheVolume`, `network`, `dockerSocket` | Stay | Each still differs by caller. |
+| `ensureImagePresent`'s `resourceLimits` parameter, `ResourceLimits.disk_bytes` | Deleted | Only a Daytona snapshot bakes limits, and Local-Docker sets no disk quota. |
+| The exec lifecycle's `awaiting_stdin` state and `buffersStdin` | Deleted | Only the Daytona PTY needs the caller's whole stdin before it starts. |
+| `timeoutMs` / `idleTimeoutMs` | Stay | Local-Docker's hijacked attach socket can stall a stream the same way. |
+| The skills mirror's boot reconcile (`reconcileSkillsMirrorAtBoot`) | Deleted; the 10-minute tick and register's push stay | Its reason is a `git-remote` task branching from the remote's `main`. A Local-Docker task clones the local repo, so it branches from local `main`; the remote stays the PR base, which the tick keeps current. |
+
+### Inventory `[proposed]`
+
+Paths are under `apps/server/` unless they name the repo root. `knip.jsonc`, `progress.md` and `ci.yml` name nothing of Daytona's. `changelog.d/` and `design/reviews/` are history and stay. Each slice also moves every caller off what it deletes and deletes or rewrites that code's tests, keeping the coverage of what stays; the rows list a test only where it needs a decision. Each slice rewords the comments, test names, stub strings and todo entries that name what it deletes, wherever the rows below don't list them; slice 5's grep gate catches any left in the paths it scans.
+
+| Slice | Code and config | Docs |
+|-|-|-|
+| 1 | `src/test/skill-authoring.integration.test.ts`, `test/fixtures/daytona/skill-authoring.json`, `test/fixtures/skill-authoring-history.bundle`; the suite's entry in `.github/workflows/container-e2e.yml`'s test list; `withArgDefaults` in `src/test/bake.ts` and its tests, if the suite was its last caller | design/testing.md → Skill-Authoring Integration; coding-delegation.md's sentence on the suite replaying the record run's git history |
+| 2 | **Backend:** `src/sandbox/daytona/`; the `daytona` arms of `sandbox/factory.ts` and `boot/sandbox.ts` (`selectSandboxBackend`, `daytona_key_absent`, `bootstrapDaytona`, the `cogmo skills` client), with their cases in `sandbox/factory.test.ts` and `boot/sandbox.test.ts`; `boot/sandbox-image-warm.ts` and its test, which only `bootstrapDaytona` calls; `DaytonaSessionStateSchema`; `sandboxClientOverride` in `boot/stages.ts` if no test still passes it. **New:** the two refusals ([Operator upgrade](#operator-upgrade-proposed)). **Env:** `SANDBOX_BACKEND=daytona` (refused), `DAYTONA_API_URL`, `DAYTONA_ORGANIZATION_ID` (`src/env.ts`); `COGMO_DAYTONA_API_KEY` and its `_FILE` (`setup/env.ts`); in `.env.example`, the recording-only `DAYTONA_API_KEY` with its URL and organization lines. **Setup:** `setup/wizard/daytona.ts` and its step in `wizard.ts`, `validateDaytonaApiKey` in `setup/validate.ts`, the key's handling in `setup/non-interactive.ts`, and each one's tests. **Tests:** `src/test/daytona-mock.ts` and `daytona-sandbox-fake.ts` with their `.test.ts` files, `daytona-snapshot-pipeline-fake.ts`, `daytona-conformance.integration.test.ts`, `bootstrap-daytona.integration.test.ts`, `agent/coding/claude-cli-daytona.integration.test.ts`, the fake-Daytona arm of `verify-orchestrator.integration.test.ts`, `agent/coding/orchestrator-git-remote.test.ts`, whose sessions carry the deleted Daytona state, `test/fixtures/daytona/`, its `.gitattributes` line, the async-iterator stubs in `test/factories.ts` if nothing else uses them; comments that cite the deleted files (`pipeline.mcp.integration.test.ts`, `venice-mock.ts`, `xai-grok.integration.test.ts`). **Comments:** `env.ts` (the pool and deps-volume variables), `boot/limits.ts`, `boot/skills.ts`, `skills/worker-container/host.ts`, `sandbox/askpass.ts`, `agent/coding/presubmit-hand-back.ts`, and `agent/coding/jsonl.test.ts`'s fixture provenance. **Dependencies:** `@daytona/sdk`; its ignore in `.github/dependabot.yml`; in `pnpm-workspace.yaml` the `tar` floor and release-age exclude, the `follow-redirects` floor (axios arrives only through the SDK) and the `engine.io-client` note on the `ws` floor. The `ws` floor itself is decided by regenerating the lockfile without it: it goes if every `ws` then resolves to 8.23.0 or later. | sandbox.md (Purpose, Discriminated options and state, the capability matrix, Backend selection, Daytona Backend but its Orphan branch cleanup, Module Structure, Reference Implementations, this section cut to what remains); decisions.md; deploy.md (the sandbox variables, the wizard's checks, the upgrade steps); README.md and design/setup.md (the wizard step and its variables); AGENTS.md (module table); `.agents/rules/testing.md` and `.agents/skills/dependency-sweep/SKILL.md` (the record/replay mocks); design/testing.md (the wedge reference test); design/infrastructure.md (snapshot warming); design/architecture.md (the Sandbox row) |
+| 3 | `agent/coding/git-as-transport.ts` and its test; the steps and arms under [Steps removed](#steps-removed) with their helpers (`pushExecuteChanges`, `fetchBackFeatureBranch`, `buildWorktreeSpec`'s `git-remote` arm, `checkoutFeatureBranchStep`, `checkoutFixBaseStep`, `runCheckoutFixBase`); `setTaskWorktreeAssignment` narrowed to the host-path variant, with `auto-register-skill.test.ts`'s `git-remote` fixtures moved to host-path and `verify-orchestrator.replay.test.ts`'s `daytona 503` stub renamed; the `git-remote` comments in `orchestrator.ts`; `daytonaRemoteBare` in `skills/authoring-bootstrap.test.ts`. **Run-branch cleanup:** `cleanup-run-branch.ts` and its workflow (`coding-cleanup-run-branch`, its entry in `leaf-functions.ts` and the `deleteRunBranch` leaf activity; skill auto-registration and the failure notice stay); `cleanup-orphan-run-branches.ts` and its workflow (`coding-orphan-run-branch-sweep-cron`, `coding-orphan-run-branch-sweep-repo`), with `run-branch-sweep-error.ts`, their activities and registrations in `boot/coding.ts`, `boot/runtime.ts` and `temporal/workflows.ts`, and the `coding/run-branch-sweep/repo` event type in `inngest/events.ts`; each one's tests and recorded history under `test/fixtures/temporal/`. The boot's Schedule reconcile deletes the sweep's Schedule once nothing declares it. With them, the store's `getTasksByIds`, once `db/migration-0080.test.ts` reads its rows through `getTask`. **Skills mirror:** `reconcileSkillsMirrorAtBoot` (`boot/skills.ts`), `reconcileMirrorAtBoot` (`skills/mirror-reconcile.ts`), their tests in `index.test.ts` and `mirror-reconcile.test.ts` (the tick's stay), and the `git-remote` rationale in `skills/configure-remote.ts`, `skills/deploy/register.ts` and `skills/repo.ts`. | coding-delegation.md (the assignment column, failure reasons, Run-branch cleanup and Failed-run branch retention, the resume procedure, the flow and step tables, exec timeouts, the fix pass's sandbox, credential delivery); sandbox.md → Working-tree transport and Daytona Backend's Orphan branch cleanup; skills.md → Repo location (the mirror's rationale and its boot reconcile's failure row) and the toolchain commit's crash row that ends "its reconcile pushes it", which the tick does; design/scheduling.md and design/architecture.md, which cite the sweep and the cleanup subscriber as examples; orchestration-temporal.md (the rows naming the three functions); todo.md's entries that cite the run branch (the cancelled worktree's salvage, `cogmo coding list`) |
+| 4 | `skills/runner.ts` (the `per-sandbox` volume skip, the schema import's fallback) with its `per-sandbox` case in `runner.test.ts` and the `noNetworkSessions: false` import case in `runner.register.test.ts`, `skills/deps-reaper-function.ts`, `skills/worker-container/check-session.ts` and `test-session.ts` with the latter's `offline: false` case and its no-network rejection (the shared-venv rejection stays), `skills/skill-tests.ts` (`offline`), the `no_offline_session` writer in `skills/deploy/check-register-tests.ts` with its cases in `check-register-tests.test.ts` and `runner.register.test.ts` (`types.test.ts` keeps the value's round-trip) | skills.md: Warm pool, the verify stage's Per backend paragraph and its `per-sandbox` branches (`check_findings`), Register's sessions and tests, Cache layout, the deps-volume notes; deploy.md's pool and deps-volume rows; todo.md's S5 and S7 entries |
+| 5 | `sandbox/index.ts`, `supervisor.ts`, `exec-state.ts`, `exec-run.ts`, `types.ts` and their callers, per [What stays](#what-stays-proposed) | sandbox.md → Backend Architecture |
+
+#### Steps removed
+
+Slice 3 removes these steps, by the function that plans them. Verify's `provision-askpass` stays: verify pushes on both transports.
+
+| Function | Steps and arms removed |
+|-|-|
+| `coding-task-start` (plan) | the `git-remote` arm of `allocate-worktree` with its `base_missing` outcome; the identity half of `check-credentials`; `provision-askpass`; `checkout-feature-branch` |
+| `coding-task-execute` | `check-credentials` when `try-resume` finds the sandbox, where the identity is all it checks, and its identity half otherwise; `provision-askpass`; `checkout-feature-branch`, after `try-resume` misses and on a fix pass; `commit-and-push-execute-changes` |
+| `coding-task-verify` | `checkout-feature-branch`; `fetch-feature-branch` |
+
+### Stored shapes `[proposed]`
+
+Slices 2–5 migrate nothing and write to no existing row.
+
+| Shape | Where | Decision |
+|-|-|-|
+| `{ type: "git-remote", branch, baseSha? }` | `coding_tasks.worktree_assignment` | The variant stays in `WorktreeAssignmentSchema`, since `jsonbZod` parses reads and writes with one schema and terminal rows must keep parsing. Slice 3 narrows `setTaskWorktreeAssignment` to the host-path variant; from slice 2 its `git-remote` caller is unreachable, since the only client advertises `bind-mount`. Three readers keep an arm for it: teardown returns `no_host_worktree`, and `buildWorktreeSpec` and `allocate-worktree` throw on it as an invariant. |
+| `{ type: "daytona", taskId, sandboxId }` | No column. Only the step results of Inngest runs, which the major never reads | The variant is deleted. |
+| `sandbox.backend: "daytona"` | `coding_tasks.resource_usage` | Kept: the field is a free string. |
+| `not_run: no_offline_session` | a skill deploy's `tests` record (`SkillTestsRecordSchema`) | The enum value stays so stored rows parse, as `wasm_tier_held` does; its writer goes. `no_shared_venv` keeps its writer, for a runner wired without a deps volume. |
+| `disk_bytes` | `containers.resource_limits` | The field goes in slice 5. Stored rows still parse, since `ResourceLimitsSchema` drops keys it doesn't name, and nothing reads the value back. |
+| `daytona_api_key` | `secrets` | Stays; the sandbox stops reading it. After a refused start the previous release still needs it, and a provider named `daytona` stores its key under the same name and reads it through its own reference, so the removal deletes nothing by that name (todo.md → Namespace provider secrets). |
+| `cogmo/run/<task-id>` branches | each coding repo's remote | Nothing in the major deletes them. The operator does. |
+
+### Operator upgrade `[proposed]`
+
+A deployment on Daytona moves off it in the major's cutover ([orchestration-temporal.md](orchestration-temporal.md#cutover-proposed) → Cutover). Slice 2 adds two refusals to the major's start. Both precede migrations, the cutover's row and every other boot write, so a refused start leaves the cutover at `stopped` with nothing to restore: the previous release starts again on the same data, with Inngest and Redis. Neither falls back to Local-Docker.
+
+- **`SANDBOX_BACKEND=daytona`** is refused at env validation, before a database connection, in `serve` and in each command that loads the environment. The message names the valid configurations: `SANDBOX_BACKEND=local-docker` with a `SANDBOX_RUNTIME` the build accepts, or `SANDBOX_RUNTIME` unset to run without a sandbox.
+- **A non-terminal `coding_tasks` row with a `git-remote` assignment** is refused by a bootstrap probe on `Database`, as `checkUuidv7` is one. It runs under the bootstrap lock ahead of `migratePerFile` at each of that function's callers (`prepareDataLayer`, `migrateAndSeed`, `scripts/migrate.ts`, which validates no env). It checks that `coding_tasks` exists and passes when it doesn't. Its query reads only `status` and `worktree_assignment->>'type'`, and names the terminal statuses in its own text, so it depends on no enum value a later migration adds. The message lists the task ids and says to finish or cancel them on the previous release.
+
+The probe keeps Daytona work out of the cutover's re-arm, which would fail a task that was mid-run and keep a parked plan that no transport can execute. The operator finishes that work, or cancels it knowingly.
+
+Slice 2 adds these steps for a Daytona deployment to the major's upgrade notes in deploy.md:
+
+1. Before the cutover's stop, let every coding task finish, or cancel it with `cogmo coding cancel <task-id>`. A cancelled task keeps only what it pushed to its run branch.
+2. At the stop, set up the Local-Docker backend (deploy.md → Sandbox backend), or leave `SANDBOX_RUNTIME` unset. Remove `SANDBOX_BACKEND=daytona`, `DAYTONA_API_URL`, `DAYTONA_ORGANIZATION_ID` and `COGMO_DAYTONA_API_KEY`.
+3. Start the major. A refused start names the tasks still open: start Inngest and Redis on their kept data, then the previous release with its own configuration, and repeat from step 1.
+4. Once the cutover is `confirmed`, clean up.
+   - **Run branches.** On each coding repo's remote, fetch what is worth keeping from the `cogmo/run/<task-id>` branches and delete them.
+   - **Daytona.** A task cancelled while parked at `awaiting_approval` may still have its sandbox: take what you want from it first. In an organization only this deployment uses, delete every sandbox labelled `cogmo.task` and every `cogmo-*` snapshot. In a shared one, delete the sandboxes whose `cogmo.task` is one of this deployment's task ids, and leave the rest to the organization's owner: a snapshot records no deployment, and a register session labels its sandbox with a random id.
+   - **The key.** Last, revoke the Daytona API key there unless another deployment or a provider uses it.
+
+A rollback is the cutover's restore, allowed until the cutover is `done`. With the previous release's configuration it brings Daytona back as it was: the backup holds the rows and the key, and step 4 hasn't run.
+
+### Failure modes `[proposed]`
+
+The unit is the `coding_tasks` row, keyed on its id. The removal adds no state, transition, failure reason or step ([coding-delegation.md → Task lifecycle](coding-delegation.md#task-lifecycle-confirmed)). What the cutover itself can fail at is in its own table.
+
+| Crash point or condition | State it leaves | Why that's safe, or which residual it is |
+|-|-|-|
+| A start with `SANDBOX_BACKEND=daytona`, or with a non-terminal `git-remote` task | The process exits ahead of migrations; the cutover stays `stopped` | The previous release starts on the same data and finishes the work. |
+| A crash after the probe, before or during migrations | The migrations that committed | The next start probes again. Only the previous release writes a `git-remote` assignment, and it is stopped. |
+| Two starts at once | One waits on the bootstrap lock | Each probes while it holds the lock. |
+| A task with no assignment at the stop: `queued`, or `planning` ahead of `allocate-worktree`'s write | `failed` (`cutover_abandoned`) | The cutover fails every unfinished task but one parked at `awaiting_approval`. This one holds nothing of Daytona's, and the user delegates it again. |
+| A run in flight at the stop whose task has ended (`cancelled`, `failed`, `pr_open`) | The terminal row; the run abandoned with Inngest | The re-arm reads only unfinished tasks. **Residual:** a sandbox the run hadn't torn down stays at Daytona until step 4. |
+| A skill check, at registration or approval, cut off by the stop | No new row; a deploy being approved stays `pending_approval` | A check writes only once it has passed, and the user registers or approves again. **Residual:** its sandbox stays until step 4, or is the organization owner's to delete in a shared one. |
+| The previous release's process still runs when the major starts | Two processes, the cutover's residual | The old one can assign `git-remote` to a task after the probe. **Residual:** the re-arm fails the task, or the first step the major runs for it throws on the assignment and the lane's failure report fails it. A task neither reaches, such as a parked plan or one whose report is lost, stays unfinished until the operator cancels it. |
+| Stored rows the major reads: a terminal task's `git-remote` assignment, `sandbox.backend: "daytona"`, `not_run: no_offline_session` | Unchanged | Each still parses ([Stored shapes](#stored-shapes-proposed)). |
+| `DAYTONA_API_URL`, `DAYTONA_ORGANIZATION_ID` or `COGMO_DAYTONA_API_KEY` still set; the `daytona_api_key` row | Ignored by the sandbox | Nothing in the sandbox reads them; a provider named `daytona` keeps reading its key. |
+| The operator skips step 4 | The key valid, sandboxes and snapshots stored at Daytona, run branches on the remotes | **Residual:** Cogmo can't reach the account, and nothing sweeps the branches. |
+
+### Slices `[proposed]`
+
+| # | Title | Scope | Gates |
+|-|-|-|-|
+| 1 | `test(coding): run the skill-authoring suite on local-docker` | After Container E2E joins the merge gate ([ci.md](ci.md) → Rollout step 6). The suite drives `LocalDockerSandboxClient`, with the in-container CLI pointed at the file's llmock through `COGMO_TEST_HOST_ADDRESS`, as `claude-cli.integration.test.ts` does. Verify pushes from inside the container, so the replay's remote is one the container reaches, not a `file://` path on the host. The suite runs in Container E2E and, like that suite, skips where `cogmo-devbase:test` is missing, which includes the integration job. A skills toolchain bump stops needing a Daytona record run. | The suite replays in `.github/workflows/container-e2e.yml`, which fails on a skipped test. |
+| 2 | `feat(sandbox)!: remove the daytona backend` | Inventory row 2. The `git-remote` code stays for slice 3; nothing assigns the transport any more. | `pnpm typecheck && pnpm lint && pnpm knip && pnpm test`, the integration tier, and a frozen install. Tests: env validation refuses `daytona`; the probe refuses a `git-remote` row in each non-terminal status that can hold an assignment (all but `queued`), names its id and leaves a pending migration unapplied; it passes with only terminal `git-remote` rows, with a non-terminal host-path row, and with no `coding_tasks` table. |
+| 3 | `refactor(coding): drop the git-remote transport` | Inventory row 3. | Unit files touched; the integration tier with `verify-orchestrator.integration.test.ts`'s peers; the mirror tick's tests. |
+| 4 | `refactor(skills): drop the per-backend branches` | Inventory row 4. | Unit files touched; `container-e2e.yml`'s skills suites. |
+| 5 | `refactor(sandbox): collapse the capability flags` | Inventory row 5. | `pnpm typecheck && pnpm knip`, unit files touched, `container-e2e.yml`. `git grep -i -e daytona -e git-remote -- apps .github pnpm-workspace.yaml .env.example` returns only: the env refusal and the probe with their messages and tests, the `git-remote` assignment variant with its three reader arms and their tests, the stored `resource_usage` backend in `agent/coding/store/store.test.ts`, and `apps/server/migrations/`. |
+
 ## Daytona Backend `[confirmed]`
+
+Awaiting removal ([Daytona Removal](#daytona-removal)); this section describes the code until then.
 
 The Daytona backend runs task sandboxes on Daytona's managed cloud (default) or self-hosted Daytona instance. Daytona owns sandbox isolation and lifecycle. Cogmo drives via the [Daytona TypeScript SDK](https://www.daytona.io/docs/typescript-sdk/daytona/).
 
@@ -1131,7 +1265,7 @@ Daytona's `daytona.create({ image })` lazy-pulls and snapshots the image on firs
 
 Boot fires `scheduleSandboxImageWarm` (devbase + skills image, each paired with its consumer's resource limits) non-blocking so the orchestrator's `cogmo serve` doesn't wait. The helper retries `ensureImagePresent` per image with 5s → 10s → 20s → 40s → 60s backoff (capped, ~20 attempts ≈ 20 min total) so a transient provider blip doesn't leave the image cold until the first task pays the cold start — the per-task `coding-task-start` Inngest function pins `retries: 0` because plan-mode CLI sessions aren't replay-safe, so the boot path owns the retry. After exhaustion the helper logs and gives up; the coding orchestrator's `step.run("ensure-image-present")` awaits the same memoised promise and triggers a fresh warm cycle on first task arrival (a failed prior warm has evicted the cache).
 
-The snapshot name encodes the image tag, so a cogmo bump that changes the devbase tag triggers a fresh snapshot. Old snapshots accumulate on Daytona's account across releases; manual GC via the dashboard or a deferred snapshot-sweep cron handles that — single-user scale doesn't yet justify automated cleanup.
+The snapshot name encodes the image tag, so a cogmo bump that changes the devbase tag triggers a fresh snapshot. Old snapshots accumulate on Daytona's account across releases; manual GC via the dashboard handles that.
 
 ### Secret material
 
@@ -1160,17 +1294,6 @@ The Daytona backend does not run the Cogmo Docker socket proxy, the systemd cgro
 
 `SandboxSessionState` for the Daytona backend stores `{ type: "daytona", taskId, sandboxId }`. On orchestrator restart mid-task, `client.resume(state)` re-attaches to the existing sandbox via the Daytona API. If the sandbox was reaped (TTL exceeded, manual delete, provider-side eviction), `resume()` fails fast and the orchestrator marks the task failed.
 
-### Deferred / Phase 3c
-
-- **Real-Daytona integration test** (gated on `DAYTONA_API_KEY`), mirroring `runner.sysbox.integration.test.ts`. Exercises one full skills container-tier invocation + one coding-delegation `git-remote` flow against a live Daytona Cloud sandbox so the SDK mocks can't lie about WS demuxing or session-cleanup behaviour.
-- **Bootstrap-level integration coverage** for the Daytona path through `bootstrap()` — typecheck-only validation today.
-- **Edge-case unit gaps:** `buildShellCommand` with empty `env: {}`, `getSessionCommand` failure post-WS-resolve, concurrent `tryResumeByTaskId` for the same taskId.
-- **Daytona reaper / orphan reconcile.** `reconcileCrashedInstances` is a no-op today (Daytona auto-persists/auto-archives are the provider's job); a Cogmo-side audit pass that lists sandboxes labelled `cogmo.instance != current` and either resumes or deletes them would catch stale state from crashed retries.
-- **Cost dashboarding.** Wire Daytona usage stats into `coding_tasks.resource_usage` JSONB so post-hoc spend analysis works on managed runs the same as local.
-- **Cogmo-baked Daytona base image.** Bake `stdbuf` (`claude` block-buffering defeat) and other Cogmo-side deps. Cold-pull latency for `cogmo/devbase` was measured at ~28 s in May 2026 (snapshot route) and ~19 s on the lazy `{ image }` path; subsequent creates against the same image are ~1 s once Daytona's runner cache warms.
-- **Snapshot GC.** Snapshots accumulate per-version on Daytona's account across cogmo releases. A periodic sweep that lists snapshots whose name doesn't match the currently-deployed image set and deletes them would bound the cost. Manual via the Daytona dashboard for now.
-- **Daytona-side orphan sandbox sweep.** Pairs with the snapshot path: a `create` that throws mid-flight (e.g. SDK timeout while build is still running server-side) can leave a labelled sandbox alive. The orchestrator's `deleteByTaskId(taskId)` in the failure catch reaps the common case via the `cogmo.task` label index; a periodic cron that lists all `cogmo.task`-labelled sandboxes and reaps those whose `coding_tasks` row is in a terminal state would cover the gap where the in-catch delete races a `building_snapshot` state transition (Daytona refuses delete while transitioning).
-
 ## Module Structure `[confirmed]`
 
 ```text
@@ -1193,7 +1316,7 @@ src/sandbox/
   volume-name-lock.ts          — the volume name lock, one per process
   store-failure.ts             — tells a store or driver failure from a bug; one transaction with its failure as a value
   reaper.ts                    — TTL + orphan + stale passes (Temporal cron, reaper.workflow.ts)
-  runtime.ts                   — runtime selection + availability check, rootless read
+  runtime.ts                   — the OCI runtime (`runc`), its availability check, the rootless read
   askpass.ts
   cgroup-parent.ts
   store-container-rows.ts      — storeContainerRows: the proxy's ContainerRows over the store
@@ -1225,7 +1348,7 @@ src/sandbox/
                                  — the network and volume create body policies (pure)
     response-filters.ts          — container, network and volume list, event and network inspect filters, created ids
     create-policy.ts, exec-policy.ts, body-schemas.ts, key-rules.ts, create-fields.ts,
-    resources.ts, platform.ts, sysbox-env.ts
+    resources.ts, platform.ts
                                  — create and exec body policies (pure)
     daemon-lookups.ts            — image inspect, platform, rootless mode, bridge gateway, ref resolve and volume inspect reads
     image-create-query.ts        — the POST /images/create query policy (pure)
@@ -1276,5 +1399,4 @@ The Daytona backend in-tree alongside Local-Docker. If the provider list grows, 
 ## Open Questions
 
 - **Whether to support topology 2** for the Local-Docker backend (nested `dockerd` inside the task container). Use case not yet concrete; keep as future escalation.
-- **Whether to add a third backend** (E2B, Modal, Cloudflare Containers) before the Daytona path proves out under real workload. The abstraction is designed to absorb it; not justified by a current need.
 - **Whether to adopt Inngest sandboxes as a backend** `[research]`. The SDK's experimental `step.sandbox` runs only on Inngest Cloud, on a paid plan: only the dev server forwards it there ([`cloudsandboxes.go`](https://github.com/inngest/inngest/blob/6a6416a0463c09cae59fb57722f779b4db28b7bc/cmd/internal/cloudsandboxes/cloudsandboxes.go)), and self-hosted `inngest start` doesn't serve it. It offers sandbox operations as memoized steps and an in-sandbox `inngest-tool` CLI that calls back into function-defined tools, at the cost of a Cloud account beside the self-hosted server and a sandbox provider tied to the orchestrator vendor. Its program shims need the static `inngest-tool` binary the SDK bundles, which the cogmo image drops (`Dockerfile`); `INNGEST_SANDBOX_TOOL` can point the SDK at a copy shipped another way.

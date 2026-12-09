@@ -4,7 +4,6 @@ import { DaytonaSandboxClient } from "./daytona/index.js";
 import type { DockerFacade } from "./docker-facade.js";
 import type { SandboxClient } from "./index.js";
 import type { CogmoSocketProxy } from "./proxy/index.js";
-import type { SandboxRuntime } from "./runtime.js";
 import type { SandboxStore } from "./store/index.js";
 import { LocalDockerSandboxClient } from "./supervisor.js";
 import type { VolumeNameLock } from "./volume-name-lock.js";
@@ -16,8 +15,8 @@ const log = logger.child({ component: "sandbox.factory" });
  * on `SANDBOX_BACKEND` env (default `local-docker`) and constructs the
  * matching deps; the factory just dispatches.
  *
- * Local-Docker requires the host stack (Docker daemon, sysbox runtime,
- * proxy, askpass bind-mount root). Daytona requires a SecretsStore so
+ * Local-Docker requires the host stack (a rootless Docker daemon, the
+ * proxy, the askpass bind-mount root). Daytona requires a SecretsStore so
  * the API key (stored as `daytona_api_key`) can be decrypted at boot;
  * the SDK URL defaults to Daytona Cloud.
  */
@@ -27,7 +26,6 @@ export type SandboxBackendOptions =
       docker: DockerFacade;
       store: SandboxStore;
       runInTx: Transactor;
-      runtime: SandboxRuntime;
       instanceId: string;
       volumeNameLock: VolumeNameLock;
       proxy?: CogmoSocketProxy;
@@ -58,7 +56,6 @@ export async function createSandboxBackend(opts: SandboxBackendOptions): Promise
       docker: opts.docker,
       store: opts.store,
       runInTx: opts.runInTx,
-      runtime: opts.runtime,
       instanceId: opts.instanceId,
       volumeNameLock: opts.volumeNameLock,
       ...(opts.proxy && { proxy: opts.proxy }),

@@ -1,22 +1,15 @@
 import { err } from "neverthrow";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
+import { mock } from "vitest-mock-extended";
 import { expectOk } from "../test/assertions.js";
-import { assertRuntimeAvailable, dockerRuntimeName, rootlessFromInfo } from "./runtime.js";
+import type { DockerFacade } from "./docker-facade.js";
+import { assertRuntimeAvailable, rootlessFromInfo } from "./runtime.js";
 
-function fakeDocker(runtimes: Record<string, unknown>) {
-  return {
-    info: vi.fn().mockResolvedValue({ Runtimes: runtimes }),
-  } as any;
+function fakeDocker(runtimes: Record<string, unknown>): DockerFacade {
+  const docker = mock<DockerFacade>();
+  docker.info.mockResolvedValue({ Runtimes: runtimes });
+  return docker;
 }
-
-describe("dockerRuntimeName", () => {
-  it("maps sysbox → sysbox-runc", () => {
-    expect(dockerRuntimeName("sysbox")).toBe("sysbox-runc");
-  });
-  it("maps runc → runc", () => {
-    expect(dockerRuntimeName("runc")).toBe("runc");
-  });
-});
 
 describe("rootlessFromInfo", () => {
   it.each([
@@ -60,28 +53,26 @@ describe("rootlessFromInfo", () => {
 });
 
 describe("assertRuntimeAvailable", () => {
-  it("passes when the configured runtime is registered", async () => {
-    const docker = fakeDocker({ runc: {}, "sysbox-runc": {} });
-    await expect(assertRuntimeAvailable(docker, "sysbox")).resolves.toBeUndefined();
-    await expect(assertRuntimeAvailable(docker, "runc")).resolves.toBeUndefined();
+  it("passes when runc is registered", async () => {
+    await expect(assertRuntimeAvailable(fakeDocker({ runc: {} }))).resolves.toBeUndefined();
   });
 
-  it("throws with a useful message when sysbox-runc is missing", async () => {
-    const docker = fakeDocker({ runc: {} });
-    await expect(assertRuntimeAvailable(docker, "sysbox")).rejects.toThrow(
-      /SANDBOX_RUNTIME=sysbox.*sysbox-runc.*runc/s,
-    );
+  it("names the runtimes the daemon has when runc is missing, and only runc as the fix", async () => {
+    const failure = await assertRuntimeAvailable(fakeDocker({ crun: {} })).catch((e: unknown) => e);
+
+    expect(failure).toBeInstanceOf(Error);
+    const message = failure instanceof Error ? failure.message : "";
+    expect(message).toMatch(/requires Docker runtime 'runc'.*knows: crun/s);
+    expect(message).not.toMatch(/sysbox/i);
   });
 
   it("throws when no runtimes at all are reported", async () => {
-    const docker = fakeDocker({});
-    await expect(assertRuntimeAvailable(docker, "runc")).rejects.toThrow(/<none>/);
+    await expect(assertRuntimeAvailable(fakeDocker({}))).rejects.toThrow(/<none>/);
   });
 
   it("propagates docker.info() failures", async () => {
-    const docker = {
-      info: vi.fn().mockRejectedValue(new Error("docker daemon unreachable")),
-    } as any;
-    await expect(assertRuntimeAvailable(docker, "runc")).rejects.toThrow(/unreachable/);
+    const docker = mock<DockerFacade>();
+    docker.info.mockRejectedValue(new Error("docker daemon unreachable"));
+    await expect(assertRuntimeAvailable(docker)).rejects.toThrow(/unreachable/);
   });
 });

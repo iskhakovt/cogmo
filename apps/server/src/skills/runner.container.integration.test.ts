@@ -24,6 +24,7 @@ import { storeTaskVolumes } from "../sandbox/store-task-volumes.js";
 import { InMemoryVolumeNameLock } from "../sandbox/volume-name-lock.js";
 import type { SecretsStore } from "../secrets/store/index.js";
 import { assertStatus, expectDefined } from "../test/assertions.js";
+import { daemonSocketPath } from "../test/daemon-socket.js";
 import { mockFilesService } from "../test/factories.js";
 import { createTestDatabase } from "../test/pglite.js";
 import { offlineWasm } from "../test/skills-fixtures.js";
@@ -31,8 +32,8 @@ import { hashLockfileContents } from "./deps.js";
 import type { SkillRunAs, SkillRunServices } from "./run-as.js";
 import { SkillRunnerImpl } from "./runner.js";
 import { DrizzleSkillStore } from "./store/index.js";
-import { makeSandboxCpythonChecks } from "./worker-sysbox/check-session.js";
-import { makeSandboxSchemaImporter } from "./worker-sysbox/schema-import.js";
+import { makeSandboxCpythonChecks } from "./worker-container/check-session.js";
+import { makeSandboxSchemaImporter } from "./worker-container/schema-import.js";
 
 function stubSecrets(): SecretsStore {
   return mock<SecretsStore>();
@@ -45,9 +46,9 @@ let runAs: SkillRunAs;
 const DEFAULT_RUN_AS = { userId: "u-1", profileId: "p-1" };
 
 /**
- * End-to-end container worker test against a real sysbox container running
- * `cogmo-skills:test` (loaded into the local Docker daemon by the
- * sysbox-e2e workflow's `bake --load` step before tests run). Validates:
+ * End-to-end container worker test against a real container running
+ * `cogmo-skills:test` (loaded into the local Docker daemon by the Container
+ * E2E workflow before tests run). Validates:
  *
  *   - Image pull on first call (`ensureImagePresent`).
  *   - Container creation without worktree/home (container-tier contract).
@@ -61,13 +62,13 @@ const DEFAULT_RUN_AS = { userId: "u-1", profileId: "p-1" };
  *     a later task's imports nor the venv populate's uv configuration, and
  *     a task cannot replace the runtime venv's `python3`.
  *
- * Gated by `SANDBOX_RUNTIME=sysbox`. Skipped on dev machines without
- * sysbox; runs in the GHA `sysbox-e2e` job. Mirrors the supervisor's own
- * sysbox integration test in shape.
+ * Runs when `SANDBOX_RUNTIME=runc`, as the Container E2E workflow sets it on
+ * its rootless daemon; the main integration job leaves it unset, so this file
+ * skips there. Mirrors the supervisor's own Container E2E suite in shape.
  */
 
-const SHOULD_RUN = process.env.SANDBOX_RUNTIME === "sysbox";
-// Local test image. The sysbox-e2e workflow runs `bake --load` with
+const SHOULD_RUN = process.env.SANDBOX_RUNTIME === "runc";
+// Local test image. The Container E2E workflow runs `bake --load` with
 // `VERSION=test`, which writes this tag into the local Docker daemon
 // before the test starts. The runner's `ensureImagePresent` then inspects
 // it locally — no registry round-trip. Local-dev convention to mirror CI:
@@ -86,7 +87,7 @@ let wasmRoot: string;
 
 beforeAll(async () => {
   if (!SHOULD_RUN) return;
-  wasmRoot = await mkdtemp(join(tmpdir(), "runner-sysbox-wasm-"));
+  wasmRoot = await mkdtemp(join(tmpdir(), "runner-container-wasm-"));
   const testDb = await createTestDatabase();
   ({ tx, close } = testDb);
   const [user] = await testDb.db.insert(users).values({}).returning({ id: users.id });
@@ -103,7 +104,7 @@ beforeAll(async () => {
   skillStore = new DrizzleSkillStore();
   docker = new Docker();
 
-  // Fail loudly if the dev forgot to bake the image first. CI's sysbox-e2e
+  // Fail loudly if the dev forgot to bake the image first. The Container E2E
   // workflow does this for free; locally it's an explicit step that the
   // runner's deep `image not found` doesn't surface clearly.
   try {
@@ -120,7 +121,7 @@ beforeAll(async () => {
   instanceId = instance.id;
   proxy = await CogmoSocketProxy.create({
     socketDir: "/tmp/cogmo-test-skills-proxy",
-    hostDockerSocket: "/var/run/docker.sock",
+    hostDockerSocket: daemonSocketPath(),
     containerRows: storeContainerRows({ store: agentStore, runInTx: tx }),
     childContainers: storeChildContainers({ store: agentStore, runInTx: tx, docker }),
     taskNetworks: storeTaskNetworks({ store: agentStore, runInTx: tx, docker }),
@@ -151,7 +152,6 @@ beforeAll(async () => {
     docker,
     store: agentStore,
     runInTx: tx,
-    runtime: "sysbox",
     instanceId: instance.id,
     proxy,
     askpassBaseDir: "/tmp/cogmo-test-skills-askpass",
@@ -227,7 +227,7 @@ async def run(inputs, ctx):
 
 const containerManifest = (name: string) => `---
 name: ${name}
-description: a container sysbox skill
+description: a container skill
 tier: container
 inputs:
   type: object
@@ -437,7 +437,7 @@ async def run(inputs, ctx):
     return {"host": socket.gethostname(), "version": md.version("idna")}
 `;
 
-describe.skipIf(!SHOULD_RUN)("SkillRunnerImpl container (sysbox runtime, GHA only)", () => {
+describe.skipIf(!SHOULD_RUN)("SkillRunnerImpl container (runc on a rootless daemon)", () => {
   it("invokes a container skill end-to-end against cogmo-skills:test", async () => {
     const runner = await SkillRunnerImpl.create({
       releaseVersion: "dev",

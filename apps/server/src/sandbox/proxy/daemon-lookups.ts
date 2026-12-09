@@ -31,13 +31,7 @@ import type {
 /** An image's config, labels included, is the task's own data: bound it. */
 const MAX_REPLY_BYTES = 4 * 1024 * 1024;
 
-const ImageInspectSchema = z.object({
-  Id: z.string().min(1),
-  Config: z
-    .object({ Env: z.array(z.string()).nullable().optional() })
-    .nullable()
-    .optional(),
-});
+const ImageInspectSchema = z.object({ Id: z.string().min(1) });
 
 /**
  * Where a rootless daemon publishes a port. RootlessKit listens in the
@@ -256,7 +250,7 @@ async function inspectImage(
     if (status === 400) return err(malformed(`image ${ref}: ${daemonReason(body)}`));
     const parsed = ImageInspectSchema.safeParse(body);
     return status === 200 && parsed.success
-      ? ok({ id: parsed.data.Id, env: parsed.data.Config?.Env ?? [] })
+      ? ok({ id: parsed.data.Id })
       : err(unavailable(`the image inspect for ${ref} answered ${answered(answer)}`));
   });
 }

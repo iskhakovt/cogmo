@@ -1,10 +1,10 @@
 /**
  * The policy for `POST /containers/{id}/exec` (design/sandbox.md → Proxy
  * Design → Exec policy): the body is rebuilt from the allowlisted fields
- * under the same key rules as a create, and a `SYSBOX_` env entry is denied.
- * `Privileged` is not on the allowlist, so it is dropped when `false` and
- * denied otherwise. An exec into the task's own container that names a
- * non-empty `User` is denied, so the exec runs as that container's user.
+ * under the same key rules as a create. `Privileged` is not on the
+ * allowlist, so it is dropped when `false` and denied otherwise. An exec
+ * into the task's own container that names a non-empty `User` is denied, so
+ * the exec runs as that container's user.
  */
 
 import { err, ok, type Result } from "neverthrow";
@@ -12,13 +12,10 @@ import { match } from "ts-pattern";
 import { type ExecBody, ExecBodySchema } from "./body-schemas.js";
 import { parseBody } from "./key-rules.js";
 import { denied, type ProxyRejection } from "./rejection.js";
-import { checkSysboxEnv } from "./sysbox-env.js";
 
 /** The body's checks that hold whichever container it names, run before any lookup. */
 export function applyExecPolicy(raw: Buffer): Result<ExecBody, ProxyRejection> {
-  return parseBody(raw, ExecBodySchema).andThen((body) =>
-    checkSysboxEnv(body.Env, "Env").map(() => body),
-  );
+  return parseBody(raw, ExecBodySchema);
 }
 
 /**

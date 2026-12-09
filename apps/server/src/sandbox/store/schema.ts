@@ -16,6 +16,7 @@ import { ContainerLabelsSchema, ResourceLimitsSchema } from "../types.js";
 
 // --- Enums ---
 
+/** The supervisor and the proxy write `runc`; older rows may carry `sysbox-runc`. */
 export const containerRuntime = pgEnum("container_runtime", ["sysbox-runc", "runc"]);
 export const containerStatus = pgEnum("container_status", [
   "starting",

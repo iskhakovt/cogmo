@@ -191,7 +191,7 @@ const WRAPPER_IMAGE = "python:3.14-slim";
 // Mirror the container tier's `DEFAULT_RESOURCE_LIMITS` so the recorded
 // fixture exercises the wrapper at production-typical limits and the
 // snapshot Daytona bakes during record doesn't pay 3 GiB platform
-// default storage. See `src/skills/worker-sysbox/host.ts`.
+// default storage. See `src/skills/worker-container/host.ts`.
 const WRAPPER_RESOURCE_LIMITS = {
   cpus: 1,
   memory_bytes: 512 * 1024 * 1024,

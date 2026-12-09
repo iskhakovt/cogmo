@@ -3,9 +3,9 @@ import type { ResourceLimits, SandboxClient } from "../../sandbox/index.js";
 import { describeError } from "../../util/describe-error.js";
 import type { CtxHandler } from "../dispatcher.js";
 import type { DispatchGate, TaskRun } from "../protocol.js";
-import { type InvokeResult, SysboxSkillWorker } from "./worker.js";
+import { ContainerSkillWorker, type InvokeResult } from "./worker.js";
 
-const log = logger.child({ component: "skills.worker.sysbox" });
+const log = logger.child({ component: "skills.worker.container" });
 
 /**
  * Default resource caps for container skills — overridden by manifest declarations.
@@ -43,7 +43,7 @@ export const DEFAULT_RESOURCE_LIMITS: Required<ResourceLimits> = {
  */
 const REAPER_BACKSTOP_S = 30;
 
-export interface RunOnSysboxContainerParams {
+export interface RunOnContainerParams {
   taskId: string;
   run: TaskRun;
   skillName: string;
@@ -80,36 +80,34 @@ export interface RunOnSysboxContainerParams {
    * teardown.
    */
   depsCacheVolumeName?: string;
-  /** Asked immediately before `task_invoke` is sent (`SysboxSkillWorker.invoke`). */
+  /** Asked immediately before `task_invoke` is sent (`ContainerSkillWorker.invoke`). */
   dispatch: DispatchGate;
 }
 
 /**
- * Spawn a one-shot sysbox worker (with custom resource limits, typically),
+ * Spawn a one-shot container worker (with custom resource limits, typically),
  * run a single skill task to completion, and tear it down. Used by skills
  * that declare `resources.{cpu_shares,memory_mb}` overrides in their
  * manifest — the warm pool runs every worker at the default budget, so
  * resource-overriding skills bypass the pool and pay the full ~1-2s
  * container start cost per invocation. Most skills don't override and
- * ride the warm path through `SysboxWorkerPool` instead.
+ * ride the warm path through `ContainerWorkerPool` instead.
  *
- * Internally builds a `SysboxSkillWorker` (which spawns the supervisor),
+ * Internally builds a `ContainerSkillWorker` (which spawns the supervisor),
  * invokes the task, and disposes — the supervisor handles fork-and-wait
  * + wall-clock kill the same way as the pooled path. Only difference is
  * the worker's lifetime: one task instead of N.
  */
-export async function runOnSysboxContainer(
-  params: RunOnSysboxContainerParams,
-): Promise<InvokeResult> {
+export async function runOnContainer(params: RunOnContainerParams): Promise<InvokeResult> {
   const { wallClockS } = params;
   // expiresAt is the reaper backstop: the wall clock plus a margin. The
   // worker is disposed immediately after the single task either way.
   const ttlS = wallClockS + REAPER_BACKSTOP_S;
   const expiresAt = new Date(Date.now() + ttlS * 1000);
 
-  let worker: SysboxSkillWorker;
+  let worker: ContainerSkillWorker;
   try {
-    worker = await SysboxSkillWorker.create({
+    worker = await ContainerSkillWorker.create({
       workerId: params.taskId,
       sandbox: params.sandbox,
       image: params.image,

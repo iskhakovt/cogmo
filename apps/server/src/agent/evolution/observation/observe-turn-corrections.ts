@@ -1,11 +1,12 @@
 /**
- * Observe one pending turn's corrections: the body of one durable step
+ * Observe one pending turn's corrections: the body of one step
  * (design/observation.md → Slice 1a). The row is the re-entry guard: a
  * re-run after the apply committed finds it `applied` and calls no model.
  * Each move out of `pending` is its own use case: `applyTurnCorrections`,
  * `skipEmptyTurn` and `recordTurnAttempt`.
  */
 
+import { err, ok, type Result } from "neverthrow";
 import { match } from "ts-pattern";
 import { logger } from "../../../logger.js";
 import type { AgentStore, OpenTurn, TurnMessage } from "../../store/index.js";
@@ -17,9 +18,10 @@ import {
   type TurnCorrections,
 } from "../extract-corrections.js";
 import { applyTurnCorrections } from "./apply-turn-corrections.js";
-import { classifyTurnFailure, ExtractionUnavailableError } from "./failure.js";
+import { classifyTurnFailure } from "./failure.js";
 import { recordTurnAttempt } from "./record-turn-attempt.js";
 import { skipEmptyTurn } from "./skip-empty-turn.js";
+import type { ObserverStepError } from "./step-error.js";
 import type { TurnOutcome } from "./turn-outcome.js";
 import { quotes, renderContext, renderTurn } from "./turns.js";
 
@@ -52,10 +54,13 @@ interface LoadedTurn {
   rows: ReadonlyArray<TurnMessage>;
 }
 
+/** An extraction that failed for a reason that isn't the turn's: the row stays as it is. */
+type ExtractionUnavailable = Extract<ObserverStepError, { kind: "extraction_unavailable" }>;
+
 export async function observeTurnCorrections(
   deps: ObserveTurnDeps,
   args: ObserveTurnArgs,
-): Promise<TurnOutcome> {
+): Promise<Result<TurnOutcome, ExtractionUnavailable>> {
   const { store } = deps;
   const { conversationId, turn } = args;
   const loaded = await deps.runInTx(async (tx) => {
@@ -89,8 +94,8 @@ export async function observeTurnCorrections(
     );
   });
   return match(loaded)
-    .returnType<Promise<TurnOutcome>>()
-    .with({ kind: "done" }, async (done) => done)
+    .returnType<Promise<Result<TurnOutcome, ExtractionUnavailable>>>()
+    .with({ kind: "done" }, async (done) => ok(done))
     .with({ kind: "loaded" }, (pending) => observeLoaded(deps, args, pending))
     .exhaustive();
 }
@@ -99,12 +104,12 @@ async function observeLoaded(
   deps: ObserveTurnDeps,
   args: ObserveTurnArgs,
   loaded: LoadedTurn,
-): Promise<TurnOutcome> {
+): Promise<Result<TurnOutcome, ExtractionUnavailable>> {
   const { conversationId, turn } = args;
   const observationId = turn.observationId;
   const rendered = renderTurn(loaded.rows, turn.cursor);
   // Nothing a correction could quote: no model call.
-  if (rendered.userText === "") return skipEmptyTurn(deps, { observationId });
+  if (rendered.userText === "") return ok(await skipEmptyTurn(deps, { observationId }));
 
   const text = {
     turn: rendered.transcript,
@@ -113,17 +118,28 @@ async function observeLoaded(
   let corrections: TurnCorrections;
   try {
     corrections = await extractTurnCorrections(text, args.scope, args.activeChannelTypes, deps);
-  } catch (err) {
-    const failure = classifyTurnFailure(err);
-    // Not the turn's doing: the step retries it, and the row stays as it is.
-    if (failure === null) throw new ExtractionUnavailableError(err);
-    logger.warn({ err, conversationId, observationId }, "observer: turn's extraction failed");
-    return recordTurnAttempt(deps, {
-      observationId,
-      from: "pending",
-      seen: loaded.attempts,
-      failure,
-    });
+  } catch (error) {
+    const failure = classifyTurnFailure(error);
+    if (failure === null) {
+      // Not the turn's doing: the step retries it, and the row stays as it is.
+      logger.warn(
+        { err: error, conversationId, observationId },
+        "observer: extraction unavailable",
+      );
+      return err({ kind: "extraction_unavailable" });
+    }
+    logger.warn(
+      { err: error, conversationId, observationId },
+      "observer: turn's extraction failed",
+    );
+    return ok(
+      await recordTurnAttempt(deps, {
+        observationId,
+        from: "pending",
+        seen: loaded.attempts,
+        failure,
+      }),
+    );
   }
 
   const evidenced = corrections.items.filter((c) => quotes(c.evidence, rendered.userText));
@@ -134,11 +150,13 @@ async function observeLoaded(
       "observer: dropped corrections whose evidence the turn's user text doesn't hold",
     );
   }
-  return applyTurnCorrections(deps, {
-    observationId,
-    corrections: { items: evidenced, rulesByLabel: corrections.rulesByLabel },
-    droppedNoEvidence,
-    scope: args.scope,
-    activeChannelTypes: args.activeChannelTypes,
-  });
+  return ok(
+    await applyTurnCorrections(deps, {
+      observationId,
+      corrections: { items: evidenced, rulesByLabel: corrections.rulesByLabel },
+      droppedNoEvidence,
+      scope: args.scope,
+      activeChannelTypes: args.activeChannelTypes,
+    }),
+  );
 }

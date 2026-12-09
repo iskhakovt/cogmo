@@ -16,8 +16,8 @@ import { offlineWasm } from "../test/skills-fixtures.js";
 import type { SkillRunAs, SkillRunServices } from "./run-as.js";
 import { SkillRunnerImpl, type SkillRunnerOptions } from "./runner.js";
 import { DrizzleSkillStore, type SkillRunIdentity } from "./store/index.js";
-import { SysboxWorkerPool } from "./worker-sysbox/pool.js";
-import type { InvokeParams, InvokeResult } from "./worker-sysbox/worker.js";
+import { ContainerWorkerPool } from "./worker-container/pool.js";
+import type { InvokeParams, InvokeResult } from "./worker-container/worker.js";
 
 type SkillRunnerCtxHttp = NonNullable<SkillRunnerOptions["ctxHttp"]>;
 
@@ -1213,10 +1213,10 @@ async def run(inputs, ctx):
 });
 
 // Race + lifecycle invariants for the lazy container pool. Spies on
-// `SysboxWorkerPool.create` (named import is bound to the module's
+// `ContainerWorkerPool.create` (named import is bound to the module's
 // class object, so the spy propagates to warm-pool.ts's call site
 // without further plumbing) so we can control timing without
-// spinning up real sysbox containers.
+// spinning up real containers.
 const CONTAINER_MANIFEST = `---
 name: container-test
 description: container test skill
@@ -1235,7 +1235,7 @@ describe("SkillRunnerImpl container pool lifecycle", () => {
   let createSpy: ReturnType<typeof vi.spyOn>;
 
   beforeEach(() => {
-    createSpy = vi.spyOn(SysboxWorkerPool, "create");
+    createSpy = vi.spyOn(ContainerWorkerPool, "create");
   });
   afterEach(() => {
     createSpy.mockRestore();
@@ -1249,7 +1249,7 @@ describe("SkillRunnerImpl container pool lifecycle", () => {
         return { ok: true, output: { x: 7 }, workerReusable: true };
       }),
       dispose: vi.fn(async () => undefined),
-    } as unknown as SysboxWorkerPool;
+    } as unknown as ContainerWorkerPool;
   }
 
   async function makeContainerRunner() {
@@ -1271,10 +1271,12 @@ describe("SkillRunnerImpl container pool lifecycle", () => {
     return runner;
   }
 
-  it("dedupes concurrent first-callers — one SysboxWorkerPool.create across N parallel invokes", async () => {
+  it("dedupes concurrent first-callers — one ContainerWorkerPool.create across N parallel invokes", async () => {
     const fakePool = makeFakePool();
-    let resolveCreate: (p: SysboxWorkerPool) => void = () => {};
-    createSpy.mockImplementation(() => new Promise<SysboxWorkerPool>((r) => (resolveCreate = r)));
+    let resolveCreate: (p: ContainerWorkerPool) => void = () => {};
+    createSpy.mockImplementation(
+      () => new Promise<ContainerWorkerPool>((r) => (resolveCreate = r)),
+    );
     const runner = await makeContainerRunner();
 
     // Three invokes fire before the pool finishes constructing — all
@@ -1438,7 +1440,7 @@ describe("SkillRunnerImpl container pool lifecycle", () => {
     expect(run).toMatchObject({ recoveryPoint: "finished", deadlineAt: null });
   });
 
-  it("invoke after shutdown throws and never calls SysboxWorkerPool.create", async () => {
+  it("invoke after shutdown throws and never calls ContainerWorkerPool.create", async () => {
     const runner = await makeContainerRunner();
     // No pool was ever created. Shutdown still flips `#disposed` so a
     // post-shutdown container invoke can't lazy-spawn one.
@@ -1534,8 +1536,10 @@ describe("SkillRunnerImpl container pool lifecycle", () => {
 
   it("shutdown awaits in-flight pool init and disposes the late-arriving pool", async () => {
     const fakePool = makeFakePool();
-    let resolveCreate: (p: SysboxWorkerPool) => void = () => {};
-    createSpy.mockImplementation(() => new Promise<SysboxWorkerPool>((r) => (resolveCreate = r)));
+    let resolveCreate: (p: ContainerWorkerPool) => void = () => {};
+    createSpy.mockImplementation(
+      () => new Promise<ContainerWorkerPool>((r) => (resolveCreate = r)),
+    );
     const runner = await makeContainerRunner();
 
     // Kick off pool init via an invoke — it will hang on the
@@ -1565,7 +1569,7 @@ describe("SkillRunnerImpl container pool lifecycle", () => {
   });
 
   it("shutdown during a pool start that fails resolves, and no pool starts after it", async () => {
-    const start = Promise.withResolvers<SysboxWorkerPool>();
+    const start = Promise.withResolvers<ContainerWorkerPool>();
     createSpy.mockImplementation(() => start.promise);
     const runner = await makeContainerRunner();
 
