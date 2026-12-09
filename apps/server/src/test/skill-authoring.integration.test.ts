@@ -251,7 +251,7 @@ describe.skipIf("skip" in daemon)("skill-authoring e2e", { timeout: 40 * 60_000 
 
     bootstrapResult = await bootstrap({
       providerOverride: provider,
-      sandboxClientOverride: sandbox,
+      sandboxClientOverride: { client: sandbox, instanceId: instance.id },
       // Both modes: the cassette covers the model, not the skill's own
       // request, so a live CoinGecko would make the run depend on its uptime
       // and rate limits in replay and record alike.

@@ -109,9 +109,10 @@ export interface BootstrapOptions {
    * pulling a 10-service self-hosted compose. The override is treated
    * as a coding-capable backend: `sandbox` AND `codingSandbox` both
    * resolve to it (the orchestrator branches on `capabilities`, not
-   * backend identity).
+   * backend identity). `instanceId` is the one the client was created
+   * with, which its crash reconcile checks.
    */
-  sandboxClientOverride?: SandboxClient;
+  sandboxClientOverride?: { client: SandboxClient; instanceId: string };
   /**
    * The clock the sandbox stage's Docker daemon reads time out on. Used by
    * tests to end a read that never answers without waiting out

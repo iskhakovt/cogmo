@@ -80,7 +80,7 @@ export async function createGiteaRepo(
       name: repo.name,
       auto_init: repo.autoInit,
       default_branch: repo.defaultBranch,
-      private: false,
+      private: true,
     }),
   });
   if (!resp.ok) {
