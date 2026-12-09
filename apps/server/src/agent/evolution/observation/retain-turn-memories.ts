@@ -70,6 +70,26 @@ export async function retainTurnMemories(
     .exhaustive();
 }
 
+/**
+ * How long a retain may take before it reads as unavailable. The provider
+ * bounds no request, and a hung one would otherwise run the step to its own
+ * timeout, which counts against the turn.
+ */
+const RETAIN_DEADLINE_MS = 120_000;
+
+/** `work`, or a rejection once `ms` have passed. The work itself is not stopped. */
+async function beforeDeadline<T>(work: Promise<T>, ms: number): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  const deadline = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`no answer within ${ms} ms`)), ms);
+  });
+  try {
+    return await Promise.race([work, deadline]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function retain(
   deps: RetainTurnMemoriesDeps,
   args: RetainTurnMemoriesArgs,
@@ -81,7 +101,7 @@ async function retain(
   const batch = retainItems(extraction, turn.cursor);
   if (batch.length > 0) {
     try {
-      await deps.memory.retainBatch(fire.userId, batch);
+      await beforeDeadline(deps.memory.retainBatch(fire.userId, batch), RETAIN_DEADLINE_MS);
     } catch (error) {
       logger.warn(
         { err: error, conversationId: fire.conversationId, observationId: turn.observationId },

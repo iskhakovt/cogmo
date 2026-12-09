@@ -234,6 +234,22 @@ describe("retainTurnMemories", () => {
     });
   });
 
+  it("returns a retain that never answers as unavailable once its deadline passes", async () => {
+    vi.useFakeTimers();
+    try {
+      const { store, memory, run } = setup({});
+      memory.retainBatch.mockReturnValue(new Promise<void>(() => {}));
+
+      const outcome = run();
+      await vi.advanceTimersByTimeAsync(120_000);
+
+      expect(await outcome).toEqual({ kind: "retain_unavailable" });
+      expect(store.transitionExtractedTurn).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("returns a failed retain as unavailable and leaves the row `extracted`", async () => {
     const { store, memory, run } = setup({});
     memory.retainBatch.mockRejectedValue(new Error("hindsight: 503 Service Unavailable"));
