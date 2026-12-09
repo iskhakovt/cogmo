@@ -41,6 +41,7 @@ const EXPECTED = [
   "run-branch-sweep-cron",
   "run-branch-sweep-repo",
   "sandbox-reaper",
+  "scheduled-task-fire",
   "scheduled-task-ticker",
   "skill-cron-ticker",
   "skill-runs-sweeper",

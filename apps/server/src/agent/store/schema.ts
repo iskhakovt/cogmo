@@ -10,6 +10,7 @@ export * from "./schema/llm-providers.js";
 export * from "./schema/pending-memories.js";
 export * from "./schema/profile-classes.js";
 export * from "./schema/profiles.js";
+export * from "./schema/scheduled-task-fires.js";
 export * from "./schema/scheduled-tasks.js";
 export * from "./schema/steering-rules.js";
 export * from "./schema/sub-agents.js";
