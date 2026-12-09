@@ -5,6 +5,7 @@ import type { LlmProvider } from "../../llm/provider.js";
 import type { ChatParams, LlmResponse, Message } from "../../llm/types.js";
 import { logger } from "../../logger.js";
 import type { MemoryProvider, RetainBatchItem } from "../../memory/provider.js";
+import { applicationFailureOf } from "../../temporal/activity-failure.js";
 import { expectDefined } from "../../test/assertions.js";
 import {
   mockAgentStore,
@@ -19,6 +20,8 @@ import type {
   PendingMemory,
   TurnObservation,
 } from "../store/index.js";
+import type { StepFailureKind } from "./observation/settled.js";
+import { ObserverStepErrorSchema } from "./observation/step-error.js";
 import {
   type ObserverCalls,
   type ObserverRun,
@@ -221,20 +224,22 @@ function recordedCalls(deps: ObserverDeps, ids: string[]): ObserverCalls {
   });
 }
 
+/** A call's throw as the workflow reads it: the kind it was typed with, else `internal`. */
+function kindOf(err: unknown): StepFailureKind {
+  const parsed = ObserverStepErrorSchema.safeParse(applicationFailureOf(err)?.details[0]);
+  return parsed.success ? parsed.data.kind : "internal";
+}
+
 /**
  * The workflow's steps once a step has used up its retries: a call's error
- * ends its step as a failure value, named as the activity's failure keeps it.
+ * ends its step as a failure value, read as the workflow reads it.
  */
 function exhaustedRetriesStep(): Harness {
   const ids: string[] = [];
   return {
     ids,
     steps: (deps) =>
-      observerSteps(recordedCalls(deps, ids), (step, err) => ({
-        step,
-        name: err instanceof Error ? err.name : "Error",
-        message: err instanceof Error ? err.message : String(err),
-      })),
+      observerSteps(recordedCalls(deps, ids), (step, err) => ({ step, kind: kindOf(err) })),
   };
 }
 
@@ -338,7 +343,7 @@ describe("runObserver phase isolation", () => {
         phase: "corrections",
         failure: expect.objectContaining({
           step: "observeCorrectionTurn",
-          name: "ExtractionUnavailableError",
+          kind: "extraction_unavailable",
         }),
       }),
       expect.stringContaining("observer"),
@@ -481,13 +486,32 @@ describe("runObserver phase isolation", () => {
     expect(staged).toHaveLength(1);
   });
 
+  it("counts as drained only the rows its retain read, not one another fire drained since", async () => {
+    const other: PendingMemory = { ...expectDefined(PENDING[0], "pending row"), id: "pending-2" };
+    const getPendingMemories = vi
+      .fn<AgentStore["getPendingMemories"]>()
+      // The batch, then its classification, read both rows.
+      .mockResolvedValueOnce([...PENDING, other])
+      .mockResolvedValueOnce([...PENDING, other])
+      // By the retain, another fire's drain has deleted `pending-2`.
+      .mockResolvedValue(PENDING);
+    const deps = observerDeps({ provider: routedProvider(), store: { getPendingMemories } });
+
+    const result = await fire(exhaustedRetriesStep(), deps, {
+      triggeredBy: "idle",
+      runId: "run-1",
+    });
+
+    expect(result).toMatchObject({ drained: { drained: 1, byNetwork: { bank: 1 } } });
+  });
+
   it("propagates a failure that did not come from a step with exhausted retries", async () => {
     // `/reflect` runs the Observer through a harness with no retries; its
     // caller surfaces the error to the user instead of reporting zeros.
     const deps = observerDeps({ provider: routedProvider({ corrections: UNAVAILABLE }) });
 
     await expect(fire(syncStep, deps, { triggeredBy: "idle", runId: "run-1" })).rejects.toThrow(
-      /provider unavailable/,
+      "extraction_unavailable",
     );
     expect(deps.memory.retainBatch).not.toHaveBeenCalled();
   });
@@ -630,7 +654,7 @@ describe("runObserver corrections by turn", () => {
       id: "obs-2",
       from: "pending",
       seen: 0,
-      failure: { kind: "exhausted", message: expect.stringContaining("connection reset") },
+      failure: { kind: "exhausted", message: "observeCorrectionTurn: internal" },
       giveUp: false,
     });
   });
@@ -789,7 +813,7 @@ describe("runObserver memories by turn", () => {
       id: "mem-1",
       from: "extracted",
       seen: 1,
-      failure: { kind: "exhausted", message: expect.stringContaining("connection reset") },
+      failure: { kind: "exhausted", message: "observeMemoryTurn: internal" },
       giveUp: false,
     });
   });

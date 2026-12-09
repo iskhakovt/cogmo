@@ -364,7 +364,7 @@ describe.skipIf(LIVE_API_KEY === undefined)(
             );
             let extracted: ExtractionResult = NO_CORRECTIONS;
             for (const turn of plan.turns) {
-              const outcome = await observeTurnCorrections(
+              const observed = await observeTurnCorrections(
                 {
                   provider: usage.metered(provider),
                   model: EXTRACTION_MODEL,
@@ -378,6 +378,10 @@ describe.skipIf(LIVE_API_KEY === undefined)(
                   activeChannelTypes: CHANNEL_TYPES,
                 },
               );
+              if (observed.isErr()) {
+                throw new Error(`turn ${turn.observationId} ended ${observed.error.kind}`);
+              }
+              const outcome = observed.value;
               if (outcome.kind === "applied") {
                 extracted = addExtractionResults(extracted, outcome.result);
               } else if (outcome.kind !== "skipped") {

@@ -2,8 +2,8 @@
  * `/reflect`: one Observer fire, run in-process over direct calls, so the
  * digest comes back in the same reply rather than asking the user to poll
  * `/learned`. The calls have no retries, so a failing step's error reaches the
- * caller as it was thrown, and the user sees it, rather than a fire reported
- * with a failed phase. It runs beside the conversation's lane, not on it; the
+ * caller, typed as the activity's would be, and the user sees it, rather than
+ * a fire reported with a failed phase. It runs beside the conversation's lane, not on it; the
  * turn rows' guarded transitions keep a concurrent idle fire from applying a
  * turn twice.
  */

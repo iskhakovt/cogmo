@@ -14,12 +14,15 @@ import { RefusalError } from "../../llm/fallback.js";
 import type { LlmProvider } from "../../llm/provider.js";
 import type { ChatParams, LlmResponse } from "../../llm/types.js";
 import type { MemoryProvider, RetainBatchItem } from "../../memory/provider.js";
+import { applicationFailureOf } from "../../temporal/activity-failure.js";
 import { expectDefined, expectOk } from "../../test/assertions.js";
 import { mockProvider, mockResolver, mockTransportStore } from "../../test/factories.js";
 import { createTestDatabase, truncateAll } from "../../test/pglite.js";
 import { type AgentStore, DrizzleAgentStore } from "../store/index.js";
 import { evolutionEvents, messages, steeringRules, turnObservations } from "../store/schema.js";
 import { discoverTurns } from "./observation/discover-turns.js";
+import type { StepFailureKind } from "./observation/settled.js";
+import { ObserverStepErrorSchema } from "./observation/step-error.js";
 import type { StoredMemory } from "./observation/turn-extraction.js";
 import { type ObserverRun, type ObserverSteps, observerSteps, runObserver } from "./observer.js";
 import { createObserverCalls, type ObserverDeps, observerLog } from "./observer-function.js";
@@ -230,15 +233,20 @@ async function storeLisbonExtraction(
   return first;
 }
 
+/** A call's throw as the workflow reads it: the kind it was typed with, else `internal`. */
+function kindOf(err: unknown): StepFailureKind {
+  const parsed = ObserverStepErrorSchema.safeParse(applicationFailureOf(err)?.details[0]);
+  return parsed.success ? parsed.data.kind : "internal";
+}
+
 /**
  * The workflow's steps once a step has failed for good: its error ends the
- * step as a failure value, named as the activity's failure keeps it.
+ * step as a failure value, read as the workflow reads it.
  */
 function sdkFailingStep(observerDeps: ObserverDeps): ObserverSteps {
   return observerSteps(createObserverCalls(observerDeps), (step, err) => ({
     step,
-    name: err instanceof Error ? err.name : "Error",
-    message: err instanceof Error ? err.message : String(err),
+    kind: kindOf(err),
   }));
 }
 

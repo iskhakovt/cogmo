@@ -6,13 +6,15 @@
  * compartment description or memory content passes through workflow history.
  */
 
-import { ApplicationFailure } from "@temporalio/common";
+import { ApplicationFailure, CancelledFailure } from "@temporalio/common";
+import { err, ok, type Result } from "neverthrow";
 import type { Transactor } from "../../db/index.js";
 import type { LlmProvider } from "../../llm/provider.js";
 import { type LlmProviderResolver, ProviderConfigError } from "../../llm/resolver.js";
 import { withSignal } from "../../llm/with-signal.js";
 import { logger } from "../../logger.js";
 import type { MemoryProvider } from "../../memory/provider.js";
+import { resultActivity } from "../../temporal/activity.js";
 import { defineFunction, type RegisteredFunction } from "../../temporal/flow/define.js";
 import { heartbeating } from "../../temporal/heartbeat.js";
 import type { TransportStore } from "../../transport/store/index.js";
@@ -27,14 +29,13 @@ import {
 } from "./drain-pending-memories.js";
 import type { CompartmentDefinition } from "./memory-extraction-schema.js";
 import { discoverTurns } from "./observation/discover-turns.js";
-import { ExtractionUnavailableError } from "./observation/failure.js";
 import { observeTurnCorrections } from "./observation/observe-turn-corrections.js";
 import { observeTurnMemories } from "./observation/observe-turn-memories.js";
 import { recordTurnAttempt } from "./observation/record-turn-attempt.js";
 import { releaseHeldTurns } from "./observation/release-held-turns.js";
 import type { ObserverLog } from "./observation/settled.js";
-import { isUnavailable } from "./observation/unavailable.js";
-import type { ObserverCalls } from "./observer.js";
+import { OBSERVER_STEP_DISPOSITIONS, type ObserverStepError } from "./observation/step-error.js";
+import type { LoadedFire, ObserverCalls } from "./observer.js";
 
 export function observerFunction(): RegisteredFunction {
   return defineFunction({
@@ -67,25 +68,37 @@ export const observerLog: ObserverLog = {
 /** A call's cancellation: the activity's signal, or none in-process. */
 type Cancel = AbortSignal | null;
 
+type ConfigError = Extract<ObserverStepError, { kind: "config" }>;
+
+/** The provider for `model`, or `config` when it doesn't resolve; any other throw passes. */
 async function providerFor(
   deps: ObserverDeps,
   model: string,
   cancel: Cancel,
-): Promise<LlmProvider> {
-  const { provider } = await deps.resolveProvider(model);
-  return cancel === null ? provider : withSignal(provider, cancel);
+): Promise<Result<LlmProvider, ConfigError>> {
+  try {
+    const { provider } = await deps.resolveProvider(model);
+    return ok(cancel === null ? provider : withSignal(provider, cancel));
+  } catch (error) {
+    if (error instanceof ProviderConfigError) return err({ kind: "config" });
+    throw error;
+  }
 }
 
-/** A turn's provider: one that no longer resolves isn't the turn's failure. */
-async function turnProviderFor(
-  deps: ObserverDeps,
-  model: string,
-  cancel: Cancel,
-): Promise<LlmProvider> {
+/**
+ * What a turn's step loads before the turn: the provider, and the
+ * compartments. A failure here isn't the turn's, so it is returned as
+ * `extraction_unavailable`, which leaves the turn uncounted.
+ */
+async function loadForTurn<T>(
+  conversationId: string,
+  load: () => Promise<Result<T, ConfigError>>,
+): Promise<Result<T, ObserverStepError>> {
   try {
-    return await providerFor(deps, model, cancel);
-  } catch (err) {
-    throw new ExtractionUnavailableError(err);
+    return await load();
+  } catch (error) {
+    logger.warn({ err: error, conversationId }, "observer: a turn step's inputs didn't load");
+    return err({ kind: "extraction_unavailable" });
   }
 }
 
@@ -102,47 +115,67 @@ function loadCompartments(
   );
 }
 
-/** The steps, as calls `cancel` aborts. */
+/**
+ * The steps, as calls `cancel` aborts. A call that can fail with an
+ * `ObserverStepError` returns it as a `Result`, which `resultActivity`
+ * converts once, on the workflow and on `/reflect` alike.
+ */
 function observerCalls(deps: ObserverDeps, cancel: Cancel): ObserverCalls {
   const { runInTx, agentStore: store } = deps;
   return {
-    async loadObserverFire({ conversationId }) {
-      const loaded = await runInTx(async (tx) => {
-        const conv = await store.getConversation(tx, conversationId);
-        if (!conv) return { kind: "skipped", reason: "conversation_not_found" } as const;
-        const profile = await store.getProfile(tx, conv.profileId);
-        if (!profile) return { kind: "skipped", reason: "profile_not_found" } as const;
-        const fire: ObserverFire = {
-          conversationId,
-          userId: conv.userId,
-          profileId: conv.profileId,
-          // The Observer runs on the profile's model, so it shows that model
-          // only the rules the profile's turns see.
-          seesUserRules: admitsFirstParty(profile),
-        };
-        return {
-          kind: "fire",
-          fire,
-          model: profile.extractionModel ?? profile.model,
-          profileClass: profile.profileClass,
-          activeChannelTypes: await deps.transportStore.getActiveChannelTypes(tx, conversationId),
-        } as const;
-      });
-      // A model with no routing row or a missing secret fails the fire.
-      if (loaded.kind === "fire") await deps.resolveProvider(loaded.model);
-      return loaded;
-    },
+    loadObserverFire: resultActivity(
+      async ({
+        conversationId,
+      }: {
+        conversationId: string;
+      }): Promise<Result<LoadedFire, ConfigError>> => {
+        const loaded = await runInTx(async (tx): Promise<LoadedFire> => {
+          const conv = await store.getConversation(tx, conversationId);
+          if (!conv) return { kind: "skipped", reason: "conversation_not_found" } as const;
+          const profile = await store.getProfile(tx, conv.profileId);
+          if (!profile) return { kind: "skipped", reason: "profile_not_found" } as const;
+          const fire: ObserverFire = {
+            conversationId,
+            userId: conv.userId,
+            profileId: conv.profileId,
+            // The Observer runs on the profile's model, so it shows that model
+            // only the rules the profile's turns see.
+            seesUserRules: admitsFirstParty(profile),
+          };
+          return {
+            kind: "fire",
+            fire,
+            model: profile.extractionModel ?? profile.model,
+            profileClass: profile.profileClass,
+            activeChannelTypes: await deps.transportStore.getActiveChannelTypes(tx, conversationId),
+          } as const;
+        });
+        if (loaded.kind === "skipped") return ok(loaded);
+        // A model with no routing row or a missing secret fails the fire.
+        return (await providerFor(deps, loaded.model, null)).map(() => loaded);
+      },
+      OBSERVER_STEP_DISPOSITIONS,
+    ),
     discoverCorrectionTurns: ({ conversationId, limit }) =>
       discoverTurns({ runInTx, store }, { conversationId, phase: "corrections", limit }),
-    async observeCorrectionTurn({ model, ...args }) {
-      const provider = await turnProviderFor(deps, model, cancel);
-      return observeTurnCorrections({ provider, model, runInTx, store }, args);
-    },
+    observeCorrectionTurn: resultActivity(
+      async ({ model, ...args }: Parameters<ObserverCalls["observeCorrectionTurn"]>[0]) => {
+        const provider = await loadForTurn(args.conversationId, () =>
+          providerFor(deps, model, cancel),
+        );
+        if (provider.isErr()) return err(provider.error);
+        return observeTurnCorrections({ provider: provider.value, model, runInTx, store }, args);
+      },
+      OBSERVER_STEP_DISPOSITIONS,
+    ),
     recordObservationAttempt: (attempt) => recordTurnAttempt({ runInTx, store }, attempt),
-    async consolidateCorrectionRules({ profileId, model }) {
-      const provider = await providerFor(deps, model, cancel);
-      return consolidateRules(profileId, { provider, model, runInTx, store });
-    },
+    consolidateCorrectionRules: resultActivity(
+      async ({ profileId, model }: Parameters<ObserverCalls["consolidateCorrectionRules"]>[0]) =>
+        (await providerFor(deps, model, cancel)).asyncMap((provider) =>
+          consolidateRules(profileId, { provider, model, runInTx, store }),
+        ),
+      OBSERVER_STEP_DISPOSITIONS,
+    ),
     async discoverMemoryTurns({ fire, limit }) {
       const { released } = await releaseHeldTurns({ runInTx, store }, { fire });
       const plan = await discoverTurns(
@@ -151,14 +184,22 @@ function observerCalls(deps: ObserverDeps, cancel: Cancel): ObserverCalls {
       );
       return { ...plan, released };
     },
-    async observeMemoryTurn({ model, ...args }) {
-      const provider = await turnProviderFor(deps, model, cancel);
-      const customCompartments = await loadCompartments(deps, args.fire.userId);
-      return observeTurnMemories(
-        { provider, model, customCompartments, runInTx, store, memory: deps.memory },
-        args,
-      );
-    },
+    observeMemoryTurn: resultActivity(
+      async ({ model, ...args }: Parameters<ObserverCalls["observeMemoryTurn"]>[0]) => {
+        const inputs = await loadForTurn(args.fire.conversationId, async () =>
+          (await providerFor(deps, model, cancel)).asyncMap(async (provider) => ({
+            provider,
+            customCompartments: await loadCompartments(deps, args.fire.userId),
+          })),
+        );
+        if (inputs.isErr()) return err(inputs.error);
+        return observeTurnMemories(
+          { ...inputs.value, model, runInTx, store, memory: deps.memory },
+          args,
+        );
+      },
+      OBSERVER_STEP_DISPOSITIONS,
+    ),
     async loadPendingMemoryBatch({ fire, limit }) {
       const batch = await loadPendingBatch(fire, limit, { runInTx, store });
       return {
@@ -166,14 +207,23 @@ function observerCalls(deps: ObserverDeps, cancel: Cancel): ObserverCalls {
         deferredToFirstParty: batch.deferredToFirstParty,
       };
     },
-    async classifyPendingMemoryBatch({ fire, model, ids }) {
-      const provider = await providerFor(deps, model, cancel);
-      const customCompartments = await loadCompartments(deps, fire.userId);
-      return classifyPendingIds(
-        { provider, model, customCompartments, fire, runInTx, store },
-        { ids },
-      );
-    },
+    classifyPendingMemoryBatch: resultActivity(
+      async ({ fire, model, ids }: Parameters<ObserverCalls["classifyPendingMemoryBatch"]>[0]) =>
+        (await providerFor(deps, model, cancel)).asyncMap(async (provider) =>
+          classifyPendingIds(
+            {
+              provider,
+              model,
+              customCompartments: await loadCompartments(deps, fire.userId),
+              fire,
+              runInTx,
+              store,
+            },
+            { ids },
+          ),
+        ),
+      OBSERVER_STEP_DISPOSITIONS,
+    ),
     retainPendingMemoryBatch: (args) =>
       retainClassifiedPending({ runInTx, store, memory: deps.memory }, args),
     deletePendingMemoryBatch: ({ ids }) => runInTx((tx) => store.deletePendingMemories(tx, ids)),
@@ -205,48 +255,68 @@ export function createObserverCalls(deps: ObserverDeps): ObserverCalls {
 }
 
 /**
- * Keeps the name of a failure the turn didn't cause as the failure's type, so
- * the workflow tells it from one that counts against the turn.
+ * Fails an activity without the message of what it threw, which can carry a
+ * statement's bound parameters (a turn's facts, a rule's text): the worker
+ * logs the error, and history keeps the step's name. A failure
+ * `resultActivity` typed, whose message is its kind, and a cancellation pass
+ * as they are.
  */
-async function keepingUnavailable<T>(work: Promise<T>): Promise<T> {
+async function withoutContent<T>(step: keyof ObserverCalls, work: Promise<T>): Promise<T> {
   try {
     return await work;
-  } catch (err) {
-    if (err instanceof Error && isUnavailable(err)) {
-      throw ApplicationFailure.create({ type: err.name, message: err.message, cause: err });
-    }
-    throw err;
+  } catch (error) {
+    if (error instanceof ApplicationFailure || error instanceof CancelledFailure) throw error;
+    logger.error({ err: error, step }, "observer: step failed");
+    throw ApplicationFailure.create({ message: `${step} failed; the worker logged its error` });
   }
 }
 
 /**
  * The steps as activities. A call to a model or to Hindsight heartbeats and
- * aborts its model calls on the activity's cancellation; a model that doesn't
- * resolve fails the fire without a retry.
+ * aborts its model calls on the activity's cancellation.
  */
 export function createObserverActivities(deps: ObserverDeps): ObserverCalls {
   const plain = observerCalls(deps, null);
   const cancellable = (signal: AbortSignal) => observerCalls(deps, signal);
   return {
-    ...plain,
-    async loadObserverFire(args) {
-      try {
-        return await plain.loadObserverFire(args);
-      } catch (err) {
-        if (err instanceof ProviderConfigError) {
-          throw ApplicationFailure.nonRetryable(err.message, "ProviderConfigError");
-        }
-        throw err;
-      }
-    },
+    loadObserverFire: (args) => withoutContent("loadObserverFire", plain.loadObserverFire(args)),
+    discoverCorrectionTurns: (args) =>
+      withoutContent("discoverCorrectionTurns", plain.discoverCorrectionTurns(args)),
     observeCorrectionTurn: (args) =>
-      heartbeating((signal) => keepingUnavailable(cancellable(signal).observeCorrectionTurn(args))),
+      heartbeating((signal) =>
+        withoutContent("observeCorrectionTurn", cancellable(signal).observeCorrectionTurn(args)),
+      ),
+    recordObservationAttempt: (args) =>
+      withoutContent("recordObservationAttempt", plain.recordObservationAttempt(args)),
     consolidateCorrectionRules: (args) =>
-      heartbeating((signal) => cancellable(signal).consolidateCorrectionRules(args)),
+      heartbeating((signal) =>
+        withoutContent(
+          "consolidateCorrectionRules",
+          cancellable(signal).consolidateCorrectionRules(args),
+        ),
+      ),
+    discoverMemoryTurns: (args) =>
+      withoutContent("discoverMemoryTurns", plain.discoverMemoryTurns(args)),
     observeMemoryTurn: (args) =>
-      heartbeating((signal) => keepingUnavailable(cancellable(signal).observeMemoryTurn(args))),
+      heartbeating((signal) =>
+        withoutContent("observeMemoryTurn", cancellable(signal).observeMemoryTurn(args)),
+      ),
+    loadPendingMemoryBatch: (args) =>
+      withoutContent("loadPendingMemoryBatch", plain.loadPendingMemoryBatch(args)),
     classifyPendingMemoryBatch: (args) =>
-      heartbeating((signal) => cancellable(signal).classifyPendingMemoryBatch(args)),
-    retainPendingMemoryBatch: (args) => heartbeating(() => plain.retainPendingMemoryBatch(args)),
+      heartbeating((signal) =>
+        withoutContent(
+          "classifyPendingMemoryBatch",
+          cancellable(signal).classifyPendingMemoryBatch(args),
+        ),
+      ),
+    retainPendingMemoryBatch: (args) =>
+      heartbeating(() =>
+        withoutContent("retainPendingMemoryBatch", plain.retainPendingMemoryBatch(args)),
+      ),
+    deletePendingMemoryBatch: (args) =>
+      withoutContent("deletePendingMemoryBatch", plain.deletePendingMemoryBatch(args)),
+    recordObserverEvent: (args) =>
+      withoutContent("recordObserverEvent", plain.recordObserverEvent(args)),
   };
 }

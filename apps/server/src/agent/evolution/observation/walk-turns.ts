@@ -13,9 +13,8 @@ import * as R from "remeda";
 import { match } from "ts-pattern";
 import type { OpenStatus, OpenTurn, TurnFailure } from "../../store/index.js";
 import type { ObservationPhaseValue } from "../../store/schema.js";
-import type { ObserverLog, Settled, StepFailure } from "./settled.js";
+import type { ObserverLog, Settled, StepFailure, StepFailureKind } from "./settled.js";
 import type { MemoryTurnOutcome, TurnOutcome, TurnSettled } from "./turn-outcome.js";
-import { isUnavailable } from "./unavailable.js";
 
 type OutcomeKind = TurnOutcome["kind"] | MemoryTurnOutcome["kind"];
 
@@ -73,17 +72,14 @@ export async function walkTurns<P extends WalkablePlan, O extends { kind: Outcom
       const { failure } = observed;
       exhausted(failure);
       failed = true;
-      // An unavailable call isn't the turn's: the turn stays as it is for a
-      // later fire. Any other failure counts against it, so a turn that keeps
-      // failing is given up after `MAX_TURN_ATTEMPTS` fires. Guarded on the
-      // plan's status and count, so a re-run counts once and a row another
-      // run moved since counts nothing.
-      if (!isUnavailable(failure)) {
+      // Guarded on the plan's status and count, so a re-run counts once and a
+      // row another run moved since counts nothing.
+      if (countsAgainstTurn(failure.kind)) {
         const recorded = await args.recordAttempt({
           observationId: turn.observationId,
           from: turn.status,
           seen: turn.attempts,
-          failure: { kind: "exhausted", message: failure.message },
+          failure: { kind: "exhausted", message: `${failure.step}: ${failure.kind}` },
         });
         if (recorded.ok) outcomes.push(recorded.value);
         else exhausted(recorded.failure);
@@ -100,6 +96,19 @@ export async function walkTurns<P extends WalkablePlan, O extends { kind: Outcom
     failed,
     remaining: plan.remaining + plan.turns.length - finished,
   };
+}
+
+/**
+ * Whether a turn step's failure counts against the turn, so a turn that keeps
+ * failing is given up after `MAX_TURN_ATTEMPTS` fires. A provider, Hindsight,
+ * a model that doesn't resolve or a timeout isn't the turn's: the turn stays
+ * as it is for a later fire.
+ */
+function countsAgainstTurn(kind: StepFailureKind): boolean {
+  return match(kind)
+    .with("extraction_unavailable", "retain_unavailable", "config", "timed_out", () => false)
+    .with("internal", () => true)
+    .exhaustive();
 }
 
 /** Whether the walk goes on to the next turn after this one's outcome. */

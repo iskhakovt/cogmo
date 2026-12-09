@@ -101,13 +101,19 @@ function setup(opts: { provider: LlmProvider; row: TurnObservation; store?: Part
     ...opts.store,
   });
   const deps = { provider: opts.provider, model: "m", runInTx: fakeRunInTx, store };
-  const run = () =>
-    observeTurnCorrections(deps, {
-      conversationId: "conv-1",
-      turn: TURN,
-      scope: SCOPE,
-      activeChannelTypes: [],
-    });
+  /** The outcome, or the failure that isn't the turn's. */
+  const run = async () =>
+    (
+      await observeTurnCorrections(deps, {
+        conversationId: "conv-1",
+        turn: TURN,
+        scope: SCOPE,
+        activeChannelTypes: [],
+      })
+    ).match(
+      (outcome) => outcome,
+      (failure) => failure,
+    );
   return { store, provider: opts.provider, run };
 }
 
@@ -256,14 +262,11 @@ describe("observeTurnCorrections", () => {
       expect(await run()).toEqual({ kind: "failed", attempts: 1, failure: "refusal" });
     });
 
-    it("rethrows one the turn didn't cause as unavailable, and records nothing", async () => {
+    it("returns one the turn didn't cause as unavailable, and records nothing", async () => {
       const outage = Object.assign(new Error("overloaded"), { status: 529 });
       const { store, run } = setup({ provider: throwing(outage), row: PENDING });
 
-      await expect(run()).rejects.toMatchObject({
-        name: "ExtractionUnavailableError",
-        cause: outage,
-      });
+      expect(await run()).toEqual({ kind: "extraction_unavailable" });
       expect(store.recordTurnAttempt).not.toHaveBeenCalled();
     });
 

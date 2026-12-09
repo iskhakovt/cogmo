@@ -3,11 +3,19 @@
  * the workflow and on `/reflect` (design/observation.md → Steps).
  */
 
-/** A step that failed after its retries: which, and the name and message of what it threw. */
+import type { ObserverStepError } from "./step-error.js";
+
+/**
+ * Why a step failed after its retries: an error it returned, `timed_out` for
+ * a start-to-close or heartbeat timeout, or `internal` for anything else it
+ * threw. A kind, never a message: failures pass through workflow history.
+ */
+export type StepFailureKind = ObserverStepError["kind"] | "timed_out" | "internal";
+
+/** A step that failed after its retries: which, and why. */
 export interface StepFailure {
   step: string;
-  name: string;
-  message: string;
+  kind: StepFailureKind;
 }
 
 /** A step's value, or the failure it ended with after its retries. */

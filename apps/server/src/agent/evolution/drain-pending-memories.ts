@@ -151,7 +151,6 @@ export interface PendingClassification {
   classified: ClassifiedPending[];
   /** Ids of rows a memory rule forbids: deleted without a retain. */
   withheld: string[];
-  byNetwork: Record<string, number>;
   /** Rows of the batch left pending, unclassified, for a first-party fire. */
   deferredToFirstParty: number;
 }
@@ -291,16 +290,15 @@ export async function classifyPendingIds(
   return {
     classified: result.successful.map((r) => ({ id: r.id, tags: r.tags })),
     withheld: result.withheld,
-    byNetwork: result.byNetwork,
     deferredToFirstParty: result.deferredToFirstParty,
   };
 }
 
 /**
- * Read the classified rows again by id and retain them with their labels. A
- * row deleted since, by another fire's drain, is not retained again. Each
- * row is retained under its id as the document id, so a re-run replaces the
- * documents it wrote.
+ * Read the classified rows again by id and retain them with their labels,
+ * returning the ids retained. A row deleted since, by another fire's drain,
+ * is not retained again or returned. Each row is retained under its id as the
+ * document id, so a re-run replaces the documents it wrote.
  */
 export async function retainClassifiedPending(
   deps: {
@@ -309,7 +307,7 @@ export async function retainClassifiedPending(
     memory: Pick<MemoryProvider, "retainBatch">;
   },
   args: { userId: string; rows: ReadonlyArray<ClassifiedPending> },
-): Promise<void> {
+): Promise<string[]> {
   const tags = new Map(args.rows.map((r) => [r.id, r.tags]));
   const pending = await deps.runInTx((tx) =>
     deps.store.getPendingMemories(tx, args.userId, undefined, { ids: [...tags.keys()] }),
@@ -331,6 +329,7 @@ export async function retainClassifiedPending(
         ];
   });
   if (rows.length > 0) await deps.memory.retainBatch(args.userId, buildRetainItems(rows));
+  return rows.map((r) => r.id);
 }
 
 /**

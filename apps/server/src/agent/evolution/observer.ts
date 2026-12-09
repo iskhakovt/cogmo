@@ -31,6 +31,7 @@
 
 import * as R from "remeda";
 import { match } from "ts-pattern";
+import type { ActivityOutcome } from "../../temporal/activity.js";
 import type { OpenTurn } from "../store/index.js";
 import type { ConsolidationResult } from "./consolidate-rules.js";
 import type {
@@ -87,13 +88,23 @@ export interface ObserverOutcome {
 }
 
 /**
+ * A call that can fail with an `ObserverStepError`: its value, the error
+ * having been thrown typed by its kind (`resultActivity`).
+ */
+type Converted<T> = ActivityOutcome<T, never>;
+
+function settledValue<T>(outcome: Converted<T>): T {
+  return outcome.ok ? outcome.value : outcome.error;
+}
+
+/**
  * The steps of a fire. Each takes and returns serializable ids, counts and
  * verdicts, and is idempotent on the rows it reads, so a retry after its
  * commit changes nothing twice (design/observation.md → Steps).
  */
 export interface ObserverCalls {
   /** The conversation, its profile and the model, or why there is no fire. A model that doesn't resolve fails the fire. */
-  loadObserverFire(args: { conversationId: string }): Promise<LoadedFire>;
+  loadObserverFire(args: { conversationId: string }): Promise<Converted<LoadedFire>>;
   discoverCorrectionTurns(args: { conversationId: string; limit: number }): Promise<TurnPlan>;
   observeCorrectionTurn(args: {
     conversationId: string;
@@ -101,12 +112,12 @@ export interface ObserverCalls {
     scope: ExtractionScope;
     activeChannelTypes: ReadonlyArray<string>;
     model: string;
-  }): Promise<TurnOutcome>;
+  }): Promise<Converted<TurnOutcome>>;
   recordObservationAttempt(args: TurnAttempt): Promise<TurnSettled>;
   consolidateCorrectionRules(args: {
     profileId: string;
     model: string;
-  }): Promise<ConsolidationResult>;
+  }): Promise<Converted<ConsolidationResult>>;
   discoverMemoryTurns(args: { fire: ObserverFire; limit: number }): Promise<MemoryTurnPlan>;
   observeMemoryTurn(args: {
     turn: OpenTurn;
@@ -114,17 +125,18 @@ export interface ObserverCalls {
     model: string;
     profileClass: string | null;
     runId: string;
-  }): Promise<MemoryTurnOutcome>;
+  }): Promise<Converted<MemoryTurnOutcome>>;
   loadPendingMemoryBatch(args: { fire: ObserverFire; limit: number }): Promise<PendingIdBatch>;
   classifyPendingMemoryBatch(args: {
     fire: ObserverFire;
     model: string;
     ids: ReadonlyArray<string>;
-  }): Promise<PendingClassification>;
+  }): Promise<Converted<PendingClassification>>;
+  /** The ids retained: a row another fire's drain deleted since is not. */
   retainPendingMemoryBatch(args: {
     userId: string;
     rows: ReadonlyArray<ClassifiedPending>;
-  }): Promise<void>;
+  }): Promise<string[]>;
   deletePendingMemoryBatch(args: { ids: ReadonlyArray<string> }): Promise<void>;
   /** The audit row; at least once, since a retry after its commit inserts a second. */
   recordObserverEvent(args: {
@@ -196,12 +208,10 @@ interface TurnPhase<T> extends SettledPhase<T> {
   planned: number;
 }
 
-const NOTHING_DRAINED: DrainPendingResult = {
-  drained: 0,
-  byNetwork: {},
-  withheld: 0,
-  deferredToFirstParty: 0,
-};
+/** A drain that retained and withheld nothing. */
+function nothingDrained(deferredToFirstParty: number): DrainPendingResult {
+  return { drained: 0, byNetwork: {}, withheld: 0, deferredToFirstParty };
+}
 
 /** A phase whose step failed after its retries: logged, and reported as `fallback`. */
 function failedPhase<T>(
@@ -247,7 +257,9 @@ async function observeCorrections(
       ),
     observe: (turn) =>
       steps.settle("observeCorrectionTurn", (c) =>
-        c.observeCorrectionTurn({ conversationId, turn, scope, activeChannelTypes, model }),
+        c
+          .observeCorrectionTurn({ conversationId, turn, scope, activeChannelTypes, model })
+          .then(settledValue),
       ),
     recordAttempt: (attempt) =>
       steps.settle("recordObservationAttempt", (c) => c.recordObservationAttempt(attempt)),
@@ -300,7 +312,7 @@ async function observeMemories(
       steps.settle("discoverMemoryTurns", (c) => c.discoverMemoryTurns({ fire, limit })),
     observe: (turn) =>
       steps.settle("observeMemoryTurn", (c) =>
-        c.observeMemoryTurn({ turn, fire, model, profileClass, runId }),
+        c.observeMemoryTurn({ turn, fire, model, profileClass, runId }).then(settledValue),
       ),
     recordAttempt: (attempt) =>
       steps.settle("recordObservationAttempt", (c) => c.recordObservationAttempt(attempt)),
@@ -354,7 +366,7 @@ async function drainPending(
 ): Promise<{ phase: SettledPhase<DrainPendingResult>; staged: number }> {
   const { fire, model } = args;
   const fail = (failure: StepFailure) =>
-    failedPhase(log, fire.conversationId, "drain", NOTHING_DRAINED, failure);
+    failedPhase(log, fire.conversationId, "drain", nothingDrained(0), failure);
   const done = (result: DrainPendingResult): SettledPhase<DrainPendingResult> => ({
     phase: "drain",
     result,
@@ -369,40 +381,45 @@ async function drainPending(
   const staged = ids.length;
   if (staged === 0) {
     return {
-      phase: done({ ...NOTHING_DRAINED, deferredToFirstParty: loaded.value.deferredToFirstParty }),
+      phase: done(nothingDrained(loaded.value.deferredToFirstParty)),
       staged,
     };
   }
 
   const classified = await steps.settle("classifyPendingMemoryBatch", (c) =>
-    c.classifyPendingMemoryBatch({ fire, model, ids }),
+    c.classifyPendingMemoryBatch({ fire, model, ids }).then(settledValue),
   );
   if (!classified.ok) return { phase: fail(classified.failure), staged };
-  const { classified: rows, withheld, byNetwork } = classified.value;
+  const { classified: rows, withheld } = classified.value;
   const deferredToFirstParty =
     loaded.value.deferredToFirstParty + classified.value.deferredToFirstParty;
   if (rows.length === 0 && withheld.length === 0) {
-    return { phase: done({ ...NOTHING_DRAINED, deferredToFirstParty }), staged };
+    return { phase: done(nothingDrained(deferredToFirstParty)), staged };
   }
 
   // Each row is tagged with its own staging profile's class, so a batch that
   // mixes rows staged by different profiles keeps each one's speaker
   // isolation whichever conversation's fire drains it. A batch that is all
-  // withheld has nothing to retain.
+  // withheld has nothing to retain. The counts are of the rows the retain
+  // read: one another fire's drain deleted since is neither retained nor
+  // counted.
+  let retainedIds: ReadonlySet<string> = new Set();
   if (rows.length > 0) {
     const retained = await steps.settle("retainPendingMemoryBatch", (c) =>
       c.retainPendingMemoryBatch({ userId: fire.userId, rows }),
     );
     if (!retained.ok) return { phase: fail(retained.failure), staged };
+    retainedIds = new Set(retained.value);
   }
   const deleted = await steps.settle("deletePendingMemoryBatch", (c) =>
     c.deletePendingMemoryBatch({ ids: [...rows.map((r) => r.id), ...withheld] }),
   );
   if (!deleted.ok) return { phase: fail(deleted.failure), staged };
+  const drained = rows.filter((r) => retainedIds.has(r.id));
   return {
     phase: done({
-      drained: rows.length,
-      byNetwork,
+      drained: drained.length,
+      byNetwork: R.countBy(drained, (r) => r.tags.network),
       withheld: withheld.length,
       deferredToFirstParty,
     }),
@@ -422,7 +439,7 @@ export async function runObserver(
   const { conversationId, triggeredBy } = run;
   const startedAt = Date.now();
 
-  const loaded = await steps.calls.loadObserverFire({ conversationId });
+  const loaded = settledValue(await steps.calls.loadObserverFire({ conversationId }));
   if (loaded.kind === "skipped") {
     log.warn(
       match(loaded.reason)
@@ -449,7 +466,7 @@ export async function runObserver(
   let consolidation: SettledPhase<ConsolidationResult | null> | null = null;
   if (corrections.result.consolidationNeeded) {
     const consolidated = await steps.settle("consolidateCorrectionRules", (c) =>
-      c.consolidateCorrectionRules({ profileId: fire.profileId, model }),
+      c.consolidateCorrectionRules({ profileId: fire.profileId, model }).then(settledValue),
     );
     consolidation = consolidated.ok
       ? { phase: "consolidation", result: consolidated.value, failed: false }

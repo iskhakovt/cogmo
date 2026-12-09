@@ -5,12 +5,8 @@
  */
 
 import { log, proxyActivities, workflowInfo } from "@temporalio/workflow";
-import {
-  applicationFailureOf,
-  rethrowUnlessActivityFailure,
-} from "../../temporal/activity-failure.js";
 import type { FlowEventOf } from "../../temporal/flow/types.js";
-import type { StepFailure } from "./observation/settled.js";
+import { readStepFailure } from "./observation/read-step-failure.js";
 import { type ObserverCalls, type ObserverResult, observerSteps, runObserver } from "./observer.js";
 
 const RETRY = { maximumAttempts: 2 } as const;
@@ -40,14 +36,6 @@ const calls: ObserverCalls = {
   recordObserverEvent: store.recordObserverEvent,
 };
 
-/** An activity's failure after its retries, with the type its error kept; anything else rethrows. */
-function failureOf(step: string, error: unknown): StepFailure {
-  rethrowUnlessActivityFailure(error);
-  const failure = applicationFailureOf(error);
-  const cause = error.cause instanceof Error ? error.cause : error;
-  return { step, name: failure?.type ?? cause.name, message: cause.message };
-}
-
 export async function observerWorkflow(
   event: FlowEventOf<"conversation/idle">,
 ): Promise<ObserverResult> {
@@ -57,7 +45,7 @@ export async function observerWorkflow(
       triggeredBy: "idle",
       runId: workflowInfo().workflowId,
     },
-    observerSteps(calls, failureOf),
+    observerSteps(calls, readStepFailure),
     log,
   );
 }

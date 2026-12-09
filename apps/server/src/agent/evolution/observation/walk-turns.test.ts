@@ -3,9 +3,8 @@ import type { Transactor } from "../../../db/index.js";
 import { mockAgentStore } from "../../../test/factories.js";
 import type { OpenTurn } from "../../store/index.js";
 import type { ObservationPhaseValue } from "../../store/schema.js";
-import { ExtractionUnavailableError, RetainUnavailableError } from "./failure.js";
 import { recordTurnAttempt } from "./record-turn-attempt.js";
-import type { ObserverLog, Settled } from "./settled.js";
+import type { ObserverLog, Settled, StepFailureKind } from "./settled.js";
 import type { MemoryTurnOutcome } from "./turn-outcome.js";
 import { type WalkablePlan, walkTurns } from "./walk-turns.js";
 
@@ -32,18 +31,16 @@ const APPLIED: MemoryTurnOutcome = {
 };
 
 /**
- * Steps after their retries are spent: a listed step ends with its error's
- * name and message as the value the walk reads, and every other step runs.
+ * Steps after their retries are spent: a listed step ends with its failure's
+ * kind as the value the walk reads, and every other step runs.
  * Records the steps in order, as `<step>` or `<step>:<observationId>`.
  */
-function harness(failing: ReadonlyMap<string, Error>) {
+function harness(failing: ReadonlyMap<string, StepFailureKind>) {
   const ids: string[] = [];
   async function settle<T>(id: string, run: () => Promise<T>): Promise<Settled<T>> {
     ids.push(id);
-    const err = failing.get(id);
-    if (err !== undefined) {
-      return { ok: false, failure: { step: id, name: err.name, message: err.message } };
-    }
+    const kind = failing.get(id);
+    if (kind !== undefined) return { ok: false, failure: { step: id, kind } };
     return { ok: true, value: await run() };
   }
   return { settle, ids };
@@ -53,7 +50,7 @@ function setup(opts: {
   plan: WalkablePlan;
   outcomes?: ReadonlyArray<MemoryTurnOutcome>;
   phase?: ObservationPhaseValue;
-  failing?: ReadonlyMap<string, Error>;
+  failing?: ReadonlyMap<string, StepFailureKind>;
   discover?: () => Promise<WalkablePlan>;
 }) {
   const store = mockAgentStore();
@@ -126,22 +123,22 @@ describe("walkTurns", () => {
     expect(walked.failed).toBe(false);
   });
 
-  it.each([
-    new ExtractionUnavailableError(new Error("overloaded")),
-    new RetainUnavailableError(new Error("hindsight unreachable")),
-  ])("counts nothing against a turn whose step failed for good with $name", async (err) => {
-    const { store, observe, walk, ids } = setup({
-      plan: { turns: [turn("obs-1"), turn("obs-2")], remaining: 0 },
-      failing: new Map([["observe:obs-1", err]]),
-    });
+  it.each(["extraction_unavailable", "retain_unavailable", "config", "timed_out"] as const)(
+    "counts nothing against a turn whose step failed for good with %s",
+    async (kind) => {
+      const { store, observe, walk, ids } = setup({
+        plan: { turns: [turn("obs-1"), turn("obs-2")], remaining: 0 },
+        failing: new Map([["observe:obs-1", kind]]),
+      });
 
-    const walked = await walk();
+      const walked = await walk();
 
-    expect(ids).toEqual(["discover", "observe:obs-1"]);
-    expect(store.recordTurnAttempt).not.toHaveBeenCalled();
-    expect(observe).not.toHaveBeenCalled();
-    expect(walked).toMatchObject({ outcomes: [], failed: true, remaining: 2 });
-  });
+      expect(ids).toEqual(["discover", "observe:obs-1"]);
+      expect(store.recordTurnAttempt).not.toHaveBeenCalled();
+      expect(observe).not.toHaveBeenCalled();
+      expect(walked).toMatchObject({ outcomes: [], failed: true, remaining: 2 });
+    },
+  );
 
   it("counts any other failure against the turn, on the status and count the plan read", async () => {
     const { store, walk, ids } = setup({
@@ -149,7 +146,7 @@ describe("walkTurns", () => {
         turns: [turn("obs-1", { status: "extracted", attempts: 2 }), turn("obs-2")],
         remaining: 0,
       },
-      failing: new Map([["observe:obs-1", new Error("connection reset")]]),
+      failing: new Map([["observe:obs-1", "internal"]]),
     });
 
     const walked = await walk();
@@ -159,7 +156,7 @@ describe("walkTurns", () => {
       id: "obs-1",
       from: "extracted",
       seen: 2,
-      failure: { kind: "exhausted", message: "connection reset" },
+      failure: { kind: "exhausted", message: "observe:obs-1: internal" },
       giveUp: true,
     });
     expect(walked).toMatchObject({
@@ -172,8 +169,8 @@ describe("walkTurns", () => {
     const { observe, walk, ids } = setup({
       plan: { turns: [turn("obs-1"), turn("obs-2")], remaining: 0 },
       failing: new Map([
-        ["observe:obs-1", new Error("connection reset")],
-        ["attempt:obs-1", new Error("connection reset")],
+        ["observe:obs-1", "internal"],
+        ["attempt:obs-1", "internal"],
       ]),
     });
 
@@ -187,7 +184,7 @@ describe("walkTurns", () => {
   it("observes nothing when discovery fails for good", async () => {
     const { observe, walk } = setup({
       plan: { turns: [turn("obs-1")], remaining: 0 },
-      failing: new Map([["discover", new Error("connection reset")]]),
+      failing: new Map([["discover", "internal"]]),
     });
 
     expect(await walk()).toEqual({ plan: null, outcomes: [], failed: true, remaining: 0 });
@@ -215,7 +212,7 @@ describe("walkTurns", () => {
 
     const counted = setup({
       plan,
-      failing: new Map([["observe:obs-1", new Error("connection reset")]]),
+      failing: new Map([["observe:obs-1", "internal"]]),
     });
     vi.mocked(counted.store.recordTurnAttempt).mockRejectedValueOnce(bug);
     await expect(counted.walk()).rejects.toBe(bug);
@@ -256,7 +253,7 @@ describe("walkTurns", () => {
     });
 
     it("subtracts a turn the exhausted step failed, and keeps one it counted to retry", async () => {
-      const failing = new Map([["observe:obs-1", new Error("connection reset")]]);
+      const failing = new Map<string, StepFailureKind>([["observe:obs-1", "internal"]]);
       const plan = (attempts: number) => ({
         turns: [turn("obs-1", { attempts }), turn("obs-2")],
         remaining: 1,

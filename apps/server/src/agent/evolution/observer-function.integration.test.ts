@@ -173,7 +173,8 @@ describe("observer", () => {
       id: "obs-1",
       from: "pending",
       seen: 0,
-      failure: { kind: "exhausted", message: "connection reset" },
+      // The kind, not the error: a row stores no statement's parameters.
+      failure: { kind: "exhausted", message: "observeCorrectionTurn: internal" },
       giveUp: false,
     });
   });
@@ -193,7 +194,7 @@ describe("observer", () => {
     const cause = failure instanceof WorkflowFailedError ? failure.cause : null;
     expect(cause).toBeInstanceOf(ActivityFailure);
     expect(cause?.cause).toBeInstanceOf(ApplicationFailure);
-    expect(cause?.cause).toMatchObject({ type: "ProviderConfigError", nonRetryable: true });
+    expect(cause?.cause).toMatchObject({ type: "config", nonRetryable: true });
     expect(resolveProvider).toHaveBeenCalledOnce();
     expect(store.recordEvolutionEvent).not.toHaveBeenCalled();
   });

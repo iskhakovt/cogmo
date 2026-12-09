@@ -677,7 +677,6 @@ describe("classifyPendingIds", () => {
         { id: "pm-1", tags: { network: "bank", compartment: "personal", trust: "first-party" } },
       ],
       withheld: ["pm-3"],
-      byNetwork: { bank: 1 },
       deferredToFirstParty: 0,
     });
   });
@@ -690,7 +689,6 @@ describe("classifyPendingIds", () => {
     expect(result).toEqual({
       classified: [],
       withheld: [],
-      byNetwork: {},
       deferredToFirstParty: 0,
     });
     expect(deps.provider.chat).not.toHaveBeenCalled();
@@ -706,8 +704,12 @@ describe("retainClassifiedPending", () => {
       [],
     );
 
-    await retainClassifiedPending(deps, { userId: "user-1", rows: [{ id: "pm-1", tags: TAGS }] });
+    const retained = await retainClassifiedPending(deps, {
+      userId: "user-1",
+      rows: [{ id: "pm-1", tags: TAGS }],
+    });
 
+    expect(retained).toEqual(["pm-1"]);
     expect(deps.memory.retainBatch).toHaveBeenCalledWith("user-1", [
       expect.objectContaining({
         content: "prefers tea",
@@ -722,11 +724,15 @@ describe("retainClassifiedPending", () => {
     ]);
   });
 
-  it("retains nothing for a row another drain deleted since", async () => {
+  it("retains nothing, and returns no id, for a row another drain deleted since", async () => {
     const deps = mockDeps([], []);
 
-    await retainClassifiedPending(deps, { userId: "user-1", rows: [{ id: "pm-1", tags: TAGS }] });
+    const retained = await retainClassifiedPending(deps, {
+      userId: "user-1",
+      rows: [{ id: "pm-1", tags: TAGS }],
+    });
 
+    expect(retained).toEqual([]);
     expect(deps.memory.retainBatch).not.toHaveBeenCalled();
   });
 });
