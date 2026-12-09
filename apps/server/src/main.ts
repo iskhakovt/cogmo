@@ -7,6 +7,7 @@ import type { MigrationCliDeps } from "./cli/memory-migrations.js";
 import type { MigrateSkillsRemoteCliDeps } from "./cli/migrate-skills-remote.js";
 import type { ModelCliDeps } from "./cli/model.js";
 import { CONSOLE_IO, type CommandTree, loadCommandGroups, runCli } from "./cli/run.js";
+import type { SchedulesCliDeps } from "./cli/schedules.js";
 import type { SkillsCliDeps } from "./cli/skills.js";
 import { sendLogsTo } from "./logger.js";
 import { RESET_SCOPES, type ResetScope } from "./setup/reset-scopes.js";
@@ -69,6 +70,8 @@ const GROUPS: Record<string, () => Promise<CommandTree>> = {
   skills: async () => (await import("./cli/skills.js")).skillsCli(CONSOLE_IO, loadSkillsDeps),
   coding: async () => (await import("./cli/coding.js")).codingCli(CONSOLE_IO, loadCore),
   events: async () => (await import("./cli/events.js")).eventsCli(CONSOLE_IO, loadCore),
+  schedules: async () =>
+    (await import("./cli/schedules.js")).schedulesCli(CONSOLE_IO, loadSchedulesDeps),
   "migrate-memories": async () =>
     (await import("./cli/memory-migrations.js")).migrateMemoriesCli(loadMigrationDeps),
   backfill: async () => (await import("./cli/memory-migrations.js")).backfillCli(loadMigrationDeps),
@@ -94,6 +97,19 @@ process.exit(await runCli(cogmo, argv, CONSOLE_IO));
 async function loadCore() {
   const { bootstrapCore } = await import("./index.js");
   return bootstrapCore();
+}
+
+async function loadSchedulesDeps(): Promise<SchedulesCliDeps> {
+  const { sessionTiming } = await import("./boot/transport.js");
+  const { runInTx, agentStore, transportStore, owedEventStore } = await loadCore();
+  return {
+    runInTx,
+    agentStore,
+    transportStore,
+    owedEvents: owedEventStore,
+    idleTimeoutMs: sessionTiming().idleTimeoutMs,
+    clock: () => new Date(),
+  };
 }
 
 async function loadModelDeps(): Promise<ModelCliDeps> {

@@ -37,8 +37,8 @@ import type { StartedTestContainer } from "testcontainers";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
 import { z } from "zod";
-import { gitea as giteaContainer } from "../../../dev/containers.js";
 import type { Database, Transactor } from "../../db/index.js";
+import { logger } from "../../logger.js";
 import {
   type ExecStreamingHandle,
   type LocalDockerSessionState,
@@ -54,10 +54,19 @@ import {
 } from "../../secrets/github.js";
 import { generateSshKeyPair } from "../../secrets/ssh-keygen.js";
 import type { SecretsStore } from "../../secrets/store/index.js";
-import { expectOk } from "../../test/assertions.js";
+import { expectDefined, expectOk } from "../../test/assertions.js";
 import { idlePresubmitDeps, parkCodingTaskAt } from "../../test/coding-fixtures.js";
 import { FakeDaytonaSandboxClient } from "../../test/daytona-sandbox-fake.js";
 import { makeStepRun, makeStepSendEvent } from "../../test/factories.js";
+import {
+  createGiteaRepo,
+  deleteGiteaBranch,
+  GITEA_USER,
+  giteaBranchSha,
+  initGitea,
+  type StartedGitea,
+  startGiteaContainer,
+} from "../../test/gitea.js";
 import { createTestDatabase, truncateAll } from "../../test/pglite.js";
 import { type CodingBackend, DrizzleCodingStore } from "./store/index.js";
 import { runCodingVerify, type VerifyOrchestratorDeps } from "./verify-orchestrator.js";
@@ -68,70 +77,24 @@ const stepRun = makeStepRun();
 
 // --- Gitea bootstrap ─────────────────────────────────────────────────
 
-const GITEA_USER = "cogmo-test";
-const GITEA_PASSWORD = "Cogmo-Test-Password-1234567890";
 const GITEA_REPO = "fixture";
 const GITEA_DEFAULT_BRANCH = "main";
 
-let gitea: StartedTestContainer;
+let giteaContainer: StartedTestContainer | undefined;
+let gitea: StartedGitea | undefined;
 let giteaUrl: string;
 let giteaPat: string;
 
-async function startGitea(): Promise<{ url: string; pat: string }> {
-  const container = await giteaContainer().start();
-
-  const host = container.getHost();
-  const port = container.getMappedPort(3000);
-  const url = `http://${host}:${port}`;
-
-  // Create the admin user via Gitea CLI inside the container.
-  await container.exec([
-    "su",
-    "git",
-    "-c",
-    `gitea admin user create --username ${GITEA_USER} --password ${GITEA_PASSWORD} --email ${GITEA_USER}@example.com --admin --must-change-password=false`,
-  ]);
-
-  // Generate an access token via the REST endpoint (basic auth using the
-  // newly-created user). Scopes cover everything Cogmo needs in this test:
-  // create repo, push to repo, open PR.
-  const tokenResp = await fetch(`${url}/api/v1/users/${GITEA_USER}/tokens`, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Basic ${Buffer.from(`${GITEA_USER}:${GITEA_PASSWORD}`).toString("base64")}`,
-    },
-    body: JSON.stringify({
-      name: `cogmo-test-${Date.now()}`,
-      scopes: ["write:repository", "write:user"],
-    }),
+async function setUpGitea(): Promise<{ url: string; pat: string }> {
+  giteaContainer = await startGiteaContainer();
+  const started = await initGitea(giteaContainer);
+  gitea = started;
+  await createGiteaRepo(started, {
+    name: GITEA_REPO,
+    autoInit: true,
+    defaultBranch: GITEA_DEFAULT_BRANCH,
   });
-  if (!tokenResp.ok) {
-    throw new Error(`gitea token creation failed: ${tokenResp.status} ${await tokenResp.text()}`);
-  }
-  const tokenJson = (await tokenResp.json()) as { sha1: string };
-  const pat = tokenJson.sha1;
-
-  // Create the fixture repo.
-  const repoResp = await fetch(`${url}/api/v1/user/repos`, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `token ${pat}`,
-    },
-    body: JSON.stringify({
-      name: GITEA_REPO,
-      auto_init: true,
-      default_branch: GITEA_DEFAULT_BRANCH,
-      private: false,
-    }),
-  });
-  if (!repoResp.ok) {
-    throw new Error(`gitea repo creation failed: ${repoResp.status} ${await repoResp.text()}`);
-  }
-
-  gitea = container;
-  return { url, pat };
+  return { url: started.url, pat: started.token };
 }
 
 // --- Octokit scoped fetch ────────────────────────────────────────────
@@ -373,12 +336,12 @@ let store: DrizzleCodingStore;
 beforeAll(async () => {
   ({ db, tx, close } = await createTestDatabase());
   store = new DrizzleCodingStore();
-  ({ url: giteaUrl, pat: giteaPat } = await startGitea());
+  ({ url: giteaUrl, pat: giteaPat } = await setUpGitea());
 }, 120_000);
 
 afterAll(async () => {
   await close();
-  if (gitea) await gitea.stop();
+  if (giteaContainer) await giteaContainer.stop();
   rmSync(HOST_ASKPASS_BASE, { recursive: true, force: true });
 });
 
@@ -554,11 +517,7 @@ describe("verify orchestrator integration — gitea + scoped octokit", () => {
     expect(result.status).toBe("pr_open");
 
     // Branch lives on Gitea — query via the API.
-    const branchResp = await fetch(
-      `${giteaUrl}/api/v1/repos/${GITEA_USER}/${GITEA_REPO}/branches/${encodeURIComponent(branch)}`,
-      { headers: { Authorization: `token ${giteaPat}` } },
-    );
-    expect(branchResp.status).toBe(200);
+    expect(await giteaBranchSha(expectDefined(gitea), GITEA_REPO, branch)).not.toBeNull();
 
     // Octokit POST happened with the right payload shape — ready for
     // review, no draft flag.
@@ -581,13 +540,7 @@ describe("verify orchestrator integration — gitea + scoped octokit", () => {
     });
 
     // Cleanup — delete the branch upstream so re-runs don't pile up.
-    await fetch(
-      `${giteaUrl}/api/v1/repos/${GITEA_USER}/${GITEA_REPO}/branches/${encodeURIComponent(branch)}`,
-      {
-        method: "DELETE",
-        headers: { Authorization: `token ${giteaPat}` },
-      },
-    );
+    await deleteGiteaBranch(expectDefined(gitea), GITEA_REPO, branch);
 
     expect(inngestSend.mock.calls.map((c) => c[0].name)).toEqual([
       "coding/task/verify-complete",
@@ -669,11 +622,7 @@ describe("verify orchestrator integration — gitea + scoped octokit", () => {
     }
 
     // Branch must NOT exist on Gitea.
-    const branchResp = await fetch(
-      `${giteaUrl}/api/v1/repos/${GITEA_USER}/${GITEA_REPO}/branches/${encodeURIComponent(branch)}`,
-      { headers: { Authorization: `token ${giteaPat}` } },
-    );
-    expect(branchResp.status).toBe(404);
+    expect(await giteaBranchSha(expectDefined(gitea), GITEA_REPO, branch)).toBeNull();
 
     // Octokit not called.
     expect(capture).toHaveLength(0);
@@ -741,16 +690,6 @@ async function pushRunBranchToGitea(runRef: string): Promise<void> {
   await execFileP("git", ["-C", worktreePath, "push", authedUrl, `HEAD:refs/heads/${runRef}`]);
 }
 
-async function deleteGiteaBranch(branch: string): Promise<void> {
-  await fetch(
-    `${giteaUrl}/api/v1/repos/${GITEA_USER}/${GITEA_REPO}/branches/${encodeURIComponent(branch)}`,
-    {
-      method: "DELETE",
-      headers: { Authorization: `token ${giteaPat}` },
-    },
-  );
-}
-
 describe("verify orchestrator integration — git-remote transport (fake daytona)", () => {
   let fakeBaseDir: string;
   let fakeSandboxClient: FakeDaytonaSandboxClient;
@@ -771,11 +710,14 @@ describe("verify orchestrator integration — git-remote transport (fake daytona
   afterEach(async () => {
     await fakeSandboxClient.shutdown();
     rmSync(fakeBaseDir, { recursive: true, force: true });
-    // Best-effort upstream cleanup. Swallow per-branch failures so a
-    // missing branch (already cleaned, never pushed) doesn't mask the
-    // original test failure.
+    // Upstream cleanup: a branch never pushed is already gone, and a failed
+    // delete is logged rather than thrown, so it can't mask the test's own
+    // failure.
+    const server = expectDefined(gitea);
     for (const branch of branchesToCleanup) {
-      await deleteGiteaBranch(branch).catch(() => {});
+      await deleteGiteaBranch(server, GITEA_REPO, branch).catch((err: unknown) =>
+        logger.warn({ err, branch }, "verify-orchestrator: gitea branch cleanup failed"),
+      );
     }
   });
 
@@ -842,11 +784,7 @@ describe("verify orchestrator integration — git-remote transport (fake daytona
     }
 
     // Feature branch landed on Gitea — the sandbox-side push succeeded.
-    const branchResp = await fetch(
-      `${giteaUrl}/api/v1/repos/${GITEA_USER}/${GITEA_REPO}/branches/${encodeURIComponent(branch)}`,
-      { headers: { Authorization: `token ${giteaPat}` } },
-    );
-    expect(branchResp.status).toBe(200);
+    expect(await giteaBranchSha(expectDefined(gitea), GITEA_REPO, branch)).not.toBeNull();
 
     // PR-create was captured by the scoped octokit factory — ready for
     // review, no draft flag.

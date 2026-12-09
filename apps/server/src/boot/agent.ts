@@ -20,7 +20,7 @@ import { createPipelineStageRunner } from "../agent/pipeline/stage-runner.js";
 import { DefaultPromptSource } from "../agent/prompt.js";
 import { createHandleMessageReconcile } from "../agent/reconcile-on-failure.js";
 import { createRecoverConversation } from "../agent/recover-conversation.js";
-import { createScheduledTaskFireHandler } from "../agent/scheduling/fire-handler.js";
+import { createScheduledTaskFireActivities } from "../agent/scheduling/scheduled-task-fire.js";
 import { createSchedulingTickerActivities } from "../agent/scheduling/ticker.js";
 import { createDefaultTools, type ToolSpec } from "../agent/tools.js";
 import { env } from "../env.js";
@@ -215,6 +215,18 @@ export function createAgentFunctions(
       owedEvents: core.owedEventStore,
       relay: owedRelay,
     }),
+    // Scheduled-task fire — admits a fire: a synthetic inbound on the engaged
+    // conversation or a fresh one, with its `inbound/arrived` owed. See
+    // `src/agent/scheduling/scheduled-task-fire.ts`.
+    ...createScheduledTaskFireActivities({
+      runInTx: core.runInTx,
+      agentStore: core.agentStore,
+      transportStore: core.transportStore,
+      owedEvents: core.owedEventStore,
+      idleTimeoutMs: timing.idleTimeoutMs,
+      clock: () => new Date(),
+      relay: owedRelay,
+    }),
     ...createPipelineGateActivities({
       runInTx: core.runInTx,
       runStore: core.pipelineRunStore,
@@ -223,27 +235,11 @@ export function createAgentFunctions(
     ...createObserverActivities(observerDeps(core)),
   };
 
-  // Scheduled-task fire handler — receives `agent/scheduled-task.fire`,
-  // reuses the user's engaged conversation or rotates onto a fresh one,
-  // persists a synthetic inbound, and re-enters the pipeline via
-  // `inbound/arrived`. See `src/agent/scheduling/fire-handler.ts`.
-  const scheduledTaskFire = createScheduledTaskFireHandler(
-    {
-      runInTx: core.runInTx,
-      agentStore: core.agentStore,
-      transportStore: core.transportStore,
-      idleTimeoutMs: timing.idleTimeoutMs,
-      publisher,
-    },
-    inngest,
-  );
-
   return {
     handleMessage,
     pipelineStageRunner,
     recoverConversation,
     handleMessageReconcile,
-    scheduledTaskFire,
     activities,
   };
 }

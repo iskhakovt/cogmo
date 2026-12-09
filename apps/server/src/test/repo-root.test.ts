@@ -8,9 +8,8 @@ import { repoRoot } from "./repo-root.js";
  * package.
  *
  * Every consumer fails quietly when the path is wrong: `loadRootEnv` reads an
- * absent `.env` as "not recording" and returns, the e2e image build sits behind
- * an `E2E_IMAGE` check that CI always satisfies, and `skill-authoring` only
- * builds its devbase snapshot in record mode. Any of them could point at
+ * absent `.env` as "not recording" and returns, and the e2e image build sits
+ * behind an `E2E_IMAGE` check that CI always satisfies. Either could point at
  * nothing for a release without turning a build red.
  *
  * So assert on real files, one per consumer target.
@@ -41,7 +40,7 @@ describe("repoRoot", () => {
     expect(existsSync(join(root, ".env.example"))).toBe(true);
   });
 
-  it("carries the devbase Dockerfile skill-authoring builds its snapshot from", () => {
+  it("carries the devbase Dockerfile the bake file's devbase target builds", () => {
     expect(existsSync(join(root, "images", "devbase", "Dockerfile"))).toBe(true);
   });
 

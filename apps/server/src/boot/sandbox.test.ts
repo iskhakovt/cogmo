@@ -537,6 +537,21 @@ describe("bootstrapSandbox", () => {
     expect(requestCounts()).toEqual(seen);
   });
 
+  it("reconciles an override client against the instance id it was created with", async () => {
+    const client = mock<SandboxClient>({ backendId: "local-docker" });
+    client.reconcileCrashedInstances.mockResolvedValue({ orphansReaped: 0 });
+    const seen = requestCounts();
+
+    const deps = await bootstrapSandbox(serveCore(), {
+      sandboxClientOverride: { client, instanceId: "instance-1" },
+    });
+
+    expect(deps.sandbox).toBe(client);
+    expect(deps.sandboxInstanceId).toBe("instance-1");
+    expect(client.reconcileCrashedInstances).toHaveBeenCalledWith("instance-1");
+    expect(requestCounts()).toEqual(seen);
+  });
+
   it("boots Daytona without reading either Docker daemon", async () => {
     taskDaemonMode = "rootful";
     proxyDaemonMode = "rootful";
