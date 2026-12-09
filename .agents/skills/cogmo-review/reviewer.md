@@ -148,8 +148,9 @@ the rule (`file` + a short exact quote).
   re-exported from `src/temporal/workflows.ts`.
 - 5b Activities are use cases with deps bound at boot; idempotent on durable
   state (the keyed-insert shape); ids in, verdicts out; no secrets and no
-  personal data in anything history stores: arguments, results, signals,
-  emitted events, failure messages.
+  personal data in what history stores (arguments, results, signals, the
+  events a Temporal function receives or emits, failure messages) or in
+  workflow state and query results.
 - 5c Every `proxyActivities` sets `startToCloseTimeout` and
   `retry.maximumAttempts` (unlimited only for `emit` and `startRun`); long
   work heartbeats and aborts on cancellation; a local activity only for a

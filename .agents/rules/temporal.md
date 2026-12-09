@@ -49,11 +49,13 @@ slice that moves it.
 - **Ids in, verdicts out, no secrets.** Arguments and results are stored in
   history in the clear, each payload under the server's 2 MB limit. Content
   and credentials stay in Postgres, object storage and the secrets store; the
-  activity loads them by id. No personal data rides in history: message text,
+  activity loads them by id. No personal data reaches Temporal: message text,
   memory content, names, addresses and anything else a user wrote or that
-  describes them stay out of workflow arguments and state, activity arguments
-  and results, signal and query payloads, emitted events, and failure messages
-  and details.
+  describes them. History records workflow and activity arguments, activity
+  results, signal payloads, failure messages and details, and so every event
+  that triggers a Temporal function or that a workflow emits. Workflow state
+  and query results are rebuilt from history and readable by any client of
+  the namespace, so they hold none either.
 - **Every `proxyActivities` sets `startToCloseTimeout` and
   `retry.maximumAttempts`.** The SDK's default is unlimited, which only `emit`
   and `startRun` keep: they depend on nothing but the Temporal server. A
