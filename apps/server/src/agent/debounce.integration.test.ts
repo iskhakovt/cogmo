@@ -180,12 +180,15 @@ describe("debounce router", () => {
     const newer = nextId();
     await arrive(conv, newer);
     await firing(conv);
+    const window = flow.temporal.client.workflow.getHandle(`debounce:debounce-router:${conv}`);
+    expect(await window.query(windowStateQuery)).toMatchObject({ status: "firing", fires: 0 });
     const result = await flow.dispatcher.emit([arrived(conv, late)]);
     expect(result.isOk()).toBe(true);
 
     await until(() => wakes(conv).length === 2, 10_000);
     const [first, second] = wakes(conv).map(runOf);
     expect(first).not.toBe(second);
+    await until(async () => (await window.query(windowStateQuery)).fires === 2, 10_000);
     await recordHistory(flow, "window-orderless", `debounce:debounce-router:${conv}`, null);
   });
 

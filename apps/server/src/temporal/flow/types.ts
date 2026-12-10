@@ -124,12 +124,13 @@ export interface WindowArgs {
   orderless?: true;
 }
 
-/** The window's state, as its `windowState` query returns it. */
-export type WindowState =
+/** The window's state, as its `windowState` query returns it; `fires` for an orderless window. */
+export type WindowState = (
   | { status: "open"; newestOrder: string; deadline: number }
   | { status: "firing"; firedOrder: string }
   | { status: "cancelled"; cancelOrder: string }
-  | { status: "closing" };
+  | { status: "closing" }
+) & { fires?: number };
 
 /** The args every Schedule action carries: what the reconcile compares, and what the run reads. */
 export interface CronArgs {

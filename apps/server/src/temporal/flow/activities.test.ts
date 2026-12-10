@@ -56,7 +56,7 @@ describe("createFlowActivities", () => {
 
   it("hands a run on through the dispatcher alone", async () => {
     await activities.startRun({ functionId: "turn", event: ready });
-    expect(dispatcher.startRun).toHaveBeenCalledWith("turn", ready);
+    expect(dispatcher.startRun).toHaveBeenCalledWith("turn", ready, undefined);
     expect(publisher.send).not.toHaveBeenCalled();
   });
 

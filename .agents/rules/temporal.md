@@ -140,8 +140,8 @@ slice that moves it.
   fresh uuid: an edge's event from its committed row
   (`inbound-arrived-<inboundMessageId>`), a workflow's emit as
   `<trigger event id>:<functionId>:<emit name>` or a row id, a cron run's from
-  `cronTriggerId` (`src/temporal/flow/cron.workflow.ts`), and a run an
-  orderless window names as `<run id>:<emit name>` (`src/agent/debounce.workflow.ts`).
+  `cronTriggerId` (`src/temporal/flow/cron.workflow.ts`), and an orderless
+  window's run emits as `<run id>:<emit name>` (`src/agent/debounce.workflow.ts`).
 - **A request edge with no row mints one id per intent**, before its first send
   and outside anything retried, and reuses it on every retry: a one-shot CLI
   command (`cogmo model refresh`). An edge whose caller can retry across
@@ -150,7 +150,8 @@ slice that moves it.
   that promises recovery after acceptance, a status, or dedup past retention
   writes its row first and derives the id from it.
 - **Workflow ids come from the dispatcher** (`runId`, `flowWorkflowId` in
-  `src/temporal/flow/dispatcher.ts`). Start a function only by emitting its
+  `src/temporal/flow/dispatcher.ts`, and the `runKey` an orderless window
+  hands to `startRun`). Start a function only by emitting its
   trigger: a start built by hand gets an id no retry or redelivery lands on.
   A function with a cron and no trigger is the exception: its Schedule starts
   it, and its run id is the Schedule's, `cron:<functionId>` plus the time

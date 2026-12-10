@@ -85,8 +85,8 @@ export async function debounceWindowWorkflow(args: WindowArgs): Promise<{ fired:
       .exhaustive();
   });
 
-  setHandler(windowStateQuery, () =>
-    match(phase)
+  setHandler(windowStateQuery, () => ({
+    ...match(phase)
       .returnType<WindowState>()
       .with({ status: "open" }, (open) => ({
         status: "open",
@@ -97,7 +97,8 @@ export async function debounceWindowWorkflow(args: WindowArgs): Promise<{ fired:
       .with({ status: "cancelled" }, ({ cancelOrder }) => ({ status: "cancelled", cancelOrder }))
       .with({ status: "closing" }, () => ({ status: "closing" }))
       .exhaustive(),
-  );
+    ...(!ordered && { fires }),
+  }));
 
   const wantsContinueAsNew = () =>
     signals >= args.caps.signalsPerRun || workflowInfo().continueAsNewSuggested;

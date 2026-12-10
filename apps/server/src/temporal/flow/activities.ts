@@ -85,13 +85,7 @@ export function createFlowActivities(deps: FlowActivityDeps): FlowActivities {
         functionId: string;
         event: FlowEvent;
         runKey?: string;
-      }) =>
-        forHistory(
-          logger,
-          await (runKey === undefined
-            ? dispatcher.startRun(functionId, event)
-            : dispatcher.startRun(functionId, event, runKey)),
-        ),
+      }) => forHistory(logger, await dispatcher.startRun(functionId, event, runKey)),
       CONTRACT_ERRORS,
     ),
     reportFailure: resultActivity(
