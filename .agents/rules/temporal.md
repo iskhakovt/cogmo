@@ -185,6 +185,5 @@ slice that moves it.
   `step.sendEvent` reaches Inngest only.
 - **The slice that moves an event's first Temporal consumer gives every
   emitter of that event an id**, and every other event in a batch it travels
-  in (the debounce router's `debounce/idle` with `debounce/maxwait`), and adds
-  the boot re-arm of what it moves. The publisher refuses a batch with a
+  in, and adds the boot re-arm of what it moves. The publisher refuses a batch with a
   missing id inside the emit step, a non-retriable failure of the function.

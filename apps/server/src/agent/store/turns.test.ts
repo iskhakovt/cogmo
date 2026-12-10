@@ -182,6 +182,75 @@ describe("DrizzleTurnStore", () => {
     });
   });
 
+  describe("listNewestWaitingInbound", () => {
+    const after = new Date("2026-12-08T11:00:00Z");
+    const before = new Date("2026-12-08T12:00:00Z");
+    const list = () => tx((trx) => store.listNewestWaitingInbound(trx, { after, before }));
+    async function inboundAt(conv: Seeded, createdAt: Date, source?: "pipeline"): Promise<string> {
+      const id = await inbound(conv, source);
+      await db.update(inboundMessages).set({ createdAt }).where(eq(inboundMessages.id, id));
+      return id;
+    }
+
+    it("lists each conversation's newest waiting row inside the bounds, every bound exclusive", async () => {
+      const seeded = await seedConversation(tx);
+      const conversation = async (): Promise<Seeded> => ({
+        ...seeded,
+        conversationId: (
+          await tx((trx) =>
+            new DrizzleConversationStore().createConversation(trx, {
+              userId: seeded.userId,
+              profileId: seeded.profileId,
+              isPrivate: true,
+            }),
+          )
+        ).id,
+      });
+      const [pending, claimed, atAfter, justAfter, atBefore, answered, stage] = [
+        seeded,
+        await conversation(),
+        await conversation(),
+        await conversation(),
+        await conversation(),
+        await conversation(),
+        await conversation(),
+      ];
+      const inside = new Date("2026-12-08T11:30:00Z");
+      await inboundAt(pending, inside);
+      const newestPending = await inboundAt(pending, new Date("2026-12-08T11:40:00Z"));
+      const claimedRow = await inboundAt(claimed, inside);
+      await admit(claimed, { inboundIds: [claimedRow] });
+      await inboundAt(atAfter, after);
+      const justAfterRow = await inboundAt(justAfter, new Date(after.getTime() + 1));
+      // At the upper bound: outside, so the older row is that conversation's newest.
+      const olderThanBefore = await inboundAt(atBefore, inside);
+      await inboundAt(atBefore, before);
+      const answeredRow = await inboundAt(answered, inside);
+      const turn = await openWithUserRow(answered, [answeredRow]);
+      const reply = await message(answered, "assistant", answeredRow);
+      await tx(async (trx) => store.completeTurn(trx, await lock(trx, answered), turn.id, reply));
+      await inboundAt(stage, inside, "pipeline");
+
+      expect(await list()).toEqual(
+        [
+          { conversationId: pending.conversationId, inboundMessageId: newestPending },
+          { conversationId: claimed.conversationId, inboundMessageId: claimedRow },
+          { conversationId: justAfter.conversationId, inboundMessageId: justAfterRow },
+          { conversationId: atBefore.conversationId, inboundMessageId: olderThanBefore },
+        ].sort((a, b) => a.inboundMessageId.localeCompare(b.inboundMessageId)),
+      );
+    });
+
+    it("leaves out a conversation whose newest waiting row is outside the bounds", async () => {
+      const conv = await seedConversation(tx);
+      await inboundAt(conv, new Date("2026-12-08T11:30:00Z"));
+      // Out of order on the clock: the newer row by id is older than `after`.
+      await inboundAt(conv, new Date("2026-12-08T10:00:00Z"));
+
+      expect(await list()).toEqual([]);
+    });
+  });
+
   describe("listInboundRows", () => {
     it("returns the rows that exist in id order, and throws for a pipeline row", async () => {
       const conv = await seedConversation(tx);

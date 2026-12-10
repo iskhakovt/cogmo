@@ -386,37 +386,13 @@ export function buildBoundaryResolvedEvent(data: BoundaryResolvedData) {
   return { ...boundaryResolvedEvent.create(data), id: `boundary-resolved-${data.boundaryId}` };
 }
 
-// --- Debounce events ---
-
-export const debounceIdle = eventType("debounce/idle", {
-  schema: z.object({
-    conversationId: z.string(),
-    inboundMessageId: z.string(),
-    timeoutMs: z.number(),
-  }),
-});
-
-export const debounceMaxwait = eventType("debounce/maxwait", {
-  schema: z.object({
-    conversationId: z.string(),
-    inboundMessageId: z.string(),
-    timeoutMs: z.number(),
-  }),
-});
-
-export const debounceCancel = eventType("debounce/cancel", {
-  schema: z.object({ conversationId: z.string() }),
-});
-
 /**
  * A wake for the conversation's turn (design/turn-batching.md → Admission),
- * one shape per origin: what woke it is a closed debounce `window` (the
- * router, the idle timer, `routeInbound`'s direct emit), a `maxwait` timer,
- * or a turn's `settlement`. A `window` wake
- * (or one with no origin) carries the inbound it fired with, null for an
- * event that names none; a `maxwait` wake the inbound that started its
- * timer; a `settlement` wake no trigger and the settled turn's id. The
- * shapes are strict, so no wake carries another origin's field.
+ * one shape per origin: what woke it is a closed debounce `window` or a
+ * turn's `settlement`. A `window` wake (or one with no origin) carries the
+ * inbound it fired with, null for an event that names none; a `settlement`
+ * wake no trigger and the settled turn's id. The shapes are strict, so no
+ * wake carries another origin's field.
  */
 export const InboundReadySchema = z.union([
   z
@@ -424,13 +400,6 @@ export const InboundReadySchema = z.union([
       conversationId: z.string(),
       triggerInboundId: z.string().nullable(),
       origin: z.literal("window").optional(),
-    })
-    .strict(),
-  z
-    .object({
-      conversationId: z.string(),
-      triggerInboundId: z.string(),
-      origin: z.literal("maxwait"),
     })
     .strict(),
   z

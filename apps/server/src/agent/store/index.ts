@@ -376,6 +376,7 @@ export class DrizzleAgentStore implements AgentStore {
   readonly getInboundBatching = this.#turns.getInboundBatching.bind(this.#turns);
   readonly listPendingInbound = this.#turns.listPendingInbound.bind(this.#turns);
   readonly hasWaitingInbound = this.#turns.hasWaitingInbound.bind(this.#turns);
+  readonly listNewestWaitingInbound = this.#turns.listNewestWaitingInbound.bind(this.#turns);
   readonly listInboundRows = this.#turns.listInboundRows.bind(this.#turns);
   readonly admitTurn = this.#turns.admitTurn.bind(this.#turns);
   readonly deferToTurn = this.#turns.deferToTurn.bind(this.#turns);

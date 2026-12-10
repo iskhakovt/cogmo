@@ -1,0 +1,1 @@
+The debounce router runs on Temporal: a window per conversation honours any period, sub-second included, and the cutover re-arms each conversation's newest waiting inbound. The sub-second timer state machine, its events and `origin: maxwait` are removed.

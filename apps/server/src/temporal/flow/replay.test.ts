@@ -26,6 +26,7 @@ const EXPECTED = [
   "coding-auto-register-skill",
   "coding-cleanup-run-branch",
   "cron-tick",
+  "debounce-router",
   "idle-timer",
   "lane-alarms",
   "lane-buffered-completion",
