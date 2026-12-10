@@ -1190,10 +1190,9 @@ describe("runCodingTask", () => {
 
   it("ensureImagePresent throws → status=failed, deleteByTaskId sweep still fires", async () => {
     // The `step.run("ensure-image-present")` runs one stage earlier
-    // than `create-container`. A boot-warm failure that hasn't been
-    // retried, or a provider outage during the orchestrator's own
-    // retry, surfaces here. The catch path must still call
-    // `deleteByTaskId` unconditionally. sandbox.create() never runs.
+    // than `create-container`. A failed image pull surfaces here. The
+    // catch path must still call `deleteByTaskId` unconditionally.
+    // sandbox.create() never runs.
     const repo = await seedRepo();
     const task = await seedTask(repo);
     const { sandbox, createCalls, stopCalls } = fakeSandbox();

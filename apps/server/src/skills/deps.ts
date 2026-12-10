@@ -204,7 +204,7 @@ export function makeSandboxLockfileCompiler(
       let session: SandboxSession;
       try {
         signal?.throwIfAborted();
-        // A pull or snapshot build can run long and takes no signal. It holds
+        // An image pull can run long and takes no signal. It holds
         // nothing for this call, so an abort only stops the wait.
         const image = opts.sandbox.ensureImagePresent(opts.image, limits);
         await (signal ? abortable(image, signal) : image);

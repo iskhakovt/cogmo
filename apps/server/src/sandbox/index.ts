@@ -194,10 +194,9 @@ export const SandboxSessionStateSchema = z.discriminatedUnion("type", [
 export type SandboxSessionState = z.infer<typeof SandboxSessionStateSchema>;
 
 /**
- * Narrow a session state to its local-docker variant. Backend-aware
- * orchestrator paths (e.g. `setTaskContainerId`, which writes a FK into
- * the local-docker `containers` table) gate on this so they no-op on
- * managed backends without persisting a non-existent FK target.
+ * Narrow a session state to its local-docker variant, for paths that read
+ * its fields (e.g. `setTaskContainerId`, which writes a FK into the
+ * `containers` table).
  */
 export function isLocalDockerSessionState(
   state: SandboxSessionState,
@@ -239,10 +238,8 @@ export interface SandboxClient<TState extends SandboxSessionState = SandboxSessi
   reconcileCrashedInstances(currentInstanceId: string): Promise<{ orphansReaped: number }>;
 
   /**
-   * Verify `image` is reachable. Idempotent. `resourceLimits` bakes
-   * into the Daytona snapshot at warm time — the snapshot-path
-   * `create()` has no per-session override. Ignored by Local-Docker;
-   * omit to accept the provider's default.
+   * Pull `image` if the daemon lacks it. Idempotent. `resourceLimits`
+   * is ignored: `create()` applies each session's own.
    */
   ensureImagePresent(image: string, resourceLimits?: ResourceLimits): Promise<void>;
 

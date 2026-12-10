@@ -239,9 +239,8 @@ export async function checkoutFeatureBranchStep(
 
 /**
  * Reaps every sandbox labelled with the task, as a step. Idempotent at the
- * label-index layer, and it sweeps provider-side state a thrown create left
- * behind on managed backends. Errors are swallowed: the sandbox reaper is
- * the backstop.
+ * label-index layer, and it sweeps whatever a thrown create left labelled.
+ * Errors are swallowed: the sandbox reaper is the backstop.
  */
 export async function reapTaskSandbox(
   run: CodingRun,

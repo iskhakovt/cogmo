@@ -399,8 +399,7 @@ async function createVerifySandbox(
 ): Promise<SandboxSessionState> {
   const { sandbox } = deps;
   const image = taskImage(args.repo, deps.devbaseImage);
-  // Delegate-gate on the named-snapshot warm. Boot fires-and-forgets; a
-  // verify task arriving before warm completes shares the promise.
+  // Pull the task image if the daemon lacks it, before any container needs it.
   await run.stepRun("ensure-image-present", async () => {
     await sandbox.ensureImagePresent(image);
   });

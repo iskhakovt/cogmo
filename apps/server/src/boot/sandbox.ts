@@ -320,7 +320,7 @@ export interface CliSandbox {
  * The sandbox client `cogmo skills` builds: stage 2's backend selection, and
  * none of `bootstrapSandbox`'s serve-only work. It schedules no crash
  * reconcile, which would close serve's instance row and reap serve's
- * containers; registers no reaper; warms no image; and creates no Docker
+ * containers; registers no reaper; and creates no Docker
  * socket proxy or askpass directory, so its sessions mount no Docker socket.
  * The client is built when register or approve first creates a session, so
  * `list` and the other commands never touch a sandbox. On Local-Docker,
