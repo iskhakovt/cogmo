@@ -60,14 +60,13 @@ export async function reportTurnFailure(
   // rather than every error coalescing to one bucket.
   const { refusal, cause } = failureCause(error);
   const causeClass = cause instanceof Error ? cause.name : null;
-  // Bus-level dedup with the worker-death reconcile (subscriber on
-  // `inngest/function.failed`). Both emit `conversation/errored`
-  // via `buildConversationErroredEvent`, which bakes in
-  // `id: "errored-${runId}"`. Inngest's event-id dedup window
-  // ensures `recover-conversation` runs exactly once even when
-  // both paths fire for the same failed run. See
-  // `src/inngest/events.ts → buildConversationErroredEvent` and
-  // `design/agent-resilience.md → Triggers`.
+  // Dedup with the worker-death reconcile (subscriber on
+  // `inngest/function.failed`). Both emit `conversation/errored` via
+  // `buildConversationErroredEvent`, which bakes in `id: "errored-${runId}"`:
+  // `recover-conversation`'s job id derives from it, so one run serves both
+  // paths, and its cooldown write is keyed on it. See
+  // `design/agent-resilience.md → Triggers`. The event carries no error
+  // message, which can quote the conversation: it is logged in `notify-user`.
   await step.sendEvent(
     "emit-conversation-errored",
     buildConversationErroredEvent({
@@ -76,12 +75,15 @@ export async function reportTurnFailure(
       triggerInboundId,
       errorClass: error.name,
       causeClass,
-      errorMessage: error.message,
     }),
   );
   const executionKey = turnExecutionKey(runId);
   await markRejectedAttachments(step, deps, { conversationId, executionKey, refusal, turnLogger });
   await step.run("notify-user", async () => {
+    turnLogger.warn(
+      { errorClass: error.name, causeClass, errorMessage: error.message },
+      "onFailure: turn failed",
+    );
     try {
       const turn = await deps.runInTx((tx) =>
         deps.agentStore.findTurnByExecutionKey(tx, executionKey),

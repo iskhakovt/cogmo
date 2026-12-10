@@ -15,6 +15,7 @@ import {
   runBranchSweepRepoFunction,
 } from "../agent/coding/cleanup-orphan-run-branches.js";
 import { codingLeafFunctions } from "../agent/coding/leaf-functions.js";
+import { cooldownLapseWakeFunction } from "../agent/cooldown-lapse-wake.js";
 import { rearmGateWaiters } from "../agent/cutover/rearm-gate-waiters.js";
 import { rearmIdleTimers } from "../agent/cutover/rearm-idle-timers.js";
 import { rearmInbound } from "../agent/cutover/rearm-inbound.js";
@@ -24,6 +25,7 @@ import { observerFunction } from "../agent/evolution/index.js";
 import { createIdleTimerActivities, idleTimerFunction } from "../agent/idle-timer.js";
 import { pipelineGateFunctions } from "../agent/pipeline/gate-functions.js";
 import { loadGateInstructions } from "../agent/pipeline/load-gate-instructions.js";
+import { recoverConversationFunction } from "../agent/recover-conversation.js";
 import { scheduledTaskFireFunction } from "../agent/scheduling/scheduled-task-fire.js";
 import { scheduledTaskTickerFunction } from "../agent/scheduling/ticker.js";
 import { createWebTools } from "../agent/web-tools.js";
@@ -84,6 +86,8 @@ export function temporalFunctions(): RegisteredFunction[] {
     ...pipelineGateFunctions(),
     pipelineGatePromptFunction,
     observerFunction(),
+    recoverConversationFunction,
+    cooldownLapseWakeFunction,
   ];
 }
 
@@ -242,7 +246,6 @@ export async function bootstrapRuntime(
   // biome-ignore lint/suspicious/noExplicitAny: Inngest function types vary by trigger
   const functions: any[] = [
     agent.handleMessage,
-    agent.recoverConversation,
     agent.handleMessageReconcile,
     agent.pipelineStageRunner,
     ...transport.channelFunctions,

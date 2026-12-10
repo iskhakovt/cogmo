@@ -131,7 +131,6 @@ export const conversationErrored = eventType("conversation/errored", {
      * failure-reflector actually wants. Null when there's no `cause`.
      */
     causeClass: z.string().nullable(),
-    errorMessage: z.string(),
   }),
 });
 
@@ -221,21 +220,26 @@ export const conversationCooldownEntered = eventType("conversation/cooldown/ente
   }),
 });
 
-export type ConversationCooldownEnteredData = z.infer<typeof conversationCooldownEntered.schema>;
-
 /**
- * Build a `conversation/cooldown/entered` event payload with a bus-level
- * dedup `id` baked in. `id: "cooldown-entered-${runId}"` keys on the
- * failed run that triggered the cooldown write — so an Inngest retry
- * of the `recover-conversation` function (or any future second emitter)
- * for the same failed run is deduplicated at the bus.
+ * A streak's first failure armed a cooldown (design/turn-batching.md → After
+ * a failure): `recover-conversation` emits it when its keyed write returns
+ * `consecutiveFailures` 1, and `cooldown-lapse-wake` runs once per arming
+ * write on it. `writeKey` is that write's key, the report's
+ * `conversation/errored` id, which the epoch's blob holds; `maxChecks` and
+ * `minRecheckMs` are the run's caps, fixed when it is armed. Id
+ * `cooldown-lapse-armed-<writeKey>`.
  */
-export function buildConversationCooldownEnteredEvent(data: ConversationCooldownEnteredData) {
-  return {
-    ...conversationCooldownEntered.create(data),
-    id: `cooldown-entered-${data.runId}`,
-  };
-}
+export const conversationCooldownLapseArmed = eventType("conversation/cooldown/lapse-armed", {
+  schema: z.object({
+    conversationId: z.string(),
+    writeKey: z.string().min(1),
+    cooldownSeconds: z.number().int().positive(),
+    /** Checks before the wake gives up on an epoch that reads open. */
+    maxChecks: z.number().int().positive(),
+    /** The shortest wait between two checks. */
+    minRecheckMs: z.number().int().positive(),
+  }),
+});
 
 /**
  * Discriminator for `conversation/cooldown/cleared.clearedBy`.
@@ -294,9 +298,8 @@ export function calculateElapsedCooldown(lastErroredAt: string): number {
 
 /**
  * Build a `conversation/cooldown/cleared` event payload with a
- * required bus-dedup `id`. Mirrors `buildConversationErroredEvent` and
- * `buildConversationCooldownEnteredEvent` — the dedup contract is
- * symmetric across all `conversation/*` events, and a missing id is
+ * required bus-dedup `id`. Mirrors `buildConversationErroredEvent` — the
+ * dedup contract is symmetric across all `conversation/*` events, and a missing id is
  * always a bug in the caller (Inngest's at-least-once delivery on
  * `Durable.sendEvent` would otherwise produce duplicate events; same risk
  * for caller-side retries through `inngest.send`).
@@ -390,11 +393,12 @@ export function buildBoundaryResolvedEvent(data: BoundaryResolvedData) {
 
 /**
  * A wake for the conversation's turn (design/turn-batching.md → Admission),
- * one shape per origin: what woke it is a closed debounce `window` or a
- * turn's `settlement`. A `window` wake (or one with no origin) carries the
- * inbound it fired with, null for an event that names none; a `settlement`
- * wake no trigger and the settled turn's id. The shapes are strict, so no
- * wake carries another origin's field.
+ * one shape per origin: what woke it is a closed debounce `window`, a
+ * turn's `settlement`, or a `cooldown_lapse`. A `window` wake (or one with
+ * no origin) carries the inbound it fired with, null for an event that names
+ * none; a `settlement` wake no trigger and the settled turn's id; a
+ * `cooldown_lapse` wake neither. The shapes are strict, so no wake carries
+ * another origin's field.
  */
 export const InboundReadySchema = z.union([
   z
@@ -410,6 +414,14 @@ export const InboundReadySchema = z.union([
       triggerInboundId: z.null(),
       origin: z.literal("settlement"),
       turnId: z.string(),
+    })
+    .strict(),
+
+  z
+    .object({
+      conversationId: z.string(),
+      triggerInboundId: z.null(),
+      origin: z.literal("cooldown_lapse"),
     })
     .strict(),
 ]);

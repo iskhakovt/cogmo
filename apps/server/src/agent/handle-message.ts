@@ -408,7 +408,8 @@ export function createHandleMessage(deps: HandleMessageDeps) {
 
 /**
  * The wake an `inbound/ready` carries. An event with no `origin` is a
- * `window` wake.
+ * `window` wake, and so is a lapse wake, with no trigger row: admission has
+ * no branch for it (design/turn-batching.md → After a failure).
  */
 function wakeOf(data: InboundReadyData): Wake {
   return match(data)
@@ -417,6 +418,7 @@ function wakeOf(data: InboundReadyData): Wake {
       origin: "window",
       triggerInboundId,
     }))
+    .with({ origin: "cooldown_lapse" }, () => ({ origin: "window", triggerInboundId: null }))
     .with({ origin: "settlement" }, ({ turnId }) => ({ origin: "settlement", turnId }))
     .exhaustive();
 }

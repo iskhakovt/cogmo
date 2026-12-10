@@ -136,6 +136,7 @@ export class DrizzleAgentStore implements AgentStore {
   readonly createConversation = this.#conversations.createConversation.bind(this.#conversations);
   readonly getConversation = this.#conversations.getConversation.bind(this.#conversations);
   readonly writeCooldownState = this.#conversations.writeCooldownState.bind(this.#conversations);
+  readonly readCooldownAt = this.#conversations.readCooldownAt.bind(this.#conversations);
   readonly clearCooldown = this.#conversations.clearCooldown.bind(this.#conversations);
   readonly setConversationVoiceMode = this.#conversations.setConversationVoiceMode.bind(
     this.#conversations,

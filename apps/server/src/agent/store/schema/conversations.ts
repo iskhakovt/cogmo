@@ -14,6 +14,18 @@ export const CooldownStateSchema = z.object({
   lastErroredAt: z.string().datetime({ offset: true }),
   cooldownSeconds: z.number().int().positive(),
   consecutiveFailures: z.number().int().positive(),
+  /**
+   * The key of the write that armed this epoch: its `conversation/errored`
+   * id. A write under the same key returns this blob and advances nothing.
+   * Absent on a blob armed without one.
+   */
+  writeKey: z.string().optional(),
+  /**
+   * The keys of the writes this blob has absorbed since it was last cleared,
+   * newest first, at most `PRIOR_WRITE_KEYS_CAP`: a write under one of them
+   * is a late attempt of a write already applied, and writes nothing.
+   */
+  priorWriteKeys: z.array(z.string()).optional(),
 });
 export type CooldownState = z.infer<typeof CooldownStateSchema>;
 
@@ -38,7 +50,9 @@ export const conversations = pgTable(
      * `now() < lastErroredAt + cooldownSeconds`.
      *
      * Atomic by construction — either `NULL` (CLOSED state) or all
-     * three blob fields populated (OPEN state). `consecutiveFailures`
+     * three curve fields populated (OPEN state), with the arming write's
+     * key beside them. `lastErroredAt` is the database's `now()` at the
+     * write. `consecutiveFailures`
      * is stored rather than derived because `cooldownSeconds` collapses
      * to a constant past the 1h cap and the failure counter is the
      * most useful chronic-failure telemetry signal. See

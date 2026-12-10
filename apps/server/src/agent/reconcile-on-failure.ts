@@ -5,12 +5,12 @@
  * disconnected mid-step (Inngest's connect-mode worker-death class)
  * before the handler block could fire.
  *
- * Bus-level dedup via the explicit `id: "errored-${runId}"`: this is the
- * same id `onFailure`'s `sendEvent("emit-conversation-errored")`
- * uses. Whichever path emits first wins; the second is dropped by
- * Inngest's event-id dedup window, so `recover-conversation` runs
- * exactly once per failed run regardless of which path observed the
- * failure. See design/agent-resilience.md → Triggers.
+ * Dedup via the explicit `id: "errored-${runId}"`: this is the same id
+ * `onFailure`'s `sendEvent("emit-conversation-errored")` uses, and
+ * `recover-conversation`'s job id derives from it, so one run serves
+ * whichever path observed the failure first. The error message stays in
+ * this function's log: the event reaches Temporal, whose history holds no
+ * conversation content. See design/agent-resilience.md → Triggers.
  *
  * Mirrors `src/agent/coding/reconcile-on-failure.ts` in shape; the two
  * differ in (a) what function id they accept, (b) which inner-event
@@ -127,8 +127,8 @@ export function createHandleMessageReconcile(inngest: Inngest, publisher: EventP
       // Bus-level dedup via the shared `buildConversationErroredEvent`
       // helper — both this reconcile and `handle-message`'s `onFailure`
       // funnel through it, so the `id: errored-${runId}` is identical and
-      // Inngest dedups whichever event arrives second.
-      // `recover-conversation` runs exactly once per failed run.
+      // `recover-conversation` runs once per failed run within the
+      // namespace's retention.
       await fromStepTools(step, publisher).sendEvent(
         "emit-errored",
         buildConversationErroredEvent({
@@ -150,7 +150,6 @@ export function createHandleMessageReconcile(inngest: Inngest, publisher: EventP
           // is best-effort under bus race".
           errorClass: "WorkerDeath",
           causeClass: null,
-          errorMessage: `inngest run terminated abnormally (run_id ${decision.runId}, function_id ${decision.functionId}): ${decision.errorMessage}`,
         }),
       );
 

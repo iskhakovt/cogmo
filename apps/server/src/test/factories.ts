@@ -235,6 +235,7 @@ export function mockAgentStore(overrides?: Partial<AgentStore>): AgentStore {
       voiceMode: null,
     }),
     writeCooldownState: vi.fn().mockResolvedValue(undefined),
+    readCooldownAt: vi.fn().mockResolvedValue(undefined),
     clearCooldown: vi.fn().mockResolvedValue(undefined),
     setConversationVoiceMode: vi.fn().mockResolvedValue(undefined),
     getVoiceConfig: vi.fn().mockResolvedValue(undefined),

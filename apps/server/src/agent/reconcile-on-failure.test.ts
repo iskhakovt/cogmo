@@ -167,7 +167,6 @@ describe("createHandleMessageReconcile — durable wrapper", () => {
         triggerInboundId: "inbound-1",
         errorClass: "WorkerDeath",
         causeClass: null,
-        errorMessage: expect.stringContaining("decoy failure"),
       },
     });
   });
@@ -244,11 +243,9 @@ describe("createHandleMessageReconcile — durable wrapper", () => {
     });
   });
 
-  // Forensic record: a human reading `conversation/errored.errorMessage`
-  // days later needs to know it came from the reconcile path, not from
-  // a regular `onFailure`. Pin the prefix so future edits don't drop the
-  // run_id / function_id markers.
-  it("errorMessage carries run_id and function_id for traceability", async () => {
+  // The event reaches Temporal's history, which holds no conversation
+  // content; the error message, which can quote it, stays in the log.
+  it("keeps the error message out of the event", async () => {
     const fn = createHandleMessageReconcile(inngest, publisher);
     const engine = new InngestTestEngine({
       function: fn,
@@ -262,11 +259,9 @@ describe("createHandleMessageReconcile — durable wrapper", () => {
       ],
     });
     await engine.execute();
-    expect(expectDefined(publisher.send.mock.calls[0]?.[0], "first send call")).toMatchObject({
-      data: {
-        errorMessage: expect.stringMatching(/run_id 01XYZ.*function_id cogmo-handle-message/),
-      },
-    });
+    const sent = expectDefined(publisher.send.mock.calls[0]?.[0], "first send call");
+    expect(sent).toMatchObject({ name: "conversation/errored", id: "errored-01XYZ" });
+    expect(sent).not.toHaveProperty("data.errorMessage");
   });
 });
 
@@ -293,7 +288,6 @@ describe("bus-level dedup contract", () => {
       triggerInboundId: "inbound-1",
       errorClass: "NonRetriableError",
       causeClass: "BadRequestError",
-      errorMessage: "boom",
     });
     // Inngest's MinimalEventPayload.id is the dedup key. The shape
     // `errored-${runId}` is the contract — see comment on
@@ -315,7 +309,6 @@ describe("bus-level dedup contract", () => {
       triggerInboundId: null,
       errorClass: "NonRetriableError",
       causeClass: null,
-      errorMessage: "from onFailure",
     });
     const b = buildConversationErroredEvent({
       conversationId: "conv-1",
@@ -323,7 +316,6 @@ describe("bus-level dedup contract", () => {
       triggerInboundId: null,
       errorClass: "WorkerDeath",
       causeClass: null,
-      errorMessage: "from reconcile",
     });
     expect(a.id).toBe(b.id);
   });

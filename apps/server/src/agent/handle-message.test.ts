@@ -730,9 +730,10 @@ describe("createHandleMessage", () => {
         triggerInboundId: "inbound-1",
         errorClass: "NonRetriableError",
         causeClass: "BadRequestError",
-        errorMessage: "Bad Request",
       },
     });
+    // The message can quote the conversation; the event reaches Temporal.
+    expect(payload).not.toHaveProperty("data.errorMessage");
   });
 
   describe("onFailure on a provider refusal", () => {

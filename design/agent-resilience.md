@@ -66,6 +66,8 @@ const CooldownStateSchema = z.object({
   lastErroredAt: z.string().datetime(),
   cooldownSeconds: z.number().int().positive(),
   consecutiveFailures: z.number().int().positive(),
+  writeKey: z.string().optional(), // the arming write's key: its `conversation/errored` id
+  priorWriteKeys: z.array(z.string()).optional(), // keys of the writes absorbed since the last clear, newest first, at most 3
 });
 
 // In conversations schema:
@@ -73,6 +75,8 @@ cooldown_state: jsonbZod("cooldown_state", CooldownStateSchema), // nullable
 ```
 
 Validated at the store boundary via `jsonbZod(name, CooldownStateSchema)` (see `src/db/helpers.ts`). The Zod schema enforces the all-or-none invariant — all three fields are set together or the column is `NULL`. Same shape as `coding_tasks.worktree_assignment` (the canonical atomic-JSONB precedent called out in [`.agents/rules/architecture-rules.md`](../.agents/rules/architecture-rules.md) → "Group atomic multi-field state in a JSONB blob").
+
+`lastErroredAt` is the database's `now()` in the arming transaction, the clock admission and the lapse wake read it against ([turn-batching.md → After a failure](turn-batching.md#after-a-failure)). `writeKey` makes the write idempotent: a write whose key the blob holds returns the blob and advances nothing. It is optional, so a blob written without one parses, and such a blob matches no key. A write under a new key moves the current `writeKey` onto `priorWriteKeys`; a write whose key is listed there is a late attempt of a write already applied, and writes nothing. A clear drops both with the blob.
 
 `consecutiveFailures` is stored explicitly rather than derived from `cooldownSeconds`. The naive inverse (`log2(cooldownSeconds / 60) + 1`) collapses to a constant once `cooldownSeconds` hits the 3600s cap — at the 8th, 9th, 10th consecutive failure the formula still says 7. Telemetry surfaces consecutive-failure counts (chronic-failure conversations are the most important signal); accuracy past the cap matters precisely when it's most needed. Cost is ~4 bytes per row.
 
@@ -83,15 +87,15 @@ The existing `conversations.status` enum and column are dropped. `'errored'` was
 Two paths emit `conversation/errored`; one handler writes `cooldown_state`:
 
 1. **`handle-message.onFailure`** — Inngest function failure handler. Fires after Inngest's per-invocation retry budget exhausts (Class A persistence, Class B `NonRetriableError`, history-invariant violation, programmer-bug exception). Emits `conversation/errored` with `id: "errored-${runId}"`, then, on a provider's 400 or 413 to the turn's first count or iteration, marks the turn's attachments rejected ([transport/attachments.md](transport/attachments.md#rejected-attachments-confirmed)).
-2. **Worker-death reconcile** — new Inngest function subscribed to the environment-wide `inngest/function.failed` system event (`src/inngest/events.ts` → `inngestFunctionFailed`), filtered to `handle-message`. Mirrors `createCodingTaskReconcile` (`src/agent/coding/reconcile-on-failure.ts`) introduced in PR #267 for `coding-task-start`. Catches the case where the worker dies before `onFailure` can fire. Emits `conversation/errored` with the **same** `id: "errored-${runId}"`. Bus-level dedup ensures `recover-conversation` runs exactly once per `runId` regardless of which path emitted first — same pattern as PR #273's `task-failed-${taskId}` shape.
+2. **Worker-death reconcile** — new Inngest function subscribed to the environment-wide `inngest/function.failed` system event (`src/inngest/events.ts` → `inngestFunctionFailed`), filtered to `handle-message`. Mirrors `createCodingTaskReconcile` (`src/agent/coding/reconcile-on-failure.ts`) introduced in PR #267 for `coding-task-start`. Catches the case where the worker dies before `onFailure` can fire. Emits `conversation/errored` with the **same** `id: "errored-${runId}"`. `recover-conversation`'s job id derives from it, so one run serves whichever path emitted first, within the namespace's retention.
 
-`recover-conversation` consumes `conversation/errored` and writes `cooldown_state` inside `runInTx` — REPEATABLE READ is the project default (see [.agents/rules/architecture-rules.md](../.agents/rules/architecture-rules.md) → All DB operations use transactions; [.agents/rules/store-pattern.md](../.agents/rules/store-pattern.md) → Default isolation is REPEATABLE READ). The read-modify-write reads the prior blob (if any), increments `consecutiveFailures`, doubles `cooldownSeconds` (or starts at 60s) capped at 3600s, writes the new blob. Snapshot isolation prevents the lost-update race if two `conversation/errored` events somehow slip past bus dedup; the second write either sees the first's commit and bumps from there, or hits a `40001` and retries through the transactor's serialization-retry budget (up to two retries).
+`recover-conversation`, a Temporal function laned per conversation, consumes `conversation/errored` and runs Fail inside its keyed cooldown write, behind the conversation write ([turn-batching.md → States](turn-batching.md#states)). The write is keyed on the event's id: a blob that holds the key returns as recorded; otherwise it reads the prior blob (if any), increments `consecutiveFailures`, doubles `cooldownSeconds` (or starts at 60s) capped at 3600s, and writes the new blob with the key. A run whose turn already settled writes nothing. Two writes at once conflict on the conversation row, and the later retries through the transactor on the earlier's commit. The workflow then emits `conversation/cooldown/entered`, and at `consecutiveFailures` 1 the lapse wake's trigger ([turn-batching.md → After a failure](turn-batching.md#after-a-failure)). The error's message stays in the reporters' logs: the event reaches Temporal's history, which holds no conversation content.
 
 **Half-open failure** — first inbound past the cooldown threshold runs `handle-message`; if it fails again, path 1 applies, the `recover-conversation` handler reads the prior `cooldownSeconds` and doubles it (not starting fresh at 60s).
 
 **Degraded does NOT trigger cooldown.** A degraded reply means the loop produced *something* the user can act on; conversation flow continues. Repeated `degraded` on the same conversation surfaces in telemetry but doesn't escalate. (Telemetry-driven escalation — "5 degrades in 10 min → cooldown" — is a deferred follow-up.)
 
-**`errorClass` on `conversation/errored` is best-effort under bus race.** Both paths emit with the same dedup `id`, so Inngest delivers exactly one event to `recover-conversation` — but *which* one is whichever lands on the bus first. When `onFailure` runs successfully AND the worker exits cleanly, `inngest/function.failed` still fires; if the reconcile's emit arrives first, `recover-conversation` sees `errorClass: "WorkerDeath"` even though the real cause was e.g. `NonRetriableError(BadRequestError)`. Cooldown writes don't branch on `errorClass`, so this is harmless for the circuit-breaker layer. Downstream consumers that DO want to bucket by class (evolution failure-reflector) must cross-check against `runId` in the structured logs — `agent.repair` / `agent.degrade` log lines and Inngest's run metadata carry the authoritative class. Treat `errorClass` as a hint, not a label.
+**`errorClass` on `conversation/errored` is best-effort under bus race.** Both paths emit with the same dedup `id`, so `recover-conversation` runs once — but on *whichever* event reached it first. When `onFailure` runs successfully AND the worker exits cleanly, `inngest/function.failed` still fires; if the reconcile's emit arrives first, `recover-conversation` sees `errorClass: "WorkerDeath"` even though the real cause was e.g. `NonRetriableError(BadRequestError)`. Cooldown writes don't branch on `errorClass`, so this is harmless for the circuit-breaker layer. Downstream consumers that DO want to bucket by class (evolution failure-reflector) must cross-check against `runId` in the structured logs — `agent.repair` / `agent.degrade` log lines and Inngest's run metadata carry the authoritative class. Treat `errorClass` as a hint, not a label.
 
 ### In-cooldown reply `[confirmed]`
 
@@ -124,7 +128,7 @@ Rules:
 
 ### Telemetry `[confirmed]`
 
-Two events emitted as durable Inngest events:
+Two events, each emitted under an id:
 
 - **`conversation/cooldown/entered`** — fires whenever `cooldown_state` is set or doubled. Payload: `{ conversationId, lastErroredAt, cooldownSeconds, consecutiveFailures, causeClass, runId }` where `causeClass: "A" | "B" | "invariant" | "bug"` matches the [Failure taxonomy](#failure-taxonomy-confirmed) (Class A transient that exhausted Inngest retries, Class B non-retriable, history-invariant violation, programmer-bug exception). Class C and D don't appear — neither triggers cooldown. Subscribers: evolution failure-reflector, future alerting / metrics sinks.
 - **`conversation/cooldown/cleared`** — fires on clear. Payload: `{ conversationId, clearedBy: "success" | "model_switch" | "profile_switch" | "user_repair" | "secrets_rotated", elapsedCooldownSeconds }`.
@@ -137,7 +141,7 @@ Structured logs at each transition use the per-turn `turnLogger` so `runId` + `c
 |-|-|
 | **Inngest per-function retries** | `retries: 2`. Catches Class A transients. Already in place. Doesn't touch cooldown. |
 | **`handle-message.onFailure`** | Emits `conversation/errored`. Already in place; payload extends with `causeClass` for the reflector. |
-| **`recover-conversation`** | Subscribes to `conversation/errored`, reads prior `cooldown_state`, writes new blob with doubled-or-base `cooldownSeconds`, emits `conversation/cooldown/entered`. Replaces today's `setConversationStatus(..., 'errored')` call. |
+| **`recover-conversation`** | Subscribes to `conversation/errored`, runs Fail inside the keyed cooldown write, emits `conversation/cooldown/entered`, and at a streak's first failure `conversation/cooldown/lapse-armed`. |
 | **Worker-death reconcile** | New Inngest function subscribed to `inngest/function.failed` filtered to `handle-message`. Writes `cooldown_state` directly when the row's still-`NULL` state proves the worker died before `onFailure` ran. |
 | **`handle-message` entry guard** | Reads `cooldown_state`. In Open state, generates the in-cooldown reply via the transport and returns; doesn't invoke the LLM. |
 | **Command handlers (`/model`, `/profile`, `/repair`)** | After the state change, call `clearCooldown(conversationId, "model_switch" | "profile_switch" | "user_repair")`. `/repair`'s implementation switches from a `status` enum flip to the `clearCooldown` call; the user-facing command shape (current vs. named target, idempotent on already-clear) is preserved. |

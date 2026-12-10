@@ -9,6 +9,7 @@ import { normalizeImage, screenImage } from "../agent/attachments/normalize-imag
 import { BUILT_IN_SERVICE_GUIDANCE, builtInToolSpecs } from "../agent/built-ins.js";
 import type { CodingService } from "../agent/coding/service.js";
 import { compactConversation } from "../agent/conversation/compact-conversation.js";
+import { createCooldownLapseWakeActivities } from "../agent/cooldown-lapse-wake.js";
 import { createDocumentTools } from "../agent/document-tools.js";
 import { createObserverActivities, triggerReflection } from "../agent/evolution/index.js";
 import { createHandleMessage } from "../agent/handle-message.js";
@@ -19,7 +20,7 @@ import { type AgenticStageDeps, runAgenticStage } from "../agent/pipeline/run-ag
 import { createPipelineStageRunner } from "../agent/pipeline/stage-runner.js";
 import { DefaultPromptSource } from "../agent/prompt.js";
 import { createHandleMessageReconcile } from "../agent/reconcile-on-failure.js";
-import { createRecoverConversation } from "../agent/recover-conversation.js";
+import { createRecoverConversationActivities } from "../agent/recover-conversation.js";
 import { createScheduledTaskFireActivities } from "../agent/scheduling/scheduled-task-fire.js";
 import { createSchedulingTickerActivities } from "../agent/scheduling/ticker.js";
 import { createDefaultTools, type ToolSpec } from "../agent/tools.js";
@@ -193,12 +194,6 @@ export function createAgentFunctions(
     executeAgenticStage: (args, steps, log) => runAgenticStage(turnDeps, args, steps, log),
   });
 
-  const recoverConversation = createRecoverConversation({
-    runInTx: core.runInTx,
-    agentStore: core.agentStore,
-    publisher,
-  });
-
   // Worker-death reconcile — subscribes to `inngest/function.failed` and
   // re-emits `conversation/errored` with bus-level dedup
   // (`id: errored-${runId}`) when `handle-message`'s `onFailure` couldn't
@@ -234,12 +229,22 @@ export function createAgentFunctions(
       deliveryRouter,
     }),
     ...createObserverActivities(observerDeps(core)),
+    // A reported turn failure's keyed cooldown write, and the wake at the
+    // lapse of a streak's first cooldown (design/turn-batching.md → After a
+    // failure).
+    ...createRecoverConversationActivities({
+      runInTx: core.runInTx,
+      agentStore: core.agentStore,
+    }),
+    ...createCooldownLapseWakeActivities({
+      runInTx: core.runInTx,
+      conversationStore: core.agentStore,
+    }),
   };
 
   return {
     handleMessage,
     pipelineStageRunner,
-    recoverConversation,
     handleMessageReconcile,
     activities,
   };

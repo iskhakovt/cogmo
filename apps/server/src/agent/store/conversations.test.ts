@@ -1,5 +1,7 @@
+import { sql } from "drizzle-orm";
 import { err } from "neverthrow";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { z } from "zod";
 import type { Database, Transactor } from "../../db/index.js";
 import {
   seedConversation,
@@ -62,6 +64,32 @@ describe("DrizzleConversationStore", () => {
       await tx((trx) => store.clearCooldown(trx, conversationId));
       const conv2 = await tx((trx) => store.getConversation(trx, conversationId));
       expect(conv2?.cooldownState).toBeNull();
+    });
+
+    it("readCooldownAt returns the blob, its write key, and the transaction's now()", async () => {
+      const { conversationId } = await seedConversation(tx);
+      const cooldown = {
+        lastErroredAt: "2026-05-19T11:00:00.000Z",
+        cooldownSeconds: 60,
+        consecutiveFailures: 1,
+        writeKey: "errored-run-1",
+      };
+      await tx((trx) => store.writeCooldownState(trx, conversationId, cooldown));
+
+      const { read, now } = await tx(async (trx) => {
+        const {
+          rows: [{ now }],
+        } = z
+          .object({ rows: z.tuple([z.object({ now: z.coerce.date() })]) })
+          .parse(await trx.execute(sql`SELECT now() AS now`));
+        return { read: await store.readCooldownAt(trx, conversationId), now };
+      });
+
+      expect(read?.cooldownState).toEqual(cooldown);
+      expect(read?.now).toEqual(now);
+      expect(
+        await tx((trx) => store.readCooldownAt(trx, "019d0000-0000-7000-8000-000000000000")),
+      ).toBeUndefined();
     });
 
     it("returns null for unknown conversation", async () => {
