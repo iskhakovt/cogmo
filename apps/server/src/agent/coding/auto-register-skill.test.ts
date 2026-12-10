@@ -111,7 +111,11 @@ async function seedRepoAndTask(
   if (opts.withWorktreeAssignment !== false) {
     await parkCodingTaskAt(tx, store, task.id, "planning");
     await tx((trx) =>
-      store.setTaskWorktreeAssignment(trx, task.id, { type: "git-remote", branch }),
+      store.setTaskWorktreeAssignment(trx, task.id, {
+        type: "host-path",
+        branch,
+        worktreePath: `/worktrees/skills/${task.id}`,
+      }),
     );
   }
   return { taskId: task.id, branch };
@@ -409,7 +413,11 @@ describe("autoRegisterSkill", () => {
     // Replace the assigned branch with an unsafe value the orchestrator
     // would never produce — defends the boundary against a future bug.
     await tx((trx) =>
-      store.setTaskWorktreeAssignment(trx, taskId, { type: "git-remote", branch: "main" }),
+      store.setTaskWorktreeAssignment(trx, taskId, {
+        type: "host-path",
+        branch: "main",
+        worktreePath: `/worktrees/skills/${taskId}`,
+      }),
     );
     const skillRunner = mock<SkillRunner>();
     const result = await autoRegisterSkill(

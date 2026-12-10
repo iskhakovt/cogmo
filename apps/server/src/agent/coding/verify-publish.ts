@@ -10,11 +10,10 @@ import { match } from "ts-pattern";
 import type { EventPublisher } from "../../inngest/durable.js";
 import { buildCodingTaskPushedEvent } from "../../inngest/events.js";
 import type { AskpassMaterials } from "../../sandbox/askpass.js";
-import type { SandboxClient, SandboxSession } from "../../sandbox/index.js";
+import type { SandboxSession } from "../../sandbox/index.js";
 import type { GitHubIdentity } from "../../secrets/github.js";
 import type { CodingRun, TaskStoreDeps } from "./coding-run.js";
 import { commitAuthorFor, runCommitAndPush } from "./commit-push.js";
-import { fetchFeatureBranch } from "./git-as-transport.js";
 import { runOpenPr } from "./open-pr.js";
 import {
   emitPresubmitRefused,
@@ -236,7 +235,6 @@ async function transitionPushed(
 }
 
 interface OpenTaskPrDeps extends TaskStoreDeps {
-  sandbox: Pick<SandboxClient, "capabilities">;
   octokitFactory?: (pat: string) => Octokit;
 }
 
@@ -313,39 +311,11 @@ export async function openTaskPr(
           })
           .then(() => undefined),
       );
-      if (deps.sandbox.capabilities.workingTreeTransport === "git-remote") {
-        await fetchBackFeatureBranch(run, { repo, branch: assignment.branch, identity });
-      }
       return ok({ kind: "opened", url: metadata.url, number: metadata.number });
     })
     .exhaustive();
 }
 
-/**
- * git-remote backends don't bind-mount the worktree, so the local mirror's
- * `refs/remotes/origin/cogmo/<idShort>` lags the sandbox's push; fetch it
- * back so host-side git reflects the PR head. Best-effort, and caught inside
- * the step body: the task has shipped, and a throw reaching the caller's
- * catch would overwrite `pr_open` with `failed`.
- */
-async function fetchBackFeatureBranch(
-  run: CodingRun,
-  args: { repo: CodingRepoRow; branch: string; identity: GitHubIdentity },
-): Promise<void> {
-  await run.stepRun("fetch-feature-branch", () =>
-    fetchFeatureBranch({
-      localRepoPath: args.repo.localPath,
-      remoteUrl: args.repo.remoteUrl,
-      branch: args.branch,
-      identity: args.identity,
-    }).catch((err: unknown) => {
-      run.log.warn(
-        { err, branch: args.branch },
-        "verify: feature-branch fetch-back failed — origin holds the branch, mirror lags",
-      );
-    }),
-  );
-}
 async function readHeadSha(container: Pick<SandboxSession, "execStreaming">): Promise<string> {
   // Same caps `runGit` puts on the identical command in `commit-push.ts`,
   // per design/coding-delegation.md → Per-callsite exec timeouts: the call

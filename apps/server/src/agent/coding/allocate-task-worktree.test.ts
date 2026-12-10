@@ -1,10 +1,7 @@
-import { err, ok, type Result } from "neverthrow";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
 import { logger } from "../../logger.js";
 import type { SandboxCapabilities } from "../../sandbox/index.js";
-import type { GitHubIdentity } from "../../secrets/github.js";
-import type { SecretsStore } from "../../secrets/store/index.js";
 import { codingRepoRow } from "../../test/coding-fixtures.js";
 import { fakeRunInTx, makeStepRun, nullStepSendEvent } from "../../test/factories.js";
 import type { CodingRun } from "./coding-run.js";
@@ -13,19 +10,6 @@ import type { WorktreeAssignment } from "./types.js";
 
 /** Each git and store effect the step had, in order. */
 const effects = vi.hoisted((): string[] => []);
-
-const gitMocks = vi.hoisted(() => ({
-  loadIdentity: vi.fn<(args: unknown) => Promise<GitHubIdentity>>(),
-  fetchDefaultBranchTip: vi.fn<(args: { defaultBranch: string }) => Promise<string>>(),
-  pushTaskBranchToRemote:
-    vi.fn<
-      (args: {
-        taskId: string;
-        baseSha: string;
-      }) => Promise<Result<void, { kind: "base_missing"; baseSha: string }>>
-    >(),
-}));
-vi.mock("./git-as-transport.js", () => gitMocks);
 
 const worktreeMocks = vi.hoisted(() => ({
   allocateWorktree: vi.fn<(args: { branch: string; baseSha: string | null }) => Promise<void>>(),
@@ -37,17 +21,9 @@ import { allocateTaskWorktree } from "./allocate-task-worktree.js";
 
 const TASK_ID = "019e0df3-be2c-78b2-a392-c19ef36d1ff4";
 const BRANCH = "cogmo/019e0df3be2c";
-const MAIN = "1111111111111111111111111111111111111111";
 const MOVED_MAIN = "2222222222222222222222222222222222222222";
 const PARENT_HEAD = "4444444444444444444444444444444444444444";
 const SAVED = "3333333333333333333333333333333333333333";
-const IDENTITY: GitHubIdentity = {
-  pat: "ghp_test",
-  sshPrivateKey: "-----BEGIN OPENSSH PRIVATE KEY-----",
-  sshPublicKey: "ssh-ed25519 AAAA",
-  login: "cogmo-bot",
-  id: "12345",
-};
 const REPO = codingRepoRow({ name: "skills", localPath: "/srv/skills.git" });
 const WORKTREES_DIR = "/srv/worktrees";
 const WORKTREE_PATH = `${WORKTREES_DIR}/skills/019e0df3be2c`;
@@ -82,7 +58,6 @@ function harness(transport: SandboxCapabilities["workingTreeTransport"]) {
     runInTx: fakeRunInTx,
     store,
     sandbox: { capabilities: capabilities(transport) },
-    secretsStore: mock<SecretsStore>(),
     worktreesDir: WORKTREES_DIR,
   };
   const assigned: WorktreeAssignment[] = [];
@@ -97,15 +72,6 @@ function harness(transport: SandboxCapabilities["workingTreeTransport"]) {
 
 beforeEach(() => {
   effects.length = 0;
-  gitMocks.loadIdentity.mockResolvedValue(IDENTITY);
-  gitMocks.fetchDefaultBranchTip.mockImplementation(async ({ defaultBranch }) => {
-    effects.push(`fetch ${defaultBranch}`);
-    return MAIN;
-  });
-  gitMocks.pushTaskBranchToRemote.mockImplementation(async ({ baseSha }) => {
-    effects.push(`push ${baseSha}`);
-    return ok(undefined);
-  });
   worktreeMocks.readHeadSha.mockImplementation(async (repoPath) => {
     effects.push(`read HEAD of ${repoPath}`);
     return PARENT_HEAD;
@@ -127,7 +93,7 @@ describe("allocateTaskWorktree on host-path", () => {
       worktreePath: WORKTREE_PATH,
       baseSha: PARENT_HEAD,
     };
-    expect(outcome).toEqual({ kind: "allocated", assignment: expected });
+    expect(outcome).toEqual(expected);
     expect(h.assigned).toEqual([expected]);
     expect(effects).toEqual([
       `read HEAD of ${REPO.localPath}`,
@@ -155,7 +121,7 @@ describe("allocateTaskWorktree on host-path", () => {
 
     const outcome = await h.allocate(saved);
 
-    expect(outcome).toEqual({ kind: "allocated", assignment: saved });
+    expect(outcome).toEqual(saved);
     expect(effects).toEqual([`cut ${SAVED}`]);
     expect(h.store.setTaskWorktreeAssignment).not.toHaveBeenCalled();
   });
@@ -170,7 +136,7 @@ describe("allocateTaskWorktree on host-path", () => {
 
     const outcome = await h.allocate(legacy);
 
-    expect(outcome).toEqual({ kind: "allocated", assignment: legacy });
+    expect(outcome).toEqual(legacy);
     expect(effects).toEqual(["cut null"]);
   });
 
@@ -181,7 +147,7 @@ describe("allocateTaskWorktree on host-path", () => {
     const outcome = await h.allocate(null);
 
     const expected = { type: "host-path", branch: BRANCH, worktreePath: WORKTREE_PATH };
-    expect(outcome).toStrictEqual({ kind: "allocated", assignment: expected });
+    expect(outcome).toStrictEqual(expected);
     expect(h.assigned).toStrictEqual([expected]);
     expect(effects).toEqual([`persist ${JSON.stringify(expected)}`, "cut null"]);
   });
@@ -198,81 +164,25 @@ describe("allocateTaskWorktree on host-path", () => {
   });
 });
 
-describe("allocateTaskWorktree on git-remote", () => {
-  it("fetches the remote's main, saves it with the assignment, then pushes the run branch at it", async () => {
-    const h = harness("git-remote");
+describe("allocateTaskWorktree's invariants", () => {
+  it("throws on a persisted git-remote assignment, cutting nothing", async () => {
+    const h = harness("bind-mount");
 
-    const outcome = await h.allocate(null);
+    await expect(
+      h.allocate({ type: "git-remote", branch: BRANCH, baseSha: SAVED }),
+    ).rejects.toThrow("allocate-worktree requires a host-path assignment, got git-remote");
 
-    const expected = { type: "git-remote", branch: BRANCH, baseSha: MAIN };
-    expect(outcome).toEqual({ kind: "allocated", assignment: expected });
-    expect(h.assigned).toEqual([expected]);
-    expect(effects).toEqual(["fetch main", `persist ${JSON.stringify(expected)}`, `push ${MAIN}`]);
-    expect(gitMocks.pushTaskBranchToRemote).toHaveBeenCalledWith({
-      localRepoPath: REPO.localPath,
-      remoteUrl: REPO.remoteUrl,
-      taskId: TASK_ID,
-      defaultBranch: "main",
-      baseSha: MAIN,
-      identity: IDENTITY,
-    });
-    expect(worktreeMocks.allocateWorktree).not.toHaveBeenCalled();
+    expect(effects).toEqual([]);
   });
 
-  it("a retry pushes the saved base after the remote's main moved, fetching nothing", async () => {
+  it("throws on a backend without a bind mount, saving and cutting nothing", async () => {
     const h = harness("git-remote");
-    gitMocks.fetchDefaultBranchTip.mockResolvedValue(MOVED_MAIN);
-    const saved: WorktreeAssignment = { type: "git-remote", branch: BRANCH, baseSha: SAVED };
 
-    const outcome = await h.allocate(saved);
-
-    expect(outcome).toEqual({ kind: "allocated", assignment: saved });
-    expect(effects).toEqual([`push ${SAVED}`]);
-    expect(gitMocks.fetchDefaultBranchTip).not.toHaveBeenCalled();
-    expect(h.store.setTaskWorktreeAssignment).not.toHaveBeenCalled();
-  });
-
-  it("a retry whose saved base is nowhere to be had ends push_failed naming it, picking no other", async () => {
-    const h = harness("git-remote");
-    gitMocks.pushTaskBranchToRemote.mockResolvedValue(
-      err({ kind: "base_missing", baseSha: SAVED }),
+    await expect(h.allocate(null)).rejects.toThrow(
+      "coding needs a bind-mount backend, got git-remote",
     );
-    const saved: WorktreeAssignment = { type: "git-remote", branch: BRANCH, baseSha: SAVED };
 
-    const outcome = await h.allocate(saved);
-
-    expect(outcome).toEqual({
-      kind: "base_missing",
-      assignment: saved,
-      failure: { reason: "push_failed", detail: expect.stringContaining(SAVED) },
-    });
-
-    expect(gitMocks.pushTaskBranchToRemote).toHaveBeenCalledWith(
-      expect.objectContaining({ baseSha: SAVED }),
-    );
-    expect(gitMocks.fetchDefaultBranchTip).not.toHaveBeenCalled();
-    expect(h.store.setTaskWorktreeAssignment).not.toHaveBeenCalled();
-  });
-
-  it("an assignment saved before the base was recorded pushes the fresh tip and records none", async () => {
-    const h = harness("git-remote");
-    const legacy: WorktreeAssignment = { type: "git-remote", branch: BRANCH };
-
-    const outcome = await h.allocate(legacy);
-
-    expect(outcome).toEqual({ kind: "allocated", assignment: legacy });
-    expect(effects).toEqual(["fetch main", `push ${MAIN}`]);
-    expect(h.store.setTaskWorktreeAssignment).not.toHaveBeenCalled();
-  });
-
-  it("saves no assignment when the fetch fails", async () => {
-    const h = harness("git-remote");
-    gitMocks.fetchDefaultBranchTip.mockRejectedValue(new Error("network unreachable"));
-
-    await expect(h.allocate(null)).rejects.toThrow("network unreachable");
-
+    expect(effects).toEqual([]);
     expect(h.assigned).toEqual([]);
-    expect(h.store.setTaskWorktreeAssignment).not.toHaveBeenCalled();
-    expect(gitMocks.pushTaskBranchToRemote).not.toHaveBeenCalled();
   });
 });

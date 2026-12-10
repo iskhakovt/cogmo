@@ -1,22 +1,15 @@
 /**
  * What an execute run reads from the row on a skills-repo fix pass, inside
- * the step bodies that use it (design/coding-delegation.md → Skills-repo
- * pre-submit → The fix pass): the refused tip its git-remote checkout starts
- * from, and the findings and budget its prompt carries. Never in the bare
- * body, since the next verify run rewrites the verdict while this run's later
- * boundaries still replay.
+ * the step body that uses it (design/coding-delegation.md → Skills-repo
+ * pre-submit → The fix pass): the findings and budget its prompt carries.
+ * Never in the bare body, since the next verify run rewrites the verdict
+ * while this run's later boundaries still replay.
  */
 
-import { err, ok, type Result } from "neverthrow";
-import { match } from "ts-pattern";
-import type { AskpassMaterials } from "../../sandbox/askpass.js";
-import type { SandboxClient, SandboxSessionState } from "../../sandbox/index.js";
 import type { FixContext } from "./backend.js";
-import type { CodingRun, TaskStoreDeps } from "./coding-run.js";
-import { runCheckoutFixBase } from "./commit-push.js";
+import type { TaskStoreDeps } from "./coding-run.js";
 import type { CodingRepoRow, CodingTaskRow } from "./store/index.js";
-import { WORKTREE_DIR_IN_CONTAINER } from "./task-sandbox.js";
-import type { PresubmitVerdict, TaskFailure } from "./types.js";
+import type { PresubmitVerdict } from "./types.js";
 
 type RefusedVerdict = Extract<PresubmitVerdict, { kind: "refused" }>;
 
@@ -49,32 +42,4 @@ export async function loadFixContext(
       tokenBudgetLeft: Math.max(0, repo.taskTokenBudget - used),
     },
   };
-}
-
-/**
- * The fix pass's `checkout-feature-branch` on git-remote: fetch `branch` and
- * check out the refused tip under the provisioned askpass env. A fetch the
- * remote refuses on auth is the task's `auth_failed` failure.
- */
-export async function checkoutFixBaseStep(
-  run: CodingRun,
-  deps: TaskStoreDeps & { sandbox: Pick<SandboxClient, "resume"> },
-  args: { state: SandboxSessionState; branch: string; askpass: AskpassMaterials },
-): Promise<Result<void, TaskFailure>> {
-  const checkout = await run.stepRun("checkout-feature-branch", async () => {
-    const { refusal } = await loadRefusal(deps, run.taskId);
-    return runCheckoutFixBase({
-      container: await deps.sandbox.resume(args.state),
-      worktreeDir: WORKTREE_DIR_IN_CONTAINER,
-      branch: args.branch,
-      sha: refusal.sha,
-      askpassEnv: args.askpass.env,
-    });
-  });
-  return match(checkout)
-    .with({ kind: "checked_out" }, () => ok<void, TaskFailure>(undefined))
-    .with({ kind: "auth_failed" }, ({ output }) =>
-      err<void, TaskFailure>({ reason: "auth_failed", detail: output }),
-    )
-    .exhaustive();
 }

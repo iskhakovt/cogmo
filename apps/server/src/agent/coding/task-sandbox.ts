@@ -1,8 +1,7 @@
 /**
  * Task-container wiring shared by the plan, execute and verify
  * orchestrators: the spec a task sandbox is created from, re-attaching to
- * it across step boundaries, the in-sandbox feature-branch checkout on
- * git-remote backends, and reaping it.
+ * it across step boundaries, and reaping it.
  */
 
 import { err, ok, type Result } from "neverthrow";
@@ -10,6 +9,7 @@ import { match, P } from "ts-pattern";
 import type { Transactor } from "../../db/index.js";
 import type {
   AskpassSpec,
+  HostPathWorktreeSpec,
   SandboxCapabilities,
   SandboxClient,
   SandboxSession,
@@ -20,7 +20,6 @@ import type { ResourceLimits } from "../../sandbox/types.js";
 import type { SecretsStore } from "../../secrets/store/index.js";
 import { loadCodingSandboxEnv } from "./auth.js";
 import type { CodingRun } from "./coding-run.js";
-import { findIdentity, runBranchFor } from "./git-as-transport.js";
 import type { CodingRepoRow, CodingTaskRow } from "./store/index.js";
 import type { TaskFailure, WorktreeAssignment } from "./types.js";
 
@@ -39,42 +38,15 @@ const VERIFY_BASE_ENV = "COGMO_VERIFY_BASE";
 const RYUK_DISABLED_ENV = { TESTCONTAINERS_RYUK_DISABLED: "true" } as const;
 
 /**
- * Build the `WorktreeSpec` the sandbox backend wants. Bind-mount backends
- * get `host-path` pointing at the previously-allocated host worktree;
- * git-remote backends get `cogmo/run/<task-id>` (already pushed to origin
- * by the orchestrator's allocate-worktree step) and HTTPS basic-auth
- * carrying the bot's PAT.
+ * The `host-path` spec for the task's host worktree, which the backend
+ * bind-mounts at `/workspace`. A `git-remote` assignment is an invariant
+ * violation: only a terminal row from an earlier release holds one.
  */
-export function buildWorktreeSpec(args: {
-  taskId: string;
-  capability: "bind-mount" | "git-remote";
-  assignment: WorktreeAssignment;
-  remoteUrl: string;
-  /** Required when `capability === "git-remote"`. */
-  identityPat: string | undefined;
-}):
-  | { type: "host-path"; hostPath: string }
-  | {
-      type: "git-remote";
-      url: string;
-      branch: string;
-      auth: { username: string; password: string };
-    } {
-  if (args.capability === "bind-mount") {
-    if (args.assignment.type !== "host-path") {
-      throw new Error("bind-mount sandbox got non-host-path assignment");
-    }
-    return { type: "host-path", hostPath: args.assignment.worktreePath };
+export function buildWorktreeSpec(assignment: WorktreeAssignment): HostPathWorktreeSpec {
+  if (assignment.type !== "host-path") {
+    throw new Error(`a task sandbox needs a host-path assignment, got ${assignment.type}`);
   }
-  if (args.identityPat === undefined) {
-    throw new Error("git-remote WorktreeSpec requires identity.pat");
-  }
-  return {
-    type: "git-remote",
-    url: args.remoteUrl,
-    branch: runBranchFor(args.taskId),
-    auth: { username: "x-access-token", password: args.identityPat },
-  };
+  return { type: "host-path", hostPath: assignment.worktreePath };
 }
 
 export interface SandboxAuthDeps {
@@ -107,33 +79,18 @@ export async function loadSandboxEnvOrThrow(
 type CredentialsVerdict = { kind: "present" } | { kind: "missing"; message: string };
 
 /**
- * The run's credentials gate, ahead of anything that needs them: the Claude
- * OAuth token when the run will create a container, and the repo's GitHub
- * identity when it will clone or push (`identityName`). A miss is the task's
- * `credentials_unavailable` failure. Memoized, so a secret changed later in
- * the run does not change which steps it plans. With nothing to check (a
- * bind-mount resume) there is no step.
+ * The run's credentials gate, ahead of the container it creates: the Claude
+ * OAuth token. A miss is the task's `credentials_unavailable` failure.
+ * Memoized, so a secret changed later in the run does not change which
+ * steps it plans.
  */
 export async function checkTaskCredentials(
   run: CodingRun,
   deps: SandboxAuthDeps,
-  args: { token: boolean; identityName: string | null },
 ): Promise<Result<void, TaskFailure>> {
-  const { token, identityName } = args;
-  if (!token && identityName === null) return ok(undefined);
   const verdict = await run.stepRun("check-credentials", async (): Promise<CredentialsVerdict> => {
-    if (token) {
-      const auth = await loadSandboxEnv(deps);
-      if (auth.isErr()) return { kind: "missing", message: auth.error.message };
-    }
-    if (identityName !== null) {
-      const identity = await findIdentity({
-        runInTx: deps.runInTx,
-        secretsStore: deps.secretsStore,
-        identityName,
-      });
-      if (identity.isErr()) return { kind: "missing", message: identity.error };
-    }
+    const auth = await loadSandboxEnv(deps);
+    if (auth.isErr()) return { kind: "missing", message: auth.error.message };
     return { kind: "present" };
   });
   return match(verdict)
@@ -152,17 +109,15 @@ export function taskImage(repo: CodingRepoRow, devbaseImage: string): string {
 /**
  * The `sandbox.create` spec for a task container. Call it inside the
  * `create-container` step body: `expiresAt` is stamped from the clock, and
- * the PAT inside the worktree spec must never reach a step's return value.
- * Its env adds `COGMO_VERIFY_BASE` when the assignment has a base, and
- * disables testcontainers' Ryuk on a `host-proxy` backend; every exec in the
- * session inherits both, as it does the Claude token.
+ * the Claude token in `env` must never reach a step's return value. Its env
+ * adds `COGMO_VERIFY_BASE` when the assignment has a base, and disables
+ * testcontainers' Ryuk on a `host-proxy` backend; every exec in the session
+ * inherits both, as it does the Claude token.
  */
 export function taskSessionSpec(args: {
   sandbox: Pick<SandboxClient, "capabilities">;
   task: Pick<CodingTaskRow, "id">;
-  repo: CodingRepoRow;
   assignment: WorktreeAssignment;
-  identityPat: string | undefined;
   askpass: AskpassSpec | undefined;
   image: string;
   resourceLimits: ResourceLimits;
@@ -172,13 +127,7 @@ export function taskSessionSpec(args: {
   const transport = args.sandbox.capabilities.workingTreeTransport;
   return {
     taskId: args.task.id,
-    worktree: buildWorktreeSpec({
-      taskId: args.task.id,
-      capability: transport,
-      assignment: args.assignment,
-      remoteUrl: args.repo.remoteUrl,
-      identityPat: args.identityPat,
-    }),
+    worktree: buildWorktreeSpec(args.assignment),
     // A bind-mount session keeps the task's home on a named volume.
     ...(transport === "bind-mount" && {
       homeVolume: { volumeName: `${HOME_VOLUME_PREFIX}-${args.task.id}` },
@@ -222,22 +171,6 @@ export function lazySession(
 }
 
 /**
- * The `checkout-feature-branch` step, git-remote only: the sandbox cloned
- * `cogmo/run/<task-id>`, and commit-and-push works on `branch`.
- */
-export async function checkoutFeatureBranchStep(
-  run: CodingRun,
-  sandbox: Pick<SandboxClient, "resume">,
-  state: SandboxSessionState,
-  branch: string,
-): Promise<void> {
-  await run.stepRun("checkout-feature-branch", async () => {
-    const session = await sandbox.resume(state);
-    await checkoutFeatureBranchInSandbox(session, branch);
-  });
-}
-
-/**
  * Reaps every sandbox labelled with the task, as a step. Idempotent at the
  * label-index layer, and it sweeps whatever a thrown create left labelled.
  * Errors are swallowed: the sandbox reaper is the backstop.
@@ -248,34 +181,6 @@ export async function reapTaskSandbox(
   stepId: string,
 ): Promise<void> {
   await run.stepRun(stepId, () => sandbox.deleteByTaskId(run.taskId).catch(() => {}));
-}
-
-/**
- * After cloning `cogmo/run/<task-id>`, move HEAD onto the task's feature
- * branch `cogmo/<idShort>` so `runCommitAndPush(branch)` operates on the
- * right name. Idempotent on retry: `checkout -B` resets the branch to
- * current HEAD if it already exists.
- */
-export async function checkoutFeatureBranchInSandbox(
-  session: SandboxSession,
-  branch: string,
-): Promise<void> {
-  // See design/coding-delegation.md → Per-callsite exec timeouts.
-  // `git checkout -B` is a fast op (~1s in steady state); the caps catch
-  // a wedged transport (a hijacked socket stall) and
-  // surface as a timed_out `ExecError` on `wait()` so the orchestrator's outer
-  // `catch` can mark the task `failed` instead of blocking forever.
-  const handle = await session.execStreaming(["git", "checkout", "-B", branch], {
-    workingDir: WORKTREE_DIR_IN_CONTAINER,
-    timeoutMs: 60_000,
-    idleTimeoutMs: 30_000,
-  });
-  handle.stdout.resume();
-  handle.stderr.resume();
-  const { exitCode } = await handle.wait();
-  if (exitCode !== 0) {
-    throw new Error(`git checkout -B ${branch} failed inside sandbox (exit ${exitCode})`);
-  }
 }
 
 function ryukEnv(siblings: SandboxCapabilities["siblingContainers"]): Record<string, string> {

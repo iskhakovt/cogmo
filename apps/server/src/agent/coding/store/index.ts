@@ -22,6 +22,7 @@ import {
   type CodingTaskCancelReason,
   type CodingTaskFailureReason,
   type DevcontainerSpec,
+  type HostPathWorktreeAssignment,
   type PresubmitVerdict,
   type PrMetadata,
   type ResourceUsage,
@@ -310,12 +311,14 @@ export interface CodingStore {
    * Persist the worktree assignment derived by the orchestrator's
    * `allocate-worktree` step. JSONB-validated by `WorktreeAssignmentSchema`
    * on the way in. Called once per task; idempotent (a retry sees the
-   * values already set and skips the recompute).
+   * values already set and skips the recompute). Only a host-path
+   * assignment is written; the schema keeps `git-remote` so terminal rows
+   * still parse.
    */
   setTaskWorktreeAssignment(
     tx: Transaction,
     id: string,
-    assignment: WorktreeAssignment,
+    assignment: HostPathWorktreeAssignment,
   ): Promise<void>;
 
   /** Persist the CLI session id captured on the first stream event. */
@@ -668,7 +671,7 @@ export class DrizzleCodingStore implements CodingStore {
   async setTaskWorktreeAssignment(
     tx: Transaction,
     id: string,
-    assignment: WorktreeAssignment,
+    assignment: HostPathWorktreeAssignment,
   ): Promise<void> {
     await tx
       .update(codingTasks)

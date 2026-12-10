@@ -82,11 +82,10 @@ export async function withGitAskpass<T>(pat: string, fn: (env: GitEnv) => Promis
  * place to decide.
  *
  * Every caller here but one targets a repo that outlives the command — the
- * parent repo behind `git-as-transport`, the registry clone `repos.add`
- * creates, the skills repo — and keeping those packed is what maintenance is
- * for. The exception is teardown's WIP push, which passes the settings itself
- * through `opts.env` (see `gitEnv` in `agent/coding/teardown.ts`); that is
- * what the escape hatch is for.
+ * registry clone `repos.add` creates, the skills repo — and keeping those
+ * packed is what maintenance is for. The exception is teardown's WIP push,
+ * which passes the settings itself through `opts.env` (see `gitEnv` in
+ * `agent/coding/teardown.ts`); that is what the escape hatch is for.
  *
  * Two notes for whoever needs this next. `maintenance.auto=false` is the
  * setting that stops the spawn — `gc.auto=0` alone does not; it gates the work

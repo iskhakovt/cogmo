@@ -55,15 +55,6 @@ export interface CommitAndPushParams {
   worktreeDir: string;
   /** Local branch the commit lands on, e.g. `cogmo/<idShort>`. */
   branch: string;
-  /**
-   * Remote ref to push to. Omit to push `<branch>` to the same name on
-   * origin (the verify-side push: feature branch -> feature branch).
-   * Set to a different value when the local branch and the remote ref
-   * intentionally diverge — the execute-side push commits on the local
-   * feature branch but writes to the run-branch on origin, because the
-   * verify sandbox clones the run-branch into a fresh tree.
-   */
-  remoteBranch?: string;
   /** Commit message — typically `task.goal` truncated. */
   commitMessage: string;
   /** In-container path to the SSH signing key (slice 4.0d askpass output). */
@@ -82,20 +73,8 @@ export type CommitAndPushResult =
   | { kind: "failed"; output: string };
 
 export async function runCommitAndPush(params: CommitAndPushParams): Promise<CommitAndPushResult> {
-  const {
-    container,
-    worktreeDir,
-    branch,
-    remoteBranch,
-    commitMessage,
-    signingKeyPath,
-    askpassEnv,
-    author,
-  } = params;
-  // Push HEAD to <remoteBranch> when the caller asked for a different
-  // remote ref; default sends the local <branch> under the same name
-  // on origin.
-  const pushRefspec = remoteBranch === undefined ? branch : `HEAD:refs/heads/${remoteBranch}`;
+  const { container, worktreeDir, branch, commitMessage, signingKeyPath, askpassEnv, author } =
+    params;
   // 1. Working-tree status. Empty stdout = clean tree.
   const status = await runGit(container, ["status", "--porcelain"], {
     workingDir: worktreeDir,
@@ -159,7 +138,7 @@ export async function runCommitAndPush(params: CommitAndPushParams): Promise<Com
   // 3. Push. Even when nothing was committed locally, push is still safe
   // (a prior run might have committed but failed to push; idempotent
   // retry should converge).
-  const pushResult = await runGit(container, ["push", REMOTE, pushRefspec], {
+  const pushResult = await runGit(container, ["push", REMOTE, branch], {
     workingDir: worktreeDir,
     env: askpassEnv,
     timeoutMs: GIT_PUSH_TOTAL_MS,
@@ -191,47 +170,6 @@ export async function runCommitAndPush(params: CommitAndPushParams): Promise<Com
   });
   const commitSha = sha.exitCode === 0 ? sha.stdout.trim() : "";
   return { kind: "pushed", commitSha, output: pushOutput };
-}
-
-export type FixBaseCheckout = { kind: "checked_out" } | { kind: "auth_failed"; output: string };
-
-/**
- * A git-remote fix pass's base: `git fetch origin <branch>` under the askpass
- * env, then `git checkout -B <branch> <sha>` at the refused tip, so a commit
- * verify made is in the base. An auth refusal on the fetch is a result, as
- * the push's is; any other failure throws.
- */
-export async function runCheckoutFixBase(params: {
-  container: Pick<SandboxSession, "execStreaming">;
-  worktreeDir: string;
-  branch: string;
-  sha: string;
-  askpassEnv: Readonly<Record<string, string>>;
-}): Promise<FixBaseCheckout> {
-  const { container, worktreeDir, branch, sha, askpassEnv } = params;
-  const fetched = await runGit(container, ["fetch", REMOTE, branch], {
-    workingDir: worktreeDir,
-    env: askpassEnv,
-    timeoutMs: GIT_FETCH_TOTAL_MS,
-    idleTimeoutMs: GIT_IDLE_MS,
-  });
-  if (fetched.exitCode !== 0) {
-    const output = combine(fetched);
-    if (looksLikeAuthFailure(output)) return { kind: "auth_failed", output };
-    throw new Error(`git fetch ${REMOTE} ${branch} failed (exit ${fetched.exitCode}): ${output}`);
-  }
-  const checkout = await runGit(container, ["checkout", "-B", branch, sha], {
-    workingDir: worktreeDir,
-    env: askpassEnv,
-    timeoutMs: GIT_LOCAL_TOTAL_MS,
-    idleTimeoutMs: GIT_IDLE_MS,
-  });
-  if (checkout.exitCode !== 0) {
-    throw new Error(
-      `git checkout -B ${branch} ${sha} failed (exit ${checkout.exitCode}): ${combine(checkout)}`,
-    );
-  }
-  return { kind: "checked_out" };
 }
 
 /**
@@ -451,7 +389,6 @@ interface ExecCapture {
 // hung TLS connection mid-upload.
 const GIT_LOCAL_TOTAL_MS = 60_000;
 const GIT_PUSH_TOTAL_MS = 5 * 60 * 1000;
-const GIT_FETCH_TOTAL_MS = 5 * 60 * 1000;
 const GIT_IDLE_MS = 30_000;
 
 async function runGit(
