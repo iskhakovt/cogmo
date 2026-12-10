@@ -60,7 +60,7 @@ Pointers are relative to `apps/server/src/` unless they start with `design/`, `a
 | A7 | Low | The sysbox worker host and worker import each other's values, which the code-style rule forbids. | open (todo) | skills/worker-sysbox/host.ts, skills/worker-sysbox/worker.ts |
 | A8 | Medium | The agent loop, repair, the transport and skills stores, the Daytona client and the agentic pipeline stage are each several modules in one file, which is where replay invariants are hardest to review. | open (todo) | agent/loop.ts, agent/repair.ts, transport/store/index.ts, skills/store/index.ts, sandbox/daytona/client.ts, agent/pipeline/run-agentic-stage.ts |
 | A9 | Low | The LLM layer signals expected failures through Error subclasses matched by instanceof and unwraps Results into throws, against the rule that expected failures are values. | open (todo) | llm/errors.ts, agent/loop.ts, agent/repair.ts, llm/typed.ts |
-| A10 | Low | The orphan run-branch sweep gates its delete steps on a bare-body clock. | open (todo) | agent/coding/cleanup-orphan-run-branches.ts |
+| A10 | Low | The orphan run-branch sweep gates its delete steps on a bare-body clock. | addressed (#877) | agent/coding/cleanup-orphan-run-branches.ts |
 | S1 | Medium | The steering rule lifecycle was a boolean plus a timestamp whose meaning depended on the source. | addressed (#703) | agent/store/schema/steering-rules.ts |
 | S2 | Medium | Pipeline run failure reasons were free text compared as strings. | addressed (#705) | agent/pipeline/store/schema.ts |
 | S3 | Medium | Coding tasks held seven nullable per-state columns with no CHECK and a free-text failure reason. | addressed (#706) | agent/coding/store/schema.ts |
