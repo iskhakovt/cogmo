@@ -23,8 +23,8 @@ export interface SkillDepsReaperDeps {
   /**
    * Skills runtime image. Must carry `sh`, `find`, `grep` and the
    * `cogmo_skills_runtime.abi` module. Mirrors the value the runner passes
-   * to `runOnContainer` for container workers, so both share image
-   * lifecycle and snapshot caches.
+   * to `runOnContainer` for container workers, so both pull and keep one
+   * image.
    */
   image: string;
   /**
