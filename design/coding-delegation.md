@@ -335,6 +335,7 @@ The per-state data stays in columns rather than one JSONB blob per state: the re
 | `branch_conflict`, `auth_failed`, `push_failed` | `commit-and-push` (verify), from `runCommitAndPush`'s kind | the push output |
 | `verify_failed`, `verify_timed_out` | `run-verify` verdict, by `timedOut` | `exit <code>` and the suite's output |
 | `pr_auth_failed`, `pr_validation_failed`, `pr_open_failed` | `open-pr`, from `runOpenPr`'s kind (401/403, 422, anything else) | GitHub's message |
+| `pr_open_failed` `[proposed]` | `recordPrOpened` ([Orchestration on Temporal](#activities)), on a PR head other than the published sha or `attachTaskPr`'s `conflict` | fixed text naming the shas, or both PR numbers |
 | `credentials_unavailable` | each run's credentials gate. Plan and execute: the memoized `check-credentials` step (`checkTaskCredentials`), for a missing Claude OAuth token (the plan run always, execute on the create path). Verify: `resolveVerifyCredentials`, for an unparsable remote URL, a missing or malformed GitHub identity, a missing token | the operator-actionable message |
 | `run_terminated` | `coding-task-reconcile` on `inngest/function.failed` | the run id, function id and error message |
 | `start_emit_failed` | `delegate`, `failQueuedTask` | the send error |
@@ -744,7 +745,7 @@ So a parked status proves its predecessor's cleanup was attempted, bar the plan'
 - **Per-run state is rebuilt**: the sandbox through `sandbox.resume`, the stream handle from the registry, the identity and Claude token from `secrets`, the askpass materials from `askpassMaterialsFor(baseDir, taskId)`, the repo and assignment from the row.
 - **Long activities heartbeat and watch the row.** They run under `heartbeating` (`src/temporal/heartbeat.ts`). Their watch (`agent/coding/task-watch.ts`) reads the task's status and claimant on entry and every 10 s, and aborts its own controller once the run no longer owns the task. Each exec gets `AbortSignal.any([watch, cancellationSignal])` through `ExecOptions.signal` and a `signal` on `BackendCallContext`. After an abort the use case returns `left` when the watch fired, and throws a `CancelledFailure` when Temporal's signal did, never the exec's own error, which the scrub interceptor would report as a failure. The suite, the push, the dry run and the PR request each start only after an ownership check.
 
-The last column gives each activity's `maximumAttempts`: 1 where a repeat could duplicate an effect, porting `retries: 0`, so a failure takes the exit at once; 3 where the activity is idempotent on the row or on resource ids. Every forward activity sets `cancellationType: WAIT_CANCELLATION_COMPLETED`, so an operator's cancel settles the call only when a heartbeating activity has acknowledged it and disposed its exec, or a short one has finished ([cancellation](https://docs.temporal.io/develop/typescript/cancellation)).
+The last column gives each activity's `maximumAttempts`. The forward path ports the Inngest functions' `retries: 0`, so a forward activity has 1 and its failure takes the exit at once; the activities with 3 are idempotent on the row or on resource ids, so a repeat is safe. Every forward activity sets `cancellationType: WAIT_CANCELLATION_COMPLETED`, so an operator's cancel settles the call only when a heartbeating activity has acknowledged it and disposed its exec, or a short one has finished ([cancellation](https://docs.temporal.io/develop/typescript/cancellation)).
 
 | Activity | Use case | Arguments → result | Start-to-close / heartbeat | Idempotency | Recorded at source | Attempts |
 |-|-|-|-|-|-|-|
@@ -770,7 +771,7 @@ The last column gives each activity's `maximumAttempts`: 1 where a repeat could 
 | `failPresubmit` | `presubmit-hand-back.ts` | `{ taskId, token }` → `RunExit` | 30 s / — | The failure built from the row's verdict | `presubmit_refused`, `presubmit_stale_base` | 1 |
 | `markPushed` | `verify-publish.ts` | `{ taskId, token, branchSha }` → `advanced` \| `RunExit` | 30 s / — | `verifying → pushed` with `pushed-<taskId>` | — | 1 |
 | `openPullRequest` | `open-pr.ts` | `{ taskId, token, branchSha }` → `{ prNumber }` \| `RunExit` | 2 min / — | Before creating, and after an ambiguous failure (a timeout, a 5xx), adopts an open PR from the configured repository's task branch into its default branch whose head is `branchSha`. Reads the goal, plan and verify output from the row | `pr_auth_failed`, `pr_validation_failed`, `pr_open_failed` | 1 |
-| `recordPrOpened` | `verify-publish.ts` | `{ taskId, token, prNumber }` → `advanced` \| `RunExit` | 1 min / — | Fetches the PR by number, then one transaction: `attachTaskPr`; on `attached` or `already`, `pushed → pr_open` with `pr-opened-<taskId>` under the token; on `conflict`, `failTaskIfOwned` with `pr_open_failed` and nothing emitted but `task-failed` | `pr_open_failed` on `conflict` | 1 |
+| `recordPrOpened` | `verify-publish.ts` | `{ taskId, token, prNumber, branchSha }` → `advanced` \| `RunExit` | 1 min / — | Fetches the PR by number. A head other than `branchSha` fails the task. Otherwise one transaction: `attachTaskPr`; on `attached` or `already`, `pushed → pr_open` with `pr-opened-<taskId>` under the token; on `conflict`, the failure. A failure is `failTaskIfOwned` with `pr_open_failed`, emitting only `task-failed` | `pr_open_failed`: `PR #<n> head <sha> is not the published <sha>`, or `PR #<held> is attached; #<n> not recorded` | 1 |
 | `recordRunFailure` | `record-run-failure.ts` | `{ taskId, token, cause }` → `RunExit` | 30 s / — | `failTaskIfOwned` | [Failure exits](#failure-exits-and-cleanup) | 3 |
 | `releaseTaskSandbox` | `task-sandbox.ts` | `{ taskId, containerIds, stamp }` → `removed` \| `unconfirmed` | 2 min / — | Removes the listed containers by Docker id, then sweeps the task label, and reports whether none is left; `stamp` writes `sandbox.deleted_at` only on `removed` | Logged | 3 |
 | `teardownTaskWorktree` | `teardown.ts` (`safeTeardownWorktree`) | `{ taskId }` → the teardown kind, never its `reason` text | 30 min / 1 min | Re-derives from the tree and the remote | Never throws | 3 |
@@ -893,8 +894,9 @@ Each orchestrator's PR adds the re-arm rows of the statuses it moves ([temporal.
 | `awaiting_approval`, stamped; or unstamped with source `evolution` / `signal_pipeline` | `approvePlanIfPending` for the second, then `plan-approved-<taskId>` | 3 |
 | `executing` | `cutover_abandoned` | 3 |
 | `pending_fix` | Remove the task's containers by label and release its askpass dir, then `presubmit-refused` at the row's `presubmit_fix_passes` | 3 |
-| `pending_verify` | Remove the task's containers by label and stamp `deleted_at`, then `cli-done` at the row's `presubmit_fix_passes` | 4 |
-| `verifying`, `pushed` | `cutover_abandoned`, then for a task that was `pushed`, `reconcileTaskPr`'s use case | 4 |
+| `pending_verify` | Remove the task's containers by label, stamping `deleted_at` once none is left, then `cli-done` at the row's `presubmit_fix_passes` | 4 |
+| `verifying` | `cutover_abandoned` | 4 |
+| `pushed` | `reconcileTaskPr`'s lookup and `attachTaskPr` on the `pushed` row, then `cutover_abandoned`; a re-run after a crash between the two attaches again (`already`) | 4 |
 
 A `pr_open` task whose `pr-opened` never reached the auto-register is in [the cutover residuals](orchestration-temporal.md#cutover-residuals) (the coding leaf row). Each trigger goes through the dispatcher on the Temporal client alone.
 
@@ -934,7 +936,8 @@ stateDiagram-v2
 | `allocateTaskWorktree` lost | Owned | `run_terminated`; containers removed; the tree is kept, since host-side work may still run. **Residual:** a kept tree. |
 | Between two writes inside one activity (session id written, plan not) | Partial, owned | The exit fails the task. |
 | A PR create whose response is lost | Owned | `openPullRequest` adopts the PR on its ambiguous failure; past that, the exit's `reconcileTaskPr` attaches it to the failed row. **Residual:** a create GitHub applies after both reads leaves an open PR from the task's branch, untracked; the operator closes it. |
-| `attachTaskPr` finds another PR on the row | `failed: pr_open_failed` | `recordPrOpened` advances nothing and sends no `pr-opened`; the row keeps the PR it held. |
+| `attachTaskPr` finds another PR on the row, or the PR's head isn't the published sha | `failed: pr_open_failed` | `recordPrOpened` advances nothing and sends no `pr-opened`; the row keeps the PR it held. |
+| GitHub is unreachable during the cutover's `pushed` attach | `failed: cutover_abandoned` | The lookup's failure is logged and the task fails. **Residual:** a PR it opened stays untracked; the operator closes it. |
 | A push the remote applies after the exit's salvage | `failed` | **Residual:** the task's branch stays on the remote, untracked; a re-delegation uses a new branch. |
 | An activity throws | `failed: unexpected_error` | Recorded at source with its announcement, then the exit. |
 | The failure write itself fails (database down) | Owned | `recordRunFailure`'s 3 attempts, then the workflow fails, the report, and `reconcileCodingRun`'s 4. **Residual:** past those, `codingRunFailedWorkflow` logs `coding run failure unrecorded`; the task stays owned, holding its admission slot, until `cogmo coding cancel`. |
