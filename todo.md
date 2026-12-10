@@ -10,6 +10,7 @@
 - [ ] `p3` Test the orphan run-branch sweep workflow's branch for a delete that returns `repo_gone` or `unparseable_remote` (`agent/coding/cleanup-orphan-run-branches.ts`).
 - [ ] `p2` Have the flow dispatcher forward the schema-parsed event data, not the raw payload, so a field an event's schema no longer declares can't ride into a lane signal or a run's arguments (`src/temporal/flow/dispatcher.ts`). No emitter sends such a field today; this is defence for the no-personal-data rule.
 - [ ] `p3` Unit-test `wakeOf` in `src/agent/handle-message.ts`: the mapping from `inbound/ready`'s `origin: cooldown_lapse` to a triggerless window wake is pinned only at the admission use case.
+- [ ] `p3` Stop a timed-out cooldown write instead of recognising it afterwards: `recover-conversation`'s write does not heartbeat, so an attempt the server timed out runs on, and one whose every attempt timed out uncommitted can still commit after a later report's write (design/turn-batching.md → failure modes). Heartbeat the activity and abort its transaction on cancellation, or order the writes with a fencing token.
 
 ### Coding delegation & sandbox
 
