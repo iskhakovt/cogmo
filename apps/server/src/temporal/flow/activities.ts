@@ -20,7 +20,12 @@ type EmittedEvent = DefinedEvent & { id: string };
 export interface FlowActivities {
   /** Publish to both engines, as any module does, so an Inngest-only consumer still hears it. */
   emit(events: EmittedEvent[]): Promise<ActivityOutcome<void, never>>;
-  startRun(args: { functionId: string; event: FlowEvent }): Promise<ActivityOutcome<void, never>>;
+  /** `runKey`, from an orderless window, names the run in place of the event's id. */
+  startRun(args: {
+    functionId: string;
+    event: FlowEvent;
+    runKey?: string;
+  }): Promise<ActivityOutcome<void, never>>;
   reportFailure(report: FunctionFailedData): Promise<ActivityOutcome<void, never>>;
   laneAlarm(alarm: LaneAlarm): Promise<void>;
 }
@@ -72,8 +77,15 @@ export function createFlowActivities(deps: FlowActivityDeps): FlowActivities {
       return ok(undefined);
     }, CONTRACT_ERRORS),
     startRun: resultActivity(
-      async ({ functionId, event }: { functionId: string; event: FlowEvent }) =>
-        forHistory(logger, await dispatcher.startRun(functionId, event)),
+      async ({
+        functionId,
+        event,
+        runKey,
+      }: {
+        functionId: string;
+        event: FlowEvent;
+        runKey?: string;
+      }) => forHistory(logger, await dispatcher.startRun(functionId, event, runKey)),
       CONTRACT_ERRORS,
     ),
     reportFailure: resultActivity(

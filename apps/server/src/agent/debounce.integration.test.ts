@@ -1,0 +1,245 @@
+/**
+ * The debounce router on the dev server, in real time: its orderless window
+ * over `inbound/arrived`, and the run's trigger read and `inbound/ready`
+ * emit, over a faked store.
+ */
+
+import { randomUUID } from "node:crypto";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { mock } from "vitest-mock-extended";
+import { windowStateQuery } from "../temporal/flow/messages.js";
+import type { FlowEvent } from "../temporal/flow/types.js";
+import {
+  type FlowHarness,
+  recordHistory,
+  startFlowHarness,
+  until,
+  wait,
+} from "../temporal/test/harness.js";
+import { expectDefined } from "../test/assertions.js";
+import { fakeRunInTx } from "../test/factories.js";
+import type { NewestTriggerDeps } from "./debounce/newest-trigger.js";
+import { createDebounceRouterActivities, debounceRouterFunction } from "./debounce.js";
+
+const IDLE_MS = 400;
+const MAX_WAIT_MS = 1_200;
+
+/** Signals a window run takes before it continues as new. */
+const SIGNALS_PER_RUN = 20;
+
+/** A run's id as its window names it: the chain's first run id and the fire's count. */
+const RUN_ID = /^debounce-router:[0-9a-f-]{36}:\d+$/;
+
+/** Sortable ids, as UUIDv7s are: every later call orders above every earlier one. */
+let sequence = 0;
+function nextId(): string {
+  sequence += 1;
+  return `${String(Date.now()).padStart(15, "0")}-${String(sequence).padStart(8, "0")}`;
+}
+
+function arrived(conversationId: string, inboundMessageId: string): FlowEvent {
+  return {
+    name: "inbound/arrived",
+    id: `inbound-arrived-${inboundMessageId}`,
+    data: { conversationId, inboundMessageId },
+  };
+}
+
+/** Each conversation's newest committed inbound, as the run's trigger read finds it. */
+const newestInbound = new Map<string, string>();
+
+let flow: FlowHarness;
+
+beforeAll(async () => {
+  const transportStore = mock<NewestTriggerDeps["transportStore"]>();
+  transportStore.getNewestInboundId.mockImplementation(
+    async (_tx, conversationId) => newestInbound.get(conversationId) ?? null,
+  );
+  flow = await startFlowHarness(
+    [debounceRouterFunction({ idleTimeoutMs: IDLE_MS, maxWaitMs: MAX_WAIT_MS })],
+    {
+      lane: {
+        jobsPerRun: 200,
+        signalsPerRun: 2_000,
+        backlogAlarm: 1_000,
+        carryLimitBytes: 1_500_000,
+      },
+      window: { signalsPerRun: SIGNALS_PER_RUN },
+    },
+    { activities: { ...createDebounceRouterActivities({ runInTx: fakeRunInTx, transportStore }) } },
+  );
+});
+
+afterAll(async () => {
+  await flow?.close();
+});
+
+/** Commit an inbound, then announce it. */
+async function arrive(conversationId: string, inboundMessageId: string): Promise<void> {
+  newestInbound.set(conversationId, inboundMessageId);
+  const result = await flow.dispatcher.emit([arrived(conversationId, inboundMessageId)]);
+  expect(result.isOk()).toBe(true);
+}
+
+/** The `inbound/ready` wakes the runs published for one conversation. */
+function wakes(conversationId: string) {
+  return flow.inngestSent.filter(
+    (event) => event.name === "inbound/ready" && event.data.conversationId === conversationId,
+  );
+}
+
+/** The run that emitted a wake, from the wake's id. */
+function runOf(wake: { id?: string | undefined }): string {
+  const id = wake.id ?? "";
+  expect(id).toMatch(/:emit-ready$/);
+  const run = id.slice(0, -":emit-ready".length);
+  expect(run).toMatch(RUN_ID);
+  return run;
+}
+
+/** Hold until the conversation's window is handing a run on; a `slow-fire` key holds it a second. */
+async function firing(conversationId: string): Promise<void> {
+  const window = flow.temporal.client.workflow.getHandle(
+    `debounce:debounce-router:${conversationId}`,
+  );
+  await until(async () => (await window.query(windowStateQuery)).status === "firing", 10_000);
+}
+
+async function windowStatuses(conversationId: string): Promise<string[]> {
+  const statuses: string[] = [];
+  for await (const run of flow.temporal.client.workflow.list({
+    query: `WorkflowId = "debounce:debounce-router:${conversationId}"`,
+  })) {
+    statuses.push(run.status.name);
+  }
+  return statuses;
+}
+
+describe("debounce router", () => {
+  it("emits one inbound/ready for a burst, a period after its newest inbound, under the run its window names", async () => {
+    const conv = randomUUID();
+    const [first, second] = [nextId(), nextId()];
+    await arrive(conv, first);
+    await wait(IDLE_MS / 2);
+    await arrive(conv, second);
+    const lastAt = Date.now();
+
+    await until(() => wakes(conv).length === 1, 10_000);
+    const firedAt = Date.now();
+    await wait(IDLE_MS * 2);
+
+    expect(wakes(conv)).toEqual([
+      {
+        name: "inbound/ready",
+        id: expect.stringMatching(/:0:emit-ready$/),
+        data: { conversationId: conv, triggerInboundId: second, origin: "window" },
+      },
+    ]);
+    expect(firedAt - lastAt).toBeGreaterThanOrEqual(IDLE_MS - 60);
+    await recordHistory(
+      flow,
+      "debounce-router",
+      runOf(expectDefined(wakes(conv)[0], "wake")),
+      null,
+    );
+  });
+
+  it("fires at the ceiling while inbounds keep arriving", async () => {
+    const conv = randomUUID();
+    const startedAt = Date.now();
+    while (wakes(conv).length === 0 && Date.now() - startedAt < MAX_WAIT_MS * 3) {
+      await arrive(conv, nextId());
+      await wait(IDLE_MS / 2);
+    }
+
+    expect(wakes(conv)).toHaveLength(1);
+    expect(Date.now() - startedAt).toBeLessThan(MAX_WAIT_MS + IDLE_MS * 2);
+  });
+
+  it("wakes with the conversation's newest inbound when a late arrival opens the window", async () => {
+    const conv = randomUUID();
+    const late = nextId();
+    const newest = nextId();
+    newestInbound.set(conv, newest);
+    const result = await flow.dispatcher.emit([arrived(conv, late)]);
+    expect(result.isOk()).toBe(true);
+
+    await until(() => wakes(conv).length === 1, 10_000);
+
+    expect(wakes(conv)).toEqual([
+      expect.objectContaining({
+        data: { conversationId: conv, triggerInboundId: newest, origin: "window" },
+      }),
+    ]);
+  });
+
+  it("wakes again for a lower-id inbound that arrives while the window hands its run on", async () => {
+    const conv = `slow-fire-${randomUUID()}`;
+    // Allocated first, committed after the newer inbound's wake.
+    const late = nextId();
+    const newer = nextId();
+    await arrive(conv, newer);
+    await firing(conv);
+    const window = flow.temporal.client.workflow.getHandle(`debounce:debounce-router:${conv}`);
+    expect(await window.query(windowStateQuery)).toMatchObject({ status: "firing", fires: 0 });
+    const result = await flow.dispatcher.emit([arrived(conv, late)]);
+    expect(result.isOk()).toBe(true);
+
+    await until(() => wakes(conv).length === 2, 10_000);
+    const [first, second] = wakes(conv).map(runOf);
+    expect(first).not.toBe(second);
+    await until(async () => (await window.query(windowStateQuery)).fires === 2, 10_000);
+    await recordHistory(flow, "window-orderless", `debounce:debounce-router:${conv}`, null);
+  });
+
+  it("wakes for a late lower-id inbound relayed in one batch with a redelivered newer one", async () => {
+    const conv = randomUUID();
+    const late = nextId();
+    const newer = nextId();
+    await arrive(conv, newer);
+    await until(() => wakes(conv).length === 1, 10_000);
+
+    // The relay republishes the newer arrival beside the late one in one pass.
+    const result = await flow.dispatcher.emit([arrived(conv, late), arrived(conv, newer)]);
+    expect(result.isOk()).toBe(true);
+
+    await until(() => wakes(conv).length === 2, 10_000);
+    await wait(IDLE_MS * 2);
+    expect(wakes(conv)).toHaveLength(2);
+  });
+
+  it("names each fire's run apart across a continue-as-new", async () => {
+    const conv = `slow-fire-${randomUUID()}`;
+    await arrive(conv, nextId());
+    await firing(conv);
+    // Enough arrivals while it fires that the reopened window continues as new before its next fire.
+    for (let n = 0; n < SIGNALS_PER_RUN + 5; n += 1) {
+      await arrive(conv, nextId());
+    }
+
+    await until(() => wakes(conv).length === 2, 15_000);
+    const [first, second] = wakes(conv).map(runOf);
+    expect(first).toMatch(/:0$/);
+    expect(second).toBe(`${expectDefined(first, "first run").slice(0, -":0".length)}:1`);
+    expect(await windowStatuses(conv)).toContain("CONTINUED_AS_NEW");
+    await recordHistory(
+      flow,
+      "window-orderless-continue-as-new",
+      `debounce:debounce-router:${conv}`,
+      "CONTINUED_AS_NEW",
+    );
+  });
+
+  it("costs one extra wake for an arrival delivered again after its window fired", async () => {
+    const conv = randomUUID();
+    const inbound = nextId();
+    await arrive(conv, inbound);
+    await until(() => wakes(conv).length === 1, 10_000);
+
+    await arrive(conv, inbound);
+    await until(() => wakes(conv).length === 2, 10_000);
+    await wait(IDLE_MS * 3);
+
+    expect(wakes(conv)).toHaveLength(2);
+  });
+});

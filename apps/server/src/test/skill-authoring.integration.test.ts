@@ -65,7 +65,7 @@ import { conversations, llmProviders, modelProviders, profiles } from "../agent/
 import * as schema from "../db/schemas.js";
 import { transactor } from "../db/transactor.js";
 import { type BootstrapOptions, bootstrap } from "../index.js";
-import { directOutbound } from "../inngest/events.js";
+import { buildInboundArrivedEvent, directOutbound } from "../inngest/events.js";
 import { AnthropicProvider } from "../llm/anthropic.js";
 import { logger } from "../logger.js";
 import { LocalDockerSandboxClient } from "../sandbox/index.js";
@@ -102,7 +102,6 @@ import {
 } from "./gitea.js";
 import { fileDatabaseUrl, fileDefaultUserId, fileLlmockUrl } from "./integration-file.js";
 import { runTeardown, type TeardownStep } from "./teardown.js";
-import { workerInngestBaseUrl } from "./worker-inngest.js";
 import { fileTemporal } from "./worker-temporal.js";
 
 const execFileP = promisify(execFileCb);
@@ -167,7 +166,6 @@ describe.skipIf("skip" in daemon)("skill-authoring e2e", { timeout: 40 * 60_000 
   /** The file's Temporal worker, which runs `coding-auto-register-skill`. */
   let temporalWorker: { worker: TemporalWorker; running: Promise<void> } | undefined;
   let defaultUserId: string;
-  let inngestBaseUrl: string;
   let giteaContainer: StartedTestContainer | undefined;
   let gitea: StartedGitea | undefined;
   /** Where the test process and the task container both reach Gitea. */
@@ -183,7 +181,6 @@ describe.skipIf("skip" in daemon)("skill-authoring e2e", { timeout: 40 * 60_000 
 
   beforeAll(async () => {
     if ("skip" in daemon) return;
-    inngestBaseUrl = workerInngestBaseUrl();
     defaultUserId = fileDefaultUserId();
     db = drizzle({ connection: fileDatabaseUrl(), schema });
     // Named by pid, so clear what a crashed run with the same pid left.
@@ -388,10 +385,12 @@ describe.skipIf("skip" in daemon)("skill-authoring e2e", { timeout: 40 * 60_000 
         "use urllib or any third-party HTTP library, do NOT declare dependencies in " +
         "SKILL.md, do NOT create a requirements.lock file.",
     );
-    await sendEvent(inngestBaseUrl, "inbound/arrived", {
-      conversationId,
-      inboundMessageId: await latestInboundId(db, conversationId),
-    });
+    await bootstrapResult.orchestration.publisher.send(
+      buildInboundArrivedEvent({
+        conversationId,
+        inboundMessageId: await latestInboundId(db, conversationId),
+      }),
+    );
 
     // The CLI runs for real in both modes; a record run also waits on the model.
     const task = await waitForCodingTask(db, {
@@ -427,10 +426,12 @@ describe.skipIf("skip" in daemon)("skill-authoring e2e", { timeout: 40 * 60_000 
     // Only a reply captured after turn two's request can answer it.
     const turnTwoFrom = capturedOutbound.length;
     await sendInbound(db, sessionId, conversationId, "What's bitcoin at? Use the btc-spot skill.");
-    await sendEvent(inngestBaseUrl, "inbound/arrived", {
-      conversationId,
-      inboundMessageId: await latestInboundId(db, conversationId),
-    });
+    await bootstrapResult.orchestration.publisher.send(
+      buildInboundArrivedEvent({
+        conversationId,
+        inboundMessageId: await latestInboundId(db, conversationId),
+      }),
+    );
 
     // Assert on the skill's own run, not on the reply text. The prose the
     // model writes is a weak proxy — it can produce a plausible number
@@ -901,19 +902,6 @@ async function latestInboundId(
     .where(eq(inboundMessages.conversationId, conversationId));
   const sorted = rows.sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
   return expectDefined(sorted[0]?.id);
-}
-
-async function sendEvent(
-  inngestBaseUrl: string,
-  name: string,
-  data: Record<string, unknown>,
-): Promise<void> {
-  const resp = await fetch(`${inngestBaseUrl}/e/test`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ name, data }),
-  });
-  if (!resp.ok) throw new Error(`Inngest event send failed: ${resp.status} ${await resp.text()}`);
 }
 
 /** Waits for the conversation's task to end, adding each task id it sees to `seen`. */

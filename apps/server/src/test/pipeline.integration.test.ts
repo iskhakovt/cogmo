@@ -5,11 +5,12 @@ import { dirname, join } from "node:path";
 import type { ResourceMetrics } from "@opentelemetry/sdk-metrics";
 import { asc, sql as drizzleSql, eq } from "drizzle-orm";
 import { connect } from "inngest/connect";
-import { afterAll, beforeAll, beforeEach, describe, expect, inject, it, vi } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { conversations, messages, voiceConfig } from "../agent/store/schema.js";
 import { db, transactor } from "../db/index.js";
 import { bootstrap } from "../index.js";
-import { directOutbound } from "../inngest/events.js";
+import type { EventPublisher } from "../inngest/durable.js";
+import { buildInboundArrivedEvent, directOutbound } from "../inngest/events.js";
 import { deriveMasterKey, parseMasterKey } from "../secrets/encryption.js";
 import { DrizzleSecretsStore } from "../secrets/store/index.js";
 import type { TemporalConnection } from "../temporal/client.js";
@@ -19,13 +20,15 @@ import { OpenAIVoiceProvider } from "../voice/openai.js";
 import { expectDefined } from "./assertions.js";
 import { pinOrgProfileToCassetteModel } from "./cassette-model.js";
 import { createFalFetch } from "./fal-mock.js";
+import { type FileWorker, startFileWorker } from "./file-worker.js";
 import { fileDefaultUserId, fileLlmockUrl } from "./integration-file.js";
 import { createOpenAIVoiceFetch } from "./openai-voice-mock.js";
 import { type OtelHarness, setupOtelHarness } from "./otel-harness.js";
-import { workerInngestBaseUrl } from "./worker-inngest.js";
 
-let inngestBaseUrl: string;
 let connection: Awaited<ReturnType<typeof connect>>;
+let temporalWorker: FileWorker | undefined;
+/** What the app emits through, which routes `inbound/arrived` to its Temporal router. */
+let publisher: EventPublisher;
 /** Closed in `afterAll`: `bootstrap()` keeps the Temporal connection its boot check opened. */
 let temporal: TemporalConnection | undefined;
 let otel: OtelHarness;
@@ -48,8 +51,6 @@ interface CapturedOutbound {
 const capturedOutbound: CapturedOutbound[] = [];
 
 beforeAll(async () => {
-  inngestBaseUrl = workerInngestBaseUrl();
-
   // Set up the OTel harness BEFORE bootstrap so the global tracer/meter
   // providers exist by the time domain modules first call startSpan/record.
   // ProxyTracer caches its delegate on first use, so this ordering matters.
@@ -87,13 +88,15 @@ beforeAll(async () => {
   await seedVoiceConfig();
   await transactor(db)(pinOrgProfileToCassetteModel);
 
-  const { inngest, functions, profile, orchestration } = await bootstrap({
+  const app = await bootstrap({
     providerOverride: provider,
     falFetchOverride,
     voiceFetchOverride,
   });
+  const { inngest, functions, profile, orchestration } = app;
   profileId = profile.id;
   temporal = orchestration.temporal;
+  publisher = orchestration.publisher;
 
   // Capture directOutbound events for test assertions — same pattern the
   // app uses, just consumed by the test harness instead of a console client.
@@ -108,10 +111,12 @@ beforeAll(async () => {
   connection = await connect({
     apps: [{ client: inngest, functions: [...functions, captureOutbound] }],
   });
+  temporalWorker = await startFileWorker(app);
 });
 
 afterAll(async () => {
   if (connection) await connection.close();
+  await temporalWorker?.stop();
   await temporal?.close();
   if (otel) await otel.shutdown();
 });
@@ -193,19 +198,6 @@ async function loadInboundOgg(): Promise<Buffer> {
     await writeFile(INBOUND_OGG_PATH, result.audio);
     return result.audio;
   }
-}
-
-async function sendEvent(name: string, data: Record<string, unknown>) {
-  const eventKey = inject("inngestEventKey");
-  const res = await fetch(`${inngestBaseUrl}/e/${eventKey}`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ name, data }),
-  });
-  if (!res.ok) {
-    throw new Error(`Failed to send event: ${res.status} ${await res.text()}`);
-  }
-  return res.json();
 }
 
 /**
@@ -352,10 +344,9 @@ describe("message pipeline", () => {
       })
       .returning({ id: inboundMessages.id });
 
-    await sendEvent("inbound/arrived", {
-      conversationId: conv!.id,
-      inboundMessageId: inbound!.id,
-    });
+    await publisher.send(
+      buildInboundArrivedEvent({ conversationId: conv!.id, inboundMessageId: inbound!.id }),
+    );
 
     const assistantMsg = await waitForAssistantMessage(conv!.id);
     expect(assistantMsg.content).toBeDefined();
@@ -409,10 +400,9 @@ describe("message pipeline", () => {
       })
       .returning({ id: inboundMessages.id });
 
-    await sendEvent("inbound/arrived", {
-      conversationId: conv!.id,
-      inboundMessageId: inbound!.id,
-    });
+    await publisher.send(
+      buildInboundArrivedEvent({ conversationId: conv!.id, inboundMessageId: inbound!.id }),
+    );
 
     // Response delivered via Direct adapter's batch path — directOutbound
     // event carries base64 image bytes alongside text.
@@ -498,10 +488,9 @@ describe("message pipeline", () => {
       })
       .returning({ id: inboundMessages.id });
 
-    await sendEvent("inbound/arrived", {
-      conversationId: conv!.id,
-      inboundMessageId: inbound!.id,
-    });
+    await publisher.send(
+      buildInboundArrivedEvent({ conversationId: conv!.id, inboundMessageId: inbound!.id }),
+    );
 
     const timeoutMs = process.env.RECORD === "1" ? 60_000 : 30_000;
     const outbound = await waitForOutbound(
@@ -570,10 +559,9 @@ describe("message pipeline", () => {
       })
       .returning({ id: inboundMessages.id });
 
-    await sendEvent("inbound/arrived", {
-      conversationId: conv!.id,
-      inboundMessageId: inbound!.id,
-    });
+    await publisher.send(
+      buildInboundArrivedEvent({ conversationId: conv!.id, inboundMessageId: inbound!.id }),
+    );
 
     await waitForAssistantMessage(conv!.id);
 

@@ -482,6 +482,7 @@ export function mockAgentStore(overrides?: Partial<AgentStore>): AgentStore {
     // One pending user row, which a wake admits into `turn-1`.
     ...pendingInbound([{ id: "inbound-1", content: "hello", source: "user" }]),
     hasWaitingInbound: vi.fn().mockResolvedValue(false),
+    listNewestWaitingInbound: vi.fn().mockResolvedValue([]),
     deferToTurn: vi.fn().mockResolvedValue({ kind: "not_found" }),
     consumeSettlementWake: vi.fn().mockResolvedValue({ kind: "not_found" }),
     clearCooldownEpoch: vi.fn().mockResolvedValue(false),

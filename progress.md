@@ -46,7 +46,7 @@ The minimum useful system: talk to it, it remembers things.
 - [x] Session lifecycle — Inngest idle timer, resolveSession staleness, `/new` command, debounce wiring
 - [x] Context window management — countTokens() on LlmProvider, model registry, three-layer compaction pipeline, pair-aware compaction, durable summaries (`conversation_summaries`) written by the 80%-budget strategy and by `/compact`
 - [x] Full tool invocation history — messages.content stores ContentBlock[] (text, tool_use, tool_result, image, thinking), not just final text
-- [x] Message batching — debounce-router, debounce-idle, debounce-maxwait, with turns admitting by explicit batch membership and a busy policy (design/turn-batching.md)
+- [x] Message batching — the debounce router on Temporal, with turns admitting by explicit batch membership and a busy policy (design/turn-batching.md)
 - [x] Response routing — source routing via DeliveryRouter, getSourceSessions + getReceiveAllSessions
 - [x] Telegram auth — user ID allowlist via `user_identities` DB rows, enforced by the adapter's sender gate (`senders.admits`), which drops a stranger's update silently
 - [x] System prompt assembly — auto-generated from tool registry + service guidance + conditional onboarding

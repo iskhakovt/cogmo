@@ -29,7 +29,7 @@ export interface AdmitTurnArgs {
  * (design/turn-batching.md → Admission); `turn_failed` is a turn that failed
  * while its run lived, which stops at its next status read.
  */
-export type TurnSkipReason = "stale" | "none" | "deferred" | "cooldown" | "turn_failed";
+export type TurnSkipReason = "none" | "deferred" | "cooldown" | "turn_failed";
 
 /** The conversation row as `load-conversation` returns it. */
 export interface AdmittedConversation {
@@ -140,7 +140,6 @@ export async function admitTurn(
       inboundMessages: turn.rows,
     }))
     .with({ kind: "none" }, async () => skipped("none"))
-    .with({ kind: "stale" }, async () => skipped("stale"))
     .with({ kind: "deferred" }, async () => skipped("deferred"))
     .with({ kind: "cooldown" }, async ({ cooldownState, now, notify }) => {
       // The rows stay `pending`: the next wake after the lapse admits them

@@ -45,6 +45,7 @@ import {
 } from "../agent/store/schema.js";
 import { db } from "../db/index.js";
 import { bootstrap } from "../index.js";
+import { buildInboundArrivedEvent } from "../inngest/events.js";
 import { logger } from "../logger.js";
 import { DEFAULT_BASE_PROMPT } from "../setup/seed.js";
 import {
@@ -57,7 +58,6 @@ import { expectDefined, expectOk } from "./assertions.js";
 import { CASSETTE_CHAT_MODEL } from "./cassette-model.js";
 import { fileLlmockUrl } from "./integration-file.js";
 import { createIsolatedUser } from "./isolated-user.js";
-import { workerInngestBaseUrl } from "./worker-inngest.js";
 import { fileTemporal } from "./worker-temporal.js";
 
 const RECORDING = process.env.RECORD === "1";
@@ -174,15 +174,6 @@ afterAll(async () => {
   await bootstrapped?.orchestration.temporal.close();
 });
 
-async function sendEvent(name: string, data: Record<string, unknown>): Promise<void> {
-  const res = await fetch(`${workerInngestBaseUrl()}/e/${inject("inngestEventKey")}`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ name, data }),
-  });
-  if (!res.ok) throw new Error(`failed to send ${name}: ${res.status} ${await res.text()}`);
-}
-
 interface Conversation {
   id: string;
   sessionId: string;
@@ -224,10 +215,9 @@ async function turn(conversation: Conversation, content: string): Promise<void> 
     })
     .returning({ id: inboundMessages.id });
   const inboundId = expectDefined(inbound, "inbound row").id;
-  await sendEvent("inbound/arrived", {
-    conversationId: conversation.id,
-    inboundMessageId: inboundId,
-  });
+  await bootstrapped.orchestration.publisher.send(
+    buildInboundArrivedEvent({ conversationId: conversation.id, inboundMessageId: inboundId }),
+  );
 
   await vi.waitFor(
     async () => {

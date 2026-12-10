@@ -64,6 +64,17 @@ describe("defineFunction", () => {
       "needs an order",
     ],
     [
+      "a cancel on an orderless window",
+      () =>
+        defineFunction({
+          ...base,
+          trigger: "inbound/arrived",
+          debounce: { key: debounce.key, periodMs: 100, timeoutMs: null },
+          cancelOn: { event: "inbound/arrived", key: () => "k", order: () => "o" },
+        }),
+      "an orderless window takes no cancelOn",
+    ],
+    [
       "debounce with idempotency",
       () =>
         defineFunction({ ...base, trigger: "inbound/arrived", debounce, idempotency: () => "k" }),
@@ -170,6 +181,15 @@ describe("defineFunction", () => {
           trigger: "inbound/arrived",
           debounce,
           cancelOn: { event: "inbound/arrived", key: () => "k", order: () => "o" },
+        }),
+    ],
+    [
+      "an orderless window",
+      () =>
+        defineFunction({
+          ...base,
+          trigger: "inbound/arrived",
+          debounce: { key: debounce.key, periodMs: 100, timeoutMs: 1_000 },
         }),
     ],
     [

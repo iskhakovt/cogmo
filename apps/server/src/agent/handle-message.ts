@@ -417,10 +417,6 @@ function wakeOf(data: InboundReadyData): Wake {
       origin: "window",
       triggerInboundId,
     }))
-    .with({ origin: "maxwait" }, ({ triggerInboundId }) => ({
-      origin: "maxwait",
-      triggerInboundId,
-    }))
     .with({ origin: "settlement" }, ({ turnId }) => ({ origin: "settlement", turnId }))
     .exhaustive();
 }

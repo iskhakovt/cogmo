@@ -17,7 +17,9 @@ import {
 import { codingLeafFunctions } from "../agent/coding/leaf-functions.js";
 import { rearmGateWaiters } from "../agent/cutover/rearm-gate-waiters.js";
 import { rearmIdleTimers } from "../agent/cutover/rearm-idle-timers.js";
+import { rearmInbound } from "../agent/cutover/rearm-inbound.js";
 import { runCutover } from "../agent/cutover/run-cutover.js";
+import { createDebounceRouterActivities, debounceRouterFunction } from "../agent/debounce.js";
 import { observerFunction } from "../agent/evolution/index.js";
 import { createIdleTimerActivities, idleTimerFunction } from "../agent/idle-timer.js";
 import { pipelineGateFunctions } from "../agent/pipeline/gate-functions.js";
@@ -55,12 +57,7 @@ import { startMcpRegistry } from "./mcp.js";
 import { createSkillFunctions } from "./skills.js";
 import type { BootstrapOptions, CoreDeps, RuntimeDeps, SandboxDeps } from "./stages.js";
 import type { Orchestration } from "./temporal.js";
-import {
-  boundaryActivities,
-  createSessionFunctions,
-  sessionTiming,
-  startTransport,
-} from "./transport.js";
+import { boundaryActivities, sessionTiming, startTransport } from "./transport.js";
 
 /**
  * Every function Temporal runs. Definitions are config alone, so a one-shot
@@ -83,6 +80,7 @@ export function temporalFunctions(): RegisteredFunction[] {
     ...boundaryFunctions(),
     ...codingLeafFunctions(),
     idleTimerFunction(sessionTiming().idleTimeoutMs),
+    debounceRouterFunction(sessionTiming().debounceConfig),
     ...pipelineGateFunctions(),
     pipelineGatePromptFunction,
     observerFunction(),
@@ -102,6 +100,8 @@ async function cutoverAtBoot(
     {
       steps: [
         { name: "idle-timer", rearm: (bounds) => rearmIdleTimers(deps, bounds) },
+        // After the idle timers, so a re-armed inbound above a re-armed reply cancels its window.
+        { name: "debounce-router", rearm: (bounds) => rearmInbound(deps, bounds) },
         { name: "pipeline-gate-waiter", rearm: (bounds) => rearmGateWaiters(gateDeps, bounds) },
       ],
     },
@@ -186,7 +186,6 @@ export async function bootstrapRuntime(
     triggerReflection: triggers.reflectionTrigger,
     compactConversation: triggers.compactionTrigger,
   });
-  const session = createSessionFunctions(core, timing, publisher);
   const agent = createAgentFunctions(
     core,
     {
@@ -246,7 +245,6 @@ export async function bootstrapRuntime(
     agent.recoverConversation,
     agent.handleMessageReconcile,
     agent.pipelineStageRunner,
-    ...session.debounceFunctions,
     ...transport.channelFunctions,
     ...coding.codingFunctions,
   ];
@@ -258,6 +256,10 @@ export async function bootstrapRuntime(
     ...skills.activities,
     ...coding.codingActivities,
     ...createIdleTimerActivities({ runInTx: core.runInTx, agentStore: core.agentStore }),
+    ...createDebounceRouterActivities({
+      runInTx: core.runInTx,
+      transportStore: core.transportStore,
+    }),
     ...createPipelineGatePromptActivities({
       runInTx: core.runInTx,
       transportStore: core.transportStore,

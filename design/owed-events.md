@@ -181,7 +181,7 @@ A `refused` outcome means an earlier record under the same id was refused and is
 
 **Idempotency** is by id within the windows above ([Event fan-out](orchestration-temporal.md#event-fan-out)), and by the [consumer guards](#consumer-guards) past them.
 
-**Order.** None across rows. A cycle publishes in `id` order, UUIDv7 allocation order, not commit order, starting where the last pass ended. A late event may reach a consumer after newer ones. A late `inbound/arrived` opens or joins a debounce window, which fires with the conversation's newest inbound (with debounce off, or on a maxwait timer, it keeps its own id); admission then claims nothing (`none`), defers to the open turn, or admits whatever is `pending`. For the other events, the [consumer guards](#consumer-guards) say what a late delivery does.
+**Order.** None across rows. A cycle publishes in `id` order, UUIDv7 allocation order, not commit order, starting where the last pass ended. A late event may reach a consumer after newer ones. A late `inbound/arrived` opens or joins a debounce window, which fires with the conversation's newest inbound; admission then claims nothing (`none`), defers to the open turn, or admits whatever is `pending`. For the other events, the [consumer guards](#consumer-guards) say what a late delivery does.
 
 **Cost.** Per event: one insert in the owing transaction, one select, one publish, one delete. Idle: one indexed select every 30 s.
 

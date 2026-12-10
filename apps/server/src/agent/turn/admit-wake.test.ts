@@ -329,17 +329,6 @@ describe("admitWake", () => {
     expect(own.notify).toBe(true);
   });
 
-  it("admits a maxwait wake's rows while its inbound is pending, and is stale once a turn took it", async () => {
-    const conv = await seedConversation(tx);
-    const row = await inbound(conv, "scheduled");
-    const maxwait = { origin: "maxwait", triggerInboundId: row } as const;
-    expect(ids(await admit(conv, "run-1", row, maxwait))).toEqual([row]);
-
-    await inbound(conv, "scheduled");
-
-    expect(await admit(conv, "run-2", row, maxwait)).toEqual({ kind: "stale" });
-  });
-
   describe("settlement wake", () => {
     it("admits a settled turn's deferred rows once, and leaves a later row to its own wake", async () => {
       const conv = await seedConversation(tx);
