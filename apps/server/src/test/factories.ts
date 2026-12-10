@@ -485,6 +485,7 @@ export function mockAgentStore(overrides?: Partial<AgentStore>): AgentStore {
     deferToTurn: vi.fn().mockResolvedValue({ kind: "not_found" }),
     consumeSettlementWake: vi.fn().mockResolvedValue({ kind: "not_found" }),
     clearCooldownEpoch: vi.fn().mockResolvedValue(false),
+    readTurnLiveness: vi.fn().mockResolvedValue({ openTurn: null, waiting: null }),
     // --- Admin (Chunk 3) ---
     listProfiles: vi.fn().mockResolvedValue([]),
     getProfileOwner: vi.fn().mockResolvedValue(null),

@@ -20,6 +20,7 @@ Some of cogmo's work fails by not happening: a Telegram receive loop that has ex
 | Cron-triggered functions | Yes: #427, two months without a fire | `crons:heartbeat`, one entry per function |
 | Owed-event relay | Yes: a stopped loop or an engine down leaves recorded events unpublished, and a refused event waits for an operator | `events:owed`, one entry ([owed-events.md](owed-events.md#liveness-confirmed)) |
 | Scheduled-task fires | Yes: a fire nothing claims stays `owed` | `fires:unresolved`, one entry ([scheduling.md](scheduling.md#unresolved-fires)) |
+| Turn batching | Yes: an owner that ends with no report holds its conversation, and a `pending` row with no wake coming waits for the next message ([turn-batching.md](turn-batching.md#failure-modes)) | `turns:open`, one entry ([Open turns](#open-turns-proposed)) |
 | Inngest connect worker | Yes, but a per-minute ticker goes overdue whatever stopped it | none; `connection.state` could name the cause `[research]` |
 | Direct and web adapters | No loop: direct runs on an Inngest function, web writes to the SSE registry in the server that answers `/health` | none |
 | Connector server | No: an inbound gRPC server; a connector that never dials in surfaces as `unavailable` at dispatch | none |
@@ -288,6 +289,63 @@ Ticks come from croner in UTC, like Inngest's; a cron given Inngest's `jitter` n
 | j | A conditional cron registered again (`sandbox-reaper` and the weekly sweep need a coding sandbox; the catalog refresh, a `MODEL_CATALOG_URL`) | Its old `last_tick` | Overdue at once if it was off past its cutoff, until its next tick: up to a week for the sweep. Residual: resetting the reference on registration would let a cron that never fires stay green across restarts. |
 | k | The row deleted out of band | No row | `unrecorded`; a write returns `no_row`. The next boot recreates it. |
 
+## Open turns `[proposed]`
+
+The open-turn check of [turn-batching.md](turn-batching.md#rollout) → Rollout item 5. It gates the major. One entry, `turns:open` / `turn-batching`, over two signals read in one transaction:
+
+| Signal | Rows | Age |
+|-|-|-|
+| **Oldest open turn** | `turns` with `status = 'open'`, through `uq_turns_open` | `now()` − `turns.created_at`, the claim's time |
+| **Oldest unwoken row** | `inbound_messages` with `batch_status = 'pending'`, through `idx_inbound_pending`, created after the cutover, in a conversation with no open turn and outside its cooldown | `now()` − the latest of the row's `created_at`, its conversation's cooldown end and its conversation's newest assistant row's `created_at` |
+
+- **Waiting rows are `pending` rows.** A `claimed` row has an open turn (`chk_inbound_turn`, and only Complete and Fail end a turn, each moving its rows), so "no open turn" leaves `pending` alone. `legacy`, `answered` and `exempt` rows are never read.
+- **The cutover** is the `orchestration_cutovers` row of kind `inngest_to_temporal`, and a row is after it when its `created_at` is strictly greater. The boot inserts that row after migrations, so after the backfill, and before the owed-event relay and the channels start ([orchestration-temporal.md](orchestration-temporal.md#cutover-proposed) → Boot). So every row the backfill left `pending` is before it, and every inbound a channel writes is after it. A fresh install inserts the row at its first boot. No row reads no waiting row; the registry is built after the cutover step, so it doesn't arise.
+- **Cooldown** is read as admission reads it: `isInCooldown(cooldown_state, now())` with the database's `now()` from the same read (`agent/turn/admit-wake.ts`). A conversation in cooldown is skipped. Once the cooldown ends, the row's wait counts from its end, since no wake could admit it before.
+- **The newest assistant row** is the last Complete (the reply commits with it) or a stage's reply. Counting from it keeps a row deferred to a turn that just completed from reading as old while its settlement wake runs.
+- **Ages are on the database's clock**: `now()` and every timestamp come from the database, so the process clock enters only as how long no read has succeeded.
+
+**Verdict.** The first matching row decides:
+
+| Condition | Status | `reason` | `output` |
+|-|-|-|-|
+| No read has succeeded for longer than `unreadAfter` | warn | `stale` | `stale: open turns could not be read for too long` |
+| The oldest open turn is at least `openAfter` old | warn | `wedged` | `wedged: a turn has been open for too long` |
+| The oldest unwoken row has waited at least `waitingAfter` | warn | `stale` | `stale: a message has waited too long with no turn to answer it` |
+| Otherwise | pass | — | — |
+
+`observedValue` is the deciding age, or under `pass` the larger of the two, 0 when neither has a row; `null` before the first read. `detail`, which reaches the verdict log line only, names the row and nothing else: `conversation=<id> turn=<id> age=<s>s` or `conversation=<id> inbound=<id> age=<s>s`. No content, names or addresses.
+
+There is no `fail`: the [Surface](#surface-confirmed) has `pass` and `warn` only, and a 503 is its rejected alternative.
+
+**Thresholds:**
+
+- **`waitingAfter` = 15 min.** With no open turn and no cooldown, a row waits for its debounce window, which `DEBOUNCE_MAXWAIT_SECONDS` closes after 30 s by default (`env.ts`), and behind a pipeline stage's step on the conversation's concurrency key (`inngest/concurrency.ts`), a model call under the SDK's 10-minute timeout ([Verdict and thresholds](#verdict-and-thresholds) → `wedgedAfter`). 15 minutes covers both with margin.
+- **`openAfter` = 30 min.** Nothing bounds a turn: up to 20 iterations (`DEFAULT_MAX_ITERATIONS`, `agent/loop.ts`), each model call under the 10-minute timeout, and the run retried twice (`retries: 2`, `agent/handle-message.ts`). A healthy turn takes minutes; 30 minutes is three full model timeouts, past which the turn is pathological or its owner ended with no report.
+- **Cooldown**: 60 s doubling to 3600 s (`COOLDOWN_CAP_SECONDS`, `agent/cooldown.ts`); it delays the waiting signal by at most that.
+- **`unreadAfter` = 5 min, a 10 s read deadline**: `fires:unresolved`'s, under the same `CachedRead` rules.
+
+**Operator action:**
+
+| Verdict | Action |
+|-|-|
+| `stale`, a message waited | Send a message to the conversation the log line names: its wake admits every pending row. |
+| `wedged` | Look up the run named by the turn's `execution_key`. A live run is a long turn: leave it, and the entry passes when it settles. A closed one is an owner that ended with no report, which the reconciler fails from slice 6 ([turn-batching.md](turn-batching.md#the-reconciler-proposed)); before it, nothing releases the conversation. |
+| `stale`, unread | The database or its pool, as every other check shows. |
+
+| # | Crash, race or event | Reads | Why it is safe, or the residual |
+|-|-|-|-|
+| a | The read fails or passes its deadline | The last rows read | One log line per failed streak; `stale` (unread) after 5 min. |
+| b | The database is unreachable | As a | As a, alongside every other check that reads it. |
+| c | A long legitimate turn | Its open turn | `wedged` from 30 min until it settles. Residual: a false warning on a turn past three full model timeouts. |
+| d | A pipeline's rows | Nothing: `exempt` | A chat row queued behind a stage step waits less than `waitingAfter`. |
+| e | The app's and the database's clocks differ | Database ages | `lastErroredAt` is stamped with the process clock until slice 4 and admission compares it with `now()` too, so the check and admission agree on when a cooldown ends. |
+| f | A row the backfill left `pending` | Nothing: before the cutover | Owner's decision. One the re-arm hands to a turn shows through that turn while it is open. |
+| g | A quiet conversation after a failure | The row, from the cooldown's end | `stale` 15 min after the cooldown ends: the quiet-conversation residual, which this signal exists to show. |
+| h | `DEBOUNCE_MAXWAIT_SECONDS=0` and a burst longer than 15 min | The burst's first row | `stale` until the window fires. Residual. |
+| i | A second conversation waits while the first warns | The oldest | The log line names the row at a verdict change only. Residual: a row behind the first is named once the entry passes and warns again. |
+| j | The database's clock steps back | Shorter ages | A warning is late by the step. Residual. |
+| k | Inbound rows deleted (a channel removed, a reset) | The rows left | A deleted row stops counting. |
+
 ## Under Temporal `[proposed]`
 
 On the move in design/orchestration-temporal.md:
@@ -362,4 +420,5 @@ Messaging the owner when the loop warns works only for a 409 or a wedged handler
 - `cron_heartbeats`: a monotone `last_tick`, a baseline that keeps existing rows and returns all, `no_row`, and a write held on a row lock returning `write_failed` at its deadline, on PGlite and postgres-js.
 - The overdue rule: just inside and past each cutoff, from `last_tick` and from `created_at`: the second tick plus 5 minutes per-minute and six-hourly, the next tick plus 30 minutes daily and weekly; one failed daily run warns; `unrecorded`.
 - The read path: first verdicts from the baseline, evaluation continuing while a read hangs, one warn per failed streak, one recovered line.
+- Open turns, on PGlite: the oldest open turn's age; a waiting row before and after the cutover, in cooldown and after it, with an open turn, and after a newer reply; `legacy`, `exempt` and `answered` rows not read. The verdict: each row at its threshold, precedence, and `detail` carrying ids and an age only.
 - `createCronFunction`: the event's `scheduledAt` on every return path, nothing on a throw, the same tick from a late or retried step, `no_tick`, nothing on `model-catalog/refresh.requested`, one write under `@inngest/test` replay; and an invariant test that every cron-triggered function is one `CronHeartbeats` recorded.
