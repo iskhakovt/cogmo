@@ -1,0 +1,122 @@
+import { and, asc, eq } from "drizzle-orm";
+import { err, ok, type Result } from "neverthrow";
+import type { Transaction } from "../../db/index.js";
+import {
+  ACTIVE_DIRECT_CLIENT,
+  type DirectClientStatus,
+  directClients,
+  directReplyCursors,
+} from "./schema.js";
+
+/** A Direct client as `cogmo direct-client list` shows it. */
+export interface DirectClientRow {
+  id: string;
+  name: string;
+  status: DirectClientStatus;
+  createdAt: Date;
+  revokedAt: Date | null;
+}
+
+/** The `direct_clients` registry. See design/transport/direct-ingress.md → Clients. */
+export interface DirectClientStore {
+  /**
+   * Insert an active client and its reply cursor at position 0. `name_taken`
+   * when an active client holds the name; nothing is written then.
+   */
+  insertDirectClient(
+    tx: Transaction,
+    params: { name: string; tokenHash: string },
+  ): Promise<Result<{ id: string }, { kind: "name_taken" }>>;
+
+  /** Replace the active client's token hash. `not_found` when no active one has the name. */
+  rotateDirectClientToken(
+    tx: Transaction,
+    params: { name: string; tokenHash: string },
+  ): Promise<Result<{ id: string }, { kind: "not_found" }>>;
+
+  /** Move the active client to `revoked`. `not_found` when no active one has the name. */
+  revokeDirectClient(
+    tx: Transaction,
+    params: { name: string; now: Date },
+  ): Promise<Result<{ id: string }, { kind: "not_found" }>>;
+
+  /** Every client, active and revoked, oldest first. */
+  listDirectClients(tx: Transaction): Promise<ReadonlyArray<DirectClientRow>>;
+
+  /**
+   * The active client holding `tokenHash`, its row taken `FOR SHARE`, so a
+   * rotate or revoke waits for the caller's commit, and one committed after
+   * the caller's snapshot raises `40001`.
+   */
+  lockActiveDirectClient(tx: Transaction, tokenHash: string): Promise<{ id: string } | undefined>;
+}
+
+/** The conditional-UPDATE guard: the one active client holding `name`. */
+function isActiveNamed(name: string) {
+  return and(eq(directClients.name, name), eq(directClients.status, "active"));
+}
+
+export class DrizzleDirectClientStore implements DirectClientStore {
+  async insertDirectClient(
+    tx: Transaction,
+    params: { name: string; tokenHash: string },
+  ): Promise<Result<{ id: string }, { kind: "name_taken" }>> {
+    const [row] = await tx
+      .insert(directClients)
+      .values({ ...params, status: "active" })
+      .onConflictDoNothing({ target: directClients.name, where: ACTIVE_DIRECT_CLIENT })
+      .returning({ id: directClients.id });
+    if (row === undefined) return err({ kind: "name_taken" });
+    await tx.insert(directReplyCursors).values({ clientId: row.id, nextPosition: 0 });
+    return ok(row);
+  }
+
+  async rotateDirectClientToken(
+    tx: Transaction,
+    params: { name: string; tokenHash: string },
+  ): Promise<Result<{ id: string }, { kind: "not_found" }>> {
+    const [row] = await tx
+      .update(directClients)
+      .set({ tokenHash: params.tokenHash })
+      .where(isActiveNamed(params.name))
+      .returning({ id: directClients.id });
+    return row === undefined ? err({ kind: "not_found" }) : ok(row);
+  }
+
+  async revokeDirectClient(
+    tx: Transaction,
+    params: { name: string; now: Date },
+  ): Promise<Result<{ id: string }, { kind: "not_found" }>> {
+    const [row] = await tx
+      .update(directClients)
+      .set({ status: "revoked", revokedAt: params.now })
+      .where(isActiveNamed(params.name))
+      .returning({ id: directClients.id });
+    return row === undefined ? err({ kind: "not_found" }) : ok(row);
+  }
+
+  async listDirectClients(tx: Transaction): Promise<ReadonlyArray<DirectClientRow>> {
+    return tx
+      .select({
+        id: directClients.id,
+        name: directClients.name,
+        status: directClients.status,
+        createdAt: directClients.createdAt,
+        revokedAt: directClients.revokedAt,
+      })
+      .from(directClients)
+      .orderBy(asc(directClients.createdAt), asc(directClients.id));
+  }
+
+  async lockActiveDirectClient(
+    tx: Transaction,
+    tokenHash: string,
+  ): Promise<{ id: string } | undefined> {
+    const [row] = await tx
+      .select({ id: directClients.id })
+      .from(directClients)
+      .where(and(eq(directClients.tokenHash, tokenHash), eq(directClients.status, "active")))
+      .for("share");
+    return row;
+  }
+}

@@ -60,6 +60,7 @@ beforeAll(async () => {
 
   ({ server } = createWebServer({
     webTransport: mockTransportDeep({ models: { list: async () => ["gpt", "claude"] } }),
+    directTransport: null,
     webSessionStore: new DrizzleWebSessionStore(),
     webStreamRegistry: new WebStreamRegistry(),
     liveness,
@@ -222,6 +223,7 @@ describe("web server", () => {
         const fakeRunInTx: Transactor = (cb) => cb({ __mockTx: true } as never);
         ({ server: lookupServer } = createWebServer({
           webTransport: null,
+          directTransport: null,
           webSessionStore,
           webStreamRegistry: new WebStreamRegistry(),
           liveness,
@@ -363,6 +365,7 @@ describe("web server", () => {
       // Separate server with no web-scoped Transport (web channel unprovisioned).
       const { server: server503 } = createWebServer({
         webTransport: null,
+        directTransport: null,
         webSessionStore: new DrizzleWebSessionStore(),
         webStreamRegistry: new WebStreamRegistry(),
         liveness,
@@ -429,6 +432,7 @@ describe("web server", () => {
       await expect(
         startWebServer({
           webTransport: null,
+          directTransport: null,
           webSessionStore: new DrizzleWebSessionStore(),
           webStreamRegistry: new WebStreamRegistry(),
           liveness,
@@ -471,6 +475,7 @@ describe("web chat routes", () => {
     transport = mockTransportDeep(overrides);
     chatWeb = createWebServer({
       webTransport: transport,
+      directTransport: null,
       webSessionStore: new DrizzleWebSessionStore(),
       webStreamRegistry: chatRegistry,
       liveness,
@@ -750,6 +755,7 @@ describe("dev CORS (WEB_DEV_ALLOW_ORIGIN)", () => {
   beforeAll(async () => {
     ({ server: corsServer } = createWebServer({
       webTransport: mockTransportDeep(),
+      directTransport: null,
       webSessionStore: new DrizzleWebSessionStore(),
       webStreamRegistry: new WebStreamRegistry(),
       liveness,
@@ -820,6 +826,7 @@ describe("dev CORS (WEB_DEV_ALLOW_ORIGIN)", () => {
   it("tolerates a trailing slash in the configured origin", async () => {
     const { server: slashServer } = createWebServer({
       webTransport: mockTransportDeep(),
+      directTransport: null,
       webSessionStore: new DrizzleWebSessionStore(),
       webStreamRegistry: new WebStreamRegistry(),
       liveness,
@@ -839,5 +846,80 @@ describe("dev CORS (WEB_DEV_ALLOW_ORIGIN)", () => {
     } finally {
       await new Promise<void>((resolve) => slashServer.close(() => resolve()));
     }
+  });
+});
+
+describe("/api/direct/ dispatch", () => {
+  async function withServer(
+    directTransport: ReturnType<typeof mockTransportDeep> | null,
+    body: (base: string) => Promise<void>,
+  ): Promise<void> {
+    const { server: direct } = createWebServer({
+      webTransport: mockTransportDeep(),
+      directTransport,
+      webSessionStore: new DrizzleWebSessionStore(),
+      webStreamRegistry: new WebStreamRegistry(),
+      liveness,
+      runInTx: tx,
+      verifyLoginToken: (candidate) => candidate === VALID_TOKEN,
+      ownerUserId,
+      sessionTtlDays: 30,
+      cookieSecure: true,
+      staticRoot: "/nonexistent-cogmo-dist",
+      webDevAllowOrigin: null,
+    });
+    await new Promise<void>((resolve) => direct.listen(0, "127.0.0.1", resolve));
+    try {
+      await body(`http://127.0.0.1:${(direct.address() as AddressInfo).port}`);
+    } finally {
+      await new Promise<void>((resolve) => direct.close(() => resolve()));
+    }
+  }
+
+  const ACCEPT = {
+    method: "POST",
+    body: JSON.stringify({ address: "main", text: "hi", sentAt: T0 }),
+  } as const;
+
+  it("serves a POST with no Origin, Sec-Fetch-Site or Content-Type ahead of the CSRF gate", async () => {
+    const transport = mockTransportDeep();
+    await withServer(transport, async (directBase) => {
+      const res = await fetch(`${directBase}/api/direct/messages`, {
+        ...ACCEPT,
+        headers: { authorization: "Bearer t", "idempotency-key": "k" },
+      });
+      expect(res.status).toBe(202);
+      expect(transport.acceptKeyed).toHaveBeenCalledOnce();
+    });
+  });
+
+  it("answers 401 to a valid session cookie without a bearer token", async () => {
+    const transport = mockTransportDeep();
+    await withServer(transport, async (directBase) => {
+      const loginRes = await fetch(`${directBase}/api/session`, {
+        method: "POST",
+        headers: jsonHeaders(),
+        body: JSON.stringify({ token: VALID_TOKEN }),
+      });
+      const setCookie = expectDefined(loginRes.headers.get("set-cookie"), "set-cookie");
+      const cookie = expectDefined(setCookie.split(";")[0], "cookie pair");
+
+      const res = await fetch(`${directBase}/api/direct/messages`, {
+        ...ACCEPT,
+        headers: jsonHeaders({ cookie, "idempotency-key": "k" }),
+      });
+      expect(res.status).toBe(401);
+      expect(transport.acceptKeyed).not.toHaveBeenCalled();
+    });
+  });
+
+  it("answers 503 when no Direct channel is provisioned", async () => {
+    await withServer(null, async (directBase) => {
+      const res = await fetch(`${directBase}/api/direct/messages`, {
+        ...ACCEPT,
+        headers: { authorization: "Bearer t", "idempotency-key": "k" },
+      });
+      expect(res.status).toBe(503);
+    });
   });
 });

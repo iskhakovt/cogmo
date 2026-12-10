@@ -7,9 +7,9 @@
 import { err, ok, type Result } from "neverthrow";
 import type { Transactor } from "../db/index.js";
 import { logger } from "../logger.js";
+import { hashBearerToken } from "../util/bearer-token.js";
 import { finishesWithin } from "../util/finishes-within.js";
 import type { ActiveConnector, ConnectorStore } from "./store/index.js";
-import { hashConnectorToken } from "./token.js";
 
 /** How often the hub reloads the cache. */
 export const AUTH_REFRESH_MS = 30_000;
@@ -75,7 +75,7 @@ export class ConnectorAuth implements ConnectorAuthCache {
   }
 
   async authenticate(rawToken: string): Promise<Result<ActiveConnector, AuthError>> {
-    const tokenHash = hashConnectorToken(rawToken);
+    const tokenHash = hashBearerToken(rawToken);
     if (!this.#byHash.has(tokenHash) || this.isStale()) {
       const throttled = performance.now() - this.#attemptedAt < UNKNOWN_TOKEN_REFRESH_MS;
       if (this.#refreshing === null && !throttled) void this.refresh();

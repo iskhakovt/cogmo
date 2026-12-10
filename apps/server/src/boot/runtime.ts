@@ -28,6 +28,7 @@ import { createWebTools } from "../agent/web-tools.js";
 import { env } from "../env.js";
 import { channelChecks } from "../liveness/channel-check.js";
 import { FIRES_CHECK_BOUNDS, firesCheck } from "../liveness/fires-check.js";
+import { OPEN_TURN_CHECK_BOUNDS, openTurnCheck } from "../liveness/open-turn-check.js";
 import { OWED_EVENTS_CHECK_BOUNDS, owedEventsCheck } from "../liveness/owed-events-check.js";
 import { type Liveness, LivenessRegistry, SYSTEM_CLOCK } from "../liveness/registry.js";
 import { logger } from "../logger.js";
@@ -215,11 +216,18 @@ export async function bootstrapRuntime(
     wall: () => SYSTEM_CLOCK.wall(),
     bounds: FIRES_CHECK_BOUNDS,
   });
+  // After the cutover step, whose row bounds the rows it reads.
+  const openTurns = openTurnCheck({
+    read: () => core.runInTx((tx) => core.agentStore.readTurnLiveness(tx)),
+    wall: () => SYSTEM_CLOCK.wall(),
+    bounds: OPEN_TURN_CHECK_BOUNDS,
+  });
   const registry = LivenessRegistry.start(
     [
       ...channelChecks(transport.adapters, transport.unsupportedChannels),
       owedCheck,
       firesUnresolved,
+      openTurns,
     ],
     { meter, clock: SYSTEM_CLOCK },
   );
@@ -266,6 +274,7 @@ export async function bootstrapRuntime(
     liveness,
     mcpRegistry,
     webTransport: transport.webTransport,
+    directTransport: transport.directTransport,
     webStreamRegistry: transport.webStreamRegistry,
     codingStreams: coding.codingStreamingRegistry,
     owedRelay,

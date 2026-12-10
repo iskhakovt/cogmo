@@ -112,6 +112,37 @@ describe("direct adapter", () => {
       }
     });
 
+    it.each([
+      ["a message", "hello"],
+      ["/new", "/new"],
+    ])("refuses %s for a client's address, touching no session", async (_label, text) => {
+      const transport = makeTransport();
+      const platformAddress = "0193a4f2-7c1e-7d3a-9b2c-5e6f7a8b9c0d/laptop";
+
+      const result = await handleDirectInbound(
+        { transport },
+        { ...baseEvent.data, platformAddress, text },
+        makeStepRun(),
+      );
+
+      expect(result).toEqual({ status: "client_address" });
+      expect(transport.resolveSession).not.toHaveBeenCalled();
+      expect(transport.closeActiveSession).not.toHaveBeenCalled();
+      expect(transport.emit).not.toHaveBeenCalled();
+    });
+
+    it("keeps an address that only looks like a client's", async () => {
+      const transport = makeTransport();
+
+      await handleDirectInbound(
+        { transport },
+        { ...baseEvent.data, platformAddress: "not-a-uuid/laptop" },
+        makeStepRun(),
+      );
+
+      expect(transport.emit).toHaveBeenCalledWith("session-1", "hello", expect.any(Date));
+    });
+
     it("completes as rejected, emitting nothing, when the sender has no identity", async () => {
       const transport = makeTransport({
         resolveSession: vi.fn().mockResolvedValue(null),
