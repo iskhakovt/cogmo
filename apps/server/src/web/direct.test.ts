@@ -88,6 +88,23 @@ function rawPost(
   });
 }
 
+/** A request whose path goes out as written, without a URL parser's dot-segment removal. */
+function rawRequest(
+  method: string,
+  path: string,
+  headers: Record<string, string>,
+): Promise<{ status: number } | { error: string }> {
+  return new Promise((resolve) => {
+    const { port } = server.address() as AddressInfo;
+    const req = request({ host: "127.0.0.1", port, method, path, headers }, (res) => {
+      res.resume();
+      resolve({ status: res.statusCode ?? 0 });
+    });
+    req.on("error", (error) => resolve({ error: error.message }));
+    req.end();
+  });
+}
+
 describe("POST /api/direct/messages", () => {
   it("accepts under the token's hash and answers 202 with the ids", async () => {
     const res = await post({ headers: authed() });
@@ -156,6 +173,8 @@ describe("POST /api/direct/messages", () => {
     ["empty text", JSON.stringify({ ...BODY, text: "" })],
     ["a sentAt that is no ISO 8601 time", JSON.stringify({ ...BODY, sentAt: "yesterday" })],
     ["U+0000 in the address", JSON.stringify({ ...BODY, address: "ma\u0000in" })],
+    ["the address `.`", JSON.stringify({ ...BODY, address: "." })],
+    ["the address `..`", JSON.stringify({ ...BODY, address: ".." })],
     ["U+0000 in the text", JSON.stringify({ ...BODY, text: "hel\u0000lo" })],
     [
       "a lone surrogate in the address",
@@ -267,12 +286,12 @@ describe("POST /api/direct/messages", () => {
 const INBOUND_ID = "0190f5a0-0000-7000-8000-000000000000";
 
 describe("GET /api/direct/messages/{inboundMessageId}", () => {
-  function getStatus(headers: Record<string, string>, id = INBOUND_ID) {
+  function getStatus(headers: Record<string, string>, id: string) {
     return fetch(`${base}/api/direct/messages/${id}`, { headers });
   }
 
   it("answers 200 with the status read under the token's hash", async () => {
-    const res = await getStatus({ authorization: `Bearer ${TOKEN}` });
+    const res = await getStatus({ authorization: `Bearer ${TOKEN}` }, INBOUND_ID);
 
     expect(res.status).toBe(200);
     expect(DirectStatusSchema.parse(await res.json())).toEqual({ state: "running" });
@@ -283,7 +302,7 @@ describe("GET /api/direct/messages/{inboundMessageId}", () => {
     const answered = { state: "answered", messageId: "m-1", text: "hi" } as const;
     directStatus.mockResolvedValue(ok(answered));
 
-    const res = await getStatus({ authorization: `Bearer ${TOKEN}` });
+    const res = await getStatus({ authorization: `Bearer ${TOKEN}` }, INBOUND_ID);
 
     expect(DirectStatusSchema.parse(await res.json())).toEqual(answered);
   });
@@ -292,7 +311,7 @@ describe("GET /api/direct/messages/{inboundMessageId}", () => {
     ["no Authorization header", {}],
     ["a session cookie alone", { cookie: "__Host-cogmo_session=abc" }],
   ])("answers 401 to %s without reading", async (_label, headers) => {
-    const res = await getStatus(headers);
+    const res = await getStatus(headers, INBOUND_ID);
 
     expect(res.status).toBe(401);
     expect(directStatus).not.toHaveBeenCalled();
@@ -304,7 +323,7 @@ describe("GET /api/direct/messages/{inboundMessageId}", () => {
   ] as const)("answers %s with %i", async (kind, status) => {
     directStatus.mockResolvedValue(err({ kind }));
 
-    const res = await getStatus({ authorization: `Bearer ${TOKEN}` });
+    const res = await getStatus({ authorization: `Bearer ${TOKEN}` }, INBOUND_ID);
 
     expect(res.status).toBe(status);
   });
@@ -321,19 +340,19 @@ describe("GET /api/direct/messages/{inboundMessageId}", () => {
   it("serves the status while shutting down", async () => {
     shutdown.abort();
 
-    const res = await getStatus({ authorization: `Bearer ${TOKEN}` });
+    const res = await getStatus({ authorization: `Bearer ${TOKEN}` }, INBOUND_ID);
 
     expect(res.status).toBe(200);
   });
 });
 
 describe("DELETE /api/direct/sessions/{address}", () => {
-  function del(headers: Record<string, string>, address = "main") {
+  function del(headers: Record<string, string>, address: string) {
     return fetch(`${base}/api/direct/sessions/${address}`, { method: "DELETE", headers });
   }
 
   it("answers 200 with the closed session's id", async () => {
-    const res = await del({ authorization: `Bearer ${TOKEN}` });
+    const res = await del({ authorization: `Bearer ${TOKEN}` }, "main");
 
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ closedSessionId: "session-1" });
@@ -343,7 +362,7 @@ describe("DELETE /api/direct/sessions/{address}", () => {
   it("answers null when no session was active", async () => {
     closeDirectSession.mockResolvedValue(ok({ closedSessionId: null }));
 
-    const res = await del({ authorization: `Bearer ${TOKEN}` });
+    const res = await del({ authorization: `Bearer ${TOKEN}` }, "main");
 
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ closedSessionId: null });
@@ -359,7 +378,7 @@ describe("DELETE /api/direct/sessions/{address}", () => {
     ["no Authorization header", {}],
     ["a session cookie alone", { cookie: "__Host-cogmo_session=abc" }],
   ])("answers 401 to %s without closing", async (_label, headers) => {
-    const res = await del(headers);
+    const res = await del(headers, "main");
 
     expect(res.status).toBe(401);
     expect(closeDirectSession).not.toHaveBeenCalled();
@@ -368,7 +387,7 @@ describe("DELETE /api/direct/sessions/{address}", () => {
   it("answers 401 when no active client holds the token", async () => {
     closeDirectSession.mockResolvedValue(err({ kind: "unauthorized" }));
 
-    const res = await del({ authorization: `Bearer ${TOKEN}` });
+    const res = await del({ authorization: `Bearer ${TOKEN}` }, "main");
 
     expect(res.status).toBe(401);
   });
@@ -385,6 +404,18 @@ describe("DELETE /api/direct/sessions/{address}", () => {
     expect(closeDirectSession).not.toHaveBeenCalled();
   });
 
+  it.each([".", "..", "%2E", "%2e%2E"])(
+    "answers 400 to the dot segment %s, which a URL client cannot send",
+    async (segment) => {
+      const outcome = await rawRequest("DELETE", `/api/direct/sessions/${segment}`, {
+        authorization: `Bearer ${TOKEN}`,
+      });
+
+      expect(outcome).toEqual({ status: 400 });
+      expect(closeDirectSession).not.toHaveBeenCalled();
+    },
+  );
+
   it("takes an address of 200 chars", async () => {
     const res = await del({ authorization: `Bearer ${TOKEN}` }, "a".repeat(200));
     expect(res.status).toBe(200);
@@ -393,7 +424,7 @@ describe("DELETE /api/direct/sessions/{address}", () => {
   it("answers 503 once the server is shutting down", async () => {
     shutdown.abort();
 
-    const res = await del({ authorization: `Bearer ${TOKEN}` });
+    const res = await del({ authorization: `Bearer ${TOKEN}` }, "main");
 
     expect(res.status).toBe(503);
     expect(closeDirectSession).not.toHaveBeenCalled();

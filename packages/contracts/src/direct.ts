@@ -9,8 +9,8 @@ import { z } from "zod";
  * - `running`: a turn holds it.
  * - `answered`: its turn completed with the reply `messageId`, whose prose is
  *   `text` (empty for a reply of images only).
- * - `failed`: the newest turn that held it failed; the next wake retries it,
- *   so this is not terminal.
+ * - `failed`: the newest turn that held it failed. Not terminal: the first
+ *   wake that authorises the row while no cooldown is open retries it.
  */
 export const DirectStatusSchema = z.discriminatedUnion("state", [
   z.object({ state: z.literal("pending") }),

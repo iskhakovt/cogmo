@@ -4,6 +4,11 @@ import type { Transaction } from "../../db/index.js";
 import type { TransportStore } from "../store/index.js";
 import { clientAddress } from "./client-address.js";
 
+/** Why a close refused; nothing was written. */
+export type CloseDirectSessionError =
+  /** No active client holds the token. */
+  { kind: "unauthorized" };
+
 export interface CloseDirectSessionDeps {
   transportStore: Pick<TransportStore, "lockActiveDirectClient" | "closeActiveSession">;
 }
@@ -28,7 +33,7 @@ export async function closeDirectSession(
   deps: CloseDirectSessionDeps,
   tx: Transaction,
   args: CloseDirectSessionArgs,
-): Promise<Result<{ closedSessionId: string | null }, { kind: "unauthorized" }>> {
+): Promise<Result<{ closedSessionId: string | null }, CloseDirectSessionError>> {
   const { transportStore } = deps;
   const client = await transportStore.lockActiveDirectClient(tx, args.tokenHash);
   if (!client) return err({ kind: "unauthorized" });

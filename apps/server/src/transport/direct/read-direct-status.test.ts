@@ -1,12 +1,13 @@
 import { randomUUID } from "node:crypto";
 import { eq } from "drizzle-orm";
 import { err, ok } from "neverthrow";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { DrizzleAgentStore, type LockedConversation } from "../../agent/store/index.js";
 import type { StoredContent } from "../../agent/stored-content.js";
 import type { Database, Transaction, Transactor } from "../../db/index.js";
 import { seedConversation } from "../../test/agent-store-fixtures.js";
 import { expectDefined, expectOk } from "../../test/assertions.js";
+import { mockTransportStore } from "../../test/factories.js";
 import { createTestDatabase, truncateAll } from "../../test/pglite.js";
 import { hashBearerToken } from "../../util/bearer-token.js";
 import { DrizzleTransportStore } from "../store/index.js";
@@ -302,5 +303,28 @@ describe("readDirectStatus", () => {
       .where(eq(inboundMessages.id, id));
 
     await expect(read(id, TOKEN_HASH)).rejects.toThrow(/not completed/);
+  });
+
+  it("throws on a keyed row held exempt, which only a pipeline row carries", async () => {
+    // A `user` row on a session can't be exempt (chk_inbound_batch_exempt), so the read is stubbed.
+    const stubbed = mockTransportStore({
+      findActiveDirectClient: vi.fn().mockResolvedValue({ id: clientId }),
+      findClientInbound: vi.fn().mockResolvedValue({
+        conversationId: conv.conversationId,
+        batchStatus: "exempt",
+        turnId: null,
+      }),
+    });
+    const id = "0190f5a0-0000-7000-8000-000000000000";
+
+    await expect(
+      tx((trx) =>
+        readDirectStatus({ transportStore: stubbed }, trx, {
+          channelId,
+          tokenHash: TOKEN_HASH,
+          inboundMessageId: id,
+        }),
+      ),
+    ).rejects.toThrow(/exempt/);
   });
 });

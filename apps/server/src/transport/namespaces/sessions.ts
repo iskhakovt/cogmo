@@ -10,7 +10,10 @@ import {
   type DirectAcceptError,
   type DirectAccepted,
 } from "../direct/accept-keyed.js";
-import { closeDirectSession } from "../direct/close-direct-session.js";
+import {
+  type CloseDirectSessionError,
+  closeDirectSession,
+} from "../direct/close-direct-session.js";
 import { type DirectStatusError, readDirectStatus } from "../direct/read-direct-status.js";
 import { createSession, type OpenedSession } from "../sessions/create-session.js";
 import { oweInboundArrived } from "../sessions/owe-inbound-arrived.js";
@@ -103,7 +106,7 @@ export interface TransportSessions {
   closeDirectSession(
     tokenHash: string,
     address: string,
-  ): Promise<Result<{ closedSessionId: string | null }, { kind: "unauthorized" }>>;
+  ): Promise<Result<{ closedSessionId: string | null }, CloseDirectSessionError>>;
 
   /** Upload an attachment (image, file) as raw bytes to storage. Returns the storage path. */
   uploadAttachment(data: Buffer, mediaType: string): Promise<string>;

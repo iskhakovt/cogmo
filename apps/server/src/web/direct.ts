@@ -59,8 +59,14 @@ const SentAt = z.iso
     return ms >= SENT_AT_MIN_MS && ms <= SENT_AT_MAX_MS;
   }, "sentAt out of range");
 
-/** The client's name for a conversation, in the body or, percent-decoded, in the path. */
-const Address = StoredString.min(1).max(200);
+/**
+ * The client's name for a conversation, in the body or, percent-decoded, in
+ * the path. Never `.` or `..`: a URL parser removes a dot segment from a
+ * path, so a client could not name that address to close it.
+ */
+const Address = StoredString.min(1)
+  .max(200)
+  .refine((a) => a !== "." && a !== "..", "a dot segment");
 
 const AcceptBody = z.object({
   address: Address,
@@ -82,6 +88,14 @@ function headerValue(req: IncomingMessage, name: string): string | undefined {
 function bearerTokenHash(req: IncomingMessage): string | null {
   const token = BEARER_RE.exec(headerValue(req, "authorization") ?? "")?.[1];
   return token === undefined ? null : hashBearerToken(token);
+}
+
+/**
+ * `url` as the server's error log may carry it: a session close's path names
+ * the client's address, so it is logged as its route template.
+ */
+export function loggableDirectUrl(url: string): string {
+  return SESSION_PATH_RE.test(url.split("?", 1)[0] ?? "") ? "/api/direct/sessions/{address}" : url;
 }
 
 /** Dispatch a `/api/direct/...` request. */
