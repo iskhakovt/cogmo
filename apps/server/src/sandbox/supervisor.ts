@@ -4,6 +4,7 @@ import { finished } from "node:stream/promises";
 import type Docker from "dockerode";
 import { err, ok, type Result } from "neverthrow";
 import { match } from "ts-pattern";
+import { z } from "zod";
 import type { Transactor } from "../db/index.js";
 import { logger } from "../logger.js";
 import { cleanupAskpass } from "./askpass.js";
@@ -45,7 +46,7 @@ import {
 import { reapListedVolume, reapVolume } from "./reap-volume.js";
 import { assertRuntimeAvailable, dockerRuntimeName, type SandboxRuntime } from "./runtime.js";
 import { type ContainerRow, isCreatedObject, type SandboxStore } from "./store/index.js";
-import type { ContainerLabels } from "./types.js";
+import { AdmittedResourceLimitsSchema, type ContainerLabels } from "./types.js";
 import type { VolumeNameLock } from "./volume-name-lock.js";
 
 // Dockerode's `Container.create` accepts `Mounts` typed as `MountSettings[]`.
@@ -223,6 +224,12 @@ export class LocalDockerSandboxClient implements SandboxClient<LocalDockerSessio
   }
 
   async create(spec: SessionSpec): Promise<SandboxSession<LocalDockerSessionState>> {
+    const limits = AdmittedResourceLimitsSchema.safeParse(spec.resourceLimits);
+    if (!limits.success) {
+      throw new Error(
+        `task ${spec.taskId} has invalid resource limits: ${z.prettifyError(limits.error)}`,
+      );
+    }
     const runtime: "sysbox-runc" | "runc" = spec.allowPrivilegedRunc
       ? "runc"
       : (dockerRuntimeName(this.#runtime) as "sysbox-runc" | "runc");
