@@ -1,3 +1,4 @@
+import type { DirectStatus } from "@cogmo/contracts";
 import { err, ok, type Result } from "neverthrow";
 import { match } from "ts-pattern";
 import type { InboundContent } from "../../agent/conversation/inbound-content.js";
@@ -9,6 +10,11 @@ import {
   type DirectAcceptError,
   type DirectAccepted,
 } from "../direct/accept-keyed.js";
+import {
+  type CloseDirectSessionError,
+  closeDirectSession,
+} from "../direct/close-direct-session.js";
+import { type DirectStatusError, readDirectStatus } from "../direct/read-direct-status.js";
 import { createSession, type OpenedSession } from "../sessions/create-session.js";
 import { oweInboundArrived } from "../sessions/owe-inbound-arrived.js";
 import { resolveSession } from "../sessions/resolve-session.js";
@@ -84,6 +90,23 @@ export interface TransportSessions {
     platformTs: Date,
     idempotencyKey: string,
   ): Promise<Result<DirectAccepted, DirectAcceptError>>;
+  /**
+   * A Direct client's accepted message, read from its inbound row and the
+   * turns that held it, for the client holding `tokenHash` only
+   * (design/transport/direct-ingress.md → Status).
+   */
+  directStatus(
+    tokenHash: string,
+    inboundMessageId: string,
+  ): Promise<Result<DirectStatus, DirectStatusError>>;
+  /**
+   * Close the active session at the client's `address`, if any, in one
+   * transaction that first locks the client holding `tokenHash`.
+   */
+  closeDirectSession(
+    tokenHash: string,
+    address: string,
+  ): Promise<Result<{ closedSessionId: string | null }, CloseDirectSessionError>>;
 
   /** Upload an attachment (image, file) as raw bytes to storage. Returns the storage path. */
   uploadAttachment(data: Buffer, mediaType: string): Promise<string>;
@@ -229,6 +252,16 @@ export function createSessions(
       );
       if (accepted.isOk() && !accepted.value.replayed) void relay.wake();
       return accepted;
+    },
+
+    async directStatus(tokenHash, inboundMessageId) {
+      return runInTx((tx) =>
+        readDirectStatus(stores, tx, { channelId, tokenHash, inboundMessageId }),
+      );
+    },
+
+    async closeDirectSession(tokenHash, address) {
+      return runInTx((tx) => closeDirectSession(stores, tx, { channelId, tokenHash, address }));
     },
 
     async uploadAttachment(data: Buffer, mediaType: string): Promise<string> {

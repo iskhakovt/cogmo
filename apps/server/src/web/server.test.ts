@@ -1,9 +1,10 @@
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
+import type { DirectStatus } from "@cogmo/contracts";
 import { createORPCClient } from "@orpc/client";
 import { RPCLink } from "@orpc/client/fetch";
 import type { RouterClient } from "@orpc/server";
-import { err } from "neverthrow";
+import { err, ok } from "neverthrow";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
 import { DrizzleAgentStore } from "../agent/store/index.js";
@@ -920,6 +921,59 @@ describe("/api/direct/ dispatch", () => {
       expect(res.status).toBe(202);
       expect(transport.acceptKeyed).toHaveBeenCalledOnce();
     });
+  });
+
+  it("serves a DELETE with no Origin or Sec-Fetch-Site ahead of the CSRF gate", async () => {
+    const transport = mockTransportDeep();
+    await withServer(transport, async (directBase) => {
+      const res = await fetch(`${directBase}/api/direct/sessions/main`, {
+        method: "DELETE",
+        headers: { authorization: "Bearer t" },
+      });
+      expect(res.status).toBe(200);
+      expect(transport.closeDirectSession).toHaveBeenCalledOnce();
+    });
+  });
+
+  it("logs a failed close by its route template, never its address", async () => {
+    const transport = mockTransportDeep();
+    vi.mocked(transport.closeDirectSession).mockRejectedValue(new Error("boom"));
+    const error = vi.spyOn(logger, "error").mockImplementation(() => {});
+    try {
+      await withServer(transport, async (directBase) => {
+        const res = await fetch(`${directBase}/api/direct/sessions/private-chat?x=1`, {
+          method: "DELETE",
+          headers: { authorization: "Bearer t" },
+        });
+        expect(res.status).toBe(500);
+      });
+      expect(error).toHaveBeenCalledWith(
+        expect.objectContaining({ url: "/api/direct/sessions/{address}" }),
+        "web request handler failed",
+      );
+      expect(JSON.stringify(error.mock.calls)).not.toContain("private-chat");
+    } finally {
+      error.mockRestore();
+    }
+  });
+
+  it("answers 500 to a status outside the DirectStatus contract", async () => {
+    const transport = mockTransportDeep();
+    // Intentionally invalid: a state the contract does not name.
+    const bogus = { state: "bogus" } as unknown as DirectStatus;
+    vi.mocked(transport.directStatus).mockResolvedValue(ok(bogus));
+    const error = vi.spyOn(logger, "error").mockImplementation(() => {});
+    try {
+      await withServer(transport, async (directBase) => {
+        const res = await fetch(
+          `${directBase}/api/direct/messages/0190f5a0-0000-7000-8000-000000000000`,
+          { headers: { authorization: "Bearer t" } },
+        );
+        expect(res.status).toBe(500);
+      });
+    } finally {
+      error.mockRestore();
+    }
   });
 
   it("answers 401 to a valid session cookie without a bearer token", async () => {

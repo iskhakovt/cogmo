@@ -1,5 +1,6 @@
 import { createServer, request, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
+import { DirectStatusSchema } from "@cogmo/contracts";
 import { err, ok } from "neverthrow";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, type Mock, vi } from "vitest";
 import { mockTransport } from "../test/factories.js";
@@ -15,6 +16,8 @@ let server: Server;
 let base: string;
 let transport: Transport;
 let acceptKeyed: Mock<Transport["acceptKeyed"]>;
+let directStatus: Mock<Transport["directStatus"]>;
+let closeDirectSession: Mock<Transport["closeDirectSession"]>;
 let shutdown: AbortController;
 
 beforeAll(async () => {
@@ -30,7 +33,11 @@ beforeEach(() => {
   acceptKeyed = vi
     .fn<Transport["acceptKeyed"]>()
     .mockResolvedValue(ok({ inboundMessageId: "in-1", conversationId: "conv-1", replayed: false }));
-  transport = mockTransport({ acceptKeyed });
+  directStatus = vi.fn<Transport["directStatus"]>().mockResolvedValue(ok({ state: "running" }));
+  closeDirectSession = vi
+    .fn<Transport["closeDirectSession"]>()
+    .mockResolvedValue(ok({ closedSessionId: "session-1" }));
+  transport = mockTransport({ acceptKeyed, directStatus, closeDirectSession });
   shutdown = new AbortController();
 });
 
@@ -78,6 +85,23 @@ function rawPost(
       req.write(chunk, () => setTimeout(() => write(index + 1), 20));
     };
     write(0);
+  });
+}
+
+/** A request whose path goes out as written, without a URL parser's dot-segment removal. */
+function rawRequest(
+  method: string,
+  path: string,
+  headers: Record<string, string>,
+): Promise<{ status: number } | { error: string }> {
+  return new Promise((resolve) => {
+    const { port } = server.address() as AddressInfo;
+    const req = request({ host: "127.0.0.1", port, method, path, headers }, (res) => {
+      res.resume();
+      resolve({ status: res.statusCode ?? 0 });
+    });
+    req.on("error", (error) => resolve({ error: error.message }));
+    req.end();
   });
 }
 
@@ -149,6 +173,8 @@ describe("POST /api/direct/messages", () => {
     ["empty text", JSON.stringify({ ...BODY, text: "" })],
     ["a sentAt that is no ISO 8601 time", JSON.stringify({ ...BODY, sentAt: "yesterday" })],
     ["U+0000 in the address", JSON.stringify({ ...BODY, address: "ma\u0000in" })],
+    ["the address `.`", JSON.stringify({ ...BODY, address: "." })],
+    ["the address `..`", JSON.stringify({ ...BODY, address: ".." })],
     ["U+0000 in the text", JSON.stringify({ ...BODY, text: "hel\u0000lo" })],
     [
       "a lone surrogate in the address",
@@ -254,5 +280,153 @@ describe("POST /api/direct/messages", () => {
         "key-1",
       );
     });
+  });
+});
+
+const INBOUND_ID = "0190f5a0-0000-7000-8000-000000000000";
+
+describe("GET /api/direct/messages/{inboundMessageId}", () => {
+  function getStatus(headers: Record<string, string>, id: string) {
+    return fetch(`${base}/api/direct/messages/${id}`, { headers });
+  }
+
+  it("answers 200 with the status read under the token's hash", async () => {
+    const res = await getStatus({ authorization: `Bearer ${TOKEN}` }, INBOUND_ID);
+
+    expect(res.status).toBe(200);
+    expect(DirectStatusSchema.parse(await res.json())).toEqual({ state: "running" });
+    expect(directStatus).toHaveBeenCalledWith(hashBearerToken(TOKEN), INBOUND_ID);
+  });
+
+  it("answers an answered status with its reply", async () => {
+    const answered = { state: "answered", messageId: "m-1", text: "hi" } as const;
+    directStatus.mockResolvedValue(ok(answered));
+
+    const res = await getStatus({ authorization: `Bearer ${TOKEN}` }, INBOUND_ID);
+
+    expect(DirectStatusSchema.parse(await res.json())).toEqual(answered);
+  });
+
+  it.each([
+    ["no Authorization header", {}],
+    ["a session cookie alone", { cookie: "__Host-cogmo_session=abc" }],
+  ])("answers 401 to %s without reading", async (_label, headers) => {
+    const res = await getStatus(headers, INBOUND_ID);
+
+    expect(res.status).toBe(401);
+    expect(directStatus).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["unauthorized", 401],
+    ["not_found", 404],
+  ] as const)("answers %s with %i", async (kind, status) => {
+    directStatus.mockResolvedValue(err({ kind }));
+
+    const res = await getStatus({ authorization: `Bearer ${TOKEN}` }, INBOUND_ID);
+
+    expect(res.status).toBe(status);
+  });
+
+  it("passes an id that is no UUID through, for the read to answer after the token", async () => {
+    directStatus.mockResolvedValue(err({ kind: "not_found" }));
+
+    const res = await getStatus({ authorization: `Bearer ${TOKEN}` }, "nope");
+
+    expect(res.status).toBe(404);
+    expect(directStatus).toHaveBeenCalledWith(hashBearerToken(TOKEN), "nope");
+  });
+
+  it("serves the status while shutting down", async () => {
+    shutdown.abort();
+
+    const res = await getStatus({ authorization: `Bearer ${TOKEN}` }, INBOUND_ID);
+
+    expect(res.status).toBe(200);
+  });
+});
+
+describe("DELETE /api/direct/sessions/{address}", () => {
+  function del(headers: Record<string, string>, address: string) {
+    return fetch(`${base}/api/direct/sessions/${address}`, { method: "DELETE", headers });
+  }
+
+  it("answers 200 with the closed session's id", async () => {
+    const res = await del({ authorization: `Bearer ${TOKEN}` }, "main");
+
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ closedSessionId: "session-1" });
+    expect(closeDirectSession).toHaveBeenCalledWith(hashBearerToken(TOKEN), "main");
+  });
+
+  it("answers null when no session was active", async () => {
+    closeDirectSession.mockResolvedValue(ok({ closedSessionId: null }));
+
+    const res = await del({ authorization: `Bearer ${TOKEN}` }, "main");
+
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ closedSessionId: null });
+  });
+
+  it("decodes the percent-encoded address", async () => {
+    await del({ authorization: `Bearer ${TOKEN}` }, encodeURIComponent("café/ops ☕"));
+
+    expect(closeDirectSession).toHaveBeenCalledWith(hashBearerToken(TOKEN), "café/ops ☕");
+  });
+
+  it.each([
+    ["no Authorization header", {}],
+    ["a session cookie alone", { cookie: "__Host-cogmo_session=abc" }],
+  ])("answers 401 to %s without closing", async (_label, headers) => {
+    const res = await del(headers, "main");
+
+    expect(res.status).toBe(401);
+    expect(closeDirectSession).not.toHaveBeenCalled();
+  });
+
+  it("answers 401 when no active client holds the token", async () => {
+    closeDirectSession.mockResolvedValue(err({ kind: "unauthorized" }));
+
+    const res = await del({ authorization: `Bearer ${TOKEN}` }, "main");
+
+    expect(res.status).toBe(401);
+  });
+
+  it.each([
+    ["malformed percent-encoding", "ma%E0in"],
+    ["an address over 200 chars", "a".repeat(201)],
+    ["U+0000", "ma%00in"],
+    ["a lone surrogate", "ma%ED%A0%80in"],
+  ])("answers 400 to %s without closing", async (_label, address) => {
+    const res = await del({ authorization: `Bearer ${TOKEN}` }, address);
+
+    expect(res.status).toBe(400);
+    expect(closeDirectSession).not.toHaveBeenCalled();
+  });
+
+  it.each([".", "..", "%2E", "%2e%2E"])(
+    "answers 400 to the dot segment %s, which a URL client cannot send",
+    async (segment) => {
+      const outcome = await rawRequest("DELETE", `/api/direct/sessions/${segment}`, {
+        authorization: `Bearer ${TOKEN}`,
+      });
+
+      expect(outcome).toEqual({ status: 400 });
+      expect(closeDirectSession).not.toHaveBeenCalled();
+    },
+  );
+
+  it("takes an address of 200 chars", async () => {
+    const res = await del({ authorization: `Bearer ${TOKEN}` }, "a".repeat(200));
+    expect(res.status).toBe(200);
+  });
+
+  it("answers 503 once the server is shutting down", async () => {
+    shutdown.abort();
+
+    const res = await del({ authorization: `Bearer ${TOKEN}` }, "main");
+
+    expect(res.status).toBe(503);
+    expect(closeDirectSession).not.toHaveBeenCalled();
   });
 });

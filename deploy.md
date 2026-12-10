@@ -502,7 +502,7 @@ The app's auth is defense in depth, not the boundary. Keep the port off the open
 
 ## Direct clients
 
-A Direct client is a program that sends turns over HTTP, such as a terminal console or an automation ([`design/transport/direct-ingress.md`](design/transport/direct-ingress.md)). Register each with `cogmo direct-client add <name>`, which prints its bearer token once; `rotate` replaces the token and `revoke` retires the client, and either stops the old token at once. The client posts to `POST /api/direct/messages` with `Authorization: Bearer <token>` and an `Idempotency-Key` header, and retries with the same key.
+A Direct client is a program that sends turns over HTTP, such as a terminal console or an automation ([`design/transport/direct-ingress.md`](design/transport/direct-ingress.md)). Register each with `cogmo direct-client add <name>`, which prints its bearer token once; `rotate` replaces the token and `revoke` retires the client, and either stops the old token at once. The client posts to `POST /api/direct/messages` with `Authorization: Bearer <token>` and an `Idempotency-Key` header, and retries with the same key. With the same token it reads a message's status at `GET /api/direct/messages/{inboundMessageId}` and starts a new conversation at an address with `DELETE /api/direct/sessions/{address}`.
 
 The routes answer wherever the web port does, so the same rule holds: keep the port off the open network, and reach it over loopback, a tailnet or a TLS-terminating proxy, since the token crosses in the request.
 

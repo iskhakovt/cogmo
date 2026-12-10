@@ -1,4 +1,5 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { DirectStatusSchema } from "@cogmo/contracts";
 import { match } from "ts-pattern";
 import { z } from "zod";
 import type { Transport } from "../transport/transport.js";
@@ -10,7 +11,9 @@ import { readStrictJsonBody, sendBodyError } from "./body.js";
  * Routes). A registered client authenticates with its own bearer token; these
  * routes read no cookie, so the server dispatches them ahead of its CSRF gate.
  *
- *   POST /api/direct/messages   accept a user turn under an `Idempotency-Key`
+ *   POST   /api/direct/messages                    accept a user turn under an `Idempotency-Key`
+ *   GET    /api/direct/messages/{inboundMessageId}  an accepted message's status
+ *   DELETE /api/direct/sessions/{address}           close the address's session (`/new`)
  */
 
 export interface DirectRouteDeps {
@@ -24,6 +27,9 @@ export interface DirectRouteDeps {
 const IDEMPOTENCY_KEY_RE = /^[\x20-\x7e]{1,255}$/;
 
 const BEARER_RE = /^Bearer ([^\s]+)$/;
+
+const STATUS_PATH_RE = /^\/api\/direct\/messages\/([^/]+)$/;
+const SESSION_PATH_RE = /^\/api\/direct\/sessions\/(.+)$/;
 
 /**
  * A string Postgres stores and returns unchanged: well-formed Unicode (a lone
@@ -53,8 +59,17 @@ const SentAt = z.iso
     return ms >= SENT_AT_MIN_MS && ms <= SENT_AT_MAX_MS;
   }, "sentAt out of range");
 
+/**
+ * The client's name for a conversation, in the body or, percent-decoded, in
+ * the path. Never `.` or `..`: a URL parser removes a dot segment from a
+ * path, so a client could not name that address to close it.
+ */
+const Address = StoredString.min(1)
+  .max(200)
+  .refine((a) => a !== "." && a !== "..", "a dot segment");
+
 const AcceptBody = z.object({
-  address: StoredString.min(1).max(200),
+  address: Address,
   text: StoredString.min(1),
   sentAt: SentAt,
 });
@@ -75,6 +90,14 @@ function bearerTokenHash(req: IncomingMessage): string | null {
   return token === undefined ? null : hashBearerToken(token);
 }
 
+/**
+ * `url` as the server's error log may carry it: a session close's path names
+ * the client's address, so it is logged as its route template.
+ */
+export function loggableDirectUrl(url: string): string {
+  return SESSION_PATH_RE.test(url.split("?", 1)[0] ?? "") ? "/api/direct/sessions/{address}" : url;
+}
+
 /** Dispatch a `/api/direct/...` request. */
 export async function handleDirect(
   req: IncomingMessage,
@@ -87,7 +110,88 @@ export async function handleDirect(
     await handleAccept(req, res, deps);
     return;
   }
+  const statusId = method === "GET" ? STATUS_PATH_RE.exec(path)?.[1] : undefined;
+  if (statusId !== undefined) {
+    await handleStatus(req, res, statusId, deps);
+    return;
+  }
+  const sessionAddress = method === "DELETE" ? SESSION_PATH_RE.exec(path)?.[1] : undefined;
+  if (sessionAddress !== undefined) {
+    await handleCloseSession(req, res, sessionAddress, deps);
+    return;
+  }
   sendText(res, 404, "Not Found");
+}
+
+function sendJson(res: ServerResponse, status: number, body: unknown): void {
+  res.writeHead(status, { "Content-Type": "application/json" });
+  res.end(JSON.stringify(body));
+}
+
+/** The path segment percent-decoded, when it is an address an accept could have taken. */
+function decodeAddress(encoded: string): string | null {
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(encoded);
+  } catch {
+    // Malformed percent-encoding, or encoded bytes that are not UTF-8.
+    return null;
+  }
+  const parsed = Address.safeParse(decoded);
+  return parsed.success ? parsed.data : null;
+}
+
+async function handleStatus(
+  req: IncomingMessage,
+  res: ServerResponse,
+  inboundMessageId: string,
+  deps: DirectRouteDeps,
+): Promise<void> {
+  const tokenHash = bearerTokenHash(req);
+  if (tokenHash === null) {
+    sendText(res, 401, "Unauthorized");
+    return;
+  }
+  const status = await deps.transport.directStatus(tokenHash, inboundMessageId);
+  status.match(
+    // Parsed against the contract, so a status outside it is a 500, not a body.
+    (body) => sendJson(res, 200, DirectStatusSchema.parse(body)),
+    (error) =>
+      match(error)
+        .with({ kind: "unauthorized" }, () => sendText(res, 401, "Unauthorized"))
+        .with({ kind: "not_found" }, () => sendText(res, 404, "Not Found"))
+        .exhaustive(),
+  );
+}
+
+async function handleCloseSession(
+  req: IncomingMessage,
+  res: ServerResponse,
+  encodedAddress: string,
+  deps: DirectRouteDeps,
+): Promise<void> {
+  if (deps.shutdownSignal.aborted) {
+    sendText(res, 503, "Shutting down");
+    return;
+  }
+  const tokenHash = bearerTokenHash(req);
+  if (tokenHash === null) {
+    sendText(res, 401, "Unauthorized");
+    return;
+  }
+  const address = decodeAddress(encodedAddress);
+  if (address === null) {
+    sendText(res, 400, "Bad Request");
+    return;
+  }
+  const closed = await deps.transport.closeDirectSession(tokenHash, address);
+  closed.match(
+    (body) => sendJson(res, 200, body),
+    (error) =>
+      match(error)
+        .with({ kind: "unauthorized" }, () => sendText(res, 401, "Unauthorized"))
+        .exhaustive(),
+  );
 }
 
 async function handleAccept(

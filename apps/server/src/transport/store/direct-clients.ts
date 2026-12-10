@@ -49,11 +49,19 @@ export interface DirectClientStore {
    * the caller's snapshot raises `40001`.
    */
   lockActiveDirectClient(tx: Transaction, tokenHash: string): Promise<{ id: string } | undefined>;
+
+  /** The active client holding `tokenHash`, read without a lock: a read-only route's auth. */
+  findActiveDirectClient(tx: Transaction, tokenHash: string): Promise<{ id: string } | undefined>;
 }
 
 /** The conditional-UPDATE guard: the one active client holding `name`. */
 function isActiveNamed(name: string) {
   return and(eq(directClients.name, name), eq(directClients.status, "active"));
+}
+
+/** The auth read: the active client holding `tokenHash`. */
+function isActiveHolding(tokenHash: string) {
+  return and(eq(directClients.tokenHash, tokenHash), eq(directClients.status, "active"));
 }
 
 export class DrizzleDirectClientStore implements DirectClientStore {
@@ -115,8 +123,19 @@ export class DrizzleDirectClientStore implements DirectClientStore {
     const [row] = await tx
       .select({ id: directClients.id })
       .from(directClients)
-      .where(and(eq(directClients.tokenHash, tokenHash), eq(directClients.status, "active")))
+      .where(isActiveHolding(tokenHash))
       .for("share");
+    return row;
+  }
+
+  async findActiveDirectClient(
+    tx: Transaction,
+    tokenHash: string,
+  ): Promise<{ id: string } | undefined> {
+    const [row] = await tx
+      .select({ id: directClients.id })
+      .from(directClients)
+      .where(isActiveHolding(tokenHash));
     return row;
   }
 }
