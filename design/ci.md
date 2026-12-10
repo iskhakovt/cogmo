@@ -18,7 +18,7 @@ What the GitHub Actions setup must guarantee, how GitHub evaluates the merge gat
 | R10 | **Flakes are explained, not retried** (`.agents/rules/testing.md`). A failure on code that also passed is surfaced and tracked. | Partly: nothing retries, but a flake is noticed only by whoever reruns it |
 | R11 | **Gate latency** under 10 min at p90. | Not met: median 8.7 min, p90 12.3 min |
 
-Open: Sysbox E2E runs path-filtered on PRs but sits outside the gate, so its failure doesn't block a merge. Either it joins R1 or it stays advisory by decision. Either way it becomes Container E2E with sysbox's removal (todo.md): its suites run under `runc` on a rootless daemon ([sandbox.md → Runtime](sandbox.md#runtime-confirmed)) with `COGMO_TEST_HOST_ADDRESS` set, without which the Claude CLI suite skips.
+Open: Sysbox E2E runs on dispatch only, because sysbox-fs intermittently fails to initialise a container on the hosted runner, so its six suites (the sysbox supervisor, skills runner, skills deps, check-session and test-session suites, and the Claude CLI replay against a baked devbase) run only when someone dispatches it. It becomes Container E2E with sysbox's removal (todo.md), which either joins R1 or stays advisory by decision: its suites run under `runc` on a rootless daemon ([sandbox.md → Runtime](sandbox.md#runtime-confirmed)) with `COGMO_TEST_HOST_ADDRESS` set, without which the Claude CLI suite skips.
 
 ## Gate semantics `[confirmed]`
 
@@ -42,7 +42,7 @@ Consequences:
 |-|-|-|-|
 | CI (`ci.yml`) | PR opened, synchronize, reopened; push to `main` | Yes, as `Required Checks` | Change detection, PR title, schema ⇒ design doc, typecheck + lint + knip, connector contract, hadolint, skills runtime (Python), unit and unit (Pyodide), web, integration; E2E on `main` and while a PR carries the `e2e` label |
 | E2E Request (`e2e-request.yml`) | PR labeled | No | On the `e2e` label, waits for the newest CI run on the head and reruns it if it passed (Target layout item 1) |
-| Sysbox E2E | PR and push to `main`, path-filtered; dispatch | No | The supervisor's sysbox tests on a sysbox-installed runner |
+| Sysbox E2E | Dispatch | No | The supervisor's sysbox tests on a sysbox-installed runner |
 | CodeQL | PR to `main`, push to `main`, weekly | No | Static analysis |
 | Dependency Review | PR | No | Flags vulnerable new dependencies |
 | Dependency Audit | Weekly, dispatch | n/a | `pnpm audit --prod`, opening or updating an issue on findings |
@@ -113,7 +113,7 @@ Keep the shape: one `ci.yml`, path filtering inside it, one aggregator. It is th
 4. **Workflow linting (R9).** A `workflows` job, gated on `.github/**` changes, runs actionlint and zizmor. Checkouts zizmor flags set `persist-credentials: false`. `actions.lock` follows once `gh actions-lock` reaches 1.0.
 5. **Flake visibility (R10).** Every unit and integration JUnit report goes to Codecov Test Analytics, failed attempts included. A flagged test gets a todo entry and a root cause; nothing retries.
 6. **Container E2E in the gate (open).**
-   - Container E2E becomes a reusable workflow (`workflow_call`, plus `workflow_dispatch` for manual runs, since CI takes none). CI calls it behind a `changes` output computed from today's paths plus `ci.yml`, on PRs and on `main` alike.
+   - Container E2E becomes a reusable workflow (`workflow_call`, plus `workflow_dispatch` for manual runs, since CI takes none). CI calls it behind a `changes` output on PRs and on `main` alike. The paths are what its suites run on: the sources (`apps/server/src/sandbox/**`, `src/agent/coding/**`, `src/skills/**`), the images (`images/skills/**`, `images/devbase/**`, `docker-bake.hcl`), the `claude-cli` cassette (`apps/server/test/fixtures/recorded/suites/claude-cli/**`, replayed nowhere else because CI's integration job bakes no devbase), the integration setup (`apps/server/test/*.ts`, `apps/server/dev/containers.ts`, `apps/server/vitest.config.ts`), the test helpers (`apps/server/src/test/**`), the dependency files (`package.json`, `pnpm-lock.yaml`, `pnpm-workspace.yaml`), and the workflow itself with `ci.yml`.
    - The calling job is in the aggregator's `needs:` and an allowed skip.
 7. **Dependabot.** The `labels: []` entries go. `[confirmed]`
 
