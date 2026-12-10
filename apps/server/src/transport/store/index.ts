@@ -15,6 +15,7 @@ import { single } from "../../db/helpers.js";
 import type { Transaction } from "../../db/index.js";
 import type { FinishedOriginal, NormalizedImageResult } from "../attachment-original.js";
 import { type DirectClientStore, DrizzleDirectClientStore } from "./direct-clients.js";
+import { type DirectStatusStore, DrizzleDirectStatusStore } from "./direct-status.js";
 import {
   ACTIVE_SESSION,
   type AttachmentOriginalState,
@@ -34,6 +35,7 @@ import {
 } from "./schema.js";
 
 export * from "./direct-clients.js";
+export * from "./direct-status.js";
 
 export interface Session {
   id: string;
@@ -155,7 +157,7 @@ export interface KeyedInbound {
   platformAddress: string;
 }
 
-export interface TransportStore extends DirectClientStore {
+export interface TransportStore extends DirectClientStore, DirectStatusStore {
   /** List all channels. */
   getAllChannels(tx: Transaction): Promise<ReadonlyArray<ChannelRow>>;
 
@@ -593,6 +595,17 @@ export class DrizzleTransportStore implements TransportStore {
   readonly lockActiveDirectClient = this.#directClients.lockActiveDirectClient.bind(
     this.#directClients,
   );
+  readonly findActiveDirectClient = this.#directClients.findActiveDirectClient.bind(
+    this.#directClients,
+  );
+
+  readonly #directStatus = new DrizzleDirectStatusStore();
+
+  readonly findClientInbound = this.#directStatus.findClientInbound.bind(this.#directStatus);
+  readonly findNewestTurnHolding = this.#directStatus.findNewestTurnHolding.bind(
+    this.#directStatus,
+  );
+  readonly findTurnReply = this.#directStatus.findTurnReply.bind(this.#directStatus);
 
   async getAllChannels(tx: Transaction): Promise<ReadonlyArray<ChannelRow>> {
     // Cast for `credentials`: see `ChannelRow`.

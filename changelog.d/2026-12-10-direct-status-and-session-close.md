@@ -1,0 +1,1 @@
+Direct clients read an accepted message's status at `GET /api/direct/messages/{inboundMessageId}` (pending, running, answered with the reply, or failed with its kind) and start a new conversation with `DELETE /api/direct/sessions/{address}`, both by the client's bearer token and scoped to its own addresses.

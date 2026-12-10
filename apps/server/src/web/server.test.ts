@@ -893,6 +893,18 @@ describe("/api/direct/ dispatch", () => {
     });
   });
 
+  it("serves a DELETE with no Origin or Sec-Fetch-Site ahead of the CSRF gate", async () => {
+    const transport = mockTransportDeep();
+    await withServer(transport, async (directBase) => {
+      const res = await fetch(`${directBase}/api/direct/sessions/main`, {
+        method: "DELETE",
+        headers: { authorization: "Bearer t" },
+      });
+      expect(res.status).toBe(200);
+      expect(transport.closeDirectSession).toHaveBeenCalledOnce();
+    });
+  });
+
   it("answers 401 to a valid session cookie without a bearer token", async () => {
     const transport = mockTransportDeep();
     await withServer(transport, async (directBase) => {

@@ -57,15 +57,15 @@ stateDiagram-v2
 | Route | Input | Success | Refusals |
 |-|-|-|-|
 | `POST /api/direct/messages` | Header `Idempotency-Key`, 1–255 printable ASCII. Body `{ address, text, sentAt }`: `address` 1–200 chars, `text` non-empty, both well-formed Unicode without U+0000, `sentAt` ISO 8601 naming an instant from `0100-01-01T00:00:00.000Z` to `9999-12-31T23:59:59.999Z`; the body well-formed UTF-8 | `202 { conversationId, inboundMessageId }`; a replay returns the stored values with `Idempotent-Replayed: true` | `400` · `401` · `403` identity rejected · `413` over 64 KiB (`web/body.ts:8`) · `422` key reused with a different payload · `503` shutting down |
-| `GET /api/direct/messages/{inboundMessageId}` | — | `200 DirectStatus` | `401` · `404` |
+| `GET /api/direct/messages/{inboundMessageId}` | — | `200 DirectStatus` | `401` · `404`, an id that is no lowercase UUID included |
 | `GET /api/direct/replies` | `after` position, optional; `wait` seconds, 0–25 | `200 { position, replies: DirectReply[] }`, empty when `wait` elapses | `400` · `401` · `429` past 16 open polls |
-| `DELETE /api/direct/sessions/{address}` | — | `200 { closedSessionId \| null }` | `401` · `503` |
+| `DELETE /api/direct/sessions/{address}` | `address` percent-encoded, decoding to an `address` the POST takes | `200 { closedSessionId \| null }` | `400` · `401` · `503` shutting down |
 
 Every route answers `503`, before reading the token, when no Direct channel is provisioned.
 
-`/new` is the `DELETE` route: a control command never calls `emit` ([adapters.md](adapters.md)). Status codes and key semantics follow [draft-ietf-httpapi-idempotency-key-header-09](https://datatracker.ietf.org/doc/html/draft-ietf-httpapi-idempotency-key-header) and [Stripe](https://docs.stripe.com/api/idempotent_requests); the draft's `409` for a duplicate in progress has no case, since acceptance is one transaction.
+`/new` is the `DELETE` route: a control command never calls `emit` ([adapters.md](adapters.md)). It closes the session and nothing else: the conversation, its inbound rows and a turn running on them are untouched, and the address's next message opens a new conversation. Status codes and key semantics follow [draft-ietf-httpapi-idempotency-key-header-09](https://datatracker.ietf.org/doc/html/draft-ietf-httpapi-idempotency-key-header) and [Stripe](https://docs.stripe.com/api/idempotent_requests); the draft's `409` for a duplicate in progress has no case, since acceptance is one transaction.
 
-**Status.** The route reads durable rows and builds on [turn-batching.md](../turn-batching.md): each inbound carries `batch_status` and `turn_id`, and each `turns` row its `status`, `failure_kind`, `inbound_ids` and, exactly in `completed`, `reply_message_id`. If that design changes, this read changes with it. `DirectStatus`, a Zod schema in `packages/contracts`:
+**Status.** The route reads durable rows and builds on [turn-batching.md](../turn-batching.md): each inbound carries `batch_status` and `turn_id`, and each `turns` row its `status`, `failure_kind`, `inbound_ids` and, exactly in `completed`, `reply_message_id`. If that design changes, this read changes with it. `DirectStatus`, a Zod schema in `packages/contracts`, is `{ state }` with the state's fields beside it:
 
 | `state` | Read from | Means |
 |-|-|-|
@@ -74,7 +74,7 @@ Every route answers `503`, before reading the token, when no Direct channel is p
 | `answered` | `answered`; its turn is `completed` | `{ messageId, text }`: `reply_message_id` and its row's text, empty for a reply of images only |
 | `failed` | `pending`, and that newest turn is `failed` | `{ failureKind }`. Not terminal: the next wake retries it ([turn-batching.md → After a failure](../turn-batching.md#after-a-failure)) |
 
-`legacy` is assigned only by turn batching's backfill and `exempt` only to pipeline rows, so a keyed row holds neither; the route answers `500` and logs the invariant violation if one does. A state a later slice adds reads `running` to a consumer that doesn't know it. One turn answers an inbound and has one reply, so `messageId` is the id every delivery of that reply carries.
+`legacy` is assigned only by turn batching's backfill and `exempt` only to pipeline rows, so a keyed row holds neither; the route answers `500` and logs the invariant violation if one does, or if an `answered` row's turn is not `completed`. A state a later slice adds reads `running` to a consumer that doesn't know it. One turn answers an inbound and has one reply, so `messageId` is the id every delivery of that reply carries.
 
 ## Inbound
 
