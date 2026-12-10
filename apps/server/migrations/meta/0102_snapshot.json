@@ -1,5 +1,5 @@
 {
-  "id": "1fad0844-cb02-488f-a601-4339d24f27ef",
+  "id": "3ceb7fdf-7f5c-4c33-878b-e32595e73e80",
   "prevId": "10d6d682-601d-4059-a662-41e65bea3220",
   "version": "7",
   "dialect": "postgresql",
@@ -2890,175 +2890,6 @@
       },
       "isRLSEnabled": false
     },
-    "public.turns": {
-      "name": "turns",
-      "schema": "",
-      "columns": {
-        "id": {
-          "name": "id",
-          "type": "uuid",
-          "primaryKey": true,
-          "notNull": true,
-          "default": "uuidv7()"
-        },
-        "execution_key": {
-          "name": "execution_key",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "conversation_id": {
-          "name": "conversation_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "status": {
-          "name": "status",
-          "type": "turn_status",
-          "typeSchema": "public",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "batch_source": {
-          "name": "batch_source",
-          "type": "turn_batch_source",
-          "typeSchema": "public",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "failure_kind": {
-          "name": "failure_kind",
-          "type": "turn_failure_kind",
-          "typeSchema": "public",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "inbound_ids": {
-          "name": "inbound_ids",
-          "type": "uuid[]",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "deferred_ids": {
-          "name": "deferred_ids",
-          "type": "uuid[]",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "settlement_wake": {
-          "name": "settlement_wake",
-          "type": "turn_settlement_wake",
-          "typeSchema": "public",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "probed_cooldown_epoch": {
-          "name": "probed_cooldown_epoch",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "user_message_id": {
-          "name": "user_message_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "reply_message_id": {
-          "name": "reply_message_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "created_at": {
-          "name": "created_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "now()"
-        }
-      },
-      "indexes": {
-        "uq_turns_open": {
-          "name": "uq_turns_open",
-          "columns": [
-            {
-              "expression": "conversation_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": true,
-          "where": "status = 'open'",
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        }
-      },
-      "foreignKeys": {
-        "turns_conversation_id_conversations_id_fk": {
-          "name": "turns_conversation_id_conversations_id_fk",
-          "tableFrom": "turns",
-          "tableTo": "conversations",
-          "columnsFrom": ["conversation_id"],
-          "columnsTo": ["id"],
-          "onDelete": "no action",
-          "onUpdate": "no action"
-        },
-        "turns_user_message_id_messages_id_fk": {
-          "name": "turns_user_message_id_messages_id_fk",
-          "tableFrom": "turns",
-          "tableTo": "messages",
-          "columnsFrom": ["user_message_id"],
-          "columnsTo": ["id"],
-          "onDelete": "no action",
-          "onUpdate": "no action"
-        },
-        "turns_reply_message_id_messages_id_fk": {
-          "name": "turns_reply_message_id_messages_id_fk",
-          "tableFrom": "turns",
-          "tableTo": "messages",
-          "columnsFrom": ["reply_message_id"],
-          "columnsTo": ["id"],
-          "onDelete": "no action",
-          "onUpdate": "no action"
-        }
-      },
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {
-        "uq_turns_execution_key": {
-          "name": "uq_turns_execution_key",
-          "nullsNotDistinct": false,
-          "columns": ["execution_key"]
-        }
-      },
-      "policies": {},
-      "checkConstraints": {
-        "chk_turns_inbound_ids": {
-          "name": "chk_turns_inbound_ids",
-          "value": "cardinality(\"turns\".\"inbound_ids\") > 0"
-        },
-        "chk_turns_failure_kind": {
-          "name": "chk_turns_failure_kind",
-          "value": "(\"turns\".\"status\" IN ('failed')) = (\"turns\".\"failure_kind\" IS NOT NULL)"
-        },
-        "chk_turns_reply": {
-          "name": "chk_turns_reply",
-          "value": "(\"turns\".\"status\" IN ('completed')) = (\"turns\".\"reply_message_id\" IS NOT NULL)"
-        },
-        "chk_turns_user_message": {
-          "name": "chk_turns_user_message",
-          "value": "\"turns\".\"status\" NOT IN ('completed') OR \"turns\".\"user_message_id\" IS NOT NULL"
-        },
-        "chk_turns_settlement_wake": {
-          "name": "chk_turns_settlement_wake",
-          "value": "(\"turns\".\"settlement_wake\" <> 'none') = ((\"turns\".\"status\" IN ('completed') AND cardinality(\"turns\".\"deferred_ids\") > 0) OR (\"turns\".\"status\" IN ('failed') AND \"turns\".\"failure_kind\" = 'abandoned'))"
-        }
-      },
-      "isRLSEnabled": false
-    },
     "public.users": {
       "name": "users",
       "schema": "",
@@ -4365,6 +4196,13 @@
           "primaryKey": false,
           "notNull": false
         },
+        "skip_reason": {
+          "name": "skip_reason",
+          "type": "skill_cron_skip_reason",
+          "typeSchema": "public",
+          "primaryKey": false,
+          "notNull": false
+        },
         "resource_usage": {
           "name": "resource_usage",
           "type": "jsonb",
@@ -5441,19 +5279,6 @@
           "primaryKey": false,
           "notNull": false
         },
-        "batch_status": {
-          "name": "batch_status",
-          "type": "inbound_batch_status",
-          "typeSchema": "public",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "turn_id": {
-          "name": "turn_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": false
-        },
         "created_at": {
           "name": "created_at",
           "type": "timestamp with time zone",
@@ -5495,15 +5320,6 @@
           "tableFrom": "inbound_messages",
           "tableTo": "conversations",
           "columnsFrom": ["conversation_id"],
-          "columnsTo": ["id"],
-          "onDelete": "no action",
-          "onUpdate": "no action"
-        },
-        "inbound_messages_turn_id_turns_id_fk": {
-          "name": "inbound_messages_turn_id_turns_id_fk",
-          "tableFrom": "inbound_messages",
-          "tableTo": "turns",
-          "columnsFrom": ["turn_id"],
           "columnsTo": ["id"],
           "onDelete": "no action",
           "onUpdate": "no action"
@@ -5916,26 +5732,6 @@
       "schema": "public",
       "values": ["chat", "scheduled", "pipeline"]
     },
-    "public.turn_batch_source": {
-      "name": "turn_batch_source",
-      "schema": "public",
-      "values": ["user", "scheduled"]
-    },
-    "public.turn_failure_kind": {
-      "name": "turn_failure_kind",
-      "schema": "public",
-      "values": ["internal", "abandoned", "rows_deleted"]
-    },
-    "public.turn_settlement_wake": {
-      "name": "turn_settlement_wake",
-      "schema": "public",
-      "values": ["none", "owed", "consumed"]
-    },
-    "public.turn_status": {
-      "name": "turn_status",
-      "schema": "public",
-      "values": ["open", "completed", "failed"]
-    },
     "public.stt_provider_type": {
       "name": "stt_provider_type",
       "schema": "public",
@@ -6011,6 +5807,20 @@
       "schema": "public",
       "values": ["created", "reaped"]
     },
+    "public.skill_cron_skip_reason": {
+      "name": "skill_cron_skip_reason",
+      "schema": "public",
+      "values": [
+        "skill_not_found",
+        "not_scheduled",
+        "skill_disabled",
+        "invalid_inputs",
+        "sandbox_unavailable",
+        "wasm_packages_unavailable",
+        "handler_failed",
+        "cancelled"
+      ]
+    },
     "public.skill_deploy_status": {
       "name": "skill_deploy_status",
       "schema": "public",
@@ -6039,7 +5849,8 @@
         "credential_unavailable",
         "host_lost",
         "result_lost",
-        "unknown"
+        "unknown",
+        "fire_skipped"
       ]
     },
     "public.skill_run_recovery_point": {
@@ -6106,11 +5917,6 @@
       "name": "channel_session_status",
       "schema": "public",
       "values": ["active", "closed"]
-    },
-    "public.inbound_batch_status": {
-      "name": "inbound_batch_status",
-      "schema": "public",
-      "values": ["pending", "claimed", "answered", "legacy", "exempt"]
     },
     "public.inbound_message_source": {
       "name": "inbound_message_source",

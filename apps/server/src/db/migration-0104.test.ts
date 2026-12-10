@@ -1,7 +1,7 @@
 /**
- * Migrations 0102–0104 give `inbound_messages` its batching and add `turns`:
- * 0102 adds the table and the nullable columns, 0103 fills `batch_status`
- * from the cursor, 0104 sets it NOT NULL and installs the CHECKs and the
+ * Migrations 0104–0106 give `inbound_messages` its batching and add `turns`:
+ * 0104 adds the table and the nullable columns, 0105 fills `batch_status`
+ * from the cursor, 0106 sets it NOT NULL and installs the CHECKs and the
  * pending index (design/turn-batching.md → Backfill). Runs the raw SQL
  * against PGlite over rows as a build before them wrote them.
  */
@@ -20,9 +20,9 @@ import { constraintNameOf, findPgErrorByCode } from "./pg-errors.js";
 async function migration(name: string): Promise<string> {
   return readFile(fileURLToPath(new URL(`../../migrations/${name}`, import.meta.url)), "utf8");
 }
-const COLUMNS_SQL = await migration("0102_turn_batching_columns.sql");
-const FILL_SQL = await migration("0103_turn_batching_backfill.sql");
-const FINAL_SQL = await migration("0104_turn_batching.sql");
+const COLUMNS_SQL = await migration("0104_turn_batching_columns.sql");
+const FILL_SQL = await migration("0105_turn_batching_backfill.sql");
+const FINAL_SQL = await migration("0106_turn_batching.sql");
 
 const StatusRowsSchema = z.object({
   rows: z.array(z.object({ id: z.string(), batch_status: z.string() })),
@@ -38,7 +38,7 @@ beforeAll(async () => {
 
 beforeEach(async () => {
   await truncateAll(db);
-  // The tables as 0102 found them.
+  // The tables as 0104 found them.
   await db.execute(sql`
     ALTER TABLE inbound_messages
       DROP CONSTRAINT IF EXISTS chk_inbound_batch_exempt,
@@ -138,7 +138,7 @@ async function migrate(): Promise<void> {
   await apply(FINAL_SQL);
 }
 
-describe("migrations 0102–0104", () => {
+describe("migrations 0104–0106", () => {
   it("classify each inbound against the greatest cursor of its conversation's chat replies", async () => {
     const conv = await seedConversation(tx);
     // A pipeline stage's prompt and its reply: exempt, and its cursor counts for nothing.

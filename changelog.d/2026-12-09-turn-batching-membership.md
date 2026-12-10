@@ -11,4 +11,4 @@ What changes in behaviour:
 - A run that fails after its reply committed (delivery, `response/ready`) arms no cooldown and sends no failure notice: its turn is already `completed`.
 - A turn whose inbound rows are deleted with their channel settles on the rows that are left, so the conversation keeps answering.
 
-Migrations `0102`–`0104` add the table and columns, backfill every existing inbound row (pipeline rows `exempt`, rows at or below the greatest cursor among the conversation's chat replies `legacy`, the rest `pending`), then add the constraints.
+Migrations `0104`–`0106` add the table and columns, backfill every existing inbound row (pipeline rows `exempt`, rows at or below the greatest cursor among the conversation's chat replies `legacy`, the rest `pending`), then add the constraints.

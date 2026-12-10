@@ -1859,7 +1859,7 @@ See [Run failures](#run-failures): the `error_kind` class decides retry, notific
 
 ### Cron fires `[proposed]`
 
-**Unit.** A `skill_cron_fires` row, keyed `(skill_id, scheduled_for, attempt)`: attempt 0 is the fire the schedule owed, attempt 1 its one re-fire after a pausing run ([Run failures](#run-failures)). Their bus ids are the ticker's `${skillId}:${scheduledFor}` and `${skillId}:${scheduledFor}:retry`. Its status is `skill_cron_fire_status`, and a skipped fire records `skill_cron_skip_reason`: the fire handler's reasons (`skill_not_found`, `not_scheduled`, `skill_disabled`, `invalid_inputs`, `sandbox_unavailable`, `inflight`), plus `handler_failed` and `expired`. S12 owns it (todo.md → Skills autonomy).
+**Unit.** A `skill_cron_fires` row, keyed `(skill_id, scheduled_for, attempt)`: attempt 0 is the fire the schedule owed, attempt 1 its one re-fire after a pausing run ([Run failures](#run-failures)). Their bus ids are the ticker's `${skillId}:${scheduledFor}` and `${skillId}:${scheduledFor}:retry`. Its status is `skill_cron_fire_status`, and a skipped fire records `skill_cron_skip_reason`, the reason its skip tombstone in `skill_runs` already carries ([Run failures](#run-failures) → Stuck runs): the fire handler's (`skill_not_found`, `not_scheduled`, `skill_disabled`, `invalid_inputs`, `sandbox_unavailable`, `wasm_packages_unavailable`), plus `handler_failed` and `cancelled` from its workflow, and `expired`, which S12 adds with the table. A run in flight under the fire's key is waited out, never skipped. S12 owns it (todo.md → Skills autonomy).
 
 ```
 advance ─▶ owed ──dispatch──▶ dispatched ──run finished──▶ completed
@@ -1874,8 +1874,8 @@ run finished pausing at attempt 0 ──▶ attempt 1 inserted retry_owed ──
 | `owed` (re-emit) | each later tick, for an `owed` row whose `due_at` is more than one tick past | `status = 'owed'` | nothing; the tick records the fire as an owed event under its bus id again, in its transaction, and the relay publishes it ([owed-events.md](owed-events.md)) |
 | `owed` → `skipped: expired` | the tick, for an `owed` row past its deadline, and the dispatch step | `status = 'owed' AND expires_at <= now` | `skip_reason`, `resolved_at` |
 | `owed` → `dispatched` | `skill-cron-fire`'s dispatch step, in `startOrRecoverRun`'s transaction | `status = 'owed' AND (expires_at IS NULL OR expires_at > now)`; an event with no row (sent by a build before this table) inserts it `owed` first, with a null `expires_at` and `missed_slots` 0 | `run_id` |
-| `owed` → `skipped` | the same step, for a runner rejection or a skill it cannot fire; a retryable `wasm_packages_unavailable` (and `[proposed]` `sandbox_unavailable`) only on the handler's final attempt, since earlier attempts throw so Inngest retries; a terminal one (`wheel_unavailable`, `hash_mismatch`) at once | `status = 'owed'` | `skip_reason`, `skip_detail`, `resolved_at` |
-| `owed` → `skipped: handler_failed` | `skill-cron-fire`'s `onFailure` | `status = 'owed'` | as above |
+| `owed` → `skipped` | the same step, for a runner rejection or a skill it cannot fire; a retryable `wasm_packages_unavailable` (and `[proposed]` `sandbox_unavailable`) only once the dispatch activity's attempts are spent, since each attempt throws it so the activity retries; a terminal one (`wheel_unavailable`, `hash_mismatch`) at once | `status = 'owed'` | `skip_reason`, `skip_detail`, `resolved_at` |
+| `owed` → `skipped: handler_failed` | `skill-cron-fire`'s workflow, once its dispatch activity fails after its retries | `status = 'owed'` | as above |
 | `dispatched` → `completed` | the run's finish transition, the sweeper's included, in its transaction | `status = 'dispatched' AND run_id = $run` | `resolved_at`; at attempt 0 with a pausing `error_kind`, the attempt-1 row, `retry_owed`, `due_at` the backoff's end, `expires_at` attempt 0's, `missed_slots` 0 |
 | `retry_owed` → `owed` | the ticker, once `due_at` has passed | `status = 'retry_owed'`, and the deadline not passed | the fire recorded as an owed event under its bus id, in the tick's transaction; the relay publishes it |
 | `retry_owed` → `skipped: expired` | the ticker, once `due_at` has passed | `status = 'retry_owed' AND expires_at <= now` | `skip_reason`, `resolved_at` |
@@ -1896,8 +1896,8 @@ run finished pausing at attempt 0 ──▶ attempt 1 inserted retry_owed ──
 |-|-|-|
 | The publish fails, or the process dies, after the advance commits | `owed` | the advance recorded the event as owed in its transaction, and the relay publishes it ([owed-events.md](owed-events.md)); the next tick re-emits the row too |
 | A re-emit of an event the bus already holds | `owed` or later | the bus drops the duplicate id within 24 h; a re-emit the handler receives meets the dispatch guard, which reads the row past `owed` and writes nothing |
-| The handler fails after its retries | `skipped: handler_failed` | its `onFailure`; re-emits stop with the row past `owed` |
-| `onFailure` is lost too, or the handler never receives the event | `owed` until `expires_at` | each tick re-emits it, deduplicated by the bus; at `expires_at` the tick skips it `expired` |
+| The handler fails after its retries | `skipped: handler_failed` | its workflow writes it; re-emits stop with the row past `owed` |
+| That write fails too, or the handler never receives the event | `owed` until `expires_at` | each tick re-emits it, deduplicated by the bus; at `expires_at` the tick skips it `expired` |
 | A run's finish transaction fails | `dispatched` | the run's finish and the fire's completion commit together or not at all |
 | A dispatched run is swept | `completed`; for `host_lost` at attempt 0, the attempt-1 row `retry_owed` | the sweeper's finish is a run finish |
 | Two ticks at once | one row per key | the Schedule's overlap `SKIP`, `SKIP LOCKED` and the unique key |
@@ -2306,8 +2306,9 @@ async def run(inputs: Input, ctx: Ctx) -> Output: ...
 | pausing | `skill_retryable` (`SkillError(..., retryable=True)`), `runtime_unavailable` (pool, sandbox, supervisor, worker init), `dependency_unavailable`, `egress_unavailable` (the proxy down, or `[proposed]` its loopback listener failing the runner's probe), `credential_unavailable` (the proxy could not produce a bound credential), `host_lost` (swept before dispatch) | no | once, for a cron fire |
 | lost | `result_lost` (no result after the send: swept past `deadline_at`, or the worker died or hung after it, so the body may have acted) | no | no |
 | legacy | `unknown`: only the migration writes it, on error rows from before the column | no | no |
+| skipped | `fire_skipped`: a cron fire's skip tombstone, which fences the fire's key, its reason in `skip_reason`; no skill code ran | no | no |
 
-- A failure before the skill executed is a `SkillInvokeRejection`, as today. A cron fire throws on a `wasm_packages_unavailable` a retry can clear (a network, prefetch, publish, lockfile-read or built-in integrity failure) before its final attempt, so Inngest's retries apply, and records the skip on the final one (`[proposed]` `sandbox_unavailable` gets the same treatment); one terminal for the lockfile (`wheel_unavailable`, `hash_mismatch`) is skipped at once, as is every other rejection, `[proposed]` recorded as the fire's `skip_reason` ([Cron fires](#cron-fires-proposed)).
+- A failure before the skill executed is a `SkillInvokeRejection`, as today. A cron fire throws on a `wasm_packages_unavailable` a retry can clear (a network, prefetch, publish, lockfile-read or built-in integrity failure) so its dispatch activity retries, and records the skip once the attempts are spent (`[proposed]` `sandbox_unavailable` gets the same treatment); one terminal for the lockfile (`wheel_unavailable`, `hash_mismatch`) is skipped at once, as is every other rejection, `[proposed]` recorded as the fire's `skip_reason` ([Cron fires](#cron-fires-proposed)).
 - A run that executed is never re-run on its own key. A cron run ending in a pausing kind is re-fired once, after a backoff, under `skill-cron:<skillId>:<scheduledFor>:retry`, as the fire's attempt-1 row ([Cron fires](#cron-fires-proposed)).
 - `output_invalid` keeps what the skill returned, so the run is debuggable and the model is told its effects happened: `chk_skill_runs_outcome` admits `output` on an error verdict only with that kind.
 - A non-JSON output (`NaN`, a `set`, an integer past 2**53, which the host's `JSON.parse` would round, or two keys of one dict JSON writes alike, `1` and `"1"`, of which it would keep one) is `output_invalid`, decided in the worker before `transitionToExecuted`, so a host-side parse never strands the row at `dispatched` and no value reaches the host changed (with an `Output` model, its own JSON is the output, under the residual in [Contracts](#contracts-proposed)): both tiers encode the return value with Python's `json.dumps(..., allow_nan=False)` and refuse such integers and keys.
@@ -2338,12 +2339,24 @@ Each move is a conditional UPDATE on the row's recovery point; `[proposed]` it r
 | The sweeper and a transition race on one row | whichever commits first | both are conditional UPDATEs; under REPEATABLE READ the later one raises `40001`, the transactor retries it, and its guard then matches nothing |
 | The dispatch's own transaction fails | `started`, or `dispatched` when its commit landed unacknowledged | the throw fails the invocation with nothing sent, and the sweeper finishes the row: `host_lost` from `started`, `result_lost` from `dispatched`, the conservative reading |
 | A keyed retry meets `dispatched` | `dispatched` | refused as `inflight` until the sweeper finishes the row, then replays the swept error |
+| A cron fire's attempt loses the orchestrator while its skill runs (the worker cut off past the activity's heartbeat timeout) | `started` or `dispatched`, then finished by the first attempt | the retry meets the row as `inflight` and waits, reading it every 5 s, until the run finishes or the sweeper closes it; the key's recovery then gives the fire the run's result, and the fire holds the skill's lane until then. A wait that outlasts the retry's 35 min timeout on the last attempt fails the fire, and the lane reports it |
+| A cron fire's attempt waits in a full container pool past the activity's 35 min timeout | `finished`, `host_lost`, swept at 15 min | the retry replays the swept error, or waits on a row not yet swept and then replays it. **Residual:** the first invocation may still sit in the pool's queue, so the skill's lane can advance while it does; the dispatch gate withholds its task once a worker frees, since the row is swept |
+| A cron fire's attempt is cut off before its run row is written (preparing the runtime), and the skill is disabled, unscheduled or deleted before the retry reads it | the skip tombstone: `finished`, `fire_skipped`; none for a deleted skill | the retry skips, and every skip of a skill that still has its row first writes its tombstone under the fire's key through `startOrRecoverRun`'s keyed insert (`skipKeyedRun`). The first attempt checks its activity's cancellation before it writes its row, and one that missed it meets the tombstone in `startOrRecoverRun` and replays the skip without running, so the lane frees with nothing left to run. A deleted skill has no tombstone: its foreign key refuses the first attempt's row |
+| A cron fire's attempt is cut off after its run reaches `executed`, and the skill becomes unable to run before the retry | `executed` | **Residual:** the tombstone write recovers the row and the fire skips, since only the runner finishes it, and the runner refuses the skill; the row stays unfinished |
+| A cron fire's skip races a stalled attempt's insert under its key | one row per key | whichever commits first holds the key. The tombstone recovering a run in flight is not a skip: the fire waits it out as it waits any run in flight, and gives its result; a stalled attempt recovering the tombstone replays it, and the fire maps a replayed tombstone to its skip |
+| The tombstone write fails, or the process dies after it commits | no row, or the tombstone | the attempt throws and the activity retries it; a retry that finds the tombstone gives its skip |
+| A cron fire's dispatch fails after its retries, is cancelled, or every attempt meets wasm packages a retry might have fetched | the skip tombstone: `handler_failed`, `cancelled` or `wasm_packages_unavailable`; none for a skill whose row is gone | the workflow's closing activity (`fenceSkillCronFire`) writes it, or finds no skill to key it to, before the workflow fails, rethrows the cancellation, or skips; on a cancel it runs in a non-cancellable scope |
+| The closing fence recovers a run still at `started`: the last attempt inserted it, then lost the orchestrator while it waited for a pool worker | `finished`, `host_lost` | the fence closes it through the sweeper's transition, guarded on `started`, so when a worker frees `transitionToDispatched` finds the swept row, the dispatch gate withholds the task, and the stalled invocation returns the swept error |
+| The closing fence recovers a run that has dispatched, or that dispatches before the fence closes it | the run's own outcome | the run is in flight: the fence waits it out, heartbeating, until it finishes or the sweeper closes it past `deadline_at`, and the skill's lane stays held until then. A run already `executed` or `finished` is left as it is |
+| A retry of the closing fence meets the tombstone an earlier attempt wrote | the tombstone | read as fenced, nothing more written |
+| The closing fence fails its attempts | no tombstone | logged; the fire still ends as it did: a failed dispatch fails the workflow with the dispatch's own failure, a cancel rethrows the cancellation, and the wasm skip returns the skip. **Residual:** the key is unfenced, so an attempt still preparing may run, and a `started` run may still dispatch |
+| An attempt stalls between its `dispatched` commit and the send for longer than the run's wall clock and grace | `finished`, `result_lost`, swept | **Residual:** the fence reads the swept row as settled and the lane frees; the attempt, on waking, sends the task on the decision it already holds. The runner's gate decides before the send for every caller, and no row write can be atomic with a send |
 | A sweep fails | rows unchanged | the next tick retries; each move is guarded, so a repeat is a no-op |
 | A run in flight across the deploy that adds `dispatched` | `started` | the old `serve` drains its runs before it stops (deploy.md), so only a crashed build leaves one. **Residual:** that row may have executed, and is swept `host_lost`, so its cron fire re-fires once |
 
 `0082_skill_run_schema` adds the enum value, the columns and the CHECKs in one transaction. No shipped shape fails them once the backfills ran, since `error` rows get `error_kind = 'unknown'`, every row `shadow = false`, and the audit columns and `deadline_at` stay null on rows from before them.
 
-**Audit columns.** `skill_runs` records the run's `git_sha`, its run-as user and profile, and `shadow` (false for every run until shadow fires, [Risk tiers](#risk-tiers-without-a-human)); legacy rows hold null for the first three and `false` for `shadow`. `[proposed]` `skill_context_calls.error` becomes the `ctx_error_kind` pgEnum, and `secrets.get` fails closed when its audit row cannot be written; with the failure events (S12), context-call errors map each known `CtxErrorKind` string to its value and anything else to `unknown`, and `skills.activation` is backfilled as [Skill activation](#skill-activation-proposed) states.
+**Audit columns.** `skill_runs` records the run's `git_sha`, its run-as user and profile, and `shadow` (false for every run until shadow fires, [Risk tiers](#risk-tiers-without-a-human)); legacy rows hold null for the first three and `false` for `shadow`, and a cron fire's skip tombstone null for the first three. `[proposed]` `skill_context_calls.error` becomes the `ctx_error_kind` pgEnum, and `secrets.get` fails closed when its audit row cannot be written; with the failure events (S12), context-call errors map each known `CtxErrorKind` string to its value and anything else to `unknown`, and `skills.activation` is backfilled as [Skill activation](#skill-activation-proposed) states.
 
 ## Observability `[proposed]`
 
@@ -2377,7 +2390,7 @@ CREATE TYPE skill_run_recovery_point AS ENUM ('started', 'dispatched', 'executed
 CREATE TYPE skill_run_error_kind AS ENUM ('skill_raised', 'output_invalid', 'load_failed', 'wall_clock_exceeded',
   'memory_exceeded', 'skill_failed', 'input_invalid', 'skill_retryable', 'runtime_unavailable',
   'dependency_unavailable', 'egress_unavailable', 'credential_unavailable', 'host_lost', 'result_lost',
-  'unknown');   -- 'unknown': migration backfill only
+  'unknown', 'fire_skipped');   -- 'unknown': migration backfill only; 'fire_skipped': a cron fire's skip tombstone only
 CREATE TYPE skills_mirror_status AS ENUM ('synced', 'behind', 'diverged');
 CREATE TYPE skills_mirror_failure AS ENUM ('rejected', 'unreachable', 'auth', 'timeout');
 
@@ -2449,11 +2462,12 @@ skill_runs (
   output          JSONB,                    -- nullable: null on error but output_invalid. SkillInvocationOutputSchema when present (matches skill's declared output JSON Schema).
   error           TEXT,                     -- nullable: null on success
   error_kind      skill_run_error_kind,     -- nullable: set iff error is (chk_skill_runs_error_kind_with_error)
+  skip_reason     skill_cron_skip_reason,   -- nullable: set iff error_kind = 'fire_skipped' (chk_skill_runs_skip_reason)
   resource_usage  JSONB,                    -- nullable: SkillRunResourceUsageSchema. { wallClockMs, peakMemoryBytes }. Null while recovery_point = 'started'.
   idempotency_key TEXT,                     -- nullable: null for one-shot CLI/test invocations. UNIQUE(idempotency_key) — Postgres NULLs-are-not-equal default allows multiple null rows; see At-most-once invocation.
   recovery_point  skill_run_recovery_point NOT NULL DEFAULT 'started',  -- drives the replay branches in runner.invoke.
   deadline_at     TIMESTAMPTZ,              -- nullable: written at dispatch, so null at 'started' and set at 'dispatched'; past them, null on a row never dispatched or from before the column
-  git_sha         TEXT,                     -- nullable: the skill's sha the run executed; null only on rows from before the column
+  git_sha         TEXT,                     -- nullable: the skill's sha the run executed; null only on rows from before the column and on a cron fire's skip tombstone
   run_as_user_id  UUID REFERENCES users(id),     -- nullable: who the run acted for; as git_sha
   run_as_profile_id UUID REFERENCES profiles(id), -- nullable: as git_sha
   shadow          BOOLEAN NOT NULL,         -- written by every insert; the migration backfilled false
@@ -2469,6 +2483,7 @@ skill_runs (
      AND (status <> 'success' OR error IS NULL)
      AND (status <> 'error' OR error IS NOT NULL)),                       -- chk_skill_runs_outcome
   CHECK ((error_kind IS NULL) = (error IS NULL)),                          -- chk_skill_runs_error_kind_with_error
+  CHECK (((error_kind = 'fire_skipped') IS TRUE) = (skip_reason IS NOT NULL)),  -- chk_skill_runs_skip_reason
   CHECK ((recovery_point <> 'started' OR deadline_at IS NULL)
      AND (recovery_point IN ('started', 'executed', 'finished') OR deadline_at IS NOT NULL)),  -- chk_skill_runs_deadline_at
   CHECK ((git_sha IS NULL) = (run_as_user_id IS NULL)
@@ -2522,7 +2537,7 @@ CREATE TYPE calibration_failure_reason AS ENUM ('below_floor', 'step_error', 'lo
 CREATE TYPE skill_shadow_fire_status AS ENUM ('owed', 'claimed', 'completed', 'superseded');
 CREATE TYPE skill_cron_fire_status AS ENUM ('owed', 'dispatched', 'skipped', 'completed', 'retry_owed');
 CREATE TYPE skill_cron_skip_reason AS ENUM ('skill_not_found', 'not_scheduled', 'skill_disabled', 'invalid_inputs', 'sandbox_unavailable',
-  'wasm_packages_unavailable', 'inflight', 'handler_failed', 'expired');
+  'wasm_packages_unavailable', 'handler_failed', 'cancelled');   -- [proposed] S12 adds 'expired' with skill_cron_fires
 
 skill_drafts (
   id                 UUID v7 PK,
@@ -2756,6 +2771,7 @@ UPDATE recovery_point='finished', status='success'|'error'  ← transitionToFini
 | `started` → `dispatched` | `WHERE id = $1 AND recovery_point = 'started'` | `recovery_point`, `deadline_at` | `dispatched`; `swept` with the row when the sweeper finished it, and the task is not sent; any other state throws |
 | `dispatched` → `executed` | `WHERE id = $1 AND recovery_point = 'dispatched'` | `recovery_point`, the worker's `output` or `error` with its `error_kind`, `resource_usage`, `finished_at` | `transitioned`; `swept` with the row, logged with the output it discards, when the sweeper finished it; any other state throws |
 | `started` → `executed`, failed before dispatch | `WHERE id = $1 AND recovery_point = 'started'` | `recovery_point`, an `error` saying no skill code ran, with its pausing kind (`dependency_unavailable` from the populate, `runtime_unavailable` from the pool or the worker, `[proposed]` `egress_unavailable` from the runner's egress probe), `resource_usage`, `finished_at`; never an `output` | `transitioned`; `swept` as above. The normal path keeps its `= 'dispatched'` guard, so this row is the only move out of `started` but dispatch and the sweep |
+| insert → `finished`, a cron fire's skip | `ON CONFLICT (idempotency_key) DO UPDATE` with a no-op SET, `skipKeyedRun`; a key that holds a row recovers it untouched; a missing skill row writes nothing | `skill_id`, `trigger`, `inputs`, `status = 'error'`, `error_kind = 'fire_skipped'`, `skip_reason`, `error` (the skip's detail, or its reason when it has none), `resource_usage` (zero wall clock), `finished_at`, the key, `shadow`; the audit columns null, since nothing ran as anyone | `inserted`, `recovered` with the row, or `no_skill` |
 | `started` or `dispatched` → `finished`, swept | the row's recovery point, and its age or `deadline_at` | `recovery_point`, `status = 'error'`, `error_kind` `host_lost` or `result_lost`, `error`, `resource_usage`, `finished_at` | `swept`; `moved_on` when the row left that state first |
 | `executed` → `finished` | `WHERE id = $1 AND recovery_point = 'executed'` | `recovery_point`, `status`, and the verdict's `output`, or its `error` and `error_kind` (with the output an `output_invalid` keeps) | `transitioned`; `already_finished` with the row another attempt settled; any other state or a missing row throws |
 
@@ -2771,6 +2787,7 @@ UPDATE recovery_point='finished', status='success'|'error'  ← transitionToFini
 - `chk_skill_runs_executed_payload`: `finished_at`, `resource_usage` and the worker's `output` or `error` arrive with `executed` and are absent before it.
 - `chk_skill_runs_outcome`: `output` and `error` are alternatives but on an `output_invalid` verdict; an `error` verdict names its reason, a `success` verdict has no error.
 - `chk_skill_runs_error_kind_with_error`: an `error` has its kind, and nothing else does.
+- `chk_skill_runs_skip_reason`: a cron fire's skip tombstone names its `skip_reason`, and nothing else does. It names `'fire_skipped'`, which `0102_skill_run_fire_skipped` adds to the type, so it is added by `0103_skill_run_skip_reason_check` once that commits.
 - `chk_skill_runs_deadline_at`: `deadline_at` arrives with `dispatched` and is never present at `started`.
 
 The `executed` payload stays in its existing columns under CHECK, a deviation from [state-machines.md](../.agents/rules/state-machines.md)'s per-state JSONB blob: the columns are populated in production, the CHECK gives the same all-or-none invariant, moving them would cost a data migration with no reader to benefit, and `chk_skills_run_as_iff_live_schedule` is the same accepted shape. `error_kind` tells the failures apart by query ([Run failures](#run-failures)).
@@ -2801,7 +2818,7 @@ In code the transitions take values — `ExecutedOutcome` (`{ kind: "output", ou
 
 | Caller | Key shape |
 |-|-|
-| `skill-cron-fire` handler | `skill-cron:${skillId}:${scheduledFor}` — same shape as the event-bus dedup id |
+| `skill-cron-fire` handler | `skill-cron:${skillId}:${scheduledFor}` — same shape as the event-bus dedup id. The fire reads its run by this key before the skill's checks: a run in flight is waited out, a finished one gives its result whatever the skill's state since, and only a fire with no run, or one left `executed`, meets the checks before `runner.invoke` |
 | Agent-loop tool dispatch | `skill-tool:${ToolCallContext.idempotencyKey}` — the loop's key from the turn token, iteration, position and a digest of the tool name and canonical arguments (`toolCallKey`, `loop.ts`); it covers the crash between a run's commit and Inngest recording the durable tool step |
 | CLI / one-shot tests | Omit (no retry context) |
 
@@ -2825,7 +2842,7 @@ In code the transitions take values — `ExecutedOutcome` (`{ kind: "output", ou
 | Workers (container tier) | `worker-container/` | container host + in-container supervisor + warm pool |
 | Workers (wasm tier) | `worker-wasm/` | `host.ts` forks one permissioned child per task (`child-entry.ts`: IPC, interrupt, process group; `pyodide-worker.ts`: the Pyodide thread), the IPC transport, `process-groups.ts` (orphan records and the boot reap), `wheel-cache.ts` (hash-verified wheels and the built-ins' verified download), `wasm-lint.ts`; the child's Python in `py/` (the `ctx` SDK, the dependency installer), embedded in the bundle |
 | Worker channel + ctx RPC | `worker-state.ts`, `dispatcher.ts`, `ctx-handler.ts`, `protocol.ts` | Worker channel state machine and the shell that drives it, ctx RPC serving, Zod-validated frames |
-| Cron scheduler | `cron-ticker.ts` (+ `.workflow.ts`), `cron-fire-handler.ts` | Per-minute Temporal tick + per-skill cron invocation on Inngest |
+| Cron scheduler | `cron-ticker.ts`, `cron-fire.ts` (each + `.workflow.ts`) | Per-minute Temporal tick + per-skill cron invocation on the skill's lane |
 | Git plumbing | `git-ops.ts`, `repo.ts`, `skill-files.ts`, `cogmo-commits.ts`, `migrate-layout.ts`, `mirror-reconcile.ts` | Bare-repo bootstrap, remote configuration, plumbing wrappers; a skill's files at a sha (`skills/<name>/` or, before the layout commit, the root); the commits Cogmo makes under its own identity; the boot's layout move; the remote's mirror state and its 10-minute reconcile |
 | Remote configuration | `configure-remote*.ts` | Skills-repo remote setup and its prompts, shared by the setup wizard and `cogmo migrate-skills-remote` |
 | Agent surface | `skills-tool.ts`, `skills-service.ts`, `skill-tool-builder.ts`, `skills-keyboard.ts` | Per-turn tool list registration, per-conversation service, Anthropic SDK descriptor build, the Telegram approve/deny and disable keyboards (the message itself is the Telegram adapter's `skills-deploy-outcome-poster.ts`) |
@@ -2842,7 +2859,7 @@ The public interface is `SkillRunner` (`src/skills/runner.ts`), summarized in [W
 |-|-|
 | [sandbox.md](sandbox.md) | The container tier workers are containers created via the `Sandbox` interface — same supervisor, proxy, reaper, cgroup parent. |
 | [coding-delegation.md](coding-delegation.md) | A draft authors through coding tasks on the skills repo, a user-owned bare repo at `$COGMO_SKILLS_PATH`, on the same worktree and branch flow; every skill-repo coding task belongs to a draft. |
-| [scheduling.md](scheduling.md) | Cron-triggered skills tick on a Temporal Schedule and fire through Inngest events. Manual/event skills use Inngest events. |
+| [scheduling.md](scheduling.md) | Cron-triggered skills tick on a Temporal Schedule, and each fire runs on its skill's Temporal lane. Manual/event skills use Inngest events. |
 | [evolution.md](evolution.md) | Skill creation is stage 2+ evolution. A skill reaches `main` through the authoring pipeline's gates ([Authoring pipeline](#authoring-pipeline-proposed)); `approve` holds a deploy only for classes the owner opted into. |
 | [integrations.md](integrations.md) | Voyager skill-library concept, SKILL.md standard, description-embedding retrieval, MCP tool registration. |
 | [memory.md](memory.md) | Skills access memory via the `Service` interface. |
