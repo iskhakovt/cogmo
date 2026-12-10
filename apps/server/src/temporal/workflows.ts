@@ -7,11 +7,13 @@ export {
   runBranchSweepRepoWorkflow,
 } from "../agent/coding/cleanup-orphan-run-branches.workflow.js";
 export { cleanupRunBranchWorkflow } from "../agent/coding/cleanup-run-branch.workflow.js";
+export { cooldownLapseWakeWorkflow } from "../agent/cooldown-lapse-wake.workflow.js";
 export { observerWorkflow } from "../agent/evolution/observer.workflow.js";
 export { idleTimerWorkflow } from "../agent/idle-timer.workflow.js";
 export { modelCatalogRefreshWorkflow } from "../agent/model-catalog/refresh.workflow.js";
 export { pipelineGateResolverWorkflow } from "../agent/pipeline/gate-resolver.workflow.js";
 export { pipelineGateWaiterWorkflow } from "../agent/pipeline/gate-waiter.workflow.js";
+export { recoverConversationWorkflow } from "../agent/recover-conversation.workflow.js";
 export { scheduledTaskFireWorkflow } from "../agent/scheduling/scheduled-task-fire.workflow.js";
 export { scheduledTaskTickerWorkflow } from "../agent/scheduling/ticker.workflow.js";
 export { sandboxReaperWorkflow } from "../sandbox/reaper.workflow.js";

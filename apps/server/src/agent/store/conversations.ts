@@ -60,6 +60,15 @@ export interface ConversationStore {
   writeCooldownState(tx: Transaction, conversationId: string, state: CooldownState): Promise<void>;
 
   /**
+   * The cooldown blob and the database's `now()`, read in one statement;
+   * undefined when the conversation doesn't exist.
+   */
+  readCooldownAt(
+    tx: Transaction,
+    conversationId: string,
+  ): Promise<{ cooldownState: CooldownState | null; now: Date } | undefined>;
+
+  /**
    * Clear the auto-repair cooldown blob to `NULL`. Called on the first
    * successful turn past the cooldown threshold (half-open success), by
    * `/repair`, and by `/model` / `/profile` switches. Idempotent — clearing
@@ -214,6 +223,20 @@ export class DrizzleConversationStore implements ConversationStore {
       .update(conversations)
       .set({ cooldownState: state })
       .where(eq(conversations.id, conversationId));
+  }
+
+  async readCooldownAt(
+    tx: Transaction,
+    conversationId: string,
+  ): Promise<{ cooldownState: CooldownState | null; now: Date } | undefined> {
+    const rows = await tx
+      .select({
+        cooldownState: conversations.cooldownState,
+        now: sql<Date>`now()`.mapWith(conversations.createdAt),
+      })
+      .from(conversations)
+      .where(eq(conversations.id, conversationId));
+    return rows[0];
   }
 
   async clearCooldown(tx: Transaction, conversationId: string): Promise<void> {

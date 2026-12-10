@@ -44,6 +44,21 @@ export function isInCooldown(state: CooldownState | null, now: Date): boolean {
   return now.getTime() < cooldownEndsAt(state).getTime();
 }
 
+/** The `conversation/cooldown/entered` id of the failed run whose write armed a cooldown. */
+export function cooldownEnteredEventId(runId: string): string {
+  return `cooldown-entered-${runId}`;
+}
+
+/** The `conversation/cooldown/lapse-armed` id of one epoch: one lapse wake per epoch. */
+export function cooldownLapseArmedEventId(conversationId: string, epoch: string): string {
+  return `cooldown-lapse-armed-${conversationId}-${epoch}`;
+}
+
+/** The id of the `inbound/ready` an epoch's lapse wake emits. */
+export function cooldownLapseWakeEventId(conversationId: string, epoch: string): string {
+  return `cooldown-lapse-${conversationId}-${epoch}`;
+}
+
 /** Absolute time at which the cooldown window closes. */
 export function cooldownEndsAt(state: CooldownState): Date {
   return new Date(Date.parse(state.lastErroredAt) + state.cooldownSeconds * 1000);

@@ -24,6 +24,8 @@ export interface CooldownState {
   lastErroredAt: string;
   cooldownSeconds: number;
   consecutiveFailures: number;
+  /** The key of the write that armed it; absent on a blob armed without one. */
+  writeKey?: string | undefined;
 }
 
 export interface ProfileMemoryScope {

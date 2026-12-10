@@ -1,0 +1,1 @@
+A failed message is retried once automatically when the first cooldown of a failure streak lapses. `recover-conversation` runs on Temporal: its cooldown write is idempotent per failure report, retried up to five times, and timed on the database clock. `conversation/errored` no longer carries the error's text, which is logged where the event is emitted.

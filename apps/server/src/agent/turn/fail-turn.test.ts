@@ -1,14 +1,16 @@
 import { eq } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { mock } from "vitest-mock-extended";
 import type { Database, Transactor } from "../../db/index.js";
 import { seedConversation } from "../../test/agent-store-fixtures.js";
 import { assertKind, expectDefined } from "../../test/assertions.js";
+import { fakeRunInTx } from "../../test/factories.js";
 import { createTestDatabase, truncateAll } from "../../test/pglite.js";
 import { inboundMessages } from "../../transport/store/schema.js";
 import { DrizzleAgentStore } from "../store/index.js";
 import { conversations, turns } from "../store/schema.js";
 import { admitWake } from "./admit-wake.js";
-import { failTurn } from "./fail-turn.js";
+import { type FailTurnDeps, failTurn } from "./fail-turn.js";
 import { recordTurnUserMessage } from "./record-turn-user-message.js";
 
 let db: Database;
@@ -29,8 +31,6 @@ afterAll(async () => {
 });
 
 type Seeded = Awaited<ReturnType<typeof seedConversation>>;
-
-const NOW = new Date("2026-09-25T08:14:00.000Z");
 
 async function scheduledInbound(conv: Seeded): Promise<string> {
   const [row] = await db
@@ -60,11 +60,17 @@ async function wake(conv: Seeded, runId: string) {
   )._unsafeUnwrap();
 }
 
-function fail(conv: Seeded, runId: string) {
+/** A report's keyed write, under `writeKey`. */
+function failUnder(conv: Seeded, runId: string, writeKey: string) {
   return failTurn(
     { runInTx: tx, turnStore: agentStore, conversationStore: agentStore },
-    { conversationId: conv.conversationId, executionKey: `inngest:${runId}`, now: NOW },
+    { conversationId: conv.conversationId, executionKey: `inngest:${runId}`, writeKey },
   );
+}
+
+/** A report's keyed write, under its `conversation/errored` id. */
+function fail(conv: Seeded, runId: string) {
+  return failUnder(conv, runId, `errored-${runId}`);
 }
 
 async function cooldown(conv: Seeded) {
@@ -88,8 +94,9 @@ describe("failTurn", () => {
     assertKind(outcome, "armed");
     expect(outcome.failedTurn).toBe(true);
     expect(outcome.state).toMatchObject({
-      lastErroredAt: NOW.toISOString(),
+      cooldownSeconds: 60,
       consecutiveFailures: 1,
+      writeKey: "errored-run-1",
     });
     expect(await cooldown(conv)).toEqual(outcome.state);
     const [turn] = await db.select().from(turns);
@@ -156,14 +163,78 @@ describe("failTurn", () => {
     expect(inbound?.batchStatus).toBe("answered");
   });
 
-  it("arms nothing on a second Fail of the same turn", async () => {
+  it("a write retried after its commit returns the recorded epoch for a run with no turn, and advances nothing", async () => {
+    const conv = await seedConversation(tx);
+    const first = (await fail(conv, "run-1"))._unsafeUnwrap();
+    assertKind(first, "armed");
+
+    const retried = (await fail(conv, "run-1"))._unsafeUnwrap();
+
+    expect(retried).toEqual(first);
+    expect(await cooldown(conv)).toEqual(first.state);
+    expect(first.state.consecutiveFailures).toBe(1);
+  });
+
+  it("a write retried after its commit returns the recorded epoch for the turn it failed", async () => {
     const conv = await seedConversation(tx);
     await scheduledInbound(conv);
     await wake(conv, "run-1");
     const first = (await fail(conv, "run-1"))._unsafeUnwrap();
     assertKind(first, "armed");
 
-    const second = (await fail(conv, "run-1"))._unsafeUnwrap();
+    const retried = (await fail(conv, "run-1"))._unsafeUnwrap();
+
+    expect(retried).toEqual(first);
+    expect(await cooldown(conv)).toEqual(first.state);
+  });
+
+  it("a later failure of the conversation advances the cooldown past a recorded write", async () => {
+    const conv = await seedConversation(tx);
+    const first = (await fail(conv, "run-1"))._unsafeUnwrap();
+    assertKind(first, "armed");
+
+    const second = (await fail(conv, "run-2"))._unsafeUnwrap();
+
+    assertKind(second, "armed");
+    expect(second.state).toMatchObject({ consecutiveFailures: 2, writeKey: "errored-run-2" });
+  });
+
+  it("stamps the epoch with the database's clock, not the process's", async () => {
+    // The conversation write returns the transaction's `now()`, here a time
+    // the process clock is years past.
+    const dbNow = new Date("2020-01-01T00:00:00.000Z");
+    const turnStore = mock<FailTurnDeps["turnStore"]>();
+    turnStore.lockConversationForTurn.mockResolvedValue({
+      conversationId: "conv-1",
+      cooldownState: null,
+      now: dbNow,
+    });
+    turnStore.failTurn.mockResolvedValue({ kind: "not_found" });
+    const conversationStore = mock<FailTurnDeps["conversationStore"]>();
+
+    const outcome = await failTurn(
+      { runInTx: fakeRunInTx, turnStore, conversationStore },
+      { conversationId: "conv-1", executionKey: "inngest:run-1", writeKey: "errored-run-1" },
+    );
+
+    const armed = outcome._unsafeUnwrap();
+    assertKind(armed, "armed");
+    expect(armed.state.lastErroredAt).toBe(dbNow.toISOString());
+    expect(conversationStore.writeCooldownState).toHaveBeenCalledWith(
+      expect.anything(),
+      "conv-1",
+      armed.state,
+    );
+  });
+
+  it("arms nothing on a Fail of an already failed turn under another key", async () => {
+    const conv = await seedConversation(tx);
+    await scheduledInbound(conv);
+    await wake(conv, "run-1");
+    const first = (await fail(conv, "run-1"))._unsafeUnwrap();
+    assertKind(first, "armed");
+
+    const second = (await failUnder(conv, "run-1", "another-report"))._unsafeUnwrap();
 
     expect(second).toEqual({ kind: "settled", status: "failed" });
     expect((await cooldown(conv))?.consecutiveFailures).toBe(1);
@@ -172,7 +243,11 @@ describe("failTurn", () => {
   it("is an error for an unknown conversation", async () => {
     const outcome = await failTurn(
       { runInTx: tx, turnStore: agentStore, conversationStore: agentStore },
-      { conversationId: crypto.randomUUID(), executionKey: "inngest:run-1", now: NOW },
+      {
+        conversationId: crypto.randomUUID(),
+        executionKey: "inngest:run-1",
+        writeKey: "errored-run-1",
+      },
     );
 
     expect(outcome._unsafeUnwrapErr()).toEqual({ kind: "conversation_not_found" });
