@@ -1,6 +1,7 @@
 import { err, ok } from "neverthrow";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
+import { checkNoUnfinishedGitRemoteTasks } from "../agent/coding/check-git-remote-tasks.js";
 import type { CodingStore } from "../agent/coding/store/index.js";
 import type { AgentStore } from "../agent/store/index.js";
 import type { BootstrapLock } from "../db/bootstrap-lock.js";
@@ -21,6 +22,9 @@ import { prepareDataLayer, seedRuntimeDefaults } from "./locked-bootstrap.js";
 
 vi.mock("../db/migrate-per-file.js", () => ({ migratePerFile: vi.fn() }));
 vi.mock("./checks.js", () => ({ checkUuidv7: vi.fn() }));
+vi.mock("../agent/coding/check-git-remote-tasks.js", () => ({
+  checkNoUnfinishedGitRemoteTasks: vi.fn(),
+}));
 vi.mock("../skills/migrate-layout.js", () => ({ migrateSkillsLayout: vi.fn() }));
 vi.mock("../skills/mirror-reconcile.js", () => ({ ensureSkillsMirror: vi.fn() }));
 vi.mock("../skills/toolchain-commit.js", () => ({ commitToolchain: vi.fn() }));
@@ -55,6 +59,9 @@ const TOOLCHAIN: ReleaseToolchain = { version: "9.9.9", entries: [] };
 beforeEach(() => {
   steps = [];
   held = false;
+  vi.mocked(checkNoUnfinishedGitRemoteTasks).mockImplementation(async () =>
+    record("git-remote probe"),
+  );
   vi.mocked(migratePerFile).mockImplementation(async () => record("migrate"));
   vi.mocked(checkUuidv7).mockImplementation(async () => record("uuidv7"));
   vi.mocked(ensureSkillsMirror).mockImplementation(async () => record("skills mirror"));
@@ -95,6 +102,7 @@ describe("prepareDataLayer", () => {
     );
 
     expect(steps).toEqual([
+      ["git-remote probe", true],
       ["migrate", true],
       ["uuidv7", true],
       ["skills repo", true],

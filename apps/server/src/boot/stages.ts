@@ -101,11 +101,9 @@ export interface BootstrapOptions {
   voiceFetchOverride?: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
   /**
    * Inject a fully-constructed sandbox client — skips backend selection
-   * entirely (no env read, no secret read, no Docker handle). The
-   * bootstrap-daytona test wires `FakeDaytonaSandboxClient` through it, and
-   * the skill-authoring suite a `LocalDockerSandboxClient` it created
-   * against its own instance row. The override is treated
-   * as a coding-capable backend: `sandbox` AND `codingSandbox` both
+   * entirely (no env read, no Docker handle). The skill-authoring suite
+   * wires a `LocalDockerSandboxClient` it created against its own instance
+   * row through it. The override is treated as a coding-capable backend: `sandbox` AND `codingSandbox` both
    * resolve to it (the orchestrator branches on `capabilities`, not
    * backend identity). `instanceId` is the one the client was created
    * with, which its crash reconcile checks.
@@ -202,16 +200,15 @@ export interface CoreDeps {
  * does not block boot on the docker-daemon scan. Only `cogmo serve` calls
  * the stage at all — running it from a one-shot CLI would reap the live
  * `cogmo serve` instance's coding-task containers (no liveness check on
- * other instance rows). All fields are `null` when the configured backend
- * is unavailable (no `SANDBOX_RUNTIME`, missing `daytona_api_key`).
+ * other instance rows). All fields are `null` when `SANDBOX_RUNTIME` is
+ * unset.
  */
 export interface SandboxDeps {
   sandbox: SandboxClient | null;
   /**
    * Same handle as `sandbox` whenever a sandbox is configured. Coding
    * orchestrators take the wide `SandboxClient` type and branch on
-   * `capabilities.workingTreeTransport` (`bind-mount` for local-docker,
-   * `git-remote` for daytona) rather than backend identity. The split
+   * `capabilities.workingTreeTransport` rather than backend identity. The split
    * exists because the registration gate is `codingSandbox !== null` —
    * keeping it as a separate field leaves room for a future backend
    * that's sandbox-capable but not coding-capable without widening the
@@ -252,7 +249,7 @@ export interface SkillRunnerSandboxes {
 /**
  * Skill runner + its construction inputs. Returned by `bootstrapSkillRunner`.
  *
- * Container (Local-Docker / Daytona) skills only run when its `invoke` sandbox is
+ * Container skills only run when its `invoke` sandbox is
  * non-null. `cogmo skills` gets a runner that supports wasm (Pyodide) skills +
  * every admin subcommand (list / register / approve / deny / rollback /
  * deregister); container invocations throw a clear "no sandbox configured"

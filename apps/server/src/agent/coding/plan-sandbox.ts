@@ -40,8 +40,8 @@ interface PlanSandboxDeps extends TaskStoreDeps, SandboxAuthDeps {
  * `sandbox.create` on that path) re-provisions the same directory.
  *
  * On failure the caller's catch reaps the sandbox by task label whether or
- * not `create` returned, which also covers a managed backend whose
- * provider-side sandbox outlives a thrown create.
+ * not `create` returned, so a container a thrown create left labelled goes
+ * too.
  */
 export async function preparePlanSandbox(
   run: CodingRun,
@@ -71,10 +71,8 @@ export async function preparePlanSandbox(
     : undefined;
 
   const image = taskImage(repo, deps.devbaseImage);
-  // The delegate-gate: on Daytona this resolves once the named snapshot is
-  // ACTIVE (boot fires the same call without waiting, so a steady-state task
-  // finds it resolved); on Local-Docker it is the cheap pull check. Limits
-  // ride along so a warm first triggered here bakes them in.
+  // The delegate-gate: the cheap image pull check, before paying the create
+  // cost.
   await run.stepRun("ensure-image-present", async () => {
     await sandbox.ensureImagePresent(image, deps.defaultResourceLimits);
   });
@@ -96,9 +94,8 @@ export async function preparePlanSandbox(
     return session.state;
   });
 
-  // Its own step, so a failed DB write doesn't lose the container. Local-
-  // Docker only: `containers` is its FK target, and managed backends track
-  // lineage through the sandbox's task-id label instead.
+  // Its own step, so a failed DB write doesn't lose the container.
+  // `containers` is its FK target.
   if (isLocalDockerSessionState(state)) {
     const containerRowId = state.containerRowId;
     await run.stepRun("persist-container-id", () =>

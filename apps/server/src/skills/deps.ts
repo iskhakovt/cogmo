@@ -204,7 +204,7 @@ export function makeSandboxLockfileCompiler(
       let session: SandboxSession;
       try {
         signal?.throwIfAborted();
-        // A pull or snapshot build can run long and takes no signal. It holds
+        // An image pull can run long and takes no signal. It holds
         // nothing for this call, so an abort only stops the wait.
         const image = opts.sandbox.ensureImagePresent(opts.image, limits);
         await (signal ? abortable(image, signal) : image);
@@ -353,8 +353,8 @@ const DEFAULT_POPULATE_TIMEOUT_MS = 180_000;
 
 /**
  * The skills image's runtime interpreter, named by path: a backend's exec need
- * not keep the image's `PATH`, and on Daytona a bare `python3` is the base
- * image's interpreter, which has no `cogmo_skills_runtime`.
+ * not keep the image's `PATH`, and a bare `python3` may be the base image's
+ * interpreter, which has no `cogmo_skills_runtime`.
  */
 export const RUNTIME_PYTHON = "/opt/cogmo-skills/.venv/bin/python3";
 
@@ -482,7 +482,7 @@ export interface EnsureVenvPopulatedOptions {
  * path from on activation. Same image, same Python -> same path, by
  * construction.
  *
- * The venv lives on the `/skill-venvs` Docker / Daytona volume shared
+ * The venv lives on the `/skill-venvs` Docker volume shared
  * across every container worker the pool spawns: a venv populated by one
  * worker is reused by every subsequent worker and survives recycle.
  * Cross-worker concurrency on the same `(hash, ABI)` pair is

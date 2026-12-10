@@ -111,14 +111,13 @@ export class VerifySandboxLease {
   }
 
   async #reap(run: CodingRun): Promise<void> {
-    // Idempotent at the label-index layer, and it reaps managed-backend state
-    // a thrown create left behind.
+    // Idempotent at the label-index layer, and it reaps what a thrown create
+    // left behind.
     await this.#sandbox.deleteByTaskId(run.taskId).catch((err: unknown) => {
       run.log.warn({ err }, "verify: deleteByTaskId failed");
     });
-    // After the sweep: on Local-Docker `deleteByTaskId` already wiped the
-    // bind-mount source, and this idempotent release still removes the host
-    // dir on Daytona, where only the sandbox-side copy is wiped.
+    // After the sweep, which wipes the bind-mount source: the release is
+    // idempotent, and removes the host dir when the sweep failed.
     this.#askpass.release();
   }
 }

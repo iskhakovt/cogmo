@@ -12,9 +12,9 @@ import type { CodingRun } from "./coding-run.js";
  * releases it in its `finally`: every exit, early returns included. Safe
  * there because a step boundary abandons the function rather than unwinding
  * it (see .agents/rules/inngest.md), so the release runs once, at the end of
- * the run. `sandbox.deleteByTaskId` does not cover it: Local-Docker's
- * supervisor wipes the bind-mount source as a side effect, but a managed
- * backend clears only its own sandbox-side copy.
+ * the run. It covers every exit, including those that never reach
+ * `sandbox.deleteByTaskId`, whose supervisor also wipes the bind-mount
+ * source.
  */
 export class AskpassLease {
   readonly #baseDir: string;

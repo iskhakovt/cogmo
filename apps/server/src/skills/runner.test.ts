@@ -1328,14 +1328,14 @@ describe("SkillRunnerImpl container pool lifecycle", () => {
   it("clears a failed pool start — next invoke retries with a fresh create", async () => {
     const fakePool = makeFakePool();
     createSpy
-      .mockRejectedValueOnce(new Error("daytona unreachable"))
+      .mockRejectedValueOnce(new Error("sandbox unreachable"))
       .mockResolvedValueOnce(fakePool);
     const runner = await makeContainerRunner();
 
     // First invoke throws because pool create rejects.
     await expect(
       runner.invoke({ name: "container-test", inputs: {}, runAs: runAs() }),
-    ).rejects.toThrow(/daytona unreachable/);
+    ).rejects.toThrow(/sandbox unreachable/);
 
     // Second invoke triggers a fresh create — pool resolves and the
     // skill runs through normally. Pins the "no permanent poisoning"
@@ -1351,7 +1351,7 @@ describe("SkillRunnerImpl container pool lifecycle", () => {
   it("a pool that fails to start writes no run row, so a keyed retry runs the skill", async () => {
     const fakePool = makeFakePool();
     createSpy
-      .mockRejectedValueOnce(new Error("daytona unreachable"))
+      .mockRejectedValueOnce(new Error("sandbox unreachable"))
       .mockResolvedValueOnce(fakePool);
     const runner = await makeContainerRunner();
     const keyed = {
@@ -1361,7 +1361,7 @@ describe("SkillRunnerImpl container pool lifecycle", () => {
       runAs: runAs(),
     };
 
-    await expect(runner.invoke(keyed)).rejects.toThrow(/daytona unreachable/);
+    await expect(runner.invoke(keyed)).rejects.toThrow(/sandbox unreachable/);
     expect(await db.query.skillRuns.findFirst()).toBeUndefined();
 
     const retried = (await runner.invoke(keyed))._unsafeUnwrap();
@@ -1370,7 +1370,7 @@ describe("SkillRunnerImpl container pool lifecycle", () => {
   });
 
   it("a finished keyed run replays its cached result without starting a pool", async () => {
-    createSpy.mockRejectedValue(new Error("daytona unreachable"));
+    createSpy.mockRejectedValue(new Error("sandbox unreachable"));
     const runner = await makeContainerRunner();
     const keyed = {
       name: "container-test",

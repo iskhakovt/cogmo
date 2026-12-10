@@ -79,10 +79,10 @@ It applies migrations, seeds the default user and profile, then walks you throug
 1. **LLM provider** (required) — Anthropic, OpenRouter, OpenAI, or any OpenAI-compatible endpoint, plus the models to route to it, picked from the provider's live list.
 2. **Telegram** — a `@BotFather` token (checked with `getMe`) and an allowlist of user IDs.
 3. **Optional tools and outputs** — Tavily web search, fal.ai and other image providers, voice.
-4. **Coding delegation** — GitHub identity, Claude Code auth, Daytona sandbox, skills repo remote.
+4. **Coding delegation** — GitHub identity, Claude Code auth, skills repo remote.
 5. **Hindsight check** and a summary of what was configured.
 
-Credentials are checked against the live service where one offers a cheap check (an LLM, Claude Code, Daytona or voice credential that fails can still be saved after a warning) and stored encrypted (AES-256-GCM, HKDF-derived from `COGMO_MASTER_KEY`) in the `secrets` table. `cogmo setup` is re-runnable: each step offers Keep / Modify / Skip, and `--reset secrets|channels|all` wipes scoped state first. `--non-interactive` reads the provider, Telegram and optional credentials from `COGMO_*` env vars instead. See [`design/setup.md`](design/setup.md) for the full UX contract.
+Credentials are checked against the live service where one offers a cheap check (an LLM, Claude Code or voice credential that fails can still be saved after a warning) and stored encrypted (AES-256-GCM, HKDF-derived from `COGMO_MASTER_KEY`) in the `secrets` table. `cogmo setup` is re-runnable: each step offers Keep / Modify / Skip, and `--reset secrets|channels|all` wipes scoped state first. `--non-interactive` reads the provider, Telegram and optional credentials from `COGMO_*` env vars instead. See [`design/setup.md`](design/setup.md) for the full UX contract.
 
 Then start the long-running process with the same env vars plus the bucket, a persistent state directory, and room for a graceful shutdown. Create `/var/lib/cogmo` on the host owned by UID 1000 first ([`deploy.md` → Bind-mount permissions](deploy.md#bind-mount-permissions)):
 

@@ -136,12 +136,11 @@ Keys don't close every route — see `deploy.md` → Securing internal services.
 - The Temporal worker (`startTemporalWorker` in `src/boot/temporal.ts`): Schedules reconciled with the registry, then the worker started. `serve` starts it after `bootstrap` returns, so after the stores, the persisted model catalog and the channel adapters, and before the web UI and the Inngest connection. A worker that fails later ends `serve`, as a closed Inngest connection does.
 
 **Fire-and-forget at boot**:
-- `reconcileCrashedInstances` on either backend — wrapped by `scheduleReconcileCrashedInstances` in `src/boot/sandbox.ts`. Reaping orphans from prior instances is recovery work; the per-minute reaper (`src/sandbox/reaper.ts`) and per-task TTL deletes cover ongoing orphans, so the boot pass only catches what the periodic reaper would catch on its next tick.
+- `reconcileCrashedInstances` — wrapped by `scheduleReconcileCrashedInstances` in `src/boot/sandbox.ts`. Reaping orphans from prior instances is recovery work; the per-minute reaper (`src/sandbox/reaper.ts`) and per-task TTL deletes cover ongoing orphans, so the boot pass only catches what the periodic reaper would catch on its next tick.
 
 **Already lazy** (verified during the audit):
 - `mcpRegistry.start()` — declared as a no-op; MCP connections happen on first tool call via the connection pool.
 - Skill warm pool (`ContainerWorkerPool.create`) — pool is constructed lazily inside `SkillRunnerImpl` on the first container-tier invocation, so the eager `min` worker spawn never blocks boot.
-- Daytona snapshot warming — Daytona's runner caches the first-pull derived snapshot itself; cold pulls measured at 15–30 s in May 2026 and rare enough to leave on the first-task path. Pre-creating explicit snapshots is an open `[proposed]` lever; see `design/sandbox.md`.
 
 **Principle.** Block on what the first request needs and what a healthy dependency answers in well under a second; a dependency that is down or undecided holds boot for about one probe deadline before boot fails. Defer the rest with a `Promise<void>` that logs on both fulfilment and rejection (structured, includes the subsystem label) and clears any in-flight cache on rejection so the next caller retries instead of inheriting a poisoned state. Never silently swallow a deferred failure — operators read logs to discover state.
 

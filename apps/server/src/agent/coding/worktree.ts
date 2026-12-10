@@ -39,8 +39,7 @@ export interface AllocateWorktreeResult {
  * at `/workspace` in the task container (where the parent repo doesn't
  * exist) every git command dies with "not a git repository". A standalone
  * clone carries its whole `.git` directory inside the tree, so it works at
- * any mount path — the same shape the Daytona backend gets from cloning
- * inside the sandbox.
+ * any mount path.
  *
  * Mounting the parent repo's `.git` into the container instead would fix
  * the path but hand the sandboxed task write access to the config and hooks

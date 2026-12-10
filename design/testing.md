@@ -234,7 +234,7 @@ const err = await handle.wait().catch((e: Error) => e);
 expect(err).toMatchObject({ failure: { kind: "timed_out", deadline: "total" } });
 ```
 
-Reference: `src/sandbox/daytona/exec-streaming.test.ts → "timeoutMs: total wall-clock cap fires…"`. Motivating incident: the 4-day Daytona WS-wedge ([changelog 2026-05-18](../changelog.d/2026-05-18-coding-exec-wedge-resilience.md)) had no unit-tier regression test because earlier tests modelled `wait()` as always-settling.
+Reference: `src/sandbox/supervisor.test.ts → "timeoutMs: total cap on a held-open stream rejects wait() with a total-deadline ExecError"`. Motivating incident: a 4-day exec wedge on a half-closed stream ([changelog 2026-05-18](../changelog.d/2026-05-18-coding-exec-wedge-resilience.md)) had no unit-tier regression test because earlier tests modelled `wait()` as always-settling.
 
 ### Concurrency invariants
 

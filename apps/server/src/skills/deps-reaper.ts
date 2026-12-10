@@ -102,8 +102,7 @@ export type ReapSkillVenvsError =
 /**
  * Sweep unreachable per-lockfile-hash venvs under `/skill-venvs/`. Works
  * for any backend whose `SessionSpec.depsCacheVolume` mounts the same
- * volume the populator writes to -- so LocalDocker and Daytona share
- * one implementation.
+ * volume the populator writes to.
  *
  * Safety invariants:
  *   - Only directories matching `^[0-9a-f]{64}$` (sha256 hex) are

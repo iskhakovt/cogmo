@@ -612,7 +612,7 @@ The time-skipping test server isn't used: it is a separate Java binary, unsuppor
 - **The engines run side by side only between train commits.** One publisher sends every event to Inngest, as today, and the events a Temporal function concerns to the dispatcher as well, and each engine runs what it hosts; a workflow's `emit` activity sends through it too. A batch with no event a Temporal function concerns goes to Inngest alone; any other batch needs a non-empty id on every event, and its routed events pass the dispatcher's schema check, before either engine is sent anything. A one-shot CLI command connects to Temporal only for such a batch. Inside an Inngest function the publisher call sits in a step. An event that triggers or cancels a Temporal function carries a stable id, from durable state where a row exists, else minted once per intent ([Event fan-out](#event-fan-out)), added to its emitters in the slice that moves its first consumer.
 - **`Durable.sendEvent` is that step**: `fromStepTools` takes the publisher, and `sendEvent` runs `publisher.send` in a step under its id. Every emit from an Inngest function reaches Inngest, and the dispatcher too when a Temporal function concerns the event, so a slice that moves a consumer re-routes none of its emitters; it still gives them ids. A bare `step.sendEvent` reaches Inngest only, and no function calls it.
 - **A slice adds the boot re-arm of what it moves** ([Cutover](#cutover-proposed)).
-- **The Daytona backend and its `git-remote` transport leave before slice 5**, in the same major ([sandbox.md](sandbox.md#operator-upgrade-proposed) → Daytona Removal). Slice 5 ports the coding orchestrators without the `git-remote`-only steps ([sandbox.md](sandbox.md#steps-removed)); verify's `provision-askpass` stays. `coding-cleanup-run-branch` and the two run-branch sweeps are deleted with the transport, on whichever engine hosts them.
+- **The Daytona backend and its `git-remote` transport leave before slice 5**, in the same major ([sandbox.md](sandbox.md#operator-upgrade-confirmed) → Daytona Removal). Slice 5 ports the coding orchestrators without the `git-remote`-only steps ([sandbox.md](sandbox.md#steps-removed)); verify's `provision-askpass` stays. `coding-cleanup-run-branch` and the two run-branch sweeps are deleted with the transport, on whichever engine hosts them.
 
 | Slice | Content |
 |-|-|
@@ -645,7 +645,7 @@ stateDiagram-v2
 | From | To | By | Guard | Writes |
 |-|-|-|-|-|
 | `old` | `stopped` | The operator stops cogmo, then Inngest and Redis, and backs up the database and the skills repo (`COGMO_SKILLS_PATH`) | — | The backups; Inngest's and Redis's data kept |
-| `stopped` | `rearming` | The major's boot: the Daytona guard, migrations, then the row | The guard, under the bootstrap lock ahead of migrations: no non-terminal `coding_tasks` row with a `git-remote` assignment, else the boot refuses to start ([sandbox.md](sandbox.md#operator-upgrade-proposed) → Operator upgrade). The row: `INSERT … ON CONFLICT (kind) DO UPDATE` with a no-op SET, returning it | The row |
+| `stopped` | `rearming` | The major's boot: the Daytona guard, migrations, then the row | The guard, under the bootstrap lock ahead of migrations: no non-terminal `coding_tasks` row with a `git-remote` assignment, else the boot refuses to start ([sandbox.md](sandbox.md#operator-upgrade-confirmed) → Operator upgrade). The row: `INSERT … ON CONFLICT (kind) DO UPDATE` with a no-op SET, returning it | The row |
 | `rearming` | `rearming` | A boot after one that died mid-re-arm | The row read in `rearming` | The re-arm again, idempotent on its fixed ids |
 | `rearming` | `done` | The boot, once the re-arm returns | `WHERE id = $1 AND status = 'rearming'` | `status = 'done'` |
 | `done` | `confirmed` | The operator: turns answered, crons ticking, no stalled workflow task | — | Inngest and Redis leave the deployment |
@@ -680,7 +680,7 @@ The skills repo is restored with the database because the major's boot commits i
 | A parked gate's elapsed wait | Its deadline restarts at the cutover and its reminders repeat, which is accepted |
 | A scheduled-task or skill cron fire its ticker had advanced | The fire: the last Inngest release's tickers send it in a step after the advance commits; the major's owe it with the advance ([owed-events.md](owed-events.md)) |
 | Cron ticks during the stop | Late, not lost: the first Schedule tick finds the due rows |
-| A coding failure notice, skill auto-registration or other coding leaf event | Not repeated. Nothing sweeps run branches in the major: the operator deletes them after the cutover ([sandbox.md](sandbox.md#operator-upgrade-proposed) → Operator upgrade). |
+| A coding failure notice, skill auto-registration or other coding leaf event | Not repeated. Nothing sweeps run branches in the major: the operator deletes them after the cutover ([sandbox.md](sandbox.md#operator-upgrade-confirmed) → Operator upgrade). |
 | An Observer run | Its turns wait for the conversation's next fire |
 | Inbounds whose newest is older than the hour before the stop, or than 24 hours before the cutover | Answered at the conversation's next arrival |
 | An idle timer neither armed nor re-armed: its reply outside the age cutoff, or its announcement delayed or unconfirmed | One Observer fire, until the conversation's next reply |

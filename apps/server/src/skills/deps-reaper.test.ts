@@ -138,7 +138,7 @@ describe("reapSkillVenvs", () => {
   it("returns `transport_failed` when sandbox.create rejects", async () => {
     const sandbox = mock<SandboxClient>();
     sandbox.ensureImagePresent.mockResolvedValue();
-    sandbox.create.mockRejectedValue(new Error("Daytona quota exceeded"));
+    sandbox.create.mockRejectedValue(new Error("sandbox quota exceeded"));
     const result = await reapSkillVenvs({
       sandbox,
       image: "cogmo-skills:test",
@@ -148,7 +148,7 @@ describe("reapSkillVenvs", () => {
     expect(result.isErr()).toBe(true);
     if (!result.isErr()) return;
     expect(result.error.kind).toBe("transport_failed");
-    expect(result.error.message).toContain("Daytona quota exceeded");
+    expect(result.error.message).toContain("sandbox quota exceeded");
   });
 
   it("returns `transport_failed` when execStreaming itself rejects", async () => {

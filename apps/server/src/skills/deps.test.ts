@@ -448,7 +448,7 @@ describe("makeSandboxLockfileCompiler", () => {
 
   it("stops waiting for the image once its signal aborts", async () => {
     const h = buildCompilerHarness(makeFakeExec);
-    // A pull or snapshot build that never finishes.
+    // An image pull that never finishes.
     h.sandbox.ensureImagePresent.mockReturnValue(new Promise(() => {}));
     const compiler = makeSandboxLockfileCompiler({
       sandbox: h.sandbox,

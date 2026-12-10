@@ -120,8 +120,8 @@ export interface SessionSpec {
    * The session's network. Required, so every caller states it. `"none"`:
    * Local-Docker creates the container with `NetworkMode: none`, so its only
    * interface is loopback; with `dockerSocket`, it can still create a child
-   * container on the default bridge through the proxy socket. Daytona
-   * refuses `"none"`. `"bridge"` is the backend's default network.
+   * container on the default bridge through the proxy socket. `"bridge"` is
+   * the backend's default network.
    */
   network: "bridge" | "none";
   /**
@@ -129,9 +129,6 @@ export interface SessionSpec {
    * states it. Local-Docker mounts the task's Docker API proxy socket at
    * `/var/run/docker.sock` only when this is `true` and a proxy is
    * configured; with `false`, it registers no proxy scope and mounts nothing.
-   * Daytona ignores it: the host daemon is never reachable from a Daytona
-   * sandbox, and a container started inside one is the sandbox's own
-   * (`siblingContainers: "sandbox-internal"`).
    */
   dockerSocket: boolean;
 }
@@ -190,26 +187,16 @@ export const LocalDockerSessionStateSchema = z.object({
 });
 export type LocalDockerSessionState = z.infer<typeof LocalDockerSessionStateSchema>;
 
-export const DaytonaSessionStateSchema = z.object({
-  type: z.literal("daytona"),
-  taskId: z.string().min(1),
-  /** Daytona's primary key for the sandbox. Stable across stop/start cycles. */
-  sandboxId: z.string().min(1),
-});
-export type DaytonaSessionState = z.infer<typeof DaytonaSessionStateSchema>;
-
 /** All backends' state variants — discriminated union by `type`. */
 export const SandboxSessionStateSchema = z.discriminatedUnion("type", [
   LocalDockerSessionStateSchema,
-  DaytonaSessionStateSchema,
 ]);
 export type SandboxSessionState = z.infer<typeof SandboxSessionStateSchema>;
 
 /**
- * Narrow a session state to its local-docker variant. Backend-aware
- * orchestrator paths (e.g. `setTaskContainerId`, which writes a FK into
- * the local-docker `containers` table) gate on this so they no-op on
- * managed backends without persisting a non-existent FK target.
+ * Narrow a session state to its local-docker variant, for paths that read
+ * its fields (e.g. `setTaskContainerId`, which writes a FK into the
+ * `containers` table).
  */
 export function isLocalDockerSessionState(
   state: SandboxSessionState,
@@ -251,10 +238,8 @@ export interface SandboxClient<TState extends SandboxSessionState = SandboxSessi
   reconcileCrashedInstances(currentInstanceId: string): Promise<{ orphansReaped: number }>;
 
   /**
-   * Verify `image` is reachable. Idempotent. `resourceLimits` bakes
-   * into the Daytona snapshot at warm time — the snapshot-path
-   * `create()` has no per-session override. Ignored by Local-Docker;
-   * omit to accept the provider's default.
+   * Pull `image` if the daemon lacks it. Idempotent. `resourceLimits`
+   * is ignored: `create()` applies each session's own.
    */
   ensureImagePresent(image: string, resourceLimits?: ResourceLimits): Promise<void>;
 
@@ -274,8 +259,7 @@ export interface SandboxClient<TState extends SandboxSessionState = SandboxSessi
    * Discover the live root session (the depth-0 container the
    * orchestrator originally created) for `taskId`, or null when none
    * is currently alive. Backend-native lookup: Local-Docker queries
-   * the `containers` table for `depth=0` and inspects the daemon;
-   * managed backends query their provider-side API. Used in the
+   * the `containers` table for `depth=0` and inspects the daemon. Used in the
    * orchestrator's get-or-create-session path after an idle TTL where
    * a prior session may or may not still exist. Child containers
    * spawned by the task (testcontainers etc.) are deliberately

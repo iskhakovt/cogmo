@@ -39,9 +39,9 @@ Store implementations (`DrizzleAgentStore`, `DrizzleTransportStore`) are tested 
 - **Cleanup:** Truncate all tables via `db.execute(sql\`...\`)` between tests. One PGlite instance per test file.
 - **Helper:** `src/test/pglite.ts` — `createTestDatabase()` and `truncateAll()`.
 
-## Record/replay mocks (LLM + fal + voice + xAI + Daytona)
+## Record/replay mocks (LLM + fal + voice + xAI)
 
-Integration tests run against frozen wire fixtures captured from real upstreams. CI replays for free; recordings happen locally once per drift. Five mocks share the same `RECORD=1` env flag:
+Integration tests run against frozen wire fixtures captured from real upstreams. CI replays for free; recordings happen locally once per drift. Four mocks share the same `RECORD=1` env flag:
 
 | Mock | Location | What it captures |
 |-|-|-|
@@ -49,7 +49,6 @@ Integration tests run against frozen wire fixtures captured from real upstreams.
 | fal-mock | `src/test/fal-mock.ts` | fal.ai image generation, scoped `fetch` wrapper |
 | openai-voice-mock | `src/test/openai-voice-mock.ts` | OpenAI `/v1/audio/{speech,transcriptions}` for TTS/STT |
 | xAI llmock | `src/test/xai-grok.integration.test.ts` | One-off llmock proxying `openai → openrouter.ai/api` |
-| daytona-mock | `src/test/daytona-mock.ts` | `@daytona/sdk` REST + WebSocket (toolbox proxy, `getSessionCommandLogs`) |
 
 **To re-record:** `pnpm test:record` (or `:e2e`) sets `RECORD=1` and runs the integration tier. Each mock guards on its own upstream API key — only adapters with keys present in `.env` actually record. CI never sets `RECORD=1`; unmatched requests fail with `503` (or `1011` for WS); llmock's `503` names the closest fixtures and where each differs (Cassettes below).
 
@@ -63,7 +62,7 @@ Integration tests run against frozen wire fixtures captured from real upstreams.
 
 Hindsight's cassette is one pool for every file, which is safe because its keys are content (fact text, transcript) and its state is per bank. A file's llmock fails it in two ways. A request its cassette cannot answer fails the test that was running, naming the request's key and the closest fixtures, the same account as the `503` body. A miss fails the test even when the client tolerates the 503 (the Claude CLI's background calls), so a devbase CLI bump means re-recording `claude-cli` on a host that runs it. And when every test in the file ran and passed, a cassette file nothing requested fails the file (otherwise it is only printed as a warning): a stale or superseded recording, which `test:record` leaves behind because it appends. Delete what it names. `globalSetup` also refuses a cassette with no file left to consume it.
 
-**When to re-record:** prompt structure changes, new tools in the system prompt, auto-recall on/off, model swap, SDK version bump for daytona/fal/etc. The failing test's error surface points at the fixture file that needs refreshing.
+**When to re-record:** prompt structure changes, new tools in the system prompt, auto-recall on/off, model swap, SDK version bump for fal/etc. The failing test's error surface points at the fixture file that needs refreshing.
 
 **Sandbox-id and other stable identifiers in URLs:** fixture matching is `(method, path)` FIFO. Random per-test UUIDs that appear in URLs (`sessionId`, etc.) must be pinned to fixed strings in the test, otherwise the recorded path won't match the replay path. Body-only identifiers (labels, request payloads) can stay random — body comparison is intentionally loose.
 

@@ -23,7 +23,7 @@ import {
   type CodingTaskStatus,
   isTerminalCodingTaskStatus,
 } from "../agent/coding/store/index.js";
-import type { PresubmitVerdict, PrMetadata } from "../agent/coding/types.js";
+import type { PresubmitVerdict, PrMetadata, WorktreeAssignment } from "../agent/coding/types.js";
 import type { Transactor } from "../db/index.js";
 import {
   type ExecStreamingHandle,
@@ -34,6 +34,7 @@ import {
   unwrapExit,
 } from "../sandbox/index.js";
 import type { SecretsStore } from "../secrets/store/index.js";
+import { expectOk } from "./assertions.js";
 
 export const FIXTURE_TASK_ID = "01a02000-0000-7000-8000-00000000ta5c";
 export const FIXTURE_REPO_ID = "01a02000-0000-7000-8000-000000007e90";
@@ -496,4 +497,45 @@ export async function parkCodingTaskAt(
     )
     .with(P.union(...FORWARD_STATUSES), () => Promise.resolve())
     .exhaustive();
+}
+
+/**
+ * A task in a repo of its own, parked at `status` with `assignment` written at
+ * `planning`, where `allocate-worktree` writes it.
+ */
+export async function insertCodingTaskAt(
+  runInTx: Transactor,
+  store: CodingStore,
+  status: CodingTaskStatus,
+  assignment: WorktreeAssignment,
+): Promise<string> {
+  const repo = await runInTx((tx) =>
+    store
+      .insertRepo(tx, {
+        name: `fixture-${crypto.randomUUID()}`,
+        localPath: "/var/lib/cogmo/repos/fixture",
+        defaultBranch: "main",
+        remoteUrl: "https://github.com/example/fixture.git",
+        devcontainer: null,
+        allowedBackends: ["claude"],
+        verifyCommand: "true",
+        taskTokenBudget: 200_000,
+        taskWallTimeSeconds: 1800,
+        maxConcurrentTasks: 1,
+        verifyTimeoutSeconds: 30,
+      })
+      .then(expectOk),
+  );
+  const task = await runInTx((tx) =>
+    store.insertTask(tx, {
+      repoId: repo.id,
+      goal: "a task the previous release started",
+      triggerSource: "user",
+      backend: "claude",
+    }),
+  );
+  await parkCodingTaskAt(runInTx, store, task.id, "planning");
+  await runInTx((tx) => store.setTaskWorktreeAssignment(tx, task.id, assignment));
+  if (status !== "planning") await parkCodingTaskAt(runInTx, store, task.id, status);
+  return task.id;
 }

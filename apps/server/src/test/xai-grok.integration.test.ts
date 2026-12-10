@@ -3,7 +3,7 @@
 /**
  * xAI Grok 4.3 via OpenRouter — recorded fixture replay (and re-record).
  *
- * Same `RECORD=1` shape as `fal-mock` / `openai-voice-mock` / `daytona-mock`:
+ * Same `RECORD=1` shape as `fal-mock` / `openai-voice-mock`:
  *
  *   - **Replay** (default, free in CI): the file's llmock serves its
  *     cassette, `test/fixtures/recorded/suites/xai-grok/`, to our

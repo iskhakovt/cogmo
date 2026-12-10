@@ -1,7 +1,7 @@
 import { sql } from "drizzle-orm";
 import { customType, timestamp, uuid } from "drizzle-orm/pg-core";
 import type { Notice } from "postgres";
-import type { z } from "zod";
+import { z } from "zod";
 import { logger } from "../logger.js";
 
 /**
@@ -18,6 +18,17 @@ export function pinoNoticeHandler(notice: Notice): void {
   } else {
     logger.warn({ pgNotice: notice }, "postgres notice");
   }
+}
+
+/**
+ * Parse `db.execute(SELECT ...)`'s rows whichever driver ran it: postgres-js
+ * returns the rows as an array, PGlite as `{ rows: [...] }`.
+ */
+export function executeRowsSchema<T extends z.ZodType>(row: T) {
+  return z.union([
+    z.array(row),
+    z.object({ rows: z.array(row) }).transform((result) => result.rows),
+  ]);
 }
 
 /**
