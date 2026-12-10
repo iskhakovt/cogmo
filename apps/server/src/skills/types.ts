@@ -292,7 +292,7 @@ export type SkillSuppression = z.infer<typeof SkillSuppressionSchema>;
  * Why a deploy's tests did not run: register's reasons, in the order it
  * decides them (design/skills.md → Register-time tests → Which registers run
  * the suite), then a rollback's. `wasm_tier_held` stays once the hold lifts,
- * so stored rows still parse.
+ * and `no_offline_session` with no writer, so stored rows still parse.
  */
 const SKILL_TESTS_NOT_RUN = [
   "no_sandbox",

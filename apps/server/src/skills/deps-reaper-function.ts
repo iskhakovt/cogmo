@@ -67,7 +67,7 @@ export type SkillDepsReapSummary =
  *
  * The Schedule's overlap policy is single-flight within THIS Cogmo
  * instance's namespace -- not cross-instance. If two Cogmos with
- * disjoint reachable sets share one Daytona/Docker volume (the
+ * disjoint reachable sets share one Docker volume (the
  * documented multi-tenant footgun: see `design/skills.md` -> Security
  * posture), their reapers could delete each other's reachable
  * venvs. The correct mitigation is per-deployment
@@ -160,22 +160,14 @@ async function reapWasmWheels(
 }
 
 /**
- * The sandbox and volume the venv sweep runs on, or undefined when there is
- * no shared venv volume to sweep: no sandbox or volume configured, or a
- * backend whose sandboxes each dispose their own `/skill-venvs` on delete.
+ * The sandbox and volume the venv sweep runs on, or undefined when no sandbox
+ * or volume is configured.
  */
 function venvReapSandbox(
   deps: SkillDepsReaperDeps,
 ): { sandbox: SandboxClient; depsCacheVolumeName: string } | undefined {
   if (!deps.sandbox || !deps.depsCacheVolumeName) {
     log.info("skill-venvs-reaper: sandbox or deps volume not configured; skipping venvs");
-    return undefined;
-  }
-  if (deps.sandbox.capabilities.depsCacheSharing === "per-sandbox") {
-    log.info(
-      { backend: deps.sandbox.backendId },
-      "skill-venvs-reaper: backend uses per-sandbox cache; no venvs to reap",
-    );
     return undefined;
   }
   return { sandbox: deps.sandbox, depsCacheVolumeName: deps.depsCacheVolumeName };

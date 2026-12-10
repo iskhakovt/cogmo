@@ -143,7 +143,8 @@ describe("ClassifierLogSchema", () => {
     expect(() => ClassifierLogSchema.parse({ ...STUB, suppressions: [suppression] })).toThrow();
   });
 
-  // Every reason a stored row can hold, `wasm_tier_held` among them once the hold lifts.
+  // Every reason a stored row can hold: `wasm_tier_held` once the hold lifts, and
+  // `no_offline_session`, which nothing writes.
   it.each([
     { kind: "passed", count: 3 },
     ...[
