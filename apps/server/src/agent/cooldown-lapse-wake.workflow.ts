@@ -49,7 +49,7 @@ export type CooldownLapseWakeResult =
 export async function cooldownLapseWakeWorkflow(
   event: FlowEventOf<"conversation/cooldown/lapse-armed">,
 ): Promise<CooldownLapseWakeResult> {
-  const { conversationId, epoch, cooldownSeconds, maxChecks, minRecheckMs } = event.data;
+  const { conversationId, writeKey, cooldownSeconds, maxChecks, minRecheckMs } = event.data;
   let state: CooldownLapsePhase = { phase: "sleeping", checks: 0 };
   setHandler(cooldownLapseStateQuery, () =>
     match(state)
@@ -67,7 +67,7 @@ export async function cooldownLapseWakeWorkflow(
         await emit([
           {
             name: "inbound/ready",
-            id: cooldownLapseWakeEventId(conversationId, epoch),
+            id: cooldownLapseWakeEventId(writeKey),
             data: { conversationId, triggerInboundId: null, origin: "cooldown_lapse" },
           },
         ]);
@@ -80,7 +80,7 @@ export async function cooldownLapseWakeWorkflow(
             type: "cooldown_lapse_unconfirmed",
             message: "cooldown_lapse_unconfirmed",
             nonRetryable: true,
-            details: [{ conversationId, epoch, checks }],
+            details: [{ conversationId, writeKey, checks }],
           });
         }
         state = { phase: "sleeping", checks };
@@ -92,7 +92,7 @@ export async function cooldownLapseWakeWorkflow(
   await sleep(cooldownSeconds * 1000);
   for (let checks = 1; ; checks++) {
     state = { phase: "checking", checks };
-    const ended = await act(await checkCooldownLapse({ conversationId, epoch }), checks);
+    const ended = await act(await checkCooldownLapse({ conversationId, writeKey }), checks);
     if (ended !== null) return ended;
   }
 }

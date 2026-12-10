@@ -11,6 +11,9 @@
  * - A turn already settled arms nothing and writes nothing: a failure after
  *   the reply committed, or a report under another key for a failed turn.
  *   A retry re-derives the same outcome from the terminal turn.
+ * - Past the attempt's `deadline` once the conversation write is held, it
+ *   writes nothing: an attempt the server timed out keeps running, and
+ *   committing then could land after a later report's write.
  */
 
 import { err, ok, type Result } from "neverthrow";
@@ -33,6 +36,8 @@ export interface FailTurnArgs {
   executionKey: string;
   /** The write's key: the report's `conversation/errored` id. */
   writeKey: string;
+  /** The attempt's fence, in milliseconds since the epoch on this process's clock. */
+  deadline: number;
 }
 
 /**
@@ -44,7 +49,7 @@ export type FailTurnOutcome =
   | { kind: "armed"; state: CooldownState; failedTurn: boolean }
   | { kind: "settled"; status: "completed" | "failed" };
 
-export type FailTurnError = { kind: "conversation_not_found" };
+export type FailTurnError = { kind: "conversation_not_found" } | { kind: "attempt_expired" };
 
 export async function failTurn(
   deps: FailTurnDeps,
@@ -53,6 +58,7 @@ export async function failTurn(
   return deps.runInTx(async (tx): Promise<Result<FailTurnOutcome, FailTurnError>> => {
     const locked = await deps.turnStore.lockConversationForTurn(tx, args.conversationId);
     if (locked === undefined) return err({ kind: "conversation_not_found" });
+    if (Date.now() >= args.deadline) return err({ kind: "attempt_expired" });
     const recorded = locked.cooldownState;
     if (recorded?.writeKey === args.writeKey) {
       const turn = await deps.turnStore.findTurnByExecutionKey(tx, args.executionKey);

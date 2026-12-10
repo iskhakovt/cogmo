@@ -78,10 +78,10 @@ export async function recoverConversationWorkflow(
           ? [
               {
                 name: "conversation/cooldown/lapse-armed" as const,
-                id: cooldownLapseArmedEventId(conversationId, lastErroredAt),
+                id: cooldownLapseArmedEventId(event.id),
                 data: {
                   conversationId,
-                  epoch: lastErroredAt,
+                  writeKey: event.id,
                   cooldownSeconds,
                   ...COOLDOWN_LAPSE_CAPS,
                 },

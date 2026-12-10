@@ -30,6 +30,7 @@ import { inngest } from "../inngest/index.js";
 import { LARGEST_ATTACHMENT_BUDGET_BYTES } from "../llm/attachment-limits.js";
 import type { McpRegistryImpl } from "../mcp/registry.js";
 import type { SkillRunnerImpl } from "../skills/runner.js";
+import { attemptDeadline } from "../temporal/attempt-deadline.js";
 import type { OwedEventRelay } from "../temporal/owed/relay.js";
 import { adapterModules } from "../transport/adapters/index.js";
 import type { DeliveryRouter } from "../transport/delivery-router.js";
@@ -232,7 +233,11 @@ export function createAgentFunctions(
     // A reported turn failure's keyed cooldown write, and the wake at the
     // lapse of a streak's first cooldown (design/turn-batching.md → After a
     // failure).
-    ...createRecoverConversationActivities({ runInTx: core.runInTx, agentStore: core.agentStore }),
+    ...createRecoverConversationActivities({
+      runInTx: core.runInTx,
+      agentStore: core.agentStore,
+      attemptDeadline,
+    }),
     ...createCooldownLapseWakeActivities({
       runInTx: core.runInTx,
       conversationStore: core.agentStore,

@@ -329,6 +329,28 @@ describe("admitWake", () => {
     expect(own.notify).toBe(true);
   });
 
+  describe("a lapse wake, a window wake with no trigger row", () => {
+    it("claims nothing in cooldown and sends no notice", async () => {
+      const conv = await seedConversation(tx);
+      const user = await inbound(conv, "user");
+      await setCooldown(conv);
+
+      const admission = await admit(conv, "run-1", null);
+
+      assertKind(admission, "cooldown");
+      expect(admission.notify).toBe(false);
+      expect(await statusOf(user)).toBe("pending");
+    });
+
+    it("admits every pending user row once the cooldown is gone", async () => {
+      const conv = await seedConversation(tx);
+      const first = await inbound(conv, "user");
+      const second = await inbound(conv, "user");
+
+      expect(ids(await admit(conv, "run-1", null))).toEqual([first, second]);
+    });
+  });
+
   it("admits a maxwait wake's rows while its inbound is pending, and is stale once a turn took it", async () => {
     const conv = await seedConversation(tx);
     const row = await inbound(conv, "scheduled");

@@ -60,11 +60,19 @@ async function wake(conv: Seeded, runId: string) {
   )._unsafeUnwrap();
 }
 
+/** An attempt's fence well ahead of now. */
+const LIVE = () => Date.now() + 60_000;
+
 /** A report's keyed write, under `writeKey`. */
 function failUnder(conv: Seeded, runId: string, writeKey: string) {
   return failTurn(
     { runInTx: tx, turnStore: agentStore, conversationStore: agentStore },
-    { conversationId: conv.conversationId, executionKey: `inngest:${runId}`, writeKey },
+    {
+      conversationId: conv.conversationId,
+      executionKey: `inngest:${runId}`,
+      writeKey,
+      deadline: LIVE(),
+    },
   );
 }
 
@@ -214,7 +222,12 @@ describe("failTurn", () => {
 
     const outcome = await failTurn(
       { runInTx: fakeRunInTx, turnStore, conversationStore },
-      { conversationId: "conv-1", executionKey: "inngest:run-1", writeKey: "errored-run-1" },
+      {
+        conversationId: "conv-1",
+        executionKey: "inngest:run-1",
+        writeKey: "errored-run-1",
+        deadline: LIVE(),
+      },
     );
 
     const armed = outcome._unsafeUnwrap();
@@ -247,9 +260,31 @@ describe("failTurn", () => {
         conversationId: crypto.randomUUID(),
         executionKey: "inngest:run-1",
         writeKey: "errored-run-1",
+        deadline: LIVE(),
       },
     );
 
     expect(outcome._unsafeUnwrapErr()).toEqual({ kind: "conversation_not_found" });
+  });
+
+  it("writes nothing from an attempt that reaches the conversation write past its deadline", async () => {
+    // A timed-out attempt that runs on after a later report's write: a run
+    // with no turn would otherwise arm again under its own key.
+    const conv = await seedConversation(tx);
+    const later = (await fail(conv, "run-2"))._unsafeUnwrap();
+    assertKind(later, "armed");
+
+    const late = await failTurn(
+      { runInTx: tx, turnStore: agentStore, conversationStore: agentStore },
+      {
+        conversationId: conv.conversationId,
+        executionKey: "inngest:run-1",
+        writeKey: "errored-run-1",
+        deadline: Date.now() - 1,
+      },
+    );
+
+    expect(late._unsafeUnwrapErr()).toEqual({ kind: "attempt_expired" });
+    expect(await cooldown(conv)).toEqual(later.state);
   });
 });

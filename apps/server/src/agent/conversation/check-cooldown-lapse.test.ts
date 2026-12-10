@@ -36,13 +36,13 @@ async function armed(agoMs: number, cooldownSeconds = 60) {
     writeKey: "errored-run-1",
   };
   await tx((trx) => agentStore.writeCooldownState(trx, conversationId, state));
-  return { conversationId, epoch: state.lastErroredAt };
+  return { conversationId, writeKey: "errored-run-1", epoch: state.lastErroredAt };
 }
 
-function check(conversationId: string, epoch: string) {
+function check(conversationId: string, writeKey: string) {
   return checkCooldownLapse(
     { runInTx: tx, conversationStore: agentStore },
-    { conversationId, epoch },
+    { conversationId, writeKey },
   );
 }
 
@@ -53,22 +53,27 @@ describe("checkCooldownLapse", () => {
     const epoch = "2020-01-01T00:00:00.000Z";
     const conversationStore = mock<CheckCooldownLapseDeps["conversationStore"]>();
     conversationStore.readCooldownAt.mockResolvedValue({
-      cooldownState: { lastErroredAt: epoch, cooldownSeconds: 60, consecutiveFailures: 1 },
+      cooldownState: {
+        lastErroredAt: epoch,
+        cooldownSeconds: 60,
+        consecutiveFailures: 1,
+        writeKey: "errored-run-1",
+      },
       now: new Date("2020-01-01T00:00:10.000Z"),
     });
 
     const lapse = await checkCooldownLapse(
       { runInTx: fakeRunInTx, conversationStore },
-      { conversationId: "conv-1", epoch },
+      { conversationId: "conv-1", writeKey: "errored-run-1" },
     );
 
     expect(lapse).toEqual({ kind: "wait", remainingMs: 50_000 });
   });
 
   it("waits out an open epoch armed against the database's clock", async () => {
-    const { conversationId, epoch } = await armed(10_000);
+    const { conversationId, writeKey } = await armed(10_000);
 
-    const lapse = await check(conversationId, epoch);
+    const lapse = await check(conversationId, writeKey);
 
     assertKind(lapse, "wait");
     expect(lapse.remainingMs).toBeGreaterThan(40_000);
@@ -76,28 +81,41 @@ describe("checkCooldownLapse", () => {
   });
 
   it("reads an elapsed epoch as lapsed", async () => {
-    const { conversationId, epoch } = await armed(61_000);
+    const { conversationId, writeKey } = await armed(61_000);
 
-    expect(await check(conversationId, epoch)).toEqual({ kind: "lapsed" });
+    expect(await check(conversationId, writeKey)).toEqual({ kind: "lapsed" });
   });
 
   it("reads a cleared cooldown as lapsed", async () => {
-    const { conversationId, epoch } = await armed(10_000);
+    const { conversationId, writeKey } = await armed(10_000);
     await tx((trx) => agentStore.clearCooldown(trx, conversationId));
 
-    expect(await check(conversationId, epoch)).toEqual({ kind: "lapsed" });
+    expect(await check(conversationId, writeKey)).toEqual({ kind: "lapsed" });
   });
 
-  it("reads a newer epoch as superseded, open or not", async () => {
+  it("reads another write's epoch as superseded, open or not", async () => {
     const { conversationId } = await armed(10_000);
 
-    expect(await check(conversationId, new Date(Date.now() - 120_000).toISOString())).toEqual({
-      kind: "superseded",
-    });
+    expect(await check(conversationId, "errored-run-0")).toEqual({ kind: "superseded" });
+  });
+
+  it("knows its epoch by the arming write, not by a timestamp another epoch can share", async () => {
+    const { conversationId, epoch } = await armed(61_000);
+    await tx((trx) =>
+      agentStore.writeCooldownState(trx, conversationId, {
+        lastErroredAt: epoch,
+        cooldownSeconds: 60,
+        consecutiveFailures: 1,
+        writeKey: "errored-run-2",
+      }),
+    );
+
+    expect(await check(conversationId, "errored-run-1")).toEqual({ kind: "superseded" });
+    expect(await check(conversationId, "errored-run-2")).toEqual({ kind: "lapsed" });
   });
 
   it("reads a missing conversation as superseded", async () => {
-    expect(await check(crypto.randomUUID(), new Date().toISOString())).toEqual({
+    expect(await check(crypto.randomUUID(), "errored-run-1")).toEqual({
       kind: "superseded",
     });
   });

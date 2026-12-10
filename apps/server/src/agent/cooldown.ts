@@ -52,14 +52,17 @@ export function cooldownEnteredEventId(runId: string): string {
   return `cooldown-entered-${runId}`;
 }
 
-/** The `conversation/cooldown/lapse-armed` id of one epoch: one lapse wake per epoch. */
-export function cooldownLapseArmedEventId(conversationId: string, epoch: string): string {
-  return `cooldown-lapse-armed-${conversationId}-${epoch}`;
+/**
+ * The `conversation/cooldown/lapse-armed` id of the write that armed an epoch,
+ * by its key: one lapse wake per arming write.
+ */
+export function cooldownLapseArmedEventId(writeKey: string): string {
+  return `cooldown-lapse-armed-${writeKey}`;
 }
 
-/** The id of the `inbound/ready` an epoch's lapse wake emits. */
-export function cooldownLapseWakeEventId(conversationId: string, epoch: string): string {
-  return `cooldown-lapse-${conversationId}-${epoch}`;
+/** The id of the `inbound/ready` the lapse wake of an arming write emits. */
+export function cooldownLapseWakeEventId(writeKey: string): string {
+  return `cooldown-lapse-${writeKey}`;
 }
 
 /** Absolute time at which the cooldown window closes. */

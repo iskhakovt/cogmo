@@ -1,7 +1,7 @@
 /**
  * The lapse wake's check (design/turn-batching.md → After a failure): the
- * conversation's cooldown against the database's `now()`, for one epoch. A
- * read: its retry reads again.
+ * conversation's cooldown against the database's `now()`, for the epoch one
+ * write armed, known by that write's key. A read: its retry reads again.
  */
 
 import type { Transactor } from "../../db/index.js";
@@ -15,14 +15,14 @@ export interface CheckCooldownLapseDeps {
 
 export interface CheckCooldownLapseArgs {
   conversationId: string;
-  /** The epoch the wake was armed for: its `lastErroredAt`. */
-  epoch: string;
+  /** The key of the write that armed the wake's epoch. */
+  writeKey: string;
 }
 
 /**
  * `wait`: the epoch is still open, for `remainingMs` on the database's clock.
  * `lapsed`: the epoch elapsed, or the cooldown was cleared. `superseded`: a
- * newer epoch holds the conversation, or the conversation is gone.
+ * newer write's epoch holds the conversation, or the conversation is gone.
  */
 export type CooldownLapse =
   | { kind: "wait"; remainingMs: number }
@@ -39,7 +39,7 @@ export async function checkCooldownLapse(
   if (read === undefined) return { kind: "superseded" };
   const { cooldownState, now } = read;
   if (cooldownState === null) return { kind: "lapsed" };
-  if (cooldownState.lastErroredAt !== args.epoch) return { kind: "superseded" };
+  if (cooldownState.writeKey !== args.writeKey) return { kind: "superseded" };
   const remainingMs = cooldownEndsAt(cooldownState).getTime() - now.getTime();
   return remainingMs > 0 ? { kind: "wait", remainingMs } : { kind: "lapsed" };
 }

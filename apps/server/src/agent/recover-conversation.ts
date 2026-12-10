@@ -43,11 +43,15 @@ export type CooldownWrite =
 export interface RecoverConversationActivities {
   writeConversationCooldown(
     args: WriteConversationCooldownArgs,
-  ): Promise<ActivityOutcome<CooldownWrite, FailTurnError>>;
+  ): Promise<
+    ActivityOutcome<CooldownWrite, Extract<FailTurnError, { kind: "conversation_not_found" }>>
+  >;
 }
 
 export interface RecoverConversationDeps {
   runInTx: Transactor;
+  /** The current attempt's fence for the write (`temporal/attempt-deadline.ts`). */
+  attemptDeadline: () => number;
   agentStore: Pick<ConversationStore, "writeCooldownState"> &
     Pick<TurnStore, "lockConversationForTurn" | "failTurn" | "findTurnByExecutionKey">;
 }
@@ -55,13 +59,18 @@ export interface RecoverConversationDeps {
 export function createRecoverConversationActivities(
   deps: RecoverConversationDeps,
 ): RecoverConversationActivities {
-  const { runInTx, agentStore } = deps;
+  const { runInTx, agentStore, attemptDeadline } = deps;
   return {
     writeConversationCooldown: resultActivity(
       async ({ conversationId, runId, writeKey, errorClass }: WriteConversationCooldownArgs) => {
         const outcome = await failTurn(
           { runInTx, turnStore: agentStore, conversationStore: agentStore },
-          { conversationId, executionKey: turnExecutionKey(runId), writeKey },
+          {
+            conversationId,
+            executionKey: turnExecutionKey(runId),
+            writeKey,
+            deadline: attemptDeadline(),
+          },
         );
         return outcome.map((value) =>
           match(value)
@@ -83,7 +92,7 @@ export function createRecoverConversationActivities(
             .exhaustive(),
         );
       },
-      { conversation_not_found: "outcome" },
+      { conversation_not_found: "outcome", attempt_expired: "retryable" },
     ),
   };
 }

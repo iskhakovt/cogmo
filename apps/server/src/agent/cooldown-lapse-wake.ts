@@ -1,8 +1,8 @@
 /**
  * `cooldown-lapse-wake` (design/turn-batching.md → After a failure): one run
- * per `conversation/cooldown/lapse-armed`, that is per epoch, which wakes the
+ * per `conversation/cooldown/lapse-armed`, that is per arming write, which wakes the
  * conversation's pending rows once the cooldown it was armed for lapses
- * (`cooldown-lapse-wake.workflow.ts`). The lane is keyed on the epoch, so it
+ * (`cooldown-lapse-wake.workflow.ts`). The lane is keyed on the write, so it
  * holds nothing of the conversation; it exists to report the run's failure.
  */
 
@@ -20,7 +20,7 @@ export const cooldownLapseWakeFunction = defineFunction({
   workflowType: "cooldownLapseWakeWorkflow",
   concurrency: {
     scope: "cooldown-lapse",
-    key: (data) => `${data.conversationId}:${data.epoch}`,
+    key: (data) => data.writeKey,
     limit: 1,
   },
 });

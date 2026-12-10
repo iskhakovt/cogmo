@@ -8,6 +8,8 @@
 - [ ] `p2` Keep user-authored labels out of workflow history (.agents/rules/temporal.md → Activities): `pipelineName` and `stageId` in `pipeline/gate.pending`, the gate resolver's outcome, the notice text built in the gate workflow, and the gate waiter's workflow id; `skillName` in `skills/cron.fire` and the fire's skip detail; custom compartment names and `profileClass` in the observer's tags; `prUrl` in `coding/task/pr-opened`. Pass ids and resolve the label inside the activity.
 - [ ] `p2` Each slice that moves a function to Temporal strips content from what becomes history: the Direct adapter's events (slice 7 deletes them), `coding/task/failure-notice`'s `detail` and `branch`, `skills/deploy/outcome`'s description and `errors`, and the step results that become activity results: `handle-message`'s LLM iterations, tool results and frozen turn inputs, and the coding orchestrators' plan text.
 - [ ] `p3` Test the orphan run-branch sweep workflow's branch for a delete that returns `repo_gone` or `unparseable_remote` (`agent/coding/cleanup-orphan-run-branches.ts`).
+- [ ] `p2` Have the flow dispatcher forward the schema-parsed event data, not the raw payload, so a field an event's schema no longer declares can't ride into a lane signal or a run's arguments (`src/temporal/flow/dispatcher.ts`). No emitter sends such a field today; this is defence for the no-personal-data rule.
+- [ ] `p3` Unit-test `wakeOf` in `src/agent/handle-message.ts`: the mapping from `inbound/ready`'s `origin: cooldown_lapse` to a triggerless window wake is pinned only at the admission use case.
 
 ### Coding delegation & sandbox
 
