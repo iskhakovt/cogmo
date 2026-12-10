@@ -20,9 +20,11 @@ export type BootstrapLock = <T>(fn: () => Promise<T>) => Promise<T>;
  * other connections, so `sql` needs at least two; a smaller pool throws here.
  */
 export function bootstrapLock(sql: Sql): BootstrapLock {
-  // Typed `number`, but postgres-js keeps `?max=` and `PGMAX` as the string it
-  // read, and its pool opens connections while their count is below it: a
-  // numeric `max` opens its value rounded up, anything else none.
+  // Typed `number`, but postgres-js yields NaN for a `?max=` or `PGMAX` that
+  // isn't numeric, `false` for one of `false` or `disable`, and whatever an
+  // options object it doesn't parse carries. Its pool compares connection
+  // counts against `max` as a number, so a numeric `max` opens its value
+  // rounded up and anything else none.
   const max: unknown = sql.options.max;
   const requested = Number(max);
   const opens = Number.isNaN(requested) ? 0 : Math.max(0, Math.ceil(requested));
