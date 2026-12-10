@@ -91,7 +91,7 @@ export async function readRemoteMain(
       deps,
       repoPath,
       remoteUrl,
-      ["ls-remote", remoteUrl, "refs/heads/main"],
+      ["ls-remote", "--", remoteUrl, "refs/heads/main"],
       remoteCallSignal(options),
     ),
     (e): RemoteUnreadable => ({ kind: "unreadable", detail: describeError(e) }),
@@ -112,7 +112,7 @@ async function pushMain(
       deps,
       repoPath,
       remoteUrl,
-      ["push", remoteUrl, `${sha}:refs/heads/main`],
+      ["push", "--", remoteUrl, `${sha}:refs/heads/main`],
       signal,
     );
     return { kind: "landed", sha };

@@ -345,7 +345,7 @@ Two distinct decisions, two distinct UIs:
 | Decision | When | UI |
 |-|-|-|
 | **Server-level approval** (this server is OK to run; these tools are OK to expose) | Once, on add or schema-change | `/mcp approve <server>` Telegram command — async, reviewable, shows tool descriptions before approval |
-| **Per-call approval** (run this specific call right now) | Per call, only if a future risk tier requires it | Existing coding-delegation permission-prompt flow — inline button |
+| **Per-call approval** (run this specific call right now) | Per call, only if a future risk tier requires it | Inline button, like coding delegation's plan approval |
 
 Phase A only needs server-level approval. Per-call is deferred until a concrete tier requires it.
 
