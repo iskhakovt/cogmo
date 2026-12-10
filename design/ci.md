@@ -18,7 +18,7 @@ What the GitHub Actions setup must guarantee, how GitHub evaluates the merge gat
 | R10 | **Flakes are explained, not retried** (`.agents/rules/testing.md`). A failure on code that also passed is surfaced and tracked. | Partly: nothing retries, but a flake is noticed only by whoever reruns it |
 | R11 | **Gate latency** under 10 min at p90. | Not met: median 8.7 min, p90 12.3 min |
 
-Open: Sysbox E2E runs path-filtered on PRs but sits outside the gate, so its failure doesn't block a merge. Either it joins R1 or it stays advisory by decision. Either way it becomes Container E2E with sysbox's removal (todo.md): its suites run under `runc` on a rootless daemon ([sandbox.md → Runtime](sandbox.md#runtime-confirmed)) with `COGMO_TEST_HOST_ADDRESS` set, without which the Claude CLI suite skips.
+Open: Sysbox E2E runs on dispatch only, because sysbox-fs intermittently fails to initialise a container on the hosted runner, so nothing on a PR or on `main` runs the container, devbase and Claude CLI suites. It becomes Container E2E with sysbox's removal (todo.md), which either joins R1 or stays advisory by decision: its suites run under `runc` on a rootless daemon ([sandbox.md → Runtime](sandbox.md#runtime-confirmed)) with `COGMO_TEST_HOST_ADDRESS` set, without which the Claude CLI suite skips.
 
 ## Gate semantics `[confirmed]`
 
@@ -42,7 +42,7 @@ Consequences:
 |-|-|-|-|
 | CI (`ci.yml`) | PR opened, synchronize, reopened; push to `main` | Yes, as `Required Checks` | Change detection, PR title, schema ⇒ design doc, typecheck + lint + knip, connector contract, hadolint, skills runtime (Python), unit and unit (Pyodide), web, integration; E2E on `main` and while a PR carries the `e2e` label |
 | E2E Request (`e2e-request.yml`) | PR labeled | No | On the `e2e` label, waits for the newest CI run on the head and reruns it if it passed (Target layout item 1) |
-| Sysbox E2E | PR and push to `main`, path-filtered; dispatch | No | The supervisor's sysbox tests on a sysbox-installed runner |
+| Sysbox E2E | Dispatch | No | The supervisor's sysbox tests on a sysbox-installed runner |
 | CodeQL | PR to `main`, push to `main`, weekly | No | Static analysis |
 | Dependency Review | PR | No | Flags vulnerable new dependencies |
 | Dependency Audit | Weekly, dispatch | n/a | `pnpm audit --prod`, opening or updating an issue on findings |
