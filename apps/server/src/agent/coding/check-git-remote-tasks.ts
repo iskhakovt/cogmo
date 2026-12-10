@@ -20,8 +20,9 @@ async function tableExists(db: Database, table: string): Promise<boolean> {
  * guards only a database this release hasn't migrated, the one the previous
  * release can start on again: it passes when `coding_tasks` doesn't exist,
  * and once `orchestration_cutovers`, which this release's migrations create,
- * does. A task assigned `git-remote` after that is failed by the cutover's
- * re-arm or its lane, or cancelled by the operator on this release.
+ * does. A task assigned `git-remote` after that is a residual of
+ * design/sandbox.md → Failure modes, which the operator can cancel on this
+ * release.
  *
  * The query reads only `status` and the assignment's `type`, against the
  * schema of whichever release last migrated the database, and names the
