@@ -1,0 +1,1 @@
+Direct clients register with `cogmo direct-client add|rotate|revoke|list`, each with its own revocable bearer token stored as a hash. They send turns with `POST /api/direct/messages` under an `Idempotency-Key`: a retry replays, and a reused key with a different payload is refused `422`. The Inngest `adapter/direct/inbound` handler refuses client-scoped addresses.

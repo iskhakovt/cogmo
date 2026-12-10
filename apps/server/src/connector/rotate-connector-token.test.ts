@@ -3,9 +3,9 @@ import { describe, expect, it } from "vitest";
 import { mock } from "vitest-mock-extended";
 import { expectDefined, expectOk } from "../test/assertions.js";
 import { fakeRunInTx } from "../test/factories.js";
+import { hashBearerToken } from "../util/bearer-token.js";
 import { rotateConnectorToken } from "./rotate-connector-token.js";
 import type { ConnectorStore } from "./store/index.js";
-import { hashConnectorToken } from "./token.js";
 
 function deps() {
   const connectorStore = mock<ConnectorStore>();
@@ -18,7 +18,7 @@ describe("rotateConnectorToken", () => {
     const d = deps();
     const { token } = expectOk(await rotateConnectorToken(d, { name: "laptop" }));
     const [, params] = expectDefined(d.connectorStore.rotateToken.mock.calls[0], "rotate call");
-    expect(params).toEqual({ name: "laptop", tokenHash: hashConnectorToken(token) });
+    expect(params).toEqual({ name: "laptop", tokenHash: hashBearerToken(token) });
   });
 
   it("passes the store's not_found through", async () => {

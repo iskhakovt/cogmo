@@ -28,6 +28,7 @@ const EXPECTED = [
   "cooldown-lapse-wake",
   "cooldown-lapse-wake-unconfirmed",
   "cron-tick",
+  "debounce-router",
   "idle-timer",
   "lane-alarms",
   "lane-buffered-completion",
@@ -57,6 +58,8 @@ const EXPECTED = [
   "window-ceiling",
   "window-continue-as-new",
   "window-firing-reopen",
+  "window-orderless",
+  "window-orderless-continue-as-new",
 ];
 
 /** A fixture under its recorded workflow id, which the test interceptors key their faults on. */

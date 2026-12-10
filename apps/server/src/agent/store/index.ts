@@ -21,6 +21,7 @@ import { DrizzleScheduledTaskStore, type ScheduledTaskStore } from "./scheduled-
 import { DrizzleSteeringRuleStore, type SteeringRuleStore } from "./steering-rules.js";
 import { DrizzleSubAgentStore, type SubAgentStore } from "./sub-agents.js";
 import { DrizzleTranscriptStore, type TranscriptStore } from "./transcript.js";
+import { DrizzleTurnLivenessStore, type TurnLivenessStore } from "./turn-liveness.js";
 import { DrizzleTurnObservationStore, type TurnObservationStore } from "./turn-observations.js";
 import { DrizzleTurnStore, type TurnStore } from "./turns.js";
 import { DrizzleUserStore, type UserStore } from "./users.js";
@@ -41,6 +42,7 @@ export * from "./scheduled-tasks.js";
 export * from "./steering-rules.js";
 export * from "./sub-agents.js";
 export * from "./transcript.js";
+export * from "./turn-liveness.js";
 export * from "./turn-observations.js";
 export * from "./turns.js";
 export * from "./users.js";
@@ -66,7 +68,8 @@ export interface AgentStore
     VoiceConfigStore,
     TurnObservationStore,
     TurnStore,
-    CutoverStore {}
+    CutoverStore,
+    TurnLivenessStore {}
 
 /** `AgentStore` over the per-aggregate Drizzle stores, each method delegating to its own. */
 export class DrizzleAgentStore implements AgentStore {
@@ -89,6 +92,7 @@ export class DrizzleAgentStore implements AgentStore {
   readonly #turnObservations = new DrizzleTurnObservationStore();
   readonly #cutovers = new DrizzleCutoverStore();
   readonly #turns = new DrizzleTurnStore();
+  readonly #turnLiveness = new DrizzleTurnLivenessStore();
 
   readonly createUser = this.#users.createUser.bind(this.#users);
   readonly getFirstUser = this.#users.getFirstUser.bind(this.#users);
@@ -377,6 +381,7 @@ export class DrizzleAgentStore implements AgentStore {
   readonly getInboundBatching = this.#turns.getInboundBatching.bind(this.#turns);
   readonly listPendingInbound = this.#turns.listPendingInbound.bind(this.#turns);
   readonly hasWaitingInbound = this.#turns.hasWaitingInbound.bind(this.#turns);
+  readonly listNewestWaitingInbound = this.#turns.listNewestWaitingInbound.bind(this.#turns);
   readonly listInboundRows = this.#turns.listInboundRows.bind(this.#turns);
   readonly admitTurn = this.#turns.admitTurn.bind(this.#turns);
   readonly deferToTurn = this.#turns.deferToTurn.bind(this.#turns);
@@ -385,6 +390,8 @@ export class DrizzleAgentStore implements AgentStore {
   readonly failTurn = this.#turns.failTurn.bind(this.#turns);
   readonly consumeSettlementWake = this.#turns.consumeSettlementWake.bind(this.#turns);
   readonly clearCooldownEpoch = this.#turns.clearCooldownEpoch.bind(this.#turns);
+
+  readonly readTurnLiveness = this.#turnLiveness.readTurnLiveness.bind(this.#turnLiveness);
 
   readonly getVoiceConfig = this.#voiceConfig.getVoiceConfig.bind(this.#voiceConfig);
   readonly upsertVoiceConfig = this.#voiceConfig.upsertVoiceConfig.bind(this.#voiceConfig);

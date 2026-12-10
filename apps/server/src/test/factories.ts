@@ -483,9 +483,11 @@ export function mockAgentStore(overrides?: Partial<AgentStore>): AgentStore {
     // One pending user row, which a wake admits into `turn-1`.
     ...pendingInbound([{ id: "inbound-1", content: "hello", source: "user" }]),
     hasWaitingInbound: vi.fn().mockResolvedValue(false),
+    listNewestWaitingInbound: vi.fn().mockResolvedValue([]),
     deferToTurn: vi.fn().mockResolvedValue({ kind: "not_found" }),
     consumeSettlementWake: vi.fn().mockResolvedValue({ kind: "not_found" }),
     clearCooldownEpoch: vi.fn().mockResolvedValue(false),
+    readTurnLiveness: vi.fn().mockResolvedValue({ openTurn: null, waiting: null }),
     // --- Admin (Chunk 3) ---
     listProfiles: vi.fn().mockResolvedValue([]),
     getProfileOwner: vi.fn().mockResolvedValue(null),
@@ -575,6 +577,13 @@ export function mockTransportStore(overrides?: Partial<TransportStore>): Transpo
     clearChatDefaultProfile: vi.fn().mockResolvedValue(undefined),
     findReachableChannelsForUserProfile: vi.fn().mockResolvedValue([]),
     findInboundByIdempotencyKey: vi.fn().mockResolvedValue(undefined),
+    findKeyedUserInbound: vi.fn().mockResolvedValue(undefined),
+    insertKeyedUserInbound: vi.fn().mockResolvedValue({ id: "inbound-1", inserted: true }),
+    insertDirectClient: vi.fn().mockResolvedValue(ok({ id: "client-1" })),
+    rotateDirectClientToken: vi.fn().mockResolvedValue(ok({ id: "client-1" })),
+    revokeDirectClient: vi.fn().mockResolvedValue(ok({ id: "client-1" })),
+    listDirectClients: vi.fn().mockResolvedValue([]),
+    lockActiveDirectClient: vi.fn().mockResolvedValue(undefined),
     peekPriorClosedConversation: vi.fn().mockResolvedValue(undefined),
     createBoundaryPending: vi.fn().mockResolvedValue({ id: "boundary-1" }),
     getBoundaryPendingByAddress: vi.fn().mockResolvedValue(undefined),
@@ -660,6 +669,11 @@ export function mockTransport(overrides?: Partial<Transport>): Transport {
     ),
     closeSession: vi.fn().mockResolvedValue({ kind: "closed" }),
     closeActiveSession: vi.fn().mockResolvedValue({ kind: "closed", sessionId: "session-1" }),
+    acceptKeyed: vi
+      .fn()
+      .mockResolvedValue(
+        ok({ inboundMessageId: "inbound-1", conversationId: "conv-1", replayed: false }),
+      ),
     resumeConversation: vi.fn().mockResolvedValue(
       ok({
         id: "session-resumed",

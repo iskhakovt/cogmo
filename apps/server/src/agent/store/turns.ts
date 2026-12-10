@@ -1,4 +1,4 @@
-import { and, asc, eq, inArray, isNull, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gt, inArray, isNull, lt, sql } from "drizzle-orm";
 import * as R from "remeda";
 import { match } from "ts-pattern";
 import { single } from "../../db/helpers.js";
@@ -132,6 +132,16 @@ export interface TurnStore {
 
   /** Whether the conversation has a waiting row: a `pending` or `claimed` chat inbound. */
   hasWaitingInbound(tx: Transaction, conversationId: string): Promise<boolean>;
+
+  /**
+   * Each conversation whose newest waiting row created before `before` was
+   * created after `after`, with that row's id; both bounds exclusive. Ordered
+   * by the row's id.
+   */
+  listNewestWaitingInbound(
+    tx: Transaction,
+    bounds: { after: Date; before: Date },
+  ): Promise<ReadonlyArray<{ conversationId: string; inboundMessageId: string }>>;
 
   /** These inbound rows that exist, in id order. Throws when one is no chat row. */
   listInboundRows(
@@ -334,6 +344,41 @@ export class DrizzleTurnStore implements TurnStore {
       )
       .limit(1);
     return rows.length > 0;
+  }
+
+  async listNewestWaitingInbound(
+    tx: Transaction,
+    bounds: { after: Date; before: Date },
+  ): Promise<ReadonlyArray<{ conversationId: string; inboundMessageId: string }>> {
+    const { after, before } = bounds;
+    // Newest by `created_at`, the bounds' clock: an id is allocated at insert
+    // and `created_at` at the transaction's start, so the two can disagree.
+    // `after` bounds the newest row alone, so an older row in the window never
+    // stands in for a newer one out of it.
+    const newest = tx
+      .selectDistinctOn([inboundMessages.conversationId], {
+        conversationId: inboundMessages.conversationId,
+        inboundMessageId: inboundMessages.id,
+        createdAt: inboundMessages.createdAt,
+      })
+      .from(inboundMessages)
+      .where(
+        and(
+          inArray(inboundMessages.batchStatus, ["pending", "claimed"]),
+          lt(inboundMessages.createdAt, before),
+        ),
+      )
+      .orderBy(
+        inboundMessages.conversationId,
+        desc(inboundMessages.createdAt),
+        desc(inboundMessages.id),
+      )
+      .as("newest_waiting");
+    return tx
+      .select({ conversationId: newest.conversationId, inboundMessageId: newest.inboundMessageId })
+      .from(newest)
+      .where(gt(newest.createdAt, after))
+      .orderBy(asc(newest.inboundMessageId));
   }
 
   async listInboundRows(

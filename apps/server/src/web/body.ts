@@ -17,9 +17,26 @@ export class PayloadTooLargeError extends Error {}
  * `for await` iterator's return() ends the request stream) so the handler can
  * reply 413 — we never call `req.destroy()`, which would tear down the socket
  * before the response flushes. A malformed body surfaces as a `SyntaxError`
- * from `JSON.parse`; callers map it to 400.
+ * from `JSON.parse`; callers map it to 400. Malformed UTF-8 decodes with
+ * U+FFFD in place of the bad bytes.
  */
 export async function readJsonBody(req: IncomingMessage): Promise<unknown> {
+  return parseJson((await readBoundedBody(req)).toString("utf8"));
+}
+
+/** A UTF-8 decoder that throws a `TypeError` on malformed bytes instead of writing U+FFFD. */
+const STRICT_UTF8 = new TextDecoder("utf-8", { fatal: true });
+
+/**
+ * `readJsonBody`, but a body that is not well-formed UTF-8 is refused (a
+ * `TypeError`, which callers map to 400) instead of decoded with U+FFFD in
+ * place of the bad bytes. For a route that stores and compares what it reads.
+ */
+export async function readStrictJsonBody(req: IncomingMessage): Promise<unknown> {
+  return parseJson(STRICT_UTF8.decode(await readBoundedBody(req)));
+}
+
+async function readBoundedBody(req: IncomingMessage): Promise<Buffer> {
   const declared = Number(req.headers["content-length"]);
   if (Number.isFinite(declared) && declared > MAX_BODY_BYTES) {
     throw new PayloadTooLargeError();
@@ -34,7 +51,10 @@ export async function readJsonBody(req: IncomingMessage): Promise<unknown> {
     if (total > MAX_BODY_BYTES) throw new PayloadTooLargeError();
     chunks.push(chunk);
   }
-  const raw = Buffer.concat(chunks).toString("utf8");
+  return Buffer.concat(chunks);
+}
+
+function parseJson(raw: string): unknown {
   return raw ? JSON.parse(raw) : undefined;
 }
 
