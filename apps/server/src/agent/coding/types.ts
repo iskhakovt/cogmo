@@ -33,13 +33,11 @@ const BaseShaSchema = z
  * representable.
  *
  * Discriminated by transport — `host-path` carries a host filesystem path
- * the local-Docker backend bind-mounts at `/workspace`; `git-remote` carries
- * only the slice-4 feature branch, because the run-branch is materialized
- * inside the sandbox by `git clone` (no host worktree).
+ * the local-Docker backend bind-mounts at `/workspace`. `git-remote` is
+ * never written; it stays so a terminal row an earlier release wrote still
+ * parses, and every reader that needs the host tree refuses it or skips it.
  *
- * `baseSha` is the commit the branch was cut from: the parent repo's HEAD
- * on `host-path`, the remote's freshly fetched default branch on
- * `git-remote`.
+ * `baseSha` is the commit the branch was cut from: the parent repo's HEAD.
  * It is saved with the assignment before the branch is cut, so a retry cuts
  * at the same commit, and every session of the task receives it as
  * `COGMO_VERIFY_BASE`. Absent on assignments saved before it was recorded,
@@ -53,6 +51,7 @@ export const HostPathWorktreeAssignmentSchema = z
     baseSha: BaseShaSchema.optional(),
   })
   .strict();
+export type HostPathWorktreeAssignment = z.infer<typeof HostPathWorktreeAssignmentSchema>;
 
 export const GitRemoteWorktreeAssignmentSchema = z
   .object({

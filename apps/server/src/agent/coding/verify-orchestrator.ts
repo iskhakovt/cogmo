@@ -47,13 +47,7 @@ import {
   reclaimIfEnded,
   type TaskLeft,
 } from "./task-lifecycle.js";
-import {
-  checkoutFeatureBranchStep,
-  lazySession,
-  loadSandboxEnv,
-  taskImage,
-  taskSessionSpec,
-} from "./task-sandbox.js";
+import { lazySession, loadSandboxEnv, taskImage, taskSessionSpec } from "./task-sandbox.js";
 import { safeTeardownWorktree } from "./teardown.js";
 import type { TaskFailure, WorktreeAssignment } from "./types.js";
 import { runVerifyStreaming, type VerifyResult } from "./verify.js";
@@ -179,14 +173,7 @@ export async function runCodingVerify(params: RunParams): Promise<VerifyOrchestr
   const lease = new VerifySandboxLease(deps.sandbox, askpassLease);
   try {
     const askpass = await askpassLease.provision(run, async () => identity);
-    const state = await createVerifySandbox(run, deps, {
-      task,
-      repo,
-      assignment,
-      identity,
-      askpass,
-      env,
-    });
+    const state = await createVerifySandbox(run, deps, { task, repo, assignment, askpass, env });
     const container = lazySession(deps.sandbox, state);
 
     const verdict = await runVerifyStage(run, inngest, { repo, container, fixPass });
@@ -392,7 +379,6 @@ async function createVerifySandbox(
     task: CodingTaskRow;
     repo: CodingRepoRow;
     assignment: WorktreeAssignment;
-    identity: GitHubIdentity;
     askpass: AskpassMaterials;
     env: Readonly<Record<string, string>>;
   },
@@ -408,9 +394,7 @@ async function createVerifySandbox(
       taskSessionSpec({
         sandbox,
         task: args.task,
-        repo: args.repo,
         assignment: args.assignment,
-        identityPat: args.identity.pat,
         askpass: args.askpass,
         image,
         resourceLimits: deps.defaultResourceLimits,
@@ -420,9 +404,6 @@ async function createVerifySandbox(
     );
     return session.state;
   });
-  if (sandbox.capabilities.workingTreeTransport === "git-remote") {
-    await checkoutFeatureBranchStep(run, sandbox, state, args.assignment.branch);
-  }
   return state;
 }
 

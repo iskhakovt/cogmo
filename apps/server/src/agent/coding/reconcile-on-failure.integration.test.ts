@@ -237,7 +237,7 @@ describe("coding-task-reconcile — Inngest integration", () => {
     expect(failedEvent.reason).toBe("run_terminated");
     expect(failedEvent).not.toHaveProperty("detail");
     // Pin the bus-level idempotency `id` so a retry of the emit step
-    // dedups instead of double-firing `cleanup-run-branch`. The
+    // dedups instead of firing the event's subscribers twice. The
     // run_id portion is opaque (minted per run by Inngest) so the
     // assertion matches the `reconcile-` prefix only.
     expect(failedEvent.id).toBeDefined();

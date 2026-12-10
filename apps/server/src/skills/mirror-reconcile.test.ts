@@ -12,7 +12,6 @@ import {
   createSkillsMirrorReconcileActivities,
   ensureSkillsMirror,
   reconcileMirror,
-  reconcileMirrorAtBoot,
   skillsMirrorReconcileFunction,
 } from "./mirror-reconcile.js";
 import { DrizzleSkillStore } from "./store/index.js";
@@ -297,24 +296,6 @@ describe("reconcileMirror", () => {
     await git(local, "remote", "set-url", "origin", join(root, "missing.git"));
 
     expect(await reconcile()).toEqual({ kind: "still_diverged" });
-  });
-});
-
-describe("reconcileMirrorAtBoot", () => {
-  it("pushes local main the boot left behind", async () => {
-    const sha = await commitLocal("a");
-    await ensureSkillsMirror({ runInTx: tx, store }, local);
-
-    await reconcileMirrorAtBoot(reconcileDeps());
-
-    expect(await git(remote, "rev-parse", "refs/heads/main")).toBe(sha);
-    expect(await tx((trx) => store.getMirror(trx))).toMatchObject({ status: "synced" });
-  });
-
-  it("resolves when the reconcile throws", async () => {
-    await expect(
-      reconcileMirrorAtBoot({ ...reconcileDeps(), repoPath: join(root, "not-a-repo") }),
-    ).resolves.toBeUndefined();
   });
 });
 

@@ -14,7 +14,7 @@ import { fileURLToPath } from "node:url";
 import { sql } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { z } from "zod";
-import { DrizzleCodingStore } from "../agent/coding/store/index.js";
+import { type CodingTaskRow, DrizzleCodingStore } from "../agent/coding/store/index.js";
 import { expectDefined, expectOk } from "../test/assertions.js";
 import { createTestDatabase, truncateAll } from "../test/pglite.js";
 import type { Database, Transactor } from "./index.js";
@@ -192,6 +192,15 @@ async function failureReasonColumn(): Promise<Record<string, string>> {
   return Object.fromEntries(rows.map((r) => [r.column_name, r.data_type]));
 }
 
+/** Each labelled task as the store reads it back, through `getTask`. */
+async function readTasks(labels: ReadonlyMap<string, string>): Promise<CodingTaskRow[]> {
+  return tx((trx) =>
+    Promise.all(
+      [...labels.keys()].map(async (id) => expectDefined(await store.getTask(trx, id), id)),
+    ),
+  );
+}
+
 const CLI = "claude exit code 2";
 const PUSH_AUTH = "execute push failed (auth_failed):\n\nremote: Invalid username or password.";
 const PUSH_CONFLICT = "push rejected — branch conflict on cogmo/<idShort>:\n\n! [rejected]";
@@ -292,7 +301,7 @@ describe("migration 0080 — coding task failure reason", () => {
       "pr open after cancel": { reason: null, detail: null },
       "pending verify after cancel": { reason: null, detail: null },
     });
-    const rows = await tx((trx) => store.getTasksByIds(trx, [...labels.keys()]));
+    const rows = await readTasks(labels);
     expect(rows.map((r) => r.status).sort()).toEqual(["pending_verify", "pr_open", "pushed"]);
   });
 
@@ -337,7 +346,7 @@ describe("migration 0080 — coding task failure reason", () => {
       failure_reason: "USER-DEFINED",
       failure_detail: "text",
     });
-    const rows = await tx((trx) => store.getTasksByIds(trx, [...labels.keys()]));
+    const rows = await readTasks(labels);
     expect(rows).toHaveLength(labels.size);
     const byLabel = Object.fromEntries(
       rows.map((r) => [labels.get(r.id), [r.status, r.failureReason, r.failureDetail]]),

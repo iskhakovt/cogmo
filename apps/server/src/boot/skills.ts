@@ -11,7 +11,6 @@ import { createSkillCronTickerActivities } from "../skills/cron-ticker.js";
 import { createSkillDepsReaperActivities } from "../skills/deps-reaper-function.js";
 import {
   createSkillsMirrorReconcileActivities,
-  reconcileMirrorAtBoot,
   type SkillsMirrorReconcileDeps,
 } from "../skills/mirror-reconcile.js";
 import { loadBundledPackages } from "../skills/pyodide-compat.js";
@@ -99,17 +98,6 @@ export async function bootstrapSkillRunner(
     ...(opts.skillCtxHttpOverride && { ctxHttp: opts.skillCtxHttpOverride }),
   });
   return { skillRunner };
-}
-
-/**
- * Reconcile the skills remote once, for `cogmo serve`, before the runtime
- * starts. A coding task on a git-remote backend (Daytona) branches from the
- * remote's `main`, so a commit this boot made, which only local `main` holds,
- * would fail the draft's register as `non_fast_forward` (design/skills.md →
- * Repo location → Mirror state). Never rejects.
- */
-export function reconcileSkillsMirrorAtBoot(core: CoreDeps): Promise<void> {
-  return reconcileMirrorAtBoot(skillsMirrorDeps(core));
 }
 
 function skillsMirrorDeps(core: CoreDeps): SkillsMirrorReconcileDeps {

@@ -181,7 +181,7 @@ const perRepo = inngest.createFunction(
 );
 ```
 
-Concrete example, on Temporal ([orchestration-temporal.md](orchestration-temporal.md)): `src/agent/coding/cleanup-orphan-run-branches.ts` sweeps `cogmo/run/*` refs from GitHub. The weekly cron workflow lists repos and emits one `coding/run-branch-sweep/repo` per repo through the `emit` activity, each id `<cron trigger id>:<functionId>:fan-out-<repoId>`; the per-repo function runs on one lane with limit 2. Its workflow plans the sweep in one activity (`listMatchingRefs` via `octokit.paginate`, joined with `coding_tasks`) and runs each `git.deleteRef` in an activity of its own, at most 500 a run, oldest first, so a single 5xx doesn't redo successful deletes, and a delete out of attempts is counted and passed over. A missing identity or a 4xx fails a plan or a delete at once; a network failure, a 5xx or a rate limit is retried.
+Concrete example, on Temporal ([orchestration-temporal.md](orchestration-temporal.md)): the scheduled-task ticker ([Agent Self-Scheduling](#agent-self-scheduling-proposed)) owes one `agent/scheduled-task.fire` per due task, id `${taskId}:${scheduledFor}`, and each fire runs on a lane of one per task, so a failed admission retries alone.
 
 ### Don't return secrets through `step.run` `[confirmed]`
 
@@ -204,7 +204,7 @@ const sessionState = await step.run("create-container", async () => {
 });
 ```
 
-The inline DB read is itself idempotent (a secret decrypt has no side effects), so re-running it on replay is safe even though it's not checkpointed. Concrete examples in `src/agent/coding/plan-sandbox.ts` and `src/agent/coding/execute-sandbox.ts`. Temporal records activity arguments and results in workflow history in the clear, so the same rule holds there: `src/agent/coding/cleanup-orphan-run-branches.ts` resolves the identity inside each activity that calls GitHub and passes only its name between them.
+The inline DB read is itself idempotent (a secret decrypt has no side effects), so re-running it on replay is safe even though it's not checkpointed. Concrete example: `resolveVerifyCredentials` in `src/agent/coding/verify-orchestrator.ts`. Its verdict gates verify's bare body, so a secret deleted mid-run changes the next replay's path, a residual recorded in [coding-delegation.md → Task lifecycle](coding-delegation.md#task-lifecycle-confirmed)'s mid-run removal row; a verdict that gates belongs in a step. Temporal records activity arguments and results in workflow history in the clear, so the same rule holds there: `src/agent/coding/auto-register-skill.ts` takes the task's id and resolves the identity inside its activity.
 
 ## Agent Self-Scheduling `[proposed]`
 
@@ -278,7 +278,7 @@ export async function scheduledTaskFireWorkflow(event) {
 
 Why not pure per-row `step.sleepUntil`: it works for one-offs but is awkward for recurring tasks (each task needs a self-restarting workflow; edit/delete require cancellation tokens via `step.waitForEvent`). Why not `pg_cron`: SQL-only, can't re-enter the agent loop, requires superuser. Why not `pg_boss` / `BullMQ`: adding a second queue duplicates the durability we already get from Inngest.
 
-The fan-out shape matches `src/agent/coding/cleanup-orphan-run-branches.ts` and the documented "Fan-out cron" pattern above — per-row failures don't block siblings, each fire gets its own retry budget and dashboard lane.
+The fan-out shape is the documented "Fan-out cron" pattern above — per-row failures don't block siblings, each fire gets its own retry budget and dashboard lane.
 
 ### One-offs
 

@@ -9,18 +9,16 @@
  *   2. `ensureSkillsCodingRepo` writes the `coding_repos` row that
  *      `delegate_coding` resolves by name (otherwise the agent hits "Repo
  *      not registered: skills" even though the bare repo is on disk).
- *   3. `fetchFeatureBranch` lands the feature branch under `refs/heads/*`
- *      when the local mirror is bare (otherwise `register_skill`'s
- *      `revParse(repoPath, "refs/heads/${branch}")` returns "not found"
- *      and the author's work is silently stranded).
+ *   3. `register` reads the feature branch under `refs/heads/*` of the
+ *      bare repo, where auto-registration's fetch lands it.
  *
- * Each slice has its own unit test in `repo.test.ts` / `git-as-transport.test.ts`
- * / `runner.register.test.ts`. This test only adds value at the seam: a
- * regression in any one of the three would let those siloed tests still
- * pass while breaking the chain. The flow mirrors what happens in
- * production after a Daytona-backed task completes — the sandbox pushes a
- * feature branch to a remote, the host fetches it into the skill library
- * bare repo, then `register_skill` advances `main`.
+ * Each slice has its own unit test in `repo.test.ts` /
+ * `auto-register-skill.test.ts` / `runner.register.test.ts`. This test only
+ * adds value at the seam: a regression in any one of the three would let
+ * those siloed tests still pass while breaking the chain. The flow mirrors
+ * a skills-repo task: its worktree clones the bare repo, verify pushes the
+ * feature branch to the remote, the branch is fetched back into the bare
+ * repo, then `register_skill` advances `main`.
  */
 
 import { execFile } from "node:child_process";
@@ -30,10 +28,9 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
-import { fetchFeatureBranch } from "../agent/coding/git-as-transport.js";
 import { DrizzleCodingStore } from "../agent/coding/store/index.js";
+import { allocateWorktree } from "../agent/coding/worktree.js";
 import type { Database, Transactor } from "../db/index.js";
-import type { GitHubIdentity } from "../secrets/github.js";
 import type { SecretsStore } from "../secrets/store/index.js";
 import { createTestDatabase, truncateAll } from "../test/pglite.js";
 import { offlineWasm } from "../test/skills-fixtures.js";
@@ -93,57 +90,38 @@ async def run(inputs, ctx):
     return {"stories": []}
 `;
 
-// Local-only paths — `withGitAskpass` still runs, but git never invokes the
-// askpass helper for a filesystem-path "remote", so the PAT is unused.
-const fakeIdentity: GitHubIdentity = {
-  pat: "ghp_unused_for_local_remote",
-  sshPrivateKey: "-----BEGIN OPENSSH PRIVATE KEY-----",
-  sshPublicKey: "ssh-ed25519 AAAA",
-  login: "test-bot",
-  id: "12345",
-};
-
 interface Repos {
   /** The skill library bare repo — `$COGMO_SKILLS_PATH` in production. */
   skillsBare: string;
-  /** Stand-in for the GitHub/Gitea remote that the sandbox pushes to. */
-  daytonaRemoteBare: string;
-  /** Working clone of `daytonaRemoteBare` — stand-in for the sandbox worktree. */
-  sandboxWorktree: string;
+  /** Stand-in for the GitHub/Gitea remote that verify pushes to. */
+  remoteBare: string;
+  /** The task's worktree, a clone of `skillsBare`. */
+  taskWorktree: string;
   cleanup: () => Promise<void>;
 }
 
 async function setupRepos(): Promise<Repos> {
   const root = await mkdtemp(join(tmpdir(), "authoring-bootstrap-"));
   const skillsBare = join(root, "skills.git");
-  const daytonaRemoteBare = join(root, "daytona-remote.git");
-  const sandboxWorktree = join(root, "sandbox-worktree");
+  const remoteBare = join(root, "remote.git");
+  const taskWorktree = join(root, "task-worktree");
 
   // Skill library: production code path.
   await bootstrapSkillsRepo({ path: skillsBare });
 
   // Stand-in remote: just a bare repo on disk that the worktree pushes to.
   // In production this is the operator-attached GitHub/Gitea URL.
-  await execFileP("git", ["init", "--bare", "--initial-branch=main", daytonaRemoteBare]);
+  await execFileP("git", ["init", "--bare", "--initial-branch=main", remoteBare]);
 
   // Attach the stand-in remote as origin on the skills bare repo. In
   // production this is the wizard / `cogmo migrate-skills-remote` step;
   // `ensureSkillsCodingRepo` reads this origin to fill `coding_repos.remote_url`.
-  await execFileP("git", ["-C", skillsBare, "remote", "add", "origin", daytonaRemoteBare]);
-
-  // Worktree the "sandbox" commits in. Configure a hermetic identity so
-  // commits are deterministic across machines.
-  await mkdir(sandboxWorktree);
-  await execFileP("git", ["init", "-b", "main", sandboxWorktree]);
-  await execFileP("git", ["-C", sandboxWorktree, "config", "user.email", "sandbox@test"]);
-  await execFileP("git", ["-C", sandboxWorktree, "config", "user.name", "sandbox"]);
-  await execFileP("git", ["-C", sandboxWorktree, "config", "commit.gpgsign", "false"]);
-  await execFileP("git", ["-C", sandboxWorktree, "remote", "add", "origin", daytonaRemoteBare]);
+  await execFileP("git", ["-C", skillsBare, "remote", "add", "origin", remoteBare]);
 
   return {
     skillsBare,
-    daytonaRemoteBare,
-    sandboxWorktree,
+    remoteBare,
+    taskWorktree,
     cleanup: () => rm(root, { recursive: true, force: true }),
   };
 }
@@ -197,7 +175,7 @@ describe("skill authoring bootstrap — boot → fetch → register chain", () =
     await repos.cleanup();
   });
 
-  it("boot wires both halves; sandbox push + fetchFeatureBranch + register advances main", async () => {
+  it("boot wires both halves; the task's push, the fetch back and register advance main", async () => {
     // ─── Boot ───────────────────────────────────────────────────────
     // `bootstrapSkillsRepo` already ran in setupRepos. Run the DB half
     // here so the test exercises the production ordering. The bare
@@ -215,7 +193,7 @@ describe("skill authoring bootstrap — boot → fetch → register chain", () =
     if (ensureResult.kind === "created") {
       expect(ensureResult.name).toBe(SKILLS_CODING_REPO_NAME);
       expect(ensureResult.localPath).toBe(repos.skillsBare);
-      expect(ensureResult.remoteUrl).toBe(repos.daytonaRemoteBare);
+      expect(ensureResult.remoteUrl).toBe(repos.remoteBare);
     }
 
     const row = await tx((trx) => codingStore.getRepoByName(trx, SKILLS_CODING_REPO_NAME));
@@ -225,58 +203,50 @@ describe("skill authoring bootstrap — boot → fetch → register chain", () =
     expect(row?.allowedBackends).toEqual(["claude"]);
     expect(row?.maxConcurrentTasks).toBe(1);
 
-    // The boot's layout commit, then the run branch the host pushes from
-    // local main for the sandbox to clone (allocate-task-worktree).
+    // The boot's layout commit, then the task's worktree: a clone of the
+    // bare repo on the task branch, its `origin` the remote
+    // (allocate-task-worktree).
     await migrateSkillsLayout({ runInTx: tx, store: skillStore }, repos.skillsBare);
-    await execFileP("git", [
-      "-C",
-      repos.skillsBare,
-      "push",
-      "-q",
-      repos.daytonaRemoteBare,
-      "main:refs/heads/cogmo/run/hn-digest",
-    ]);
-    await execFileP("git", [
-      "-C",
-      repos.sandboxWorktree,
-      "fetch",
-      "-q",
-      "origin",
-      "cogmo/run/hn-digest",
-    ]);
-    await execFileP("git", ["-C", repos.sandboxWorktree, "reset", "-q", "--hard", "FETCH_HEAD"]);
+    const branch = "cogmo/hn-digest";
+    await allocateWorktree({
+      repoPath: repos.skillsBare,
+      branch,
+      worktreePath: repos.taskWorktree,
+      remoteUrl: repos.remoteBare,
+      baseSha: null,
+    });
+    // A hermetic identity, so commits are deterministic across machines.
+    await execFileP("git", ["-C", repos.taskWorktree, "config", "user.email", "task@test"]);
+    await execFileP("git", ["-C", repos.taskWorktree, "config", "user.name", "task"]);
+    await execFileP("git", ["-C", repos.taskWorktree, "config", "commit.gpgsign", "false"]);
 
-    // ─── Sandbox push ───────────────────────────────────────────────
-    // Simulate what Daytona does on a successful coding task: commit
-    // the skill's files on a feature branch, push to origin.
-    const branch = "skill/hn-digest";
+    // ─── Verify's push ──────────────────────────────────────────────
+    // Commit the skill's files on the task branch, push it to origin.
     const sha = await pushFeatureBranchToRemote({
-      worktree: repos.sandboxWorktree,
+      worktree: repos.taskWorktree,
       branch,
       manifest: ECHO_MANIFEST,
       body: ECHO_BODY,
     });
 
     // Pre-fetch: the feature branch exists on the remote but NOT in the
-    // bare skill library. This is the gap the bug used to leave open.
-    expect(await refExists(repos.daytonaRemoteBare, `refs/heads/${branch}`)).toBe(true);
+    // bare skill library.
+    expect(await refExists(repos.remoteBare, `refs/heads/${branch}`)).toBe(true);
     expect(await refExists(repos.skillsBare, `refs/heads/${branch}`)).toBe(false);
 
     // ─── Host-side fetch into the bare repo ─────────────────────────
-    // Pre-fix, this would land the branch at `refs/remotes/origin/<branch>`
-    // and `register` below would fail with "branch_not_found". Post-fix,
-    // the bare-repo detection routes it to `refs/heads/<branch>`.
-    await fetchFeatureBranch({
-      localRepoPath: repos.skillsBare,
-      remoteUrl: repos.daytonaRemoteBare,
-      branch,
-      identity: fakeIdentity,
-    });
+    // Auto-registration's fetch: the remote by URL, the branch straight
+    // into `refs/heads/<branch>`, where `register` reads it.
+    await execFileP("git", [
+      "-C",
+      repos.skillsBare,
+      "fetch",
+      "-q",
+      repos.remoteBare,
+      `+${branch}:${branch}`,
+    ]);
 
     expect(await refExists(repos.skillsBare, `refs/heads/${branch}`)).toBe(true);
-    // Defense in depth: the wrong refspec must NOT also be populated —
-    // a regression that double-writes would still pass the above check.
-    expect(await refExists(repos.skillsBare, `refs/remotes/origin/${branch}`)).toBe(false);
 
     // ─── Register ───────────────────────────────────────────────────
     // The fetched branch is now visible to the skill runner. `register`
@@ -328,7 +298,7 @@ describe("skill authoring bootstrap — boot → fetch → register chain", () =
     expect(second.kind).toBe("unchanged");
     if (second.kind === "unchanged") {
       expect(second.localPath).toBe(repos.skillsBare);
-      expect(second.remoteUrl).toBe(repos.daytonaRemoteBare);
+      expect(second.remoteUrl).toBe(repos.remoteBare);
     }
   });
 

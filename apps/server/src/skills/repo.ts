@@ -193,9 +193,9 @@ export interface EnsureSkillsCodingRepoArgs {
  *
  *   - `skipped_no_origin` — bare repo has no `origin` attached. We refuse to
  *     write a `remote_url=""` row because the coding-delegation pipeline
- *     can't operate without a reachable remote (Daytona clones from it,
- *     `register` mirrors `main` to it). The wizard / `cogmo migrate
- *     skills-remote` CLI is the path to attach one.
+ *     can't operate without a reachable remote (verify pushes the task's
+ *     branch and opens its PR there, `register` mirrors `main` to it). The
+ *     wizard / `cogmo migrate skills-remote` CLI is the path to attach one.
  *   - `created` — no row existed, origin is present: row inserted.
  *   - `updated` — row existed with a stale `remote_url`: column updated
  *     (`CodingStore.updateRepoRemoteUrl`).

@@ -192,15 +192,15 @@ The `coding_tasks` state machine and its claims are unchanged, along with the pl
 
 | Sandbox steps | On a connector |
 |-|-|
-| the plan run's `allocate-worktree`, `ensure-image-present`, `create-container`, `persist-container-id`, `provision-askpass` and `check-credentials`' Claude token | `prepare-workspace` writes the `connector` assignment (the branch is `cogmo/<idShort>`), then dispatches `prepare`. Only the plan run prepares. |
+| the plan run's `allocate-worktree`, `ensure-image-present`, `create-container`, `persist-container-id` and `check-credentials` | `prepare-workspace` writes the `connector` assignment (the branch is `cogmo/<idShort>`), then dispatches `prepare`. Only the plan run prepares. |
 | the execute and verify runs' `try-resume`, `check-credentials`, `ensure-image-present`, `create-container`, `persist-container-id`, `persist-sandbox-created`, `provision-askpass` | none; they find the workspace by task id |
 | `plan-cli` | dispatches `plan`. Text deltas go to the plan stream; the result's plan goes to `persist-plan` and its `agent_session_id` to `session_id`. |
 | `execute-cli`, `persist-usage` | dispatches `execute` with `session_id` as its `agent_session_id`; text deltas and tool calls go to the progress stream, as `execute-cli`'s do; usage comes from the result |
-| `commit-and-push-execute-changes`, `checkout-feature-branch`, `fetch-feature-branch`, the execute hand-off's `teardown`, and every `persist-sandbox-deleted` / `persist-sandbox-deleted-after-push-failure` | none |
+| the execute hand-off's `teardown`, and every `persist-sandbox-deleted` | none |
 | `run-verify` | dispatches `verify` |
 | `commit-and-push`, `read-head-sha` | `publish-branch` dispatches `publish` to `cogmo/<idShort>`; the head sha comes from the result |
 | `open-pr`, `set-pr-metadata`, the transitions and emits | unchanged; verify resolves the GitHub identity for `open-pr` only |
-| `teardown-worktree`, `teardown`, `teardown-after-push-failure`, `teardown-cancelled`, `teardown-worktree-cancelled`, wherever the task ends | `release-workspace` dispatches `release` |
+| `teardown-worktree`, `teardown`, `teardown-cancelled`, `teardown-worktree-cancelled`, wherever the task ends | `release-workspace` dispatches `release` |
 
 Each dispatching step is durable for the reason its sandbox counterpart is: the job is billable or minutes long, and a bare body would repeat it at every later boundary.
 

@@ -6,9 +6,9 @@
  *
  *   plan:    claim → allocate worktree → plan sandbox → plan session →
  *            persist plan → plan gate
- *   execute: claim → execute sandbox → execute session → (git-remote)
- *            push execute changes → hand off to verify; on the skills repo
- *            also a fix pass, claimed on a pre-submit refusal
+ *   execute: claim → execute sandbox → execute session → hand off to
+ *            verify; on the skills repo also a fix pass, claimed on a
+ *            pre-submit refusal
  */
 
 import type { Inngest } from "inngest";
@@ -21,11 +21,10 @@ import {
   codingTaskStart,
 } from "../../inngest/events.js";
 import { logger } from "../../logger.js";
-import type { SandboxClient, SandboxSession } from "../../sandbox/index.js";
+import type { SandboxClient } from "../../sandbox/index.js";
 import type { ResourceLimits } from "../../sandbox/types.js";
 import type { SecretsStore } from "../../secrets/store/index.js";
 import { allocateTaskWorktree } from "./allocate-task-worktree.js";
-import { AskpassLease } from "./askpass-lease.js";
 import type { loadCodingSandboxEnv } from "./auth.js";
 import type { BackendUsage, CodingBackend } from "./backend.js";
 import { type CodingRun, codingRun, loadTaskAndRepo } from "./coding-run.js";
@@ -34,9 +33,8 @@ import {
   type ExecuteTrigger,
   endExecuteFailed,
   handOffToVerify,
-  pushExecuteChanges,
 } from "./execute-outcomes.js";
-import { acquireExecuteSandbox, type ExecuteSandbox } from "./execute-sandbox.js";
+import { acquireExecuteSandbox } from "./execute-sandbox.js";
 import {
   type ExecuteSession,
   fixPassOf,
@@ -74,8 +72,7 @@ export interface CodingOrchestratorDeps {
   backend: CodingBackend;
   /**
    * Resolves the Claude Code subscription token for the sandbox env, and
-   * the `github_identity:<name>` rows behind the git-remote run-branch push
-   * and the failure-cascade WIP push.
+   * the `github_identity:<name>` row behind the failure-cascade WIP push.
    */
   secretsStore: SecretsStore;
   /** Default base image when the repo has no devcontainer override. */
@@ -86,13 +83,7 @@ export interface CodingOrchestratorDeps {
   taskTtlMs: number;
   /** Host root for per-task git worktrees — `${worktreesDir}/<repo>/<id-short>`. */
   worktreesDir: string;
-  /**
-   * Host root for per-task askpass material. On git-remote the plan phase
-   * provisions it on its container, and the execute phase pushes claude's
-   * edits to the run-branch from inside its sandbox — they ride to the
-   * verify sandbox via the remote. Bind-mount transports share the worktree
-   * on the host and need no execute-side push.
-   */
+  /** Host root for per-task askpass material, which a failure's WIP push provisions. */
   askpassBaseDir: string;
   /** The task's plan progress. Bootstrap passes the registry's; defaults to `NULL_PLAN_STREAM`. */
   openPlanStream?: (taskId: string) => Promise<PlanStreamHandle>;
@@ -111,7 +102,7 @@ export interface CodingOrchestratorResult {
    * `skipped` covers two different outcomes, distinguishable in the logs:
    * a duplicate `coding/task/start` that another run already claimed (nothing
    * happened), and a task cancelled while `plan-cli` was streaming (the
-   * worktree, sandbox and askpass were reclaimed on the way out).
+   * worktree and sandbox were reclaimed on the way out).
    */
   status: "awaiting_approval" | "failed" | "skipped";
   plan?: string;
@@ -250,13 +241,8 @@ export async function runCodingTask(params: RunParams): Promise<CodingOrchestrat
   let assignment = task.worktreeAssignment;
   // Ahead of the try, so a failure before the CLI streams still reaches it.
   const stream = await (deps.openPlanStream ?? (async () => NULL_PLAN_STREAM))(run.taskId);
-  const askpass = new AskpassLease(deps.askpassBaseDir, run.taskId);
   try {
-    const credentials = await checkTaskCredentials(run, deps, {
-      token: true,
-      identityName:
-        deps.sandbox.capabilities.workingTreeTransport === "git-remote" ? repo.identityName : null,
-    });
+    const credentials = await checkTaskCredentials(run, deps);
     if (credentials.isErr()) {
       // A run in flight across the deploy that added `check-credentials`
       // meets it after allocation, maybe with a container: tear those down.
@@ -270,21 +256,14 @@ export async function runCodingTask(params: RunParams): Promise<CodingOrchestrat
             credentials.error,
           );
     }
-    const allocation = await allocateTaskWorktree(run, deps, {
+    const worktree = await allocateTaskWorktree(run, deps, {
       repo,
       persisted: assignment,
       onAssigned: (next) => {
         assignment = next;
       },
     });
-    return await match(allocation)
-      .with({ kind: "base_missing" }, ({ assignment: worktree, failure }) =>
-        endPlanFailed(run, deps, { repo, assignment: worktree, stream }, failure),
-      )
-      .with({ kind: "allocated" }, ({ assignment: worktree }) =>
-        planInWorktree(run, deps, { task, repo, worktree, askpass, stream }),
-      )
-      .exhaustive();
+    return await planInWorktree(run, deps, { task, repo, worktree, stream });
   } catch (err) {
     run.log.error({ err }, "coding task failed");
     const recorded = await failTaskFromCatch(run, deps, err);
@@ -299,8 +278,6 @@ export async function runCodingTask(params: RunParams): Promise<CodingOrchestrat
     // Best-effort — don't let a delivery failure mask the original error.
     await stream.fail(describeRecordedFailure(recorded)).catch(() => {});
     return planResultOf(recorded);
-  } finally {
-    askpass.release();
   }
 }
 
@@ -312,13 +289,12 @@ async function planInWorktree(
     task: CodingTaskRow;
     repo: CodingRepoRow;
     worktree: WorktreeAssignment;
-    askpass: AskpassLease;
     stream: PlanStreamHandle;
   },
 ): Promise<CodingOrchestratorResult> {
-  const { task, repo, worktree, askpass, stream } = args;
+  const { task, repo, worktree, stream } = args;
   const exit = { repo, assignment: worktree, stream };
-  const state = await preparePlanSandbox(run, deps, { task, repo, assignment: worktree, askpass });
+  const state = await preparePlanSandbox(run, deps, { task, repo, assignment: worktree });
   const session = await runPlanSession(run, deps, { task, repo, state, stream });
   return await match(session)
     .with({ kind: "errored" }, ({ failure }) => endPlanFailed(run, deps, exit, failure))
@@ -460,45 +436,19 @@ function executeResultOf(recorded: RecordedFailure): CodingExecuteResult {
     .exhaustive();
 }
 
-/**
- * The session completed: record its usage, push its commits on git-remote,
- * and hand off to verify.
- */
+/** The session completed: record its usage and hand off to verify. */
 async function publishExecute(
   run: CodingRun,
   deps: CodingOrchestratorDeps,
   inngest: EventPublisher,
   args: {
-    task: CodingTaskRow;
     exit: { repo: CodingRepoRow; assignment: WorktreeAssignment; stream: ExecuteStreamHandle };
-    sandbox: ExecuteSandbox;
-    container: () => Promise<SandboxSession>;
     usage: BackendUsage | undefined;
     session: ExecuteSession;
   },
 ): Promise<CodingExecuteResult> {
-  const { task, exit, sandbox, container, usage, session } = args;
+  const { exit, usage, session } = args;
   await persistSessionUsage(run, deps, usage, session);
-  if (sandbox.push) {
-    const pushed = await pushExecuteChanges(run, {
-      task,
-      assignment: exit.assignment,
-      credentials: sandbox.push,
-      container,
-    });
-    if (pushed.isErr()) {
-      // `safeTeardownWorktree` is a no-op for git-remote, the only
-      // transport that pushes here, so no worktree teardown step.
-      const recorded = await endExecuteFailed(run, deps, exit, pushed.error, {
-        transition: "transition-failed-after-push",
-        teardownWorktree: null,
-        teardown: "teardown-after-push-failure",
-        sandboxDeleted: "persist-sandbox-deleted-after-push-failure",
-        logSuffix: " (push failure)",
-      });
-      return executeResultOf(recorded);
-    }
-  }
   const handOff = await handOffToVerify(run, deps, inngest, {
     ...exit,
     usage,
@@ -535,40 +485,17 @@ export async function runCodingExecute(params: ExecuteRunParams): Promise<Coding
   const { session, worktreeAssignment: assignment } = await checkExecutable(task, stream, trigger);
   const exit = { repo, assignment, stream };
 
-  const askpass = new AskpassLease(deps.askpassBaseDir, run.taskId);
   try {
     const failSession = async (failure: TaskFailure): Promise<CodingExecuteResult> =>
-      executeResultOf(
-        await endExecuteFailed(run, deps, exit, failure, {
-          transition: "transition-failed",
-          teardownWorktree: "teardown-worktree",
-          teardown: "teardown",
-          sandboxDeleted: "persist-sandbox-deleted",
-          logSuffix: "",
-        }),
-      );
-    const acquired = await acquireExecuteSandbox(run, deps, {
-      task,
-      repo,
-      assignment,
-      askpass,
-      session,
-    });
+      executeResultOf(await endExecuteFailed(run, deps, exit, failure));
+    const acquired = await acquireExecuteSandbox(run, deps, { task, repo, assignment, session });
     if (acquired.isErr()) return await failSession(acquired.error);
-    const sandbox = acquired.value;
-    const container = lazySession(deps.sandbox, sandbox.state);
+    const container = lazySession(deps.sandbox, acquired.value);
     const ran = await runExecuteSession(run, deps, { task, repo, session, container, stream });
     return await match(ran)
       .with({ kind: "errored" }, ({ failure }) => failSession(failure))
       .with({ kind: "completed" }, ({ usage }) =>
-        publishExecute(run, deps, params.inngest, {
-          task,
-          exit,
-          sandbox,
-          container,
-          usage,
-          session,
-        }),
+        publishExecute(run, deps, params.inngest, { exit, usage, session }),
       )
       .exhaustive();
   } catch (err) {
@@ -587,7 +514,5 @@ export async function runCodingExecute(params: ExecuteRunParams): Promise<Coding
       .catch(() => {});
     await stream.fail(describeRecordedFailure(recorded)).catch(() => {});
     return executeResultOf(recorded);
-  } finally {
-    askpass.release();
   }
 }

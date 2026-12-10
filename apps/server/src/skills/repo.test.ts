@@ -361,10 +361,10 @@ async function skillsRepoWithOrigin(origin: string): Promise<string> {
 
 describe("ensureSkillsCodingRepo", () => {
   it("skips insert when bare repo has no origin and reports skipped_no_origin", async () => {
-    // Without origin attached, the bare repo can't participate in the
-    // Daytona git-remote transport. We refuse to write a `remote_url=''`
-    // row — the wizard / `cogmo migrate-skills-remote` CLI is the path to
-    // attach a remote.
+    // Without origin attached, a task on the bare repo has nowhere to push
+    // its branch or open its PR. We refuse to write a `remote_url=''` row —
+    // the wizard / `cogmo migrate-skills-remote` CLI is the path to attach
+    // a remote.
     const repoPath = join(workDir, "skills");
     await bootstrapSkillsRepo({ path: repoPath });
     const codingStore = mock<CodingStore>();

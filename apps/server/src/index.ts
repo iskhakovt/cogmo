@@ -16,7 +16,7 @@ import { bootstrapCore } from "./boot/core.js";
 import { verifyHindsight } from "./boot/memory.js";
 import { bootstrapRuntime, temporalFunctions } from "./boot/runtime.js";
 import { bootstrapSandbox } from "./boot/sandbox.js";
-import { bootstrapSkillRunner, reconcileSkillsMirrorAtBoot } from "./boot/skills.js";
+import { bootstrapSkillRunner } from "./boot/skills.js";
 import type { BootstrapOptions, CoreDeps } from "./boot/stages.js";
 import { connectOrchestration, createOrchestration, temporalTarget } from "./boot/temporal.js";
 import { env } from "./env.js";
@@ -101,7 +101,6 @@ async function bootstrapStages(
     { reapWasmChildren: true },
     opts,
   );
-  await reconcileSkillsMirrorAtBoot(core);
   const runtime = await bootstrapRuntime(core, sandbox, skillRunner, orchestration, opts);
 
   // Spread every stage so any field added to a stage interface flows

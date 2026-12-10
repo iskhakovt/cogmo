@@ -620,12 +620,11 @@ const codingTaskFailureReasons = [
 
 /**
  * Coding delegation — task entered the `failed` terminal state in any
- * orchestrator (plan, execute, verify). Cleanup subscribers (run-branch
- * deletion, future telemetry) consume this without re-checking the row.
- * `reason` mirrors the row's `failure_reason`; the free-text
- * `failure_detail` stays on the row, out of the event. Emitted exactly
- * once per terminal-failure transition; the conditional UPDATE upstream
- * guarantees idempotency.
+ * orchestrator (plan, execute, verify). Subscribers (the failure notice)
+ * consume this without re-checking the row. `reason` mirrors the row's
+ * `failure_reason`; the free-text `failure_detail` stays on the row, out of
+ * the event. Emitted exactly once per terminal-failure transition; the
+ * conditional UPDATE upstream guarantees idempotency.
  */
 export const codingTaskFailed = eventType("coding/task/failed", {
   schema: z.object({
@@ -707,20 +706,6 @@ export const inngestFunctionFailed = eventType("inngest/function.failed", {
           .passthrough(),
       })
       .passthrough(),
-  }),
-});
-
-/**
- * Coding delegation — weekly orphan-run-branch sweep fan-out. The cron
- * lists managed coding repos and emits one event per repo, id
- * `<cron trigger id>:<functionId>:fan-out-<repoId>`, so each repo's sweep
- * runs as its own run on the sweep's lane. Each sweep queries origin for
- * `cogmo/run/*` refs, joins with the `coding_tasks` table, and deletes refs
- * whose task row is terminal + older than 7 days OR has no row at all.
- */
-export const codingRunBranchSweepRepo = eventType("coding/run-branch-sweep/repo", {
-  schema: z.object({
-    repoId: z.string(),
   }),
 });
 

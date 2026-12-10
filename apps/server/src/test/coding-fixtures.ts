@@ -9,6 +9,7 @@
  */
 
 import { PassThrough, type Readable, type Writable } from "node:stream";
+import { eq } from "drizzle-orm";
 import { err, ok } from "neverthrow";
 import { match, P } from "ts-pattern";
 import { vi } from "vitest";
@@ -23,6 +24,7 @@ import {
   type CodingTaskStatus,
   isTerminalCodingTaskStatus,
 } from "../agent/coding/store/index.js";
+import { codingTasks } from "../agent/coding/store/schema.js";
 import type { PresubmitVerdict, PrMetadata, WorktreeAssignment } from "../agent/coding/types.js";
 import type { Transactor } from "../db/index.js";
 import {
@@ -304,8 +306,8 @@ export interface FakeCodingSandbox {
   /**
    * Make `tryResumeByTaskId` report a live container, so the execute
    * orchestrator takes its resume-hit branch. That branch skips
-   * `persist-container-id`, `checkout-feature-branch` and the sandbox usage
-   * stamp, i.e. plans a visibly different step graph, and is the branch a
+   * `check-credentials`, `persist-container-id` and the sandbox usage stamp,
+   * i.e. plans a visibly different step graph, and is the branch a
    * re-delivered `plan-approved` most often takes.
    */
   setResumable: (resumable: boolean) => void;
@@ -501,7 +503,9 @@ export async function parkCodingTaskAt(
 
 /**
  * A task in a repo of its own, parked at `status` with `assignment` written at
- * `planning`, where `allocate-worktree` writes it.
+ * `planning`, where `allocate-worktree` writes it. Written to the column, not
+ * through the store, which writes only host-path assignments: a `git-remote`
+ * one is a row an earlier release left.
  */
 export async function insertCodingTaskAt(
   runInTx: Transactor,
@@ -535,7 +539,12 @@ export async function insertCodingTaskAt(
     }),
   );
   await parkCodingTaskAt(runInTx, store, task.id, "planning");
-  await runInTx((tx) => store.setTaskWorktreeAssignment(tx, task.id, assignment));
+  await runInTx((tx) =>
+    tx
+      .update(codingTasks)
+      .set({ worktreeAssignment: assignment })
+      .where(eq(codingTasks.id, task.id)),
+  );
   if (status !== "planning") await parkCodingTaskAt(runInTx, store, task.id, status);
   return task.id;
 }

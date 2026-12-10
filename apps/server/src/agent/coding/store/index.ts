@@ -22,6 +22,7 @@ import {
   type CodingTaskCancelReason,
   type CodingTaskFailureReason,
   type DevcontainerSpec,
+  type HostPathWorktreeAssignment,
   type PresubmitVerdict,
   type PrMetadata,
   type ResourceUsage,
@@ -297,13 +298,6 @@ export interface CodingStore {
   getTask(tx: Transaction, id: string): Promise<CodingTaskRow | undefined>;
 
   /**
-   * Batch lookup — returns rows for the subset of `ids` that exist. Used by
-   * the orphan-run-branch sweep to avoid N round-trips for N refs. Empty
-   * input returns an empty array (no SQL).
-   */
-  getTasksByIds(tx: Transaction, ids: ReadonlyArray<string>): Promise<readonly CodingTaskRow[]>;
-
-  /**
    * The status of each existing task among `ids`; unknown ids are dropped.
    * Reads no JSONB column, so a row whose JSONB no longer parses still
    * reports its status. Empty input returns an empty array (no SQL).
@@ -317,12 +311,14 @@ export interface CodingStore {
    * Persist the worktree assignment derived by the orchestrator's
    * `allocate-worktree` step. JSONB-validated by `WorktreeAssignmentSchema`
    * on the way in. Called once per task; idempotent (a retry sees the
-   * values already set and skips the recompute).
+   * values already set and skips the recompute). Only a host-path
+   * assignment is written; the schema keeps `git-remote` so terminal rows
+   * still parse.
    */
   setTaskWorktreeAssignment(
     tx: Transaction,
     id: string,
-    assignment: WorktreeAssignment,
+    assignment: HostPathWorktreeAssignment,
   ): Promise<void>;
 
   /** Persist the CLI session id captured on the first stream event. */
@@ -675,7 +671,7 @@ export class DrizzleCodingStore implements CodingStore {
   async setTaskWorktreeAssignment(
     tx: Transaction,
     id: string,
-    assignment: WorktreeAssignment,
+    assignment: HostPathWorktreeAssignment,
   ): Promise<void> {
     await tx
       .update(codingTasks)
@@ -697,17 +693,6 @@ export class DrizzleCodingStore implements CodingStore {
   async getTask(tx: Transaction, id: string): Promise<CodingTaskRow | undefined> {
     const rows = await tx.select().from(codingTasks).where(eq(codingTasks.id, id)).limit(1);
     return rows[0];
-  }
-
-  async getTasksByIds(
-    tx: Transaction,
-    ids: ReadonlyArray<string>,
-  ): Promise<readonly CodingTaskRow[]> {
-    if (ids.length === 0) return [];
-    return await tx
-      .select()
-      .from(codingTasks)
-      .where(inArray(codingTasks.id, [...ids]));
   }
 
   async getTaskStatuses(

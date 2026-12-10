@@ -111,8 +111,8 @@ export async function registerSkill(
     // The branch goes once the deploy is committed, so a register repeated
     // after a failed commit still has a branch to register; one left behind
     // re-registers as `no_op` while its tip is main, and as non-fast-forward
-    // once another skill has deployed. The mirror lets a Daytona-backed
-    // coding task cloning from origin see the just-registered skill.
+    // once another skill has deployed. The mirror keeps origin, a coding
+    // task's PR base, at the just-registered skill.
     await deleteFeatureBranch(repoPath, opts.branch);
     await mirrorMain(deps, repoPath, branchSha, {
       ...(opts.signal && { signal: opts.signal }),

@@ -309,9 +309,8 @@ export async function safeTeardownWorktree(
 ): Promise<SafeTeardownResult> {
   const { repo, taskId, worktreeAssignment: assignment } = args;
   if (assignment.type !== "host-path") {
-    // git-remote assignments have no host worktree to tear down — the
-    // sandbox owns the only checkout, and the run-branch on origin is
-    // garbage-collected by the orphan-run-branch cron.
+    // A git-remote assignment, which only a terminal row from an earlier
+    // release holds, has no host worktree.
     log.info(
       { taskId, type: assignment.type },
       "teardown-worktree: no host worktree for transport — skipping",

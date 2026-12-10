@@ -1,21 +1,17 @@
 /**
- * The plan phase's sandbox stage: resolve the container's credentials, then
- * create the task container the plan session runs in.
+ * The plan phase's sandbox stage: create the task container the plan
+ * session runs in.
  */
 
-import type { AskpassMaterials } from "../../sandbox/askpass.js";
 import {
   isLocalDockerSessionState,
   type SandboxClient,
   type SandboxSessionState,
 } from "../../sandbox/index.js";
 import type { ResourceLimits } from "../../sandbox/types.js";
-import type { AskpassLease } from "./askpass-lease.js";
 import type { CodingRun, TaskStoreDeps } from "./coding-run.js";
-import { loadIdentity } from "./git-as-transport.js";
 import type { CodingRepoRow, CodingTaskRow } from "./store/index.js";
 import {
-  checkoutFeatureBranchStep,
   loadSandboxEnvOrThrow,
   type SandboxAuthDeps,
   taskImage,
@@ -31,13 +27,10 @@ interface PlanSandboxDeps extends TaskStoreDeps, SandboxAuthDeps {
 }
 
 /**
- * The run's `check-credentials` step has already found the Claude OAuth token
- * and, on git-remote, the GitHub identity. Each loads inside the step body
- * that uses it — the token and the clone's PAT in `create-container`, the
- * identity for askpass in `provision-askpass` — so neither becomes a step
- * return value and the bare body depends only on the memoized verdict.
- * Askpass is mounted on this container: an execute run that resumes it (no
- * `sandbox.create` on that path) re-provisions the same directory.
+ * The run's `check-credentials` step has already found the Claude OAuth
+ * token. It loads inside `create-container`, the step body that uses it, so
+ * it never becomes a step return value and the bare body depends only on
+ * the memoized verdict.
  *
  * On failure the caller's catch reaps the sandbox by task label whether or
  * not `create` returned, so a container a thrown create left labelled goes
@@ -50,25 +43,10 @@ export async function preparePlanSandbox(
     task: CodingTaskRow;
     repo: CodingRepoRow;
     assignment: WorktreeAssignment;
-    askpass: AskpassLease;
   },
 ): Promise<SandboxSessionState> {
   const { sandbox } = deps;
   const { task, repo, assignment } = args;
-
-  // Called only inside the step bodies that consume it.
-  const identity =
-    sandbox.capabilities.workingTreeTransport === "git-remote"
-      ? () =>
-          loadIdentity({
-            runInTx: deps.runInTx,
-            secretsStore: deps.secretsStore,
-            identityName: repo.identityName,
-          })
-      : undefined;
-  const askpassMaterials: AskpassMaterials | undefined = identity
-    ? await args.askpass.provision(run, identity)
-    : undefined;
 
   const image = taskImage(repo, deps.devbaseImage);
   // The delegate-gate: the cheap image pull check, before paying the create
@@ -81,10 +59,8 @@ export async function preparePlanSandbox(
       taskSessionSpec({
         sandbox,
         task,
-        repo,
         assignment,
-        identityPat: identity ? (await identity()).pat : undefined,
-        askpass: askpassMaterials,
+        askpass: undefined,
         image,
         resourceLimits: deps.defaultResourceLimits,
         taskTtlMs: deps.taskTtlMs,
@@ -101,9 +77,6 @@ export async function preparePlanSandbox(
     await run.stepRun("persist-container-id", () =>
       deps.runInTx((tx) => deps.store.setTaskContainerId(tx, run.taskId, containerRowId)),
     );
-  }
-  if (sandbox.capabilities.workingTreeTransport === "git-remote") {
-    await checkoutFeatureBranchStep(run, sandbox, state, assignment.branch);
   }
   return state;
 }

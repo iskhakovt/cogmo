@@ -581,7 +581,7 @@ describe("coding-task-verify — Inngest replay", () => {
 
     it("a reap that fails inside `teardown-before-fix` is swallowed, and the hand-back still emits", async () => {
       const h = skillsSetup(atPass(0));
-      vi.mocked(h.sandbox.sandbox.deleteByTaskId).mockRejectedValue(new Error("daytona 503"));
+      vi.mocked(h.sandbox.sandbox.deleteByTaskId).mockRejectedValue(new Error("docker daemon 503"));
       const fn = createCodingVerifyOrchestrator(h.deps, inngest, inngest);
 
       const { result, error } = await new InngestTestEngine({

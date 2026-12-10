@@ -678,13 +678,6 @@ function makeStubOctokitFactory(
         { status: 201, headers: { "content-type": "application/json" } },
       );
     }
-    // The cleanup-run-branch subscriber DELETEs the per-task branch
-    // after the task reaches a terminal state. Accept either form of
-    // ref encoding (heads%2F<branch> or heads/<branch>) so an Octokit
-    // bump that flips URL-templating doesn't silently 503 us.
-    if (method === "DELETE" && /\/repos\/[^/]+\/[^/]+\/git\/refs\/(heads%2F|heads\/)/.test(url)) {
-      return new Response(null, { status: 204 });
-    }
     // Fail loud: a 503 here would surface as a generic Octokit retry
     // exhaustion several layers from the missing handler. Throwing
     // puts the unsupported call directly in the test stack trace.

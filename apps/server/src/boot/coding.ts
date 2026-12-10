@@ -4,9 +4,7 @@
  * functions registered when a coding-capable sandbox is configured.
  */
 
-import { randomBytes } from "node:crypto";
 import { ClaudeCodeBackend } from "../agent/coding/claude.js";
-import { createRunBranchSweepActivities } from "../agent/coding/cleanup-orphan-run-branches.js";
 import { findEndedCodingTasks } from "../agent/coding/find-ended-coding-tasks.js";
 import { createCodingLeafActivities } from "../agent/coding/leaf-activities.js";
 import {
@@ -50,8 +48,8 @@ export function createCodingRuntime(
     );
 
   // The coding leaf functions' activities (`codingLeafFunctions`) on a task's
-  // terminal events: auto-register a skills-repo PR, delete its run branch,
-  // announce a failure no run renders.
+  // terminal events: auto-register a skills-repo PR, and announce a failure
+  // no run renders.
   const leafActivities = createCodingLeafActivities({
     autoRegister: {
       runInTx: core.runInTx,
@@ -61,12 +59,6 @@ export function createCodingRuntime(
       skillRunner,
       publisher,
       skillsRepoPath: env.COGMO_SKILLS_PATH,
-    },
-    cleanup: {
-      runInTx: core.runInTx,
-      store: core.codingStore,
-      secretsStore: core.secretsStore,
-      ...(opts.octokitFactory && { octokitFactory: opts.octokitFactory }),
     },
     announce: { runInTx: core.runInTx, store: core.codingStore, publisher },
   });
@@ -140,21 +132,6 @@ export function createCodingRuntime(
   const { sandboxDocker, sandboxInstanceId, sandboxVolumeNameLock } = sandbox;
   const codingActivities = {
     ...leafActivities,
-    // Weekly orphan-run-branch sweep — safety net for refs the event-driven
-    // cleanup missed (host crash before emit, drift, foreign refs). The cron
-    // emits one event per repo; the per-repo sweep queries origin + DB and
-    // deletes stale refs.
-    ...createRunBranchSweepActivities(
-      coding
-        ? {
-            runInTx: core.runInTx,
-            store: core.codingStore,
-            secretsStore: core.secretsStore,
-            remoteDigestKey: randomBytes(32),
-            ...(opts.octokitFactory && { octokitFactory: opts.octokitFactory }),
-          }
-        : null,
-    ),
     // Sandbox reaper — runs every minute, kills TTL-expired containers,
     // discovers orphans tagged with dead instance ids, marks stale DB rows
     // exited. See `src/sandbox/reaper.ts`.

@@ -74,7 +74,7 @@ describe("reconcileCodingTaskFailure", () => {
   // wrote `failed` (the normal case for any failure the worker could
   // observe), the reconcile arrives second, sees the row already
   // terminal, and the wrapper MUST NOT re-emit `coding/task/failed` —
-  // that would double-fire `cleanup-run-branch` etc. We pin this at the
+  // that would fire its subscribers twice. We pin this at the
   // result-shape boundary: the pure function returns a `skipped` result
   // on this path, which the wrapper branches on.
   it("returns already_terminal (no reconciled) when the in-worker catch already wrote terminal status", async () => {
@@ -124,7 +124,7 @@ describe("reconcileCodingTaskFailure", () => {
   it.each([
     "handle-message",
     "recover-conversation",
-    "coding-orphan-run-branch-sweep-cron",
+    "coding-announce-task-failure",
     "skill-runner",
     // Suffix collision guard: a function literally named
     // "x-coding-task-start" is intentionally accepted (real app-prefix
@@ -294,7 +294,7 @@ describe("createCodingTaskReconcile — durable wrapper", () => {
     // Inngest's send is called once for the emit-failed step. The
     // payload carries the explicit idempotency `id` so a bus-level
     // retry deduplicates — without it, a transient send blip followed
-    // by a retry would double-fire `cleanup-run-branch`.
+    // by a retry would fire the event's subscribers twice.
     expect(sendSpy).toHaveBeenCalledTimes(1);
     const sendCall = sendSpy.mock.calls[0]?.[0] as unknown;
     expect(sendCall).toMatchObject({
