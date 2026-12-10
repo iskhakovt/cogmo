@@ -1,7 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { asyncIterableOf, asyncIterableThrowing } from "../test/factories.js";
 import {
+  type ValidationResult,
   validateAnthropicKey,
+  validateClaudeCodeOauthToken,
   validateDaytonaApiKey,
   validateGitHubPat,
   validateHindsight,
@@ -16,11 +18,13 @@ import {
 // `vi.hoisted` because `vi.mock` is hoisted to the top of the module:
 // state and class declared inline would be in the temporal dead zone
 // when the factory runs.
-const { daytonaListMock, daytonaDisposeMock, daytonaConfigCalls } = vi.hoisted(() => ({
-  daytonaListMock: vi.fn(),
-  daytonaDisposeMock: vi.fn(),
-  daytonaConfigCalls: [] as Array<unknown>,
-}));
+const { daytonaListMock, daytonaDisposeMock, daytonaConstructMock, daytonaConfigCalls } =
+  vi.hoisted(() => ({
+    daytonaListMock: vi.fn(),
+    daytonaDisposeMock: vi.fn(),
+    daytonaConstructMock: vi.fn(),
+    daytonaConfigCalls: [] as Array<unknown>,
+  }));
 vi.mock("@daytona/sdk", async () => {
   const actual = await vi.importActual<typeof import("@daytona/sdk")>("@daytona/sdk");
   // `new Daytona(config)` must work, so the mock has to be constructible —
@@ -32,6 +36,7 @@ vi.mock("@daytona/sdk", async () => {
     [Symbol.asyncDispose] = daytonaDisposeMock;
     constructor(config: { apiKey?: string }) {
       daytonaConfigCalls.push(config);
+      daytonaConstructMock(config);
       // Mirrors the real constructor: credentials are checked before any
       // request goes out, so a blank key with no env fallback throws
       // synchronously rather than surfacing as an API rejection.
@@ -198,7 +203,16 @@ describe("validateDaytonaApiKey", () => {
   afterEach(() => {
     daytonaListMock.mockReset();
     daytonaDisposeMock.mockReset();
+    daytonaConstructMock.mockReset();
     daytonaConfigCalls.length = 0;
+  });
+
+  it("returns a result when SDK construction throws a non-Error", async () => {
+    daytonaConstructMock.mockImplementation(() => {
+      throw null;
+    });
+    const result = await validateDaytonaApiKey("dtn_test_api_key_abcdef0123456789");
+    expect(result).toEqual({ valid: false, error: "Daytona client setup failed: null" });
   });
 
   it("returns valid on success", async () => {
@@ -426,5 +440,86 @@ describe("validate* small uncovered branches", () => {
     const result = await validateDaytonaApiKey("dtn_test_api_key_abcdef0123456789");
     expect(result.valid).toBe(false);
     expect(result.error).toMatch(/Unexpected error: plain js error/);
+  });
+
+  it("validateDaytonaApiKey: a non-Error throw is stringified in the Unexpected error arm", async () => {
+    daytonaListMock.mockImplementation(() => asyncIterableThrowing("socket hang up"));
+    const result = await validateDaytonaApiKey("dtn_test_api_key_abcdef0123456789");
+    expect(result).toEqual({ valid: false, error: "Unexpected error: socket hang up" });
+  });
+});
+
+describe("validate* fetch validators: a non-Error rejection", () => {
+  const validators: ReadonlyArray<[string, () => Promise<ValidationResult>]> = [
+    ["validateAnthropicKey", () => validateAnthropicKey("key")],
+    ["validateOpenAICompatibleKey", () => validateOpenAICompatibleKey("key", "https://x.test/v1")],
+    ["validateTelegramToken", () => validateTelegramToken("token")],
+    ["validateTavilyKey", () => validateTavilyKey("key")],
+    ["validateGitHubPat", () => validateGitHubPat("pat")],
+    ["validateClaudeCodeOauthToken", () => validateClaudeCodeOauthToken("token")],
+    ["validateHindsight", () => validateHindsight("http://localhost:8888")],
+  ];
+
+  it.each(validators)("%s: stringifies a thrown string", async (_name, validate) => {
+    vi.stubGlobal("fetch", vi.fn().mockRejectedValue("socket hang up"));
+    expect(await validate()).toEqual({ valid: false, error: "Connection failed: socket hang up" });
+  });
+
+  it.each(validators)("%s: returns a result for a null rejection", async (_name, validate) => {
+    vi.stubGlobal("fetch", vi.fn().mockRejectedValue(null));
+    expect(await validate()).toEqual({ valid: false, error: "Connection failed: null" });
+  });
+
+  it.each(validators)("%s: keeps a non-Error's string message", async (_name, validate) => {
+    vi.stubGlobal("fetch", vi.fn().mockRejectedValue({ message: "socket hang up" }));
+    expect(await validate()).toEqual({ valid: false, error: "Connection failed: socket hang up" });
+  });
+
+  it("keeps a thrown function's string message", async () => {
+    const thrown = Object.assign(() => {}, { message: "socket hang up" });
+    vi.stubGlobal("fetch", vi.fn().mockRejectedValue(thrown));
+    expect(await validateHindsight("http://localhost:8888")).toEqual({
+      valid: false,
+      error: "Connection failed: socket hang up",
+    });
+  });
+
+  const revoked = Proxy.revocable({}, {});
+  revoked.revoke();
+  const unprintable: ReadonlyArray<[string, unknown]> = [
+    ["a null-prototype object", Object.create(null)],
+    [
+      "a throwing message getter",
+      Object.defineProperty({}, "message", {
+        get: () => {
+          throw new Error("getter");
+        },
+      }),
+    ],
+    [
+      "a proxy whose traps throw",
+      new Proxy(
+        {},
+        {
+          has: () => {
+            throw new Error("has");
+          },
+          get: () => {
+            throw new Error("get");
+          },
+        },
+      ),
+    ],
+    ["a revoked proxy", revoked.proxy],
+  ];
+
+  describe.each(validators)("%s", (_name, validate) => {
+    it.each(unprintable)("returns a result for %s", async (_shape, thrown) => {
+      vi.stubGlobal("fetch", vi.fn().mockRejectedValue(thrown));
+      expect(await validate()).toEqual({
+        valid: false,
+        error: "Connection failed: unprintable thrown value",
+      });
+    });
   });
 });

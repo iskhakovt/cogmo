@@ -41,12 +41,11 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.unstubAllEnvs();
-  process.exitCode = undefined;
 });
 
 describe("runSetup", () => {
   it("non-interactive: validates, migrates and seeds with the reset, then persists for the seeded user", async () => {
-    await runSetup({ nonInteractive: true, reset: "channels" });
+    expect(await runSetup({ nonInteractive: true, reset: "channels" })).toBe(0);
 
     expect(migrateAndSeed).toHaveBeenCalledWith(
       expect.objectContaining({ bootstrapLock: expect.any(Function) }),
@@ -62,7 +61,7 @@ describe("runSetup", () => {
   });
 
   it("interactive: migrates and seeds, then runs the wizard for the seeded user", async () => {
-    await runSetup({});
+    expect(await runSetup({})).toBe(0);
 
     expect(validateNonInteractive).not.toHaveBeenCalled();
     expect(migrateAndSeed).toHaveBeenCalledWith(expect.anything(), { reset: null });
@@ -78,10 +77,10 @@ describe("runSetup", () => {
     );
     const printed = vi.spyOn(console, "error").mockImplementation(() => undefined);
 
-    await runSetup({ nonInteractive: true, reset: "all" });
+    const code = await runSetup({ nonInteractive: true, reset: "all" });
     printed.mockRestore();
 
-    expect(process.exitCode).toBe(1);
+    expect(code).toBe(1);
     expect(migrateAndSeed).not.toHaveBeenCalled();
     expect(persistNonInteractive).not.toHaveBeenCalled();
   });

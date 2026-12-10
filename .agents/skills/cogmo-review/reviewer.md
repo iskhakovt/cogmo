@@ -142,8 +142,11 @@ the rule (`file` + a short exact quote).
   rethrown unwrapped.
 
 **5. Data** — `.agents/rules/architecture-rules.md`
-- 5a Migrations and snapshots from `pnpm db:generate` (custom data
-  migrations via `--custom`); journal edited only to rename a tag.
+- 5a Migrations and snapshots from `pnpm db:generate`; hand-written SQL only
+  as commented data statements, in a `--custom` file or around the generated
+  DDL, which may be rearranged for them (add nullable, backfill, `SET NOT
+  NULL`) if it ends in the snapshot's schema; journal edited only to rename a
+  tag.
 - 5b New columns NOT NULL unless the nullability is justified in a comment or
   the design doc.
 - 5c JSONB through `jsonbZod` with a named schema.

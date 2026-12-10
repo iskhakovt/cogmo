@@ -63,8 +63,8 @@ export interface DockerContainer {
   start(opts?: Docker.ContainerStartOptions): Promise<unknown>;
   stop(opts?: Docker.ContainerStopOptions): Promise<unknown>;
   inspect(opts?: Docker.ContainerInspectOptions): Promise<ContainerInspect>;
-  remove(opts?: Docker.ContainerRemoveOptions): Promise<unknown>;
-  kill(opts?: { signal?: string }): Promise<unknown>;
+  remove(opts?: Docker.ContainerRemoveOptions & DaemonCallOptions): Promise<unknown>;
+  kill(opts?: { signal?: string } & DaemonCallOptions): Promise<unknown>;
   exec(opts: Docker.ExecCreateOptions): Promise<DockerExec>;
 }
 

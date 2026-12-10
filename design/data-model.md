@@ -30,6 +30,27 @@ Tables are documented in the design doc that owns their domain:
 | `connectors` | [connectors.md](connectors.md#data-model-proposed) | Registered connectors: name, kind, the token's SHA-256, `status` (`active`, `revoked`). Name unique among active rows; a revoked row stays. |
 | `pipeline_definitions` | [pipelines.md](pipelines.md) | Versioned user-defined pipeline definitions (free-text source + compiled JSONB; immutable except `active`). |
 | `pipeline_runs` | [pipelines.md](pipelines.md) | Pipeline run state — pinned definition version, the run's own conversation, status, current stage and loop iteration, typed stage outputs, the latest gate's winning resolution, the `start_pipeline` call's idempotency key. |
+| `profile_classes` | [memory.md](memory.md#memory-access-control-via-tags-confirmed) → Restricted profile classes, [Class Lifecycle](memory.md#class-lifecycle) | A user's profile classes, `UNIQUE(user_id, name)`; `restricted` makes recall fail-closed for the class. `core_memory_blocks` cascades from it. |
+| `custom_compartments` | [memory.md](memory.md#memory-access-control-via-tags-confirmed) → Custom compartments | A user's compartments beyond the six core ones, `UNIQUE(user_id, name)`, at most 10. |
+| `evolution_events` | [evolution.md](evolution.md#evolution_events-table) | Append-only audit, one row per processed Observer fire. |
+| `scheduled_tasks` | [scheduling.md](scheduling.md#pattern-db-backed-registry--1-min-ticker--fan-out) → Agent Self-Scheduling | User- and agent-defined cron and one-off schedules behind `schedule_task` / `list_tasks` / `remove_task`, fanned out by a one-minute ticker. |
+| `voice_config` | [voice.md](voice.md#configuration-confirmed) | Singleton TTS/STT provider config; keys are `secrets` FKs. |
+| `chat_default_profiles` | — | Per-chat default profile, `UNIQUE(channel_id, platform_address)`, set by `/profile default`. No design doc; the schema comment in `src/transport/store/schema.ts` describes it. |
+| `boundary_pending` | [transport/sessions.md](transport/sessions.md#schema) → Boundary Hold | Open resume / start-fresh prompts; `boundary-janitor` scans `expires_at`. |
+| `coding_repos` | [coding-delegation.md](coding-delegation.md#task-model-confirmed-slice-1--coding_repos--coding_tasks-with-the-slice-1-column-set-conversation_id-added-to-track-triggering-conversation) → Task Model | Repos registered for coding delegation: remote, verify command, budget caps. |
+| `coding_tasks` | [coding-delegation.md](coding-delegation.md#task-model-confirmed-slice-1--coding_repos--coding_tasks-with-the-slice-1-column-set-conversation_id-added-to-track-triggering-conversation) → Task Model, [Task lifecycle](coding-delegation.md#task-lifecycle-confirmed) | One coding task: `status` lifecycle, worktree assignment, CLI session, PR metadata, idempotency key. |
+| `cogmo_instances` | [sandbox.md](sandbox.md#data-model-confirmed) | One row per process running the sandbox; containers' lineage root, closed on shutdown or by the next boot's reconcile. |
+| `containers` | [sandbox.md](sandbox.md#data-model-confirmed) | Local-Docker task containers and their children: lineage (`parent_id`, `root_task_id`, `depth`), limits, TTL, `status` with a reaped reason. |
+| `networks`, `volumes` | [sandbox.md](sandbox.md#data-model-confirmed) | Docker networks and volumes the proxy creates for a task, with the containers' lineage columns and a `created` / `reaped` status. |
+| `mcp_servers` | [integrations/mcp.md](integrations/mcp.md#mcp_servers-confirmed) | MCP server configs: name, config JSONB (transport inside it), enabled, approval status. |
+| `mcp_server_tools` | [integrations/mcp.md](integrations/mcp.md#mcp_server_tools-confirmed) | Per-tool schema hash and approval state. Cascades from `mcp_servers`. |
+| `skills` | [skills.md](skills.md#data-model-confirmed) | Live skill metadata, derived from the git repo on deploy: tier, risk tier, schedule, run-as identity, live `git_sha`. |
+| `skill_deploys` | [skills.md](skills.md#data-model-confirmed), [Deploy lifecycle](skills.md#deploy-lifecycle-confirmed) | One row per deploy of a commit; `status` lifecycle, classifier log, approver. |
+| `skill_runs` | [skills.md](skills.md#data-model-confirmed) | One row per invocation: trigger, inputs, outcome, recovery point, resource usage, idempotency key. |
+| `skill_context_calls` | [skills.md](skills.md#data-model-confirmed) | Audit of each `ctx` RPC a run made. |
+| `skills_repo_mirror` | [skills.md](skills.md#data-model-confirmed), [Repo location](skills.md#repo-location) | Singleton push state of the skills repo's mirror. |
+| `skills_repo_layout` | [skills.md](skills.md#data-model-confirmed), [Per-skill structure](skills.md#per-skill-structure) | Singleton record of the commit that moved skills to `skills/<name>/`. |
+| `web_sessions` | [web-ui.md](web-ui.md#auth-and-bind) | Web UI sessions, keyed by the SHA-256 of the opaque cookie token. |
 
 ## New Tables (Setup Infrastructure) `[confirmed]`
 
@@ -56,10 +77,6 @@ Design sketches — added via Drizzle migrations when their phase begins.
 | `agent_traces` | 2 | LLM execution log (tool calls, reasoning). FK → messages. |
 | `reflections` | 2 | Tracks Observer runs (conversation_id, covered_up_to message). |
 | `signals` | 2 | Conversation signals for evolution pipeline (re-ask, correction, etc.). |
-| `scheduled_tasks` | 2 | User/agent-defined cron + one-off schedules. Source of truth for `schedule_task` / `list_tasks` / `remove_task` agent tools and wizard recurring-tasks step. See [scheduling.md](scheduling.md) → Agent Self-Scheduling. |
-| `mcp_servers` | 2 | MCP server configs (transport, config blob, enabled, approval). See [integrations/mcp.md](integrations/mcp.md). |
-| `mcp_server_tools` | 2 | Per-tool schema hash + approval state. Cascades from `mcp_servers`. |
-| `skills` | 3 | Skill library metadata. Code on filesystem, descriptions for retrieval. |
 | `coding_repos.connector_id`, `coding_tasks.connector_id` | — | Coding on a connector. See [connectors.md](connectors.md). |
 
 ## Hindsight Tables (Managed Externally) `[confirmed]`
@@ -81,7 +98,7 @@ Hindsight server creates and manages its own tables in its own database. Do not 
 
 ## Migration Conventions `[confirmed]`
 
-- **Migrations and snapshots are tool-generated.** `pnpm db:generate` produces both the SQL file and the JSON snapshot. Do not hand-edit `migrations/NNNN_*.sql` or `migrations/meta/NNNN_snapshot.json`. The only acceptable hand-edit to `migrations/meta/_journal.json` is renaming a `tag` to match a renamed `.sql` file.
+- **Migrations and snapshots are tool-generated.** `pnpm db:generate` produces both the SQL file and the JSON snapshot. Never hand-edit `migrations/meta/NNNN_snapshot.json`; a migration's SQL is hand-edited only to add data statements and to rearrange the generated DDL around them without changing the schema it ends in ([architecture rules](../.agents/rules/architecture-rules.md) → Data statements are the hand-written exception). The only acceptable hand-edit to `migrations/meta/_journal.json` is renaming a `tag` to match a renamed `.sql` file.
 - **Format the output through biome.** drizzle-kit emits tab-indented JSON; the project formats with 2-space indent. Run `pnpm biome check --write migrations/meta/` after every `db:generate`.
 - **Per-file transactions.** The boot path uses `migratePerFile` (`src/db/migrate-per-file.ts`), one transaction per migration file. Cross-file atomicity is not preserved — a failure in file N leaves files <N committed. Required for the `ALTER TYPE … ADD VALUE` + same-tx-use pattern below.
 - **Splitting a logical schema change across two migration files** (canonical case: `ALTER TYPE … ADD VALUE 'X'` in file N, followed by a CHECK / DEFAULT / column type referencing `'X'` in file N+1 — Postgres rejects same-tx use of a freshly-added enum value): use the **schema.ts rewind dance**, not hand-rolled intermediate snapshots.

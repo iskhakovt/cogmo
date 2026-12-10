@@ -686,6 +686,62 @@ describe("DefaultCtxHandler", () => {
       }
     });
 
+    /** A 200 streaming `bytes` in chunks of `size`, so a cut can fall inside a character. */
+    function chunked(bytes: Uint8Array, size: number): Response {
+      let offset = 0;
+      const stream = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          if (offset >= bytes.byteLength) {
+            controller.close();
+            return;
+          }
+          controller.enqueue(bytes.subarray(offset, offset + size));
+          offset += size;
+        },
+      });
+      return new Response(stream, { status: 200 });
+    }
+
+    const CAP_BYTES = 5 * 1024 * 1024;
+
+    it("refuses a body one byte past the cap as response_too_large", async () => {
+      const fetchMock = vi
+        .spyOn(globalThis, "fetch")
+        .mockResolvedValue(chunked(new Uint8Array(CAP_BYTES + 1).fill(0x61), 1024 * 1024));
+      try {
+        const h = makeHandler(httpManifest(), deps());
+        const failure = await refusal(
+          h.handle({
+            method: "http.request",
+            args: { method: "GET", url: "https://api.example.com/big" },
+          }),
+        );
+        expect(failure.kind).toBe("response_too_large");
+      } finally {
+        fetchMock.mockRestore();
+      }
+    });
+
+    it("serves a body of exactly the cap whole, decoding characters split across chunks", async () => {
+      // "é" is two bytes; odd-sized chunks split some of them.
+      const text = "é".repeat(CAP_BYTES / 2);
+      const fetchMock = vi
+        .spyOn(globalThis, "fetch")
+        .mockResolvedValue(chunked(new TextEncoder().encode(text), 1_000_001));
+      try {
+        const h = makeHandler(httpManifest(), deps());
+        const out = await served(
+          h.handle({
+            method: "http.request",
+            args: { method: "GET", url: "https://api.example.com/exact" },
+          }),
+        );
+        expect(out).toMatchObject({ status: 200, body: text });
+      } finally {
+        fetchMock.mockRestore();
+      }
+    });
+
     it("surfaces a transport failure as a typed error naming the target", async () => {
       const fetchMock = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("ECONNREFUSED"));
       try {
