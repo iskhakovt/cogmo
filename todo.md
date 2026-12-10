@@ -420,6 +420,7 @@ One PR per slice, in order; each later slice assumes the earlier ones.
 - [ ] `p3` Retire `checkNoUnfinishedGitRemoteTasks` once no supported upgrade starts below the Temporal major. Every start runs it, and it passes on a migrated database only because `owed_events` exists: a later migration that drops or renames that table sends the probe back to scanning tasks on databases the major already migrated, and nothing pins it. (slice 2 bug review, 2026-12-10)
 - [ ] `p3` `cogmo seed` checks `SANDBOX_BACKEND` but not `SANDBOX_RUNTIME`, so a runtime `serve` refuses, such as a leftover `sysbox-runc`, still lets `seed` migrate before the next `serve` refuses. Parse it in `seed.ts` with `SandboxRuntimeSchema` from `sandbox/backend-config.ts`, as the backend is. (slice 2 bug review, 2026-12-10)
 - [ ] `p3` `gates.integration.test.ts` asserts the gate keyboard post before waiting on the prompt workflow's history, so a late prompt worker can fail it; wait for the post first, as the cancel-notice assertion does.
+- [ ] `p3` Have `skills/authoring-bootstrap.test.ts` run auto-registration's own fetch. Its third step copies `autoRegisterSkill`'s `git fetch <remote> +<branch>:<branch>` (`agent/coding/auto-register-skill.ts`) inline, so the chain test it heads would miss a regression in that fetch; `auto-register-skill.test.ts` pins the refspec meanwhile. Shape: extract the fetch into a helper both call. (Daytona removal slice 3 review, 2026-12-10)
 
 ### Design docs & rules
 

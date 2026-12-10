@@ -35,7 +35,7 @@ const BaseShaSchema = z
  * Discriminated by transport — `host-path` carries a host filesystem path
  * the local-Docker backend bind-mounts at `/workspace`. `git-remote` is
  * never written; it stays so a terminal row an earlier release wrote still
- * parses, and every reader refuses it or skips it.
+ * parses, and every reader that needs the host tree refuses it or skips it.
  *
  * `baseSha` is the commit the branch was cut from: the parent repo's HEAD.
  * It is saved with the assignment before the branch is cut, so a retry cuts

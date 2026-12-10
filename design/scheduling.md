@@ -204,7 +204,7 @@ const sessionState = await step.run("create-container", async () => {
 });
 ```
 
-The inline DB read is itself idempotent (a secret decrypt has no side effects), so re-running it on replay is safe even though it's not checkpointed. Concrete example: `resolveVerifyCredentials` in `src/agent/coding/verify-orchestrator.ts`. Its verdict gates verify's bare body, so a secret deleted mid-run changes the next replay's path, a residual [coding-delegation.md → Task lifecycle](coding-delegation.md#task-lifecycle-confirmed) records (the mid-run removal row); a verdict that gates belongs in a step. Temporal records activity arguments and results in workflow history in the clear, so the same rule holds there: `src/agent/coding/auto-register-skill.ts` takes the task's id and resolves the identity inside its activity.
+The inline DB read is itself idempotent (a secret decrypt has no side effects), so re-running it on replay is safe even though it's not checkpointed. Concrete example: `resolveVerifyCredentials` in `src/agent/coding/verify-orchestrator.ts`. Its verdict gates verify's bare body, so a secret deleted mid-run changes the next replay's path, a residual recorded in [coding-delegation.md → Task lifecycle](coding-delegation.md#task-lifecycle-confirmed)'s mid-run removal row; a verdict that gates belongs in a step. Temporal records activity arguments and results in workflow history in the clear, so the same rule holds there: `src/agent/coding/auto-register-skill.ts` takes the task's id and resolves the identity inside its activity.
 
 ## Agent Self-Scheduling `[proposed]`
 
