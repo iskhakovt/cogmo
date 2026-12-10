@@ -255,23 +255,29 @@ describe("DrizzleTurnLivenessStore.readTurnLiveness", () => {
       expect((await read()).waiting).toBeNull();
     });
 
-    it("counts from the conversation's newest assistant row when it is newer than the row", async () => {
+    it("counts from the row, not from a later assistant row of the conversation", async () => {
       await cutoverAt(ago(60 * MIN));
       const conv = await conversation();
       const id = await pending(conv, ago(30 * MIN));
-      await reply(conv, id, ago(2 * MIN));
+      // A pipeline stage's reply, persisted against its own inbound.
+      const stage = await inbound(conv, ago(3 * MIN), {
+        source: "pipeline",
+        batchStatus: "exempt",
+      });
+      await reply(conv, stage, ago(1 * MIN));
 
       const { waiting } = await read();
       expect(waiting).toMatchObject({ conversationId: conv.conversationId, inboundId: id });
-      expectAge(waiting?.ageMs, 2 * MIN);
+      expectAge(waiting?.ageMs, 30 * MIN);
     });
 
     it("orders conversations by their wait, not by their rows' age", async () => {
       await cutoverAt(ago(60 * MIN));
-      const repliedTo = await conversation();
+      const lapsed = await conversation();
       const quiet = await conversation();
-      const old = await pending(repliedTo, ago(40 * MIN));
-      await reply(repliedTo, old, ago(1 * MIN));
+      await pending(lapsed, ago(40 * MIN));
+      // Ended 1 minute ago.
+      await coolDown(lapsed, ago(2 * MIN), 60);
       const id = await pending(quiet, ago(10 * MIN));
 
       const { waiting } = await read();

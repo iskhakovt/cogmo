@@ -1,9 +1,9 @@
-import { and, asc, desc, eq, gt, notExists, sql } from "drizzle-orm";
+import { and, asc, eq, gt, notExists, sql } from "drizzle-orm";
 import * as R from "remeda";
 import type { Transaction } from "../../db/index.js";
 import { inboundMessages } from "../../transport/store/schema.js";
 import { cooldownEndsAt, isInCooldown } from "../cooldown.js";
-import { conversations, messages, orchestrationCutovers, turns } from "./schema.js";
+import { conversations, orchestrationCutovers, turns } from "./schema.js";
 
 /** The oldest open turn, aged on the database's clock. */
 export interface OpenTurnAge {
@@ -30,9 +30,8 @@ export interface TurnLivenessStore {
    * The oldest `open` turn, and the `pending` inbound created after the
    * `inngest_to_temporal` cutover that has waited longest in a conversation
    * with no open turn and outside its cooldown. A row's wait counts from the
-   * latest of its `created_at`, its conversation's cooldown end and its
-   * conversation's newest assistant row. Ages are against the transaction's
-   * `now()`.
+   * later of its `created_at` and its conversation's cooldown end. Ages are
+   * against the transaction's `now()`.
    */
   readTurnLiveness(tx: Transaction): Promise<TurnLiveness>;
 }
@@ -66,9 +65,9 @@ export class DrizzleTurnLivenessStore implements TurnLivenessStore {
 
   /**
    * Each candidate conversation's oldest post-cutover `pending` row, through
-   * `idx_inbound_pending`; then its wait from the later of the row, the
-   * cooldown's end and the newest assistant row. A `claimed` row always has
-   * its open turn, so `pending` is every waiting row with none.
+   * `idx_inbound_pending`, waiting from the later of the row and the
+   * cooldown's end. A `claimed` row always has its open turn, so `pending` is
+   * every waiting row with none.
    */
   async #longestWaiting(tx: Transaction): Promise<WaitingInboundAge | null> {
     const candidates = await tx
@@ -104,26 +103,19 @@ export class DrizzleTurnLivenessStore implements TurnLivenessStore {
         asc(inboundMessages.createdAt),
         asc(inboundMessages.id),
       );
-    const waits: Array<WaitingInboundAge> = [];
-    for (const row of candidates) {
-      if (isInCooldown(row.cooldownState, row.now)) continue;
-      const [lastReply] = await tx
-        .select({ createdAt: messages.createdAt })
-        .from(messages)
-        .where(and(eq(messages.conversationId, row.conversationId), eq(messages.role, "assistant")))
-        .orderBy(desc(messages.id))
-        .limit(1);
-      const since = Math.max(
-        row.createdAt.getTime(),
-        row.cooldownState === null ? 0 : cooldownEndsAt(row.cooldownState).getTime(),
-        lastReply?.createdAt.getTime() ?? 0,
-      );
-      waits.push({
-        conversationId: row.conversationId,
-        inboundId: row.inboundId,
-        ageMs: row.now.getTime() - since,
+    const waits = candidates
+      .filter((row) => !isInCooldown(row.cooldownState, row.now))
+      .map((row) => {
+        const since = Math.max(
+          row.createdAt.getTime(),
+          row.cooldownState === null ? 0 : cooldownEndsAt(row.cooldownState).getTime(),
+        );
+        return {
+          conversationId: row.conversationId,
+          inboundId: row.inboundId,
+          ageMs: row.now.getTime() - since,
+        };
       });
-    }
     return R.firstBy(waits, [(w) => w.ageMs, "desc"]) ?? null;
   }
 }
