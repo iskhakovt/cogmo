@@ -6,7 +6,9 @@
  *   is no child's failure;
  * - a lane whose id contains `alarm-fails` gets a failed `laneAlarm`;
  * - a window whose id contains `slow-fire` holds `startRun` for a second, so
- *   the test can signal it while it fires.
+ *   the test can signal it while it fires;
+ * - a workflow whose id contains `fast-retry` retries its activities after
+ *   100 ms, so a test spends seconds on a production retry policy.
  */
 
 import { RetryState } from "@temporalio/common";
@@ -45,6 +47,11 @@ export const interceptors: WorkflowInterceptorsFactory = () => ({
         }
         if (input.activityType === "startRun" && workflowId.includes("slow-fire")) {
           await sleep(1_000);
+        }
+        if (workflowId.includes("fast-retry")) {
+          const options = { ...input.options };
+          options.retry = { ...options.retry, initialInterval: "100ms" };
+          return next({ ...input, options });
         }
         return next(input);
       },

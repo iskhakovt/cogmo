@@ -216,6 +216,8 @@ export interface SkillRunner {
     idempotencyKey?: string;
     /** Who the run acts for: `ctx.user()`, and the services `ctx.memory` / `ctx.files` reach. */
     runAs: SkillRunAs;
+    /** Aborted before the run row is written: the invocation throws its reason and writes no row. */
+    signal?: AbortSignal;
   }): Promise<Result<SkillRunResult, SkillInvokeRejection>>;
 }
 
@@ -626,6 +628,7 @@ export class SkillRunnerImpl implements SkillRunner {
     trigger?: SkillRunTrigger;
     idempotencyKey?: string;
     runAs: SkillRunAs;
+    signal?: AbortSignal;
   }): Promise<Result<SkillRunResult, SkillInvokeRejection>> {
     return invokeSkill(this.#invoke, opts);
   }

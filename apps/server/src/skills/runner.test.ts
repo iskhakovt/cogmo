@@ -1033,6 +1033,30 @@ inputs:
       ).rejects.toThrow(/idempotencyKey must be non-empty/);
     });
 
+    it("writes no row for an attempt whose signal aborted before its run starts", async () => {
+      const runner = await makeRunner();
+      await runner.__registerForTests({
+        name: "echo",
+        manifestSource: ECHO_MANIFEST,
+        body: ECHO_BODY,
+      });
+      const cancel = new AbortController();
+      cancel.abort(new Error("activity cancelled"));
+
+      await expect(
+        runner.invoke({
+          name: "echo",
+          inputs: { x: 1 },
+          idempotencyKey: "skill-cron:echo:aborted",
+          runAs: runAs(),
+          signal: cancel.signal,
+        }),
+      ).rejects.toThrow(/activity cancelled/);
+      expect(
+        await tx((trx) => store.getRunByIdempotencyKey(trx, "skill-cron:echo:aborted")),
+      ).toBeUndefined();
+    });
+
     it("recovered row with recovery_point='started' is rejected as inflight", async () => {
       // Row in `recovery_point='started'` can mean either (a) a prior
       // attempt crashed mid-execute, or (b) another worker is currently
