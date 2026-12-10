@@ -15,7 +15,7 @@ import {
 } from "drizzle-orm/pg-core";
 import { z } from "zod";
 import { InboundContentSchema } from "../../agent/conversation/inbound-content.js";
-import { conversations, profiles, users } from "../../agent/store/schema.js";
+import { conversations, profiles, turns, users } from "../../agent/store/schema.js";
 import { jsonbZod, pk, ts } from "../../db/helpers.js";
 import { NormalizedImageResultSchema } from "../attachment-original.js";
 
@@ -51,6 +51,23 @@ export const inboundMessageSource = pgEnum("inbound_message_source", [
   "pipeline",
 ]);
 export type InboundMessageSource = (typeof inboundMessageSource.enumValues)[number];
+
+/**
+ * `inbound_messages.batch_status` — a chat inbound's place in turn batching
+ * (design/turn-batching.md → States): `pending` until a turn claims it,
+ * `claimed` while that turn is open, `answered` once it completes. A failed
+ * turn returns its rows to `pending`. `exempt` is a pipeline stage's prompt,
+ * which no chat turn batches; `legacy` a row the backfill found answered by
+ * cursor, with no turn on record.
+ */
+export const inboundBatchStatus = pgEnum("inbound_batch_status", [
+  "pending",
+  "claimed",
+  "answered",
+  "legacy",
+  "exempt",
+]);
+export type InboundBatchStatus = (typeof inboundBatchStatus.enumValues)[number];
 
 /**
  * `attachment_originals.state` — `decoding` is committed before an image's
@@ -164,6 +181,10 @@ export const inboundMessages = pgTable(
      * Pipeline stages use `pipeline:${runId}:${stageId}:${iteration}`.
      */
     idempotencyKey: text("idempotency_key"),
+    batchStatus: inboundBatchStatus("batch_status").notNull(),
+    // The turn that claimed or answered the row; set exactly in those states
+    // (chk_inbound_turn).
+    turnId: uuid("turn_id").references(() => turns.id),
     createdAt: ts(),
   },
   (t) => [
@@ -177,6 +198,16 @@ export const inboundMessages = pgTable(
       "chk_inbound_source_session",
       sql`(${t.source} = 'user' AND ${t.channelSessionId} IS NOT NULL AND ${t.idempotencyKey} IS NULL)
         OR (${t.source} <> 'user' AND ${t.channelSessionId} IS NULL AND ${t.idempotencyKey} IS NOT NULL)`,
+    ),
+    // Admission's read: a conversation's pending chat rows in id order.
+    index("idx_inbound_pending").on(t.conversationId, t.id).where(sql`batch_status = 'pending'`),
+    check(
+      "chk_inbound_batch_exempt",
+      sql`(${t.source} = 'pipeline') = (${t.batchStatus} = 'exempt')`,
+    ),
+    check(
+      "chk_inbound_turn",
+      sql`(${t.batchStatus} IN ('claimed', 'answered')) = (${t.turnId} IS NOT NULL)`,
     ),
   ],
 );

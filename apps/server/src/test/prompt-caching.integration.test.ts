@@ -158,6 +158,7 @@ async function turn(conversation: Conversation, content: InboundContent): Promis
       content,
       platformTs: new Date(),
       source: "user",
+      batchStatus: "pending",
     })
     .returning({ id: inboundMessages.id });
   const inboundId = expectDefined(inbound, "inbound row").id;

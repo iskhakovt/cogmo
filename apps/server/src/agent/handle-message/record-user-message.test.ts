@@ -21,7 +21,7 @@ const VOICE_BATCH: RecordUserMessageArgs = {
   voiceBundle: undefined,
   snapshot: { profileId: "profile", model: "model-a" },
   maxInboundId: "in-1",
-  firstInboundId: "in-1",
+  turnId: "turn-1",
 };
 
 function setup() {

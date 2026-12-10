@@ -11,6 +11,7 @@ import {
   type ObservationStatusValue,
   type TurnKindValue,
   turnObservations,
+  turns,
 } from "./schema.js";
 
 /** An answered turn with no observation row for a phase yet. */
@@ -237,14 +238,27 @@ export class DrizzleTurnObservationStore implements TurnObservationStore {
     tx: Transaction,
     params: { conversationId: string; phase: ObservationPhaseValue },
   ): Promise<ReadonlyArray<OpenTurn>> {
-    // Each turn's oldest row: one per cursor, the lowest id first.
+    // Each turn's oldest row: one per cursor, the lowest id first. A failed
+    // turn's user row is no row of the turn that later answers its inbounds
+    // (design/turn-batching.md → What reads the turn), though it shares their
+    // cursor, so it starts no turn.
     const turnStarts = tx
       .selectDistinctOn([messages.lastInboundMessageId], {
         cursor: messages.lastInboundMessageId,
         firstMessageId: messages.id,
       })
       .from(messages)
-      .where(eq(messages.conversationId, params.conversationId))
+      .where(
+        and(
+          eq(messages.conversationId, params.conversationId),
+          notExists(
+            tx
+              .select({ id: turns.id })
+              .from(turns)
+              .where(and(eq(turns.userMessageId, messages.id), eq(turns.status, "failed"))),
+          ),
+        ),
+      )
       .orderBy(messages.lastInboundMessageId, asc(messages.id))
       .as("turn_starts");
     const rows = await tx

@@ -413,9 +413,15 @@ describe("DrizzleTransportStore", () => {
         }),
       );
 
-      const unbatched = await tx((trx) => store.getUnbatchedInbound(trx, conversationId, null));
-      expect(unbatched).toHaveLength(1);
-      expect(unbatched[0]).toEqual({ id, content: "Hello", source: "user" });
+      const rows = await db
+        .select({
+          id: inboundMessagesTable.id,
+          content: inboundMessagesTable.content,
+          source: inboundMessagesTable.source,
+        })
+        .from(inboundMessagesTable)
+        .where(eq(inboundMessagesTable.conversationId, conversationId));
+      expect(rows).toEqual([{ id, content: "Hello", source: "user" }]);
     });
 
     it("rejects a malformed block at the content column", async () => {
@@ -438,43 +444,6 @@ describe("DrizzleTransportStore", () => {
           }),
         ),
       ).rejects.toThrow(ZodError);
-    });
-
-    it("getUnbatchedInbound respects afterId cursor", async () => {
-      const channelId = await seedChannel();
-      const { conversationId } = await seedConversation();
-      const sessionId = await seedSession(channelId, conversationId);
-      const now = new Date();
-
-      const { id: first } = await tx((trx) =>
-        store.persistInbound(trx, {
-          channelSessionId: sessionId,
-          conversationId,
-          content: "first",
-          platformTs: now,
-          source: "user",
-        }),
-      );
-      // UUIDv7 is time-ordered per millisecond — ensure distinct timestamps
-      await new Promise((r) => setTimeout(r, 2));
-      await tx((trx) =>
-        store.persistInbound(trx, {
-          channelSessionId: sessionId,
-          conversationId,
-          content: "second",
-          platformTs: now,
-          source: "user",
-        }),
-      );
-
-      const after = await tx((trx) => store.getUnbatchedInbound(trx, conversationId, first));
-      expect(after).toHaveLength(1);
-      expect(after[0]?.content).toBe("second");
-    });
-
-    it("returns empty for no inbound messages", async () => {
-      const { conversationId } = await seedConversation();
-      expect(await tx((trx) => store.getUnbatchedInbound(trx, conversationId, null))).toEqual([]);
     });
 
     it("persists a scheduled inbound and finds it by idempotencyKey", async () => {
@@ -529,6 +498,7 @@ describe("DrizzleTransportStore", () => {
         tx(async (trx) => {
           await trx.insert(inboundMessagesTable).values({
             source: "scheduled",
+            batchStatus: "pending",
             conversationId,
             content: "ping",
             platformTs: new Date(),
@@ -557,9 +527,7 @@ describe("DrizzleTransportStore", () => {
       });
     });
 
-    it("leaves pipeline-stage inbounds out of the chat turn's unbatched read", async () => {
-      // A stage prompt is consumed by the stage runner, never by
-      // handle-message — batching it would replay the stage as chat input.
+    it("writes a chat inbound pending with no turn, and a pipeline-stage inbound exempt", async () => {
       const channelId = await seedChannel();
       const { conversationId } = await seedConversation();
       const sessionId = await seedSession(channelId, conversationId, "addr-1");
@@ -572,7 +540,16 @@ describe("DrizzleTransportStore", () => {
           platformTs: new Date(),
         }),
       );
-      await tx((trx) =>
+      const fire = await tx((trx) =>
+        store.persistInbound(trx, {
+          source: "scheduled",
+          idempotencyKey: "task-1:2026-09-12T09:00:00.000Z",
+          conversationId,
+          content: "briefing",
+          platformTs: new Date(),
+        }),
+      );
+      const stage = await tx((trx) =>
         store.persistInbound(trx, {
           source: "pipeline",
           idempotencyKey: "pipeline:run-1:draft:0",
@@ -582,8 +559,20 @@ describe("DrizzleTransportStore", () => {
         }),
       );
 
-      const unbatched = await tx((trx) => store.getUnbatchedInbound(trx, conversationId, null));
-      expect(unbatched.map((r) => r.id)).toEqual([user.id]);
+      const rows = await db
+        .select({
+          id: inboundMessagesTable.id,
+          batchStatus: inboundMessagesTable.batchStatus,
+          turnId: inboundMessagesTable.turnId,
+        })
+        .from(inboundMessagesTable)
+        .where(eq(inboundMessagesTable.conversationId, conversationId))
+        .orderBy(inboundMessagesTable.id);
+      expect(rows).toEqual([
+        { id: user.id, batchStatus: "pending", turnId: null },
+        { id: fire.id, batchStatus: "pending", turnId: null },
+        { id: stage.id, batchStatus: "exempt", turnId: null },
+      ]);
     });
 
     it("getNewestInboundId returns the conversation's newest chat inbound", async () => {
@@ -628,6 +617,7 @@ describe("DrizzleTransportStore", () => {
         tx(async (trx) => {
           await trx.insert(inboundMessagesTable).values({
             source: "pipeline",
+            batchStatus: "exempt",
             conversationId,
             content: "stage prompt",
             platformTs: new Date(),
@@ -638,7 +628,7 @@ describe("DrizzleTransportStore", () => {
   });
 
   describe("getSourceSessions", () => {
-    it("returns sessions that sent inbound messages in the range", async () => {
+    it("returns the sessions that sent the named inbound rows", async () => {
       const channelId = await seedChannel();
       const { conversationId } = await seedConversation();
       const sessionId = await seedSession(channelId, conversationId, "addr-1");
@@ -654,11 +644,7 @@ describe("DrizzleTransportStore", () => {
       );
 
       const result = await tx((trx) =>
-        store.getSourceSessions(trx, {
-          conversationId,
-          prevCursor: null,
-          maxInboundId: inboundId,
-        }),
+        store.getSourceSessions(trx, { conversationId, inboundIds: [inboundId] }),
       );
       expect(result).toHaveLength(1);
       expect(result[0]?.id).toBe(sessionId);
@@ -691,11 +677,7 @@ describe("DrizzleTransportStore", () => {
       );
 
       const result = await tx((trx) =>
-        store.getSourceSessions(trx, {
-          conversationId,
-          prevCursor: null,
-          maxInboundId: inboundId,
-        }),
+        store.getSourceSessions(trx, { conversationId, inboundIds: [inboundId] }),
       );
       expect(result).toHaveLength(0);
     });
@@ -718,16 +700,12 @@ describe("DrizzleTransportStore", () => {
       await tx((trx) => store.closeSession(trx, sessionId));
 
       const result = await tx((trx) =>
-        store.getSourceSessions(trx, {
-          conversationId,
-          prevCursor: null,
-          maxInboundId: inboundId,
-        }),
+        store.getSourceSessions(trx, { conversationId, inboundIds: [inboundId] }),
       );
       expect(result).toHaveLength(0);
     });
 
-    it("respects prevCursor lower bound", async () => {
+    it("reads only the named rows, whatever their order", async () => {
       const channelId = await seedChannel();
       const { conversationId } = await seedConversation();
       const s1 = await seedSession(channelId, conversationId, "addr-1");
@@ -753,14 +731,11 @@ describe("DrizzleTransportStore", () => {
         }),
       );
 
-      // With prevCursor = firstInbound, only s2's message is in range
+      // Only the named rows' sessions: s2's message, not s1's below it.
       const result = await tx((trx) =>
-        store.getSourceSessions(trx, {
-          conversationId,
-          prevCursor: firstInbound,
-          maxInboundId: secondInbound,
-        }),
+        store.getSourceSessions(trx, { conversationId, inboundIds: [secondInbound] }),
       );
+      expect(firstInbound < secondInbound).toBe(true);
       expect(result).toHaveLength(1);
       expect(result[0]?.platformAddress).toBe("addr-2");
     });
@@ -791,11 +766,7 @@ describe("DrizzleTransportStore", () => {
       );
 
       const result = await tx((trx) =>
-        store.getSourceSessions(trx, {
-          conversationId,
-          prevCursor: null,
-          maxInboundId: lastInbound,
-        }),
+        store.getSourceSessions(trx, { conversationId, inboundIds: [lastInbound] }),
       );
       expect(result).toHaveLength(1);
     });

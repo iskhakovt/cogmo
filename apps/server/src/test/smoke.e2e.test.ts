@@ -96,6 +96,7 @@ describe("e2e smoke", () => {
         content: "Hello integration test",
         platformTs: new Date(),
         source: "user",
+        batchStatus: "pending",
       })
       .returning({ id: inboundMessages.id });
 

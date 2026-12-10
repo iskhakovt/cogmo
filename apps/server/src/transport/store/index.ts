@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, gt, inArray, lt, lte, ne, notExists, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, lt, ne, notExists, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import * as R from "remeda";
 import { match, P } from "ts-pattern";
@@ -28,7 +28,6 @@ import {
   channels,
   chatDefaultProfiles,
   FIXED_IDENTITY_CHANNEL,
-  type InboundMessageSource,
   inboundMessages,
   userIdentities,
 } from "./schema.js";
@@ -247,13 +246,6 @@ export interface TransportStore {
     idempotencyKey: string,
   ): Promise<{ id: string; conversationId: string } | undefined>;
 
-  /** Load unbatched inbound messages after a cursor (null = all). */
-  getUnbatchedInbound(
-    tx: Transaction,
-    conversationId: string,
-    afterId: string | null,
-  ): Promise<ReadonlyArray<{ id: string; content: InboundContent; source: InboundMessageSource }>>;
-
   /** The conversation's newest committed inbound a chat turn batches (not `pipeline`), or null with none. */
   getNewestInboundId(tx: Transaction, conversationId: string): Promise<string | null>;
 
@@ -277,14 +269,10 @@ export interface TransportStore {
    */
   getVoiceMaxReplyChars(tx: Transaction, conversationId: string): Promise<number | null>;
 
-  /** Find sessions that contributed inbound messages in the given range (source routing). */
+  /** The active sessions that sent these inbound rows (source routing). */
   getSourceSessions(
     tx: Transaction,
-    params: {
-      conversationId: string;
-      prevCursor: string | null;
-      maxInboundId: string;
-    },
+    params: { conversationId: string; inboundIds: ReadonlyArray<string> },
   ): Promise<ReadonlyArray<Session>>;
 
   /** Find active sessions with receive='all' for a conversation. */
@@ -772,6 +760,8 @@ export class DrizzleTransportStore implements TransportStore {
   }
 
   async persistInbound(tx: Transaction, params: PersistInboundParams): Promise<{ id: string }> {
+    // A chat inbound waits for a turn; a pipeline stage's prompt is no turn's
+    // (chk_inbound_batch_exempt).
     const row =
       params.source === "user"
         ? {
@@ -780,6 +770,7 @@ export class DrizzleTransportStore implements TransportStore {
             conversationId: params.conversationId,
             content: params.content,
             platformTs: params.platformTs,
+            batchStatus: "pending" as const,
           }
         : {
             source: params.source,
@@ -787,6 +778,7 @@ export class DrizzleTransportStore implements TransportStore {
             conversationId: params.conversationId,
             content: params.content,
             platformTs: params.platformTs,
+            batchStatus: params.source === "pipeline" ? ("exempt" as const) : ("pending" as const),
           };
     return single(
       await tx.insert(inboundMessages).values(row).returning({ id: inboundMessages.id }),
@@ -803,31 +795,6 @@ export class DrizzleTransportStore implements TransportStore {
       .where(eq(inboundMessages.idempotencyKey, idempotencyKey))
       .limit(1);
     return rows[0];
-  }
-
-  async getUnbatchedInbound(
-    tx: Transaction,
-    conversationId: string,
-    afterId: string | null,
-  ): Promise<ReadonlyArray<{ id: string; content: InboundContent; source: InboundMessageSource }>> {
-    // Pipeline-stage prompts are consumed by the stage runner, never by a
-    // chat turn — batching one would replay the stage as chat input.
-    const conditions = [
-      eq(inboundMessages.conversationId, conversationId),
-      ne(inboundMessages.source, "pipeline"),
-    ];
-    if (afterId) {
-      conditions.push(gt(inboundMessages.id, afterId));
-    }
-    return tx
-      .select({
-        id: inboundMessages.id,
-        content: inboundMessages.content,
-        source: inboundMessages.source,
-      })
-      .from(inboundMessages)
-      .where(and(...conditions))
-      .orderBy(inboundMessages.id);
   }
 
   async getNewestInboundId(tx: Transaction, conversationId: string): Promise<string | null> {
@@ -922,21 +889,15 @@ export class DrizzleTransportStore implements TransportStore {
 
   async getSourceSessions(
     tx: Transaction,
-    params: {
-      conversationId: string;
-      prevCursor: string | null;
-      maxInboundId: string;
-    },
+    params: { conversationId: string; inboundIds: ReadonlyArray<string> },
   ): Promise<ReadonlyArray<Session>> {
+    if (params.inboundIds.length === 0) return [];
     const conditions = [
       eq(inboundMessages.conversationId, params.conversationId),
-      lte(inboundMessages.id, params.maxInboundId),
+      inArray(inboundMessages.id, [...params.inboundIds]),
       eq(channelSessions.status, "active"),
       ne(channelSessions.receive, "none"),
     ];
-    if (params.prevCursor) {
-      conditions.push(gt(inboundMessages.id, params.prevCursor));
-    }
     return tx
       .selectDistinctOn([channelSessions.id], {
         id: channelSessions.id,

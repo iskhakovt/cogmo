@@ -1,35 +1,35 @@
 import type { Logger } from "pino";
+import { match } from "ts-pattern";
 import type { Transactor } from "../../db/index.js";
 import type { Durable } from "../../inngest/durable.js";
 import type { DeliveryRouter } from "../../transport/delivery-router.js";
-import type { TransportStore } from "../../transport/store/index.js";
-import { buildInCooldownReply, isInCooldown } from "../cooldown.js";
-import type { DebounceConfig } from "../debounce.js";
+import { buildInCooldownReply } from "../cooldown.js";
 import type { AgentStore, VoiceMode } from "../store/index.js";
 import type { CooldownState } from "../store/schema.js";
+import { type AdmittedTurn, type AdmitWakeDeps, admitWake, type Wake } from "../turn/admit-wake.js";
 import type { InboundRow } from "./inbound-batch.js";
 
 export interface AdmitTurnDeps {
   runInTx: Transactor;
-  agentStore: Pick<AgentStore, "getConversation" | "getLastAssistantMessage" | "getProfile">;
-  transportStore: Pick<TransportStore, "getUnbatchedInbound">;
+  agentStore: Pick<AgentStore, "getConversation" | "getLastAssistantMessage" | "getProfile"> &
+    AdmitWakeDeps["turnStore"];
   deliveryRouter: Pick<DeliveryRouter, "notifyConversation">;
-  resumePolicy: DebounceConfig["resumePolicy"];
 }
 
 export interface AdmitTurnArgs {
   conversationId: string;
-  /** The `inbound/ready` trigger; null for a flush. */
-  triggerInboundId: string | null;
+  /** The turn's durable id: `inngest:<runId>`. */
+  executionKey: string;
+  wake: Wake;
   turnLogger: Logger;
 }
 
 /**
- * Why a turn ends without a reply. Admission's guards skip before any work;
- * `superseded` is a turn whose loop ran and was billed, but whose reply
- * `persist-new-messages` refused.
+ * Why a turn ends without a reply. Admission's outcomes skip before any work
+ * (design/turn-batching.md → Admission); `turn_failed` is a turn that failed
+ * while its run lived, which stops at its next status read.
  */
-export type TurnSkipReason = "stale" | "await_input" | "no_messages" | "cooldown" | "superseded";
+export type TurnSkipReason = "stale" | "none" | "deferred" | "cooldown" | "turn_failed";
 
 /** The conversation row as `load-conversation` returns it. */
 export interface AdmittedConversation {
@@ -37,7 +37,6 @@ export interface AdmittedConversation {
   userId: string;
   profileId: string;
   isPrivate: boolean;
-  /** Null unless a failed run put the conversation in cooldown; an admitted one has elapsed. */
   cooldownState: CooldownState | null;
   voiceMode: VoiceMode | null;
 }
@@ -58,27 +57,30 @@ export type Admission =
       /** The previous reply's row and inbound cursor; none before the first reply. */
       lastAssistant: { id: string; lastInboundMessageId: string } | null;
       snapshot: TurnSnapshot;
-      /** The unbatched inbound rows, never empty. */
+      /** The turn the admission opened, or the one this execution opened before. */
+      turn: AdmittedTurn;
+      /** The turn's rows, in id order; never empty. */
       inboundMessages: ReadonlyArray<InboundRow>;
     };
 
 /**
- * Admission: load the conversation, the previous turn's cursor, the turn
- * snapshot and the unbatched inbound batch, and decide whether this delivery
- * of `inbound/ready` runs a turn at all. A conversation in cooldown gets the
- * hand-built in-cooldown reply and no turn.
+ * Admission: load the conversation, the previous reply, the turn snapshot,
+ * then decide in one transaction behind the conversation write whether this
+ * wake opens a turn and which rows it takes ({@link admitWake}). A wake that
+ * meets an open cooldown claims nothing; one a `user` row triggered gets the
+ * hand-built in-cooldown reply.
  *
  * Steps, in order: `load-conversation`, `last-assistant`, `load-turn-snapshot`,
- * `load-inbound` (unless a guard skips first), `in-cooldown-reply` (only when
- * the cooldown guard skips).
+ * `load-inbound` (the admission), `in-cooldown-reply` (only for a cooldown
+ * that owes the notice).
  */
 export async function admitTurn(
   step: Durable,
   deps: AdmitTurnDeps,
   args: AdmitTurnArgs,
 ): Promise<Admission> {
-  const { agentStore, transportStore } = deps;
-  const { conversationId, triggerInboundId, turnLogger } = args;
+  const { agentStore } = deps;
+  const { conversationId, turnLogger } = args;
 
   const conv = await step.run("load-conversation", async () => {
     const found = await deps.runInTx((tx) => agentStore.getConversation(tx, conversationId));
@@ -88,6 +90,8 @@ export async function admitTurn(
 
   const { profileId } = conv;
 
+  // Read for the turn's other readers (the prompt, the idle cursor); the
+  // admission reads nothing memoized here.
   const lastAssistant = await step.run("last-assistant", async () => {
     const found = await deps.runInTx((tx) =>
       agentStore.getLastAssistantMessage(tx, conversationId),
@@ -113,88 +117,56 @@ export async function admitTurn(
     };
   });
 
-  // Guard 1 — Staleness: trigger was already batched into a previous turn.
-  // null trigger = flush, skip this check.
-  if (
-    triggerInboundId !== null &&
-    lastAssistant?.lastInboundMessageId &&
-    triggerInboundId <= lastAssistant.lastInboundMessageId
-  ) {
-    return skipped("stale");
-  }
-
-  // Guard 2 — Await_input: trigger was created before the last response.
-  if (
-    deps.resumePolicy === "await_input" &&
-    triggerInboundId !== null &&
-    lastAssistant &&
-    triggerInboundId < lastAssistant.id
-  ) {
-    return skipped("await_input");
-  }
-
-  const inboundMessages = await step.run("load-inbound", async () => {
-    return deps.runInTx((tx) =>
-      transportStore.getUnbatchedInbound(
-        tx,
-        conversationId,
-        lastAssistant?.lastInboundMessageId ?? null,
-      ),
+  const admission = await step.run("load-inbound", async () => {
+    const decided = await admitWake(
+      { runInTx: deps.runInTx, turnStore: agentStore },
+      { conversationId, executionKey: args.executionKey, wake: args.wake },
     );
+    if (decided.isErr()) {
+      // `load-conversation` found it; only a deletion since removes it.
+      throw new Error(`Conversation not found: ${conversationId}`);
+    }
+    return decided.value;
   });
 
-  // No unbatched messages — nothing to process (e.g., flush with no new input)
-  if (inboundMessages.length === 0) {
-    return skipped("no_messages");
-  }
-
-  // Cooldown guard — `recover-conversation` writes a `cooldown_state`
-  // blob on conversations whose `handle-message` runs exhausted retries
-  // (or failed non-retriably). While the cooldown window is open, we
-  // refuse to spend more LLM calls; the user gets a terse hand-built
-  // reply with a retry-time estimate.
-  //
-  // Placement is deliberate — *after* the no_messages / staleness /
-  // await_input exits — so the cooldown reply only fires when there's
-  // a real triggering inbound the user is actively trying to deliver.
-  // Otherwise a null-trigger flush during cooldown would send a reply
-  // to a message that doesn't exist.
-  //
-  // The debounce contract caps the reply rate naturally: a burst of
-  // user messages during one debounce window coalesces to one
-  // `inbound/ready` and one cooldown reply. Across multiple debounce
-  // windows in the same cooldown the user gets N replies, where N is
-  // the number of user-active windows — not a tight loop. See
-  // design/agent-resilience.md → In-cooldown reply.
-  //
-  // Inbounds stay unbatched — `getUnbatchedInbound` is a pure SELECT,
-  // so when the cooldown elapses the next `inbound/ready` loads the
-  // entire backlog as one batch.
-  const guardNow = new Date();
-  if (conv.cooldownState !== null && isInCooldown(conv.cooldownState, guardNow)) {
-    const cooldownState = conv.cooldownState;
-    await step.run("in-cooldown-reply", async () => {
-      try {
-        await deps.deliveryRouter.notifyConversation(
-          conversationId,
-          buildInCooldownReply(cooldownState, guardNow),
-        );
-      } catch (notifyErr) {
-        // Best-effort delivery — same shape as `onFailure`'s
-        // `notify-user`. Swallowing prevents a transient session-lookup
-        // or transport blip from propagating up, exhausting Inngest's
-        // retry budget, and tripping `onFailure` → spuriously doubling
-        // the cooldown for what's really just a delivery hiccup.
-        turnLogger.error(
-          { err: notifyErr },
-          "in-cooldown-reply: notifyConversation failed; conversation stays in cooldown",
-        );
+  return match(admission)
+    .returnType<Promise<Admission>>()
+    .with({ kind: "admitted" }, async ({ turn }) => ({
+      kind: "admitted",
+      conv,
+      lastAssistant,
+      snapshot,
+      turn,
+      inboundMessages: turn.rows,
+    }))
+    .with({ kind: "none" }, async () => skipped("none"))
+    .with({ kind: "stale" }, async () => skipped("stale"))
+    .with({ kind: "deferred" }, async () => skipped("deferred"))
+    .with({ kind: "cooldown" }, async ({ cooldownState, now, notify }) => {
+      // The rows stay `pending`: the next wake after the lapse admits them
+      // all. The notice is one per window wake a `user` row triggered, as
+      // design/agent-resilience.md → In-cooldown reply has it; best-effort.
+      if (notify) {
+        await step.run("in-cooldown-reply", async () => {
+          try {
+            await deps.deliveryRouter.notifyConversation(
+              conversationId,
+              buildInCooldownReply(cooldownState, new Date(now)),
+            );
+          } catch (notifyErr) {
+            // Swallowing keeps a transient session-lookup or transport blip
+            // from exhausting the retry budget and tripping `onFailure`,
+            // which would arm the cooldown again for a delivery hiccup.
+            turnLogger.error(
+              { err: notifyErr },
+              "in-cooldown-reply: notifyConversation failed; conversation stays in cooldown",
+            );
+          }
+        });
       }
-    });
-    return skipped("cooldown");
-  }
-
-  return { kind: "admitted", conv, lastAssistant, snapshot, inboundMessages };
+      return skipped("cooldown");
+    })
+    .exhaustive();
 }
 
 function skipped(reason: TurnSkipReason): Admission {

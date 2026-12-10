@@ -37,7 +37,7 @@ export interface FreezeTurnInputsArgs {
   userId: string;
   profileId: string;
   conversation: { isPrivate: boolean; voiceMode: VoiceMode | null };
-  routing: Pick<RoutingContext, "maxInboundId" | "prevCursor" | "kind">;
+  routing: RoutingContext["routing"];
   voiceBundle: VoiceBundle | undefined;
   /** The batch's most recent inbound: the voice decision mirrors its modality. */
   lastInboundContent: InboundContent;
@@ -106,7 +106,7 @@ export async function freezeTurnInputs(
     conversationId,
     runId: args.runId,
     isPrivate: conversation.isPrivate,
-    ...args.routing,
+    routing: args.routing,
     ...(profile && {
       streamOpts: {
         chunkChars: profile.streamChunkChars,

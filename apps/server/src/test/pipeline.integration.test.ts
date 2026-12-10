@@ -348,6 +348,7 @@ describe("message pipeline", () => {
         content: "Hello integration test",
         platformTs: new Date(),
         source: "user",
+        batchStatus: "pending",
       })
       .returning({ id: inboundMessages.id });
 
@@ -404,6 +405,7 @@ describe("message pipeline", () => {
         content: "draw me a cat in a hat",
         platformTs: new Date(),
         source: "user",
+        batchStatus: "pending",
       })
       .returning({ id: inboundMessages.id });
 
@@ -492,6 +494,7 @@ describe("message pipeline", () => {
         content: [{ type: "voice", path, mediaType: "audio/ogg" }],
         platformTs: new Date(),
         source: "user",
+        batchStatus: "pending",
       })
       .returning({ id: inboundMessages.id });
 
@@ -563,6 +566,7 @@ describe("message pipeline", () => {
         content: "Hello integration test",
         platformTs: new Date(),
         source: "user",
+        batchStatus: "pending",
       })
       .returning({ id: inboundMessages.id });
 
