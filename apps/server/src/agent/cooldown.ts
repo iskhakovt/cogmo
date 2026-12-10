@@ -44,6 +44,9 @@ export function isInCooldown(state: CooldownState | null, now: Date): boolean {
   return now.getTime() < cooldownEndsAt(state).getTime();
 }
 
+/** The lapse wake's caps, carried in its trigger: its check budget and shortest recheck wait. */
+export const COOLDOWN_LAPSE_CAPS = { maxChecks: 5, minRecheckMs: 1_000 } as const;
+
 /** The `conversation/cooldown/entered` id of the failed run whose write armed a cooldown. */
 export function cooldownEnteredEventId(runId: string): string {
   return `cooldown-entered-${runId}`;

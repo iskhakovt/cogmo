@@ -1,18 +1,21 @@
 /**
  * One run of `cooldown-lapse-wake` (`cooldown-lapse-wake.ts`): sleep out the
  * epoch's cooldown on a server timer, then check it on the database's clock,
- * at most `LAPSE_CHECKS` times. A lapsed or cleared cooldown emits the
+ * at most `maxChecks` times. A lapsed or cleared cooldown emits the
  * conversation's `inbound/ready` with `origin: cooldown_lapse`; a newer epoch
  * ends the run with no emit; a last check that still reads `wait` fails it as
- * `cooldown_lapse_unconfirmed`, which the lane reports. The loop's state is
- * the check count.
+ * `cooldown_lapse_unconfirmed`, which the lane reports. The check budget and
+ * the shortest recheck wait come in the trigger, so a run keeps the values it
+ * started with. Its phase and check count are readable through
+ * `cooldownLapseStateQuery`.
  */
 
 import { ApplicationFailure } from "@temporalio/common";
-import { proxyActivities, sleep } from "@temporalio/workflow";
+import { defineQuery, proxyActivities, setHandler, sleep } from "@temporalio/workflow";
 import { match } from "ts-pattern";
 import type { FlowActivities } from "../temporal/flow/activities.js";
 import type { FlowEventOf } from "../temporal/flow/types.js";
+import type { CooldownLapse } from "./conversation/check-cooldown-lapse.js";
 import { cooldownLapseWakeEventId } from "./cooldown.js";
 import type { CooldownLapseWakeActivities } from "./cooldown-lapse-wake.js";
 
@@ -27,11 +30,17 @@ const { emit } = proxyActivities<FlowActivities>({
   retry: { initialInterval: "1s", maximumInterval: "30s", maximumAttempts: Infinity },
 });
 
-/** Checks before the run gives up on an epoch that reads open. */
-const LAPSE_CHECKS = 5;
+/**
+ * Where the run is: on a timer (the cooldown, or a wait between checks),
+ * reading the cooldown, or emitting the wake. `checks` counts the checks
+ * started.
+ */
+export type CooldownLapsePhase =
+  | { phase: "sleeping"; checks: number }
+  | { phase: "checking"; checks: number }
+  | { phase: "waking"; checks: number };
 
-/** The shortest wait between two checks. */
-const MIN_RECHECK_MS = 1_000;
+export const cooldownLapseStateQuery = defineQuery<CooldownLapsePhase>("cooldownLapseState");
 
 export type CooldownLapseWakeResult =
   | { kind: "woken"; checks: number }
@@ -40,14 +49,21 @@ export type CooldownLapseWakeResult =
 export async function cooldownLapseWakeWorkflow(
   event: FlowEventOf<"conversation/cooldown/lapse-armed">,
 ): Promise<CooldownLapseWakeResult> {
-  const { conversationId, epoch, cooldownSeconds } = event.data;
-  await sleep(cooldownSeconds * 1000);
-  for (let checks = 1; ; checks++) {
-    const lapse = await checkCooldownLapse({ conversationId, epoch });
-    // The run's result once it ends, or null after a wait for the next check.
-    const ended = await match(lapse)
+  const { conversationId, epoch, cooldownSeconds, maxChecks, minRecheckMs } = event.data;
+  let state: CooldownLapsePhase = { phase: "sleeping", checks: 0 };
+  setHandler(cooldownLapseStateQuery, () =>
+    match(state)
+      .returnType<CooldownLapsePhase>()
+      .with({ phase: "sleeping" }, { phase: "checking" }, { phase: "waking" }, (s) => ({ ...s }))
+      .exhaustive(),
+  );
+
+  /** The run's result once it ends, or null after a wait for the next check. */
+  const act = (lapse: CooldownLapse, checks: number) =>
+    match(lapse)
       .returnType<Promise<CooldownLapseWakeResult | null>>()
       .with({ kind: "lapsed" }, async () => {
+        state = { phase: "waking", checks };
         await emit([
           {
             name: "inbound/ready",
@@ -59,7 +75,7 @@ export async function cooldownLapseWakeWorkflow(
       })
       .with({ kind: "superseded" }, async () => ({ kind: "superseded", checks }))
       .with({ kind: "wait" }, async ({ remainingMs }) => {
-        if (checks >= LAPSE_CHECKS) {
+        if (checks >= maxChecks) {
           throw ApplicationFailure.create({
             type: "cooldown_lapse_unconfirmed",
             message: "cooldown_lapse_unconfirmed",
@@ -67,10 +83,16 @@ export async function cooldownLapseWakeWorkflow(
             details: [{ conversationId, epoch, checks }],
           });
         }
-        await sleep(Math.max(remainingMs, MIN_RECHECK_MS));
+        state = { phase: "sleeping", checks };
+        await sleep(Math.max(remainingMs, minRecheckMs));
         return null;
       })
       .exhaustive();
+
+  await sleep(cooldownSeconds * 1000);
+  for (let checks = 1; ; checks++) {
+    state = { phase: "checking", checks };
+    const ended = await act(await checkCooldownLapse({ conversationId, epoch }), checks);
     if (ended !== null) return ended;
   }
 }

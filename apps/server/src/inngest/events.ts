@@ -222,7 +222,8 @@ export const conversationCooldownEntered = eventType("conversation/cooldown/ente
  * A streak's first failure armed a cooldown (design/turn-batching.md → After
  * a failure): `recover-conversation` emits it when its keyed write returns
  * `consecutiveFailures` 1, and `cooldown-lapse-wake` runs once per epoch on
- * it. `epoch` is the cooldown's `lastErroredAt`. Id
+ * it. `epoch` is the cooldown's `lastErroredAt`; `maxChecks` and
+ * `minRecheckMs` are the run's caps, fixed when it is armed. Id
  * `cooldown-lapse-armed-<conversationId>-<epoch>`.
  */
 export const conversationCooldownLapseArmed = eventType("conversation/cooldown/lapse-armed", {
@@ -230,6 +231,10 @@ export const conversationCooldownLapseArmed = eventType("conversation/cooldown/l
     conversationId: z.string(),
     epoch: z.string().datetime({ offset: true }),
     cooldownSeconds: z.number().int().positive(),
+    /** Checks before the wake gives up on an epoch that reads open. */
+    maxChecks: z.number().int().positive(),
+    /** The shortest wait between two checks. */
+    minRecheckMs: z.number().int().positive(),
   }),
 });
 
@@ -290,9 +295,8 @@ export function calculateElapsedCooldown(lastErroredAt: string): number {
 
 /**
  * Build a `conversation/cooldown/cleared` event payload with a
- * required bus-dedup `id`. Mirrors `buildConversationErroredEvent` and
- * `buildConversationCooldownEnteredEvent` — the dedup contract is
- * symmetric across all `conversation/*` events, and a missing id is
+ * required bus-dedup `id`. Mirrors `buildConversationErroredEvent` — the
+ * dedup contract is symmetric across all `conversation/*` events, and a missing id is
  * always a bug in the caller (Inngest's at-least-once delivery on
  * `Durable.sendEvent` would otherwise produce duplicate events; same risk
  * for caller-side retries through `inngest.send`).

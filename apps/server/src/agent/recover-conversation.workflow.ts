@@ -10,7 +10,11 @@ import { log, proxyActivities } from "@temporalio/workflow";
 import { match } from "ts-pattern";
 import type { FlowActivities } from "../temporal/flow/activities.js";
 import type { FlowEventOf } from "../temporal/flow/types.js";
-import { cooldownEnteredEventId, cooldownLapseArmedEventId } from "./cooldown.js";
+import {
+  COOLDOWN_LAPSE_CAPS,
+  cooldownEnteredEventId,
+  cooldownLapseArmedEventId,
+} from "./cooldown.js";
 import type { RecoverConversationActivities } from "./recover-conversation.js";
 
 const { writeConversationCooldown } = proxyActivities<RecoverConversationActivities>({
@@ -75,7 +79,12 @@ export async function recoverConversationWorkflow(
               {
                 name: "conversation/cooldown/lapse-armed" as const,
                 id: cooldownLapseArmedEventId(conversationId, lastErroredAt),
-                data: { conversationId, epoch: lastErroredAt, cooldownSeconds },
+                data: {
+                  conversationId,
+                  epoch: lastErroredAt,
+                  cooldownSeconds,
+                  ...COOLDOWN_LAPSE_CAPS,
+                },
               },
             ]
           : []),

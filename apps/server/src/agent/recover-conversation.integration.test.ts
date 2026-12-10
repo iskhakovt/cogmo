@@ -24,6 +24,7 @@ import {
 import { expectDefined } from "../test/assertions.js";
 import type { CooldownLapse } from "./conversation/check-cooldown-lapse.js";
 import {
+  COOLDOWN_LAPSE_CAPS,
   cooldownEnteredEventId,
   cooldownLapseArmedEventId,
   cooldownLapseWakeEventId,
@@ -32,6 +33,7 @@ import {
   type CooldownLapseWakeActivities,
   cooldownLapseWakeFunction,
 } from "./cooldown-lapse-wake.js";
+import { cooldownLapseStateQuery } from "./cooldown-lapse-wake.workflow.js";
 import {
   type CooldownWrite,
   type RecoverConversationActivities,
@@ -115,13 +117,18 @@ async function report(conversationId: string, runId: string): Promise<string> {
   return flowWorkflowId(recoverConversationFunction.id, event.id);
 }
 
-async function armLapse(conversationId: string, epoch: string, cooldownSeconds: number) {
+async function armLapse(
+  conversationId: string,
+  epoch: string,
+  cooldownSeconds: number,
+  caps: { maxChecks: number; minRecheckMs: number },
+) {
   const id = cooldownLapseArmedEventId(conversationId, epoch);
   const emitted = await flow.dispatcher.emit([
     {
       name: "conversation/cooldown/lapse-armed",
       id,
-      data: { conversationId, epoch, cooldownSeconds },
+      data: { conversationId, epoch, cooldownSeconds, ...caps },
     },
   ]);
   expect(emitted.isOk()).toBe(true);
@@ -181,6 +188,13 @@ describe("recover-conversation", () => {
     expect(wake).toMatchObject({
       name: "inbound/ready",
       data: { conversationId, triggerInboundId: null, origin: "cooldown_lapse" },
+    });
+    expect(
+      flow.inngestSent.find(
+        (event) => event.id === cooldownLapseArmedEventId(conversationId, epoch),
+      ),
+    ).toMatchObject({
+      data: { conversationId, epoch, cooldownSeconds: 1, ...COOLDOWN_LAPSE_CAPS },
     });
     // The keyed write retries: a crash after its commit still reaches the emits.
     const history = await flow.temporal.client.workflow.getHandle(recoverId).fetchHistory();
@@ -253,7 +267,7 @@ describe("cooldown-lapse-wake", () => {
     const epoch = newEpoch();
     checks.set(epoch, [{ kind: "superseded" }]);
 
-    expect(await resultOf(await armLapse(conversationId, epoch, 1))).toEqual({
+    expect(await resultOf(await armLapse(conversationId, epoch, 1, COOLDOWN_LAPSE_CAPS))).toEqual({
       kind: "superseded",
       checks: 1,
     });
@@ -267,9 +281,9 @@ describe("cooldown-lapse-wake", () => {
     checks.set(first, [{ kind: "lapsed" }]);
     checks.set(second, [{ kind: "lapsed" }]);
 
-    const firstId = await armLapse(conversationId, first, 2);
-    const secondId = await armLapse(conversationId, second, 2);
-    expect(await armLapse(conversationId, first, 2)).toBe(firstId);
+    const firstId = await armLapse(conversationId, first, 2, COOLDOWN_LAPSE_CAPS);
+    const secondId = await armLapse(conversationId, second, 2, COOLDOWN_LAPSE_CAPS);
+    expect(await armLapse(conversationId, first, 2, COOLDOWN_LAPSE_CAPS)).toBe(firstId);
 
     // Both sleep out their cooldown side by side, neither queued behind the other.
     await until(
@@ -277,6 +291,9 @@ describe("cooldown-lapse-wake", () => {
         (await statusOf(firstId)) === "RUNNING" && (await statusOf(secondId)) === "RUNNING",
       15_000,
     );
+    expect(
+      await flow.temporal.client.workflow.getHandle(firstId).query(cooldownLapseStateQuery),
+    ).toEqual({ phase: "sleeping", checks: 0 });
     await Promise.all([resultOf(firstId), resultOf(secondId)]);
     expect(checkCalls.filter((call) => call === first)).toHaveLength(1);
     expect(checkCalls.filter((call) => call === second)).toHaveLength(1);
@@ -287,17 +304,17 @@ describe("cooldown-lapse-wake", () => {
     ).toHaveLength(1);
   });
 
-  it("fails a fifth wait as cooldown_lapse_unconfirmed, which the lane reports", {
+  it("fails its last allowed wait as cooldown_lapse_unconfirmed, which the lane reports", {
     timeout: 60_000,
   }, async () => {
     const conversationId = randomUUID();
     const epoch = newEpoch();
     checks.set(epoch, [{ kind: "wait", remainingMs: 10 }]);
 
-    const wakeId = await armLapse(conversationId, epoch, 1);
+    const wakeId = await armLapse(conversationId, epoch, 1, { maxChecks: 3, minRecheckMs: 200 });
 
     await expect(resultOf(wakeId)).rejects.toThrow();
-    expect(checkCalls.filter((call) => call === epoch)).toHaveLength(5);
+    expect(checkCalls.filter((call) => call === epoch)).toHaveLength(3);
     await until(() => begun(flow.journal, `on-failure:failed:${wakeId}`).length === 1, 15_000);
     const [reported] = begun(flow.journal, `on-failure:failed:${wakeId}`);
     expect(expectDefined(reported, "report").data).toMatchObject({
@@ -317,7 +334,7 @@ describe("cooldown-lapse-wake", () => {
     const epoch = newEpoch();
     checks.set(epoch, ["throw"]);
 
-    const wakeId = await armLapse(conversationId, epoch, 1);
+    const wakeId = await armLapse(conversationId, epoch, 1, COOLDOWN_LAPSE_CAPS);
 
     await expect(resultOf(wakeId)).rejects.toThrow();
     expect(checkCalls.filter((call) => call === epoch)).toHaveLength(5);
