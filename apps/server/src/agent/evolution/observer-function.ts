@@ -6,6 +6,7 @@
  * compartment description or memory content passes through workflow history.
  */
 
+import { ApplicationFailure, CancelledFailure } from "@temporalio/common";
 import { err, ok, type Result } from "neverthrow";
 import type { Transactor } from "../../db/index.js";
 import type { LlmProvider } from "../../llm/provider.js";
@@ -34,7 +35,6 @@ import { recordTurnAttempt } from "./observation/record-turn-attempt.js";
 import { releaseHeldTurns } from "./observation/release-held-turns.js";
 import type { ObserverLog } from "./observation/settled.js";
 import { OBSERVER_STEP_DISPOSITIONS, type ObserverStepError } from "./observation/step-error.js";
-import { withoutContent } from "./observation/without-content.js";
 import type { LoadedFire, ObserverCalls } from "./observer.js";
 
 export function observerFunction(): RegisteredFunction {
@@ -262,51 +262,44 @@ export function createObserverActivities(deps: ObserverDeps): ObserverCalls {
   const plain = observerCalls(deps, null);
   const cancellable = (signal: AbortSignal) => observerCalls(deps, signal);
   return {
-    loadObserverFire: (args) =>
-      withoutContent("loadObserverFire", plain.loadObserverFire(args), null),
-    discoverCorrectionTurns: (args) =>
-      withoutContent("discoverCorrectionTurns", plain.discoverCorrectionTurns(args), null),
+    ...plain,
     observeCorrectionTurn: (args) =>
-      heartbeating((signal) =>
-        withoutContent(
-          "observeCorrectionTurn",
-          cancellable(signal).observeCorrectionTurn(args),
-          signal,
-        ),
+      heartbeatingStep("observeCorrectionTurn", (signal) =>
+        cancellable(signal).observeCorrectionTurn(args),
       ),
-    recordObservationAttempt: (args) =>
-      withoutContent("recordObservationAttempt", plain.recordObservationAttempt(args), null),
     consolidateCorrectionRules: (args) =>
-      heartbeating((signal) =>
-        withoutContent(
-          "consolidateCorrectionRules",
-          cancellable(signal).consolidateCorrectionRules(args),
-          signal,
-        ),
+      heartbeatingStep("consolidateCorrectionRules", (signal) =>
+        cancellable(signal).consolidateCorrectionRules(args),
       ),
-    discoverMemoryTurns: (args) =>
-      withoutContent("discoverMemoryTurns", plain.discoverMemoryTurns(args), null),
     observeMemoryTurn: (args) =>
-      heartbeating((signal) =>
-        withoutContent("observeMemoryTurn", cancellable(signal).observeMemoryTurn(args), signal),
+      heartbeatingStep("observeMemoryTurn", (signal) =>
+        cancellable(signal).observeMemoryTurn(args),
       ),
-    loadPendingMemoryBatch: (args) =>
-      withoutContent("loadPendingMemoryBatch", plain.loadPendingMemoryBatch(args), null),
     classifyPendingMemoryBatch: (args) =>
-      heartbeating((signal) =>
-        withoutContent(
-          "classifyPendingMemoryBatch",
-          cancellable(signal).classifyPendingMemoryBatch(args),
-          signal,
-        ),
+      heartbeatingStep("classifyPendingMemoryBatch", (signal) =>
+        cancellable(signal).classifyPendingMemoryBatch(args),
       ),
     retainPendingMemoryBatch: (args) =>
-      heartbeating((signal) =>
-        withoutContent("retainPendingMemoryBatch", plain.retainPendingMemoryBatch(args), signal),
-      ),
-    deletePendingMemoryBatch: (args) =>
-      withoutContent("deletePendingMemoryBatch", plain.deletePendingMemoryBatch(args), null),
-    recordObserverEvent: (args) =>
-      withoutContent("recordObserverEvent", plain.recordObserverEvent(args), null),
+      heartbeatingStep("retainPendingMemoryBatch", () => plain.retainPendingMemoryBatch(args)),
   };
+}
+
+/**
+ * A heartbeating step whose throw after its cancellation is the cancellation:
+ * once the activity's signal has aborted, an untyped throw (a model call cut
+ * off mid-stream, a statement on a closed connection) fails as a message-free
+ * `CancelledFailure`, which the worker reports as the cancellation, pause or
+ * reset. The worker logs the throw; a typed failure passes unchanged.
+ */
+function heartbeatingStep<T>(step: string, work: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  return heartbeating(async (signal) => {
+    try {
+      return await work(signal);
+    } catch (error) {
+      const passes = error instanceof ApplicationFailure || error instanceof CancelledFailure;
+      if (!signal.aborted || passes) throw error;
+      logger.warn({ err: error, step }, "observer: step threw after its cancellation");
+      throw new CancelledFailure(`${step} cancelled`);
+    }
+  });
 }

@@ -11,10 +11,10 @@ import type { SecretsStore } from "../../secrets/store/index.js";
 import { expectOk } from "../../test/assertions.js";
 import { parkCodingTaskAt } from "../../test/coding-fixtures.js";
 import { createTestDatabase, truncateAll } from "../../test/pglite.js";
+import { sha256 } from "../../util/canonical-json.js";
 import {
   type CleanupOrphanRunBranchesDeps,
   createRunBranchSweepActivities,
-  type RunBranchRemote,
   runBranchSweepCronFunction,
   runBranchSweepRepoFunction,
 } from "./cleanup-orphan-run-branches.js";
@@ -121,11 +121,14 @@ function fakeOctokit(refs: string[]): { factory: () => unknown; calls: OctokitFa
   };
 }
 
+const REMOTE_DIGEST_KEY = new Uint8Array(32).fill(7);
+
 function sweepDeps(oct: { factory: () => unknown }): CleanupOrphanRunBranchesDeps {
   return {
     runInTx: tx,
     store,
     secretsStore: fakeSecretsStore(),
+    remoteDigestKey: REMOTE_DIGEST_KEY,
     octokitFactory: oct.factory as never,
   };
 }
@@ -164,19 +167,20 @@ async function backdate(taskIds: string[], createdAt: Date, planApprovedAt: Date
   }
 }
 
-const REMOTE: RunBranchRemote = { owner: "owner", repo: "example", identityName: "default" };
-
 async function planRunBranchSweep(deps: CleanupOrphanRunBranchesDeps, repoId: string) {
   const outcome = await createRunBranchSweepActivities(deps).planRunBranchSweep(repoId);
   // Every failure is thrown, so the outcome's error side is empty.
   return outcome.ok ? outcome.value : outcome.error;
 }
 
-function deleteRunBranch(
+/** A delete against the repo's remote as a plan of it reads now, unless `remoteDigest` is given. */
+async function deleteRunBranch(
   deps: CleanupOrphanRunBranchesDeps,
-  args: { remote: RunBranchRemote; taskId: string },
+  args: { repoId: string; taskId: string; remoteDigest?: string },
 ) {
-  return createRunBranchSweepActivities(deps).deleteRunBranch(args);
+  const plan = await planRunBranchSweep(sweepDeps(fakeOctokit([])), args.repoId);
+  const remoteDigest = args.remoteDigest ?? (plan.kind === "planned" ? plan.remoteDigest : "none");
+  return createRunBranchSweepActivities(deps).deleteRunBranch({ ...args, remoteDigest });
 }
 
 describe("run-branch sweep functions", () => {
@@ -228,9 +232,13 @@ describe("planRunBranchSweep", () => {
     const oct = fakeOctokit([`refs/heads/cogmo/run/${oldTask.id}`]);
     const plan = await planRunBranchSweep(sweepDeps(oct), repo.id);
 
+    // The digest is keyed: a reader of history cannot test a guessed remote against it.
+    expect(plan).not.toMatchObject({
+      remoteDigest: sha256(JSON.stringify([repo.remoteUrl, repo.identityName])),
+    });
     expect(plan).toEqual({
       kind: "planned",
-      remote: { owner: "owner", repo: "example", identityName: repo.identityName },
+      remoteDigest: expect.stringMatching(/^[0-9a-f]{64}$/),
       stale: [oldTask.id],
       skipped: 0,
       deferred: 0,
@@ -307,6 +315,20 @@ describe("planRunBranchSweep", () => {
     const plan = await planRunBranchSweep(sweepDeps(oct), repo.id);
 
     expect(plan).toMatchObject({ kind: "planned", stale: [orphanRef], skipped: 0 });
+  });
+
+  it("keeps a ref whose suffix is no task id, counted and not named", async () => {
+    const repo = await seedRepo();
+    const orphanRef = "019d0000-0000-7000-8000-000000000abc";
+
+    const oct = fakeOctokit([
+      "refs/heads/cogmo/run/feature-x",
+      `refs/heads/cogmo/run/${orphanRef}`,
+    ]);
+    const plan = await planRunBranchSweep(sweepDeps(oct), repo.id);
+
+    expect(plan).toMatchObject({ kind: "planned", stale: [orphanRef], skipped: 1, deferred: 0 });
+    expect(JSON.stringify(plan)).not.toContain("feature-x");
   });
 
   it("plans nothing when the repo lists no run-branch refs", async () => {
@@ -417,10 +439,14 @@ describe("planRunBranchSweep", () => {
 
 describe("deleteRunBranch", () => {
   it("deletes the task's run branch on the remote", async () => {
+    const repo = await seedRepo();
     const taskId = "019d0000-0000-7000-8000-000000000abc";
     const oct = fakeOctokit([]);
 
-    await deleteRunBranch(sweepDeps(oct), { remote: REMOTE, taskId });
+    expect(await deleteRunBranch(sweepDeps(oct), { repoId: repo.id, taskId })).toEqual({
+      ok: true,
+      value: { kind: "deleted" },
+    });
 
     expect(oct.calls.deleteRef).toHaveBeenCalledExactlyOnceWith({
       owner: "owner",
@@ -433,6 +459,7 @@ describe("deleteRunBranch", () => {
     // GitHub returns 422 when you try to delete a ref that doesn't exist;
     // some setups return 404. Either way the ref is gone, which is what we
     // wanted, so the delete succeeds.
+    const repo = await seedRepo();
     const oct = fakeOctokit([]);
     oct.calls.deleteRef.mockRejectedValue(
       new RequestError("Reference does not exist", status, {
@@ -440,37 +467,87 @@ describe("deleteRunBranch", () => {
       }),
     );
 
-    await expect(deleteRunBranch(sweepDeps(oct), { remote: REMOTE, taskId: "t" })).resolves.toEqual(
-      { ok: true, value: undefined },
-    );
+    await expect(
+      deleteRunBranch(sweepDeps(oct), { repoId: repo.id, taskId: "t" }),
+    ).resolves.toEqual({ ok: true, value: { kind: "deleted" } });
   });
 
   it("fails without retry when GitHub rejects the delete", async () => {
+    const repo = await seedRepo();
     const oct = fakeOctokit([]);
     oct.calls.deleteRef.mockRejectedValue(githubError(403, {}));
 
     expect(
-      await failureOf(deleteRunBranch(sweepDeps(oct), { remote: REMOTE, taskId: "t" })),
+      await failureOf(deleteRunBranch(sweepDeps(oct), { repoId: repo.id, taskId: "t" })),
     ).toEqual({ type: "github_rejected", nonRetryable: true });
   });
 
   it("fails for the activity's retries on a 5xx", async () => {
+    const repo = await seedRepo();
     const oct = fakeOctokit([]);
     oct.calls.deleteRef.mockRejectedValue(githubError(502, {}));
 
     expect(
-      await failureOf(deleteRunBranch(sweepDeps(oct), { remote: REMOTE, taskId: "t" })),
+      await failureOf(deleteRunBranch(sweepDeps(oct), { repoId: repo.id, taskId: "t" })),
     ).toEqual({ type: "github_unavailable", nonRetryable: false });
   });
 
   it("fails without retry when the identity is missing", async () => {
+    const repo = await seedRepo();
     const oct = fakeOctokit([]);
 
     expect(
       await failureOf(
-        deleteRunBranch(missingIdentity(sweepDeps(oct)), { remote: REMOTE, taskId: "t" }),
+        deleteRunBranch(missingIdentity(sweepDeps(oct)), { repoId: repo.id, taskId: "t" }),
       ),
     ).toEqual({ type: "identity_unavailable", nonRetryable: true });
     expect(oct.calls.deleteRef).not.toHaveBeenCalled();
+  });
+
+  it("finds no remote for a repo whose row went after the plan", async () => {
+    const oct = fakeOctokit([]);
+
+    expect(
+      await deleteRunBranch(sweepDeps(oct), {
+        repoId: "019d0000-0000-7000-8000-000000000099",
+        taskId: "t",
+      }),
+    ).toEqual({ ok: true, value: { kind: "repo_gone" } });
+    expect(oct.calls.deleteRef).not.toHaveBeenCalled();
+  });
+
+  it("deletes nothing where the repo's remote changed after the plan", async () => {
+    const repo = await seedRepo();
+    const taskId = "019d0000-0000-7000-8000-000000000abc";
+    const oct = fakeOctokit([`refs/heads/cogmo/run/${taskId}`]);
+    const plan = await planRunBranchSweep(sweepDeps(oct), repo.id);
+    if (plan.kind !== "planned") throw new Error(`expected a plan, got ${plan.kind}`);
+    expect(JSON.stringify(plan)).not.toContain("github.com");
+
+    await tx((trx) =>
+      store.updateRepoRemoteUrl(trx, repo.id, "https://github.com/owner/elsewhere.git"),
+    );
+
+    expect(
+      await deleteRunBranch(sweepDeps(oct), {
+        repoId: repo.id,
+        taskId,
+        remoteDigest: plan.remoteDigest,
+      }),
+    ).toEqual({ ok: true, value: { kind: "remote_changed" } });
+    expect(oct.calls.deleteRef).not.toHaveBeenCalled();
+  });
+
+  it("fails with the kind and status alone, the error's text left to the worker's log", async () => {
+    const repo = await seedRepo();
+    const oct = fakeOctokit([]);
+    oct.calls.deleteRef.mockRejectedValue(githubError(403, {}));
+
+    const thrown = await deleteRunBranch(sweepDeps(oct), { repoId: repo.id, taskId: "t" }).catch(
+      (e: unknown) => e,
+    );
+
+    expect(thrown).toBeInstanceOf(ApplicationFailure);
+    expect(thrown).toHaveProperty("details", [{ kind: "github_rejected", status: 403 }]);
   });
 });

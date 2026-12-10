@@ -758,7 +758,10 @@ describe("runCodingVerify", () => {
       expect(result).toEqual({ status: "failed", failure });
       expect((await tx((trx) => store.getTask(trx, taskId)))?.failureDetail).toBe(masked);
       expect(inngest.send).toHaveBeenCalledWith(
-        expect.objectContaining({ name: "coding/task/failed", data: { taskId, ...failure } }),
+        expect.objectContaining({
+          name: "coding/task/failed",
+          data: { taskId, reason: failure.reason },
+        }),
       );
     },
   );

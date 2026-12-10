@@ -12,6 +12,7 @@
 import { randomUUID } from "node:crypto";
 import { setTimeout as sleepFor } from "node:timers/promises";
 import { WorkflowNotFoundError } from "@temporalio/client";
+import { ActivityFailure } from "@temporalio/common";
 import { err, ok } from "neverthrow";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { mock } from "vitest-mock-extended";
@@ -100,10 +101,12 @@ beforeEach(() => {
 });
 
 /** Every message on an error's cause chain. */
-function causeMessages(error: unknown): string[] {
-  const messages: string[] = [];
-  for (let cause = error; cause instanceof Error; cause = cause.cause) messages.push(cause.message);
-  return messages;
+/** The activities whose failure `error` carries, outermost first. History holds no error text. */
+function failedActivities(error: unknown): string[] {
+  const activities: string[] = [];
+  for (let cause = error; cause instanceof Error; cause = cause.cause)
+    if (cause instanceof ActivityFailure) activities.push(cause.activityType);
+  return activities;
 }
 
 /** Emit one fire of `skillId` and return its run's workflow id. */
@@ -227,10 +230,9 @@ describe("skill-cron-fire", () => {
 
     const failure = await result(runId).then(
       () => expect.unreachable("the fire should fail"),
-      (error: unknown) => causeMessages(error),
+      (error: unknown) => failedActivities(error),
     );
-    expect(failure).toContain("docker daemon unreachable");
-    expect(failure).not.toContain("database unreachable");
+    expect(failure).toEqual(["dispatchSkillCronFire"]);
     expect(store.skipKeyedRun).toHaveBeenCalledTimes(5);
   });
 

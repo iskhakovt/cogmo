@@ -31,7 +31,7 @@ export type BoundaryWaiterOutcome =
 export async function boundaryWaiterWorkflow(
   event: FlowEventOf<"conversation/boundary/pending">,
 ): Promise<BoundaryWaiterOutcome> {
-  const { boundaryId, channelId, platformAddress, timeoutMs } = event.data;
+  const { boundaryId, channelId, timeoutMs } = event.data;
   await sleep(timeoutMs);
   const outcome = await CancellationScope.nonCancellable(() =>
     resolveBoundaryAsFresh({ boundaryId, channelId }),
@@ -46,7 +46,6 @@ export async function boundaryWaiterWorkflow(
       log.error("boundary waiter: fresh fallback failed", {
         boundaryId,
         channelId,
-        platformAddress,
         code,
       });
       return { resolved: false as const, reason: code };

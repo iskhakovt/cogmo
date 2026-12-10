@@ -13,6 +13,7 @@ import type { EventPublisher } from "../inngest/durable.js";
 import { temporalLogger } from "./client.js";
 import { createFlowActivities } from "./flow/activities.js";
 import type { Dispatcher } from "./flow/dispatcher.js";
+import { scrubActivityFailures } from "./scrub-failures.js";
 
 /** The source of the production bundle's entry. */
 export const WORKFLOWS_ENTRY = fileURLToPath(new URL("./workflows.ts", import.meta.url));
@@ -93,6 +94,7 @@ export async function createTemporalWorker(
     workflowBundle: options.workflowBundle,
     activities: { ...options.activities, ...flowActivities },
     sinks: options.sinks,
+    interceptors: { activity: [scrubActivityFailures(options.logger)] },
     shutdownGraceTime: options.shutdownGraceTime,
     // One process with modest work: a handful of concurrent turns, each mostly waiting on I/O.
     maxConcurrentWorkflowTaskExecutions: 10,

@@ -301,7 +301,7 @@ describe("createCodingTaskReconcile — durable wrapper", () => {
       payload: {
         name: "coding/task/failed",
         id: "reconcile-run-aaa",
-        data: { taskId: "task-001", reason: "run_terminated", detail: "decoy reason" },
+        data: { taskId: "task-001", reason: "run_terminated" },
       },
     });
   });
@@ -365,7 +365,7 @@ describe("createCodingTaskReconcile — durable wrapper", () => {
       expect.objectContaining({
         name: "coding/task/failed",
         id: "reconcile-run-ddd",
-        data: { taskId: "task-004", reason: "run_terminated", detail: "worker gone" },
+        data: { taskId: "task-004", reason: "run_terminated" },
       }),
     );
     expect(sendSpy).not.toHaveBeenCalled();
@@ -414,12 +414,12 @@ describe("createCodingTaskReconcile — durable wrapper", () => {
       payload: {
         name: "coding/task/failed",
         id: "reconcile-run-ccc",
-        data: { taskId: "task-003", reason: "run_terminated", detail: "worker gone" },
+        data: { taskId: "task-003", reason: "run_terminated" },
       },
     });
   });
 
-  it("masks a reason a step stored unmasked before it emits", async () => {
+  it("emits the reason alone, without the text a step stored", async () => {
     const store = mock<CodingStore>();
     const fn = createCodingTaskReconcile(
       { runInTx: fakeRunInTx, store, publisher: inngest },
@@ -449,14 +449,11 @@ describe("createCodingTaskReconcile — durable wrapper", () => {
     await engine.execute();
 
     expect(sendSpy.mock.calls[0]?.[0]).toMatchObject({
-      payload: {
-        name: "coding/task/failed",
-        data: {
-          taskId: "task-002",
-          reason: "run_terminated",
-          detail: "clone https://REDACTED@github.com/o/r failed",
-        },
-      },
+      payload: { name: "coding/task/failed" },
+    });
+    expect(sendSpy.mock.calls[0]?.[0]).toHaveProperty("payload.data", {
+      taskId: "task-002",
+      reason: "run_terminated",
     });
   });
 

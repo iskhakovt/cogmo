@@ -31,7 +31,11 @@ export interface BoundaryActivities {
   >;
   /** Up to one batch of holds past their expiry by more than the grace period, oldest first. */
   listExpiredBoundaries(): Promise<HoldRef[]>;
-  /** Rewrite a resolved hold's prompt, through the channel that posted it. */
+  /**
+   * Rewrite a resolved hold's prompt, through the channel that posted it, at
+   * the address of the session the resolution bound. A session whose row is
+   * gone went with its channel.
+   */
   editBoundaryPrompt(
     event: BoundaryResolvedData,
   ): Promise<ChannelActionResult<"edit_boundary_prompt">>;
@@ -85,13 +89,18 @@ export function createBoundaryActivities(deps: BoundaryActivityDeps): BoundaryAc
       );
       return rows.map(({ id, channelId }) => ({ boundaryId: id, channelId }));
     },
-    editBoundaryPrompt: (event) =>
-      deps.channelActions.perform(event.channelId, {
+    editBoundaryPrompt: async (event) => {
+      const session = await deps.runInTx((tx) =>
+        deps.transportStore.getSession(tx, event.channelSessionId),
+      );
+      if (session === undefined) return { kind: "no_channel" };
+      return deps.channelActions.perform(event.channelId, {
         kind: "edit_boundary_prompt",
         boundaryId: event.boundaryId,
-        platformAddress: event.platformAddress,
+        platformAddress: session.platformAddress,
         promptMessageId: event.promptMessageId,
         reason: event.reason,
-      }),
+      });
+    },
   };
 }

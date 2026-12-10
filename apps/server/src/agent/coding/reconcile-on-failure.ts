@@ -162,12 +162,7 @@ export function createCodingTaskReconcile(deps: CodingTaskReconcileDeps, inngest
       );
       if (result.status === "reconciled") {
         const failed = {
-          ...codingTaskFailed.create({
-            taskId: result.taskId,
-            // Masked again: a run resumed on a newer build replays the
-            // `reconcile` result an older one stored.
-            ...maskTaskFailure(result.failure),
-          }),
+          ...codingTaskFailed.create({ taskId: result.taskId, reason: result.failure.reason }),
           id: `reconcile-${run_id}`,
         };
         await step.run("emit-failed", () => deps.publisher.send(failed).then(() => undefined));

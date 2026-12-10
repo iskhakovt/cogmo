@@ -1,5 +1,5 @@
 import { err, ok } from "neverthrow";
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
 import type { EventPublisher } from "../../inngest/durable.js";
 import { logger } from "../../logger.js";
@@ -27,6 +27,10 @@ beforeEach(() => {
   dispatcher.emit.mockResolvedValue(ok(undefined));
   dispatcher.startRun.mockReset();
   dispatcher.startRun.mockResolvedValue(ok(undefined));
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
 });
 
 describe("createFlowActivities", () => {
@@ -69,4 +73,40 @@ describe("createFlowActivities", () => {
       { name: "flow/function.failed", id: "failed:turn:ready:1", data: report },
     ]);
   });
+
+  it.each(["emit", "startRun", "reportFailure"] as const)(
+    "fails %s's invalid event with its kind and name, the schema's issues left to the worker's log",
+    async (activity) => {
+      const refused = {
+        kind: "invalid_event",
+        event: "conversation/idle",
+        issues: "Invalid input: Lives in Berlin",
+      } as const;
+      dispatcher.check.mockResolvedValue(err(refused));
+      dispatcher.startRun.mockResolvedValue(err(refused));
+      dispatcher.emit.mockResolvedValue(err(refused));
+      const warned = vi.spyOn(logger, "warn").mockImplementation(() => undefined);
+
+      const calls = {
+        emit: () => activities.emit([idle]),
+        startRun: () => activities.startRun({ functionId: "turn", event: ready }),
+        reportFailure: () =>
+          activities.reportFailure({
+            functionId: "turn",
+            jobId: "turn:ready:1",
+            event: ready,
+            reason: "failed",
+            failure: null,
+          }),
+      };
+      const thrown = await calls[activity]().catch((e: unknown) => e);
+
+      expect(thrown).toMatchObject({
+        type: "invalid_event",
+        nonRetryable: true,
+        details: [{ kind: "invalid_event", event: "conversation/idle" }],
+      });
+      expect(warned).toHaveBeenCalledWith({ error: refused }, "flow: contract error");
+    },
+  );
 });

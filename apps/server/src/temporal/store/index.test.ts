@@ -164,7 +164,7 @@ describe("listDue", () => {
       buildBoundaryResolvedEvent({
         boundaryId: "b1",
         channelId: "ch-1",
-        platformAddress: "chat-1",
+        channelSessionId: "session-1",
         promptMessageId: "m-1",
         resolvedConversationId: "conv-1",
         reason: "user_fresh",

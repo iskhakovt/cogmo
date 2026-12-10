@@ -125,7 +125,7 @@ function presubmitExit(
 }
 
 /**
- * The findings as `failure_detail` and `coding/task/failed` carry them: at
+ * The findings as `failure_detail` carries them: at
  * most 8 KiB once masked, as verify output is, cut at a finding boundary.
  */
 function refusedDetail(findings: readonly string[]): string {

@@ -38,7 +38,7 @@ function harness() {
 const failedEvent = (failure: TaskFailure) =>
   expect.objectContaining({
     name: "coding/task/failed",
-    data: { taskId: "task-1", ...failure },
+    data: { taskId: "task-1", reason: failure.reason },
   });
 
 describe("task failure channel", () => {

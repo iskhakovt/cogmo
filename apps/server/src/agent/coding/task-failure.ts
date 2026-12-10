@@ -71,7 +71,7 @@ export function describeRecordedFailure(recorded: RecordedFailure): string {
  */
 async function emitTaskFailed(run: CodingRun, failure: TaskFailure): Promise<void> {
   await run.stepSendEvent("emit-task-failed", {
-    ...codingTaskFailed.create({ taskId: run.taskId, ...failure }),
+    ...codingTaskFailed.create({ taskId: run.taskId, reason: failure.reason }),
     id: `task-failed-${run.taskId}`,
   });
 }

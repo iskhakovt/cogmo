@@ -13,13 +13,12 @@ const fn = (id: string) =>
 const pending = buildBoundaryPendingEvent({
   boundaryId: "b-1",
   channelId: "ch-1",
-  platformAddress: "42",
   timeoutMs: 30_000,
 });
 const resolved = buildBoundaryResolvedEvent({
   boundaryId: "b-1",
   channelId: "ch-1",
-  platformAddress: "42",
+  channelSessionId: "session-1",
   promptMessageId: "9001",
   resolvedConversationId: "conv-1",
   reason: "user_resume",

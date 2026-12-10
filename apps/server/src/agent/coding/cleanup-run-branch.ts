@@ -39,11 +39,12 @@ export interface CleanupRunBranchDeps {
  * gone, or GitHub answered 404 / 422 (already deleted). `unavailable`: the
  * remote URL does not parse or the identity does not resolve; the weekly
  * sweep stops on the same causes, so the branch stays until they are fixed.
+ * The workflow's result, so it holds enums; the worker logs the text.
  */
 export type RunBranchCleanup =
   | { kind: "deleted" }
   | { kind: "not_found"; missing: "task" | "repo" | "ref" }
-  | { kind: "unavailable"; detail: string };
+  | { kind: "unavailable"; reason: "unparseable_remote" | "identity_unavailable" };
 
 /**
  * Delete `cogmo/run/<task-id>` from the repo's remote. Idempotent: 404 and
@@ -61,13 +62,20 @@ export async function deleteRunBranch(
   if (!repo) return { kind: "not_found", missing: "repo" };
 
   const remote = parseRemoteUrl(repo.remoteUrl);
-  if (!remote) return { kind: "unavailable", detail: `cannot parse remote: ${repo.remoteUrl}` };
+  if (!remote) {
+    log.warn({ taskId: args.taskId, remoteUrl: repo.remoteUrl }, "cannot parse remote");
+    return { kind: "unavailable", reason: "unparseable_remote" };
+  }
 
   const identityResult = await deps.runInTx((tx) =>
     resolveGitHubIdentity(tx, deps.secretsStore, repo.identityName),
   );
   if (identityResult.isErr()) {
-    return { kind: "unavailable", detail: describeResolveIdentityError(identityResult.error) };
+    log.warn(
+      { taskId: args.taskId, error: describeResolveIdentityError(identityResult.error) },
+      "identity unavailable",
+    );
+    return { kind: "unavailable", reason: "identity_unavailable" };
   }
   const identity = identityResult.value;
 

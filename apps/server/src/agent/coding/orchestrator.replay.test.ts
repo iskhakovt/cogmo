@@ -473,7 +473,7 @@ describe("coding-task-start — Inngest replay", () => {
       expect(publisher.send).toHaveBeenCalledExactlyOnceWith(
         expect.objectContaining({
           name: "coding/task/failed",
-          data: { taskId: FIXTURE_TASK_ID, ...CAUGHT },
+          data: { taskId: FIXTURE_TASK_ID, reason: CAUGHT.reason },
           id: `task-failed-${FIXTURE_TASK_ID}`,
         }),
       );
