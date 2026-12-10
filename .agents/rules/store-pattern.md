@@ -12,7 +12,7 @@ Each domain module owns its DB access in a `store/` subdirectory:
 | `agent/coding/store/` | coding_repos, coding_tasks |
 | `agent/model-catalog/store/` | model_catalogs |
 | `agent/pipeline/store/` | pipeline_definitions, pipeline_runs |
-| `transport/store/` | channels, channel_sessions, inbound_messages, chat_default_profiles, boundary_pending, user_identities, attachment_originals |
+| `transport/store/` | channels, channel_sessions, inbound_messages, chat_default_profiles, boundary_pending, user_identities, attachment_originals, direct_clients, direct_reply_cursors |
 | `mcp/store/` | mcp_servers, mcp_server_tools |
 | `sandbox/store/` | cogmo_instances, containers, networks, volumes |
 | `secrets/store/` | secrets |

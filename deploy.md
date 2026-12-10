@@ -488,6 +488,7 @@ The image entrypoint dispatches based on the first arg:
 | `subagent`, `image-provider`, `image-model` | Manage sub-agents, image providers and image models. |
 | `skills` | Register, approve, deny, roll back, deregister, run and list skills. |
 | `connector` | Add a connector and print its token once, rotate or revoke its token, and list connectors. See [Connectors](#connectors). |
+| `direct-client` | Add a Direct client and print its token once, rotate or revoke its token, and list clients. See [Direct clients](#direct-clients). |
 | `coding cancel <task-id>` | Cancel a coding task that has not ended, freeing its repo's admission slot. A run working on it stops at its next status change, and a PR it was already opening can still open: close that by hand. A task stopped at `awaiting_approval`, `pending_verify` or `pending_fix` keeps its bind-mount worktree. The task id is the `taskId` in the server's logs, and on git-remote the suffix of its `cogmo/run/<task-id>` branch. |
 | `events owed list\|retry\|discard` | `list` shows the owed events the publisher refused (id, event id, name, reason, issues, age; never the event's data) and how many wait to be published. `retry <event-id>`, after deploying a fix, returns a refused event to pending, and a running `serve` tries it again, `list` showing it if it is refused again; `discard <event-id>` deletes the refused row unpublished. Either clears the `events:owed` check's `failed` warning once no refused event is left ([`design/owed-events.md`](design/owed-events.md#states-confirmed)). |
 | `migrate-memories`, `backfill`, `migrate-skills-remote` | One-off data migrations; run `cogmo <command> --help`. |
@@ -499,6 +500,12 @@ The image entrypoint dispatches based on the first arg:
 `serve` serves a browser cockpit (chat and admin screens) on the same port as `/health`. Log in with the token `cogmo web-token` prints; it is derived from `COGMO_MASTER_KEY`, stored nowhere, and changes only when the master key does. A login becomes a server-side session that lasts `WEB_SESSION_TTL_DAYS`.
 
 The app's auth is defense in depth, not the boundary. Keep the port off the open network: publish it on loopback only (`-p 127.0.0.1:9090:9090`) and reach it only through a proxy on the same host or a sidecar. The session cookie is `__Host-`-prefixed and `Secure`, so serve the UI over HTTPS (a reverse proxy, `tailscale serve`, `cloudflared`). See [`design/web-ui.md`](design/web-ui.md).
+
+## Direct clients
+
+A Direct client is a program that sends turns over HTTP, such as a terminal console or an automation ([`design/transport/direct-ingress.md`](design/transport/direct-ingress.md)). Register each with `cogmo direct-client add <name>`, which prints its bearer token once; `rotate` replaces the token and `revoke` retires the client, and either stops the old token at once. The client posts to `POST /api/direct/messages` with `Authorization: Bearer <token>` and an `Idempotency-Key` header, and retries with the same key.
+
+The routes answer wherever the web port does, so the same rule holds: keep the port off the open network, and reach it over loopback, a tailnet or a TLS-terminating proxy, since the token crosses in the request.
 
 ## Connectors
 

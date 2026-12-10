@@ -274,6 +274,7 @@ export async function bootstrapRuntime(
     liveness,
     mcpRegistry,
     webTransport: transport.webTransport,
+    directTransport: transport.directTransport,
     webStreamRegistry: transport.webStreamRegistry,
     codingStreams: coding.codingStreamingRegistry,
     owedRelay,

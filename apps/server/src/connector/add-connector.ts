@@ -1,7 +1,7 @@
 import { err, type Result } from "neverthrow";
 import type { Transactor } from "../db/index.js";
+import { newBearerToken } from "../util/bearer-token.js";
 import type { ConnectorKind, ConnectorStore } from "./store/index.js";
-import { newConnectorToken } from "./token.js";
 
 /** A connector name: lowercase ASCII letters, digits, `-` and `_`, letter-led, at most 32 chars. */
 export const CONNECTOR_NAME_RE = /^[a-z][a-z0-9_-]{0,31}$/;
@@ -23,7 +23,7 @@ export async function addConnector(
   args: { name: string; kind: ConnectorKind },
 ): Promise<Result<{ id: string; token: string }, AddConnectorError>> {
   if (!CONNECTOR_NAME_RE.test(args.name)) return err({ kind: "invalid_name" });
-  const { rawToken, tokenHash } = newConnectorToken();
+  const { rawToken, tokenHash } = newBearerToken();
   const inserted = await deps.runInTx((tx) =>
     deps.connectorStore.insert(tx, { name: args.name, kind: args.kind, tokenHash }),
   );

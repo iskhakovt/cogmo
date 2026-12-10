@@ -13,17 +13,17 @@ import { afterEach, beforeEach, expect, it } from "vitest";
 import { mock } from "vitest-mock-extended";
 import { resolvesWithin } from "../test/assertions.js";
 import { fakeRunInTx } from "../test/factories.js";
+import { hashBearerToken } from "../util/bearer-token.js";
 import { ConnectorAuth } from "./auth.js";
 import { SessionHub } from "./hub.js";
 import { type ConnectorServer, startConnectorServer } from "./server.js";
 import type { ActiveConnector, ConnectorStore } from "./store/index.js";
-import { hashConnectorToken } from "./token.js";
 
 const PASEO: ActiveConnector = {
   id: "conn-paseo",
   name: "paseo",
   kind: "coding",
-  tokenHash: hashConnectorToken("paseo-token"),
+  tokenHash: hashBearerToken("paseo-token"),
 };
 const AUTH = { headers: { authorization: "Bearer paseo-token" } };
 
