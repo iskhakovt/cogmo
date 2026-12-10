@@ -21,8 +21,8 @@ import { DrizzleTransportStore } from "./transport/store/index.js";
  * stays minimal: an operator running `cogmo seed` shouldn't need to
  * supply the full runtime infra env (HINDSIGHT_URL, INNGEST_BASE_URL,
  * etc.) that `env.ts` validates. It checks `SANDBOX_BACKEND` alone, as
- * `env.ts` does and before connecting, so a configuration `serve` refuses
- * never migrates the database (design/sandbox.md → Operator upgrade).
+ * `env.ts` does and before connecting, so a backend `serve` refuses never
+ * migrates the database (design/sandbox.md → Operator upgrade).
  */
 export async function seed(): Promise<void> {
   const backend = SandboxBackendSchema.safeParse(process.env.SANDBOX_BACKEND || undefined);

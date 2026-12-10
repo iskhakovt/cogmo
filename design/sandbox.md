@@ -282,7 +282,7 @@ Each flag has one value left, and goes ([Daytona Removal → What stays](#what-s
 
 ### Backend selection
 
-`SANDBOX_BACKEND` accepts `local-docker`, the default and only backend; `SANDBOX_RUNTIME` unset runs without a sandbox. Env validation refuses any other value, `daytona` included, before a database connection ([Operator upgrade](#operator-upgrade-confirmed)). Downstream code never references a backend by name.
+`SANDBOX_BACKEND` accepts `local-docker`, the default (unset or empty) and only backend; `SANDBOX_RUNTIME` unset runs without a sandbox. Env validation refuses any other value, `daytona` included, before a database connection ([Operator upgrade](#operator-upgrade-confirmed)). Downstream code never references a backend by name.
 
 ## Local-Docker Backend
 
@@ -1111,7 +1111,7 @@ Slices 2–5 migrate nothing and write to no existing row.
 
 A deployment on Daytona moves off it in the major's cutover ([orchestration-temporal.md](orchestration-temporal.md#cutover-proposed) → Cutover). The major's start has two refusals. Both precede migrations, the cutover's row and every other boot write, so a refused start leaves the cutover at `stopped` with nothing to restore: the previous release starts again on the same data, with Inngest and Redis. Neither falls back to Local-Docker.
 
-- **`SANDBOX_BACKEND=daytona`** is refused before a database connection by `SandboxBackendSchema` (`sandbox/backend-config.ts`): at env validation (`src/env.ts`) in `serve` and in each command that loads the environment, and by `cogmo seed`, which loads no other environment. The message names the configurations that run: `SANDBOX_BACKEND=local-docker` with a `SANDBOX_RUNTIME` the build accepts, or `SANDBOX_RUNTIME` unset to run without a sandbox.
+- **`SANDBOX_BACKEND=daytona`** is refused before a database connection by `SandboxBackendSchema` (`sandbox/backend-config.ts`): at env validation (`src/env.ts`) in `serve` and in each command that loads the environment, and by `cogmo seed`, which loads no other environment. The message names the configurations that run: `SANDBOX_BACKEND=local-docker` or unset, with a `SANDBOX_RUNTIME` the build accepts, or with `SANDBOX_RUNTIME` unset to run without a sandbox.
 - **A non-terminal `coding_tasks` row with a `git-remote` assignment** is refused by `checkNoUnfinishedGitRemoteTasks` (`agent/coding/check-git-remote-tasks.ts`), a probe on `Database` as `checkUuidv7` is one. It runs under the bootstrap lock ahead of `migratePerFile` at each of that function's callers (`prepareDataLayer`, `migrateAndSeed`, `scripts/migrate.ts`, which validates no env). It guards only a database the major hasn't migrated, the one the previous release can start on again: it passes when `coding_tasks` doesn't exist, and once `owed_events` does: the major's first migration creates that table, which the previous release doesn't have, so a refused start means none of the major's migrations has run. Its query reads only `status` and `worktree_assignment->>'type'`, and names the terminal statuses in its own text, so it binds no enum value a later migration adds. The message lists the task ids and says to finish or cancel them on the previous release.
 
 The probe keeps Daytona work out of the cutover's re-arm, which would fail a task that was mid-run and keep a parked plan that no transport can execute. The operator finishes that work, or cancels it knowingly.
@@ -1192,6 +1192,7 @@ src/sandbox/
   types.ts                     — shared schemas (labels, resource limits)
   labels.ts                    — the `cogmo.*` label keys
   factory.ts                   — constructs the Local-Docker client
+  backend-config.ts            — the SANDBOX_BACKEND and SANDBOX_RUNTIME schemas, read by env.ts and seed.ts
   supervisor.ts                — LocalDockerSandboxClient: container lifecycle, socket allocation, reconcile
   exec.ts, exec-run.ts, exec-state.ts — exec lifecycle (pure transition table + driver)
   docker-facade.ts             — narrow dockerode interface

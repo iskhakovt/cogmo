@@ -233,7 +233,7 @@ Required by `serve`, which checks the bucket at boot. With `S3_ENDPOINT` unset t
 
 | Variable | Default | Purpose |
 |-|-|-|
-| `SANDBOX_BACKEND` | `local-docker` | `local-docker`, the only backend. Any other value, `daytona` included, is refused before a database connection, by `serve`, `seed` and every command that loads the environment ([Upgrading from Daytona](#upgrading-from-daytona)). |
+| `SANDBOX_BACKEND` | `local-docker` | `local-docker`, the only backend, also when unset or empty. Any other value, `daytona` included, is refused before a database connection, by `serve`, `seed` and every command that loads the environment ([Upgrading from Daytona](#upgrading-from-daytona)). |
 | `SANDBOX_RUNTIME` | — | OCI runtime for sandbox containers: `runc`, on a rootless Docker daemon ([design/sandbox.md → Runtime](design/sandbox.md#runtime-confirmed)). When unset the sandbox module doesn't initialize and coding-delegation features fail with a clear error on first use; any other non-empty value fails env parse. |
 | `SANDBOX_PROXY_SOCKET_DIR` | `/var/lib/cogmo/sockets` | Host directory for per-task Docker proxy sockets. Each task container gets `<dir>/<taskId>-<generation>.sock` bind-mounted at `/var/run/docker.sock`, the generation a counter the Cogmo process keeps, so child-container creation flows through the proxy (label injection, runtime override, deny rules). Created at boot if missing. |
 | `SANDBOX_HOST_DOCKER_SOCKET` | `/var/run/docker.sock` | Host Docker socket the proxy forwards to. Override when the rootless daemon's socket is mounted elsewhere. |
