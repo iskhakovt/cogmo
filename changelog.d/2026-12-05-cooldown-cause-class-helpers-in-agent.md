@@ -1,0 +1,1 @@
+`deriveCauseClass` and `calculateElapsedCooldown` live in `src/agent/cooldown.ts` beside the cooldown curve, keeping `src/inngest/` free of resilience logic. `CooldownCauseClass` stays with the `conversation/cooldown/entered` event schema in `src/inngest/events.ts`. No behaviour change.

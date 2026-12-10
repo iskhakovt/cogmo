@@ -2,6 +2,7 @@ import { readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { err, ok, type Result } from "neverthrow";
+import * as R from "remeda";
 import { match } from "ts-pattern";
 import { z } from "zod";
 import { logger } from "../logger.js";
@@ -84,6 +85,9 @@ let cachedBundled: BundledDistribution | null = null;
  * register-reject, which is itself rare.
  */
 const pypiPureWheelCache = new Map<string, true>();
+
+/** PyPI lookups `checkPyodideCompat` keeps in flight at once. */
+const PYPI_LOOKUP_CONCURRENCY = 8;
 
 /**
  * The installed Pyodide distribution: the packages its `pyodide-lock.json`
@@ -263,6 +267,8 @@ export interface CheckPyodideCompatOptions {
  * Surfaces the "no Pyodide wheel and no pure-Python PyPI wheel" failure
  * mode at register-time, before the first WASM invocation of the skill.
  * Pyodide-incompatible deps should declare `tier: container` instead.
+ * The PyPI lookups run concurrently, `PYPI_LOOKUP_CONCURRENCY` at a time;
+ * their issues keep spec order, and the probe's issues follow them.
  *
  * With `opts.probe`, the bundled native packages among the specs are then
  * fetched into the package cache, checked against Pyodide's pinned sha256s,
@@ -296,16 +302,26 @@ export async function checkPyodideCompat(
     const m = /^([a-z0-9][a-z0-9._-]*?)==(.+)$/i.exec(spec);
     return m?.[1] && m[2] ? [{ spec, name: m[1], version: m[2] }] : [];
   });
-  const issues: PyodideCompatIssue[] = [];
-  const nativeBundled: { spec: string; name: string }[] = [];
-  for (const { spec, name, version } of parsedSpecs) {
+  const checked = parsedSpecs.map(({ spec, name, version }) => {
     const normName = normalizePackageName(name);
-    const pkg = bundled.get(normName);
-    if (pkg?.version === version) {
-      if (pkg.native) nativeBundled.push({ spec, name: normName });
-      continue;
-    }
-    const pure = await pypiHasPureWheel(name, version, opts);
+    return { spec, name, version, normName, pkg: bundled.get(normName) };
+  });
+  const nativeBundled = checked.flatMap(({ spec, version, normName, pkg }) =>
+    pkg?.version === version && pkg.native ? [{ spec, name: normName }] : [],
+  );
+  const lookups = checked.filter(({ version, pkg }) => pkg?.version !== version);
+  // PyPI's JSON API answers one release per request; chunks bound the requests
+  // in flight. `pypiHasPureWheel` never rejects, so one spec's failure stays its own.
+  const answers: Result<boolean, PypiUnavailable>[] = [];
+  for (const chunk of R.chunk(lookups, PYPI_LOOKUP_CONCURRENCY)) {
+    answers.push(
+      ...(await Promise.all(
+        chunk.map(({ name, version }) => pypiHasPureWheel(name, version, opts)),
+      )),
+    );
+  }
+  const issues: PyodideCompatIssue[] = [];
+  for (const [{ spec, pkg }, pure] of R.zip(lookups, answers)) {
     if (pure.isErr()) {
       // Fail open: first invoke surfaces the same case, and a brief PyPI
       // outage shouldn't block wasm registers.

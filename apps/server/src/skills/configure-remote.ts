@@ -33,9 +33,13 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 import { RequestError } from "@octokit/request-error";
 import { Octokit } from "@octokit/rest";
-import { err, ok, type Result } from "neverthrow";
+import { err, ok, type Result, ResultAsync } from "neverthrow";
 import { match } from "ts-pattern";
-import { parseRemoteUrl } from "../agent/coding/open-pr.js";
+import {
+  describeRemoteUrlRefusal,
+  parseRemoteUrl,
+  remoteUrlRefusal,
+} from "../agent/coding/open-pr.js";
 import type { CodingRepoRow, CodingStore } from "../agent/coding/store/index.js";
 import type { BootstrapLock } from "../db/bootstrap-lock.js";
 import type { Transactor } from "../db/index.js";
@@ -43,6 +47,7 @@ import { logger } from "../logger.js";
 import { runGit, withGitAskpass } from "../secrets/git-askpass.js";
 import type { GitHubIdentity } from "../secrets/github.js";
 import { describeError } from "../util/describe-error.js";
+import { redactSecretsInText } from "../util/redact-secrets.js";
 import { ZERO_SHA } from "./deploy/deploy-deps.js";
 import {
   deleteRef,
@@ -181,13 +186,8 @@ export async function configureSkillsRemote(
   if (resolved.isErr()) return err(resolved.error);
   const { remoteUrl, direction, pat } = resolved.value;
 
-  if (!parseRemoteUrl(remoteUrl)) {
-    return err({
-      kind: "url_invalid",
-      remoteUrl,
-      reason: "URL must be a parseable git remote (https://host/owner/repo or git@host:owner/repo)",
-    });
-  }
+  const checked = await checkRemoteUrl(deps.skillsRepoPath, remoteUrl);
+  if (checked.isErr()) return err(checked.error);
 
   // Probe remote state. We hold the SHA so the diverged error can carry it.
   const lsRemote = await runLsRemote(deps.skillsRepoPath, remoteUrl, pat);
@@ -346,6 +346,13 @@ async function resolveTarget(
   const localMainSha = await configurableMainSha(deps.skillsRepoPath);
   const direction: ConfigureSkillsRemoteDirection = localMainSha === null ? "adopt" : "publish";
   const repoName = mode.repoName ?? AUTO_PROVISION_REPO_NAME;
+  // The clone URL GitHub will return, checked before the repo exists: a
+  // refusal after creation would leave the name taken for the retry.
+  const prospective = await checkRemoteUrl(
+    deps.skillsRepoPath,
+    `https://github.com/${mode.identity.login}/${repoName}.git`,
+  );
+  if (prospective.isErr()) return err(prospective.error);
   const octokit =
     deps.octokitFactory?.(mode.identity.pat) ?? new Octokit({ auth: mode.identity.pat });
   try {
@@ -371,6 +378,51 @@ async function resolveTarget(
   }
 }
 
+/**
+ * Refuse a URL the `skills` row may not hold, as given and as git expands it:
+ * `coding_repos.skills` stores origin as `remote get-url` reports it, with
+ * `insteadOf` applied. The expansion runs locally; a git that cannot run it
+ * (unreadable config) is `remote_unreachable`.
+ */
+async function checkRemoteUrl(
+  repoPath: string,
+  remoteUrl: string,
+): Promise<Result<void, ConfigureSkillsRemoteError>> {
+  const refusal = remoteUrlRefusal(remoteUrl);
+  if (refusal) {
+    return err({
+      kind: "url_invalid",
+      remoteUrl,
+      reason: `URL ${describeRemoteUrlRefusal(refusal)}`,
+    });
+  }
+  if (!parseRemoteUrl(remoteUrl)) {
+    return err({
+      kind: "url_invalid",
+      remoteUrl,
+      reason: "URL must be a parseable git remote (https://host/owner/repo or git@host:owner/repo)",
+    });
+  }
+  const expanded = await ResultAsync.fromPromise(
+    runGit(["-C", repoPath, "ls-remote", "--get-url", "--", remoteUrl]),
+    (e): ConfigureSkillsRemoteError => ({
+      kind: "remote_unreachable",
+      remoteUrl,
+      reason: redactSecretsInText(describeError(e)),
+    }),
+  );
+  if (expanded.isErr()) return err(expanded.error);
+  const expandedRefusal = remoteUrlRefusal(expanded.value.stdout.trim());
+  if (expandedRefusal) {
+    return err({
+      kind: "url_invalid",
+      remoteUrl,
+      reason: `URL expands to one that ${describeRemoteUrlRefusal(expandedRefusal)}`,
+    });
+  }
+  return ok(undefined);
+}
+
 async function attachOrigin(
   repoPath: string,
   remoteUrl: string,
@@ -379,10 +431,10 @@ async function attachOrigin(
     const currentOrigin = await readOriginUrl(repoPath);
     if (currentOrigin === remoteUrl) return ok("unchanged");
     if (currentOrigin === null) {
-      await execFileP("git", ["-C", repoPath, "remote", "add", "origin", remoteUrl]);
+      await execFileP("git", ["-C", repoPath, "remote", "add", "--", "origin", remoteUrl]);
       return ok("attached");
     }
-    await execFileP("git", ["-C", repoPath, "remote", "set-url", "origin", remoteUrl]);
+    await execFileP("git", ["-C", repoPath, "remote", "set-url", "--", "origin", remoteUrl]);
     return ok("updated");
   } catch (e) {
     return err((e as Error).message);
@@ -462,7 +514,7 @@ async function adoptRemoteMain(
 ): Promise<Result<TransferOutcome, TransferError>> {
   // Its own ref, so a concurrent adopt neither resolves nor deletes it.
   const adoptRef = `${ADOPT_REF_PREFIX}${randomUUID()}`;
-  const args = ["-C", deps.skillsRepoPath, "fetch", p.url, `+refs/heads/main:${adoptRef}`];
+  const args = ["-C", deps.skillsRepoPath, "fetch", "--", p.url, `+refs/heads/main:${adoptRef}`];
   try {
     try {
       if (p.pat) {
@@ -587,7 +639,7 @@ async function runPush(p: {
   url: string;
   pat: string | null;
 }): Promise<Result<void, PushError>> {
-  const args = ["-C", p.cwd, "push", p.url, "refs/heads/main:refs/heads/main"];
+  const args = ["-C", p.cwd, "push", "--", p.url, "refs/heads/main:refs/heads/main"];
   try {
     if (p.pat) {
       await withGitAskpass(p.pat, (env) => runGit(args, env));
@@ -638,7 +690,7 @@ async function runLsRemote(
   url: string,
   pat: string | null,
 ): Promise<Result<LsRemoteOk, ConfigureSkillsRemoteError>> {
-  const args = ["-C", cwd, "ls-remote", "--heads", url];
+  const args = ["-C", cwd, "ls-remote", "--heads", "--", url];
   try {
     const result = pat ? await withGitAskpass(pat, (env) => runGit(args, env)) : await runGit(args);
     const refs = result.stdout

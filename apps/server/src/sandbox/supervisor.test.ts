@@ -10,6 +10,7 @@ import { mock, mockDeep } from "vitest-mock-extended";
 import type { Database, Transactor } from "../db/index.js";
 import { expectDefined } from "../test/assertions.js";
 import { requestOverSocket } from "../test/fake-docker-daemon.js";
+import { fakeAbortSignalTimeout, hungDaemonCall } from "../test/hung-daemon-call.js";
 import { createTestDatabase, truncateAll } from "../test/pglite.js";
 import type { DockerContainer, DockerFacade, DockerImage, ExecInspect } from "./docker-facade.js";
 import type { ExecOutcome } from "./exec-state.js";
@@ -23,6 +24,7 @@ import {
   type TaskVolumes,
 } from "./proxy/index.js";
 import type { TaskAnchor, TaskScope } from "./proxy/types.js";
+import { runReap } from "./reaper.js";
 import { DrizzleSandboxStore } from "./store/index.js";
 import type { ResourceLimits } from "./types.js";
 import { InMemoryVolumeNameLock, type VolumeNameLock } from "./volume-name-lock.js";
@@ -1013,8 +1015,34 @@ describe("LocalDockerSandboxClient — container row transitions", () => {
     });
 
     await expect(sandbox.create(SPEC)).rejects.toThrow(/was reaped before it finished starting/);
-    expect(container.kill).toHaveBeenCalledWith({ signal: "SIGTERM" });
-    expect(container.remove).toHaveBeenCalledWith({ force: true, v: true });
+    expect(container.kill).toHaveBeenCalledWith({
+      signal: "SIGTERM",
+      abortSignal: expect.any(AbortSignal),
+    });
+    expect(container.remove).toHaveBeenCalledWith({
+      force: true,
+      v: true,
+      abortSignal: expect.any(AbortSignal),
+    });
+  });
+
+  it("create rejects a CPU limit below one nano-CPU before the daemon sees it", async () => {
+    const inst = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 1 }));
+    const { docker, calls } = fakeDocker({ dockerId: "docker-subnano" });
+    const sandbox = await LocalDockerSandboxClient.create({
+      volumeNameLock: new InMemoryVolumeNameLock(),
+      docker,
+      store,
+      runInTx: tx,
+      runtime: "runc",
+      instanceId: inst.id,
+    });
+
+    await expect(
+      sandbox.create({ ...SPEC, resourceLimits: { ...RESOURCE_LIMITS, cpus: 1e-10 } }),
+    ).rejects.toThrow("resource limits");
+
+    expect(calls.create).toEqual([]);
   });
 
   it("create removes the container and releases the proxy when the row insert fails", async () => {
@@ -1037,7 +1065,11 @@ describe("LocalDockerSandboxClient — container row transitions", () => {
     expect(calls.create).toHaveLength(1);
     expect(calls.start).toBe(0);
     expect(calls.remove).toBe(1);
-    expect(container.remove).toHaveBeenCalledWith({ force: true, v: true });
+    expect(container.remove).toHaveBeenCalledWith({
+      force: true,
+      v: true,
+      abortSignal: expect.any(AbortSignal),
+    });
     expect(unregisters).toEqual([]);
     expect(releases).toEqual([
       { taskId: TASK_ID, socketPath: `/var/lib/cogmo/sockets/${TASK_ID}.sock` },
@@ -1069,7 +1101,11 @@ describe("LocalDockerSandboxClient — container row transitions", () => {
       { rowId: expect.any(String), dockerId: "docker-torn-down" },
     );
     expect(calls.start).toBe(0);
-    expect(container.remove).toHaveBeenCalledWith({ force: true, v: true });
+    expect(container.remove).toHaveBeenCalledWith({
+      force: true,
+      v: true,
+      abortSignal: expect.any(AbortSignal),
+    });
     // The teardown that dropped the registration owns its socket.
     expect(unregisters).toEqual([]);
     expect(releases).toEqual([]);
@@ -1206,7 +1242,11 @@ describe("LocalDockerSandboxClient — container row transitions", () => {
       await expect(sandbox.create(SPEC)).rejects.toThrow(/torn down/);
 
       expect(calls.start).toBe(0);
-      expect(container.remove).toHaveBeenCalledWith({ force: true, v: true });
+      expect(container.remove).toHaveBeenCalledWith({
+        force: true,
+        v: true,
+        abortSignal: expect.any(AbortSignal),
+      });
       expect(
         await tx((trx) => store.getContainerByDockerId(trx, "docker-slow-anchor")),
       ).toMatchObject({ status: "reaped", reapedReason: "cascade" });
@@ -2241,8 +2281,15 @@ describe("LocalDockerSandboxClient — reconcileCrashedInstances", () => {
 
     const result = await sandbox.reconcileCrashedInstances(current.id);
     expect(result.orphansReaped).toBe(1);
-    expect(container.kill).toHaveBeenCalledWith({ signal: "SIGTERM" });
-    expect(container.remove).toHaveBeenCalledWith({ force: true, v: true });
+    expect(container.kill).toHaveBeenCalledWith({
+      signal: "SIGTERM",
+      abortSignal: expect.any(AbortSignal),
+    });
+    expect(container.remove).toHaveBeenCalledWith({
+      force: true,
+      v: true,
+      abortSignal: expect.any(AbortSignal),
+    });
   });
 
   it("reaps a fresh rowless container a crashed create left under a prior open instance", async () => {
@@ -2273,7 +2320,11 @@ describe("LocalDockerSandboxClient — reconcileCrashedInstances", () => {
 
     expect(result.orphansReaped).toBe(1);
     expect(docker.getContainer).toHaveBeenCalledWith("docker-crashed-create");
-    expect(container.remove).toHaveBeenCalledWith({ force: true, v: true });
+    expect(container.remove).toHaveBeenCalledWith({
+      force: true,
+      v: true,
+      abortSignal: expect.any(AbortSignal),
+    });
   });
 
   it("closes the prior instance though it failed to remove a fresh rowless child of it", async () => {
@@ -2383,7 +2434,11 @@ describe("LocalDockerSandboxClient — reconcileCrashedInstances", () => {
 
     expect(result.orphansReaped).toBe(1);
     expect(refused.remove).not.toHaveBeenCalled();
-    expect(fine.remove).toHaveBeenCalledWith({ force: true, v: true });
+    expect(fine.remove).toHaveBeenCalledWith({
+      force: true,
+      v: true,
+      abortSignal: expect.any(AbortSignal),
+    });
     expect((await tx((trx) => store.getContainer(trx, refusedRow.id)))?.status).toBe("starting");
     const reaped = await tx((trx) => store.getContainer(trx, fineRow.id));
     expect(reaped?.status).toBe("reaped");
@@ -2982,4 +3037,111 @@ describe("LocalDockerSandboxClient — networks and volumes", () => {
       expect((await tx((trx) => store.getInstance(trx, stale.id)))?.stoppedAt).toBeInstanceOf(Date);
     },
   );
+
+  describe("a container call the daemon never answers", () => {
+    afterEach(() => {
+      vi.useRealTimers();
+      vi.restoreAllMocks();
+    });
+
+    it("the cascade cuts a kill off at 30 seconds, reaps the networks and volumes, then rejects, the container row left live", async () => {
+      const inst = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 1 }));
+      const { docker, container, order } = objectDaemon([
+        { Name: "vol-task", Labels: objectLabels(inst.id) },
+      ]);
+      const hung = hungDaemonCall();
+      container.kill.mockImplementation(hung.call);
+      const { net, vol } = await taskWithObjects(inst.id);
+      const sandbox = await LocalDockerSandboxClient.create({
+        volumeNameLock: new InMemoryVolumeNameLock(),
+        docker,
+        store,
+        runInTx: tx,
+        runtime: "runc",
+        instanceId: inst.id,
+      });
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      fakeAbortSignalTimeout();
+
+      const deleting = sandbox.deleteByTaskId(TASK_ID).catch((e: unknown) => e);
+      await hung.reached;
+      await vi.advanceTimersByTimeAsync(30_000);
+
+      expect(await deleting).toMatchObject({ name: "TimeoutError" });
+      expect(order).toEqual(["network:net-task", "volume:vol-task"]);
+      expect((await tx((trx) => store.getNetwork(trx, net.id)))?.status).toBe("reaped");
+      expect((await tx((trx) => store.getVolume(trx, vol.id)))?.status).toBe("reaped");
+      const rows = await tx((trx) => store.listContainersForTask(trx, TASK_ID));
+      expect(rows.map((row) => row.status)).toEqual(["starting"]);
+    });
+
+    it("reconcile cuts the container listing off at 30 seconds and leaves an open peer's unattached network, volume and instance row", async () => {
+      const stale = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 1 }));
+      const current = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 2 }));
+      const { docker, order } = objectDaemon([
+        { Name: "vol-stale", Labels: objectLabels(stale.id) },
+      ]);
+      const hung = hungDaemonCall();
+      docker.listContainers.mockImplementation(hung.call);
+      docker.listNetworks.mockResolvedValue([
+        { Id: "net-stale", Created: new Date().toISOString(), Labels: objectLabels(stale.id) },
+      ]);
+      docker.listVolumes.mockResolvedValue({
+        Volumes: [{ Name: "vol-stale", Labels: objectLabels(stale.id) }],
+      });
+      const sandbox = await LocalDockerSandboxClient.create({
+        docker,
+        store,
+        runInTx: tx,
+        runtime: "runc",
+        instanceId: current.id,
+        volumeNameLock: new InMemoryVolumeNameLock(),
+      });
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      fakeAbortSignalTimeout();
+
+      const reconciling = sandbox.reconcileCrashedInstances(current.id);
+      await hung.reached;
+      await vi.advanceTimersByTimeAsync(30_000);
+
+      expect((await reconciling).orphansReaped).toBe(0);
+      expect(order).toEqual([]);
+      expect((await tx((trx) => store.getInstance(trx, stale.id)))?.stoppedAt).toBeNull();
+    });
+  });
+
+  it("after a failed reconcile listing, the orphan pass leaves another open instance's containers running", async () => {
+    const peer = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 1 }));
+    const current = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 2 }));
+    const { docker, container, order } = objectDaemon([]);
+    await taskWithObjects(peer.id);
+    docker.listContainers.mockRejectedValueOnce(new Error("daemon down"));
+    const volumeNameLock = new InMemoryVolumeNameLock();
+    const sandbox = await LocalDockerSandboxClient.create({
+      docker,
+      store,
+      runInTx: tx,
+      runtime: "runc",
+      instanceId: current.id,
+      volumeNameLock,
+    });
+    await sandbox.reconcileCrashedInstances(current.id);
+    docker.listContainers.mockResolvedValue([
+      containerInfoStub("docker-task", objectLabels(peer.id)),
+    ]);
+
+    const tick = await runReap({
+      docker,
+      store,
+      runInTx: tx,
+      instanceId: current.id,
+      volumeNameLock,
+    });
+
+    expect(tick.orphansReaped).toBe(0);
+    expect(container.kill).not.toHaveBeenCalled();
+    expect(order).not.toContain("container");
+    const rows = await tx((trx) => store.listContainersForTask(trx, TASK_ID));
+    expect(rows.map((row) => row.status)).toEqual(["starting"]);
+  });
 });
