@@ -414,6 +414,7 @@ One PR per slice, in order; each later slice assumes the earlier ones.
 - [ ] `p3` Run the skill-authoring suite once on a rootful daemon. Container E2E is rootless, so `buildTaskImage`'s own-uid branch (home chowned to the host uid, `USER uid:gid` with no passwd entry) has never run.
 - [ ] `p3` Test `boot/coding.ts`'s two sandbox gates at boot level: with a coding sandbox configured the coding functions register, and without a Docker handle the sandbox reaper's activities get no deps. The Daytona bootstrap integration test was the only one asserting both; the skill-authoring suite covers registration only indirectly, in Container E2E. (slice 2 bug review, 2026-12-10)
 - [ ] `p3` Retire `checkNoUnfinishedGitRemoteTasks` once no supported upgrade starts below the Temporal major. Every start runs it, and it passes on a migrated database only because `owed_events` exists: a later migration that drops or renames that table sends the probe back to scanning tasks on databases the major already migrated, and nothing pins it. (slice 2 bug review, 2026-12-10)
+- [ ] `p3` `cogmo seed` checks `SANDBOX_BACKEND` but not `SANDBOX_RUNTIME`, so a runtime `serve` refuses, such as a leftover `sysbox-runc`, still lets `seed` migrate before the next `serve` refuses. Parse it in `seed.ts` with `SandboxRuntimeSchema` from `sandbox/backend-config.ts`, as the backend is. (slice 2 bug review, 2026-12-10)
 
 ### Design docs & rules
 
