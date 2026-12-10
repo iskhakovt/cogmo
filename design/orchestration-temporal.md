@@ -179,7 +179,7 @@ Queued jobs are entries in the lane's state and hold no worker slot.
 
 ### Debounce window
 
-**Unit:** one key's window, workflow id `debounce:<functionId>:<key>`. A window fires the function with the burst's newest event, and the fired run's id derives from that event's id. `order` names an event's position: the inbound message id for the router, the reply's message id for the idle timer, the inbound's id for the idle timer's cancel. All are UUIDv7, comparable across the two kinds. UUIDv7 order across connections isn't commit order, so turn admission decides by the rows' `batch_status`, never by order ([turn-batching.md → Admission](turn-batching.md#admission)).
+**Unit:** one key's window, workflow id `debounce:<functionId>:<key>`. A window fires the function with the burst's newest event, and the fired run's id derives from that event's id. `order` names an event's position: the reply's message id for the idle timer, the inbound's id for the idle timer's cancel. Both are UUIDv7, comparable across the two kinds. UUIDv7 order across connections isn't commit order, so turn admission decides by the rows' `batch_status`, never by order ([turn-batching.md → Admission](turn-batching.md#admission)).
 
 ```mermaid
 stateDiagram-v2
@@ -198,6 +198,8 @@ stateDiagram-v2
 ```
 
 The floor is the newest order the window has seen, arrival or accepted cancel; an arrival at or below it is dropped and resets nothing.
+
+**Orderless windows.** A function that declares no `order` gets a window with no floor: every arrival passes each "above the floor" guard, so the last arrival at the server is the one handed on, and one that lands while the window is `firing` or `closing` opens the next window. A function chooses it when its run reads domain state rather than the event it is handed, and an event that orders low can still be the only one owed a run: the debounce router, whose arrivals' UUIDv7s are allocated before their rows commit ([transport/debounce.md](transport/debounce.md)). The window then names each run itself, `<functionId>:<first run id>:<n>`: the first run id of the window's continue-as-new chain, read from `workflowInfo().firstExecutionRunId`, and `n` its fires so far, carried as `carried.fires`. The window's workflow id alone would not do, since a key's next window reuses it; the first run id is the server's, recorded in the history's start event, so it is unique per window and the same on replay and across continue-as-new. A retried `startRun` reuses the name, as `n` counts only returned fires. An emit from such a run keys on the run's workflow id, `<run id>:<emit name>`. With nothing ordered, a cancel has nothing to compare against, so `defineFunction` refuses `cancelOn` on an orderless window. The cost is that an arrival redelivered after its window fired is a run of its own: the function absorbs it from domain state.
 
 | From | To | Guard | Writes |
 |-|-|-|-|
@@ -219,10 +221,10 @@ The floor is the newest order the window has seen, arrival or accepted cancel; a
 | The process dies while the window is `open` | `open` | The timer is the server's. It fires late by at most the downtime. |
 | Workflow-task failure or replay | Unchanged | The window reads time only through the sandbox's deterministic clock. A stalled window delays its key until a deploy, as a stalled lane does. |
 | A deploy with a window open | `open` | Period and ceiling are the window's arguments, so a config change applies from the next window. |
-| Two arrivals at once | `open` | The server orders the signals; the window keeps the newer by order, whichever landed last. |
+| Two arrivals at once | `open` | The server orders the signals; the window keeps the newer by order, whichever landed last, or the last to land when orderless. |
 | A retried older trigger lands while a newer window is open | `open`, unchanged | Dropped by order: a stale `response/ready` can't replace or restart a newer idle timer. |
 | A retried older cancel lands while a newer window is open | `open`, unchanged | Dropped by order. |
-| An arrival retried after its window fired, was cancelled or completed | Dropped, or a new window that fires once more | The first when the window still runs. The second starts a window with no memory: the function it fires re-checks domain state. A stale turn skips at admission's staleness guard, and a stale idle timer finds a newer inbound and emits nothing. |
+| An arrival retried after its window fired, was cancelled or completed | Dropped, or a new window that fires once more | The first when an ordered window still runs; an orderless one fires again. The second starts a window with no memory: the function it fires re-checks domain state. A late router wake is admitted with whatever rows are still `pending`, `none` when the earlier wake took them, and a stale idle timer finds a newer inbound and emits nothing. |
 | An arrival or a cancel races the window's completion or continue-as-new | `open`, or a new window | As the lane's. |
 | Signals keep arriving while the window is `firing` | `firing`, its run's signals counting toward the 10,000 cap | `startRun` depends only on the Temporal server, which also delivers the signals, so a window stuck firing needs a server that accepts signals and refuses starts. At the cap the server rejects further signals: `emit` keeps retrying, an edge's emit fails, and the inbounds stay in Postgres for the next arrival's batch. |
 

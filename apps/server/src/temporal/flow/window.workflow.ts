@@ -2,7 +2,8 @@
  * One debounce key's window (design/orchestration-temporal.md → Debounce
  * window). It fires its function once per burst with the burst's newest
  * event by order, and drops any arrival or cancel no newer than what it has
- * seen.
+ * seen. An orderless window keeps no floor: its last arrival wins, and it
+ * names each run by its chain's first run id and the fire's count.
  */
 
 import {
@@ -40,13 +41,18 @@ export async function debounceWindowWorkflow(args: WindowArgs): Promise<{ fired:
   let phase: Phase = carried ? { status: "open", ...carried } : { status: "closing" };
   /** The newest order the window has seen: arrivals and cancels at or below it are dropped. */
   let floor: string | null = carried?.floor ?? null;
+  const ordered = args.orderless !== true;
+  /** Fires across the chain, carried over continue-as-new: an orderless run's name. */
+  let fires = carried?.fires ?? 0;
   let signals = 0;
   let fired = 0;
 
   setHandler(arriveSignal, (arrival) => {
     signals += 1;
-    if (floor !== null && arrival.order <= floor) return;
-    floor = arrival.order;
+    if (ordered) {
+      if (floor !== null && arrival.order <= floor) return;
+      floor = arrival.order;
+    }
     const now = Date.now();
     const reopened: Open = { pending: arrival, openedAt: now, deadline: now + args.periodMs };
     phase = match(phase)
@@ -104,8 +110,15 @@ export async function debounceWindowWorkflow(args: WindowArgs): Promise<{ fired:
 
   async function fire(open: Open): Promise<void> {
     phase = { status: "firing", firedOrder: open.pending.order, next: null };
-    await startRun({ functionId: args.functionId, event: open.pending.event });
+    const { functionId } = args;
+    const { event } = open.pending;
+    await startRun(
+      ordered
+        ? { functionId, event }
+        : { functionId, event, runKey: `${workflowInfo().firstExecutionRunId}:${fires}` },
+    );
     fired += 1;
+    fires += 1;
     phase = match(current())
       .returnType<Phase>()
       .with({ status: "firing" }, ({ next }) =>
@@ -119,7 +132,11 @@ export async function debounceWindowWorkflow(args: WindowArgs): Promise<{ fired:
   async function advance(open: Open): Promise<void> {
     if (wantsContinueAsNew()) {
       await condition(allHandlersFinished);
-      const carry: WindowCarry = { ...open, floor: floor ?? open.pending.order };
+      const carry: WindowCarry = {
+        ...open,
+        floor: floor ?? open.pending.order,
+        ...(!ordered && { fires }),
+      };
       await continueAsNew<typeof debounceWindowWorkflow>({ ...args, carried: carry });
     }
     const ceiling =

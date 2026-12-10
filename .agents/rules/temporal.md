@@ -140,7 +140,8 @@ slice that moves it.
   fresh uuid: an edge's event from its committed row
   (`inbound-arrived-<inboundMessageId>`), a workflow's emit as
   `<trigger event id>:<functionId>:<emit name>` or a row id, a cron run's from
-  `cronTriggerId` (`src/temporal/flow/cron.workflow.ts`).
+  `cronTriggerId` (`src/temporal/flow/cron.workflow.ts`), and a run an
+  orderless window names as `<run id>:<emit name>` (`src/agent/debounce.workflow.ts`).
 - **A request edge with no row mints one id per intent**, before its first send
   and outside anything retried, and reuses it on every retry: a one-shot CLI
   command (`cogmo model refresh`). An edge whose caller can retry across

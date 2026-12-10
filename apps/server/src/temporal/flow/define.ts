@@ -23,10 +23,15 @@ export interface FunctionConfig<N extends EventName, C extends EventName> {
   trigger?: N;
   /** At most `limit` runs per key at once, in arrival order. Functions naming one `scope` share its lanes. */
   concurrency?: { scope?: string; key?: (data: DataOf<N>) => string; limit: number };
-  /** One run per burst on a key, with the burst's newest event by `order`. */
+  /**
+   * One run per burst on a key. With `order`, the burst's newest event by it
+   * names the run, and an event at or below the newest seen is dropped. With
+   * none, the last arrival wins and every fire is a run of its own, named by
+   * the window (design/orchestration-temporal.md → Debounce window).
+   */
   debounce?: {
     key: (data: DataOf<N>) => string;
-    order: (data: DataOf<N>) => string;
+    order?: (data: DataOf<N>) => string;
     periodMs: number;
     timeoutMs: number | null;
   };
@@ -45,7 +50,7 @@ export interface RegisteredFunction {
   workflowType: string;
   trigger: EventName | null;
   lane: { scope: string; limit: number; key: Keyed | null } | null;
-  debounce: { key: Keyed; order: Keyed; periodMs: number; timeoutMs: number | null } | null;
+  debounce: { key: Keyed; order: Keyed | null; periodMs: number; timeoutMs: number | null } | null;
   cancelOn: { event: EventName; key: Keyed; order: Keyed | null } | null;
   idempotency: Keyed | null;
   cron: { schedule: string; paused: boolean } | null;
@@ -109,6 +114,10 @@ function configErrors<N extends EventName, C extends EventName>(
       "a timer's cancelOn needs an order",
     ],
     [
+      cancelOn !== undefined && debounce !== undefined && debounce.order === undefined,
+      "an orderless window takes no cancelOn: a cancel is ordered against the window's newest event",
+    ],
+    [
       debounce !== undefined && idempotency !== undefined,
       "a debounced run's id derives from its newest event, so it takes no idempotency",
     ],
@@ -141,6 +150,7 @@ export function defineFunction<N extends EventName, C extends EventName>(
   };
   const laneKey = concurrency?.key;
   const cancelOrder = cancelOn?.order;
+  const debounceOrder = debounce?.order;
   return {
     id: config.id,
     workflowType: config.workflowType,
@@ -155,7 +165,7 @@ export function defineFunction<N extends EventName, C extends EventName>(
     debounce: debounce
       ? {
           key: (event) => debounce.key(triggered(event).data),
-          order: (event) => debounce.order(triggered(event).data),
+          order: debounceOrder ? (event) => debounceOrder(triggered(event).data) : null,
           periodMs: debounce.periodMs,
           timeoutMs: debounce.timeoutMs,
         }

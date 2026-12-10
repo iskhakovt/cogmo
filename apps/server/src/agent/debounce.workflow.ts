@@ -1,11 +1,12 @@
 /**
- * One debounce router run: its window hands it the burst's newest
+ * One debounce router run: its window hands it the burst's last
  * `inbound/arrived` once the conversation went quiet or the ceiling passed.
  * It emits the turn's `inbound/ready`, triggered by the conversation's newest
- * inbound, under an id from the arrival's, so a retried run emits it once.
+ * inbound, under an id from the run's own, which the window names per fire,
+ * so a retried run emits it once.
  */
 
-import { proxyActivities } from "@temporalio/workflow";
+import { proxyActivities, workflowInfo } from "@temporalio/workflow";
 import type { FlowActivities } from "../temporal/flow/activities.js";
 import type { FlowEventOf } from "../temporal/flow/types.js";
 import type { DebounceRouterActivities } from "./debounce.js";
@@ -28,7 +29,7 @@ export async function debounceRouterWorkflow(
   await emit([
     {
       name: "inbound/ready",
-      id: `${event.id}:debounce-router:emit-ready`,
+      id: `${workflowInfo().workflowId}:emit-ready`,
       data: { conversationId, triggerInboundId, origin: "window" },
     },
   ]);

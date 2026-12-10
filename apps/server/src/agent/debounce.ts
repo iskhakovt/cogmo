@@ -31,10 +31,12 @@ function windowTiming(config: DebounceConfig): { periodMs: number; timeoutMs: nu
 }
 
 /**
- * The debounce router (design/transport/debounce.md): a window per
- * conversation over `inbound/arrived`, ordered by the inbound's id. A burst's
- * window fires `debounceRouterWorkflow` once with its newest arrival, which
- * emits the turn's `inbound/ready`.
+ * The debounce router (design/transport/debounce.md): an orderless window per
+ * conversation over `inbound/arrived`. A UUIDv7 is allocated before its row
+ * commits, so an arrival with a lower id than the last fire's can still be
+ * the one a wake has not admitted: every arrival restarts the window, and
+ * each fire runs `debounceRouterWorkflow`, which emits the turn's
+ * `inbound/ready`.
  */
 export function debounceRouterFunction(config: DebounceConfig): RegisteredFunction {
   return defineFunction({
@@ -43,7 +45,6 @@ export function debounceRouterFunction(config: DebounceConfig): RegisteredFuncti
     workflowType: "debounceRouterWorkflow",
     debounce: {
       key: (data) => data.conversationId,
-      order: (data) => data.inboundMessageId,
       ...windowTiming(config),
     },
   });
@@ -58,7 +59,7 @@ export function createDebounceRouterActivities(deps: NewestTriggerDeps): Debounc
   return {
     async newestInboundTrigger(args) {
       const trigger = await newestTrigger(deps, args);
-      // The age of the window's newest arrival when its run fires: a retried
+      // The age of the arrival the window handed on when its run fires: a retried
       // activity samples again.
       const arrivedAt = uuidv7Millis(args.inboundMessageId);
       if (arrivedAt !== null) {

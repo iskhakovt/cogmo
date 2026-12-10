@@ -6,7 +6,7 @@ User sends rapid messages: "hey" / "can you check" / "my calendar". Without debo
 
 ## Design
 
-The debounce router is a debounce window per conversation on the flow layer ([orchestration-temporal.md → Debounce window](../orchestration-temporal.md#debounce-window)), over `inbound/arrived` and ordered by the inbound's id. Once the conversation has been quiet for the period, or the ceiling has passed since the window's first arrival, the window starts one `debounceRouterWorkflow` run with its newest arrival, and the run emits `inbound/ready` to the orchestrator (`handle-message`). The adapter only says "message arrived"; the window decides when the turn starts.
+The debounce router is a debounce window per conversation on the flow layer ([orchestration-temporal.md → Debounce window](../orchestration-temporal.md#debounce-window)), over `inbound/arrived`, with no order: an inbound's UUIDv7 is allocated before its row commits, so an arrival with a lower id than the last fire's can be the only one owed a wake. Every arrival restarts the window, whatever its id. Once the conversation has been quiet for the period, or the ceiling has passed since the window's first arrival, the window starts one `debounceRouterWorkflow` run with its last arrival, and the run emits `inbound/ready` to the orchestrator (`handle-message`). The adapter only says "message arrived"; the window decides when the turn starts.
 
 ```typescript
 defineFunction({
@@ -15,7 +15,6 @@ defineFunction({
   workflowType: "debounceRouterWorkflow",
   debounce: {
     key: (data) => data.conversationId,
-    order: (data) => data.inboundMessageId,
     periodMs, // and timeoutMs: from DebounceConfig, below
     timeoutMs,
   },
@@ -25,8 +24,8 @@ defineFunction({
 | Unit | Id |
 |-|-|
 | The window | `debounce:debounce-router:<conversationId>` |
-| A run | `debounce-router:<arrival event id>`, started `REJECT_DUPLICATE` |
-| Its wake | `inbound/ready`, `origin: window`, id `<arrival event id>:debounce-router:emit-ready` |
+| A run | `debounce-router:<window's first run id>:<n>`, the window's `n`th fire, started `REJECT_DUPLICATE` |
+| Its wake | `inbound/ready`, `origin: window`, id `<run id>:emit-ready` |
 
 The run reads its trigger in the `newestInboundTrigger` activity ([The window's trigger](#the-windows-trigger)), then emits through the `emit` activity, which publishes to both engines. Its history holds ids only.
 
@@ -68,14 +67,14 @@ Admission decides in one transaction whether the wake opens a turn and which pen
 
 #### The window's trigger
 
-A window keeps its newest arrival by order and drops one at or below it, so a late `inbound/arrived` that reaches an open window changes nothing. One that arrives after the newer inbound's window fired opens a window of its own: the owed-event relay retries a failed publish after newer rows for the conversation are published ([owed-events.md](../owed-events.md#relay-confirmed)). So the run wakes with the conversation's newest committed inbound, not the arrival it was handed: `newestInboundTrigger` reads it (`TransportStore.getNewestInboundId`, `pipeline` inbounds excluded) and returns the greater of it and the arrival's id. The cooldown notice reads the trigger, so the read also keeps a late arrival from deciding whether a wake sends one.
+A window hands its run the last arrival to land, which may be a late one: the owed-event relay retries a failed publish after newer rows for the conversation are published ([owed-events.md](../owed-events.md#relay-confirmed)), and a lower id can commit after a higher one. So the run wakes with the conversation's newest committed inbound, not the arrival it was handed: `newestInboundTrigger` reads it (`TransportStore.getNewestInboundId`, `pipeline` inbounds excluded) and returns the greater of it and the arrival's id. The cooldown notice reads the trigger, so the read also keeps a late arrival from deciding whether a wake sends one.
 
 ```
 t=0   msg1 committed; its inbound/arrived fails and is owed
 t=1   msg2 → window → inbound/ready(msg2) → turn claims msg1 + msg2
 t=10  msg3 → inbound/arrived → window opens
-t=11  relay publishes msg1's inbound/arrived → below msg3, dropped
-t=14  window fires → inbound/ready(msg3) → turn claims msg3
+t=11  relay publishes msg1's inbound/arrived → window restarts
+t=15  window fires with msg1's arrival → inbound/ready(msg3) → turn claims msg3
 t=20  relay publishes msg1's arrival again → new window → fires with newest inbound msg3 → none
 ```
 
@@ -85,7 +84,7 @@ The read's result is recorded in the run's history, so a retried run emits the t
 
 Residuals:
 
-- A window that fires as a newer inbound N commits, before N's own arrival is routed, runs N's turn then, and N's own wake finds nothing. A row with a lower id that commits after that admission stays `pending` and is admitted by its own wake.
+- A window that fires as a newer inbound N commits, before N's own arrival is routed, runs N's turn then, and N's own wake finds nothing. A row with a lower id that commits after that admission stays `pending` until its own arrival, which restarts the window, or, when it lands while the window hands its run on, opens the next window: either way a later fire's wake admits it.
 - Under cooldown, that window and N's own each send a cooldown notice when a `user` row triggered them, as any two windows do while the rows stay `pending` ([agent-resilience.md](../agent-resilience.md#in-cooldown-reply-confirmed)).
 
 #### Failure modes
@@ -97,8 +96,10 @@ The window's own are in [orchestration-temporal.md → Debounce window](../orche
 | The run dies before its trigger read is recorded | Run open | The activity retries on a worker; the read is a read. |
 | The trigger read fails all 5 attempts (30 s each) | Run failed, no wake; rows `pending` | Residual: the run is unlaned, so nothing reports it; the rows wait for the conversation's next arrival. |
 | The emit commits and Temporal doesn't record it | Run open | The retry publishes the same event id, which Inngest drops within its 24 h dedup window; past it, admission absorbs the second wake. |
-| An arrival delivered again after its window fired | A second window | It fires with the same run id, which `REJECT_DUPLICATE` refuses within retention: no second wake. |
-| A newer arrival while a run is starting | The window `firing`, the arrival held | The window fires again with it ([orchestration-temporal.md → Debounce window](../orchestration-temporal.md#debounce-window)). |
+| An arrival delivered again after its window fired | A second window, or the next fire of the open one | Residual: a run of its own, so one extra wake per redelivered arrival. It ends `none` when nothing is `pending`, `deferred` to an open turn, an early admission of rows already waiting for their own window, or, under cooldown, one repeated notice when a `user` row is the trigger. Batched with a late lower-id arrival in one relay pass, the fire's wake admits the late row. |
+| An arrival while a run is starting, whatever its id | The window `firing`, the arrival held | The window fires again with it, under the next run name ([orchestration-temporal.md → Debounce window](../orchestration-temporal.md#debounce-window)). |
+| A run in flight across a deploy | Run open | The new build replays its history: a release that changes the commands `debounceRouterWorkflow` issues, or their order, puts the change behind `patched()` ([temporal.md](../../.agents/rules/temporal.md) → Versioning). The run carries ids only, so its arguments stay valid. |
+| Two runs for one conversation at once (a successor fire, or a second window) | Two `inbound/ready` | Admission serialises them on the conversation write: the first admits the pending rows; the second is `none` when nothing is left, `deferred` to the open turn for rows that committed since, or a second `cooldown`, with its own notice when a `user` row triggered it. |
 
 ### Adapter: Event Emission
 
@@ -151,7 +152,7 @@ A wake that reaches admission while T1 is open (the concurrency key is best-effo
 
 ### Observability
 
-`cogmo.debounce.wait_ms` (`kind: window`) records, per run, the age of the window's newest arrival when the run reads its trigger, from the arrival's UUIDv7 time: close to the period for a burst that went quiet, under it for one the ceiling cut. A retried read samples again.
+`cogmo.debounce.wait_ms` (`kind: window`) records, per run, the age of the arrival the window handed on when the run reads its trigger, from the arrival's UUIDv7 time: close to the period for a burst that went quiet, under it for one the ceiling cut. A retried read samples again.
 
 ## Inngest Concurrency Queue
 

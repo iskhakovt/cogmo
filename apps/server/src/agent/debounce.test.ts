@@ -18,14 +18,15 @@ const ARRIVED: FlowEvent = {
 };
 
 describe("debounceRouterFunction", () => {
-  it("keys a window on the conversation, ordered by the inbound's id", () => {
+  it("keys an orderless window on the conversation", () => {
     const fn = debounceRouterFunction({ idleTimeoutMs: 3000, maxWaitMs: 30000 });
 
     expect(fn.trigger).toBe("inbound/arrived");
     expect(fn.workflowType).toBe("debounceRouterWorkflow");
     const debounce = expectDefined(fn.debounce, "the router's window");
     expect(debounce.key(ARRIVED)).toBe("conv-1");
-    expect(debounce.order(ARRIVED)).toBe("in-1");
+    // Ids order by allocation, not commit: a late lower id must still reach the window.
+    expect(debounce.order).toBeNull();
   });
 
   it.each([

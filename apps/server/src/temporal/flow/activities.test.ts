@@ -60,6 +60,11 @@ describe("createFlowActivities", () => {
     expect(publisher.send).not.toHaveBeenCalled();
   });
 
+  it("hands an orderless window's run key on with the run", async () => {
+    await activities.startRun({ functionId: "turn", event: ready, runKey: "chain:2" });
+    expect(dispatcher.startRun).toHaveBeenCalledWith("turn", ready, "chain:2");
+  });
+
   it("reports a failed job as flow/function.failed, keyed by the job", async () => {
     const report = {
       functionId: "turn",

@@ -98,6 +98,7 @@ export interface LaneState {
 
 export interface WindowArrival {
   event: FlowEvent;
+  /** The event's order; for an orderless window its id, never compared. */
   order: string;
 }
 
@@ -108,6 +109,8 @@ export interface WindowCarry {
   deadline: number;
   /** The newest order seen: an arrival or a cancel at or below it is dropped. */
   floor: string;
+  /** An orderless window's fires so far, which name its runs. */
+  fires?: number;
 }
 
 export interface WindowArgs {
@@ -117,6 +120,8 @@ export interface WindowArgs {
   timeoutMs: number | null;
   caps: WindowCaps;
   carried: WindowCarry | null;
+  /** The function declares no order: no floor, and the window names its runs. */
+  orderless?: true;
 }
 
 /** The window's state, as its `windowState` query returns it. */

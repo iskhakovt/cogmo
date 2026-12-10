@@ -55,6 +55,8 @@ const EXPECTED = [
   "window-ceiling",
   "window-continue-as-new",
   "window-firing-reopen",
+  "window-orderless",
+  "window-orderless-continue-as-new",
 ];
 
 /** A fixture under its recorded workflow id, which the test interceptors key their faults on. */
