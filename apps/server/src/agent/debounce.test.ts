@@ -45,7 +45,6 @@ describe("createDebounceFunctions — path selection", () => {
       {
         idleTimeoutMs: 3000,
         maxWaitMs: 30000,
-        resumePolicy: "debounce",
       },
       noNewerInbound,
     );
@@ -57,7 +56,6 @@ describe("createDebounceFunctions — path selection", () => {
       {
         idleTimeoutMs: 500, // sub-second forces legacy
         maxWaitMs: 5000,
-        resumePolicy: "debounce",
       },
       noNewerInbound,
     );
@@ -69,7 +67,6 @@ describe("createDebounceFunctions — path selection", () => {
       {
         idleTimeoutMs: 3000,
         maxWaitMs: 0,
-        resumePolicy: "debounce",
       },
       noNewerInbound,
     );
@@ -83,7 +80,6 @@ describe("native fast-path eligibility (boundaries)", () => {
       {
         idleTimeoutMs: 1000,
         maxWaitMs: 30000,
-        resumePolicy: "debounce",
       },
       noNewerInbound,
     );
@@ -95,7 +91,6 @@ describe("native fast-path eligibility (boundaries)", () => {
       {
         idleTimeoutMs: 999,
         maxWaitMs: 30000,
-        resumePolicy: "debounce",
       },
       noNewerInbound,
     );
@@ -110,7 +105,6 @@ describe("native fast-path eligibility (boundaries)", () => {
       {
         idleTimeoutMs: 3000,
         maxWaitMs: 500,
-        resumePolicy: "debounce",
       },
       noNewerInbound,
     );
@@ -124,7 +118,6 @@ describe("native fast-path eligibility (boundaries)", () => {
       {
         idleTimeoutMs: 0,
         maxWaitMs: 30000,
-        resumePolicy: "debounce",
       },
       noNewerInbound,
     );
@@ -138,7 +131,6 @@ describe("native router — config shape", () => {
       {
         idleTimeoutMs: 3000,
         maxWaitMs: 30000,
-        resumePolicy: "debounce",
       },
       noNewerInbound,
     );
@@ -154,7 +146,6 @@ describe("native router — config shape", () => {
       {
         idleTimeoutMs: 3000,
         maxWaitMs: 0,
-        resumePolicy: "debounce",
       },
       noNewerInbound,
     );
@@ -168,7 +159,6 @@ describe("native router — config shape", () => {
       {
         idleTimeoutMs: 3500,
         maxWaitMs: 30000,
-        resumePolicy: "debounce",
       },
       noNewerInbound,
     );
@@ -187,7 +177,6 @@ describe("native router — handler behavior", () => {
         {
           idleTimeoutMs: 3000,
           maxWaitMs: 30000,
-          resumePolicy: "debounce",
         },
         noNewerInbound,
       );
@@ -221,7 +210,6 @@ describe("legacy router — handler behavior", () => {
         {
           idleTimeoutMs: 500,
           maxWaitMs: 0,
-          resumePolicy: "debounce",
         },
         noNewerInbound,
       );
@@ -293,10 +281,7 @@ describe("legacy timers — durable sleep floor", () => {
     async (kind, fnIndex, config, eventName, timeoutMs, expectedDuration) => {
       const recordSpy = vi.spyOn(debounceWaitMs, "record");
       try {
-        const fns = createDebounceFunctions(
-          { ...config, resumePolicy: "debounce" },
-          noNewerInbound,
-        );
+        const fns = createDebounceFunctions({ ...config }, noNewerInbound);
         const timer = expectDefined(fns[fnIndex], `${kind} timer`);
         const events: [EventPayload, ...EventPayload[]] = [
           {
@@ -373,8 +358,8 @@ describe("the trigger a debounce window fires with", () => {
     );
   }
 
-  const native = { idleTimeoutMs: 3000, maxWaitMs: 30000, resumePolicy: "debounce" } as const;
-  const legacy = { idleTimeoutMs: 500, maxWaitMs: 5000, resumePolicy: "debounce" } as const;
+  const native = { idleTimeoutMs: 3000, maxWaitMs: 30000 } as const;
+  const legacy = { idleTimeoutMs: 500, maxWaitMs: 5000 } as const;
   const arrival = (inboundMessageId: string) => ({
     name: "inbound/arrived",
     data: { conversationId: "conv-1", inboundMessageId },

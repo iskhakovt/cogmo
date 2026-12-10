@@ -8,11 +8,9 @@ import {
   inArray,
   isNull,
   lt,
-  lte,
   ne,
   not,
   or,
-  type SQL,
   sql,
 } from "drizzle-orm";
 import * as R from "remeda";
@@ -153,17 +151,22 @@ export interface TranscriptStore {
   ): Promise<{ id: string }>;
 
   /**
-   * The turn-starting user row whose cursor is `inboundId`: the newest user
-   * row holding no `tool_result` block and no harness-tagged block. A turn's
+   * A pipeline stage's prompt row, by its inbound: the newest user row
+   * holding no `tool_result` block and no harness-tagged block. The stage's
    * tool results and its continuation prompt are later user rows on the same
-   * cursor. Newest, because an insert re-run after its commit leaves two turn
-   * rows on one cursor, and the turn that looks is the one that wrote the
-   * last.
+   * cursor.
    */
   findUserMessageByInbound(
     tx: Transaction,
     conversationId: string,
     inboundId: string,
+  ): Promise<{ id: string; createdAt: Date } | undefined>;
+
+  /** The conversation's user row `messageId`; undefined when it has none by that id. */
+  findUserMessage(
+    tx: Transaction,
+    conversationId: string,
+    messageId: string,
   ): Promise<{ id: string; createdAt: Date } | undefined>;
 
   /**
@@ -210,46 +213,6 @@ export interface TranscriptStore {
     tx: Transaction,
     bounds: { after: Date; before: Date },
   ): Promise<ReadonlyArray<{ conversationId: string; messageId: string }>>;
-
-  /**
-   * The newest assistant row newer than `afterMessageId` (any row when
-   * `null`) carrying `inboundId` as its cursor — the final reply of a
-   * committed `persist-new-messages` for that batch — and whether its content
-   * equals `content`. Equality is `jsonb` equality over the column's encoding
-   * of `content`, so key order and fields the schema drops don't count.
-   */
-  findLastAssistantMessageByInbound(
-    tx: Transaction,
-    params: {
-      conversationId: string;
-      inboundId: string;
-      afterMessageId: string | null;
-      content: StoredContent;
-    },
-  ): Promise<{ id: string; sameContent: boolean } | undefined>;
-
-  /**
-   * Whether an assistant row newer than `afterMessageId` (any row when `null`)
-   * carries `cursor`: a committed `persist-new-messages` answered that batch.
-   */
-  isCursorAnswered(
-    tx: Transaction,
-    params: { conversationId: string; cursor: string; afterMessageId: string | null },
-  ): Promise<boolean>;
-
-  /**
-   * Whether a non-pipeline turn row newer than `afterMessageId` (any row when
-   * `null`) re-batched the inbound `cursor`: its batch range
-   * `[first_inbound_message_id, last_inbound_message_id]` holds `cursor`
-   * below its own cursor. A turn row with no range start covers any cursor
-   * below its own. Pipeline stage prompts never count, by the same left join
-   * on the cursor's inbound as `getLastAssistantMessage`. This is the
-   * Covered test of design/observation.md → The Unit; see Late replies there.
-   */
-  isCursorRebatched(
-    tx: Transaction,
-    params: { conversationId: string; cursor: string; afterMessageId: string | null },
-  ): Promise<boolean>;
 
   /**
    * A conversation's complete message history with row ids, ordered by id.
@@ -448,6 +411,24 @@ export class DrizzleTranscriptStore implements TranscriptStore {
     return rows[0];
   }
 
+  async findUserMessage(
+    tx: Transaction,
+    conversationId: string,
+    messageId: string,
+  ): Promise<{ id: string; createdAt: Date } | undefined> {
+    const rows = await tx
+      .select({ id: messages.id, createdAt: messages.createdAt })
+      .from(messages)
+      .where(
+        and(
+          eq(messages.conversationId, conversationId),
+          eq(messages.id, messageId),
+          eq(messages.role, "user"),
+        ),
+      );
+    return rows[0];
+  }
+
   async insertMessages(
     tx: Transaction,
     params: {
@@ -554,65 +535,6 @@ export class DrizzleTranscriptStore implements TranscriptStore {
       .from(newest)
       .where(gt(newest.createdAt, after))
       .orderBy(asc(newest.messageId));
-  }
-
-  async findLastAssistantMessageByInbound(
-    tx: Transaction,
-    params: {
-      conversationId: string;
-      inboundId: string;
-      afterMessageId: string | null;
-      content: StoredContent;
-    },
-  ): Promise<{ id: string; sameContent: boolean } | undefined> {
-    const rows = await tx
-      .select({
-        id: messages.id,
-        // `eq` binds `content` through the column's encoder, as an insert would.
-        sameContent: eq(messages.content, params.content).mapWith(Boolean),
-      })
-      .from(messages)
-      .where(replyOnCursor(params.conversationId, params.inboundId, params.afterMessageId))
-      .orderBy(desc(messages.id))
-      .limit(1);
-    return rows[0];
-  }
-
-  async isCursorAnswered(
-    tx: Transaction,
-    params: { conversationId: string; cursor: string; afterMessageId: string | null },
-  ): Promise<boolean> {
-    const rows = await tx
-      .select({ id: messages.id })
-      .from(messages)
-      .where(replyOnCursor(params.conversationId, params.cursor, params.afterMessageId))
-      .limit(1);
-    return rows.length > 0;
-  }
-
-  async isCursorRebatched(
-    tx: Transaction,
-    params: { conversationId: string; cursor: string; afterMessageId: string | null },
-  ): Promise<boolean> {
-    const { conversationId, cursor } = params;
-    const rows = await tx
-      .select({ id: messages.id })
-      .from(messages)
-      .leftJoin(inboundMessages, eq(inboundMessages.id, messages.lastInboundMessageId))
-      .where(
-        and(
-          eq(messages.conversationId, conversationId),
-          afterMessageId(params.afterMessageId),
-          eq(messages.role, "user"),
-          // Raw for the JSON path, as in `findUserMessageByInbound`.
-          not(sql`jsonb_path_exists(${messages.content}, ${NOT_TURN_ROW_JSONPATH}::jsonpath)`),
-          or(isNull(inboundMessages.source), ne(inboundMessages.source, "pipeline")),
-          gt(messages.lastInboundMessageId, cursor),
-          or(isNull(messages.firstInboundMessageId), lte(messages.firstInboundMessageId, cursor)),
-        ),
-      )
-      .limit(1);
-    return rows.length > 0;
   }
 
   async listMessages(
@@ -851,27 +773,4 @@ export class DrizzleTranscriptStore implements TranscriptStore {
       .limit(1);
     return rows[0];
   }
-}
-
-/** Rows newer than `id`, or every row when `null`: a range scan on `idx_messages_conv_id`. */
-function afterMessageId(id: string | null): SQL | undefined {
-  return id === null ? undefined : gt(messages.id, id);
-}
-
-/**
- * The assistant rows newer than `after` that carry `cursor`: the rows a
- * committed `persist-new-messages` wrote for that batch. The pre-stream check
- * and the persist check read the same rows through it.
- */
-function replyOnCursor(
-  conversationId: string,
-  cursor: string,
-  after: string | null,
-): SQL | undefined {
-  return and(
-    eq(messages.conversationId, conversationId),
-    afterMessageId(after),
-    eq(messages.lastInboundMessageId, cursor),
-    eq(messages.role, "assistant"),
-  );
 }

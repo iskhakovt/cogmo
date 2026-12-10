@@ -1,5 +1,5 @@
 import { describe, expect, expectTypeOf, it } from "vitest";
-import { buildInboundArrivedEvent } from "../../inngest/events.js";
+import { buildInboundArrivedEvent, buildTurnSettledEvent } from "../../inngest/events.js";
 import { OWED_EVENT_TYPES, type OwedEvent, type OwedEventBody, OwedEventSchema } from "./events.js";
 
 /** An owed event's name and data, variant by variant. */
@@ -19,5 +19,13 @@ describe("OwedEventSchema", () => {
     expect(OwedEventSchema.parse({ name, data })).toEqual({ name, data });
     expect(OwedEventSchema.safeParse({ name, data: { conversationId: "c" } }).success).toBe(false);
     expect(OwedEventSchema.safeParse({ name: "response/ready", data }).success).toBe(false);
+  });
+
+  it("parses the settlement wake Complete records, and refuses one without its turn", () => {
+    const { name, data } = buildTurnSettledEvent({ conversationId: "c", turnId: "t" });
+
+    expect(OwedEventSchema.parse({ name, data })).toEqual({ name, data });
+    const noTurn = { conversationId: "c", triggerInboundId: null, origin: "settlement" };
+    expect(OwedEventSchema.safeParse({ name, data: noTurn }).success).toBe(false);
   });
 });

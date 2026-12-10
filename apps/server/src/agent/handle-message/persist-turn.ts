@@ -12,17 +12,15 @@ import {
 import { agentIterations } from "../../metrics.js";
 import { reportInTurnViolation } from "../in-turn-violation.js";
 import type { AgentLoopResult } from "../loop.js";
-import type { AgentStore } from "../store/index.js";
-import type { CooldownState } from "../store/schema.js";
-import { toStoredContent, toStoredMessage } from "../stored-content.js";
+import { toStoredMessage } from "../stored-content.js";
 import { type HeadView, rowHeads } from "../transcript-head.js";
+import { type CompleteTurnDeps, completeTurn } from "../turn/complete-turn.js";
 
 export interface PersistTurnDeps {
   runInTx: Transactor;
-  agentStore: Pick<
-    AgentStore,
-    "insertMessages" | "clearCooldown" | "findLastAssistantMessageByInbound" | "isCursorRebatched"
-  >;
+  agentStore: CompleteTurnDeps["turnStore"] & CompleteTurnDeps["transcriptStore"];
+  owedEvents: CompleteTurnDeps["owedEvents"];
+  relay: CompleteTurnDeps["relay"];
 }
 
 export interface PersistTurnArgs {
@@ -30,15 +28,10 @@ export interface PersistTurnArgs {
   runId: string;
   triggerInboundId: string | null;
   snapshot: { profileId: string; model: string };
-  /** The batch's last inbound: the cursor the turn's rows are written with. */
+  /** The turn the reply completes. */
+  turnId: string;
+  /** The batch's greatest inbound: the cursor the turn's rows are written with. */
   maxInboundId: string;
-  /**
-   * The reply admission found (`last-assistant`), or null before the first.
-   * Every row this turn's checks look for is newer, so they read no further back.
-   */
-  lastAnsweredMessageId: string | null;
-  /** The conversation's cooldown when admission let the turn through: an elapsed one this turn probes. */
-  priorCooldown: CooldownState | null;
   result: AgentLoopResult;
   /** The view the turn's requests sent, which its assistant rows' transcript heads record. */
   view: HeadView;
@@ -46,175 +39,140 @@ export interface PersistTurnArgs {
 }
 
 /**
- * What `persist-new-messages` settled. `persisted` names the turn's final
- * reply row, written by this run. `superseded`: another reply owns the
- * batch's inbounds — a later turn re-batched them, or another run of the
- * same batch persisted a different reply — so nothing was written
- * (design/observation.md → Late replies).
+ * What `persist-new-messages` settled. `persisted` names the turn's reply row;
+ * `clearedCooldownEpoch` is the cooldown epoch the write cleared, if any.
+ * `turn_failed`: the turn failed while its run lived, so nothing was written.
  */
-export type PersistOutcome = { kind: "persisted"; messageId: string } | { kind: "superseded" };
+export type PersistOutcome =
+  | { kind: "persisted"; messageId: string; clearedCooldownEpoch: string | null }
+  | { kind: "turn_failed" };
 
-/** The step's memo. An `{ id }` memo is accepted and reads as `persisted`. */
-const PersistOutcomeSchema = z.union([
-  z.discriminatedUnion("kind", [
-    z.object({ kind: z.literal("persisted"), messageId: z.string() }),
-    z.object({ kind: z.literal("superseded") }),
-  ]),
-  z
-    .object({ id: z.string() })
-    .transform(({ id }): PersistOutcome => ({ kind: "persisted", messageId: id })),
+const PersistOutcomeSchema = z.discriminatedUnion("kind", [
+  z.object({
+    kind: z.literal("persisted"),
+    messageId: z.string(),
+    clearedCooldownEpoch: z.string().nullable(),
+  }),
+  z.object({ kind: z.literal("turn_failed") }),
 ]);
 
-/** What the persist transaction found or did. */
-type PersistWrite =
-  | { kind: "inserted"; messageId: string }
-  | { kind: "own_earlier_write"; messageId: string }
-  | { kind: "superseded" };
-
 /**
- * Persist the turn's new messages — tool turns and the final assistant — and
- * emit what the turn settles: a cleared cooldown when it persisted, a
- * degraded turn either way (the apology streamed whether or not it persists).
+ * Persist the turn's new messages — tool turns and the final assistant — by
+ * Complete ({@link completeTurn}): the rows, the turn `completed` with its
+ * inbounds `answered`, the probed cooldown cleared where it is still the
+ * epoch the turn probed, and the settlement wake owed for rows deferred to
+ * the turn, in one transaction. A re-run after the commit finds the turn
+ * `completed` and returns its reply, writing nothing. Each assistant row
+ * carries its transcript head ({@link rowHeads}). A loop whose in-turn head
+ * check failed counts `cogmo.prompt.prefix_violations{site: "iteration"}`
+ * once, when it writes.
  *
- * The persist transaction first looks for a reply already on the turn's
- * cursor. One whose content is this run's final message is this run's own
- * earlier write (a re-run after commit): `persisted` with its id, nothing
- * written. A different one is another run of the same batch: `superseded`.
- * Otherwise it is `superseded` when a later turn row covers the cursor, and
- * inserts when none does, each assistant row with its transcript head
- * ({@link rowHeads}). A loop whose in-turn head check failed counts
- * `cogmo.prompt.prefix_violations{site: "iteration"}` once, when it inserts.
+ * Then it emits what the turn settles: a cleared cooldown, and a degraded
+ * turn either way (the apology streamed whether or not it persists).
  *
- * Steps, in order: `persist-new-messages`, `emit-cooldown-cleared` (when
- * `persisted` and the turn probed an elapsed cooldown),
- * `emit-conversation-degraded` (when the loop degraded).
+ * Steps, in order: `persist-new-messages`, `emit-cooldown-cleared` (when the
+ * write cleared a cooldown), `emit-conversation-degraded` (when the loop
+ * degraded).
  */
 export async function persistTurn(
   step: Durable,
   deps: PersistTurnDeps,
   args: PersistTurnArgs,
 ): Promise<PersistOutcome> {
-  const { conversationId, snapshot, result, priorCooldown, maxInboundId } = args;
-  const afterMessageId = args.lastAnsweredMessageId;
+  const { conversationId, snapshot, result, maxInboundId } = args;
 
   const memo = await step.run("persist-new-messages", async (): Promise<PersistOutcome> => {
-    const finalMessage = result.newMessages.at(-1);
-    if (finalMessage === undefined) throw new Error("persistTurn: the loop returned no messages");
-    // Hashed in the step body, so a replay of the persisted turn hashes
-    // nothing, and outside the transaction, so a retry of it doesn't hash again.
-    const heads = rowHeads(result.requests, result.newMessages, args.view);
-    // Both checks read in the insert's transaction, so the decision and the
-    // write share one snapshot. REPEATABLE READ takes no predicate lock: a
-    // row committed by a transaction overlapping this one is missed
-    // (design/observation.md → Late replies).
-    const write = await deps.runInTx(async (tx): Promise<PersistWrite> => {
-      const existing = await deps.agentStore.findLastAssistantMessageByInbound(tx, {
+    if (result.newMessages.length === 0) {
+      throw new Error("persistTurn: the loop returned no messages");
+    }
+    const completed = await completeTurn(
+      {
+        runInTx: deps.runInTx,
+        turnStore: deps.agentStore,
+        transcriptStore: deps.agentStore,
+        owedEvents: deps.owedEvents,
+        relay: deps.relay,
+      },
+      {
         conversationId,
-        inboundId: maxInboundId,
-        afterMessageId,
-        content: toStoredContent(finalMessage.content),
-      });
-      if (existing !== undefined) {
-        // The final message comes from a memoized step (`llm-iter<N>`,
-        // `degraded-reply`), so this run's own earlier write holds exactly
-        // this content; another run of the batch sampled its own reply. An
-        // identical reply from another run reads as this run's, and the same
-        // text is delivered twice (design/observation.md → Late replies).
-        return existing.sameContent
-          ? { kind: "own_earlier_write", messageId: existing.id }
-          : { kind: "superseded" };
-      }
-      const rebatched = await deps.agentStore.isCursorRebatched(tx, {
-        conversationId,
-        cursor: maxInboundId,
-        afterMessageId,
-      });
-      if (rebatched) return { kind: "superseded" };
-      const inserted = await deps.agentStore.insertMessages(tx, {
-        conversationId,
-        messages: R.zip(result.newMessages, heads).map(([message, transcriptHead]) => ({
-          ...toStoredMessage(message),
-          ...(transcriptHead !== null && { transcriptHead }),
-        })),
-        profileId: snapshot.profileId,
-        model: snapshot.model,
-        lastInboundMessageId: maxInboundId,
-        lastMessageInputTokens: result.usage.inputTokens,
-        lastMessageOutputTokens: result.usage.outputTokens,
-      });
-      // Half-open success: when the entry guard saw an elapsed cooldown
-      // and admitted this probe turn, clear `cooldown_state` in the same
-      // transaction. Strict prior-cooldown gating avoids a per-turn
-      // pointless UPDATE on Closed conversations.
-      if (priorCooldown !== null) {
-        await deps.agentStore.clearCooldown(tx, conversationId);
-      }
-      return { kind: "inserted", messageId: inserted.id };
-    });
-    // Inside the step, because the bare body re-executes once per remaining
-    // boundary and would record the same turn 3-6 times; a step body fires
-    // once and is suppressed on replay. After the transaction, so a
-    // transaction that keeps failing adds no sample, and for every outcome
-    // except this run's own earlier write, whose attempt already reached
-    // this line or crashed before it. A `superseded` attempt has no such
-    // marker, so a step retried after it finished but before Inngest stored
-    // the result records the turn twice. For a histogram read to spot
-    // runaway iteration counts, repeated copies of one value are worse than
-    // a missing one, and that retry window is the only source of them.
-    // The in-turn violation is counted where the turn's rows and heads were
-    // written.
-    return match(write)
-      .returnType<PersistOutcome>()
-      .with({ kind: "inserted" }, ({ messageId }) => {
+        turnId: args.turnId,
+        reply: () => {
+          // Hashed inside the write, so a re-run after the commit hashes nothing.
+          const heads = rowHeads(result.requests, result.newMessages, args.view);
+          return {
+            messages: R.zip(result.newMessages, heads).map(([message, transcriptHead]) => ({
+              ...toStoredMessage(message),
+              ...(transcriptHead !== null && { transcriptHead }),
+            })),
+            profileId: snapshot.profileId,
+            model: snapshot.model,
+            lastInboundMessageId: maxInboundId,
+            lastMessageInputTokens: result.usage.inputTokens,
+            lastMessageOutputTokens: result.usage.outputTokens,
+          };
+        },
+      },
+    );
+    // Recorded inside the step, because the bare body re-executes once per
+    // remaining boundary, and only for an attempt that ran the loop's result
+    // to a verdict: a re-run after the commit reads `already_completed` and
+    // records nothing, so no turn is counted twice. The in-turn violation is
+    // counted where the turn's rows and heads were written.
+    return completed.match(
+      (outcome) =>
+        match(outcome)
+          .returnType<PersistOutcome>()
+          .with({ kind: "completed" }, ({ replyMessageId, clearedCooldownEpoch }) => {
+            agentIterations.record(result.iterations, { model: result.model });
+            reportInTurnViolation(result.requests, "iteration", args.turnLogger);
+            return { kind: "persisted", messageId: replyMessageId, clearedCooldownEpoch };
+          })
+          .with({ kind: "already_completed" }, ({ replyMessageId }) => ({
+            kind: "persisted",
+            messageId: replyMessageId,
+            // The attempt that wrote cleared it; its emit is lost with its result.
+            clearedCooldownEpoch: null,
+          }))
+          .exhaustive(),
+      (): PersistOutcome => {
         agentIterations.record(result.iterations, { model: result.model });
-        reportInTurnViolation(result.requests, "iteration", args.turnLogger);
-        return { kind: "persisted", messageId };
-      })
-      .with({ kind: "own_earlier_write" }, ({ messageId }) => ({ kind: "persisted", messageId }))
-      .with({ kind: "superseded" }, () => {
-        agentIterations.record(result.iterations, { model: result.model });
-        return { kind: "superseded" };
-      })
-      .exhaustive();
+        return { kind: "turn_failed" };
+      },
+    );
   });
   const outcome = PersistOutcomeSchema.parse(memo);
 
-  // The cooldown was cleared only where the turn's rows were written.
-  const clearedCooldown = match(outcome)
-    .with({ kind: "persisted" }, () => priorCooldown)
-    .with({ kind: "superseded" }, () => null)
+  const clearedCooldownEpoch = match(outcome)
+    .with({ kind: "persisted" }, ({ clearedCooldownEpoch: epoch }) => epoch)
+    .with({ kind: "turn_failed" }, () => null)
     .exhaustive();
-  await emitTurnEvents(step, args, clearedCooldown);
+  await emitTurnEvents(step, args, clearedCooldownEpoch);
   return outcome;
 }
 
 async function emitTurnEvents(
   step: Durable,
   args: PersistTurnArgs,
-  clearedCooldown: CooldownState | null,
+  clearedCooldownEpoch: string | null,
 ): Promise<void> {
   const { conversationId, result } = args;
 
-  // Half-open success: cooldown was cleared inside the persist tx.
-  // Emit `conversation/cooldown/cleared` as a separate durable step
-  // AFTER persist commits so the event can't fire on a rolled-back
-  // tx. Same pattern as the degrade emit below. The pre-tx
-  // cooldown carries `lastErroredAt` for the elapsed
-  // calculation. Explicit bus-dedup `id` keyed on the cooldown
-  // being cleared protects against `sendEvent`'s at-least-once
-  // delivery contract — a retry after the send registers but before
-  // the cache write would otherwise double-fire downstream
-  // consumers. See design/agent-resilience.md → Telemetry.
-  if (clearedCooldown !== null) {
+  // Half-open success: the cooldown was cleared inside the persist tx.
+  // Emit `conversation/cooldown/cleared` as a separate durable step after
+  // persist commits, so the event can't fire on a rolled-back tx. The
+  // cleared epoch is its `lastErroredAt`, for the elapsed calculation. The
+  // bus-dedup `id` keyed on that epoch protects against `sendEvent`'s
+  // at-least-once delivery. See design/agent-resilience.md → Telemetry.
+  if (clearedCooldownEpoch !== null) {
     await step.sendEvent(
       "emit-cooldown-cleared",
       buildConversationCooldownClearedEvent(
         {
           conversationId,
           clearedBy: "success",
-          elapsedCooldownSeconds: calculateElapsedCooldown(clearedCooldown.lastErroredAt),
+          elapsedCooldownSeconds: calculateElapsedCooldown(clearedCooldownEpoch),
         },
-        `cooldown-cleared-${conversationId}-${clearedCooldown.lastErroredAt}`,
+        `cooldown-cleared-${conversationId}-${clearedCooldownEpoch}`,
       ),
     );
   }
@@ -223,7 +181,8 @@ async function emitTurnEvents(
   // step shape `conversation/errored` has in `onFailure`: once per step, with
   // at-least-once delivery. Unlike that event this one has no id, so a retry
   // after the send and before the step is recorded delivers a duplicate. A
-  // superseded turn emits it too: the apology already streamed to the user.
+  // turn that failed before its write emits it too: the apology already
+  // streamed to the user.
   // See design/agent-resilience.md → Telemetry.
   if (result.degraded) {
     const degradedSubtype = result.degraded.subtype;

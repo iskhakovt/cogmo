@@ -235,7 +235,7 @@ export async function runAgenticStage(
           agentStore: deps.agentStore,
           transportStore: deps.transportStore,
         },
-        { conversationId, turnInboundId: inboundId },
+        { conversationId, turnRow: { kind: "stage_prompt", inboundId } },
       );
       return history;
     } catch (err) {
@@ -539,9 +539,7 @@ export async function runAgenticStage(
     conversationId,
     runId: args.inngestRunId,
     isPrivate: ctx.isPrivate,
-    maxInboundId: inboundId,
-    prevCursor: null,
-    kind: "broadcast",
+    routing: { kind: "broadcast" },
     ...(profile && {
       streamOpts: { chunkChars: profile.streamChunkChars, allowEdits: profile.streamEdits },
     }),
@@ -570,9 +568,9 @@ export async function runAgenticStage(
     result = match(looped)
       .returnType<AgentLoopResult>()
       .with({ kind: "finished" }, (finished) => finished.result)
-      .with({ kind: "superseded" }, () => {
-        // A stage passes no `superseded` check, so this is a bug a retry can't fix.
-        throw asNonRetriable(new Error("runAgenticStage: a stage's loop has no superseded check"));
+      .with({ kind: "turn_failed" }, () => {
+        // A stage passes no `turnFailed` check, so this is a bug a retry can't fix.
+        throw asNonRetriable(new Error("runAgenticStage: a stage's loop has no turnFailed check"));
       })
       .exhaustive();
     // A degrade drops the iteration that triggered it, so its streamed output

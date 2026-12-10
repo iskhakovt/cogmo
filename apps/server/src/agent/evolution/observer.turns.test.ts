@@ -262,6 +262,7 @@ describe("runObserver over the transcript it has already read", () => {
       .insert(inboundMessages)
       .values({
         source: "scheduled",
+        batchStatus: "pending",
         idempotencyKey: `task:${randomUUID()}`,
         conversationId: seeded.conversationId,
         content: "Send the morning briefing.",

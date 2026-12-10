@@ -6,9 +6,9 @@ import {
   ServiceUrlSchema,
 } from "./env.js";
 
-/** `env.ts` evaluated afresh with `name` set to `value`, and what `createEnv` reports to `console.error`. */
-function loadEnv(name: string, value: string) {
-  vi.stubEnv(name, value);
+/** `env.ts` evaluated afresh under `vars`, and what `createEnv` reports to `console.error`. */
+function loadEnv(vars: Record<string, string>) {
+  for (const [name, value] of Object.entries(vars)) vi.stubEnv(name, value);
   vi.resetModules();
   const reported = vi.spyOn(console, "error").mockImplementation(() => {});
   return { loaded: import("./env.js"), reported };
@@ -21,13 +21,13 @@ describe("SANDBOX_RUNTIME", () => {
   });
 
   it("accepts runc", async () => {
-    const { env } = await loadEnv("SANDBOX_RUNTIME", "runc").loaded;
+    const { env } = await loadEnv({ SANDBOX_RUNTIME: "runc" }).loaded;
 
     expect(env.SANDBOX_RUNTIME).toBe("runc");
   });
 
   it("refuses sysbox", async () => {
-    const { loaded, reported } = loadEnv("SANDBOX_RUNTIME", "sysbox");
+    const { loaded, reported } = loadEnv({ SANDBOX_RUNTIME: "sysbox" });
 
     await expect(loaded).rejects.toThrow();
     expect(JSON.stringify(reported.mock.calls)).toContain("SANDBOX_RUNTIME");
@@ -41,19 +41,57 @@ describe("SANDBOX_BACKEND", () => {
   });
 
   it("accepts local-docker", async () => {
-    const { env } = await loadEnv("SANDBOX_BACKEND", "local-docker").loaded;
+    const { env } = await loadEnv({ SANDBOX_BACKEND: "local-docker" }).loaded;
 
     expect(env.SANDBOX_BACKEND).toBe("local-docker");
   });
 
   it("refuses daytona, naming the configurations that run", async () => {
-    const { loaded, reported } = loadEnv("SANDBOX_BACKEND", "daytona");
+    const { loaded, reported } = loadEnv({ SANDBOX_BACKEND: "daytona" });
 
     await expect(loaded).rejects.toThrow();
     const issues = JSON.stringify(reported.mock.calls);
     expect(issues).toContain("SANDBOX_BACKEND");
     expect(issues).toContain("SANDBOX_BACKEND=local-docker");
     expect(issues).toContain("SANDBOX_RUNTIME unset");
+  });
+});
+
+describe("the busy policy", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.restoreAllMocks();
+  });
+
+  it("queues by default", async () => {
+    const { env } = await loadEnv({}).loaded;
+
+    expect(env.TURN_BUSY_POLICY).toBe("queue");
+  });
+
+  it("refuses interrupt until the turn workflow ships it", async () => {
+    const { loaded, reported } = loadEnv({ TURN_BUSY_POLICY: "interrupt" });
+
+    await expect(loaded).rejects.toThrow();
+    expect(JSON.stringify(reported.mock.calls)).toContain("TURN_BUSY_POLICY=interrupt is reserved");
+  });
+
+  it.each([
+    ["debounce", "debounce needs nothing set"],
+    ["flush", "flush needs nothing set"],
+    ["await_input", "await_input is no longer supported"],
+  ])("refuses DEBOUNCE_RESUME_POLICY=%s, naming its replacement", async (value, outcome) => {
+    const { loaded, reported } = loadEnv({ DEBOUNCE_RESUME_POLICY: value });
+
+    await expect(loaded).rejects.toThrow();
+    expect(JSON.stringify(reported.mock.calls)).toContain(outcome);
+  });
+
+  it("boots with DEBOUNCE_RESUME_POLICY set empty, which carries no policy", async () => {
+    const { env } = await loadEnv({ DEBOUNCE_RESUME_POLICY: "" }).loaded;
+
+    expect(env.DEBOUNCE_RESUME_POLICY).toBeUndefined();
+    expect(env.TURN_BUSY_POLICY).toBe("queue");
   });
 });
 

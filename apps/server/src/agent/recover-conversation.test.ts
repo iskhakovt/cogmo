@@ -10,6 +10,7 @@ import {
   type MockStep,
   mockAgentStore,
   mockStep,
+  turnFixture,
 } from "../test/factories.js";
 import { createRecoverConversation } from "./recover-conversation.js";
 import type { CooldownState } from "./store/schema.js";
@@ -53,19 +54,19 @@ function callsForEvent(eventName: string): unknown[] {
     });
 }
 
-const baseConv = {
-  id: "conv-1",
-  userId: "user-1",
-  profileId: "profile-1",
-  isPrivate: true,
-  cooldownState: null as CooldownState | null,
-  voiceMode: null,
-};
+/** The conversation write, finding the cooldown `current` returns. */
+function lockedWith(current: () => CooldownState | null) {
+  return vi.fn(async (_tx: unknown, conversationId: string) => ({
+    conversationId,
+    cooldownState: current(),
+    now: new Date(),
+  }));
+}
 
 describe("createRecoverConversation", () => {
   it("skips when conversation does not exist", async () => {
     const agentStore = mockAgentStore({
-      getConversation: vi.fn().mockResolvedValue(undefined),
+      lockConversationForTurn: vi.fn().mockResolvedValue(undefined),
     });
     const fn = createRecoverConversation({ runInTx: fakeRunInTx, agentStore, publisher });
     const result = await invokeInngestFn<RecoverConversationCtx>(fn, {
@@ -74,6 +75,23 @@ describe("createRecoverConversation", () => {
     });
     expect(result).toEqual({ status: "skipped", reason: "conversation_not_found" });
     expect(agentStore.writeCooldownState).not.toHaveBeenCalled();
+  });
+
+  it("arms nothing for a run whose turn completed before it failed", async () => {
+    const agentStore = mockAgentStore({
+      failTurn: vi.fn().mockResolvedValue({
+        kind: "stale",
+        turn: turnFixture("completed", { executionKey: "inngest:run-failed-1" }),
+      }),
+    });
+    const fn = createRecoverConversation({ runInTx: fakeRunInTx, agentStore, publisher });
+    const result = await invokeInngestFn<RecoverConversationCtx>(fn, {
+      event: baseEvent,
+      step: mockStep(),
+    });
+    expect(result).toEqual({ status: "skipped", reason: "turn_settled" });
+    expect(agentStore.writeCooldownState).not.toHaveBeenCalled();
+    expect(callsForEvent("conversation/cooldown/entered")).toHaveLength(0);
   });
 
   it("arms a fresh cooldown at 60s on first failure", async () => {
@@ -102,7 +120,7 @@ describe("createRecoverConversation", () => {
       consecutiveFailures: 1,
     };
     const agentStore = mockAgentStore({
-      getConversation: vi.fn().mockResolvedValue({ ...baseConv, cooldownState: prior }),
+      lockConversationForTurn: lockedWith(() => prior),
     });
     const fn = createRecoverConversation({ runInTx: fakeRunInTx, agentStore, publisher });
     const result = await invokeInngestFn<RecoverConversationCtx>(fn, {
@@ -123,7 +141,7 @@ describe("createRecoverConversation", () => {
       consecutiveFailures: 6,
     };
     const agentStore = mockAgentStore({
-      getConversation: vi.fn().mockResolvedValue({ ...baseConv, cooldownState: prior }),
+      lockConversationForTurn: lockedWith(() => prior),
     });
     const fn = createRecoverConversation({ runInTx: fakeRunInTx, agentStore, publisher });
     const result = await invokeInngestFn<RecoverConversationCtx>(fn, {
@@ -216,7 +234,7 @@ describe("createRecoverConversation", () => {
 
   it("does NOT emit cooldown/entered when conversation_not_found short-circuits", async () => {
     const agentStore = mockAgentStore({
-      getConversation: vi.fn().mockResolvedValue(undefined),
+      lockConversationForTurn: vi.fn().mockResolvedValue(undefined),
     });
     const fn = createRecoverConversation({ runInTx: fakeRunInTx, agentStore, publisher });
     const step = mockStep();
@@ -241,12 +259,12 @@ describe("createRecoverConversation", () => {
   // breaks the dedup that this test documents the cost of losing. If
   // this test ever lights up on a *single* event-bus arrival, dedup
   // has regressed — the cooldown-curve change is the visible symptom.
-  it("two events with the same runId would double-bump cooldown if bus dedup ever failed", async () => {
+  it("two events with the same runId would double-bump the cooldown of a run with no turn if bus dedup ever failed", async () => {
     // Track state in a local var so the second call reads what the
     // first wrote — mirrors what a misconfigured bus would deliver.
     let stored: CooldownState | null = null;
     const agentStore = mockAgentStore({
-      getConversation: vi.fn(async () => ({ ...baseConv, cooldownState: stored })),
+      lockConversationForTurn: lockedWith(() => stored),
       writeCooldownState: vi.fn(async (_tx, _id, state) => {
         stored = state;
       }),

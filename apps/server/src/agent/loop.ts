@@ -792,12 +792,12 @@ export interface StreamingAgentLoopParams extends AgentLoopParams {
   clearToolResults?: ToolResultClearing;
   /**
    * Asked at the start of every iteration, inside its `llm-iter<N>` step and
-   * before the provider call: whether another reply owns the turn's input.
-   * When it answers true the iteration emits nothing and the loop ends
-   * `superseded`. The step stores the verdict, so a replay reaches the same
+   * before the provider call: whether the turn has failed while its run
+   * lived. When it answers true the iteration emits nothing and the loop ends
+   * `turn_failed`. The step stores the verdict, so a replay reaches the same
    * one without asking again.
    */
-  superseded?: () => Promise<boolean>;
+  turnFailed?: () => Promise<boolean>;
   /**
    * Where the loop's requests come from, the `site` its server-reported
    * mismatches are counted under: `iteration` for a chat turn, `stage` for a
@@ -815,13 +815,13 @@ export interface StreamingAgentLoopParams extends AgentLoopParams {
 
 /**
  * How the streaming loop ended. `finished`: it ran to a result, a reply or a
- * degrade. `superseded`: the caller's `superseded` check held at the start of
+ * degrade. `turn_failed`: the caller's `turnFailed` check held at the start of
  * an iteration, so the turn has no reply; only a loop given the check ends
  * this way.
  */
 export type StreamingLoopOutcome =
   | { kind: "finished"; result: AgentLoopResult }
-  | { kind: "superseded" };
+  | { kind: "turn_failed" };
 
 function finished(result: AgentLoopResult): StreamingLoopOutcome {
   return { kind: "finished", result };
@@ -877,11 +877,11 @@ type LlmIterationOutcome =
       /** As on `drained`: optional for a memo written before heads. */
       head?: RequestHead;
     }
-  /** The `superseded` check held: no provider call, nothing emitted. */
-  | { kind: "superseded" };
+  /** The `turnFailed` check held: no provider call, nothing emitted. */
+  | { kind: "turn_failed" };
 
 /** An outcome of an iteration that reached the provider. */
-type SentIterationOutcome = Exclude<LlmIterationOutcome, { kind: "superseded" }>;
+type SentIterationOutcome = Exclude<LlmIterationOutcome, { kind: "turn_failed" }>;
 
 /** The id of the durable step that runs LLM iteration `iteration`, from 1. */
 export function llmIterStepId(iteration: number): string {
@@ -978,7 +978,7 @@ async function runLlmIteration(
  * Each LLM turn streams text_delta events. Tool calls are accumulated
  * from the stream, executed, and emitted as tool_result events.
  * Loops until end_turn/max_tokens or iteration limit, and ends `finished`;
- * a caller's `superseded` check can end it `superseded` instead.
+ * a caller's `turnFailed` check can end it `turn_failed` instead.
  *
  * With `stepRun` provided, each iteration is a durable `llm-iter<N>`
  * boundary (see `runLlmIteration`): the drain and the stream-error Class C
@@ -1009,7 +1009,7 @@ export async function runStreamingAgentLoop(
     maxTokens,
     cache,
     clearToolResults,
-    superseded,
+    turnFailed,
     site,
     prefixViolation,
     maxIterations = DEFAULT_MAX_ITERATIONS,
@@ -1078,12 +1078,12 @@ export async function runStreamingAgentLoop(
     // body and fail the step (Inngest's per-step retries own those). The
     // step id derives from the SDK-local iteration counter, which replays
     // deterministically because every input to the control flow below comes
-    // from cached outcomes. The `superseded` check runs first in the same
+    // from cached outcomes. The `turnFailed` check runs first in the same
     // body, so its verdict is memoized with the iteration it gates. The body
     // returns the head of the request it sends and counts what the provider
     // reported changing in it, so the count happens once, live.
     const iterate = async (): Promise<LlmIterationOutcome> => {
-      if (await superseded?.()) return { kind: "superseded" };
+      if (await turnFailed?.()) return { kind: "turn_failed" };
       const outcome = await runLlmIteration(provider, chatParams, onEvent, budgets, log);
       countServerMismatches(reportedTransformations(outcome), site);
       return { ...outcome, head: request.head };
@@ -1092,7 +1092,7 @@ export async function runStreamingAgentLoop(
       ? await stepRun(llmIterStepId(iterations), iterate)
       : await iterate();
 
-    if (iterOutcome.kind === "superseded") return { kind: "superseded" };
+    if (iterOutcome.kind === "turn_failed") return { kind: "turn_failed" };
 
     // The in-turn head check: the memo's head against the request this
     // invocation rebuilt for the iteration.

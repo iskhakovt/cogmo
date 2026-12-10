@@ -197,6 +197,7 @@ describe("MCP pipeline", () => {
           "Please call the echotest echo tool with the message 'PIPELINE_OK' and reply with the result.",
         platformTs: new Date(),
         source: "user",
+        batchStatus: "pending",
       })
       .returning({ id: inboundMessages.id });
     if (!inbound) throw new Error("inbound insert returned no row");

@@ -36,7 +36,6 @@ export function sessionTiming(): SessionTiming {
     debounceConfig: {
       idleTimeoutMs: env.DEBOUNCE_IDLE_SECONDS * 1000,
       maxWaitMs: env.DEBOUNCE_MAXWAIT_SECONDS * 1000,
-      resumePolicy: env.DEBOUNCE_RESUME_POLICY,
     },
   };
 }

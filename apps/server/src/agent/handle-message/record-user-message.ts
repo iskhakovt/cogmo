@@ -10,6 +10,8 @@ import {
 } from "../attachments/normalize-arrival.js";
 import { contentToBlocks } from "../conversation/inbound-content.js";
 import type { AgentStore } from "../store/index.js";
+import { recordTurnUserMessage } from "../turn/record-turn-user-message.js";
+import { asNonRetriable } from "../turn-step-runner.js";
 import {
   type InboundRow,
   type SubstitutedInbound,
@@ -18,7 +20,7 @@ import {
 import { freezeLimits, limitsPolicy, resolveOrFail } from "./resolve-turn-model.js";
 
 export interface RecordUserMessageDeps extends Omit<NormalizeArrivalDeps, "attachments"> {
-  agentStore: Pick<AgentStore, "insertMessage">;
+  agentStore: Pick<AgentStore, "insertMessage" | "getTurn" | "setTurnUserMessage">;
   attachments: Pick<AttachmentStore, "download" | "read" | "put">;
   resolveProvider: LlmProviderResolver;
 }
@@ -28,10 +30,10 @@ export interface RecordUserMessageArgs {
   inboundMessages: ReadonlyArray<InboundRow>;
   voiceBundle: VoiceBundle | undefined;
   snapshot: { profileId: string; model: string };
-  /** The batch's last inbound: the cursor the user row is written with. */
+  /** The turn whose user row this is. */
+  turnId: string;
+  /** The batch's greatest inbound: the cursor the user row is written with. */
   maxInboundId: string;
-  /** The batch's first inbound: the start of the range the user row records. */
-  firstInboundId: string;
 }
 
 export interface RecordedUserMessage {
@@ -41,7 +43,9 @@ export interface RecordedUserMessage {
 /**
  * Transcribe the batch's voice notes and write the turn's user row, its
  * attachments normalized to refs and placeholders capped to the turn's route
- * (design/transport/attachments.md).
+ * (design/transport/attachments.md), with `turns.user_message_id` in the same
+ * transaction ({@link recordTurnUserMessage}): a re-run after the commit
+ * writes nothing.
  *
  * Steps, in order: `transcribe-voice` (only when the batch carries voice),
  * `create-user-message`.
@@ -51,8 +55,7 @@ export async function recordUserMessage(
   deps: RecordUserMessageDeps,
   args: RecordUserMessageArgs,
 ): Promise<RecordedUserMessage> {
-  const { conversationId, inboundMessages, voiceBundle, snapshot, maxInboundId, firstInboundId } =
-    args;
+  const { conversationId, inboundMessages, voiceBundle, snapshot, maxInboundId } = args;
 
   // Voice transcription runs in a durable `step.run` boundary — STT is
   // a billable LLM-adjacent call, so Inngest retries replay from the
@@ -97,17 +100,24 @@ export async function recordUserMessage(
       () => arrivalRoute(deps.resolveProvider, snapshot.model),
       substitutedMessages,
     );
-    await deps.runInTx((tx) =>
-      deps.agentStore.insertMessage(tx, {
+    const recorded = await recordTurnUserMessage(
+      { runInTx: deps.runInTx, turnStore: deps.agentStore, transcriptStore: deps.agentStore },
+      {
         conversationId,
-        role: "user",
-        content,
-        profileId: snapshot.profileId,
-        model: snapshot.model,
-        lastInboundMessageId: maxInboundId,
-        firstInboundMessageId: firstInboundId,
-      }),
+        turnId: args.turnId,
+        row: {
+          content,
+          profileId: snapshot.profileId,
+          model: snapshot.model,
+          lastInboundMessageId: maxInboundId,
+        },
+      },
     );
+    if (recorded.isErr()) {
+      // A turn settled before its user row: its rows are released, and no
+      // retry of this run can answer them.
+      throw asNonRetriable(new Error(`turn ${args.turnId} settled before its user row`));
+    }
   });
 
   return { substitutedMessages };

@@ -6,6 +6,7 @@
 import { type Inngest, StepError } from "inngest";
 import { ok } from "neverthrow";
 import type { Logger } from "pino";
+import { match } from "ts-pattern";
 import { vi } from "vitest";
 import { mock } from "vitest-mock-extended";
 import { z } from "zod";
@@ -14,6 +15,7 @@ import type { HandleMessageDeps } from "../agent/handle-message.js";
 import type { AgentLoopResult, StreamingLoopOutcome } from "../agent/loop.js";
 import type { Service } from "../agent/service.js";
 import type { AgentStore } from "../agent/store/index.js";
+import type { Turn, TurnInboundRow, TurnStore } from "../agent/store/turns.js";
 import type { ToolRegistry } from "../agent/tools.js";
 import { openTranscript, type Transcript } from "../agent/transcript.js";
 import { baseDigest, type PrefixViolationPolicy } from "../agent/transcript-head.js";
@@ -70,6 +72,155 @@ export const MOCK_SNAPSHOT_CREATED_AT = new Date("2026-09-25T08:14:01.000Z");
 /** The head checks' policy in unit tests: an unexplained divergence fails the test. */
 export const TEST_PREFIX_VIOLATION = "throw" satisfies PrefixViolationPolicy;
 
+/** A turn in the state `status` names, for stubbing the turn store's reads. */
+export function turnFixture(
+  status: "open" | "completed" | "failed",
+  over: { id?: string; executionKey?: string; userMessageId?: string | null } = {},
+): Turn {
+  const fields = {
+    id: over.id ?? "turn-1",
+    executionKey: over.executionKey ?? "inngest:run-1",
+    conversationId: "conv-1",
+    batchSource: "user" as const,
+    inboundIds: ["inbound-1"],
+    deferredIds: [],
+    settlementWake: "none" as const,
+    probedCooldownEpoch: null,
+    userMessageId: over.userMessageId === undefined ? "msg-user-1" : over.userMessageId,
+    createdAt: new Date("2026-06-01T09:00:00.000Z"),
+  };
+  return match(status)
+    .returnType<Turn>()
+    .with("open", () => ({ ...fields, status: "open" }))
+    .with("completed", () => ({
+      ...fields,
+      status: "completed",
+      userMessageId: fields.userMessageId ?? "msg-user-1",
+      replyMessageId: "msg-reply-1",
+    }))
+    .with("failed", () => ({ ...fields, status: "failed", failureKind: "internal" }))
+    .exhaustive();
+}
+
+type TurnStoreDouble = Pick<
+  TurnStore,
+  | "getInboundBatching"
+  | "findTurnByExecutionKey"
+  | "getTurn"
+  | "findOpenTurn"
+  | "listPendingInbound"
+  | "listInboundRows"
+  | "admitTurn"
+  | "setTurnUserMessage"
+  | "completeTurn"
+  | "failTurn"
+>;
+
+/**
+ * A turn store over `rows`, the conversation's pending chat inbounds: Admit
+ * claims them into one turn (`turn-1`), whose later reads and transitions
+ * see it, so a run of `handle-message` admits, records and completes the
+ * turn as it would against the database. Every execution key finds that
+ * turn, so a second invocation replays the first one's run, as
+ * `@inngest/test` re-runs a function under a fresh run id.
+ * `recordedUserMessage` is the user row an earlier attempt recorded on the
+ * turn, for a run whose `create-user-message` is memoized. A read of
+ * `turn-1` before any admission finds the turn an earlier invocation
+ * admitted over every row and recorded `msg-1` on, for a run whose
+ * `load-inbound` is memoized.
+ */
+export function pendingInbound(
+  rows: ReadonlyArray<TurnInboundRow>,
+  opts: { recordedUserMessage?: string } = {},
+): TurnStoreDouble {
+  let turn: Turn | undefined;
+  const settle = (next: Turn) => {
+    turn = next;
+    return { kind: "transitioned" as const, turn: next };
+  };
+  const admitted = (fields: {
+    executionKey: string;
+    conversationId: string;
+    batchSource: Turn["batchSource"];
+    inboundIds: ReadonlyArray<string>;
+    deferredIds: ReadonlyArray<string>;
+    probedCooldownEpoch: string | null;
+    userMessageId: string | null;
+  }): Turn => ({
+    ...fields,
+    id: "turn-1",
+    inboundIds: [...fields.inboundIds],
+    deferredIds: [...fields.deferredIds],
+    settlementWake: "none",
+    createdAt: MOCK_MESSAGE_CREATED_AT,
+    status: "open",
+  });
+  return {
+    findTurnByExecutionKey: vi.fn(async () => turn),
+    getTurn: vi.fn(async (_tx, id: string) => {
+      if (turn === undefined && id === "turn-1" && rows[0] !== undefined) {
+        turn = admitted({
+          executionKey: "inngest:earlier",
+          conversationId: "conv-1",
+          batchSource: rows[0].source,
+          inboundIds: rows.map((row) => row.id),
+          deferredIds: [],
+          probedCooldownEpoch: null,
+          userMessageId: opts.recordedUserMessage ?? "msg-1",
+        });
+      }
+      return turn?.id === id ? turn : undefined;
+    }),
+    getInboundBatching: vi.fn(async (_tx, id: string) => {
+      const row = rows.find((candidate) => candidate.id === id);
+      if (row === undefined) return undefined;
+      const claimed = turn?.inboundIds.includes(id) === true;
+      return {
+        batchStatus: claimed ? ("claimed" as const) : ("pending" as const),
+        source: row.source,
+      };
+    }),
+    findOpenTurn: vi.fn(async () => (turn?.status === "open" ? turn : undefined)),
+    listPendingInbound: vi.fn(async () =>
+      turn === undefined ? rows.map((row) => ({ id: row.id, source: row.source })) : [],
+    ),
+    listInboundRows: vi.fn(async (_tx, ids: ReadonlyArray<string>) =>
+      rows.filter((row) => ids.includes(row.id)),
+    ),
+    admitTurn: vi.fn(async (_tx, locked, next) => {
+      turn = admitted({
+        ...next,
+        conversationId: locked.conversationId,
+        userMessageId: opts.recordedUserMessage ?? null,
+      });
+      return turn;
+    }),
+    setTurnUserMessage: vi.fn(async (_tx, id: string, userMessageId: string) => {
+      if (turn?.id !== id) return { kind: "not_found" as const };
+      if (turn.status !== "open" || turn.userMessageId !== null) {
+        return { kind: "stale" as const, turn };
+      }
+      return settle({ ...turn, userMessageId });
+    }),
+    completeTurn: vi.fn(async (_tx, _locked, id: string, replyMessageId: string) => {
+      if (turn?.id !== id) return { kind: "not_found" as const };
+      if (turn.status !== "open") return { kind: "stale" as const, turn };
+      return settle({
+        ...turn,
+        status: "completed",
+        userMessageId: turn.userMessageId ?? "msg-1",
+        replyMessageId,
+        settlementWake: turn.deferredIds.length > 0 ? "owed" : "none",
+      });
+    }),
+    failTurn: vi.fn(async (_tx, _locked, key: string, failureKind) => {
+      if (turn?.executionKey !== key) return { kind: "not_found" as const };
+      if (turn.status !== "open") return { kind: "stale" as const, turn };
+      return settle({ ...turn, status: "failed", failureKind });
+    }),
+  };
+}
+
 export function mockAgentStore(overrides?: Partial<AgentStore>): AgentStore {
   return {
     createUser: vi.fn().mockResolvedValue({ id: "user-1" }),
@@ -95,12 +246,10 @@ export function mockAgentStore(overrides?: Partial<AgentStore>): AgentStore {
     findUserMessageByInbound: vi
       .fn()
       .mockResolvedValue({ id: "msg-1", createdAt: MOCK_MESSAGE_CREATED_AT }),
+    findUserMessage: vi.fn().mockResolvedValue({ id: "msg-1", createdAt: MOCK_MESSAGE_CREATED_AT }),
     insertMessages: vi.fn().mockResolvedValue({ id: "msg-1" }),
     getLastAssistantMessage: vi.fn().mockResolvedValue(null),
     listConversationsAnsweredSince: vi.fn().mockResolvedValue([]),
-    findLastAssistantMessageByInbound: vi.fn().mockResolvedValue(undefined),
-    isCursorAnswered: vi.fn().mockResolvedValue(false),
-    isCursorRebatched: vi.fn().mockResolvedValue(false),
     listMessages: vi
       .fn()
       .mockResolvedValue([{ id: "msg-1", role: "user", content: "hello", transcriptHead: null }]),
@@ -325,6 +474,17 @@ export function mockAgentStore(overrides?: Partial<AgentStore>): AgentStore {
     }),
     completeCutover: vi.fn().mockResolvedValue({ kind: "transitioned" }),
     findCutoverStop: vi.fn().mockResolvedValue(null),
+    lockConversationForTurn: vi.fn(async (_tx: unknown, conversationId: string) => ({
+      conversationId,
+      cooldownState: null,
+      now: new Date("2026-09-25T08:14:00.000Z"),
+    })),
+    // One pending user row, which a wake admits into `turn-1`.
+    ...pendingInbound([{ id: "inbound-1", content: "hello", source: "user" }]),
+    hasWaitingInbound: vi.fn().mockResolvedValue(false),
+    deferToTurn: vi.fn().mockResolvedValue({ kind: "not_found" }),
+    consumeSettlementWake: vi.fn().mockResolvedValue({ kind: "not_found" }),
+    clearCooldownEpoch: vi.fn().mockResolvedValue(false),
     // --- Admin (Chunk 3) ---
     listProfiles: vi.fn().mockResolvedValue([]),
     getProfileOwner: vi.fn().mockResolvedValue(null),
@@ -397,9 +557,6 @@ export function mockTransportStore(overrides?: Partial<TransportStore>): Transpo
     getSession: vi.fn().mockResolvedValue(null),
     lockSession: vi.fn().mockResolvedValue(null),
     persistInbound: vi.fn().mockResolvedValue({ id: "inbound-1" }),
-    getUnbatchedInbound: vi
-      .fn()
-      .mockResolvedValue([{ id: "inbound-1", content: "hello", source: "user" }]),
     getNewestInboundId: vi.fn().mockResolvedValue(null),
     getActiveSessionsForConversation: vi.fn().mockResolvedValue([]),
     getActiveChannelTypes: vi.fn().mockResolvedValue([]),

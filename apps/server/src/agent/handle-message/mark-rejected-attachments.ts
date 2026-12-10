@@ -7,13 +7,15 @@ import type { TransportStore } from "../../transport/store/index.js";
 import type { AttachmentRejection } from "../../transport/store/schema.js";
 import { llmIterStepId } from "../loop.js";
 import type { TranscriptStore } from "../store/index.js";
+import type { TurnStore } from "../store/turns.js";
 import { refOriginals } from "../stored-content.js";
 import type { ProviderRefusal } from "../turn-step-runner.js";
 import { countTokensStepId } from "./compact-turn.js";
 
 export interface MarkRejectedAttachmentsDeps {
   runInTx: Transactor;
-  agentStore: Pick<TranscriptStore, "getLastAssistantMessage" | "listUserRowsAfter">;
+  agentStore: Pick<TranscriptStore, "getLastAssistantMessage" | "listUserRowsAfter"> &
+    Pick<TurnStore, "findTurnByExecutionKey">;
   transportStore: Pick<TransportStore, "rejectAttachmentOriginals">;
 }
 
@@ -32,14 +34,12 @@ function isFirstRequest(step: string): boolean {
  * can't read. Null when it marks nothing: another status, a request after
  * one the provider accepted, or no refusal from a chat turn's step.
  */
-function rejectionOf(
-  refusal: ProviderRefusal | null,
-): { rejection: AttachmentRejection; cursor: string } | null {
+function rejectionOf(refusal: ProviderRefusal | null): AttachmentRejection | null {
   if (refusal === null || !isFirstRequest(refusal.step)) return null;
-  const { cursor } = refusal;
   return match(refusal.status)
-    .with(400, () => ({ rejection: "bad_request" as const, cursor }))
-    .with(413, () => ({ rejection: "too_large" as const, cursor }))
+    .returnType<AttachmentRejection | null>()
+    .with(400, () => "bad_request")
+    .with(413, () => "too_large")
     .otherwise(() => null);
 }
 
@@ -48,10 +48,11 @@ function rejectionOf(
  * 413 marks the originals its rows carried `rejected`
  * (design/transport/attachments.md → Rejected attachments), so the next turn
  * loads and re-batches them as the rejection placeholder. Its rows are the
- * user rows after the conversation's last reply up to its cursor: its own and
- * the failed batches it re-sent. An original a later turn's row re-sent is
- * left to that turn: its reply shows the provider takes it, and its own
- * refusal marks it.
+ * user rows after the conversation's last reply up to the failed turn's own
+ * user row (`turns.user_message_id`), by row id: its own and the failed
+ * batches it re-sent. An original a later turn's row re-sent is left to that
+ * turn: its reply shows the provider takes it, and its own refusal marks it.
+ * A turn with no user row sent nothing, and marks nothing.
  *
  * Caught around the step: only a permanently failed one reaches the catch,
  * and degrading to a log is the designed channel, since the next turn sends
@@ -63,22 +64,30 @@ function rejectionOf(
 export async function markRejectedAttachments(
   step: Durable,
   deps: MarkRejectedAttachmentsDeps,
-  args: { conversationId: string; refusal: ProviderRefusal | null; turnLogger: Logger },
+  args: {
+    conversationId: string;
+    /** The failed run's turn key. */
+    executionKey: string;
+    refusal: ProviderRefusal | null;
+    turnLogger: Logger;
+  },
 ): Promise<void> {
   const { conversationId, turnLogger } = args;
-  const refused = rejectionOf(args.refusal);
-  if (refused === null) return;
-  const { rejection, cursor } = refused;
+  const rejection = rejectionOf(args.refusal);
+  if (rejection === null) return;
   try {
     await step.run("mark-rejected-attachments", async () => {
       const marked = await deps.runInTx(async (tx) => {
+        const turn = await deps.agentStore.findTurnByExecutionKey(tx, args.executionKey);
+        const userRow = turn?.userMessageId ?? null;
+        if (userRow === null) return 0;
         const lastReply = await deps.agentStore.getLastAssistantMessage(tx, conversationId);
         const rows = await deps.agentStore.listUserRowsAfter(tx, {
           conversationId,
           afterMessageId: lastReply?.id ?? null,
         });
-        // UUIDv7 text compares in the order the inbound ids were minted.
-        const [sent, later] = R.partition(rows, (row) => row.cursor <= cursor);
+        // UUIDv7 text compares in the order the rows were written.
+        const [sent, later] = R.partition(rows, (row) => row.id <= userRow);
         const resent = new Set(later.flatMap(({ content }) => refOriginals(content)));
         const originals = sent
           .flatMap(({ content }) => refOriginals(content))
