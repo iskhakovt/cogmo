@@ -1118,7 +1118,7 @@ The probe keeps Daytona work out of the cutover's re-arm, which would fail a tas
 
 deploy.md → Upgrading from Daytona carries the operator's steps: finish or cancel every coding task before the cutover's stop; at the stop, set up Local-Docker or leave `SANDBOX_RUNTIME` unset, and remove the Daytona variables; start the major, and after a refused start go back to the previous release and repeat. Once the cutover is `done`, the operator cleans up:
 
-- **Run branches.** Fetch what is worth keeping from each repo's `cogmo/run/<task-id>` branches and delete them.
+- **Run branches.** Fetch what is worth keeping from the `cogmo/run/<task-id>` branches of this deployment's tasks and delete them. A remote another deployment shares holds its run branches too.
 - **Daytona.** A task cancelled while parked at `awaiting_approval` may still have its sandbox. In an organization only this deployment uses, delete every sandbox labelled `cogmo.task` and every `cogmo-*` snapshot. In a shared one, delete the sandboxes whose `cogmo.task` is one of this deployment's task ids, and leave the rest to the organization's owner: a snapshot records no deployment, and a register session labels its sandbox with a random id.
 - **The key.** Last, revoke the Daytona API key unless another deployment or a provider uses it.
 

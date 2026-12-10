@@ -653,8 +653,8 @@ The major removes the Daytona sandbox backend ([design](design/sandbox.md#operat
 2. While it is stopped, set up the Local-Docker backend ([Sandbox backend](#sandbox-backend)), or leave `SANDBOX_RUNTIME` unset to run without a sandbox. Remove `SANDBOX_BACKEND=daytona`, `DAYTONA_API_URL`, `DAYTONA_ORGANIZATION_ID` and `COGMO_DAYTONA_API_KEY`.
 3. Start the major. If it refuses over open tasks, start Redis and Inngest on their kept data, then the previous release with its own configuration, and repeat from step 1.
 4. Once the cutover is `done`, clean up:
-   - **Run branches.** On each coding repo's remote, fetch what is worth keeping from the `cogmo/run/<task-id>` branches and delete them.
+   - **Run branches.** On each coding repo's remote, fetch what is worth keeping from the `cogmo/run/<task-id>` branches of this deployment's tasks and delete them. A remote another deployment shares holds its run branches too.
    - **Daytona.** A task cancelled while awaiting plan approval may still have its sandbox: take what you want from it first. In an organization only this deployment uses, delete every sandbox labelled `cogmo.task` and every `cogmo-*` snapshot. In a shared one, delete the sandboxes whose `cogmo.task` is one of this deployment's task ids, and leave the rest to the organization's owner: a snapshot records no deployment, and a skill check labels its sandbox with a random id.
    - **The key.** Last, revoke the Daytona API key unless another deployment or a provider uses it. The `daytona_api_key` secret stays; nothing in the sandbox reads it.
 
-Going back before step 4 is the restore above, with the previous release's configuration.
+Going back is the restore above, with the previous release's configuration, and ends where it does: at `done`.
