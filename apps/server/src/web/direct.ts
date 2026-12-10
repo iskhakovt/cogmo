@@ -3,7 +3,7 @@ import { match } from "ts-pattern";
 import { z } from "zod";
 import type { Transport } from "../transport/transport.js";
 import { hashBearerToken } from "../util/bearer-token.js";
-import { readJsonBody, sendBodyError } from "./body.js";
+import { readStrictJsonBody, sendBodyError } from "./body.js";
 
 /**
  * The Direct channel's HTTP routes (design/transport/direct-ingress.md →
@@ -34,10 +34,29 @@ const StoredString = z
   .string()
   .refine((s) => s.isWellFormed() && !s.includes("\u0000"), "not storable text");
 
+/**
+ * The instants `sentAt` may name, inclusive. Above the upper bound
+ * `Date.toISOString()`, which the driver binds, writes an expanded `+YYYYYY`
+ * year Postgres refuses; below the lower, Postgres refuses year 0, and the
+ * read path's `new Date("00YY-…")` (Drizzle's `timestamptz` mapper) reads years
+ * 1–99 as 19YY or 20YY, so a stored time would not replay equal.
+ */
+const SENT_AT_MIN_MS = Date.parse("0100-01-01T00:00:00.000Z");
+const SENT_AT_MAX_MS = Date.parse("9999-12-31T23:59:59.999Z");
+
+/** An ISO 8601 time whose instant, offset applied, lies within the bounds above. */
+const SentAt = z.iso
+  .datetime({ offset: true })
+  .transform((iso) => new Date(iso))
+  .refine((at) => {
+    const ms = at.getTime();
+    return ms >= SENT_AT_MIN_MS && ms <= SENT_AT_MAX_MS;
+  }, "sentAt out of range");
+
 const AcceptBody = z.object({
   address: StoredString.min(1).max(200),
   text: StoredString.min(1),
-  sentAt: z.iso.datetime({ offset: true }),
+  sentAt: SentAt,
 });
 
 function sendText(res: ServerResponse, status: number, message: string): void {
@@ -92,7 +111,7 @@ async function handleAccept(
   }
   let body: unknown;
   try {
-    body = await readJsonBody(req);
+    body = await readStrictJsonBody(req);
   } catch (err) {
     sendBodyError(res, err);
     return;
@@ -104,13 +123,7 @@ async function handleAccept(
   }
   const { address, text, sentAt } = parsed.data;
 
-  const accepted = await deps.transport.acceptKeyed(
-    tokenHash,
-    address,
-    text,
-    new Date(sentAt),
-    key,
-  );
+  const accepted = await deps.transport.acceptKeyed(tokenHash, address, text, sentAt, key);
   if (accepted.isErr()) {
     match(accepted.error)
       .with({ kind: "unauthorized" }, () => sendText(res, 401, "Unauthorized"))

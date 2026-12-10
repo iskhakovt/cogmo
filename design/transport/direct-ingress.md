@@ -56,7 +56,7 @@ stateDiagram-v2
 
 | Route | Input | Success | Refusals |
 |-|-|-|-|
-| `POST /api/direct/messages` | Header `Idempotency-Key`, 1–255 printable ASCII. Body `{ address, text, sentAt }`: `address` 1–200 chars, `text` non-empty, both well-formed Unicode without U+0000, `sentAt` ISO 8601 | `202 { conversationId, inboundMessageId }`; a replay returns the stored values with `Idempotent-Replayed: true` | `400` · `401` · `403` identity rejected · `413` over 64 KiB (`web/body.ts:8`) · `422` key reused with a different payload · `503` shutting down |
+| `POST /api/direct/messages` | Header `Idempotency-Key`, 1–255 printable ASCII. Body `{ address, text, sentAt }`: `address` 1–200 chars, `text` non-empty, both well-formed Unicode without U+0000, `sentAt` ISO 8601 naming an instant from `0100-01-01T00:00:00.000Z` to `9999-12-31T23:59:59.999Z`; the body well-formed UTF-8 | `202 { conversationId, inboundMessageId }`; a replay returns the stored values with `Idempotent-Replayed: true` | `400` · `401` · `403` identity rejected · `413` over 64 KiB (`web/body.ts:8`) · `422` key reused with a different payload · `503` shutting down |
 | `GET /api/direct/messages/{inboundMessageId}` | — | `200 DirectStatus` | `401` · `404` |
 | `GET /api/direct/replies` | `after` position, optional; `wait` seconds, 0–25 | `200 { position, replies: DirectReply[] }`, empty when `wait` elapses | `400` · `401` · `429` past 16 open polls |
 | `DELETE /api/direct/sessions/{address}` | — | `200 { closedSessionId \| null }` | `401` · `503` |

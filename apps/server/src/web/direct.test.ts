@@ -1,4 +1,4 @@
-import { createServer, type Server } from "node:http";
+import { createServer, request, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { err, ok } from "neverthrow";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, type Mock, vi } from "vitest";
@@ -48,6 +48,37 @@ function post(init: { headers?: Record<string, string>; body?: string }) {
 
 function authed(extra: Record<string, string> = {}): Record<string, string> {
   return { authorization: `Bearer ${TOKEN}`, "idempotency-key": "key-1", ...extra };
+}
+
+/**
+ * A request written chunk by chunk over a raw socket, without `fetch`'s
+ * framing: the status the client receives, or the error it sees instead.
+ */
+function rawPost(
+  headers: Record<string, string>,
+  chunks: ReadonlyArray<Buffer>,
+): Promise<{ status: number } | { error: string }> {
+  return new Promise((resolve) => {
+    const { port } = server.address() as AddressInfo;
+    const req = request(
+      { host: "127.0.0.1", port, method: "POST", path: "/api/direct/messages", headers },
+      (res) => {
+        res.resume();
+        resolve({ status: res.statusCode ?? 0 });
+      },
+    );
+    req.on("error", (error) => resolve({ error: error.message }));
+    const write = (index: number): void => {
+      const chunk = chunks[index];
+      if (chunk === undefined) {
+        req.end();
+        return;
+      }
+      // A pause between chunks, so the server reads past the limit mid-request.
+      req.write(chunk, () => setTimeout(() => write(index + 1), 20));
+    };
+    write(0);
+  });
 }
 
 describe("POST /api/direct/messages", () => {
@@ -168,5 +199,60 @@ describe("POST /api/direct/messages", () => {
   it("answers 404 to a route it does not serve", async () => {
     const res = await fetch(`${base}/api/direct/nothing`, { headers: authed() });
     expect(res.status).toBe(404);
+  });
+
+  describe("strict UTF-8 body", () => {
+    it("answers 400 to a body that is not well-formed UTF-8", async () => {
+      const body = Buffer.concat([
+        Buffer.from('{"address":"main","sentAt":"2026-12-10T09:00:00Z","text":"he'),
+        Buffer.from([0xff]),
+        Buffer.from('llo"}'),
+      ]);
+      const outcome = await rawPost(authed({ "content-length": String(body.length) }), [body]);
+
+      expect(outcome).toEqual({ status: 400 });
+      expect(acceptKeyed).not.toHaveBeenCalled();
+    });
+
+    it("takes a literal U+FFFD, which is well-formed", async () => {
+      const res = await post({
+        headers: authed(),
+        body: JSON.stringify({ ...BODY, text: "he\ufffdllo" }),
+      });
+      expect(res.status).toBe(202);
+    });
+  });
+
+  describe("sentAt range", () => {
+    it.each([
+      ["year 0000", "0000-01-01T00:00:00Z"],
+      ["0100-01-01 pushed below the lower bound by its offset", "0100-01-01T00:30:00+01:00"],
+      ["9999-12-31 pushed into year 10000 by its offset", "9999-12-31T23:30:00-01:00"],
+      ["year 0001, which reads back as 2001", "0001-01-01T00:00:00Z"],
+      ["just below the lower bound", "0099-12-31T23:59:59.999Z"],
+      ["just above the upper bound", "+010000-01-01T00:00:00.000Z"],
+    ])("answers 400 to %s", async (_label, sentAt) => {
+      const res = await post({ headers: authed(), body: JSON.stringify({ ...BODY, sentAt }) });
+
+      expect(res.status).toBe(400);
+      expect(acceptKeyed).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ["the lower bound", "0100-01-01T00:00:00.000Z"],
+      ["the upper bound", "9999-12-31T23:59:59.999Z"],
+      ["the upper bound by an offset", "9999-12-31T23:59:59.999+00:00"],
+    ])("accepts %s", async (_label, sentAt) => {
+      const res = await post({ headers: authed(), body: JSON.stringify({ ...BODY, sentAt }) });
+
+      expect(res.status).toBe(202);
+      expect(acceptKeyed).toHaveBeenCalledWith(
+        expect.anything(),
+        "main",
+        "hello",
+        new Date(sentAt),
+        "key-1",
+      );
+    });
   });
 });
