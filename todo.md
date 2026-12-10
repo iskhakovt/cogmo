@@ -355,7 +355,6 @@ One PR per slice, in order; each later slice assumes the earlier ones.
 ### CLI & developer experience
 
 - [ ] `p3` Consider dropping Inngest serve mode — only connect mode is used (tests, production, local dev)
-- [ ] `p3` Return a duplicate name from `cogmo provider add` and `cogmo model add` as a value, not a caught exception that prints Drizzle's failed query. (deep review 2026-10-27, L14)
 
 ### Testing, fixtures & CI
 

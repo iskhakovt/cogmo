@@ -82,7 +82,7 @@ Pointers are relative to `apps/server/src/` unless they start with `design/`, `a
 | L11 | Low | Pipeline output schemas the model writes compile with Ajv's strict mode off, which leaves regex patterns unchecked. | open (todo) | agent/pipeline/output-schema.ts |
 | L12 | Low | Approve recompiles the lockfile, so a reviewed sha becomes unapprovable once a transitive dependency publishes a release. | open (todo) | skills/deploy/approve.ts |
 | L13 | Low | The skills-remote wizard step imports the full environment at load, so every setup run requires the Hindsight variables. | open (todo) | setup/wizard/skills-remote.ts |
-| L14 | Low | A duplicate provider name in the CLI surfaces as a raw database error with its SQL instead of a value. | open (todo) | cli/provider.ts, cli/model.ts |
+| L14 | Low | A duplicate provider name in the CLI surfaces as a raw database error with its SQL instead of a value. | addressed | cli/provider.ts, cli/model.ts |
 | L15 | Low | A push failure on one streaming target fails the LLM iteration, re-running and re-billing the stream to the healthy targets. | open (todo) | agent/handle-message/, transport/delivery-router.ts |
 
 ## Architecture
