@@ -11,28 +11,28 @@
         "content": "Bitcoin is currently at **$64,725 USD**.",
         "usage": {
           "input_tokens": 2,
-          "cache_creation_input_tokens": 163,
-          "cache_read_input_tokens": 14935,
+          "cache_creation_input_tokens": 171,
+          "cache_read_input_tokens": 14862,
           "cache_creation": {
             "ephemeral_5m_input_tokens": 0,
-            "ephemeral_1h_input_tokens": 163
+            "ephemeral_1h_input_tokens": 171
           },
           "output_tokens": 22
         }
       },
       "recordedTimings": {
-        "ttftMs": 1074,
+        "ttftMs": 622,
         "interChunkDelaysMs": [
           0,
           0,
           0,
-          48,
-          42,
+          49,
+          45,
           0,
           1,
           0
         ],
-        "totalDurationMs": 1165
+        "totalDurationMs": 717
       },
       "metadata": {
         "systemHash": "20886bcb",
