@@ -95,10 +95,13 @@ describe("reapUnreachableSkillDeps", () => {
       depsCacheVolumeName: "deps-vol-x",
       loadBundled: loadBundledPackages,
     };
-    await reapUnreachableSkillDeps(deps);
+    const result = await reapUnreachableSkillDeps(deps);
 
     expect(store.listReachableLockfileHashes).toHaveBeenCalledTimes(1);
-    expect(sandbox.create).toHaveBeenCalledTimes(1);
+    expect(result).toEqual({
+      venvs: { reapedHashes: [], error: "transport_failed" },
+      wasmWheels: { skipped: true },
+    });
   });
 
   it("reaps the wasm wheel directories with the reachable set under the installed Pyodide release", async () => {
