@@ -71,6 +71,13 @@ describe("the busy policy", () => {
     await expect(loaded).rejects.toThrow();
     expect(JSON.stringify(reported.mock.calls)).toContain(outcome);
   });
+
+  it("boots with DEBOUNCE_RESUME_POLICY set empty, which carries no policy", async () => {
+    const { env } = await loadEnv({ DEBOUNCE_RESUME_POLICY: "" }).loaded;
+
+    expect(env.DEBOUNCE_RESUME_POLICY).toBeUndefined();
+    expect(env.TURN_BUSY_POLICY).toBe("queue");
+  });
 });
 
 describe("ServiceUrlSchema", () => {
