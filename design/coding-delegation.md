@@ -377,7 +377,7 @@ Each orchestrator is a sequence of named stages, one module per stage:
 | `coding-task-execute` (`orchestrator.ts` → `runCodingExecute`) | claim → `execute-sandbox` → `execute-session` → `execute-outcomes` (hand off to verify, fail, or reclaim); on `coding/task/presubmit-refused`, a fix pass: the fix-pass claim, a fresh sandbox, a fresh session, then the same outcomes |
 | `coding-task-verify` (`verify-orchestrator.ts`) | claim → credentials → verify sandbox → `run-verify` → `verify-publish` (push branch, `[confirmed]` the skills repo's pre-submit, open PR) |
 
-Shared across them: `coding-run.ts` (the run's handles and task load), `task-lifecycle.ts` (claims, in-run advances, reclaiming a task that ended under the run), `task-failure.ts` (the failure channel), `askpass-lease.ts` (the host askpass dir's run-scoped lifetime) and `task-sandbox.ts` (session spec, lazy resume, feature-branch checkout, reap).
+Shared across them: `coding-run.ts` (the run's handles and task load), `task-lifecycle.ts` (claims, in-run advances, reclaiming a task that ended under the run), `task-failure.ts` (the failure channel), `askpass-lease.ts` (the host askpass dir's run-scoped lifetime) and `task-sandbox.ts` (session spec, lazy resume, reap).
 
 
 ## Container Lifecycle `[confirmed: single-task plan→execute; reaper / sibling / proxy still proposed]`
@@ -481,11 +481,11 @@ Every salvage exec carries `-c core.hooksPath=/dev/null -c core.fsmonitor=false 
 
 ### Branch cleanup `[confirmed]`
 
-The PR branch `cogmo/<idShort>` stays on the remote until the PR merges or closes: GitHub's `delete_branch_on_merge` setting deletes it on merge. The WIP-ref cron above prunes `refs/cogmo-wip/<task-id>`. Nothing else pushes a branch for a task.
+The PR branch `cogmo/<idShort>` stays on the remote until the PR merges or closes: GitHub's `delete_branch_on_merge` setting deletes it on merge. Teardown's `refs/cogmo-wip/<task-id>` stays until removed by hand: nothing prunes those refs yet. Nothing else pushes a branch for a task.
 
 ### Identity loading and `step.run`
 
-Identity bundles (PAT + SSH private key) follow [scheduling.md → Don't return secrets through `step.run`](scheduling.md#dont-return-secrets-through-steprun-confirmed): `loadIdentity` is called inline (never wrapped in a step), and when consumed inside step bodies (`provision-askpass`, the push) the PAT is used internally and never returned.
+Identity bundles (PAT + SSH private key) follow [scheduling.md → Don't return secrets through `step.run`](scheduling.md#dont-return-secrets-through-steprun-confirmed): `resolveGitHubIdentity` is never wrapped in a step of its own. Verify calls it inline through `resolveVerifyCredentials` and consumes the PAT inside step bodies (`provision-askpass`, `commit-and-push`, `open-pr`); teardown calls it inside the `teardown-worktree` step body, in `safeTeardownWorktree`, for the WIP push. No step returns the PAT.
 
 ### Resume procedure `[confirmed]`
 
@@ -642,7 +642,7 @@ That transition is also the durable half of duplicate-event protection. Every ha
 | `auto-approve-plan` | `step.run` (gate cleared in-run) | `approvePlanIfPending` stamps `plan_approved_at`, atomic against a concurrent Cancel. `approvedAt` is minted inside the body so a replay's cached return carries the original. Runs when the profile says `on` or the trigger has no interactive gate. |
 | `emit-plan-approved` | `step.run`, a publisher send (gate cleared in-run) | The handoff to `coding-task-execute` under `plan-approved-<taskId>`. Fires on `approved` *and* on `already_approved` — see *Approval idempotency* — and is skipped only when the task has left `awaiting_approval`. |
 | *approval wait* | separate function | Not a `step.waitForEvent`: the plan run ends at `awaiting_approval`, and `coding/task/plan-approved` — from the Telegram Approve callback, or from the plan run itself when no human gate applies — triggers `coding-task-execute` as its own run. Hours-to-days parking is free because nothing is held open. |
-| `try-resume` | `step.run` (execute) | Calls `sandbox.tryResumeByTaskId` and returns the state or null. A non-null return means the execute orchestrator skips the create-fresh branch entirely — no fresh clone, no Claude token, and no `check-credentials`. |
+| `try-resume` | `step.run` (execute) | Calls `sandbox.tryResumeByTaskId` and returns the state or null. A non-null return means the execute orchestrator skips the create-fresh branch entirely — no new container, no Claude token, and no `check-credentials`. |
 | `execute-cli` | `step.run` | `claude -p --resume <sid>`, permission responses over stdin. Durable for the same reason as `plan-cli` — a billable session, re-run once per remaining boundary if left bare. Emits the `execute_started` banner and all text/tool pushes from inside the body, so the user sees one run's worth of progress. Returns `{isError, failure?, usage?}`, read back as `errored` / `completed` (`session-result.ts`). |
 | `provision-askpass` | `step.run` (verify) | Writes the per-task askpass dir on the host (PAT + signing key + helper script) before `create-container` so the verify sandbox can mount it for `commit-and-push`. Returns the safe-to-persist paths (no secrets in the step return). Plan and execute push nothing and mount no askpass dir. Teardown writes the same dir, with the PAT and no signing key, for its push container, inside its `teardown-worktree` step body ([Worktree teardown](#worktree-teardown-proposed)). |
 | `transition-pending-verify` | `step.run` | Conditional `executing → pending_verify`, returning the transition result. When the task left `executing` under the run (a Cancel during `execute-cli`), the run reclaims its worktree and sandbox in `teardown-worktree-cancelled` / `teardown-cancelled`, fails the stream, emits no `cli-done` and returns `skipped`. Supersedes `set-status-pending-verify`; see Task lifecycle. |
