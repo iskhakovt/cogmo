@@ -59,6 +59,10 @@ const GIT_NO_BACKGROUND_MAINTENANCE = {
   GIT_CONFIG_VALUE_1: "0",
 } as const;
 
+/** Builds the schema dump `createTestDatabase()` restores; every project that
+ * reaches it lists this. */
+const PGLITE_SETUP = "./src/test/pglite-setup.ts";
+
 /** Shared by both unit projects. `HINDSIGHT_URL`, `HINDSIGHT_API_KEY` and
  * `INNGEST_BASE_URL` are required by the runtime schema in `src/env.ts` —
  * any test that touches code importing the full `env` (e.g. `db/index.ts`,
@@ -85,9 +89,9 @@ export const UNIT_PROJECT = defineProject({
       "src/**/*.live.test.ts",
       ...PYODIDE_HEAVY_UNIT_GLOBS,
     ],
-    // PGlite `pushSchema` runs in `beforeAll` of every store test file
-    // and takes 2–7s each under parallel CPU contention. The default
-    // 10s hookTimeout flakes once enough store files exist.
+    globalSetup: PGLITE_SETUP,
+    // Margin for `beforeAll` hooks that build PGlite databases or git
+    // fixtures under parallel CPU contention.
     hookTimeout: 30_000,
     env: UNIT_ENV,
   },
@@ -118,15 +122,13 @@ export default defineConfig({
           // pessimising `unit` by capping it at 2, or removing the
           // pyodide cap by inheriting unit's default — both bad).
           // Running pyodide in groupOrder 1 lets each tier keep its own
-          // worker config. Sequential isn't a regression: empirically
-          // CI's Unit Tests check is marginally faster than the
-          // previous interleaved layout (no cross-tier disk/CPU
-          // contention).
+          // worker config.
           name: "unit-pyodide",
           environment: "node",
           include: PYODIDE_HEAVY_UNIT_GLOBS,
           maxWorkers: PYODIDE_MAX_WORKERS,
           sequence: { groupOrder: 1 },
+          globalSetup: PGLITE_SETUP,
           hookTimeout: 30_000,
           // 60s covers full Pyodide cold-start + a non-trivial WASM run.
           // Tighter per-test budgets (e.g. host.test.ts's 15s wall-clock
@@ -140,7 +142,7 @@ export default defineConfig({
           name: "integration",
           environment: "node",
           include: ["src/**/*.integration.test.ts"],
-          globalSetup: "./test/integration-setup.ts",
+          globalSetup: ["./test/integration-setup.ts", PGLITE_SETUP],
           setupFiles: ["./test/integration-setup-per-file.ts"],
           maxWorkers: INTEGRATION_MAX_WORKERS,
           // Its own group: Vitest refuses projects with different `maxWorkers`
@@ -172,6 +174,7 @@ export default defineConfig({
           name: "live",
           environment: "node",
           include: ["src/**/*.live.test.ts"],
+          globalSetup: PGLITE_SETUP,
           testTimeout: 300_000,
           env: {
             NODE_ENV: "test",
