@@ -232,10 +232,8 @@ Required by `serve`, which checks the bucket at boot. With `S3_ENDPOINT` unset t
 
 | Variable | Default | Purpose |
 |-|-|-|
-| `SANDBOX_BACKEND` | `local-docker` | `local-docker` or `daytona`. `local-docker` needs `SANDBOX_RUNTIME` set; `daytona` needs `daytona_api_key` in the encrypted `secrets` table (seeded via `cogmo setup`). `daytona` is accepted until its removal ([design/sandbox.md → Daytona Removal](design/sandbox.md#daytona-removal)). |
-| `SANDBOX_RUNTIME` | — | OCI runtime for sandbox containers: `runc`, on a rootless Docker daemon ([design/sandbox.md → Runtime](design/sandbox.md#runtime-confirmed)). When unset the sandbox module doesn't initialize and coding-delegation features fail with a clear error on first use. Only consulted when `SANDBOX_BACKEND=local-docker`, though any other non-empty value fails env parse on every backend. |
-| `DAYTONA_API_URL` | `https://app.daytona.io/api` | Daytona Cloud or self-hosted base URL. Only consulted when `SANDBOX_BACKEND=daytona`. |
-| `DAYTONA_ORGANIZATION_ID` | — | Daytona organization id. Only needed when the API key is scoped to multiple orgs and the default isn't the right one. |
+| `SANDBOX_BACKEND` | `local-docker` | `local-docker`, the only backend. Any other value, `daytona` included, fails env parse before a database connection ([Upgrading from Daytona](#upgrading-from-daytona)). |
+| `SANDBOX_RUNTIME` | — | OCI runtime for sandbox containers: `runc`, on a rootless Docker daemon ([design/sandbox.md → Runtime](design/sandbox.md#runtime-confirmed)). When unset the sandbox module doesn't initialize and coding-delegation features fail with a clear error on first use; any other non-empty value fails env parse. |
 | `SANDBOX_PROXY_SOCKET_DIR` | `/var/lib/cogmo/sockets` | Host directory for per-task Docker proxy sockets. Each task container gets `<dir>/<taskId>-<generation>.sock` bind-mounted at `/var/run/docker.sock`, the generation a counter the Cogmo process keeps, so child-container creation flows through the proxy (label injection, runtime override, deny rules). Created at boot if missing. |
 | `SANDBOX_HOST_DOCKER_SOCKET` | `/var/run/docker.sock` | Host Docker socket the proxy forwards to. Override when the rootless daemon's socket is mounted elsewhere. |
 | `SANDBOX_ALLOW_ROOTFUL_DAEMON` | — | `true` / `1` lets the Local-Docker sandbox start on a Docker daemon running as root, with a warning. Unset, it refuses one, whether it is the daemon task containers run on (`DOCKER_HOST`) or the one `SANDBOX_HOST_DOCKER_SOCKET` reaches: a container that escapes such a daemon reaches host root ([design/sandbox.md → Runtime](design/sandbox.md#runtime-confirmed)). A daemon whose `/info` can't be read stops boot either way, after at most 60 seconds. |
@@ -446,7 +444,7 @@ Set up Temporal's databases, server and namespace first ([Temporal](#temporal)):
      ghcr.io/iskhakovt/cogmo:<version> setup
    ```
 
-   The wizard validates credentials live (Anthropic/OpenAI `/v1/models`, Telegram `getMe`, Tavily ping, GitHub `/user`, Claude Code OAuth, Daytona, Hindsight `/health`). An LLM, Claude Code, Daytona or voice credential that fails validation can still be saved after a warning; fal.ai has no cheap check, so its key is stored unvalidated. It is re-runnable — running it again on an existing deployment lets you add a channel, rotate a key, or swap providers. Use `--reset secrets|channels|all` to wipe scoped state and re-prompt. See [`design/setup.md`](design/setup.md) for the full UX contract.
+   The wizard validates credentials live (Anthropic/OpenAI `/v1/models`, Telegram `getMe`, Tavily ping, GitHub `/user`, Claude Code OAuth, Hindsight `/health`). An LLM, Claude Code or voice credential that fails validation can still be saved after a warning; fal.ai has no cheap check, so its key is stored unvalidated. It is re-runnable — running it again on an existing deployment lets you add a channel, rotate a key, or swap providers. Use `--reset secrets|channels|all` to wipe scoped state and re-prompt. See [`design/setup.md`](design/setup.md) for the full UX contract.
 
 3. **Start the long-running process:**
 
@@ -646,3 +644,17 @@ The major release that moves orchestration from Inngest to Temporal hands work o
 5. Confirm: the log has `cutover re-arm done` once and `temporal worker running`; `SELECT status FROM orchestration_cutovers` reads `done`; a message is answered, crons tick, and no workflow is stuck retrying a workflow task. Then retire Inngest and Redis.
 
 **Going back.** Stop every instance of the major first: a boot still running can move the row to `done`. Then read the row. While it is missing or `rearming`, the major has taken no work: restore both backups, give Temporal an empty start for a later attempt (drop and set up its two databases and its namespace again, which assumes the Temporal instance serves cogmo alone, as [Temporal](#temporal) sets it up; dropping them on a shared instance takes every other namespace with them), start Redis, then Inngest, on their kept data, then the previous release. The one case needing no restore is a boot the release refused before its migrations ran, which wrote nothing: start Redis, Inngest and the previous release. Any other failed boot may have migrated the database or committed to the skills repo, so restore. From `done` on, the way out is forward only: a restore would lose work the major has taken.
+
+#### Upgrading from Daytona
+
+The major removes the Daytona sandbox backend ([design](design/sandbox.md#operator-upgrade-confirmed)). It refuses to start, before its migrations, with `SANDBOX_BACKEND=daytona` set or while a coding task the Daytona backend ran is unfinished, and names those tasks. A refused start writes nothing.
+
+1. Before stopping `serve` (step 2 above), let every coding task finish, or cancel it with `cogmo coding cancel <task-id>`. A cancelled task keeps only what it pushed to its run branch.
+2. While it is stopped, set up the Local-Docker backend ([Sandbox backend](#sandbox-backend)), or leave `SANDBOX_RUNTIME` unset to run without a sandbox. Remove `SANDBOX_BACKEND=daytona`, `DAYTONA_API_URL`, `DAYTONA_ORGANIZATION_ID` and `COGMO_DAYTONA_API_KEY`.
+3. Start the major. If it refuses over open tasks, start Redis and Inngest on their kept data, then the previous release with its own configuration, and repeat from step 1.
+4. Once the cutover is `done`, clean up:
+   - **Run branches.** On each coding repo's remote, fetch what is worth keeping from the `cogmo/run/<task-id>` branches and delete them.
+   - **Daytona.** A task cancelled while awaiting plan approval may still have its sandbox: take what you want from it first. In an organization only this deployment uses, delete every sandbox labelled `cogmo.task` and every `cogmo-*` snapshot. In a shared one, delete the sandboxes whose `cogmo.task` is one of this deployment's task ids, and leave the rest to the organization's owner: a snapshot records no deployment, and a skill check labels its sandbox with a random id.
+   - **The key.** Last, revoke the Daytona API key unless another deployment or a provider uses it. The `daytona_api_key` secret stays; nothing in the sandbox reads it.
+
+Going back before step 4 is the restore above, with the previous release's configuration.

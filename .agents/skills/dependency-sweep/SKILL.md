@@ -77,7 +77,7 @@ an `overrides:` floor ratchets and a satisfied lockfile entry does not.
 
 ## Record/replay fixtures
 
-Five mocks share `RECORD=1` (llmock, fal, openai-voice, xAI, daytona) and each
+Four mocks share `RECORD=1` (llmock, fal, openai-voice, xAI) and each
 guards on its own upstream key, so only adapters with keys in `.env` re-record.
 Re-record when prompt structure, tool sets, models, or an SDK's wire format
 changed. Then **verify each cassette in replay mode**, the mode CI runs.
