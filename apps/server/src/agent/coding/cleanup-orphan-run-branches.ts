@@ -114,7 +114,6 @@ export async function sweepRepo(
   repoId: string,
   stepRun: Durable["run"],
 ): Promise<{ repoId: string; deleted: number; skipped: number; errors: number }> {
-  const now = (deps.now ?? (() => new Date()))();
   const repoLog = log.child({ repoId });
 
   // The fields the sweep reads, so the step result is plain JSON.
@@ -173,51 +172,34 @@ export async function sweepRepo(
     return { repoId, deleted: 0, skipped: 0, errors: 0 };
   }
 
-  // Batch task lookup — one query for every ref. Avoids N round-trips
-  // through Inngest's executor and stays well under any per-function
-  // step-count cap. Map by id for O(1) lookup in the loop below.
+  // One batch query for every ref, and the verdict with it: the delete
+  // steps below follow from this step's result, so the clock is read here
+  // and a replay plans the same steps whatever time it runs at.
   //
-  // The retention clock starts at approval: a run branch carries work only
+  // Stale criterion: no task row (deleted, or a foreign ref), or a terminal
+  // row whose retention clock is >7 days old. Non-terminal tasks are never
+  // swept regardless of age — they may be stuck pending approval; the user
+  // owns that. The clock starts at approval: a run branch carries work only
   // from execute, which approval starts, so a plan's wait at the gate does
   // not eat into the time a failed task's work stays fetchable. A task that
   // never reached approval falls back to its creation.
-  const tasks = await stepRun("load-task-retention", async () => {
+  const staleTaskIds = await stepRun("select-stale-run-refs", async () => {
+    const now = (deps.now ?? (() => new Date()))();
     const rows = await deps.runInTx((tx) => deps.store.getTasksByIds(tx, taskIds));
-    return rows.map((t) => ({
-      id: t.id,
-      status: t.status,
-      retainedSince: (t.planApprovedAt ?? t.createdAt).toISOString(),
-    }));
+    const tasksById = new Map(rows.map((t) => [t.id, t] as const));
+    return taskIds.filter((taskId) => {
+      const task = tasksById.get(taskId);
+      if (!task) return true;
+      if (!isTerminalCodingTaskStatus(task.status)) return false;
+      const retainedSince = task.planApprovedAt ?? task.createdAt;
+      return now.getTime() - retainedSince.getTime() >= RETENTION_MS;
+    });
   });
-  const tasksById = new Map(tasks.map((t) => [t.id, t] as const));
 
   let deleted = 0;
-  let skipped = 0;
   let errors = 0;
 
-  for (const taskId of taskIds) {
-    const task = tasksById.get(taskId);
-
-    // Stale criterion: task row is terminal AND its retention clock is
-    // >7 days old, OR there is no task row at all (deleted, or this ref
-    // came from a foreign source). Non-terminal tasks are NEVER swept
-    // regardless of age — they may be stuck pending approval; the user
-    // owns that.
-    let stale: boolean;
-    if (!task) {
-      stale = true;
-    } else if (!isTerminalCodingTaskStatus(task.status)) {
-      stale = false;
-    } else {
-      const ageMs = now.getTime() - new Date(task.retainedSince).getTime();
-      stale = ageMs >= RETENTION_MS;
-    }
-
-    if (!stale) {
-      skipped++;
-      continue;
-    }
-
+  for (const taskId of staleTaskIds) {
     const ref = `heads/${runBranchFor(taskId)}`;
     const taskLog = repoLog.child({ taskId, ref });
     try {
@@ -250,6 +232,7 @@ export async function sweepRepo(
     }
   }
 
+  const skipped = taskIds.length - staleTaskIds.length;
   repoLog.info({ refs: taskIds.length, deleted, skipped, errors }, "sweep-repo done");
   return { repoId, deleted, skipped, errors };
 }

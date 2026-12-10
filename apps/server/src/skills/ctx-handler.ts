@@ -8,6 +8,7 @@ import { logger } from "../logger.js";
 import type { SecretsStore } from "../secrets/store/index.js";
 import { isBlockedAddress, type ResolveHost } from "../util/blocked-address.js";
 import { describeError } from "../util/describe-error.js";
+import { type CappedBody, readCapped } from "../util/read-capped.js";
 import {
   CTX_CONTRACT,
   type CtxErrorKind,
@@ -111,37 +112,6 @@ async function withDeadline<T>(work: Promise<T>, ms: number, what: string): Prom
   } finally {
     if (timer) clearTimeout(timer);
   }
-}
-
-/**
- * Read a response body, refusing anything past `cap`. Counting while
- * streaming means an oversized body is abandoned as soon as it crosses
- * the line, rather than buffered in full and measured afterwards — which
- * is the whole point of a cap when the consumer is a WASM heap. Errs with
- * `too_large`; a failing stream throws.
- */
-async function readCapped(response: Response, cap: number): Promise<Result<string, "too_large">> {
-  const reader = response.body?.getReader();
-  if (!reader) return ok("");
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    total += value.byteLength;
-    if (total > cap) {
-      await reader.cancel();
-      return err("too_large");
-    }
-    chunks.push(value);
-  }
-  const joined = new Uint8Array(total);
-  let offset = 0;
-  for (const chunk of chunks) {
-    joined.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  return ok(new TextDecoder().decode(joined));
 }
 
 /** A served call: its value, and the target its audit row names. */
@@ -562,9 +532,9 @@ export class DefaultCtxHandler implements CtxHandler {
       );
     }
 
-    let text: Result<string, "too_large">;
+    let received: CappedBody;
     try {
-      text = await readCapped(response, MAX_HTTP_RESPONSE_BYTES);
+      received = await readCapped(response, MAX_HTTP_RESPONSE_BYTES);
     } catch (e) {
       // The same signal covers the body, so a stall here aborts too —
       // and reads as a timeout rather than a generic transport failure.
@@ -574,22 +544,28 @@ export class DefaultCtxHandler implements CtxHandler {
         target,
       );
     }
-    if (text.isErr()) {
-      return refused(
-        "response_too_large",
-        `http.request response exceeded ${MAX_HTTP_RESPONSE_BYTES} bytes`,
-        target,
-      );
-    }
-    return served(
-      "http.request",
-      {
-        status: response.status,
-        headers: Object.fromEntries(response.headers),
-        body: text.value,
-      },
-      target,
-    );
+    // Refused rather than truncated past the cap: the body lands on a WASM
+    // heap, and a cut JSON or CSV body would parse as something else.
+    return match(received)
+      .with({ kind: "truncated" }, () =>
+        refused(
+          "response_too_large",
+          `http.request response exceeded ${MAX_HTTP_RESPONSE_BYTES} bytes`,
+          target,
+        ),
+      )
+      .with({ kind: "whole" }, ({ text }) =>
+        served(
+          "http.request",
+          {
+            status: response.status,
+            headers: Object.fromEntries(response.headers),
+            body: text,
+          },
+          target,
+        ),
+      )
+      .exhaustive();
   }
 
   #logInfo(args: unknown): Outcome {

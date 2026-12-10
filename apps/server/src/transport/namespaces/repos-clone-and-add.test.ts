@@ -218,6 +218,11 @@ describe("Transport.repos.cloneAndAdd", () => {
       expect(result.value.remoteUrl).toBe(bareRepoUrl);
     }
     expect(codingStore.insertRepo).toHaveBeenCalledTimes(1);
+    // `--` ends options, so git reads the URL as a repository whatever it starts with.
+    expect(runGit).toHaveBeenCalledWith(
+      ["clone", "--quiet", "--", bareRepoUrl, join(tempRoot, "fixture")],
+      expect.anything(),
+    );
   });
 
   it("returns repo_name_taken when a repo with the same name is already registered", async () => {
@@ -289,6 +294,23 @@ describe("Transport.repos.cloneAndAdd", () => {
     expect(result.isErr()).toBe(true);
     if (result.isErr()) expect(result.error.code).toBe("repo_clone_failed");
   });
+
+  it.each(["https://user:ghp_secret@github.invalid/o/r.git", "-dash@host.invalid:o/r.git"])(
+    "refuses %s before cloning",
+    async (remoteUrl) => {
+      tempRoot = mkdtempSync(join(tmpdir(), "cogmo-cloneAndAdd-r-"));
+      const repos = makeRepos({ reposDir: tempRoot });
+      vi.mocked(runGit).mockClear();
+
+      const result = await repos.cloneAndAdd({ name: "refused", remoteUrl });
+
+      const error = result._unsafeUnwrapErr();
+      expect(error.code).toBe("repo_invalid_input");
+      if (error.code === "repo_invalid_input") expect(error.field).toBe("remoteUrl");
+      expect(runGit).not.toHaveBeenCalled();
+      expect(codingStore.insertRepo).not.toHaveBeenCalled();
+    },
+  );
 
   it("reports a clone that rejects with a non-Error value by its string form", async () => {
     tempRoot = mkdtempSync(join(tmpdir(), "cogmo-cloneAndAdd-r-"));

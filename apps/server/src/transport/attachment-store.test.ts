@@ -1,7 +1,7 @@
-import { NoSuchKey, PutObjectCommand, type S3Client } from "@aws-sdk/client-s3";
-import { describe, expect, it, vi } from "vitest";
+import { GetObjectCommand, NoSuchKey, PutObjectCommand, type S3Client } from "@aws-sdk/client-s3";
+import { describe, expect, it, type Mock, vi } from "vitest";
 import { expectDefined } from "../test/assertions.js";
-import { createAttachmentStore, mediaTypeToExt } from "./attachment-store.js";
+import { type AttachmentStore, createAttachmentStore, mediaTypeToExt } from "./attachment-store.js";
 
 describe("mediaTypeToExt", () => {
   it.each([
@@ -77,5 +77,180 @@ describe("createAttachmentStore().put", () => {
       Body: data,
       ContentType: "image/jpeg",
     });
+  });
+});
+
+const BUCKET = "bucket";
+
+/** The map key of an object in the in-memory store. */
+function objectId(bucket: string | undefined, key: string | undefined): string {
+  return JSON.stringify([expectDefined(bucket, "Bucket"), expectDefined(key, "Key")]);
+}
+
+/**
+ * An in-memory S3 behind `S3Client.send`, keyed by bucket and key: a put
+ * stores the body, a get answers from it, and an absent object raises
+ * `NoSuchKey`.
+ */
+function inMemoryS3(): {
+  store: AttachmentStore;
+  send: Mock;
+  objectAt: (key: string) => Uint8Array | undefined;
+  size: () => number;
+} {
+  const objects = new Map<string, Uint8Array>();
+  const send = vi.fn(async (command: unknown) => {
+    if (command instanceof PutObjectCommand) {
+      const body = command.input.Body;
+      if (!(body instanceof Uint8Array)) throw new Error("expected a byte body");
+      objects.set(objectId(command.input.Bucket, command.input.Key), Uint8Array.from(body));
+      return {};
+    }
+    if (command instanceof GetObjectCommand) {
+      const bytes = objects.get(objectId(command.input.Bucket, command.input.Key));
+      if (bytes === undefined) throw new NoSuchKey({ message: "gone", $metadata: {} });
+      return { Body: { transformToByteArray: async () => bytes } };
+    }
+    throw new Error("unexpected command");
+  });
+  return {
+    // Only `send` is exercised.
+    store: createAttachmentStore({ send } as unknown as S3Client, BUCKET),
+    send,
+    objectAt: (key) => objects.get(objectId(BUCKET, key)),
+    size: () => objects.size,
+  };
+}
+
+/** The input of the `PutObjectCommand` a store sent, by call position. */
+function putInput(send: Mock, call: number): PutObjectCommand["input"] {
+  const command = expectDefined(send.mock.calls[call], "send call")[0];
+  if (!(command instanceof PutObjectCommand)) throw new Error("expected a PutObjectCommand");
+  return command.input;
+}
+
+/**
+ * A store whose `send` answers one `GetObjectCommand` — the configured bucket
+ * and `key` — with `answer`, and rejects anything else.
+ */
+function storeAnswering(key: string, answer: () => Promise<unknown>): AttachmentStore {
+  const send = vi.fn(async (command: unknown) => {
+    if (
+      command instanceof GetObjectCommand &&
+      command.input.Bucket === BUCKET &&
+      command.input.Key === key
+    ) {
+      return answer();
+    }
+    throw new Error("unexpected command");
+  });
+  // Only `send` is exercised.
+  return createAttachmentStore({ send } as unknown as S3Client, BUCKET);
+}
+
+describe("createAttachmentStore().upload", () => {
+  it("writes the bytes under the prefix and the media type's extension", async () => {
+    const { store, send } = inMemoryS3();
+    const data = Buffer.from([1, 2, 3]);
+
+    const path = await store.upload(data, "image/png", "inbound");
+
+    expect(path).toMatch(/^inbound\/[^/]+\.png$/);
+    expect(putInput(send, 0)).toEqual({
+      Bucket: BUCKET,
+      Key: path,
+      Body: data,
+      ContentType: "image/png",
+    });
+  });
+
+  it("honours the caller's prefix", async () => {
+    const { store, send } = inMemoryS3();
+
+    const path = await store.upload(Buffer.from("x"), "image/jpeg", "generated");
+
+    expect(path).toMatch(/^generated\/[^/]+\.jpg$/);
+    expect(putInput(send, 0).Key).toBe(path);
+  });
+
+  it("names an unknown media type's object by its subtype, keeping the full media type as ContentType", async () => {
+    const { store, send } = inMemoryS3();
+
+    const path = await store.upload(Buffer.from("x"), "audio/ogg", "inbound");
+
+    expect(path).toMatch(/^inbound\/[^/]+\.ogg$/);
+    expect(putInput(send, 0)).toMatchObject({ Key: path, ContentType: "audio/ogg" });
+  });
+
+  it("gives every upload its own key", async () => {
+    const { store, objectAt, size } = inMemoryS3();
+
+    const first = await store.upload(Buffer.from("a"), "image/png", "inbound");
+    const second = await store.upload(Buffer.from("b"), "image/png", "inbound");
+
+    expect(first).not.toBe(second);
+    expect(objectAt(first)).toEqual(Uint8Array.from(Buffer.from("a")));
+    expect(objectAt(second)).toEqual(Uint8Array.from(Buffer.from("b")));
+    expect(size()).toBe(2);
+  });
+});
+
+describe("createAttachmentStore().download", () => {
+  it("returns what upload wrote to the store's bucket", async () => {
+    const { store, objectAt } = inMemoryS3();
+    const data = Buffer.from([0xde, 0xad, 0xbe, 0xef]);
+
+    const path = await store.upload(data, "application/pdf", "inbound");
+
+    expect(objectAt(path)).toEqual(Uint8Array.from(data));
+    expect(await store.download(path)).toEqual(data);
+  });
+
+  it("reads the object from the store's bucket", async () => {
+    const { store, send } = inMemoryS3();
+    const path = await store.upload(Buffer.from("x"), "image/png", "inbound");
+
+    await store.download(path);
+
+    const command = expectDefined(send.mock.calls[1], "get call")[0];
+    expect(command).toBeInstanceOf(GetObjectCommand);
+    expect(command.input).toEqual({ Bucket: BUCKET, Key: path });
+  });
+
+  it("throws naming the path when the key is missing", async () => {
+    const store = storeAnswering("inbound/gone.png", async () => {
+      throw new NoSuchKey({ message: "gone", $metadata: {} });
+    });
+
+    await expect(store.download("inbound/gone.png")).rejects.toThrow(
+      "Attachment not found: inbound/gone.png",
+    );
+  });
+
+  it("throws a transport failure unchanged", async () => {
+    const failure = new Error("socket hang up");
+    const store = storeAnswering("inbound/a.png", () => Promise.reject(failure));
+
+    await expect(store.download("inbound/a.png")).rejects.toBe(failure);
+  });
+
+  it("throws naming the path when the response has no body", async () => {
+    const store = storeAnswering("inbound/a.png", async () => ({}));
+
+    await expect(store.download("inbound/a.png")).rejects.toThrow(
+      "Empty response for: inbound/a.png",
+    );
+    await expect(store.read("inbound/a.png")).rejects.toThrow("Empty response for: inbound/a.png");
+  });
+
+  it("returns a copy the caller can mutate without touching the SDK's bytes", async () => {
+    const { store, objectAt } = inMemoryS3();
+    const path = await store.upload(Buffer.from([1, 2, 3]), "image/png", "inbound");
+
+    const bytes = await store.download(path);
+    bytes[0] = 9;
+
+    expect(objectAt(path)).toEqual(Uint8Array.from([1, 2, 3]));
+    expect(await store.download(path)).toEqual(Buffer.from([1, 2, 3]));
   });
 });

@@ -1,7 +1,13 @@
 import { RequestError } from "@octokit/request-error";
 import type { Octokit } from "@octokit/rest";
 import { describe, expect, it, vi } from "vitest";
-import { buildBody, parseRemoteUrl, runOpenPr, truncateTitle } from "./open-pr.js";
+import {
+  buildBody,
+  parseRemoteUrl,
+  remoteUrlRefusal,
+  runOpenPr,
+  truncateTitle,
+} from "./open-pr.js";
 
 function fakeOctokit(create: ReturnType<typeof vi.fn>): Octokit {
   return { pulls: { create } } as unknown as Octokit;
@@ -48,6 +54,34 @@ describe("parseRemoteUrl", () => {
     "https://github.com/",
   ])("returns null for unparseable %s", (url) => {
     expect(parseRemoteUrl(url)).toBeNull();
+  });
+});
+
+describe("remoteUrlRefusal", () => {
+  it.each([
+    ["https://user:token@github.com/o/r.git", "credentials"],
+    ["https://ghp_token@github.com/o/r.git", "credentials"],
+    ["https://ghp_token@github.com:443/o/r.git", "credentials"],
+    ["http://user@git.example/o/r.git", "credentials"],
+    ["ssh://git:pw@github.com/o/r.git", "credentials"],
+    ["git:pw@github.com:o/r.git", "credentials"],
+    ["https::https://user:token@github.com/o/r.git", "remote_helper"],
+    ["ext::sh -c touch% /tmp/x", "remote_helper"],
+    ["-u@github.com:o/r.git", "leading_dash"],
+    ["--upload-pack=touch /tmp/x", "leading_dash"],
+  ])("refuses %s as %s", (url, kind) => {
+    expect(remoteUrlRefusal(url)).toEqual({ kind });
+  });
+
+  it.each([
+    "git@github.com:o/r.git",
+    "ssh://git@github.com/o/r.git",
+    "ssh://git@github.com:22/o/r.git",
+    "https://github.com/o/r.git",
+    "file:///srv/git/o/r.git",
+    "not-a-url",
+  ])("accepts %s", (url) => {
+    expect(remoteUrlRefusal(url)).toBeNull();
   });
 });
 

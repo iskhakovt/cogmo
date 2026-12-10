@@ -22,13 +22,9 @@
 
 import type { Transactor } from "../db/index.js";
 import { inngest } from "../inngest/client.js";
-import {
-  buildConversationCooldownEnteredEvent,
-  conversationErrored,
-  deriveCauseClass,
-} from "../inngest/events.js";
+import { buildConversationCooldownEnteredEvent, conversationErrored } from "../inngest/events.js";
 import { logger } from "../logger.js";
-import { nextCooldownState } from "./cooldown.js";
+import { deriveCauseClass, nextCooldownState } from "./cooldown.js";
 import type { ConversationStore } from "./store/index.js";
 
 export interface RecoverConversationDeps {

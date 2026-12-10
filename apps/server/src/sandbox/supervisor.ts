@@ -4,6 +4,7 @@ import { finished } from "node:stream/promises";
 import type Docker from "dockerode";
 import { err, ok, type Result } from "neverthrow";
 import { match } from "ts-pattern";
+import { z } from "zod";
 import type { Transactor } from "../db/index.js";
 import { logger } from "../logger.js";
 import { cleanupAskpass } from "./askpass.js";
@@ -45,7 +46,7 @@ import {
 import { reapListedVolume, reapVolume } from "./reap-volume.js";
 import { assertRuntimeAvailable, dockerRuntimeName, type SandboxRuntime } from "./runtime.js";
 import { type ContainerRow, isCreatedObject, type SandboxStore } from "./store/index.js";
-import type { ContainerLabels } from "./types.js";
+import { AdmittedResourceLimitsSchema, type ContainerLabels } from "./types.js";
 import type { VolumeNameLock } from "./volume-name-lock.js";
 
 // Dockerode's `Container.create` accepts `Mounts` typed as `MountSettings[]`.
@@ -184,12 +185,18 @@ export class LocalDockerSandboxClient implements SandboxClient<LocalDockerSessio
       knownInstances.map((i) => i.id).filter((id) => id !== currentInstanceId),
     );
     if (reapTargets.size === 0) return { orphansReaped: 0 };
-    const containers = await this.#docker.listContainers({
-      all: true,
-      filters: MANAGED_FILTER,
-    });
+    // Reconcile cleans up only after a successful listing. A failed one
+    // reaps nothing and leaves the instance rows open, for the next boot's
+    // reconcile to retry.
+    const listed = await boundedDaemonCall((abortSignal) =>
+      this.#docker.listContainers({ all: true, filters: MANAGED_FILTER, abortSignal }),
+    );
+    if (listed.isErr()) {
+      log.warn({ err: listed.error.error }, "reconcile: docker.listContainers failed");
+      return { orphansReaped: 0 };
+    }
     let reaped = 0;
-    for (const c of containers) {
+    for (const c of listed.value) {
       const stamped = c.Labels?.[LABEL_INSTANCE];
       if (!stamped || !reapTargets.has(stamped)) continue;
       log.warn({ dockerId: c.Id, stampedInstance: stamped }, "reaping orphan container");
@@ -223,6 +230,12 @@ export class LocalDockerSandboxClient implements SandboxClient<LocalDockerSessio
   }
 
   async create(spec: SessionSpec): Promise<SandboxSession<LocalDockerSessionState>> {
+    const limits = AdmittedResourceLimitsSchema.safeParse(spec.resourceLimits);
+    if (!limits.success) {
+      throw new Error(
+        `task ${spec.taskId} has invalid resource limits: ${z.prettifyError(limits.error)}`,
+      );
+    }
     const runtime: "sysbox-runc" | "runc" = spec.allowPrivilegedRunc
       ? "runc"
       : (dockerRuntimeName(this.#runtime) as "sysbox-runc" | "runc");
