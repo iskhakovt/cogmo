@@ -85,7 +85,7 @@ slice that moves it.
   its first detail's `kind`, so `readActivityFailure` parses it. Once the
   activity's `cancellationSignal` has aborted, the wrapper rethrows a
   `CancelledFailure` or an abort error untouched, so the scrub interceptor
-  reports the cancellation; any other throw takes the recording path. The use
+  reports the cancellation; any other throw is recorded as a bug. The use
   case throws a `CancelledFailure` on that abort, never its I/O's own error.
   Reference:
   `recordingActivity` ([coding-delegation.md](../../design/coding-delegation.md#activities)).

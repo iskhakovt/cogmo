@@ -685,7 +685,7 @@ The skills repo is restored with the database because the major's boot commits i
 | Cron ticks during the stop | Late, not lost: the first Schedule tick finds the due rows |
 | A coding failure notice, skill auto-registration or other coding leaf event | Not repeated. Nothing sweeps run branches in the major: the operator deletes them after the cutover ([sandbox.md](sandbox.md#operator-upgrade-confirmed) → Operator upgrade). |
 | An Observer run | Its turns wait for the conversation's next fire |
-| A coding task failed `cutover_abandoned` | Its run's work: the worktree and branch stay on the host |
+| A coding task failed `cutover_abandoned` | Its run's work: the worktree and branch stay on the host, and for a `pushed` task whose PR lookup failed, any PR it opened stays untracked |
 | Inbounds whose newest is older than the hour before the stop, or than 24 hours before the cutover | Answered at the conversation's next arrival |
 | An idle timer neither armed nor re-armed: its reply outside the age cutoff, or its announcement delayed or unconfirmed | One Observer fire, until the conversation's next reply |
 | An idle timer that had fired before the stop, its reply inside the bounds | Nothing; the re-armed timer fires again and costs one Observer run that finds nothing new |
