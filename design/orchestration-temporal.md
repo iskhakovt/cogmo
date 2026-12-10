@@ -456,6 +456,7 @@ The skills repo is restored with the database because the major's boot commits i
 | In flight at the stop | Lost |
 |-|-|
 | A reply persisted and not yet delivered (`agent/handle-message/persist-turn.ts`, then `deliver-reply.ts`) | Its delivery; the transcript holds it |
+| A pipeline stage that persisted its transcript, and maybe delivered its reply, before advancing (`agent/pipeline/run-agentic-stage.ts`) | Nothing: the run is `running` at that cursor with the stage's transcript written, and the stage re-arm runs it again, a second transcript and reply, re-billed, its tool effects repeated where no key dedups them. The operator either stops once no `pipeline-stage-runner` run is in flight in Inngest, or accepts one repeated stage |
 | A gate's `pipeline/gate.pending` before its keyboard was posted | The keyboard; the re-armed waiter's reminders and timeout apply |
 | A tap's `pipeline/gate.resolved` | The tap: the user taps again, or the timeout applies |
 | A resolved boundary's keyboard edit (`conversation/boundary/resolved`) | The edit: the prompt keeps its keyboard |

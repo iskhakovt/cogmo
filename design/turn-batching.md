@@ -91,15 +91,14 @@ stateDiagram-v2
   }
   state "settlement wake" as W {
     [*] --> none: admit
-    none --> owed: complete with deferred rows, or (slice 6) fail abandoned
+    none --> owed: complete with deferred rows; (slice 6) any exit with deferred rows, fail abandoned or released
     owed --> consumed: consume
     owed --> redriven: (slice 6) the reconciler's re-drive
     redriven --> consumed: consume
-    none --> consumed: (slice 6) the settlement backfill, a failed turn with deferred rows
   }
 ```
 
-`answered`, `legacy`, `exempt`, `completed`, `failed` and `consumed` are terminal; a terminal turn's `settlement_wake` is `none` or moves once, `owed` → `consumed`; from slice 6 it may pass through `redriven` on the way, and a pre-slice-6 failed row moves `none` → `consumed` once, in the backfill. Slice 6 adds `paused` ([Rollout](#rollout)) and `interrupted` ([Interrupt](#interrupt-slice-6-proposed)).
+`answered`, `legacy`, `exempt`, `completed`, `failed` and `consumed` are terminal; a terminal turn's `settlement_wake` is `none` or moves once, `owed` → `consumed`; from slice 6 it may pass through `redriven` on the way. Slice 6 adds `paused` ([Rollout](#rollout)) and `interrupted` ([Interrupt](#interrupt-slice-6-proposed)).
 
 | Transition | By | Guard | Writes, in one transaction |
 |-|-|-|-|
@@ -111,9 +110,8 @@ stateDiagram-v2
 | **Fail**: `open` → `failed`; `claimed` → `pending` | `recover-conversation` for a reported run (`internal`), which slice 6 replaces with the turn workflow's own Fail and the lane report ([turn-workflow.md](turn-workflow.md#failure-exit-and-cooldown-ordering)); `admitWake`'s replay for a turn whose rows are all deleted (`rows_deleted`); from slice 6, the [reconciler](#the-reconciler-proposed) for an owner that ended with no report (`abandoned`) | `WHERE execution_key = $1 AND status = 'open'`; from slice 6 `status IN ('open', 'paused')` | `failure_kind`, `turn_id` to NULL on its rows, the cooldown armed (`internal` only; slice 6's kinds per [turn-workflow.md → Storage](turn-workflow.md#turns-what-slice-6-adds)), the wake and `settlement_wake = 'owed'` (`abandoned` only; from slice 6 every Fail with `deferred_ids`, and `abandoned` and `released` always) |
 | **Consume**: `settlement_wake` `owed` → `consumed` on a terminal turn | The admission step, for the settlement wake naming the turn, whatever the admission's outcome | `WHERE id = $1 AND settlement_wake = 'owed'`; from slice 6 `IN ('owed', 'redriven')` | `settlement_wake`; `status` is untouched |
 | **Re-drive** (slice 6): `settlement_wake` `owed` → `redriven` | The [reconciler](#the-reconciler-proposed), for a wake no admission consumed | `WHERE id = $1 AND settlement_wake = 'owed'` | `settlement_wake`; the owed wake `turn-settled-<turnId>:redrive` |
-| **Settlement backfill** (slice 6): `settlement_wake` `none` → `consumed` on a `failed` turn with deferred ids | Slice 6's migration, once, between dropping and adding `chk_turns_settlement_wake` ([turn-workflow.md → Storage](turn-workflow.md#turns-what-slice-6-adds)) | `status = 'failed' AND settlement_wake = 'none' AND cardinality(deferred_ids) > 0` | `settlement_wake` |
 
-Illegal: every other transition, including `pending` → `answered`, any change of a terminal turn's `status`, and any write to a terminal turn but Consume, Re-drive and the backfill. Each is a `tx`-first store method returning `transitioned`, `stale` with the status found, or `not_found`, one use-case file each, matched with `.exhaustive()` ([state-machines.md](../.agents/rules/state-machines.md)). A write over named inbound ids whose row count differs from the named rows that still exist is an invariant violation and throws; a named row may be gone, since removing a channel or a reset deletes inbound rows whatever their status, and every transition and reader works on the rows that are left; a guarded turn write that matches no row is `stale` where the turn exists and `not_found` where it doesn't.
+Illegal: every other transition, including `pending` → `answered`, any change of a terminal turn's `status`, and any write to a terminal turn but Consume and Re-drive. Each is a `tx`-first store method returning `transitioned`, `stale` with the status found, or `not_found`, one use-case file each, matched with `.exhaustive()` ([state-machines.md](../.agents/rules/state-machines.md)). A write over named inbound ids whose row count differs from the named rows that still exist is an invariant violation and throws; a named row may be gone, since removing a channel or a reset deletes inbound rows whatever their status, and every transition and reader works on the rows that are left; a guarded turn write that matches no row is `stale` where the turn exists and `not_found` where it doesn't.
 
 **The conversation write.** Every admission whatever its outcome, and every Complete and Fail, begins with an `UPDATE` of its `conversations` row with a no-op SET of a non-key column, so the lock is `FOR NO KEY UPDATE` and an inbound insert's foreign-key check does not wait on it. Two of them overlapping conflict on that row: the later fails `40001`, and the transactor re-runs it on a snapshot that holds the other's commit. Every input of the decision is read after that write, inside the transaction: the turn by execution key, the last reply, the pending rows, the open turn, the cooldown. None comes from a step memoized earlier (`last-assistant` keeps its other readers, `admit-turn.ts:91-96`). The cooldown's own writers update the same row. An inbound's insert does not take the write: a row that commits during an admission stays `pending` and has its own arrival event.
 
