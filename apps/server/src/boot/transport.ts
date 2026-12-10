@@ -1,12 +1,12 @@
 /**
  * Transport: the session timing every channel shares, the channel adapters,
- * the delivery router, the web UI's Transport, and the session functions
- * (idle timer, debounce, conversation-boundary prompt).
+ * the delivery router, the web UI's Transport, and the boundary hold's
+ * activities.
  */
 
 import type { CodingStreamingRegistry } from "../agent/coding/streaming-registry.js";
 import type { CompactConversationResult } from "../agent/conversation/compact-conversation.js";
-import { createDebounceFunctions, type DebounceConfig } from "../agent/debounce.js";
+import type { DebounceConfig } from "../agent/debounce.js";
 import type { TriggerReflectionResult } from "../agent/evolution/index.js";
 import { env } from "../env.js";
 import type { EventPublisher } from "../inngest/durable.js";
@@ -117,6 +117,15 @@ export async function startTransport(core: CoreDeps, wiring: TransportWiring) {
       })
     : null;
 
+  // The Direct channel's Transport behind the HTTP ingress; its sessions are
+  // private and source-routed, as the adapter's are.
+  const directChannel = await core.runInTx((tx) =>
+    core.transportStore.getChannelByType(tx, "direct"),
+  );
+  const directTransport: Transport | null = directChannel
+    ? createTransport({ ...transportDeps, channelId: directChannel.id })
+    : null;
+
   return {
     webStreamRegistry,
     channelFunctions,
@@ -124,21 +133,9 @@ export async function startTransport(core: CoreDeps, wiring: TransportWiring) {
     unsupportedChannels,
     deliveryRouter,
     webTransport,
+    directTransport,
     channelActions: createChannelActions(adapterMap),
   };
-}
-
-export function createSessionFunctions(
-  core: CoreDeps,
-  timing: SessionTiming,
-  publisher: EventPublisher,
-) {
-  const debounceFunctions = createDebounceFunctions(timing.debounceConfig, {
-    runInTx: core.runInTx,
-    transportStore: core.transportStore,
-    publisher,
-  });
-  return { debounceFunctions };
 }
 
 /** The boundary hold's activities, acting on the channels `startTransport` started. */

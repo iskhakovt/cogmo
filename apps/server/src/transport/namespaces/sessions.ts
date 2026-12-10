@@ -1,11 +1,16 @@
 import { err, ok, type Result } from "neverthrow";
 import { match } from "ts-pattern";
 import type { InboundContent } from "../../agent/conversation/inbound-content.js";
-import { buildInboundArrivedEvent } from "../../inngest/events.js";
 import type { OwedEventRelay } from "../../temporal/owed/relay.js";
 import type { OwedEventStore } from "../../temporal/store/index.js";
 import type { AttachmentStore } from "../attachment-store.js";
+import {
+  acceptKeyed,
+  type DirectAcceptError,
+  type DirectAccepted,
+} from "../direct/accept-keyed.js";
 import { createSession, type OpenedSession } from "../sessions/create-session.js";
+import { oweInboundArrived } from "../sessions/owe-inbound-arrived.js";
 import { resolveSession } from "../sessions/resolve-session.js";
 import { resumeSession } from "../sessions/resume-session.js";
 import { supersedeSession } from "../sessions/supersede-session.js";
@@ -65,6 +70,21 @@ export interface TransportSessions {
     content: InboundContent,
     platformTs: Date,
   ): Promise<Result<void, TransportError>>;
+  /**
+   * Accept a Direct client's message under its `Idempotency-Key` in one
+   * transaction: lock the client holding `tokenHash`, replay or refuse a
+   * seen key, else resolve or create the session at the client's `address`,
+   * write the keyed inbound and owe its `inbound/arrived`
+   * (design/transport/direct-ingress.md → Inbound).
+   */
+  acceptKeyed(
+    tokenHash: string,
+    address: string,
+    text: string,
+    platformTs: Date,
+    idempotencyKey: string,
+  ): Promise<Result<DirectAccepted, DirectAcceptError>>;
+
   /** Upload an attachment (image, file) as raw bytes to storage. Returns the storage path. */
   uploadAttachment(data: Buffer, mediaType: string): Promise<string>;
 
@@ -174,21 +194,10 @@ export function createSessions(
               platformTs,
               source: "user",
             });
-            const recorded = await owedEvents.record(tx, [
-              buildInboundArrivedEvent({
-                conversationId: session.conversationId,
-                inboundMessageId: inbound.id,
-              }),
-            ]);
-            for (const owed of recorded) {
-              match(owed)
-                .with({ kind: "owed" }, () => undefined)
-                // The id derives from the row inserted just above, so nothing recorded it before.
-                .with({ kind: "refused" }, ({ eventId }) => {
-                  throw new Error(`owed event ${eventId} refused before its inbound existed`);
-                })
-                .exhaustive();
-            }
+            await oweInboundArrived(owedEvents, tx, {
+              conversationId: session.conversationId,
+              inboundMessageId: inbound.id,
+            });
             return { kind: "persisted" } as const;
           })
           .exhaustive();
@@ -202,6 +211,24 @@ export function createSessions(
           return ok(undefined);
         })
         .exhaustive();
+    },
+
+    async acceptKeyed(tokenHash, address, text, platformTs, idempotencyKey) {
+      const accepted = await runInTx((tx) =>
+        acceptKeyed({ ...stores, owedEvents }, tx, {
+          channelId,
+          tokenHash,
+          address,
+          text,
+          platformTs,
+          idempotencyKey,
+          idleTimeoutMs,
+          defaultProfileId,
+          receive: sessionReceive,
+        }),
+      );
+      if (accepted.isOk() && !accepted.value.replayed) void relay.wake();
+      return accepted;
     },
 
     async uploadAttachment(data: Buffer, mediaType: string): Promise<string> {

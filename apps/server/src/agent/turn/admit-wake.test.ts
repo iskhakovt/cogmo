@@ -329,15 +329,26 @@ describe("admitWake", () => {
     expect(own.notify).toBe(true);
   });
 
-  it("admits a maxwait wake's rows while its inbound is pending, and is stale once a turn took it", async () => {
-    const conv = await seedConversation(tx);
-    const row = await inbound(conv, "scheduled");
-    const maxwait = { origin: "maxwait", triggerInboundId: row } as const;
-    expect(ids(await admit(conv, "run-1", row, maxwait))).toEqual([row]);
+  describe("a lapse wake, a window wake with no trigger row", () => {
+    it("claims nothing in cooldown and sends no notice", async () => {
+      const conv = await seedConversation(tx);
+      const user = await inbound(conv, "user");
+      await setCooldown(conv);
 
-    await inbound(conv, "scheduled");
+      const admission = await admit(conv, "run-1", null);
 
-    expect(await admit(conv, "run-2", row, maxwait)).toEqual({ kind: "stale" });
+      assertKind(admission, "cooldown");
+      expect(admission.notify).toBe(false);
+      expect(await statusOf(user)).toBe("pending");
+    });
+
+    it("admits every pending user row once the cooldown is gone", async () => {
+      const conv = await seedConversation(tx);
+      const first = await inbound(conv, "user");
+      const second = await inbound(conv, "user");
+
+      expect(ids(await admit(conv, "run-1", null))).toEqual([first, second]);
+    });
   });
 
   describe("settlement wake", () => {

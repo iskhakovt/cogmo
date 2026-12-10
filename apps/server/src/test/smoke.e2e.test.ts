@@ -1,9 +1,10 @@
 /// <reference path="../../test/vitest.d.ts" />
 import { execFileSync } from "node:child_process";
-import { Connection } from "@temporalio/client";
+import { Client, Connection } from "@temporalio/client";
 import { eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/postgres-js";
 import { afterAll, beforeAll, describe, expect, inject, it, vi } from "vitest";
+import { debounceRouterFunction } from "../agent/debounce.js";
 import {
   conversations,
   messages,
@@ -14,6 +15,9 @@ import {
 } from "../agent/store/schema.js";
 import * as schema from "../db/schemas.js";
 import { transactor } from "../db/transactor.js";
+import { buildInboundArrivedEvent } from "../inngest/events.js";
+import { createRegistry } from "../temporal/flow/define.js";
+import { createDispatcher, FLOW_CAPS } from "../temporal/flow/dispatcher.js";
 import { DrizzleTransportStore } from "../transport/store/index.js";
 import {
   boundaryPending,
@@ -24,11 +28,9 @@ import {
 import { CASSETTE_CHAT_MODEL } from "./cassette-model.js";
 
 let db: ReturnType<typeof drizzle<typeof schema>>;
-let inngestBaseUrl: string;
 
 beforeAll(() => {
   const databaseUrl = inject("e2eDatabaseUrl");
-  inngestBaseUrl = inject("inngestBaseUrl");
   db = drizzle({ connection: databaseUrl, schema });
 });
 
@@ -65,7 +67,6 @@ describe("e2e smoke", () => {
 
   it("processes one message end-to-end", async () => {
     const defaultUserId = inject("e2eDefaultUserId");
-    const eventKey = inject("inngestEventKey");
 
     const profileRows = await db.select({ id: profiles.id }).from(profiles).limit(1);
     const channelRows = await db.select({ id: channels.id }).from(channels).limit(1);
@@ -100,16 +101,24 @@ describe("e2e smoke", () => {
       })
       .returning({ id: inboundMessages.id });
 
-    // Emit event via Inngest API
-    const res = await fetch(`${inngestBaseUrl}/e/${eventKey}`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        name: "inbound/arrived",
-        data: { conversationId: conv!.id, inboundMessageId: inbound!.id },
-      }),
-    });
-    expect(res.ok).toBe(true);
+    // Announce it to the app's debounce router, the event's one consumer
+    // a new conversation has, with the stack's debounce settings.
+    const { address, namespace, taskQueue } = inject("e2eTemporal");
+    const connection = await Connection.connect({ address });
+    try {
+      const dispatcher = createDispatcher({
+        client: new Client({ connection, namespace }).workflow,
+        taskQueue,
+        registry: createRegistry([debounceRouterFunction({ idleTimeoutMs: 0, maxWaitMs: 0 })]),
+        caps: FLOW_CAPS,
+      });
+      const emitted = await dispatcher.emit([
+        buildInboundArrivedEvent({ conversationId: conv!.id, inboundMessageId: inbound!.id }),
+      ]);
+      expect(emitted.isOk()).toBe(true);
+    } finally {
+      await connection.close();
+    }
 
     const assistantMsg = await vi.waitFor(
       async () => {

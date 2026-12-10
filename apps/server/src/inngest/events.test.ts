@@ -39,20 +39,18 @@ describe("inbound/ready", () => {
     for (const data of [
       { ...base, triggerInboundId: "in-1" },
       { ...base, triggerInboundId: null, origin: "window" },
-      { ...base, triggerInboundId: "in-1", origin: "maxwait" },
       { ...base, triggerInboundId: null, origin: "settlement", turnId: "turn-1" },
     ]) {
       expect(inboundReady.schema.parse(data)).toEqual(data);
     }
   });
 
-  it("refuses a settlement wake without its turn, and a turn on any other wake", () => {
+  it("refuses a settlement wake without its turn, a turn on any other wake, and an origin it has no shape for", () => {
     for (const data of [
       { ...base, triggerInboundId: null, origin: "settlement" },
       { ...base, triggerInboundId: "in-1", turnId: "turn-1" },
       { ...base, triggerInboundId: "in-1", origin: "window", turnId: "turn-1" },
-      { ...base, triggerInboundId: "in-1", origin: "maxwait", turnId: "turn-1" },
-      { ...base, triggerInboundId: null, origin: "maxwait" },
+      { ...base, triggerInboundId: "in-1", origin: "maxwait" },
     ]) {
       expect(inboundReady.schema.safeParse(data).success).toBe(false);
     }

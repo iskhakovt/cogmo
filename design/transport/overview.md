@@ -133,7 +133,7 @@ Concurrency: `conversationTurnConcurrency` (`limit: 1`, env-scoped, keyed on `co
 
 ## Event Bus
 
-Four boundary events connect adapters to the agent pipeline. Debounce-internal events (`debounce/idle`, `debounce/maxwait`, `debounce/cancel`) documented separately in [debounce.md](debounce.md).
+Four boundary events connect adapters to the agent pipeline. The debounce window between `inbound/arrived` and `inbound/ready` is in [debounce.md](debounce.md).
 
 | Event | Payload | Emitter | Consumers |
 |-|-|-|-|

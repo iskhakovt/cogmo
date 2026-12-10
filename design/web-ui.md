@@ -17,6 +17,7 @@ ONE Node process (Inngest connect + agent loop + UI server) on :9090
   POST /api/chat                       create a conversation -> { conversationId }
   GET  /api/chat/:cid/stream           SSE: web StreamingAdapter writer + Last-Event-ID replay
   POST /api/chat/:cid                  transport.emit() (inbound user turn)
+  ALL  /api/direct/*                   a Direct client's routes, by bearer token, ahead of the CSRF gate (transport/direct-ingress.md)
   *                                    static apps/web/dist via sirv (SPA fallback)
 ```
 

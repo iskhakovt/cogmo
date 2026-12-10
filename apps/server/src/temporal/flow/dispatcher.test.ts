@@ -47,6 +47,12 @@ const functions = [
     },
   }),
   defineFunction({
+    id: "burst",
+    trigger: "coding/task/plan-approved",
+    workflowType: "burstWorkflow",
+    debounce: { key: (data) => data.taskId, periodMs: 100, timeoutMs: null },
+  }),
+  defineFunction({
     id: "waiter",
     trigger: "conversation/boundary/pending",
     workflowType: "waiterWorkflow",
@@ -192,6 +198,29 @@ describe("emit", () => {
     );
   });
 
+  it("arrives at an orderless window marked orderless, with the event's id in the order's place", async () => {
+    await dispatcher.emit([
+      { name: "coding/task/plan-approved", id: "p1", data: { taskId: "t", approvedAt: "z" } },
+    ]);
+    expect(client.signalWithStart).toHaveBeenCalledWith(
+      "debounceWindowWorkflow",
+      expect.objectContaining({
+        workflowId: "debounce:burst:t",
+        args: [
+          {
+            functionId: "burst",
+            periodMs: 100,
+            timeoutMs: null,
+            caps: FLOW_CAPS.window,
+            carried: null,
+            orderless: true,
+          },
+        ],
+        signalArgs: [{ event: expect.objectContaining({ id: "p1" }), order: "p1" }],
+      }),
+    );
+  });
+
   it("signals a timer's window to cancel before it triggers anything, and takes a missing window as done", async () => {
     handle.signal.mockRejectedValue(
       new WorkflowNotFoundError("gone", "debounce:idle:c", undefined),
@@ -306,6 +335,19 @@ describe("startRun", () => {
   it("refuses an unknown function", async () => {
     const result = await dispatcher.startRun("nope", ready("c"));
     expect(result._unsafeUnwrapErr()).toEqual({ kind: "unknown_function", functionId: "nope" });
+  });
+
+  it("names a run by the run key an orderless window hands it, in place of the event id", async () => {
+    const approved: FlowEvent = {
+      name: "coding/task/plan-approved",
+      id: "p2",
+      data: { taskId: "t", approvedAt: "z" },
+    };
+    expect((await dispatcher.startRun("burst", approved, "chain-1:3")).isOk()).toBe(true);
+    expect(client.start).toHaveBeenCalledWith(
+      "burstWorkflow",
+      expect.objectContaining({ workflowId: "burst:chain-1:3", args: [approved] }),
+    );
   });
 
   it("enqueues past the window", async () => {

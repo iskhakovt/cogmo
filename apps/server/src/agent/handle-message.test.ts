@@ -730,9 +730,10 @@ describe("createHandleMessage", () => {
         triggerInboundId: "inbound-1",
         errorClass: "NonRetriableError",
         causeClass: "BadRequestError",
-        errorMessage: "Bad Request",
       },
     });
+    // The message can quote the conversation; the event reaches Temporal.
+    expect(payload).not.toHaveProperty("data.errorMessage");
   });
 
   describe("onFailure on a provider refusal", () => {
@@ -1595,27 +1596,6 @@ describe("createHandleMessage", () => {
     expect(result).toEqual({ status: "skipped", reason: "cooldown" });
     expect(notifyConversation).toHaveBeenCalled();
     expect(deps.runStreamingAgentLoop).not.toHaveBeenCalled();
-  });
-
-  it("skips a maxwait wake whose inbound an earlier turn claimed", async () => {
-    const agentStore = mockAgentStore();
-    vi.mocked(agentStore.getInboundBatching).mockResolvedValue({
-      batchStatus: "answered",
-      source: "user",
-    });
-    const deps = mockDeps({ agentStore });
-
-    const result = await invokeInngestFn<HandleMessageCtx>(createHandleMessage(deps), {
-      event: {
-        data: { conversationId: "conv-1", triggerInboundId: "inbound-1", origin: "maxwait" },
-      },
-      step: mockStep(),
-      runId: testRunId,
-    });
-
-    expect(result).toEqual({ status: "skipped", reason: "stale" });
-    expect(deps.runStreamingAgentLoop).not.toHaveBeenCalled();
-    expect(agentStore.admitTurn).not.toHaveBeenCalled();
   });
 
   it("answers a pending row whose id is below the last reply's cursor", async () => {

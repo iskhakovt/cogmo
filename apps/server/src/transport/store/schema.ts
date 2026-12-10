@@ -1,5 +1,6 @@
 import { sql } from "drizzle-orm";
 import {
+  bigint,
   boolean,
   check,
   index,
@@ -173,12 +174,14 @@ export const inboundMessages = pgTable(
     platformTs: timestamp("platform_ts", { withTimezone: true }).notNull(), // when the user sent it
     source: inboundMessageSource("source").notNull(),
     /**
-     * Idempotency key every system-originated inbound carries; NULL for
-     * `source='user'` (the check constraint enforces the link). Scheduled
-     * fires use `${taskId}:${scheduledFor}` — the Inngest event-bus dedup key
-     * on the ticker's fan-out, pre-checked on every dispatch so a retry that
-     * lands after the commit reuses the row instead of rotating again.
-     * Pipeline stages use `pipeline:${runId}:${stageId}:${iteration}`.
+     * Idempotency key every system-originated inbound carries, and a `user`
+     * row may (the check constraint enforces the link). Scheduled fires use
+     * `${taskId}:${scheduledFor}` — the Inngest event-bus dedup key on the
+     * ticker's fan-out, pre-checked on every dispatch so a retry that lands
+     * after the commit reuses the row instead of rotating again. Pipeline
+     * stages use `pipeline:${runId}:${stageId}:${iteration}`; a Direct
+     * client's message `direct:${clientId}:${Idempotency-Key}`
+     * (design/transport/direct-ingress.md → Inbound).
      */
     idempotencyKey: text("idempotency_key"),
     batchStatus: inboundBatchStatus("batch_status").notNull(),
@@ -191,12 +194,12 @@ export const inboundMessages = pgTable(
     uniqueIndex("uq_inbound_idempotency_key")
       .on(t.idempotencyKey)
       .where(sql`idempotency_key IS NOT NULL`),
-    // A user inbound arrives on a session and carries no key; every
-    // system-originated source (`scheduled`, `pipeline`, and any added later)
-    // has no session and carries its idempotency key.
+    // A user inbound arrives on a session and may carry a key (a Direct
+    // client's); every system-originated source (`scheduled`, `pipeline`, and
+    // any added later) has no session and carries its idempotency key.
     check(
       "chk_inbound_source_session",
-      sql`(${t.source} = 'user' AND ${t.channelSessionId} IS NOT NULL AND ${t.idempotencyKey} IS NULL)
+      sql`(${t.source} = 'user' AND ${t.channelSessionId} IS NOT NULL)
         OR (${t.source} <> 'user' AND ${t.channelSessionId} IS NULL AND ${t.idempotencyKey} IS NOT NULL)`,
     ),
     // Admission's read: a conversation's pending chat rows in id order.
@@ -372,3 +375,56 @@ export const attachmentOriginals = pgTable(
     ),
   ],
 );
+
+/** `direct_clients.status`. See design/transport/direct-ingress.md → Clients. */
+export const directClientStatus = pgEnum("direct_client_status", ["active", "revoked"]);
+export type DirectClientStatus = (typeof directClientStatus.enumValues)[number];
+
+/**
+ * Predicate of `uq_direct_clients_active_name`, spelled as Postgres stores it.
+ * An `ON CONFLICT` inferring that partial index repeats it as its target `where`.
+ */
+export const ACTIVE_DIRECT_CLIENT = sql`status = 'active'::direct_client_status`;
+
+/**
+ * The Direct channel's registered clients: each sends turns and reads replies
+ * under its own bearer token, whose SHA-256 is all that is stored. A revoked
+ * row stays, and its name can be added again as a new client. See
+ * design/transport/direct-ingress.md → Clients.
+ */
+export const directClients = pgTable(
+  "direct_clients",
+  {
+    id: pk(),
+    name: text("name").notNull(),
+    status: directClientStatus("status").notNull(),
+    // SHA-256 hex of the raw 32-byte bearer token.
+    tokenHash: text("token_hash").notNull().unique(),
+    // Null exactly while the client is active (chk_direct_clients_revoked_at).
+    revokedAt: timestamp("revoked_at", { withTimezone: true }),
+    createdAt: ts(),
+  },
+  (t) => [
+    // One active client per name; the conflict target of `insert`.
+    uniqueIndex("uq_direct_clients_active_name").on(t.name).where(ACTIVE_DIRECT_CLIENT),
+    check(
+      "chk_direct_clients_revoked_at",
+      sql`(${t.status} = 'revoked') = (${t.revokedAt} IS NOT NULL)`,
+    ),
+  ],
+);
+
+/**
+ * Each Direct client's reply-feed counter: the position its next entry takes.
+ * A row of its own, so a delivery locking it never locks the client row an
+ * accept locks. See design/transport/direct-ingress.md → Replies.
+ */
+export const directReplyCursors = pgTable("direct_reply_cursors", {
+  id: pk(),
+  clientId: uuid("client_id")
+    .notNull()
+    .unique()
+    .references(() => directClients.id),
+  nextPosition: bigint("next_position", { mode: "number" }).notNull(),
+  createdAt: ts(),
+});

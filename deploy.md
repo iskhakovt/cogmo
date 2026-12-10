@@ -204,8 +204,8 @@ Required by `serve`, which checks the bucket at boot. With `S3_ENDPOINT` unset t
 | Variable | Default | Purpose |
 |-|-|-|
 | `SESSION_IDLE_TIMEOUT_MINUTES` | `60` | Channel-session idle timeout. The next inbound message after this gap starts a fresh conversation. |
-| `DEBOUNCE_IDLE_SECONDS` | `3` | Quiet window after the last inbound message before the orchestrator fires. Tunes responsiveness vs. batching. |
-| `DEBOUNCE_MAXWAIT_SECONDS` | `30` | Hard cap on debounce wait — even in a streaming burst the orchestrator fires by this deadline. |
+| `DEBOUNCE_IDLE_SECONDS` | `3` | Quiet window after the last inbound message before the orchestrator fires; fractions of a second are honoured. Tunes responsiveness vs. batching. `0` with no cap fires right after each message. |
+| `DEBOUNCE_MAXWAIT_SECONDS` | `30` | Hard cap on debounce wait, from the burst's first message — even in a streaming burst the orchestrator fires by this deadline. `0` sets no cap; with `DEBOUNCE_IDLE_SECONDS=0`, the cap alone decides. |
 | `TURN_BUSY_POLICY` | `queue` | What happens to messages sent while a turn runs. `queue`: they wait and are answered by the next turn, started as soon as the running one settles. `interrupt` is reserved and refused at boot. See [`design/turn-batching.md`](design/turn-batching.md#busy-policy). |
 | `DEBOUNCE_RESUME_POLICY` | — | Refused at boot when set: `debounce` and `flush` need nothing (unset it), `await_input` is not supported. `TURN_BUSY_POLICY` replaces it. |
 | `BOUNDARY_PROMPT_TIMEOUT_SECONDS` | `30` | How long the "Resume previous / Start fresh" prompt waits for an answer after a session goes idle before starting fresh. |
@@ -486,6 +486,7 @@ The image entrypoint dispatches based on the first arg:
 | `subagent`, `image-provider`, `image-model` | Manage sub-agents, image providers and image models. |
 | `skills` | Register, approve, deny, roll back, deregister, run and list skills. |
 | `connector` | Add a connector and print its token once, rotate or revoke its token, and list connectors. See [Connectors](#connectors). |
+| `direct-client` | Add a Direct client and print its token once, rotate or revoke its token, and list clients. See [Direct clients](#direct-clients). |
 | `coding cancel <task-id>` | Cancel a coding task that has not ended, freeing its repo's admission slot. A run working on it stops at its next status change, and a PR it was already opening can still open: close that by hand. A task stopped at `awaiting_approval`, `pending_verify` or `pending_fix` keeps its bind-mount worktree. The task id is the `taskId` in the server's logs, and on git-remote the suffix of its `cogmo/run/<task-id>` branch. |
 | `events owed list\|retry\|discard` | `list` shows the owed events the publisher refused (id, event id, name, reason, issues, age; never the event's data) and how many wait to be published. `retry <event-id>`, after deploying a fix, returns a refused event to pending, and a running `serve` tries it again, `list` showing it if it is refused again; `discard <event-id>` deletes the refused row unpublished. Either clears the `events:owed` check's `failed` warning once no refused event is left ([`design/owed-events.md`](design/owed-events.md#states-confirmed)). |
 | `migrate-memories`, `backfill`, `migrate-skills-remote` | One-off data migrations; run `cogmo <command> --help`. |
@@ -497,6 +498,12 @@ The image entrypoint dispatches based on the first arg:
 `serve` serves a browser cockpit (chat and admin screens) on the same port as `/health`. Log in with the token `cogmo web-token` prints; it is derived from `COGMO_MASTER_KEY`, stored nowhere, and changes only when the master key does. A login becomes a server-side session that lasts `WEB_SESSION_TTL_DAYS`.
 
 The app's auth is defense in depth, not the boundary. Keep the port off the open network: publish it on loopback only (`-p 127.0.0.1:9090:9090`) and reach it only through a proxy on the same host or a sidecar. The session cookie is `__Host-`-prefixed and `Secure`, so serve the UI over HTTPS (a reverse proxy, `tailscale serve`, `cloudflared`). See [`design/web-ui.md`](design/web-ui.md).
+
+## Direct clients
+
+A Direct client is a program that sends turns over HTTP, such as a terminal console or an automation ([`design/transport/direct-ingress.md`](design/transport/direct-ingress.md)). Register each with `cogmo direct-client add <name>`, which prints its bearer token once; `rotate` replaces the token and `revoke` retires the client, and either stops the old token at once. The client posts to `POST /api/direct/messages` with `Authorization: Bearer <token>` and an `Idempotency-Key` header, and retries with the same key.
+
+The routes answer wherever the web port does, so the same rule holds: keep the port off the open network, and reach it over loopback, a tailnet or a TLS-terminating proxy, since the token crosses in the request.
 
 ## Connectors
 
@@ -541,7 +548,7 @@ Free text isn't cut at queries: a URL with a query-string credential inside an e
 
 ### Cross-function-run correlation
 
-Each Inngest function run (`handle-message`, `debounce-idle`, future `observer`, etc.) is its own trace in your backend. Function runs that flow from one to another (orchestrator → debounce → handler) show up as separate traces with their own `trace_id`. If you need to correlate a chain of runs — for one user turn or one debugging session — filter by an attribute you put on your own spans (e.g. `cogmo.conversation_id` if added, or `inngest.runId` from the engine). Inngest's own dashboard does visual auto-stitching via their internal run graph; Tempo / SigNoz / Grafana Cloud give you the filterable data and let you query.
+Each Inngest function run (`handle-message`, `recover-conversation`, etc.) is its own trace in your backend. Function runs that flow from one to another (a turn → its failure recovery) show up as separate traces with their own `trace_id`. If you need to correlate a chain of runs — for one user turn or one debugging session — filter by an attribute you put on your own spans (e.g. `cogmo.conversation_id` if added, or `inngest.runId` from the engine). Inngest's own dashboard does visual auto-stitching via their internal run graph; Tempo / SigNoz / Grafana Cloud give you the filterable data and let you query.
 
 Retries of a single function run currently create a fresh trace per attempt. Inngest's `extendedTracesMiddleware` (from `inngest/experimental`) would enable retries-as-sibling-spans plus deterministic step-ID parenting across HTTP checkpoints, but only activates when the function is started with a W3C `traceparent` on the request. That requires propagating `traceparent` through event payloads — schema churn on every event type, and Inngest issue #1436 (third-party context drops at `step.run()` boundaries) has to be worked around. Deferred; revisit if retry analysis becomes a recurring pain point.
 

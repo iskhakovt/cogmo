@@ -44,6 +44,27 @@ export function isInCooldown(state: CooldownState | null, now: Date): boolean {
   return now.getTime() < cooldownEndsAt(state).getTime();
 }
 
+/** The lapse wake's caps, carried in its trigger: its check budget and shortest recheck wait. */
+export const COOLDOWN_LAPSE_CAPS = { maxChecks: 5, minRecheckMs: 1_000 } as const;
+
+/** The `conversation/cooldown/entered` id of the failed run whose write armed a cooldown. */
+export function cooldownEnteredEventId(runId: string): string {
+  return `cooldown-entered-${runId}`;
+}
+
+/**
+ * The `conversation/cooldown/lapse-armed` id of the write that armed an epoch,
+ * by its key: one lapse wake per arming write.
+ */
+export function cooldownLapseArmedEventId(writeKey: string): string {
+  return `cooldown-lapse-armed-${writeKey}`;
+}
+
+/** The id of the `inbound/ready` the lapse wake of an arming write emits. */
+export function cooldownLapseWakeEventId(writeKey: string): string {
+  return `cooldown-lapse-${writeKey}`;
+}
+
 /** Absolute time at which the cooldown window closes. */
 export function cooldownEndsAt(state: CooldownState): Date {
   return new Date(Date.parse(state.lastErroredAt) + state.cooldownSeconds * 1000);

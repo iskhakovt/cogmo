@@ -15,19 +15,24 @@ import {
   runBranchSweepRepoFunction,
 } from "../agent/coding/cleanup-orphan-run-branches.js";
 import { codingLeafFunctions } from "../agent/coding/leaf-functions.js";
+import { cooldownLapseWakeFunction } from "../agent/cooldown-lapse-wake.js";
 import { rearmGateWaiters } from "../agent/cutover/rearm-gate-waiters.js";
 import { rearmIdleTimers } from "../agent/cutover/rearm-idle-timers.js";
+import { rearmInbound } from "../agent/cutover/rearm-inbound.js";
 import { runCutover } from "../agent/cutover/run-cutover.js";
+import { createDebounceRouterActivities, debounceRouterFunction } from "../agent/debounce.js";
 import { observerFunction } from "../agent/evolution/index.js";
 import { createIdleTimerActivities, idleTimerFunction } from "../agent/idle-timer.js";
 import { pipelineGateFunctions } from "../agent/pipeline/gate-functions.js";
 import { loadGateInstructions } from "../agent/pipeline/load-gate-instructions.js";
+import { recoverConversationFunction } from "../agent/recover-conversation.js";
 import { scheduledTaskFireFunction } from "../agent/scheduling/scheduled-task-fire.js";
 import { scheduledTaskTickerFunction } from "../agent/scheduling/ticker.js";
 import { createWebTools } from "../agent/web-tools.js";
 import { env } from "../env.js";
 import { channelChecks } from "../liveness/channel-check.js";
 import { FIRES_CHECK_BOUNDS, firesCheck } from "../liveness/fires-check.js";
+import { OPEN_TURN_CHECK_BOUNDS, openTurnCheck } from "../liveness/open-turn-check.js";
 import { OWED_EVENTS_CHECK_BOUNDS, owedEventsCheck } from "../liveness/owed-events-check.js";
 import { type Liveness, LivenessRegistry, SYSTEM_CLOCK } from "../liveness/registry.js";
 import { logger } from "../logger.js";
@@ -54,12 +59,7 @@ import { startMcpRegistry } from "./mcp.js";
 import { createSkillFunctions } from "./skills.js";
 import type { BootstrapOptions, CoreDeps, RuntimeDeps, SandboxDeps } from "./stages.js";
 import type { Orchestration } from "./temporal.js";
-import {
-  boundaryActivities,
-  createSessionFunctions,
-  sessionTiming,
-  startTransport,
-} from "./transport.js";
+import { boundaryActivities, sessionTiming, startTransport } from "./transport.js";
 
 /**
  * Every function Temporal runs. Definitions are config alone, so a one-shot
@@ -82,9 +82,12 @@ export function temporalFunctions(): RegisteredFunction[] {
     ...boundaryFunctions(),
     ...codingLeafFunctions(),
     idleTimerFunction(sessionTiming().idleTimeoutMs),
+    debounceRouterFunction(sessionTiming().debounceConfig),
     ...pipelineGateFunctions(),
     pipelineGatePromptFunction,
     observerFunction(),
+    recoverConversationFunction,
+    cooldownLapseWakeFunction,
   ];
 }
 
@@ -101,6 +104,8 @@ async function cutoverAtBoot(
     {
       steps: [
         { name: "idle-timer", rearm: (bounds) => rearmIdleTimers(deps, bounds) },
+        // After the idle timers, so a re-armed inbound above a re-armed reply cancels its window.
+        { name: "debounce-router", rearm: (bounds) => rearmInbound(deps, bounds) },
         { name: "pipeline-gate-waiter", rearm: (bounds) => rearmGateWaiters(gateDeps, bounds) },
       ],
     },
@@ -185,7 +190,6 @@ export async function bootstrapRuntime(
     triggerReflection: triggers.reflectionTrigger,
     compactConversation: triggers.compactionTrigger,
   });
-  const session = createSessionFunctions(core, timing, publisher);
   const agent = createAgentFunctions(
     core,
     {
@@ -215,11 +219,18 @@ export async function bootstrapRuntime(
     wall: () => SYSTEM_CLOCK.wall(),
     bounds: FIRES_CHECK_BOUNDS,
   });
+  // After the cutover step, whose row bounds the rows it reads.
+  const openTurns = openTurnCheck({
+    read: () => core.runInTx((tx) => core.agentStore.readTurnLiveness(tx)),
+    wall: () => SYSTEM_CLOCK.wall(),
+    bounds: OPEN_TURN_CHECK_BOUNDS,
+  });
   const registry = LivenessRegistry.start(
     [
       ...channelChecks(transport.adapters, transport.unsupportedChannels),
       owedCheck,
       firesUnresolved,
+      openTurns,
     ],
     { meter, clock: SYSTEM_CLOCK },
   );
@@ -235,10 +246,8 @@ export async function bootstrapRuntime(
   // biome-ignore lint/suspicious/noExplicitAny: Inngest function types vary by trigger
   const functions: any[] = [
     agent.handleMessage,
-    agent.recoverConversation,
     agent.handleMessageReconcile,
     agent.pipelineStageRunner,
-    ...session.debounceFunctions,
     ...transport.channelFunctions,
     ...coding.codingFunctions,
   ];
@@ -250,6 +259,10 @@ export async function bootstrapRuntime(
     ...skills.activities,
     ...coding.codingActivities,
     ...createIdleTimerActivities({ runInTx: core.runInTx, agentStore: core.agentStore }),
+    ...createDebounceRouterActivities({
+      runInTx: core.runInTx,
+      transportStore: core.transportStore,
+    }),
     ...createPipelineGatePromptActivities({
       runInTx: core.runInTx,
       transportStore: core.transportStore,
@@ -266,6 +279,7 @@ export async function bootstrapRuntime(
     liveness,
     mcpRegistry,
     webTransport: transport.webTransport,
+    directTransport: transport.directTransport,
     webStreamRegistry: transport.webStreamRegistry,
     codingStreams: coding.codingStreamingRegistry,
     owedRelay,

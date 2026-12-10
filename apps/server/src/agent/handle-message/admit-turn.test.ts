@@ -169,7 +169,6 @@ describe("admitTurn", () => {
       { origin: "window", triggerInboundId: "in-3" },
       { batchStatus: "pending", source: "scheduled" },
     ],
-    ["a maxwait wake", { origin: "maxwait", triggerInboundId: "in-2" }, undefined],
     ["a settlement wake", { origin: "settlement", turnId: "turn-0" }, undefined],
   ])("sends no cooldown notice to %s", async (_label, wake, trigger) => {
     const { step, stepIds, deps, agentStore, deliveryRouter } = setup({

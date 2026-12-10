@@ -227,14 +227,15 @@ describe("the conversation write (real Postgres)", () => {
     const conv = await seedConversation();
     const row = await pending(conv);
 
+    const failed = freshRun();
     const { won, lost, attempts } = await race(
       (runInTx) =>
         failTurn(
           { runInTx, turnStore: agentStore, conversationStore: agentStore },
           {
             conversationId: conv.conversationId,
-            executionKey: `inngest:${freshRun()}`,
-            now: new Date(),
+            executionKey: `inngest:${failed}`,
+            writeKey: `errored-${failed}`,
           },
         ).then(expectOk),
       (runInTx) => admit(runInTx, conv, freshRun()),
@@ -260,7 +261,11 @@ describe("the conversation write (real Postgres)", () => {
       (runInTx) =>
         failTurn(
           { runInTx, turnStore: agentStore, conversationStore: agentStore },
-          { conversationId: conv.conversationId, executionKey: `inngest:${run}`, now: new Date() },
+          {
+            conversationId: conv.conversationId,
+            executionKey: `inngest:${run}`,
+            writeKey: `errored-${run}`,
+          },
         ).then(expectOk),
     );
 

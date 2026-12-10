@@ -38,8 +38,15 @@ export interface Dispatcher {
   check(events: ReadonlyArray<CandidateEvent>): Promise<Result<void, DispatchError>>;
   /** Cancel what each event cancels, then trigger what it triggers. */
   emit(events: ReadonlyArray<FlowEvent>): Promise<Result<void, DispatchError>>;
-  /** Start or enqueue one function's run for an event, past its debounce window. */
-  startRun(functionId: string, event: FlowEvent): Promise<Result<void, DispatchError>>;
+  /**
+   * Start or enqueue one function's run for an event, past its debounce
+   * window; under `runKey` when an orderless window names the run.
+   */
+  startRun(
+    functionId: string,
+    event: FlowEvent,
+    runKey?: string,
+  ): Promise<Result<void, DispatchError>>;
 }
 
 export type FlowWorkflowClient = Pick<WorkflowClient, "start" | "signalWithStart" | "getHandle">;
@@ -147,8 +154,7 @@ export function createDispatcher(deps: DispatcherDeps): Dispatcher {
     );
   }
 
-  async function run(fn: RegisteredFunction, event: FlowEvent): Promise<void> {
-    const jobId = runId(fn, event);
+  async function run(fn: RegisteredFunction, event: FlowEvent, jobId: string): Promise<void> {
     if (fn.lane !== null) {
       const id = laneId(fn, event);
       await client.signalWithStart<typeof laneWorkflow, [Job]>("laneWorkflow", {
@@ -171,7 +177,8 @@ export function createDispatcher(deps: DispatcherDeps): Dispatcher {
   }
 
   async function trigger(fn: RegisteredFunction, event: FlowEvent): Promise<void> {
-    if (fn.debounce === null) return run(fn, event);
+    if (fn.debounce === null) return run(fn, event, runId(fn, event));
+    const order = fn.debounce.order;
     await client.signalWithStart<typeof debounceWindowWorkflow, [WindowArrival]>(
       "debounceWindowWorkflow",
       {
@@ -184,10 +191,11 @@ export function createDispatcher(deps: DispatcherDeps): Dispatcher {
             timeoutMs: fn.debounce.timeoutMs,
             caps: caps.window,
             carried: null,
+            ...(order === null && { orderless: true as const }),
           },
         ],
         signal: arriveSignal,
-        signalArgs: [{ event, order: fn.debounce.order(event) }],
+        signalArgs: [{ event, order: order === null ? event.id : order(event) }],
       },
     );
   }
@@ -209,12 +217,12 @@ export function createDispatcher(deps: DispatcherDeps): Dispatcher {
       }
       return ok(undefined);
     },
-    async startRun(functionId, event) {
+    async startRun(functionId, event, runKey) {
       const fn = registry.get(functionId);
       if (fn === undefined) return err({ kind: "unknown_function", functionId });
       const valid = await validate(event);
       if (valid.isErr()) return valid;
-      await run(fn, event);
+      await run(fn, event, runKey === undefined ? runId(fn, event) : flowWorkflowId(fn.id, runKey));
       return ok(undefined);
     },
   };

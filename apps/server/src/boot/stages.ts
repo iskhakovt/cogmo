@@ -281,6 +281,8 @@ export interface RuntimeDeps {
    * exercised by tests, not a runtime gap.
    */
   webTransport: Transport | null;
+  /** The Direct channel's Transport behind `/api/direct/`; `null` without a Direct channel. */
+  directTransport: Transport | null;
   /**
    * SSE bridge shared by the WebUiAdapter and the UI server's chat routes.
    * Always present (created unconditionally); empty until tabs connect.

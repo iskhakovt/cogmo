@@ -1,7 +1,7 @@
 import type { Result } from "neverthrow";
 import type { Transactor } from "../db/index.js";
+import { newBearerToken } from "../util/bearer-token.js";
 import type { ConnectorStore } from "./store/index.js";
-import { newConnectorToken } from "./token.js";
 
 export interface RotateConnectorTokenDeps {
   runInTx: Transactor;
@@ -17,7 +17,7 @@ export async function rotateConnectorToken(
   deps: RotateConnectorTokenDeps,
   args: { name: string },
 ): Promise<Result<{ token: string }, { kind: "not_found" }>> {
-  const { rawToken, tokenHash } = newConnectorToken();
+  const { rawToken, tokenHash } = newBearerToken();
   const rotated = await deps.runInTx((tx) =>
     deps.connectorStore.rotateToken(tx, { name: args.name, tokenHash }),
   );

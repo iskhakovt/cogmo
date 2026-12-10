@@ -31,3 +31,9 @@ export const UuidSchema = z.string().regex(UUID_RE, "expected lowercase UUID");
 export function isUuid(s: string): boolean {
   return UUID_RE.test(s);
 }
+
+/** The Unix time in milliseconds a UUIDv7 carries in its first 48 bits, or null for any other string. */
+export function uuidv7Millis(s: string): number | null {
+  if (!isUuid(s) || s[14] !== "7") return null;
+  return Number.parseInt(s.slice(0, 8) + s.slice(9, 13), 16);
+}

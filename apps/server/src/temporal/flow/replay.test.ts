@@ -25,7 +25,10 @@ const EXPECTED = [
   "coding-announce-task-failure",
   "coding-auto-register-skill",
   "coding-cleanup-run-branch",
+  "cooldown-lapse-wake",
+  "cooldown-lapse-wake-unconfirmed",
   "cron-tick",
+  "debounce-router",
   "idle-timer",
   "lane-alarms",
   "lane-buffered-completion",
@@ -38,6 +41,7 @@ const EXPECTED = [
   "pipeline-gate-resolver-failed",
   "pipeline-gate-waiter-left-gate",
   "pipeline-gate-waiter-timeout",
+  "recover-conversation",
   "run-branch-sweep-cron",
   "run-branch-sweep-repo",
   "sandbox-reaper",
@@ -54,6 +58,8 @@ const EXPECTED = [
   "window-ceiling",
   "window-continue-as-new",
   "window-firing-reopen",
+  "window-orderless",
+  "window-orderless-continue-as-new",
 ];
 
 /** A fixture under its recorded workflow id, which the test interceptors key their faults on. */

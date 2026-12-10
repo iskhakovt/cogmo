@@ -21,12 +21,11 @@ import type {
 
 /**
  * What woke the admission. A `window` wake fires with its trigger inbound,
- * null for an event that names none; a `maxwait` wake with the inbound that
- * started its timer; a `settlement` wake names the settled turn.
+ * null for an event that names none; a `settlement` wake names the settled
+ * turn.
  */
 export type Wake =
   | { origin: "window"; triggerInboundId: string | null }
-  | { origin: "maxwait"; triggerInboundId: string }
   | { origin: "settlement"; turnId: string };
 
 export interface AdmitWakeDeps {
@@ -65,15 +64,13 @@ export interface AdmittedTurn {
 
 /**
  * What the admission decided. `none`: the wake authorises no pending row.
- * `stale`: a maxwait wake whose inbound is not pending. `deferred`: a
- * turn is open, and holds the wake's rows in its `deferred_ids`. `cooldown`:
+ * `deferred`: a turn is open, and holds the wake's rows in its `deferred_ids`. `cooldown`:
  * the cooldown is open on the database's clock; `notify` is whether the wake
  * owes the in-cooldown notice.
  */
 export type Admission =
   | { kind: "admitted"; turn: AdmittedTurn }
   | { kind: "none" }
-  | { kind: "stale" }
   | { kind: "deferred"; turnId: string }
   | { kind: "cooldown"; cooldownState: CooldownState; now: string; notify: boolean };
 
@@ -113,9 +110,7 @@ export async function admitWake(
       return ok({ kind: "none" });
     }
 
-    const authority = await authorisedRows(tx, deps, locked, args.wake);
-    if (authority.kind !== "rows") return ok(authority);
-    const authorised = authority.rows;
+    const authorised = await authorisedRows(tx, deps, locked, args.wake);
     // Authorised rows are in id order, so the first is the oldest.
     const [oldest] = authorised;
     if (oldest === undefined) return ok({ kind: "none" });
@@ -158,38 +153,30 @@ export async function admitWake(
   });
 }
 
-type Authority = { kind: "rows"; rows: ReadonlyArray<PendingInbound> } | { kind: "stale" };
-
 /** Step 2: the pending rows this wake may admit. */
 async function authorisedRows(
   tx: Transaction,
   deps: AdmitWakeDeps,
   locked: LockedConversation,
   wake: Wake,
-): Promise<Authority> {
+): Promise<ReadonlyArray<PendingInbound>> {
   const { turnStore } = deps;
   const pending = await turnStore.listPendingInbound(tx, locked.conversationId);
   return match(wake)
-    .returnType<Promise<Authority>>()
+    .returnType<Promise<ReadonlyArray<PendingInbound>>>()
     .with({ origin: "settlement" }, async ({ turnId }) => {
       // Consume runs whatever the admission's outcome, so the authority is used once.
       const consumed = await turnStore.consumeSettlementWake(tx, locked, turnId);
       return match(consumed)
-        .returnType<Authority>()
+        .returnType<ReadonlyArray<PendingInbound>>()
         .with({ kind: "transitioned" }, ({ turn }) => {
           const deferred = new Set(turn.deferredIds);
-          return { kind: "rows", rows: pending.filter((row) => deferred.has(row.id)) };
+          return pending.filter((row) => deferred.has(row.id));
         })
-        .with({ kind: "stale" }, { kind: "not_found" }, () => ({ kind: "rows", rows: [] }))
+        .with({ kind: "stale" }, { kind: "not_found" }, () => [])
         .exhaustive();
     })
-    .with({ origin: "maxwait" }, async ({ triggerInboundId }) => {
-      const trigger = await turnStore.getInboundBatching(tx, triggerInboundId);
-      return trigger?.batchStatus === "pending"
-        ? { kind: "rows", rows: pending }
-        : { kind: "stale" };
-    })
-    .with({ origin: "window" }, async () => ({ kind: "rows", rows: pending }))
+    .with({ origin: "window" }, async () => pending)
     .exhaustive();
 }
 

@@ -2,21 +2,21 @@ import { err, ok } from "neverthrow";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
 import { fakeRunInTx } from "../test/factories.js";
+import { hashBearerToken } from "../util/bearer-token.js";
 import { ConnectorAuth } from "./auth.js";
 import type { ActiveConnector, ConnectorStore } from "./store/index.js";
-import { hashConnectorToken } from "./token.js";
 
 const PASEO: ActiveConnector = {
   id: "conn-paseo",
   name: "paseo",
   kind: "coding",
-  tokenHash: hashConnectorToken("paseo-token"),
+  tokenHash: hashBearerToken("paseo-token"),
 };
 const NEW_CONNECTOR: ActiveConnector = {
   id: "conn-new",
   name: "new",
   kind: "coding",
-  tokenHash: hashConnectorToken("new-token"),
+  tokenHash: hashBearerToken("new-token"),
 };
 
 let store: ReturnType<typeof mock<ConnectorStore>>;
@@ -130,7 +130,7 @@ it("keeps the old cache when a reload fails", async () => {
 it("tells whether a connector is still active under the token it authenticated with", async () => {
   const auth = await ConnectorAuth.create({ runInTx: fakeRunInTx, connectorStore: store });
   expect(auth.isCurrent(PASEO)).toBe(true);
-  store.listActive.mockResolvedValue([{ ...PASEO, tokenHash: hashConnectorToken("rotated") }]);
+  store.listActive.mockResolvedValue([{ ...PASEO, tokenHash: hashBearerToken("rotated") }]);
   await auth.refresh();
   expect(auth.isCurrent(PASEO)).toBe(false);
 });
