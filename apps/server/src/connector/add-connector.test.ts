@@ -3,9 +3,9 @@ import { describe, expect, it } from "vitest";
 import { mock } from "vitest-mock-extended";
 import { expectDefined, expectOk } from "../test/assertions.js";
 import { fakeRunInTx } from "../test/factories.js";
+import { hashBearerToken } from "../util/bearer-token.js";
 import { addConnector } from "./add-connector.js";
 import type { ConnectorStore } from "./store/index.js";
-import { hashConnectorToken } from "./token.js";
 
 function deps() {
   const connectorStore = mock<ConnectorStore>();
@@ -22,7 +22,7 @@ describe("addConnector", () => {
     expect(params).toEqual({
       name: "laptop",
       kind: "coding",
-      tokenHash: hashConnectorToken(token),
+      tokenHash: hashBearerToken(token),
     });
   });
 

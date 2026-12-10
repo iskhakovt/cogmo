@@ -373,3 +373,74 @@ describe("resumeConversation", () => {
     expect(transportStore.swapSession).not.toHaveBeenCalled();
   });
 });
+
+describe("acceptKeyed", () => {
+  const TS = new Date("2026-12-10T09:00:00.000Z");
+
+  it("accepts in one transaction scoped to the channel, then wakes the relay", async () => {
+    const ts = mockTransportStore({
+      lockActiveDirectClient: vi.fn().mockResolvedValue({ id: "client-1" }),
+      resolveUser: vi.fn().mockResolvedValue({ userId: "user-1" }),
+      resolveSession: vi.fn().mockResolvedValue({ ...activeSession, id: "session-1" }),
+      lockSession: vi.fn().mockResolvedValue({ ...activeSession, id: "session-1" }),
+    });
+    let transactions = 0;
+    const countingRunInTx: Transactor = (cb) => {
+      transactions += 1;
+      return cb(FAKE_TX);
+    };
+    const { sessions, owedEvents, relay } = setup({
+      transportStore: ts,
+      runInTx: countingRunInTx,
+    });
+
+    const result = await sessions.acceptKeyed("hash", "main", "hello", TS, "key-1");
+
+    expect(result._unsafeUnwrap()).toEqual({
+      inboundMessageId: "inbound-1",
+      conversationId: "conv-live",
+      replayed: false,
+    });
+    expect(transactions).toBe(1);
+    expect(ts.resolveSession).toHaveBeenCalledWith(expect.anything(), "ch-1", "client-1/main");
+    expect(ts.insertKeyedUserInbound).toHaveBeenCalledWith(expect.anything(), {
+      channelSessionId: "session-1",
+      conversationId: "conv-live",
+      content: "hello",
+      platformTs: TS,
+      idempotencyKey: "direct:client-1:key-1",
+    });
+    expect(owedEvents.record).toHaveBeenCalledOnce();
+    expect(relay.wake).toHaveBeenCalledOnce();
+  });
+
+  it("wakes no relay for a replay", async () => {
+    const ts = mockTransportStore({
+      lockActiveDirectClient: vi.fn().mockResolvedValue({ id: "client-1" }),
+      findKeyedUserInbound: vi.fn().mockResolvedValue({
+        id: "inbound-1",
+        conversationId: "conv-1",
+        content: "hello",
+        platformTs: TS,
+        platformAddress: "client-1/main",
+      }),
+    });
+    const { sessions, relay, owedEvents } = setup({ transportStore: ts });
+
+    const result = await sessions.acceptKeyed("hash", "main", "hello", TS, "key-1");
+
+    expect(result._unsafeUnwrap()).toMatchObject({ replayed: true });
+    expect(ts.insertKeyedUserInbound).not.toHaveBeenCalled();
+    expect(owedEvents.record).not.toHaveBeenCalled();
+    expect(relay.wake).not.toHaveBeenCalled();
+  });
+
+  it("wakes no relay for a refusal", async () => {
+    const { sessions, relay } = setup();
+
+    const result = await sessions.acceptKeyed("hash", "main", "hello", TS, "key-1");
+
+    expect(result._unsafeUnwrapErr()).toEqual({ kind: "unauthorized" });
+    expect(relay.wake).not.toHaveBeenCalled();
+  });
+});

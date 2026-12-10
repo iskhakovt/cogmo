@@ -9,6 +9,7 @@ import {
   type AdapterSetupResult,
   isRenderedMessage,
 } from "../adapter-module.js";
+import { isClientAddress } from "../direct/client-address.js";
 import type { Transport, TransportError } from "../transport.js";
 
 export const channelType = "direct";
@@ -19,7 +20,9 @@ export type DirectInboundResult =
   | { status: "new_conversation" }
   | { status: "emitted"; conversationId: string }
   /** Transport refused the message: an unknown sender, or a session gone before emit. */
-  | { status: "rejected"; reason: TransportError };
+  | { status: "rejected"; reason: TransportError }
+  /** The address is a registered client's, which only the HTTP ingress reaches. */
+  | { status: "client_address" };
 
 /**
  * Inbound body for the Direct channel — extracted from the Inngest function
@@ -40,6 +43,11 @@ export async function handleDirectInbound(
 ): Promise<DirectInboundResult> {
   const { transport } = deps;
   const { platformAddress, text, platformTs } = event;
+
+  if (isClientAddress(platformAddress)) {
+    logger.warn({ platformAddress }, "direct: refused an event for a client's address");
+    return { status: "client_address" };
+  }
 
   if (text === "/new") {
     await stepRun("close-session", async () => {

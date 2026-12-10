@@ -117,6 +117,15 @@ export async function startTransport(core: CoreDeps, wiring: TransportWiring) {
       })
     : null;
 
+  // The Direct channel's Transport behind the HTTP ingress; its sessions are
+  // private and source-routed, as the adapter's are.
+  const directChannel = await core.runInTx((tx) =>
+    core.transportStore.getChannelByType(tx, "direct"),
+  );
+  const directTransport: Transport | null = directChannel
+    ? createTransport({ ...transportDeps, channelId: directChannel.id })
+    : null;
+
   return {
     webStreamRegistry,
     channelFunctions,
@@ -124,6 +133,7 @@ export async function startTransport(core: CoreDeps, wiring: TransportWiring) {
     unsupportedChannels,
     deliveryRouter,
     webTransport,
+    directTransport,
     channelActions: createChannelActions(adapterMap),
   };
 }

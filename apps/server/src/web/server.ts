@@ -16,6 +16,7 @@ import {
 import { type AuthStrategy, authenticate, cookieStrategy, csrfReject } from "./auth/gate.js";
 import { readJsonBody, sendBodyError } from "./body.js";
 import { handleChat, SessionCloses } from "./chat.js";
+import { handleDirect } from "./direct.js";
 import { writeHealth } from "./health-route.js";
 import { OWNER_HANDLE } from "./rpc/context.js";
 import { handleRpc } from "./rpc/handler.js";
@@ -33,6 +34,11 @@ export interface CreateWebServerDeps {
    * backstop, not a runtime state to chase down.
    */
   webTransport: Transport | null;
+  /**
+   * The Direct channel's Transport, behind `/api/direct/`. `null` when no
+   * Direct channel is provisioned: those routes then answer `503`.
+   */
+  directTransport: Transport | null;
   webSessionStore: WebSessionStore;
   /** SSE bridge the chat routes register tab connections on; the WebUiAdapter writes through it. */
   webStreamRegistry: WebStreamRegistry;
@@ -97,6 +103,7 @@ const LoginBody = z.object({ token: z.string() });
  *
  * Routes: `GET /health` (public; `checks` with a valid session) · `POST /api/session` (public login) ·
  * `DELETE /api/session` (gated logout) · `ALL /rpc/*` (gated oRPC) ·
+ * `ALL /api/direct/*` (a Direct client's bearer token, no cookie) ·
  * `GET /*` (sirv SPA fallback). Fail-closed: anything gated without a valid
  * session is 401.
  */
@@ -222,6 +229,21 @@ export function createWebServer(deps: CreateWebServerDeps): WebServer {
     // Public, safe: liveness, with its checks for a valid session.
     if (method === "GET" && path === "/health") {
       writeHealth(res, deps.liveness, await healthShowsChecks(req));
+      return;
+    }
+
+    // A Direct client's routes: bearer-token auth only, never a cookie, so a
+    // browser has no ambient credential to send and the CSRF gate below does
+    // not apply.
+    if (path === "/api/direct" || path.startsWith("/api/direct/")) {
+      if (!deps.directTransport) {
+        send(res, 503, "Direct channel not provisioned — run `cogmo setup`");
+        return;
+      }
+      await handleDirect(req, res, path, {
+        transport: deps.directTransport,
+        shutdownSignal: shutdown.signal,
+      });
       return;
     }
 
