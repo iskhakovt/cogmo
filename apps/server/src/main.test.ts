@@ -56,6 +56,7 @@ const RUNTIME_ENV = {
   HINDSIGHT_URL: "http://127.0.0.1:1",
   HINDSIGHT_API_KEY: "unused",
   INNGEST_BASE_URL: "http://127.0.0.1:1",
+  TEMPORAL_ADDRESS: "127.0.0.1:1",
   COGMO_SKILLS_PATH: "/nonexistent/skills",
 };
 
