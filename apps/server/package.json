@@ -94,7 +94,7 @@
     "p-retry": "^9.0.0",
     "picomatch": "^4.0.7",
     "pino": "^10.4.0",
-    "postgres": "^4.1.1",
+    "postgres": "^4.2.0",
     "pyodide": "^314.0.8",
     "remeda": "^2.62.4",
     "semver": "^7.8.6",

@@ -21,8 +21,9 @@ describe("bootstrapLock", () => {
     ["PGMAX=1", () => withPgmax("1"), "max=1 opens 1;"],
     ["?max=0.5", () => postgres(`${URL}?max=0.5`), "max=0.5 opens 1;"],
     ["?max=0", () => postgres(`${URL}?max=0`), "max=0 opens 0;"],
-    ["?max=abc", () => postgres(`${URL}?max=abc`), "max=abc opens 0;"],
-    ["an empty ?max=", () => postgres(`${URL}?max=`), "max= opens 0;"],
+    ["?max=abc", () => postgres(`${URL}?max=abc`), "max=NaN opens 0;"],
+    ["PGMAX=abc", () => withPgmax("abc"), "max=NaN opens 0;"],
+    ["an empty ?max=", () => postgres(`${URL}?max=`), "max=0 opens 0;"],
   ])("refuses a pool sized by %s", async (_, client, message) => {
     const sql = client();
     expect(() => bootstrapLock(sql)).toThrow(`at least 2, but ${message}`);

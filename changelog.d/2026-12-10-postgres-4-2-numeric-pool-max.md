@@ -1,0 +1,1 @@
+postgres-js 4.2.0, which reads `max` from a connection URL or `PGMAX` as a number. The bootstrap lock's pool-size check reads that number directly, so its refusal names a non-numeric `max` as `max=NaN` and an empty one as `max=0`. Which pools it refuses is unchanged.
