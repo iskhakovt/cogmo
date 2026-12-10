@@ -20,6 +20,12 @@ export const CooldownStateSchema = z.object({
    * Absent on a blob armed without one.
    */
   writeKey: z.string().optional(),
+  /**
+   * The keys of the writes this blob has absorbed since it was last cleared,
+   * newest first, at most `PRIOR_WRITE_KEYS_CAP`: a write under one of them
+   * is a late attempt of a write already applied, and writes nothing.
+   */
+  priorWriteKeys: z.array(z.string()).optional(),
 });
 export type CooldownState = z.infer<typeof CooldownStateSchema>;
 

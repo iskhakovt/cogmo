@@ -26,6 +26,8 @@ export interface CooldownState {
   consecutiveFailures: number;
   /** The key of the write that armed it; absent on a blob armed without one. */
   writeKey?: string | undefined;
+  /** The keys of the writes it has absorbed since its last clear, newest first. */
+  priorWriteKeys?: string[] | undefined;
 }
 
 export interface ProfileMemoryScope {

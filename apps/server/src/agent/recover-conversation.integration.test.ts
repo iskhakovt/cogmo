@@ -79,7 +79,6 @@ const activities: RecoverConversationActivities & CooldownLapseWakeActivities = 
       const { writeConversationCooldown } = createRecoverConversationActivities({
         runInTx,
         agentStore,
-        attemptDeadline: () => Date.now() + 60_000,
       });
       const written = await writeConversationCooldown(args);
       if (writeCalls.filter((call) => call.runId === args.runId).length === 1) {
@@ -332,10 +331,12 @@ describe("recover-conversation", () => {
     ).toBeNull();
   });
 
-  it("emits nothing for a settled turn or a missing conversation", async () => {
+  it("emits nothing for a settled turn, a superseded write or a missing conversation", async () => {
     const settled = randomUUID();
     const missing = randomUUID();
+    const superseded = randomUUID();
     writes.set(settled, { ok: true, value: { kind: "settled", status: "completed" } });
+    writes.set(superseded, { ok: true, value: { kind: "superseded" } });
     writes.set(missing, { ok: false, error: { kind: "conversation_not_found" } });
 
     expect(await resultOf(await report(randomUUID(), settled))).toEqual({
@@ -346,7 +347,12 @@ describe("recover-conversation", () => {
       status: "skipped",
       reason: "conversation_not_found",
     });
+    expect(await resultOf(await report(randomUUID(), superseded))).toEqual({
+      status: "skipped",
+      reason: "write_superseded",
+    });
     expect(sentIds()).not.toContain(cooldownEnteredEventId(settled));
+    expect(sentIds()).not.toContain(cooldownEnteredEventId(superseded));
     expect(sentIds()).not.toContain(cooldownEnteredEventId(missing));
   });
 

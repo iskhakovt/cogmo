@@ -28,7 +28,6 @@ function write(conversationId: string, runId: string, errorClass: string) {
   const { writeConversationCooldown } = createRecoverConversationActivities({
     runInTx: tx,
     agentStore,
-    attemptDeadline: () => Date.now() + 60_000,
   });
   return writeConversationCooldown({
     conversationId,
@@ -88,26 +87,23 @@ describe("writeConversationCooldown", () => {
     expect(replayed).toMatchObject({ value: { causeClass: "bug" } });
   });
 
-  it("fails a write past its attempt's fence as a retryable attempt_expired", async () => {
+  it("returns a superseded write as an outcome, writing nothing", async () => {
     const { conversationId } = await seedConversation(tx);
-    const { writeConversationCooldown } = createRecoverConversationActivities({
-      runInTx: tx,
-      agentStore,
-      attemptDeadline: () => Date.now() - 1,
-    });
-
-    await expect(
-      writeConversationCooldown({
-        conversationId,
-        runId: "run-1",
-        writeKey: "errored-run-1",
-        errorClass: "NonRetriableError",
-      }),
-    ).rejects.toMatchObject({ type: "attempt_expired", nonRetryable: false });
-    const [row] = await db
+    await write(conversationId, "run-1", "NonRetriableError");
+    await write(conversationId, "run-2", "NonRetriableError");
+    const [before] = await db
       .select({ cooldownState: conversations.cooldownState })
       .from(conversations)
       .where(eq(conversations.id, conversationId));
-    expect(row?.cooldownState).toBeNull();
+
+    expect(await write(conversationId, "run-1", "NonRetriableError")).toEqual({
+      ok: true,
+      value: { kind: "superseded" },
+    });
+    const [after] = await db
+      .select({ cooldownState: conversations.cooldownState })
+      .from(conversations)
+      .where(eq(conversations.id, conversationId));
+    expect(after).toEqual(before);
   });
 });

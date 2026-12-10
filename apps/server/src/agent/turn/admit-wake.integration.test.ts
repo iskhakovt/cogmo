@@ -236,7 +236,6 @@ describe("the conversation write (real Postgres)", () => {
             conversationId: conv.conversationId,
             executionKey: `inngest:${failed}`,
             writeKey: `errored-${failed}`,
-            deadline: Date.now() + 60_000,
           },
         ).then(expectOk),
       (runInTx) => admit(runInTx, conv, freshRun()),
@@ -266,7 +265,6 @@ describe("the conversation write (real Postgres)", () => {
             conversationId: conv.conversationId,
             executionKey: `inngest:${run}`,
             writeKey: `errored-${run}`,
-            deadline: Date.now() + 60_000,
           },
         ).then(expectOk),
     );

@@ -60,9 +60,6 @@ async function wake(conv: Seeded, runId: string) {
   )._unsafeUnwrap();
 }
 
-/** An attempt's fence well ahead of now. */
-const LIVE = () => Date.now() + 60_000;
-
 /** A report's keyed write, under `writeKey`. */
 function failUnder(conv: Seeded, runId: string, writeKey: string) {
   return failTurn(
@@ -71,7 +68,6 @@ function failUnder(conv: Seeded, runId: string, writeKey: string) {
       conversationId: conv.conversationId,
       executionKey: `inngest:${runId}`,
       writeKey,
-      deadline: LIVE(),
     },
   );
 }
@@ -204,7 +200,11 @@ describe("failTurn", () => {
     const second = (await fail(conv, "run-2"))._unsafeUnwrap();
 
     assertKind(second, "armed");
-    expect(second.state).toMatchObject({ consecutiveFailures: 2, writeKey: "errored-run-2" });
+    expect(second.state).toMatchObject({
+      consecutiveFailures: 2,
+      writeKey: "errored-run-2",
+      priorWriteKeys: ["errored-run-1"],
+    });
   });
 
   it("stamps the epoch with the database's clock, not the process's", async () => {
@@ -226,7 +226,6 @@ describe("failTurn", () => {
         conversationId: "conv-1",
         executionKey: "inngest:run-1",
         writeKey: "errored-run-1",
-        deadline: LIVE(),
       },
     );
 
@@ -260,31 +259,38 @@ describe("failTurn", () => {
         conversationId: crypto.randomUUID(),
         executionKey: "inngest:run-1",
         writeKey: "errored-run-1",
-        deadline: LIVE(),
       },
     );
 
     expect(outcome._unsafeUnwrapErr()).toEqual({ kind: "conversation_not_found" });
   });
 
-  it("writes nothing from an attempt that reaches the conversation write past its deadline", async () => {
-    // A timed-out attempt that runs on after a later report's write: a run
-    // with no turn would otherwise arm again under its own key.
+  it("writes nothing for a late attempt of a write a later report's write replaced", async () => {
+    // A timed-out attempt that ran on after its retry completed and the next
+    // report wrote: with no turn to read, only the blob knows it was applied.
     const conv = await seedConversation(tx);
+    assertKind((await fail(conv, "run-1"))._unsafeUnwrap(), "armed");
     const later = (await fail(conv, "run-2"))._unsafeUnwrap();
     assertKind(later, "armed");
 
-    const late = await failTurn(
-      { runInTx: tx, turnStore: agentStore, conversationStore: agentStore },
-      {
-        conversationId: conv.conversationId,
-        executionKey: "inngest:run-1",
-        writeKey: "errored-run-1",
-        deadline: Date.now() - 1,
-      },
-    );
-
-    expect(late._unsafeUnwrapErr()).toEqual({ kind: "attempt_expired" });
+    expect((await fail(conv, "run-1"))._unsafeUnwrap()).toEqual({ kind: "superseded" });
     expect(await cooldown(conv)).toEqual(later.state);
+  });
+
+  it("keeps the newest superseded keys up to the cap, evicting the oldest", async () => {
+    const conv = await seedConversation(tx);
+    for (const run of ["run-1", "run-2", "run-3", "run-4", "run-5"]) {
+      assertKind((await fail(conv, run))._unsafeUnwrap(), "armed");
+    }
+
+    expect(await cooldown(conv)).toMatchObject({
+      writeKey: "errored-run-5",
+      priorWriteKeys: ["errored-run-4", "errored-run-3", "errored-run-2"],
+    });
+    expect((await fail(conv, "run-2"))._unsafeUnwrap()).toEqual({ kind: "superseded" });
+    // Past the cap, a late attempt arms again: the residual.
+    const evicted = (await fail(conv, "run-1"))._unsafeUnwrap();
+    assertKind(evicted, "armed");
+    expect(evicted.state.consecutiveFailures).toBe(6);
   });
 });

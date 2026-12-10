@@ -31,7 +31,7 @@ const { emit } = proxyActivities<FlowActivities>({
 
 export type RecoverConversationResult =
   | { status: "cooldown_armed"; cooldownSeconds: number; consecutiveFailures: number }
-  | { status: "skipped"; reason: "conversation_not_found" | "turn_settled" };
+  | { status: "skipped"; reason: "conversation_not_found" | "turn_settled" | "write_superseded" };
 
 export async function recoverConversationWorkflow(
   event: FlowEventOf<"conversation/errored">,
@@ -58,6 +58,15 @@ export async function recoverConversationWorkflow(
         turnStatus: status,
       });
       return { status: "skipped", reason: "turn_settled" };
+    })
+    .with({ kind: "superseded" }, async () => {
+      // A late attempt of a write a later report's write has replaced: its
+      // emits went out with the attempt that completed.
+      log.warn("recover-conversation: the write was superseded; nothing written", {
+        conversationId,
+        runId,
+      });
+      return { status: "skipped", reason: "write_superseded" };
     })
     .with({ kind: "armed" }, async ({ state, causeClass }) => {
       const { lastErroredAt, cooldownSeconds, consecutiveFailures } = state;

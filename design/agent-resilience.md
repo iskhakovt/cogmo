@@ -67,6 +67,7 @@ const CooldownStateSchema = z.object({
   cooldownSeconds: z.number().int().positive(),
   consecutiveFailures: z.number().int().positive(),
   writeKey: z.string().optional(), // the arming write's key: its `conversation/errored` id
+  priorWriteKeys: z.array(z.string()).optional(), // keys of the writes absorbed since the last clear, newest first, at most 3
 });
 
 // In conversations schema:
@@ -75,7 +76,7 @@ cooldown_state: jsonbZod("cooldown_state", CooldownStateSchema), // nullable
 
 Validated at the store boundary via `jsonbZod(name, CooldownStateSchema)` (see `src/db/helpers.ts`). The Zod schema enforces the all-or-none invariant — all three fields are set together or the column is `NULL`. Same shape as `coding_tasks.worktree_assignment` (the canonical atomic-JSONB precedent called out in [`.agents/rules/architecture-rules.md`](../.agents/rules/architecture-rules.md) → "Group atomic multi-field state in a JSONB blob").
 
-`lastErroredAt` is the database's `now()` in the arming transaction, the clock admission and the lapse wake read it against ([turn-batching.md → After a failure](turn-batching.md#after-a-failure)). `writeKey` makes the write idempotent: a write whose key the blob holds returns the blob and advances nothing. It is optional, so a blob written without one parses, and such a blob matches no key.
+`lastErroredAt` is the database's `now()` in the arming transaction, the clock admission and the lapse wake read it against ([turn-batching.md → After a failure](turn-batching.md#after-a-failure)). `writeKey` makes the write idempotent: a write whose key the blob holds returns the blob and advances nothing. It is optional, so a blob written without one parses, and such a blob matches no key. A write under a new key moves the current `writeKey` onto `priorWriteKeys`; a write whose key is listed there is a late attempt of a write already applied, and writes nothing. A clear drops both with the blob.
 
 `consecutiveFailures` is stored explicitly rather than derived from `cooldownSeconds`. The naive inverse (`log2(cooldownSeconds / 60) + 1`) collapses to a constant once `cooldownSeconds` hits the 3600s cap — at the 8th, 9th, 10th consecutive failure the formula still says 7. Telemetry surfaces consecutive-failure counts (chronic-failure conversations are the most important signal); accuracy past the cap matters precisely when it's most needed. Cost is ~4 bytes per row.
 
