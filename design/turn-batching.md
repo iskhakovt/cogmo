@@ -93,6 +93,9 @@ stateDiagram-v2
     [*] --> none: admit
     none --> owed: complete with deferred rows, or (slice 6) fail abandoned
     owed --> consumed: consume
+    owed --> redriven: (slice 6) the reconciler's re-drive
+    redriven --> consumed: consume
+    none --> consumed: (slice 6) the settlement backfill, a failed turn with deferred rows
   }
 ```
 
@@ -108,7 +111,7 @@ stateDiagram-v2
 | **Fail**: `open` → `failed`; `claimed` → `pending` | `recover-conversation` for a reported run (`internal`), which slice 6 replaces with the turn workflow's own Fail and the lane report ([turn-workflow.md](turn-workflow.md#failure-exit-and-cooldown-ordering)); `admitWake`'s replay for a turn whose rows are all deleted (`rows_deleted`); from slice 6, the [reconciler](#the-reconciler-proposed) for an owner that ended with no report (`abandoned`) | `WHERE execution_key = $1 AND status = 'open'`; from slice 6 `status IN ('open', 'paused')` | `failure_kind`, `turn_id` to NULL on its rows, the cooldown armed (`internal` only; slice 6's kinds per [turn-workflow.md → Storage](turn-workflow.md#turns-what-slice-6-adds)), the wake and `settlement_wake = 'owed'` (`abandoned` only; from slice 6 every Fail with `deferred_ids`, and `abandoned` and `released` always) |
 | **Consume**: `settlement_wake` `owed` → `consumed` on a terminal turn | The admission step, for the settlement wake naming the turn, whatever the admission's outcome | `WHERE id = $1 AND settlement_wake = 'owed'`; from slice 6 `IN ('owed', 'redriven')` | `settlement_wake`; `status` is untouched |
 | **Re-drive** (slice 6): `settlement_wake` `owed` → `redriven` | The [reconciler](#the-reconciler-proposed), for a wake no admission consumed | `WHERE id = $1 AND settlement_wake = 'owed'` | `settlement_wake`; the owed wake `turn-settled-<turnId>:redrive` |
-| **Settlement backfill** (slice 6): `settlement_wake` `none` → `consumed` on a `failed` turn with deferred ids | Build step 6's migration, once, between dropping and adding `chk_turns_settlement_wake` ([turn-workflow.md → Storage](turn-workflow.md#turns-what-slice-6-adds)) | `status = 'failed' AND settlement_wake = 'none' AND cardinality(deferred_ids) > 0` | `settlement_wake` |
+| **Settlement backfill** (slice 6): `settlement_wake` `none` → `consumed` on a `failed` turn with deferred ids | Slice 6's migration, once, between dropping and adding `chk_turns_settlement_wake` ([turn-workflow.md → Storage](turn-workflow.md#turns-what-slice-6-adds)) | `status = 'failed' AND settlement_wake = 'none' AND cardinality(deferred_ids) > 0` | `settlement_wake` |
 
 Illegal: every other transition, including `pending` → `answered`, any change of a terminal turn's `status`, and any write to a terminal turn but Consume, Re-drive and the backfill. Each is a `tx`-first store method returning `transitioned`, `stale` with the status found, or `not_found`, one use-case file each, matched with `.exhaustive()` ([state-machines.md](../.agents/rules/state-machines.md)). A write over named inbound ids whose row count differs from the named rows that still exist is an invariant violation and throws; a named row may be gone, since removing a channel or a reset deletes inbound rows whatever their status, and every transition and reader works on the rows that are left; a guarded turn write that matches no row is `stale` where the turn exists and `not_found` where it doesn't.
 
