@@ -34,7 +34,6 @@ describe("createSandboxBackend", () => {
       const proxy = mock<CogmoSocketProxy>();
       const volumeNameLock = new InMemoryVolumeNameLock();
       await createSandboxBackend({
-        backend: "local-docker",
         docker,
         store,
         runInTx,
@@ -61,7 +60,6 @@ describe("createSandboxBackend", () => {
       localDockerCreate.mockResolvedValue({ backendId: "local-docker" });
       const runInTx: Transactor = vi.fn();
       await createSandboxBackend({
-        backend: "local-docker",
         docker: mock<Docker>(),
         store: mock<SandboxStore>(),
         runInTx,

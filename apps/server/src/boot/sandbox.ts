@@ -263,7 +263,6 @@ async function bootstrapLocalDocker(
     skillsDepsVolume: env.COGMO_SKILLS_DEPS_VOLUME,
   });
   const localDocker = await createSandboxBackend({
-    backend: "local-docker",
     docker,
     store: core.sandboxStore,
     runInTx: core.runInTx,
@@ -395,7 +394,6 @@ function localDockerCliSandbox(
     closeOnSignals();
     try {
       return await opts.createBackend({
-        backend: "local-docker",
         docker,
         store: core.sandboxStore,
         runInTx: core.runInTx,

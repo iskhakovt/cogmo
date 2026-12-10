@@ -4,7 +4,7 @@ import { pgTable } from "drizzle-orm/pg-core";
 import { drizzle } from "drizzle-orm/pglite";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { z } from "zod";
-import { jsonbZod, pk, single, stringifyWellFormedJson, ts } from "./helpers.js";
+import { executeRowsSchema, jsonbZod, pk, single, stringifyWellFormedJson, ts } from "./helpers.js";
 
 /**
  * A value that serializes itself to a string carrying a lone surrogate. Models
@@ -30,6 +30,19 @@ describe("single", () => {
   it("throws on zero or several rows, naming the count", () => {
     expect(() => single([])).toThrow("Expected exactly 1 row, got 0");
     expect(() => single([{ id: "a" }, { id: "b" }])).toThrow("Expected exactly 1 row, got 2");
+  });
+});
+
+describe("executeRowsSchema", () => {
+  const Rows = executeRowsSchema(z.object({ n: z.number() }));
+
+  it("reads postgres-js's array and PGlite's { rows }", () => {
+    expect(Rows.parse([{ n: 1 }])).toEqual([{ n: 1 }]);
+    expect(Rows.parse({ rows: [{ n: 2 }], fields: [] })).toEqual([{ n: 2 }]);
+  });
+
+  it("refuses a row of the wrong shape", () => {
+    expect(() => Rows.parse([{ n: "1" }])).toThrow();
   });
 });
 

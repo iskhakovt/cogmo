@@ -43,6 +43,7 @@
 import { sql } from "drizzle-orm";
 import { readMigrationFiles } from "drizzle-orm/migrator";
 import { z } from "zod";
+import { executeRowsSchema } from "./helpers.js";
 import type { Database } from "./index.js";
 
 const MIGRATIONS_SCHEMA = "drizzle";
@@ -53,14 +54,7 @@ const AppliedRowSchema = z.object({
   created_at: z.union([z.string(), z.number(), z.bigint()]),
 });
 
-/**
- * `db.execute(SELECT ...)`'s result: postgres-js returns the rows as an
- * array, PGlite as `{ rows: [...] }`.
- */
-const AppliedRowsSchema = z.union([
-  z.array(AppliedRowSchema),
-  z.object({ rows: z.array(AppliedRowSchema) }).transform((result) => result.rows),
-]);
+const AppliedRowsSchema = executeRowsSchema(AppliedRowSchema);
 
 type AppliedRow = z.infer<typeof AppliedRowSchema>;
 

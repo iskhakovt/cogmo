@@ -625,7 +625,6 @@ describe("bootstrapCliSandbox", () => {
     expect(createBackend).toHaveBeenCalledTimes(1);
     // No socket proxy or askpass directory: a CLI session mounts no Docker socket.
     expect(createBackend).toHaveBeenCalledWith({
-      backend: "local-docker",
       docker: expect.anything(),
       store: core.sandboxStore,
       runInTx: tx,

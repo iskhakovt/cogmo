@@ -12,7 +12,6 @@ import type { VolumeNameLock } from "./volume-name-lock.js";
  * bind-mount root).
  */
 export interface SandboxBackendOptions {
-  backend: "local-docker";
   docker: DockerFacade;
   store: SandboxStore;
   runInTx: Transactor;

@@ -71,7 +71,7 @@ afterEach(async () => {
   await client.close();
 });
 
-function run(database: Database = db) {
+function run(database: Database) {
   return migrateAndSeed(
     {
       bootstrapLock: (fn) => fn(),
@@ -84,7 +84,7 @@ function run(database: Database = db) {
   );
 }
 
-async function appliedMigrations(database: Database = db): Promise<number> {
+async function appliedMigrations(database: Database): Promise<number> {
   const result = await database.execute(
     sql`SELECT count(*) AS applied FROM drizzle.__drizzle_migrations`,
   );
@@ -150,8 +150,8 @@ describe("migrateAndSeed's git-remote probe", { timeout: 30_000 }, () => {
     async (status) => {
       const taskId = await taskAt(status, "git-remote");
 
-      await expect(run()).rejects.toThrow(taskId);
-      expect(await appliedMigrations()).toBe(ALL_MIGRATIONS - 1);
+      await expect(run(db)).rejects.toThrow(taskId);
+      expect(await appliedMigrations(db)).toBe(ALL_MIGRATIONS - 1);
     },
   );
 
@@ -160,17 +160,17 @@ describe("migrateAndSeed's git-remote probe", { timeout: 30_000 }, () => {
       await taskAt(status, "git-remote");
     }
 
-    await run();
+    await run(db);
 
-    expect(await appliedMigrations()).toBe(ALL_MIGRATIONS);
+    expect(await appliedMigrations(db)).toBe(ALL_MIGRATIONS);
   });
 
   it("passes with an unfinished host-path task", async () => {
     await taskAt("executing", "host-path");
 
-    await run();
+    await run(db);
 
-    expect(await appliedMigrations()).toBe(ALL_MIGRATIONS);
+    expect(await appliedMigrations(db)).toBe(ALL_MIGRATIONS);
   });
 
   it("passes on a database with no coding_tasks table", async () => {

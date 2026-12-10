@@ -1,18 +1,10 @@
 import { and, eq, notInArray, sql } from "drizzle-orm";
 import { z } from "zod";
+import { executeRowsSchema } from "../../db/helpers.js";
 import type { Database } from "../../db/index.js";
 import { codingTasks } from "./store/schema.js";
 
-/**
- * `db.execute(SELECT ...)`'s result: postgres-js returns the rows as an
- * array, PGlite as `{ rows: [...] }`.
- */
-const PresentRowsSchema = z.union([
-  z.array(z.object({ present: z.boolean() })),
-  z
-    .object({ rows: z.array(z.object({ present: z.boolean() })) })
-    .transform((result) => result.rows),
-]);
+const PresentRowsSchema = executeRowsSchema(z.object({ present: z.boolean() }));
 
 /**
  * Refuse a database holding an unfinished coding task on the `git-remote`
@@ -46,6 +38,6 @@ export async function checkNoUnfinishedGitRemoteTasks(db: Database): Promise<voi
     `${unfinished.length} unfinished coding task(s) run on the git-remote transport, which ` +
       `this release can't run: ${unfinished.map(({ id }) => id).join(", ")}. Start the ` +
       "previous release and finish each, or cancel it with `cogmo coding cancel <task-id>`, " +
-      "then start this one (deploy.md → upgrade notes).",
+      "then start this one (deploy.md → Upgrading from Daytona).",
   );
 }
