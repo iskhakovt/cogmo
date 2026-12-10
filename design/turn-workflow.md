@@ -48,6 +48,7 @@ turn_status            += 'paused', 'interrupted'
 turn_failure_kind      += 'bad_request', 'auth', 'billing', 'provider_unavailable', 'timed_out',
                           'cancelled', 'terminated', 'released', 'operator'
 turn_pause_reason AS ENUM ('auth', 'billing', 'provider_unavailable', 'timed_out');
+turn_settlement_wake  += 'redriven'                    -- the reconciler's one re-drive; Consume moves it to 'consumed'
 
 turns.pause_reason      turn_pause_reason      -- set exactly in paused
 turns.pauses            integer NOT NULL       -- the generation; Admit writes 0; the migration backfills 0
@@ -68,7 +69,7 @@ CHECK chk_turns_settlement_wake: (settlement_wake <> 'none') =
          AND (cardinality(deferred_ids) > 0 OR failure_kind IN ('abandoned', 'released')))                -- widened
 ```
 
-`execution_key` holds the workflow id. `created_at` is the claim's time and the pause clock's origin. A value added by `ADD VALUE` and a CHECK naming it go in two migrations ([architecture-rules.md](../.agents/rules/architecture-rules.md)). The migration that widens `chk_turns_settlement_wake` first sets `settlement_wake = 'consumed'` on each `failed` row with deferred ids and `'none'` (an `internal` or `rows_deleted` turn before slice 6): its deferred rows were left `pending` for the lapse wake or the next arrival, which still take them, and `consumed` keeps the reconciler from waking them a second way.
+`execution_key` holds the workflow id. `created_at` is the claim's time and the pause clock's origin. A value added by `ADD VALUE` and a CHECK naming it go in two migrations ([architecture-rules.md](../.agents/rules/architecture-rules.md)). `chk_turns_settlement_wake` widens in build step 6, whose Fail is the first writer to record the wake on every exit, so the Inngest Fail that writes `none` never runs against it; its `interrupted` and `released` terms land in step 9 with those values. Step 6's migration runs in one transaction: the generated `DROP CONSTRAINT`, then a data statement setting `settlement_wake = 'consumed'` on each `failed` row with deferred ids and `'none'` (an `internal` or `rows_deleted` turn before slice 6), then the generated `ADD CONSTRAINT`, which validates. its deferred rows were left `pending` for the lapse wake or the next arrival, which still take them, and `consumed` keeps the reconciler from waking them a second way.
 
 **Every exit settles the rows deferred to it.** Each terminal transition records the settlement wake when `deferred_ids` is not empty, whatever the kind; `abandoned` and `released` add the turn's own rows to its authority ([turn-batching.md → Admission](turn-batching.md#admission)). After an arming kind the wake meets the cooldown and is spent, and the rows wait for the lapse wake or the next arrival, as turn-batching has it.
 
@@ -165,10 +166,11 @@ stateDiagram-v2
 | — | `owed`, `streamed`, `skipped` | The reply's persist | In its transaction |
 | `owed` | `delivered`, `skipped` | `deliverToSession` | `WHERE status = 'owed'` |
 | `owed` | `failed` | `failDelivery`, after `deliverToSession` runs out | `WHERE status = 'owed'` |
+| any | deleted | `sweepTurnRows` | Older than the namespace's retention, its owner closed or unknown; an `owed` row so deleted is a lost reply ([Failure modes](#failure-modes)) |
 
 ### Retention
 
-A Schedule, `turn-retention` (hourly; one activity `sweepTurnRows`, 5 min, 3 attempts), deletes, for each terminal turn older than the namespace's retention or failed by the reconciler: its child rows, its `reply_deliveries` rows past `owed`, and the generated objects under its positions' prefixes that no `settled` row names; and every `reply_deliveries` row older than the namespace's retention, whatever its status, since no owner is left for the reconciler to describe. `turns` rows are kept: once a batch's rows are released, the row is the only record of its membership.
+A Schedule, `turn-retention` (hourly; one activity `sweepTurnRows`, 5 min, 3 attempts), deletes, for each terminal turn older than the namespace's retention or failed by the reconciler: its child rows, its `reply_deliveries` rows past `owed`, and the generated objects under its positions' prefixes that no `settled` row names; and every `reply_deliveries` row older than the namespace's retention whose owner the server reports closed or doesn't know: one past `owed`, and one still `owed`, which loses that reply to its session. A row whose owner is open is kept. The activity takes a Temporal client by injection, as the reconciler's do. `turns` rows are kept: once a batch's rows are released, the row is the only record of its membership.
 
 ## States
 
@@ -199,7 +201,7 @@ stateDiagram-v2
 | `open`, `paused` | `failed` (`released`) | `interruptTurn` | The same, with `user_message_id IS NULL` | `pause_reason = NULL`; rows `pending`; the settlement wake |
 | `open`, `paused` | `failed` | `failTurn` (`turn/fail-turn.ts`, over the kind) | `WHERE execution_key AND status IN ('open','paused')` | `failure_kind`; `pause_reason = NULL`; the rows `pending`; iterations `open`, `awaiting_tools`, `interrupted` to `failed`; `started` tool rows to `settled` `unknown`; per the kind table, the keyed cooldown write with the owed `conversation/cooldown/lapse-armed`; the settlement wake |
 
-Illegal: every other transition, and any write to a terminal turn but Consume.
+Illegal: every other transition, and any write to a terminal turn but Consume and the reconciler's re-drive ([turn-batching.md → States](turn-batching.md#states)).
 
 ### Iteration
 
@@ -211,7 +213,7 @@ stateDiagram-v2
   open --> awaiting_tools: outcome, calls owed
   open --> completed: outcome, none owed
   open --> degraded: degrade verdict
-  open --> interrupted: an interrupt or a terminal turn
+  open --> interrupted: an interrupt
   awaiting_tools --> completed: every position has a row
   awaiting_tools --> degraded: Class D
   open --> failed: the turn failed
@@ -328,7 +330,7 @@ for n in nextIteration..MAX_ITERATIONS:            // 20
     turn_failed            → done (failed)
     interrupted, or cancelled → decide            // takes the abandon or the interrupt
     tools(calls)           → runCalls(calls); decide; c = completeIteration(n, lost, generation)
-                             c.continue → next n; c.degrade → degradedReply; break
+                             c.continue → next n; c.degrade → degradedReply; break; c.turn_failed → done (failed)
     continue               → next n
     final | truncated      → break
     degrade                → degradedReply; break
@@ -487,7 +489,7 @@ Every Fail is the guarded transition, so a report and the reconciler settle a tu
 | Stranded | Proof | Recovery |
 |-|-|-|
 | A held turn whose workflow is closed or unknown | `turns.status` | The reconciler fails it `abandoned`; its settlement wake admits its own and deferred rows |
-| A settlement wake never admitted | A terminal turn with `settlement_wake = 'owed'`, no held turn in its conversation | The reconciler records the wake again, once per turn: id `turn-settled-<turnId>:redrive`, the payload of the first, so a later pass finds it recorded and adds nothing. Consume makes whichever comes second a no-op. A re-drive lost in turn is the residual of the window-wake row below |
+| A settlement wake never admitted | A terminal turn with `settlement_wake = 'owed'`, no held turn in its conversation | The reconciler records the wake again, id `turn-settled-<turnId>:redrive`, and moves `settlement_wake` `owed` → `redriven` in the same transaction; the scan reads only `owed`, so a turn is re-driven once whatever the relay does. Consume moves `owed` or `redriven` to `consumed`, so whichever wake comes second is a no-op. A re-drive lost in turn leaves `redriven`: residual, the next arrival or `cogmo turn wake` |
 | An `owed` delivery row whose owner is a closed Temporal workflow | `reply_deliveries.status`, `owner_workflow_id` | The reconciler runs `deliverToSession`, then `failDelivery` if it runs out |
 | A window `turn/wake` accepted and never admitted; a `route-wake` run terminated or out of attempts | None that separates it from rows waiting by design (a failure streak) | Residual: the next arrival, or `cogmo turn wake <conversation-id>` |
 | A stage cursor or a parked gate with no job | See [`pipeline-stage-runner`](#pipeline-stage-runner) | Residual: `cogmo pipeline resume` |
@@ -528,7 +530,7 @@ CHECK chk_pipeline_runs_checkpoint: stage_checkpoint IS NULL OR (status = 'runni
 | Step | Activity → result | Kind, timeouts, attempts |
 |-|-|-|
 | Load | `loadStageRun` → `agentic` \| `gate` \| `not_at_cursor` \| `unsupported` | Local, 5 s, 3 |
-| The origin wait | `readOriginDelivery` → `ready` \| `waiting`: `origin_turn_id` is terminal and has no `owed` delivery row; polled every 2 s, at most 30 s, then proceeds. A NULL origin is `ready`: a run started from chat before step 2 is past its first stage by step 6, which starts within 30 s | Local, 5 s, 3 |
+| The origin wait | `readOriginDelivery` → `ready` \| `waiting`: `origin_turn_id` is terminal and has no `owed` delivery row; polled every 2 s, at most 30 s, then proceeds. A NULL origin is `ready`: the stage starts without waiting, as today when the origin's `response/ready` went by first. Only a run started before step 2 whose first stage is re-driven at step 6 meets it | Local, 5 s, 3 |
 | Gate | `parkAtGate` → `parked` \| `stale`; records the owed `pipeline/gate.pending` | 30 s, 5 |
 | Turn | `runStageTurn` → `replied` \| `degraded` \| `truncated` \| `stale`: the loop, then one transaction with its messages, the checkpoint and its delivery rows; a set checkpoint returns its outcome | Heartbeat, 60 min, 3 |
 | Delivery | `deliverToSession` per `owed` row, whatever the outcome | As the turn's |
@@ -541,7 +543,7 @@ A lane report for `pipeline-stage-runner` fails the run at the reported cursor t
 
 **Before the checkpoint**, a retry re-runs the stage's loop with no tool rows: its prompt row is keyed on the cursor and its calls on that row's id, so `safe` tools dedup, and `once` tools (`edit_file`, MCP tools, `memory_retain`) run again. Cost bound: 3 attempts × 20 iterations × 2 requests, and 3 extraction calls ([Open question 5](#open-questions-for-the-owner)).
 
-**`cogmo pipeline resume <run-id> | --gates | --all`** (`cli/pipeline.ts`) re-drives a run under an identity no closed workflow holds; `--gates` takes every `waiting_gate` run, `--all` every `running` one too: a `running` run gets `pipeline/stage.due` at its cursor with id `pipeline-stage-due-<runId>-<stageIndex>-<iteration>:resume-<id the CLI mints>`, whose stage checks the cursor and resumes after a checkpoint; a `waiting_gate` run gets its waiter started through `dispatcher.startRun` as `pipeline-gate-waiter:<gateKey>:resume-<id>`, only when the gate's canonical waiter (`pipeline-gate-waiter:<gateKey>`) is closed or unknown; it checks `isPipelineGateParked` and doesn't post the keyboard again. A re-armed waiter restarts the gate's timeout and reminders from its start. Two resumes of one gate at once can start two waiters, and `pipeline/gate.settled` cancels only the canonical one: residual, a doubled reminder, since each waiter checks the gate before every reminder and the second timeout reads `stale`. A copy that meets a moved cursor or an unparked gate does nothing. It is the stage's re-arm at the [Cutover](orchestration-temporal.md#cutover-proposed) and the drain of build steps 2 (`--gates`) and 6 (`--all`), since the cutover's own re-arm runs once and only for runs from before `cutoverAt` (`agent/cutover/rearm-gate-waiters.ts`).
+**`cogmo pipeline resume <run-id> | --gates | --running`** (`cli/pipeline.ts`) re-drives a run under an identity no closed workflow holds; `--gates` takes every `waiting_gate` run, `--running` every `running` one: a `running` run gets `pipeline/stage.due` at its cursor with id `pipeline-stage-due-<runId>-<stageIndex>-<iteration>:resume-<id the CLI mints>`, whose stage checks the cursor and resumes after a checkpoint; a `waiting_gate` run gets its waiter started through `dispatcher.startRun` as `pipeline-gate-waiter:<gateKey>:resume-<id>`, only when the gate's canonical waiter (`pipeline-gate-waiter:<gateKey>`) is closed or unknown; it checks `isPipelineGateParked` and doesn't post the keyboard again. A re-armed waiter restarts the gate's timeout and reminders from its start. A second resume while a resumed waiter lives starts another, and `pipeline/gate.settled` cancels only the canonical one: residual, a doubled reminder, since each waiter checks the gate before every reminder and the second timeout reads `stale`. A copy that meets a moved cursor or an unparked gate does nothing. It is the stage's re-arm at the [Cutover](orchestration-temporal.md#cutover-proposed) and the drain of build steps 2 and 6, since the cutover's own re-arm runs once and only for runs from before `cutoverAt` (`agent/cutover/rearm-gate-waiters.ts`).
 
 | Crash point | State left | Why it is safe, or the residual |
 |-|-|-|
@@ -550,7 +552,7 @@ A lane report for `pipeline-stage-runner` fails the run at the reported cursor t
 | Terminated after an advance or park | Cursor moved, next event owed | The relay delivers it |
 | Its job lost from the lane | `running`, no job | Residual: `cogmo pipeline resume` |
 | `gate.pending` accepted, its waiter never started | `waiting_gate`, no timeout or reminders | Residual: the user's tap, or `cogmo pipeline resume` |
-| An owed event in the old shape on a train database at step 2 | Refused `unparseable` by the relay | `cogmo events owed discard`, then `cogmo pipeline resume --gates`, and `<run-id>` for a `running` run it held |
+| An owed event in the old shape on a train database at step 2 | Refused `unparseable` by the relay | `cogmo events owed discard`, then `cogmo pipeline resume --gates`, and `--running` |
 | Origin turn never settles its deliveries | Origin `owed` | The wait proceeds at 30 s |
 
 **Tests.** A degraded, truncated or invalid stage fails the run after its transcript and delivery; `cogmo pipeline resume` restarts a closed stage id and a waiter-less gate, starts no waiter while the canonical one runs, and a copy is a no-op; `resume <run-id>` after a resolver that advanced and was terminated before its emit runs the next stage; a NULL origin doesn't wait; a retry after the checkpoint writes no second transcript; termination after the advance still runs the next stage; the origin wait ends at the origin's delivery; the resolver and gate events carry no slug or name in `fetchHistory()`; replay histories for the stage, the gate waiter and the resolver.
@@ -597,7 +599,9 @@ Retiring `durable` changes the frozen tool table, so each conversation opens one
 | `resumeTurn` committed, result lost | `open` at the generation | The replay returns `resumed`, and the paused activity runs again |
 | An abandon cancels a running `llmIteration` | `open`, nothing written | The cancel goes to `decide`, which takes the abandon |
 | The report activity out of attempts, or consumed after the reconciler | Held, then `abandoned`; or terminal | [The lane report](#the-lane-report): residual, no cooldown armed |
-| A settlement wake never admitted | Terminal turn, wake `owed` | The reconciler records it again, once per turn |
+| A settlement wake never admitted | Terminal turn, wake `owed` | The reconciler records it again and marks it `redriven` |
+| The re-driven wake also never admitted | `redriven` | Residual: the next arrival, or `cogmo turn wake` |
+| An `owed` delivery past retention, its owner closed or unknown | Row deleted by `sweepTurnRows` | Residual: the reply is lost to that session; the transcript holds it |
 | The reconciler's `deliverToSession` out of attempts | `failed` (`out_of_attempts`) | `failDelivery`; no retry loop |
 | A native cancel or termination | `failed` (`cancelled`/`terminated`) | As `operator` |
 | History near its limit | Continued as new | At a boundary or a resume |
@@ -621,7 +625,8 @@ Retiring `durable` changes the frozen tool table, so each conversation opens one
 | Fail records the lapse wake: terminate after the commit, the wake comes | Integration | `recover-conversation`'s emit after the write |
 | Fail arms before release | Integration | `recover-conversation` on its own lane |
 | Terminate after `persistTurn`: the reconciler delivers once; an Inngest owner is left alone | Integration | — |
-| The reconciler re-records an `owed` settlement wake past 15 minutes once, a second pass adds nothing, and Consume absorbs the copy | Integration | — |
+| The reconciler re-records an `owed` settlement wake past 15 minutes and marks it `redriven`; a second scan after the relay deleted the first row adds nothing; Consume moves `redriven` to `consumed` and absorbs the copy | Integration | — |
+| `sweepTurnRows` keeps an `owed` delivery of an open owner past retention and deletes one of a closed owner | Integration | — |
 | The settlement CHECK's migration over a pre-slice `failed` `internal` turn with deferred ids and `none`: it validates, the row reads `consumed`, and the reconciler leaves it | Unit, the migrator over PGlite | The CHECK alone: validation fails |
 | `cogmo turn wake`: a null trigger, routed like a window wake; under `interrupt` it records no request, and in a cooldown no notice; no pending row records nothing | Unit | — |
 | Fail racing a tool start, an iteration claim, a cancellation fragment, the cap row and the apology: each late write reads `stale`, through `40001` where its snapshot predates Fail | Integration, the real driver, as `keyed-insert.integration.test.ts` | Today's marker-only guard |
@@ -640,11 +645,11 @@ Retiring `durable` changes the frozen tool table, so each conversation opens one
 Each step lands on `next-major` with its tests, typechecks alone, and says how train work in flight crosses it.
 
 1. **Tool signal.** `ToolCallContext.signal` and `turnId`, the handlers that honour the signal, the freshness map per conversation, `write_file` equal bytes, `start_pipeline` without a random key. On the Inngest path.
-2. **Pipeline ids** (stage section). `stage_index` and `origin_turn_id`; the stage, gate-pending and gate-resolved contracts, the waiter and the resolver, all producers and consumers together; the resolver's and the tap's key mapping, so a resolver job accepted with a slug-form key still resolves; their histories re-recorded; `cogmo pipeline resume`. In flight: deploy with no resolver open ([`pipeline-stage-runner`](#pipeline-stage-runner) → Events and keys); after it, `cogmo pipeline resume --gates`, which starts each parked gate's waiter under the new key, restarting its timeout and reminders (the old ones end `left_gate`); a `running` run's Inngest stage job is left alone; an owed stage event in the old shape is refused `unparseable` and discarded first.
+2. **Pipeline ids** (stage section). `stage_index` and `origin_turn_id`; the stage, gate-pending and gate-resolved contracts, the waiter and the resolver, all producers and consumers together; the resolver's and the tap's key mapping, so a resolver job accepted with a slug-form key still resolves; their histories re-recorded; `cogmo pipeline resume`. The Inngest stage runner reads the stage event's new shape and waits on `response/ready` for the conversation of `origin_turn_id`. In flight: deploy with no resolver open ([`pipeline-stage-runner`](#pipeline-stage-runner) → Events and keys) and no Inngest `pipeline-stage-runner` run in flight, since a queued or retried one holds the old event and memoized steps: the operator waits for them to end or cancels them from Inngest's dashboard, which fires no `onFailure`, leaving the run `running` at its cursor, or at the next one if its advance committed before its emit. After the deploy, discard any owed stage event in the old shape (refused `unparseable`), then run `cogmo pipeline resume --running`, which re-drives those cursors in the new shape (a stage cancelled mid-loop runs again from its start, re-billed, its `once` effects repeated), and `--gates`, which starts each parked gate's waiter under the new key, restarting its timeout and reminders (the old ones end `left_gate`).
 3. **Reply deliveries.** `reply_deliveries`; the Inngest `handle-message` and stage runner write the rows and deliver them in their steps. A row a dead Inngest run leaves `owed` stays so: the reconciler acts only on Temporal owners, and the reply is lost to that session, as it is today.
 4. **Turn schema.** The child tables, `turns.pauses` and the failure kinds the move writes, with their exhaustive arms; the store methods `@public` for step 6.
 5. **Turn use cases** over rows, the loop split into pure functions, `heartbeating`'s interval; `@public` for step 6.
-6. **The move.** `route-wake` and `turn/wake`; `cogmo turn wake`; `turnWorkflow` and `pipelineStageWorkflow` with `stage_checkpoint`; the lane reports and the reconciler; the owed events; admission replay by status; the settlement wake on every exit; `ToolSpec.retry` replacing `durable`, with the rule edits it forces (inngest.md's `ToolSpec.durable` policy, a retry-class rule in temporal.md, reviewer item 4f); the stage re-arm; replay histories. A pausing kind fails the turn with its kind until step 8. Deleted in the same PR: the Inngest functions, `reconcile-on-failure.ts`, `recover-conversation`, `conversation/errored`. In flight on a train database: `recover-conversation`'s workflow and activities stay registered, with no trigger, until step 7, so a run open at the deploy finishes; an Inngest turn left open is abandoned by the reconciler; rows Inngest held wait for the next arrival or `cogmo turn wake`; after the deploy, `cogmo pipeline resume --all` re-drives every `running` run whose Inngest stage job went with the engine.
+6. **The move.** `route-wake` and `turn/wake`; `cogmo turn wake`; `turnWorkflow` and `pipelineStageWorkflow` with `stage_checkpoint`; the lane reports and the reconciler; the owed events; admission replay by status; the settlement wake on every exit; `ToolSpec.retry` replacing `durable`, with the rule edits it forces (inngest.md's `ToolSpec.durable` policy, a retry-class rule in temporal.md, reviewer item 4f); the stage re-arm; replay histories. A pausing kind fails the turn with its kind until step 8. Deleted in the same PR: the Inngest functions, `reconcile-on-failure.ts`, `recover-conversation`, `conversation/errored`. In flight on a train database: `recover-conversation`'s workflow and activities stay registered, with no trigger, until step 7, so a run open at the deploy finishes; an Inngest turn left open is abandoned by the reconciler; rows Inngest held wait for the next arrival or `cogmo turn wake`; after the deploy, `cogmo pipeline resume --running` re-drives every `running` run whose Inngest stage job went with the engine; gate waiters are already on Temporal and need nothing.
 7. **Retention.** `turn-retention`; `recover-conversation`'s registrations go.
 8. **Pauses.** `paused` and the pause reasons with their arms, the widened Defer and Fail guards, the pause notice in routing, `turnControl`, `cogmo turn resume` and `abandon`. In flight: `turnWorkflow` issues new commands. Before the deploy the operator waits for held turns (`turns.status = 'open'`) to end, or terminates each turn workflow (`temporal workflow terminate`), which the lane report fails `terminated`; a turn that starts between that check and the restart and stalls on nondeterminism is terminated the same way. A job queued in a lane has started no child, so it starts on the new code. `routeWakeWorkflow` gains arms only for results the previous build never returns, so an open run replays its recorded result into the same commands; step 6's routing history replayed against this bundle pins it.
 9. **Interrupt.** `interrupted` and `released` with their arms, `routeWake`'s request arm, `turnInterrupt`, `interruptTurn`; boot accepts `TURN_BUSY_POLICY=interrupt`. In flight: as step 8, with `cogmo turn abandon` now available for a held turn.
@@ -669,6 +674,6 @@ Each step lands on `next-major` with its tests, typechecks alone, and says how t
    - A paused turn does not hold its conversation's stages.
    - Step 6 replaces `ToolSpec.durable` with `retry`, and the Inngest stage loop decides which tools run in a step from `durable`: `durable` stays beside `retry` until the stage series lands, or its tools re-run at every step boundary.
    - Steps 2 and 3's stage parts (pipeline ids, the gate contracts, `cogmo pipeline resume`, the stage's delivery rows) move to the stage series; the chat turn's step 3 writes delivery rows for `handle-message` only. A duplicate from the Temporal delivery sweep can't reach a stage reply, since the sweep leaves Inngest owners alone; Inngest's own delivery step can still repeat an ambiguous send, as today.
-   - What the stage series still owes: question 5's fix; a guarded waiter replacement, so two resumes of one gate can't start two waiters; retiring `durable`. It takes the resolver drain, the NULL-origin rule and part of question 7 from here.
+   - What the stage series still owes: question 5's fix; a guarded waiter replacement, which checks for an active replacement before starting one, cancels it on settlement, and fences an old waiter's timeout emit during the key switch; retiring `durable`. It takes the resolver and stage-job drains, the NULL-origin rule and part of question 7 from here.
 
    *Recommend (b)*: the costs fall on unreleased train builds and end before the major ships.
