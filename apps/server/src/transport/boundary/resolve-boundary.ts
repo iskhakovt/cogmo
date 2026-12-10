@@ -146,7 +146,7 @@ export async function resolveBoundary(
       buildBoundaryResolvedEvent({
         boundaryId: args.boundaryId,
         channelId,
-        platformAddress: row.platformAddress,
+        channelSessionId: sessionId,
         // The row holding it is deleted just above; the adapter's editor
         // rewrites the prompt from this.
         promptMessageId: row.promptMessageId,

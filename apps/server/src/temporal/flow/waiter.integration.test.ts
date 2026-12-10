@@ -41,7 +41,7 @@ describe("one-shot waiter", () => {
     const pending = (n: number): FlowEvent => ({
       name: "conversation/boundary/pending",
       id: `pending:${boundaryId}:${n}`,
-      data: { boundaryId, channelId: "c", platformAddress: "p", timeoutMs: 30_000 },
+      data: { boundaryId, channelId: "c", timeoutMs: 30_000 },
     });
     flow.plans.set(pending(1).id, { sleepMs: 30_000, fail: null });
     await emit([pending(1)]);
@@ -53,7 +53,7 @@ describe("one-shot waiter", () => {
         data: {
           boundaryId,
           channelId: "c",
-          platformAddress: "p",
+          channelSessionId: "s",
           promptMessageId: "m",
           resolvedConversationId: "conv",
           reason: "user_resume",

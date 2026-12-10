@@ -35,7 +35,7 @@ function failed(taskId: string, id: string): FlowEvent {
   return {
     name: "coding/task/failed",
     id,
-    data: { taskId, reason: "presubmit_refused", detail: "ruff: E501" },
+    data: { taskId, reason: "presubmit_refused" },
   };
 }
 
@@ -67,7 +67,7 @@ function callsFor(fn: { mock: { calls: Array<[{ taskId: string }]> } }, taskId: 
 describe("coding/task/pr-opened", () => {
   it("registers the skill and deletes the run branch once per task, however often it is emitted", async () => {
     const taskId = randomUUID();
-    autoRegisterSkill.mockResolvedValue({ kind: "skipped", reason: "not the skills repo" });
+    autoRegisterSkill.mockResolvedValue({ kind: "skipped", reason: "not_skills_repo" });
     deleteRunBranch.mockResolvedValue({ kind: "deleted" });
 
     await emit([prOpened(taskId, `pr-opened-${taskId}`)]);
@@ -75,7 +75,7 @@ describe("coding/task/pr-opened", () => {
 
     expect(await result(`coding-auto-register-skill:${taskId}`)).toEqual({
       kind: "skipped",
-      reason: "not the skills repo",
+      reason: "not_skills_repo",
     });
     expect(await result(`coding-cleanup-run-branch:${taskId}`)).toEqual({ kind: "deleted" });
     expect(autoRegisterSkill.mock.calls.filter(([args]) => args.taskId === taskId)).toEqual([
@@ -111,7 +111,7 @@ describe("coding/task/pr-opened", () => {
 
   it("retries a run-branch delete that failed", async () => {
     const taskId = randomUUID();
-    autoRegisterSkill.mockResolvedValue({ kind: "skipped", reason: "not the skills repo" });
+    autoRegisterSkill.mockResolvedValue({ kind: "skipped", reason: "not_skills_repo" });
     deleteRunBranch.mockReset();
     deleteRunBranch
       .mockRejectedValueOnce(new Error("GitHub answered 502"))
@@ -134,7 +134,7 @@ describe("coding/task/failed", () => {
 
     expect(await result(`coding-announce-task-failure:${taskId}`)).toEqual({ kind: "announced" });
     expect(announceTaskFailure.mock.calls.filter(([args]) => args.taskId === taskId)).toEqual([
-      [{ taskId, reason: "presubmit_refused", detail: "ruff: E501" }],
+      [{ taskId, reason: "presubmit_refused" }],
     ]);
     expect(callsFor(deleteRunBranch, taskId)).toBe(0);
     await recordHistory(

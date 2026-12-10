@@ -61,3 +61,40 @@ export async function sandboxStackWorkflow(shapes: unknown[]): Promise<number[]>
     R.sortBy(R.identity()),
   );
 }
+
+/** An untyped throw, a `resultActivity` failure, or a typed failure with a retry delay and a category. */
+export type ThrowKind = "untyped" | "typed" | "delayed";
+
+export interface ThrowingActivities {
+  /** Throws what the test planned for the call. */
+  throwing(kind: ThrowKind): Promise<void>;
+}
+
+const { throwing } = proxyActivities<ThrowingActivities>({
+  startToCloseTimeout: "10s",
+  retry: { initialInterval: "10ms", maximumAttempts: 2 },
+});
+
+/** One activity failure as the workflow sees it: every message, type and stack on its chain. */
+export async function activityFailureWorkflow(kind: ThrowKind): Promise<unknown[]> {
+  try {
+    await throwing(kind);
+    return [];
+  } catch (error) {
+    const chain: unknown[] = [];
+    for (let cause = error; cause instanceof Error; cause = cause.cause) {
+      chain.push({
+        name: cause.name,
+        message: cause.message,
+        stack: cause.stack ?? "",
+        ...(cause instanceof ApplicationFailure && {
+          type: cause.type,
+          nonRetryable: cause.nonRetryable,
+          category: cause.category,
+          details: cause.details,
+        }),
+      });
+    }
+    return chain;
+  }
+}

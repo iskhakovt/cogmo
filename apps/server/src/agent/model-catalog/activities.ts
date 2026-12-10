@@ -3,14 +3,34 @@
  * in the process that ran it, the worker inside `cogmo serve`; a process that
  * didn't run it installs the stored row at its next boot.
  */
-import type { Result } from "neverthrow";
+import { err, ok, type Result } from "neverthrow";
 import type { Logger } from "pino";
 import { match } from "ts-pattern";
 import { type ActivityOutcome, resultActivity } from "../../temporal/activity.js";
-import type { ModelCatalogRefreshError, ModelCatalogRefreshed } from "./refresh-model-catalog.js";
+import type {
+  ModelCatalogRefreshError,
+  ModelCatalogRefreshed,
+  OpenRouterOutcome,
+} from "./refresh-model-catalog.js";
+
+/**
+ * A refresh's failure as workflow history holds it: the kind. Its text (a
+ * source's URL, a fetch error, a parse diagnostic) goes to the worker's log.
+ */
+type RefreshFailure = { kind: ModelCatalogRefreshError["kind"] };
+
+/**
+ * The refresh's summary as history holds it: counts, with OpenRouter's failure
+ * reduced to its kind. The sample of added model keys stays in the log.
+ */
+type ModelCatalogRefreshReport = Omit<ModelCatalogRefreshed, "openRouter" | "added"> & {
+  openRouter:
+    | Exclude<OpenRouterOutcome, { kind: "failed" }>
+    | { kind: "failed"; error: RefreshFailure; carried: number };
+};
 
 export interface ModelCatalogActivities {
-  refreshModelCatalog(): Promise<ActivityOutcome<ModelCatalogRefreshed, never>>;
+  refreshModelCatalog(): Promise<ActivityOutcome<ModelCatalogRefreshReport, never>>;
 }
 
 export interface ModelCatalogActivityDeps {
@@ -33,9 +53,12 @@ export function createModelCatalogActivities(
 
 async function refreshAndReport(
   deps: ModelCatalogActivityDeps,
-): Promise<Result<ModelCatalogRefreshed, ModelCatalogRefreshError>> {
+): Promise<Result<ModelCatalogRefreshReport, RefreshFailure>> {
   const result = await deps.refresh();
-  if (result.isErr()) return result;
+  if (result.isErr()) {
+    deps.log.warn({ error: result.error }, "model catalog refresh failed");
+    return err({ kind: result.error.kind });
+  }
   const refreshed = result.value;
   match(refreshed.openRouter)
     .with({ kind: "failed" }, () =>
@@ -48,5 +71,22 @@ async function refreshAndReport(
       deps.log.info(refreshed, "model catalog refreshed"),
     )
     .exhaustive();
-  return result;
+  return ok(report(refreshed));
+}
+
+function report({
+  added: _sample,
+  ...refreshed
+}: ModelCatalogRefreshed): ModelCatalogRefreshReport {
+  return {
+    ...refreshed,
+    openRouter: match(refreshed.openRouter)
+      .with({ kind: "failed" }, ({ error, carried }) => ({
+        kind: "failed" as const,
+        error: { kind: error.kind },
+        carried,
+      }))
+      .with({ kind: "off" }, { kind: "refreshed" }, (outcome) => outcome)
+      .exhaustive(),
+  };
 }

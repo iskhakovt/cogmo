@@ -161,7 +161,7 @@ describe("resolveBoundary", () => {
     expect(expectDefined(resolved, "boundary/resolved").data).toEqual({
       boundaryId: "b1",
       channelId: "ch-1",
-      platformAddress: "chat-X",
+      channelSessionId: "session-resumed",
       promptMessageId: "tg-msg:1",
       resolvedConversationId: "conv-prior",
       reason: "user_resume",

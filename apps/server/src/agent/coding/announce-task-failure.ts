@@ -14,7 +14,7 @@ import { buildCodingTaskFailureNoticeEvent } from "../../inngest/events.js";
 import { logger } from "../../logger.js";
 import { SKILLS_CODING_REPO_NAME } from "../../skills/repo.js";
 import type { CodingStore } from "./store/index.js";
-import type { CodingTaskFailureReason, TaskFailure } from "./types.js";
+import type { CodingTaskFailureReason } from "./types.js";
 
 const log = logger.child({ component: "coding.announce-task-failure" });
 
@@ -61,12 +61,13 @@ const ANNOUNCED: Readonly<Record<CodingTaskFailureReason, boolean>> = {
 
 /**
  * Emits the notice under `failure-notice-<taskId>`, so a re-run after a lost
- * activity result posts nothing twice. A task with no conversation (an automated
+ * activity result posts nothing twice. The notice's text is the row's
+ * `failure_detail`: the event carries the reason alone. A task with no conversation (an automated
  * trigger) has nowhere to post it.
  */
 export async function announceTaskFailure(
   deps: AnnounceTaskFailureDeps,
-  failed: TaskFailure & { taskId: string },
+  failed: { taskId: string; reason: CodingTaskFailureReason },
 ): Promise<FailureAnnouncement> {
   const { taskId } = failed;
   // A failed task's row and its repo's stay: rows are never deleted, and the
@@ -92,7 +93,7 @@ export async function announceTaskFailure(
       conversationId: task.conversationId,
       taskId,
       reason: failed.reason,
-      detail: failed.detail,
+      detail: task.failureDetail ?? "",
       branch: task.worktreeAssignment.branch,
     }),
   );

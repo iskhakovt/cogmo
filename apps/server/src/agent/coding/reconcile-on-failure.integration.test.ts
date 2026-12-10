@@ -55,7 +55,6 @@ const capturedFailedEvents: Array<{
   id: string | undefined;
   taskId: string;
   reason: string;
-  detail: string;
 }> = [];
 
 beforeAll(async () => {
@@ -205,7 +204,7 @@ async function waitForTaskStatus(
 
 async function waitForFailedEvent(
   taskId: string,
-): Promise<{ id: string | undefined; taskId: string; reason: string; detail: string }> {
+): Promise<{ id: string | undefined; taskId: string; reason: string }> {
   return vi.waitFor(
     () => {
       const match = capturedFailedEvents.find((e) => e.taskId === taskId);
@@ -236,7 +235,7 @@ describe("coding-task-reconcile — Inngest integration", () => {
 
     const failedEvent = await waitForFailedEvent(taskId);
     expect(failedEvent.reason).toBe("run_terminated");
-    expect(failedEvent.detail).toMatch(/decoy coding-task-start failure/);
+    expect(failedEvent).not.toHaveProperty("detail");
     // Pin the bus-level idempotency `id` so a retry of the emit step
     // dedups instead of double-firing `cleanup-run-branch`. The
     // run_id portion is opaque (minted per run by Inngest) so the

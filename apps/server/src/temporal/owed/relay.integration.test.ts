@@ -58,7 +58,7 @@ function resolved(boundaryId: string) {
   return buildBoundaryResolvedEvent({
     boundaryId,
     channelId: "tg-ch",
-    platformAddress: "42",
+    channelSessionId: "session-1",
     promptMessageId: "9001",
     resolvedConversationId: `conv-${boundaryId}`,
     reason: "user_fresh",
