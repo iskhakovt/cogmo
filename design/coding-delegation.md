@@ -680,7 +680,7 @@ A timeout fire is mapped to a task-level failure by the caller — `runCommitAnd
 
 ## Orchestration on Temporal `[proposed]`
 
-Slice 5 of [orchestration-temporal.md → Migration plan](orchestration-temporal.md#migration-plan-proposed): the three orchestrators, their reconciler, and Telegram's coding progress move to Temporal. Once built, this section replaces [Inngest step boundaries](#inngest-step-boundaries) and [Worker-death reconciliation](#worker-death-reconciliation-confirmed). The [Task lifecycle](#task-lifecycle-confirmed), its CHECKs, the stages and the [Skills-repo pre-submit](#skills-repo-pre-submit-proposed) state machine are unchanged except where [Transitions the move changes](#transitions-the-move-changes) says. Open choices are under [Open questions for the owner](#open-questions-for-the-owner); the design below assumes each recommendation.
+Slice 5 of [orchestration-temporal.md → Migration plan](orchestration-temporal.md#migration-plan-proposed): the three orchestrators, their reconciler and Telegram's coding progress move to Temporal. Once built, this section replaces [Inngest step boundaries](#inngest-step-boundaries) and [Worker-death reconciliation](#worker-death-reconciliation-confirmed). The [Task lifecycle](#task-lifecycle-confirmed), its CHECKs, the stages and the [Skills-repo pre-submit](#skills-repo-pre-submit-proposed) state machine hold except where [Transitions the move changes](#transitions-the-move-changes) says. The design assumes each recommendation under [Open questions for the owner](#open-questions-for-the-owner).
 
 ### Functions and units
 
@@ -690,291 +690,318 @@ Slice 5 of [orchestration-temporal.md → Migration plan](orchestration-temporal
 | `coding-task-execute` | `coding/task/plan-approved` | `codingExecuteWorkflow` (`execute.workflow.ts`) | lane `{ scope: "coding-task-execute", key: taskId, limit: 1 }` | `coding-task-execute:plan-approved-<taskId>` |
 | `coding-task-execute-fix` | `coding/task/presubmit-refused` | `codingExecuteWorkflow` | lane `{ scope: "coding-task-execute", key: taskId, limit: 1 }` | `coding-task-execute-fix:presubmit-refused-<taskId>-f<n>` |
 | `coding-task-verify` | `coding/task/cli-done` | `codingVerifyWorkflow` (`verify.workflow.ts`) | lane `{ key: taskId, limit: 1 }` | `coding-task-verify:cli-done-<taskId>[-f<n>]` |
-| `coding-task-run-failed` | `flow/function.failed` | `codingRunFailedWorkflow` (`run-failed.workflow.ts`) | none | `coding-task-run-failed:failed:<jobId>` |
+| `coding-task-run-failed` | `flow/function.failed`, `where` the function is one of the four above ([Q5](#open-questions-for-the-owner)) | `codingRunFailedWorkflow` (`run-failed.workflow.ts`) | none | `coding-task-run-failed:failed:<jobId>` |
 | `coding-progress` | `coding/task/start` | `codingProgressWorkflow` (`transport/coding-progress.workflow.ts`) | none | `coding-progress:task-start-<taskId>` |
 
-A flow-layer function has one trigger, so execute's two are two functions over one workflow, sharing the lane scope `coding-task-execute` with one limit (`createRegistry` refuses two). The workflow tells the passes apart by the trigger event's name.
+A flow-layer function has one trigger, so execute's two are two functions over one workflow, sharing the lane scope `coding-task-execute` with one limit (`createRegistry` refuses two). The workflow tells the passes apart by the trigger's name.
 
-**The unit is the `coding_tasks` row**, keyed on its id; every activity writes through it. A run is one lane job: its workflow id is the job id, derived from the trigger event's id, which derives from the task id and the pass ([Ids and events](#inngest-step-boundaries) keep their `<verb>-<taskId>` shape). The run id is what a claim stamps in `claimed_by_run_id` and what keys `presubmit_verdict` (`workflowInfo().workflowId`, as `pipeline-gate-resolver` claims a gate).
+**The unit is the `coding_tasks` row**, keyed on its id. A run is one lane job, whose workflow id is the job id, derived from the trigger's event id (the builders in `inngest/events.ts`), so from the task and the pass.
 
-**A start is deduplicated twice.** Within the namespace's retention the lane drops a job id already queued or running and the server refuses a closed one (`REJECT_DUPLICATE`); past it, the run's claim, a conditional UPDATE from the trigger's status and pass, matches no row and the run returns `skipped` before any failure machinery, as today.
+**The run token** is `<workflowId>@<runId>`, both from `workflowInfo()`; the run id is the execution's own and the same on every replay. A claim stamps the token in `claimed_by_run_id`, it keys `presubmit_verdict`, and every write the run makes to the row carries it. A workflow id recurs only past the namespace's retention, and the new execution has a new run id, so a redelivery never reads an old claim as its own ([Workflow Id and Run Id](https://docs.temporal.io/workflow-execution/workflowid-runid)).
+
+**A start is deduplicated twice.** Within retention the lane drops a job id queued or running and the server refuses a closed one (`REJECT_DUPLICATE`); past it, the claim, conditional on the trigger's status and pass, matches no row, and the run returns `skipped` before its failure path.
+
+### Ownership
+
+One contract governs every write a run makes.
+
+- **A run owns the task from its claim to its hand-off**: while `claimed_by_run_id` is its token and the status is one of its live statuses. Plan: `planning`. Execute (both functions): `executing`. Verify: `verifying`, `pushed`.
+- **Every forward write and every failure write is conditional on ownership**, the status and the token in its `WHERE`. `transitionTaskStatus` takes the token as a `claimant` predicate on advances. `failTaskIfOwned(tx, id, owner, failure)` is the runs' failure write and returns `failed`; `ours` (the row is `failed` under this token: an earlier attempt's write landed, its announcement with it); `left` with `via: "ended" | "moved"` and the status; or `not_found`.
+- **A failure commits with its announcement.** `failTaskIfOwned`'s transaction records `coding/task/failed` (`task-failed-<taskId>`, the reason) as an owed event ([owed-events.md](owed-events.md)). A task enters `failed` once, so the id carries one payload.
+- **A hand-off is the run's last owned write**: one transaction moves the task to its parked status and records its successor's trigger as an owed event, after the run has released what the successor doesn't take. A stream notice after it runs outside the failure path; its failure is logged.
+
+`left` with `via: "moved"` means a successor or a parked status holds the task, and the run touches nothing more. `via: "ended"` (`cancelled`, or `failed` by another writer) means no run owns the resources, and the run reclaims them. `ours` takes the recorded arm.
+
+| Hand-off | One transaction | Released before it |
+|-|-|-|
+| plan → execute | `planning → awaiting_approval`; when the gate clears in the run (profile auto-approve, or a trigger with no interactive gate), the `plan_approved_at` stamp and `plan-approved-<taskId>` | Nothing: execute resumes the plan's container and worktree |
+| execute → verify | `executing → pending_verify`; `cli-done-<taskId>[-f<n>]` | The execute container, `sandbox.deleted_at` stamped |
+| verify → execute-fix | `verifying → pending_fix` (the pass moves, the verify output clears); `presubmit-refused-<taskId>-f<n>` | The verify container and the askpass dir |
+| verify, published | `verifying → pushed` with `pushed-<taskId>`; then `pushed → pr_open` with `pr_metadata` and `pr-opened-<taskId>` | The verify container and the askpass dir, after the push |
+
+So a parked status proves its predecessor's cleanup ran, bar the plan's container, which execute takes over.
+
+**Events.** Every coding event a run sends is owed, recorded in the transaction of the write that owes it; the activity wakes the relay after its commit, and no coding workflow calls `emit`. The ids are the builders' in `inngest/events.ts`. `verify-complete-<taskId>[-f<n>]` (`ok`, `exitCode`, `durationMs`) is recorded with `runVerify`'s write on either verdict. `pr-opened` carries `taskId` and `prNumber`; its `prUrl` becomes optional and is not sent, and a consumer reads `pr_metadata` by task id. The coding events join `OWED_EVENT_TYPES` with these recorders.
 
 ### What lives where
 
 | State | Where | Notes |
 |-|-|-|
 | The task's lifecycle | `coding_tasks.status` and its per-state columns | The lifecycle of record. Nothing reads a status from history. |
-| A run's position | Workflow-local `phase`, a discriminated union per workflow (`claiming`, `allocating`, `session`, `gate`, `handing_off`, `exiting`, …), read through the `codingRunState` query | Orchestration only. Lost with history after retention; the row says everything a later reader needs. |
-| Ids and verdicts | Workflow history: activity arguments and results | `taskId`, the run id, `fixPass`, `SandboxSessionState` (container row id, Docker id), `branchSha`, `approvedAt`, the PR's number and URL (the `coding/task/pr-opened` contract), exit codes, durations, outcome kinds, failure reasons. |
-| Goal, plan, prompts, CLI output, suite output, push output, GitHub messages, findings, error text | `coding_tasks` (`goal`, `plan`, `failure_detail`, `presubmit_verdict`, and the verify output per [Q1](#open-questions-for-the-owner)), the CLI's session file on the task's home volume, the worker log | Never an activity argument or result, never in a failure's type or details. An activity loads what it needs by task id. |
+| A run's position | Workflow-local `phase` ([The workflows](#the-workflows)), read through the `codingRunState` query | Orchestration only. Lost with history after retention; the row says what a later reader needs. |
+| Ids and verdicts | Workflow history: activity arguments and results | `taskId`, the token, `fixPass`, `SandboxSessionState` (container row id, Docker id), `branchSha`, `prNumber`, exit codes, durations, outcome kinds, failure reasons. |
+| Goal, plan, prompts, CLI output, suite output, push output, PR URL, GitHub messages, findings, error text | `coding_tasks` (`goal`, `plan`, `failure_detail`, `presubmit_verdict`, `pr_metadata`, the verify output per [Q1](#open-questions-for-the-owner)), the CLI's session file on the task's home volume, the worker log | Never an activity argument or result, an event or a failure's type or details. An activity loads what it needs by task id. |
 | Credentials | `secrets`, loaded inside the activity that uses them; the askpass dir on the host, by task id | Never in history. |
-| The sandbox | The container, its `containers` row and the task label | Held across activities by `SandboxSessionState` in history; each activity re-attaches with `sandbox.resume(state)`. |
-| Progress | `CodingStreamingRegistry`, in process | Each publishing activity takes the task's handle (`planStream(taskId)`, `executeStream(taskId)`); the handles are stateless, so a rebuild per activity is free. |
+| The sandbox | The container, its `containers` row and the task label | Held across activities by `SandboxSessionState`; each activity re-attaches with `sandbox.resume(state)`. |
+| Progress | `CodingStreamingRegistry`, in process | Each publishing activity takes the task's stateless handle (`planStream(taskId)`, `executeStream(taskId)`). |
 
 ### Activities
 
-`createCodingTaskActivities(deps)` (`agent/coding/task-activities.ts`) returns every activity below, each one use-case file over the deps the orchestrators take today. Three rules hold for all of them:
+`createCodingTaskActivities(deps)` (`agent/coding/task-activities.ts`) returns the activities below, each one use case over the orchestrators' deps; the stage files become these use cases without their `stepRun`.
 
-- **Record at source.** An activity whose failure carries text writes the failure to the row itself, through the same conditional write the run uses today (`failTaskIfNonTerminal`, or `failTaskFromStatus` for the pre-submit), and returns a `RecordedOutcome`: `{ kind: "recorded"; reason }` or `{ kind: "ended"; status }` (the task was already terminal: a Cancel). The workflow sees the reason, never the detail.
-- **A throw is recorded where it happens.** Each activity is wrapped by `recordingActivity` (`agent/coding/recording-activity.ts`): an unexpected throw records `unexpected_error` with `describeError`'s masked text on the row (conditional on non-terminal), logs the original, and throws a non-retryable `ApplicationFailure` of type `recorded_at_source` whose one detail is the `RecordedOutcome`. If that write throws too, the original passes through untyped. The scrub interceptor ([orchestration-temporal.md → Errors](orchestration-temporal.md#errors)) keeps the text out of history either way.
-- **Per-run state is rebuilt.** The sandbox through `sandbox.resume`, the stream handle from the registry, the identity and Claude token from `secrets`, the askpass materials from `askpassMaterialsFor(baseDir, taskId)`, the repo and assignment from the row. Long activities run under `heartbeating` (`src/temporal/heartbeat.ts`) and pass its signal to every exec they start (`ExecOptions.signal`, through a `signal` on `BackendCallContext`).
+- **One adapter.** A forward activity's use case returns `Result<T, RunExit>`, where `RunExit` is `{ kind: "recorded"; reason }` or `{ kind: "left"; via; status }`, under `resultActivity` with both kinds `outcome`. A failure that carries text (a CLI exit, a suite, a push, a PR, a missing credential) is recorded at source through `failTaskIfOwned` and returned as `recorded`; the text stays on the row.
+- **A bug is recorded too.** `recordingActivity` (`agent/coding/recording-activity.ts`) wraps the use case inside `resultActivity` ([temporal.md](../.agents/rules/temporal.md) → Errors): a throw records `unexpected_error` with `describeError`'s masked text through `failTaskIfOwned`, logs the original, and throws a non-retryable `ApplicationFailure` of type `recorded_at_source` with the detail `{ kind: "recorded_at_source", exit }`, which `readActivityFailure` parses. Once the activity's `cancellationSignal` has aborted, it rethrows untouched, so the scrub interceptor reports a cancellation. If the write throws as well, the original passes through untyped.
+- **Per-run state is rebuilt**: the sandbox through `sandbox.resume`, the stream handle from the registry, the identity and Claude token from `secrets`, the askpass materials from `askpassMaterialsFor(baseDir, taskId)`, the repo and assignment from the row.
+- **Long activities heartbeat and watch the row.** They run under `heartbeating` (`src/temporal/heartbeat.ts`). Their watch (`agent/coding/task-watch.ts`) reads the task's status and claimant on entry and every 10 s, and aborts its own controller once the run no longer owns the task. Each exec gets `AbortSignal.any([watch, cancellationSignal])` through `ExecOptions.signal` and a `signal` on `BackendCallContext`. After an abort the use case returns `left` when the watch fired and rethrows when Temporal's signal did. The suite, the push, the dry run and the PR request each start only after an ownership check.
 
-Attempts port `retries: 0` as `maximumAttempts: 1` ([temporal.md](../.agents/rules/temporal.md) → Activities): a CLI session, a suite, a push and a PR open are neither resumable nor idempotent upstream, and every other activity is one attempt so a failure takes the run's failure exit at once, as an Inngest step failure reaches the catch today. `emit` keeps the flow layer's unlimited attempts.
+Forward activities have `maximumAttempts: 1`, porting `retries: 0`: a CLI session, a suite, a push and a PR open are neither resumable nor idempotent upstream, and a failure takes the exit at once. The exit's activities and `recordRunFailure` are idempotent on the row and on resource ids, and have 3. Long activities set `cancellationType: WAIT_CANCELLATION_COMPLETED`, so the call fails only after the activity acknowledged the cancel and disposed its exec ([cancellation](https://docs.temporal.io/develop/typescript/cancellation)).
 
-| Activity | Use case | Arguments → result | Timeouts (start-to-close / heartbeat) | Idempotency | Errors |
+| Activity | Use case | Arguments → result | Start-to-close / heartbeat | Idempotency | Recorded at source |
 |-|-|-|-|-|-|
-| `claimCodingTask` | `claim-coding-task.ts` (`CLAIMS`, `transitionTaskStatus`) | `{ taskId, runId, claim: "plan" \| "execute" \| "fix" \| "verify", fixPass? }` → `owned` \| `lost` with the status | 30 s / — | Conditional UPDATE from the claim's status and pass, stamping `runId`; `stale` at its target with its own `runId` is `owned` | — |
-| `checkExecutable` | `check-executable.ts` | `{ taskId, trigger }` → `{ session: "resume" \| "fix" }` | 30 s / — | Read | An invariant miss (no `plan_approved_at`, `session_id` or assignment) fails the execute stream, then throws non-retryable `invariant` |
-| `checkTaskCredentials` | `check-task-credentials.ts` | `{ taskId, phase: "plan" \| "execute" \| "verify" }` → `present` \| `RecordedOutcome` | 30 s / — | Read, then a conditional fail | A miss records `credentials_unavailable` at source: the Claude token (plan, execute's create path), plus remote URL and GitHub identity (verify) |
-| `allocateTaskWorktree` | `allocate-task-worktree.ts` | `{ taskId }` → `allocated` | 15 min / 1 min | The persisted assignment and `baseSha`; adopt check ([Worktree teardown](#worktree-teardown-proposed) → The adopt check). The catch reads the assignment from the row, so the `onAssigned` closure goes. | Throws on a non-bind-mount backend or a `git-remote` assignment (invariant) |
-| `ensureTaskImage` | `ensure-task-image.ts` | `{ taskId }` → — | 30 min / 1 min | Pull if absent | — |
+| `claimCodingTask` | `claim-coding-task.ts` (`CLAIMS`) | `{ taskId, token, claim: "plan" \| "execute" \| "fix" \| "verify", fixPass? }` → `owned` \| `lost` with the status | 30 s / — | Conditional UPDATE from the claim's status and pass, stamping the token; `stale` at the target under its own token is `owned` | — |
+| `checkExecutable` | `check-executable.ts` | `{ taskId, trigger }` → `{ session: "resume" \| "fix" }` | 30 s / — | Read | An invariant miss (no `plan_approved_at`, `session_id` or assignment) fails the stream and throws non-retryable `invariant`, outside the failure path |
+| `checkTaskCredentials` | `check-task-credentials.ts` | `{ taskId, token, phase: "plan" \| "execute" \| "verify" }` → `present` \| `RunExit` | 30 s / — | Read | `credentials_unavailable`: the Claude token (plan, execute's create path), the remote URL and GitHub identity (verify) |
+| `allocateTaskWorktree` | `allocate-task-worktree.ts` | `{ taskId, token }` → `allocated` \| `RunExit` | 15 min / 1 min | The persisted assignment and `baseSha`; the [adopt check](#worktree-teardown-proposed) | — |
+| `ensureTaskImage` | `ensure-task-image.ts` | `{ taskId }` → — | 30 min / 1 min | Pulls if absent | — |
 | `tryResumeTaskSandbox` | `task-sandbox.ts` | `{ taskId }` → `SandboxSessionState \| null` | 1 min / — | Read | — |
-| `createTaskSandbox` | `create-task-sandbox.ts` | `{ taskId, phase }` → `SandboxSessionState` | 5 min / — | A thrown create leaves a labelled container that the exit's reap takes. Writes `container_id` (plan, execute) and the `sandbox` usage block (execute) after the create, in the same activity. Verify's mounts the askpass dir by task id. | — |
-| `runPlanSession` | `plan-session.ts` | `{ taskId, state }` → `completed` \| `RecordedOutcome` | 35 min / 1 min | Writes `session_id` and `plan`; streams | `cli_exit_error`, `no_plan_produced` at source. A task that ends under it returns `ended` ([Cancellation](#cancellation)) |
-| `resolvePlanGate` | `plan-gate-stage.ts` | `{ taskId }` → `human_tap` \| `profile_autoapprove` \| `no_interactive_gate` | 30 s / — | Read | — |
-| `advanceCodingTask` | `task-lifecycle.ts` (`advanceTask`) | `{ taskId, advance: "plan_ready" \| "pending_verify" \| "pushed" \| "pr_open" }` → `advanced` \| `left` with `via` and status | 30 s / — | Conditional UPDATE; `stale` at its target is `advanced` | — |
-| `notifyPlanFinalized` | `plan-gate-stage.ts` | `{ taskId, autoApproved }` → — | 30 s / — | Reads the plan from the row; a subscriber error is logged | — |
-| `autoApprovePlan` | `plan-gate-stage.ts` (`approvePlanIfPending`, `planGateEmission`) | `{ taskId }` → `{ owed: { approvedAt } \| null }` | 30 s / — | `approvedAt` minted inside; a stamp already there returns its own | — |
-| `runExecuteSession` | `execute-session.ts` | `{ taskId, state, session, fixPass }` → `completed` \| `RecordedOutcome` | 35 min / 1 min | Writes usage (`setTaskResourceUsage`, or `addTaskResourceUsage` keyed by the pass); streams `started`, then `complete(false)` on an error | `cli_exit_error` at source |
+| `createTaskSandbox` | `create-task-sandbox.ts` | `{ taskId, token, phase }` → `SandboxSessionState` \| `RunExit` | 5 min / — | Labelled with the task. Writes `container_id` (plan, execute) and the usage block (execute) under the token in the same activity. Verify's mounts the askpass dir by task id. | — |
+| `runPlanSession` | `plan-session.ts` | `{ taskId, token, state }` → `completed` \| `RunExit` | 35 min / 1 min | Writes `session_id`, then `plan`, under the token | `cli_exit_error`, `no_plan_produced` |
+| `parkPlan` | `plan-gate-stage.ts` | `{ taskId, token }` → `{ gate: "human_tap" \| "profile_autoapprove" \| "no_interactive_gate" }` \| `RunExit` | 30 s / — | Reads the profile's mode, then the plan hand-off's transaction; `approvedAt` minted in it, or an existing stamp's reused (`planGateEmission`) | — |
+| `notifyPlanFinalized` | `plan-gate-stage.ts` | `{ taskId, autoApproved }` → — | 30 s / — | Reads the plan from the row; after the hand-off, logged | — |
+| `runExecuteSession` | `execute-session.ts` | `{ taskId, token, state, session, fixPass }` → `completed` \| `RunExit` | 35 min / 1 min | Usage set, or added keyed by the pass | `cli_exit_error` |
+| `handOffToVerify` | `execute-outcomes.ts` | `{ taskId, token, state, fixPass }` → `handed_off` \| `RunExit` | 2 min / — | Removes the container by id and stamps `deleted_at`, then the hand-off's transaction | — |
 | `readVerifyTimeout` | `verify-stage.ts` | `{ taskId }` → seconds | 30 s / — | Read | — |
 | `provisionVerifyAskpass` | `askpass-lease.ts` | `{ taskId }` → — | 1 min / — | Overwrites the dir | — |
-| `runVerify` | `verify-stage.ts` | `{ taskId, state, fixPass }` → `{ ok, exitCode, durationMs }` \| `RecordedOutcome` | the repo's `verify_timeout_seconds` + 5 min / 1 min, the proxy built from `readVerifyTimeout`'s result | Stores the masked 8 KiB output ([Q1](#open-questions-for-the-owner)) | `verify_failed`, `verify_timed_out` at source |
-| `commitAndPush` | `verify-publish.ts` | `{ taskId, state }` → `{ branchSha }` \| `RecordedOutcome` | 10 min / 1 min | `nothing_to_commit` reads HEAD in the same activity | `branch_conflict`, `auth_failed`, `push_failed` at source |
-| `runPresubmit` | `presubmit-stage.ts` | `{ taskId, runId, fixPass, branchSha }` → `proceed` \| `fail` \| `hand_back` | 10 min / 1 min | The verdict keyed by run and pass, as today | — |
-| `transitionPendingFix` | `presubmit-hand-back.ts` | `{ taskId, runId, fixPass }` → `advanced` \| `left` | 30 s / — | As today | The invariant violations throw |
-| `teardownBeforeFix` | `presubmit-hand-back.ts` | `{ taskId }` → — | 2 min / — | Label reap, then the askpass release | Swallowed, logged |
-| `transitionPresubmitFailed` | `presubmit-hand-back.ts` | `{ taskId }` → `RecordedOutcome` | 30 s / — | Builds the failure from the row's verdict | `presubmit_refused`, `presubmit_stale_base` |
-| `openTaskPr` | `verify-publish.ts` | `{ taskId, branchSha }` → `{ prNumber, prUrl }` \| `RecordedOutcome` | 2 min / — | Writes `pr_metadata` in the same activity. Reads the plan and the verify output from the row | `pr_auth_failed`, `pr_validation_failed`, `pr_open_failed` at source |
-| `recordRunFailure` | `record-run-failure.ts` | `{ taskId, cause }` → `RecordedOutcome` | 30 s / — | `failTaskIfNonTerminal` | See [Failure exits](#failure-exits-and-cleanup) |
+| `runVerify` | `verify-stage.ts` | `{ taskId, token, state, fixPass }` → `passed` \| `RunExit` | the repo's `verify_timeout_seconds` + 5 min / 1 min; the proxy is built from `readVerifyTimeout`'s result | One transaction: the masked output ([Q1](#open-questions-for-the-owner)), `verify-complete` on either verdict, and on a failing one the failure | `verify_failed`, `verify_timed_out` |
+| `commitAndPush` | `verify-publish.ts` | `{ taskId, token, state }` → `{ branchSha }` \| `RunExit` | 10 min / 1 min | A push of the task's branch at one sha is idempotent upstream; `nothing_to_commit` reads HEAD | `branch_conflict`, `auth_failed`, `push_failed` |
+| `releaseVerifySandbox` | `presubmit-hand-back.ts` | `{ taskId, containerId }` → — | 2 min / — | Removes the container by id, sweeps the task label, releases the askpass dir | Logged |
+| `runPresubmit` | `presubmit-stage.ts` | `{ taskId, token, fixPass, branchSha }` → `proceed` \| `fail` \| `hand_back` | 6 min / 1 min: `REGISTER_TIMEOUT_MS` bounds the fetch and the dry run together | The verdict keyed by token and pass | — |
+| `handBackForFix` | `presubmit-hand-back.ts` | `{ taskId, token, fixPass }` → `handed_off` \| `RunExit` | 30 s / — | The hand-off's transaction (`transitionTaskPendingFix`) | — |
+| `failPresubmit` | `presubmit-hand-back.ts` | `{ taskId, token }` → `RunExit` | 30 s / — | The failure built from the row's verdict | `presubmit_refused`, `presubmit_stale_base` |
+| `markPushed` | `verify-publish.ts` | `{ taskId, token, branchSha }` → `advanced` \| `RunExit` | 30 s / — | `verifying → pushed` with `pushed-<taskId>` | — |
+| `openPullRequest` | `open-pr.ts` | `{ taskId, token, branchSha }` → `{ prNumber }` \| `RunExit` | 2 min / — | Before creating, and after an ambiguous failure (a timeout, a 5xx), lists open PRs whose head is the task's branch and adopts one. Reads the goal, plan and verify output from the row | `pr_auth_failed`, `pr_validation_failed`, `pr_open_failed` |
+| `recordPrOpened` | `verify-publish.ts` | `{ taskId, token, prNumber }` → `advanced` \| `RunExit` | 1 min / — | Fetches the PR by number, then one transaction: `pr_metadata` on any status its CHECK allows, `pushed → pr_open` and `pr-opened-<taskId>` under the token | — |
+| `recordRunFailure` | `record-run-failure.ts` | `{ taskId, token, cause }` → `RunExit` | 30 s / — | `failTaskIfOwned` | [Failure exits](#failure-exits-and-cleanup) |
+| `releaseTaskSandbox` | `task-sandbox.ts` | `{ taskId, containerIds, stamp }` → — | 2 min / — | Removes the listed containers by Docker id, then sweeps the task label; `stamp` writes `sandbox.deleted_at` | Logged |
 | `teardownTaskWorktree` | `teardown.ts` (`safeTeardownWorktree`) | `{ taskId }` → the teardown kind | 30 min / 1 min | Re-derives from the tree and the remote | Never throws |
-| `reapTaskSandbox` | `task-sandbox.ts` | `{ taskId, stamp }` → — | 2 min / — | Label reap; `stamp` writes `sandbox.deleted_at` | Swallowed, logged |
-| `releaseVerifyResources` | `presubmit-hand-back.ts` (`VerifySandboxLease`) | `{ taskId }` → — | 2 min / — | Label reap, then the askpass release; both idempotent | Swallowed, logged |
-| `notifyCodingStream` | `progress-stream.ts` | `{ taskId, phase, notice: "failed" \| "ended" \| "handed_off" }` → — | 30 s / — | Builds the message from the row (`describeTaskFailure`, or "cancelled while …") | Logged |
-| `emit` | flow layer | the events below | 30 s, unlimited | The event ids | Contract errors non-retryable |
-
-The events the workflows emit keep today's ids and payloads: `plan-approved-<taskId>`, `cli-done-<taskId>[-f<n>]`, `verify-complete-<taskId>[-f<n>]`, `pushed-<taskId>`, `pr-opened-<taskId>`, `presubmit-refused-<taskId>-f<n>`, `task-failed-<taskId>`. None carries text.
-
-The use-case files exist today as stages; each loses its `stepRun` and returns its verdict. The `settledAt` arms, `failed_by_run` and the memo parsers that exist for Inngest runs in flight across a deploy (`fromSessionResult`'s legacy text, `ReconcileResultSchema`) go: no Temporal run predates them.
+| `reconcileTaskPr` | `open-pr.ts` | `{ taskId }` → `{ prNumber: number \| null }` | 1 min / — | Lists PRs whose head is the task's branch and writes `pr_metadata` for one | Logged |
+| `notifyCodingStream` | `progress-stream.ts` | `{ taskId, phase, notice: "failed" \| "ended" \| "handed_off" }` → — | 30 s / — | Builds the message from the row | Logged |
 
 ### The workflows
 
+Each workflow keeps `phase`, a discriminated union on `phase`, beside the `SandboxSessionState` it holds; `exiting` also carries the exit's cause.
+
+| Workflow | Phases |
+|-|-|
+| plan | `claiming`, `checking_credentials`, `allocating`, `pulling_image`, `creating_sandbox`, `planning`, `parking`, `notifying`, `exiting` |
+| execute | `claiming`, `checking`, `resuming`, `checking_credentials`, `pulling_image`, `creating_sandbox`, `executing`, `handing_off`, `notifying`, `exiting` |
+| verify | `claiming`, `reading_timeout`, `checking_credentials`, `provisioning_askpass`, `pulling_image`, `creating_sandbox`, `verifying`, `pushing`, `releasing`, `presubmit`, `handing_back`, `failing_presubmit`, `marking_pushed`, `opening_pr`, `recording_pr`, `exiting` |
+
 ```text
 plan:    claim ─lost→ skipped
-         credentials ─recorded/ended→ exit (no worktree)
-         allocate → image → create sandbox → plan session
-           ─recorded/ended→ exit
-           ─completed→ resolve gate → advance plan_ready ─left→ exit(ended)
-                        → notify finalized → [gate cleared in-run] auto-approve → emit plan-approved
+         credentials → allocate → image → create sandbox → plan session → park
+         ── hand-off committed ── notify finalized
 execute: claim ─lost→ skipped
          check executable (outside the failure path)
          [resume] try-resume ─hit→ session
-         credentials → image → create sandbox → session
-           ─recorded/ended→ exit
-           ─completed→ advance pending_verify ─left→ exit(ended)
-                        → reap sandbox → emit cli-done → notify handed_off
+         credentials → image → create sandbox → session → hand off to verify
+         ── hand-off committed ── notify handed_off
 verify:  claim ─lost→ skipped
-         read timeout; credentials ─recorded/ended→ exit (worktree only)
-         askpass → image → create sandbox → run verify → emit verify-complete
-           ─recorded/ended→ exit
-         commit and push ─recorded/ended→ exit
-         presubmit ─fail→ transition presubmit-failed → exit
-                   ─hand_back→ transition pending-fix → teardown before fix → emit presubmit-refused
-         advance pushed → emit pushed → open PR → advance pr_open → emit pr-opened
-         finally (unless handed back): release verify resources
+         read timeout → credentials → askpass → image → create sandbox → run verify
+         → commit and push → release verify sandbox → presubmit
+             ─fail→ fail presubmit → exit
+             ─hand_back→ hand back for fix         ── hand-off committed
+             ─proceed→ mark pushed → open PR → record PR opened
+every RunExit, and every failure the catch maps → exit
 ```
 
-`exit` is the run's one failure exit, the same for every phase:
+`exit` runs, in order:
 
-| Outcome | Does, in order |
+| Arrives as | Steps |
 |-|-|
-| `recorded` | `emit coding/task/failed` (`task-failed-<taskId>`, the reason); `teardownTaskWorktree`; `reapTaskSandbox` with the stamp (plan, execute; verify's is the `finally`); `notifyCodingStream` `failed` |
-| `ended` | `teardownTaskWorktree`; `reapTaskSandbox`; `notifyCodingStream` `ended` |
+| `recorded`, `ours`, `left` ended | `releaseTaskSandbox` (the run's containers by id, then the label; plan and execute stamp); `teardownTaskWorktree`, unless the run has no assignment yet or [the lost activity was host-side](#failure-exits-and-cleanup); `reconcileTaskPr` from `marking_pushed` on; `notifyCodingStream` (`failed`, or `ended`) |
+| `left` moved | Nothing |
 
-A run with no assignment yet (plan's credentials miss) skips the teardown. Each workflow returns today's result union (`awaiting_approval`, `pending_verify`, `pr_open`, `pending_fix`, `failed`, `skipped`), so a run the lane counts `ran` is every run that ended through the designed channel.
+Each workflow returns `awaiting_approval`, `pending_verify`, `pr_open`, `pending_fix`, `failed`, `ended` or `skipped`, so a run the lane counts `ran` ended through its designed channel.
 
 ### Failure exits and cleanup
 
-The workflow body sits in one `try`. Its `catch` is the designed failure channel ([temporal.md](../.agents/rules/temporal.md) → Errors) and classifies:
+The workflow body sits in one `try`, whose `catch` is the designed failure channel ([temporal.md](../.agents/rules/temporal.md) → Errors):
 
-| What reached the catch | Outcome |
+| What reached the catch | Exit |
 |-|-|
-| `ActivityFailure` typed `recorded_at_source` | Its detail, parsed with Zod: the activity already wrote the row |
-| `ActivityFailure` caused by a `TimeoutFailure` (heartbeat or start-to-close: the worker died or stalled), or by a `CancelledFailure` while the workflow itself is not cancelled (a worker shutdown cut the attempt) | `recordRunFailure({ cause: { kind: "lost", activity, timeout } })`: `run_terminated`, the detail a fixed text naming the activity |
-| Any other `ActivityFailure` (an untyped throw whose recording failed; `invariant`) | `recordRunFailure({ cause: { kind: "failed", activity, type } })`: `unexpected_error`, the detail naming the activity and the type |
-| The workflow's own cancellation (`CancellationScope.current().consideredCancelled`) | `recordRunFailure({ cause: { kind: "cancelled" } })`: `run_terminated`; the exit; then the rethrow |
+| An `ActivityFailure` typed `recorded_at_source` | Its `exit`, read with `readActivityFailure` |
+| An `ActivityFailure` caused by a `TimeoutFailure`, or by a `CancelledFailure` while the workflow is not cancelled (a worker shutdown) | `recordRunFailure` with `{ kind: "lost", activity, timeout }`: `run_terminated`, the detail a fixed text naming the activity |
+| Any other `ActivityFailure` (an untyped throw, `invariant`) | `recordRunFailure` with `{ kind: "failed", activity, type }`: `unexpected_error` |
+| The workflow's own cancellation (`CancellationScope.current().consideredCancelled`) | `recordRunFailure` with `{ kind: "cancelled" }`: `run_terminated`; the exit; the rethrow |
 
-Whether the workflow itself is cancelled is read from its scope, not from `isCancellation(error)`, which is also true of an activity a worker shutdown cancelled ([cancellation scopes](https://docs.temporal.io/develop/typescript/workflows/cancellation-scopes); [CancellationScope](https://typescript.temporal.io/api/classes/workflow.CancellationScope): a scope's `consideredCancelled`).
+Whether the workflow itself is cancelled is read from its scope, since `isCancellation(error)` is also true of an activity a worker shutdown cancelled ([cancellation scopes](https://docs.temporal.io/develop/typescript/workflows/cancellation-scopes); [CancellationScope](https://typescript.temporal.io/api/classes/workflow.CancellationScope)).
 
-**Cleanup runs in `CancellationScope.nonCancellable`.** The exit after the catch, and verify's release, run inside it: a cancelled scope can't schedule activities, and a non-cancellable one is never considered cancelled, so a cancelled workflow still tears down ([cancellation scopes](https://docs.temporal.io/develop/typescript/workflows/cancellation-scopes)). The own cancellation is rethrown after it, so the lane reports `cancelled`.
+**One non-cancellable scope.** `recordRunFailure` and the exit run in one `CancellationScope.nonCancellable`: a cancelled scope can't schedule activities, and a non-cancellable one is never considered cancelled ([cancellation scopes](https://docs.temporal.io/develop/typescript/workflows/cancellation-scopes)). The exit sends nothing: the announcement is owed with the failure, so an unreachable publisher can't hold cleanup.
 
-**`finally` replaces nothing by itself.** A workflow unwinds, so verify's `finally` runs once, at the end; it holds only the `releaseVerifyResources` activity, skipped once `teardownBeforeFix` has returned (a workflow-local flag set after its result). The catch-path teardowns that ran outside any step today (`orchestrator.ts:270-279`, `:503-515`, `verify-orchestrator.ts:213-218`) are the exit's activities. An exit activity that fails fails the workflow, and the lane's report finishes the job ([The lane's report](#the-lanes-report)).
+**Quiescence before destruction.** An operator's cancel waits for the long activity to dispose its exec (`WAIT_CANCELLATION_COMPLETED`). A timed-out activity may still run in a stalled process, so the exit removes the run's containers, by id and then by label, before it touches the worktree; that ends every exec in them (CLI, suite, push). Host-side work can't be stopped from the exit: when the lost activity is `allocateTaskWorktree`, the exit keeps the tree (a kept tree, [Worktree teardown](#worktree-teardown-proposed)) and logs the task; a lost `runPresubmit` leaves only its scratch ref, which is inert. A container created after the sweep goes to the reaper's TTL pass.
+
+**GitHub.** A push of the task's branch at one sha is idempotent upstream: a repeat is a fix pass pushing a descendant, and the teardown's salvage reads the remote. A PR create is not: `openPullRequest` adopts an open PR whose head is the task's branch, before creating and after an ambiguous failure, and the exit's `reconcileTaskPr` attaches a PR a lost or cancelled run opened, on a `failed` or `cancelled` row too.
+
+**No `finally`.** The catch-path teardowns of the Inngest functions (`orchestrator.ts:270-279`, `:503-515`, `verify-orchestrator.ts:213-218`) are the exit's activities, and verify releases its sandbox as a forward activity after the push. An exit activity that exhausts its attempts fails the workflow, and [the lane's report](#the-lanes-report) finishes the task.
 
 ### Sandbox, restarts and deploys
 
-The container lives on the Docker daemon, independent of the process; `SandboxSessionState` in history names it, and every activity that execs re-attaches. The plan's container stays up for execute (`tryResumeTaskSandbox`), as today.
+The container lives on the Docker daemon, independent of the process; `SandboxSessionState` in history names it. The plan's container stays up for execute (`tryResumeTaskSandbox`).
 
 | Event | What happens |
 |-|-|
-| The process dies mid-activity | The workflow waits. A heartbeating activity times out one minute after the last heartbeat, a short one at its start-to-close, once a worker is back ([activity timeouts](https://docs.temporal.io/develop/typescript/activities/timeouts)); one attempt, so the catch records `run_terminated` and the exit runs, worktree salvage included. |
-| A deploy mid-session | `serve` gives activities 5 s (`shutdownGraceTime`), then cancels them ([WorkerOptions.shutdownGraceTime](https://typescript.temporal.io/api/interfaces/worker.WorkerOptions); [infrastructure.md → Shutdown](infrastructure.md#shutdown-confirmed)). The session's exec aborts on the activity's signal; the new process replays the workflow, sees the attempt failed or timed out, and fails the task `run_terminated` ([Q4](#open-questions-for-the-owner)). A short activity finishes inside the grace. |
-| A deploy between activities | The workflow resumes on the new build from history. A change to a workflow's command order goes behind `patched()` ([versioning](https://docs.temporal.io/develop/typescript/workflows/versioning)). |
-| A deploy with tasks parked (`awaiting_approval`, `pending_verify`, `pending_fix`) | Nothing runs; the next trigger starts a run on the new build. |
+| The process dies mid-activity | A heartbeating activity times out a minute after the last heartbeat the server received, a short one at its start-to-close ([activity timeouts](https://docs.temporal.io/develop/typescript/activities/timeouts)); the server can time out an activity a stalled process is still running. One attempt, so the catch records `run_terminated` and the exit removes the containers first. |
+| A deploy mid-session | `serve` drains activities for 5 s (`shutdownGraceTime`), then cancels the rest ([WorkerOptions](https://typescript.temporal.io/api/interfaces/worker.WorkerOptions); [infrastructure.md → Shutdown](infrastructure.md#shutdown-confirmed)). A heartbeating activity aborts its exec on the signal and reports a cancellation; one that doesn't acknowledge before the process exits times out. Either reads as lost: `run_terminated` ([Q4](#open-questions-for-the-owner)). |
+| A deploy between activities | The workflow resumes from history on the new build. A change to a workflow's command order goes behind `patched()` ([versioning](https://docs.temporal.io/develop/typescript/workflows/versioning)). |
+| A deploy with tasks parked | Nothing runs; the next trigger's run starts on the new build. |
 
 A coding workflow issues a few dozen activities, far under the history limits, so none continues as new ([continue-as-new](https://docs.temporal.io/develop/typescript/workflows/continue-as-new)).
 
 ### Cancellation
 
-A user's Cancel (the plan keyboard, `cogmo coding cancel`) stays one write, `cancelTaskIfActive`, and the row stays the source of truth: [temporal.md](../.agents/rules/temporal.md) → Functions, a cancellable function decides from domain state.
+A user's Cancel (the plan keyboard, `cogmo coding cancel`) is one write, `cancelTaskIfActive`; the row is the source of truth ([temporal.md](../.agents/rules/temporal.md) → Functions).
 
-- **A task no run holds** (`queued`, `awaiting_approval`, `pending_verify`, `pending_fix`), **or whose job waits in a lane**: the run's claim matches no row and returns `skipped`. `defineFunction` refuses `cancelOn` with `concurrency`, and nothing needs it.
-- **A running CLI, suite, push or dry run** (`runPlanSession`, `runExecuteSession`, `runVerify`, `commitAndPush`, `runPresubmit`): each long activity's heartbeat loop also reads the task's status every 10 s (`getTaskStatuses`, the read the registry's sweep makes) and, on a terminal status, aborts its own controller, joined with Temporal's cancellation signal into the exec's `signal`. The exec is disposed; the activity returns `ended` with the status ([Q2](#open-questions-for-the-owner)).
-- **Between activities**: the next conditional write reads the status and the run takes the `ended` exit, as today.
-- **An operator's workflow cancel** reaches a running activity only through a heartbeat ([cancellation](https://docs.temporal.io/develop/typescript/cancellation): an activity that doesn't heartbeat can't receive it; heartbeats may be throttled, so it lands late). The proxies keep the default `TRY_CANCEL`, so the activity call fails at once and the catch's own-cancellation row runs. A terminate runs no workflow code ([The lane's report](#the-lanes-report)).
+- **A parked task, or a job waiting in its lane**: the claim matches no row and the run returns `skipped`. `defineFunction` refuses `cancelOn` with `concurrency`, and nothing needs it.
+- **A long activity running**: its watch aborts the exec within 10 s while reads succeed; a failed or slow read delays it. The activity returns `left` ended ([Q2](#open-questions-for-the-owner)). An effect already in flight can land: a push stays on the remote, and `reconcileTaskPr` attaches a PR.
+- **Between activities**: the next owned write returns `left` ended.
+- **An operator's workflow cancel** reaches an activity only through a heartbeat, which the SDK may throttle ([cancellation](https://docs.temporal.io/develop/typescript/cancellation)); the call fails once the activity acknowledges, and the catch's own-cancellation row runs. A terminate runs no workflow code; [the lane's report](#the-lanes-report) records it.
 
 ### Concurrency
 
-Each orchestrator has its own lane scope keyed on `taskId`, limit 1, the per-function keys of today (`event.data.taskId`): `lane:coding-task-start:<taskId>`, `lane:coding-task-execute:<taskId>` (both execute functions, as Inngest's one function today), `lane:coding-task-verify:<taskId>`. No scope spans orchestrators, so each can move in its own PR. A lane holds its slot for a whole run, sleeps included ([orchestration-temporal.md → Semantic differences](orchestration-temporal.md#semantic-differences-from-inngest)); runs of different functions for one task are sequenced by the hand-off, as today: each emits its successor's trigger as its last effect, after its reap. Admission (`max_concurrent_tasks`) is unchanged.
+Each orchestrator has its own lane scope keyed on `taskId`, limit 1: `lane:coding-task-start:<taskId>`, `lane:coding-task-execute:<taskId>` (both execute functions), `lane:coding-task-verify:<taskId>`. No scope spans orchestrators, so each moves in its own PR. A lane holds its slot for a whole run ([orchestration-temporal.md → Semantic differences](orchestration-temporal.md#semantic-differences-from-inngest)); runs of different functions for one task are sequenced by [ownership](#ownership): a successor starts from its predecessor's hand-off, and the predecessor owns nothing after it. Admission (`max_concurrent_tasks`) is unchanged.
 
 ### The lane's report
 
-`coding-task-reconcile` and `inngest/function.failed` go. A coding run's workflow fails only when its designed channel couldn't run: an exit activity failed, the workflow was cancelled (after its cleanup) or terminated, or the lane itself threw. The lane reports each as `flow/function.failed` ([Lane](orchestration-temporal.md#lane)); `coding-task-run-failed` is its consumer, the first `flow/function.failed` consumer.
+A coding run's workflow fails only when its designed channel couldn't run: an exit activity exhausted its attempts, a claim or `checkExecutable` failed before the `try`, the workflow was cancelled (after its cleanup) or terminated, or the lane threw. The lane reports each as `flow/function.failed` ([Lane](orchestration-temporal.md#lane)). `coding-task-run-failed` starts only for the four orchestrator functions ([Q5](#open-questions-for-the-owner)), so its history holds a coding trigger, ids only, and a coding failure's type and `RunExit`. Its workflow reads `functionId`, `jobId`, `reason`, the failure's type and the trigger's `taskId` and `fixPass`, and calls `reconcileCodingRun` (`agent/coding/reconcile-coding-run.ts`; 30 s, 4 attempts, porting `retries: 3`):
 
-The workflow checks `functionId` in workflow code against the four orchestrator functions and returns `not_coding` for any other: the event fires for every laned function, and the check needs no I/O. For a coding run it calls `reconcileCodingRun({ taskId, functionId, jobId, reason, failureType })` (`agent/coding/reconcile-coding-run.ts`; 30 s, 4 attempts, porting `retries: 3`), whose task id is the report's `event.data.taskId` (every coding trigger carries ids only):
-
-| Lane `reason` | Task write |
+| The row | Write |
 |-|-|
-| `failed`, `timed_out`, `cancelled`, `terminated`, `lane_error` | `failTaskIfNonTerminal` with `run_terminated`; detail `"<functionId> run <jobId> ended: <reason>"`, with ` (<type>)` when the failure is typed |
+| A live status of that function, claimed by a token `<jobId>@…` | `failTaskIfOwned` with `run_terminated`, detail `"<functionId> run <jobId> ended: <reason>"` plus ` (<type>)` when typed; `task-failed-<taskId>` owed with it |
+| The trigger's own parked status and pass, not claimed by this job: it failed before its claim, and no other run will take the task | The same write, from that status |
+| Anything else | Nothing: the run's exit recorded it, a successor holds the task, or a Cancel stands |
 
-| Result | Then |
-|-|-|
-| `failed` | `emit coding/task/failed`, id `failed:<jobId>:coding-task-run-failed:emit-failed`, the reason `run_terminated` |
-| `already_terminal` | Nothing: the run's own exit recorded it, or a Cancel stands |
-| `not_found` | Logged |
-
-`coding-announce-task-failure` keys on the task, so a task announced by both its exit and the report posts once ([Multi-consumer idempotency](#worker-death-reconciliation-confirmed)).
+The guard matches the job id rather than the token: the report carries no run id, and a job id recurs only past retention, long after its report.
 
 ### Telegram coding progress
 
-`coding-progress` replaces `telegram-coding-progress-<channelId>` as a channel action ([transport/adapters.md → Channel actions](transport/adapters.md#channel-actions)), the shape `pipeline-gate-prompt` has. A new variant `follow_coding_task` (`platformAddress`, `taskId`, `goal`) with outcome `following`. Its one activity, `followCodingTask({ taskId })` (`transport/coding-progress.ts`; 30 s, 1 attempt), loads the task, returns `[]` when it has no conversation, and performs the action on each active session's channel; the Telegram adapter's `act` starts `startCodingProgressSubscriber` on the registry its module holds. It returns `{ channelId, outcome }` per session. The goal travels in the action, inside the activity, never through history. A channel that doesn't render coding progress answers `unsupported`. The subscriber still has to be on the registry before the plan run's first publish; the plan run reaches it only after its claim, allocation and container create, seconds later.
+`coding-progress` replaces `telegram-coding-progress-<channelId>` as a channel action ([transport/adapters.md → Channel actions](transport/adapters.md#channel-actions)), the shape `pipeline-gate-prompt` has: the variant `follow_coding_task` (`platformAddress`, `taskId`), outcomes `following` and `follow_failed`. Its one activity, `followCodingTask({ taskId })` (`transport/coding-progress.ts`; 30 s, 1 attempt), loads the task's conversation and its active sessions and performs the action on each session's channel, returning `{ channelId, verdict }` per session; a task with no conversation returns none.
+
+The Telegram adapter's `act` keeps one subscriber per task and chat: a second `follow_coding_task` answers `following` and adds none. It subscribes on the registry first, then renders a snapshot of the row it reads after subscribing (status, plan, approval, failure label) through a loader its module holds. The renderer posts the plan keyboard once per task and chat, from the snapshot or the live finalized event, whichever arrives first, so a subscriber that starts after the plan finalized still shows it. The goal and the plan reach the adapter through its loader, never through history.
 
 ### Cutover re-arm
 
-The coding re-arm (`agent/cutover/rearm-coding-tasks.ts`, query `CodingStore.listTasksForCutover`, rows created before the cutover row) runs after the gate re-arm. Each item has its normal path's id, so a re-run lands once.
+Each orchestrator's PR adds the re-arm rows of the statuses it moves ([temporal.md](../.agents/rules/temporal.md) → On the train), in `agent/cutover/rearm-coding-tasks.ts` over `CodingStore.listTasksForCutover` (rows created before the cutover row), after the gate re-arm. A parked task first gets the cleanup its Inngest predecessor ran after its hand-off. Every item uses its normal path's id, so a re-run lands once; the claims, conditional on status and pass, make each trigger safe. A failure write records `task-failed-<taskId>` owed, which the relay sends once the cutover is `done`.
 
-| Status at the cutover | Re-arm |
-|-|-|
-| `queued` | `coding/task/start`, `task-start-<taskId>` ([Q3](#open-questions-for-the-owner)) |
-| `pending_verify` | `coding/task/cli-done` at the row's `presubmit_fix_passes`, `cli-done-<taskId>[-f<n>]` |
-| `pending_fix` | `coding/task/presubmit-refused` at the row's `presubmit_fix_passes`, `presubmit-refused-<taskId>-f<n>` |
-| `awaiting_approval`, stamped; or unstamped with source `evolution` / `signal_pipeline` | As [orchestration-temporal.md → Cutover](orchestration-temporal.md#cutover-proposed) says: `approvePlanIfPending` for the second, then `plan-approved-<taskId>` |
-| `awaiting_approval`, unstamped, source `user` | Nothing |
-| `planning`, `executing`, `verifying`, `pushed` | `failTaskIfNonTerminal` with `cutover_abandoned`, then `coding/task/failed`, `task-failed-<taskId>`. A re-run re-emits for every task carrying that reason. |
+| Status at the cutover | Re-arm ([Q3](#open-questions-for-the-owner)) | PR |
+|-|-|-|
+| `queued` | `coding/task/start`, `task-start-<taskId>` | 2 |
+| `planning` | `failTaskIfNonTerminal` with `cutover_abandoned` | 2 |
+| `awaiting_approval`, unstamped, source `user` | `follow_coding_task` on its conversation's channels: the renderer posts the plan keyboard from the row | 2 |
+| `awaiting_approval`, stamped; or unstamped with source `evolution` / `signal_pipeline` | `approvePlanIfPending` for the second, then `plan-approved-<taskId>` | 3 |
+| `executing` | `cutover_abandoned` | 3 |
+| `pending_fix` | Remove the task's containers by label and release its askpass dir, then `presubmit-refused` at the row's `presubmit_fix_passes` | 3 |
+| `pending_verify` | Remove the task's containers by label and stamp `deleted_at`, then `cli-done` at the row's `presubmit_fix_passes` | 4 |
+| `verifying`, `pushed` | `reconcileTaskPr` for `pushed`, then `cutover_abandoned` | 4 |
 
-The claims make every re-emit safe: each is conditional on the status and pass the row still holds. Each emit goes through the dispatcher on the Temporal client alone, so `coding-progress` subscribes a renderer to a re-armed start, which posts a new message.
+A `pr_open` task whose `pr-opened` never reached the auto-register is in [the cutover residuals](orchestration-temporal.md#cutover-residuals) (the coding leaf row). Each trigger goes through the dispatcher on the Temporal client alone.
 
 ### Transitions the move changes
 
-The status set, the CHECKs and every transition in [Task lifecycle](#task-lifecycle-confirmed) stay. What changes is who writes three edges, and one new reason:
+The status set and the [Task lifecycle](#task-lifecycle-confirmed)'s transitions stay. What changes is each edge's guard, who writes the failure edges, the hand-off's transaction, and one reason:
 
 ```mermaid
 stateDiagram-v2
-  state "any non-terminal" as live
-  live --> failed: run_terminated, by recordRunFailure (a lost activity, the run's own cancellation)
-  live --> failed: run_terminated, by reconcileCodingRun (the lane's report)
-  live --> failed: cutover_abandoned, by the re-arm
-  live --> failed: the activity's own reason, recorded at source
+  state "owned by the run" as owned
+  state "parked" as parked
+  owned --> parked: the hand-off, with its successor's trigger
+  owned --> failed: at source, recordingActivity, recordRunFailure, with task-failed
+  owned --> failed: reconcileCodingRun (the lane's report)
+  parked --> failed: reconcileCodingRun (a job that failed before its claim)
+  owned --> failed: cutover_abandoned, the re-arm
 ```
 
 | Transition | Writer | Guard | Writes |
 |-|-|-|-|
-| claim (`queued → planning`, `awaiting_approval → executing`, `pending_fix → executing`, `pending_verify → verifying`) | `claimCodingTask` | As today; `claimed_by_run_id` is the workflow id | `claimed_by_run_id` |
-| non-terminal → `failed`, a session, suite, push, PR or credentials failure | the activity that met it | `failTaskIfNonTerminal` | reason, masked detail |
-| non-terminal → `failed`, `unexpected_error` | `recordingActivity` on a throw, or `recordRunFailure` (`failed` cause) | `failTaskIfNonTerminal` | detail: the throw's masked text, or the activity and type |
-| non-terminal → `failed`, `run_terminated` | `recordRunFailure` (`lost`, `cancelled`), `reconcileCodingRun` | `failTaskIfNonTerminal` | detail: a fixed text naming the activity, or the function, job and reason |
-| `planning`, `executing`, `verifying`, `pushed` → `failed`, `cutover_abandoned` | the coding re-arm | `failTaskIfNonTerminal` | detail null |
+| claim (`queued → planning`, `awaiting_approval → executing`, `pending_fix → executing`, `pending_verify → verifying`) | `claimCodingTask` | The from status and pass | `claimed_by_run_id` = the token |
+| an advance, a hand-off | the forward activity | Status and token | The status; a hand-off's owed trigger; `verifying → pending_fix` clears the verify output |
+| owned → `failed`, the activity's reason or `unexpected_error` | the activity, `recordingActivity` | `failTaskIfOwned`, the run's token | Reason, masked detail, `task-failed` owed |
+| owned → `failed`, `run_terminated` | `recordRunFailure` | `failTaskIfOwned`, the run's token | A fixed detail naming the activity; `task-failed` owed |
+| owned or parked → `failed`, `run_terminated` | `reconcileCodingRun` | The job's tokens and the function's live statuses, or the trigger's parked status and pass unclaimed by the job | Function, job and reason; `task-failed` owed |
+| `planning`, `executing`, `verifying`, `pushed` → `failed`, `cutover_abandoned` | the coding re-arm | `failTaskIfNonTerminal` | Detail null; `task-failed` owed |
 
-`cutover_abandoned` joins `coding_task_failure_reason` in one migration file; no CHECK names it ([architecture-rules.md](../.agents/rules/architecture-rules.md)). The `claimed_by_run_id` and `run_terminated` comments name the workflow id instead of the Inngest run.
+`cutover_abandoned` joins `coding_task_failure_reason` in one migration, in PR 2; no CHECK names it ([architecture-rules.md](../.agents/rules/architecture-rules.md)). The `claimed_by_run_id` comment names the token.
 
 ### Failure modes
 
 | Crash point or race | State left | Why safe, or the residual |
 |-|-|-|
-| Inside a short activity, after its commit, before Temporal records it | Its write committed | One attempt: the workflow sees a timeout and fails the task `run_terminated` through its exit. A claim lost this way is before the `try`, so the workflow fails and the report records it. **Residual:** a task failed for a write that landed; the user re-delegates, as after today's reconcile. |
-| Inside a session, suite, push or dry run when the process dies | `planning` / `executing` / `verifying`, container maybe running | Heartbeat timeout, then `run_terminated` and the exit: salvage, reap, stream. Today the tree stayed on disk; now the exit tears it down. |
-| Between two writes inside one activity (session id written, plan not; PR opened, `pr_metadata` not) | Partial | The exit fails the task. **Residual:** as today, a PR opened without `pr_metadata` stays open untracked. |
-| An activity throws | `failed: unexpected_error`, its text | Recorded at source, then the exit. |
-| The recording itself fails (DB down) | Non-terminal | The catch's `recordRunFailure` fails too; the workflow fails; the lane reports; `reconcileCodingRun` retries 4 times. Past those, the lane logs `failure unreported`. **Residual:** the task stays non-terminal holding its admission slot until `cogmo coding cancel`. |
-| An exit activity fails after the row is `failed` | `failed`, maybe unannounced, tree maybe kept | The workflow fails; the report reads `already_terminal`. **Residual:** the in-run emit is the flow layer's unlimited `emit`, so only a contract error leaves it unannounced; a teardown that fails keeps the tree, as [Worktree teardown](#worktree-teardown-proposed) says. |
+| An activity commits, then its result is lost | Its write committed | The workflow sees a timeout; `recordRunFailure` fails the task, or reads `ours` when the lost write was the failure. A hand-off already committed reads `left` moved: the successor's trigger is owed, and nothing runs. A claim lost this way fails before the `try`, and the report's job guard fails the task. **Residual:** a task failed for a forward write that landed; the user re-delegates. |
+| A session, suite or push when the process dies | Owned, the container maybe running | Heartbeat timeout; `run_terminated`; the exit removes the containers, which stops their execs, then tears the tree down. |
+| `allocateTaskWorktree` lost | Owned | `run_terminated`; containers removed; the tree is kept, since host-side work may still run. **Residual:** a kept tree. |
+| Between two writes inside one activity (session id written, plan not) | Partial, owned | The exit fails the task. |
+| A PR create whose response is lost | Owned | `openPullRequest` adopts the PR on its ambiguous failure; past that, the exit's `reconcileTaskPr` attaches it to the failed row. |
+| An activity throws | `failed: unexpected_error` | Recorded at source with its announcement, then the exit. |
+| The failure write itself fails (database down) | Owned | `recordRunFailure`'s 3 attempts, then the workflow fails, the report, and `reconcileCodingRun`'s 4. **Residual:** past those, the task stays owned, holding its admission slot until `cogmo coding cancel`; the lane logs `failure unreported`. |
+| An exit activity exhausts its attempts after the row is `failed` | `failed`, announced, tree maybe kept | The announcement was owed with the failure; the report reads the row and writes nothing. A teardown that fails keeps the tree ([Worktree teardown](#worktree-teardown-proposed)). |
+| The relay or Temporal is down after a hand-off or failure commits | Parked or `failed`, the event `pending` | The relay sends it once Temporal is back ([owed-events.md → Failure modes](owed-events.md#failure-modes)). |
 | A deploy mid-session | `failed: run_terminated` | [Sandbox, restarts and deploys](#sandbox-restarts-and-deploys); [Q4](#open-questions-for-the-owner). |
 | A deploy with a run between activities | Unchanged | Replay; `patched()` for a command-order change. |
-| Workflow-task failure (a bug, non-determinism) | The run stalled, its lane slot held | The server retries the task until a deploy fixes it ([Lane](orchestration-temporal.md#lane)). Other tasks' lanes are unaffected. |
-| A duplicate trigger, inside retention | One run | The lane drops it while queued or running, the server refuses it after. |
-| A duplicate trigger past retention, or a re-arm of a hand-off already taken | `skipped` | The claim, before the `try`. |
+| Workflow-task failure (a bug, non-determinism) | The run stalled, its lane slot held | The server retries the task until a deploy fixes it ([Lane](orchestration-temporal.md#lane)). |
+| A duplicate trigger, within retention | One run | The lane drops it while queued or running, the server refuses it after. |
+| A duplicate trigger past retention, a relay's republish, or a re-arm of a hand-off already taken | `skipped` | The claim, before the `try`; the new execution's token differs from any old claimant's. |
 | Two runs of one function for one task | One | The lane's limit 1, then the claim. |
-| Runs of two functions for one task (execute's tail, verify's head) | Sequenced | Each emits its successor's trigger after its last write and reap; nothing of the predecessor runs after it but a stream notice. |
-| Cancel at `queued`, `awaiting_approval`, `pending_verify`, `pending_fix`, or with the job queued in its lane | `cancelled` | The claim skips. **Residual:** the tree stays, as today. |
-| Cancel during allocation, image pull, container create | `cancelled` | The next conditional write reads it; the `ended` exit reclaims. |
-| Cancel during a session, the suite, the push or the dry run | `cancelled` | The status poll aborts the exec within 10 s; `ended`; the exit reclaims. A push already landed stays on the remote, as today. |
-| Cancel between `pushed` and `pr_open` | `cancelled`, `pr_metadata` maybe set | As today: the PR may open; `pr-opened` is withheld. |
-| Cancel, then the session errors before the abort | `cancelled` | The at-source write reads `already_terminal`: `ended`. |
-| An operator cancels the workflow | `failed: run_terminated` | The catch's own-cancellation row, cleanup in `nonCancellable`, the rethrow; the report reads `already_terminal`. |
-| An operator terminates the workflow, or its lane | `failed: run_terminated` (a lone run); non-terminal (the lane) | No workflow code runs. The report fails and announces the task; the container goes to the reaper's TTL pass and the tree stays. A terminated lane reports nothing ([Lane](orchestration-temporal.md#lane)). **Residual:** the task holds its slot until cancelled. |
-| An approval arrives twice | One execute run | `approvePlanIfPending` is atomic; the second tap re-emits under `plan-approved-<taskId>`, which the lane or the server drops; past retention the claim loses. |
-| An approval arrives after a Cancel or Revise | `cancelled` | `not_pending`: no emit. |
-| An approval arrives late (days) | `executing` | Nothing holds the task while it waits; `tryResumeTaskSandbox` misses and the create path runs, as today. |
-| A tap's emit fails after the stamp | `awaiting_approval`, stamped | As today: a later tap re-emits; the cutover re-arm covers the cutover. |
-| `reconcileCodingRun` retried after its commit | `failed` | The retry reads `already_terminal` and emits nothing. **Residual:** the emit is lost with it; the announcement waits for none. Two attempts that both see `failed` emit once by id. |
-| `coding-progress` misses the plan run's first publish | Progress partly lost | Events are not replayed ([Progress stream](#progress-stream-confirmed)). The subscription needs one activity; the plan run publishes after its claim, allocation and create. |
-| The process restarts while a task runs | Progress lost for that task | As today: subscribers are in process. |
-| The cutover lands mid-run | `cutover_abandoned`, or re-armed | [Cutover re-arm](#cutover-re-arm). **Residual:** an abandoned task's tree stays on the host. |
+| A predecessor fails after its hand-off | Parked or a successor's | Its failure write reads `left` moved; the report's guard matches neither the successor's token nor an unclaimed parked status of its own trigger. |
+| Cancel at a parked status, or with the job queued in its lane | `cancelled` | The claim skips. **Residual:** the tree stays until the task's resources are swept. |
+| Cancel during allocation, image pull, container create | `cancelled` | The next owned write returns `left` ended; the exit reclaims. |
+| Cancel during a session, the suite, the push or the dry run | `cancelled` | The watch aborts the exec; `left` ended; the exit reclaims. A push that landed stays on the remote. |
+| Cancel between `pushed` and `pr_open` | `cancelled`, `pr_metadata` set if the PR opened | `recordPrOpened` writes the metadata and its transition reads `left` ended; or the exit's `reconcileTaskPr` attaches it. `pr-opened` is not sent. |
+| Cancel, then the session errors before the abort | `cancelled` | The at-source write reads `left` ended. |
+| An operator cancels the workflow | `failed: run_terminated` | The activity acknowledges, the catch's own-cancellation row, the exit in `nonCancellable`, the rethrow; the report finds the row failed. |
+| An operator terminates the workflow | `failed: run_terminated` | No workflow code runs; the report fails and announces the task. **Residual:** the containers go to the reaper's TTL pass and the tree stays. |
+| An operator terminates the lane | Owned | A terminated lane reports nothing ([Lane](orchestration-temporal.md#lane)). **Residual:** the task holds its slot until cancelled. |
+| An approval arrives twice | One execute run | `approvePlanIfPending` is atomic; the second tap records `plan-approved-<taskId>` with the stored stamp, which the lane, the server or past retention the claim drops. |
+| An approval arrives after a Cancel or Revise | `cancelled` | An unstamped task returns `not_pending` and owes nothing. A stamped one returns `already_approved` and re-records the trigger; the execute claim loses on the cancelled row. |
+| An approval arrives late (days) | `executing` | Nothing holds the task while it waits; `tryResumeTaskSandbox` misses and the create path runs. |
+| `coding-progress` starts after the plan finalized | Keyboard shown | The snapshot renders it ([Telegram coding progress](#telegram-coding-progress)). Other progress events before the subscription are lost ([Progress stream](#progress-stream-confirmed)). |
+| The process restarts while a task runs | Progress lost for that task | Subscribers are in process. |
+| The cutover lands mid-run | Re-armed, or `cutover_abandoned` | [Cutover re-arm](#cutover-re-arm). **Residual:** an abandoned task's tree stays on the host. |
 
 ### Tests
 
 | Tier | File | What it pins |
 |-|-|-|
-| Unit | `recording-activity.test.ts` | A throw records `unexpected_error` with the masked text and throws `recorded_at_source` with `recorded`; on a terminal row, `ended`; a failing write passes the original through untyped. Red first: a stub use case that throws, against a wrapper that rethrows as-is. |
-| Unit | each use case (`claim-coding-task`, `check-task-credentials`, `plan-session`, `execute-session`, `verify-stage`, `verify-publish`, `record-run-failure`, `reconcile-coding-run`) over fake deps | Each outcome arm; record at source writes the reason and detail and returns no text; `ended` on a Cancel. |
-| Unit | the cancel watch (`task-watch.test.ts`) | A terminal status aborts the exec's signal within one poll; a failed read changes nothing. Red first: today a Cancel never reaches the exec. |
-| Unit (PGlite) | `store.test.ts` | `listTasksForCutover`; `cutover_abandoned` written. |
-| Unit | `rearm-coding-tasks.test.ts` | The action per status; a second run lands on the same ids and fails nothing twice. |
-| Unit | `bundle.test.ts` | The four workflow files bundle with no forbidden import. |
-| Unit | `define.test.ts` / registry | The execute function's two triggers share a lane scope and one limit. |
+| Unit | `recording-activity.test.ts` | A throw records `unexpected_error` and throws `recorded_at_source` with an `exit` that `readActivityFailure` parses; on a row the run doesn't own, `left`; an aborted `cancellationSignal` rethrows the cancellation untouched; a failing write passes the original through. Red first: a use case that throws under bare `resultActivity`. |
+| Unit (PGlite) | `store.test.ts` | `failTaskIfOwned`'s arms (`failed`, `ours`, `left` ended and moved, `not_found`); an advance under another token is `stale`; `task-failed` owed in the failure's transaction and rolled back with it; `transitionTaskPendingFix` clears the verify output; `listTasksForCutover`. Red first: `failTaskIfNonTerminal` fails a successor's `verifying` row. |
+| Unit | each use case over fake deps (`claim-coding-task`, `check-task-credentials`, `plan-session`, `park-plan`, `execute-session`, `hand-off-to-verify`, `verify-stage`, `verify-publish`, `open-pr`, `record-run-failure`, `reconcile-coding-run`) | Each outcome arm; text stays on the row; a hand-off and its owed trigger commit together; the container is removed before the hand-off; `verify-complete` is owed on a failing suite; `openPullRequest` adopts an existing PR before and after an ambiguous create; a claim under an old execution's token is `lost`. |
+| Unit | `task-watch.test.ts` | Losing ownership aborts the exec within one poll; a failed read changes nothing; Temporal's abort rethrows, the watch's returns `left`. |
+| Unit | `rearm-coding-tasks.test.ts` | The action per status, cleanup before a parked trigger; a second run lands on the same ids and fails nothing twice. |
+| Unit | `bundle.test.ts`, `define.test.ts` | The workflow files bundle with no forbidden import; the execute functions share one scope and limit; `where` keeps a non-coding report from starting `coding-task-run-failed`. |
 | Unit, replay | `temporal/flow/replay.test.ts` | Histories `coding-task-start`, `coding-task-start-cancelled`, `coding-task-execute`, `coding-task-execute-fix`, `coding-task-verify`, `coding-task-verify-hand-back`, `coding-task-run-failed`, `coding-progress`, recorded with `RECORD=1` by the integration files below. |
-| Integration | `plan.integration.test.ts`, `execute.integration.test.ts`, `verify.integration.test.ts` (replace the Inngest replay tests) | With stubbed activities on the file's task queue: the path matrix (lost claim; each `RecordedOutcome`; `left`; a `TimeoutFailure` read as `run_terminated`; the workflow's own cancel runs the exit in `nonCancellable` and rethrows; a hand-back skips the release). |
-| Integration | `verify-orchestrator.integration.test.ts`, `coding-flow` (moved) | The real activities against Local-Docker: a task from start to `pr_open`; a Cancel mid-suite stops it within the poll. Run with their peers ([testing.md](../.agents/rules/testing.md)). |
-| Integration | `run-failed.integration.test.ts` (replaces `reconcile-on-failure.*`) | A terminated coding run fails its task `run_terminated` and emits once; a report for a non-coding function writes nothing. |
-| Integration | `transport/coding-progress.integration.test.ts` | `follow_coding_task` reaches the Telegram adapter's subscriber; a channel without it answers `unsupported`. |
+| Integration | `plan.integration.test.ts`, `execute.integration.test.ts`, `verify.integration.test.ts` | With stubbed activities on the file's task queue: a lost claim; each `RunExit`; `left` moved touches nothing; a `TimeoutFailure` as `run_terminated` with the containers removed before the teardown; the workflow's own cancel waits for the activity, runs `recordRunFailure` and the exit in `nonCancellable` and rethrows. |
+| Integration | `verify-orchestrator.integration.test.ts`, `coding-flow` | The real activities against Local-Docker: a task from start to `pr_open`; a Cancel mid-suite stops it within the poll. Run with their peers ([testing.md](../.agents/rules/testing.md)). |
+| Integration | `run-failed.integration.test.ts` | A terminated run fails its task `run_terminated` once; a job that failed before its claim fails its parked task; a predecessor's report leaves the successor's task alone. |
+| Integration | `transport/coding-progress.integration.test.ts` | `follow_coding_task` reaches the Telegram subscriber once per task and chat; a follow after the plan finalized renders the keyboard; a channel without it answers `unsupported`. |
 
 ### Build order
 
-Each PR moves what it names wholesale and deletes the Inngest version ([temporal.md](../.agents/rules/temporal.md) → On the train). No scope is shared, so the orchestrators move one at a time; until the last, `coding-task-reconcile` keeps the Inngest-hosted ones in `CODING_ORCHESTRATOR_FUNCTION_IDS`, and the shared stage modules carry both their step and their activity form.
+Each PR moves what it names wholesale, deletes the Inngest version and adds the re-arm rows of what it moves ([temporal.md](../.agents/rules/temporal.md) → On the train). Until PR 4, `coding-task-reconcile` keeps watching the orchestrators still on Inngest, the shared stage files carry both their step form and their use case, and Inngest runs keep the unguarded writes. Train builds are never deployed, so no run crosses an engine move except at the cutover, which the re-arm covers.
 
 | # | PR | Contains | Gates |
 |-|-|-|-|
-| 1 | `refactor(coding): pass an abort signal to the coding execs` | `signal` on `BackendCallContext`, the claude runners, `runVerifyStreaming`, `runCommitAndPush`, the dry run's sessions; no caller passes one yet | Unit files touched |
-| 2 | `feat(coding): run the plan orchestrator on temporal` | `codingPlanWorkflow`, its activities, `recordingActivity`, the cancel watch, `coding-task-run-failed`; `coding-progress` and `follow_coding_task` (the trigger's other consumer); the plan's histories | Unit; plan, progress and run-failed integration files with their peers |
-| 3 | `feat(coding): run the execute orchestrator on temporal` | `codingExecuteWorkflow` with `coding-task-execute` and `coding-task-execute-fix` (one Inngest function today, one lane scope), its activities and histories | As above |
-| 4 | `feat(coding): run the verify orchestrator on temporal` | `codingVerifyWorkflow`, the verify output store ([Q1](#open-questions-for-the-owner)) with its migration, its histories; `coding-task-reconcile`, `coding-run.ts`'s step form, the Inngest replay tests and `inngest/function.failed`'s last coding use deleted | As above; the Local-Docker flow |
-| 5 | `feat(cutover): re-arm coding tasks` | `cutover_abandoned` (one migration), `listTasksForCutover`, `rearm-coding-tasks.ts`; the slice row and the Cutover table in orchestration-temporal.md marked built | Unit; cutover tests |
+| 1 | `refactor(coding): pass an abort signal to the coding execs` | `signal` on `BackendCallContext`, the claude runners, `runVerifyStreaming`, `runCommitAndPush` and the dry run; no caller passes one yet | Unit files touched |
+| 2 | `feat(coding): run the plan orchestrator on temporal` | `codingPlanWorkflow` and its activities; the run token, `failTaskIfOwned` and the `claimant` predicate; `recordingActivity` with the temporal.md rule; the watch; `coding/task/start`, `plan-approved` and `failed` in `OWED_EVENT_TYPES` (`start` with `admitCodingTask`, [owed-events.md → Rollout](owed-events.md#rollout) slice 4); `coding-task-run-failed` and `where` ([Q5](#open-questions-for-the-owner)); `coding-progress`, `follow_coding_task` in `transport/types.ts` and [adapters.md](transport/adapters.md#channel-actions), Telegram's `act` and snapshot loader; `cutover_abandoned`; the plan's re-arm rows; its histories | Unit; plan, progress and run-failed integration files with their peers |
+| 3 | `feat(coding): run the execute orchestrator on temporal` | `codingExecuteWorkflow` with both functions, `handOffToVerify`, its activities and histories; the Approve tap records `plan-approved`; `cli-done` and `presubmit-refused` owed; execute's re-arm rows | As above |
+| 4 | `feat(coding): run the verify orchestrator on temporal` | `codingVerifyWorkflow`, its activities and histories; the verify output ([Q1](#open-questions-for-the-owner)) with its migration; `verify-complete`, `pushed` and `pr-opened` owed, `prUrl` optional; verify's re-arm rows; `coding-task-reconcile`, the step forms and the Inngest replay tests deleted | As above; the Local-Docker flow |
 
-Docs move with each PR: this section's rows go `[confirmed]` as they land, and [Inngest step boundaries](#inngest-step-boundaries) and [Worker-death reconciliation](#worker-death-reconciliation-confirmed) are deleted in PR 4.
+Docs move with each PR: rows go `[confirmed]` as they land, and PR 4 deletes [Inngest step boundaries](#inngest-step-boundaries) and [Worker-death reconciliation](#worker-death-reconciliation-confirmed).
 
 ### Open questions for the owner
 
 | # | Question | Options and cost | Recommendation |
 |-|-|-|-|
-| Q1 | Where the verify suite's output lives between `runVerify` and the PR body. It can't ride history, and today only the step memo holds it on success. | **A.** A nullable `coding_tasks.verify_output` TEXT (masked, ≤ 8 KiB), set from `verifying` on and written by `runVerify`: a schema change and a CHECK tied to the statuses that hold it. **B.** The PR body drops the suite's output: no schema change; the PR loses its test evidence. **C.** A process-local memo by task: no schema change; a restart between the suite and the PR loses it. | A |
-| Q2 | Whether a Cancel stops a running CLI, suite or push. Today none does: the run notices at its next write, up to 30 minutes later, billing the session meanwhile. | **A.** The long activities poll the status every 10 s and abort their exec (this design): one point read per task per 10 s. **B.** `cancelCodingTask` cancels the run's workflow through the Temporal client: instant, but the cancel use case gains a Temporal port and must find the run id. **C.** As today. | A |
-| Q3 | Tasks at the hand-off statuses (`queued`, `pending_verify`, `pending_fix`) at the cutover. The plan fails them `cutover_abandoned`. | **A.** Re-emit their trigger (this design): the claims make it safe; the user's task carries on. **B.** Fail them as the plan says: the user re-delegates work that was intact. | A |
-| Q4 | A deploy or crash cuts a session or the suite. | **A.** Fail the task `run_terminated`, as today (this design). **B.** Execute only: a second attempt resumes the CLI session (`--resume`) from its session file: the work survives a deploy, at the cost of a resumed session's tokens and a session that may repeat side effects. **C.** B plus a second plan attempt, which replans from scratch and bills a full plan. | A now; B as a follow-up |
+| Q1 | Where the suite's output lives between `runVerify` and the PR body, since it can't ride history. | **A.** `coding_tasks.verify_output` TEXT, nullable, masked, at most 8 KiB, written by `runVerify` under the claim, cleared by the hand-back's `transitionTaskPendingFix`. `CHECK chk_coding_tasks_verify_output_with_verify: verify_output IS NULL OR status IN ('verifying', 'pushed', 'pr_open', 'failed', 'cancelled')`, and a row in Task lifecycle → Per-state data. A migration and a CHECK. **B.** The PR body leaves the output out: no schema change; the PR loses its test evidence. **C.** A process-local memo by task: no schema change; a restart between the suite and the PR loses it. | A |
+| Q2 | Whether a Cancel stops a running CLI, suite, push or dry run, or waits for the run's next write, up to 35 minutes of a billed session later. | **A.** The long activities' watch reads the row every 10 s and aborts the exec: one point read per running task per 10 s; up to 10 s late, more while reads fail. **B.** `cancelCodingTask` cancels the run's workflow by the id in `claimed_by_run_id`: prompt, but the cancel use case gains a Temporal client port, and the run records `run_terminated`, not the Cancel, unless its catch tells the two apart. **C.** Neither: the next owned write notices. | A |
+| Q3 | What the cutover does with parked tasks. The Cutover table in orchestration-temporal.md holds A. | **A.** Re-arm them: hand-off statuses get their predecessor's cleanup, then their trigger; an unstamped `user` plan gets its keyboard posted again from the row, a second keyboard where one survived, either tap approving once. **B.** Fail every parked task `cutover_abandoned`: no re-arm code; the user re-delegates intact work. **C.** A, but leave unstamped `user` plans: a plan whose keyboard never rendered waits for `cogmo coding cancel`. | A |
+| Q4 | A deploy or crash cuts a session or the suite. | **A.** Fail the task `run_terminated`. **B.** Execute only: a second attempt resumes the CLI session (`--resume`) from its session file: the work survives a deploy, at the cost of a resumed session's tokens and a session that may repeat side effects. **C.** B plus a second plan attempt, which replans and bills a full plan. | A now; B as a follow-up |
+| Q5 | How the lane's report reaches the coding consumer. `flow/function.failed` carries the failed job's trigger and failure details, so a consumer started for every report holds every laned function's in its history. | **A.** `where` on `defineFunction`: a predicate over the event's data that the dispatcher evaluates before starting the run. One optional field in the flow layer; slice 6's turn report can use it. **B.** Filter in the workflow: no flow-layer change; every laned function's report enters the coding consumer's history, ids only by the owner's rule but unchecked. **C.** The lane emits a report event per function: no shared consumer, but a new event name per laned function. | A |
 
 ### Not in this slice
 
-- One workflow per task waiting on an approval Update ([message passing](https://docs.temporal.io/develop/typescript/workflows/message-passing): an Update returns a verdict to the tapper and a validator can refuse it). It would replace `plan-approved`'s emit and the execute trigger, and hold a lane slot for days; the hand-off by event moves as it is.
-- More than one attempt for the keyed transitions, which retry safely and would spare a task a crash between them.
-- A report that fails only the task its run still holds (by `claimed_by_run_id`), closing the [pre-submit](#skills-repo-pre-submit-proposed) residual where reconcile fails a task the fix pass holds.
+- One workflow per task waiting on an approval Update ([message passing](https://docs.temporal.io/develop/typescript/workflows/message-passing): an Update returns a verdict to the tapper and a validator can refuse it). It would replace `plan-approved` and the execute trigger, and hold a lane slot for days.
+- More than one attempt for forward writes, which the token makes safe to retry.
 - Tearing down an abandoned task's tree at the cutover, and sweeping kept trees.
-- Re-subscribing progress after a restart.
+- Re-following progress after a restart.
 
 ## Skills-repo pre-submit `[proposed]`
 
