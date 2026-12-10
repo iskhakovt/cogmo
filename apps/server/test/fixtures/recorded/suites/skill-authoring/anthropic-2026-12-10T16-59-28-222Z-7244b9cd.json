@@ -1,0 +1,82 @@
+{
+  "fixtures": [
+    {
+      "match": {
+        "userMessage": "<system-reminder>\n## Exited Plan Mode\n\nYou have exited plan mode. You can now make edits, run tools, and take actions.\n</system-reminder><system-reminder>\n<total_tokens>15000000 tokens left</total_tokens>\n</system-reminder>\n# Approved\nThe plan you proposed has been approved. Proceed with the implementation.\n\n# Reminders\n- Stay on the current branch and inside /workspace.\n- Git credentials are NOT available — do not `git push` or `gh pr create`.\n  Cogmo handles push and PR opening after verifying your work.\n- When you believe the task is done, run the verify command and report\n  the result. If it fails, iterate.\n\n# Skills repo convention\n- This is the skills library. One feature branch = exactly one skill.\n- Each skill lives in `skills/<name>/`, `<name>` being its manifest's name: SKILL.md\n  (the manifest), skill.py (the implementation), and (if the skill imports any\n  third-party package) requirements.lock. Change only those files of the one skill:\n  registration refuses skill files at the repo root, any other path, and a branch\n  that changes more than one skill.\n- skill.py's entrypoint, which register checks: `run` bound once, as one undecorated `async def run` directly at module level, taking exactly two parameters, none `*args`, `**kwargs` or keyword-only. With an `Input` or `Output` class, annotate `inputs: Input` and `-> Output` by their bare names.\n  With pydantic models: `async def run(inputs: Input, ctx: Ctx) -> Output`, `Ctx` imported from `cogmo_ctx`.\n\nSKILL.md frontmatter contract — these are validated structurally, not free-form:\n  - The frontmatter is YAML. Any value containing `{`, `}`, `:`, `#`, `[`, or `]`\n    MUST be wrapped in double quotes — otherwise YAML parses the special char as\n    structure (e.g. unquoted `{ price: number }` becomes a nested flow mapping).\n  - name: lowercase, starts with letter, [a-z0-9_-] only\n  - description: 10-500 chars; quote it if it contains any YAML-special char above\n  - tier: one of \"wasm\" | \"container\" (NOT \"notify\"/\"approve\" — those are risk tiers\n    auto-derived from effects, not authored)\n  - inputs: a JSON Schema object — must include `type: object` and (usually)\n    `properties` + `required` arrays. Use `{type: object, properties: {}}` for\n    no-arg skills. Never `inputs: none` or `inputs: <string>`. A skill whose\n    skill.py defines a pydantic `Input` model omits `inputs`: register reads\n    the model's schema and refuses both (likewise `outputs` beside an `Output`\n    model). On a deployment that cannot import skills, register asks for\n    `inputs` instead (`missing_inputs`); a skill.py that does not load is\n    `schema_import_failed`, which `inputs` does not fix.\n  - effects: an array of strings, picked from this closed set: reads_memory,\n    writes_memory, reads_user_data, writes_user_data, sends_email, sends_message,\n    posts_public, deletes_external, financial, reads_filesystem, writes_filesystem,\n    spawns_subprocess. Use `[]` if none apply. Never a free-form string or a value\n    outside this set. A read-only HTTP call to a public API needs no effects.\n  - dependencies: an array of strict `name==version` strings. Required for any\n    third-party import in skill.py. Use `[]` (or omit) when skill.py is stdlib-only.\n\nNetwork access — the wasm tier (`tier: wasm`) has no sockets, so `urllib`, `http.client`,\n`httpx` and `requests` cannot reach anything there and are rejected at register\ntime. Make requests through the host instead:\n    `resp = await ctx.http.get(url)`  ->  {\"status\": int, \"headers\": dict, \"body\": str}\n  `ctx.http.post(url, body, headers=...)` and `ctx.http.request(method, url, ...)`\n  are also available. A 4xx/5xx comes back as a normal value carrying that\n  status — check `resp[\"status\"]` rather than catching. Parse with\n  `json.loads(resp[\"body\"])`. This needs no dependency and no lockfile.\n  Reach for `tier: container` + `httpx` only when a vendor SDK is genuinely\n  required; that tier has real sockets.\n  Every host reached through `ctx.http` must be listed in the manifest, or\n  the request is refused — with no `network:` block, `ctx.http` reaches\n  nothing. (A `tier: container` skill calling httpx directly has real\n  sockets and is not bound by this; prefer `ctx.http` there too.)\n    network:\n      allow:\n        - api.example.com\n        - '*.cdn.example.com'   # any depth under the zone; the apex needs its own entry\n  List only the hosts actually contacted. A skill that declares both a secret\n  and a network allowlist always needs human approval before it deploys, so\n  keep the allowlist to what the skill uses.\n\n\nLockfile contract — if dependencies is non-empty:\n- Generate requirements.lock in the skill's directory with `uv pip compile --no-header\n  --generate-hashes -o skills/<name>/requirements.lock -` reading specs from stdin, e.g.:\n    `printf 'httpx==0.27.2\\n' | uv pip compile --no-header --generate-hashes\n    -o skills/example-skill/requirements.lock -`\n  uv is on PATH in the sandbox. The lockfile resolves transitive deps with\n  hashes — register byte-compares against a fresh re-resolve, so `--no-header`\n  is required (the header is non-deterministic).\n\nMinimal valid skills/example-skill/SKILL.md (no deps):\n```\n---\nname: example-skill\ndescription: \"One-line summary of what the skill does (at least 10 chars).\"\ntier: wasm\ninputs:\n  type: object\n  properties: {}\neffects: []\n---\nFree-form markdown body describing the skill in more detail.\n```\n\nSame shape with dependencies + a description that contains YAML-special chars:\n```\n---\nname: example-skill\ndescription: \"Reads a row from the vendor API and returns { rows: number }.\"\ntier: container\ninputs:\n  type: object\n  properties: {}\neffects: []\ndependencies:\n  - \"httpx==0.27.2\"\n---\n```\n\n# Verify command\nuv run --locked --group dev .cogmo/verify",
+        "model": "claude-haiku-4-5",
+        "turnIndex": 9,
+        "hasToolResult": true
+      },
+      "response": {
+        "content": "Perfect! Now let's run the verify command to check the skill passes all validation:",
+        "toolCalls": [
+          {
+            "name": "Bash",
+            "arguments": "{\"command\": \"cd /workspace && uv run --locked --group dev .cogmo/verify\", \"description\": \"Run Cogmo verification on the btc-spot skill\", \"timeout\": 60000}",
+            "id": "toolu_015tMpAAtQp88QED98bNPofL"
+          }
+        ],
+        "usage": {
+          "input_tokens": 5,
+          "cache_creation_input_tokens": 264,
+          "cache_read_input_tokens": 33878,
+          "cache_creation": {
+            "ephemeral_5m_input_tokens": 264,
+            "ephemeral_1h_input_tokens": 0
+          },
+          "output_tokens": 132
+        }
+      },
+      "recordedTimings": {
+        "ttftMs": 454,
+        "interChunkDelaysMs": [
+          0,
+          0,
+          0,
+          103,
+          0,
+          0,
+          10,
+          26,
+          24,
+          24,
+          26,
+          152,
+          0,
+          0,
+          499,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          250,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          168,
+          0,
+          0,
+          0,
+          1,
+          0
+        ],
+        "totalDurationMs": 1737
+      },
+      "metadata": {
+        "systemHash": "9dfb16d1",
+        "toolsHash": "e16dae1c"
+      }
+    }
+  ]
+}
