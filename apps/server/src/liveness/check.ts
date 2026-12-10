@@ -21,7 +21,7 @@ export type CheckReading =
       /** Fixed text and a normalized code, never platform text. */
       readonly output: string;
       readonly observedValue: number | null;
-      /** Platform text for the verdict log line only; never leaves the process otherwise. */
+      /** The check's own detail (platform text, row ids) for the verdict log line only; never leaves the process otherwise. */
       readonly detail: string | null;
     };
 
