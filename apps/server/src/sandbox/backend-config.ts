@@ -1,0 +1,18 @@
+import { z } from "zod";
+
+/** The OCI runtimes the sandbox accepts (design/sandbox.md → Runtime). */
+export const SandboxRuntimeSchema = z.enum(["runc"]);
+
+/**
+ * `SANDBOX_BACKEND`: `local-docker`, the only backend, and the default when
+ * unset. Any other value, such as `daytona`, is refused before a database
+ * connection, with the configurations that run.
+ */
+export const SandboxBackendSchema = z
+  .enum(["local-docker"], {
+    error: () =>
+      "the only sandbox backend is local-docker: set SANDBOX_BACKEND=local-docker with " +
+      `SANDBOX_RUNTIME=${SandboxRuntimeSchema.options.join(" or ")}, or leave SANDBOX_RUNTIME ` +
+      "unset to run without a sandbox",
+  })
+  .default("local-docker");

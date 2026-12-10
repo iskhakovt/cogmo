@@ -1,8 +1,9 @@
 /**
  * Each test runs the probe against a database migrated to all but the last
- * committed file. Dropping the tables the major's migrations create
- * (`owed_events` first, then `orchestration_cutovers`) stands in for a
- * database the major hasn't migrated.
+ * committed file. Dropping the two tables the probe's gate reads
+ * (`owed_events`, which the major's first migration creates, and
+ * `orchestration_cutovers`) stands in for a database the major hasn't
+ * migrated.
  */
 
 import { PGlite } from "@electric-sql/pglite";

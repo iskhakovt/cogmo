@@ -26,9 +26,9 @@ async function tableExists(db: Database, table: string): Promise<boolean> {
  * Operator upgrade). Runs under the bootstrap lock ahead of migrations, and
  * guards only a database this release hasn't migrated, the one the previous
  * release can start on again: it passes when `coding_tasks` doesn't exist,
- * and once {@link THIS_RELEASE_FIRST_TABLE} does. A task assigned `git-remote` after that is a residual of
- * design/sandbox.md → Failure modes, which the operator can cancel on this
- * release.
+ * and once {@link THIS_RELEASE_FIRST_TABLE} does. A task assigned
+ * `git-remote` after that is a residual of design/sandbox.md → Failure modes,
+ * which the operator can cancel on this release.
  *
  * The query reads only `status` and the assignment's `type`, against the
  * schema of whichever release last migrated the database, and names the

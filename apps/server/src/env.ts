@@ -2,6 +2,7 @@ import { createEnv } from "@t3-oss/env-core";
 import { match } from "ts-pattern";
 import { z } from "zod";
 import { LITELLM_REGISTRY_URL, OPENROUTER_MODELS_URL } from "./llm/catalog-urls.js";
+import { SandboxBackendSchema, SandboxRuntimeSchema } from "./sandbox/backend-config.js";
 import { resolveEnvFile } from "./secrets/env-file.js";
 import { refineTemporalTlsEnv, temporalTlsEnvFields } from "./temporal/tls.js";
 
@@ -131,21 +132,6 @@ export const ServiceAddressSchema = z.string().refine(
   },
   { message: "must be host:port, with no scheme, path or credentials (e.g. temporal:7233)" },
 );
-
-/** The OCI runtimes the sandbox accepts (design/sandbox.md → Runtime). */
-const SandboxRuntimeSchema = z.enum(["runc"]);
-
-/**
- * The sandbox backend: `local-docker`, the only one. Any other value, such as
- * `daytona`, is refused before a database connection, with the
- * configurations that run.
- */
-const SandboxBackendSchema = z.enum(["local-docker"], {
-  error: () =>
-    "the only sandbox backend is local-docker: set SANDBOX_BACKEND=local-docker with " +
-    `SANDBOX_RUNTIME=${SandboxRuntimeSchema.options.join(" or ")}, or leave SANDBOX_RUNTIME ` +
-    "unset to run without a sandbox",
-});
 
 /**
  * Full runtime env, validated at module load. Server entrypoints (`cogmo
@@ -349,7 +335,7 @@ export const env = createEnv({
     /** Short git SHA that `/health` reports as `releaseId`. No build step sets it; the deployment can. */
     GIT_SHA: z.string().optional(),
     /** The sandbox backend; `SandboxBackendSchema` refuses any but `local-docker`. */
-    SANDBOX_BACKEND: SandboxBackendSchema.default("local-docker"),
+    SANDBOX_BACKEND: SandboxBackendSchema,
     /**
      * OCI runtime for sandbox containers: `runc`, on a rootless Docker daemon
      * (design/sandbox.md → Runtime). Optional — when unset, the sandbox
