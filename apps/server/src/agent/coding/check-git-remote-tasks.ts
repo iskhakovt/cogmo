@@ -6,6 +6,13 @@ import { codingTasks } from "./store/schema.js";
 
 const PresentRowsSchema = executeRowsSchema(z.object({ present: z.boolean() }));
 
+/**
+ * The table this release's first migration creates. The previous release has
+ * none, and every later migration of this release follows it, so its
+ * presence means this release has migrated the database.
+ */
+const THIS_RELEASE_FIRST_TABLE = "owed_events";
+
 async function tableExists(db: Database, table: string): Promise<boolean> {
   const [row] = PresentRowsSchema.parse(
     await db.execute(sql`SELECT to_regclass(${table}::text) IS NOT NULL AS present`),
@@ -19,8 +26,7 @@ async function tableExists(db: Database, table: string): Promise<boolean> {
  * Operator upgrade). Runs under the bootstrap lock ahead of migrations, and
  * guards only a database this release hasn't migrated, the one the previous
  * release can start on again: it passes when `coding_tasks` doesn't exist,
- * and once `orchestration_cutovers`, which this release's migrations create,
- * does. A task assigned `git-remote` after that is a residual of
+ * and once {@link THIS_RELEASE_FIRST_TABLE} does. A task assigned `git-remote` after that is a residual of
  * design/sandbox.md → Failure modes, which the operator can cancel on this
  * release.
  *
@@ -30,7 +36,7 @@ async function tableExists(db: Database, table: string): Promise<boolean> {
  */
 export async function checkNoUnfinishedGitRemoteTasks(db: Database): Promise<void> {
   if (!(await tableExists(db, "coding_tasks"))) return;
-  if (await tableExists(db, "orchestration_cutovers")) return;
+  if (await tableExists(db, THIS_RELEASE_FIRST_TABLE)) return;
   const unfinished = await db
     .select({ id: codingTasks.id })
     .from(codingTasks)

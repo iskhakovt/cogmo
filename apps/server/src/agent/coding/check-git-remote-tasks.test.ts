@@ -1,7 +1,8 @@
 /**
  * Each test runs the probe against a database migrated to all but the last
- * committed file. Dropping `orchestration_cutovers` stands in for a database
- * the major hasn't migrated: the table first appears in its migrations.
+ * committed file. Dropping the tables the major's migrations create
+ * (`owed_events` first, then `orchestration_cutovers`) stands in for a
+ * database the major hasn't migrated.
  */
 
 import { PGlite } from "@electric-sql/pglite";
@@ -13,7 +14,7 @@ import * as schema from "../../db/schemas.js";
 import { transactor } from "../../db/transactor.js";
 import { insertCodingTaskAt } from "../../test/coding-fixtures.js";
 import { migrateAllButLast } from "../../test/pending-migration.js";
-import { orchestrationCutovers } from "../store/schema.js";
+import { type CutoverStatusValue, orchestrationCutovers } from "../store/schema.js";
 import { checkNoUnfinishedGitRemoteTasks } from "./check-git-remote-tasks.js";
 import { type CodingTaskStatus, DrizzleCodingStore } from "./store/index.js";
 
@@ -49,7 +50,7 @@ afterEach(async () => {
 });
 
 async function unmigratedByTheMajor(): Promise<void> {
-  await db.execute(sql`DROP TABLE orchestration_cutovers`);
+  await db.execute(sql`DROP TABLE orchestration_cutovers, owed_events`);
 }
 
 describe("checkNoUnfinishedGitRemoteTasks", { timeout: 30_000 }, () => {
@@ -95,16 +96,23 @@ describe("checkNoUnfinishedGitRemoteTasks", { timeout: 30_000 }, () => {
     }
   });
 
-  it.each(["no", "a rearming", "a done"] as const)(
-    "passes once the major has migrated, with %s cutover row",
-    async (row) => {
-      await insertCodingTaskAt(tx, codingStore, "executing", GIT_REMOTE);
-      if (row !== "no") {
-        const status = row === "a done" ? "done" : "rearming";
-        await db.insert(orchestrationCutovers).values({ kind: "inngest_to_temporal", status });
-      }
+  it.each<[string, CutoverStatusValue | null]>([
+    ["no", null],
+    ["a rearming", "rearming"],
+    ["a done", "done"],
+  ])("passes once the major has migrated, with %s cutover row", async (_label, status) => {
+    await insertCodingTaskAt(tx, codingStore, "executing", GIT_REMOTE);
+    if (status !== null) {
+      await db.insert(orchestrationCutovers).values({ kind: "inngest_to_temporal", status });
+    }
 
-      await expect(checkNoUnfinishedGitRemoteTasks(db)).resolves.toBeUndefined();
-    },
-  );
+    await expect(checkNoUnfinishedGitRemoteTasks(db)).resolves.toBeUndefined();
+  });
+
+  it("passes after the major's first migration, before orchestration_cutovers", async () => {
+    await insertCodingTaskAt(tx, codingStore, "executing", GIT_REMOTE);
+    await db.execute(sql`DROP TABLE orchestration_cutovers`);
+
+    await expect(checkNoUnfinishedGitRemoteTasks(db)).resolves.toBeUndefined();
+  });
 });

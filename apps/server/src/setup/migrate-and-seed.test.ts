@@ -37,7 +37,7 @@ describe("migrateAndSeed", { timeout: 30_000 }, () => {
       branch: "cogmo/fixture",
     });
     // A database the major hasn't migrated, which the probe guards.
-    await db.execute(sql`DROP TABLE orchestration_cutovers`);
+    await db.execute(sql`DROP TABLE orchestration_cutovers, owed_events`);
 
     await expect(
       migrateAndSeed(
