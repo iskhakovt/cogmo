@@ -236,10 +236,10 @@ describe("pipeline-gate-waiter", () => {
 
     await until(async () => (await statusOf(waiterId)) === "CANCELLED", 15_000);
     expect(resolves.filter((r) => r.runId === runId).map((r) => r.decision)).toEqual(["cancelled"]);
-    expect(notices).toContainEqual({
-      conversationId: "conv-1",
-      text: '❌ Pipeline "issue-to-pr" cancelled.',
-    });
+    // The resolver sends its notice after the cancel that ends the waiter.
+    const cancelNotice = '❌ Pipeline "issue-to-pr" cancelled.';
+    await until(() => notices.some((n) => n.text === cancelNotice), 15_000);
+    expect(notices).toContainEqual({ conversationId: "conv-1", text: cancelNotice });
   });
 });
 
