@@ -83,8 +83,11 @@ slice that moves it.
   use case's throw, writes the failure to the row under the run's claim,
   logs the text and throws a non-retryable `ApplicationFailure` whose type is
   its first detail's `kind`, so `readActivityFailure` parses it. Once the
-  activity's `cancellationSignal` has aborted, the wrapper rethrows untouched,
-  so the scrub interceptor reports the cancellation. Reference:
+  activity's `cancellationSignal` has aborted, the wrapper rethrows a
+  `CancelledFailure` or an abort error untouched, so the scrub interceptor
+  reports the cancellation, and sanitises any other throw as a bug. The use
+  case throws a `CancelledFailure` on that abort, never its I/O's own error.
+  Reference:
   `recordingActivity` ([coding-delegation.md](../../design/coding-delegation.md#activities)).
 - **A workflow reads a failure with `readActivityFailure(error, Schema)`**
   (`src/temporal/activity-failure.ts`): the error union the schema parses, or
