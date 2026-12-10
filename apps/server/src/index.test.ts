@@ -4,7 +4,7 @@ import { runBootChecks } from "./boot/checks.js";
 import { bootstrapCore } from "./boot/core.js";
 import { bootstrapRuntime } from "./boot/runtime.js";
 import { bootstrapSandbox } from "./boot/sandbox.js";
-import { bootstrapSkillRunner, reconcileSkillsMirrorAtBoot } from "./boot/skills.js";
+import { bootstrapSkillRunner } from "./boot/skills.js";
 import type { CoreDeps, RuntimeDeps, SandboxDeps, SkillRunnerHandle } from "./boot/stages.js";
 import { connectOrchestration, createOrchestration, type Orchestration } from "./boot/temporal.js";
 import { bootstrap } from "./index.js";
@@ -25,39 +25,9 @@ vi.mock("./boot/temporal.js", () => ({
   temporalTarget: vi.fn(),
 }));
 vi.mock("./boot/sandbox.js", () => ({ bootstrapSandbox: vi.fn() }));
-vi.mock("./boot/skills.js", () => ({
-  bootstrapSkillRunner: vi.fn(),
-  reconcileSkillsMirrorAtBoot: vi.fn(),
-}));
+vi.mock("./boot/skills.js", () => ({ bootstrapSkillRunner: vi.fn() }));
 
 describe("bootstrap", () => {
-  it("starts the runtime only once the skills remote's boot reconcile has finished", async () => {
-    vi.mocked(bootstrapCore).mockResolvedValue(mock<CoreDeps>());
-    vi.mocked(runBootChecks).mockImplementation(async (context, checks) => {
-      for (const check of checks) await check(context);
-    });
-    vi.mocked(connectOrchestration).mockResolvedValue(mock<TemporalConnection>());
-    vi.mocked(createOrchestration).mockReturnValue(mock<Orchestration>());
-    vi.mocked(bootstrapSandbox).mockResolvedValue(mock<SandboxDeps>());
-    vi.mocked(bootstrapSkillRunner).mockResolvedValue(mock<SkillRunnerHandle>());
-    vi.mocked(bootstrapRuntime).mockResolvedValue(mock<RuntimeDeps>());
-    let finishReconcile: () => void = () => {};
-    vi.mocked(reconcileSkillsMirrorAtBoot).mockReturnValue(
-      new Promise<void>((resolve) => {
-        finishReconcile = resolve;
-      }),
-    );
-
-    const booted = bootstrap();
-    await vi.waitFor(() => expect(reconcileSkillsMirrorAtBoot).toHaveBeenCalledTimes(1));
-    await new Promise((resolve) => setTimeout(resolve, 10));
-    expect(bootstrapRuntime).not.toHaveBeenCalled();
-
-    finishReconcile();
-    await booted;
-    expect(bootstrapRuntime).toHaveBeenCalledTimes(1);
-  });
-
   it("connects Temporal in the boot checks and hands the runtime the orchestration", async () => {
     const connection = mock<TemporalConnection>();
     const orchestration = mock<Orchestration>();
@@ -70,7 +40,6 @@ describe("bootstrap", () => {
     vi.mocked(bootstrapSandbox).mockResolvedValue(mock<SandboxDeps>());
     vi.mocked(bootstrapSkillRunner).mockResolvedValue(mock<SkillRunnerHandle>());
     vi.mocked(bootstrapRuntime).mockResolvedValue(mock<RuntimeDeps>());
-    vi.mocked(reconcileSkillsMirrorAtBoot).mockResolvedValue();
 
     const booted = await bootstrap();
 

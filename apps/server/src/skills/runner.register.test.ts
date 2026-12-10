@@ -5346,8 +5346,8 @@ effects:
     /**
      * Standard skills setup + a second bare repo acting as the configured
      * remote. After register/approve/rollback, the remote's main should
-     * equal the skills bare repo's main — without this the Daytona-backed
-     * coding flow would clone a stale skill set.
+     * equal the skills bare repo's main — without this a coding task's PR
+     * would target a stale skill set.
      */
     async function setupRepoWithRemote(): Promise<RepoSetup & { remote: string }> {
       let remote = "";
@@ -5590,8 +5590,8 @@ effects:
 
         // Approve. Local main should advance to the deploy sha AND the
         // remote should follow — the regression case is "approve advances
-        // local but leaves remote on the seed commit", which would silently
-        // break Daytona-backed coding tasks operating on the skill.
+        // local but leaves remote on the seed commit", which would leave a
+        // coding task's PR base behind the skill.
         const approved = await runner.approveDeploy({ pendingId, origin: OWNER });
         assertStatus(approved, "live");
         expect(approved.gitSha).toBe(sha);

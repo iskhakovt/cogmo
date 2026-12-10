@@ -375,7 +375,7 @@ describe("configureSkillsRemote", () => {
         ),
       ).toBe(`${layout} 9.9.9`);
       expect(await git(skillsPath, "rev-parse", `${layout}^`)).toBe(remoteSha);
-      // The remote gets the commits a git-remote task branches from.
+      // The remote, a task's PR base, gets the adopt's commits.
       expect(await readMainSha(remoteUrl.replace("file://", ""))).toBe(main);
     } finally {
       await close();
