@@ -16,6 +16,7 @@ function runRow(overrides: Partial<SkillRunRow>): SkillRunRow {
     output: null,
     error: null,
     errorKind: null,
+    skipReason: null,
     resourceUsage: null,
     idempotencyKey: "key-1",
     recoveryPoint: "started",

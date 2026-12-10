@@ -45,6 +45,11 @@ export interface InvokeArgs {
   trigger?: SkillRunTrigger;
   idempotencyKey?: string;
   runAs: SkillRunAs;
+  /**
+   * The caller's cancellation, checked immediately before the run row is
+   * written: an aborted attempt throws its reason and writes no row.
+   */
+  signal?: AbortSignal;
 }
 
 /**
@@ -97,6 +102,9 @@ export async function invokeSkill(
   if (prepared.isErr()) return err(prepared.error);
   const runtime = prepared.value;
 
+  // An attempt its caller abandoned while it prepared (a cron fire's attempt
+  // past its heartbeat timeout) starts no run.
+  opts.signal?.throwIfAborted();
   const start = await startRun(deps, {
     skillId: skill.id,
     trigger,

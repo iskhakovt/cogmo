@@ -9,7 +9,7 @@ import {
 } from "./run-result.js";
 
 function finishedRow(fields: Pick<SkillRunRow, "status" | "output" | "error" | "errorKind">) {
-  return { id: "run-1", ...fields };
+  return { id: "run-1", skipReason: null, ...fields };
 }
 
 describe("skillRunErrorClass", () => {
@@ -29,6 +29,7 @@ describe("skillRunErrorClass", () => {
     ["host_lost", "pausing"],
     ["result_lost", "lost"],
     ["unknown", "legacy"],
+    ["fire_skipped", "skipped"],
   ])("classes %s as %s", (kind, errorClass) => {
     expect(skillRunErrorClass(kind)).toBe(errorClass);
   });
@@ -36,22 +37,48 @@ describe("skillRunErrorClass", () => {
 
 describe("runErrorOf", () => {
   it("reads no error from a row without one", () => {
-    expect(runErrorOf({ id: "run-1", output: { n: 1 }, error: null, errorKind: null })).toBeNull();
+    expect(
+      runErrorOf({ id: "run-1", skipReason: null, output: { n: 1 }, error: null, errorKind: null }),
+    ).toBeNull();
   });
 
   it("reads an error with its kind, and the output only an output_invalid keeps", () => {
     expect(
-      runErrorOf({ id: "run-1", output: null, error: "boom", errorKind: "load_failed" }),
+      runErrorOf({
+        id: "run-1",
+        skipReason: null,
+        output: null,
+        error: "boom",
+        errorKind: "load_failed",
+      }),
     ).toEqual({ kind: "load_failed", message: "boom" });
     expect(
-      runErrorOf({ id: "run-1", output: { n: "x" }, error: "bad", errorKind: "output_invalid" }),
+      runErrorOf({
+        id: "run-1",
+        skipReason: null,
+        output: { n: "x" },
+        error: "bad",
+        errorKind: "output_invalid",
+      }),
     ).toEqual({ kind: "output_invalid", message: "bad", output: { n: "x" } });
   });
 
+  it("reads a fire's skip with its reason", () => {
+    expect(
+      runErrorOf({
+        id: "run-1",
+        output: null,
+        error: "skill is disabled",
+        errorKind: "fire_skipped",
+        skipReason: "skill_disabled",
+      }),
+    ).toEqual({ kind: "fire_skipped", message: "skill is disabled", skipReason: "skill_disabled" });
+  });
+
   it("throws on an error with no kind, which the CHECK rules out", () => {
-    expect(() => runErrorOf({ id: "run-1", output: null, error: "boom", errorKind: null })).toThrow(
-      /run-1 has an error and no error_kind/,
-    );
+    expect(() =>
+      runErrorOf({ id: "run-1", skipReason: null, output: null, error: "boom", errorKind: null }),
+    ).toThrow(/run-1 has an error and no error_kind/);
   });
 });
 
