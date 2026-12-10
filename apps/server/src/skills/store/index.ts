@@ -28,6 +28,7 @@ import type {
 import {
   RUNNING_RUN,
   skillContextCalls,
+  type skillCronSkipReason,
   type skillDeployStatus,
   skillDeploys,
   type skillRiskTier,
@@ -102,6 +103,8 @@ export interface SkillsMirrorRow {
 export type SkillRunRecoveryPoint = (typeof skillRunRecoveryPoint.enumValues)[number];
 /** See {@link skillRunErrorKind} in schema.ts. */
 export type SkillRunErrorKind = (typeof skillRunErrorKind.enumValues)[number];
+/** See {@link skillCronSkipReason} in schema.ts. */
+export type SkillCronSkipReason = (typeof skillCronSkipReason.enumValues)[number];
 
 export interface SkillRow {
   id: string;
@@ -162,6 +165,8 @@ export interface SkillRunRow {
   error: string | null;
   /** Set iff `error` is. */
   errorKind: SkillRunErrorKind | null;
+  /** Set iff `errorKind` is `fire_skipped`. */
+  skipReason: SkillCronSkipReason | null;
   /**
    * Per-run wall-clock + peak-memory metrics. Null before
    * `recovery_point='executed'`; written with the executed payload or by
@@ -405,8 +410,10 @@ export interface ExecuteRollbackParams {
  * has an output (`chk_skill_runs_outcome`).
  */
 export type SkillRunError =
-  | { kind: Exclude<SkillRunErrorKind, "output_invalid">; message: string }
-  | { kind: "output_invalid"; message: string; output: unknown | null };
+  | { kind: Exclude<SkillRunErrorKind, "output_invalid" | "fire_skipped">; message: string }
+  | { kind: "output_invalid"; message: string; output: unknown | null }
+  /** A cron fire's skip tombstone: no skill code ran. */
+  | { kind: "fire_skipped"; message: string; skipReason: SkillCronSkipReason };
 
 /** The kinds a run that failed before its dispatch records: no skill code ran. */
 export type PreDispatchErrorKind = Extract<
@@ -430,6 +437,27 @@ export type ExecutedOutcome =
 export type SkillRunVerdict =
   | { status: "success"; output: unknown | null }
   | { status: "error"; error: SkillRunError };
+
+/** A cron fire's skip, as the tombstone {@link SkillStore.skipKeyedRun} writes. */
+export interface SkipKeyedRunParams {
+  skillId: string;
+  trigger: SkillRunTrigger;
+  inputs: unknown;
+  idempotencyKey: string;
+  skipReason: SkillCronSkipReason;
+  /** What the reason alone doesn't say: the tombstone's `error`. */
+  message: string;
+  finishedAt: Date;
+}
+
+/** Outcome of {@link SkillStore.skipKeyedRun}. */
+export type SkipKeyedRun =
+  /** The tombstone holds the key: no run can start under it. */
+  | { kind: "inserted" }
+  /** A run already held the key, in whatever state it is. */
+  | { kind: "recovered"; row: SkillRunRow }
+  /** The skill row is gone, so its foreign key refuses any run under the key. */
+  | { kind: "no_skill" };
 
 /** Outcome of {@link SkillStore.transitionToDispatched}. */
 export type DispatchRunTransition =
@@ -660,6 +688,14 @@ export interface SkillStore {
   ): Promise<{ kind: "new" | "recovered"; row: SkillRunRow }>;
 
   /**
+   * Fence a skipped cron fire's key: insert a `finished` `fire_skipped` error
+   * row under it, through the keyed insert {@link startOrRecoverRun} uses, so
+   * an attempt that reaches `startOrRecoverRun` later replays the skip
+   * instead of running. A row the key already holds is recovered untouched.
+   */
+  skipKeyedRun(tx: Transaction, params: SkipKeyedRunParams): Promise<SkipKeyedRun>;
+
+  /**
    * Atomic transition `started → dispatched`, writing `deadline_at`; a
    * runtime takes it immediately before sending the task. `swept` when the
    * sweeper finished the row first; any other state is a bug and throws.
@@ -747,6 +783,7 @@ interface OutcomeColumns {
   output: unknown | null;
   error: string | null;
   errorKind: SkillRunErrorKind | null;
+  skipReason: SkillCronSkipReason | null;
 }
 
 /**
@@ -770,14 +807,17 @@ function stuckAt(point: StuckRun["stuckAt"], cutoffs: StuckRunCutoffs): SQL | un
 
 /** A run error's columns: only an `output_invalid` keeps an output. */
 function errorColumns(error: SkillRunError): OutcomeColumns {
-  return {
-    output: match(error)
-      .with({ kind: "output_invalid" }, ({ output }) => output)
-      .with({ kind: P.not("output_invalid") }, () => null)
-      .exhaustive(),
-    error: error.message,
-    errorKind: error.kind,
-  };
+  const columns = { error: error.message, errorKind: error.kind };
+  return match(error)
+    .returnType<OutcomeColumns>()
+    .with({ kind: "output_invalid" }, ({ output }) => ({ ...columns, output, skipReason: null }))
+    .with({ kind: "fire_skipped" }, ({ skipReason }) => ({ ...columns, output: null, skipReason }))
+    .with({ kind: P.not(P.union("output_invalid", "fire_skipped")) }, () => ({
+      ...columns,
+      output: null,
+      skipReason: null,
+    }))
+    .exhaustive();
 }
 
 /**
@@ -1543,6 +1583,39 @@ export class DrizzleSkillStore implements SkillStore {
     return { kind: inserted ? "new" : "recovered", row };
   }
 
+  async skipKeyedRun(tx: Transaction, params: SkipKeyedRunParams): Promise<SkipKeyedRun> {
+    const [skill] = await tx
+      .select({ id: skills.id })
+      .from(skills)
+      .where(eq(skills.id, params.skillId));
+    if (skill === undefined) return { kind: "no_skill" };
+    // Keyed insert: see `.agents/rules/inngest.md`. No skill code runs, as no
+    // one, so the audit columns stay null (`chk_skill_runs_audit_together`).
+    const rows = await tx
+      .insert(skillRuns)
+      .values({
+        skillId: params.skillId,
+        trigger: params.trigger,
+        inputs: params.inputs,
+        status: "error",
+        error: params.message,
+        errorKind: "fire_skipped",
+        skipReason: params.skipReason,
+        resourceUsage: { wallClockMs: 0, peakMemoryBytes: null },
+        idempotencyKey: params.idempotencyKey,
+        recoveryPoint: "finished",
+        shadow: false,
+        finishedAt: params.finishedAt,
+      })
+      .onConflictDoUpdate({
+        target: skillRuns.idempotencyKey,
+        set: { idempotencyKey: params.idempotencyKey },
+      })
+      .returning({ ...getTableColumns(skillRuns), inserted: sql<boolean>`(xmax = 0)` });
+    const { inserted, ...row } = single(rows);
+    return inserted ? { kind: "inserted" } : { kind: "recovered", row };
+  }
+
   async transitionToDispatched(
     tx: Transaction,
     params: { id: string; deadlineAt: Date },
@@ -1570,7 +1643,12 @@ export class DrizzleSkillStore implements SkillStore {
   ): Promise<ExecuteRunTransition> {
     const outcomeColumns = match(params.outcome)
       .returnType<OutcomeColumns>()
-      .with({ kind: "output" }, ({ output }) => ({ output, error: null, errorKind: null }))
+      .with({ kind: "output" }, ({ output }) => ({
+        output,
+        error: null,
+        errorKind: null,
+        skipReason: null,
+      }))
       .with({ kind: "error" }, ({ error }) => errorColumns(error))
       .exhaustive();
     const updated = await tx
@@ -1707,6 +1785,7 @@ export class DrizzleSkillStore implements SkillStore {
         output,
         error: null,
         errorKind: null,
+        skipReason: null,
       }))
       .with({ status: "error" }, ({ error }) => ({ status: "error", ...errorColumns(error) }))
       .exhaustive();

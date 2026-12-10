@@ -24,7 +24,7 @@ export type RunStart =
 
 /** The outcome an `executed` or `finished` row holds. */
 export function executedOutcomeOf(
-  row: Pick<SkillRunRow, "id" | "output" | "error" | "errorKind">,
+  row: Pick<SkillRunRow, "id" | "output" | "error" | "errorKind" | "skipReason">,
 ): ExecutedOutcome {
   const error = runErrorOf(row);
   return error === null ? { kind: "output", output: row.output } : { kind: "error", error };
