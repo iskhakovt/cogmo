@@ -60,7 +60,7 @@ export async function withOneShotSession<T, E>(
   let session: SandboxSession;
   try {
     signal?.throwIfAborted();
-    // A pull or snapshot build can run long and takes no signal. It holds
+    // An image pull can run long and takes no signal. It holds
     // nothing for this call, so an abort only stops the wait.
     const image = host.sandbox.ensureImagePresent(host.image, spec.resourceLimits);
     await (signal ? abortable(image, signal) : image);

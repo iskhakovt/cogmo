@@ -6,6 +6,7 @@
  */
 
 import type { PGlite } from "@electric-sql/pglite";
+import { sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/pglite";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { DrizzleCodingStore } from "../agent/coding/store/index.js";
@@ -35,6 +36,8 @@ describe("migrateAndSeed", { timeout: 30_000 }, () => {
       type: "git-remote",
       branch: "cogmo/fixture",
     });
+    // A database the major hasn't migrated, which the probe guards.
+    await db.execute(sql`DROP TABLE orchestration_cutovers`);
 
     await expect(
       migrateAndSeed(
