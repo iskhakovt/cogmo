@@ -183,24 +183,6 @@ export const cooldownCauseClass = ["A", "B", "invariant", "bug"] as const;
 export type CooldownCauseClass = (typeof cooldownCauseClass)[number];
 
 /**
- * Map the `conversation/errored.errorClass` field onto the
- * `causeClass` taxonomy. v1 mapping:
- *  - `"NonRetriableError"` → `"B"`
- *  - `"WorkerDeath"` (injected by `handle-message-reconcile`) → `"A"`
- *  - else → `"bug"` (residual bucket — covers retriable-class errors
- *    that exhausted Inngest retries AND history-invariant violations
- *    that don't have a typed Error class today).
- *
- * Refine when a typed `HistoryInvariantError` lands and/or when
- * retriable-class names need to map to `"A"` precisely.
- */
-export function deriveCauseClass(errorClass: string): CooldownCauseClass {
-  if (errorClass === "NonRetriableError") return "B";
-  if (errorClass === "WorkerDeath") return "A";
-  return "bug";
-}
-
-/**
  * Fires every time `recover-conversation` writes `cooldown_state`
  * (initial arm or doubled-on-half-open-failure). Subscribers: evolution
  * failure-reflector, future alerting / metrics sinks. Pairs with
@@ -281,20 +263,6 @@ export const conversationCooldownCleared = eventType("conversation/cooldown/clea
 });
 
 export type ConversationCooldownClearedData = z.infer<typeof conversationCooldownCleared.schema>;
-
-/**
- * Wall-clock seconds from a cooldown's `lastErroredAt` anchor to now.
- * Shared by every clear-site so the elapsed math can't drift between
- * `handle-message`'s success-path emit and the transport-side emits.
- *
- * `Math.max(0, ...)` guards against clock skew on hosts whose system
- * clock moved backward between the cooldown write and the clear (NTP
- * step, VM clock drift). Downstream consumers can assume the field is
- * non-negative even under adversarial timing.
- */
-export function calculateElapsedCooldown(lastErroredAt: string): number {
-  return Math.max(0, (Date.now() - Date.parse(lastErroredAt)) / 1000);
-}
 
 /**
  * Build a `conversation/cooldown/cleared` event payload with a

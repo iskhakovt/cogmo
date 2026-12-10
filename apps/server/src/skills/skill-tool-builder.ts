@@ -128,9 +128,10 @@ export function buildSkillToolSpec(
     // Durable: a skill run executes arbitrary Python with side effects
     // (network writes via ctx, Hindsight retains) and, for a container skill, spins up a
     // sandbox. Non-durable it would re-invoke once per remaining step
-    // boundary of the turn. The cached value is the JSON-stringified
-    // output the model saw — exactly-once execution AND a stable persisted
-    // tool_result.
+    // boundary of the turn. The step caches the outcome the model saw,
+    // output or rejection, so the persisted tool_result stays stable. When
+    // the tool-call context supplies a key, the runner executes the skill
+    // body at most once per key; without one, each call is a fresh run.
     durable: true,
     // `SkillInputs` is structurally `JsonSchema` — both pin `type: "object"`
     // (literal) + optional `properties`/`required` + a permissive index

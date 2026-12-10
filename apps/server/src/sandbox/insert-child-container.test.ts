@@ -153,7 +153,13 @@ describe("insertChildContainer", () => {
 
     expect(inserted.isErr() && inserted.error.kind).toBe("record_failed");
     // The removal finishes in the background.
-    await vi.waitFor(() => expect(container.remove).toHaveBeenCalledWith({ force: true, v: true }));
+    await vi.waitFor(() =>
+      expect(container.remove).toHaveBeenCalledWith({
+        force: true,
+        v: true,
+        abortSignal: expect.any(AbortSignal),
+      }),
+    );
     expect(docker.getContainer).toHaveBeenCalledWith("child-container");
     expect(await tx((trx) => store.getContainerByDockerId(trx, "child-container"))).toBeUndefined();
   });
@@ -173,7 +179,13 @@ describe("insertChildContainer", () => {
     expect(inserted._unsafeUnwrapErr()).toEqual({ kind: "record_failed" });
     expect(container.remove).not.toHaveBeenCalled();
     kill.resolve();
-    await vi.waitFor(() => expect(container.remove).toHaveBeenCalledWith({ force: true, v: true }));
+    await vi.waitFor(() =>
+      expect(container.remove).toHaveBeenCalledWith({
+        force: true,
+        v: true,
+        abortSignal: expect.any(AbortSignal),
+      }),
+    );
   });
 
   it("rethrows a failure that is not the store's, such as a column's schema refusing the row, and still removes the container", async () => {
@@ -183,7 +195,13 @@ describe("insertChildContainer", () => {
     await expect(
       insertChildContainer({ store, runInTx: tx, docker }, child, NO_CUT_OFF),
     ).rejects.toThrow(/cpus/);
-    await vi.waitFor(() => expect(container.remove).toHaveBeenCalledWith({ force: true, v: true }));
+    await vi.waitFor(() =>
+      expect(container.remove).toHaveBeenCalledWith({
+        force: true,
+        v: true,
+        abortSignal: expect.any(AbortSignal),
+      }),
+    );
   });
 
   it("rethrows a Node programmer error that carries a code but is not the store's, and still removes the container", async () => {
@@ -199,7 +217,13 @@ describe("insertChildContainer", () => {
     await expect(
       insertChildContainer({ store, runInTx: misuse, docker }, child, NO_CUT_OFF),
     ).rejects.toThrow("must be of type string");
-    await vi.waitFor(() => expect(container.remove).toHaveBeenCalledWith({ force: true, v: true }));
+    await vi.waitFor(() =>
+      expect(container.remove).toHaveBeenCalledWith({
+        force: true,
+        v: true,
+        abortSignal: expect.any(AbortSignal),
+      }),
+    );
   });
 
   it.each([
@@ -231,7 +255,11 @@ describe("insertChildContainer", () => {
 
       expect(inserted._unsafeUnwrapErr()).toEqual({ kind: "record_failed" });
       await vi.waitFor(() =>
-        expect(container.remove).toHaveBeenCalledWith({ force: true, v: true }),
+        expect(container.remove).toHaveBeenCalledWith({
+          force: true,
+          v: true,
+          abortSignal: expect.any(AbortSignal),
+        }),
       );
     },
   );
@@ -248,7 +276,11 @@ describe("insertChildContainer", () => {
         insertChildContainer({ store, runInTx: misuse, docker }, child, NO_CUT_OFF),
       ).rejects.toThrow(code);
       await vi.waitFor(() =>
-        expect(container.remove).toHaveBeenCalledWith({ force: true, v: true }),
+        expect(container.remove).toHaveBeenCalledWith({
+          force: true,
+          v: true,
+          abortSignal: expect.any(AbortSignal),
+        }),
       );
     },
   );
@@ -301,7 +333,11 @@ describe("insertChildContainer", () => {
 
       expect(inserted._unsafeUnwrapErr()).toEqual({ kind: "record_failed" });
       await vi.waitFor(() =>
-        expect(container.remove).toHaveBeenCalledWith({ force: true, v: true }),
+        expect(container.remove).toHaveBeenCalledWith({
+          force: true,
+          v: true,
+          abortSignal: expect.any(AbortSignal),
+        }),
       );
       const row = await tx((trx) => store.getContainerByDockerId(trx, "child-container"));
       expect(row?.status).toBe("starting");
@@ -322,7 +358,11 @@ describe("insertChildContainer", () => {
 
       expect(inserted._unsafeUnwrapErr()).toEqual({ kind: "record_failed" });
       await vi.waitFor(() =>
-        expect(container.remove).toHaveBeenCalledWith({ force: true, v: true }),
+        expect(container.remove).toHaveBeenCalledWith({
+          force: true,
+          v: true,
+          abortSignal: expect.any(AbortSignal),
+        }),
       );
       const row = await tx((trx) => store.getContainerByDockerId(trx, "child-container"));
       expect(row?.status).toBe("starting");
@@ -350,7 +390,11 @@ describe("insertChildContainer", () => {
 
       expect(inserted._unsafeUnwrapErr()).toEqual({ kind: "cut_off" });
       await vi.waitFor(() =>
-        expect(container.remove).toHaveBeenCalledWith({ force: true, v: true }),
+        expect(container.remove).toHaveBeenCalledWith({
+          force: true,
+          v: true,
+          abortSignal: expect.any(AbortSignal),
+        }),
       );
       // The insert commits late, over a container already removed: the row goes to exited.
       held.resolve();
@@ -382,7 +426,11 @@ describe("insertChildContainer", () => {
       expect(container.remove).not.toHaveBeenCalled();
       kill.resolve();
       await vi.waitFor(() =>
-        expect(container.remove).toHaveBeenCalledWith({ force: true, v: true }),
+        expect(container.remove).toHaveBeenCalledWith({
+          force: true,
+          v: true,
+          abortSignal: expect.any(AbortSignal),
+        }),
       );
     });
 
@@ -416,7 +464,11 @@ describe("insertChildContainer", () => {
           (await tx((trx) => store.getContainerByDockerId(trx, "child-container")))?.status,
         ).toBe("exited"),
       );
-      expect(container.remove).toHaveBeenCalledWith({ force: true, v: true });
+      expect(container.remove).toHaveBeenCalledWith({
+        force: true,
+        v: true,
+        abortSignal: expect.any(AbortSignal),
+      });
     });
 
     describe("a late row another path moves before its exited write", () => {
@@ -612,7 +664,11 @@ describe("insertChildContainer", () => {
 
       expect(inserted._unsafeUnwrapErr()).toEqual({ kind: "cut_off" });
       await vi.waitFor(() =>
-        expect(container.remove).toHaveBeenCalledWith({ force: true, v: true }),
+        expect(container.remove).toHaveBeenCalledWith({
+          force: true,
+          v: true,
+          abortSignal: expect.any(AbortSignal),
+        }),
       );
       expect(opened).toBe(0);
       expect(

@@ -44,15 +44,38 @@ export async function checkRegisterDryRun(
     .exhaustive();
 }
 
+/** The skills image's count of what it cut from one file's check: `<check>: <path>: and <n> more <check> findings`. */
+const IMAGE_TAIL = /^(\S+): (\S+): and (\d+) more \1 findings$/;
+
+/** What a finding past the first 100 adds to a tail: the tail's head, its check, and how many findings it stands for. */
+interface LeftOut {
+  head: string;
+  check: string;
+  count: number;
+}
+
+function leftOut(finding: string): LeftOut {
+  const [, tailCheck, path, count] = finding.match(IMAGE_TAIL) ?? [];
+  if (tailCheck !== undefined && path !== undefined && count !== undefined) {
+    return { head: `${tailCheck}: ${path}`, check: tailCheck, count: Number(count) };
+  }
+  const check = finding.split(":", 1)[0] ?? "";
+  return { head: check, check, count: 1 };
+}
+
 /**
  * The first 100 findings, each cut at 400 code points, then one per check
  * counting what it found past them, the check being a finding's leading
- * `<id>:` (design/coding-delegation.md → Skills-repo pre-submit → Sizes).
+ * `<id>:` (design/coding-delegation.md → Skills-repo pre-submit → Sizes). An
+ * image tail past them adds its own count to a tail that keeps its file.
  */
 function boundFindings(findings: readonly string[]): readonly string[] {
-  const left = R.countBy(findings.slice(MAX_FINDINGS), (finding) => finding.split(":", 1)[0] ?? "");
+  const tails = R.groupBy(findings.slice(MAX_FINDINGS).map(leftOut), (left) => left.head);
   return [
     ...findings.slice(0, MAX_FINDINGS).map(cutDryRunText),
-    ...Object.entries(left).map(([check, n]) => `${check}: and ${n} more ${check} findings`),
+    ...Object.values(tails).map(
+      (group) =>
+        `${group[0].head}: and ${R.sumBy(group, (left) => left.count)} more ${group[0].check} findings`,
+    ),
   ];
 }

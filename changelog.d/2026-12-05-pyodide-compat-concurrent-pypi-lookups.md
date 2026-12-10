@@ -1,0 +1,1 @@
+Registering a wasm-tier skill looks up the PyPI wheels of the packages its `requirements.lock` pins concurrently, up to eight at a time, rather than one after another, so a skill with many dependencies registers faster. The issues reported, their order, and the fail-open handling of a lookup PyPI cannot answer are unchanged.

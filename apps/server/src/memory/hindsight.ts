@@ -1,9 +1,10 @@
 import { randomUUID } from "node:crypto";
-import { SpanStatusCode, trace } from "@opentelemetry/api";
+import { type Attributes, SpanStatusCode, trace } from "@opentelemetry/api";
 import {
   CLIENT_VERSION,
   type Client,
   type HindsightClient,
+  HindsightError,
   type MemoryItemInput,
   sdk,
 } from "@vectorize-io/hindsight-client";
@@ -82,6 +83,12 @@ const DetailErrorSchema = z.object({ detail: z.string() });
  * echoing the request path, which contains the bank id — stays an error rather
  * than a silently empty recall.
  */
+/** A failed call's `error.type`: Hindsight's HTTP status, or the error's class. */
+function errorType(err: unknown): string {
+  if (err instanceof HindsightError && err.statusCode !== undefined) return String(err.statusCode);
+  return err instanceof Error ? err.name : typeof err;
+}
+
 function isMissingBank(statusCode: number | undefined, error: unknown, bankId: string): boolean {
   if (statusCode !== 404) return false;
   const parsed = DetailErrorSchema.safeParse(error);
@@ -164,22 +171,10 @@ export class HindsightMemoryProvider implements MemoryProvider {
     if (options?.context !== undefined) opts.context = options.context;
     if (options?.metadata !== undefined) opts.metadata = options.metadata;
     if (options?.tags !== undefined) opts.tags = options.tags;
-    await tracer.startActiveSpan(
-      "memory.retain",
-      { attributes: { "memory.provider": this.name } },
-      async (span) => {
-        try {
-          await withRetry(() => this.#client.retain(bankId, content, opts), {
-            context: `hindsight.retain[${bankId}]`,
-          });
-        } catch (err) {
-          span.recordException(err instanceof Error ? err : new Error(String(err)));
-          span.setStatus({ code: SpanStatusCode.ERROR });
-          throw err;
-        } finally {
-          span.end();
-        }
-      },
+    await this.#retainSpan({}, () =>
+      withRetry(() => this.#client.retain(bankId, content, opts), {
+        context: `hindsight.retain[${bankId}]`,
+      }),
     );
   }
 
@@ -196,9 +191,35 @@ export class HindsightMemoryProvider implements MemoryProvider {
         observation_scopes: item.observationScopes,
       }),
     }));
-    await withRetry(() => this.#client.retainBatch(bankId, mapped, { async: true }), {
-      context: `hindsight.retainBatch[${bankId}]`,
-    });
+    await this.#retainSpan({ "memory.count": items.length }, () =>
+      withRetry(() => this.#client.retainBatch(bankId, mapped, { async: true }), {
+        context: `hindsight.retainBatch[${bankId}]`,
+      }),
+    );
+  }
+
+  /**
+   * Run a retain under an active `memory.retain` span, so its requests to
+   * Hindsight, retries included, are the span's children. A failure marks
+   * the span with its `error.type` alone: Hindsight's error message can quote
+   * the content it rejected.
+   */
+  #retainSpan(attributes: Attributes, retain: () => Promise<unknown>): Promise<void> {
+    return tracer.startActiveSpan(
+      "memory.retain",
+      { attributes: { "memory.provider": this.name, ...attributes } },
+      async (span) => {
+        try {
+          await retain();
+        } catch (err) {
+          span.setAttribute("error.type", errorType(err));
+          span.setStatus({ code: SpanStatusCode.ERROR });
+          throw err;
+        } finally {
+          span.end();
+        }
+      },
+    );
   }
 
   async recall(bankId: string, query: string, options?: RecallOptions): Promise<RecallResult> {

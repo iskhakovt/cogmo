@@ -76,6 +76,21 @@ function isBlockedV6(bytes: Uint8Array): boolean {
   ) {
     return embeddedV4At(12);
   }
+  // 64:ff9b:1::/48, local-use translation (RFC 8215). Refused whole: the
+  // operator picks the mechanism and prefix length, so nothing says whether
+  // or where an IPv4 address is embedded (RFC 8215 §5), and the block is not
+  // globally reachable (IANA special-purpose registry). Private targets are
+  // what it permits beyond the well-known prefix.
+  if (
+    bytes[0] === 0x00 &&
+    bytes[1] === 0x64 &&
+    bytes[2] === 0xff &&
+    bytes[3] === 0x9b &&
+    bytes[4] === 0x00 &&
+    bytes[5] === 0x01
+  ) {
+    return true;
+  }
   // 2002::/16, 6to4: the v4 address is the next four bytes.
   if (bytes[0] === 0x20 && bytes[1] === 0x02) return embeddedV4At(2);
   // 2001::/32, Teredo. Refused whole rather than judged by what it embeds:

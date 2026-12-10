@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { types } from "node:util";
 import canonicalize from "canonicalize";
 import * as R from "remeda";
 
@@ -55,35 +56,191 @@ function escapeIllFormed(s: string): string {
  * Only arrays and plain objects are walked. Anything else with a `toJSON`
  * reaches `canonicalize` untouched and takes its own path there.
  *
+ * The walk is iterative, as `canonicalize`'s is, so no depth of nesting
+ * overflows the call stack: model output has no nesting limit, and a digest
+ * must not depend on how much stack an invocation has left. It reads each
+ * container as `Array.prototype.map` and `Object.entries` do, in the same
+ * order, so the result is what the equivalent recursive map would build. An
+ * array {@link mapsNatively} can't vouch for (a proxy, a subclass) goes
+ * through its own `map`, recursing; parsed JSON never holds one.
+ *
  * `nonFinite` is what a non-finite number becomes.
  */
-function toCanonicalizable(
-  value: unknown,
-  ancestors: Set<object>,
-  nonFinite: (n: number) => unknown,
-): unknown {
-  if (typeof value === "string") return escapeIllFormed(value);
-  if (typeof value === "number" && !Number.isFinite(value)) return nonFinite(value);
-  if (value === null || typeof value !== "object") return value;
-  if (!Array.isArray(value) && !R.isPlainObject(value)) return value;
-  if (ancestors.has(value)) return { [CIRCULAR_KEY]: true };
+function toCanonicalizable(value: unknown, nonFinite: (n: number) => unknown): unknown {
+  return walk(value, new Set(), nonFinite);
+}
 
-  ancestors.add(value);
-  const encoded = Array.isArray(value)
-    ? value.map((v) => toCanonicalizable(v, ancestors, nonFinite))
-    : Object.fromEntries(
-        Object.entries(value).map(([k, v]) => [
-          escapeIllFormed(k),
-          toCanonicalizable(v, ancestors, nonFinite),
-        ]),
-      );
-  ancestors.delete(value);
+/**
+ * A container being walked. `next` yields its members in order, `put` records
+ * the encoding of the member `next` yielded last, and `deliver` hands the
+ * finished encoding to whatever holds the container.
+ */
+interface Frame {
+  readonly source: object;
+  readonly next: () => { value: unknown } | undefined;
+  readonly put: (encoded: unknown) => void;
+  readonly finish: () => unknown;
+  readonly deliver: (encoded: unknown) => void;
+}
+
+/**
+ * `ancestors` holds each container while its frame is open, so only a
+ * reference back up the current path reads as a cycle.
+ */
+function walk(value: unknown, ancestors: Set<object>, nonFinite: (n: number) => unknown): unknown {
+  const stack: Frame[] = [];
+  const visit = (member: unknown, deliver: (encoded: unknown) => void): void => {
+    if (typeof member === "string") deliver(escapeIllFormed(member));
+    else if (typeof member === "number" && !Number.isFinite(member)) deliver(nonFinite(member));
+    else if (member === null || typeof member !== "object") deliver(member);
+    else if (Array.isArray(member)) {
+      if (ancestors.has(member)) deliver({ [CIRCULAR_KEY]: true });
+      else if (mapsNatively(member))
+        defineSlot(stack, stack.length, arrayFrame(member, ancestors, deliver));
+      else deliver(mapOwn(member, ancestors, nonFinite));
+    } else if (R.isPlainObject(member)) {
+      if (ancestors.has(member)) deliver({ [CIRCULAR_KEY]: true });
+      else defineSlot(stack, stack.length, objectFrame(member, ancestors, deliver));
+    } else deliver(member);
+  };
+
+  let encoded: unknown;
+  visit(value, (v) => {
+    encoded = v;
+  });
+  for (let frame = stack.at(-1); frame !== undefined; frame = stack.at(-1)) {
+    const member = frame.next();
+    if (member !== undefined) {
+      visit(member.value, frame.put);
+      continue;
+    }
+    stack.pop();
+    ancestors.delete(frame.source);
+    frame.deliver(frame.finish());
+  }
   return encoded;
 }
 
 /**
+ * Whether `value.map` is the built-in on a plain array, so {@link arrayFrame}
+ * reproduces it: no proxy, subclass, or own `map` or `constructor`.
+ */
+function mapsNatively(value: unknown[]): boolean {
+  return (
+    !types.isProxy(value) &&
+    Object.getPrototypeOf(value) === Array.prototype &&
+    !Object.hasOwn(value, "map") &&
+    !Object.hasOwn(value, "constructor")
+  );
+}
+
+/**
+ * `array.map` over its members, for an array whose `map` the frames can't
+ * reproduce. A member that is another such array recurses here directly, so
+ * a level costs the stack one level of a plain recursive map does.
+ */
+function mapOwn(
+  array: unknown[],
+  ancestors: Set<object>,
+  nonFinite: (n: number) => unknown,
+): unknown {
+  ancestors.add(array);
+  const mapped = array.map((m) =>
+    isUnwalkableArray(m, ancestors)
+      ? mapOwn(m, ancestors, nonFinite)
+      : walk(m, ancestors, nonFinite),
+  );
+  ancestors.delete(array);
+  return mapped;
+}
+
+/** An array outside `ancestors` that {@link mapsNatively} can't vouch for. */
+function isUnwalkableArray(value: unknown, ancestors: ReadonlySet<object>): value is unknown[] {
+  return (
+    value !== null &&
+    typeof value === "object" &&
+    Array.isArray(value) &&
+    !ancestors.has(value) &&
+    !mapsNatively(value)
+  );
+}
+
+/**
+ * Sets `array[index]` as an own data property, as `map` and `Object.entries`
+ * build theirs, so an accessor `Array.prototype` holds at that index is never
+ * called.
+ */
+function defineSlot(array: unknown[], index: number, value: unknown): void {
+  Object.defineProperty(array, index, {
+    value,
+    writable: true,
+    enumerable: true,
+    configurable: true,
+  });
+}
+
+/** An array read as `Array.prototype.map` reads it: length once, absent indices left as holes. */
+function arrayFrame(
+  source: unknown[],
+  ancestors: Set<object>,
+  deliver: (encoded: unknown) => void,
+): Frame {
+  ancestors.add(source);
+  const length = source.length;
+  const encoded: unknown[] = new Array(length);
+  let index = 0;
+  let slot = 0;
+  return {
+    source,
+    next: () => {
+      while (index < length) {
+        const k = index++;
+        if (k in source) {
+          slot = k;
+          return { value: source[k] };
+        }
+      }
+      return undefined;
+    },
+    put: (v) => {
+      defineSlot(encoded, slot, v);
+    },
+    finish: () => encoded,
+    deliver,
+  };
+}
+
+/** A plain object read through one `Object.entries` snapshot, each key escaped as it is reached. */
+function objectFrame(
+  source: Record<PropertyKey, unknown>,
+  ancestors: Set<object>,
+  deliver: (encoded: unknown) => void,
+): Frame {
+  ancestors.add(source);
+  const entries = Object.entries(source);
+  const encoded: [string, unknown][] = [];
+  let index = 0;
+  let key = "";
+  return {
+    source,
+    next: () => {
+      if (index >= entries.length) return undefined;
+      const entry = entries[index++];
+      if (entry === undefined) return undefined;
+      key = escapeIllFormed(entry[0]);
+      return { value: entry[1] };
+    },
+    put: (v) => {
+      defineSlot(encoded, encoded.length, [key, v]);
+    },
+    finish: () => Object.fromEntries(encoded),
+    deliver,
+  };
+}
+
+/**
  * Stand-in hash input for a value no encoder could render: one holding a
- * `BigInt` or a throwing `toJSON`, or nested past the call stack. Distinct
+ * `BigInt`, a throwing `toJSON` or an ill-formed `toJSON` result. Distinct
  * unencodable inputs share it and compare equal; for tool arguments that can
  * only inflate Class D's counters for repeated calls to the *same* tool, which
  * the loop's side-effect gate and iteration cap bound; for a transcript head,
@@ -118,7 +275,7 @@ export function canonicalJsonAsSent(value: unknown): string {
 
 function encode(value: unknown, nonFinite: (n: number) => unknown): string {
   try {
-    return canonicalize(toCanonicalizable(value, new Set(), nonFinite)) ?? UNENCODABLE_ARGS;
+    return canonicalize(toCanonicalizable(value, nonFinite)) ?? UNENCODABLE_ARGS;
   } catch {
     return UNENCODABLE_ARGS;
   }

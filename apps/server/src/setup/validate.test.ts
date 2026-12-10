@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  type ValidationResult,
   validateAnthropicKey,
+  validateClaudeCodeOauthToken,
   validateGitHubPat,
   validateHindsight,
   validateOpenAICompatibleKey,
@@ -271,5 +273,80 @@ describe("validate* small uncovered branches", () => {
     const result = await v("key");
     expect(result.valid).toBe(false);
     expect(result.error).toContain("eai");
+  });
+});
+
+describe("validate* fetch validators: a non-Error rejection", () => {
+  const validators: ReadonlyArray<[string, () => Promise<ValidationResult>]> = [
+    ["validateAnthropicKey", () => validateAnthropicKey("key")],
+    ["validateOpenAICompatibleKey", () => validateOpenAICompatibleKey("key", "https://x.test/v1")],
+    ["validateTelegramToken", () => validateTelegramToken("token")],
+    ["validateTavilyKey", () => validateTavilyKey("key")],
+    ["validateGitHubPat", () => validateGitHubPat("pat")],
+    ["validateClaudeCodeOauthToken", () => validateClaudeCodeOauthToken("token")],
+    ["validateHindsight", () => validateHindsight("http://localhost:8888")],
+  ];
+
+  it.each(validators)("%s: stringifies a thrown string", async (_name, validate) => {
+    vi.stubGlobal("fetch", vi.fn().mockRejectedValue("socket hang up"));
+    expect(await validate()).toEqual({ valid: false, error: "Connection failed: socket hang up" });
+  });
+
+  it.each(validators)("%s: returns a result for a null rejection", async (_name, validate) => {
+    vi.stubGlobal("fetch", vi.fn().mockRejectedValue(null));
+    expect(await validate()).toEqual({ valid: false, error: "Connection failed: null" });
+  });
+
+  it.each(validators)("%s: keeps a non-Error's string message", async (_name, validate) => {
+    vi.stubGlobal("fetch", vi.fn().mockRejectedValue({ message: "socket hang up" }));
+    expect(await validate()).toEqual({ valid: false, error: "Connection failed: socket hang up" });
+  });
+
+  it("keeps a thrown function's string message", async () => {
+    const thrown = Object.assign(() => {}, { message: "socket hang up" });
+    vi.stubGlobal("fetch", vi.fn().mockRejectedValue(thrown));
+    expect(await validateHindsight("http://localhost:8888")).toEqual({
+      valid: false,
+      error: "Connection failed: socket hang up",
+    });
+  });
+
+  const revoked = Proxy.revocable({}, {});
+  revoked.revoke();
+  const unprintable: ReadonlyArray<[string, unknown]> = [
+    ["a null-prototype object", Object.create(null)],
+    [
+      "a throwing message getter",
+      Object.defineProperty({}, "message", {
+        get: () => {
+          throw new Error("getter");
+        },
+      }),
+    ],
+    [
+      "a proxy whose traps throw",
+      new Proxy(
+        {},
+        {
+          has: () => {
+            throw new Error("has");
+          },
+          get: () => {
+            throw new Error("get");
+          },
+        },
+      ),
+    ],
+    ["a revoked proxy", revoked.proxy],
+  ];
+
+  describe.each(validators)("%s", (_name, validate) => {
+    it.each(unprintable)("returns a result for %s", async (_shape, thrown) => {
+      vi.stubGlobal("fetch", vi.fn().mockRejectedValue(thrown));
+      expect(await validate()).toEqual({
+        valid: false,
+        error: "Connection failed: unprintable thrown value",
+      });
+    });
   });
 });

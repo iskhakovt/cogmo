@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import { CODING_TASK_FAILURE_REASONS } from "../agent/coding/types.js";
 import { MAX_GATE_REMINDERS, MAX_SLUG_LENGTH } from "../agent/pipeline/types.js";
 import { SKILL_RISK_REASONS } from "../skills/risk-reasons.js";
@@ -8,9 +8,7 @@ import { boundaryResolvedReason } from "../transport/boundary/resolved-reason.js
 import {
   boundaryResolvedEvent,
   buildConversationCooldownClearedEvent,
-  calculateElapsedCooldown,
   codingTaskFailed,
-  deriveCauseClass,
   inboundArrived,
   inboundReady,
   pipelineGatePending,
@@ -66,44 +64,6 @@ describe("responseReady", () => {
 
     expect(event.name).toBe("response/ready");
     expect(event.data.messageId).toBe("msg-1");
-  });
-});
-
-describe("deriveCauseClass", () => {
-  it("maps NonRetriableError to B", () => {
-    expect(deriveCauseClass("NonRetriableError")).toBe("B");
-  });
-  it("maps WorkerDeath to A", () => {
-    expect(deriveCauseClass("WorkerDeath")).toBe("A");
-  });
-  it("defaults unrecognised errorClass to bug", () => {
-    expect(deriveCauseClass("RandomError")).toBe("bug");
-    expect(deriveCauseClass("")).toBe("bug");
-  });
-});
-
-describe("calculateElapsedCooldown", () => {
-  beforeEach(() => {
-    vi.useFakeTimers();
-    vi.setSystemTime(new Date("2026-05-19T12:00:00.000Z"));
-  });
-  afterEach(() => {
-    vi.useRealTimers();
-  });
-
-  it("returns wall-clock seconds since lastErroredAt", () => {
-    expect(calculateElapsedCooldown("2026-05-19T11:55:00.000Z")).toBe(300);
-  });
-
-  it("clamps to 0 when the anchor is in the future (clock skew defense)", () => {
-    // Without Math.max(0, ...), a host whose clock moved backward after
-    // the cooldown was written would produce a negative value on the
-    // bus — downstream consumers shouldn't have to special-case that.
-    expect(calculateElapsedCooldown("2026-05-19T12:01:00.000Z")).toBe(0);
-  });
-
-  it("returns 0 for now-equals-anchor", () => {
-    expect(calculateElapsedCooldown("2026-05-19T12:00:00.000Z")).toBe(0);
   });
 });
 
