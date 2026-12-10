@@ -6,6 +6,7 @@
 import * as p from "@clack/prompts";
 import { addModelRouting } from "../../agent/provider/add-model-routing.js";
 import { type DiscoveredModel, discoverModels } from "../../agent/provider/discover-models.js";
+import { describeLlmCatalogError } from "../../agent/store/errors.js";
 import { cancelGuard, WizardCancelled, type WizardDeps } from "./step.js";
 
 interface ProviderRegistrationContext {
@@ -28,20 +29,40 @@ export async function stepAddModelsForProvider(
   ctx: ProviderRegistrationContext,
 ): Promise<void> {
   const discovered = await retryDiscovery(ctx);
+  let routed = false;
   for (let i = 0; ; i++) {
     const picked = await pickModelInteractive(discovered);
     if (picked === null) break; // user opted out of adding a model
 
-    await registerModelForProvider(deps, ctx, picked);
+    routed =
+      (await registerModelForProvider(deps, ctx, picked)) ||
+      routed ||
+      (await providerHasRoute(deps, ctx.providerId));
 
-    // First model is required for the wizard to be useful. Default-no
-    // beyond that — bulk additions are still possible via the CLI.
-    const another = await p.confirm({
-      message: i === 0 ? `Add another model for "${ctx.providerLabel}"?` : "Add another?",
-      initialValue: false,
-    });
+    // A provider needs a route for the wizard to be useful, so a failed add
+    // on a provider without one defaults to trying again. Default-no beyond
+    // that — bulk additions are still possible via the CLI.
+    const another = await p.confirm(
+      routed
+        ? {
+            message: i === 0 ? `Add another model for "${ctx.providerLabel}"?` : "Add another?",
+            initialValue: false,
+          }
+        : {
+            message: `No model is routed to "${ctx.providerLabel}". Try another?`,
+            initialValue: true,
+          },
+    );
     if (!cancelGuard(another)) break;
   }
+  if (!routed && !(await providerHasRoute(deps, ctx.providerId))) {
+    p.log.warn(`No model is routed to "${ctx.providerLabel}"; add one with \`cogmo model add\`.`);
+  }
+}
+
+async function providerHasRoute(deps: WizardDeps, providerId: string): Promise<boolean> {
+  const rows = await deps.runInTx((tx) => deps.agentStore.listAllModelProviders(tx));
+  return rows.some((r) => r.id === providerId);
 }
 
 /**
@@ -162,22 +183,30 @@ async function pickModelInteractive(
   return match ?? null;
 }
 
-/** Insert the routing row for a picked model, with whatever limits discovery reported. */
+/**
+ * Insert the routing row for a picked model, with whatever limits discovery
+ * reported. False when the row was refused.
+ */
 async function registerModelForProvider(
   deps: WizardDeps,
   ctx: ProviderRegistrationContext,
   picked: DiscoveredModel,
-): Promise<void> {
+): Promise<boolean> {
   // Inline OpenRouter-style limits go straight into the row override.
   // For everything else we leave both columns null so the resolver
   // falls through to LiteLLM → conservative default. Operators who want
   // to pin can do so via `cogmo model add --context N --max-output N`.
-  await addModelRouting(deps, {
+  const added = await addModelRouting(deps, {
     model: picked.id,
     providerId: ctx.providerId,
     userSelectable: true,
     ...(picked.contextWindow != null && { contextWindow: picked.contextWindow }),
     ...(picked.maxOutputTokens != null && { maxOutputTokens: picked.maxOutputTokens }),
   });
+  if (added.isErr()) {
+    p.log.error(`Failed to register model: ${describeLlmCatalogError(added.error)}`);
+    return false;
+  }
   p.log.success(`Registered "${picked.id}" on "${ctx.providerLabel}".`);
+  return true;
 }

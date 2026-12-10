@@ -209,9 +209,9 @@ export interface SkillRunner {
      * Suggested key shapes (deterministic across retries of the same
      * logical fire):
      *   - cron-fire: `skill-cron:${skillId}:${scheduledFor}`
-     *   - agent-loop tool call: `skill-tool:${conversationId}:${toolUseId}`
+     *   - agent-loop tool call: `skill-tool:${ToolCallContext.idempotencyKey}`
      *
-     * See design/skills.md → Exactly-once invocation.
+     * See design/skills.md → At-most-once invocation.
      */
     idempotencyKey?: string;
     /** Who the run acts for: `ctx.user()`, and the services `ctx.memory` / `ctx.files` reach. */

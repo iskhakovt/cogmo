@@ -9,10 +9,11 @@
 
 import { match } from "ts-pattern";
 import type { Transactor } from "../db/index.js";
-import { type CooldownCauseClass, deriveCauseClass } from "../inngest/events.js";
+import type { CooldownCauseClass } from "../inngest/events.js";
 import { logger } from "../logger.js";
 import { type ActivityOutcome, resultActivity } from "../temporal/activity.js";
 import { defineFunction } from "../temporal/flow/define.js";
+import { deriveCauseClass } from "./cooldown.js";
 import type { ConversationStore } from "./store/index.js";
 import type { TurnStore } from "./store/turns.js";
 import { turnExecutionKey } from "./turn/execution-key.js";

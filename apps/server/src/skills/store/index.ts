@@ -177,7 +177,8 @@ export interface SkillRunRow {
    * Caller-supplied deterministic token. Null for one-shot invocations
    * (CLI, ad-hoc tests). When present, the `uniq_skill_runs_idempotency_key`
    * UNIQUE constraint plus the {@link recoveryPoint} state machine give
-   * exactly-once execution semantics across retries — see `runner.invoke`.
+   * at-most-once execution with cached-result recovery across retries —
+   * see `runner.invoke`.
    * Postgres's default NULL-not-equal semantics let null-key rows coexist
    * freely under the same constraint.
    */

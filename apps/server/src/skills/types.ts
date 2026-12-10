@@ -158,6 +158,28 @@ const SkillBudgetSchema = z.object({
   per_invocation_usd_cap: z.number().positive().optional(),
 });
 
+/** `words` as an alternation matching each in either ASCII case: `rc` → `[Rr][Cc]`. */
+function caseless(...words: ReadonlyArray<string>): string {
+  const spelled = words.map((word) =>
+    [...word].map((ch) => `[${ch.toUpperCase()}${ch.toLowerCase()}]`).join(""),
+  );
+  return `(?:${spelled.join("|")})`;
+}
+
+/**
+ * A PEP 440 version: `packaging`'s `VERSION_PATTERN` (PEP 440 Appendix B),
+ * which every installer accepts, alternative spellings (`v1.0`, `1.0-1`,
+ * `1.0_alpha1`) included. PEP 440 reads a version's letters case-insensitively;
+ * the pattern spells both cases out instead of carrying an `i` flag, because
+ * the generated JSON Schema drops flags.
+ */
+const PEP440_VERSION =
+  `${caseless("v")}?(?:[0-9]+!)?[0-9]+(?:\\.[0-9]+)*` +
+  `(?:[-_.]?${caseless("alpha", "a", "beta", "b", "preview", "pre", "c", "rc")}[-_.]?[0-9]*)?` +
+  `(?:-[0-9]+|[-_.]?${caseless("post", "rev", "r")}[-_.]?[0-9]*)?` +
+  `(?:[-_.]?${caseless("dev")}[-_.]?[0-9]*)?` +
+  "(?:\\+[A-Za-z0-9]+(?:[-_.][A-Za-z0-9]+)*)?";
+
 /**
  * Direct Python dep declared in `SKILL.md`. Strict `name==version` only. The
  * regex rejects ranges (`>=`, `<`), extras (`pkg[foo]`), URL/git specifiers,
@@ -165,17 +187,26 @@ const SkillBudgetSchema = z.object({
  * Transitive resolution lives in the generated `requirements.lock`.
  *
  * Name segment matches the PEP 508 distribution-name grammar (letter/digit at
- * the boundary, `._-` interior). Version segment is permissive — uv enforces
- * PEP 440 at resolve time, and overly-strict regex here would reject valid
- * pre-releases (`1.0rc1`), local-version segments (`1.0+local`), and epoch
- * forms (`1!2.0`, used when a project's versioning scheme resets).
+ * the boundary, `._-` interior); the version is `PEP440_VERSION`, so a
+ * malformed one fails at manifest parse rather than at uv's compile.
  */
 export const SkillDependencySchema = z
   .string()
   .regex(
-    /^[a-z0-9]([a-z0-9._-]*[a-z0-9])?==[a-zA-Z0-9.+!-]+$/i,
-    "must be 'name==version' (no ranges, extras, URLs, or git refs)",
+    new RegExp(`^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?==${PEP440_VERSION}$`),
+    "must be 'name==version' with a PEP 440 version (no ranges, extras, URLs, or git refs)",
   );
+
+/**
+ * A pin as a stored deploy record holds it: one the manifest grammar accepts,
+ * or one the looser grammar earlier records were written under.
+ */
+const RecordedDependencySchema = z.union([
+  SkillDependencySchema,
+  z
+    .string()
+    .regex(/^[a-z0-9]([a-z0-9._-]*[a-z0-9])?==[a-zA-Z0-9.+!-]+$/i, "must be 'name==version'"),
+]);
 
 /**
  * Canonical manifest schema for `SKILL.md` frontmatter. Source of truth for
@@ -330,7 +361,7 @@ export const ClassifierLogSchema = z.object({
   declared_effects: SkillEffectsSchema,
   detected_effects: SkillEffectsSchema,
   declared_secrets: z.array(z.string().min(1)),
-  declared_dependencies: z.array(SkillDependencySchema).default([]),
+  declared_dependencies: z.array(RecordedDependencySchema).default([]),
   validation_errors: z.array(z.string()),
   /**
    * Every reason that applies to the tier (design/skills.md → Risk tiers

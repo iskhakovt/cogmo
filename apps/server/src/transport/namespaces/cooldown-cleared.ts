@@ -1,9 +1,9 @@
+import { calculateElapsedCooldown } from "../../agent/cooldown.js";
 import type { CooldownState } from "../../agent/store/schema.js";
 import type { EventPublisher } from "../../inngest/durable.js";
 import {
   buildConversationCooldownClearedEvent,
   type CooldownClearedBy,
-  calculateElapsedCooldown,
 } from "../../inngest/events.js";
 
 /**

@@ -107,6 +107,38 @@ export interface ImageModelSlugCollision {
   slug: string;
 }
 
+export interface LlmProviderNameTaken {
+  kind: "llm_provider_name_taken";
+  name: string;
+}
+
+/** A `model_providers` row already routes the model to this provider. */
+export interface ModelAlreadyRouted {
+  kind: "model_already_routed";
+  model: string;
+  providerId: string;
+}
+
+/** Another provider holds this fallback position for the model. */
+export interface ModelPositionTaken {
+  kind: "model_position_taken";
+  model: string;
+  position: number;
+}
+
+/** The provider was deleted before its routing row was written. */
+export interface LlmProviderNotFound {
+  kind: "llm_provider_not_found";
+  providerId: string;
+}
+
+/** The position after the model's highest, allocated when none is given, is past Postgres's `integer` range. */
+export interface ModelPositionOutOfRange {
+  kind: "model_position_out_of_range";
+  model: string;
+  position: number;
+}
+
 export interface SubAgentNameTaken {
   kind: "sub_agent_name_taken";
   name: string;
@@ -129,6 +161,29 @@ export type CreateCustomCompartmentError =
   | CompartmentNameTaken;
 export type CreateImageProviderError = InvalidProviderConfig | ImageProviderNameTaken;
 export type CreateImageModelError = ImageModelNameTaken | ImageModelSlugCollision;
+export type AddModelProviderError = ModelAlreadyRouted | ModelPositionTaken | LlmProviderNotFound;
+export type AddModelRoutingError = AddModelProviderError | ModelPositionOutOfRange;
+
+/** One line an operator can act on, for the CLI and setup surfaces. */
+export function describeLlmCatalogError(e: LlmProviderNameTaken | AddModelRoutingError): string {
+  return match(e)
+    .with({ kind: "llm_provider_name_taken" }, (x) => `a provider named "${x.name}" already exists`)
+    .with(
+      { kind: "model_already_routed" },
+      (x) => `"${x.model}" is already routed to this provider`,
+    )
+    .with(
+      { kind: "model_position_taken" },
+      (x) => `"${x.model}" already has a provider at position ${x.position}`,
+    )
+    .with({ kind: "llm_provider_not_found" }, () => "the provider was removed")
+    .with(
+      { kind: "model_position_out_of_range" },
+      (x) =>
+        `the position after "${x.model}"'s highest (${x.position - 1}) is out of range; pass --position`,
+    )
+    .exhaustive();
+}
 
 /** One line an operator can act on, for the CLI and setup surfaces. */
 export function describeImageCatalogError(

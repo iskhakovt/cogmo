@@ -65,7 +65,7 @@ Register checks `test_skill.py` as it checks `skill.py`: at most 1000 lines and 
 - `outputs`: an object. Only for a skill without an `Output` model, which is otherwise the one source.
 - `effects`: a list of effects; default `[]`. Every effect the code has, from the list below.
 - `secrets`: a list; default `[]`. The names the code reads with `ctx.secrets.get`.
-- `dependencies`: a list of strings matching `^[a-z0-9]([a-z0-9._-]*[a-z0-9])?==[a-zA-Z0-9.+!-]+$`; default `[]`. Direct dependencies, each pinned exactly.
+- `dependencies`: a list of strings matching `^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?==(?:[Vv])?(?:[0-9]+!)?[0-9]+(?:\.[0-9]+)*(?:[-_.]?(?:[Aa][Ll][Pp][Hh][Aa]|[Aa]|[Bb][Ee][Tt][Aa]|[Bb]|[Pp][Rr][Ee][Vv][Ii][Ee][Ww]|[Pp][Rr][Ee]|[Cc]|[Rr][Cc])[-_.]?[0-9]*)?(?:-[0-9]+|[-_.]?(?:[Pp][Oo][Ss][Tt]|[Rr][Ee][Vv]|[Rr])[-_.]?[0-9]*)?(?:[-_.]?(?:[Dd][Ee][Vv])[-_.]?[0-9]*)?(?:\+[A-Za-z0-9]+(?:[-_.][A-Za-z0-9]+)*)?$`; default `[]`. Direct dependencies, each pinned exactly.
 - `network`: an object with `allow`. The hosts `ctx.http` may reach; none when absent.
 - `resources`: an object with `memory_mb`, `wall_clock_s`, `cpu_shares`.
 - `cost_per_call_usd`: a number, at least 0; default `0`.

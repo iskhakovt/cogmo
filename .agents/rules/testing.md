@@ -27,16 +27,16 @@
 | **e2e** `.e2e.test.ts` | Docker (full stack) + llmock | subprocess | llmock fixtures | Binary boots, migrations apply, full stack smoke |
 | **live** `.live.test.ts` | none, or the integration stack | in-process | real provider APIs | Provider behaviour replay can't show — e.g. that prompt caching actually reads (`design/prompt-caching.md` → Live tier) |
 
-Commands: `pnpm test` (unit), `pnpm test:integration`, `pnpm test:e2e`, `pnpm test:all`, `pnpm test:live` (skipped unless `LIVE=1` and the provider's key is set; costs real money; never on PRs). `pnpm test:mutation` and `pnpm test:mutation:skills` are manual tools outside the tiers: `design/testing.md` → Mutation Testing.
+Commands: `pnpm test` (unit; `pnpm test:unit` and `pnpm test:unit-pyodide` run its two projects alone, as CI does), `pnpm test:integration`, `pnpm test:e2e`, `pnpm test:all`, `pnpm test:live` (skipped unless `LIVE=1` and the provider's key is set; costs real money; never on PRs). `pnpm test:mutation` and `pnpm test:mutation:skills` are manual tools outside the tiers: `design/testing.md` → Mutation Testing.
 
 ## Store Tests with PGlite
 
 Store implementations (`DrizzleAgentStore`, `DrizzleTransportStore`) are tested against real SQL via PGlite — an in-memory WASM PostgreSQL (PG18, the same major as the `pgvector/pgvector:pg18` image dev and prod run). No Docker needed.
 
-- **Schema:** Applied via `pushSchema()` from `drizzle-kit/api` — no migration files in tests.
+- **Schema:** A global setup (`src/test/pglite-setup.ts`) builds a snapshot once per project, and again before each watch rerun: `src/test/pglite-snapshot.ts`, run as a process of its own, applies the schema via `pushSchema()` from `drizzle-kit/api` and dumps the data directory; each database restores that dump. No migration files in tests. A project whose tests reach `createTestDatabase()` lists the setup in its `globalSetup`.
 - **UUIDs:** `uuidv7()` comes from PostgreSQL 18 core — no extension, no alias.
 - **Type:** `Database` is `PgDatabase<PgQueryResultHKT, schema>` — driver-agnostic. Works with postgres-js, PGlite, or any Drizzle PG driver. No `as any` casts needed.
-- **Cleanup:** Truncate all tables via `db.execute(sql\`...\`)` between tests. One PGlite instance per test file.
+- **Cleanup:** Empty all tables with `truncateAll()` between tests. One PGlite instance per test file.
 - **Helper:** `src/test/pglite.ts` — `createTestDatabase()` and `truncateAll()`.
 
 ## Record/replay mocks (LLM + fal + voice + xAI)

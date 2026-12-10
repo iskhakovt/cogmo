@@ -12,7 +12,7 @@ import { mock } from "vitest-mock-extended";
 import { profiles, users } from "../agent/store/schema.js";
 import type { Database, Transactor } from "../db/index.js";
 import { logger } from "../logger.js";
-import type { SandboxClient } from "../sandbox/index.js";
+import type { SandboxClient, SandboxSession } from "../sandbox/index.js";
 import { GitHubIdentitySchema } from "../secrets/github.js";
 import type { SecretsStore } from "../secrets/store/index.js";
 import { assertKind, assertStatus, expectDefined } from "../test/assertions.js";
@@ -23,7 +23,12 @@ import { makePopulatedBareRepo } from "../test/skills-bare-repo.js";
 import { offlineWasm } from "../test/skills-fixtures.js";
 import { channels, userIdentities } from "../transport/store/schema.js";
 import type { CpythonChecks } from "./cpython-checks.js";
-import { hashLockfileContents, type LockfileCompiler, RUNTIME_PYTHON } from "./deps.js";
+import {
+  hashLockfileContents,
+  type LockfileCompiler,
+  makeSandboxLockfileCompiler,
+  RUNTIME_PYTHON,
+} from "./deps.js";
 import { migrateSkillsLayout } from "./migrate-layout.js";
 import { ensureSkillsMirror } from "./mirror-reconcile.js";
 import { loadBundledPackages } from "./pyodide-compat.js";
@@ -2711,6 +2716,95 @@ effects:
       assertStatus(result, "rejected");
       expect(result.errors?.[0]).toMatch(/target_missing_source/);
     });
+
+    it("an approve answers at its 240 s deadline while the compile's sandbox is still starting", async () => {
+      const lockfile = "httpx==0.27.0 --hash=sha256:0\n";
+      // The sandbox compiler, its session start held until the test releases it.
+      const session = mock<SandboxSession>();
+      session.execStreaming.mockRejectedValue(new Error("exec aborted"));
+      const sandbox = mock<SandboxClient>();
+      sandbox.ensureImagePresent.mockResolvedValue(undefined);
+      sandbox.delete.mockResolvedValue(undefined);
+      let startSession: (s: SandboxSession) => void = () => {};
+      let sessionRequested: () => void = () => {};
+      const requested = new Promise<void>((resolve) => {
+        sessionRequested = resolve;
+      });
+      sandbox.create.mockImplementation(
+        () =>
+          new Promise((resolve) => {
+            startSession = resolve;
+            sessionRequested();
+          }),
+      );
+      const sandboxCompiler = makeSandboxLockfileCompiler({ sandbox, image: "cogmo-skills:test" });
+      const compiler = {
+        compile: vi
+          .fn<LockfileCompiler["compile"]>()
+          .mockResolvedValueOnce(ok(lockfile))
+          .mockImplementationOnce(sandboxCompiler.compile)
+          .mockResolvedValueOnce(ok(lockfile)),
+      };
+      const runner = await makeRunner({ lockfileCompiler: compiler });
+      await writeFile(skillFile(repo.work, "requirements.lock", "notifier"), lockfile);
+      await pushFeatureBranch({
+        work: repo.work,
+        branch: "skill/notifier",
+        manifest: APPROVE_MANIFEST.replace(
+          "effects:",
+          "dependencies:\n  - httpx==0.27.0\neffects:",
+        ),
+        body: ECHO_BODY,
+      });
+      const reg = await runner.register({ branch: "skill/notifier", origin: OWNER });
+      assertStatus(reg, "pending_approval");
+      const mainBefore = await getMainSha(repo.bare);
+
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        let settled = false;
+        const approving = runner.approveDeploy({ pendingId: reg.deployId, origin: OWNER });
+        void approving.then(() => {
+          settled = true;
+        });
+        await requested;
+        await vi.advanceTimersByTimeAsync(239_999);
+        expect(settled).toBe(false);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(settled).toBe(true);
+        const result = await approving;
+
+        assertStatus(result, "rejected");
+        expect(result.errors).toEqual([
+          "requirements_lock_transport_failed: the lockfile compile did not finish within 240s; the deploy is still pending",
+        ]);
+      } finally {
+        vi.useRealTimers();
+      }
+
+      expect(await getMainSha(repo.bare)).toBe(mainBefore);
+      const deploy = await tx((trx) => store.getDeployById(trx, reg.deployId));
+      expect(deploy?.status).toBe("pending_approval");
+
+      // The first approve's compile was aborted at the deadline.
+      const firstCompile = expectDefined(
+        compiler.compile.mock.calls[1],
+        "the first approve's compile",
+      );
+      expect(firstCompile[1]?.signal?.aborted).toBe(true);
+
+      // A retry compiles and goes live while the first compile's session is still starting.
+      const retried = await runner.approveDeploy({ pendingId: reg.deployId, origin: OWNER });
+      assertStatus(retried, "live");
+      expect(compiler.compile).toHaveBeenCalledTimes(3);
+
+      // The session that starts late is deleted, and it is the only one.
+      expect(sandbox.delete).not.toHaveBeenCalled();
+      startSession(session);
+      await vi.waitFor(() => expect(sandbox.delete).toHaveBeenCalledWith(session));
+      expect(sandbox.create).toHaveBeenCalledTimes(1);
+      expect(sandbox.delete).toHaveBeenCalledTimes(1);
+    });
   });
 
   describe("rollback: rejection matrix", () => {
@@ -4283,6 +4377,45 @@ async def run(inputs, ctx):
         ...registered.errors.slice(0, 100).map((e) => `${Array.from(e).slice(0, 399).join("")}…`),
         "ruff: and 20 more ruff findings",
         "pyrefly: and 30 more pyrefly findings",
+      ]);
+    });
+
+    it("counts a cut image tail as the findings it stands for, keeping its file", async () => {
+      // The image's own 100 findings, then its per-file tails, which fall past the host's first 100.
+      const tail = (file: "skill.py" | "test_skill.py", message: string) => ({
+        id: "ruff" as const,
+        file,
+        line: null,
+        column: null,
+        message,
+      });
+      const cpythonChecks = mock<CpythonChecks>();
+      cpythonChecks.check.mockResolvedValue(
+        ok({
+          findings: [
+            ...Array.from({ length: 100 }, (_, i) => ({
+              id: "ruff" as const,
+              line: i + 1,
+              column: 1,
+              message: "unused import",
+            })),
+            tail("skill.py", "and 20 more ruff findings"),
+            tail("test_skill.py", "and 7 more ruff findings"),
+          ],
+          suppressions: [],
+          toolchainVersion: "dev",
+          testRunner: true,
+        }),
+      );
+      const runner = await makeRunner({ cpythonChecks });
+      const sha = await pushEcho();
+
+      const dryRun = await runner.checkRegister({ sha, signal: live() });
+
+      assertKind(dryRun, "refused");
+      expect(dryRun.findings.slice(100)).toEqual([
+        "ruff: skills/echo/skill.py: and 20 more ruff findings",
+        "ruff: skills/echo/test_skill.py: and 7 more ruff findings",
       ]);
     });
 

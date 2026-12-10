@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 
 import { randomUUID } from "node:crypto";
+import { setTimeout } from "node:timers/promises";
 import { command, flag, subcommands } from "cmd-ts";
 import { choice, optionalOption } from "./cli/args.js";
 import type { MigrationCliDeps } from "./cli/memory-migrations.js";
@@ -11,6 +12,13 @@ import type { SchedulesCliDeps } from "./cli/schedules.js";
 import type { SkillsCliDeps } from "./cli/skills.js";
 import { sendLogsTo } from "./logger.js";
 import { RESET_SCOPES, type ResetScope } from "./setup/reset-scopes.js";
+
+/**
+ * How long the exit waits for queued output. A reader that reads at all takes
+ * megabytes within it; one that stopped would otherwise hold the process, and
+ * `serve` past its bounded shutdown, open indefinitely.
+ */
+const FLUSH_BOUND_MS = 1_000;
 
 // Each imports what it runs inside its handler, so `gen-key` and `web-token`
 // work without a configured runtime.
@@ -85,12 +93,38 @@ const argv = process.argv.length > 2 ? process.argv.slice(2) : ["serve"];
 // `serve`'s stdout is where its container runtime or systemd collects logs;
 // every other command keeps stdout for output a caller may pipe.
 sendLogsTo(argv[0] === "serve" ? "stdout" : "stderr");
-const cogmo = subcommands({
-  name: "cogmo",
-  description: "Personal agent runtime. With no command, runs `serve`.",
-  cmds: await loadCommandGroups(argv, BUILT_INS, GROUPS),
-});
-process.exit(await runCli(cogmo, argv, CONSOLE_IO));
+const running = dispatch(argv);
+// `process.exit` drops output still queued for a pipe, so give the OS a bounded
+// wait to take it: a reader that stops reading can't hold the process open.
+const drain = () =>
+  Promise.race([
+    Promise.all([flushed(process.stdout), flushed(process.stderr)]),
+    setTimeout(FLUSH_BOUND_MS),
+  ]);
+await running.then(drain, drain);
+// A command that threw rethrows here, after the drain, for Node's fatal-error handling.
+process.exit(await running);
+
+async function dispatch(argv: readonly string[]): Promise<number> {
+  const cogmo = subcommands({
+    name: "cogmo",
+    description: "Personal agent runtime. With no command, runs `serve`.",
+    cmds: await loadCommandGroups(argv, BUILT_INS, GROUPS),
+  });
+  return runCli(cogmo, argv, CONSOLE_IO);
+}
+
+/**
+ * Settles once everything written to `stream` so far has left the process,
+ * or the stream has failed: a reader that closed the pipe (`EPIPE`) gets no
+ * more output, and the command still exits with its own code.
+ */
+function flushed(stream: NodeJS.WriteStream): Promise<void> {
+  return new Promise((resolve) => {
+    stream.on("error", () => resolve());
+    stream.write("", () => resolve());
+  });
+}
 
 /**
  * Data layer only: no sandbox client, no instance row, no reaper — an admin
@@ -220,11 +254,10 @@ async function setup(args: {
   nonInteractive: boolean;
 }): Promise<number> {
   const { runSetup } = await import("./setup/index.js");
-  await runSetup({
+  return runSetup({
     ...(args.reset && { reset: args.reset }),
     ...(args.nonInteractive && { nonInteractive: true }),
   });
-  return 0;
 }
 
 async function genKey(): Promise<number> {
