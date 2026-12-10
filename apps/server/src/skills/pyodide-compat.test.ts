@@ -233,6 +233,34 @@ describe("checkPyodideCompat", () => {
     if (!result.isErr()) return;
     expect(result.error.map((i) => i.spec)).toEqual(["numpy==2.0.0", "scipy==1.13.0"]);
   });
+
+  it("looks up a manifest's specs concurrently, at most 8 in flight, reporting in spec order", async () => {
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const specs = Array.from({ length: 12 }, (_, i) => `pkg${i}==1.0`);
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const index = Number(/\/pypi\/pkg(\d+)\//.exec(url)?.[1]);
+      inFlight++;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      // Later specs answer first, so completion order is not spec order.
+      await new Promise((resolve) => setTimeout(resolve, (specs.length - index) * 2));
+      inFlight--;
+      if (index === 3) throw new Error("ECONNRESET");
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ urls: [] }),
+      } as unknown as Response;
+    }) as unknown as typeof fetch;
+    const result = await checkPyodideCompat(specs, { lockfilePath, fetchImpl: fetchMock });
+    expect(fetchMock).toHaveBeenCalledTimes(12);
+    expect(maxInFlight).toBe(8);
+    // The failed lookup fails open for its spec alone.
+    expect(result._unsafeUnwrapErr().map((i) => i.spec)).toEqual(
+      specs.filter((s) => s !== "pkg3==1.0"),
+    );
+  });
 });
 
 describe("loadBundledPackages", () => {
