@@ -345,7 +345,7 @@ There is no `fail`: the [Surface](#surface-confirmed) has `pass` and `warn` only
 | i | A second conversation waits while the first warns | The oldest | The log line names the row at a verdict change only. Residual: a row behind the first is named once the entry passes and warns again. |
 | j | The database's clock steps back | Shorter ages | A warning is late by the step. Residual. |
 | k | Inbound rows deleted (a channel removed, a reset) | The rows left | A deleted row stops counting. |
-| l | A turn settles with rows it names still `pending`: Complete with `deferred_ids`, or from slice 6 an `abandoned` Fail, which arms no cooldown | The rows, from their `created_at` | A row older than 15 min warns `stale` until its settlement wake admits it, usually within a tick. An `internal` Fail arms a cooldown, whose end the wait counts from. Residual: a brief warning; the grace needs a settlement time on `turns` and an index to find the turn naming a row. |
+| l | A turn settles with rows it names still `pending`: Complete with `deferred_ids`, or from slice 6 an `abandoned` Fail, which arms no cooldown | The rows, from their `created_at` | A row whose wait, from the later of its arrival and the cooldown's end, has reached 15 min warns `stale` until a turn opens, usually within a tick; the open turn holds the signal off while it runs. A settlement wake claims one source class, so a row of the other class stays `pending` and can warn again at the next turn's settlement. An `internal` Fail arms a cooldown, whose end the wait counts from. Residual: a brief warning between turns; the grace needs a settlement time on `turns` and an index to find the turn naming a row. |
 
 ## Under Temporal `[proposed]`
 
