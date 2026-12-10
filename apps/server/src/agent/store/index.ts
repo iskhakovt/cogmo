@@ -22,6 +22,7 @@ import { DrizzleSteeringRuleStore, type SteeringRuleStore } from "./steering-rul
 import { DrizzleSubAgentStore, type SubAgentStore } from "./sub-agents.js";
 import { DrizzleTranscriptStore, type TranscriptStore } from "./transcript.js";
 import { DrizzleTurnObservationStore, type TurnObservationStore } from "./turn-observations.js";
+import { DrizzleTurnStore, type TurnStore } from "./turns.js";
 import { DrizzleUserStore, type UserStore } from "./users.js";
 import { DrizzleVoiceConfigStore, type VoiceConfigStore } from "./voice-config.js";
 
@@ -41,6 +42,7 @@ export * from "./steering-rules.js";
 export * from "./sub-agents.js";
 export * from "./transcript.js";
 export * from "./turn-observations.js";
+export * from "./turns.js";
 export * from "./users.js";
 export * from "./voice-config.js";
 
@@ -63,6 +65,7 @@ export interface AgentStore
     SubAgentStore,
     VoiceConfigStore,
     TurnObservationStore,
+    TurnStore,
     CutoverStore {}
 
 /** `AgentStore` over the per-aggregate Drizzle stores, each method delegating to its own. */
@@ -85,6 +88,7 @@ export class DrizzleAgentStore implements AgentStore {
   readonly #voiceConfig = new DrizzleVoiceConfigStore();
   readonly #turnObservations = new DrizzleTurnObservationStore();
   readonly #cutovers = new DrizzleCutoverStore();
+  readonly #turns = new DrizzleTurnStore();
 
   readonly createUser = this.#users.createUser.bind(this.#users);
   readonly getFirstUser = this.#users.getFirstUser.bind(this.#users);
@@ -155,11 +159,8 @@ export class DrizzleAgentStore implements AgentStore {
   readonly findUserMessageByInbound = this.#transcript.findUserMessageByInbound.bind(
     this.#transcript,
   );
+  readonly findUserMessage = this.#transcript.findUserMessage.bind(this.#transcript);
   readonly insertMessages = this.#transcript.insertMessages.bind(this.#transcript);
-  readonly findLastAssistantMessageByInbound =
-    this.#transcript.findLastAssistantMessageByInbound.bind(this.#transcript);
-  readonly isCursorAnswered = this.#transcript.isCursorAnswered.bind(this.#transcript);
-  readonly isCursorRebatched = this.#transcript.isCursorRebatched.bind(this.#transcript);
   readonly getLastAssistantMessage = this.#transcript.getLastAssistantMessage.bind(
     this.#transcript,
   );
@@ -367,6 +368,22 @@ export class DrizzleAgentStore implements AgentStore {
   readonly insertOrReadCutover = this.#cutovers.insertOrReadCutover.bind(this.#cutovers);
   readonly completeCutover = this.#cutovers.completeCutover.bind(this.#cutovers);
   readonly findCutoverStop = this.#cutovers.findCutoverStop.bind(this.#cutovers);
+
+  readonly lockConversationForTurn = this.#turns.lockConversationForTurn.bind(this.#turns);
+  readonly findTurnByExecutionKey = this.#turns.findTurnByExecutionKey.bind(this.#turns);
+  readonly getTurn = this.#turns.getTurn.bind(this.#turns);
+  readonly findOpenTurn = this.#turns.findOpenTurn.bind(this.#turns);
+  readonly getInboundBatching = this.#turns.getInboundBatching.bind(this.#turns);
+  readonly listPendingInbound = this.#turns.listPendingInbound.bind(this.#turns);
+  readonly hasWaitingInbound = this.#turns.hasWaitingInbound.bind(this.#turns);
+  readonly listInboundRows = this.#turns.listInboundRows.bind(this.#turns);
+  readonly admitTurn = this.#turns.admitTurn.bind(this.#turns);
+  readonly deferToTurn = this.#turns.deferToTurn.bind(this.#turns);
+  readonly setTurnUserMessage = this.#turns.setTurnUserMessage.bind(this.#turns);
+  readonly completeTurn = this.#turns.completeTurn.bind(this.#turns);
+  readonly failTurn = this.#turns.failTurn.bind(this.#turns);
+  readonly consumeSettlementWake = this.#turns.consumeSettlementWake.bind(this.#turns);
+  readonly clearCooldownEpoch = this.#turns.clearCooldownEpoch.bind(this.#turns);
 
   readonly getVoiceConfig = this.#voiceConfig.getVoiceConfig.bind(this.#voiceConfig);
   readonly upsertVoiceConfig = this.#voiceConfig.upsertVoiceConfig.bind(this.#voiceConfig);

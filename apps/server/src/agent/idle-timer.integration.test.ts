@@ -57,9 +57,8 @@ beforeAll(async () => {
     const id = newestReply.get(conversationId);
     return id === undefined ? undefined : { id, lastInboundMessageId: "inbound" };
   });
-  const transportStore = mock<CheckConversationIdleDeps["transportStore"]>();
-  transportStore.getUnbatchedInbound.mockImplementation(async (_tx, conversationId) =>
-    waiting.has(conversationId) ? [{ id: "inbound-waiting", content: "hi", source: "user" }] : [],
+  agentStore.hasWaitingInbound.mockImplementation(async (_tx, conversationId) =>
+    waiting.has(conversationId),
   );
   flow = await startFlowHarness(
     [idleTimerFunction(IDLE_MS)],
@@ -74,11 +73,7 @@ beforeAll(async () => {
     },
     {
       activities: {
-        ...createIdleTimerActivities({
-          runInTx: fakeRunInTx,
-          agentStore,
-          transportStore,
-        }),
+        ...createIdleTimerActivities({ runInTx: fakeRunInTx, agentStore }),
       },
     },
   );

@@ -192,6 +192,7 @@ async function inbound(conv: Conversation, source: "scheduled" | "pipeline"): Pr
     .insert(inboundMessages)
     .values({
       source,
+      batchStatus: source === "pipeline" ? "exempt" : "pending",
       idempotencyKey: `${source}:${randomUUID()}`,
       conversationId: conv.id,
       content: "a task prompt",

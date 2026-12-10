@@ -29,13 +29,13 @@ export interface RunTurnLoopArgs {
   tools: ToolRegistry;
   service: Service;
   delivery: DeliveryHandle;
-  /** The batch's low-water mark (`batchCursors`); empty only for an empty batch. */
+  /** The batch's least inbound (`batchCursors`); empty only for an empty batch. */
   firstInboundId: string;
   /**
-   * Whether another reply owns the turn's inbounds (`isTurnSuperseded`),
+   * Whether the turn has failed while its run lived (its `turns` status),
    * asked inside each `llm-iter<N>` step before it streams.
    */
-  superseded: () => Promise<boolean>;
+  turnFailed: () => Promise<boolean>;
   /** What the in-turn head check does when a rebuilt request differs from its memo. */
   prefixViolation: PrefixViolationPolicy;
   turnLogger: Logger;
@@ -43,8 +43,8 @@ export interface RunTurnLoopArgs {
 
 /**
  * How the loop ended. `replied`: the loop produced the turn's reply.
- * `superseded`: another reply owned the turn's inbounds before an iteration
- * streamed, so the loop stopped and the turn has no reply to persist.
+ * `turn_failed`: the turn failed before an iteration streamed, so the loop
+ * stopped and the turn has no reply to persist.
  */
 export type TurnLoopOutcome =
   | {
@@ -54,13 +54,13 @@ export type TurnLoopOutcome =
       /** Sessions whose stream failed at finish; the reply goes to them again once persisted. */
       unstreamed: ReadonlyArray<string>;
     }
-  | { kind: "superseded" };
+  | { kind: "turn_failed" };
 
 /**
  * Run the agent loop, streaming to the delivery handle, and close the stream.
  * A loop failure aborts the stream and rethrows, translated into Inngest's
- * retry decision. A superseded loop closes the stream as finished, with
- * whatever it holds (design/crash-recovery.md → Late replies).
+ * retry decision. A loop stopped by its failed turn closes the stream as
+ * finished, with whatever it holds.
  *
  * Steps, in order: the loop's `llm-iter<N>` / `tool-iter<N>-<P>` / … steps,
  * `degraded-reply` (when the loop degraded), `finish-stream`.
@@ -96,16 +96,15 @@ export async function runTurnLoop(
       // ordering. See design/crash-recovery.md → Durable LLM
       // iterations / Per-tool durability.
       stepRun,
-      // Turn token for per-tool-call idempotency keys: the batch's
-      // low-water mark, which identifies this turn's input and survives
-      // re-invocations, function retries and re-deliveries alike. Empty
-      // only for a turn with no inbound rows, which has nothing for a
-      // tool to duplicate. (Not `triggerInboundId`, which a debounce
-      // re-fire moves — see `batchCursors`.)
+      // Turn token for per-tool-call idempotency keys: the batch's least
+      // inbound, fixed once the turn is admitted, so it survives
+      // re-invocations and function retries. It names a retry, not an
+      // effect: nothing dedups across batches. Empty only for a turn with
+      // no inbound rows, which has nothing for a tool to duplicate.
       ...(firstInboundId !== "" && { turnKey: firstInboundId }),
       cache: turnCacheIntent(args.conversationId, "chat"),
       clearToolResults: turnModel.compaction.clearToolResults,
-      superseded: args.superseded,
+      turnFailed: args.turnFailed,
       site: "iteration",
       prefixViolation: args.prefixViolation,
       turnLogger,
@@ -113,9 +112,9 @@ export async function runTurnLoop(
     // Awaited inside the `try`, so a failure in either arm aborts the stream.
     return await match(looped)
       .returnType<Promise<TurnLoopOutcome>>()
-      .with({ kind: "superseded" }, async () => {
+      .with({ kind: "turn_failed" }, async () => {
         await finishStream(step, delivery, turnLogger);
-        return { kind: "superseded" };
+        return { kind: "turn_failed" };
       })
       .with({ kind: "finished" }, async ({ result: finished }) => {
         const result = finished.degraded

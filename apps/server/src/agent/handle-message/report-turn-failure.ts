@@ -1,7 +1,10 @@
+import { match, P } from "ts-pattern";
 import type { Durable } from "../../inngest/durable.js";
 import { buildConversationErroredEvent } from "../../inngest/events.js";
 import { logger } from "../../logger.js";
 import type { DeliveryRouter } from "../../transport/delivery-router.js";
+import type { TurnStore } from "../store/turns.js";
+import { turnExecutionKey } from "../turn/execution-key.js";
 import { failureCause } from "../turn-step-runner.js";
 import {
   type MarkRejectedAttachmentsDeps,
@@ -9,6 +12,7 @@ import {
 } from "./mark-rejected-attachments.js";
 
 export interface ReportTurnFailureDeps extends MarkRejectedAttachmentsDeps {
+  agentStore: MarkRejectedAttachmentsDeps["agentStore"] & Pick<TurnStore, "findTurnByExecutionKey">;
   deliveryRouter: Pick<DeliveryRouter, "notifyConversation">;
 }
 
@@ -29,9 +33,12 @@ export interface TurnFailure {
  *     notification fails.
  *  2. On a provider's 400 or 413 to the turn's first request, mark its
  *     attachments rejected, before the user is told to try again.
- *  3. Notify the user — best-effort courtesy. Wrapped so a failure in
- *     `notifyConversation` (DB outage on session lookup, etc.) can't
- *     propagate up and prevent step (1) from being recorded.
+ *  3. Notify the user — best-effort courtesy, and only when the run's turn
+ *     has no reply: a run that fails after its reply committed (delivery,
+ *     `response/ready`) left a `completed` turn, and nothing to try again.
+ *     Wrapped so a failure in `notifyConversation` (DB outage on session
+ *     lookup, etc.) can't propagate up and prevent step (1) from being
+ *     recorded.
  * The original turn's `delivery` handle is gone (closure scope of a different
  * run), so sessions are re-resolved via `notifyConversation`.
  *
@@ -72,9 +79,34 @@ export async function reportTurnFailure(
       errorMessage: error.message,
     }),
   );
-  await markRejectedAttachments(step, deps, { conversationId, refusal, turnLogger });
+  const executionKey = turnExecutionKey(runId);
+  await markRejectedAttachments(step, deps, { conversationId, executionKey, refusal, turnLogger });
   await step.run("notify-user", async () => {
     try {
+      const turn = await deps.runInTx((tx) =>
+        deps.agentStore.findTurnByExecutionKey(tx, executionKey),
+      );
+      // A turn failed `internal` still gets the notice: the
+      // `recover-conversation` this report triggered can run Fail before this
+      // step, and a run has one `onFailure`, so it is this failure's only
+      // notice. A completed turn has its reply, and a `rows_deleted` one has
+      // nothing left to answer.
+      const owesNotice = match(turn)
+        .with(undefined, { status: "open" }, () => true)
+        .with({ status: "failed", failureKind: P.union("internal", "abandoned") }, () => true)
+        .with(
+          { status: "failed", failureKind: "rows_deleted" },
+          { status: "completed" },
+          () => false,
+        )
+        .exhaustive();
+      if (!owesNotice) {
+        turnLogger.warn(
+          { status: turn?.status },
+          "onFailure: the turn has settled; no failure notice",
+        );
+        return;
+      }
       await deps.deliveryRouter.notifyConversation(
         conversationId,
         "I hit an error processing your last message and won't keep retrying. Please try again.",

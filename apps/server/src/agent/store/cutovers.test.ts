@@ -30,6 +30,7 @@ async function seedActivity(args: { inboundAt: Date[]; messageAt: Date[] }): Pro
   await db.insert(inboundMessages).values(
     args.inboundAt.map((createdAt) => ({
       source: "scheduled" as const,
+      batchStatus: "pending" as const,
       idempotencyKey: `task:${createdAt.toISOString()}`,
       conversationId,
       content: "fire",

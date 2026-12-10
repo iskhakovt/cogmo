@@ -1,4 +1,5 @@
 import { err, ok, type Result } from "neverthrow";
+import { match } from "ts-pattern";
 import type { Transactor } from "../db/index.js";
 import type { StreamEvent } from "../llm/types.js";
 import { logger } from "../logger.js";
@@ -19,24 +20,22 @@ import {
 } from "./types.js";
 
 /**
- * Routing context for target resolution — passed from the orchestrator.
- *
- * `kind` selects how primary target sessions are picked:
- * `"reply"` uses source routing (sessions that contributed inbounds in
- * this turn's range); `"broadcast"` falls back to every reachable session
- * on the conversation, used for scheduled-fire turns where the synthetic
- * inbound has no originating session. Both modes apply the `receive:"all"`
+ * How a turn's primary target sessions are picked. `reply` is source routing:
+ * the sessions that sent the turn's inbounds. `broadcast` is every reachable
+ * session on the conversation, for a scheduled turn or a pipeline stage,
+ * whose inbound has no originating session. Both apply the `receive:"all"`
  * overlay for private conversations.
  */
+export type TurnRouting =
+  | { kind: "reply" /** The turn's inbound rows. */; inboundIds: ReadonlyArray<string> }
+  | { kind: "broadcast" };
+
+/** Routing context for target resolution — passed from the orchestrator. */
 export interface RoutingContext {
   conversationId: string;
   runId: string;
   isPrivate: boolean;
-  /** Last inbound message ID included in this response. */
-  maxInboundId: string;
-  /** Previous assistant message's lastInboundMessageId (null for first response). */
-  prevCursor: string | null;
-  kind: "reply" | "broadcast";
+  routing: TurnRouting;
   /**
    * Profile-derived streaming presentation knobs forwarded to every active
    * `StreamingAdapter.openStream` call for this turn. Optional only because
@@ -149,7 +148,7 @@ export function createDeliveryRouter(deps: DeliveryRouterDeps): DeliveryRouter {
 
   return {
     async prepare(ctx: RoutingContext): Promise<DeliveryHandle> {
-      if (ctx.kind === "broadcast" && !ctx.isPrivate) {
+      if (ctx.routing.kind === "broadcast" && !ctx.isPrivate) {
         // Broadcast routing fans out to every reachable session on the
         // conversation. On a group thread that would leak proactive
         // context into unrelated chats. Scheduled fires only target
@@ -158,14 +157,17 @@ export function createDeliveryRouter(deps: DeliveryRouterDeps): DeliveryRouter {
       }
 
       const { primarySessions, receiveAllSessions } = await runInTx(async (tx) => {
-        const primary =
-          ctx.kind === "broadcast"
-            ? await transportStore.getActiveSessionsForConversation(tx, ctx.conversationId)
-            : await transportStore.getSourceSessions(tx, {
-                conversationId: ctx.conversationId,
-                prevCursor: ctx.prevCursor,
-                maxInboundId: ctx.maxInboundId,
-              });
+        const primary = await match(ctx.routing)
+          .with({ kind: "broadcast" }, () =>
+            transportStore.getActiveSessionsForConversation(tx, ctx.conversationId),
+          )
+          .with({ kind: "reply" }, ({ inboundIds }) =>
+            transportStore.getSourceSessions(tx, {
+              conversationId: ctx.conversationId,
+              inboundIds,
+            }),
+          )
+          .exhaustive();
         // Receive-all overlay only applies to private conversations.
         const receiveAll = ctx.isPrivate
           ? await transportStore.getReceiveAllSessions(tx, ctx.conversationId)

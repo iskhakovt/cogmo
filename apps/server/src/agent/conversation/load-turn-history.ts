@@ -1,4 +1,5 @@
 import * as R from "remeda";
+import { match } from "ts-pattern";
 import type { Transaction, Transactor } from "../../db/index.js";
 import type { TransportStore } from "../../transport/store/index.js";
 import { withRejectedOriginals } from "../attachments/render-stored-content.js";
@@ -33,10 +34,19 @@ export interface TurnHistory {
   turn: { id: string; createdAt: string } | null;
 }
 
-/** The turn's inbound cursor has no user row behind it: the turn can't be served. */
+/**
+ * The row a turn leads with: a chat turn's user row, named by its `turns`
+ * row, or a pipeline stage's prompt row, found by the stage's inbound.
+ */
+export type TurnRowRef =
+  | { kind: "message"; id: string }
+  | { kind: "stage_prompt"; inboundId: string };
+
+/** The turn's row is not the conversation's: the turn can't be served. */
 export class TurnRowMissingError extends Error {
-  constructor(conversationId: string, inboundId: string) {
-    super(`conversation ${conversationId} has no user row on inbound ${inboundId}`);
+  constructor(conversationId: string, ref: TurnRowRef) {
+    const what = ref.kind === "message" ? `user row ${ref.id}` : `prompt row on ${ref.inboundId}`;
+    super(`conversation ${conversationId} has no ${what}`);
     this.name = "TurnRowMissingError";
   }
 }
@@ -63,19 +73,18 @@ export class TurnRowMissingError extends Error {
  * to map a compaction split point back to a durable cutoff (to persist a
  * summary of their own) walk `messageIds`; see `summarizedSpan`.
  *
- * `turn` is the row the running turn wrote, found in the same read by the
- * inbound cursor it was written with (`findUserMessageByInbound`): its id keys
- * the turn context and its `created_at`, as an ISO string since the result is
- * step state, is the time the context shows. `null` when the caller passes no
- * cursor, as `/compact` does; a cursor with no row behind it throws
- * `TurnRowMissingError`.
+ * `turn` is the row the running turn leads with ({@link TurnRowRef}), read in
+ * the same transaction: its id keys the turn context and its `created_at`, as
+ * an ISO string since the result is step state, is the time the context
+ * shows. `null` when the caller names no row, as `/compact` does; a named row
+ * the conversation lacks throws `TurnRowMissingError`.
  */
 export async function loadTurnHistory(
   deps: LoadTurnHistoryDeps,
-  args: { conversationId: string; turnInboundId: string | null },
+  args: { conversationId: string; turnRow: TurnRowRef | null },
 ): Promise<TurnHistory> {
   return deps.runInTx(async (tx) => {
-    const turn = await findTurn(tx, deps.agentStore, args.conversationId, args.turnInboundId);
+    const turn = await findTurn(tx, deps.agentStore, args.conversationId, args.turnRow);
     const summary = await deps.agentStore.getLatestSummary(tx, args.conversationId);
     const rows = summary
       ? await deps.agentStore.getHistoryAfter(tx, args.conversationId, summary.throughMessageId)
@@ -121,11 +130,16 @@ async function findTurn(
   tx: Transaction,
   agentStore: TranscriptStore,
   conversationId: string,
-  inboundId: string | null,
+  ref: TurnRowRef | null,
 ): Promise<TurnHistory["turn"]> {
-  if (inboundId === null) return null;
-  const row = await agentStore.findUserMessageByInbound(tx, conversationId, inboundId);
-  if (row === undefined) throw new TurnRowMissingError(conversationId, inboundId);
+  if (ref === null) return null;
+  const row = await match(ref)
+    .with({ kind: "message" }, ({ id }) => agentStore.findUserMessage(tx, conversationId, id))
+    .with({ kind: "stage_prompt" }, ({ inboundId }) =>
+      agentStore.findUserMessageByInbound(tx, conversationId, inboundId),
+    )
+    .exhaustive();
+  if (row === undefined) throw new TurnRowMissingError(conversationId, ref);
   return { id: row.id, createdAt: row.createdAt.toISOString() };
 }
 

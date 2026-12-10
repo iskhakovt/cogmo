@@ -251,9 +251,7 @@ describe("runAgenticStage", () => {
       expect.objectContaining({
         conversationId: "conv-1",
         runId: "inngest-run-1",
-        kind: "broadcast",
-        maxInboundId: "inbound-1",
-        prevCursor: null,
+        routing: { kind: "broadcast" },
       }),
     );
     expect(h.delivery.finish).toHaveBeenCalled();
@@ -641,7 +639,9 @@ describe("runAgenticStage", () => {
     const failure = runAgenticStage(h.deps, stageArgs(), recordingSteps().steps, log);
 
     await expect(failure).rejects.toBeInstanceOf(NonRetriableError);
-    await expect(failure).rejects.toThrow("no user row on inbound inbound-earlier");
+    await expect(failure).rejects.toThrow(
+      "conversation conv-1 has no prompt row on inbound-earlier",
+    );
     expect(h.runStreamingAgentLoop).not.toHaveBeenCalled();
   });
 
@@ -1093,9 +1093,9 @@ describe("runAgenticStage", () => {
     expect(h.agentStore.insertMessages).not.toHaveBeenCalled();
   });
 
-  it("fails without retries when its loop ends superseded, which a stage never asks for", async () => {
+  it("fails without retries when its loop ends turn_failed, which a stage never asks for", async () => {
     const h = await harness();
-    h.runStreamingAgentLoop.mockResolvedValue({ kind: "superseded" });
+    h.runStreamingAgentLoop.mockResolvedValue({ kind: "turn_failed" });
 
     const failure = runAgenticStage(h.deps, stageArgs(), recordingSteps().steps, log);
 

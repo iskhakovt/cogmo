@@ -206,7 +206,8 @@ Required by `serve`, which checks the bucket at boot. With `S3_ENDPOINT` unset t
 | `SESSION_IDLE_TIMEOUT_MINUTES` | `60` | Channel-session idle timeout. The next inbound message after this gap starts a fresh conversation. |
 | `DEBOUNCE_IDLE_SECONDS` | `3` | Quiet window after the last inbound message before the orchestrator fires. Tunes responsiveness vs. batching. |
 | `DEBOUNCE_MAXWAIT_SECONDS` | `30` | Hard cap on debounce wait — even in a streaming burst the orchestrator fires by this deadline. |
-| `DEBOUNCE_RESUME_POLICY` | `debounce` | `debounce` / `flush` / `await_input` — behaviour when new messages arrive mid-turn. See [`design/transport/`](design/transport/). |
+| `TURN_BUSY_POLICY` | `queue` | What happens to messages sent while a turn runs. `queue`: they wait and are answered by the next turn, started as soon as the running one settles. `interrupt` is reserved and refused at boot. See [`design/turn-batching.md`](design/turn-batching.md#busy-policy). |
+| `DEBOUNCE_RESUME_POLICY` | — | Refused at boot when set: `debounce` and `flush` need nothing (unset it), `await_input` is not supported. `TURN_BUSY_POLICY` replaces it. |
 | `BOUNDARY_PROMPT_TIMEOUT_SECONDS` | `30` | How long the "Resume previous / Start fresh" prompt waits for an answer after a session goes idle before starting fresh. |
 | `BOUNDARY_PROMPT_MIN_USER_TURNS` | `3` | User turns the previous conversation needs before that prompt is shown at all. |
 

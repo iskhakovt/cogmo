@@ -113,7 +113,7 @@ export async function compactConversation(
 
   const { messages, messageIds } = await loadTurnHistory(
     { runInTx: deps.runInTx, agentStore: deps.agentStore, transportStore: deps.transportStore },
-    { conversationId, turnInboundId: null },
+    { conversationId, turnRow: null },
   );
 
   // Same split the budget-triggered strategy would pick, so a manual

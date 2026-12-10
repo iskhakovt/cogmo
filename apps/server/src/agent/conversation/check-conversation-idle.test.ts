@@ -6,57 +6,37 @@ import {
   checkConversationIdle,
 } from "./check-conversation-idle.js";
 
-// Ids sort as UUIDv7s do, across inbounds and replies: by creation.
-const CURSOR = "01-inbound";
-const BUFFERED = "02-inbound";
 const REPLY = "03-reply";
 const NEWER_REPLY = "05-reply";
-const NEWER_INBOUND = "04-inbound";
 
 /**
  * A conversation whose newest chat reply is `newestReply` (none when null),
- * cursored on `CURSOR`, holding the unbatched chat inbounds `inbounds`. The
- * fake store returns those ordered after the read's `afterId`, as the real one does.
+ * and whether it has a waiting row: a `pending` or `claimed` chat inbound.
  */
-function deps(state: { newestReply: string | null; inbounds: string[] }) {
+function deps(state: { newestReply: string | null; waiting: boolean }) {
   const agentStore = mock<CheckConversationIdleDeps["agentStore"]>();
   agentStore.getLastAssistantMessage.mockResolvedValue(
     state.newestReply === null
       ? undefined
-      : { id: state.newestReply, lastInboundMessageId: CURSOR },
+      : { id: state.newestReply, lastInboundMessageId: "01-inbound" },
   );
-  const transportStore = mock<CheckConversationIdleDeps["transportStore"]>();
-  transportStore.getUnbatchedInbound.mockImplementation(async (_tx, _conversationId, afterId) =>
-    state.inbounds
-      .filter((id) => afterId === null || id > afterId)
-      .map((id) => ({ id, content: "hi", source: "user" as const })),
-  );
-  return {
-    runInTx: fakeRunInTx,
-    agentStore,
-    transportStore,
-  } satisfies CheckConversationIdleDeps;
+  agentStore.hasWaitingInbound.mockResolvedValue(state.waiting);
+  return { runInTx: fakeRunInTx, agentStore } satisfies CheckConversationIdleDeps;
 }
 
 const fire = { conversationId: "conv-1", messageId: REPLY };
 
 describe("checkConversationIdle", () => {
-  it("is idle when the fired reply is the newest and nothing waits past it", async () => {
-    const d = deps({ newestReply: REPLY, inbounds: [] });
+  it("is idle when the fired reply is the newest and no row waits", async () => {
+    const d = deps({ newestReply: REPLY, waiting: false });
 
     expect(await checkConversationIdle(d, fire)).toEqual({ kind: "idle" });
+    expect(d.agentStore.hasWaitingInbound).toHaveBeenCalledWith(expect.anything(), "conv-1");
   });
 
-  it("is idle when the only unanswered inbound came before the fired reply", async () => {
-    // `await_input` leaves an inbound sent during the turn unbatched until the
-    // next one arrives; its `inbound/arrived` preceded the reply's window.
-    const d = deps({ newestReply: REPLY, inbounds: [BUFFERED] });
-
-    expect(await checkConversationIdle(d, fire)).toEqual({ kind: "idle" });
-  });
-
-  it("is not idle while an inbound newer than the fired reply waits", async () => {
-    const d = deps({ newestReply: REPLY, inbounds: [BUFFERED, NEWER_INBOUND] });
+  it("is not idle while a row waits, whatever its id", async () => {
+    // A row a cooldown or a deferral holds back is pending below the reply's id.
+    const d = deps({ newestReply: REPLY, waiting: true });
 
     expect(await checkConversationIdle(d, fire)).toEqual({
       kind: "not_idle",
@@ -65,7 +45,7 @@ describe("checkConversationIdle", () => {
   });
 
   it("is not idle when a newer reply superseded the fired one", async () => {
-    const d = deps({ newestReply: NEWER_REPLY, inbounds: [] });
+    const d = deps({ newestReply: NEWER_REPLY, waiting: false });
 
     expect(await checkConversationIdle(d, fire)).toEqual({
       kind: "not_idle",
@@ -74,7 +54,7 @@ describe("checkConversationIdle", () => {
   });
 
   it("is not idle when the conversation has no chat reply", async () => {
-    const d = deps({ newestReply: null, inbounds: [] });
+    const d = deps({ newestReply: null, waiting: false });
 
     expect(await checkConversationIdle(d, fire)).toEqual({
       kind: "not_idle",

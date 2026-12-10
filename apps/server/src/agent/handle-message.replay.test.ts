@@ -27,6 +27,7 @@ import * as R from "remeda";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
 import { z } from "zod";
+import type { Transaction } from "../db/index.js";
 import { inngest } from "../inngest/client.js";
 import { AnthropicProvider } from "../llm/anthropic.js";
 import { openAICompatibleAttachmentLimits } from "../llm/attachment-limits.js";
@@ -60,6 +61,7 @@ import {
   mockTransportStore,
   mockVoiceBundle,
   mockVoiceResolver,
+  pendingInbound,
   scriptedStream,
   spyOnInngestSend,
   TEST_PREFIX_VIOLATION,
@@ -72,6 +74,8 @@ import type { CompactionPolicy } from "./context.js";
 import type { HandleMessageDeps } from "./handle-message.js";
 import { createHandleMessage } from "./handle-message.js";
 import { runStreamingAgentLoop } from "./loop.js";
+import type { AgentStore } from "./store/index.js";
+import type { TurnInboundRow } from "./store/turns.js";
 import { createDefaultTools, defineTool, ToolRegistry } from "./tools.js";
 import { freezeToolTable } from "./turn-tools.js";
 
@@ -123,7 +127,8 @@ function mockDeps(overrides?: Partial<HandleMessageDeps>): HandleMessageDeps {
       upload: vi.fn().mockResolvedValue("inbound/test.jpg"),
       download: vi.fn().mockResolvedValue(Buffer.from("fake-image")),
     }),
-    debounceConfig: { idleTimeoutMs: 0, maxWaitMs: 0, resumePolicy: "debounce" as const },
+    owedEvents: mock<HandleMessageDeps["owedEvents"]>(),
+    relay: mock<HandleMessageDeps["relay"]>(),
     deliveryRouter: mockDeliveryRouter({
       prepare: vi.fn().mockResolvedValue(mockDeliveryHandle()),
     }),
@@ -147,6 +152,20 @@ const event = {
   name: "inbound/ready",
   data: { conversationId: "conv-1", triggerInboundId: "inbound-1" },
 } as const;
+
+/** The conversation's pending rows, which the run admits into `turn-1`. */
+function inbound(rows: ReadonlyArray<TurnInboundRow>) {
+  return pendingInbound(rows);
+}
+
+/** Pending rows, admitted into a turn an earlier attempt recorded `msg-1` on. */
+function recorded(rows: ReadonlyArray<TurnInboundRow>) {
+  return pendingInbound(rows, { recordedUserMessage: "msg-1" });
+}
+
+const TURN_INBOUND: ReadonlyArray<TurnInboundRow> = [
+  { id: "inbound-1", content: "hello", source: "user" },
+];
 
 /** The turn's row as `load-turn-transcript` returns it: the history's `msg-1`, its time as a string. */
 const TURN_ROW = { id: "msg-1", createdAt: MOCK_MESSAGE_CREATED_AT.toISOString() };
@@ -196,7 +215,7 @@ function loopSystemPrompt(deps: HandleMessageDeps): string {
 
 describe("handle-message — crash recovery / step replay", () => {
   it("does not re-insert the user message when create-user-message is cached", async () => {
-    const deps = mockDeps();
+    const deps = mockDeps({ agentStore: mockAgentStore(recorded(TURN_INBOUND)) });
     const fn = createHandleMessage(deps);
 
     const engine = new InngestTestEngine({
@@ -229,15 +248,15 @@ describe("handle-message — crash recovery / step replay", () => {
 
   it("neither normalizes nor uploads a photo when create-user-message is cached", async () => {
     const deps = mockDeps({
-      transportStore: mockTransportStore({
-        getUnbatchedInbound: vi.fn().mockResolvedValue([
+      agentStore: mockAgentStore(
+        recorded([
           {
             id: "inbound-1",
             content: [{ type: "image", path: "inbound/a.jpg", mediaType: "image/jpeg" }],
             source: "user",
           },
         ]),
-      }),
+      ),
     });
     const engine = new InngestTestEngine({
       function: createHandleMessage(deps),
@@ -262,7 +281,11 @@ describe("handle-message — crash recovery / step replay", () => {
       steps: [
         {
           id: "persist-new-messages",
-          handler: () => ({ id: "cached-assistant-msg-id" }),
+          handler: () => ({
+            kind: "persisted",
+            messageId: "cached-assistant-msg-id",
+            clearedCooldownEpoch: null,
+          }),
         },
       ],
     });
@@ -412,7 +435,7 @@ describe("handle-message — crash recovery / step replay", () => {
           })),
         ),
         // The turn's row: the last user row above.
-        findUserMessageByInbound: vi
+        findUserMessage: vi
           .fn()
           .mockResolvedValue({ id: "m7", createdAt: MOCK_MESSAGE_CREATED_AT }),
       }),
@@ -565,7 +588,18 @@ describe("handle-message — crash recovery / step replay", () => {
           }),
         },
         { id: "last-assistant", handler: () => null },
-        { id: "load-inbound", handler: () => [{ id: "inbound-1", content: "hi" }] },
+        {
+          id: "load-inbound",
+          handler: () => ({
+            kind: "admitted",
+            turn: {
+              id: "turn-1",
+              batchSource: "user",
+              rows: [{ id: "inbound-1", content: "hi", source: "user" }],
+              probedCooldownEpoch: null,
+            },
+          }),
+        },
         { id: "create-user-message", handler: () => undefined },
         {
           id: "load-turn-transcript",
@@ -585,7 +619,10 @@ describe("handle-message — crash recovery / step replay", () => {
         // decides to summarize. The default mock countTokens stays under
         // threshold, so the step is never invoked here and we don't list it.
         { id: "render-turn-context", handler: () => "<turn_context>cached</turn_context>\n\n" },
-        { id: "persist-new-messages", handler: () => ({ id: "asst-1" }) },
+        {
+          id: "persist-new-messages",
+          handler: () => ({ kind: "persisted", messageId: "asst-1", clearedCooldownEpoch: null }),
+        },
       ],
     });
 
@@ -613,10 +650,10 @@ describe("handle-message — crash recovery / step replay", () => {
   });
 
   it("serves a turn whose create-user-message result is empty from the row it committed", async () => {
-    // The row is found by its inbound cursor inside `load-turn-transcript`, so
+    // The turn records its user row, which `load-turn-transcript` reads, so
     // the turn needs nothing from `create-user-message`'s result: an empty one
     // replays into the same turn as a fresh run.
-    const deps = mockDeps();
+    const deps = mockDeps({ agentStore: mockAgentStore(recorded(TURN_INBOUND)) });
 
     const { result } = await new InngestTestEngine({
       function: createHandleMessage(deps),
@@ -626,10 +663,10 @@ describe("handle-message — crash recovery / step replay", () => {
 
     expect(result).toMatchObject({ status: "processed" });
     expect(deps.agentStore.insertMessage).not.toHaveBeenCalled();
-    expect(deps.agentStore.findUserMessageByInbound).toHaveBeenCalledWith(
+    expect(deps.agentStore.findUserMessage).toHaveBeenCalledWith(
       expect.anything(),
       "conv-1",
-      "inbound-1",
+      "msg-1",
     );
     // The reply is persisted once, as on a fresh run.
     expect(deps.agentStore.insertMessages).toHaveBeenCalledTimes(1);
@@ -744,7 +781,10 @@ describe("handle-message — crash recovery / step replay", () => {
             emitted: { text: "cached reply", toolUseIds: [] },
           }),
         },
-        { id: "persist-new-messages", handler: () => ({ id: "asst-1" }) },
+        {
+          id: "persist-new-messages",
+          handler: () => ({ kind: "persisted", messageId: "asst-1", clearedCooldownEpoch: null }),
+        },
       ],
     });
 
@@ -801,14 +841,10 @@ describe("handle-message — crash recovery / step replay", () => {
     // re-queried at every boundary.
     const recall = vi.fn();
     const deps = mockDeps({
+      agentStore: mockAgentStore(
+        inbound([{ id: "inbound-1", content: "tell me about my homelab setup", source: "user" }]),
+      ),
       memory: mockMemoryProvider({ recall }),
-      transportStore: mockTransportStore({
-        getUnbatchedInbound: vi
-          .fn()
-          .mockResolvedValue([
-            { id: "inbound-1", content: "tell me about my homelab setup", source: "user" },
-          ]),
-      }),
     });
     const fn = createHandleMessage(deps);
 
@@ -872,14 +908,10 @@ describe("handle-message — crash recovery / step replay", () => {
     const add = vi.spyOn(memoryRecallFailures, "add");
     const recall = vi.fn().mockRejectedValue(new Error("recall 500: reranker unreachable"));
     const deps = mockDeps({
+      agentStore: mockAgentStore(
+        inbound([{ id: "inbound-1", content: "tell me about my homelab setup", source: "user" }]),
+      ),
       memory: mockMemoryProvider({ recall }),
-      transportStore: mockTransportStore({
-        getUnbatchedInbound: vi
-          .fn()
-          .mockResolvedValue([
-            { id: "inbound-1", content: "tell me about my homelab setup", source: "user" },
-          ]),
-      }),
     });
     const fn = createHandleMessage(deps);
 
@@ -982,42 +1014,78 @@ describe("handle-message — crash recovery / step replay", () => {
   });
 });
 
-describe("handle-message — late replies", () => {
+describe("handle-message — a turn that fails while its run lives", () => {
+  /**
+   * The admitted turn, which reads `failed` once `state.failed` is set: what
+   * `recover-conversation`'s Fail leaves for the run that still holds it.
+   */
+  function failableTurn(state: { failed: boolean }): Partial<AgentStore> {
+    const store = mockAgentStore();
+    const getTurn = store.getTurn;
+    return {
+      ...store,
+      getTurn: vi.fn(async (tx: Transaction, id: string) => {
+        const turn = await getTurn(tx, id);
+        // Failed after its user row: what a run that outlives its turn meets.
+        if (turn === undefined || !state.failed || turn.userMessageId === null) return turn;
+        return { ...turn, status: "failed" as const, failureKind: "internal" as const };
+      }),
+    };
+  }
+
   /**
    * A turn that plans every post-persist step when it persists: it probes an
-   * elapsed cooldown, its loop degraded, the delivery has batch targets and
-   * the resume policy flushes.
+   * elapsed cooldown, its loop degraded, and the delivery has batch targets.
+   * `failsDuringLoop` fails the turn while the loop runs.
    */
-  function lateReplyDeps(store: {
-    existingReply?: { id: string; sameContent: boolean };
-    rebatched: boolean;
-  }) {
+  function lateReplyDeps(opts: { failsDuringLoop: boolean; completedBefore?: boolean }) {
     const longAgo = new Date(Date.now() - 10 * 60_000).toISOString();
-    return mockDeps({
-      agentStore: mockAgentStore({
-        getConversation: vi.fn().mockResolvedValue({
-          id: "conv-1",
-          userId: "user-1",
-          profileId: "profile-1",
-          isPrivate: true,
-          cooldownState: { lastErroredAt: longAgo, cooldownSeconds: 60, consecutiveFailures: 1 },
-          voiceMode: null,
-        }),
-        getLastAssistantMessage: vi
-          .fn()
-          .mockResolvedValue({ id: "asst-prev", lastInboundMessageId: "inbound-0" }),
-        findLastAssistantMessageByInbound: vi.fn().mockResolvedValue(store.existingReply),
-        isCursorRebatched: vi.fn().mockResolvedValue(store.rebatched),
+    const cooldownState = { lastErroredAt: longAgo, cooldownSeconds: 60, consecutiveFailures: 1 };
+    const state = { failed: false };
+    const base = failableTurn(state);
+    const agentStore = mockAgentStore({
+      ...base,
+      getConversation: vi.fn().mockResolvedValue({
+        id: "conv-1",
+        userId: "user-1",
+        profileId: "profile-1",
+        isPrivate: true,
+        cooldownState,
+        voiceMode: null,
       }),
-      debounceConfig: { idleTimeoutMs: 0, maxWaitMs: 0, resumePolicy: "flush" },
-      runStreamingAgentLoop: vi.fn<typeof runStreamingAgentLoop>().mockResolvedValue(
-        finishedLoop({
+      lockConversationForTurn: vi.fn(async (_tx: Transaction, conversationId: string) => ({
+        conversationId,
+        cooldownState,
+        now: new Date(),
+      })),
+      clearCooldownEpoch: vi.fn().mockResolvedValue(true),
+    });
+    if (opts.completedBefore === true) {
+      // `persist-new-messages` committed, then failed before Inngest recorded it.
+      const getTurn = agentStore.getTurn;
+      agentStore.getTurn = vi.fn(async (tx: Transaction, id: string) => {
+        const turn = await getTurn(tx, id);
+        return turn === undefined
+          ? undefined
+          : {
+              ...turn,
+              status: "completed" as const,
+              userMessageId: "msg-1",
+              replyMessageId: "asst-committed",
+            };
+      });
+    }
+    return mockDeps({
+      agentStore,
+      runStreamingAgentLoop: vi.fn<typeof runStreamingAgentLoop>(async () => {
+        state.failed = opts.failsDuringLoop;
+        return finishedLoop({
           text: "late reply",
           newMessages: [{ role: "assistant", content: [{ type: "text", text: "late reply" }] }],
           streamed: { text: "late reply", toolUseIds: [] },
           degraded: { reason: "model returned an empty turn", subtype: "empty_end_turn" },
-        }),
-      ),
+        });
+      }),
     });
   }
 
@@ -1026,7 +1094,6 @@ describe("handle-message — late replies", () => {
     "emit-conversation-degraded",
     "batch-delivery",
     "send-response",
-    "flush",
   ];
 
   type EngineCtx = Awaited<ReturnType<InngestTestEngine["execute"]>>["ctx"];
@@ -1049,46 +1116,27 @@ describe("handle-message — late replies", () => {
     return expectDefined(sent[0], "response/ready");
   }
 
-  it("skips delivery and announcements when a younger turn re-batched the inbounds", async () => {
-    const deps = lateReplyDeps({ rebatched: true });
+  it("writes nothing and announces nothing for a turn that failed while its loop ran", async () => {
+    const deps = lateReplyDeps({ failsDuringLoop: true });
 
     const { result, ctx } = await new InngestTestEngine({
       function: createHandleMessage(deps),
       events: [event],
     }).execute();
 
-    expect(result).toEqual({ status: "skipped", reason: "superseded" });
+    expect(result).toEqual({ status: "skipped", reason: "turn_failed" });
     expect(deps.agentStore.insertMessages).not.toHaveBeenCalled();
-    expect(deps.agentStore.clearCooldown).not.toHaveBeenCalled();
+    expect(deps.agentStore.completeTurn).not.toHaveBeenCalled();
+    expect(deps.agentStore.clearCooldownEpoch).not.toHaveBeenCalled();
     const planned = plannedSteps(ctx);
     expect(planned).toContain("persist-new-messages");
     // The degraded apology streamed, so the degradation is still reported.
     expect(R.intersection(planned, POST_PERSIST_STEPS)).toEqual(["emit-conversation-degraded"]);
   });
 
-  it("skips delivery when another run of the same batch persisted a different reply", async () => {
-    // Its delivery would send this run's text while the transcript and
-    // `response/ready` hold the other run's reply.
-    const deps = lateReplyDeps({
-      existingReply: { id: "asst-other-run", sameContent: false },
-      rebatched: false,
-    });
-
-    const { result, ctx } = await new InngestTestEngine({
-      function: createHandleMessage(deps),
-      events: [event],
-    }).execute();
-
-    expect(result).toEqual({ status: "skipped", reason: "superseded" });
-    expect(deps.agentStore.insertMessages).not.toHaveBeenCalled();
-    expect(R.intersection(plannedSteps(ctx), POST_PERSIST_STEPS)).toEqual([
-      "emit-conversation-degraded",
-    ]);
-  });
-
-  it("plans every post-persist step when no younger turn re-batched the inbounds", async () => {
+  it("plans every post-persist step for a turn still open at persist", async () => {
     // Non-vacuity check for the test above: the same turn, persisted.
-    const deps = lateReplyDeps({ rebatched: false });
+    const deps = lateReplyDeps({ failsDuringLoop: false });
 
     const { result, ctx } = await new InngestTestEngine({
       function: createHandleMessage(deps),
@@ -1097,39 +1145,12 @@ describe("handle-message — late replies", () => {
 
     expect(result).toEqual({ status: "processed", conversationId: "conv-1" });
     expect(deps.agentStore.insertMessages).toHaveBeenCalledTimes(1);
+    expect(deps.agentStore.completeTurn).toHaveBeenCalledTimes(1);
     expect(R.intersection(POST_PERSIST_STEPS, plannedSteps(ctx))).toEqual(POST_PERSIST_STEPS);
-    // The checks read only rows newer than the reply admission found.
-    expect(deps.agentStore.isCursorRebatched).toHaveBeenCalledWith(expect.anything(), {
-      conversationId: "conv-1",
-      cursor: "inbound-1",
-      afterMessageId: "asst-prev",
-    });
   });
 
-  it("replays an { id } persist-new-messages memo as persisted", async () => {
-    const deps = lateReplyDeps({ rebatched: true });
-
-    const { result, ctx } = await new InngestTestEngine({
-      function: createHandleMessage(deps),
-      events: [event],
-      steps: [{ id: "persist-new-messages", handler: () => ({ id: "asst-legacy" }) }],
-    }).execute();
-
-    expect(result).toEqual({ status: "processed", conversationId: "conv-1" });
-    expect(deps.agentStore.insertMessages).not.toHaveBeenCalled();
-    expect(R.intersection(POST_PERSIST_STEPS, plannedSteps(ctx))).toEqual(POST_PERSIST_STEPS);
-    expect(announced()).toMatchObject({
-      data: { conversationId: "conv-1", messageId: "asst-legacy" },
-    });
-  });
-
-  it("settles a re-run after commit as persisted, even with a younger turn row since", async () => {
-    // `persist-new-messages` committed, then failed before Inngest recorded
-    // it; a younger turn's row committed before the retry.
-    const deps = lateReplyDeps({
-      existingReply: { id: "asst-committed", sameContent: true },
-      rebatched: true,
-    });
+  it("settles a re-run after the commit as persisted, with the stored reply", async () => {
+    const deps = lateReplyDeps({ failsDuringLoop: false, completedBefore: true });
 
     const { result, ctx } = await new InngestTestEngine({
       function: createHandleMessage(deps),
@@ -1138,19 +1159,20 @@ describe("handle-message — late replies", () => {
 
     expect(result).toEqual({ status: "processed", conversationId: "conv-1" });
     expect(deps.agentStore.insertMessages).not.toHaveBeenCalled();
-    expect(deps.agentStore.clearCooldown).not.toHaveBeenCalled();
-    expect(R.intersection(POST_PERSIST_STEPS, plannedSteps(ctx))).toEqual(POST_PERSIST_STEPS);
+    expect(deps.agentStore.clearCooldownEpoch).not.toHaveBeenCalled();
+    expect(R.intersection(plannedSteps(ctx), POST_PERSIST_STEPS)).toEqual([
+      "emit-conversation-degraded",
+      "batch-delivery",
+      "send-response",
+    ]);
     expect(announced()).toMatchObject({
       data: { conversationId: "conv-1", messageId: "asst-committed" },
     });
   });
 
   describe("before an iteration streams", () => {
-    /**
-     * The REAL loop over a provider that would stream a late reply, with the
-     * store's answers to the pre-stream check.
-     */
-    function preStreamDeps(store: { answered: boolean; rebatched: boolean }) {
+    /** The REAL loop over a provider that would stream a late reply. */
+    function preStreamDeps(state: { failed: boolean }) {
       const chatStream = vi.fn(() =>
         scriptedStream(
           [{ type: "text_delta", text: "late reply" }],
@@ -1159,13 +1181,7 @@ describe("handle-message — late replies", () => {
       );
       const handle = mockDeliveryHandle();
       const deps = mockDeps({
-        agentStore: mockAgentStore({
-          getLastAssistantMessage: vi
-            .fn()
-            .mockResolvedValue({ id: "asst-prev", lastInboundMessageId: "inbound-0" }),
-          isCursorAnswered: vi.fn().mockResolvedValue(store.answered),
-          isCursorRebatched: vi.fn().mockResolvedValue(store.rebatched),
-        }),
+        agentStore: mockAgentStore(failableTurn(state)),
         resolveProvider: mockResolver(mockProvider({ chatStream })),
         deliveryRouter: mockDeliveryRouter({ prepare: vi.fn().mockResolvedValue(handle) }),
         runStreamingAgentLoop,
@@ -1173,15 +1189,15 @@ describe("handle-message — late replies", () => {
       return { deps, chatStream, handle };
     }
 
-    it("stops a turn whose inbounds a younger turn re-batched, so nothing streams", async () => {
-      const { deps, chatStream, handle } = preStreamDeps({ answered: false, rebatched: true });
+    it("stops a failed turn, so nothing streams", async () => {
+      const { deps, chatStream, handle } = preStreamDeps({ failed: true });
 
       const { result, ctx } = await new InngestTestEngine({
         function: createHandleMessage(deps),
         events: [event],
       }).execute();
 
-      expect(result).toEqual({ status: "skipped", reason: "superseded" });
+      expect(result).toEqual({ status: "skipped", reason: "turn_failed" });
       expect(chatStream).not.toHaveBeenCalled();
       expect(handle.push).not.toHaveBeenCalled();
       // The stream closes as finished: nothing went wrong for the user to see.
@@ -1194,35 +1210,11 @@ describe("handle-message — late replies", () => {
       expect(planned).not.toContain("persist-new-messages");
       expect(R.intersection(planned, POST_PERSIST_STEPS)).toEqual([]);
       expect(deps.agentStore.insertMessages).not.toHaveBeenCalled();
-      // The check reads only rows newer than the reply admission found.
-      expect(deps.agentStore.isCursorRebatched).toHaveBeenCalledWith(expect.anything(), {
-        conversationId: "conv-1",
-        cursor: "inbound-1",
-        afterMessageId: "asst-prev",
-      });
-    });
-
-    it("stops a turn whose batch another run already answered", async () => {
-      const { deps, chatStream, handle } = preStreamDeps({ answered: true, rebatched: false });
-
-      const { result } = await new InngestTestEngine({
-        function: createHandleMessage(deps),
-        events: [event],
-      }).execute();
-
-      expect(result).toEqual({ status: "skipped", reason: "superseded" });
-      expect(chatStream).not.toHaveBeenCalled();
-      expect(handle.push).not.toHaveBeenCalled();
-      expect(deps.agentStore.isCursorAnswered).toHaveBeenCalledWith(expect.anything(), {
-        conversationId: "conv-1",
-        cursor: "inbound-1",
-        afterMessageId: "asst-prev",
-      });
     });
 
     it("stops at a later iteration, after the tool iteration before it", async () => {
-      // The first iteration ran before the younger turn's row committed.
-      const { deps, chatStream, handle } = preStreamDeps({ answered: false, rebatched: true });
+      // The first iteration ran before the turn failed.
+      const { deps, chatStream, handle } = preStreamDeps({ failed: true });
 
       const { result, ctx } = await new InngestTestEngine({
         function: createHandleMessage(deps),
@@ -1245,7 +1237,7 @@ describe("handle-message — late replies", () => {
         ],
       }).execute();
 
-      expect(result).toEqual({ status: "skipped", reason: "superseded" });
+      expect(result).toEqual({ status: "skipped", reason: "turn_failed" });
       expect(chatStream).not.toHaveBeenCalled();
       const textPushes = vi
         .mocked(handle.push)
@@ -1259,9 +1251,9 @@ describe("handle-message — late replies", () => {
       expect(deps.agentStore.insertMessages).not.toHaveBeenCalled();
     });
 
-    it("streams and persists the reply while no other reply owns the inbounds", async () => {
+    it("streams and persists the reply while the turn is open", async () => {
       // Non-vacuity check for the tests above: the same turn, unstopped.
-      const { deps, chatStream, handle } = preStreamDeps({ answered: false, rebatched: false });
+      const { deps, chatStream, handle } = preStreamDeps({ failed: false });
 
       const { result } = await new InngestTestEngine({
         function: createHandleMessage(deps),
@@ -1274,20 +1266,18 @@ describe("handle-message — late replies", () => {
       expect(deps.agentStore.insertMessages).toHaveBeenCalledTimes(1);
     });
 
-    it("replays a stored superseded verdict without asking again", async () => {
+    it("replays a stored turn_failed verdict without asking again", async () => {
       // The check would now let the turn through; the stored verdict holds.
-      const { deps, chatStream } = preStreamDeps({ answered: false, rebatched: false });
+      const { deps, chatStream } = preStreamDeps({ failed: false });
 
       const { result } = await new InngestTestEngine({
         function: createHandleMessage(deps),
         events: [event],
-        steps: [{ id: "llm-iter1", handler: () => ({ kind: "superseded" }) }],
+        steps: [{ id: "llm-iter1", handler: () => ({ kind: "turn_failed" }) }],
       }).execute();
 
-      expect(result).toEqual({ status: "skipped", reason: "superseded" });
+      expect(result).toEqual({ status: "skipped", reason: "turn_failed" });
       expect(chatStream).not.toHaveBeenCalled();
-      expect(deps.agentStore.isCursorAnswered).not.toHaveBeenCalled();
-      expect(deps.agentStore.isCursorRebatched).not.toHaveBeenCalled();
       expect(deps.agentStore.insertMessages).not.toHaveBeenCalled();
     });
   });
@@ -1402,14 +1392,10 @@ describe("handle-message — replay equality", () => {
           ],
         }),
       }),
-      transportStore: mockTransportStore({
-        getUnbatchedInbound: vi
-          .fn()
-          .mockResolvedValue([
-            { id: "inbound-1", content: "tell me about my homelab setup", source: "user" },
-          ]),
-      }),
       agentStore: mockAgentStore({
+        ...inbound([
+          { id: "inbound-1", content: "tell me about my homelab setup", source: "user" },
+        ]),
         getProfile: vi.fn().mockResolvedValue({
           id: "profile-1",
           userId: null,

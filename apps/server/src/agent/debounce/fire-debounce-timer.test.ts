@@ -13,9 +13,9 @@ afterEach(() => {
 
 describe("fireDebounceTimer", () => {
   it.each([
-    ["idle" as const, ["newest-inbound"]],
-    ["maxwait" as const, []],
-  ])("sleeps, then emits inbound/ready, then records the %s wait", async (kind, reads) => {
+    ["idle" as const, ["newest-inbound"], "window"],
+    ["maxwait" as const, [], "maxwait"],
+  ])("sleeps, then emits inbound/ready, then records the %s wait", async (kind, reads, origin) => {
     const record = vi.spyOn(debounceWaitMs, "record");
     const step = fakeDurable();
 
@@ -35,7 +35,7 @@ describe("fireDebounceTimer", () => {
         events: [
           expect.objectContaining({
             name: "inbound/ready",
-            data: { conversationId: "conv-1", triggerInboundId: "inbound-1" },
+            data: { conversationId: "conv-1", triggerInboundId: "inbound-1", origin },
           }),
         ],
       },

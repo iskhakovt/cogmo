@@ -408,12 +408,61 @@ export const debounceCancel = eventType("debounce/cancel", {
   schema: z.object({ conversationId: z.string() }),
 });
 
-export const inboundReady = eventType("inbound/ready", {
-  schema: z.object({
-    conversationId: z.string(),
-    triggerInboundId: z.string().nullable(),
-  }),
-});
+/**
+ * A wake for the conversation's turn (design/turn-batching.md → Admission),
+ * one shape per origin: what woke it is a closed debounce `window` (the
+ * router, the idle timer, `routeInbound`'s direct emit), a `maxwait` timer,
+ * or a turn's `settlement`. A `window` wake
+ * (or one with no origin) carries the inbound it fired with, null for an
+ * event that names none; a `maxwait` wake the inbound that started its
+ * timer; a `settlement` wake no trigger and the settled turn's id. The
+ * shapes are strict, so no wake carries another origin's field.
+ */
+export const InboundReadySchema = z.union([
+  z
+    .object({
+      conversationId: z.string(),
+      triggerInboundId: z.string().nullable(),
+      origin: z.literal("window").optional(),
+    })
+    .strict(),
+  z
+    .object({
+      conversationId: z.string(),
+      triggerInboundId: z.string(),
+      origin: z.literal("maxwait"),
+    })
+    .strict(),
+  z
+    .object({
+      conversationId: z.string(),
+      triggerInboundId: z.null(),
+      origin: z.literal("settlement"),
+      turnId: z.string(),
+    })
+    .strict(),
+]);
+
+export type InboundReadyData = z.infer<typeof InboundReadySchema>;
+
+export const inboundReady = eventType("inbound/ready", { schema: InboundReadySchema });
+
+/**
+ * A settled turn's wake for the rows deferred to it, with id
+ * `turn-settled-<turnId>`: recorded as an owed event in the settling
+ * transaction (design/turn-batching.md → The wake).
+ */
+export function buildTurnSettledEvent(data: { conversationId: string; turnId: string }) {
+  return {
+    ...inboundReady.create({
+      conversationId: data.conversationId,
+      triggerInboundId: null,
+      origin: "settlement",
+      turnId: data.turnId,
+    }),
+    id: `turn-settled-${data.turnId}`,
+  };
+}
 
 /**
  * Coding delegation — orchestrator entry point. The delegate_coding tool

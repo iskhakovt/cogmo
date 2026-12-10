@@ -173,13 +173,13 @@ Illegal: two open runs for one key and a job running twice. The server's workflo
 | 10,000 signals in one run | `open`, enqueues refused | Residual: the server refuses enqueues until the lane continues as new; `emit` retries through it, an edge's direct emit doesn't ([Event fan-out](#event-fan-out)). |
 | The history limit (50 MB or 51,200 events) | Terminated | Residual: the queue is lost, as when an operator terminates the lane. |
 | An enqueue races the lane's completion or its continue-as-new | `open`, or a new run | The server fails the workflow task with `UNHANDLED_COMMAND` while a signal is buffered and hands the signal to a new task. The buffered-signal test in [Testing](#testing-proposed) pins it. |
-| The lane is terminated by an operator | The queue lost; the running child terminated with it; nothing reported | Operator action only. The lane's reporting path dies with it, so domain rows are the backstop: a turn's inbounds are re-batched by the next arrival, and the sweepers find the rest. |
+| The lane is terminated by an operator | The queue lost; the running child terminated with it; nothing reported | Operator action only. The lane's reporting path dies with it, so domain rows are the backstop: the turn's `turns` row stays `open` with its rows `claimed` until the reconciler fails it `abandoned` ([turn-batching.md → The reconciler](turn-batching.md#the-reconciler-proposed)), and the sweepers find the rest. |
 
 Queued jobs are entries in the lane's state and hold no worker slot.
 
 ### Debounce window
 
-**Unit:** one key's window, workflow id `debounce:<functionId>:<key>`. A window fires the function with the burst's newest event, and the fired run's id derives from that event's id. `order` names an event's position: the inbound message id for the router, the reply's message id for the idle timer, the inbound's id for the idle timer's cancel. All are UUIDv7, comparable across the two kinds. UUIDv7 order across connections isn't commit order, a property the batch cursor already has.
+**Unit:** one key's window, workflow id `debounce:<functionId>:<key>`. A window fires the function with the burst's newest event, and the fired run's id derives from that event's id. `order` names an event's position: the inbound message id for the router, the reply's message id for the idle timer, the inbound's id for the idle timer's cancel. All are UUIDv7, comparable across the two kinds. UUIDv7 order across connections isn't commit order, so turn admission decides by the rows' `batch_status`, never by order ([turn-batching.md → Admission](turn-batching.md#admission)).
 
 ```mermaid
 stateDiagram-v2
@@ -348,7 +348,7 @@ Across iterations the loop holds, in the function body:
 
 - the provider, the budgets and counters, and OTel spans;
 - an opened transcript with a private head-hash chain (`agent/transcript.ts:109-111`) over messages that carry base64 attachments, hashed with `node:crypto` (`util/canonical-json.ts:1`);
-- the `superseded` closure (`agent/handle-message.ts:330`);
+- the turn-status check before each iteration (`turnFailed`, `agent/handle-message.ts:338`);
 - `onEvent` into a `DeliveryHandle`, whose stream handles live in process-local adapter maps (`transport/adapters/telegram/adapter.ts:50`, `transport/adapters/web/index.ts:84`).
 
 The body also does I/O outside any step on every invocation: `getProfile` (`agent/handle-message/freeze-turn-inputs.ts:91`), `deliveryRouter.prepare` (`:105`), the live tool catalog (`:118`), `voiceResolver` (`agent/handle-message.ts:202`), `renderTurnView`. Workflow code can do none of it, and the messages can't ride in history under the payload limit.
@@ -359,21 +359,21 @@ The turn workflow holds ids, verdicts and the iteration counter. Every activity 
 
 | Activity | Replaces | Returns |
 |-|-|-|
-| `admitTurn` | `load-conversation`, `last-assistant`, `load-turn-snapshot`, `load-inbound` | `skipped` with a reason, or the turn's id and the batch's cursors |
+| `admitTurn` | `load-conversation`, `last-assistant`, `load-turn-snapshot`, `load-inbound` | `skipped` with a reason, or the turn's id and its rows' ids |
 | `transcribeVoice` (conditional) | `transcribe-voice` | The transcripts: bounded text, the one content that rides in history |
 | `recordUserMessage` | `create-user-message` | The user row's id |
 | `freezeTurn` | `freeze-core-memory-scope`, `freeze-turn-inputs`, `freeze-model-limits`, `load-last-tokens`, `load-system-prompt` | Voice mode, batch-delivery flag |
 | `prepareTurnContext` | `auto-recall`, `count-tokens-<n>`, `summarize-prefix-outcome`, `persist-summary`, `open-system-prompt-epoch`, `render-turn-context` | The view's pins: the compaction cutoff, the attachment cutoff and the epoch |
-| `llmIteration(n)` | `llm-iter<N>` | `superseded`, `final`, `degrade`, or `tools` with the call plan: positions and their `parallelSafe` flags |
+| `llmIteration(n)` | `llm-iter<N>` | `turn_failed`, `final`, `degrade`, or `tools` with the call plan: positions and their `parallelSafe` flags |
 | `toolCall(n, p)` | `tool-iter<N>-<P>` | `ok` or `rejected`, without the content |
 | `completeIteration(n)` | `emit-tool-results-iter<N>` | — |
 | `degradedReply` | `degraded-reply`, `truncation-notice-iter<N>` | — |
-| `finishStream`, `persistTurn`, `deliverReply` | `finish-stream`, `persist-new-messages`, `batch-delivery`, `redeliver-unstreamed`, voice delivery | `persisted` with the message id, or `superseded` |
+| `finishStream`, `persistTurn`, `deliverReply` | `finish-stream`, `persist-new-messages`, `batch-delivery`, `redeliver-unstreamed`, voice delivery | `persisted` with the message id, or `turn_failed` |
 | `pauseTurn`, `resumeTurn`, `failTurn` | `onFailure` | — |
-| `emit` | `emit-cooldown-cleared`, `emit-conversation-degraded`, `flush` | — |
+| `emit` | `emit-cooldown-cleared`, `emit-conversation-degraded` | — |
 | `announceReply` | `send-response` | `announced` or `unannounced`: transport failures are retried within a budget and a refusal is logged and counted; the delivered turn completes either way |
 
-**The user row is keyed on the batch.** `create-user-message` is a plain insert (`agent/handle-message/record-user-message.ts:94-110`), so a retry after its commit writes a second user row. `recordUserMessage` writes the row through `ON CONFLICT DO UPDATE` with a no-op SET on a partial unique index over `(conversation_id, last_inbound_message_id)` for turn rows, and returns the row's id from either arm. A later turn of the same batch recovers that row instead of inserting a second.
+**The user row is the turn's.** `recordUserMessage` inserts the user row and sets `turns.user_message_id` in one transaction, and a retry finds it set and returns it (`agent/turn/record-turn-user-message.ts`), so a retry after the commit writes no second row. Each turn writes its own: a turn of rows a failed turn released writes a new user row ([turn-batching.md → What reads the turn](turn-batching.md#what-reads-the-turn)).
 
 **Frozen inputs and tool results are insert-once rows:**
 
@@ -396,9 +396,7 @@ The system prompt snapshot, the turn context and the summary are rows already.
 
 **Tool steps and parallel groups.** The workflow walks the call plan in order and runs consecutive `parallelSafe` calls as a `Promise.allSettled` of `toolCall` activities, so `completeIteration` runs only after every sibling settles. Each activity reads its result row first and returns it if present; otherwise it binds the live handler to the frozen table, builds the turn's `Service`, runs the handler with the idempotency key the loop mints today (`agent/loop.ts:626`), and writes the row. `completeIteration` pushes the iteration's `tool_result` events and closes it. Every built-in tool is durable today, so `ToolSpec.durable` is retired: every call is an activity.
 
-[turn-batching.md](turn-batching.md) `[confirmed]` replaces the batch ownership below with explicit membership, a `turns` row per admitted turn that slice 6 extends. Its first build, ahead of slice 3, rewrites the next paragraph and [Turn](#turn-proposed)'s `superseded` status and user row shared per batch.
-
-**Superseded check and late replies.** Batch ownership stays where it is: the check is the first statement of `llmIteration`, and `persistTurn` keeps its two conditions. `isTurnSuperseded` returns which check held, where it returns a boolean (`agent/handle-message/is-turn-superseded.ts:28`). A lane runs a turn to its end before the next starts, so a failed turn's step retry can't run between a younger turn's steps, and with no function-level retry a trigger has one run. The checks remain as the backstop for a second turn of one batch, a re-armed one included ([Cutover](#cutover-proposed)).
+**Turn status and late replies.** Batch ownership is the turn's ([turn-batching.md](turn-batching.md)): a row belongs to at most one open turn, so no check compares ranges. The first statement of `llmIteration` reads the turn's status and stops on `failed`; `persistTurn` completes the turn in the transaction that inserts the reply, and reads a failed turn as `turn_failed`. A retried admission finds the turn its execution key recorded, so a trigger has one turn, a re-armed one included ([Cutover](#cutover-proposed)).
 
 **The shared lane.** `handle-message` and `pipeline-stage-runner` declare one exported lane, `{ scope: "conversation-turn", key: conversationId, limit: 1 }`, as they share `conversationTurnConcurrency` today. A stage's bounded wait for its origin turn holds its own run's lane, not the origin conversation's.
 
@@ -406,18 +404,17 @@ The system prompt snapshot, the turn context and the summary are rows already.
 
 ### Turn `[proposed]`
 
-**Unit:** one run of a turn. Id: the turn workflow's id, which is its lane job id and derives from the trigger event's id. A second run of the same batch (a stale window's turn, an operator re-run) is a different turn with its own rows; it shares the batch's user row, and the keyed tool effects of calls repeated at the same iteration and position with the same arguments.
+**Unit:** one run of a turn. Id: the turn workflow's id, which is its lane job id and derives from the trigger event's id. A turn of rows a failed turn released is a different turn with its own rows and its own user row ([turn-batching.md → What reads the turn](turn-batching.md#what-reads-the-turn)).
 
-**Storage:** `turns` in `agent/store/`.
+**Storage:** `turns` in `agent/store/`, as [turn-batching.md → Schema](turn-batching.md#schema) defines it; this slice adds the columns and states below.
 
 | Column | Type | Notes |
 |-|-|-|
 | `id`, `created_at` | UUIDv7, timestamptz | |
 | `workflow_id` | text, NOT NULL, unique | The key of every write below |
 | `conversation_id` | FK, NOT NULL | |
-| `status` | pgEnum `turn_status` | `open`, `paused`, `completed`, `superseded`, `failed` |
+| `status` | pgEnum `turn_status` | `open`, `paused`, `completed`, `failed` |
 | `pause_reason` | pgEnum, nullable | `auth`, `billing`, `provider_unavailable`, `timed_out`. Set exactly in `paused` (CHECK). |
-| `superseded_reason` | pgEnum, nullable | `answered`, `rebatched`. Set exactly in `superseded` (CHECK). |
 | `failure_kind` | pgEnum, nullable | `bad_request`, `internal`, the four pause reasons, `cancelled`, `terminated`. Set exactly in `failed` (CHECK). |
 
 ```mermaid
@@ -426,11 +423,9 @@ stateDiagram-v2
   open --> paused: an activity failed with a pausing kind
   paused --> open: the pause's sleep ended
   open --> completed: reply persisted
-  open --> superseded: another reply owns the batch
   open --> failed: terminal kind, or reported by the lane
   paused --> failed: 24 h after the turn started, or reported by the lane
   completed --> [*]
-  superseded --> [*]
   failed --> [*]
 ```
 
@@ -440,10 +435,9 @@ stateDiagram-v2
 | `open` | `paused` | `pauseTurn` | `WHERE id = $1 AND status = 'open'` | `pause_reason`. On the turn's first pause, which the workflow's pause count tells it, the activity sends one notice through `notifyConversation`, the path `report-turn-failure` uses. |
 | `paused` | `open` | `resumeTurn`, after the workflow's timer | `WHERE id = $1 AND status = 'paused'` | — |
 | `open` | `completed` | `persistTurn`, in the transaction that inserts the reply | `WHERE id = $1 AND status = 'open'` | — |
-| `open` | `superseded` | `llmIteration` or `persistTurn`, in the transaction of the check | `WHERE id = $1 AND status = 'open'` | `superseded_reason`; the open iteration, if any, to `superseded` |
-| `open`, `paused` | `failed` | `failTurn`, run by the workflow on a terminal kind or at the pause ceiling; `report-turn-failure`, on the lane's `flow/function.failed`, whose job id is `workflow_id` | `WHERE workflow_id = $1 AND status IN ('open', 'paused')` | `failure_kind`; every `open` or `awaiting_tools` iteration to `failed`. `failTurn` writes and nothing else. |
+| `open`, `paused` | `failed` | `failTurn`, run by the workflow on a terminal kind or at the pause ceiling; `report-turn-failure`, on the lane's `flow/function.failed`, whose job id is `workflow_id` | `WHERE workflow_id = $1 AND status IN ('open', 'paused')` | `failure_kind`; the turn's `claimed` rows back to `pending`, so the next turn admits them; every `open` or `awaiting_tools` iteration to `failed`. `failTurn` writes and nothing else. |
 
-Illegal: any transition out of `completed`, `superseded` or `failed`.
+Illegal: any transition out of `completed` or `failed`.
 
 `report-turn-failure` maps the lane's report: `failed` to the failure's type, or `internal` when it has none or one this build doesn't know; `timed_out`, `cancelled` and `terminated` to themselves; `lane_error` to `internal`. It owns the failure notice and `conversation/errored`, which it sends unconditionally today (`agent/handle-message/report-turn-failure.ts:65`, `:76`), and branches on its transition's result:
 
@@ -451,13 +445,13 @@ Illegal: any transition out of `completed`, `superseded` or `failed`.
 |-|-|
 | `transitioned`, or `stale` with `failed` (`failTurn` got there first) | Marks the refused attachments (`agent/handle-message/report-turn-failure.ts:75`), emits `conversation/errored` and notifies the user |
 | `not_found`: the workflow failed before `admitTurn` committed | Emits `conversation/errored` and notifies the user, as today |
-| `stale` with `completed` or `superseded` | Logs only: the turn ended, and what failed came after it |
+| `stale` with `completed` | Logs only: the turn ended, and what failed came after it |
 
 **Errors.** `llmIteration`'s use case returns `Result<IterationVerdict, IterationError>`, and the workflow branches on the kind once the activity is out of attempts:
 
 | Kind | Activity retries it | Class | Effect on the turn |
 |-|-|-|-|
-| `bad_request`: a deterministic 4xx | No | Terminal | `failed`. `report-turn-failure` notifies the user, and `recover-conversation` sets the cooldown, as today. The next turn re-batches the inbounds, with today's placeholders for refused attachments. |
+| `bad_request`: a deterministic 4xx | No | Terminal | `failed`. `report-turn-failure` notifies the user, and `recover-conversation` sets the cooldown, as today. Fail releases the turn's rows to `pending`, and the next turn admits them, with today's placeholders for refused attachments. |
 | `internal`: an untyped failure | Yes | Terminal | As `bad_request` |
 | `auth`, `billing` | No | Pausing | `paused` |
 | `provider_unavailable` (network, 5xx, 408, 425, 429); `timed_out` (the activity's own timeout) | Yes | Pausing | `paused` |
@@ -477,14 +471,13 @@ While a turn is paused, later inbounds and same-key pipeline stages queue behind
 | `id`, `created_at` | UUIDv7, timestamptz | |
 | `turn_id` | FK `turns.id`, NOT NULL | Unique with `iteration` |
 | `iteration` | integer, NOT NULL | From 1 |
-| `status` | pgEnum `turn_iteration_status` | `open`, `awaiting_tools`, `completed`, `degraded`, `superseded`, `failed`. The reason for the last two is the turn's, written in the same transaction. |
+| `status` | pgEnum `turn_iteration_status` | `open`, `awaiting_tools`, `completed`, `degraded`, `failed`. The reason for `failed` is the turn's, written in the same transaction. |
 | `outcome` | JSONB, nullable -- `TurnIterationOutcomeSchema` | Content blocks, stop reason, usage, the `emitted` ledger, the request head, reported transformations, the repair consumed and its synthetic messages. Set exactly in `awaiting_tools` and `completed`; `degraded` holds the `emitted` ledger alone (CHECK). |
 | `degrade_reason` | pgEnum, nullable | The loop's `DegradeSubtype` values (`agent/repair.ts:85`). Set exactly in `degraded` (CHECK). |
 
 ```mermaid
 stateDiagram-v2
   [*] --> open: llmIteration starts
-  open --> superseded: the turn is superseded
   open --> awaiting_tools: outcome stored, tool calls owed
   open --> completed: outcome stored, none owed
   open --> degraded: a degrade outcome (stream error, refusal, stuck_loop, empty_end_turn)
@@ -493,28 +486,26 @@ stateDiagram-v2
   awaiting_tools --> failed: the turn failed
   completed --> [*]
   degraded --> [*]
-  superseded --> [*]
   failed --> [*]
 ```
 
 | From | To | By | Guard | Writes |
 |-|-|-|-|-|
 | — | `open` | `llmIteration` | `INSERT … ON CONFLICT (turn_id, iteration) DO UPDATE` with a no-op SET, returning the row; the turn is `open` and iteration `n-1` is `completed`, in the same transaction | Row |
-| `open` | `superseded` | `llmIteration` | `WHERE id = $1 AND status = 'open'`, with the turn's transition | — |
 | `open` | `awaiting_tools` / `completed` | `llmIteration` | `WHERE id = $1 AND status = 'open'`, after the stream drains. The target is `awaiting_tools` when the outcome carries tool calls. | `outcome` |
 | `open` | `degraded` | `llmIteration` | `WHERE id = $1 AND status = 'open'`, when the iteration returns a degrade outcome | `degrade_reason`, the `emitted` ledger |
 | `awaiting_tools` | `completed` | `completeIteration` | `WHERE id = $1 AND status = 'awaiting_tools'`. In the same transaction, each call the workflow reports as failed gets an `is_error` result row, and every position has one. | Missing result rows |
 | `open`, `awaiting_tools` | `failed` | The turn's `failed` transition | `WHERE turn_id = $1 AND status IN ('open', 'awaiting_tools')` | — |
 
-Illegal: any transition out of `completed`, `degraded`, `superseded` or `failed`, and opening iteration `n` before `n-1` is `completed`. An iteration stays `open` while its turn is paused. Each transition, the turn's included, is a store method returning `{ kind: "transitioned" } | { kind: "stale"; status } | { kind: "not_found" }`, and each activity is one use-case file.
+Illegal: any transition out of `completed`, `degraded` or `failed`, and opening iteration `n` before `n-1` is `completed`. An iteration stays `open` while its turn is paused. Each transition, the turn's included, is a store method returning `{ kind: "transitioned" } | { kind: "stale"; status } | { kind: "not_found" }`, and each activity is one use-case file.
 
 `llmIteration` re-entered finds its row and branches on it:
 
 | Row | Re-entry |
 |-|-|
-| `open` | Checks `superseded` again and re-sends |
+| `open` | Reads the turn's status again and re-sends |
 | `awaiting_tools`, `completed` | Returns the stored outcome without a provider call |
-| `degraded`, `superseded` | Returns the stored verdict |
+| `degraded` | Returns the stored verdict |
 | `failed` | Fails non-retryably with the turn's `failure_kind` |
 
 ### Turn failure modes
@@ -523,7 +514,7 @@ Illegal: any transition out of `completed`, `degraded`, `superseded` or `failed`
 |-|-|-|
 | `admitTurn` retried after its commit | One `turns` row | Keyed on the workflow id. |
 | `transcribeVoice` retried | No row involved | One more STT call per voice inbound. Its result is recorded apart from the user-row insert, so a retry of the insert doesn't re-bill it. |
-| `recordUserMessage` retried after its commit | One user row | The keyed insert returns the stored row's id. |
+| `recordUserMessage` retried after its commit | One user row | The turn's `user_message_id` is set; the retry returns it. |
 | Inside `llmIteration`, before the outcome commits | Iteration `open` | The retry re-sends: one more billed request, re-streamed into the same handle while the process lives. |
 | After the outcome commits, before Temporal records the activity | `awaiting_tools` / `completed` | The retry returns the stored outcome. No provider call, where Inngest re-bills. |
 | Between a tool's side effect and its result row | `awaiting_tools`, no row for the position | A handler failure isn't retried: the workflow reports the position failed, and the model sees `is_error`. A timeout (the worker died) retries once with the same idempotency key, so keyed tools recover their row; the per-tool residuals in [crash-recovery.md](crash-recovery.md) → The crash window each durable tool still carries are unchanged. |
@@ -534,10 +525,10 @@ Illegal: any transition out of `completed`, `degraded`, `superseded` or `failed`
 | `pauseTurn` retried after its commit | `paused` | The transition is stale. Residual: the activity can't tell whether the notice went out and sends it again. |
 | The process dies while the turn is `paused` | `paused` | The timer is the server's; the turn resumes when a worker is back. |
 | The worker stays down mid-iteration | `open`, then `paused` | The activity's schedule-to-close timeout is `timed_out`, a pausing kind, and the ceiling is measured from the turn's start, so it bounds how late a reply can be. |
-| The turn workflow is cancelled, terminated or times out | `failed` | `report-turn-failure` finds the turn by the report's job id and closes it and its iterations. If the lane was terminated too, nothing reports: the sweeper removes the rows once Temporal shows the workflow closed. |
+| The turn workflow is cancelled, terminated or times out | `failed` | `report-turn-failure` finds the turn by the report's job id and closes it and its iterations. If the lane was terminated too, nothing reports: the reconciler fails the turn `abandoned` once Temporal shows the workflow closed. |
 | The workflow fails after its turn is `completed`: `deliverReply` out of attempts | `completed` | `report-turn-failure` logs and sends no error notice and no cooldown. Residual: a reply persisted but not delivered; the next turn's transcript holds it. An `unannounced` reply fails nothing: a refused one arms no idle timer, an unconfirmed one may have armed one. |
-| A new turn of a batch whose earlier turn failed or was superseded | A new `turns` row and new iterations from 1; the batch's one user row | The earlier turn's rows aren't read. Tool idempotency keys derive from the batch's first inbound (`agent/handle-message/run-turn-loop.ts:105`, `agent/loop.ts:626`), so the new turn recovers the first's keyed tool effects instead of repeating them. The superseded check and `persistTurn`'s conditions decide ownership as today. |
-| Two turns of one batch at once | Two turns, one user row | The lane excludes it. If it happens anyway, the same checks decide, with their residuals in [crash-recovery.md](crash-recovery.md) → Late replies. |
+| A new turn of rows an earlier turn failed and released | A new `turns` row, its own user row, new iterations from 1 | The earlier turn's iterations aren't read. The tool-retry token (the batch's first inbound, the iteration and position, the request digest; `agent/loop.ts:626`) names a retry, not an effect, and nothing dedups across memberships. Residual, as in [turn-batching.md → Failure modes](turn-batching.md#failure-modes): a keyed tool effect of the failed turn repeats unless the call lands at the same coordinates with the same arguments. |
+| Two turns of one conversation at once | One turn | The lane excludes it. If it happens anyway, admission's conversation write and `uq_turns_open` leave one turn open, and the other wake defers its rows to it ([turn-batching.md → Admission](turn-batching.md#admission)). |
 | The process dies after the final outcome commits, before `finishStream` | Iteration `completed`, the reply's tail not streamed | Residual: the recovered outcome isn't re-streamed, and `deliverReply`'s fallback reaches only batch targets and sessions whose stream failed at finish (`agent/handle-message/run-turn-loop.ts:153`). An [entry criterion](#entry-criteria-for-the-turns-design-review). |
 | Workflow-task failure or replay | Unchanged | The workflow does no I/O and holds no content: replay re-derives the loop position, the pause count and the workflow's start time from history. |
 | A deploy mid-turn | Whatever the rows hold | The new build's activities read rows the old build wrote, so the row schemas are the contract: a field added to `outcome` or `inputs` is optional ([Versioning](#versioning)). |
@@ -554,9 +545,9 @@ Illegal: any transition out of `completed`, `degraded`, `superseded` or `failed`
 | One turn, unpaused | The iteration cap × 6, plus the other three rows × 3 |
 | One paused turn | One more run of the paused activity per resume: at most 30 in 24 hours under the doubling sleep |
 
-A failed turn isn't retried. A sweeper deletes the `turn_iterations`, `turn_tool_results` and `turn_inputs` rows, then the `turns` row, of every turn whose status is terminal, or whose workflow Temporal reports closed or no longer knows, once the row is older than the namespace's retention.
+A failed turn isn't retried. A sweeper deletes the `turn_iterations`, `turn_tool_results` and `turn_inputs` rows of every turn whose status is terminal, or whose workflow Temporal reports closed or no longer knows, once the row is older than the namespace's retention. The `turns` row is kept: it is the only record of a batch's membership once its rows are released.
 
-**Existing data.** The tables start empty, and a turn runs on one engine from start to end. The user row's unique index needs the duplicate rows the unkeyed insert has left removed first. Retiring `durable` from the frozen tool table changes the configuration digest and opens one `configuration` epoch per conversation at its next turn ([crash-recovery.md](crash-recovery.md) → Tool durability policy).
+**Existing data.** The tables slice 6 adds start empty, and a turn runs on one engine from start to end. Retiring `durable` from the frozen tool table changes the configuration digest and opens one `configuration` epoch per conversation at its next turn ([crash-recovery.md](crash-recovery.md) → Tool durability policy).
 
 ### Entry criteria for the turn's design review
 
@@ -565,11 +556,10 @@ This section is where that review starts. It must settle:
 - **Effects outside the fence:** which handlers honour cancellation, and a downstream idempotency key for each irreversible effect that doesn't have one.
 - **Final-reply delivery** recoverable by session and reply id, so a reply whose stream died is delivered once.
 - **Which activities are local.** A local activity can rerun before its completion marker is durable, so only short idempotent reads qualify.
-- **The duplicate user rows** present before the unique index, and the index's exact predicate.
 - **What a paused turn blocks.** Whether the in-cooldown reply moves ahead of the lane, whether a newer inbound supersedes a paused turn, and an operator's retry-now and abandon.
 - **Cooldown ordering on exit.** If `report-turn-failure` plus `recover-conversation` survives, the next queued turn can be admitted before the cooldown commits, the pause ceiling included, and persistence clears the cooldown by conversation id alone (`agent/handle-message/persist-turn.ts:150`), so a probe can erase a newer one. The cooldown is armed before the lane releases, and a turn clears only the cooldown it probed.
 - **The pause clock:** wall-clock age, as here, or cumulative paused time.
-- **The exact shape of the four turn tables** (`turns`, `turn_iterations`, `turn_tool_results`, `turn_inputs`) and of the user row's partial unique index on `messages`, unless the `todo.md` entry for the unkeyed user row lands it first. The owner has approved the changes themselves.
+- **The exact shape of the three turn tables** (`turn_iterations`, `turn_tool_results`, `turn_inputs`) and of the columns slice 6 adds to `turns`. The owner has approved the changes themselves.
 - **Per-process state in tool handlers** beyond the file-freshness map ([crash-recovery.md](crash-recovery.md) → Durable LLM iterations), which hasn't been audited.
 
 ## Inngest-specific contracts `[proposed]`
@@ -664,7 +654,7 @@ The skills repo is restored with the database because the major's boot commits i
 
 | Pending in Inngest | Truth in Postgres, and the bound | Re-arm, and its id |
 |-|-|-|
-| A debounce window; a queued or running turn | Inbounds past the batch cursor, cooldown or not (the router admits arrivals during a cooldown and admission applies it, `agent/handle-message/admit-turn.ts:170-194`), the newest received within an hour of the stop. The hour and the 24-hour cap are a loss policy, not a bound on what Inngest held: `DEBOUNCE_MAXWAIT_SECONDS` is configurable and `0` sets no ceiling (`agent/debounce.ts:69-81`). | `inbound/arrived` for the newest, `inbound-arrived-<inboundMessageId>`. A scheduled fire's inbound is announced under the same id ([scheduling.md → Admission](scheduling.md#admission)). Query `TransportStore.listRecentUnbatchedConversations`, slice 3. |
+| A debounce window; a queued or running turn | Waiting inbound rows (`pending`), cooldown or not (the router admits arrivals during a cooldown and admission applies it, `agent/turn/admit-wake.ts`), the newest received within an hour of the stop. The hour and the 24-hour cap are a loss policy, not a bound on what Inngest held: `DEBOUNCE_MAXWAIT_SECONDS` is configurable and `0` sets no ceiling (`agent/debounce.ts:69-81`). | `inbound/arrived` for the newest, `inbound-arrived-<inboundMessageId>`. A scheduled fire's inbound is announced under the same id ([scheduling.md → Admission](scheduling.md#admission)). Query over waiting rows, slice 3. |
 | An idle timer | Conversations whose newest reply is younger than the idle timeout (60 minutes by default) at the stop. The bound is a cutoff, not proof a timer fired: an older reply's timer has normally fired, and the cutoff keeps [observation.md](observation.md) → Dormant conversations' no-sweep policy. | `response/ready` for that reply, `response-ready-<messageId>`, the id slice 2 gives the turn's `response/ready` (`announceReply`). Query `AgentStore.listConversationsAnsweredSince`, with the cutover runner. |
 | A gate waiter | Every run in `waiting_gate` created before the cutover row, the gate in its pinned definition | The waiter, with the gate's full timeout and reminder count from the cutover, started through `dispatcher.startRun` as `pipeline-gate-waiter:<gateKey>` with the stage runner's event, `pipeline-gate-pending-<gateKey>`: emitting it would post the gate's keyboard again. A run whose stage is no gate of its definition is logged and skipped. Query `PipelineRunStore.listRunsParkedAtGate` (`agent/cutover/rearm-gate-waiters.ts`). |
 | A plan approval's hand-off | Tasks in `awaiting_approval` with `plan_approved_at` set: the stamp committed (`approvePlanIfPending`, `agent/coding/store/index.ts:1013`), the emit lost or pending. And unstamped `awaiting_approval` tasks whose `trigger_source` is `evolution` or `signal_pipeline`: no interactive gate (`resolveGate`, `agent/coding/plan-gate-stage.ts:102-116`), so their run, abandoned between `set-status-plan-ready` and the clear, owed the clear. | For the second, `approvePlanIfPending` first, as the run would. Then `coding/task/plan-approved`, `plan-approved-<taskId>` (`agent/coding/plan-gate-stage.ts:158`), as `planGateEmission` owes it (`agent/coding/plan-gate.ts:29`). Query `CodingStore.listTasksAt`, slice 5. |
@@ -697,7 +687,7 @@ The skills repo is restored with the database because the major's boot commits i
 |-|-|-|
 | The major dies mid-re-arm | `rearming` | The next boot re-arms again onto the same ids: a window drops an `arrive` no newer than its newest, a waiter or run starts with `REJECT_DUPLICATE`, a task fails conditionally. |
 | The bootstrap lock's connection dies mid-re-arm | `rearming`, then `done` | Postgres releases the session lock, so another boot takes it, re-arms the same ids and moves the row to `done`. This boot's move to `done` finds the row moved (`completed_elsewhere`) and fails the boot, as does its unlock on the dead connection. Nothing is admitted twice: an open window drops an arrival whose order equals its newest; an arrival after a window fired starts a new window, whose timer fires once more and whose fire-time check decides, its `conversation/idle` carrying the first fire's id. |
-| An Inngest turn streamed but hadn't persisted its reply | Inbounds unbatched | The re-armed turn answers again; the user sees the partial stream, then a full reply. |
+| An Inngest turn streamed but hadn't persisted its reply | Rows `pending` (the backfill releases a batch whose reply never committed) | The re-armed turn answers again; the user sees the partial stream, then a full reply. |
 | An edge committed a row and died before its emit | Row, no event | The inbound re-arm finds it within the hour; the janitor finds boundary rows. |
 | The major starts while the old process still runs | Two processes | Not detectable by the major. The residual of two `cogmo serve` processes today: each boot reaps the other's sandbox containers ([sandbox.md](sandbox.md#data-model-confirmed) → Data Model), and both poll Telegram, drawing 409s. |
 | Inngest stops before the old process | The old process admitting with its emits failing | Inbounds committed meanwhile have no event; the inbound re-arm finds them within the hour. |

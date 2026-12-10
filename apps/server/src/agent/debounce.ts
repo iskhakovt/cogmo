@@ -15,7 +15,6 @@ import { routeInbound } from "./debounce/route-inbound.js";
 export interface DebounceConfig {
   idleTimeoutMs: number; // 0 = disabled
   maxWaitMs: number; // 0 = disabled
-  resumePolicy: "debounce" | "flush" | "await_input";
 }
 
 interface DebounceDeps extends NewestTriggerDeps {

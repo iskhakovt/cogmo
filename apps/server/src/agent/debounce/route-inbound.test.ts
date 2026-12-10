@@ -54,7 +54,7 @@ describe("routeInbound", () => {
         events: [
           expect.objectContaining({
             name: "inbound/ready",
-            data: { conversationId: "conv-1", triggerInboundId: "inbound-1" },
+            data: { conversationId: "conv-1", triggerInboundId: "inbound-1", origin: "window" },
           }),
         ],
       },

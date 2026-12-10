@@ -2345,7 +2345,7 @@ describe("durable LLM iterations (stepRun)", () => {
   });
 });
 
-describe("superseded check", () => {
+describe("turnFailed check", () => {
   function echoTools(): ToolRegistry {
     const tools = new ToolRegistry();
     tools.register(
@@ -2381,10 +2381,10 @@ describe("superseded check", () => {
       onEvent: async (e) => {
         collected.push(e);
       },
-      superseded: async () => true,
+      turnFailed: async () => true,
     });
 
-    expect(outcome).toEqual({ kind: "superseded" });
+    expect(outcome).toEqual({ kind: "turn_failed" });
     expect(provider.chatStream).not.toHaveBeenCalled();
     expect(collected).toEqual([]);
   });
@@ -2394,7 +2394,7 @@ describe("superseded check", () => {
       TOOL_TURN,
       { events: [{ type: "text_delta", text: "late reply" }], stopReason: "end_turn" },
     ]);
-    const superseded = vi
+    const turnFailed = vi
       .fn<() => Promise<boolean>>()
       .mockResolvedValueOnce(false)
       .mockResolvedValueOnce(true);
@@ -2407,11 +2407,11 @@ describe("superseded check", () => {
       onEvent: async (e) => {
         collected.push(e);
       },
-      superseded,
+      turnFailed,
     });
 
-    expect(outcome).toEqual({ kind: "superseded" });
-    expect(superseded).toHaveBeenCalledTimes(2);
+    expect(outcome).toEqual({ kind: "turn_failed" });
+    expect(turnFailed).toHaveBeenCalledTimes(2);
     expect(provider.chatStream).toHaveBeenCalledTimes(1);
     // The first iteration and its tool streamed; the second never started.
     expect(collected.map((e) => e.type)).toEqual(["text_delta", "tool_start", "tool_result"]);
@@ -2423,24 +2423,24 @@ describe("superseded check", () => {
       TOOL_TURN,
       { events: [{ type: "text_delta", text: "Got: pong" }], stopReason: "end_turn" },
     ]);
-    const superseded = vi.fn<() => Promise<boolean>>().mockResolvedValue(false);
+    const turnFailed = vi.fn<() => Promise<boolean>>().mockResolvedValue(false);
 
     const outcome = await testStreamingLoopOutcome({
       provider,
       messages: [{ role: "user", content: "echo ping" }],
       tools: echoTools(),
       onEvent: async () => {},
-      superseded,
+      turnFailed,
     });
 
-    expect(superseded).toHaveBeenCalledTimes(2);
+    expect(turnFailed).toHaveBeenCalledTimes(2);
     expect(expectFinished(outcome).text).toBe("Got: pong");
   });
 
   it("asks inside the iteration's step, so a stored verdict is not asked again", async () => {
     const cache = new Map<string, unknown>();
     const first = cachingStepRun(cache);
-    const superseded = vi.fn<() => Promise<boolean>>().mockResolvedValue(true);
+    const turnFailed = vi.fn<() => Promise<boolean>>().mockResolvedValue(true);
     const provider = mockStreamProvider([]);
     const run = (stepRun: StepRunner) =>
       testStreamingLoopOutcome({
@@ -2449,21 +2449,21 @@ describe("superseded check", () => {
         tools: new ToolRegistry(),
         onEvent: async () => {},
         stepRun,
-        superseded,
+        turnFailed,
       });
 
     await run(first.stepRun);
     expect(first.calls).toEqual(["llm-iter1"]);
-    expect(cache.get("llm-iter1")).toEqual({ kind: "superseded" });
+    expect(cache.get("llm-iter1")).toEqual({ kind: "turn_failed" });
 
     // A replay: the stored verdict stops the loop even though the check
     // would now answer differently.
-    superseded.mockClear();
-    superseded.mockResolvedValue(false);
+    turnFailed.mockClear();
+    turnFailed.mockResolvedValue(false);
     const replayed = await run(cachingStepRun(cache).stepRun);
 
-    expect(replayed).toEqual({ kind: "superseded" });
-    expect(superseded).not.toHaveBeenCalled();
+    expect(replayed).toEqual({ kind: "turn_failed" });
+    expect(turnFailed).not.toHaveBeenCalled();
     expect(provider.chatStream).not.toHaveBeenCalled();
   });
 
@@ -2482,7 +2482,7 @@ describe("superseded check", () => {
         },
       ],
     ]);
-    const superseded = vi.fn<() => Promise<boolean>>().mockResolvedValue(true);
+    const turnFailed = vi.fn<() => Promise<boolean>>().mockResolvedValue(true);
 
     const outcome = await testStreamingLoopOutcome({
       provider: mockStreamProvider([]),
@@ -2490,10 +2490,10 @@ describe("superseded check", () => {
       tools: new ToolRegistry(),
       onEvent: async () => {},
       stepRun: cachingStepRun(cache).stepRun,
-      superseded,
+      turnFailed,
     });
 
-    expect(superseded).not.toHaveBeenCalled();
+    expect(turnFailed).not.toHaveBeenCalled();
     expect(expectFinished(outcome).text).toBe("cached reply");
   });
 
@@ -2508,7 +2508,7 @@ describe("superseded check", () => {
         messages: [{ role: "user", content: "hi" }],
         tools: new ToolRegistry(),
         onEvent: async () => {},
-        superseded: async () => {
+        turnFailed: async () => {
           throw new Error("connection refused");
         },
       }),

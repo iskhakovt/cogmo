@@ -40,9 +40,7 @@ function ctx(overrides?: Partial<RoutingContext>): RoutingContext {
     conversationId: "conv-1",
     runId: "run-1",
     isPrivate: true,
-    maxInboundId: "inb-1",
-    prevCursor: null,
-    kind: "reply",
+    routing: { kind: "reply", inboundIds: ["inb-1"] },
     ...overrides,
   };
 }
@@ -201,7 +199,7 @@ describe("createDeliveryRouter", () => {
     await delivery.deliverBatch("content");
   });
 
-  it("passes routing params to getSourceSessions", async () => {
+  it("asks getSourceSessions for the sessions of the turn's inbounds", async () => {
     const transportStore = mockTransportStore();
     const router = createDeliveryRouter({
       runInTx: fakeRunInTx,
@@ -209,12 +207,11 @@ describe("createDeliveryRouter", () => {
       transportStore,
     });
 
-    await router.prepare(ctx({ maxInboundId: "inb-5", prevCursor: "inb-2" }));
+    await router.prepare(ctx({ routing: { kind: "reply", inboundIds: ["inb-1", "inb-5"] } }));
 
     expect(transportStore.getSourceSessions).toHaveBeenCalledWith(expect.anything(), {
       conversationId: "conv-1",
-      prevCursor: "inb-2",
-      maxInboundId: "inb-5",
+      inboundIds: ["inb-1", "inb-5"],
     });
   });
 
@@ -875,9 +872,9 @@ describe("createDeliveryRouter", () => {
         adapters: new Map(),
         transportStore,
       });
-      await expect(router.prepare(ctx({ kind: "broadcast", isPrivate: false }))).rejects.toThrow(
-        /broadcast/i,
-      );
+      await expect(
+        router.prepare(ctx({ routing: { kind: "broadcast" }, isPrivate: false })),
+      ).rejects.toThrow(/broadcast/i);
       expect(transportStore.getActiveSessionsForConversation).not.toHaveBeenCalled();
       expect(transportStore.getSourceSessions).not.toHaveBeenCalled();
     });
@@ -895,7 +892,7 @@ describe("createDeliveryRouter", () => {
         adapters,
         transportStore,
       });
-      const delivery = await router.prepare(ctx({ kind: "broadcast" }));
+      const delivery = await router.prepare(ctx({ routing: { kind: "broadcast" } }));
       await delivery.deliverBatch("morning briefing");
 
       expect(transportStore.getActiveSessionsForConversation).toHaveBeenCalledWith(
@@ -924,7 +921,9 @@ describe("createDeliveryRouter", () => {
         adapters,
         transportStore,
       });
-      const delivery = await router.prepare(ctx({ kind: "broadcast", isPrivate: true }));
+      const delivery = await router.prepare(
+        ctx({ routing: { kind: "broadcast" }, isPrivate: true }),
+      );
       await delivery.deliverBatch("hello");
 
       expect(batch1.deliver).toHaveBeenCalledWith("addr-s1", "hello");
