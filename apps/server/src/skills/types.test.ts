@@ -1,7 +1,10 @@
 import { describe, expect, it } from "vitest";
+import { z } from "zod";
+import { expectDefined } from "../test/assertions.js";
 import {
   ClassifierLogSchema,
   SKILL_EFFECTS,
+  SkillDependencySchema,
   SkillEffectsSchema,
   SkillIoSchema,
   SkillManifestSchema,
@@ -68,6 +71,40 @@ describe("SkillIoSchema", () => {
   });
 });
 
+/** Pins the manifest grammar accepts. */
+const VALID_PINS = [
+  "httpx==0.27.0",
+  "google-api-python-client==2.108.0",
+  "Python_Telegram-Bot==21.0.0",
+  "My.Pkg_Name==1.0",
+  "pywin32==306",
+  "z==0",
+  "regex==2026.3.32",
+  "reset-scheme==1!2.0.0",
+  "alpha==1.0.0rc1",
+  "pkg==1.0a1",
+  "pkg==1.0b2",
+  "beta==2.0.0.post1",
+  "python-dateutil==2.9.0.post0",
+  "typing-extensions==4.14.1.dev3",
+  "gamma==3.0+local",
+  "torch==2.4.1+cpu",
+  "pkg==1!1.0rc1.post2.dev3+ubuntu.1",
+  "pkg==v1.0",
+  "pkg==1.0-1",
+  "pkg==1.0-rc.1",
+  "pkg==1.0_alpha1",
+  "pkg==1.0.preview",
+  "pkg==1.0rev2",
+  "pkg==1.0dev",
+  "pkg==1.0+Local-7_x",
+  "pkg==1.0RC1",
+  "pkg==V1.0",
+  "pkg==1.0.POST1",
+  "pkg==1.0.Dev1",
+  "pkg==1.0Alpha2.Rev3",
+];
+
 describe("ClassifierLogSchema", () => {
   const STUB = {
     classifier_version: "stub-0",
@@ -86,6 +123,19 @@ describe("ClassifierLogSchema", () => {
 
   it("round-trips a stub log", () => {
     expect(ClassifierLogSchema.parse(STUB)).toEqual(STUB);
+  });
+
+  it.each(VALID_PINS)("round-trips the manifest pin %s", (pin) => {
+    const log = { ...STUB, declared_dependencies: [pin] };
+    expect(ClassifierLogSchema.parse(log)).toEqual(log);
+  });
+
+  it("reads a stored pin the manifest grammar refuses", () => {
+    const log = { ...STUB, declared_dependencies: ["httpx==..", "pkg==1!a"] };
+    expect(ClassifierLogSchema.parse(log)).toEqual(log);
+    expect(
+      SkillManifestSchema.safeParse({ ...MIN_MANIFEST, dependencies: ["httpx==.."] }).success,
+    ).toBe(false);
   });
 
   it("round-trips the capability flags and a declared allowlist", () => {
@@ -306,6 +356,49 @@ describe("SkillManifestSchema name regex", () => {
       expect(() => SkillManifestSchema.parse({ ...MIN_MANIFEST, name })).toThrow();
     },
   );
+});
+
+describe("SkillDependencySchema", () => {
+  const REJECTED = [
+    "pkg==-",
+    "pkg==..",
+    "pkg==1!a",
+    "pkg==",
+    "pkg==abc",
+    "pkg==1..0",
+    "pkg==.1",
+    "pkg==1.",
+    "pkg==1.0-",
+    "pkg==1.0+",
+    "pkg==1.0+local.",
+    "pkg==1.0rc1rc2",
+    "pkg==1.0.dev1.post1",
+    "pkg==1!",
+    "pkg==!1.0",
+    "pkg==1.0 ",
+    "pkg==1.0RCX",
+    "pkg==1.0.DEVX",
+    "-pkg==1.0",
+    "httpx>=0.27.0",
+    "httpx[http2]==0.27.0",
+    "httpx",
+  ];
+  const jsonPattern = z.toJSONSchema(SkillDependencySchema).pattern;
+
+  it.each(VALID_PINS)("accepts %s", (dep) => {
+    expect(SkillDependencySchema.safeParse(dep).success).toBe(true);
+  });
+
+  it.each(REJECTED)("rejects %s", (dep) => {
+    expect(SkillDependencySchema.safeParse(dep).success).toBe(false);
+  });
+
+  it.each([
+    ...VALID_PINS.map((d) => [d, true] as const),
+    ...REJECTED.map((d) => [d, false] as const),
+  ])("the JSON Schema pattern agrees on %s", (dep, accepted) => {
+    expect(new RegExp(expectDefined(jsonPattern, "pattern")).test(dep)).toBe(accepted);
+  });
 });
 
 describe("SkillManifestSchema description boundaries", () => {
