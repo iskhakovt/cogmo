@@ -1,0 +1,1 @@
+The skills runtime drops the paths only the removed Daytona backend took: sessions without network isolation and a per-sandbox deps cache. A deploy's test record no longer reports `no_offline_session`; stored records that carry it still parse.

@@ -1029,7 +1029,7 @@ tRPC's HTTP client accepts a custom `fetch`, so the Unix-socket case is wired vi
 
 ### Decision `[confirmed]`
 
-Local-Docker is the only sandbox backend: the Daytona backend is removed, and `SANDBOX_BACKEND=daytona` is refused ([Operator upgrade](#operator-upgrade-confirmed)). What it left behind goes in the remaining [slices](#slices-proposed), and a `[proposed]` design's Daytona branch, such as skills.md's `per-sandbox` verify path, is not implemented.
+Local-Docker is the only sandbox backend: the Daytona backend is removed, and `SANDBOX_BACKEND=daytona` is refused ([Operator upgrade](#operator-upgrade-confirmed)). What it left behind goes in the remaining [slices](#slices-proposed), and a `[proposed]` design's Daytona branch is removed from the design, not implemented.
 
 - **It covered part of the workload.** Daytona ran coding delegation and register's check sessions. The skills container tier couldn't start there: the PTY exec held stdin until it ended. Register's test suite never ran there, since `noNetworkSessions` was false, and no session read the dependencies another populated.
 - **The isolation work covers Local-Docker.** The proxy's authorization boundary, the cgroup parent, the reaper and the lineage tables didn't run on Daytona, and a container a task started inside a sandbox was invisible to Cogmo's audit.
@@ -1075,11 +1075,10 @@ A flag, field or variant with one value left is deleted. Neither later consumer 
 
 ### Inventory `[proposed]`
 
-Slices 1 to 3 have landed; the rows below are what remains. Paths are under `apps/server/` unless they name the repo root. `knip.jsonc`, `progress.md` and `ci.yml` name nothing of Daytona's. `changelog.d/` and `design/reviews/` are history and stay. Each slice also moves every caller off what it deletes and deletes or rewrites that code's tests, keeping the coverage of what stays; the rows list a test only where it needs a decision. Each slice rewords the comments, test names, stub strings and todo entries that name what it deletes, wherever the rows below don't list them; slice 5's grep gate catches any left in the paths it scans.
+Slices 1 to 4 have landed; the row below is what remains. Paths are under `apps/server/` unless they name the repo root. `knip.jsonc`, `progress.md` and `ci.yml` name nothing of Daytona's. `changelog.d/` and `design/reviews/` are history and stay. Each slice also moves every caller off what it deletes and deletes or rewrites that code's tests, keeping the coverage of what stays; the row lists a test only where it needs a decision. Each slice rewords the comments, test names, stub strings and todo entries that name what it deletes, wherever the row below doesn't list them; slice 5's grep gate catches any left in the paths it scans.
 
 | Slice | Code and config | Docs |
 |-|-|-|
-| 4 | `skills/runner.ts` (the `per-sandbox` volume skip, the schema import's fallback) with its `per-sandbox` case in `runner.test.ts` and the `noNetworkSessions: false` import case in `runner.register.test.ts`, `skills/deps-reaper-function.ts`, `skills/worker-container/check-session.ts` and `test-session.ts` with the latter's `offline: false` case and its no-network rejection (the shared-venv rejection stays), `skills/skill-tests.ts` (`offline`), the `no_offline_session` writer in `skills/deploy/check-register-tests.ts` with its cases in `check-register-tests.test.ts` and `runner.register.test.ts` (`types.test.ts` keeps the value's round-trip) | skills.md: Warm pool, the verify stage's Per backend paragraph and its `per-sandbox` branches (`check_findings`), Register's sessions and tests, Cache layout, the deps-volume notes; deploy.md's pool and deps-volume rows; todo.md's S5 and S7 entries |
 | 5 | `sandbox/index.ts`, `supervisor.ts`, `exec-state.ts`, `exec-run.ts`, `types.ts` and their callers, per [What stays](#what-stays-proposed) | sandbox.md → Backend Architecture |
 
 ### Stored shapes `[proposed]`
@@ -1091,7 +1090,7 @@ Slices 2–5 migrate nothing and write to no existing row.
 | `{ type: "git-remote", branch, baseSha? }` | `coding_tasks.worktree_assignment` | The variant stays in `WorktreeAssignmentSchema`, since `jsonbZod` parses reads and writes with one schema and terminal rows must keep parsing. Slice 3 narrows `setTaskWorktreeAssignment` to the host-path variant; from slice 2 its `git-remote` caller is unreachable, since the only client advertises `bind-mount`. Three readers keep an arm for it: teardown returns `no_host_worktree`, and `buildWorktreeSpec` and `allocate-worktree` throw on it as an invariant. |
 | `{ type: "daytona", taskId, sandboxId }` | No column. Only the step results of Inngest runs, which the major never reads | The variant is deleted. |
 | `sandbox.backend: "daytona"` | `coding_tasks.resource_usage` | Kept: the field is a free string. |
-| `not_run: no_offline_session` | a skill deploy's `tests` record (`SkillTestsRecordSchema`) | The enum value stays so stored rows parse, as `wasm_tier_held` does; its writer goes. `no_shared_venv` keeps its writer, for a runner wired without a deps volume. |
+| `not_run: no_offline_session` | a skill deploy's `tests` record (`SkillTestsRecordSchema`) | The enum value stays so stored rows parse, as `wasm_tier_held` does; nothing writes it. `no_shared_venv` keeps its writer, for a runner wired without a deps volume. |
 | `disk_bytes` | `containers.resource_limits` | The field goes in slice 5. Stored rows still parse, since `ResourceLimitsSchema` drops keys it doesn't name, and nothing reads the value back. |
 | `daytona_api_key` | `secrets` | Stays; the sandbox stops reading it. After a refused start the previous release still needs it, and a provider named `daytona` stores its key under the same name and reads it through its own reference, so the removal deletes nothing by that name (todo.md → Namespace provider secrets). |
 | `cogmo/run/<task-id>` branches | each coding repo's remote | Nothing in the major deletes them. The operator does. |
@@ -1132,14 +1131,14 @@ The unit is the `coding_tasks` row, keyed on its id. The removal adds no state, 
 
 ### Slices `[proposed]`
 
-Slices 1 to 3 have landed.
+Slices 1 to 4 have landed.
 
 | # | Title | Scope | Gates |
 |-|-|-|-|
 | 1 | `fix(coding): pin claude cli feature flags off; skill-authoring suite on local-docker` | The suite on `LocalDockerSandboxClient` as [testing.md → Skill-Authoring Integration](testing.md#skill-authoring-integration-confirmed) designs it, run in Container E2E. A skills toolchain bump stops needing a Daytona record run, and most need none. | `pnpm typecheck && pnpm lint && pnpm knip`; the suite and `claude-cli.integration.test.ts` replay in `.github/workflows/container-e2e.yml`, which fails on a skipped test. |
 | 2 | `feat(sandbox)!: remove the daytona backend` | The backend, its setup step, env variables, tests, mocks, fixtures and `@daytona/sdk` with the workspace floors only it needed; the two refusals ([Operator upgrade](#operator-upgrade-confirmed)). The `git-remote` code stays for slice 3; nothing assigns the transport any more. | `pnpm typecheck && pnpm lint && pnpm knip && pnpm test`, the integration tier, and a frozen install. Tests: env validation and `cogmo seed` refuse `daytona`; the probe refuses a `git-remote` row in each non-terminal status that can hold an assignment (all but `queued`), names its id and leaves a pending migration unapplied; it passes with only terminal `git-remote` rows, with a non-terminal host-path row, with no `coding_tasks` table, and once `owed_events` exists, before `orchestration_cutovers` and with no cutover row, a `rearming` one or a `done` one. |
 | 3 | `refactor(coding): drop the git-remote transport` | The `git-remote` transport's code and steps, run-branch cleanup with its orphan sweep, and the skills mirror's boot reconcile, with their tests, recorded histories and docs. | Unit files touched; the integration tier with `verify-orchestrator.integration.test.ts`'s peers; the mirror tick's tests. |
-| 4 | `refactor(skills): drop the per-backend branches` | Inventory row 4. | Unit files touched; `container-e2e.yml`'s skills suites. |
+| 4 | `refactor(skills): drop the per-backend branches` | The skills code's branches on `depsCacheSharing` and `noNetworkSessions` with their tests, the `no_offline_session` writer, skills.md's `per-sandbox` and Daytona text, and deploy.md's pool and deps-volume rows. | Unit files touched; `container-e2e.yml`'s skills suites. |
 | 5 | `refactor(sandbox): collapse the capability flags` | Inventory row 5. | `pnpm typecheck && pnpm knip`, unit files touched, `container-e2e.yml`. `git grep -i -e daytona -e git-remote -- apps .github pnpm-workspace.yaml .env.example` returns only: the env refusal and the probe with their messages and tests, the `git-remote` assignment variant with its three reader arms and their tests, the stored `resource_usage` backend in `agent/coding/store/store.test.ts`, and `apps/server/migrations/`. |
 
 ## Module Structure `[confirmed]`

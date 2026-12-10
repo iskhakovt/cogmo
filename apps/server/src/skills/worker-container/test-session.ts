@@ -37,13 +37,10 @@ function testSessionLimits(skill: Partial<ResourceLimits>): ResourceLimits {
  * tests → The session).
  */
 export function makeSandboxSkillTests(opts: SandboxSkillTestsOptions): SkillTests {
-  const offline = opts.sandbox.capabilities.noNetworkSessions;
   const volumeName = opts.depsCacheVolumeName;
   return {
-    offline,
     sharedVenv: volumeName !== undefined,
     async run({ files, lockfile, resourceLimits, signal }) {
-      if (!offline) throw new Error("skill tests: the backend creates no session with no network");
       if (lockfile !== null && volumeName === undefined) {
         throw new Error("skill tests: a lockfile needs the shared venv volume");
       }

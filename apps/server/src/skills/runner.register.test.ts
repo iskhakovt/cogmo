@@ -3776,17 +3776,7 @@ async def run(inputs, ctx):
     });
 
     it("runs the check session over the register's sandbox, pausing when it does not start", async () => {
-      const sandbox = mock<SandboxClient>({
-        capabilities: {
-          siblingContainers: "host-proxy",
-          hostBindMount: true,
-          customImage: true,
-          volumes: "docker",
-          workingTreeTransport: "bind-mount",
-          depsCacheSharing: "shared-volume",
-          noNetworkSessions: true,
-        },
-      });
+      const sandbox = mock<SandboxClient>();
       sandbox.ensureImagePresent.mockResolvedValue();
       sandbox.create.mockRejectedValue(new Error("no daemon in this test"));
 
@@ -4091,24 +4081,6 @@ async def run(inputs, ctx):
         expect(h.execs.map((e) => e.cmd)).not.toContainEqual(TEST_RUNNER);
       },
     );
-
-    it("records not_run where the backend creates no session with no network", async () => {
-      const h = sessionHarness(
-        { noNetworkSessions: false, depsCacheSharing: "per-sandbox" },
-        checked(true),
-      );
-      const runner = await makeRunner({ registerSandbox: h.sandbox });
-      await pushEcho(CONTAINER, TESTS);
-
-      const result = await runner.register({ branch: "skill/echo", origin: OWNER });
-
-      assertStatus(result, "pending_approval");
-      expect(await testsRecord(result.deployId)).toEqual({
-        kind: "not_run",
-        reason: "no_offline_session",
-      });
-      expect(h.specs).toHaveLength(1);
-    });
 
     it("a repeat at main skips the tests, recording tip_is_main", async () => {
       const h = sessionHarness({}, checked(true), checked(true));
@@ -5009,46 +4981,27 @@ tier: wasm
       ]);
     });
 
-    it.each([
-      { noNetworkSessions: false, imports: false },
-      { noNetworkSessions: true, imports: true },
-    ])(
-      "a sandbox whose backend has noNetworkSessions $noNetworkSessions imports container skills: $imports",
-      async ({ noNetworkSessions, imports }) => {
-        const sandbox = mock<SandboxClient>({
-          capabilities: {
-            siblingContainers: "host-proxy",
-            hostBindMount: true,
-            customImage: true,
-            volumes: "docker",
-            workingTreeTransport: "bind-mount",
-            depsCacheSharing: "shared-volume",
-            noNetworkSessions,
-          },
-        });
-        sandbox.ensureImagePresent.mockResolvedValue();
-        sandbox.create.mockRejectedValue(new Error("no daemon in this test"));
-        // Checks that start no session, so the import is the first to reach the sandbox.
-        const cpythonChecks = mock<CpythonChecks>();
-        cpythonChecks.check.mockResolvedValue(
-          ok({ findings: [], suppressions: [], toolchainVersion: "dev", testRunner: true }),
-        );
-        const runner = await makeRunner({ registerSandbox: sandbox, cpythonChecks });
-        await pushWeather("skill/weather", CONTAINER_MANIFEST);
+    it("imports container skills over the register's sandbox, in a session with no network", async () => {
+      const sandbox = mock<SandboxClient>();
+      sandbox.ensureImagePresent.mockResolvedValue();
+      sandbox.create.mockRejectedValue(new Error("no daemon in this test"));
+      // Checks that start no session, so the import is the first to reach the sandbox.
+      const cpythonChecks = mock<CpythonChecks>();
+      cpythonChecks.check.mockResolvedValue(
+        ok({ findings: [], suppressions: [], toolchainVersion: "dev", testRunner: true }),
+      );
+      const runner = await makeRunner({ registerSandbox: sandbox, cpythonChecks });
+      await pushWeather("skill/weather", CONTAINER_MANIFEST);
 
-        const result = await runner.register({ branch: "skill/weather", origin: OWNER });
+      const result = await runner.register({ branch: "skill/weather", origin: OWNER });
 
-        assertStatus(result, "rejected");
-        expect(result.errors).toEqual([
-          imports
-            ? "schema_import_unavailable: schema-import session did not start: no daemon in this test; retry the register"
-            : "missing_inputs: SKILL.md declares no inputs, and this deployment cannot import the skill's models",
-        ]);
-        expect(sandbox.create).toHaveBeenCalledTimes(imports ? 1 : 0);
-        if (imports)
-          expect(sandbox.create).toHaveBeenCalledWith(expect.objectContaining({ network: "none" }));
-      },
-    );
+      assertStatus(result, "rejected");
+      expect(result.errors).toEqual([
+        "schema_import_unavailable: schema-import session did not start: no daemon in this test; retry the register",
+      ]);
+      expect(sandbox.create).toHaveBeenCalledTimes(1);
+      expect(sandbox.create).toHaveBeenCalledWith(expect.objectContaining({ network: "none" }));
+    });
 
     it("keeps a container skill on its frontmatter where the deployment cannot import it", async () => {
       const { runner, schemaImporter } = await runnerImporting(
