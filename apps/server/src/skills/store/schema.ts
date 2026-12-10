@@ -68,7 +68,8 @@ export const skillRunRecoveryPoint = pgEnum("skill_run_recovery_point", [
 /**
  * Why a run failed, set iff `error` is (design/skills.md → Run failures).
  * Each kind has one class (`skillRunErrorClass`); `unknown` is written only
- * by the migration, on error rows from before the column.
+ * by the migration, on error rows from before the column, and `fire_skipped`
+ * only by a cron fire's skip, as the tombstone that fences its key.
  */
 export const skillRunErrorKind = pgEnum("skill_run_error_kind", [
   "skill_raised",
@@ -86,6 +87,23 @@ export const skillRunErrorKind = pgEnum("skill_run_error_kind", [
   "host_lost",
   "result_lost",
   "unknown",
+  "fire_skipped",
+]);
+
+/**
+ * Why a cron fire skipped (design/skills.md → Cron fires), recorded on its
+ * skip tombstone. `handler_failed`: the fire's dispatch failed after its
+ * retries; `cancelled`: the fire was cancelled.
+ */
+export const skillCronSkipReason = pgEnum("skill_cron_skip_reason", [
+  "skill_not_found",
+  "not_scheduled",
+  "skill_disabled",
+  "invalid_inputs",
+  "sandbox_unavailable",
+  "wasm_packages_unavailable",
+  "handler_failed",
+  "cancelled",
 ]);
 
 /**
@@ -318,6 +336,11 @@ export const skillRuns = pgTable(
     /** Set iff `error` is (`chk_skill_runs_error_kind_with_error`). */
     errorKind: skillRunErrorKind("error_kind"),
     /**
+     * Why the cron fire skipped; set iff `error_kind` is `fire_skipped`
+     * (`chk_skill_runs_skip_reason`), whose `error` keeps the detail.
+     */
+    skipReason: skillCronSkipReason("skip_reason"),
+    /**
      * Per-run wall-clock + peak-memory metrics. Null before
      * `recovery_point='executed'`; written with the executed payload, or by
      * the sweeper. Shape defined by {@link SkillRunResourceUsageSchema} in
@@ -347,7 +370,8 @@ export const skillRuns = pgTable(
     /**
      * The audit of who ran what: the skill's sha the run executed and its
      * run-as user and profile, set together (`chk_skill_runs_audit_together`)
-     * on every new row. Null only on rows from before the columns.
+     * on every new row. Null only on rows from before the columns and on a
+     * cron fire's skip tombstone, which runs nothing as no one.
      */
     gitSha: text("git_sha"),
     runAsUserId: uuid("run_as_user_id").references(() => users.id),
@@ -394,6 +418,12 @@ export const skillRuns = pgTable(
     check(
       "chk_skill_runs_error_kind_with_error",
       sql`(${t.errorKind} IS NULL) = (${t.error} IS NULL)`,
+    ),
+    // A cron fire's skip tombstone, and nothing else, names its reason. `IS
+    // TRUE`: a null `error_kind` is not a skip.
+    check(
+      "chk_skill_runs_skip_reason",
+      sql`((${t.errorKind} = 'fire_skipped') IS TRUE) = (${t.skipReason} IS NOT NULL)`,
     ),
     // `deadline_at` arrives with the dispatch and stays.
     check(

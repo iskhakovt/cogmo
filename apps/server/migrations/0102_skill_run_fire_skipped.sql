@@ -1,0 +1,3 @@
+CREATE TYPE "public"."skill_cron_skip_reason" AS ENUM('skill_not_found', 'not_scheduled', 'skill_disabled', 'invalid_inputs', 'sandbox_unavailable', 'wasm_packages_unavailable', 'handler_failed', 'cancelled');--> statement-breakpoint
+ALTER TYPE "public"."skill_run_error_kind" ADD VALUE 'fire_skipped';--> statement-breakpoint
+ALTER TABLE "skill_runs" ADD COLUMN "skip_reason" "skill_cron_skip_reason";
