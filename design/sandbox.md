@@ -1048,7 +1048,7 @@ Local-Docker is the only sandbox backend: the Daytona backend is removed, and `S
 The removal ships in the next major, built on the release-train branch `next-major` with the sysbox removal and the move to Temporal ([orchestration-temporal.md](orchestration-temporal.md) → Migration plan). Its PRs target `next-major`, and slice 2's title carries the `!`. `main` keeps the backend, the SDK hold and the `tar` floor until the train merges.
 
 - **No drain.** Only the finished major is deployed, and it hosts no Inngest function, so no run that began on Daytona resumes on a build without it.
-- **Order.** Slices 2 and 3 land before Temporal's slice 5, which then ports the coding orchestrators without the [steps slice 3 removes](#steps-removed).
+- **Order.** Slices 2 and 3 land before Temporal's slice 5, which then ports the coding orchestrators without the `git-remote` transport's steps.
 
 ### What stays `[proposed]`
 
@@ -1075,23 +1075,12 @@ A flag, field or variant with one value left is deleted. Neither later consumer 
 
 ### Inventory `[proposed]`
 
-Slices 1 and 2 have landed; the rows below are what remains. Paths are under `apps/server/` unless they name the repo root. `knip.jsonc`, `progress.md` and `ci.yml` name nothing of Daytona's. `changelog.d/` and `design/reviews/` are history and stay. Each slice also moves every caller off what it deletes and deletes or rewrites that code's tests, keeping the coverage of what stays; the rows list a test only where it needs a decision. Each slice rewords the comments, test names, stub strings and todo entries that name what it deletes, wherever the rows below don't list them; slice 5's grep gate catches any left in the paths it scans.
+Slices 1 to 3 have landed; the rows below are what remains. Paths are under `apps/server/` unless they name the repo root. `knip.jsonc`, `progress.md` and `ci.yml` name nothing of Daytona's. `changelog.d/` and `design/reviews/` are history and stay. Each slice also moves every caller off what it deletes and deletes or rewrites that code's tests, keeping the coverage of what stays; the rows list a test only where it needs a decision. Each slice rewords the comments, test names, stub strings and todo entries that name what it deletes, wherever the rows below don't list them; slice 5's grep gate catches any left in the paths it scans.
 
 | Slice | Code and config | Docs |
 |-|-|-|
-| 3 | `agent/coding/git-as-transport.ts` and its test; the steps and arms under [Steps removed](#steps-removed) with their helpers (`pushExecuteChanges`, `fetchBackFeatureBranch`, `buildWorktreeSpec`'s `git-remote` arm, `checkoutFeatureBranchStep`, `checkoutFixBaseStep`, `runCheckoutFixBase`); `setTaskWorktreeAssignment` narrowed to the host-path variant, with `auto-register-skill.test.ts`'s `git-remote` fixtures moved to host-path and `verify-orchestrator.replay.test.ts`'s `daytona 503` stub renamed; the `git-remote` comments in `orchestrator.ts`; `daytonaRemoteBare` in `skills/authoring-bootstrap.test.ts`. **Run-branch cleanup:** `cleanup-run-branch.ts` and its workflow (`coding-cleanup-run-branch`, its entry in `leaf-functions.ts` and the `deleteRunBranch` leaf activity; skill auto-registration and the failure notice stay); `cleanup-orphan-run-branches.ts` and its workflow (`coding-orphan-run-branch-sweep-cron`, `coding-orphan-run-branch-sweep-repo`), with `run-branch-sweep-error.ts`, their activities and registrations in `boot/coding.ts`, `boot/runtime.ts` and `temporal/workflows.ts`, and the `coding/run-branch-sweep/repo` event type in `inngest/events.ts`; each one's tests and recorded history under `test/fixtures/temporal/`. The boot's Schedule reconcile deletes the sweep's Schedule once nothing declares it. With them, the store's `getTasksByIds`, once `db/migration-0080.test.ts` reads its rows through `getTask`. **Skills mirror:** `reconcileSkillsMirrorAtBoot` (`boot/skills.ts`), `reconcileMirrorAtBoot` (`skills/mirror-reconcile.ts`), their tests in `index.test.ts` and `mirror-reconcile.test.ts` (the tick's stay), and the `git-remote` rationale in `skills/configure-remote.ts`, `skills/deploy/register.ts` and `skills/repo.ts`. | coding-delegation.md (the assignment column, failure reasons, Run-branch cleanup and Failed-run branch retention, the resume procedure, the flow and step tables, exec timeouts, the fix pass's sandbox, credential delivery); sandbox.md → [git-remote Transport](#git-remote-transport-confirmed), its Orphan branch cleanup included; skills.md → Repo location (the mirror's rationale and its boot reconcile's failure row) and the toolchain commit's crash row that ends "its reconcile pushes it", which the tick does; design/scheduling.md and design/architecture.md, which cite the sweep and the cleanup subscriber as examples; orchestration-temporal.md (the rows naming the three functions); todo.md's entries that cite the run branch (the cancelled worktree's salvage, `cogmo coding list`) |
 | 4 | `skills/runner.ts` (the `per-sandbox` volume skip, the schema import's fallback) with its `per-sandbox` case in `runner.test.ts` and the `noNetworkSessions: false` import case in `runner.register.test.ts`, `skills/deps-reaper-function.ts`, `skills/worker-container/check-session.ts` and `test-session.ts` with the latter's `offline: false` case and its no-network rejection (the shared-venv rejection stays), `skills/skill-tests.ts` (`offline`), the `no_offline_session` writer in `skills/deploy/check-register-tests.ts` with its cases in `check-register-tests.test.ts` and `runner.register.test.ts` (`types.test.ts` keeps the value's round-trip) | skills.md: Warm pool, the verify stage's Per backend paragraph and its `per-sandbox` branches (`check_findings`), Register's sessions and tests, Cache layout, the deps-volume notes; deploy.md's pool and deps-volume rows; todo.md's S5 and S7 entries |
 | 5 | `sandbox/index.ts`, `supervisor.ts`, `exec-state.ts`, `exec-run.ts`, `types.ts` and their callers, per [What stays](#what-stays-proposed) | sandbox.md → Backend Architecture |
-
-#### Steps removed
-
-Slice 3 removes these steps, by the function that plans them. Verify's `provision-askpass` stays: verify pushes on both transports.
-
-| Function | Steps and arms removed |
-|-|-|
-| `coding-task-start` (plan) | the `git-remote` arm of `allocate-worktree` with its `base_missing` outcome; the identity half of `check-credentials`; `provision-askpass`; `checkout-feature-branch` |
-| `coding-task-execute` | `check-credentials` when `try-resume` finds the sandbox, where the identity is all it checks, and its identity half otherwise; `provision-askpass`; `checkout-feature-branch`, after `try-resume` misses and on a fix pass; `commit-and-push-execute-changes` |
-| `coding-task-verify` | `checkout-feature-branch`; `fetch-feature-branch` |
 
 ### Stored shapes `[proposed]`
 
@@ -1143,7 +1132,7 @@ The unit is the `coding_tasks` row, keyed on its id. The removal adds no state, 
 
 ### Slices `[proposed]`
 
-Slices 1 and 2 have landed.
+Slices 1 to 3 have landed.
 
 | # | Title | Scope | Gates |
 |-|-|-|-|
@@ -1152,37 +1141,6 @@ Slices 1 and 2 have landed.
 | 3 | `refactor(coding): drop the git-remote transport` | Inventory row 3. | Unit files touched; the integration tier with `verify-orchestrator.integration.test.ts`'s peers; the mirror tick's tests. |
 | 4 | `refactor(skills): drop the per-backend branches` | Inventory row 4. | Unit files touched; `container-e2e.yml`'s skills suites. |
 | 5 | `refactor(sandbox): collapse the capability flags` | Inventory row 5. | `pnpm typecheck && pnpm knip`, unit files touched, `container-e2e.yml`. `git grep -i -e daytona -e git-remote -- apps .github pnpm-workspace.yaml .env.example` returns only: the env refusal and the probe with their messages and tests, the `git-remote` assignment variant with its three reader arms and their tests, the stored `resource_usage` backend in `agent/coding/store/store.test.ts`, and `apps/server/migrations/`. |
-
-## git-remote Transport `[confirmed]`
-
-Only the removed Daytona backend ran this transport. Nothing assigns it now, and slice 3 deletes the code below ([Daytona Removal](#daytona-removal)).
-
-Applies only when `SessionSpec.worktree` is set — i.e. coding-delegation tasks. Skills container-tier sessions omit `worktree` and skip the git ceremony entirely (`create()` → `exec()` → `delete()`).
-
-Working-tree material moves between orchestrator and sandbox via an ephemeral branch on the repo's GitHub remote. This matches the published pattern of remote AI-agent-sandbox products that need to push state into a managed VM: Codex Cloud and Devin both clone task state into their sandbox via git, and Daytona ships `sandbox.git.clone()` and `sandbox.git.push()` as first-class SDK methods — signalling the same expected flow. Local-IDE products (Cursor edits a checkout in place; Codespaces clones for the user's IDE) operate on a different axis and aren't precedent for the orchestrator-pushes-state direction.
-
-Per-task lifecycle (worktree-bearing sessions):
-
-1. Orchestrator pushes the local worktree to `cogmo/run/<task-id>` on the repo's configured GitHub remote.
-2. Sandbox `sandbox.git.clone(remoteUrl, /workspace, branch=cogmo/run/<task-id>, ...)` using the per-task PAT material slice 4 already provisions.
-3. Claude Code commits inside the sandbox.
-4. Sandbox `sandbox.git.push(...)` back to the same temp branch.
-5. Orchestrator `git fetch`es the branch into its local mirror; downstream slice-4 verify+PR-open code consumes the result branch.
-6. Cleanup: temp branch deleted on task teardown (success or failure).
-
-Why git: native delta compression on push/fetch (matters for repos > 100MB), no inbound network requirement (managed sandboxes don't accept inbound ssh — rules out rsync), no bespoke tar/upload code, and slice 4 already pushes a result branch — the Daytona path adds the start-state push, nothing else.
-
-### Orphan branch cleanup `[confirmed]`
-
-Cleanup follows the **hybrid event-driven primary + cron safety-net** pattern dominant across Renovate, Dependabot, GitHub-native, and the off-the-shelf stale-branch-action ecosystem. Both halves are Temporal functions in `src/agent/coding/`:
-
-1. **Event-driven primary** (`cleanup-run-branch.ts`), the Temporal function `coding-cleanup-run-branch` on `coding/task/pr-opened`, run once per task, so duplicate fires for the same task collapse to one execution. A failed task's branch is left alone, the only copy of a failed git-remote task's work ([coding-delegation.md → Failed-run branch retention](coding-delegation.md#failed-run-branch-retention-confirmed)). Its `deleteRunBranch` activity resolves the GitHub identity, derives `ref = heads/${runBranchFor(taskId)}`, calls `octokit.git.deleteRef`. Five attempts handle transient 5xx and secondary rate-limit; 404 + 422 are swallowed (already-deleted is idempotent success); 409 (protected branch) and other statuses propagate. The identity is loaded inside the activity, which returns only the outcome, so the PAT + SSH private key never reach workflow history. This catches 99% of cases immediately.
-
-2. **Weekly cron safety-net** (`cleanup-orphan-run-branches.ts`, its workflows in `cleanup-orphan-run-branches.workflow.ts`). A Schedule runs the cron Sunday 04:00 UTC (`0 4 * * 0`); its list of managed coding repos gets 3 attempts so a transient failure doesn't lose the week's sweep, and it emits one `coding/run-branch-sweep/repo` event per repo, id `<cron trigger id>:<functionId>:fan-out-<repoId>`, through the `emit` activity. Each event runs the per-repo sweep on one lane, two at a time, to bound GitHub-token pressure. The sweep plans in one activity: it walks `cogmo/run/*` refs via `octokit.paginate(octokit.git.listMatchingRefs, ...)` (so >100-ref repos still get fully swept), batch-loads the matching `coding_tasks` rows via `getTasksByIds`, and judges stale the refs whose task is **(terminal AND its retention clock — `plan_approved_at`, else `created_at` — is >7 days old) OR has no row at all**. Non-terminal tasks are never swept regardless of age — stuck approvals belong to the user. Each stale ref is deleted in an activity of its own (5 attempts); one out of attempts is counted in `errors` and the sweep moves on, so one bad ref doesn't block the rest of the week's sweep. Each activity that calls GitHub resolves the identity itself, and only the identity's name crosses into workflow history.
-
-The 7-day retention applies only to the cron's stale criterion. The event-driven path deletes immediately on `pr-opened`; a failed task's branch waits out the retention so the user can fetch the work. New events introduced for this design: `coding/task/failed` (emits from every failure path in plan + execute + verify), `coding/run-branch-sweep/repo` (cron fan-out).
-
-The slice-4 PR namespace `cogmo/<idShort>` (different namespace from `cogmo/run/*`) stays untouched until the user merges/closes — GitHub's repo-level `delete_branch_on_merge` setting handles those for free. The cron's prefix filter `heads/cogmo/run/` matches only the run-branch namespace, so PR branches are out of scope by construction.
 
 ## Module Structure `[confirmed]`
 
@@ -1251,7 +1209,7 @@ src/sandbox/
     index.ts                   — SandboxStore interface + Drizzle impl
 ```
 
-The ephemeral-branch push and fetch for the `git-remote` transport live with coding delegation (`src/agent/coding/`). The tRPC control plane for an extracted proxy (Deployment Topology) is not built.
+The tRPC control plane for an extracted proxy (Deployment Topology) is not built.
 
 ## Reference Implementations
 
