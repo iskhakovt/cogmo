@@ -23,10 +23,11 @@ export interface RearmInboundDeps {
  * newest waiting row of each conversation, received within
  * `INBOUND_REARM_WINDOW_MS` before the stop and `CUTOVER_REARM_CAP_MS` before
  * the cutover row, among rows before the row, every bound exclusive, as
- * `inbound-arrived-<inboundMessageId>`, the id its edge announces it with. An
- * open window drops an arrival no newer than its newest, so a re-arm run twice
- * before the worker starts lands once. Resolves to the number of rows
- * re-armed.
+ * `inbound-arrived-<inboundMessageId>`, the id its edge announces it with. A
+ * repeat restarts an open window, so a re-arm run twice before the worker
+ * starts fires once; a repeat after the window fired is a run of its own, one
+ * extra wake (design/transport/debounce.md → Failure modes). Resolves to the
+ * number of rows re-armed.
  */
 export async function rearmInbound(
   deps: RearmInboundDeps,

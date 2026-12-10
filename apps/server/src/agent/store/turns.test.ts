@@ -241,11 +241,22 @@ describe("DrizzleTurnStore", () => {
       );
     });
 
+    it("picks the newest row by its time, not its id", async () => {
+      const conv = await seedConversation(tx);
+      // A transaction that started inside the window and inserted first.
+      const inside = await inboundAt(conv, new Date("2026-12-08T11:30:00Z"));
+      // One that started before `after` and inserted second, so its id is higher.
+      await inboundAt(conv, new Date("2026-12-08T10:00:00Z"));
+
+      expect(await list()).toEqual([
+        { conversationId: conv.conversationId, inboundMessageId: inside },
+      ]);
+    });
+
     it("leaves out a conversation whose newest waiting row is outside the bounds", async () => {
       const conv = await seedConversation(tx);
-      await inboundAt(conv, new Date("2026-12-08T11:30:00Z"));
-      // Out of order on the clock: the newer row by id is older than `after`.
       await inboundAt(conv, new Date("2026-12-08T10:00:00Z"));
+      await inboundAt(conv, new Date("2026-12-08T10:30:00Z"));
 
       expect(await list()).toEqual([]);
     });

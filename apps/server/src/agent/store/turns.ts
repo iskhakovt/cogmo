@@ -351,6 +351,8 @@ export class DrizzleTurnStore implements TurnStore {
     bounds: { after: Date; before: Date },
   ): Promise<ReadonlyArray<{ conversationId: string; inboundMessageId: string }>> {
     const { after, before } = bounds;
+    // Newest by `created_at`, the bounds' clock: an id is allocated at insert
+    // and `created_at` at the transaction's start, so the two can disagree.
     // `after` bounds the newest row alone, so an older row in the window never
     // stands in for a newer one out of it.
     const newest = tx
@@ -366,7 +368,11 @@ export class DrizzleTurnStore implements TurnStore {
           lt(inboundMessages.createdAt, before),
         ),
       )
-      .orderBy(inboundMessages.conversationId, desc(inboundMessages.id))
+      .orderBy(
+        inboundMessages.conversationId,
+        desc(inboundMessages.createdAt),
+        desc(inboundMessages.id),
+      )
       .as("newest_waiting");
     return tx
       .select({ conversationId: newest.conversationId, inboundMessageId: newest.inboundMessageId })
