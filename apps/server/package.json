@@ -21,6 +21,8 @@
     "build": "tsc && tsup",
     "typecheck": "tsc",
     "test": "vitest run --project unit --project unit-pyodide",
+    "test:unit": "vitest run --project unit",
+    "test:unit-pyodide": "vitest run --project unit-pyodide",
     "test:integration": "vitest run --project integration",
     "test:record": "RECORD=1 vitest run --project integration",
     "test:record:e2e": "RECORD=1 vitest run --project e2e",
