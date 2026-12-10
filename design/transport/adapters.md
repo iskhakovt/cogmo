@@ -251,13 +251,14 @@ Adapters manage their own platform connection (polling, webhooks, WebSocket) —
 
 ### Channel actions
 
-An outbound action on a channel that is not a reply — rewriting a resolved boundary prompt ([sessions.md](sessions.md) → Prompt cleanup on resolution), posting a parked pipeline gate's keyboard ([pipelines.md](../pipelines.md) → Execution Model) — goes through one optional method on the running adapter and one port in transport:
+An outbound action on a channel that is not a reply — rewriting a resolved boundary prompt ([sessions.md](sessions.md) → Prompt cleanup on resolution), posting a parked pipeline gate's keyboard ([pipelines.md](../pipelines.md) → Execution Model), following a coding task's progress ([coding-delegation.md](../coding-delegation.md#telegram-coding-progress)) — goes through one optional method on the running adapter and one port in transport:
 
 ```typescript
 // transport/types.ts: each kind of action's own outcomes
 interface ChannelActionOutcomes {
   edit_boundary_prompt: "edited" | "edit_failed";
   post_pipeline_gate: "posted" | "post_failed";
+  follow_coding_task: "following" | "follow_failed"; // [proposed], plan slice 5
 }
 type Performed = {
   [K in ChannelActionKind]: { kind: "performed"; action: K; outcome: ChannelActionOutcomes[K] };
@@ -276,7 +277,7 @@ interface ChannelActions {
 }
 ```
 
-`ChannelAction` is a closed discriminated union with a Zod schema (`ChannelActionSchema`, `transport/types.ts`), one variant per kind of action: `edit_boundary_prompt` (`boundaryId`, `platformAddress`, `promptMessageId`, `reason`) and `post_pipeline_gate` (`platformAddress`, `runId`, `gateKey`, `pipelineName`, `stageId`, `prompt`, `timeoutMs`). An adapter module that performs `post_pipeline_gate` declares `pipelineGates`, which `start_pipeline` checks a run's channels against. Actions and verdicts are plain data, so an adapter in another process can take them over RPC. An adapter answers `performed` with the action's kind and that kind's outcome, or `unsupported`, which is also what the port returns for an adapter without `act`; a caller of `perform` gets the outcomes of the kind it sent. The port looks the channel up among the adapters `startChannels` started, returns `no_channel` when none runs for the id, parses the action before the adapter sees it, and throws when an adapter answers for another kind, a bug in that adapter. A failed action is an outcome the adapter logs, never a throw.
+`ChannelAction` is a closed discriminated union with a Zod schema (`ChannelActionSchema`, `transport/types.ts`), one variant per kind of action: `edit_boundary_prompt` (`boundaryId`, `platformAddress`, `promptMessageId`, `reason`), `post_pipeline_gate` (`platformAddress`, `runId`, `gateKey`, `pipelineName`, `stageId`, `prompt`, `timeoutMs`), and `[proposed]` `follow_coding_task` (`platformAddress`, `taskId`), which subscribes the chat to the task's progress once and renders the task's current state from its row. An adapter module that performs `post_pipeline_gate` declares `pipelineGates`, which `start_pipeline` checks a run's channels against. Actions and verdicts are plain data, so an adapter in another process can take them over RPC. An adapter answers `performed` with the action's kind and that kind's outcome, or `unsupported`, which is also what the port returns for an adapter without `act`; a caller of `perform` gets the outcomes of the kind it sent. The port looks the channel up among the adapters `startChannels` started, returns `no_channel` when none runs for the id, parses the action before the adapter sees it, and throws when an adapter answers for another kind, a bug in that adapter. A failed action is an outcome the adapter logs, never a throw.
 
 A Temporal function that acts on a channel depends on `ChannelActions` alone, and a new kind of action adds a variant, its entry in `ChannelActionOutcomes`, and each adapter's handling in `act`.
 

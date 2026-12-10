@@ -76,7 +76,19 @@ slice that moves it.
   returns `{ ok: false, error }` for the workflow to branch on; `retryable`
   (network, 5xx, 429) and `non_retryable` (a 4xx, missing config) throw an
   `ApplicationFailure` typed with the kind. A throw out of the use case is a
-  bug, retried untyped to `maximumAttempts`.
+  bug, retried untyped to `maximumAttempts`, except as below.
+- **A domain row that records its own failures records a bug too.** Where the
+  row is the lifecycle of record and needs the failure's text, which only the
+  worker holds (a coding task), a wrapper inside `resultActivity` catches the
+  use case's throw, writes the failure to the row under the run's claim,
+  logs the text and throws a non-retryable `ApplicationFailure` whose type is
+  its first detail's `kind`, so `readActivityFailure` parses it. Once the
+  activity's `cancellationSignal` has aborted, the wrapper rethrows a
+  `CancelledFailure` or an abort error untouched, so the scrub interceptor
+  reports the cancellation; any other throw is recorded as a bug. The use
+  case throws a `CancelledFailure` on that abort, never its I/O's own error.
+  Reference:
+  `recordingActivity` ([coding-delegation.md](../../design/coding-delegation.md#activities)).
 - **A workflow reads a failure with `readActivityFailure(error, Schema)`**
   (`src/temporal/activity-failure.ts`): the error union the schema parses, or
   `{ kind: "internal" }`, for an exhaustive match. It catches only where that is the designed failure channel,
