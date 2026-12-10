@@ -8,6 +8,7 @@
 - [ ] `p2` Keep user-authored labels out of workflow history (.agents/rules/temporal.md → Activities): `pipelineName` and `stageId` in `pipeline/gate.pending`, the gate resolver's outcome, the notice text built in the gate workflow, and the gate waiter's workflow id; `skillName` in `skills/cron.fire` and the fire's skip detail; custom compartment names and `profileClass` in the observer's tags; `prUrl` in `coding/task/pr-opened`. Pass ids and resolve the label inside the activity.
 - [ ] `p2` Each slice that moves a function to Temporal strips content from what becomes history: `conversation/errored.errorMessage` (provider error text), the Direct adapter's events (slice 7 deletes them), `coding/task/failure-notice`'s `detail` and `branch`, `skills/deploy/outcome`'s description and `errors`, and the step results that become activity results: `handle-message`'s LLM iterations, tool results and frozen turn inputs, and the coding orchestrators' plan text.
 - [ ] `p3` Test the orphan run-branch sweep workflow's branch for a delete that returns `repo_gone` or `unparseable_remote` (`agent/coding/cleanup-orphan-run-branches.ts`).
+- [ ] `p3` An operator reset of an orderless debounce window rewinds its fire count while its first run id stays, so a later fire can reuse a taken run name and wake nothing until the key's next arrival (design/orchestration-temporal.md → Debounce window failure modes). Name the run from state a reset can't rewind, or document reset as unsupported for windows.
 
 ### Coding delegation & sandbox
 
