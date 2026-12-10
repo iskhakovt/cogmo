@@ -185,12 +185,18 @@ export class LocalDockerSandboxClient implements SandboxClient<LocalDockerSessio
       knownInstances.map((i) => i.id).filter((id) => id !== currentInstanceId),
     );
     if (reapTargets.size === 0) return { orphansReaped: 0 };
-    const containers = await this.#docker.listContainers({
-      all: true,
-      filters: MANAGED_FILTER,
-    });
+    // Reconcile cleans up only after a successful listing. A failed one
+    // reaps nothing and leaves the instance rows open, for the next boot's
+    // reconcile to retry.
+    const listed = await boundedDaemonCall((abortSignal) =>
+      this.#docker.listContainers({ all: true, filters: MANAGED_FILTER, abortSignal }),
+    );
+    if (listed.isErr()) {
+      log.warn({ err: listed.error.error }, "reconcile: docker.listContainers failed");
+      return { orphansReaped: 0 };
+    }
     let reaped = 0;
-    for (const c of containers) {
+    for (const c of listed.value) {
       const stamped = c.Labels?.[LABEL_INSTANCE];
       if (!stamped || !reapTargets.has(stamped)) continue;
       log.warn({ dockerId: c.Id, stampedInstance: stamped }, "reaping orphan container");
