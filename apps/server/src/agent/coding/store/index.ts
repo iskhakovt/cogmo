@@ -297,13 +297,6 @@ export interface CodingStore {
   getTask(tx: Transaction, id: string): Promise<CodingTaskRow | undefined>;
 
   /**
-   * Batch lookup — returns rows for the subset of `ids` that exist. Used by
-   * the orphan-run-branch sweep to avoid N round-trips for N refs. Empty
-   * input returns an empty array (no SQL).
-   */
-  getTasksByIds(tx: Transaction, ids: ReadonlyArray<string>): Promise<readonly CodingTaskRow[]>;
-
-  /**
    * The status of each existing task among `ids`; unknown ids are dropped.
    * Reads no JSONB column, so a row whose JSONB no longer parses still
    * reports its status. Empty input returns an empty array (no SQL).
@@ -697,17 +690,6 @@ export class DrizzleCodingStore implements CodingStore {
   async getTask(tx: Transaction, id: string): Promise<CodingTaskRow | undefined> {
     const rows = await tx.select().from(codingTasks).where(eq(codingTasks.id, id)).limit(1);
     return rows[0];
-  }
-
-  async getTasksByIds(
-    tx: Transaction,
-    ids: ReadonlyArray<string>,
-  ): Promise<readonly CodingTaskRow[]> {
-    if (ids.length === 0) return [];
-    return await tx
-      .select()
-      .from(codingTasks)
-      .where(inArray(codingTasks.id, [...ids]));
   }
 
   async getTaskStatuses(

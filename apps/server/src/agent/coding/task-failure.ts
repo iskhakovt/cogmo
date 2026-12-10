@@ -1,7 +1,7 @@
 /**
  * The coding orchestrators' failure channel: `status = failed` plus
- * `coding/task/failed`, which the cleanup subscribers (run-branch deletion)
- * hook into without polling the row. A failure is a `TaskFailure`: the
+ * `coding/task/failed`, which subscribers (the failure notice) hook into
+ * without polling the row. A failure is a `TaskFailure`: the
  * `coding_task_failure_reason` the writer's branch stands for, and the
  * masked text that branch had. Both functions mask the detail with
  * `redactSecretsInText` before writing or emitting it, since it can carry git

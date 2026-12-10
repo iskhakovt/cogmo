@@ -15,11 +15,9 @@ import type { CodingLeafActivities } from "./leaf-activities.js";
 import { codingLeafFunctions } from "./leaf-functions.js";
 
 const autoRegisterSkill = vi.fn<CodingLeafActivities["autoRegisterSkill"]>();
-const deleteRunBranch = vi.fn<CodingLeafActivities["deleteRunBranch"]>();
 const announceTaskFailure = vi.fn<CodingLeafActivities["announceTaskFailure"]>();
 const activities: CodingLeafActivities = {
   autoRegisterSkill,
-  deleteRunBranch,
   announceTaskFailure,
 };
 
@@ -65,10 +63,9 @@ function callsFor(fn: { mock: { calls: Array<[{ taskId: string }]> } }, taskId: 
 }
 
 describe("coding/task/pr-opened", () => {
-  it("registers the skill and deletes the run branch once per task, however often it is emitted", async () => {
+  it("registers the skill once per task, however often it is emitted", async () => {
     const taskId = randomUUID();
     autoRegisterSkill.mockResolvedValue({ kind: "skipped", reason: "not_skills_repo" });
-    deleteRunBranch.mockResolvedValue({ kind: "deleted" });
 
     await emit([prOpened(taskId, `pr-opened-${taskId}`)]);
     await emit([prOpened(taskId, `pr-opened-${taskId}-redelivered`)]);
@@ -77,21 +74,13 @@ describe("coding/task/pr-opened", () => {
       kind: "skipped",
       reason: "not_skills_repo",
     });
-    expect(await result(`coding-cleanup-run-branch:${taskId}`)).toEqual({ kind: "deleted" });
     expect(autoRegisterSkill.mock.calls.filter(([args]) => args.taskId === taskId)).toEqual([
       [{ taskId }],
     ]);
-    expect(callsFor(deleteRunBranch, taskId)).toBe(1);
     await recordHistory(
       flow,
       "coding-auto-register-skill",
       `coding-auto-register-skill:${taskId}`,
-      null,
-    );
-    await recordHistory(
-      flow,
-      "coding-cleanup-run-branch",
-      `coding-cleanup-run-branch:${taskId}`,
       null,
     );
   });
@@ -99,7 +88,6 @@ describe("coding/task/pr-opened", () => {
   it("makes one register attempt: a failed register is final", async () => {
     const taskId = randomUUID();
     autoRegisterSkill.mockRejectedValue(new Error("register exploded"));
-    deleteRunBranch.mockResolvedValue({ kind: "deleted" });
 
     await emit([prOpened(taskId, `pr-opened-${taskId}`)]);
 
@@ -108,24 +96,10 @@ describe("coding/task/pr-opened", () => {
     );
     expect(callsFor(autoRegisterSkill, taskId)).toBe(1);
   });
-
-  it("retries a run-branch delete that failed", async () => {
-    const taskId = randomUUID();
-    autoRegisterSkill.mockResolvedValue({ kind: "skipped", reason: "not_skills_repo" });
-    deleteRunBranch.mockReset();
-    deleteRunBranch
-      .mockRejectedValueOnce(new Error("GitHub answered 502"))
-      .mockResolvedValue({ kind: "deleted" });
-
-    await emit([prOpened(taskId, `pr-opened-${taskId}`)]);
-
-    expect(await result(`coding-cleanup-run-branch:${taskId}`)).toEqual({ kind: "deleted" });
-    expect(callsFor(deleteRunBranch, taskId)).toBe(2);
-  });
 });
 
 describe("coding/task/failed", () => {
-  it("announces once per task across the run's emit and reconcile's, and leaves the run branch", async () => {
+  it("announces once per task across the run's emit and reconcile's", async () => {
     const taskId = randomUUID();
     announceTaskFailure.mockResolvedValue({ kind: "announced" });
 
@@ -136,7 +110,6 @@ describe("coding/task/failed", () => {
     expect(announceTaskFailure.mock.calls.filter(([args]) => args.taskId === taskId)).toEqual([
       [{ taskId, reason: "presubmit_refused" }],
     ]);
-    expect(callsFor(deleteRunBranch, taskId)).toBe(0);
     await recordHistory(
       flow,
       "coding-announce-task-failure",

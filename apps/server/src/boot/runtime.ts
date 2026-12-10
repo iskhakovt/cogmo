@@ -10,10 +10,6 @@
 import { lookup } from "node:dns/promises";
 import { metrics } from "@opentelemetry/api";
 import { match } from "ts-pattern";
-import {
-  runBranchSweepCronFunction,
-  runBranchSweepRepoFunction,
-} from "../agent/coding/cleanup-orphan-run-branches.js";
 import { codingLeafFunctions } from "../agent/coding/leaf-functions.js";
 import { cooldownLapseWakeFunction } from "../agent/cooldown-lapse-wake.js";
 import { rearmGateWaiters } from "../agent/cutover/rearm-gate-waiters.js";
@@ -76,8 +72,6 @@ export function temporalFunctions(): RegisteredFunction[] {
     skillVenvsReaperFunction,
     skillsMirrorReconcileFunction,
     sandboxReaperFunction,
-    runBranchSweepCronFunction,
-    runBranchSweepRepoFunction,
     ...modelCatalogFunctions(),
     ...boundaryFunctions(),
     ...codingLeafFunctions(),

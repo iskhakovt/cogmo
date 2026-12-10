@@ -5,10 +5,7 @@
  * into the local bare repo, calls `runner.register({ branch })`, and
  * announces the outcome in the task's conversation.
  *
- * Fetch target is the PR head branch (`cogmo/<idShort>`), not the
- * `cogmo/run/<task-id>` run-branch — the run-branch is cleaned up on the
- * same event by `coding-cleanup-run-branch` and the race almost
- * always goes to cleanup (one HTTP delete vs a git fetch).
+ * Fetch target is the PR head branch (`cogmo/<idShort>`).
  *
  * For human-mediated repos this is a no-op — they get the standard
  * "review + merge on GitHub" gate, no auto-register. The user's chat
@@ -139,7 +136,7 @@ export async function autoRegisterSkill(
   if (!branch.startsWith("cogmo/") || branch === "cogmo/" || branch.includes("..")) {
     return skipped(args.taskId, "unsafe_branch", { branch });
   }
-  // Address remote by URL, not name — see fetchDefaultBranchTip.
+  // The remote by URL, not by whatever name the bare repo gives it.
   await withGitAskpass(identity.pat, async (env) => {
     await runGit(["-C", deps.skillsRepoPath, "fetch", repo.remoteUrl, `+${branch}:${branch}`], env);
   });

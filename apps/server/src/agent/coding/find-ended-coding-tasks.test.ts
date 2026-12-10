@@ -20,7 +20,7 @@ describe("findEndedCodingTasks", () => {
     const ended = await findEndedCodingTasks({ runInTx: fakeRunInTx, store }, taskIds);
 
     expect(store.getTaskStatuses).toHaveBeenCalledWith(expect.anything(), taskIds);
-    expect(store.getTasksByIds).not.toHaveBeenCalled();
+    expect(store.getTask).not.toHaveBeenCalled();
     expect(ended).toEqual(new Set(["pr-open", "failed", "cancelled", "gone"]));
   });
 

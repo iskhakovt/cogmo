@@ -2,11 +2,6 @@
 
 export { announceTaskFailureWorkflow } from "../agent/coding/announce-task-failure.workflow.js";
 export { autoRegisterSkillWorkflow } from "../agent/coding/auto-register-skill.workflow.js";
-export {
-  runBranchSweepCronWorkflow,
-  runBranchSweepRepoWorkflow,
-} from "../agent/coding/cleanup-orphan-run-branches.workflow.js";
-export { cleanupRunBranchWorkflow } from "../agent/coding/cleanup-run-branch.workflow.js";
 export { cooldownLapseWakeWorkflow } from "../agent/cooldown-lapse-wake.workflow.js";
 export { debounceRouterWorkflow } from "../agent/debounce.workflow.js";
 export { observerWorkflow } from "../agent/evolution/observer.workflow.js";
