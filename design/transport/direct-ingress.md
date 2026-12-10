@@ -27,9 +27,9 @@ The Direct channel's door once Inngest leaves: an HTTP edge on cogmo's own serve
 | Column | |
 |-|-|
 | `id`, `created_at` | UUIDv7, `now()` |
-| `name TEXT NOT NULL` | unique among `active` rows (`uq_direct_clients_active_name … WHERE status = 'active'`) |
+| `name TEXT NOT NULL` | lowercase ASCII letters, digits, `-` and `_`, letter-led, at most 32 characters, as a connector's; unique among `active` rows (`uq_direct_clients_active_name … WHERE status = 'active'`) |
 | `status direct_client_status NOT NULL` | `active`, `revoked` |
-| `token_hash TEXT NOT NULL UNIQUE` | SHA-256 hex of a 32-byte base64url token, minted and hashed by the connector's helpers (`connector/token.ts`) moved to a shared module; the token is never stored |
+| `token_hash TEXT NOT NULL UNIQUE` | SHA-256 hex of a 32-byte base64url token, minted and hashed by `util/bearer-token.ts`, which connectors share; the token is never stored |
 | `revoked_at TIMESTAMPTZ` | set exactly when `revoked` (CHECK) |
 
 ```mermaid

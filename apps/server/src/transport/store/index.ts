@@ -14,6 +14,7 @@ import { aliases, conversations, messages } from "../../agent/store/schema.js";
 import { single } from "../../db/helpers.js";
 import type { Transaction } from "../../db/index.js";
 import type { FinishedOriginal, NormalizedImageResult } from "../attachment-original.js";
+import { type DirectClientStore, DrizzleDirectClientStore } from "./direct-clients.js";
 import {
   ACTIVE_SESSION,
   type AttachmentOriginalState,
@@ -31,6 +32,8 @@ import {
   inboundMessages,
   userIdentities,
 } from "./schema.js";
+
+export * from "./direct-clients.js";
 
 export interface Session {
   id: string;
@@ -142,7 +145,17 @@ export interface BoundaryPendingRow {
   createdAt: Date;
 }
 
-export interface TransportStore {
+/** A `user` inbound a Direct client sent under its key, as a replay compares it. */
+export interface KeyedInbound {
+  id: string;
+  conversationId: string;
+  content: InboundContent;
+  platformTs: Date;
+  /** The `platform_address` of the session it arrived on. */
+  platformAddress: string;
+}
+
+export interface TransportStore extends DirectClientStore {
   /** List all channels. */
   getAllChannels(tx: Transaction): Promise<ReadonlyArray<ChannelRow>>;
 
@@ -248,6 +261,26 @@ export interface TransportStore {
 
   /** The conversation's newest committed inbound a chat turn batches (not `pipeline`), or null with none. */
   getNewestInboundId(tx: Transaction, conversationId: string): Promise<string | null>;
+
+  /** The `user` inbound holding `idempotencyKey`, with its session's address, or `undefined`. */
+  findKeyedUserInbound(tx: Transaction, idempotencyKey: string): Promise<KeyedInbound | undefined>;
+
+  /**
+   * Insert a `user` inbound under `idempotencyKey` with `ON CONFLICT DO
+   * UPDATE` and a no-op SET: `inserted` is false when the key's row already
+   * existed, which is returned instead. Under REPEATABLE READ a conflict with
+   * a row committed after the snapshot raises `40001`.
+   */
+  insertKeyedUserInbound(
+    tx: Transaction,
+    params: {
+      channelSessionId: string;
+      conversationId: string;
+      content: InboundContent;
+      platformTs: Date;
+      idempotencyKey: string;
+    },
+  ): Promise<{ id: string; inserted: boolean }>;
 
   /** Get a session by ID. */
   getSession(tx: Transaction, sessionId: string): Promise<Session | undefined>;
@@ -549,6 +582,18 @@ function finishedOriginal(row: {
 }
 
 export class DrizzleTransportStore implements TransportStore {
+  readonly #directClients = new DrizzleDirectClientStore();
+
+  readonly insertDirectClient = this.#directClients.insertDirectClient.bind(this.#directClients);
+  readonly rotateDirectClientToken = this.#directClients.rotateDirectClientToken.bind(
+    this.#directClients,
+  );
+  readonly revokeDirectClient = this.#directClients.revokeDirectClient.bind(this.#directClients);
+  readonly listDirectClients = this.#directClients.listDirectClients.bind(this.#directClients);
+  readonly lockActiveDirectClient = this.#directClients.lockActiveDirectClient.bind(
+    this.#directClients,
+  );
+
   async getAllChannels(tx: Transaction): Promise<ReadonlyArray<ChannelRow>> {
     // Cast for `credentials`: see `ChannelRow`.
     return tx
@@ -795,6 +840,49 @@ export class DrizzleTransportStore implements TransportStore {
       .where(eq(inboundMessages.idempotencyKey, idempotencyKey))
       .limit(1);
     return rows[0];
+  }
+
+  async findKeyedUserInbound(
+    tx: Transaction,
+    idempotencyKey: string,
+  ): Promise<KeyedInbound | undefined> {
+    const [row] = await tx
+      .select({
+        id: inboundMessages.id,
+        conversationId: inboundMessages.conversationId,
+        content: inboundMessages.content,
+        platformTs: inboundMessages.platformTs,
+        platformAddress: channelSessions.platformAddress,
+      })
+      .from(inboundMessages)
+      .innerJoin(channelSessions, eq(channelSessions.id, inboundMessages.channelSessionId))
+      .where(
+        and(eq(inboundMessages.idempotencyKey, idempotencyKey), eq(inboundMessages.source, "user")),
+      );
+    return row;
+  }
+
+  async insertKeyedUserInbound(
+    tx: Transaction,
+    params: {
+      channelSessionId: string;
+      conversationId: string;
+      content: InboundContent;
+      platformTs: Date;
+      idempotencyKey: string;
+    },
+  ): Promise<{ id: string; inserted: boolean }> {
+    return single(
+      await tx
+        .insert(inboundMessages)
+        .values({ ...params, source: "user", batchStatus: "pending" })
+        .onConflictDoUpdate({
+          target: inboundMessages.idempotencyKey,
+          targetWhere: sql`idempotency_key IS NOT NULL`,
+          set: { idempotencyKey: params.idempotencyKey },
+        })
+        .returning({ id: inboundMessages.id, inserted: sql<boolean>`(xmax = 0)` }),
+    );
   }
 
   async getNewestInboundId(tx: Transaction, conversationId: string): Promise<string | null> {

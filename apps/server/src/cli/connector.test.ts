@@ -2,9 +2,9 @@ import { err as failed, ok } from "neverthrow";
 import { describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
 import type { ConnectorRow, ConnectorStore } from "../connector/store/index.js";
-import { hashConnectorToken } from "../connector/token.js";
 import { expectDefined } from "../test/assertions.js";
 import { captureIo, fakeRunInTx } from "../test/factories.js";
+import { hashBearerToken } from "../util/bearer-token.js";
 import { type ConnectorCliDeps, connectorCli } from "./connector.js";
 import { type CliIo, type LoadDeps, runCli } from "./run.js";
 
@@ -69,7 +69,7 @@ describe("connectorCli", () => {
       expect(d.connectorStore.insert).toHaveBeenCalledWith(expect.anything(), {
         name: "laptop",
         kind: "coding",
-        tokenHash: hashConnectorToken(expectDefined(token, "token line")),
+        tokenHash: hashBearerToken(expectDefined(token, "token line")),
       });
     });
 
@@ -121,7 +121,7 @@ describe("connectorCli", () => {
       expect(err).toEqual([]);
       expect(d.connectorStore.rotateToken).toHaveBeenCalledWith(expect.anything(), {
         name: "laptop",
-        tokenHash: hashConnectorToken(expectDefined(token, "token line")),
+        tokenHash: hashBearerToken(expectDefined(token, "token line")),
       });
     });
 
