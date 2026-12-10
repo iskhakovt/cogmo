@@ -56,10 +56,12 @@ stateDiagram-v2
 
 | Route | Input | Success | Refusals |
 |-|-|-|-|
-| `POST /api/direct/messages` | Header `Idempotency-Key`, 1–255 printable ASCII. Body `{ address, text, sentAt }`: `address` 1–200 chars, `text` non-empty, `sentAt` ISO 8601 | `202 { conversationId, inboundMessageId }`; a replay returns the stored values with `Idempotent-Replayed: true` | `400` · `401` · `403` identity rejected · `413` over 64 KiB (`web/body.ts:8`) · `422` key reused with a different payload · `503` shutting down |
+| `POST /api/direct/messages` | Header `Idempotency-Key`, 1–255 printable ASCII. Body `{ address, text, sentAt }`: `address` 1–200 chars, `text` non-empty, both well-formed Unicode without U+0000, `sentAt` ISO 8601 | `202 { conversationId, inboundMessageId }`; a replay returns the stored values with `Idempotent-Replayed: true` | `400` · `401` · `403` identity rejected · `413` over 64 KiB (`web/body.ts:8`) · `422` key reused with a different payload · `503` shutting down |
 | `GET /api/direct/messages/{inboundMessageId}` | — | `200 DirectStatus` | `401` · `404` |
 | `GET /api/direct/replies` | `after` position, optional; `wait` seconds, 0–25 | `200 { position, replies: DirectReply[] }`, empty when `wait` elapses | `400` · `401` · `429` past 16 open polls |
 | `DELETE /api/direct/sessions/{address}` | — | `200 { closedSessionId \| null }` | `401` · `503` |
+
+Every route answers `503`, before reading the token, when no Direct channel is provisioned.
 
 `/new` is the `DELETE` route: a control command never calls `emit` ([adapters.md](adapters.md)). Status codes and key semantics follow [draft-ietf-httpapi-idempotency-key-header-09](https://datatracker.ietf.org/doc/html/draft-ietf-httpapi-idempotency-key-header) and [Stripe](https://docs.stripe.com/api/idempotent_requests); the draft's `409` for a duplicate in progress has no case, since acceptance is one transaction.
 
@@ -78,7 +80,7 @@ stateDiagram-v2
 
 **Unit and durable id:** one accepted message, the `inbound_messages` row keyed `direct:<clientId>:<Idempotency-Key>`.
 
-`Transport.acceptKeyed(tokenHash, address, content, platformTs, idempotencyKey)` runs one transaction over the store helpers `emit` and `createConversation` already compose (`transport/namespaces/sessions.ts:109-205`):
+`Transport.acceptKeyed(tokenHash, address, text, platformTs, idempotencyKey)` runs one transaction over the store helpers `emit` and `createConversation` already compose (`transport/namespaces/sessions.ts:109-205`):
 
 1. **Lock the client** `FOR SHARE` by token hash and `active` ([Clients](#clients)); none is `unauthorized`.
 2. **Look up the key.** Found: compare the stored text (exact), `platform_ts` (as an instant, to the millisecond) and the session's `platform_address` (exact). Equal returns the row as a replay; a difference returns `payload_mismatch`. Neither writes.

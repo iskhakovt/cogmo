@@ -20,14 +20,23 @@ export interface DirectRouteDeps {
   shutdownSignal: AbortSignal;
 }
 
-/** 1–255 printable ASCII characters. */
+/** 1–255 printable ASCII characters, so never U+0000 or a lone surrogate. */
 const IDEMPOTENCY_KEY_RE = /^[\x20-\x7e]{1,255}$/;
 
 const BEARER_RE = /^Bearer ([^\s]+)$/;
 
+/**
+ * A string Postgres stores and returns unchanged: well-formed Unicode (a lone
+ * surrogate is stored as U+FFFD, so a retry would compare unequal) without
+ * U+0000 (which `text` and `jsonb` refuse).
+ */
+const StoredString = z
+  .string()
+  .refine((s) => s.isWellFormed() && !s.includes("\u0000"), "not storable text");
+
 const AcceptBody = z.object({
-  address: z.string().min(1).max(200),
-  text: z.string().min(1),
+  address: StoredString.min(1).max(200),
+  text: StoredString.min(1),
   sentAt: z.iso.datetime({ offset: true }),
 });
 

@@ -117,6 +117,16 @@ describe("POST /api/direct/messages", () => {
     ["an address over 200 chars", JSON.stringify({ ...BODY, address: "a".repeat(201) })],
     ["empty text", JSON.stringify({ ...BODY, text: "" })],
     ["a sentAt that is no ISO 8601 time", JSON.stringify({ ...BODY, sentAt: "yesterday" })],
+    ["U+0000 in the address", JSON.stringify({ ...BODY, address: "ma\u0000in" })],
+    ["U+0000 in the text", JSON.stringify({ ...BODY, text: "hel\u0000lo" })],
+    [
+      "a lone surrogate in the address",
+      '{"address":"ma\\ud800in","text":"hello","sentAt":"2026-12-10T09:00:00Z"}',
+    ],
+    [
+      "a lone surrogate in the text",
+      '{"address":"main","text":"hel\\udc00lo","sentAt":"2026-12-10T09:00:00Z"}',
+    ],
   ])("answers 400 to %s", async (_label, body) => {
     const res = await post({ headers: authed(), body });
 

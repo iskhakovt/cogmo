@@ -137,6 +137,15 @@ describe("acceptKeyed", () => {
     expect(await counts()).toEqual({ inbounds: 1, sessions: 1, owed: 1 });
   });
 
+  it.each([
+    ["an emoji", "hello 👋🏽", "café ☕"],
+    ["a combining sequence", "e\u0301 and n\u0303", "a\u0308ddress"],
+  ])("replays a well-formed non-ASCII payload with %s", async (_label, text, address) => {
+    const first = expectOk(await accept({ text, address }));
+
+    expect(expectOk(await accept({ text, address }))).toEqual({ ...first, replayed: true });
+  });
+
   it("compares the time as an instant, whatever offset the replay spells it in", async () => {
     expectOk(await accept());
     const sameInstant = new Date("2026-12-10T10:00:00.123+01:00");
