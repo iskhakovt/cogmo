@@ -8,6 +8,7 @@ import {
   decodeFailure,
   type NormalizedImage,
   normalizeImage,
+  probeImage,
   screenImage,
 } from "./normalize-image.js";
 
@@ -240,6 +241,36 @@ describe("normalizeImage", () => {
     const out = expectOk(await normalizeImage(ultraHdr));
     expect([out.mediaType, out.width, out.height]).toEqual(["image/jpeg", 64, 48]);
     expect(out.data.includes("21496")).toBe(false);
+  });
+});
+
+describe("probeImage", () => {
+  it.each([
+    ["JPEG", () => solid(32, 32).jpeg().toBuffer()],
+    ["PNG", () => translucent(32, 32).png().toBuffer()],
+    ["WebP", () => solid(32, 32).webp().toBuffer()],
+    ["GIF", () => solid(32, 32).gif().toBuffer()],
+  ])("accepts %s", async (_name, make) => {
+    expect((await probeImage(await make())).isOk()).toBe(true);
+  });
+
+  it.each([
+    ["PDF", async () => Buffer.from("%PDF-1.7\n1 0 obj\n<<>>\nendobj\n%%EOF\n")],
+    ["text", async () => Buffer.from("just some notes\n")],
+    ["TIFF", () => solid(32, 32).tiff().toBuffer()],
+    ["zero bytes", async () => Buffer.alloc(0)],
+  ])("refuses %s as undecodable", async (_name, make) => {
+    expect((await probeImage(await make()))._unsafeUnwrapErr()).toBe("undecodable");
+  });
+
+  it("passes a readable header over truncated pixel data, which it doesn't decode", async () => {
+    const jpeg = await noise(256, 256, 3).jpeg().toBuffer();
+    const truncated = jpeg.subarray(0, Math.floor(jpeg.byteLength / 2));
+    expect((await probeImage(truncated)).isOk()).toBe(true);
+  });
+
+  it("refuses a header over the pixel guard", async () => {
+    expect((await probeImage(pngHeader(12_000, 12_000)))._unsafeUnwrapErr()).toBe("too_large");
   });
 });
 

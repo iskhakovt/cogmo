@@ -128,7 +128,7 @@ Two writers add what the supervisor can't see, a `getUpdates` error grammY retri
 | Writer | Sees | Writes |
 |-|-|-|
 | An API transformer (`bot.api.config.use`), installed before polling starts, filtering on `getUpdates` | Every `getUpdates` outcome | The current run's `receive`; `#progressAt` on a valid batch |
-| The update-tracking middleware, ahead of every handler | Each update's start and end | `#handlingSince` when handling begins. Its `finally` clears it and, only for an `update_id` that is a safe integer, sets `#progressAt` and the handled id `stop()` confirms past, so a malformed update can't credit progress or store a `NaN` offset |
+| The update-tracking middleware, ahead of every handler | Each update's start and end | `#handlingSince` when handling begins. Its `finally` clears it and, only for an `update_id` that is a safe integer, sets `#progressAt` and the handled id `stop()` confirms past, so a malformed update can't credit progress or store a `NaN` offset. Once `stop()` fixes its offset, it runs no handler and writes nothing |
 
 The transformer returns `prev`'s result, or rethrows its error, unchanged, and its bookkeeping can't throw: grammY reads a transformer's throw as a failed request. grammY hands it the parsed reply before checking `ok`, and wraps a failure of the request, its reply or its client timeout in an `HttpError`; a throw while building the request propagates unwrapped.
 
@@ -176,7 +176,7 @@ Polling Supervision's table holds every top-level transition. This design adds:
 | `polling` | `backoff` | Supervisor, on a 409 | — | `conflicts` (the new streak), `since`, `error` |
 | `polling` | `failed` | Supervisor | — | `error` |
 
-An outcome changes nothing unless the run its call was made in is still the current state, such as `stop()`'s own confirming calls or a reply that lands after its run ended. No transition logs a line of its own: the supervisor's lines cover its transitions, and the verdict-change line covers a warning the sub-state raises.
+An outcome changes nothing unless the run its call was made in is still the current state, such as `stop()`'s confirmation or a reply that lands after its run ended. No transition logs a line of its own: the supervisor's lines cover its transitions, and the verdict-change line covers a warning the sub-state raises.
 
 | `PollingState` | Projected `LoopState` | `progressAt` from |
 |-|-|-|
