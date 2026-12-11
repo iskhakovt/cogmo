@@ -36,7 +36,7 @@ const TOOLCHAIN_ENTRIES = ["pyproject.toml", "uv.lock", "CLAUDE.md", ".gitignore
  * `RUNTIME_PACKAGES`.
  */
 const TOOL_PINS: Readonly<Record<string, string>> = {
-  pyrefly: "1.5.0",
+  pyrefly: "1.5.2",
   pytest: "9.2.0",
   "pytest-asyncio": "1.5.0",
   ruff: "0.17.6",
