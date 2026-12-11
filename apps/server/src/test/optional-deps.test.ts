@@ -43,9 +43,6 @@ const ALLOWED_OPTIONAL_ONLY: ReadonlyArray<string> = [
   "cpu-features",
   "buildcheck",
   "nan",
-  // debug's colour detection.
-  "supports-color",
-  "has-flag",
 ];
 
 function matches(entry: string, name: string): boolean {
