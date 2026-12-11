@@ -47,7 +47,6 @@ overrides:
   "body-parser@>=2 <2.4.0": ">=2.4.0 <3" # GHSA-27r3-jxmh-p828 (high) via express
   "cross-spawn@>=7 <7.1.1": ">=7.1.1 <8" # GHSA-ghv9-86vm-4v8m (critical), GHSA-w3gc-668g-rf8f (high), both Windows only, via @modelcontextprotocol/sdk, execa
   "fast-uri@>=3 <3.1.6": ">=3.1.6 <4" # GHSA-5jgf-p345-68v8, -f65p-4m7j-42xc, -fph4-wmhf-6fwf, -jqff-g426-hqxp (high) via ajv
-  "follow-redirects@>=1 <1.16.2": ">=1.16.2 <2" # GHSA-mrwp-f3q8-3g9p (high) via @daytona/sdk, axios
   "hono@>=4 <4.13.16": ">=4.13.16 <5" # GHSA-gqvv-2mrq-wpjv, -g6gw-c38x-mqfc, -crvj-82cr-hjcx, -46wx-v44x-9hh2, -4m76-xfj5-7975, -h7mg-cq63-vhpq, -4h7h-rv7c-7m2v (moderate), -3gg2-335m-rxc6 (low) via @modelcontextprotocol/sdk, inngest
   "minimatch@>=11 <11.0.10": ">=11.0.10 <12" # GHSA-cf2h-pxjq-68xw (high), -hqmv-qgp3-jx75, -c859-jr93-m5j4 (moderate), -3924-r96c-gp9w (low) via glob
   "qs@>=6 <6.16.0": ">=6.16.0 <7" # GHSA-x5fp-wj9c-mxmx, GHSA-4mjr-xmp4-gh2g (moderate) via express, body-parser
