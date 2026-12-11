@@ -177,7 +177,7 @@ export const S3_TEST_SECRET_KEY = "cogmo-test-s3-secret";
 /** S3-compatible object store. Serves `/data`, the image's default volume. */
 export function rustfs(network: StartedNetwork) {
   return new GenericContainer(
-    "mirror.gcr.io/rustfs/rustfs:1.0.6@sha256:ee717072290bec9b11abfc0365f8310b00df1cd9b3639943edae47bdef05044a",
+    "mirror.gcr.io/rustfs/rustfs:1.0.7@sha256:69bd3c4d8d79b74723bfd68c9fbd9085155d4d4b44a5a136d87502f3075cc68c",
   )
     .withNetwork(network)
     .withNetworkAliases("rustfs")
@@ -232,7 +232,7 @@ export function hindsight(
   // the Control Plane web UI (which Cogmo never talks to). Pinned within
   // `cogmo.hindsightCompat`: a floating `latest` drifts past the range and
   // trips the boot version check.
-  return new GenericContainer("ghcr.io/vectorize-io/hindsight-api:1.3.0")
+  return new GenericContainer("ghcr.io/vectorize-io/hindsight-api:1.3.1")
     .withNetwork(network)
     .withNetworkAliases("hindsight")
     .withExposedPorts(8888)
@@ -302,7 +302,7 @@ export function hindsightSlim(
   // Pin version — floating `latest-slim` breaks llmock fixtures when Hindsight
   // changes its LLM request format. Re-record the `hindsight/` cassette when a
   // bump changes those requests.
-  return new GenericContainer("ghcr.io/vectorize-io/hindsight-api:1.3.0-slim")
+  return new GenericContainer("ghcr.io/vectorize-io/hindsight-api:1.3.1-slim")
     .withNetwork(network)
     .withNetworkAliases("hindsight")
     .withExposedPorts(8888)
