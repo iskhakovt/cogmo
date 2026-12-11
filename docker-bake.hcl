@@ -47,10 +47,10 @@ variable "UV_DIGEST" {
 // Match package.json packageManager. The digest is ghcr.io/pnpm/pnpm's
 // index for that version.
 variable "PNPM_VERSION" {
-  default = "12.23.0"
+  default = "12.26.0"
 }
 variable "PNPM_DIGEST" {
-  default = "sha256:349c846c6c9dab76b2f6fbf4b2df14d5a8c9b2a0fce92fc7e5c2eec3f437e801"
+  default = "sha256:a786cedd8eb12b4952d107fc1fd803b1f5dbd09bbe6b3ff324bdbabcb582e842"
 }
 variable "NPM_VERSION" {
   default = "12.2.3"
@@ -61,7 +61,7 @@ variable "NPM_VERSION" {
 // `stable` dist-tag, not `latest`: `latest` and `next` are the same build,
 // so following it puts the sandbox CLI ahead of the stable rollout.
 variable "CLAUDE_CODE_VERSION" {
-  default = "2.1.331"
+  default = "2.1.332"
 }
 
 // Default group builds every image — used by publish.yml on release.

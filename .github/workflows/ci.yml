@@ -100,8 +100,8 @@ jobs:
           set -euo pipefail
           title=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq .title)
           printf '%s\n' "$title" | npx --yes \
-            -p @commitlint/cli@21.2.4 \
-            -p @commitlint/config-conventional@21.2.4 \
+            -p @commitlint/cli@21.3.0 \
+            -p @commitlint/config-conventional@21.3.0 \
             commitlint
 
   # A PR that changes stored shape changes the design doc that owns it
