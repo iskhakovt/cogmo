@@ -102,7 +102,7 @@ export async function freezeTurnInputs(
   // `push`.
   const delivery = await deps.deliveryRouter.prepare({
     conversationId,
-    runId: args.runId,
+    streamKey: args.runId,
     isPrivate: conversation.isPrivate,
     routing: args.routing,
     ...(profile && {

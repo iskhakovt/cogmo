@@ -1299,6 +1299,16 @@ export function mockDeliveryHandle(overrides?: Partial<DeliveryHandle>): Deliver
 export function mockDeliveryRouter(overrides?: Partial<DeliveryRouter>): DeliveryRouter {
   return {
     prepare: vi.fn().mockResolvedValue(mockDeliveryHandle()),
+    prepareIteration: vi.fn().mockResolvedValue(
+      ok({
+        push: vi.fn().mockResolvedValue(ok(undefined)),
+        seal: vi.fn().mockResolvedValue({ kind: "sealed" }),
+      }),
+    ),
+    prepareAppend: vi
+      .fn()
+      .mockResolvedValue(ok({ push: vi.fn().mockResolvedValue(ok(undefined)) })),
+    closeStream: vi.fn().mockResolvedValue({ sessions: [], sealed: [], appends: 0 }),
     notifyConversation: vi.fn().mockResolvedValue(undefined),
     resolveReplyTargets: vi.fn().mockResolvedValue([{ sessionId: "session-1", voice: false }]),
     sendToSession: vi.fn().mockResolvedValue(ok(undefined)),

@@ -10,6 +10,14 @@ import type {
   OutboundVoice,
   RenderedMessage,
 } from "./adapter-module.js";
+import {
+  type AppendStream,
+  type ClosedStream,
+  createFencedStreams,
+  type IterationStream,
+  type StreamClosed,
+  type StreamEnding,
+} from "./fenced-streams.js";
 import { isReplyContent } from "./reply-content.js";
 import type { Session, TransportStore } from "./store/index.js";
 import {
@@ -34,7 +42,12 @@ export type TurnRouting =
 /** Routing context for target resolution — passed from the orchestrator. */
 export interface RoutingContext {
   conversationId: string;
-  runId: string;
+  /**
+   * The stream the turn's pushes share in this process, which each adapter
+   * keys its handle by: the turn workflow's `execution_key`, or the bare run
+   * id for the Inngest turn and a pipeline stage.
+   */
+  streamKey: string;
   isPrivate: boolean;
   routing: TurnRouting;
   /**
@@ -168,7 +181,34 @@ export interface DeliveryHandle {
  * we could anchor against; we just need to reach the user.
  */
 export interface DeliveryRouter {
+  /** An unfenced handle for one invocation's pushes: the Inngest turn's and a pipeline stage's. */
   prepare(ctx: RoutingContext): Promise<DeliveryHandle>;
+  /**
+   * The process's stream for `ctx.streamKey`, fenced to one iteration and
+   * lease (`fenced-streams.ts`); `stream_closed` once the key is closing.
+   *
+   * @public `llmIteration` streams the model's text through it.
+   */
+  prepareIteration(
+    ctx: RoutingContext,
+    at: { iteration: number; lease: number },
+  ): Promise<Result<IterationStream, StreamClosed>>;
+  /**
+   * The process's stream for `ctx.streamKey`, for what follows a sealed
+   * iteration; `stream_closed` once the key is closing.
+   *
+   * @public `completeIteration` and `degradedReply` push tool cards, the
+   * truncation notice and the apology through it.
+   */
+  prepareAppend(ctx: RoutingContext): Promise<Result<AppendStream, StreamClosed>>;
+  /**
+   * End every handle the key holds and close the key, reporting each
+   * session's stream. A repeat or concurrent close returns a copy of the
+   * first close's report.
+   *
+   * @public `finishStream` ends the turn's stream and decides coverage with it.
+   */
+  closeStream(streamKey: string, ending: StreamEnding): Promise<ClosedStream>;
   notifyConversation(conversationId: string, text: string): Promise<void>;
   /** The sessions `prepare` would reach for this routing, each with its voice capability. */
   resolveReplyTargets(ctx: ReplyRouting): Promise<ReadonlyArray<ReplyTarget>>;
@@ -205,10 +245,10 @@ export function createDeliveryRouter(deps: DeliveryRouterDeps): DeliveryRouter {
    */
   const carriedByRun = new Map<string, Map<string, StreamCarried>>();
 
-  function carriedFor(runId: string): Map<string, StreamCarried> {
-    const carried = carriedByRun.get(runId) ?? new Map<string, StreamCarried>();
-    carriedByRun.delete(runId);
-    carriedByRun.set(runId, carried);
+  function carriedFor(streamKey: string): Map<string, StreamCarried> {
+    const carried = carriedByRun.get(streamKey) ?? new Map<string, StreamCarried>();
+    carriedByRun.delete(streamKey);
+    carriedByRun.set(streamKey, carried);
     for (const oldest of carriedByRun.keys()) {
       if (carriedByRun.size <= MAX_CARRIED_RUNS) break;
       carriedByRun.delete(oldest);
@@ -258,10 +298,20 @@ export function createDeliveryRouter(deps: DeliveryRouterDeps): DeliveryRouter {
     return sessions;
   }
 
+  const fenced = createFencedStreams({
+    adapters,
+    resolveSessions,
+    callDeadlineMs: STREAM_CALL_DEADLINE_MS,
+  });
+
   return {
+    prepareIteration: fenced.prepareIteration,
+    prepareAppend: fenced.prepareAppend,
+    closeStream: fenced.closeStream,
+
     async prepare(ctx: RoutingContext): Promise<DeliveryHandle> {
       const sessions = await resolveSessions(ctx);
-      const carried = carriedFor(ctx.runId);
+      const carried = carriedFor(ctx.streamKey);
 
       const streamTargets: StreamTarget[] = [];
       const batchTargets: Array<{
@@ -279,7 +329,7 @@ export function createDeliveryRouter(deps: DeliveryRouterDeps): DeliveryRouter {
         if (isStreamingAdapter(entry.adapter)) {
           const handle = await entry.adapter.openStream(
             session.platformAddress,
-            ctx.runId,
+            ctx.streamKey,
             ctx.streamOpts,
           );
           streamTargets.push({
@@ -461,6 +511,18 @@ export async function pushOrThrow(delivery: DeliveryHandle, event: StreamEvent):
     throw new Error(`stream delivery failed: ${reasons}`);
   }
 }
+
+/**
+ * How long one adapter call on a fenced stream may take before its handle is
+ * quarantined. It bounds each call, not an operation: a prepare opens its
+ * sessions one after another, and a push sends a handle the take-back it owes
+ * before the push, so one operation can take a multiple of it. Above
+ * Telegram's longest wait between two writes (30 s, `MAX_WAIT_MS` in its
+ * stream state) with room for the write after it, and below the shortest
+ * budget of an activity that streams (`completeIteration`, 1 min), so one hung
+ * call frees the key within one attempt.
+ */
+const STREAM_CALL_DEADLINE_MS = 45_000;
 
 /** The runs whose stream coverage a router keeps. */
 const MAX_CARRIED_RUNS = 256;
