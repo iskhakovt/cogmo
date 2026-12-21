@@ -23,7 +23,7 @@ import { historyToJSON } from "@temporalio/common/proto-utils";
 import { and, asc, eq, sql } from "drizzle-orm";
 import { connect } from "inngest/connect";
 import pino from "pino";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, type MockInstance, vi } from "vitest";
 import { z } from "zod";
 import { turnIterations, turns, turnToolResults } from "../agent/store/schema/turns.js";
 import { coreMemoryBlocks, messages, profiles } from "../agent/store/schema.js";
@@ -34,7 +34,8 @@ import { anthropicAttachmentLimits } from "../llm/attachment-limits.js";
 import type { LlmProvider } from "../llm/provider.js";
 import type { ChatOptions, ChatParams, ChatStreamFrame, LlmResponse } from "../llm/types.js";
 import { channelSessions, channels, inboundMessages } from "../transport/store/schema.js";
-import { expectDefined, expectOk } from "./assertions.js";
+import type { Adapter } from "../transport/types.js";
+import { asBatchAdapter, expectDefined, expectOk } from "./assertions.js";
 import {
   addTestDirectClient,
   entryText,
@@ -238,6 +239,8 @@ let directChannelId: string;
 /** The Direct client whose addresses the turns are on, and its reply feed. */
 let client: TestDirectClient;
 let feed: FeedReader;
+/** Every call the delivery router makes to the Direct adapter's `deliver`. */
+let directDeliver: MockInstance<Adapter["deliver"]>;
 
 beforeAll(async () => {
   app = await bootstrap({ providerOverride: stubProvider });
@@ -271,6 +274,17 @@ beforeAll(async () => {
   ).id;
   client = await addTestDirectClient(app, "turn-faults");
   feed = new FeedReader(expectDefined(app.directTransport, "the Direct transport"), client);
+  // The feed holds one entry per message however often it is delivered, so
+  // the adapter's calls are what show a delivery ran once.
+  directDeliver = vi.spyOn(
+    asBatchAdapter(
+      expectDefined(
+        app.adapters.find((a) => a.channelId === directChannelId),
+        "the Direct adapter",
+      ).adapter,
+    ),
+    "deliver",
+  );
 }, 60_000);
 
 afterAll(async () => {
@@ -340,7 +354,10 @@ function waitForStream(prompt: string, count: number): Promise<void> {
   );
 }
 
-/** Waits for the reply to reach `address`, then gives a second delivery time to land. */
+/**
+ * Waits for the reply to reach `address`, then gives a second delivery time
+ * to land: one feed entry, and one call to the adapter for it.
+ */
 async function deliveredOnce(address: string, text: string): Promise<void> {
   await feed.waitFor((e) => e.address === address && entryText(e).includes(text), {
     timeoutMs: 60_000,
@@ -352,6 +369,8 @@ async function deliveredOnce(address: string, text: string): Promise<void> {
   const delivered = feed.entries().filter((e) => e.address === address);
   expect(delivered).toHaveLength(1);
   expect(entryText(expectDefined(delivered[0], "the delivery"))).toContain(text);
+  const calls = directDeliver.mock.calls.filter(([to]) => to === client.sessionAddress(address));
+  expect(calls).toHaveLength(1);
 }
 
 /** The stored assistant rows' text, in order. */
@@ -505,16 +524,18 @@ describe("the chat turn through worker faults", { timeout: 120_000 }, () => {
       },
       { timeout: 30_000, interval: 250 },
     );
-    await feed.waitFor((e) => e.address === address, {
+    await feed.waitFor((e) => e.address === address && e.kind === "notice", {
       timeoutMs: 30_000,
       from: 0,
       label: `with the failure notice at ${address}`,
     });
 
     const histories: string[] = [];
-    const client = app.orchestration.temporal.client.workflow;
-    for await (const run of client.list({ query: `TaskQueue = "${fileTemporal().taskQueue}"` })) {
-      histories.push(readable(await client.getHandle(run.workflowId, run.runId).fetchHistory()));
+    const workflows = app.orchestration.temporal.client.workflow;
+    for await (const run of workflows.list({
+      query: `TaskQueue = "${fileTemporal().taskQueue}"`,
+    })) {
+      histories.push(readable(await workflows.getHandle(run.workflowId, run.runId).fetchHistory()));
     }
     const all = histories.join("\n");
     for (const id of conversationsSeen) expect(all).toContain(id);

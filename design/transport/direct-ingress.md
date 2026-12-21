@@ -157,17 +157,17 @@ stateDiagram-v2
 | A clip's delete fails for good (a 403, a bucket policy) | The row kept past retention | Counted `failed` and logged each run; the sweep passes it and sweeps the rows after it. |
 | A token leaked | Holder acts as that client | Owner turns and replies on that client's addresses only, until `rotate` or `revoke`. |
 | A retried `DELETE` after a newer message opened a session | That session closed | Residual: the next message starts another conversation. |
-| A client posting to Inngest's event API after the cutover | Lost | Clients move before the cutover ([Cutover residuals](../orchestration-temporal.md#cutover-residuals)). |
+| A client posting `adapter/direct/inbound` to Inngest's event API | Lost: nothing consumes it | Clients move to the routes before upgrading to the major ([Cutover residuals](../orchestration-temporal.md#cutover-residuals)). |
 
 Cost bounds: an accept is one transaction of up to three attempts and no model call; a status read the client and the inbound row by key, then for an `answered` row its turn and reply by key, and for a `pending` row a scan of `turns`, which no index on `conversation_id` or `inbound_ids` serves; a poll one indexed read per wake and downloads under 16 MiB plus its last entry's; a voice reply one upload; the sweep one pass a day over expired rows.
 
 ## Rollout
 
 1. **Ingress.** `direct_clients` and its CLI, the routes, `acceptKeyed` with the CHECK migration, the delivery context, `direct_replies` and its sweep. [deploy.md](../../deploy.md) has the CLI, the retention setting and the routes' exposure: they answer wherever the web port does.
-2. **Clients.** The console uses the routes. `pipeline`, `pipeline-run`, `skill-authoring` and `turn-faults` seed client-scoped addresses and read the feed; `pipeline-run` sends its chat turn through `acceptKeyed`, and `pipeline` drives one turn over HTTP. `smoke.e2e` adds a client, sends its turn over HTTP and asserts a feed entry.
-3. **No Inngest path.** Direct has no Inngest function or event, and its adapter sends nothing to Inngest. A delivery to an unprefixed session goes nowhere, logged at debug.
+2. **Clients.** The console uses the routes. `pipeline`, `pipeline-run` and `skill-authoring` seed client-scoped addresses and read the feed; `pipeline-run` sends its chat turn through `acceptKeyed`, and `pipeline` drives one turn over HTTP. `smoke.e2e` adds a client, sends its turn over HTTP and asserts a feed entry.
+3. **No Inngest path.** Direct has no Inngest function or event, and its adapter sends nothing to Inngest. A delivery to an unprefixed session goes nowhere, logged at debug. `turn-faults` seeds client-scoped addresses and reads the feed.
 
-Breaking, in the major: an external client that posts `adapter/direct/inbound` or consumes `adapter/direct/outbound` registers with `cogmo direct-client add` and moves to the routes before the cutover.
+Breaking, in the major: an external client that posts `adapter/direct/inbound` or consumes `adapter/direct/outbound` registers with `cogmo direct-client add` and moves to the routes before upgrading to the major.
 
 ## Tests
 

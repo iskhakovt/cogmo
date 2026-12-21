@@ -56,8 +56,8 @@ beforeAll(async () => {
   bootstrapped = await bootstrap({ providerOverride: provider });
   const { inngest, functions } = bootstrapped;
 
-  // Connect this worker so the app's Inngest functions (the direct-channel
-  // adapter, etc.) are reachable from the gateway; the turn runs on the
+  // Connect this worker so the app's Inngest functions are reachable from
+  // the gateway; the turn runs on the
   // file's Temporal worker. No test capture function: the assertion polls
   // `messages` directly (see the file header).
   connection = await connect({ apps: [{ client: inngest, functions }] });
