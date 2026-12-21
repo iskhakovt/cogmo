@@ -645,6 +645,51 @@ describe("telegram stream state", () => {
 
       expect(writes(effects)).toHaveLength(1);
     });
+
+    it("keeps the kept text when a retraction follows the retracted iteration's tool result card", () => {
+      const { effects } = drive(EDITS, [
+        text("Hello"),
+        landed(T0, 100),
+        text(" abc", T0 + 1),
+        {
+          type: "push",
+          event: { type: "tool_start", id: "t1", name: "web_search", input: {} },
+          now: T0 + 2,
+        },
+        // The card an append carries after the iteration's text: unrendered.
+        {
+          type: "push",
+          event: { type: "tool_result", name: "web_search", output: "found" },
+          now: T0 + 3,
+        },
+        { type: "retract", text: " abc", toolUseIds: ["t1"] },
+        { type: "finish", now: T0 + 4 },
+      ]);
+
+      expect(writes(effects).at(-1)).toMatchObject({ messageId: 100, text: "Hello" });
+    });
+
+    it("cuts from the first banner with a retracted call's id, kept iterations' included, when a provider repeats ids", () => {
+      const banner = (now: number): StreamInput => ({
+        type: "push",
+        event: { type: "tool_start", id: "call_0", name: "search", input: {} },
+        now,
+      });
+      const { effects } = drive(EDITS, [
+        text("Searching 1."),
+        landed(T0, 100),
+        banner(T0 + 1),
+        text("Searching 2.", T0 + 2),
+        banner(T0 + 3),
+        text("Searching 3.", T0 + 4),
+        banner(T0 + 5),
+        { type: "retract", text: "Searching 3.", toolUseIds: ["call_0"] },
+        { type: "finish", now: T0 + 6 },
+      ]);
+
+      // Today's behaviour: the kept second iteration's text and banners go too.
+      expect(writes(effects).at(-1)).toMatchObject({ messageId: 100, text: "Searching 1." });
+    });
   });
 
   describe("crashed", () => {

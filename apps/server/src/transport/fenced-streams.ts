@@ -9,7 +9,8 @@
  * handle and iteration once the handle took it; sessions link onto handles,
  * and an adapter may hand two sessions one handle. A lease that takes over an
  * iteration takes back, on every handle the key holds, what that handle was
- * shown under the leases it superseded. Every adapter call runs under a
+ * shown under the leases it superseded; an append stream takes back a whole
+ * iteration the same way. Every adapter call runs under a
  * deadline: a handle whose call runs out is quarantined, skipped by every
  * later push, and sent its ending at close without the close waiting for it.
  */
@@ -56,6 +57,13 @@ export interface IterationStream {
 /** A stream for what follows a sealed iteration: tool cards, the truncation notice, an apology. */
 export interface AppendStream {
   push(event: StreamEvent): Promise<Result<void, StreamDeliveryError>>;
+  /**
+   * Take back, on every handle the key holds, what it shows of `iteration`,
+   * whose output the turn won't keep: the same per-handle take-back a lease
+   * that takes over sends, so a handle that took it is sent nothing again.
+   * A take-back that fails is owed, and the next call sends it. Not an append.
+   */
+  takeBack(iteration: number): Promise<Result<void, StreamDeliveryError>>;
 }
 
 /** The key is closing or closed: this process opens and pushes nothing more on it. */
@@ -420,6 +428,37 @@ export function createFencedStreams(deps: FencedStreamsDeps): FencedStreams {
     await Promise.all([...key.records.values()].map((record) => takeBack(record, iteration)));
   }
 
+  /**
+   * Owe back, on every handle the key holds, what it shows of `iteration`, and
+   * send each the take-back it owes; collect the failures of the handles a
+   * session is still linked to.
+   */
+  async function takeBackIteration(
+    key: FencedKey,
+    iteration: number,
+  ): Promise<Result<void, StreamDeliveryError>> {
+    const failures = await Promise.all(
+      [...key.records.values()].map(async (record): Promise<ReadonlyArray<StreamFailure>> => {
+        const held = record.iterations.get(iteration);
+        if (held === undefined) return [];
+        held.owed = joined(held.owed, held.shown);
+        held.shown = EMPTY_LEDGER;
+        const sent = await takeBack(record, iteration);
+        return match(sent)
+          .returnType<ReadonlyArray<StreamFailure>>()
+          .with({ kind: "failed" }, ({ reason }) =>
+            [...key.sessions.values()]
+              .filter((linked) => linked.record === record)
+              .map(({ sessionId }) => ({ sessionId, reason })),
+          )
+          .with({ kind: P.union("sent", "quarantined") }, () => [])
+          .exhaustive();
+      }),
+    );
+    const failed = failures.flat();
+    return failed.length === 0 ? ok(undefined) : err({ failures: failed });
+  }
+
   /** Push `event` to each handle once, recording on each what it took, and collect the failures. */
   async function pushEach(
     key: FencedKey,
@@ -623,6 +662,11 @@ export function createFencedStreams(deps: FencedStreamsDeps): FencedStreams {
                 if (!isOpen(key.status)) return ok(undefined);
                 key.appends += 1;
                 return pushEach(key, links, event, null);
+              }),
+            takeBack: (iteration) =>
+              serial(key, async () => {
+                if (!isOpen(key.status)) return ok(undefined);
+                return takeBackIteration(key, iteration);
               }),
           }),
         );

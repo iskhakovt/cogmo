@@ -182,11 +182,19 @@ export class DrizzleAgentStore implements AgentStore {
   );
   readonly listMessages = this.#transcript.listMessages.bind(this.#transcript);
   readonly getLatestSummary = this.#transcript.getLatestSummary.bind(this.#transcript);
+  readonly getSummaryThrough = this.#transcript.getSummaryThrough.bind(this.#transcript);
   readonly insertOrRecoverTurnContext = this.#transcript.insertOrRecoverTurnContext.bind(
     this.#transcript,
   );
+  readonly getTurnContext = this.#transcript.getTurnContext.bind(this.#transcript);
   readonly listTurnContexts = this.#transcript.listTurnContexts.bind(this.#transcript);
   readonly getLatestSystemPromptSnapshot = this.#transcript.getLatestSystemPromptSnapshot.bind(
+    this.#transcript,
+  );
+  readonly findSystemPromptSnapshot = this.#transcript.findSystemPromptSnapshot.bind(
+    this.#transcript,
+  );
+  readonly getSystemPromptSnapshot = this.#transcript.getSystemPromptSnapshot.bind(
     this.#transcript,
   );
   readonly insertOrRecoverSystemPromptSnapshot =

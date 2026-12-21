@@ -7,6 +7,7 @@ import { type DeliveryHandle, pushOrThrow } from "../../transport/delivery-route
 import type { AttachmentReader } from "../attachments/attachment-reader.js";
 import { renderForkSpan } from "../attachments/render-fork-span.js";
 import {
+  type CompactionRewrite,
   compactedView,
   compactMessages,
   extractSummaryText,
@@ -32,6 +33,23 @@ export interface CompactTurnDeps {
   attachmentReader: AttachmentReader;
   agentStore: Pick<AgentStore, "getLastTokens" | "insertOrRecoverSummary">;
   resolveProvider: LlmProviderResolver;
+  /**
+   * Consulted before the summarization call, with the cutoff of the span it
+   * would summarize: false abandons the compaction, with no call, no cut and
+   * no further count, and the view comes back unchanged for the caller to
+   * discard.
+   */
+  shouldSummarize: (cutoff: string) => Promise<boolean>;
+  /**
+   * Whether the caller abandoned the turn's preparation, read once Strategy 2
+   * ends: true abandons the compaction as a declined summarization does.
+   */
+  abandoned: () => boolean;
+  /**
+   * Whether a caught error is the caller's own stop, which compaction drops
+   * without a log; every other error it degrades is logged.
+   */
+  isStop: (error: unknown) => boolean;
 }
 
 export interface CompactTurnArgs {
@@ -77,6 +95,10 @@ export interface CompactedTurn {
    * `compacted` (design/prompt-caching.md → Head check).
    */
   rewroteView: boolean;
+  /** What the rewrite kept, its position indexing `messageIds`; null for a view left unchanged. */
+  rewrite: CompactionRewrite | null;
+  /** The previous reply's token counts, as `load-last-tokens` read them; null before the first reply. */
+  lastTokens: { inputTokens: number | null; outputTokens: number } | null;
 }
 
 /**
@@ -141,6 +163,8 @@ export async function compactTurn(
       // prefix is the previously-stored summary and nothing else.
       canSummarizePrefix: (candidate) => summarizedSpan(args.messageIds, candidate) !== null,
       summarize: summarizer.summarize,
+      abandoned: () => summarizer.declined() || deps.abandoned(),
+      isStop: deps.isStop,
     },
     skipBudgetStrategies,
   );
@@ -173,6 +197,8 @@ export async function compactTurn(
     view: compactedView(compactResult),
     storedCutoff,
     rewroteView: rewroteWithoutSummary(compactResult.event, storedCutoff),
+    rewrite: compactResult.rewrite ?? null,
+    lastTokens,
   };
 }
 
@@ -214,7 +240,7 @@ interface PrefixSummary {
  */
 function prefixSummarizer(
   stepRun: StepRunner,
-  deps: Pick<CompactTurnDeps, "resolveProvider" | "attachmentReader">,
+  deps: Pick<CompactTurnDeps, "resolveProvider" | "attachmentReader" | "shouldSummarize">,
   args: Pick<
     CompactTurnArgs,
     | "turnModel"
@@ -229,10 +255,18 @@ function prefixSummarizer(
 ): {
   summarize: (system: string, msgs: Message[]) => Promise<string>;
   outcome: () => PrefixSummary | null;
+  /** Whether `shouldSummarize` declined the call. */
+  declined: () => boolean;
 } {
   const { turnModel, summarizationModel, delivery, turnLogger } = args;
   let outcome: PrefixSummary | null = null;
+  let declined = false;
   const summarize = async (system: string, msgs: Message[]): Promise<string> => {
+    const span = summarizedSpan(args.messageIds, msgs.length);
+    if (span !== null && !(await deps.shouldSummarize(span.cutoff))) {
+      declined = true;
+      return "";
+    }
     // Resolve the summarization provider lazily — only when
     // compaction actually picks the SUMMARIZE strategy. Resolving
     // eagerly at turn start would surface a misconfigured
@@ -305,7 +339,7 @@ function prefixSummarizer(
     outcome = { text: summarized.text, truncated: summarized.stopReason === "max_tokens" };
     return summarized.text;
   };
-  return { summarize, outcome: () => outcome };
+  return { summarize, outcome: () => outcome, declined: () => declined };
 }
 
 /**
@@ -337,7 +371,7 @@ function prefixSummarizer(
  */
 async function persistTurnSummary(
   stepRun: StepRunner,
-  deps: Pick<CompactTurnDeps, "runInTx" | "agentStore">,
+  deps: Pick<CompactTurnDeps, "runInTx" | "agentStore" | "isStop">,
   args: {
     conversationId: string;
     text: string;
@@ -381,7 +415,10 @@ async function persistTurnSummary(
     });
     return span.cutoff;
   } catch (err) {
-    turnLogger.warn({ err }, "failed to persist conversation summary, continuing the turn");
+    // The caller's guard refused the write: no failure to report.
+    if (!deps.isStop(err)) {
+      turnLogger.warn({ err }, "failed to persist conversation summary, continuing the turn");
+    }
     return null;
   }
 }
