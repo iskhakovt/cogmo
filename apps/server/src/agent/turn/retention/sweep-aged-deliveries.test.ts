@@ -10,12 +10,17 @@ vi.mock("../../../logger.js", () => ({ logger: { child: () => log } }));
 
 const CUTOFF = new Date("2026-11-21T00:00:00.000Z");
 const LIVE = new AbortController().signal;
+/** The sweep's clock; each test starts it at the cutoff. */
+const clock = { now: CUTOFF };
+/** A deadline no test reaches unless it moves the clock. */
+const FAR = new Date(CUTOFF.getTime() + 60 * 60_000);
 
 function row(n: number, owner: string): AgedDeliveryRow {
   return { deliveryId: `delivery-${n}`, ownerWorkflowId: owner };
 }
 
 function setup(aged: ReadonlyArray<AgedDeliveryRow>, owners: Record<string, OwnerStatus>) {
+  clock.now = CUTOFF;
   const store = mock<TurnRetentionStore>();
   store.listAgedDeliveries.mockImplementation(async (_tx, { afterId, limit }) =>
     aged.filter((r) => afterId === null || r.deliveryId > afterId).slice(0, limit),
@@ -31,7 +36,12 @@ function setup(aged: ReadonlyArray<AgedDeliveryRow>, owners: Record<string, Owne
     return status;
   });
   return {
-    deps: { runInTx: fakeRunInTx, turnRetentionStore: store, owners: ownerPort },
+    deps: {
+      runInTx: fakeRunInTx,
+      turnRetentionStore: store,
+      owners: ownerPort,
+      now: () => clock.now,
+    },
     store,
     ownerPort,
   };
@@ -52,6 +62,7 @@ describe("sweepAgedDeliveries", () => {
       batchSize: 10,
       maxBatches: 10,
       signal: LIVE,
+      deadline: FAR,
     });
 
     expect(swept).toEqual({ deleted: 2, owed: 1 });
@@ -74,6 +85,7 @@ describe("sweepAgedDeliveries", () => {
       batchSize: 2,
       maxBatches: 2,
       signal: LIVE,
+      deadline: FAR,
     });
 
     expect(store.listAgedDeliveries.mock.calls.map(([, page]) => page.afterId)).toEqual([
@@ -95,6 +107,7 @@ describe("sweepAgedDeliveries", () => {
       batchSize: 2,
       maxBatches: 10,
       signal: LIVE,
+      deadline: FAR,
     });
 
     expect(swept.deleted).toBe(3);
@@ -112,6 +125,7 @@ describe("sweepAgedDeliveries", () => {
         batchSize: 2,
         maxBatches: 10,
         signal: LIVE,
+        deadline: FAR,
       }),
     ).rejects.toThrow("connection lost");
 
@@ -138,10 +152,61 @@ describe("sweepAgedDeliveries", () => {
       batchSize: 10,
       maxBatches: 10,
       signal: cancel.signal,
+      deadline: FAR,
     });
 
     expect(swept).toEqual({ deleted: 0, owed: 0 });
     expect(ownerPort.status).toHaveBeenCalledTimes(1);
     expect(store.deleteAgedDeliveries).not.toHaveBeenCalled();
+  });
+
+  it("asks no owner once the signal aborts during the page read", async () => {
+    const { deps, store, ownerPort } = setup([], { a: closed });
+    const cancel = new AbortController();
+    store.listAgedDeliveries.mockImplementationOnce(async () => {
+      cancel.abort();
+      return [row(1, "a")];
+    });
+
+    const swept = await sweepAgedDeliveries(deps, {
+      createdBefore: CUTOFF,
+      batchSize: 10,
+      maxBatches: 10,
+      signal: cancel.signal,
+      deadline: FAR,
+    });
+
+    expect(swept).toEqual({ deleted: 0, owed: 0 });
+    expect(ownerPort.status).not.toHaveBeenCalled();
+    expect(store.deleteAgedDeliveries).not.toHaveBeenCalled();
+  });
+
+  it("once its time budget is spent mid-page, deletes the rows already resolved and ends the run", async () => {
+    const { deps, store, ownerPort } = setup([row(1, "a"), row(2, "b"), row(3, "c"), row(4, "d")], {
+      a: closed,
+      b: { kind: "unknown" },
+      c: closed,
+      d: closed,
+    });
+    // Each owner read takes two minutes; the budget runs out after the second.
+    ownerPort.status.mockImplementation(async () => {
+      clock.now = new Date(clock.now.getTime() + 2 * 60_000);
+      return closed;
+    });
+
+    const swept = await sweepAgedDeliveries(deps, {
+      createdBefore: CUTOFF,
+      batchSize: 4,
+      maxBatches: 10,
+      signal: LIVE,
+      deadline: new Date(CUTOFF.getTime() + 3 * 60_000),
+    });
+
+    expect(swept.deleted).toBe(2);
+    expect(ownerPort.status).toHaveBeenCalledTimes(2);
+    expect(store.deleteAgedDeliveries.mock.calls.map(([, args]) => args.deliveryIds)).toEqual([
+      ["delivery-1", "delivery-2"],
+    ]);
+    expect(store.listAgedDeliveries).toHaveBeenCalledTimes(1);
   });
 });

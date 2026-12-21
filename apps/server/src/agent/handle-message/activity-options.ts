@@ -139,10 +139,12 @@ export const TURN_RECONCILE_OPTIONS = {
 } as const satisfies ActivityOptions;
 
 /**
- * `sweepTurnRows`: at most 20 transactions and 1,000 owner reads, each
- * seconds at most. It heartbeats every 10 s (`heartbeating`), so a dead worker
- * shows within a minute, and a cancelled or timed-out attempt stops between
- * batches and owner reads; a retry resumes from the rows left.
+ * `sweepTurnRows`: at most 20 transactions and 1,000 owner reads. Heartbeats
+ * don't extend the start-to-close, so its age path stops reading owners after
+ * a 3 min budget and deletes what it resolved. It heartbeats every 10 s
+ * (`heartbeating`), so a dead worker shows within a minute, and a cancelled or
+ * timed-out attempt stops before its next owner read; a retry resumes from the
+ * rows left.
  */
 export const TURN_RETENTION_OPTIONS = {
   startToCloseTimeout: "5m",

@@ -18,6 +18,13 @@ import { sweepTerminalTurns } from "./sweep-terminal-turns.js";
 
 const log = logger.child({ component: "agent.turn-retention" });
 
+/**
+ * How long the age path may spend on owner reads, from the attempt's start:
+ * well inside `sweepTurnRows`' 5 min start-to-close, so a run that spends it
+ * still deletes what it resolved.
+ */
+const TURN_RETENTION_BUDGET_MS = 3 * 60_000;
+
 export interface TurnRetentionDeps {
   runInTx: Transactor;
   turnRetentionStore: Pick<
@@ -32,8 +39,9 @@ export function createTurnRetentionActivities(deps: TurnRetentionDeps): TurnRete
   return {
     async sweepTurnRows(args) {
       const sweep = await heartbeating(async (signal) => {
+        const deadline = new Date(deps.now().getTime() + TURN_RETENTION_BUDGET_MS);
         const createdBefore = new Date(deps.now().getTime() - (await deps.owners.retentionMs()));
-        const bounds = { createdBefore, ...args, signal };
+        const bounds = { createdBefore, ...args, signal, deadline };
         const terminal = await sweepTerminalTurns(deps, bounds);
         const aged = await sweepAgedDeliveries(deps, bounds);
         return {
