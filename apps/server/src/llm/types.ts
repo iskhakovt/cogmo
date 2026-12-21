@@ -367,6 +367,12 @@ export interface ChatOptions {
    * stream throws with `signal.reason` as soon as the signal fires.
    */
   signal?: AbortSignal;
+  /**
+   * Awaited before each request a provider that tries several candidates
+   * starts, the first included; a rejection stops the call with that error and
+   * starts no request. A single adapter does not call it.
+   */
+  beforeRequest?: () => Promise<void>;
 }
 
 // --- Token counting ---

@@ -24,6 +24,7 @@ import { expectDefined, expectFinished } from "../test/assertions.js";
 import {
   doneFrame,
   mockFilesService,
+  mockProvider as providerWith,
   scriptedStream,
   TEST_PREFIX_VIOLATION,
   testTranscript,
@@ -35,7 +36,8 @@ import type {
   StreamingAgentLoopParams,
   StreamingLoopOutcome,
 } from "./loop.js";
-import { runAgentLoop, runStreamingAgentLoop } from "./loop.js";
+import { runAgentLoop, runLlmIteration, runStreamingAgentLoop } from "./loop.js";
+import { freshBudgets } from "./repair.js";
 import type { Service } from "./service.js";
 import {
   defineTool,
@@ -5511,5 +5513,63 @@ describe("transcript heads", () => {
       expect(result.text).toBe("Hello");
       expect(result.requests.violatedAt).toBeNull();
     });
+  });
+});
+
+describe("runLlmIteration", () => {
+  const params = {
+    model: "m",
+    system: "s",
+    messages: [{ role: "user" as const, content: "hi" }],
+    maxTokens: 64,
+  };
+  const protocolError = () =>
+    new ProviderProtocolError("tool args failed to parse", new SyntaxError("x"));
+
+  it("rethrows a stream's failure once the signal aborted, never classifying it", async () => {
+    const controller = new AbortController();
+    const failure = protocolError();
+    const chat = vi.fn();
+    // biome-ignore lint/correctness/useYield: a stream that fails before its first frame
+    const chatStream = vi.fn(async function* () {
+      controller.abort(new Error("cancelled"));
+      throw failure;
+    });
+
+    await expect(
+      runLlmIteration(
+        providerWith({ chatStream, chat }),
+        params,
+        async () => undefined,
+        freshBudgets(),
+        logger,
+        { signal: controller.signal },
+      ),
+    ).rejects.toBe(failure);
+    expect(chat).not.toHaveBeenCalled();
+  });
+
+  it("rethrows the replay's failure once the signal aborted, never degrading on it", async () => {
+    const controller = new AbortController();
+    const refusal = new RefusalError("refused");
+    // biome-ignore lint/correctness/useYield: a stream that fails before its first frame
+    const chatStream = vi.fn(async function* () {
+      throw protocolError();
+    });
+    const chat = vi.fn(async () => {
+      controller.abort(new Error("cancelled"));
+      throw refusal;
+    });
+
+    await expect(
+      runLlmIteration(
+        providerWith({ chatStream, chat }),
+        params,
+        async () => undefined,
+        freshBudgets(),
+        logger,
+        { signal: controller.signal },
+      ),
+    ).rejects.toBe(refusal);
   });
 });

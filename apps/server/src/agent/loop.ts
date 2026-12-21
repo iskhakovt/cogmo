@@ -9,6 +9,7 @@ import { RefusalError } from "../llm/fallback.js";
 import type { LlmProvider } from "../llm/provider.js";
 import type {
   CacheIntent,
+  ChatOptions,
   ContentBlock,
   InputTransformation,
   Message,
@@ -337,7 +338,7 @@ interface ToolStepKey {
  * out of the bare body and turning a valid call into an `is_error` result.
  * Same encoder the Class D iteration fingerprint hashes tool args with.
  */
-function toolCallKey(
+export function toolCallKey(
   turnKey: string,
   stepKey: ToolStepKey,
   spec: ToolSpec,
@@ -738,7 +739,7 @@ type LlmIterationOutcome =
   | { kind: "turn_failed" };
 
 /** An outcome of an iteration that reached the provider. */
-type SentIterationOutcome = Exclude<LlmIterationOutcome, { kind: "turn_failed" }>;
+export type SentIterationOutcome = Exclude<LlmIterationOutcome, { kind: "turn_failed" }>;
 
 /** The id of the durable step that runs LLM iteration `iteration`, from 1. */
 export function llmIterStepId(iteration: number): string {
@@ -760,13 +761,16 @@ export function llmIterStepId(iteration: number): string {
  * where a blind retry is the correct treatment) are allowed to throw.
  *
  * `budgets` is read, never written — see the decrement at the call site.
+ * `options.signal` cancels the stream and its replay; a stream that fails
+ * once the signal aborted rethrows, so a cancel is never classified.
  */
-async function runLlmIteration(
+export async function runLlmIteration(
   provider: LlmProvider,
   chatParams: Parameters<LlmProvider["chat"]>[0],
   onEvent: (event: StreamEvent) => Promise<void>,
   budgets: Readonly<RepairBudgets>,
   log: Logger,
+  options?: ChatOptions,
 ): Promise<SentIterationOutcome> {
   const emitted: EmittedLedger = { text: "", toolUseIds: [] };
   const ledgered = async (event: StreamEvent): Promise<void> => {
@@ -775,9 +779,10 @@ async function runLlmIteration(
     await onEvent(event);
   };
   try {
-    const drained = await drainStream(provider, chatParams, ledgered);
+    const drained = await drainStream(provider, chatParams, ledgered, options);
     return { kind: "drained", ...drained, repaired: null, emitted };
   } catch (err) {
+    if (options?.signal?.aborted === true) throw err;
     const outcome = classifyStreamError(err, budgets);
     if (!outcome) throw err;
     if (outcome.kind === "degrade") {
@@ -802,7 +807,7 @@ async function runLlmIteration(
       },
       "agent loop class C repair (stream replay)",
     );
-    const replayResult = await applyStreamReplay(provider, chatParams, ledgered);
+    const replayResult = await applyStreamReplay(provider, chatParams, ledgered, options);
     if (replayResult.kind === "degrade") {
       log.warn(
         { event: "agent.degrade", reason: replayResult.reason, subtype: replayResult.subtype },
@@ -1234,12 +1239,15 @@ async function drainStream(
   provider: LlmProvider,
   chatParams: Parameters<LlmProvider["chat"]>[0],
   onEvent: (event: StreamEvent) => Promise<void>,
+  options: ChatOptions | undefined,
 ): Promise<DrainedStream> {
   const contentBlocks: ContentBlock[] = [];
   let currentText = "";
   let meta: ResponseMeta | undefined;
 
-  for await (const event of provider.chatStream(chatParams)) {
+  for await (const event of options === undefined
+    ? provider.chatStream(chatParams)
+    : provider.chatStream(chatParams, options)) {
     if (meta !== undefined) {
       throw new Error(`${provider.name} stream sent a frame after its done frame`);
     }
@@ -1332,11 +1340,16 @@ async function applyStreamReplay(
   provider: LlmProvider,
   chatParams: Parameters<LlmProvider["chat"]>[0],
   onEvent: (event: StreamEvent) => Promise<void>,
+  options: ChatOptions | undefined,
 ): Promise<StreamReplayResult> {
   let replay: Awaited<ReturnType<LlmProvider["chat"]>>;
   try {
-    replay = await provider.chat(chatParams);
+    replay =
+      options === undefined
+        ? await provider.chat(chatParams)
+        : await provider.chat(chatParams, options);
   } catch (err) {
+    if (options?.signal?.aborted === true) throw err;
     if (err instanceof ToolArgsCutOffError) {
       return {
         kind: "degrade",
@@ -1411,7 +1424,7 @@ function rebuiltMatches(
  * What the provider reported changing in an iteration's request. A stream that
  * failed into a degrade reported nothing the adapter could surface.
  */
-function reportedTransformations(
+export function reportedTransformations(
   outcome: SentIterationOutcome,
 ): ReadonlyArray<InputTransformation> {
   return match(outcome)
