@@ -30,6 +30,7 @@ export interface PrepareTurnViewDeps extends FreezeTurnInputsDeps, ChatTurnServi
   attachments: Pick<AttachmentStore, "download">;
   prefixViolation: PrefixViolationPolicy;
   shouldSummarize: CompactTurnDeps["shouldSummarize"];
+  abandoned: CompactTurnDeps["abandoned"];
 }
 
 export interface PrepareTurnViewArgs {

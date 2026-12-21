@@ -40,6 +40,11 @@ export interface CompactTurnDeps {
    * discard.
    */
   shouldSummarize: (cutoff: string) => Promise<boolean>;
+  /**
+   * Whether the caller abandoned the turn's preparation, read once Strategy 2
+   * ends: true abandons the compaction as a declined summarization does.
+   */
+  abandoned: () => boolean;
 }
 
 export interface CompactTurnArgs {
@@ -153,7 +158,7 @@ export async function compactTurn(
       // prefix is the previously-stored summary and nothing else.
       canSummarizePrefix: (candidate) => summarizedSpan(args.messageIds, candidate) !== null,
       summarize: summarizer.summarize,
-      abandoned: summarizer.declined,
+      abandoned: () => summarizer.declined() || deps.abandoned(),
     },
     skipBudgetStrategies,
   );

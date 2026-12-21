@@ -4,7 +4,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest
 import type { Database, Transactor } from "../../db/index.js";
 import { ProviderConfigError } from "../../llm/resolver.js";
 import { logger } from "../../logger.js";
-import { expectDefined } from "../../test/assertions.js";
+import { expectDefined, expectOk } from "../../test/assertions.js";
 import { mockVoiceBundle, mockVoiceResolver } from "../../test/factories.js";
 import { createTestDatabase, truncateAll } from "../../test/pglite.js";
 import {
@@ -13,6 +13,7 @@ import {
   preparationRowCounts,
   readOpenTurn,
   seedRows,
+  summaryResponse,
   type TurnPreparation,
   turnPreparation,
 } from "../../test/turn-preparation.js";
@@ -20,6 +21,7 @@ import { DrizzleTransportStore } from "../../transport/store/index.js";
 import { DrizzleAgentStore } from "../store/index.js";
 import { profiles } from "../store/schema.js";
 import { buildTurnInputs, prepareTurn } from "./prepare-turn.js";
+import { rebuildTurnView } from "./rebuild-turn-view.js";
 
 let db: Database;
 let tx: Transactor;
@@ -52,6 +54,19 @@ const HISTORY = [1, 2, 3, 4].flatMap((n) => [
 ]);
 
 const VOICE = [{ type: "voice" as const, path: "voice/clip.ogg", mediaType: "audio/ogg" }];
+
+/** The messages a prepared turn's requests send, as `rebuildTurnView` rebuilds them from rows. */
+async function rebuiltBytes(prep: TurnPreparation, turnId: string): Promise<string> {
+  const turn = expectDefined(await tx((trx) => store.getTurn(trx, turnId)), "turn");
+  const inputs = expectDefined(await tx((trx) => store.getTurnInputs(trx, turnId)), "inputs");
+  const transcript = await rebuildTurnView(prep.deps, {
+    conversationId: prep.conversationId,
+    userMessageId: expectDefined(turn.userMessageId, "user row"),
+    inputs,
+    log: logger,
+  });
+  return JSON.stringify(transcript.request().messages);
+}
 
 /** An error carrying an HTTP status, as the SDKs' errors do. */
 function httpError(status: number): Error {
@@ -163,11 +178,11 @@ describe("prepareTurn", () => {
     });
     await expect(preparationRowCounts(db)).resolves.toEqual({ ...partial, turnInputs: 1 });
     // Its writes: the turn context's keyed insert, which recovers the stored
-    // row, and the inputs under the conversation's lock.
+    // row, and the inputs, each under the conversation's lock.
     writes.expectCalls({
       insertOrRecoverTurnContext: 1,
       insertOrRecoverTurnInputs: 1,
-      lockConversationForTurn: 1,
+      lockConversationForTurn: 2,
     });
     // The retry loads under the stored summary, so it summarizes nothing again.
     expect(prep.chat).toHaveBeenCalledTimes(1);
@@ -341,7 +356,7 @@ describe("prepareTurn's compaction", () => {
     expect(logged).not.toContain("echo");
     expect(childWarn).toHaveBeenCalledWith(
       { kind: "billing", status: 402, step: "count-tokens-2" },
-      "a provider call failed preparing the turn",
+      "the turn's preparation failed",
     );
     vi.restoreAllMocks();
   });
@@ -490,6 +505,114 @@ describe("prepareTurn beside an attempt that prepares the turn", () => {
     await expect(
       tx((trx) => transportStore.listRejectedAttachmentOriginals(trx, ["inbound/photo.jpg"])),
     ).resolves.toEqual([]);
+  });
+});
+
+describe("prepareTurn after another attempt settled the turn", () => {
+  it("writes no turn context for a turn that failed while it ran, leaving the next turn's view", async () => {
+    const prep = await turnPreparation(tx);
+    await seedRows(tx, prep, HISTORY);
+    const stale = await admitScheduledTurn(db, tx, prep.conversationId, "question 5");
+    const next: { turn: { turnId: string; sent: string } | null } = { turn: null };
+    // While the stale attempt counts, its turn fails and the next turn is
+    // prepared over its user row, which has no turn context.
+    prep.countTokens.mockImplementationOnce(async () => {
+      await failTurn(prep.conversationId, stale);
+      const turnId = await admitScheduledTurn(db, tx, prep.conversationId, "question 6");
+      expectOk(await prepareTurn(prep.deps, { turnId }));
+      next.turn = { turnId, sent: await rebuiltBytes(prep, turnId) };
+      return 100;
+    });
+
+    const prepared = await prepareTurn(prep.deps, { turnId: stale });
+
+    expect(prepared).toEqual(ok({ kind: "turn_failed" }));
+    const { turnId, sent } = expectDefined(next.turn, "the next turn");
+    await expect(rebuiltBytes(prep, turnId)).resolves.toBe(sent);
+    const staleRow = (await tx((trx) => store.getTurn(trx, stale)))?.userMessageId ?? null;
+    await expect(
+      tx((trx) => store.getTurnContext(trx, expectDefined(staleRow, "stale user row"))),
+    ).resolves.toBeUndefined();
+  });
+
+  it("stores no summary and counts nothing more after the other froze during its summarization call", async () => {
+    const prep = await turnPreparation(tx);
+    await seedRows(tx, prep, HISTORY);
+    const turnId = await admitScheduledTurn(db, tx, prep.conversationId, "question 5");
+    prep.countTokens.mockResolvedValueOnce(OVER_BUDGET);
+    let countsByThen = -1;
+    prep.chat.mockImplementationOnce(async () => {
+      expectOk(await prepareTurn(prep.deps, { turnId }));
+      countsByThen = prep.countTokens.mock.calls.length;
+      return summaryResponse("the stale attempt's summary", "end_turn");
+    });
+
+    const prepared = await prepareTurn(prep.deps, { turnId });
+
+    expect(prepared).toEqual(ok({ kind: "prepared", voice: false }));
+    expect(prep.countTokens).toHaveBeenCalledTimes(countsByThen);
+    await expect(preparationRowCounts(db)).resolves.toMatchObject({ summaries: 0 });
+  });
+
+  it("stores no summary when the other froze during the count after its summary", async () => {
+    const prep = await turnPreparation(tx);
+    await seedRows(tx, prep, HISTORY);
+    const turnId = await admitScheduledTurn(db, tx, prep.conversationId, "question 5");
+    prep.countTokens.mockResolvedValueOnce(OVER_BUDGET).mockImplementationOnce(async () => {
+      expectOk(await prepareTurn(prep.deps, { turnId }));
+      return 100;
+    });
+
+    const prepared = await prepareTurn(prep.deps, { turnId });
+
+    expect(prepared).toEqual(ok({ kind: "prepared", voice: false }));
+    expect(prep.chat).toHaveBeenCalledTimes(1);
+    await expect(preparationRowCounts(db)).resolves.toMatchObject({ summaries: 0 });
+  });
+
+  it("returns the prepared turn, not auth, when it finds no speech-to-text after the other prepared", async () => {
+    const stt = { name: "openai", stt: vi.fn().mockResolvedValue({ text: "spoken words" }) };
+    const prep = await turnPreparation(tx, {
+      voiceResolver: mockVoiceResolver(mockVoiceBundle({ stt })),
+    });
+    const turnId = await admitScheduledTurn(db, tx, prep.conversationId, VOICE);
+    // The stale attempt reads no speech-to-text, after the other prepared the turn with it.
+    const staleVoice = async () => {
+      expectOk(await prepareTurn(prep.deps, { turnId }));
+      return undefined;
+    };
+
+    const prepared = await prepareTurn({ ...prep.deps, voiceResolver: staleVoice }, { turnId });
+
+    expect(prepared).toEqual(ok({ kind: "prepared", voice: false }));
+  });
+
+  it("builds again over a rejection that lands after its view loaded", async () => {
+    const prep = await turnPreparation(tx);
+    const photo = "inbound/photo.jpg";
+    const turnId = await admitScheduledTurn(db, tx, prep.conversationId, [
+      { type: "image", path: photo, mediaType: "image/jpeg" },
+    ]);
+    // While this attempt counts the view it loaded with the photo, the other's
+    // first count is refused and it marks the photo rejected.
+    prep.countTokens.mockImplementationOnce(async () => {
+      prep.countTokens.mockRejectedValueOnce(httpError(400));
+      expect(await prepareTurn(prep.deps, { turnId })).toEqual(err({ kind: "bad_request" }));
+      return 100;
+    });
+
+    const prepared = await prepareTurn(prep.deps, { turnId });
+
+    expect(prepared).toEqual(ok({ kind: "prepared", voice: false }));
+    await expect(
+      tx((trx) => transportStore.listRejectedAttachmentOriginals(trx, [photo])),
+    ).resolves.toEqual([photo]);
+    // The view it froze sends the placeholder, as every rebuild renders it.
+    const lastCount = JSON.stringify(prep.countTokens.mock.calls.at(-1));
+    expect(lastCount).not.toContain('"type":"image"');
+    await expect(rebuiltBytes(prep, turnId)).resolves.toBe(
+      JSON.stringify(prep.countTokens.mock.calls.at(-1)?.[0].messages),
+    );
   });
 });
 

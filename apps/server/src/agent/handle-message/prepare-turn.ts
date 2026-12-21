@@ -1,5 +1,6 @@
 import { err, ok, type Result } from "neverthrow";
 import type { Logger } from "pino";
+import * as R from "remeda";
 import { match } from "ts-pattern";
 import type { Durable } from "../../inngest/durable.js";
 import { logger } from "../../logger.js";
@@ -11,6 +12,7 @@ import { loadTurnHistoryUnder } from "../conversation/load-turn-history.js";
 import type { AgentStore } from "../store/index.js";
 import type { FrozenTurnInputsValue } from "../store/schema.js";
 import type { Turn } from "../store/turns.js";
+import { refOriginals } from "../stored-content.js";
 import type { Transcript } from "../transcript.js";
 import type { RecordTurnUserMessageError } from "../turn/record-turn-user-message.js";
 import {
@@ -21,6 +23,7 @@ import {
   turnRouting,
 } from "./inbound-batch.js";
 import { markTurnOriginals, rejectionOf } from "./mark-rejected-attachments.js";
+import { type PreparationFence, preparationFence } from "./preparation-fence.js";
 import { type PrepareTurnViewDeps, prepareTurnView } from "./prepare-turn-view.js";
 import {
   type ProviderFailure,
@@ -36,7 +39,7 @@ import {
 import { viewRewriteOf } from "./view-rewrite.js";
 
 export interface PrepareTurnDeps
-  extends Omit<PrepareTurnViewDeps, "deliveryRouter" | "shouldSummarize">,
+  extends Omit<PrepareTurnViewDeps, "deliveryRouter" | "shouldSummarize" | "abandoned">,
     RecordUserMessageDeps {
   agentStore: AgentStore;
   transportStore: TransportStore;
@@ -64,7 +67,13 @@ export type PrepareTurnError = { kind: ProviderFailureKind };
  * its own view unsettled.
  */
 export type BuiltTurn =
-  | { kind: "built"; inputs: FrozenTurnInputsValue; transcript: Transcript }
+  | {
+      kind: "built";
+      inputs: FrozenTurnInputsValue;
+      transcript: Transcript;
+      /** The originals the view sent as attachments, none of them rejected when it loaded. */
+      sentOriginals: string[];
+    }
   | { kind: "turn_failed" }
   | { kind: "superseded" };
 
@@ -125,25 +134,39 @@ async function buildAndFreeze(
     .returnType<Promise<Result<PreparedTurn, PrepareTurnError> | null>>()
     .with({ kind: "turn_failed" }, async () => ok({ kind: "turn_failed" }))
     .with({ kind: "superseded" }, async () => null)
-    .with({ kind: "built" }, async ({ inputs }) => ok(await freezeInputs(deps, turn, inputs)))
+    .with({ kind: "built" }, async ({ inputs, sentOriginals }) => {
+      const frozen = await freezeInputs(deps, turn, inputs, sentOriginals);
+      return frozen === null ? null : ok(frozen);
+    })
     .exhaustive();
 }
 
 /**
  * Store the turn's inputs while it is open, under the conversation's lock,
- * which a turn's failure takes too; `turn_failed` once it isn't.
+ * which a turn's failure and another attempt's freeze take too: `turn_failed`
+ * once it isn't, the stored decision once another attempt froze it, and null,
+ * to build again, when an original the view sent was marked rejected since it
+ * loaded, since every rebuild renders that original's placeholder.
  */
 async function freezeInputs(
   deps: PrepareTurnDeps,
   turn: Extract<Turn, { status: "open" }>,
   inputs: FrozenTurnInputsValue,
-): Promise<PreparedTurn> {
+  sentOriginals: ReadonlyArray<string>,
+): Promise<PreparedTurn | null> {
   return deps.runInTx(async (tx) => {
     const locked = await deps.agentStore.lockConversationForTurn(tx, turn.conversationId);
     if (locked === undefined)
       throw new Error(`prepareTurn: no conversation ${turn.conversationId}`);
     const current = await deps.agentStore.getTurn(tx, turn.id);
     if (current?.status !== "open") return { kind: "turn_failed" };
+    const frozen = await deps.agentStore.getTurnInputs(tx, turn.id);
+    if (frozen !== undefined) return { kind: "prepared", voice: frozen.voiceMode };
+    const rejected =
+      sentOriginals.length === 0
+        ? []
+        : await deps.transportStore.listRejectedAttachmentOriginals(tx, [...sentOriginals]);
+    if (rejected.length > 0) return null;
     const stored = await deps.agentStore.insertOrRecoverTurnInputs(tx, turn.id, inputs);
     return { kind: "prepared", voice: stored.voiceMode };
   });
@@ -174,38 +197,35 @@ export async function buildTurnInputs(
   const steps = stepTracker();
   const failures = recordProviderFailures(steps.current);
   const turnLogger = logger.child({ turnId: turn.id, conversationId: turn.conversationId });
-  let superseded = false;
+  const fence = preparationFence(deps, turn);
+  // The fence wraps the recorder, so a stop is never recorded as a provider's failure.
   const recording: BuildDeps = {
     ...deps,
-    resolveProvider: failures.resolver(deps.resolveProvider),
-    memory: failures.memory(deps.memory),
+    agentStore: fence.guardWrites(deps.agentStore),
+    resolveProvider: fence.resolver(failures.resolver(deps.resolveProvider)),
+    memory: fence.memory(failures.memory(deps.memory)),
     deliveryRouter: preparationDelivery(deps.deliveryRouter),
-    // Read in a transaction of its own: another attempt may have committed
-    // since this one loaded its history.
-    shouldSummarize: async (cutoff) => {
-      const found = await deps.runInTx(async (tx) => ({
-        inputs: await deps.agentStore.getTurnInputs(tx, turn.id),
-        summary: await deps.agentStore.getSummaryThrough(tx, turn.conversationId, cutoff),
-      }));
-      superseded = found.inputs !== undefined || found.summary !== undefined;
-      return !superseded;
-    },
+    shouldSummarize: fence.shouldSummarize,
+    abandoned: fence.superseded,
   };
-  const gate = { failures, superseded: () => superseded };
+  const gate = { failures, fence };
   try {
     const built = await build(recording, steps, gate, turn, turnLogger);
     return await match(built)
       .returnType<Promise<Result<BuiltTurn, PrepareTurnError>>>()
       .with({ kind: "provider_failed" }, () =>
-        failed(deps, turn, expectFailure(failures), turnLogger),
+        failed(deps, fence, turn, expectFailure(failures), turnLogger),
       )
       // No speech-to-text configured is the operator's to fix, as a route's credentials are.
-      .with({ kind: "no_stt" }, async () => err({ kind: "auth" }))
+      .with({ kind: "no_stt" }, () =>
+        failed(deps, fence, turn, { kind: "auth", status: null, step: null }, turnLogger),
+      )
       .with({ kind: "built" }, { kind: "turn_failed" }, { kind: "superseded" }, async (b) => ok(b))
       .exhaustive();
   } catch (error) {
+    if (error === fence.stop) return ok({ kind: "superseded" });
     if (!failures.owns(error)) throw error;
-    return failed(deps, turn, expectFailure(failures), turnLogger);
+    return failed(deps, fence, turn, expectFailure(failures), turnLogger);
   }
 }
 
@@ -246,6 +266,7 @@ function expectFailure(failures: ProviderFailures): ProviderFailure {
  */
 async function failed(
   deps: PrepareTurnDeps,
+  fence: PreparationFence,
   turn: Extract<Turn, { status: "open" }>,
   failure: ProviderFailure,
   turnLogger: Logger,
@@ -255,12 +276,7 @@ async function failed(
       ? rejectionOf({ status: failure.status, step: failure.step })
       : null;
   const settled = await deps.runInTx(async (tx) => {
-    const locked = await deps.agentStore.lockConversationForTurn(tx, turn.conversationId);
-    if (locked === undefined)
-      throw new Error(`prepareTurn: no conversation ${turn.conversationId}`);
-    const current = await deps.agentStore.getTurn(tx, turn.id);
-    const inputs = await deps.agentStore.getTurnInputs(tx, turn.id);
-    if (current?.status !== "open" || inputs !== undefined) return { kind: "superseded" } as const;
+    if (await fence.settledUnderLock(tx)) return { kind: "superseded" } as const;
     const marked =
       rejection === null
         ? 0
@@ -271,18 +287,20 @@ async function failed(
           });
     return { kind: "failed", marked } as const;
   });
-  if (settled.kind === "superseded") return ok(settled);
-  turnLogger.warn(
-    { kind: failure.kind, status: failure.status, step: failure.step },
-    "a provider call failed preparing the turn",
-  );
-  if (settled.marked > 0) {
-    turnLogger.info(
-      { rejection, marked: settled.marked },
-      "the provider refused the turn's attachments",
-    );
-  }
-  return err({ kind: failure.kind });
+  return match(settled)
+    .returnType<Result<BuiltTurn, PrepareTurnError>>()
+    .with({ kind: "superseded" }, (superseded) => ok(superseded))
+    .with({ kind: "failed" }, ({ marked }) => {
+      turnLogger.warn(
+        { kind: failure.kind, status: failure.status, step: failure.step },
+        "the turn's preparation failed",
+      );
+      if (marked > 0) {
+        turnLogger.info({ rejection, marked }, "the provider refused the turn's attachments");
+      }
+      return err({ kind: failure.kind });
+    })
+    .exhaustive();
 }
 
 /**
@@ -323,7 +341,7 @@ function capabilityHandle(voice: boolean): DeliveryHandle {
 async function build(
   deps: BuildDeps,
   steps: Pick<Durable, "run">,
-  gate: { failures: ProviderFailures; superseded: () => boolean },
+  gate: { failures: ProviderFailures; fence: PreparationFence },
   turn: Extract<Turn, { status: "open" }>,
   turnLogger: Logger,
 ): Promise<BuildOutcome> {
@@ -343,7 +361,7 @@ async function build(
     model: profile.model,
     summarizationModel: profile.summarizationModel ?? profile.model,
   };
-  const voiceBundle = gate.failures.voice(await deps.voiceResolver?.());
+  const voiceBundle = gate.fence.voice(gate.failures.voice(await deps.voiceResolver?.()));
 
   const recorded = await recordUserRow(deps, {
     turn,
@@ -398,8 +416,8 @@ async function build(
   );
   // Compaction swallows a failed count or resolution into truncation; the
   // turn fails with it instead, before it settles an epoch on that view.
+  if (gate.fence.superseded()) return { kind: "superseded" };
   if (gate.failures.first() !== null) return { kind: "provider_failed" };
-  if (gate.superseded()) return { kind: "superseded" };
   const finalized = await finalize();
 
   const { storedCutoff } = compacted;
@@ -448,6 +466,7 @@ async function build(
       },
     },
     transcript: finalized.transcript,
+    sentOriginals: R.unique(history.messages.flatMap(({ content }) => refOriginals(content))),
   };
 }
 

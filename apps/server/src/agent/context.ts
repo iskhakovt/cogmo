@@ -76,9 +76,10 @@ export interface ContextManagerDeps {
    */
   canSummarizePrefix?: (splitIdx: number) => boolean;
   /**
-   * Whether the caller abandoned this compaction, read once `summarize`
-   * returns: true returns the input unchanged, with no cut and no further
-   * count. The view is the caller's to discard. Omitted means never.
+   * Whether the caller abandoned this compaction, read once Strategy 2 ends,
+   * whether it summarized, declined or failed: true returns the input
+   * unchanged, with no cut and no further count. The view is the caller's to
+   * discard. Omitted means never.
    */
   abandoned?: () => boolean;
 }
@@ -448,7 +449,6 @@ export async function compactMessages(
         deps.canSummarizePrefix,
         deps.abandoned,
       );
-      if (deps.abandoned?.()) return { messages: [...messages], didCompact: false };
       if (summarized.summarizedCount > 0) {
         result = summarized.messages;
         messagesSummarized = summarized.summarizedCount;
@@ -459,6 +459,7 @@ export async function compactMessages(
     } catch (err) {
       logger.warn({ err }, "summarization failed, falling through to truncation");
     }
+    if (deps.abandoned?.()) return { messages: [...messages], didCompact: false };
   }
 
   // Strategy 3: on size, the first cut within the threshold, else the first
