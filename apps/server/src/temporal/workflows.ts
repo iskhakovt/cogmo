@@ -9,6 +9,7 @@ export { codingVerifyWorkflow } from "../agent/coding/verify.workflow.js";
 export { cooldownLapseWakeWorkflow } from "../agent/cooldown-lapse-wake.workflow.js";
 export { debounceRouterWorkflow } from "../agent/debounce.workflow.js";
 export { observerWorkflow } from "../agent/evolution/observer.workflow.js";
+export { turnWorkflow } from "../agent/handle-message.workflow.js";
 export { idleTimerWorkflow } from "../agent/idle-timer.workflow.js";
 export { modelCatalogRefreshWorkflow } from "../agent/model-catalog/refresh.workflow.js";
 export { pipelineGateResolverWorkflow } from "../agent/pipeline/gate-resolver.workflow.js";
