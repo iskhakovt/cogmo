@@ -290,7 +290,8 @@ describe("pollDirectReplies", () => {
     const read = vi.fn(
       (_key: string, opts?: { signal?: AbortSignal }) =>
         new Promise<never>((_resolve, reject) => {
-          opts?.signal?.addEventListener("abort", () => reject(new Error("aborted")));
+          // As the object store's client does: the read rejects with the abort.
+          opts?.signal?.addEventListener("abort", () => reject(opts.signal?.reason));
         }),
     );
 
@@ -303,6 +304,30 @@ describe("pollDirectReplies", () => {
 
     const hung = new Promise((resolve) => setTimeout(() => resolve("hung"), 2_000));
     expect(await Promise.race([polled, hung])).toEqual(ok({ position: 0, replies: [] }));
+  });
+
+  it("surfaces a page read's unrelated failure even once the poll is aborted", async () => {
+    const client = await addClient("a");
+    await append({
+      clientId: client.id,
+      platformAddress: `${client.id}/main`,
+      kind: "reply",
+      messageId: await seedMessage(),
+      text: "here",
+      images: [{ key: "generated/a.png", mediaType: "image/png" }],
+    });
+    const abort = new AbortController();
+    const read = vi.fn(async () => {
+      abort.abort();
+      throw new TypeError("bucket misconfigured");
+    });
+
+    await expect(
+      poll(deps({ attachments: mockAttachmentStore({ read }) }), {
+        tokenHash: client.tokenHash,
+        abort: abort.signal,
+      }),
+    ).rejects.toThrow("bucket misconfigured");
   });
 
   it("answers an empty page when shutdown fires during its authorization cutoff", async () => {

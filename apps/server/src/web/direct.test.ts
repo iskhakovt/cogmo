@@ -3,6 +3,7 @@ import { type AddressInfo, connect } from "node:net";
 import { DirectStatusSchema } from "@cogmo/contracts";
 import { err, ok } from "neverthrow";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, type Mock, vi } from "vitest";
+import { logger } from "../logger.js";
 import { expectDefined } from "../test/assertions.js";
 import { mockTransport } from "../test/factories.js";
 import type { Transport } from "../transport/transport.js";
@@ -22,20 +23,24 @@ let closeDirectSession: Mock<Transport["closeDirectSession"]>;
 let poll: Mock<Transport["directReplies"]["poll"]>;
 let shutdown: AbortController;
 let polls: DirectPollSlots;
+let writeDeadlineMs: number;
 
 beforeAll(async () => {
   server = createServer((req, res) => {
     const path = (req.url ?? "/").split("?", 1)[0] ?? "/";
     // As the web server does: a handler's throw answers `500`.
-    handleDirect(req, res, path, { transport, shutdownSignal: shutdown.signal, polls }).catch(
-      () => {
-        if (res.headersSent) res.end();
-        else {
-          res.writeHead(500);
-          res.end();
-        }
-      },
-    );
+    handleDirect(req, res, path, {
+      transport,
+      shutdownSignal: shutdown.signal,
+      polls,
+      feedWriteDeadlineMs: writeDeadlineMs,
+    }).catch(() => {
+      if (res.headersSent) res.end();
+      else {
+        res.writeHead(500);
+        res.end();
+      }
+    });
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
@@ -56,6 +61,7 @@ beforeEach(() => {
   transport.directReplies.poll = poll;
   shutdown = new AbortController();
   polls = new DirectPollSlots(DIRECT_MAX_OPEN_POLLS);
+  writeDeadlineMs = 60_000;
 });
 
 afterAll(async () => {
@@ -602,6 +608,7 @@ describe("GET /api/direct/replies", () => {
           transport,
           shutdownSignal: shutdown.signal,
           polls,
+          feedWriteDeadlineMs: writeDeadlineMs,
         });
       });
     });
@@ -654,6 +661,38 @@ describe("GET /api/direct/replies", () => {
     expect(await res.json()).toEqual({ position: 3, replies: [] });
   });
 
+  it("logs a read's unrelated rejection at shutdown by its class alone", async () => {
+    const warn = vi.spyOn(logger, "warn").mockImplementation(() => undefined);
+    poll.mockImplementationOnce(async () => {
+      shutdown.abort();
+      throw new TypeError("text of the reply to main");
+    });
+
+    const res = await feed("?after=3");
+
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ position: 3, replies: [] });
+    expect(warn).toHaveBeenCalledOnce();
+    const [fields] = expectDefined(warn.mock.calls[0], "the warn line");
+    expect(fields).toMatchObject({ err: { name: "TypeError" } });
+    expect(JSON.stringify(warn.mock.calls)).not.toContain("text of the reply");
+    warn.mockRestore();
+  });
+
+  it("logs nothing for a read that rejects with the abort itself", async () => {
+    const warn = vi.spyOn(logger, "warn").mockImplementation(() => undefined);
+    poll.mockImplementationOnce(async (_token, _after, _wait, abort) => {
+      shutdown.abort();
+      throw abort.reason;
+    });
+
+    const res = await feed("?after=3");
+
+    expect(res.status).toBe(200);
+    expect(warn).not.toHaveBeenCalled();
+    warn.mockRestore();
+  });
+
   it("surfaces a read's rejection when nothing aborted it, and frees the slot", async () => {
     polls = new DirectPollSlots(1);
     poll.mockRejectedValueOnce(new Error("connection terminated"));
@@ -688,6 +727,32 @@ describe("GET /api/direct/replies", () => {
       slow.destroy();
     }
     await vi.waitFor(async () => expect((await feed("")).status).toBe(200));
+  });
+
+  it("frees the slot of a response its client stopped reading, at the write deadline", async () => {
+    polls = new DirectPollSlots(1);
+    writeDeadlineMs = 300;
+    poll.mockResolvedValueOnce(
+      ok({
+        position: 1,
+        replies: [
+          { kind: "notice", position: 1, address: "main", text: "x".repeat(32 * 1024 * 1024) },
+        ],
+      }),
+    );
+    const { port } = server.address() as AddressInfo;
+    // A reader that stops with its connection open; the test never closes it.
+    const stalled = connect(port, "127.0.0.1");
+    stalled.on("error", () => undefined);
+    stalled.pause();
+    stalled.write(
+      `GET /api/direct/replies HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer ${TOKEN}\r\n\r\n`,
+    );
+    await vi.waitFor(() => expect(poll).toHaveBeenCalledOnce());
+    expect((await feed("")).status).toBe(429);
+
+    await vi.waitFor(async () => expect((await feed("")).status).toBe(200), { timeout: 3000 });
+    stalled.destroy();
   });
 
   it("ends an open poll with an empty 200 on shutdown", async () => {

@@ -18,6 +18,7 @@ import { type AuthStrategy, authenticate, cookieStrategy, csrfReject } from "./a
 import { readJsonBody, sendBodyError } from "./body.js";
 import { handleChat, SessionCloses } from "./chat.js";
 import {
+  DIRECT_FEED_WRITE_DEADLINE_MS,
   DIRECT_MAX_OPEN_POLLS,
   DirectPollSlots,
   handleDirect,
@@ -256,6 +257,7 @@ export function createWebServer(deps: CreateWebServerDeps): WebServer {
         transport: deps.directTransport,
         shutdownSignal: shutdown.signal,
         polls: directPolls,
+        feedWriteDeadlineMs: DIRECT_FEED_WRITE_DEADLINE_MS,
       });
       return;
     }

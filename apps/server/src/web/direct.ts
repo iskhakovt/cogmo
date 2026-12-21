@@ -2,6 +2,9 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { type DirectReplyPage, DirectReplyPageSchema, DirectStatusSchema } from "@cogmo/contracts";
 import { match } from "ts-pattern";
 import { z } from "zod";
+import { loggableDbError } from "../db/pg-errors.js";
+import { logger } from "../logger.js";
+import { isAbortRejection } from "../transport/direct/poll-direct-replies.js";
 import type { Transport } from "../transport/transport.js";
 import { hashBearerToken } from "../util/bearer-token.js";
 import { readStrictJsonBody, sendBodyError } from "./body.js";
@@ -24,10 +27,19 @@ export interface DirectRouteDeps {
   shutdownSignal: AbortSignal;
   /** The server's open feed polls. */
   polls: DirectPollSlots;
+  /** How long an answered feed response may take to reach its client before it is destroyed. */
+  feedWriteDeadlineMs: number;
 }
 
 /** Feed polls open at once, across clients; one past it answers `429`. */
 export const DIRECT_MAX_OPEN_POLLS = 16;
+
+/**
+ * A feed response's write deadline. A full page is 16 MiB decoded plus its
+ * last entry, over 21 MiB as base64; five minutes carries about 37 MiB at
+ * 1 Mbit/s.
+ */
+export const DIRECT_FEED_WRITE_DEADLINE_MS = 5 * 60 * 1000;
 
 /** The longest `wait` a poll may ask, in seconds: under common proxies' read timeouts. */
 const MAX_WAIT_SECONDS = 25;
@@ -219,9 +231,10 @@ function parseFeedQuery(req: IncomingMessage): { after: number; waitSeconds: num
  * absent) for an entry while the read is empty. From taking its slot, the
  * poll has one boundary that decides what is answered and when the slot is
  * freed: on the response's `finish` or the socket's `close`, whichever is
- * first, or at once when the handler throws. A disconnect ends the poll
- * wherever it is and answers nothing; a shutdown ends it with an empty page,
- * whether its read resolved or rejected.
+ * first, or at once when the handler throws. An answered response not finished
+ * by `feedWriteDeadlineMs` is destroyed, which closes it. A disconnect ends the
+ * poll wherever it is and answers nothing; a shutdown ends it with an empty
+ * page, whether its read resolved or rejected.
  */
 async function handleReplies(
   req: IncomingMessage,
@@ -272,10 +285,21 @@ async function handleReplies(
       .with({ kind: "page" }, ({ page }) => sendJson(res, 200, DirectReplyPageSchema.parse(page)))
       .with({ kind: "unauthorized" }, () => sendText(res, 401, "Unauthorized"))
       .exhaustive();
+    if (answer.kind !== "none") armWriteDeadline(res, deps.feedWriteDeadlineMs);
   } catch (error) {
     release();
     throw error;
   }
+}
+
+/** Destroy `res` if it has not finished within `ms`; its `close` then frees its slot. */
+function armWriteDeadline(res: ServerResponse, ms: number): void {
+  if (res.writableFinished || res.closed) return;
+  const deadline = setTimeout(() => res.destroy(), ms);
+  deadline.unref();
+  const clear = () => clearTimeout(deadline);
+  res.once("finish", clear);
+  res.once("close", clear);
 }
 
 /** What a poll answers: nothing to a client gone, the empty page at shutdown, or the poll's own verdict. */
@@ -289,6 +313,7 @@ type FeedAnswer =
  * The poll's answer. The signals are read after the poll settles, either way:
  * a read that resolves or rejects as the client goes or the server shuts down
  * answers what those answer; a rejection with neither surfaces as it is.
+ * A rejection other than the abort itself is logged by its class alone.
  */
 async function answerPoll(
   deps: DirectRouteDeps,
@@ -296,12 +321,13 @@ async function answerPoll(
   query: { after: number; waitSeconds: number },
   gone: AbortSignal,
 ): Promise<FeedAnswer> {
+  const abort = AbortSignal.any([gone, deps.shutdownSignal]);
   try {
     const polled = await deps.transport.directReplies.poll(
       tokenHash,
       query.after,
       query.waitSeconds * 1000,
-      AbortSignal.any([gone, deps.shutdownSignal]),
+      abort,
     );
     return (
       abortedAnswer(gone, deps.shutdownSignal) ??
@@ -316,8 +342,25 @@ async function answerPoll(
   } catch (error) {
     const answer = abortedAnswer(gone, deps.shutdownSignal);
     if (answer === null) throw error;
+    if (!isAbortRejection(error, abort)) {
+      logger.warn(
+        { err: loggableRejection(error) },
+        "direct feed: a poll's read failed as it was aborted",
+      );
+    }
     return answer;
   }
+}
+
+/**
+ * What a log line may record of a poll's rejection: a statement failure's
+ * reduction, or else the error's class. Its message may quote an entry or an
+ * address.
+ */
+function loggableRejection(error: unknown): unknown {
+  const reduced = loggableDbError(error);
+  if (reduced !== error) return reduced;
+  return { name: error instanceof Error ? error.name : typeof error };
 }
 
 /** Nothing once the client is gone, the empty page once the server shuts down, else null. */

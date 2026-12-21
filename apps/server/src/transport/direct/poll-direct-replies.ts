@@ -68,8 +68,8 @@ export async function pollDirectReplies(
       if (rows.length > 0) {
         const page = await gatherPage(deps.attachments, rows, args.abort).catch(
           (error: unknown) => {
-            // An aborted read throws; the poll it belonged to answers nothing.
-            if (args.abort.aborted) return null;
+            // A read the abort ended answers nothing; any other failure surfaces.
+            if (isAbortRejection(error, args.abort)) return null;
             throw error;
           },
         );
@@ -84,6 +84,16 @@ export async function pollDirectReplies(
       waiter.dispose();
     }
   }
+}
+
+/**
+ * Whether `error` is `signal`'s abort: its reason, or the `AbortError` a client
+ * library throws for it. Anything else is a failure of its own, even once
+ * `signal` has fired.
+ */
+export function isAbortRejection(error: unknown, signal: AbortSignal): boolean {
+  if (!signal.aborted) return false;
+  return error === signal.reason || (error instanceof Error && error.name === "AbortError");
 }
 
 function activeClient(deps: PollDirectRepliesDeps, tokenHash: string) {
