@@ -584,6 +584,10 @@ export function mockTransportStore(overrides?: Partial<TransportStore>): Transpo
     revokeDirectClient: vi.fn().mockResolvedValue(ok({ id: "client-1" })),
     listDirectClients: vi.fn().mockResolvedValue([]),
     lockActiveDirectClient: vi.fn().mockResolvedValue(undefined),
+    findActiveDirectClient: vi.fn().mockResolvedValue(undefined),
+    findClientInbound: vi.fn().mockResolvedValue(undefined),
+    findNewestTurnHolding: vi.fn().mockResolvedValue(undefined),
+    findTurnReply: vi.fn().mockResolvedValue(undefined),
     peekPriorClosedConversation: vi.fn().mockResolvedValue(undefined),
     createBoundaryPending: vi.fn().mockResolvedValue({ id: "boundary-1" }),
     getBoundaryPendingByAddress: vi.fn().mockResolvedValue(undefined),
@@ -674,6 +678,8 @@ export function mockTransport(overrides?: Partial<Transport>): Transport {
       .mockResolvedValue(
         ok({ inboundMessageId: "inbound-1", conversationId: "conv-1", replayed: false }),
       ),
+    directStatus: vi.fn().mockResolvedValue(ok({ state: "pending" })),
+    closeDirectSession: vi.fn().mockResolvedValue(ok({ closedSessionId: "session-1" })),
     resumeConversation: vi.fn().mockResolvedValue(
       ok({
         id: "session-resumed",

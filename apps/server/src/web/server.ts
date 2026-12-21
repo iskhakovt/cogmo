@@ -1,6 +1,7 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { z } from "zod";
 import type { Transactor } from "../db/index.js";
+import { loggableDbError } from "../db/pg-errors.js";
 import type { LivenessReadings } from "../liveness/registry.js";
 import { logger } from "../logger.js";
 import type { WebStreamRegistry } from "../transport/adapters/web/stream-registry.js";
@@ -16,7 +17,7 @@ import {
 import { type AuthStrategy, authenticate, cookieStrategy, csrfReject } from "./auth/gate.js";
 import { readJsonBody, sendBodyError } from "./body.js";
 import { handleChat, SessionCloses } from "./chat.js";
-import { handleDirect } from "./direct.js";
+import { handleDirect, loggableDirectUrl } from "./direct.js";
 import { writeHealth } from "./health-route.js";
 import { OWNER_HANDLE } from "./rpc/context.js";
 import { handleRpc } from "./rpc/handler.js";
@@ -311,7 +312,8 @@ export function createWebServer(deps: CreateWebServerDeps): WebServer {
 
   const server = createServer((req, res) => {
     handle(req, res).catch((err) => {
-      logger.error({ err, url: req.url }, "web request handler failed");
+      const url = req.url === undefined ? undefined : loggableDirectUrl(req.url);
+      logger.error({ err: loggableDbError(err), url }, "web request handler failed");
       if (!res.headersSent) send(res, 500, "Internal Server Error");
       else res.end();
     });
