@@ -77,8 +77,6 @@ export const TURN_ACTIVITY_OPTIONS = {
  * `toolCall` by the call's retry class (`IterationCall.retry`): 3 attempts
  * for `safe` and `in_settle`, one for `once`, whose position a lost attempt
  * leaves `started` for `completeIteration` to settle `unknown`.
- *
- * @public consumed by `turnWorkflow` (turn step 5, W1).
  */
 export const TOOL_CALL_OPTIONS = {
   safe: toolCallOptions(3),
@@ -96,8 +94,6 @@ function toolCallOptions(maximumAttempts: number) {
 
 /**
  * `turnWorkflow`'s local activities: reads under a second that change nothing.
- *
- * @public consumed by `turnWorkflow` (turn step 5, W1).
  */
 export const TURN_LOCAL_ACTIVITY_OPTIONS = {
   resolveReplyTargets: { startToCloseTimeout: "5s", retry: { maximumAttempts: 3 } },

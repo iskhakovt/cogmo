@@ -49,8 +49,6 @@ const PROVIDER_FAILURE_KINDS = [
  * The detail of a provider failure out of attempts, for `readActivityFailure`:
  * `provider_unavailable` retried, `auth`, `billing` and `bad_request` thrown
  * non-retryable.
- *
- * @public consumed by `turnWorkflow` (turn step 5, W1).
  */
 export const TurnProviderFailureSchema = z.object({ kind: z.enum(PROVIDER_FAILURE_KINDS) });
 
@@ -81,8 +79,6 @@ export const TurnFailKindSchema = z.enum(TURN_FAIL_KINDS);
 
 /**
  * The turn workflow's Fail write key: one per turn execution (design/turn-workflow.md → Failure exit).
- *
- * @public consumed by `turnWorkflow` (turn step 5, W1).
  */
 export function turnFailedWriteKey(executionKey: string): string {
   return `turn-failed:${executionKey}`;
@@ -97,8 +93,6 @@ export function turnReportWriteKey(jobId: string): string {
 
 /**
  * The `conversation/degraded` id of a turn's degraded reply: one per turn.
- *
- * @public consumed by `turnWorkflow` (turn step 5, W1).
  */
 export function conversationDegradedEventId(turnId: string): string {
   return `conversation-degraded-${turnId}`;
