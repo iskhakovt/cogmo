@@ -75,6 +75,7 @@ export async function pollDirectReplies(
         );
         if (page === null || args.abort.aborted) return ok(empty);
         const cutoff = await activeClient(deps, args.tokenHash);
+        if (args.abort.aborted) return ok(empty);
         return cutoff === undefined ? err({ kind: "unauthorized" }) : ok(page);
       }
       const woken = await waitFor(waiter.woken, deadline - performance.now(), args.abort);
@@ -130,6 +131,10 @@ async function gatherPage(
       if (abort.aborted) return null;
       const read = await attachments.read(key, { signal: abort });
       if (read.isErr()) {
+        bytes += match(read.error)
+          .with({ kind: "missing" }, () => 0)
+          .with({ kind: "undecryptable" }, (unreadable) => unreadable.bytes)
+          .exhaustive();
         expired = true;
         break;
       }

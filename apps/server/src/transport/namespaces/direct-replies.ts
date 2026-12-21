@@ -2,6 +2,7 @@ import type { DirectReplyPage } from "@cogmo/contracts";
 import type { Result } from "neverthrow";
 import type { AttachmentStore } from "../attachment-store.js";
 import type { DirectAppendQueue } from "../direct/append-queue.js";
+import { createDirectFeedStore } from "../direct/feed-store.js";
 import { type DirectPollError, pollDirectReplies } from "../direct/poll-direct-replies.js";
 import type { DirectReplySignal } from "../direct/reply-signal.js";
 import { type DirectTextReply, writeDirectReply } from "../direct/write-direct-reply.js";
@@ -34,9 +35,17 @@ export function createDirectReplies(
     appendQueue: DirectAppendQueue;
   },
 ): DirectRepliesNamespace {
+  // The writes reach the database only through `feed`; the poll reads with
+  // the store, binding no entry text and no address.
+  const writes = {
+    feed: createDirectFeedStore(deps),
+    attachments: deps.attachments,
+    appendQueue: deps.appendQueue,
+    signal: deps.signal,
+  };
   return {
-    write: (platformAddress, reply) => writeDirectReply(deps, { platformAddress, reply }),
-    writeVoice: (platformAddress, voice) => writeDirectVoice(deps, { platformAddress, voice }),
+    write: (platformAddress, reply) => writeDirectReply(writes, { platformAddress, reply }),
+    writeVoice: (platformAddress, voice) => writeDirectVoice(writes, { platformAddress, voice }),
     poll: (tokenHash, after, waitMs, abort) =>
       pollDirectReplies(deps, { tokenHash, after, waitMs, abort }),
   };

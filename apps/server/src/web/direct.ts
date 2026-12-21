@@ -266,6 +266,11 @@ async function handleReplies(
       AbortSignal.any([gone.signal, deps.shutdownSignal]),
     );
     if (gone.signal.aborted) return;
+    // A poll that answered as shutdown fired answers what shutdown does.
+    if (deps.shutdownSignal.aborted) {
+      sendJson(res, 200, { position: query.after, replies: [] });
+      return;
+    }
     page.match(
       (body) => sendJson(res, 200, DirectReplyPageSchema.parse(body)),
       (error) =>

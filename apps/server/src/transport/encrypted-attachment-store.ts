@@ -74,7 +74,7 @@ export function wrapAttachmentStoreWithEncryption(
       try {
         return ok(decryptBuffer(blob.value, key));
       } catch {
-        return err({ kind: "undecryptable" });
+        return err({ kind: "undecryptable", bytes: blob.value.length });
       }
     },
 

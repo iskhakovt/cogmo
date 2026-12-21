@@ -1,15 +1,16 @@
 import { createHash } from "node:crypto";
 import { match } from "ts-pattern";
 import type { AttachmentStore } from "../attachment-store.js";
-import type { DirectReplyAppend, TransportStore } from "../store/index.js";
+import type { DirectReplyAppend } from "../store/index.js";
 import {
   type AppendDirectReplyDeps,
   appendDirectReply,
   feedClientOf,
 } from "./append-direct-reply.js";
+import type { DirectFeedStore } from "./feed-store.js";
 
 export interface WriteDirectVoiceDeps extends AppendDirectReplyDeps {
-  transportStore: Pick<TransportStore, "appendDirectReply" | "probeDirectReply">;
+  feed: Pick<DirectFeedStore, "append" | "probe">;
   attachments: Pick<AttachmentStore, "put">;
 }
 
@@ -42,14 +43,12 @@ export async function writeDirectVoice(
 ): Promise<DirectReplyAppend> {
   const clientId = feedClientOf(args.platformAddress);
   const { messageId, audio, mediaType } = args.voice;
-  const probe = await deps.runInTx((tx) =>
-    deps.transportStore.probeDirectReply(tx, {
-      clientId,
-      platformAddress: args.platformAddress,
-      messageId,
-      kind: "voice",
-    }),
-  );
+  const probe = await deps.feed.probe({
+    clientId,
+    platformAddress: args.platformAddress,
+    messageId,
+    kind: "voice",
+  });
   return match(probe)
     .returnType<Promise<DirectReplyAppend>>()
     .with({ kind: "exists" }, { kind: "revoked" }, { kind: "no_client" }, async (found) => found)

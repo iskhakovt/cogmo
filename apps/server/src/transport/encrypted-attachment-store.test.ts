@@ -296,8 +296,8 @@ describe("wrapAttachmentStoreWithEncryption — read", () => {
     expect((await wrapped.read("missing/path"))._unsafeUnwrapErr()).toEqual({ kind: "missing" });
   });
 
-  it("reports an object another key wrote as undecryptable", async () => {
-    const { store } = fakeStore();
+  it("reports an object another key wrote as undecryptable, with the bytes it read", async () => {
+    const { store, blobs } = fakeStore();
     const path = await wrapAttachmentStoreWithEncryption(store, testKey()).upload(
       Buffer.from("secret"),
       "text/plain",
@@ -305,7 +305,10 @@ describe("wrapAttachmentStoreWithEncryption — read", () => {
     );
 
     const read = await wrapAttachmentStoreWithEncryption(store, testKey()).read(path);
-    expect(read._unsafeUnwrapErr()).toEqual({ kind: "undecryptable" });
+    expect(read._unsafeUnwrapErr()).toEqual({
+      kind: "undecryptable",
+      bytes: expectDefined(blobs.get(path), "the stored blob").length,
+    });
   });
 });
 

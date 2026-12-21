@@ -4,6 +4,7 @@ import { mockTransportStore } from "../../test/factories.js";
 import type { DirectReplyAppend } from "../store/index.js";
 import type { AppendDirectReplyDeps } from "./append-direct-reply.js";
 import { DirectAppendQueue } from "./append-queue.js";
+import { createDirectFeedStore } from "./feed-store.js";
 import { DirectReplySignal } from "./reply-signal.js";
 import { writeDirectReply } from "./write-direct-reply.js";
 
@@ -24,8 +25,7 @@ function setup(appended: DirectReplyAppend) {
     }),
   });
   const deps: AppendDirectReplyDeps = {
-    runInTx: fakeRunInTx,
-    transportStore,
+    feed: createDirectFeedStore({ runInTx: fakeRunInTx, transportStore }),
     appendQueue: new DirectAppendQueue(),
     signal,
   };

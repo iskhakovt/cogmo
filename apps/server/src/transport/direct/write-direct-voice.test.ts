@@ -4,6 +4,7 @@ import type { Transactor } from "../../db/index.js";
 import { mockAttachmentStore, mockTransportStore } from "../../test/factories.js";
 import type { DirectReplyAppend, DirectReplyProbe } from "../store/index.js";
 import { DirectAppendQueue } from "./append-queue.js";
+import { createDirectFeedStore } from "./feed-store.js";
 import { DirectReplySignal } from "./reply-signal.js";
 import { type WriteDirectVoiceDeps, writeDirectVoice } from "./write-direct-voice.js";
 
@@ -35,8 +36,7 @@ function setup(probe: DirectReplyProbe) {
     }),
   });
   const deps: WriteDirectVoiceDeps = {
-    runInTx: fakeRunInTx,
-    transportStore,
+    feed: createDirectFeedStore({ runInTx: fakeRunInTx, transportStore }),
     attachments,
     appendQueue: new DirectAppendQueue(),
     signal,
@@ -93,6 +93,40 @@ describe("writeDirectVoice", () => {
 
     expect(await writeDirectVoice(deps, { platformAddress: SESSION, voice: VOICE })).toEqual(probe);
     expect(order).toEqual(["probe"]);
+  });
+
+  it("throws a failed probe's error without the address or the statement's parameters", async () => {
+    const { deps, transportStore } = setup({ kind: "absent" });
+    const address = `${CLIENT_ID}/a private address`;
+    vi.mocked(transportStore.probeDirectReply).mockRejectedValue(
+      Object.assign(new Error(`Failed query: select\nparams: ${CLIENT_ID},${address},m-1,voice`), {
+        query: 'select "id" from "direct_replies"',
+        params: [CLIENT_ID, address, "m-1", "voice"],
+        cause: Object.assign(new Error("canceling statement due to statement timeout"), {
+          code: "57014",
+        }),
+      }),
+    );
+
+    const thrown = await writeDirectVoice(deps, { platformAddress: address, voice: VOICE }).then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+
+    expect(thrown).toBeInstanceOf(Error);
+    const carried = JSON.stringify(thrown, [
+      "message",
+      "stack",
+      "cause",
+      "name",
+      "code",
+      "params",
+      "query",
+    ]);
+    expect(carried).not.toContain("a private address");
+    expect(carried).not.toContain(CLIENT_ID);
+    expect(carried).not.toContain("params");
+    expect(thrown).toMatchObject({ cause: { code: "57014" } });
   });
 
   it("throws when the upload fails, inserting nothing, so the delivery's step retries", async () => {

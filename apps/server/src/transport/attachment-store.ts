@@ -9,10 +9,10 @@ import {
 import { err, ok, type Result } from "neverthrow";
 
 /**
- * Why an object can never be read: its key is gone, or its bytes don't
- * decrypt. Retrying changes neither.
+ * Why an object can never be read: its key is gone, or its bytes, `bytes`
+ * long and read in full, don't decrypt. Retrying changes neither.
  */
-export type AttachmentUnreadable = { kind: "missing" } | { kind: "undecryptable" };
+export type AttachmentUnreadable = { kind: "missing" } | { kind: "undecryptable"; bytes: number };
 
 /**
  * Binary attachment storage — system-facing, not exposed to agent tools.

@@ -617,6 +617,21 @@ describe("GET /api/direct/replies", () => {
     }
   });
 
+  it("answers an empty 200 when shutdown fires as a page with entries comes back", async () => {
+    poll.mockImplementationOnce(async () => {
+      shutdown.abort();
+      return ok({
+        position: 9,
+        replies: [{ kind: "notice", position: 9, address: "main", text: "late" }],
+      });
+    });
+
+    const res = await feed("?after=8");
+
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ position: 8, replies: [] });
+  });
+
   it("ends an open poll with an empty 200 on shutdown", async () => {
     pollUntilAborted();
     const res = feed("?after=7&wait=25");

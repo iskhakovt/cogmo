@@ -9,6 +9,7 @@ import { createTestDatabase, truncateAll } from "../../test/pglite.js";
 import type { AttachmentStore } from "../attachment-store.js";
 import { DrizzleTransportStore, type NewDirectReply } from "../store/index.js";
 import { DirectAppendQueue } from "./append-queue.js";
+import { createDirectFeedStore } from "./feed-store.js";
 import {
   DIRECT_PAGE_MAX_BYTES,
   DIRECT_PAGE_MAX_ENTRIES,
@@ -221,6 +222,33 @@ describe("pollDirectReplies", () => {
     expect(page.position).toBe(2);
   });
 
+  it("charges an undecryptable object's bytes against the page, which ends at the budget", async () => {
+    const client = await addClient("a");
+    const messageIds = await seedMessages(3);
+    for (const [i, key] of ["a", "b", "c"].entries()) {
+      await append({
+        clientId: client.id,
+        platformAddress: `${client.id}/main`,
+        kind: "reply",
+        messageId: expectDefined(messageIds[i], "message"),
+        text: key,
+        images: [{ key, mediaType: "image/png" }],
+      });
+    }
+    const attachments = mockAttachmentStore({
+      read: vi.fn(async () =>
+        err({ kind: "undecryptable" as const, bytes: DIRECT_PAGE_MAX_BYTES / 2 }),
+      ),
+    });
+
+    const page = expectOk(await poll(deps({ attachments }), { tokenHash: client.tokenHash }));
+
+    expect(page.replies).toMatchObject([
+      { position: 1, expired: true, images: [] },
+      { position: 2, expired: true, images: [] },
+    ]);
+  });
+
   it("charges every byte a page reads against its budget, an expired entry's included", async () => {
     const client = await addClient("a");
     const half = Buffer.alloc(DIRECT_PAGE_MAX_BYTES / 2);
@@ -277,6 +305,30 @@ describe("pollDirectReplies", () => {
     expect(await Promise.race([polled, hung])).toEqual(ok({ position: 0, replies: [] }));
   });
 
+  it("answers an empty page when shutdown fires during its authorization cutoff", async () => {
+    const client = await addClient("a");
+    await append(notice(client.id, "ready"));
+    const abort = new AbortController();
+    let reads = 0;
+    const store: PollDirectRepliesDeps["transportStore"] = {
+      listDirectReplies: transportStore.listDirectReplies,
+      async findActiveDirectClient(trx, tokenHash) {
+        reads += 1;
+        // The cutoff's transaction is open when shutdown fires.
+        if (reads === 2) abort.abort();
+        return transportStore.findActiveDirectClient(trx, tokenHash);
+      },
+    };
+
+    expect(
+      await poll(deps({ transportStore: store }), {
+        tokenHash: client.tokenHash,
+        abort: abort.signal,
+      }),
+    ).toEqual(ok({ position: 0, replies: [] }));
+    expect(reads).toBe(2);
+  });
+
   it("reads only the caller's own feed", async () => {
     const a = await addClient("a");
     const b = await addClient("b");
@@ -324,7 +376,11 @@ describe("pollDirectReplies", () => {
     const polled = poll(d, { tokenHash: client.tokenHash, waitMs: 20_000 });
     await listed();
     await writeDirectReply(
-      { runInTx: tx, transportStore, appendQueue: new DirectAppendQueue(), signal },
+      {
+        feed: createDirectFeedStore({ runInTx: tx, transportStore }),
+        appendQueue: new DirectAppendQueue(),
+        signal,
+      },
       { platformAddress: `${client.id}/main`, reply: { kind: "notice", text: "late" } },
     );
 
@@ -347,7 +403,11 @@ describe("pollDirectReplies", () => {
           // Commits once the read's transaction has ended, before the poll waits.
           afterRead = () =>
             writeDirectReply(
-              { runInTx: tx, transportStore, appendQueue: new DirectAppendQueue(), signal },
+              {
+                feed: createDirectFeedStore({ runInTx: tx, transportStore }),
+                appendQueue: new DirectAppendQueue(),
+                signal,
+              },
               { platformAddress: `${client.id}/main`, reply: { kind: "notice", text: "raced" } },
             );
         }
