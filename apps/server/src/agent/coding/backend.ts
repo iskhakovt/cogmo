@@ -1,4 +1,5 @@
 import type { SandboxSession } from "../../sandbox/index.js";
+import type { Aborted } from "./aborted.js";
 import type { CodingRepoRow, CodingTaskRow } from "./store/index.js";
 
 /**
@@ -8,7 +9,8 @@ import type { CodingRepoRow, CodingTaskRow } from "./store/index.js";
  *
  * Plan flows produce `session_started` → many `text_delta` → `plan_ready`
  * → `complete`. Execute flows interleave `tool_call` / `tool_result`
- * with text deltas before `complete`.
+ * with text deltas before `complete`. A session whose `signal` aborts ends
+ * with `aborted` in place of `complete`.
  */
 export type CodingEvent =
   | { kind: "session_started"; sessionId: string }
@@ -16,7 +18,8 @@ export type CodingEvent =
   | { kind: "tool_call"; tool: string; input: unknown }
   | { kind: "tool_result"; tool: string; ok: boolean; summary?: string }
   | { kind: "plan_ready"; plan: string }
-  | { kind: "complete"; exitCode: number; usage?: BackendUsage; isError: boolean };
+  | { kind: "complete"; exitCode: number; usage?: BackendUsage; isError: boolean }
+  | Aborted;
 
 export interface BackendUsage {
   /** Aggregate input tokens across all turns of this CLI run. */
@@ -37,6 +40,11 @@ export interface BackendCallContext {
    * across local-Docker and any future managed backend.
    */
   container: SandboxSession;
+  /**
+   * Aborting it stops the CLI's exec, and the session ends with `aborted`.
+   * Omitted = the session runs to its exit or its exec deadlines.
+   */
+  signal?: AbortSignal;
 }
 
 /** What a skills-repo fix pass's session is told beyond the task's goal and plan. */

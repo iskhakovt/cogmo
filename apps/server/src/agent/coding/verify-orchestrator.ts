@@ -32,6 +32,7 @@ import {
   resolveGitHubIdentity,
 } from "../../secrets/github.js";
 import type { SecretsStore } from "../../secrets/store/index.js";
+import { abortedWithoutSignal } from "./aborted.js";
 import { AskpassLease } from "./askpass-lease.js";
 import type { loadCodingSandboxEnv } from "./auth.js";
 import { type CodingRun, codingRun, loadTaskAndRepo } from "./coding-run.js";
@@ -418,13 +419,14 @@ async function runVerifyStage(
   inngest: EventPublisher,
   args: { repo: CodingRepoRow; container: () => Promise<SandboxSession>; fixPass: number },
 ): Promise<VerifyResult> {
-  const verdict = await run.stepRun("run-verify", async () =>
-    runVerifyStreaming({
+  const verdict = await run.stepRun("run-verify", async () => {
+    const verified = await runVerifyStreaming({
       container: await args.container(),
       verifyCommand: args.repo.verifyCommand,
       timeoutSeconds: args.repo.verifyTimeoutSeconds,
-    }),
-  );
+    });
+    return verified.isOk() ? verified.value : abortedWithoutSignal("run-verify");
+  });
   await run.stepRun("emit-verify-complete", () =>
     inngest
       .send(

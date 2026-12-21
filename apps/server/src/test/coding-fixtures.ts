@@ -27,7 +27,10 @@ import {
 import { codingTasks } from "../agent/coding/store/schema.js";
 import type { PresubmitVerdict, PrMetadata, WorktreeAssignment } from "../agent/coding/types.js";
 import type { Transactor } from "../db/index.js";
+import { type ExecBackend, runExec } from "../sandbox/exec-run.js";
 import {
+  type ExecFailure,
+  type ExecOptions,
   type ExecStreamingHandle,
   type LocalDockerSessionState,
   LocalDockerSessionStateSchema,
@@ -286,6 +289,42 @@ export function fakeExecHandle(script: FakeExecScript): ExecStreamingHandle {
     wait: () => exited.then(unwrapExit),
     dispose: script.dispose ?? (async () => {}),
   };
+}
+
+/**
+ * Every way an exec settles without an exit code other than a disposal, as
+ * the handle's `exited` carries it once both output streams have ended.
+ */
+export const SETTLED_EXEC_FAILURES: ReadonlyArray<Exclude<ExecFailure, { kind: "disposed" }>> = [
+  { kind: "timed_out", deadline: "total", timeoutMs: 60_000 },
+  { kind: "transport_failed", error: new Error("exit code fetch failed") },
+  { kind: "no_exit_code", reason: "the backend reported no exit code" },
+];
+
+/**
+ * A command on the real exec lifecycle (`runExec`) that writes `stdout`, then
+ * exits with `exit`, or with `"never"` runs until its exec settles: an aborted
+ * `opts.signal`, `dispose()` or `opts.timeoutMs` settles it as a backend's
+ * would, and an already-aborted signal rejects the start. `stdin`, when
+ * attached, is a sink.
+ */
+export function lifecycleExec(
+  opts: ExecOptions,
+  script: { stdout: string; exit: number | "never" },
+): Promise<ExecStreamingHandle> {
+  const { stdout, exit } = script;
+  const backend: ExecBackend = {
+    buffersStdin: false,
+    logFields: { fake: "lifecycle" },
+    start: async (sink) => {
+      if (stdout) sink.output("stdout", Buffer.from(stdout));
+      if (exit !== "never") setImmediate(() => sink.ended());
+      return opts.attachStdin === true ? { stdin: new PassThrough() } : {};
+    },
+    fetchExit: async () => (exit === "never" ? err("the command never exits") : ok(exit)),
+    teardown: async () => {},
+  };
+  return runExec(backend, opts);
 }
 
 function scriptedStream(content: string | Readable | undefined, failure?: Error): Readable {

@@ -6,6 +6,7 @@
 
 import { match } from "ts-pattern";
 import type { SandboxSession } from "../../sandbox/index.js";
+import { abortedWithoutSignal } from "./aborted.js";
 import type { BackendUsage, CodingBackend, CodingEvent } from "./backend.js";
 import type { CodingRun, TaskStoreDeps } from "./coding-run.js";
 import { loadFixContext } from "./fix-pass.js";
@@ -135,6 +136,7 @@ async function streamExecute(
       })
       // Execute mode never presents a plan; a stray `plan_ready` carries nothing to stream.
       .with({ kind: "plan_ready" }, () => undefined)
+      .with({ kind: "aborted" }, () => abortedWithoutSignal("execute-cli"))
       .exhaustive();
   }
 

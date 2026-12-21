@@ -28,9 +28,17 @@
  * code so the operator sees a clear message instead of generic git output.
  */
 
-import { type SandboxSession, unwrapExit } from "../../sandbox/index.js";
+import { err, ok, type Result } from "neverthrow";
+import {
+  type ExecExit,
+  type ExecFailure,
+  type ExecStreamingHandle,
+  type SandboxSession,
+  unwrapExit,
+} from "../../sandbox/index.js";
 import type { GitHubIdentity } from "../../secrets/github.js";
 import { redactSecretsInText } from "../../util/redact-secrets.js";
+import { ABORTED, type Aborted, disposedBy, startDisposedBy } from "./aborted.js";
 import { NO_BACKGROUND_MAINTENANCE_FLAGS } from "./git-maintenance.js";
 
 const REMOTE = "origin";
@@ -63,6 +71,11 @@ export interface CommitAndPushParams {
   askpassEnv: Readonly<Record<string, string>>;
   /** Author identity for the commit. */
   author: { name: string; email: string };
+  /**
+   * Aborting it stops the git command running and starts no further one.
+   * Omitted = every command runs to its exit or its exec deadlines.
+   */
+  signal?: AbortSignal;
 }
 
 export type CommitAndPushResult =
@@ -70,18 +83,24 @@ export type CommitAndPushResult =
   | { kind: "nothing_to_commit"; output: string }
   | { kind: "branch_conflict"; output: string }
   | { kind: "auth_failed"; output: string }
-  | { kind: "failed"; output: string };
+  | { kind: "failed"; output: string }
+  /** `signal` aborted: a commit already made stays, and a push may have landed. */
+  | Aborted;
 
 export async function runCommitAndPush(params: CommitAndPushParams): Promise<CommitAndPushResult> {
   const { container, worktreeDir, branch, commitMessage, signingKeyPath, askpassEnv, author } =
     params;
+  const git = (args: ReadonlyArray<string>, opts: GitExecOptions) =>
+    runSignalledGit(container, args, opts, params.signal);
   // 1. Working-tree status. Empty stdout = clean tree.
-  const status = await runGit(container, ["status", "--porcelain"], {
+  const statusRun = await git(["status", "--porcelain"], {
     workingDir: worktreeDir,
     env: askpassEnv,
     timeoutMs: GIT_LOCAL_TOTAL_MS,
     idleTimeoutMs: GIT_IDLE_MS,
   });
+  if (statusRun.isErr()) return statusRun.error;
+  const status = statusRun.value;
   if (status.exitCode !== 0) {
     return { kind: "failed", output: combine(status) };
   }
@@ -92,18 +111,19 @@ export async function runCommitAndPush(params: CommitAndPushParams): Promise<Com
     // the worktree — Cogmo doesn't (yet) gate which files Claude
     // modifies, and the verify step that just passed implicitly approved
     // the full diff.
-    const addResult = await runGit(container, ["add", "-A"], {
+    const addRun = await git(["add", "-A"], {
       workingDir: worktreeDir,
       env: askpassEnv,
       timeoutMs: GIT_LOCAL_TOTAL_MS,
       idleTimeoutMs: GIT_IDLE_MS,
     });
+    if (addRun.isErr()) return addRun.error;
+    const addResult = addRun.value;
     if (addResult.exitCode !== 0) {
       return { kind: "failed", output: combine(addResult) };
     }
 
-    const commitResult = await runGit(
-      container,
+    const commitRun = await git(
       [
         "-c",
         `user.email=${author.email}`,
@@ -125,6 +145,8 @@ export async function runCommitAndPush(params: CommitAndPushParams): Promise<Com
         idleTimeoutMs: GIT_IDLE_MS,
       },
     );
+    if (commitRun.isErr()) return commitRun.error;
+    const commitResult = commitRun.value;
     if (commitResult.exitCode !== 0) {
       // `git commit` exits 1 when there's nothing to commit — but we
       // already filtered that case via `status --porcelain`. A non-zero
@@ -138,12 +160,14 @@ export async function runCommitAndPush(params: CommitAndPushParams): Promise<Com
   // 3. Push. Even when nothing was committed locally, push is still safe
   // (a prior run might have committed but failed to push; idempotent
   // retry should converge).
-  const pushResult = await runGit(container, ["push", REMOTE, branch], {
+  const pushRun = await git(["push", REMOTE, branch], {
     workingDir: worktreeDir,
     env: askpassEnv,
     timeoutMs: GIT_PUSH_TOTAL_MS,
     idleTimeoutMs: GIT_IDLE_MS,
   });
+  if (pushRun.isErr()) return pushRun.error;
+  const pushResult = pushRun.value;
   const pushOutput = combine(pushResult);
   if (pushResult.exitCode !== 0) {
     if (looksLikeAuthFailure(pushOutput)) {
@@ -162,12 +186,14 @@ export async function runCommitAndPush(params: CommitAndPushParams): Promise<Com
   // Capture the pushed SHA so the orchestrator (4.0g) can record it on
   // the PR row. `rev-parse HEAD` is cheap; failing here doesn't unwind
   // the push but does mean we record the kind=pushed without a SHA.
-  const sha = await runGit(container, ["rev-parse", "HEAD"], {
+  const shaRun = await git(["rev-parse", "HEAD"], {
     workingDir: worktreeDir,
     env: askpassEnv,
     timeoutMs: GIT_LOCAL_TOTAL_MS,
     idleTimeoutMs: GIT_IDLE_MS,
   });
+  if (shaRun.isErr()) return shaRun.error;
+  const sha = shaRun.value;
   const commitSha = sha.exitCode === 0 ? sha.stdout.trim() : "";
   return { kind: "pushed", commitSha, output: pushOutput };
 }
@@ -391,28 +417,70 @@ const GIT_LOCAL_TOTAL_MS = 60_000;
 const GIT_PUSH_TOTAL_MS = 5 * 60 * 1000;
 const GIT_IDLE_MS = 30_000;
 
+interface GitExecOptions {
+  workingDir: string;
+  env: Readonly<Record<string, string>>;
+  timeoutMs: number;
+  idleTimeoutMs: number;
+}
+
+/** One git command to its exit; an exec failure throws. */
 async function runGit(
   container: Pick<SandboxSession, "execStreaming">,
   args: ReadonlyArray<string>,
-  opts: {
-    workingDir: string;
-    env: Readonly<Record<string, string>>;
-    timeoutMs: number;
-    idleTimeoutMs: number;
-  },
+  opts: GitExecOptions,
 ): Promise<ExecCapture> {
+  const { exited, stdout, stderr } = await captureGit(await startGit(container, args, opts));
+  return { exitCode: unwrapExit(exited).exitCode, stdout, stderr };
+}
+
+/**
+ * `runGit` under `signal`: a command `signal`'s abort disposed, before or
+ * after it started, is `aborted`; any other failure throws as `runGit`'s.
+ */
+async function runSignalledGit(
+  container: Pick<SandboxSession, "execStreaming">,
+  args: ReadonlyArray<string>,
+  opts: GitExecOptions,
+  signal: AbortSignal | undefined,
+): Promise<Result<ExecCapture, Aborted>> {
+  let handle: ExecStreamingHandle;
+  try {
+    handle = await startGit(container, args, { ...opts, ...(signal !== undefined && { signal }) });
+  } catch (e) {
+    if (startDisposedBy(signal, e)) return err(ABORTED);
+    throw e;
+  }
+  const { exited, stdout, stderr } = await captureGit(handle);
+  if (exited.isErr() && disposedBy(signal, exited.error)) return err(ABORTED);
+  return ok({ exitCode: unwrapExit(exited).exitCode, stdout, stderr });
+}
+
+interface GitOutcome {
+  exited: Result<ExecExit, ExecFailure>;
+  stdout: string;
+  stderr: string;
+}
+
+function startGit(
+  container: Pick<SandboxSession, "execStreaming">,
+  args: ReadonlyArray<string>,
+  opts: GitExecOptions & { signal?: AbortSignal },
+): Promise<ExecStreamingHandle> {
   // Suppression rides on the argv rather than the env: the container's
   // ambient `GIT_CONFIG_*` pairs aren't visible from here, and numbering
   // blind would shadow index 0 of whatever it already declares.
-  const handle = await container.execStreaming(
-    ["git", ...NO_BACKGROUND_MAINTENANCE_FLAGS, ...args],
-    {
-      workingDir: opts.workingDir,
-      env: opts.env,
-      timeoutMs: opts.timeoutMs,
-      idleTimeoutMs: opts.idleTimeoutMs,
-    },
-  );
+  return container.execStreaming(["git", ...NO_BACKGROUND_MAINTENANCE_FLAGS, ...args], {
+    workingDir: opts.workingDir,
+    env: opts.env,
+    timeoutMs: opts.timeoutMs,
+    idleTimeoutMs: opts.idleTimeoutMs,
+    ...(opts.signal !== undefined && { signal: opts.signal }),
+  });
+}
+
+/** Both output streams to their end, and how the exec settled. */
+async function captureGit(handle: ExecStreamingHandle): Promise<GitOutcome> {
   const stdoutChunks: Buffer[] = [];
   const stderrChunks: Buffer[] = [];
 
@@ -433,10 +501,9 @@ async function runGit(
 
   const exited = await handle.exited;
   await drained;
-  const wait = unwrapExit(exited);
 
   return {
-    exitCode: wait.exitCode,
+    exited,
     stdout: Buffer.concat(stdoutChunks).toString("utf8"),
     stderr: Buffer.concat(stderrChunks).toString("utf8"),
   };
