@@ -1,5 +1,5 @@
 {
-  "id": "f2d6e44f-ea12-465f-8713-28a75637b19c",
+  "id": "af688c6e-8047-4697-9714-5fac9f09e7ba",
   "prevId": "907a3862-c747-46d1-ac25-ab02378f3539",
   "version": "7",
   "dialect": "postgresql",
@@ -5804,7 +5804,7 @@
       "checkConstraints": {
         "chk_reply_deliveries_reason": {
           "name": "chk_reply_deliveries_reason",
-          "value": "(\"reply_deliveries\".\"status\" IN ('skipped', 'failed')) = (\"reply_deliveries\".\"reason\" IS NOT NULL)"
+          "value": "(\"reply_deliveries\".\"status\" IN ('owed', 'streamed', 'delivered') AND \"reply_deliveries\".\"reason\" IS NULL) OR (\"reply_deliveries\".\"status\" = 'skipped' AND \"reply_deliveries\".\"reason\" IS NOT NULL AND \"reply_deliveries\".\"reason\" IN ('refused', 'no_text')) OR (\"reply_deliveries\".\"status\" = 'failed' AND \"reply_deliveries\".\"reason\" IS NOT DISTINCT FROM 'out_of_attempts')"
         }
       },
       "isRLSEnabled": false

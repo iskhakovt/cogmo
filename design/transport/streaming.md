@@ -208,10 +208,17 @@ inngest.createFunction({
       provider, model, systemPrompt, history, tools, service,
       onEvent: (event) => pushOrThrow(delivery, event),
     });
-    streamedSessionIds = await step.run("close-stream", async () => {
+    stream = await step.run("close-stream", async () => {
       const finished = await delivery.finish();
       const failed = finished.isOk() ? [] : finished.error.failures.map((f) => f.sessionId);
-      return delivery.streamSessionIds().filter((id) => !failed.includes(id));
+      const coverage = delivery.streamCoverage(); // a handle carried content, replaced none
+      return {
+        // the generated media each session's stream already sent
+        mediaSent: coverage.map((c) => ({ sessionId: c.sessionId, paths: mediaPaths(c.toolResults) })),
+        coveredSessionIds: coverage
+          .filter((c) => c.carried && !failed.includes(c.sessionId))
+          .map((c) => c.sessionId),
+      };
     });
   } catch (err) {
     const aborted = await delivery.abort(err instanceof Error ? err.message : "Unknown error");

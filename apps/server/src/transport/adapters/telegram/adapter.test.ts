@@ -1153,6 +1153,17 @@ describe("TelegramAdapter", () => {
     expect(mockBotApi.sendMessage).toHaveBeenCalledWith(12345, "response");
   });
 
+  it("deliver sends a media-only reply's photo with no empty text message before it", async () => {
+    const { adapter } = await createAdapter();
+    await adapter.deliver("12345", {
+      text: "",
+      images: [{ data: Buffer.from("png"), mediaType: "image/png" }],
+    });
+
+    expect(mockBotApi.sendMessage).not.toHaveBeenCalled();
+    expect(mockBotApi.sendPhoto).toHaveBeenCalledTimes(1);
+  });
+
   describe("streaming", () => {
     async function createStreamingAdapter() {
       const { adapter } = await createAdapter();

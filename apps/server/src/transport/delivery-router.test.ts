@@ -581,15 +581,20 @@ describe("createDeliveryRouter", () => {
 
       await delivery.push(textDelta);
       expect(handle.push).toHaveBeenCalledWith(textDelta);
-      expect(delivery.streamSessionIds()).toEqual(["s1"]);
+      expect(delivery.streamCoverage()).toEqual([
+        { sessionId: "s1", carried: true, toolResults: [] },
+      ]);
       expect(delivery.canDeliverVoice()).toBe(true);
     });
   });
 
-  describe("streamSessionIds", () => {
-    it("names the sessions the delivery streams to, not its batch targets", async () => {
+  describe("streamCoverage", () => {
+    /** A router over one stream session `s1`, whose adapter hands out `handles` in turn. */
+    function streamRouter(...handles: StreamHandle[]) {
+      const openStream = vi.fn();
+      for (const handle of handles) openStream.mockResolvedValueOnce(handle);
       const adapters = new Map<string, AdapterEntry>([
-        ["ch-stream", { adapter: mockStreamingAdapter() }],
+        ["ch-stream", { adapter: mockStreamingAdapter({ openStream }) }],
         ["ch-batch", { adapter: mockAdapter() }],
       ]);
       const transportStore = mockTransportStore({
@@ -597,10 +602,82 @@ describe("createDeliveryRouter", () => {
           .fn()
           .mockResolvedValue([session("s1", "ch-stream"), session("s2", "ch-batch")]),
       });
+      return createDeliveryRouter({ runInTx: fakeRunInTx, adapters, transportStore });
+    }
 
-      const router = createDeliveryRouter({ runInTx: fakeRunInTx, adapters, transportStore });
+    it("names the stream sessions, not the batch targets, carrying nothing before content", async () => {
+      const router = streamRouter(mockStreamHandle());
+      const delivery = await router.prepare(ctx());
 
-      expect((await router.prepare(ctx())).streamSessionIds()).toEqual(["s1"]);
+      await delivery.push({ type: "status", message: "thinking" });
+      await delivery.push({ type: "text_delta", text: "" });
+
+      expect(delivery.streamCoverage()).toEqual([
+        { sessionId: "s1", carried: false, toolResults: [] },
+      ]);
+    });
+
+    it("carries a session whose handle received content, across the run's prepares", async () => {
+      const handle = mockStreamHandle();
+      const router = streamRouter(handle, handle);
+
+      await (await router.prepare(ctx())).push(textDelta);
+      const later = await router.prepare(ctx());
+
+      expect(later.streamCoverage()).toEqual([{ sessionId: "s1", carried: true, toolResults: [] }]);
+    });
+
+    it("carries nothing on a handle that replaced an earlier one, or whose push failed", async () => {
+      const router = streamRouter(
+        mockStreamHandle(),
+        mockStreamHandle({ push: vi.fn().mockResolvedValue(err("chat not found")) }),
+        mockStreamHandle(),
+      );
+      await (await router.prepare(ctx())).push(textDelta);
+
+      const failing = await router.prepare(ctx());
+      await failing.push(textDelta);
+      expect(failing.streamCoverage()).toEqual([
+        { sessionId: "s1", carried: false, toolResults: [] },
+      ]);
+
+      const fresh = await router.prepare(ctx());
+      await fresh.push(textDelta);
+      expect(fresh.streamCoverage()).toEqual([
+        { sessionId: "s1", carried: false, toolResults: [] },
+      ]);
+    });
+
+    it("keeps the tool results a session's streams took, across a replaced handle", async () => {
+      const image = { type: "tool_result", name: "generate_image", output: "{}" } as const;
+      const router = streamRouter(
+        mockStreamHandle(),
+        mockStreamHandle({ push: vi.fn().mockResolvedValue(err("chat not found")) }),
+        mockStreamHandle(),
+      );
+      await (await router.prepare(ctx())).push(image);
+      await (await router.prepare(ctx())).push({ ...image, name: "send_document" });
+      const fresh = await router.prepare(ctx());
+      await fresh.push({ ...image, isError: true });
+
+      expect(fresh.streamCoverage()).toEqual([
+        {
+          sessionId: "s1",
+          carried: false,
+          toolResults: [{ name: "generate_image", output: "{}" }],
+        },
+      ]);
+    });
+
+    it("keeps each run's coverage apart", async () => {
+      const router = streamRouter(mockStreamHandle(), mockStreamHandle());
+      await (await router.prepare(ctx({ runId: "run-a" }))).push(textDelta);
+
+      const other = await router.prepare(ctx({ runId: "run-b" }));
+
+      expect(other.streamCoverage()).toEqual([
+        { sessionId: "s1", carried: false, toolResults: [] },
+      ]);
     });
   });
 
@@ -702,6 +779,20 @@ describe("createDeliveryRouter", () => {
       const router = routerFor(entry, found);
 
       expect(await router.sendToSession("s1", outbound)).toEqual(err({ kind: "refused" }));
+    });
+
+    it("refuses a session closed since the reply was planned, calling no adapter", async () => {
+      const adapter = mockAdapter({ sendVoice: vi.fn().mockResolvedValue(undefined) });
+      const router = routerFor({ adapter }, { ...session("s1", "ch-1"), status: "closed" });
+
+      expect(await router.sendToSession("s1", { kind: "text", content: "hi" })).toEqual(
+        err({ kind: "refused" }),
+      );
+      expect(await router.sendToSession("s1", { kind: "voice", audio })).toEqual(
+        err({ kind: "refused" }),
+      );
+      expect(adapter.deliver).not.toHaveBeenCalled();
+      expect(adapter.sendVoice).not.toHaveBeenCalled();
     });
 
     it("rejects when the adapter fails, for the caller's retry", async () => {

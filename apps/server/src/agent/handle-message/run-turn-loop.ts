@@ -1,9 +1,15 @@
 import type { Logger } from "pino";
+import * as R from "remeda";
 import { match } from "ts-pattern";
 import type { Durable } from "../../inngest/durable.js";
 import { isRetriableProviderError } from "../../llm/fallback.js";
 import type { StreamEvent } from "../../llm/types.js";
-import { type DeliveryHandle, pushOrThrow } from "../../transport/delivery-router.js";
+import {
+  type DeliveryHandle,
+  pushOrThrow,
+  type StreamCoverage,
+} from "../../transport/delivery-router.js";
+import { generatedMediaPath } from "../extract-images.js";
 import type {
   AgentLoopResult,
   StepRunner,
@@ -43,6 +49,28 @@ export interface RunTurnLoopArgs {
   turnLogger: Logger;
 }
 
+/** The sessions the turn streamed to, as `close-stream` recorded them. */
+export interface StreamOutcome {
+  /**
+   * For each session the stream reached, the paths of the generated media its
+   * streams took in this process, which went out mid-stream.
+   */
+  mediaSent: ReadonlyArray<{ sessionId: string; paths: ReadonlyArray<string> }>;
+  /**
+   * The sessions the stream covered: their handle carried the reply
+   * ({@link StreamCoverage}) and closed cleanly. Final delivery reaches the rest.
+   */
+  coveredSessionIds: ReadonlyArray<string>;
+}
+
+/** The generated media a session's stream already sent. */
+export function mediaSentTo(
+  mediaSent: StreamOutcome["mediaSent"],
+  sessionId: string,
+): ReadonlyArray<string> {
+  return mediaSent.find((sent) => sent.sessionId === sessionId)?.paths ?? [];
+}
+
 /**
  * How the loop ended. `replied`: the loop produced the turn's reply.
  * `turn_failed`: the turn failed before an iteration streamed, so the loop
@@ -53,8 +81,7 @@ export type TurnLoopOutcome =
       kind: "replied";
       /** The loop's result, a degraded turn's apology appended. */
       result: AgentLoopResult;
-      /** Sessions whose stream closed cleanly, which the stream covered; final delivery reaches the rest. */
-      streamedSessionIds: ReadonlyArray<string>;
+      stream: StreamOutcome;
     }
   | { kind: "turn_failed" };
 
@@ -123,8 +150,8 @@ export async function runTurnLoop(
         const result = finished.degraded
           ? await withDegradedReply(step, finished, finished.degraded, args)
           : finished;
-        const streamedSessionIds = await finishStream(step, delivery, turnLogger);
-        return { kind: "replied", result, streamedSessionIds };
+        const stream = await finishStream(step, delivery, turnLogger);
+        return { kind: "replied", result, stream };
       })
       .exhaustive();
   } catch (err) {
@@ -153,13 +180,15 @@ export async function runTurnLoop(
 }
 
 /**
- * Close the stream; returns the sessions whose stream closed cleanly.
+ * Close the stream and record what it covered.
  *
- * A step, so the coverage is known on every later invocation. A stream that
- * failed at finish may have shown the user nothing: append-only mode writes
- * only at chunk boundaries and at finish. A retry of the turn wouldn't help,
- * since replayed iterations re-emit nothing, so the persisted reply owes that
- * session a final delivery.
+ * A step, so the coverage is known on every later invocation. A session is
+ * covered only on positive evidence: its handle carried the reply and closed
+ * cleanly. A stream that failed at finish may have shown the user nothing
+ * (append-only mode writes only at chunk boundaries and at finish), and a
+ * handle opened after the iterations streamed elsewhere received nothing,
+ * since replayed iterations re-emit nothing; the persisted reply owes those
+ * sessions a final delivery.
  *
  * Step: `close-stream`.
  */
@@ -167,7 +196,7 @@ function finishStream(
   step: Durable,
   delivery: DeliveryHandle,
   turnLogger: Logger,
-): Promise<ReadonlyArray<string>> {
+): Promise<StreamOutcome> {
   return step.run("close-stream", async () => {
     const finished = await delivery.finish();
     const failed = finished.match(
@@ -177,7 +206,16 @@ function finishStream(
         return failures.map((failure) => failure.sessionId);
       },
     );
-    return delivery.streamSessionIds().filter((sessionId) => !failed.includes(sessionId));
+    const coverage: ReadonlyArray<StreamCoverage> = delivery.streamCoverage();
+    return {
+      mediaSent: coverage.map(({ sessionId, toolResults }) => ({
+        sessionId,
+        paths: toolResults.map(generatedMediaPath).filter(R.isNonNullish),
+      })),
+      coveredSessionIds: coverage
+        .filter(({ sessionId, carried }) => carried && !failed.includes(sessionId))
+        .map(({ sessionId }) => sessionId),
+    };
   });
 }
 

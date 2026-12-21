@@ -73,6 +73,7 @@ async function setup(row: { part: ReplyDeliveryPart; status: "owed" | "streamed"
     deliveryId: "delivery-1",
     conversationId: "conv-1",
     reply: { text: "hello", newMessages: [{ role: "assistant", content: "hello" }] },
+    mediaSent: [],
     voiceBundle: mockVoiceBundle(),
     turnLogger: logger,
   };
@@ -95,6 +96,23 @@ describe("deliverToSession", () => {
       images: [{ data: Buffer.from("generated/a.png"), mediaType: "image/png" }],
     });
     expect(rows[0]).toMatchObject({ status: "delivered", reason: null });
+  });
+
+  it("sends a stream session only the media its stream didn't already send", async () => {
+    const { deps, args, deliveryRouter, download } = await setup({ part: "text", status: "owed" });
+
+    await deliverToSession(deps, {
+      ...args,
+      reply: { text: "here", newMessages: IMAGE_TURN },
+      mediaSent: [{ sessionId: "session-1", paths: ["generated/missing.png"] }],
+    });
+
+    expect(deliveryRouter.sendToSession).toHaveBeenCalledExactlyOnceWith("session-1", {
+      kind: "text",
+      content: "here",
+      images: [{ data: Buffer.from("generated/a.png"), mediaType: "image/png" }],
+    });
+    expect(download).toHaveBeenCalledExactlyOnceWith("generated/a.png");
   });
 
   it("settles a row whose session refuses the part as skipped (refused)", async () => {

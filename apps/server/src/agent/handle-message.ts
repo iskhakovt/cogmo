@@ -361,7 +361,7 @@ export function createHandleMessage(deps: HandleMessageDeps) {
         turnLogger.warn("the turn failed while its run lived; stopped before streaming");
         return { status: "skipped" as const, reason: "turn_failed" as const };
       }
-      const { result, streamedSessionIds } = looped;
+      const { result, stream } = looped;
 
       turnLogger.info(
         {
@@ -386,7 +386,7 @@ export function createHandleMessage(deps: HandleMessageDeps) {
           compacted: compacted.rewroteView,
         },
         routing: { conversationId, isPrivate: conv.isPrivate, routing },
-        streamedSessionIds,
+        stream,
         voiceMode: frozen.voiceMode,
         turnLogger,
       });
@@ -402,6 +402,7 @@ export function createHandleMessage(deps: HandleMessageDeps) {
             conversationId,
             replyMessageId: messageId,
             result,
+            mediaSent: stream.mediaSent,
             voiceBundle,
             turnLogger,
           });

@@ -67,7 +67,7 @@ async function only(sessionId: string) {
 }
 
 describe("DrizzleReplyDeliveryStore", () => {
-  it("records each row with its owner, and lists a reply's owed rows in order", async () => {
+  it("records each row with its owner, and lists a reply's owed rows, text first", async () => {
     const { replyMessageId, first, second } = await seedReply();
     await insert(replyMessageId, [
       { sessionId: first, part: "text", status: "streamed" },
@@ -79,8 +79,8 @@ describe("DrizzleReplyDeliveryStore", () => {
     const owed = await tx((trx) => store.listOwedReplyDeliveries(trx, replyMessageId));
 
     expect(owed.map(({ sessionId, part }) => ({ sessionId, part }))).toEqual([
-      { sessionId: first, part: "voice" },
       { sessionId: second, part: "text" },
+      { sessionId: first, part: "voice" },
     ]);
     expect(owed.every((row) => row.ownerWorkflowId === "run-1" && row.reason === null)).toBe(true);
     const skipped = await db
@@ -88,6 +88,25 @@ describe("DrizzleReplyDeliveryStore", () => {
       .from(replyDeliveries)
       .where(eq(replyDeliveries.status, "skipped"));
     expect(skipped).toEqual([{ status: "skipped", reason: "no_text" }]);
+  });
+
+  it("lists every session's text row before any voice row, each part in row order", async () => {
+    const { replyMessageId, first, second } = await seedReply();
+    await insert(replyMessageId, [
+      { sessionId: first, part: "text", status: "owed" },
+      { sessionId: first, part: "voice", status: "owed" },
+      { sessionId: second, part: "text", status: "owed" },
+      { sessionId: second, part: "voice", status: "owed" },
+    ]);
+
+    const owed = await tx((trx) => store.listOwedReplyDeliveries(trx, replyMessageId));
+
+    expect(owed.map(({ sessionId, part }) => [sessionId, part])).toEqual([
+      [first, "text"],
+      [second, "text"],
+      [first, "voice"],
+      [second, "voice"],
+    ]);
   });
 
   it("settles an owed row once; a second settle reads stale, an unknown id not_found", async () => {
@@ -172,6 +191,8 @@ describe("DrizzleReplyDeliveryStore", () => {
       ["owed", "'refused'"],
       ["streamed", "'no_text'"],
       ["delivered", "'out_of_attempts'"],
+      ["failed", "'refused'"],
+      ["skipped", "'out_of_attempts'"],
     ])("refuses %s with reason %s", async (status, reason) => {
       const { replyMessageId, first } = await seedReply();
 

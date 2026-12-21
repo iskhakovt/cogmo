@@ -22,6 +22,7 @@ const ARGS: DeliverReplyArgs = {
     streamed: { text: "", toolUseIds: [] },
     requests: { base: "", historyLength: 0, sent: [], diverged: false, violatedAt: null },
   },
+  mediaSent: [],
   voiceBundle: undefined,
   turnLogger: logger,
 };
@@ -86,18 +87,21 @@ describe("deliverReply", () => {
     ]);
   });
 
-  it("plans the rows the memoized list names, whatever is still owed", async () => {
-    const { deps, deliveryRouter } = await setup([
-      { sessionId: "s-batch", part: "text", status: "owed" },
+  it("plans the rows the memoized list names, not the rows still owed", async () => {
+    // Two rows are owed now; the list the step memoized named only the second.
+    const { deps, rows, deliveryRouter } = await setup([
+      { sessionId: "s-one", part: "text", status: "owed" },
+      { sessionId: "s-two", part: "text", status: "owed" },
     ]);
-    const step = fakeDurable({
-      memo: { "list-owed-deliveries": ["delivery-1"], "deliver-reply-0": { kind: "delivered" } },
-    });
+    const step = fakeDurable({ memo: { "list-owed-deliveries": ["delivery-2"] } });
 
     await deliverReply(step, deps, ARGS);
 
     expect(step.stepIds()).toEqual(["list-owed-deliveries", "deliver-reply-0"]);
-    expect(deliveryRouter.sendToSession).not.toHaveBeenCalled();
+    expect(deliveryRouter.sendToSession.mock.calls.map(([sessionId]) => sessionId)).toEqual([
+      "s-two",
+    ]);
+    expect(rows.map(({ status }) => status)).toEqual(["owed", "delivered"]);
   });
 
   it("settles a row whose step failed for good as failed, and delivers the rest", async () => {

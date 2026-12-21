@@ -22,7 +22,7 @@
  */
 
 import { InngestTestEngine } from "@inngest/test";
-import { ok } from "neverthrow";
+import { err, ok } from "neverthrow";
 import * as R from "remeda";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
@@ -45,9 +45,11 @@ import type { SkillRunner } from "../skills/runner.js";
 import { expectDefined } from "../test/assertions.js";
 import {
   doneFrame,
+  fakeReplyDeliveries,
   fakeRunInTx,
   finishedLoop,
   MOCK_MESSAGE_CREATED_AT,
+  mockAdapter,
   mockAgentStore,
   mockAttachmentStore,
   mockDeliveryHandle,
@@ -57,6 +59,8 @@ import {
   mockMemoryProvider,
   mockProvider,
   mockResolver,
+  mockStreamHandle,
+  mockStreamingAdapter,
   mockToolRegistry,
   mockTransportStore,
   mockVoiceBundle,
@@ -69,6 +73,7 @@ import {
 } from "../test/factories.js";
 import { type OtelHarness, setupOtelHarness } from "../test/otel-harness.js";
 import { createWireRecorder } from "../test/wire-recorder.js";
+import { type AdapterEntry, createDeliveryRouter } from "../transport/delivery-router.js";
 import { canonicalKeyOrder } from "../util/canonical-key-order.js";
 import { createAttachmentReader } from "./attachments/attachment-reader.js";
 import type { CompactionPolicy } from "./context.js";
@@ -730,6 +735,227 @@ describe("handle-message — crash recovery / step replay", () => {
     // The cached iteration's content still reaches persistence.
     const insertArgs = vi.mocked(deps.agentStore.insertMessages).mock.calls[0]?.[1];
     expect(insertArgs?.messages[0]?.content).toEqual([{ type: "text", text: "cached reply" }]);
+  });
+
+  describe("a stream that carried nothing", () => {
+    const CACHED_ITERATION = {
+      id: "llm-iter1",
+      handler: () => ({
+        kind: "drained",
+        content: [{ type: "text", text: "cached reply" }],
+        stopReason: "end_turn",
+        model: "mock-model",
+        usage: { inputTokens: 10, outputTokens: 5 },
+        repaired: null,
+        emitted: { text: "cached reply", toolUseIds: [] },
+      }),
+    };
+
+    /** The engine mints a run id per invocation; a run keeps one, which the router keys on. */
+    const pinRunId: NonNullable<InngestTestEngine.Options["transformCtx"]> = (ctx) => ({
+      ...ctx,
+      runId: "run-1",
+    });
+
+    /** A real router over one Telegram-like session: it streams and has a batch `deliver`. */
+    function realRouterDeps() {
+      const session = {
+        id: "session-1",
+        channelId: "ch-1",
+        platformAddress: "chat-1",
+        conversationId: "conv-1",
+        status: "active" as const,
+        receive: "routed" as const,
+      };
+      const streamHandle = mockStreamHandle();
+      const adapter = {
+        ...mockStreamingAdapter({ openStream: vi.fn().mockResolvedValue(streamHandle) }),
+        deliver: vi.fn().mockResolvedValue(undefined),
+      };
+      const deliveries = fakeReplyDeliveries();
+      const transportStore = mockTransportStore({
+        ...deliveries.store,
+        getSourceSessions: vi.fn().mockResolvedValue([session]),
+        getReceiveAllSessions: vi.fn().mockResolvedValue([]),
+        getSession: vi.fn().mockResolvedValue(session),
+      });
+      const deliveryRouter = createDeliveryRouter({
+        runInTx: fakeRunInTx,
+        adapters: new Map([["ch-1", { adapter }]]),
+        transportStore,
+      });
+      return { adapter, deliveries, streamHandle, transportStore, deliveryRouter };
+    }
+
+    it("owes the reply to a session whose fresh stream received nothing, and sends it", async () => {
+      // The iteration streamed in an earlier process; this one's handle is new.
+      const { adapter, deliveries, streamHandle, transportStore, deliveryRouter } =
+        realRouterDeps();
+      const deps = mockDeps({
+        resolveProvider: mockResolver(mockProvider({ chatStream: vi.fn() })),
+        transportStore,
+        deliveryRouter,
+        runStreamingAgentLoop,
+      });
+
+      await new InngestTestEngine({
+        function: createHandleMessage(deps),
+        events: [event],
+        steps: [CACHED_ITERATION],
+        transformCtx: pinRunId,
+      }).execute();
+
+      expect(streamHandle.push).not.toHaveBeenCalled();
+      expect(deliveries.rows.map(({ part, status }) => [part, status])).toEqual([
+        ["text", "delivered"],
+      ]);
+      expect(adapter.deliver).toHaveBeenCalledExactlyOnceWith("chat-1", "cached reply");
+    });
+
+    it("resends a stream session only the media its stream didn't send", async () => {
+      // A stream whose finish fails owes its session the text and the media it
+      // didn't send mid-stream; a batch session owes the text and every image.
+      const streamSession = {
+        id: "session-tg",
+        channelId: "ch-tg",
+        platformAddress: "chat-tg",
+        conversationId: "conv-1",
+        status: "active" as const,
+        receive: "routed" as const,
+      };
+      const batchSession = {
+        ...streamSession,
+        id: "session-cli",
+        channelId: "ch-cli",
+        platformAddress: "chat-cli",
+      };
+      const streaming = {
+        ...mockStreamingAdapter({
+          openStream: vi
+            .fn()
+            .mockResolvedValue(
+              mockStreamHandle({ finish: vi.fn().mockResolvedValue(err("chat not found")) }),
+            ),
+        }),
+        deliver: vi.fn().mockResolvedValue(undefined),
+      };
+      const batch = mockAdapter();
+      const deliveries = fakeReplyDeliveries();
+      const transportStore = mockTransportStore({
+        ...deliveries.store,
+        getSourceSessions: vi.fn().mockResolvedValue([streamSession, batchSession]),
+        getReceiveAllSessions: vi.fn().mockResolvedValue([]),
+        getSession: vi.fn(async (_tx, id: string) =>
+          [streamSession, batchSession].find((candidate) => candidate.id === id),
+        ),
+      });
+      const IMAGE_A = JSON.stringify({ path: "generated/a.png", mediaType: "image/png" });
+      const IMAGE_B = JSON.stringify({ path: "generated/b.png", mediaType: "image/png" });
+      const png = (path: string) => ({ data: Buffer.from(path), mediaType: "image/png" });
+      const deps = mockDeps({
+        transportStore,
+        deliveryRouter: createDeliveryRouter({
+          runInTx: fakeRunInTx,
+          adapters: new Map<string, AdapterEntry>([
+            ["ch-tg", { adapter: streaming }],
+            ["ch-cli", { adapter: batch }],
+          ]),
+          transportStore,
+        }),
+        attachments: mockAttachmentStore({
+          download: vi.fn(async (path: string) => Buffer.from(path)),
+        }),
+        // The loop streams `a.png`'s result; `b.png`'s never reaches the stream.
+        runStreamingAgentLoop: vi.fn<typeof runStreamingAgentLoop>(async (params) => {
+          await params.onEvent({
+            type: "tool_result",
+            name: "generate_image",
+            output: IMAGE_A,
+          });
+          return finishedLoop({
+            text: "pictures",
+            newMessages: [
+              {
+                role: "assistant",
+                content: [
+                  { type: "tool_use", id: "tu_a", name: "generate_image", input: {} },
+                  { type: "tool_use", id: "tu_b", name: "generate_image", input: {} },
+                ],
+              },
+              {
+                role: "user",
+                content: [
+                  { type: "tool_result", toolUseId: "tu_a", content: IMAGE_A },
+                  { type: "tool_result", toolUseId: "tu_b", content: IMAGE_B },
+                ],
+              },
+              { role: "assistant", content: [{ type: "text", text: "pictures" }] },
+            ],
+          });
+        }),
+      });
+
+      await new InngestTestEngine({
+        function: createHandleMessage(deps),
+        events: [event],
+        transformCtx: pinRunId,
+      }).execute();
+
+      expect(streaming.deliver).toHaveBeenCalledExactlyOnceWith("chat-tg", {
+        text: "pictures",
+        images: [png("generated/b.png")],
+      });
+      expect(batch.deliver).toHaveBeenCalledExactlyOnceWith("chat-cli", {
+        text: "pictures",
+        images: [png("generated/a.png"), png("generated/b.png")],
+      });
+    });
+
+    it("counts a stream that carried the reply as covered (non-vacuity)", async () => {
+      const { adapter, deliveries, streamHandle, transportStore, deliveryRouter } =
+        realRouterDeps();
+      const chatStream = vi.fn(() =>
+        scriptedStream(
+          [{ type: "text_delta", text: "live reply" }],
+          doneFrame("end_turn", { inputTokens: 10, outputTokens: 5 }),
+        ),
+      );
+      const deps = mockDeps({
+        resolveProvider: mockResolver(mockProvider({ chatStream })),
+        transportStore,
+        deliveryRouter,
+        runStreamingAgentLoop,
+      });
+
+      await new InngestTestEngine({
+        function: createHandleMessage(deps),
+        events: [event],
+        transformCtx: pinRunId,
+      }).execute();
+
+      expect(streamHandle.push).toHaveBeenCalledWith({ type: "text_delta", text: "live reply" });
+
+      expect(deliveries.rows.map(({ part, status }) => [part, status])).toEqual([
+        ["text", "streamed"],
+      ]);
+      expect(adapter.deliver).not.toHaveBeenCalled();
+    });
+  });
+
+  it("sends nothing when list-owed-deliveries and deliver-reply-0 are cached", async () => {
+    const deps = mockDeps();
+
+    const { result } = await new InngestTestEngine({
+      function: createHandleMessage(deps),
+      events: [event],
+      steps: [
+        { id: "list-owed-deliveries", handler: () => ["delivery-1"] },
+        { id: "deliver-reply-0", handler: () => ({ kind: "delivered" }) },
+      ],
+    }).execute();
+
+    expect(result).toEqual({ status: "processed", conversationId: "conv-1" });
+    expect(deps.deliveryRouter.sendToSession).not.toHaveBeenCalled();
   });
 
   it("records the turn's iteration count from inside the persist step", async () => {

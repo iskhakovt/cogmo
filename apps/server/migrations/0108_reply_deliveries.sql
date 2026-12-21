@@ -11,7 +11,7 @@ CREATE TABLE "reply_deliveries" (
 	"reason" "reply_delivery_reason",
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
 	CONSTRAINT "uq_reply_deliveries_reply_session_part" UNIQUE("reply_message_id","session_id","part"),
-	CONSTRAINT "chk_reply_deliveries_reason" CHECK (("reply_deliveries"."status" IN ('skipped', 'failed')) = ("reply_deliveries"."reason" IS NOT NULL))
+	CONSTRAINT "chk_reply_deliveries_reason" CHECK (("reply_deliveries"."status" IN ('owed', 'streamed', 'delivered') AND "reply_deliveries"."reason" IS NULL) OR ("reply_deliveries"."status" = 'skipped' AND "reply_deliveries"."reason" IS NOT NULL AND "reply_deliveries"."reason" IN ('refused', 'no_text')) OR ("reply_deliveries"."status" = 'failed' AND "reply_deliveries"."reason" IS NOT DISTINCT FROM 'out_of_attempts'))
 );
 --> statement-breakpoint
 ALTER TABLE "reply_deliveries" ADD CONSTRAINT "reply_deliveries_reply_message_id_messages_id_fk" FOREIGN KEY ("reply_message_id") REFERENCES "public"."messages"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint

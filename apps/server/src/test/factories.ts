@@ -6,7 +6,8 @@
 import { type Inngest, StepError } from "inngest";
 import { ok } from "neverthrow";
 import type { Logger } from "pino";
-import { match } from "ts-pattern";
+import * as R from "remeda";
+import { match, P } from "ts-pattern";
 import { vi } from "vitest";
 import { mock } from "vitest-mock-extended";
 import { z } from "zod";
@@ -536,7 +537,8 @@ export function mockAgentStore(overrides?: Partial<AgentStore>): AgentStore {
 
 /**
  * An in-memory `reply_deliveries` table behind the store's methods: inserts
- * number their rows `delivery-<n>`, and settles honour `WHERE status = 'owed'`.
+ * number their rows `delivery-<n>`, owed rows list `text` first, and settles
+ * honour `WHERE status = 'owed'`.
  */
 export function fakeReplyDeliveries(): {
   store: ReplyDeliveryStore;
@@ -558,9 +560,14 @@ export function fakeReplyDeliveries(): {
       }
     }),
     listOwedReplyDeliveries: vi.fn(async (_tx, replyMessageId) =>
-      rows
-        .filter((row) => row.replyMessageId === replyMessageId && row.status === "owed")
-        .map((row) => ({ ...row })),
+      R.sortBy(
+        rows.filter((row) => row.replyMessageId === replyMessageId && row.status === "owed"),
+        (row) =>
+          match(row.part)
+            .with("text", () => 0)
+            .with("voice", () => 1)
+            .exhaustive(),
+      ).map((row) => ({ ...row })),
     ),
     getReplyDelivery: vi.fn(async (_tx, id) => {
       const row = rows.find((candidate) => candidate.id === id);
@@ -569,10 +576,17 @@ export function fakeReplyDeliveries(): {
     settleReplyDelivery: vi.fn(async (_tx, id, to) => {
       const row = rows.find((candidate) => candidate.id === id);
       if (row === undefined) return { kind: "not_found" as const };
-      if (row.status !== "owed") return { kind: "stale" as const, status: row.status };
-      row.status = to.status;
-      row.reason = "reason" in to ? to.reason : null;
-      return { kind: "transitioned" as const };
+      return match(row.status)
+        .with("owed", () => {
+          row.status = to.status;
+          row.reason = "reason" in to ? to.reason : null;
+          return { kind: "transitioned" as const };
+        })
+        .with(P.union("streamed", "delivered", "skipped", "failed"), (status) => ({
+          kind: "stale" as const,
+          status,
+        }))
+        .exhaustive();
     }),
   };
   return { store, rows };
@@ -1255,7 +1269,7 @@ export function mockDeliveryHandle(overrides?: Partial<DeliveryHandle>): Deliver
     push: vi.fn().mockResolvedValue(ok(undefined)),
     finish: vi.fn().mockResolvedValue(ok(undefined)),
     abort: vi.fn().mockResolvedValue(ok(undefined)),
-    streamSessionIds: vi.fn().mockReturnValue([]),
+    streamCoverage: vi.fn().mockReturnValue([]),
     hasBatchTargets: vi.fn().mockReturnValue(true),
     deliverBatch: vi.fn().mockResolvedValue(undefined),
     deliverUnstreamed: vi.fn().mockResolvedValue(undefined),

@@ -1,5 +1,5 @@
 import { err, ok, type Result } from "neverthrow";
-import { match } from "ts-pattern";
+import { match, P } from "ts-pattern";
 import type { Transactor } from "../db/index.js";
 import type { StreamEvent } from "../llm/types.js";
 import { logger } from "../logger.js";
@@ -63,9 +63,32 @@ export type SessionOutbound =
     }
   | { kind: "voice"; audio: OutboundVoice };
 
-/** The session can't take the part: it is gone, its adapter isn't running, or the adapter lacks the capability. */
+/** The session can't take the part: it is gone or closed, its adapter isn't running, or the adapter lacks the capability. */
 export interface SessionRefused {
   kind: "refused";
+}
+
+/** Whether a stream carried the reply to one of its sessions. */
+export interface StreamCoverage {
+  sessionId: string;
+  /**
+   * The session's handle received content in this process, and replaced no
+   * earlier handle of the run: positive evidence the session saw the reply as
+   * it streamed. A handle opened after the iterations ran elsewhere, or after
+   * an earlier one failed, carries nothing.
+   */
+  carried: boolean;
+  /**
+   * The tool results the session's streams took in this process, across the
+   * run's handles: what an adapter that shows media sent mid-stream.
+   */
+  toolResults: ReadonlyArray<StreamedToolResult>;
+}
+
+/** A successful `tool_result` a stream took. */
+export interface StreamedToolResult {
+  name: string;
+  output: string;
 }
 
 /** A stream target a fan-out could not reach. */
@@ -92,8 +115,8 @@ export interface DeliveryHandle {
   push(event: StreamEvent): Promise<Result<void, StreamDeliveryError>>;
   finish(): Promise<Result<void, StreamDeliveryError>>;
   abort(error: string): Promise<Result<void, StreamDeliveryError>>;
-  /** The sessions this delivery streams to. */
-  streamSessionIds(): ReadonlyArray<string>;
+  /** The sessions this delivery streams to, with what each stream carried. */
+  streamCoverage(): ReadonlyArray<StreamCoverage>;
   /**
    * Whether this delivery has any non-streaming targets.
    *
@@ -173,6 +196,24 @@ export interface DeliveryRouterDeps {
  */
 export function createDeliveryRouter(deps: DeliveryRouterDeps): DeliveryRouter {
   const { runInTx, adapters, transportStore } = deps;
+  /**
+   * What each run's streams carried in this process, by session. A run's
+   * invocations reuse the adapter's handle, so this outlives the
+   * `DeliveryHandle` each one prepares; the least recently prepared run
+   * goes first past {@link MAX_CARRIED_RUNS}.
+   */
+  const carriedByRun = new Map<string, Map<string, StreamCarried>>();
+
+  function carriedFor(runId: string): Map<string, StreamCarried> {
+    const carried = carriedByRun.get(runId) ?? new Map<string, StreamCarried>();
+    carriedByRun.delete(runId);
+    carriedByRun.set(runId, carried);
+    for (const oldest of carriedByRun.keys()) {
+      if (carriedByRun.size <= MAX_CARRIED_RUNS) break;
+      carriedByRun.delete(oldest);
+    }
+    return carried;
+  }
 
   /** The routing's sessions: its primary sessions and the receive-all overlay, deduplicated. */
   async function resolveSessions(ctx: ReplyRouting): Promise<ReadonlyArray<Session>> {
@@ -219,6 +260,7 @@ export function createDeliveryRouter(deps: DeliveryRouterDeps): DeliveryRouter {
   return {
     async prepare(ctx: RoutingContext): Promise<DeliveryHandle> {
       const sessions = await resolveSessions(ctx);
+      const carried = carriedFor(ctx.runId);
 
       const streamTargets: StreamTarget[] = [];
       const batchTargets: Array<{
@@ -245,6 +287,15 @@ export function createDeliveryRouter(deps: DeliveryRouterDeps): DeliveryRouter {
             entry,
             handle,
           });
+          const prior = carried.get(session.id);
+          if (prior === undefined || prior.handle !== handle) {
+            carried.set(session.id, {
+              handle,
+              content: false,
+              replaced: prior !== undefined,
+              toolResults: prior?.toolResults ?? [],
+            });
+          }
         } else {
           batchTargets.push({
             platformAddress: session.platformAddress,
@@ -259,10 +310,34 @@ export function createDeliveryRouter(deps: DeliveryRouterDeps): DeliveryRouter {
       // share session state with prepare(), since failure notification can
       // arrive long after the turn that triggered it.)
       return {
-        push: (event) => fanOut(streamTargets, (handle) => handle.push(event)),
+        async push(event) {
+          const pushed = await fanOut(streamTargets, (handle) => handle.push(event));
+          if (carriesContent(event)) {
+            const toolResult = streamedToolResult(event);
+            const failed = pushed.match(
+              (): ReadonlyArray<string> => [],
+              ({ failures }) => failures.map((failure) => failure.sessionId),
+            );
+            for (const { sessionId } of streamTargets) {
+              const stream = carried.get(sessionId);
+              if (stream === undefined || failed.includes(sessionId)) continue;
+              stream.content = true;
+              if (toolResult !== null) stream.toolResults.push(toolResult);
+            }
+          }
+          return pushed;
+        },
         finish: () => fanOut(streamTargets, (handle) => handle.finish()),
         abort: (error) => fanOut(streamTargets, (handle) => handle.abort(error)),
-        streamSessionIds: () => streamTargets.map((target) => target.sessionId),
+        streamCoverage: () =>
+          streamTargets.map(({ sessionId }) => {
+            const stream = carried.get(sessionId);
+            return {
+              sessionId,
+              carried: stream === undefined ? false : stream.content && !stream.replaced,
+              toolResults: [...(stream?.toolResults ?? [])],
+            };
+          }),
         async deliverUnstreamed(sessionIds, content): Promise<void> {
           const targets = streamTargets.filter((target) => sessionIds.includes(target.sessionId));
           const settled = await Promise.allSettled(
@@ -314,7 +389,12 @@ export function createDeliveryRouter(deps: DeliveryRouterDeps): DeliveryRouter {
       sessionId: string,
       outbound: SessionOutbound,
     ): Promise<Result<void, SessionRefused>> {
-      const session = await runInTx((tx) => transportStore.getSession(tx, sessionId));
+      const found = await runInTx((tx) => transportStore.getSession(tx, sessionId));
+      // A session closed since the reply was planned (`/new`, `/end`) gets nothing.
+      const session = match(found)
+        .with({ status: "active" }, (active) => active)
+        .with(P.union(undefined, { status: "closed" }), () => undefined)
+        .exhaustive();
       const entry = session === undefined ? undefined : adapters.get(session.channelId);
       if (session === undefined || entry === undefined) return err({ kind: "refused" });
       const { adapter, renderOutput } = entry;
@@ -382,6 +462,41 @@ export async function pushOrThrow(delivery: DeliveryHandle, event: StreamEvent):
     const reasons = pushed.error.failures.map((f) => f.reason).join("; ");
     throw new Error(`stream delivery failed: ${reasons}`);
   }
+}
+
+/** The runs whose stream coverage a router keeps. */
+const MAX_CARRIED_RUNS = 256;
+
+/** One session's stream in a run: the handle it holds now, and what that handle received. */
+interface StreamCarried {
+  handle: StreamHandle;
+  content: boolean;
+  /** The handle replaced an earlier one, which may hold part of the reply. */
+  replaced: boolean;
+  /** Kept across handles: media an earlier handle sent stay sent. */
+  toolResults: StreamedToolResult[];
+}
+
+/** Whether an event is reply content a stream takes: text, or a tool's result. */
+function carriesContent(event: StreamEvent): boolean {
+  return match(event)
+    .with({ type: "text_delta" }, ({ text }) => text !== "")
+    .with({ type: "tool_result" }, () => true)
+    .with({ type: P.union("thinking_delta", "tool_start", "status", "retract") }, () => false)
+    .exhaustive();
+}
+
+/** A tool's successful result, as a stream takes it. */
+function streamedToolResult(event: StreamEvent): StreamedToolResult | null {
+  return match(event)
+    .with({ type: "tool_result" }, ({ name, output, isError }) =>
+      isError === true ? null : { name, output },
+    )
+    .with(
+      { type: P.union("text_delta", "thinking_delta", "tool_start", "status", "retract") },
+      () => null,
+    )
+    .exhaustive();
 }
 
 /** An open stream, and the session and adapter it delivers to. */

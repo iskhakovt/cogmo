@@ -6,6 +6,7 @@ import type { VoiceBundle } from "../../voice/resolver.js";
 import type { AgentLoopResult } from "../loop.js";
 import { type DeliverToSessionDeps, deliverToSession } from "./deliver-to-session.js";
 import { failDelivery } from "./fail-delivery.js";
+import type { StreamOutcome } from "./run-turn-loop.js";
 
 export interface DeliverReplyDeps extends DeliverToSessionDeps {
   transportStore: DeliverToSessionDeps["transportStore"] &
@@ -17,6 +18,8 @@ export interface DeliverReplyArgs {
   /** The persisted reply, whose `reply_deliveries` rows the steps settle. */
   replyMessageId: string;
   result: AgentLoopResult;
+  /** The generated media each stream session's stream already sent (`close-stream`). */
+  mediaSent: StreamOutcome["mediaSent"];
   voiceBundle: VoiceBundle | undefined;
   turnLogger: Logger;
 }
@@ -50,6 +53,7 @@ export async function deliverReply(
           deliveryId,
           conversationId: args.conversationId,
           reply: args.result,
+          mediaSent: args.mediaSent,
           voiceBundle: args.voiceBundle,
           turnLogger: args.turnLogger,
         }),

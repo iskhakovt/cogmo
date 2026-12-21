@@ -18,6 +18,7 @@ import type { AgentLoopResult } from "../loop.js";
 import { toStoredMessage } from "../stored-content.js";
 import { type HeadView, rowHeads } from "../transcript-head.js";
 import { type CompleteTurnDeps, completeTurn } from "../turn/complete-turn.js";
+import { mediaSentTo, type StreamOutcome } from "./run-turn-loop.js";
 
 export interface PersistTurnDeps {
   runInTx: Transactor;
@@ -42,8 +43,8 @@ export interface PersistTurnArgs {
   view: HeadView;
   /** The turn's routing, which resolves the reply's targets. */
   routing: ReplyRouting;
-  /** The sessions the turn's stream covered (`close-stream`). */
-  streamedSessionIds: ReadonlyArray<string>;
+  /** What the turn's stream reached and covered (`close-stream`). */
+  stream: StreamOutcome;
   /** The frozen decision that adds a `voice` row per voice-capable target. */
   voiceMode: boolean;
   turnLogger: Logger;
@@ -171,22 +172,26 @@ export async function persistTurn(
 
 /**
  * A row per target and part. `text`: `streamed` for a session the stream
- * covered, else `owed`, or `skipped` (`no_text`) when the reply has neither
- * text nor media. `voice`, for a voice-capable target when the turn is in
- * voice mode: `owed`, or `skipped` (`no_text`) when the reply has no text.
+ * covered, else `owed`, or `skipped` (`no_text`) when the session has nothing
+ * to get: no text, and no media it didn't already get mid-stream. `voice`, for
+ * a voice-capable target when the turn is in voice mode: `owed`, or `skipped`
+ * (`no_text`) when the reply has no text.
  */
 function planReplyDeliveries(
   targets: ReadonlyArray<ReplyTarget>,
-  { result, streamedSessionIds, voiceMode }: PersistTurnArgs,
+  { result, stream, voiceMode }: PersistTurnArgs,
 ): ReadonlyArray<NewReplyDelivery> {
   const hasText = result.text.length > 0;
-  const hasMedia =
-    extractGeneratedImages(result.newMessages).length > 0 ||
-    extractGeneratedDocuments(result.newMessages).length > 0;
+  const media = [
+    ...extractGeneratedImages(result.newMessages),
+    ...extractGeneratedDocuments(result.newMessages),
+  ].map(({ path }) => path);
   return targets.flatMap(({ sessionId, voice }): NewReplyDelivery[] => {
-    const text: NewReplyDelivery = streamedSessionIds.includes(sessionId)
+    const sent = mediaSentTo(stream.mediaSent, sessionId);
+    const owesMedia = media.some((path) => !sent.includes(path));
+    const text: NewReplyDelivery = stream.coveredSessionIds.includes(sessionId)
       ? { sessionId, part: "text", status: "streamed" }
-      : hasText || hasMedia
+      : hasText || owesMedia
         ? { sessionId, part: "text", status: "owed" }
         : { sessionId, part: "text", status: "skipped", reason: "no_text" };
     if (!voiceMode || !voice) return [text];

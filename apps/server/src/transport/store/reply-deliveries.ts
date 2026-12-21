@@ -51,7 +51,11 @@ export interface ReplyDeliveryStore {
     },
   ): Promise<void>;
 
-  /** A reply's `owed` rows, oldest first. */
+  /**
+   * A reply's `owed` rows: every `text` row before any `voice` row (the enum's
+   * order), so one session's voice retries delay no session's text; oldest
+   * first within a part.
+   */
   listOwedReplyDeliveries(
     tx: Transaction,
     replyMessageId: string,
@@ -112,7 +116,7 @@ export class DrizzleReplyDeliveryStore implements ReplyDeliveryStore {
       .where(
         and(eq(replyDeliveries.replyMessageId, replyMessageId), eq(replyDeliveries.status, "owed")),
       )
-      .orderBy(asc(replyDeliveries.id));
+      .orderBy(asc(replyDeliveries.part), asc(replyDeliveries.id));
   }
 
   async getReplyDelivery(tx: Transaction, id: string): Promise<ReplyDeliveryRow | undefined> {

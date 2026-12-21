@@ -395,9 +395,10 @@ export const replyDeliveryStatus = pgEnum("reply_delivery_status", [
 export type ReplyDeliveryStatus = (typeof replyDeliveryStatus.enumValues)[number];
 
 /**
- * `reply_deliveries.reason`, set exactly in `skipped` and `failed`: `refused`
- * (the session can't take the part), `no_text` (nothing to send), and
- * `out_of_attempts`.
+ * `reply_deliveries.reason`, set exactly in `skipped` and `failed`. `skipped`
+ * has `refused` (no session, adapter or capability, a session that is not
+ * active, no TTS provider, a reply over the voice cap) or `no_text` (nothing
+ * to send); `failed` has `out_of_attempts`.
  */
 export const replyDeliveryReason = pgEnum("reply_delivery_reason", [
   "refused",
@@ -434,7 +435,7 @@ export const replyDeliveries = pgTable(
     index("reply_deliveries_owed_idx").on(t.createdAt).where(sql`status = 'owed'`),
     check(
       "chk_reply_deliveries_reason",
-      sql`(${t.status} IN ('skipped', 'failed')) = (${t.reason} IS NOT NULL)`,
+      sql`(${t.status} IN ('owed', 'streamed', 'delivered') AND ${t.reason} IS NULL) OR (${t.status} = 'skipped' AND ${t.reason} IS NOT NULL AND ${t.reason} IN ('refused', 'no_text')) OR (${t.status} = 'failed' AND ${t.reason} IS NOT DISTINCT FROM 'out_of_attempts')`,
     ),
   ],
 );

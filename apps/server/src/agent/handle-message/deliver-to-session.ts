@@ -17,6 +17,7 @@ import type { ReplyDeliveryStatus } from "../../transport/store/schema.js";
 import type { VoiceBundle } from "../../voice/resolver.js";
 import { extractGeneratedDocuments, extractGeneratedImages } from "../extract-images.js";
 import type { AgentLoopResult } from "../loop.js";
+import { mediaSentTo, type StreamOutcome } from "./run-turn-loop.js";
 
 export interface DeliverToSessionDeps {
   runInTx: Transactor;
@@ -33,6 +34,8 @@ export interface DeliverToSessionArgs {
   conversationId: string;
   /** The persisted reply's text, and the turn's messages its generated media come from. */
   reply: Pick<AgentLoopResult, "text" | "newMessages">;
+  /** The generated media each stream session's stream already sent (`close-stream`). */
+  mediaSent: StreamOutcome["mediaSent"];
   voiceBundle: VoiceBundle | undefined;
   turnLogger: Logger;
 }
@@ -55,8 +58,8 @@ const VOICE_OVER_CAP_NOTE = "(text reply too long for voice — see above)";
 
 /**
  * Send one `owed` delivery row and settle it (design/turn-workflow.md →
- * `reply_deliveries`): `text` sends the reply and the turn's generated media
- * through the session's batch `deliver`; `voice` synthesizes the reply and
+ * `reply_deliveries`): `text` sends the reply through the session's batch
+ * `deliver`, with the turn's generated media its stream didn't already send; `voice` synthesizes the reply and
  * sends the clip. A session that can't take the part settles `skipped`
  * (`refused`). An adapter or TTS failure throws, for the caller's retry, and
  * the row stays `owed`; a send that landed before a crash sends again.
@@ -111,7 +114,7 @@ async function send(
 ): Promise<Result<void, SessionRefused>> {
   const outbound = await match(row.part)
     .returnType<Promise<Result<SessionOutbound, SessionRefused>>>()
-    .with("text", async () => ok(await textOutbound(deps, args)))
+    .with("text", async () => ok(await textOutbound(deps, args, row.sessionId)))
     .with("voice", () => voiceOutbound(deps, args, row.sessionId))
     .exhaustive();
   return outbound.isErr()
@@ -121,18 +124,22 @@ async function send(
 
 async function textOutbound(
   deps: DeliverToSessionDeps,
-  { reply, turnLogger }: DeliverToSessionArgs,
+  { reply, mediaSent, turnLogger }: DeliverToSessionArgs,
+  sessionId: string,
 ): Promise<SessionOutbound> {
+  const sent = mediaSentTo(mediaSent, sessionId);
+  const unsent = <Ref extends { path: string }>(refs: ReadonlyArray<Ref>) =>
+    refs.filter(({ path }) => !sent.includes(path));
   const images = await downloadEach(
     deps.attachments,
-    extractGeneratedImages(reply.newMessages),
+    unsent(extractGeneratedImages(reply.newMessages)),
     (ref, data) => ({ data, mediaType: ref.mediaType }),
     "outbound image download failed, skipping",
     turnLogger,
   );
   const documents = await downloadEach(
     deps.attachments,
-    extractGeneratedDocuments(reply.newMessages),
+    unsent(extractGeneratedDocuments(reply.newMessages)),
     (ref, data) => ({ data, mediaType: ref.mediaType, name: ref.name }),
     "outbound document download failed, skipping",
     turnLogger,

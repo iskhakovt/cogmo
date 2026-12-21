@@ -48,7 +48,7 @@ const ARGS: PersistTurnArgs = {
   result: RESULT,
   view: { historyStart: "m1", compacted: false },
   routing: { conversationId: "conv", isPrivate: true, routing: { kind: "broadcast" } },
-  streamedSessionIds: [],
+  stream: { mediaSent: [], coveredSessionIds: [] },
   voiceMode: false,
   turnLogger: logger,
 };
@@ -438,7 +438,11 @@ describe("persistTurn", () => {
     it("records a row per target and part on the reply, owed by the run", async () => {
       const { step, deps, deliveries, deliveryRouter } = setup({ targets: TWO_TARGETS });
 
-      await persistTurn(step, deps, { ...ARGS, streamedSessionIds: ["s-stream"], voiceMode: true });
+      await persistTurn(step, deps, {
+        ...ARGS,
+        stream: { mediaSent: [], coveredSessionIds: ["s-stream"] },
+        voiceMode: true,
+      });
 
       expect(deliveryRouter.resolveReplyTargets).toHaveBeenCalledWith(ARGS.routing);
       expect(recorded(deliveries)).toEqual([
@@ -456,7 +460,10 @@ describe("persistTurn", () => {
     it("records no voice row outside voice mode", async () => {
       const { step, deps, deliveries } = setup({ targets: TWO_TARGETS });
 
-      await persistTurn(step, deps, { ...ARGS, streamedSessionIds: ["s-stream"] });
+      await persistTurn(step, deps, {
+        ...ARGS,
+        stream: { mediaSent: [], coveredSessionIds: ["s-stream"] },
+      });
 
       expect(recorded(deliveries).map(({ part }) => part)).toEqual(["text", "text"]);
     });
@@ -467,7 +474,7 @@ describe("persistTurn", () => {
       await persistTurn(step, deps, {
         ...ARGS,
         result: { ...RESULT, text: "" },
-        streamedSessionIds: ["s-stream"],
+        stream: { mediaSent: [], coveredSessionIds: ["s-stream"] },
         voiceMode: true,
       });
 
@@ -504,6 +511,41 @@ describe("persistTurn", () => {
 
       expect(recorded(deliveries)).toEqual([
         { sessionId: "session-1", part: "text", status: "owed", reason: null },
+      ]);
+    });
+
+    it("owes no media-only text to a session whose stream already sent the media", async () => {
+      const { step, deps, deliveries } = setup({ targets: TWO_TARGETS });
+      const image: Message[] = [
+        {
+          role: "assistant",
+          content: [{ type: "tool_use", id: "t1", name: "generate_image", input: {} }],
+        },
+        {
+          role: "user",
+          content: [
+            {
+              type: "tool_result",
+              toolUseId: "t1",
+              content: JSON.stringify({ path: "generated/a.png", mediaType: "image/png" }),
+            },
+          ],
+        },
+      ];
+
+      // The stream sent `s-stream` the image but didn't cover it: its finish failed.
+      await persistTurn(step, deps, {
+        ...ARGS,
+        result: { ...RESULT, text: "", newMessages: [...image, ...RESULT.newMessages] },
+        stream: {
+          mediaSent: [{ sessionId: "s-stream", paths: ["generated/a.png"] }],
+          coveredSessionIds: [],
+        },
+      });
+
+      expect(recorded(deliveries)).toEqual([
+        { sessionId: "s-stream", part: "text", status: "skipped", reason: "no_text" },
+        { sessionId: "s-batch", part: "text", status: "owed", reason: null },
       ]);
     });
 

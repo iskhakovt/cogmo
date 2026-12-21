@@ -253,7 +253,8 @@ export class TelegramAdapter implements Adapter, StreamingAdapter {
     if (isRenderedMessage(content)) {
       // A reply past Telegram's cap goes out as several messages. A split can
       // cut through a tag pair, which the parse fallback turns into plain text.
-      for (const part of splitAtCap(content.text)) {
+      // A media-only reply has no text to send.
+      for (const part of splitAtCap(content.text).filter((text) => text !== "")) {
         await this.#sendRendered(chatId, part, content.parseMode);
       }
       // Send any attached images as separate photo messages after the text.

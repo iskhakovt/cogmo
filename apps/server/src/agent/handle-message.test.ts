@@ -1089,7 +1089,11 @@ describe("createHandleMessage", () => {
 
   it("sends nothing to a session the stream covered", async () => {
     const deliveries = fakeReplyDeliveries();
-    const handle = mockDeliveryHandle({ streamSessionIds: vi.fn().mockReturnValue(["session-1"]) });
+    const handle = mockDeliveryHandle({
+      streamCoverage: vi
+        .fn()
+        .mockReturnValue([{ sessionId: "session-1", carried: true, toolResults: [] }]),
+    });
     const deps = mockDeps({
       transportStore: mockTransportStore(deliveries.store),
       deliveryRouter: mockDeliveryRouter({ prepare: vi.fn().mockResolvedValue(handle) }),
@@ -4812,7 +4816,9 @@ describe("createHandleMessage", () => {
       // An append-only stream shows nothing before its finish, so the session
       // gets the reply through its own delivery row.
       const handle = mockDeliveryHandle({
-        streamSessionIds: vi.fn().mockReturnValue(["session-tg"]),
+        streamCoverage: vi
+          .fn()
+          .mockReturnValue([{ sessionId: "session-tg", carried: true, toolResults: [] }]),
         finish: vi.fn().mockResolvedValue(err(deliveryFailed)),
       });
       const deliveries = fakeReplyDeliveries();
