@@ -6,17 +6,30 @@ describe("createLeaseFence", () => {
   it("names an iteration's first lease, its current lease, a larger one and a smaller one", () => {
     const fence = createLeaseFence();
 
-    expect(fence.open(1, 12)).toEqual({ kind: "first" });
-    expect(fence.open(1, 12)).toEqual({ kind: "current" });
-    expect(fence.open(1, 11)).toEqual({ kind: "superseded" });
-    expect(fence.open(1, 13)).toEqual({ kind: "took_over" });
-    expect(fence.open(1, 12)).toEqual({ kind: "superseded" });
+    expect(fence.consider(1, 12)).toEqual({ kind: "first" });
+    fence.take(1, 12);
+    expect(fence.consider(1, 12)).toEqual({ kind: "current" });
+    expect(fence.consider(1, 11)).toEqual({ kind: "superseded" });
+    expect(fence.consider(1, 13)).toEqual({ kind: "took_over" });
+    fence.take(1, 13);
+    expect(fence.consider(1, 12)).toEqual({ kind: "superseded" });
+  });
+
+  it("changes nothing on a consider, or on a take by a superseded lease", () => {
+    const fence = createLeaseFence();
+    fence.take(1, 12);
+    fence.consider(1, 13);
+    fence.take(1, 11);
+
+    expect(fence.isCurrent(1, 12)).toBe(true);
+    expect(fence.consider(2, 21)).toEqual({ kind: "first" });
+    expect(fence.seal(2, 21)).toEqual({ kind: "not_opened" });
   });
 
   it("lets only the iteration's largest lease push, and none once it is sealed", () => {
     const fence = createLeaseFence();
-    fence.open(1, 11);
-    fence.open(1, 12);
+    fence.take(1, 11);
+    fence.take(1, 12);
 
     expect(fence.isCurrent(1, 11)).toBe(false);
     expect(fence.isCurrent(1, 12)).toBe(true);
@@ -27,10 +40,11 @@ describe("createLeaseFence", () => {
 
   it("refuses a larger lease on a sealed iteration", () => {
     const fence = createLeaseFence();
-    fence.open(1, 11);
+    fence.take(1, 11);
     fence.seal(1, 11);
 
-    expect(fence.open(1, 12)).toEqual({ kind: "superseded" });
+    fence.take(1, 12);
+    expect(fence.consider(1, 12)).toEqual({ kind: "superseded" });
     expect(fence.seal(1, 12)).toEqual({ kind: "stale", lease: 11 });
     expect(fence.seal(1, 11)).toEqual({ kind: "sealed" });
     expect(fence.sealed()).toEqual([{ iteration: 1, lease: 11 }]);
@@ -38,8 +52,8 @@ describe("createLeaseFence", () => {
 
   it("refuses a seal by a lease the fence moved past, naming the held lease", () => {
     const fence = createLeaseFence();
-    fence.open(1, 11);
-    fence.open(1, 12);
+    fence.take(1, 11);
+    fence.take(1, 12);
 
     expect(fence.seal(1, 11)).toEqual({ kind: "stale", lease: 12 });
     expect(fence.sealed()).toEqual([]);
@@ -51,9 +65,9 @@ describe("createLeaseFence", () => {
 
   it("reports sealed iterations in iteration order with their sealing lease", () => {
     const fence = createLeaseFence();
-    fence.open(2, 21);
-    fence.open(1, 11);
-    fence.open(3, 31);
+    fence.take(2, 21);
+    fence.take(1, 11);
+    fence.take(3, 31);
     fence.seal(2, 21);
     fence.seal(1, 11);
 

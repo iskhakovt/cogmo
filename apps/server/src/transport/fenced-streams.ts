@@ -3,15 +3,20 @@
  * Streaming and delivery). The turn workflow's activities push through them:
  * `llmIteration` under its iteration and lease, the appends after a seal
  * without one. Every operation on a key runs one at a time, in arrival order,
- * so each sees the settled effect of the one before. What a handle was shown
- * is recorded per handle and iteration once the handle took it, and a lease
- * that takes over an iteration takes back, on each handle, what that handle
- * was shown under the leases it superseded.
+ * so each sees the settled effect of the one before; a close takes effect when
+ * it is called, so an operation queued before it finds the key closing and
+ * sends nothing. What a handle was shown is recorded per physical handle and
+ * iteration once the handle took it; sessions link onto handles, and an
+ * adapter may hand two sessions one handle. A lease that takes over an
+ * iteration takes back, on each handle, what that handle was shown under the
+ * leases it superseded. Every adapter call runs under a deadline: a handle
+ * whose call runs out is quarantined and sent nothing more.
  */
 
-import { err, ok, type Result, ResultAsync } from "neverthrow";
+import { err, ok, type Result } from "neverthrow";
 import { match, P } from "ts-pattern";
 import type { StreamEvent } from "../llm/types.js";
+import { logger } from "../logger.js";
 import { describeError } from "../util/describe-error.js";
 import type {
   AdapterEntry,
@@ -62,41 +67,51 @@ export type StreamEnding = { kind: "finish" } | { kind: "abort"; error: string }
 /** What one handle holds of one iteration at close. */
 export interface ClosedIteration {
   iteration: number;
-  /** The lease whose push the handle shows for the iteration. */
+  /** The lease whose pushes the handle shows for the iteration. */
   lease: number;
+  /** The handle shows output for the iteration, or is still owed its take-back. */
+  shows: boolean;
   /** Every push to the handle for the iteration, and every take-back it owed, went through. */
   complete: boolean;
   /** The handle was sent a take-back of a superseded lease's output for the iteration. */
   tookBack: boolean;
 }
 
-/** One session's stream at close. */
+/** One session's stream at close, read from the handle the session is linked to. */
 export interface ClosedSessionStream {
   sessionId: string;
-  /** The iteration whose prepare opened the handle; null for an append's. */
+  /** The iteration whose prepare linked the session to its handle; null for an append's. */
   openedAtIteration: number | null;
-  /** The handle replaced an earlier one, which may hold part of the reply. */
+  /** The session's handle replaced an earlier one, which may hold part of the reply. */
   replaced: boolean;
+  /** The handle was already open under another session when this session reached it. */
+  inherited: boolean;
   /** The handle took reply content. */
   carried: boolean;
-  /** The adapter ended the handle without error. */
+  /** The adapter ended the handle without error, inside the deadline. */
   closedCleanly: boolean;
   /** The generated media the handle reports it sent. */
   mediaSent: ReadonlyArray<string>;
+  /** The appends the handle took. */
+  appendsTaken: number;
   /** Each iteration whose prepare reached the handle, in iteration order. */
   iterations: ReadonlyArray<ClosedIteration>;
 }
 
-/** What a key's close found: its sessions' streams and each sealed iteration with its lease. */
+/** What a key's close found: its sessions' streams, each sealed iteration with its lease, and the appends sent. */
 export interface ClosedStream {
   sessions: ReadonlyArray<ClosedSessionStream>;
   sealed: ReadonlyArray<{ iteration: number; lease: number }>;
+  /** The appends the key sent. */
+  appends: number;
 }
 
 /**
- * The session's stream carried the reply: its handle was opened by iteration
- * 1, holds every sealed iteration under the lease that sealed it, completely
- * and with nothing taken back, and closed cleanly. A take-back rules a session
+ * The session's stream carried the reply: the iteration-1 prepare linked it to
+ * a handle no other session held first and that replaced none; the handle took
+ * content, shows every sealed iteration under the lease that sealed it,
+ * completely and with nothing taken back, shows nothing of an unsealed
+ * iteration, took every append and closed cleanly. A take-back rules a session
  * out because Telegram can't take back text already sent as a finished chunk,
  * and the router can't tell whether it was.
  *
@@ -104,24 +119,31 @@ export interface ClosedStream {
  */
 export function isStreamCovered(
   session: ClosedSessionStream,
-  sealed: ClosedStream["sealed"],
+  stream: Pick<ClosedStream, "sealed" | "appends">,
 ): boolean {
+  const sealedAt = new Map(stream.sealed.map(({ iteration, lease }) => [iteration, lease]));
   return (
     session.openedAtIteration === 1 &&
     !session.replaced &&
+    !session.inherited &&
+    session.carried &&
     session.closedCleanly &&
-    sealed.every(({ iteration, lease }) =>
+    session.appendsTaken === stream.appends &&
+    stream.sealed.every(({ iteration, lease }) =>
       session.iterations.some(
         (held) =>
           held.iteration === iteration && held.lease === lease && held.complete && !held.tookBack,
       ),
-    )
+    ) &&
+    session.iterations.every((held) => sealedAt.has(held.iteration) || !held.shows)
   );
 }
 
 export interface FencedStreamsDeps {
   adapters: Map<string, AdapterEntry>;
   resolveSessions(ctx: ReplyRouting): Promise<ReadonlyArray<Session>>;
+  /** How long one adapter call may take before its handle is quarantined. */
+  callDeadlineMs: number;
 }
 
 export interface FencedStreams {
@@ -151,13 +173,23 @@ interface HandleIteration {
   failed: boolean;
 }
 
-interface FencedHandle {
-  sessionId: string;
+/** One physical handle and what it took, whichever sessions it serves. */
+interface HandleRecord {
   handle: StreamHandle;
+  iterations: Map<number, HandleIteration>;
+  content: boolean;
+  appendsTaken: number;
+  /** A call on the handle ran past the deadline: nothing more is sent to it. */
+  quarantined: boolean;
+}
+
+/** A session's link onto the handle its latest prepare opened. */
+interface SessionLink {
+  sessionId: string;
+  record: HandleRecord;
   openedAt: number | null;
   replaced: boolean;
-  content: boolean;
-  iterations: Map<number, HandleIteration>;
+  inherited: boolean;
 }
 
 type KeyStatus =
@@ -170,9 +202,20 @@ interface FencedKey {
   /** The tail of the key's operations, each run after the one before settles. */
   queue: Promise<void>;
   leases: LeaseFence;
-  /** The latest handle each session's prepare opened. */
-  handles: Map<string, FencedHandle>;
+  records: Map<StreamHandle, HandleRecord>;
+  sessions: Map<string, SessionLink>;
+  appends: number;
 }
+
+/** How a close left one handle: ended cleanly or not, and the media it reports sent (null when that read threw). */
+interface HandleEnd {
+  clean: boolean;
+  media: ReadonlyArray<string> | null;
+}
+
+/** How one adapter call ended: with its value, by throwing, or past the deadline. */
+type CallOutcome<T> =
+  { kind: "settled"; value: T } | { kind: "threw"; reason: string } | { kind: "timed_out" };
 
 export function createFencedStreams(deps: FencedStreamsDeps): FencedStreams {
   const keys = new Map<string, FencedKey>();
@@ -184,17 +227,21 @@ export function createFencedStreams(deps: FencedStreamsDeps): FencedStreams {
       status: { kind: "open" },
       queue: Promise.resolve(),
       leases: createLeaseFence(),
-      handles: new Map(),
+      records: new Map(),
+      sessions: new Map(),
+      appends: 0,
     };
     keys.set(streamKey, key);
     return key;
   }
 
-  /** Forget the oldest closed keys past {@link MAX_CLOSED_KEYS}. */
-  function evictClosed(): void {
-    const closed = [...keys.entries()].filter(([, key]) => isClosed(key.status));
-    for (const [streamKey] of closed.slice(0, Math.max(0, closed.length - MAX_CLOSED_KEYS))) {
-      keys.delete(streamKey);
+  /** Move a key that just closed to the newest end, and forget the oldest closed past {@link MAX_CLOSED_KEYS}. */
+  function retire(streamKey: string, key: FencedKey): void {
+    keys.delete(streamKey);
+    keys.set(streamKey, key);
+    const closed = [...keys.entries()].filter(([, held]) => isClosed(held.status));
+    for (const [oldest] of closed.slice(0, Math.max(0, closed.length - MAX_CLOSED_KEYS))) {
+      keys.delete(oldest);
     }
   }
 
@@ -207,85 +254,163 @@ export function createFencedStreams(deps: FencedStreamsDeps): FencedStreams {
     return run;
   }
 
+  /** Run `call` under the deadline. A call that runs out is abandoned; its late settlement is observed and ignored. */
+  async function bounded<T>(call: () => Promise<T>): Promise<CallOutcome<T>> {
+    const attempt = Promise.resolve()
+      .then(call)
+      .then(
+        (value): CallOutcome<T> => ({ kind: "settled", value }),
+        (e: unknown): CallOutcome<T> => ({ kind: "threw", reason: describeError(e) }),
+      );
+    let timer: NodeJS.Timeout | undefined;
+    const expired = new Promise<CallOutcome<T>>((resolve) => {
+      timer = setTimeout(() => resolve({ kind: "timed_out" }), deps.callDeadlineMs);
+    });
+    const outcome = await Promise.race([attempt, expired]);
+    clearTimeout(timer);
+    return outcome;
+  }
+
+  /** Call the handle unless it is quarantined, quarantining it when the call runs out. */
+  async function callHandle(
+    record: HandleRecord,
+    call: (handle: StreamHandle) => Promise<Result<void, string>>,
+  ): Promise<Result<void, string>> {
+    if (record.quarantined) return err("quarantined after a call ran past its deadline");
+    const outcome = await bounded(() => call(record.handle));
+    return match(outcome)
+      .returnType<Result<void, string>>()
+      .with({ kind: "settled" }, ({ value }) => value)
+      .with({ kind: "threw" }, ({ reason }) => err(reason))
+      .with({ kind: "timed_out" }, () => {
+        record.quarantined = true;
+        return err(`call ran past ${deps.callDeadlineMs}ms`);
+      })
+      .exhaustive();
+  }
+
   /**
-   * Open each streaming session's handle under the key, checking before each
-   * open that the key is still open. A handle opened is recorded on the key
-   * at once, so a close ends it.
+   * Link each streaming session to its handle under the key, checking before
+   * each open that the key is still open. A handle opened is recorded on the
+   * key at once, so a close ends it. A session whose open throws or runs out
+   * is left unlinked, so it reads uncovered.
    */
-  async function openHandles(
+  async function openLinks(
     key: FencedKey,
     ctx: RoutingContext,
     openedAt: number | null,
-  ): Promise<Result<ReadonlyArray<FencedHandle>, StreamClosed>> {
+  ): Promise<Result<ReadonlyArray<SessionLink>, StreamClosed>> {
     const sessions = await deps.resolveSessions(ctx);
-    const opened: FencedHandle[] = [];
+    const links: SessionLink[] = [];
     for (const session of sessions) {
       const entry = deps.adapters.get(session.channelId);
       if (entry === undefined || !isStreamingAdapter(entry.adapter)) continue;
+      const adapter = entry.adapter;
       if (!isOpen(key.status)) return err(CLOSED);
-      const handle = await entry.adapter.openStream(
-        session.platformAddress,
-        ctx.streamKey,
-        ctx.streamOpts,
+      const opened = await bounded(() =>
+        adapter.openStream(session.platformAddress, ctx.streamKey, ctx.streamOpts),
       );
-      const prior = key.handles.get(session.id);
-      const fenced: FencedHandle =
-        prior !== undefined && prior.handle === handle
-          ? prior
-          : {
-              sessionId: session.id,
-              handle,
-              openedAt,
-              replaced: prior !== undefined,
-              content: false,
-              iterations: new Map(),
-            };
-      key.handles.set(session.id, fenced);
-      opened.push(fenced);
+      const handle = match(opened)
+        .with({ kind: "settled" }, ({ value }) => value)
+        .with({ kind: "threw" }, { kind: "timed_out" }, (failed) => {
+          logger.warn({ sessionId: session.id, outcome: failed.kind }, "fenced openStream failed");
+          return null;
+        })
+        .exhaustive();
+      if (handle === null) continue;
+      links.push(link(key, session.id, handle, openedAt));
     }
-    return ok(opened);
+    return ok(links);
   }
 
-  /** The handles of `opened` the key still holds: a later prepare may have replaced one. */
-  function held(key: FencedKey, opened: ReadonlyArray<FencedHandle>): ReadonlyArray<FencedHandle> {
-    return opened.filter((fenced) => key.handles.get(fenced.sessionId) === fenced);
+  function link(
+    key: FencedKey,
+    sessionId: string,
+    handle: StreamHandle,
+    openedAt: number | null,
+  ): SessionLink {
+    const held = key.records.get(handle);
+    const record: HandleRecord = held ?? {
+      handle,
+      iterations: new Map(),
+      content: false,
+      appendsTaken: 0,
+      quarantined: false,
+    };
+    key.records.set(handle, record);
+    const prior = key.sessions.get(sessionId);
+    if (prior !== undefined && prior.record === record) return prior;
+    const linked: SessionLink = {
+      sessionId,
+      record,
+      openedAt,
+      replaced: prior !== undefined,
+      inherited: held !== undefined,
+    };
+    key.sessions.set(sessionId, linked);
+    return linked;
+  }
+
+  /** The distinct handles the key's sessions are linked to now. */
+  function linkedRecords(key: FencedKey): ReadonlyArray<HandleRecord> {
+    return [...new Set([...key.sessions.values()].map(({ record }) => record))];
+  }
+
+  /** The distinct handles of `links` whose session is still linked through them. */
+  function current(key: FencedKey, links: ReadonlyArray<SessionLink>): ReadonlyArray<HandleRecord> {
+    return [
+      ...new Set(
+        links
+          .filter((held) => key.sessions.get(held.sessionId) === held)
+          .map(({ record }) => record),
+      ),
+    ];
   }
 
   /** Send the handle the take-back it owes for `iteration`, if any. */
-  async function takeBack(fenced: FencedHandle, iteration: number): Promise<Result<void, string>> {
-    const record = fenced.iterations.get(iteration);
-    const retract = record === undefined ? null : retractionOf(record.owed);
-    if (record === undefined || retract === null) return ok(undefined);
-    const sent = await send(fenced.handle, retract);
+  async function takeBack(record: HandleRecord, iteration: number): Promise<Result<void, string>> {
+    const held = record.iterations.get(iteration);
+    const retract = held === undefined ? null : retractionOf(held.owed);
+    if (held === undefined || retract === null) return ok(undefined);
+    const sent = await callHandle(record, (handle) => handle.push(retract));
     if (sent.isOk()) {
-      record.owed = EMPTY_LEDGER;
-      record.tookBack = true;
+      held.owed = EMPTY_LEDGER;
+      held.tookBack = true;
     } else {
-      record.failed = true;
+      held.failed = true;
     }
     return sent;
   }
 
-  /** Push `event` to each handle, recording on each what it took, and collect the failures. */
+  function takeBackAll(key: FencedKey, iteration: number): Promise<unknown> {
+    return Promise.all(linkedRecords(key).map((record) => takeBack(record, iteration)));
+  }
+
+  /** Push `event` to each handle once, recording on each what it took, and collect the failures. */
   async function pushEach(
-    targets: ReadonlyArray<FencedHandle>,
+    key: FencedKey,
+    links: ReadonlyArray<SessionLink>,
     event: StreamEvent,
     iteration: number | null,
   ): Promise<Result<void, StreamDeliveryError>> {
+    const targets = current(key, links);
+    const sessionOf = (record: HandleRecord) =>
+      links.find((held) => held.record === record)?.sessionId ?? "";
     const failures = await Promise.all(
-      targets.map(async (fenced): Promise<StreamFailure | null> => {
-        const record = iteration === null ? undefined : fenced.iterations.get(iteration);
+      targets.map(async (record): Promise<StreamFailure | null> => {
+        const held = iteration === null ? undefined : record.iterations.get(iteration);
         if (iteration !== null) {
-          const back = await takeBack(fenced, iteration);
-          if (back.isErr()) return { sessionId: fenced.sessionId, reason: back.error };
+          const back = await takeBack(record, iteration);
+          if (back.isErr()) return { sessionId: sessionOf(record), reason: back.error };
         }
-        const sent = await send(fenced.handle, event);
+        const sent = await callHandle(record, (handle) => handle.push(event));
         if (sent.isErr()) {
-          if (record !== undefined) record.failed = true;
-          return { sessionId: fenced.sessionId, reason: sent.error };
+          if (held !== undefined) held.failed = true;
+          return { sessionId: sessionOf(record), reason: sent.error };
         }
-        if (record !== undefined) record.shown = shown(record.shown, event);
-        if (isReplyContent(event)) fenced.content = true;
+        if (held !== undefined) held.shown = shown(held.shown, event);
+        if (iteration === null) record.appendsTaken += 1;
+        if (isReplyContent(event)) record.content = true;
         return null;
       }),
     );
@@ -297,21 +422,19 @@ export function createFencedStreams(deps: FencedStreamsDeps): FencedStreams {
     key: FencedKey,
     iteration: number,
     lease: number,
-    opened: ReadonlyArray<FencedHandle>,
+    links: ReadonlyArray<SessionLink>,
   ): IterationStream {
     return {
       push: (event) =>
         serial(key, async () => {
           if (!isOpen(key.status) || !key.leases.isCurrent(iteration, lease)) return ok(undefined);
-          return pushEach(held(key, opened), event, iteration);
+          return pushEach(key, links, event, iteration);
         }),
       seal: () =>
         serial(key, async () => {
           const outcome = key.leases.seal(iteration, lease);
           await match(outcome)
-            .with({ kind: "sealed" }, () =>
-              Promise.all([...key.handles.values()].map((fenced) => takeBack(fenced, iteration))),
-            )
+            .with({ kind: "sealed" }, () => takeBackAll(key, iteration))
             .with({ kind: "stale" }, { kind: "not_opened" }, async () => undefined)
             .exhaustive();
           return outcome;
@@ -320,7 +443,7 @@ export function createFencedStreams(deps: FencedStreamsDeps): FencedStreams {
   }
 
   /**
-   * `lease` took over `iteration`: what each held handle was shown under the
+   * `lease` took over `iteration`: what each linked handle was shown under the
    * leases it supersedes is owed back. A handle this prepare reaches moves to
    * `lease`; one it doesn't keeps the superseded lease, so it reads uncovered.
    */
@@ -328,58 +451,76 @@ export function createFencedStreams(deps: FencedStreamsDeps): FencedStreams {
     key: FencedKey,
     iteration: number,
     lease: number,
-    opened: ReadonlyArray<FencedHandle>,
+    links: ReadonlyArray<SessionLink>,
   ): void {
-    for (const fenced of key.handles.values()) {
-      const record = fenced.iterations.get(iteration);
-      if (record === undefined || record.lease >= lease) continue;
-      record.owed = joined(record.owed, record.shown);
-      record.shown = EMPTY_LEDGER;
+    for (const record of linkedRecords(key)) {
+      const held = record.iterations.get(iteration);
+      if (held === undefined || held.lease >= lease) continue;
+      held.owed = joined(held.owed, held.shown);
+      held.shown = EMPTY_LEDGER;
     }
-    for (const fenced of opened) {
-      const record = fenced.iterations.get(iteration);
-      if (record === undefined) {
-        fenced.iterations.set(iteration, {
+    for (const { record } of links) {
+      const held = record.iterations.get(iteration);
+      if (held === undefined) {
+        record.iterations.set(iteration, {
           lease,
           shown: EMPTY_LEDGER,
           owed: EMPTY_LEDGER,
           tookBack: false,
           failed: false,
         });
-      } else if (record.lease < lease) {
-        record.lease = lease;
+      } else if (held.lease < lease) {
+        held.lease = lease;
       }
     }
   }
 
+  /** End each linked handle once, each under the deadline; a handle whose ending or media read fails reads uncovered. */
   async function endKey(key: FencedKey, ending: StreamEnding): Promise<ClosedStream> {
-    const targets = [...key.handles.values()];
-    const ended = await Promise.all(
-      targets.map((fenced) =>
-        match(ending)
-          .with({ kind: "finish" }, () => settle(() => fenced.handle.finish()))
-          .with({ kind: "abort" }, ({ error }) => settle(() => fenced.handle.abort(error)))
-          .exhaustive(),
+    const records = linkedRecords(key);
+    const ended = new Map(
+      await Promise.all(
+        records.map(async (record) => {
+          const closed = await callHandle(record, (handle) =>
+            match(ending)
+              .with({ kind: "finish" }, () => handle.finish())
+              .with({ kind: "abort" }, ({ error }) => handle.abort(error))
+              .exhaustive(),
+          );
+          const end: [HandleRecord, HandleEnd] = [
+            record,
+            { clean: closed.isOk(), media: mediaOf(record) },
+          ];
+          return end;
+        }),
       ),
     );
     return {
-      sessions: targets.map((fenced, i) => ({
-        sessionId: fenced.sessionId,
-        openedAtIteration: fenced.openedAt,
-        replaced: fenced.replaced,
-        carried: fenced.content,
-        closedCleanly: ended[i]?.isOk() ?? false,
-        mediaSent: [...fenced.handle.sentMedia()],
-        iterations: [...fenced.iterations.entries()]
-          .map(([iteration, record]) => ({
-            iteration,
-            lease: record.lease,
-            complete: !record.failed && retractionOf(record.owed) === null,
-            tookBack: record.tookBack,
-          }))
-          .sort((a, b) => a.iteration - b.iteration),
-      })),
+      sessions: [...key.sessions.values()].map((linked) => {
+        const { record } = linked;
+        const end = ended.get(record);
+        return {
+          sessionId: linked.sessionId,
+          openedAtIteration: linked.openedAt,
+          replaced: linked.replaced,
+          inherited: linked.inherited,
+          carried: record.content,
+          closedCleanly: (end?.clean ?? false) && end?.media !== null,
+          mediaSent: end?.media ?? [],
+          appendsTaken: record.appendsTaken,
+          iterations: [...record.iterations.entries()]
+            .map(([iteration, held]) => ({
+              iteration,
+              lease: held.lease,
+              shows: retractionOf(joined(held.owed, held.shown)) !== null,
+              complete: !held.failed && retractionOf(held.owed) === null,
+              tookBack: held.tookBack,
+            }))
+            .sort((a, b) => a.iteration - b.iteration),
+        };
+      }),
       sealed: key.leases.sealed(),
+      appends: key.appends,
     };
   }
 
@@ -388,17 +529,15 @@ export function createFencedStreams(deps: FencedStreamsDeps): FencedStreams {
       const key = keyFor(ctx.streamKey);
       return serial(key, async () => {
         if (!isOpen(key.status)) return err(CLOSED);
-        const opening = key.leases.open(iteration, lease);
-        return match(opening)
+        return match(key.leases.consider(iteration, lease))
           .returnType<Promise<Result<IterationStream, StreamClosed>>>()
           .with({ kind: "superseded" }, async () => ok(iterationStream(key, iteration, lease, [])))
           .with({ kind: P.union("first", "current", "took_over") }, async () => {
-            const opened = await openHandles(key, ctx, iteration);
+            const opened = await openLinks(key, ctx, iteration);
             if (opened.isErr()) return err(opened.error);
+            key.leases.take(iteration, lease);
             enterLease(key, iteration, lease, opened.value);
-            await Promise.all(
-              [...key.handles.values()].map((fenced) => takeBack(fenced, iteration)),
-            );
+            await takeBackAll(key, iteration);
             return ok(iterationStream(key, iteration, lease, opened.value));
           })
           .exhaustive();
@@ -409,13 +548,14 @@ export function createFencedStreams(deps: FencedStreamsDeps): FencedStreams {
       const key = keyFor(ctx.streamKey);
       return serial(key, async () => {
         if (!isOpen(key.status)) return err(CLOSED);
-        const opened = await openHandles(key, ctx, null);
+        const opened = await openLinks(key, ctx, null);
         return opened.map(
-          (handles): AppendStream => ({
+          (links): AppendStream => ({
             push: (event) =>
               serial(key, async () => {
                 if (!isOpen(key.status)) return ok(undefined);
-                return pushEach(held(key, handles), event, null);
+                key.appends += 1;
+                return pushEach(key, links, event, null);
               }),
           }),
         );
@@ -432,12 +572,22 @@ export function createFencedStreams(deps: FencedStreamsDeps): FencedStreams {
           key.status = { kind: "closing", report };
           const closed = await report;
           key.status = { kind: "closed", report: closed };
-          evictClosed();
+          retire(streamKey, key);
           return structuredClone(closed);
         })
         .exhaustive();
     },
   };
+}
+
+/** The media the handle reports sent; null when reading them throws. */
+function mediaOf(record: HandleRecord): ReadonlyArray<string> | null {
+  try {
+    return [...record.handle.sentMedia()];
+  } catch (e) {
+    logger.warn({ err: describeError(e) }, "fenced stream: sentMedia threw");
+    return null;
+  }
 }
 
 function isOpen(status: KeyStatus): boolean {
@@ -452,15 +602,4 @@ function isClosed(status: KeyStatus): boolean {
     .with({ kind: "closed" }, () => true)
     .with({ kind: "open" }, { kind: "closing" }, () => false)
     .exhaustive();
-}
-
-/** A handle call's result, a throw or rejection counted as a failure. */
-async function settle(call: () => Promise<Result<void, string>>): Promise<Result<void, string>> {
-  return await ResultAsync.fromPromise(Promise.resolve().then(call), describeError).andThen(
-    (result) => result,
-  );
-}
-
-function send(handle: StreamHandle, event: StreamEvent): Promise<Result<void, string>> {
-  return settle(() => handle.push(event));
 }

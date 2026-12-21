@@ -10,7 +10,7 @@
 import { match, P } from "ts-pattern";
 import type { StreamEvent } from "../llm/types.js";
 
-/** What `open` found: the iteration's first lease, its current one, a larger one, or one the fence moved past. */
+/** What `consider` finds: the iteration's first lease, its current one, a larger one, or one the fence moved past. */
 export type LeaseOpening =
   { kind: "first" } | { kind: "current" } | { kind: "took_over" } | { kind: "superseded" };
 
@@ -20,8 +20,10 @@ export type SealOutcome =
 
 /** Each iteration's largest lease and its seal. */
 export interface LeaseFence {
-  /** An attempt starts on `iteration` under `lease`. */
-  open(iteration: number, lease: number): LeaseOpening;
+  /** What an attempt on `iteration` under `lease` would be, changing nothing. */
+  consider(iteration: number, lease: number): LeaseOpening;
+  /** The attempt has opened its streams: `lease` becomes the iteration's, unless superseded. */
+  take(iteration: number, lease: number): void;
   /** `lease` is the iteration's lease and the iteration is unsealed: its pushes go out. */
   isCurrent(iteration: number, lease: number): boolean;
   /** The iteration's outcome is stored: nothing more goes out for it. Only its lease seals. */
@@ -34,21 +36,25 @@ type IterationLease = { kind: "open"; lease: number } | { kind: "sealed"; lease:
 
 export function createLeaseFence(): LeaseFence {
   const iterations = new Map<number, IterationLease>();
+  function consider(iteration: number, lease: number): LeaseOpening {
+    return match(iterations.get(iteration))
+      .returnType<LeaseOpening>()
+      .with(undefined, () => ({ kind: "first" }))
+      .with({ kind: "sealed" }, () => ({ kind: "superseded" }))
+      .with({ kind: "open" }, (open) => {
+        if (lease < open.lease) return { kind: "superseded" };
+        if (lease === open.lease) return { kind: "current" };
+        return { kind: "took_over" };
+      })
+      .exhaustive();
+  }
   return {
-    open(iteration, lease) {
-      const held = iterations.get(iteration);
-      if (held === undefined) {
-        iterations.set(iteration, { kind: "open", lease });
-        return { kind: "first" };
-      }
-      return match(held)
-        .returnType<LeaseOpening>()
-        .with({ kind: "sealed" }, () => ({ kind: "superseded" }))
-        .with({ kind: "open" }, (open) => {
-          if (lease < open.lease) return { kind: "superseded" };
-          if (lease === open.lease) return { kind: "current" };
+    consider,
+    take(iteration, lease) {
+      match(consider(iteration, lease))
+        .with({ kind: "superseded" }, () => undefined)
+        .with({ kind: "first" }, { kind: "current" }, { kind: "took_over" }, () => {
           iterations.set(iteration, { kind: "open", lease });
-          return { kind: "took_over" };
         })
         .exhaustive();
     },

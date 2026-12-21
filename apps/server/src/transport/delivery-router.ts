@@ -298,7 +298,11 @@ export function createDeliveryRouter(deps: DeliveryRouterDeps): DeliveryRouter {
     return sessions;
   }
 
-  const fenced = createFencedStreams({ adapters, resolveSessions });
+  const fenced = createFencedStreams({
+    adapters,
+    resolveSessions,
+    callDeadlineMs: STREAM_CALL_DEADLINE_MS,
+  });
 
   return {
     prepareIteration: fenced.prepareIteration,
@@ -507,6 +511,15 @@ export async function pushOrThrow(delivery: DeliveryHandle, event: StreamEvent):
     throw new Error(`stream delivery failed: ${reasons}`);
   }
 }
+
+/**
+ * How long one adapter call on a fenced stream may take before its handle is
+ * quarantined. Above Telegram's longest wait between two writes (30 s,
+ * `MAX_WAIT_MS` in its stream state) with room for the write after it, and
+ * below the shortest budget of an activity that streams (`completeIteration`,
+ * 1 min), so a hung call frees the key within one attempt.
+ */
+const STREAM_CALL_DEADLINE_MS = 45_000;
 
 /** The runs whose stream coverage a router keeps. */
 const MAX_CARRIED_RUNS = 256;
