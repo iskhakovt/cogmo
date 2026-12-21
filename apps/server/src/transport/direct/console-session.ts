@@ -64,6 +64,9 @@ interface Answered {
   at: number;
 }
 
+/** What a status read decides: the line is done, or stays open with what is known. */
+type Verdict = { kind: "done"; outcome: LineOutcome } | { kind: "open"; answered: Answered | null };
+
 /** What became of one line. */
 export type LineOutcome =
   | { kind: "answered" }
@@ -105,7 +108,22 @@ export class DirectConsole implements ConsoleSession {
         (signal) => this.#deps.api.replies(this.#position, 0, signal),
         deadlineMs,
       );
-      if (page.isErr()) return err(failure(page.error));
+      if (page.isErr()) {
+        // The deadline ending a read leaves catch-up incomplete, not failed.
+        return match(failure(page.error))
+          .with(
+            { kind: "timed_out" },
+            (): Result<CatchUp, LineOutcome> => ok({ skipped, complete: false }),
+          )
+          .with(
+            { kind: "answered" },
+            { kind: "failed" },
+            { kind: "refused" },
+            { kind: "unauthorized" },
+            (outcome): Result<CatchUp, LineOutcome> => err(outcome),
+          )
+          .exhaustive();
+      }
       if (page.value.replies.length === 0) return ok({ skipped, complete: true });
       skipped += page.value.replies.length;
       this.#position = page.value.position;
@@ -142,16 +160,23 @@ export class DirectConsole implements ConsoleSession {
       const read = await this.#readFeed(deadline);
       if (read.isErr()) return this.#ended(read.error, answered);
       if (answered !== null && this.#replied.has(answered.messageId)) return { kind: "answered" };
+      // A feed read can end past the deadline; the line then ends below.
+      if (this.#deps.now() >= deadline) break;
       const status = await this.#deps.api.status(
         accepted.inboundMessageId,
-        this.#deps.timeout(deadline - this.#deps.now()),
+        this.#signalBy(deadline),
       );
       // A status read the server could not answer is read again on the next pass.
       if (status.isErr() && retryable(status.error)) continue;
       if (status.isErr()) return failure(status.error);
-      const verdict = this.#judge(status.value, answered);
-      if ("outcome" in verdict) return verdict.outcome;
-      answered = verdict.answered;
+      const next: { outcome: LineOutcome | null; answered: Answered | null } = match(
+        this.#judge(status.value, answered),
+      )
+        .with({ kind: "done" }, ({ outcome }) => ({ outcome, answered }))
+        .with({ kind: "open" }, (open) => ({ outcome: null, answered: open.answered }))
+        .exhaustive();
+      if (next.outcome !== null) return next.outcome;
+      answered = next.answered;
     }
     return answered === null ? { kind: "timed_out" } : this.#fromStatus(answered);
   }
@@ -173,23 +198,20 @@ export class DirectConsole implements ConsoleSession {
   }
 
   /** What a status read decides: the line's outcome, or what is known while it stays open. */
-  #judge(
-    status: DirectLineStatus,
-    answered: Answered | null,
-  ): { outcome: LineOutcome } | { answered: Answered | null } {
+  #judge(status: DirectLineStatus, answered: Answered | null): Verdict {
     return match(status)
-      .with({ state: "pending" }, { state: "running" }, () => ({ answered }))
-      .with({ state: "failed" }, ({ failureKind }) => {
+      .with({ state: "pending" }, { state: "running" }, (): Verdict => ({ kind: "open", answered }))
+      .with({ state: "failed" }, ({ failureKind }): Verdict => {
         this.#deps.print(`(the turn failed: ${failureKind}; your next message retries it)`);
-        return { outcome: { kind: "failed", failureKind } satisfies LineOutcome };
+        return { kind: "done", outcome: { kind: "failed", failureKind } };
       })
-      .with({ state: "answered" }, ({ messageId, text }) => {
+      .with({ state: "answered" }, ({ messageId, text }): Verdict => {
         if (this.#replied.has(messageId)) {
-          return { outcome: { kind: "answered" } satisfies LineOutcome };
+          return { kind: "done", outcome: { kind: "answered" } };
         }
         const known = answered ?? { messageId, text, at: this.#deps.now() };
-        if (this.#deps.now() - known.at < FEED_GRACE_MS) return { answered: known };
-        return { outcome: this.#fromStatus(known) };
+        if (this.#deps.now() - known.at < FEED_GRACE_MS) return { kind: "open", answered: known };
+        return { kind: "done", outcome: this.#fromStatus(known) };
       })
       .exhaustive();
   }
@@ -215,6 +237,15 @@ export class DirectConsole implements ConsoleSession {
     for (const entry of page.value.replies) this.#show(entry);
     this.#position = page.value.position;
     return ok(undefined);
+  }
+
+  /**
+   * A request's signal, aborting at `deadline`: the one place a duration
+   * reaches `timeout`, never negative or non-finite.
+   */
+  #signalBy(deadline: number): AbortSignal {
+    const left = deadline - this.#deps.now();
+    return this.#deps.timeout(Number.isFinite(left) ? Math.max(0, left) : 0);
   }
 
   /** The long poll's wait, in seconds, ending at least a second before the deadline. */
@@ -257,7 +288,7 @@ export class DirectConsole implements ConsoleSession {
     deadline: number,
   ): Promise<Result<T, DirectApiError>> {
     for (let attempt = 0; ; attempt++) {
-      const result = await call(this.#deps.timeout(Math.max(0, deadline - this.#deps.now())));
+      const result = await call(this.#signalBy(deadline));
       if (result.isOk() || !retryable(result.error)) return result;
       const delay = Math.min(RETRY_BASE_MS * 2 ** attempt, RETRY_CAP_MS);
       if (this.#deps.now() + delay >= deadline) return result;

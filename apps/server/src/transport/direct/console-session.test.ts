@@ -64,6 +64,8 @@ function harness() {
     now: () => clock,
     newKey: () => `key-${++keys}`,
     timeout: (ms) => {
+      // As `AbortSignal.timeout` does.
+      if (!Number.isFinite(ms) || ms < 0) throw new RangeError(`timeout of ${ms} ms`);
       const controller = new AbortController();
       timeouts.push({ ms, controller });
       return controller.signal;
@@ -323,13 +325,57 @@ describe("DirectConsole", () => {
       });
     });
 
-    it("ends a stalled catch-up read at its deadline", { timeout: 2_000 }, async () => {
+    it("ends a stalled catch-up read at its deadline, incomplete", { timeout: 2_000 }, async () => {
       const { api, directConsole, stall, now } = harness();
       api.replies.mockImplementation((_after, _wait, signal) => stall(signal, UNAVAILABLE));
 
-      expect((await directConsole.catchUp(now() + 30_000))._unsafeUnwrapErr()).toEqual({
-        kind: "timed_out",
+      expect((await directConsole.catchUp(now() + 30_000))._unsafeUnwrap()).toEqual({
+        skipped: 0,
+        complete: false,
       });
+    });
+
+    it("keeps what catch-up skipped when the deadline aborts a later page", {
+      timeout: 2_000,
+    }, async () => {
+      const { api, directConsole, stall, now } = harness();
+      api.replies
+        .mockResolvedValueOnce(page(2, [reply(1), reply(2)]))
+        .mockImplementation((_after, _wait, signal) => stall(signal, UNAVAILABLE));
+
+      expect((await directConsole.catchUp(now() + 30_000))._unsafeUnwrap()).toEqual({
+        skipped: 2,
+        complete: false,
+      });
+    });
+
+    it("times out when a feed read ends past the deadline", async () => {
+      const { api, directConsole, advance } = harness();
+      api.accept.mockResolvedValue(ACCEPTED);
+      api.replies.mockImplementation(async () => {
+        advance(CONSOLE_TURN_TIMEOUT_MS + 1_000);
+        return EMPTY;
+      });
+
+      expect(await directConsole.send("hello")).toEqual({ kind: "timed_out" });
+    });
+
+    it("answers from the status text when a feed read ends past the deadline after it said answered", async () => {
+      const { api, directConsole, printed, advance } = harness();
+      api.accept.mockResolvedValue(ACCEPTED);
+      api.status.mockResolvedValue(ANSWERED);
+      api.replies
+        .mockImplementationOnce(async () => EMPTY)
+        .mockImplementation(async () => {
+          advance(CONSOLE_TURN_TIMEOUT_MS + 1_000);
+          return EMPTY;
+        });
+
+      expect(await directConsole.send("hello")).toEqual({ kind: "answered" });
+      expect(printed).toEqual([
+        "the answer",
+        "(read from the message's status: its feed entry has not arrived)",
+      ]);
     });
 
     it("stops catching up at its deadline on a feed that keeps growing", {
