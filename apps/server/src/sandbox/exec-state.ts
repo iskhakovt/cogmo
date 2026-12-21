@@ -17,7 +17,7 @@ import type { ExecExit, ExecFailure } from "./exec.js";
  *  - the first event that settles the run decides its outcome, and `settled` is final;
  *  - a deadline or dispose settles at once: teardown is an effect of settling, never a step before it;
  *  - what the transport reports while the start is in flight takes effect after the start's own outcome;
- *  - the exit code is fetched before teardown, which can erase it;
+ *  - the exit code is fetched before teardown, which can change it;
  *  - output is written only before settlement, and only output while `running` restarts the idle deadline;
  *  - a start that completes or fails after settlement is torn down again, for what it acquired late;
  *  - a dispose while a teardown runs retries it if it fails, and one after a failed teardown retries it

@@ -100,8 +100,7 @@ export type ReapSkillVenvsError =
   | { kind: "reap_failed"; message: string };
 
 /**
- * Sweep unreachable per-lockfile-hash venvs under `/skill-venvs/`. Works
- * for any backend whose `SessionSpec.depsCacheVolume` mounts the same
+ * Sweep unreachable per-lockfile-hash venvs under `/skill-venvs/`, the
  * volume the populator writes to.
  *
  * Safety invariants:

@@ -213,7 +213,7 @@ starting ─started─► running ─stream_ended─► draining ─exit_code─
 any live state ─ deadline · dispose · start_failed · stream_failed ─► settled
 ```
 
-`execStreaming()` resolves with the handle once the command runs, so a caller's first write to `stdin` reaches an attached stream. `draining` fetches the exit code.
+`execStreaming()` resolves with the handle once the command has started, its `stdin` attached. `exited` reports a stream that fails after that, and writes to `stdin` fail from then on. `draining` fetches the exit code.
 
 - **Settlement never waits on teardown.** A deadline, `dispose()` or an aborted `signal` settles `exited` at once; teardown is an effect of settling, bounded by its own timeout. A teardown that fails (an unreachable daemon) leaves a logged failure, not a hung caller.
 - **What a teardown stops.** The Engine API has no exec kill, and closing the attach socket leaves the process running, so each command runs under a `sh` wrapper that records its process group, and teardown signals the group (TERM, then KILL) from a second exec.
@@ -224,13 +224,13 @@ any live state ─ deadline · dispose · start_failed · stream_failed ─► s
 
 ### Session state
 
-`SandboxSessionState` is `{ taskId, containerRowId, dockerId }`. A session handle can't cross a step or activity boundary, so the step that creates a session returns its state, and each later one re-attaches with `resume(state)`, which checks the container still exists. That is the crash-recovery contract. The state lives only in step and activity results: no column stores it.
+`SandboxSessionState` is `{ taskId, containerRowId, dockerId }`. A session handle can't cross a step or activity boundary, so the step that creates a session returns its state, and each later one re-attaches with `resume(state)`, which checks the container still exists. That is the crash-recovery contract. The state lives in orchestration history; no column stores it.
 
 Two paths hold no state and work from the task id: execute finds the plan's container with `tryResumeByTaskId`, and every teardown reaps with `deleteByTaskId`.
 
 ### Backend selection
 
-`SANDBOX_BACKEND` accepts `local-docker`, the default (unset or empty) and only backend; `SANDBOX_RUNTIME` unset runs without a sandbox. Env validation refuses any other value, `daytona` included, before a database connection ([Operator upgrade](#operator-upgrade-confirmed)). No consumer branches on the backend or asks what it can do. A connector task runs through the `ConnectorJobs` port and never reaches `SandboxClient` ([connectors.md → Coding on a connector](connectors.md#coding-on-a-connector-proposed)), and the [worker split](#worker-split-proposed) moves the whole backend, bind mount included, to the worker.
+`SANDBOX_BACKEND` accepts `local-docker`, the default (unset or empty) and only backend; `SANDBOX_RUNTIME` unset runs without a sandbox. Env validation refuses any other value, `daytona` included, before a database connection ([Operator upgrade](#operator-upgrade-confirmed)). No consumer branches on the backend or asks what it can do. `[proposed]` A connector task runs through the `ConnectorJobs` port and never reaches `SandboxClient` ([connectors.md → Coding on a connector](connectors.md#coding-on-a-connector-proposed)), and the [worker split](#worker-split-proposed) moves the whole backend, bind mount included, to the worker.
 
 ## Local-Docker Backend
 
@@ -273,7 +273,7 @@ Tested 2026-12-02 with gVisor release-20260406 on a rootless Docker daemon; the 
 
 In order of cost:
 
-1. **Create fields Docker and Podman both honour.** `[confirmed]` Every container the supervisor creates (a coding task, a skills worker or one-shot, the deps populate and reaper, a salvage container) runs with `SecurityOpt: ["no-new-privileges"]` and `CapDrop: ["ALL"]` (`supervisor.ts`). A proxied child's create gets `no-new-privileges` and the child set's capability fields (Create policy), and an exec the proxy forwards into the task's own container runs as the container's user (Exec policy); what that leaves a task unable to install is in [coding-delegation.md → Base Image](coding-delegation.md#base-image-proposed). The default seccomp profile stays, since it denies a container the new user namespace many kernel exploits start from. The Daytona backend sets neither field.
+1. **Create fields Docker and Podman both honour.** `[confirmed]` Every container the supervisor creates (a coding task, a skills worker or one-shot, the deps populate and reaper, a salvage container) runs with `SecurityOpt: ["no-new-privileges"]` and `CapDrop: ["ALL"]` (`supervisor.ts`). A proxied child's create gets `no-new-privileges` and the child set's capability fields (Create policy), and an exec the proxy forwards into the task's own container runs as the container's user (Exec policy); what that leaves a task unable to install is in [coding-delegation.md → Base Image](coding-delegation.md#base-image-proposed). The default seccomp profile stays, since it denies a container the new user namespace many kernel exploits start from.
 2. **A uid range per container.** Rootless Podman with `userns = "auto"` gives each container its own slice of the user's subordinate ids, so container root maps to an id that owns nothing, not to the engine's user. Bind mounts would take `:idmap` to keep the worktree's ownership. A spike decides whether Podman becomes the supported engine: Cogmo targets one. The fallback is a second rootless Docker daemon, owned by another host user, for tasks only.
 3. **[Worker split](#worker-split-proposed).**
 
@@ -982,7 +982,7 @@ tRPC's HTTP client accepts a custom `fetch`, so the Unix-socket case is wired vi
 
 Local-Docker is the only sandbox backend: the Daytona backend is removed, and `SANDBOX_BACKEND=daytona` is refused ([Operator upgrade](#operator-upgrade-confirmed)). The parts of the sandbox abstraction that only a second backend needed are removed with it.
 
-- **It covered part of the workload.** Daytona ran coding delegation and register's check sessions. The skills container tier couldn't start there: the PTY exec held stdin until it ended. Register's test suite never ran there, since `noNetworkSessions` was false, and no session read the dependencies another populated.
+- **It covered part of the workload.** Daytona ran coding delegation and register's check sessions. The skills container tier couldn't start there: the PTY exec held stdin until it ended. Register's test suite never ran there, since a session there couldn't be denied a network, and no session read the dependencies another populated.
 - **The isolation work covers Local-Docker.** The proxy's authorization boundary, the cgroup parent, the reaper and the lineage tables didn't run on Daytona, and a container a task started inside a sandbox was invisible to Cogmo's audit.
 - **A task lost its state between stages.** Verify and every pre-submit fix pass created a fresh sandbox and cloned the repo at full depth; execute reused the plan's sandbox only while Daytona still held it. A sandbox had no home volume and no dependency cache, so each clone reinstalled the repo's dependencies, and work moved between stages through GitHub. Local-Docker keeps one host worktree and one home volume per task. A cold snapshot build after a devbase bump took 5–15 minutes.
 - **It carried debt.** About 1.8k lines of backend and a 1.1k-line replay mock. `@daytona/sdk` 2.x has no per-client `apiUrl`, so Dependabot held the SDK on 0.x, and the SDK was the only parent of `tar`, held on 7 with advisories fixed only in 8.
@@ -1022,7 +1022,7 @@ A deployment on Daytona moves off it in the major's cutover ([orchestration-temp
 - **`SANDBOX_BACKEND=daytona`** is refused before a database connection by `SandboxBackendSchema` (`sandbox/backend-config.ts`): at env validation (`src/env.ts`) in `serve` and in each command that loads the environment, and by `cogmo seed`, which loads no other environment. The message names the configurations that run: `SANDBOX_BACKEND=local-docker` or unset, with a `SANDBOX_RUNTIME` the build accepts, or with `SANDBOX_RUNTIME` unset to run without a sandbox.
 - **A non-terminal `coding_tasks` row with a `git-remote` assignment** is refused by `checkNoUnfinishedGitRemoteTasks` (`agent/coding/check-git-remote-tasks.ts`), a probe on `Database` as `checkUuidv7` is one. It runs under the bootstrap lock ahead of `migratePerFile` at each of that function's callers (`prepareDataLayer`, `migrateAndSeed`, `scripts/migrate.ts`, which validates no env). It guards only a database the major hasn't migrated, the one the previous release can start on again: it passes when `coding_tasks` doesn't exist, and once `owed_events` does: the major's first migration creates that table, which the previous release doesn't have, so a refused start means none of the major's migrations has run. Its query reads only `status` and `worktree_assignment->>'type'`, and names the terminal statuses in its own text, so it binds no enum value a later migration adds. The message lists the task ids and says to finish or cancel them on the previous release.
 
-The probe keeps Daytona work out of the cutover's re-arm, which would fail a task that was mid-run and keep a parked plan that no transport can execute. The operator finishes that work, or cancels it knowingly.
+The probe keeps Daytona work out of the cutover's re-arm, which would fail a task that was mid-run and carry over a parked one that no transport can execute. The operator finishes that work, or cancels it knowingly.
 
 deploy.md → Upgrading from Daytona carries the operator's steps: finish or cancel every coding task before the cutover's stop; at the stop, set up Local-Docker or leave `SANDBOX_RUNTIME` unset, and remove the Daytona variables; start the major, and after a refused start go back to the previous release by the cutover's going-back steps and repeat. Once the cutover is `done`, the operator cleans up:
 
@@ -1034,17 +1034,18 @@ A rollback is the cutover's restore, allowed until the cutover is `done`. With t
 
 ### Failure modes `[confirmed]`
 
-The unit is the `coding_tasks` row, keyed on its id. The removal adds no state, transition, failure reason or step ([coding-delegation.md → Task lifecycle](coding-delegation.md#task-lifecycle-confirmed)). What the cutover itself can fail at is in its own table. The cutover's re-arm of coding tasks, which three rows name, is `[proposed]`: it ships with Temporal's slice 5.
+The unit is the `coding_tasks` row, keyed on its id. The removal adds no state, transition, failure reason or step ([coding-delegation.md → Task lifecycle](coding-delegation.md#task-lifecycle-confirmed)). What the cutover itself can fail at is in its own table. The re-arm of coding tasks that the rows name ([coding-delegation.md → Cutover re-arm](coding-delegation.md#cutover-re-arm)) is designed, not built: it ships with Temporal's slice 5.
 
 | Crash point or condition | State it leaves | Why that's safe, or which residual it is |
 |-|-|-|
 | A start with `SANDBOX_BACKEND=daytona`, or with a non-terminal `git-remote` task on a database the major hasn't migrated | The process exits ahead of migrations; the cutover stays `stopped` | The previous release starts on the same data and finishes the work. |
 | A crash after the probe, before or during migrations | The migrations that committed | If none committed, the next start probes again; once the major's first has, it passes at the table check without reading tasks. Either is safe: only the previous release writes a `git-remote` assignment, and it is stopped. |
 | Two starts at once | One waits on the bootstrap lock | Each probes while it holds the lock. |
-| A task with no assignment at the stop: `queued`, or `planning` ahead of `allocate-worktree`'s write | `failed` (`cutover_abandoned`) | The cutover fails every unfinished task but one parked at `awaiting_approval`. This one holds nothing of Daytona's, and the user delegates it again. |
+| A `queued` task at the stop | `queued` | No run has claimed it, so it has no assignment. The re-arm sends its trigger again, and it runs on a host worktree. |
+| A `planning` task at the stop, ahead of `allocate-worktree`'s write | `failed` (`cutover_abandoned`) | The re-arm fails every task a run held. This one holds nothing of Daytona's, and the user delegates it again. |
 | A run in flight at the stop whose task has ended (`cancelled`, `failed`, `pr_open`) | The terminal row; the run abandoned with Inngest | The re-arm reads only unfinished tasks. **Residual:** a sandbox the run hadn't torn down stays at Daytona until the operator's cleanup. |
 | A skill check, at registration or approval, cut off by the stop | No new row; a deploy being approved stays `pending_approval` | A check writes only once it has passed, and the user registers or approves again. **Residual:** its sandbox stays until the operator's cleanup, or is the organization owner's to delete in a shared one. |
-| The previous release's process still runs when the major starts | Two processes, the cutover's residual | The old one can assign `git-remote` to a task after the probe. **Residual:** the re-arm fails the task, or the first step the major runs for it throws on the assignment and the lane's failure report fails it. A task neither reaches, such as a parked plan or one whose report is lost, stays unfinished until the operator cancels it with `cogmo coding cancel`, which runs because the probe passes once the major has migrated. |
+| The previous release's process still runs when the major starts | Two processes, the cutover's residual | The old one can assign `git-remote` to a task after the probe. **Residual:** the re-arm fails the task if a run held it, and otherwise sends its trigger again, whose run throws on the assignment and fails it. A task neither reaches, such as a plan nobody approves, one the old process wrote after the re-arm read, or one whose failure went unrecorded, stays unfinished until the operator cancels it with `cogmo coding cancel`, which runs because the probe passes once the major has migrated. |
 | Stored rows the major reads: a terminal task's `git-remote` assignment, `sandbox.backend: "daytona"`, `not_run: no_offline_session` | Unchanged | Each still parses ([Stored shapes](#stored-shapes-confirmed)). |
 | `DAYTONA_API_URL`, `DAYTONA_ORGANIZATION_ID` or `COGMO_DAYTONA_API_KEY` still set; the `daytona_api_key` row | Ignored by the sandbox | Nothing in the sandbox reads them; a provider named `daytona` keeps reading its key. |
 | The operator skips the cleanup | The key valid, sandboxes and snapshots stored at Daytona, run branches on the remotes | **Residual:** Cogmo can't reach the account, and nothing sweeps the branches. |

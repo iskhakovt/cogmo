@@ -350,9 +350,9 @@ export function isLockfileContentRefusal(message: string): boolean {
 const DEFAULT_POPULATE_TIMEOUT_MS = 180_000;
 
 /**
- * The skills image's runtime interpreter, named by path: a backend's exec need
- * not keep the image's `PATH`, and a bare `python3` may be the base image's
- * interpreter, which has no `cogmo_skills_runtime`.
+ * The skills image's runtime interpreter, named by path so that it doesn't
+ * depend on an exec's `PATH`: the base image's `python3` has no
+ * `cogmo_skills_runtime`.
  */
 export const RUNTIME_PYTHON = "/opt/cogmo-skills/.venv/bin/python3";
 

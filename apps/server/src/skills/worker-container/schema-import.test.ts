@@ -8,11 +8,6 @@ import {
 import { isUuid } from "../../util/uuid.js";
 import { makeSandboxSchemaImporter } from "./schema-import.js";
 
-/** A Local-Docker sandbox whose sessions answer each exec with the next script. */
-function harness(...scripts: ExecScript[]): SessionHarness {
-  return sessionHarness(...scripts);
-}
-
 const VOLUME = "cogmo-skills-venvs";
 const LOCKFILE = { hash: "c".repeat(64), contents: "idna==3.10 --hash=sha256:00\n" };
 const BODY = "from pydantic import BaseModel\n\nclass Input(BaseModel):\n    city: str\n";
@@ -32,7 +27,7 @@ function importer(h: SessionHarness, depsCacheVolumeName: string | undefined) {
 
 describe("makeSandboxSchemaImporter", () => {
   it("imports a skill with no dependencies in one session created with no network", async () => {
-    const h = harness({ stdout: SCHEMAS_REPLY, exitCode: 0 });
+    const h = sessionHarness({ stdout: SCHEMAS_REPLY, exitCode: 0 });
 
     const imported = await importer(h, undefined).importSchemas({
       body: BODY,
@@ -59,7 +54,7 @@ describe("makeSandboxSchemaImporter", () => {
   });
 
   it("imports a skill with dependencies in one session with no network, activating the venv on the shared volume", async () => {
-    const h = harness({ stdout: SCHEMAS_REPLY, exitCode: 0 });
+    const h = sessionHarness({ stdout: SCHEMAS_REPLY, exitCode: 0 });
 
     const imported = await importer(h, VOLUME).importSchemas({
       body: BODY,
@@ -82,7 +77,7 @@ describe("makeSandboxSchemaImporter", () => {
   });
 
   it("stops an import the register's signal aborts", async () => {
-    const h = harness({ hang: true });
+    const h = sessionHarness({ hang: true });
     const controller = new AbortController();
 
     const pending = importer(h, VOLUME).importSchemas({
@@ -105,7 +100,7 @@ describe("makeSandboxSchemaImporter", () => {
   });
 
   it("refuses a lockfile with no shared venv volume to carry its venv, as a caller bug", async () => {
-    const h = harness();
+    const h = sessionHarness();
 
     await expect(
       importer(h, undefined).importSchemas({
@@ -143,7 +138,7 @@ describe("makeSandboxSchemaImporter", () => {
   ] satisfies { name: string; script: ExecScript; error: unknown }[])(
     "$name",
     async ({ script, error }) => {
-      const h = harness(script);
+      const h = sessionHarness(script);
 
       const imported = await importer(h, undefined).importSchemas({
         body: BODY,
@@ -158,7 +153,7 @@ describe("makeSandboxSchemaImporter", () => {
   );
 
   it("refuses a reply past its cap", async () => {
-    const h = harness({ stdout: "x".repeat(1024 * 1024 + 1), exitCode: 0 });
+    const h = sessionHarness({ stdout: "x".repeat(1024 * 1024 + 1), exitCode: 0 });
 
     const imported = await importer(h, undefined).importSchemas({
       body: BODY,
@@ -174,7 +169,7 @@ describe("makeSandboxSchemaImporter", () => {
   });
 
   it("reports a session that does not start as unavailable", async () => {
-    const h = harness();
+    const h = sessionHarness();
     vi.mocked(h.sandbox.create).mockRejectedValueOnce(new Error("daemon unreachable"));
 
     const imported = await importer(h, undefined).importSchemas({
