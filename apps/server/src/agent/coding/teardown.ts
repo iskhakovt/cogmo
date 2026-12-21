@@ -291,9 +291,7 @@ export interface TeardownDeps {
  * for a git-remote assignment, or `errored` when loading the identity threw.
  */
 export type SafeTeardownResult =
-  | TeardownResult
-  | { kind: "no_host_worktree" }
-  | { kind: "errored"; reason: string };
+  TeardownResult | { kind: "no_host_worktree" } | { kind: "errored"; reason: string };
 
 /**
  * Best-effort wrapper around {@link teardownWorktree} for failure / cancel

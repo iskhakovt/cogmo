@@ -25,9 +25,7 @@ export interface CheckCooldownLapseArgs {
  * newer write's epoch holds the conversation, or the conversation is gone.
  */
 export type CooldownLapse =
-  | { kind: "wait"; remainingMs: number }
-  | { kind: "lapsed" }
-  | { kind: "superseded" };
+  { kind: "wait"; remainingMs: number } | { kind: "lapsed" } | { kind: "superseded" };
 
 export async function checkCooldownLapse(
   deps: CheckCooldownLapseDeps,

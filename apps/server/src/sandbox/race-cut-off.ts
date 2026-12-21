@@ -1,8 +1,6 @@
 /** How an insert raced against its create's cut-off ended. */
 export type InsertOutcome<T> =
-  | { kind: "inserted"; row: T }
-  | { kind: "failed"; cause: unknown }
-  | { kind: "cut_off" };
+  { kind: "inserted"; row: T } | { kind: "failed"; cause: unknown } | { kind: "cut_off" };
 
 /**
  * The insert's outcome, or the cut-off's, whichever comes first; the abort

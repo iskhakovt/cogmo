@@ -19,8 +19,7 @@ export interface Cutover {
 
 /** Whether `completeCutover` moved the row, or the status it found instead. */
 export type CutoverTransition =
-  | { kind: "transitioned" }
-  | { kind: "stale"; status: CutoverStatusValue };
+  { kind: "transitioned" } | { kind: "stale"; status: CutoverStatusValue };
 
 export interface CutoverStore {
   /**

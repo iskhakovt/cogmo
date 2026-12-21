@@ -427,8 +427,7 @@ export type PreDispatchErrorKind = Extract<
  * `executed` row records it: an output or an error.
  */
 export type ExecutedOutcome =
-  | { kind: "output"; output: unknown | null }
-  | { kind: "error"; error: SkillRunError };
+  { kind: "output"; output: unknown | null } | { kind: "error"; error: SkillRunError };
 
 /**
  * A finished run's verdict, one shape per terminal status: the columns
@@ -436,8 +435,7 @@ export type ExecutedOutcome =
  * on the row.
  */
 export type SkillRunVerdict =
-  | { status: "success"; output: unknown | null }
-  | { status: "error"; error: SkillRunError };
+  { status: "success"; output: unknown | null } | { status: "error"; error: SkillRunError };
 
 /** A cron fire's skip, as the tombstone {@link SkillStore.skipKeyedRun} writes. */
 export interface SkipKeyedRunParams {
@@ -474,8 +472,7 @@ export type ExecuteRunTransition =
 
 /** Outcome of {@link SkillStore.transitionToFinished}. */
 export type FinishRunTransition =
-  | { kind: "transitioned" }
-  | { kind: "already_finished"; row: SkillRunRow };
+  { kind: "transitioned" } | { kind: "already_finished"; row: SkillRunRow };
 
 /**
  * A run in flight past its bound: `started` and never dispatched, or

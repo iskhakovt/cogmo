@@ -1,0 +1,1 @@
+The skills toolchain moves to uv 0.13.12 and pyrefly 1.5.2. pyrefly 1.5.2 drops two false positives that 1.5.0 introduced: a `cached_property`'s attributes read through its class, and a partial `model_construct` on a pydantic model.

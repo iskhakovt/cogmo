@@ -1,0 +1,1 @@
+postgres-js 4.2.0, which parses `max` from a connection URL or `PGMAX` instead of keeping the string. The bootstrap lock's pool-size check refuses the same pools; its refusal now names a non-numeric `max` as `max=NaN`, an empty one as `max=0`, and `false` or `disable` as `max=false`.

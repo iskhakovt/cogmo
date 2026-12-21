@@ -445,9 +445,7 @@ async function attachOrigin(
  * skill to keep, so an adopt replaces it and a publish has nothing to push.
  */
 type LocalMain =
-  | { kind: "unborn" }
-  | { kind: "cogmo_only"; sha: string }
-  | { kind: "populated"; sha: string };
+  { kind: "unborn" } | { kind: "cogmo_only"; sha: string } | { kind: "populated"; sha: string };
 
 async function classifyLocalMain(repoPath: string): Promise<LocalMain> {
   const sha = await getMainSha(repoPath);

@@ -49,9 +49,7 @@ export type Turn =
  * no longer holds, `not_found` when no turn has the key.
  */
 export type TurnStateTransition =
-  | { kind: "transitioned"; turn: Turn }
-  | { kind: "stale"; turn: Turn }
-  | { kind: "not_found" };
+  { kind: "transitioned"; turn: Turn } | { kind: "stale"; turn: Turn } | { kind: "not_found" };
 
 /**
  * The conversation as its write found it, and the transaction's clock. Every

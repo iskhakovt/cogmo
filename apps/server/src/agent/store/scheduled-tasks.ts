@@ -56,9 +56,7 @@ export interface ScheduledTask {
 
 /** `enableScheduledTask`'s outcome: a one-off that has fired is never enabled again. */
 export type EnableScheduledTaskOutcome =
-  | { kind: "enabled" }
-  | { kind: "already_fired" }
-  | { kind: "not_found" };
+  { kind: "enabled" } | { kind: "already_fired" } | { kind: "not_found" };
 
 /** The `scheduled_tasks` rows: prompts the ticker fires as a profile, once or on a cron. */
 export interface ScheduledTaskStore {
