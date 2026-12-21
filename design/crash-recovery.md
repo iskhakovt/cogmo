@@ -80,10 +80,15 @@ The non-durable regions are:
 
 Each delivery step reads its row and sends only while it is `owed` and its session active, keyed on the row; a covered session's row sends only the media, not the text it saw stream. A part that would reach the chat empty (no attachment, and no text once the channel's renderer has run) settles `skipped` (`no_text`) when no medium was outstanding; when every outstanding download failed it is `nothing_to_send`, which fails the attempt and leaves the row `owed`. A send that lands before the step's result is recorded is sent again on the retry (at least once). A step out of attempts settles its row `failed` in `fail-delivery-<i>` and the turn goes on to `send-response`: the transcript holds the reply. Media bytes and audio flow through the step body in memory; a step returns only its outcome.
 
-**Delivery residuals.** A failed download is a loss: it is skipped when the part has text or another attachment to send, so that row settles `delivered` without it; when nothing else would reach the chat, the attempt fails (`nothing_to_send`) and `fail-delivery-<i>` settles the row `failed` once attempts run out. The others are duplicates:
+**Delivery residuals.** A failed download is a loss: it is skipped when the part has text or another attachment to send, so that row settles `delivered` without it; when nothing else would reach the chat, the attempt fails (`nothing_to_send`) and `fail-delivery-<i>` settles the row `failed` once attempts run out. Two more leave a session short of the full reply, which the transcript holds:
+
+- *A session that joins mid-stream* (a web tab opened between iterations) is covered by what its handle carried from then on, as is a fresh handle after a process dies mid-stream: the tail it got counts.
+- *A web session's `streamed` records frames that reached a connection of its tab, not what the browser rendered.* The server pairs a tool's result with its start per handle, and a tab whose chat state was rebuilt mid-turn under the same address (navigating away and back) discards a result whose start its new state never saw. Web has no batch delivery, so no row status would send it again; the tab shows the reply when it next loads history.
+
+The others are duplicates:
+
 
 - *A send whose outcome is unknown* is sent again (at least once, above).
-- *A session that joins mid-stream* (a web tab opened between iterations) is covered by what its handle carried from then on, as is a fresh handle after a process dies mid-stream: the tail it got counts, the head it missed is in the transcript.
 - *Media streamed in another process* go again: the handle that reports what a session's stream sent lives in the process that sent it.
 - *A replaced handle is never covered*, even when the retried iteration streamed the whole reply into it: the router can't tell a full replay from its tail, so the session is sent the reply again as a message.
 - *An evicted run.* The router keeps coverage for the 256 most recently prepared runs; a run evicted while live rebuilds as uncovered, so its sessions are sent the reply again as a message, without the media their handles report sent.
