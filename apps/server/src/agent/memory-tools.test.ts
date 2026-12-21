@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { MemoryProvider } from "../memory/provider.js";
-import { mockFilesService } from "../test/factories.js";
+import { mockFilesService, toolCallContext } from "../test/factories.js";
 import { memoryRecall, memoryReflect, memoryRetain, memoryTools } from "./memory-tools.js";
 import type { Service } from "./service.js";
 import { createService } from "./service.js";
@@ -27,7 +27,15 @@ describe("memory_recall", () => {
     const caps = mockService();
     await memoryRecall.handler({ query: "Alice" }, caps);
 
-    expect(caps.memory.recall).toHaveBeenCalledWith("Alice");
+    expect(caps.memory.recall).toHaveBeenCalledWith("Alice", {});
+  });
+
+  it("passes the call's signal to the recall", async () => {
+    const caps = mockService();
+    const ctx = toolCallContext("k");
+    await memoryRecall.handler({ query: "Alice" }, caps, ctx);
+
+    expect(caps.memory.recall).toHaveBeenCalledWith("Alice", { signal: ctx.signal });
   });
 
   it("returns formatted memories", async () => {
@@ -122,6 +130,17 @@ describe("memory_reflect", () => {
 
     expect(caps.memory.reflect).toHaveBeenCalledWith("what do I know about Alice?", {
       budget: "low",
+    });
+  });
+
+  it("passes the call's signal to the reflect", async () => {
+    const caps = mockService();
+    const ctx = toolCallContext("k");
+    await memoryReflect.handler({ query: "project risks" }, caps, ctx);
+
+    expect(caps.memory.reflect).toHaveBeenCalledWith("project risks", {
+      budget: "low",
+      signal: ctx.signal,
     });
   });
 

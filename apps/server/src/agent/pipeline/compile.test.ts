@@ -53,6 +53,15 @@ describe("compilePipeline", () => {
     expect(call.system).toContain("delegate_coding");
   });
 
+  it("passes the caller's signal to the compile's request", async () => {
+    const { provider, chat } = mockProvider([validPipelineDefinition()]);
+    const signal = new AbortController().signal;
+
+    await compilePipeline(deps(provider), { sourceText: "do the issue flow", signal });
+
+    expect(chat).toHaveBeenCalledWith(expect.anything(), { signal });
+  });
+
   it("feeds deterministic-validation issues back and succeeds on retry", async () => {
     const bad = validPipelineDefinition();
     const badStage = expectDefined(bad.stages[0], "stage");

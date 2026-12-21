@@ -14,7 +14,7 @@ import { err, ok } from "neverthrow";
 import { describe, expect, it, vi } from "vitest";
 import { encryptBuffer, isEncrypted } from "../secrets/blob-envelope.js";
 import { deriveMasterKey, generateMasterKey, parseMasterKey } from "../secrets/encryption.js";
-import { createFileService, describeFileError } from "./files.js";
+import { createFileWorkspace, describeFileError, type FileWorkspace } from "./files.js";
 
 type S3Command = HeadObjectCommand | GetObjectCommand | PutObjectCommand | ListObjectsV2Command;
 
@@ -65,7 +65,7 @@ interface Routes {
  */
 function s3Mock(routes: Routes = {}) {
   const calls: CommandLog[] = [];
-  const send = vi.fn(async (cmd: S3Command) => {
+  const send = vi.fn(async (cmd: S3Command, _options?: unknown) => {
     if (cmd instanceof HeadObjectCommand) {
       calls.push({ kind: "head", input: cmd.input });
       if (!routes.head) throw new NotFound({ $metadata: {}, message: "" });
@@ -105,15 +105,24 @@ function testKey(): Uint8Array {
   return deriveMasterKey(parseMasterKey(generateMasterKey()), "cogmo/s3-objects/v1");
 }
 
+/** One conversation's files namespace over `client`. */
+function conversationFiles(
+  client: never,
+  bucket: string,
+  encryption?: { key: Uint8Array },
+): ReturnType<FileWorkspace["forConversation"]> {
+  return createFileWorkspace(client, bucket, encryption).forConversation("conv-1");
+}
+
 const T0 = new Date("2026-05-19T10:00:00Z");
 const T1 = new Date("2026-05-19T11:00:00Z");
 
-describe("createFileService.read", () => {
+describe("createFileWorkspace.read", () => {
   it("returns file content from S3 GET", async () => {
     const { client, calls } = s3Mock({
       get: () => ({ Body: body("hello world"), LastModified: T0 }),
     });
-    const files = createFileService(client, "bucket");
+    const files = conversationFiles(client, "bucket");
 
     const result = await files.read("notes/test.md");
 
@@ -123,7 +132,7 @@ describe("createFileService.read", () => {
 
   it("returns not_found on NoSuchKey", async () => {
     const { client } = s3Mock();
-    const files = createFileService(client, "bucket");
+    const files = conversationFiles(client, "bucket");
 
     const result = await files.read("missing.txt");
 
@@ -137,7 +146,7 @@ describe("createFileService.read", () => {
         throw new Error("network error");
       },
     });
-    const files = createFileService(client, "bucket");
+    const files = conversationFiles(client, "bucket");
 
     await expect(files.read("f")).rejects.toThrow("network error");
   });
@@ -148,7 +157,7 @@ describe("createFileService.read", () => {
         throw new Error("head exploded");
       },
     });
-    const files = createFileService(client, "bucket");
+    const files = conversationFiles(client, "bucket");
 
     await expect(files.write("f.md", "x")).rejects.toThrow("head exploded");
   });
@@ -156,7 +165,7 @@ describe("createFileService.read", () => {
   it("truncates oversized content and appends a marker", async () => {
     const huge = "x".repeat(150_000);
     const { client } = s3Mock({ get: () => ({ Body: body(huge), LastModified: T0 }) });
-    const files = createFileService(client, "bucket");
+    const files = conversationFiles(client, "bucket");
 
     const result = (await files.read("big.txt"))._unsafeUnwrap();
 
@@ -168,7 +177,7 @@ describe("createFileService.read", () => {
     // The emoji's two UTF-16 units straddle the 100,000-unit limit.
     const content = `${"x".repeat(99_999)}😀${"y".repeat(10)}`;
     const { client } = s3Mock({ get: () => ({ Body: body(content), LastModified: T0 }) });
-    const files = createFileService(client, "bucket");
+    const files = conversationFiles(client, "bucket");
 
     const result = (await files.read("emoji.txt"))._unsafeUnwrap();
 
@@ -177,11 +186,11 @@ describe("createFileService.read", () => {
   });
 });
 
-describe("createFileService.write", () => {
+describe("createFileWorkspace.write", () => {
   it("creates a new file without requiring a prior read", async () => {
     // HEAD returns NotFound by default, so write skips the freshness check.
     const { client, calls } = s3Mock();
-    const files = createFileService(client, "bucket");
+    const files = conversationFiles(client, "bucket");
 
     await files.write("notes/new.md", "fresh content");
 
@@ -197,7 +206,7 @@ describe("createFileService.write", () => {
 
   it("rejects overwrite of an existing file when it was never read", async () => {
     const { client } = s3Mock({ head: () => ({ LastModified: T0 }) });
-    const files = createFileService(client, "bucket");
+    const files = conversationFiles(client, "bucket");
 
     expect(await files.write("notes/existing.md", "new")).toEqual(
       err({ kind: "not_read", path: "notes/existing.md", op: "overwrite" }),
@@ -209,7 +218,7 @@ describe("createFileService.write", () => {
       head: () => ({ LastModified: T0 }),
       get: () => ({ Body: body("original"), LastModified: T0 }),
     });
-    const files = createFileService(client, "bucket");
+    const files = conversationFiles(client, "bucket");
 
     await files.read("notes/x.md");
     await files.write("notes/x.md", "updated");
@@ -223,7 +232,7 @@ describe("createFileService.write", () => {
       head: () => ({ LastModified: T0 }),
       get: () => ({ Body: body("original"), LastModified: T0 }),
     });
-    const files = createFileService(client, "bucket");
+    const files = conversationFiles(client, "bucket");
 
     await files.read("notes/x.md");
     await files.write("notes/x.md", "updated");
@@ -241,7 +250,7 @@ describe("createFileService.write", () => {
         // Freshness re-fetch sees different bytes.
         .mockResolvedValueOnce({ Body: body("someone else wrote"), LastModified: T1 }),
     });
-    const files = createFileService(client, "bucket");
+    const files = conversationFiles(client, "bucket");
 
     await files.read("notes/x.md");
     expect(await files.write("notes/x.md", "my edit")).toEqual(
@@ -258,7 +267,7 @@ describe("createFileService.write", () => {
         .mockResolvedValueOnce({ Body: body("same"), LastModified: T0 })
         .mockResolvedValueOnce({ Body: body("same"), LastModified: T1 }),
     });
-    const files = createFileService(client, "bucket");
+    const files = conversationFiles(client, "bucket");
 
     await files.read("notes/x.md");
     await files.write("notes/x.md", "replacement");
@@ -272,7 +281,7 @@ describe("createFileService.write", () => {
       head: () => ({ LastModified: T0 }),
       get: () => ({ Body: body(huge), LastModified: T0 }),
     });
-    const files = createFileService(client, "bucket");
+    const files = conversationFiles(client, "bucket");
 
     await files.read("big.txt"); // returns truncated marker, caches isPartialView
     expect(await files.write("big.txt", "short replacement")).toEqual(
@@ -288,7 +297,7 @@ describe("createFileService.write", () => {
     const { client, calls } = s3Mock({
       get: () => ({ Body: body("from disk"), LastModified: T0 }),
     });
-    const files = createFileService(client, "bucket");
+    const files = conversationFiles(client, "bucket");
 
     await files.write("notes/x.md", "from write");
     const result = await files.read("notes/x.md");
@@ -311,7 +320,7 @@ describe("createFileService.write", () => {
         return {};
       },
     });
-    const files = createFileService(client, "bucket");
+    const files = conversationFiles(client, "bucket");
 
     await files.write("notes/n.md", "alpha beta gamma");
     expect(await files.edit("notes/n.md", "beta", "BETA")).toEqual(ok(undefined));
@@ -322,7 +331,7 @@ describe("createFileService.write", () => {
   });
 });
 
-describe("createFileService.edit", () => {
+describe("createFileWorkspace.edit", () => {
   it("rejects edit when the file no longer exists on disk since the read", async () => {
     // GET succeeds for the initial read; HEAD on the subsequent edit returns
     // NotFound, modelling an external deletion between read and edit. Edit
@@ -330,7 +339,7 @@ describe("createFileService.edit", () => {
     const { client } = s3Mock({
       get: () => ({ Body: body("contents"), LastModified: T0 }),
     });
-    const files = createFileService(client, "bucket");
+    const files = conversationFiles(client, "bucket");
 
     await files.read("f.md");
     expect(await files.edit("f.md", "contents", "new contents")).toEqual(
@@ -346,7 +355,7 @@ describe("createFileService.edit", () => {
       head: () => ({ LastModified: T0 }),
       get: () => ({ Body: body("contents"), LastModified: T0 }),
     });
-    const files = createFileService(client, "bucket");
+    const files = conversationFiles(client, "bucket");
 
     await files.read("f.md");
     expect(await files.edit("f.md", "", "x")).toEqual(
@@ -356,7 +365,7 @@ describe("createFileService.edit", () => {
 
   it("rejects edit when the file was not read first", async () => {
     const { client } = s3Mock({ head: () => ({ LastModified: T0 }) });
-    const files = createFileService(client, "bucket");
+    const files = conversationFiles(client, "bucket");
 
     expect(await files.edit("f.md", "a", "b")).toEqual(
       err({ kind: "not_read", path: "f.md", op: "edit" }),
@@ -369,7 +378,7 @@ describe("createFileService.edit", () => {
       head: () => ({ LastModified: T0 }),
       get: () => ({ Body: body(huge), LastModified: T0 }),
     });
-    const files = createFileService(client, "bucket");
+    const files = conversationFiles(client, "bucket");
 
     await files.read("big.txt");
     expect(await files.edit("big.txt", "needle", "found")).toEqual(
@@ -382,7 +391,7 @@ describe("createFileService.edit", () => {
       head: () => ({ LastModified: T0 }),
       get: () => ({ Body: body("alpha"), LastModified: T0 }),
     });
-    const files = createFileService(client, "bucket");
+    const files = conversationFiles(client, "bucket");
 
     await files.read("f.md");
     expect(await files.edit("f.md", "missing", "x")).toEqual(
@@ -395,7 +404,7 @@ describe("createFileService.edit", () => {
       head: () => ({ LastModified: T0 }),
       get: () => ({ Body: body("foo foo"), LastModified: T0 }),
     });
-    const files = createFileService(client, "bucket");
+    const files = conversationFiles(client, "bucket");
 
     await files.read("f.md");
     const result = await files.edit("f.md", "foo", "bar");
@@ -409,7 +418,7 @@ describe("createFileService.edit", () => {
       head: () => ({ LastModified: T0 }),
       get: () => ({ Body: body("Hello, world!"), LastModified: T0 }),
     });
-    const files = createFileService(client, "bucket");
+    const files = conversationFiles(client, "bucket");
 
     await files.read("f.md");
     await files.edit("f.md", "world", "there");
@@ -423,7 +432,7 @@ describe("createFileService.edit", () => {
       head: () => ({ LastModified: T0 }),
       get: () => ({ Body: body("foo foo foo"), LastModified: T0 }),
     });
-    const files = createFileService(client, "bucket");
+    const files = conversationFiles(client, "bucket");
 
     await files.read("f.md");
     await files.edit("f.md", "foo", "bar", { replaceAll: true });
@@ -437,7 +446,7 @@ describe("createFileService.edit", () => {
       head: () => ({ LastModified: T0 }),
       get: () => ({ Body: body("alpha"), LastModified: T0 }),
     });
-    const files = createFileService(client, "bucket");
+    const files = conversationFiles(client, "bucket");
 
     await files.read("f.md");
     expect(await files.edit("f.md", "alpha", "alpha")).toEqual(
@@ -453,7 +462,7 @@ describe("createFileService.edit", () => {
         .mockResolvedValueOnce({ Body: body("original needle"), LastModified: T0 })
         .mockResolvedValueOnce({ Body: body("rewritten"), LastModified: T1 }),
     });
-    const files = createFileService(client, "bucket");
+    const files = conversationFiles(client, "bucket");
 
     await files.read("f.md");
     expect(await files.edit("f.md", "needle", "thread")).toEqual(
@@ -466,7 +475,7 @@ describe("createFileService.edit", () => {
       head: () => ({ LastModified: T0 }),
       get: () => ({ Body: body("one two three"), LastModified: T0 }),
     });
-    const files = createFileService(client, "bucket");
+    const files = conversationFiles(client, "bucket");
 
     await files.read("f.md");
     await files.edit("f.md", "two", "TWO");
@@ -477,26 +486,157 @@ describe("createFileService.edit", () => {
   });
 });
 
-describe("createFileService — read state is per-instance", () => {
-  it("a separate service instance does not inherit reads", async () => {
-    const { client: clientA } = s3Mock({
+describe("createFileWorkspace — read state is per conversation", () => {
+  function existingFile(content: string) {
+    return s3Mock({
       head: () => ({ LastModified: T0 }),
-      get: () => ({ Body: body("contents"), LastModified: T0 }),
+      get: () => ({ Body: body(content), LastModified: T0 }),
     });
-    const { client: clientB } = s3Mock({ head: () => ({ LastModified: T0 }) });
+  }
 
-    const a = createFileService(clientA, "bucket");
-    const b = createFileService(clientB, "bucket");
+  it("a read in one conversation gates a later turn's write in the same conversation", async () => {
+    const { client, calls } = existingFile("contents");
+    const workspace = createFileWorkspace(client, "bucket");
 
-    await a.read("f.md");
-    // Instance B never read f.md — even though it exists on its (mock) S3.
-    expect(await b.write("f.md", "x")).toEqual(
+    await workspace.forConversation("conv-a").read("f.md");
+
+    expect(await workspace.forConversation("conv-a").write("f.md", "x")).toEqual(ok(undefined));
+    expect(calls.filter((c) => c.kind === "put")).toHaveLength(1);
+  });
+
+  it("a read in one conversation does not open a write in another", async () => {
+    const { client, calls } = existingFile("contents");
+    const workspace = createFileWorkspace(client, "bucket");
+
+    await workspace.forConversation("conv-a").read("f.md");
+
+    expect(await workspace.forConversation("conv-b").write("f.md", "x")).toEqual(
+      err({ kind: "not_read", path: "f.md", op: "overwrite" }),
+    );
+    expect(calls.some((c) => c.kind === "put")).toBe(false);
+  });
+
+  it("a run's namespace sees neither a conversation's reads nor another run's", async () => {
+    const { client } = existingFile("contents");
+    const workspace = createFileWorkspace(client, "bucket");
+    await workspace.forConversation("conv-a").read("f.md");
+    const first = workspace.forRun();
+    await first.read("f.md");
+
+    expect(await workspace.forRun().write("f.md", "x")).toEqual(
+      err({ kind: "not_read", path: "f.md", op: "overwrite" }),
+    );
+    expect(await first.write("f.md", "x")).toEqual(ok(undefined));
+  });
+});
+
+describe("createFileWorkspace.write — bytes already stored", () => {
+  it("succeeds unread when the stored bytes equal the content, without a PUT", async () => {
+    const { client, calls } = s3Mock({
+      head: () => ({ LastModified: T0 }),
+      get: () => ({ Body: body("same bytes"), LastModified: T0 }),
+    });
+    const files = conversationFiles(client, "bucket");
+
+    expect(await files.write("notes/x.md", "same bytes")).toEqual(ok(undefined));
+    expect(calls.some((c) => c.kind === "put")).toBe(false);
+  });
+
+  it("records the write as read, so an edit follows without a read", async () => {
+    const { client, calls } = s3Mock({
+      head: () => ({ LastModified: T0 }),
+      get: () => ({ Body: body("alpha beta"), LastModified: T0 }),
+    });
+    const files = conversationFiles(client, "bucket");
+
+    await files.write("notes/x.md", "alpha beta");
+
+    expect(await files.edit("notes/x.md", "beta", "gamma")).toEqual(ok(undefined));
+    expect(calls.find((c) => c.kind === "put")?.input).toMatchObject({ Body: "alpha gamma" });
+  });
+
+  it("succeeds over a truncated read and over drifted bytes when the content matches", async () => {
+    const huge = "z".repeat(150_000);
+    const partial = conversationFiles(
+      s3Mock({
+        head: () => ({ LastModified: T0 }),
+        get: () => ({ Body: body(huge), LastModified: T0 }),
+      }).client,
+      "bucket",
+    );
+    await partial.read("big.txt");
+    expect(await partial.write("big.txt", huge)).toEqual(ok(undefined));
+
+    const drifted = conversationFiles(
+      s3Mock({
+        head: () => ({ LastModified: T1 }),
+        get: vi
+          .fn()
+          .mockResolvedValueOnce({ Body: body("original"), LastModified: T0 })
+          .mockResolvedValue({ Body: body("theirs"), LastModified: T1 }),
+      }).client,
+      "bucket",
+    );
+    await drifted.read("f.md");
+    expect(await drifted.write("f.md", "theirs")).toEqual(ok(undefined));
+  });
+
+  it("decrypts the stored bytes before comparing", async () => {
+    const key = testKey();
+    const { client, calls } = s3Mock({
+      head: () => ({ LastModified: T0 }),
+      get: () => ({
+        Body: bytesBody(encryptBuffer(Buffer.from("secret note", "utf-8"), key)),
+        LastModified: T0,
+      }),
+    });
+    const files = conversationFiles(client, "bucket", { key });
+
+    expect(await files.write("n.md", "secret note")).toEqual(ok(undefined));
+    expect(calls.some((c) => c.kind === "put")).toBe(false);
+  });
+
+  it("refuses unread when the stored bytes differ, or the object is gone by the compare", async () => {
+    const differs = conversationFiles(
+      s3Mock({
+        head: () => ({ LastModified: T0 }),
+        get: () => ({ Body: body("other"), LastModified: T0 }),
+      }).client,
+      "bucket",
+    );
+    expect(await differs.write("f.md", "mine")).toEqual(
+      err({ kind: "not_read", path: "f.md", op: "overwrite" }),
+    );
+
+    const gone = conversationFiles(s3Mock({ head: () => ({ LastModified: T0 }) }).client, "bucket");
+    expect(await gone.write("f.md", "mine")).toEqual(
       err({ kind: "not_read", path: "f.md", op: "overwrite" }),
     );
   });
 });
 
-describe("createFileService.list", () => {
+describe("createFileWorkspace — the caller's signal", () => {
+  it("passes the signal to every request a call makes", async () => {
+    const { client, send } = s3Mock({
+      head: () => ({ LastModified: T0 }),
+      get: () => ({ Body: body("a b"), LastModified: T0 }),
+    });
+    const files = conversationFiles(client, "bucket");
+    const signal = new AbortController().signal;
+
+    await files.read("f.md", { signal });
+    await files.write("f.md", "a c", { signal });
+    await files.edit("f.md", "c", "d", { signal });
+    await files.list("f", { signal });
+
+    expect(send.mock.calls.length).toBeGreaterThanOrEqual(6);
+    for (const [, options] of send.mock.calls) {
+      expect(options).toEqual({ abortSignal: signal });
+    }
+  });
+});
+
+describe("createFileWorkspace.list", () => {
   it("returns mapped entries with prefix", async () => {
     const { client, calls } = s3Mock({
       list: () => ({
@@ -506,7 +646,7 @@ describe("createFileService.list", () => {
         ],
       }),
     });
-    const files = createFileService(client, "bucket");
+    const files = conversationFiles(client, "bucket");
 
     const result = await files.list("notes/");
 
@@ -520,14 +660,14 @@ describe("createFileService.list", () => {
   it("returns empty array when no contents", async () => {
     // S3 omits Contents when the bucket is empty; we model that with an empty list response.
     const { client } = s3Mock({ list: () => ({}) });
-    const files = createFileService(client, "bucket");
+    const files = conversationFiles(client, "bucket");
 
     expect(await files.list()).toEqual([]);
   });
 
   it("omits prefix when not provided", async () => {
     const { client, calls } = s3Mock({ list: () => ({ Contents: [] }) });
-    const files = createFileService(client, "bucket");
+    const files = conversationFiles(client, "bucket");
 
     await files.list();
 
@@ -535,11 +675,11 @@ describe("createFileService.list", () => {
   });
 });
 
-describe("createFileService — client-side encryption", () => {
+describe("createFileWorkspace — client-side encryption", () => {
   it("write encrypts utf-8 bytes and stores with octet-stream content-type", async () => {
     const key = testKey();
     const { client, calls } = s3Mock();
-    const files = createFileService(client, "bucket", { key });
+    const files = conversationFiles(client, "bucket", { key });
 
     await files.write("notes/secret.md", "hello plaintext");
 
@@ -561,7 +701,7 @@ describe("createFileService — client-side encryption", () => {
     const { client } = s3Mock({
       get: () => ({ Body: bytesBody(ciphertext), LastModified: T0 }),
     });
-    const files = createFileService(client, "bucket", { key });
+    const files = conversationFiles(client, "bucket", { key });
 
     expect(await files.read("notes/secret.md")).toEqual(ok("notes content"));
   });
@@ -572,7 +712,7 @@ describe("createFileService — client-side encryption", () => {
     const { client } = s3Mock({
       get: () => ({ Body: bytesBody(legacy), LastModified: T0 }),
     });
-    const files = createFileService(client, "bucket", { key });
+    const files = conversationFiles(client, "bucket", { key });
 
     expect(await files.read("notes/legacy.md")).toEqual(ok("legacy plaintext markdown"));
   });
@@ -582,7 +722,7 @@ describe("createFileService — client-side encryption", () => {
     const { client } = s3Mock({
       get: () => ({ Body: bytesBody(ciphertext), LastModified: T0 }),
     });
-    const files = createFileService(client, "bucket", { key: testKey() });
+    const files = conversationFiles(client, "bucket", { key: testKey() });
 
     await expect(files.read("notes/secret.md")).rejects.toThrow();
   });
@@ -603,7 +743,7 @@ describe("createFileService — client-side encryption", () => {
         return { Body: bytesBody(stored), LastModified: T0 };
       },
     });
-    const files = createFileService(client, "bucket", { key });
+    const files = conversationFiles(client, "bucket", { key });
 
     const original = "🔒 секрет 密码 — emoji + кириллица + 汉字";
     await files.write("notes/u.md", original);
@@ -619,7 +759,7 @@ describe("createFileService — client-side encryption", () => {
       head: () => ({ LastModified: T0 }),
       get: () => ({ Body: bytesBody(ciphertext), LastModified: T0 }),
     });
-    const files = createFileService(client, "bucket", { key });
+    const files = conversationFiles(client, "bucket", { key });
 
     await files.read("notes/secret.md");
     await files.edit("notes/secret.md", "beta", "BETA");
@@ -643,7 +783,7 @@ describe("createFileService — client-side encryption", () => {
         ],
       }),
     });
-    const files = createFileService(client, "bucket", { key });
+    const files = conversationFiles(client, "bucket", { key });
 
     expect(await files.list("notes/")).toEqual([
       { path: "notes/sensitive_filename.md", size: 50, lastModified: new Date("2026-05-09") },

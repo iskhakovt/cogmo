@@ -10,7 +10,7 @@ import {
 import { err, ok, type Result } from "neverthrow";
 import { match } from "ts-pattern";
 import { decryptBuffer, encryptBuffer, isEncrypted } from "../secrets/blob-envelope.js";
-import type { FileEntry, FileError, Service } from "./service.js";
+import type { FileError, Service } from "./service.js";
 
 /**
  * Cap on bytes returned by `read`. Files larger than this come back
@@ -101,29 +101,82 @@ interface FetchResult {
   lastModified: Date;
 }
 
+/** The read state one files namespace gates its writes and edits on, by path. */
+/** A failed freshness check, with the stored object when the check fetched it. */
+interface Unfresh {
+  refusal: FileError;
+  stored: FetchResult | null;
+}
+
+interface ReadState {
+  get(path: string): ReadEntry | undefined;
+  set(path: string, entry: ReadEntry): void;
+}
+
 /**
- * Create an S3-backed file service.
+ * The S3-backed file workspace, one bucket for every conversation. Each
+ * namespace it hands out keeps the bytes its caller last read of each path
+ * and the S3 `LastModified` at fetch time. A `write` or `edit` refuses a
+ * path that namespace has not read, refuses after a truncated read, and on
+ * mtime drift verifies the on-disk bytes haven't actually changed before
+ * proceeding. A `write` of the bytes already stored succeeds without that
+ * check: it changes nothing, so a retried write whose first attempt landed
+ * succeeds wherever it runs.
  *
- * All file operations are scoped to a single bucket and a single
- * conversation turn — the service instance keeps a per-path read
- * cache that gates overwrites and edits. The cache holds the bytes
- * the caller last saw plus the S3 `LastModified` at fetch time. A
- * later `write` or `edit` refuses to touch a path that has not been
- * read in this instance, refuses if the prior read was truncated,
- * and on mtime drift verifies the on-disk bytes haven't actually
- * changed before proceeding.
+ * The read state lives in this process, so a restart empties it and the
+ * model re-reads.
  *
  * Works with any S3-compatible API (AWS S3, MinIO, R2, etc.).
  */
-export function createFileService(
+export interface FileWorkspace {
+  /** The namespace a conversation's turns share, its read state keyed `conversationId:path`. */
+  forConversation(conversationId: string): Service["files"];
+  /** A namespace with read state of its own: a skill run outside a conversation. */
+  forRun(): Service["files"];
+}
+
+export function createFileWorkspace(
   client: S3Client,
   bucket: string,
   encryption?: FileServiceEncryption,
-): Service["files"] {
-  const readState = new Map<string, ReadEntry>();
+): FileWorkspace {
+  const conversations = new Map<string, ReadEntry>();
+  return {
+    forConversation: (conversationId) =>
+      createFiles(client, bucket, encryption, {
+        get: (path) => conversations.get(`${conversationId}:${path}`),
+        set: (path, entry) => {
+          conversations.set(`${conversationId}:${path}`, entry);
+        },
+      }),
+    forRun: () => {
+      const own = new Map<string, ReadEntry>();
+      return createFiles(client, bucket, encryption, {
+        get: (path) => own.get(path),
+        set: (path, entry) => {
+          own.set(path, entry);
+        },
+      });
+    },
+  };
+}
 
-  async function fetchObject(path: string): Promise<FetchResult> {
-    const response = await client.send(new GetObjectCommand({ Bucket: bucket, Key: path }));
+/** The AWS SDK's per-request options for a caller's signal. */
+function requestOptions(signal: AbortSignal | undefined): { abortSignal?: AbortSignal } {
+  return signal !== undefined ? { abortSignal: signal } : {};
+}
+
+function createFiles(
+  client: S3Client,
+  bucket: string,
+  encryption: FileServiceEncryption | undefined,
+  readState: ReadState,
+): Service["files"] {
+  async function fetchObject(path: string, signal: AbortSignal | undefined): Promise<FetchResult> {
+    const response = await client.send(
+      new GetObjectCommand({ Bucket: bucket, Key: path }),
+      requestOptions(signal),
+    );
     const body = response.Body;
     if (!body) throw new Error(`Empty response for: ${path}`);
     const lastModified = response.LastModified ?? new Date();
@@ -138,9 +191,12 @@ export function createFileService(
     return { content, lastModified };
   }
 
-  async function headExisting(path: string): Promise<Date | null> {
+  async function headExisting(path: string, signal: AbortSignal | undefined): Promise<Date | null> {
     try {
-      const response = await client.send(new HeadObjectCommand({ Bucket: bucket, Key: path }));
+      const response = await client.send(
+        new HeadObjectCommand({ Bucket: bucket, Key: path }),
+        requestOptions(signal),
+      );
       return response.LastModified ?? new Date();
     } catch (err) {
       if (err instanceof NotFound || err instanceof NoSuchKey) return null;
@@ -154,7 +210,7 @@ export function createFileService(
    * Takes the current HEAD as an argument so the caller can capture
    * it once and reuse it (overwrite needs to know existence; edit
    * uses it for staleness). Three failures:
-   *   - Caller never read this path in this instance.
+   *   - Caller never read this path in this namespace.
    *   - Caller's last read was truncated (partial view).
    *   - mtime advanced AND the on-disk bytes diverged from the cache.
    *
@@ -162,39 +218,63 @@ export function createFileService(
    * a re-upload of identical bytes), the cached timestamp is refreshed
    * and the operation proceeds. Callers pass a non-null `head` — write
    * guards on existence before calling, and edit fails null itself
-   * with a more specific error. Resolves to the cached entry.
+   * with a more specific error. Resolves to the cached entry, or to the
+   * refusal with the stored object when the check fetched it.
    */
   async function checkFresh(
     path: string,
     op: "edit" | "overwrite",
     head: Date,
-  ): Promise<Result<ReadEntry, FileError>> {
+    signal: AbortSignal | undefined,
+  ): Promise<Result<ReadEntry, Unfresh>> {
     const entry = readState.get(path);
-    if (!entry) return err({ kind: "not_read", path, op });
-    if (entry.isPartialView) return err({ kind: "partial_view", path, op });
+    if (!entry) return err({ refusal: { kind: "not_read", path, op }, stored: null });
+    if (entry.isPartialView) {
+      return err({ refusal: { kind: "partial_view", path, op }, stored: null });
+    }
     if (head.getTime() <= entry.lastModified.getTime()) return ok(entry);
     // mtime advanced — verify content actually changed before failing.
-    const fresh = await fetchObject(path);
-    if (fresh.content !== entry.content) return err({ kind: "stale", path, op });
+    const fresh = await fetchObject(path, signal);
+    if (fresh.content !== entry.content) {
+      return err({ refusal: { kind: "stale", path, op }, stored: fresh });
+    }
     entry.lastModified = fresh.lastModified;
     return ok(entry);
   }
 
-  async function putObject(path: string, content: string): Promise<void> {
+  /** The stored object, fetched; null when it is gone. */
+  async function fetchIfPresent(
+    path: string,
+    signal: AbortSignal | undefined,
+  ): Promise<FetchResult | null> {
+    try {
+      return await fetchObject(path, signal);
+    } catch (e) {
+      if (e instanceof NoSuchKey) return null;
+      throw e;
+    }
+  }
+
+  async function putObject(
+    path: string,
+    content: string,
+    signal: AbortSignal | undefined,
+  ): Promise<void> {
     const body = encryption
       ? encryptBuffer(Buffer.from(content, "utf-8"), encryption.key)
       : content;
     const contentType = encryption ? "application/octet-stream" : "text/plain; charset=utf-8";
     await client.send(
       new PutObjectCommand({ Bucket: bucket, Key: path, Body: body, ContentType: contentType }),
+      requestOptions(signal),
     );
   }
 
   return {
-    async read(path: string): Promise<Result<string, FileError>> {
+    async read(path, opts) {
       let fetched: FetchResult;
       try {
-        fetched = await fetchObject(path);
+        fetched = await fetchObject(path, opts?.signal);
       } catch (e) {
         if (e instanceof NoSuchKey) return err({ kind: "not_found", path });
         throw e;
@@ -213,13 +293,20 @@ export function createFileService(
       return ok(fetched.content);
     },
 
-    async write(path: string, content: string): Promise<Result<void, FileError>> {
-      const head = await headExisting(path);
+    async write(path, content, opts) {
+      const signal = opts?.signal;
+      const head = await headExisting(path, signal);
       if (head) {
-        const fresh = await checkFresh(path, "overwrite", head);
-        if (fresh.isErr()) return err(fresh.error);
+        const fresh = await checkFresh(path, "overwrite", head, signal);
+        if (fresh.isErr()) {
+          // Bytes already stored are the write's outcome: record them as read, store nothing.
+          const stored = fresh.error.stored ?? (await fetchIfPresent(path, signal));
+          if (stored?.content !== content) return err(fresh.error.refusal);
+          readState.set(path, { content, lastModified: stored.lastModified, isPartialView: false });
+          return ok(undefined);
+        }
       }
-      await putObject(path, content);
+      await putObject(path, content, signal);
       // Reflect the write in the read cache — the caller now knows the current bytes.
       // lastModified is the client clock, not S3's: PutObjectCommandOutput
       // doesn't carry LastModified, and a HEAD-after-PUT to capture it adds a
@@ -234,18 +321,14 @@ export function createFileService(
       return ok(undefined);
     },
 
-    async edit(
-      path: string,
-      oldString: string,
-      newString: string,
-      opts?: { replaceAll?: boolean },
-    ): Promise<Result<void, FileError>> {
+    async edit(path, oldString, newString, opts) {
       const replaceAll = opts?.replaceAll ?? false;
+      const signal = opts?.signal;
       if (oldString === "") return err({ kind: "empty_old_string", path });
-      const head = await headExisting(path);
+      const head = await headExisting(path, signal);
       if (!head) return err({ kind: "missing_for_edit", path });
-      const fresh = await checkFresh(path, "edit", head);
-      if (fresh.isErr()) return err(fresh.error);
+      const fresh = await checkFresh(path, "edit", head, signal);
+      if (fresh.isErr()) return err(fresh.error.refusal);
       const current = fresh.value.content;
       if (oldString === newString) return err({ kind: "identical_strings", path });
       if (!current.includes(oldString)) return err({ kind: "old_string_not_found", path });
@@ -257,7 +340,7 @@ export function createFileService(
         if (occurrences > 1) return err({ kind: "ambiguous_old_string", path, occurrences });
         next = current.replace(oldString, newString);
       }
-      await putObject(path, next);
+      await putObject(path, next, signal);
       // Same client-clock caveat as `write` — see the comment there.
       readState.set(path, {
         content: next,
@@ -268,12 +351,12 @@ export function createFileService(
     },
 
     // TODO: handle pagination for >1000 files (ListObjectsV2 returns max 1000 per call)
-    async list(prefix?: string): Promise<FileEntry[]> {
+    async list(prefix, opts) {
       const command = new ListObjectsV2Command({
         Bucket: bucket,
         ...(prefix ? { Prefix: prefix } : {}),
       });
-      const response = await client.send(command);
+      const response = await client.send(command, requestOptions(opts?.signal));
 
       return (response.Contents ?? []).map((obj) => ({
         path: obj.Key ?? "",

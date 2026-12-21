@@ -37,7 +37,13 @@ import type {
 } from "./loop.js";
 import { runAgentLoop, runStreamingAgentLoop } from "./loop.js";
 import type { Service } from "./service.js";
-import { defineTool, reject, type ToolOutcome, ToolRegistry } from "./tools.js";
+import {
+  defineTool,
+  reject,
+  type ToolCallContext,
+  type ToolOutcome,
+  ToolRegistry,
+} from "./tools.js";
 import { baseDigest, PrefixViolationError, rowHeads, TranscriptHasher } from "./transcript-head.js";
 
 function stubService(): Service {
@@ -96,7 +102,7 @@ function toolUseResponse(toolName: string, toolId: string, input: unknown): LlmR
 // turnLogger / etc.). Overriding any of them just means setting it in
 // the override object. The history is given as `messages`, which the helpers
 // open a transcript on under the system prompt "sys".
-type LoopDefaultable = "model" | "service" | "turnLogger";
+type LoopDefaultable = "model" | "service" | "turnId" | "turnLogger";
 type LoopOverrides = Omit<AgentLoopParams, LoopDefaultable | "transcript"> &
   Partial<Pick<AgentLoopParams, LoopDefaultable>> & { messages: Message[] };
 type StreamingLoopDefaultable = LoopDefaultable | "site" | "prefixViolation";
@@ -112,6 +118,7 @@ function testRunAgentLoop(overrides: LoopOverrides): Promise<AgentLoopResult> {
   return runAgentLoop({
     model: "test",
     service: stubService(),
+    turnId: null,
     ...params,
     turnLogger,
     transcript: testTranscript({ system: "sys", tools: params.tools, messages, log: turnLogger }),
@@ -128,6 +135,7 @@ function testStreamingLoopOutcome(
     prefixViolation: TEST_PREFIX_VIOLATION,
     model: "test",
     service: stubService(),
+    turnId: null,
     ...params,
     turnLogger,
     transcript: testTranscript({ system: "sys", tools: params.tools, messages, log: turnLogger }),
@@ -1661,6 +1669,34 @@ describe("tool durability (stepRun)", () => {
     expect(await keyFor({ goal: "ship something else" })).not.toBe(plain);
   });
 
+  it("hands each call the turn's id and a signal nothing aborts", async () => {
+    const seen: Array<ToolCallContext | undefined> = [];
+    const tools = new ToolRegistry();
+    tools.register({
+      name: "paid",
+      description: "expensive",
+      inputSchema: { type: "object" },
+      durable: true,
+      handler: async (_input, _service, ctx) => {
+        seen.push(ctx);
+        return ok("ok");
+      },
+    });
+
+    await testRunAgentLoop({
+      provider: mockProvider([toolUseResponse("paid", "toolu_X", {}), textResponse("done")]),
+      messages: [{ role: "user", content: "go" }],
+      tools,
+      turnKey: "inbound-42",
+      turnId: "turn-7",
+    });
+
+    const ctx = expectDefined(seen[0], "call context");
+    expect(ctx.turnId).toBe("turn-7");
+    expect(ctx.signal).toBeInstanceOf(AbortSignal);
+    expect(ctx.signal.aborted).toBe(false);
+  });
+
   it("omits the call context when the caller supplies no turn key", async () => {
     // Outside a retrying context there is nothing stable to key on, and a
     // fabricated key would be worse than none: it would look like a
@@ -2939,6 +2975,7 @@ describe("the registry the loop dispatches on", () => {
         tools: registryOf("other", "echo"),
         service: stubService(),
         onEvent: async () => {},
+        turnId: null,
         turnLogger: logger,
       }),
     ).rejects.toThrow("the loop's tool registry doesn't define the tools its transcript sends");
@@ -2955,6 +2992,7 @@ describe("the registry the loop dispatches on", () => {
         transcript: transcriptOffering("echo"),
         tools: registryOf(),
         service: stubService(),
+        turnId: null,
         turnLogger: logger,
       }),
     ).rejects.toThrow("the loop's tool registry doesn't define the tools its transcript sends");
@@ -2975,6 +3013,7 @@ describe("the registry the loop dispatches on", () => {
       tools: registryOf("echo", "other"),
       service: stubService(),
       onEvent: async () => {},
+      turnId: null,
       turnLogger: logger,
     }).then(expectFinished);
 

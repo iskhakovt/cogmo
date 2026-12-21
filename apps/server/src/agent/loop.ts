@@ -117,6 +117,8 @@ export interface AgentLoopParams {
    * no call context, and none may assume retry-dedup.
    */
   turnKey?: string;
+  /** The chat turn the loop runs, handed to each tool call; null for a pipeline stage's turn. */
+  turnId: string | null;
   /**
    * Per-invocation child logger with `runId` + `conversationId` bound. All
    * per-turn log emissions inside the loop route through it so downstream
@@ -205,9 +207,6 @@ export async function runAgentLoop(params: AgentLoopParams): Promise<AgentLoopRe
     model,
     transcript,
     tools,
-    service,
-    stepRun,
-    turnKey,
     maxTokens,
     maxIterations = DEFAULT_MAX_ITERATIONS,
     turnLogger: log,
@@ -271,7 +270,7 @@ export async function runAgentLoop(params: AgentLoopParams): Promise<AgentLoopRe
     );
     const toolResults = await executeToolCalls(
       content,
-      { tools, service, stepRun, turnKey, log },
+      toolExecution(params, log),
       iterations,
       interceptions,
     );
@@ -377,7 +376,22 @@ interface ToolExecution {
   service: Service;
   stepRun: StepRunner | undefined;
   turnKey: string | undefined;
+  turnId: string | null;
+  /** Never aborted: a step, once started, runs to its end. */
+  signal: AbortSignal;
   log: Logger;
+}
+
+function toolExecution(params: AgentLoopParams, log: Logger): ToolExecution {
+  return {
+    tools: params.tools,
+    service: params.service,
+    stepRun: params.stepRun,
+    turnKey: params.turnKey,
+    turnId: params.turnId,
+    signal: new AbortController().signal,
+    log,
+  };
 }
 
 interface PlannedCall {
@@ -606,7 +620,7 @@ async function runOne(
     };
   }
 
-  const { service, stepRun, turnKey, log } = exec;
+  const { service, stepRun, turnKey, turnId, signal, log } = exec;
   return tracer.startActiveSpan(
     "tool.execute",
     { attributes: { "cogmo.tool.name": block.name } },
@@ -623,7 +637,7 @@ async function runOne(
         const runHandler = (): Promise<ToolOutcome> => {
           const callCtx: ToolCallContext | undefined =
             turnKey !== undefined && spec.durable === true
-              ? { idempotencyKey: toolCallKey(turnKey, stepKey, spec, block) }
+              ? { idempotencyKey: toolCallKey(turnKey, stepKey, spec, block), signal, turnId }
               : undefined;
           return spec.handler(block.input as Record<string, unknown>, service, callCtx);
         };
@@ -1001,10 +1015,8 @@ export async function runStreamingAgentLoop(
     model,
     transcript,
     tools,
-    service,
     onEvent,
     stepRun,
-    turnKey,
     maxTokens,
     cache,
     clearToolResults,
@@ -1288,7 +1300,7 @@ export async function runStreamingAgentLoop(
     // Execute tool calls, emit results, append to messages
     const toolResults = await executeToolCalls(
       iterationContent,
-      { tools, service, stepRun, turnKey, log },
+      toolExecution(params, log),
       iterations,
       interceptions,
     );

@@ -69,6 +69,8 @@ export interface RetryOptions {
    * essential retry on, so tests see the same behaviour production does.
    */
   essential?: boolean;
+  /** Stops the retries: an abort rejects with the signal's reason, and no attempt starts after it. */
+  signal?: AbortSignal;
 }
 
 const DEFAULT_RETRIES = 3;
@@ -97,6 +99,7 @@ export function withRetry<T>(fn: () => Promise<T>, opts?: RetryOptions): Promise
     ...(opts?.maxRetryTimeMs != null && { maxRetryTime: opts.maxRetryTimeMs }),
     factor: 2,
     randomize: true,
+    ...(opts?.signal !== undefined && { signal: opts.signal }),
     // Native p-retry hook — returning `false` re-throws the original
     // error unchanged to the caller, preserving its type. Unlike
     // AbortError, which p-retry unwraps to its `originalError` (a plain

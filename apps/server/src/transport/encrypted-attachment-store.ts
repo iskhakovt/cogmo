@@ -52,9 +52,9 @@ export function wrapAttachmentStoreWithEncryption(
   key: Uint8Array,
 ): AttachmentStore {
   return {
-    async upload(data: Buffer, _mediaType: string, prefix: string): Promise<string> {
+    async upload(data, _mediaType, prefix, opts) {
       const encrypted = encryptBuffer(data, key);
-      return inner.upload(encrypted, "application/octet-stream", prefix);
+      return inner.upload(encrypted, "application/octet-stream", prefix, opts);
     },
 
     async put(stem: string, data: Buffer, _mediaType: string): Promise<string> {

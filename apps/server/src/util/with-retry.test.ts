@@ -40,6 +40,19 @@ describe("withRetry", () => {
     expect(fn).toHaveBeenCalledTimes(3);
   });
 
+  it("stops at the signal's abort and rejects with its reason", async () => {
+    const controller = new AbortController();
+    const fn = vi.fn().mockImplementation(async () => {
+      controller.abort(new Error("cancelled"));
+      throw new Error("transient");
+    });
+
+    await expect(
+      withRetry(fn, { retries: 3, minTimeoutMs: 1, maxTimeoutMs: 5, signal: controller.signal }),
+    ).rejects.toThrow("cancelled");
+    expect(fn).toHaveBeenCalledTimes(1);
+  });
+
   it("does not retry AbortError", async () => {
     const fn = vi.fn().mockRejectedValue(new AbortError("client error"));
     await expect(withRetry(fn, { minTimeoutMs: 1, maxTimeoutMs: 5 })).rejects.toThrow(

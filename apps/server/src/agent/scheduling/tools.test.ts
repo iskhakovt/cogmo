@@ -14,6 +14,7 @@
 import { err, ok } from "neverthrow";
 import { describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
+import { toolCallContext } from "../../test/factories.js";
 import type { Service } from "../service.js";
 import type {
   ScheduledTaskSummary,
@@ -88,9 +89,11 @@ describe("scheduleTask tool", () => {
       prompt: "morning briefing",
     };
 
-    await scheduleTask.handler(args, buildService({ create }), {
-      idempotencyKey: "inbound-42:deadbeefdeadbeef",
-    });
+    await scheduleTask.handler(
+      args,
+      buildService({ create }),
+      toolCallContext("inbound-42:deadbeefdeadbeef"),
+    );
     expect(create).toHaveBeenLastCalledWith(
       expect.anything(),
       "schedule_task:inbound-42:deadbeefdeadbeef",
@@ -100,6 +103,21 @@ describe("scheduleTask tool", () => {
     // one-argument call, so an unkeyed row is inserted as before.
     await scheduleTask.handler(args, buildService({ create }));
     expect(create).toHaveBeenLastCalledWith(expect.anything());
+  });
+
+  it("schedules nothing once the call's signal has aborted", async () => {
+    const create = vi.fn();
+    const controller = new AbortController();
+    controller.abort(new Error("cancelled"));
+
+    await expect(
+      scheduleTask.handler(
+        { schedule: { kind: "recurring", cron: "0 9 * * *" }, prompt: "morning briefing" },
+        buildService({ create }),
+        toolCallContext("k", { signal: controller.signal }),
+      ),
+    ).rejects.toThrow("cancelled");
+    expect(create).not.toHaveBeenCalled();
   });
 
   it("dispatches one-off create with runAt + threading optional fields", async () => {

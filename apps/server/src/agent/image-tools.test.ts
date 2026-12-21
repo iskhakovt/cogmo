@@ -7,6 +7,7 @@ import type { ImageProvider } from "../llm/image-providers.js";
 import type { VeniceImageProvider } from "../llm/venice.js";
 import { logger } from "../logger.js";
 import { expectDefined } from "../test/assertions.js";
+import { toolCallContext } from "../test/factories.js";
 import type { AttachmentStore } from "../transport/attachment-store.js";
 import type { RetryOptions } from "../util/with-retry.js";
 import { loadSharp } from "./attachments/image-runtime.js";
@@ -803,6 +804,53 @@ describe("createImageTools", () => {
       mediaType: "image/png",
       model: "venice/flux-dev",
     });
+  });
+
+  it("passes the call's signal to the provider and the upload", async () => {
+    const ctx = toolCallContext("k");
+    mockGenerateImage.mockResolvedValueOnce({ image: healthyImage() });
+    const fal = fakeFalProvider();
+    const falAttachments = fakeAttachments();
+    const [falTool] = createImageTools({
+      models: [falModel()],
+      providers: new Map([["provider-1", fal.provider]]),
+      attachments: falAttachments,
+    });
+    await expectDefined(falTool, "fal tool").handler(
+      { prompt: "hello", model: "flux-dev" },
+      FAKE_SERVICE,
+      ctx,
+    );
+
+    const venice = fakeVeniceProvider();
+    const [veniceTool] = createImageTools({
+      models: [
+        falModel({
+          providerId: "provider-3",
+          name: "venice/flux-dev",
+          modelString: "flux-dev",
+          provider: venice.provider.row,
+        }),
+      ],
+      providers: new Map([["provider-3", venice.provider]]),
+      attachments: fakeAttachments(),
+    });
+    await expectDefined(veniceTool, "venice tool").handler(
+      { prompt: "hello", model: "flux-dev" },
+      FAKE_SERVICE,
+      ctx,
+    );
+
+    expect(mockGenerateImage).toHaveBeenCalledWith(
+      expect.objectContaining({ abortSignal: ctx.signal }),
+    );
+    expect(falAttachments.upload).toHaveBeenCalledWith(
+      expect.any(Buffer),
+      "image/png",
+      "generated",
+      { signal: ctx.signal },
+    );
+    expect(venice.generateFn).toHaveBeenCalledWith(expect.objectContaining({ signal: ctx.signal }));
   });
 
   it("rejects referenceImage for venice (non-fal) providers", async () => {

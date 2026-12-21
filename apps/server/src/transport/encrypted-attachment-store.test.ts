@@ -84,6 +84,21 @@ describe("wrapAttachmentStoreWithEncryption", () => {
     expect(written.data.readUInt16BE(4)).toBe(1);
   });
 
+  it("hands the caller's signal to the inner upload", async () => {
+    const { store } = fakeStore();
+    const wrapped = wrapAttachmentStoreWithEncryption(store, testKey());
+    const signal = new AbortController().signal;
+
+    await wrapped.upload(Buffer.from("x"), "image/jpeg", "generated", { signal });
+
+    expect(store.upload).toHaveBeenCalledWith(
+      expect.any(Buffer),
+      "application/octet-stream",
+      "generated",
+      { signal },
+    );
+  });
+
   it("pins inner-store media type to application/octet-stream regardless of caller value", async () => {
     const key = testKey();
     const { store, uploads } = fakeStore();

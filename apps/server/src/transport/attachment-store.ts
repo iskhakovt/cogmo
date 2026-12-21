@@ -19,9 +19,14 @@ export interface AttachmentStore {
   /**
    * Upload bytes to storage. The `prefix` partitions the storage path
    * (`inbound/` for platform uploads, `generated/` for agent-generated
-   * content, etc.).
+   * content, etc.). `signal` aborts the request.
    */
-  upload(data: Buffer, mediaType: string, prefix: string): Promise<string>;
+  upload(
+    data: Buffer,
+    mediaType: string,
+    prefix: string,
+    opts?: { signal?: AbortSignal },
+  ): Promise<string>;
   /**
    * Write bytes under a caller-chosen key stem, replacing any object there,
    * and return the path: the stem plus the extension the store gives
@@ -68,20 +73,26 @@ export function createAttachmentStore(client: S3Client, bucket: string): Attachm
     }
   }
 
-  async function put(stem: string, data: Buffer, mediaType: string): Promise<string> {
+  async function putObject(
+    stem: string,
+    data: Buffer,
+    mediaType: string,
+    signal: AbortSignal | undefined,
+  ): Promise<string> {
     const path = `${stem}.${mediaTypeToExt(mediaType)}`;
     await client.send(
       new PutObjectCommand({ Bucket: bucket, Key: path, Body: data, ContentType: mediaType }),
+      signal !== undefined ? { abortSignal: signal } : {},
     );
     return path;
   }
 
   return {
-    async upload(data: Buffer, mediaType: string, prefix: string): Promise<string> {
-      return put(`${prefix}/${randomUUID()}`, data, mediaType);
+    async upload(data, mediaType, prefix, opts) {
+      return putObject(`${prefix}/${randomUUID()}`, data, mediaType, opts?.signal);
     },
 
-    put,
+    put: (stem, data, mediaType) => putObject(stem, data, mediaType, undefined),
 
     async download(path: string): Promise<Buffer> {
       const bytes = await read(path);

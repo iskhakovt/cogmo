@@ -4,6 +4,7 @@ import { mock } from "vitest-mock-extended";
 import { z } from "zod";
 import { logger } from "../logger.js";
 import { expectDefined } from "../test/assertions.js";
+import { toolCallContext } from "../test/factories.js";
 import type { ResolveHost } from "../util/blocked-address.js";
 import type { Service } from "./service.js";
 import type { ToolSpec } from "./tools.js";
@@ -54,6 +55,7 @@ type FetchInit = {
   body?: string;
   method?: string;
   redirect?: string;
+  signal?: AbortSignal | null;
 };
 const mockFetch = vi.fn<(input: string, init?: FetchInit) => Promise<unknown>>();
 vi.stubGlobal("fetch", mockFetch);
@@ -217,6 +219,44 @@ describe("web_search", () => {
 
     const result = (await search!.handler({ query: "obscure" }, stubService()))._unsafeUnwrap();
     expect(result).toBe("No results found.");
+  });
+});
+
+describe("the call's signal", () => {
+  it("reaches web_search's and web_answer's requests", async () => {
+    const [search, answer] = createWebTools("tavily-key", "openrouter-key", publicHost);
+    mockFetch
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ results: [] }) })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ choices: [{ message: { content: "yes" } }] }),
+      });
+    const ctx = toolCallContext("k");
+
+    await expectDefined(search, "web_search").handler({ query: "q" }, stubService(), ctx);
+    await expectDefined(answer, "web_answer").handler({ question: "q?" }, stubService(), ctx);
+
+    expect(fetchInit(0)?.signal).toBe(ctx.signal);
+    expect(fetchInit(1)?.signal).toBe(ctx.signal);
+  });
+
+  it("aborts fetch_url's direct request and its Tavily fallback", async () => {
+    mockFetch.mockImplementation(async (url: string) =>
+      url === TAVILY_EXTRACT ? tavilyExtracts("the article") : redirectTo("/article"),
+    );
+    const controller = new AbortController();
+
+    await fetchUrlTool("tavily-key", publicHost).handler(
+      { url: "https://example.com/article" },
+      stubService(),
+      toolCallContext("k", { signal: controller.signal }),
+    );
+    const direct = expectDefined(fetchInit(0)?.signal, "direct request's signal");
+    const tavily = expectDefined(fetchInit(mockFetch.mock.calls.length - 1)?.signal, "Tavily's");
+    controller.abort();
+
+    expect(direct.aborted).toBe(true);
+    expect(tavily.aborted).toBe(true);
   });
 });
 

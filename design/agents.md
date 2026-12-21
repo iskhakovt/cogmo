@@ -90,7 +90,7 @@ function defineTool<T>(opts: {
 type ToolHandler = (
   input: Record<string, unknown>,   // LLM-provided, validated against inputSchema
   capabilities: Service,            // orchestrator-provided, pre-scoped dispatch
-  ctx?: ToolCallContext,            // per-call facts: the idempotency key
+  ctx?: ToolCallContext,            // per-call facts: the idempotency key, the cancel signal, the turn id
 ) => Promise<ToolOutcome>;
 
 type ToolOutcome = Result<string, ToolRejection>;   // neverthrow

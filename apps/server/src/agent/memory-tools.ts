@@ -25,8 +25,11 @@ export const memoryRecall = defineTool({
   schema: z.object({
     query: z.string().describe("Semantic search query — describe what you're looking for"),
   }),
-  handler: async (input, service) => {
-    const result = await service.memory.recall(input.query);
+  handler: async (input, service, ctx) => {
+    const result = await service.memory.recall(
+      input.query,
+      ctx !== undefined ? { signal: ctx.signal } : {},
+    );
     if (result.memories.length === 0) {
       return ok("No relevant memories found.");
     }
@@ -102,9 +105,10 @@ export const memoryReflect = defineTool({
           "'any_strict' (OR, excludes untagged), 'all_strict' (AND, excludes untagged).",
       ),
   }),
-  handler: async (input, service) => {
+  handler: async (input, service, ctx) => {
     const result = await service.memory.reflect(input.query, {
       budget: input.budget,
+      ...(ctx !== undefined && { signal: ctx.signal }),
       ...(input.tags !== undefined && { tags: input.tags }),
       ...(input.tagsMatch !== undefined && { tagsMatch: input.tagsMatch }),
     });

@@ -186,6 +186,22 @@ describe("SdkMcpConnection", () => {
     expect(client.close).toHaveBeenCalledOnce();
   });
 
+  it("hands callTool's timeout and signal to the SDK request", async () => {
+    const client = fakeClient();
+    const callTool = vi.fn(async () => ({ content: [] }));
+    const sdk = Object.assign(client, { callTool });
+    const conn = new SdkMcpConnection(sdk as unknown as Client, fakeTransport(), SERVER_NAME);
+    await conn.connect();
+    const signal = new AbortController().signal;
+
+    await conn.callTool("x", { a: 1 }, { timeoutMs: 1000, signal });
+
+    expect(callTool).toHaveBeenCalledWith({ name: "x", arguments: { a: 1 } }, undefined, {
+      timeout: 1000,
+      signal,
+    });
+  });
+
   it("rejects callTool / listTools after close", async () => {
     const client = fakeClient();
     const transport = fakeTransport();

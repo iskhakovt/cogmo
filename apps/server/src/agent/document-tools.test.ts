@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
+import { toolCallContext } from "../test/factories.js";
 import type { AttachmentStore } from "../transport/attachment-store.js";
 import { createDocumentTools, parseGeneratedDocumentPayload } from "./document-tools.js";
 import type { Service } from "./service.js";
@@ -40,6 +41,7 @@ describe("createDocumentTools", () => {
       Buffer.from("# Hello", "utf-8"),
       "text/markdown",
       "generated",
+      {},
     );
 
     expect(JSON.parse(result)).toEqual({
@@ -66,7 +68,12 @@ describe("createDocumentTools", () => {
       const [tool] = createDocumentTools(attachments);
       if (!tool) throw new Error("tool missing");
       await tool.handler({ filename, content: "x" }, stubService());
-      expect(attachments.upload).toHaveBeenCalledWith(expect.any(Buffer), expected, "generated");
+      expect(attachments.upload).toHaveBeenCalledWith(
+        expect.any(Buffer),
+        expected,
+        "generated",
+        {},
+      );
     }
   });
 
@@ -81,6 +88,7 @@ describe("createDocumentTools", () => {
       expect.any(Buffer),
       "application/octet-stream",
       "generated",
+      {},
     );
   });
 
@@ -95,6 +103,7 @@ describe("createDocumentTools", () => {
       expect.any(Buffer),
       "application/octet-stream",
       "generated",
+      {},
     );
   });
 
@@ -112,6 +121,23 @@ describe("createDocumentTools", () => {
       expect.any(Buffer),
       "application/x-custom",
       "generated",
+      {},
+    );
+  });
+
+  it("passes the call's signal to the upload", async () => {
+    const attachments = fakeAttachments();
+    const [tool] = createDocumentTools(attachments);
+    if (!tool) throw new Error("tool missing");
+    const ctx = toolCallContext("k");
+
+    await tool.handler({ filename: "report.md", content: "x" }, stubService(), ctx);
+
+    expect(attachments.upload).toHaveBeenCalledWith(
+      expect.any(Buffer),
+      "text/markdown",
+      "generated",
+      { signal: ctx.signal },
     );
   });
 

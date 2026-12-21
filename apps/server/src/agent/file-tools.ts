@@ -1,7 +1,8 @@
 import { ok } from "neverthrow";
 import { z } from "zod";
 import { describeFileError } from "./files.js";
-import { defineTool, reject } from "./tools.js";
+import type { FileCallOptions } from "./service.js";
+import { defineTool, reject, type ToolCallContext } from "./tools.js";
 
 export const readFile = defineTool({
   name: "read_file",
@@ -20,8 +21,10 @@ export const readFile = defineTool({
   schema: z.object({
     path: z.string().describe("File path (e.g. 'notes/meeting.md')"),
   }),
-  handler: async (input, service) =>
-    (await service.files.read(input.path)).orElse((e) => reject(describeFileError(e))),
+  handler: async (input, service, ctx) =>
+    (await service.files.read(input.path, signalOf(ctx))).orElse((e) =>
+      reject(describeFileError(e)),
+    ),
 });
 
 export const writeFile = defineTool({
@@ -40,8 +43,8 @@ export const writeFile = defineTool({
     path: z.string().describe("File path (e.g. 'notes/meeting.md')"),
     content: z.string().describe("Content to write"),
   }),
-  handler: async (input, service) => {
-    const written = await service.files.write(input.path, input.content);
+  handler: async (input, service, ctx) => {
+    const written = await service.files.write(input.path, input.content, signalOf(ctx));
     if (written.isErr()) return reject(describeFileError(written.error));
     const bytes = new TextEncoder().encode(input.content).length;
     return ok(`Written ${bytes} bytes to ${input.path}`);
@@ -71,9 +74,10 @@ export const editFile = defineTool({
       .optional()
       .describe("Replace every occurrence instead of requiring uniqueness."),
   }),
-  handler: async (input, service) => {
+  handler: async (input, service, ctx) => {
     const edited = await service.files.edit(input.path, input.old_string, input.new_string, {
       replaceAll: input.replace_all ?? false,
+      ...signalOf(ctx),
     });
     return edited
       .map(() => `Edited ${input.path}`)
@@ -99,8 +103,8 @@ export const listFiles = defineTool({
       .optional()
       .describe("Path prefix to filter (e.g. 'notes/' to list only notes)"),
   }),
-  handler: async (input, service) => {
-    const entries = await service.files.list(input.prefix);
+  handler: async (input, service, ctx) => {
+    const entries = await service.files.list(input.prefix, signalOf(ctx));
     if (entries.length === 0) {
       return ok(
         input.prefix ? `No files found with prefix "${input.prefix}".` : "No files in workspace.",
@@ -118,3 +122,8 @@ export const listFiles = defineTool({
 });
 
 export const fileTools = [readFile, writeFile, editFile, listFiles];
+
+/** The call's signal, as the file service's options. */
+function signalOf(ctx: ToolCallContext | undefined): FileCallOptions {
+  return ctx !== undefined ? { signal: ctx.signal } : {};
+}

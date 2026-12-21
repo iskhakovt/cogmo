@@ -17,7 +17,8 @@ import type { SkillRunIdentity } from "./store/index.js";
  * model relays it to the user.
  */
 export interface SkillsService {
-  register(opts: { branch: string }): Promise<RegisterResult>;
+  /** `signal` stops the deploy as `SkillRunner.register`'s does. */
+  register(opts: { branch: string; signal?: AbortSignal }): Promise<RegisterResult>;
 }
 
 /**

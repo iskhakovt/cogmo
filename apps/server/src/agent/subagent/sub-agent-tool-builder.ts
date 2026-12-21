@@ -7,6 +7,7 @@ import {
   ProviderConfigError,
   type ResolvedLlm,
 } from "../../llm/resolver.js";
+import type { ChatParams } from "../../llm/types.js";
 import type { SubAgent } from "../store/index.js";
 import { defineTool, reject, type ToolSpec } from "../tools.js";
 
@@ -81,7 +82,7 @@ export function buildSubAgentTools(
       // handle-message retry replays the cached result instead of re-billing
       // the specialist call.
       durable: true,
-      handler: async (input) => {
+      handler: async (input, _service, ctx) => {
         // Resolve the specialist's model. A ProviderConfigError means the
         // model's routing was removed after this sub-agent was created (the
         // sub_agents.model dangle): the delegation can't run, which the model
@@ -101,12 +102,15 @@ export function buildSubAgentTools(
         // No pre-send context-window guard: an oversized task+context surfaces
         // as a provider error → isError tool_result (degraded, not a crash).
         // A token check before the call is deferred (see todo → sub-agents v1).
-        const response = await provider.chat({
+        const request: ChatParams = {
           model: row.model,
           system: row.systemPrompt ?? "",
           messages: [{ role: "user", content: userText }],
           maxTokens: resolveLimits(row.model, limits).maxOutputTokens,
-        });
+        };
+        const response = await (ctx !== undefined
+          ? provider.chat(request, { signal: ctx.signal })
+          : provider.chat(request));
         // Concatenate the text blocks verbatim — no trim — so exact output
         // fidelity (leading/trailing whitespace, formatting) survives.
         const text = extractText(response.content);

@@ -164,6 +164,15 @@ describe("createAttachmentStore().upload", () => {
     });
   });
 
+  it("sends the caller's signal with the PUT", async () => {
+    const { store, send } = inMemoryS3();
+    const signal = new AbortController().signal;
+
+    await store.upload(Buffer.from("x"), "image/png", "generated", { signal });
+
+    expect(expectDefined(send.mock.calls[0], "send call")[1]).toEqual({ abortSignal: signal });
+  });
+
   it("honours the caller's prefix", async () => {
     const { store, send } = inMemoryS3();
 

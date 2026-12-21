@@ -236,6 +236,7 @@ async function converse(params: {
       site: "iteration",
       prefixViolation: TEST_PREFIX_VIOLATION,
       ...(params.clearToolResults && { clearToolResults: params.clearToolResults }),
+      turnId: null,
       turnLogger: logger,
     }).then(expectFinished);
     expect(result.degraded, `turn ${i + 1} degraded`).toBeUndefined();

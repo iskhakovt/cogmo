@@ -52,7 +52,7 @@ import {
   mockAttachmentStore,
   mockDeliveryHandle,
   mockDeliveryRouter,
-  mockFilesService,
+  mockFileWorkspace,
   mockImages,
   mockMemoryProvider,
   mockProvider,
@@ -123,7 +123,7 @@ function mockDeps(overrides?: Partial<HandleMessageDeps>): HandleMessageDeps {
       assemble: vi.fn().mockResolvedValue("system prompt"),
       configuration: vi.fn().mockResolvedValue("configuration"),
     },
-    fileService: mockFilesService(),
+    fileWorkspace: mockFileWorkspace(),
     attachments: mockAttachmentStore({
       upload: vi.fn().mockResolvedValue("inbound/test.jpg"),
       download: vi.fn().mockResolvedValue(Buffer.from("fake-image")),

@@ -12,7 +12,12 @@ import type { McpToolDescriptor } from "../config.js";
  * fake `McpConnection` (no subprocess required).
  */
 export interface McpConnection {
-  callTool(name: string, input: unknown, opts: { timeoutMs: number }): Promise<unknown>;
+  /** `signal` cancels the request, as `timeoutMs` does. */
+  callTool(
+    name: string,
+    input: unknown,
+    opts: { timeoutMs: number; signal?: AbortSignal },
+  ): Promise<unknown>;
   listTools(): Promise<readonly McpToolDescriptor[]>;
   /** Subscribe to `tools/list_changed` notifications. Returns an unsubscribe fn. */
   onToolsChanged(cb: () => void): () => void;
@@ -89,12 +94,16 @@ export class SdkMcpConnection implements McpConnection {
     }
   }
 
-  async callTool(name: string, input: unknown, opts: { timeoutMs: number }): Promise<unknown> {
+  async callTool(
+    name: string,
+    input: unknown,
+    opts: { timeoutMs: number; signal?: AbortSignal },
+  ): Promise<unknown> {
     if (this.#closed) throw new Error("MCP connection is closed");
     return this.#client.callTool(
       { name, arguments: (input ?? {}) as Record<string, unknown> },
       undefined,
-      { timeout: opts.timeoutMs },
+      { timeout: opts.timeoutMs, ...(opts.signal !== undefined && { signal: opts.signal }) },
     );
   }
 

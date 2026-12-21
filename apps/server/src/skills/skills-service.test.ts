@@ -45,6 +45,19 @@ describe("createSkillsService.register", () => {
     });
   });
 
+  it("hands the caller's signal to the runner's register", async () => {
+    const { service, runner } = serviceFor(liveRegisterResult());
+    const signal = new AbortController().signal;
+
+    await service.register({ branch: "skill/echo", signal });
+
+    expect(runner.register).toHaveBeenCalledWith({
+      branch: "skill/echo",
+      signal,
+      origin: { kind: "conversation", ...ORIGIN },
+    });
+  });
+
   it("announces a pending deploy", async () => {
     const { service, send } = serviceFor(pendingRegisterResult());
 
