@@ -326,8 +326,6 @@ export interface FailTurnAndArmArgs {
  * `llmIteration`'s `stale` reaches only an attempt a larger lease superseded,
  * or one that met the stream key closing; a workflow that reads it runs
  * `decide`.
- *
- * @public consumed by `turnWorkflow` and `createTurnActivities` (turn step 5, W1 and W2).
  */
 export interface TurnActivities {
   admitTurn(args: AdmitTurnArgs): Promise<ActivityOutcome<AdmitTurnVerdict, ConversationNotFound>>;

@@ -58,8 +58,11 @@ async function awaitingCall(handler: Handler) {
   return { ...(await awaitingCallTo(write, { q: "a" })), run };
 }
 
-/** A turn whose iteration 1 awaits one call to `tool` with `input`. */
-async function awaitingCallTo(tool: ToolSpec, input: Record<string, unknown>) {
+/**
+ * A turn whose iteration 1 awaits one call to `tool` with `input`: an object,
+ * or the JSON text a provider that double-encodes its arguments sends.
+ */
+async function awaitingCallTo(tool: ToolSpec, input: Record<string, unknown> | string) {
   const registry = new ToolRegistry();
   registry.register(tool);
   const prep = await turnPreparation(tx, { tools: registry });
@@ -372,6 +375,40 @@ describe("toolCall", () => {
       outcome: { kind: "error", message: "bad\uFFFDinput" },
     });
   });
+  it("refuses a call whose double-encoded arguments yield a NUL in a key, running nothing", async () => {
+    const run = vi.fn(async () => ok("done"));
+    const write = defineTool({
+      retry: "safe",
+      name: "write",
+      description: "writes",
+      schema: z.record(z.string(), z.string()),
+      handler: async () => run(),
+    });
+    const { turnId, deps } = await awaitingCallTo(write, '{"a\\u0000b":"c"}');
+
+    expect(await call(deps, turnId, 11)).toEqual({ kind: "rejected" });
+    expect(run).not.toHaveBeenCalled();
+    expect(await row(turnId)).toMatchObject({ status: "settled", outcome: { kind: "rejected" } });
+  });
+
+  it("hands a tool that takes its input as stored the stored input, parsing nothing", async () => {
+    const handler = vi.fn<ToolSpec["handler"]>(async () => ok("done"));
+    const stored = '{"q":"a\\u0000b"}';
+    const { turnId, deps } = await awaitingCallTo(
+      {
+        retry: "safe",
+        name: "raw",
+        description: "takes its input as stored",
+        inputSchema: { type: "object", properties: { q: { type: "string" } } },
+        handler,
+      },
+      stored,
+    );
+
+    expect(await call(deps, turnId, 11)).toEqual({ kind: "ok" });
+    expect(handler.mock.calls[0]?.[0]).toBe(stored);
+  });
+
   describe("an in_settle call", () => {
     /** A `memory_retain` call; `during` runs inside its first handler run, after the retain. */
     async function awaitingRetain(during: () => Promise<void>) {
@@ -487,6 +524,46 @@ describe("toolCall", () => {
 
       expect(await pendingRows(await userOf(prep))).toEqual([]);
       expect(await row(turnId)).toMatchObject({ status: "settled", outcome: { kind: "rejected" } });
+    });
+
+    /** Arguments sent as JSON text whose escaped NUL a parse of the text makes a real one. */
+    const DOUBLE_ENCODED = JSON.stringify({ content: "tea\u0000time", context: "at\u0000home" });
+
+    it("stages one cleaned row for double-encoded arguments whose parse yields a NUL", async () => {
+      const { prep, turnId, deps } = await awaitingCallTo(memoryRetain, DOUBLE_ENCODED);
+
+      expect(await call(deps, turnId, 11)).toEqual({ kind: "ok" });
+
+      const staged = await pendingRows(await userOf(prep));
+      expect(staged.map((r) => [r.content, r.context])).toEqual([
+        ["tea\uFFFDtime", "at\uFFFDhome"],
+      ]);
+      expect(await row(turnId)).toMatchObject({ status: "settled", outcome: { kind: "ok" } });
+    });
+
+    it("hands a resumed attempt the same cleaned input, under the same key", async () => {
+      const seen: Array<{ input: unknown; key: string | undefined }> = [];
+      const retain: ToolSpec = {
+        ...memoryRetain,
+        handler: async (input, service, ctx) => {
+          seen.push({ input, key: ctx?.idempotencyKey });
+          return memoryRetain.handler(input, service, ctx);
+        },
+      };
+      const { prep, turnId, deps } = await awaitingCallTo(retain, DOUBLE_ENCODED);
+      vi.spyOn(store, "settleToolCall").mockRejectedValueOnce(new Error("connection lost"));
+
+      await expect(call({ ...deps, agentStore: store }, turnId, 11)).rejects.toThrow(
+        "connection lost",
+      );
+      expect(await call({ ...deps, agentStore: store }, turnId, 12)).toEqual({ kind: "ok" });
+
+      expect(seen).toHaveLength(2);
+      expect(seen[1]).toEqual(seen[0]);
+      expect(JSON.stringify(seen)).not.toContain("\\u0000");
+      const staged = await pendingRows(await userOf(prep));
+      expect(staged.map((r) => r.content)).toEqual(["tea\uFFFDtime"]);
+      expect(await row(turnId)).toMatchObject({ status: "settled", lease: 12 });
     });
 
     it("commits one row when the settle transaction re-runs on 40001 after the staged insert", async () => {

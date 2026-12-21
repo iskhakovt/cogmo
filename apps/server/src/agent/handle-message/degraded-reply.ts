@@ -58,8 +58,6 @@ export interface DegradedReplyArgs {
  * turn's stream, or else the degraded iteration's output taken back once per
  * handle. The synthesis's provider failures reach its log as their kind and
  * status only.
- *
- * @public `turnWorkflow`'s `degradedReply` activity, build step 5.
  */
 export async function degradedReply(
   deps: DegradedReplyDeps,

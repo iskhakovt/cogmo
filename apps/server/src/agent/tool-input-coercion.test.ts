@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import type { JsonSchema } from "../llm/types.js";
-import { coerceToolInput } from "./tool-input-coercion.js";
+import { coercedWithoutNul, coerceToolInput } from "./tool-input-coercion.js";
 
 function jsonSchema<T>(schema: z.ZodType<T>): JsonSchema {
   return z.toJSONSchema(schema) as unknown as JsonSchema;
@@ -250,5 +250,34 @@ describe("coerceToolInput", () => {
     );
     expect(value).toEqual({ outer: { known: "leave-me", extra: { x: "hi" } } });
     expect(coercedPaths).toEqual(["outer.extra"]);
+  });
+});
+
+describe("coercedWithoutNul", () => {
+  const schema = jsonSchema(
+    z.object({ note: z.object({ text: z.string(), tags: z.array(z.string()) }) }),
+  );
+
+  it("returns the stored input itself when coercion parses nothing", () => {
+    const input = { note: { text: "a", tags: [] } };
+    expect(coercedWithoutNul(input, schema)._unsafeUnwrap()).toBe(input);
+  });
+
+  it("returns the stored input itself when what coercion parses holds no NUL", () => {
+    const input = { note: JSON.stringify({ text: "a", tags: ["b"] }) };
+    expect(coercedWithoutNul(input, schema)._unsafeUnwrap()).toBe(input);
+  });
+
+  it("replaces a NUL a parse of an escaped one yields, at any depth of the coerced value", () => {
+    const input = { note: JSON.stringify({ text: "a\u0000b", tags: ["c\u0000"] }) };
+    const cleaned = coercedWithoutNul(input, schema)._unsafeUnwrap();
+
+    expect(cleaned).toEqual({ note: { text: "a\uFFFDb", tags: ["c\uFFFD"] } });
+    expect(coerceToolInput(cleaned, schema).value).toBe(cleaned);
+  });
+
+  it("refuses a NUL a parse yields in an object key", () => {
+    const input = { note: '{"te\\u0000xt":"a","tags":[]}' };
+    expect(coercedWithoutNul(input, schema)._unsafeUnwrapErr()).toEqual({ kind: "nul_in_key" });
   });
 });

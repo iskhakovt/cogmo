@@ -128,8 +128,6 @@ const CALL_CAP_RESULT = `Error: this response made more than ${MAX_CALLS_PER_ITE
  * and refused once the attempt has seen its cancellation; a cancelled attempt
  * throws only the signal's reason; and a failure is returned only after a
  * read of the rows, so an attempt another settled returns what the rows hold.
- *
- * @public `turnWorkflow`'s `llmIteration` activity, build step 5.
  */
 export async function llmIteration(
   deps: LlmIterationDeps,
