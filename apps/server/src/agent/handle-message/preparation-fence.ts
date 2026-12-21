@@ -5,10 +5,11 @@
  * with no `turn_inputs`: a pause and resume since settle it for the attempt.
  * Each write another turn or a rebuild reads is guarded: in its own
  * transaction, under the conversation's lock, which a turn's failure, a
- * pause and another attempt's freeze take too. Each provider call is fenced: a read in a transaction of its own
- * just before it, which a call already in flight outlives. Once either finds
- * the turn settled, every later guard and fence stops the attempt with
- * {@link PreparationFence.stop}, which the use case turns into `superseded`.
+ * pause and another attempt's freeze take too. Each provider call is fenced:
+ * a read in a transaction of its own just before it, which a call already in
+ * flight outlives. Once either finds the turn settled, every later guard and
+ * fence stops the attempt with {@link PreparationFence.stop}, which the use
+ * case turns into `superseded`.
  */
 
 import type { Transaction, Transactor } from "../../db/index.js";

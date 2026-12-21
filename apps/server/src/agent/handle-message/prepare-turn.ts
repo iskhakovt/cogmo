@@ -514,11 +514,11 @@ async function build(
 
 /**
  * A turn none of whose rows is left before its user row, every one deleted
- * with its channel: failed `rows_deleted` under the conversation's lock while
- * it is open at the generation the build read with no user row, as
- * admission's replay fails it, and `turn_failed`; `turn_failed` with no write
- * for a turn settled or paused since, or resumed at a later generation. A turn another attempt gave its user row since this one read
- * it is `superseded`, to build again over the rows.
+ * with its channel. `turn_failed` in both cases, writing the `rows_deleted`
+ * Fail under the conversation's lock only while the turn is open at the
+ * generation the build read with no user row, as admission's replay fails
+ * it. A turn another attempt gave its user row since this one read it is
+ * `superseded`, to build again over the rows.
  */
 async function failEmptied(
   deps: BuildDeps,

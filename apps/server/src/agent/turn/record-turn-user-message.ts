@@ -25,7 +25,7 @@ export type TurnUserRow = Omit<
 export interface RecordTurnUserMessageArgs {
   conversationId: string;
   turnId: string;
-  /** The pause generation the writer runs at: the row is written only while the turn is open at it. */
+  /** The pause generation the writer runs at; the row is written only at it. */
   generation: number;
   row: TurnUserRow;
 }
