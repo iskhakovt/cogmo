@@ -57,9 +57,14 @@ slice that moves it.
   is rebuilt from that history, and a query hands what its handler returns
   to any client of the namespace, so neither holds any.
 - **Every `proxyActivities` sets `startToCloseTimeout` and
-  `retry.maximumAttempts`.** The SDK's default is unlimited, which only `emit`
-  and `startRun` keep: they depend on nothing but the Temporal server. A
-  function ported from Inngest keeps its budget, `retries: n` as
+  `retry.maximumAttempts`.** The SDK's default is unlimited, which only `emit`,
+  `startRun`, `failTurnAndArm` and `interruptTurn` keep. `emit` and
+  `startRun` depend on nothing but the Temporal server. The turn's two exit
+  writes depend on nothing but Postgres, and each runs in
+  `CancellationScope.nonCancellable`, is one transaction whose every
+  outcome, a turn already terminal included, is a value, and opens with `SET
+  LOCAL lock_timeout` and `statement_timeout` as per-statement safeguards
+  (design/turn-workflow.md → Activities). A function ported from Inngest keeps its budget, `retries: n` as
   `maximumAttempts: n + 1` and none declared as 5.
 - **Long work heartbeats.** An activity that streams or runs for minutes sets
   `heartbeatTimeout`, calls `heartbeat()` (`@temporalio/activity`) on a timer

@@ -152,7 +152,10 @@ the rule (`file` + a short exact quote).
   events a Temporal function receives or emits, failure messages) or in
   workflow state and query results.
 - 5c Every `proxyActivities` sets `startToCloseTimeout` and
-  `retry.maximumAttempts` (unlimited only for `emit` and `startRun`); long
+  `retry.maximumAttempts` (unlimited only for `emit`, `startRun`,
+  `failTurnAndArm` and `interruptTurn`, the last two non-cancellable, one
+  transaction each with value outcomes and per-statement `lock_timeout` and
+  `statement_timeout`); long
   work heartbeats and aborts on cancellation; a local activity only for a
   seconds-long call.
 - 5d A use case's `Result` converts once, through `resultActivity` with a
