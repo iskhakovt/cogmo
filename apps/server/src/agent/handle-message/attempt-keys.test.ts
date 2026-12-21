@@ -44,6 +44,8 @@ describe("turnAttemptKeys", () => {
     ["failTurnAndArm", { conversationId: CONVERSATION_ID }],
     ["interruptTurn", { turnId: TURN_ID, generation: 2 }],
     ["reportTurnFailure", { conversationId: CONVERSATION_ID }],
+    ["abandonTurn", { conversationId: CONVERSATION_ID, turnId: TURN_ID }],
+    ["rewakeSettlement", { conversationId: CONVERSATION_ID, turnId: TURN_ID }],
   ])("%s keeps only its own keys", (activityType, expected) => {
     expect(keys(activityType, [FULL], 1)).toStrictEqual(expected);
   });

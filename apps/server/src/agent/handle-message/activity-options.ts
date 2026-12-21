@@ -40,8 +40,6 @@ const UNLIMITED = {
  * `CancellationScope.nonCancellable`; `llmIteration` is cancelled with
  * `WAIT_CANCELLATION_COMPLETED`, so a cancel waits for the attempt's
  * acknowledgement.
- *
- * @public consumed by `turnWorkflow` (turn step 5, W1).
  */
 export const TURN_ACTIVITY_OPTIONS = {
   admitTurn: { startToCloseTimeout: "30s", retry: { maximumAttempts: 5 } },
@@ -125,8 +123,6 @@ export const REPORT_TURN_FAILURE_OPTIONS = {
 
 /**
  * The reconciler's activities: each a scan or one keyed write.
- *
- * @public consumed by `turnReconcileWorkflow` (turn step 5, W6).
  */
 export const TURN_RECONCILE_OPTIONS = {
   startToCloseTimeout: "1m",

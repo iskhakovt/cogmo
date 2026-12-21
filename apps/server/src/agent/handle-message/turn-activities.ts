@@ -416,8 +416,6 @@ export type RewakeSettlementVerdict = { kind: "rewoken" } | { kind: "stale" };
  * The reconciler's activities (design/turn-workflow.md → Stranded work and
  * the reconciler); its delivery re-drive runs `TurnActivities`'
  * `deliverToSession` and `failDelivery`.
- *
- * @public consumed by `turnReconcileWorkflow` and its bindings (turn step 5, W6).
  */
 export interface TurnReconcileActivities {
   listStrandedTurns(args: ReconcileScanArgs): Promise<{ turns: ReadonlyArray<StrandedTurn> }>;

@@ -59,6 +59,7 @@ const EXPECTED = [
   "skill-runs-sweeper",
   "skill-venvs-reaper",
   "skills-mirror-reconcile",
+  "turn-reconcile",
   "window-burst",
   "window-cancel",
   "window-cancel-reopen",

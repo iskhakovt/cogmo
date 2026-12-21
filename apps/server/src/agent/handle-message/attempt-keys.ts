@@ -54,6 +54,8 @@ const TURN_ACTIVITY_KEYS = new Map<string, ReadonlySet<ArgumentKey>>(
     failTurnAndArm: ["conversationId"],
     interruptTurn: ["turnId", "generation"],
     reportTurnFailure: ["conversationId"],
+    abandonTurn: ["conversationId", "turnId"],
+    rewakeSettlement: ["conversationId", "turnId"],
   } satisfies Record<string, ReadonlyArray<ArgumentKey>>).map(([type, keys]) => [
     type,
     new Set(keys),
