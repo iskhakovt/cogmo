@@ -19,6 +19,7 @@ import {
   recordOperatorWake,
 } from "../agent/turn/record-operator-wake.js";
 import {
+  type Deadline,
   type DeadlineTimer,
   errorName,
   type PhaseRetry,
@@ -44,7 +45,7 @@ export interface TurnControlCliDeps {
   /** Runs `use` over a Temporal connection opened for it and closed after. */
   withTurnControl<T>(use: (port: TurnControlPort) => Promise<T>): Promise<T>;
   phaseRetry: PhaseRetry;
-  /** The clock the deadline is set on and the timer that ends it, the port's own. */
+  /** Starts the invocation's deadline. */
   timer: DeadlineTimer;
 }
 
@@ -134,9 +135,9 @@ type ControlOutcome =
  * Send `turnControl` to the conversation's held turn and print one line of
  * ids and kinds: 0 for an answer (`resumed`, `abandoned`, `superseded`), 1
  * for no conversation, no turn, a `resume` of a turn that isn't paused, a
- * rejection, `not_running`, or `unreachable`. One deadline from the
- * invocation's start bounds the held turn's read and the send alike, and the
- * line prints only once the outcome is in.
+ * rejection, `not_running`, or `unreachable`. One deadline, started once
+ * the dependencies have loaded, bounds the held turn's read and the send
+ * alike, and the line prints only once the outcome is in.
  */
 async function control(
   action: "resume" | "abandon",
@@ -146,11 +147,13 @@ async function control(
   io: CliIo,
 ): Promise<number> {
   const controlDeps = await loadControlDeps();
-  const deadline = new Date(controlDeps.timer.now() + TURN_CONTROL_DEADLINES.cliMs);
+  // Bootstrap writes (migrations, the skills repository), so it runs to its
+  // end before the deadline starts.
+  const deps = await loadDeps();
+  const deadline = controlDeps.timer.start(TURN_CONTROL_DEADLINES.cliMs);
   const outcome = await withinDeadline(
-    controlDeps.timer,
     deadline,
-    async () => controlOnce(action, args.conversationId, deadline, await loadDeps(), controlDeps),
+    () => controlOnce(action, args.conversationId, deadline, deps, controlDeps),
     (error) =>
       logger.warn(
         { conversationId: args.conversationId, errorName: errorName(error) },
@@ -166,7 +169,7 @@ async function control(
 async function controlOnce(
   action: "resume" | "abandon",
   conversationId: string,
-  deadline: Date,
+  deadline: Deadline,
   deps: TurnCliDeps,
   controlDeps: TurnControlCliDeps,
 ): Promise<Result<ControlOutcome, TurnControlUnreachable>> {
@@ -186,7 +189,7 @@ async function controlOnce(
 async function controlHeld(
   action: "resume" | "abandon",
   turn: Turn,
-  deadline: Date,
+  deadline: Deadline,
   controlDeps: TurnControlCliDeps,
 ): Promise<Result<ControlOutcome, TurnControlUnreachable>> {
   const request = requestFor(action, turn);
@@ -196,7 +199,7 @@ async function controlHeld(
   const updateId = randomUUID();
   const sent = await controlDeps.withTurnControl((turnControl) =>
     sendTurnControl(
-      { turnControl, phaseRetry: controlDeps.phaseRetry, now: () => controlDeps.timer.now() },
+      { turnControl, phaseRetry: controlDeps.phaseRetry },
       { executionKey: turn.executionKey, updateId, request, deadline },
     ),
   );

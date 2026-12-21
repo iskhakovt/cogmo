@@ -11,9 +11,11 @@ import { err, ok } from "neverthrow";
 import { describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
 import { logger } from "../../logger.js";
+import { expectDefined } from "../../test/assertions.js";
+import { manualTimer } from "../../test/factories.js";
 import { TURN_CONTROL_REJECTIONS } from "../handle-message/turn-control.js";
 import {
-  type DeadlineTimer,
+  type Deadline,
   PHASE_RETRIES,
   type PhaseRetry,
   sendTurnControl,
@@ -23,27 +25,18 @@ import {
   temporalTurnControl,
 } from "./send-turn-control.js";
 
-const DEADLINE = new Date("2026-12-21T12:00:20.000Z");
-
-/** Twenty seconds before the deadline: when the request started. */
-const STARTED = DEADLINE.getTime() - 20_000;
-
-const SEND: TurnControlSend = {
-  executionKey: "handle-message:turn-wake-1",
-  updateId: "update-1",
-  request: { action: "resume_now", generation: 2 },
-  deadline: DEADLINE,
-};
-
-/** A timer at the request's start whose deadline never fires within a test. */
-const IDLE: DeadlineTimer = { now: () => STARTED, sleep: () => new Promise(() => undefined) };
-
-/** A timer at `now` whose sleep ends at once: the deadline fires as soon as it is set. */
-function firing(now: number) {
-  const sleep = vi.fn(async (_ms: number, _signal: AbortSignal) => undefined);
-  const timer: DeadlineTimer = { now: () => now, sleep };
-  return { timer, sleep };
+/** A send under `deadline`. */
+function sendUnder(deadline: Deadline): TurnControlSend {
+  return {
+    executionKey: "handle-message:turn-wake-1",
+    updateId: "update-1",
+    request: { action: "resume_now", generation: 2 },
+    deadline,
+  };
 }
+
+/** A send under a 20 s deadline that never passes within a test. */
+const SEND = sendUnder(manualTimer().timer.start(20_000));
 
 /** `promise`, or "still pending" when it hasn't settled within half a second. */
 function settledSoon<T>(promise: Promise<T>): Promise<T | "still pending"> {
@@ -92,7 +85,7 @@ describe("temporalTurnControl", () => {
     const { workflow, handle } = client();
     handle.executeUpdate.mockResolvedValue(answer);
 
-    expect(await temporalTurnControl(workflow, IDLE).send(SEND)).toEqual(
+    expect(await temporalTurnControl(workflow).send(SEND)).toEqual(
       ok({ kind: "answered", answer }),
     );
     expect(workflow.getHandle).toHaveBeenCalledWith("handle-message:turn-wake-1");
@@ -118,8 +111,16 @@ describe("temporalTurnControl", () => {
       return { kind: "resumed" };
     });
 
-    await temporalTurnControl(workflow, IDLE).send(SEND);
-    expect(workflow.withDeadline).toHaveBeenCalledExactlyOnceWith(DEADLINE, expect.any(Function));
+    await temporalTurnControl(workflow).send(SEND);
+    expect(workflow.withDeadline).toHaveBeenCalledExactlyOnceWith(
+      expect.any(Date),
+      expect.any(Function),
+    );
+    // The RPC's bound is the time the deadline has left.
+    const [bound] = expectDefined(workflow.withDeadline.mock.calls[0], "withDeadline call");
+    const boundMs = new Date(bound).getTime() - Date.now();
+    expect(boundMs).toBeGreaterThan(19_000);
+    expect(boundMs).toBeLessThanOrEqual(20_000);
     expect(handle.executeUpdate).toHaveBeenCalledOnce();
   });
 
@@ -127,7 +128,7 @@ describe("temporalTurnControl", () => {
     const { workflow, handle } = client();
     handle.executeUpdate.mockRejectedValue(rejection(reason));
 
-    expect(await temporalTurnControl(workflow, IDLE).send(SEND)).toEqual(
+    expect(await temporalTurnControl(workflow).send(SEND)).toEqual(
       ok({ kind: "rejected", reason }),
     );
   });
@@ -138,9 +139,7 @@ describe("temporalTurnControl", () => {
       new WorkflowNotFoundError("", SEND.executionKey, undefined),
     );
 
-    expect(await temporalTurnControl(workflow, IDLE).send(SEND)).toEqual(
-      ok({ kind: "not_running" }),
-    );
+    expect(await temporalTurnControl(workflow).send(SEND)).toEqual(ok({ kind: "not_running" }));
   });
 
   it.each([
@@ -151,9 +150,7 @@ describe("temporalTurnControl", () => {
     const { workflow, handle } = client();
     handle.executeUpdate.mockRejectedValue(error);
 
-    expect(await temporalTurnControl(workflow, IDLE).send(SEND)).toEqual(
-      err({ kind: "unreachable" }),
-    );
+    expect(await temporalTurnControl(workflow).send(SEND)).toEqual(err({ kind: "unreachable" }));
   });
 
   it.each([
@@ -166,26 +163,39 @@ describe("temporalTurnControl", () => {
     const { workflow, handle } = client();
     handle.executeUpdate.mockRejectedValue(error);
 
-    await expect(temporalTurnControl(workflow, IDLE).send(SEND)).rejects.toBe(error);
+    await expect(temporalTurnControl(workflow).send(SEND)).rejects.toBe(error);
   });
 
-  it("ends a call that never settles unreachable at the deadline, its timer set to the time left", async () => {
+  it("ends a call that never settles unreachable when its deadline fires", async () => {
     const { workflow, handle } = client();
     // The connection retries a failing call and then blocks: the call never settles.
     handle.executeUpdate.mockReturnValue(new Promise(() => undefined));
-    const { timer, sleep } = firing(STARTED + 8_000);
+    const { timer, expire } = manualTimer();
 
-    expect(await settledSoon(temporalTurnControl(workflow, timer).send(SEND))).toEqual(
-      err({ kind: "unreachable" }),
-    );
-    expect(sleep).toHaveBeenCalledExactlyOnceWith(12_000, expect.any(AbortSignal));
+    const sent = temporalTurnControl(workflow).send(sendUnder(timer.start(20_000)));
+    expire();
+    expect(await settledSoon(sent)).toEqual(err({ kind: "unreachable" }));
   });
 
-  it("sends nothing once the deadline has passed", async () => {
+  it("sends nothing once the clock has passed the deadline", async () => {
     const { workflow, handle } = client();
-    const { timer } = firing(DEADLINE.getTime());
+    const { timer, advance } = manualTimer();
+    const deadline = timer.start(20_000);
+    advance(20_000);
 
-    expect(await settledSoon(temporalTurnControl(workflow, timer).send(SEND))).toEqual(
+    expect(await settledSoon(temporalTurnControl(workflow).send(sendUnder(deadline)))).toEqual(
+      err({ kind: "unreachable" }),
+    );
+    expect(handle.executeUpdate).not.toHaveBeenCalled();
+  });
+
+  it("sends nothing once the deadline has fired, though the clock hasn't reached it", async () => {
+    const { workflow, handle } = client();
+    const { timer, expire } = manualTimer();
+    const deadline = timer.start(20_000);
+    expire();
+
+    expect(await settledSoon(temporalTurnControl(workflow).send(sendUnder(deadline)))).toEqual(
       err({ kind: "unreachable" }),
     );
     expect(handle.executeUpdate).not.toHaveBeenCalled();
@@ -195,13 +205,13 @@ describe("temporalTurnControl", () => {
     const { workflow, handle } = client();
     const { promise, reject } = Promise.withResolvers<never>();
     handle.executeUpdate.mockReturnValue(promise);
-    const { timer } = firing(STARTED);
+    const { timer, expire } = manualTimer();
     const unhandled = vi.fn();
     process.on("unhandledRejection", unhandled);
     try {
-      expect(await settledSoon(temporalTurnControl(workflow, timer).send(SEND))).toEqual(
-        err({ kind: "unreachable" }),
-      );
+      const sent = temporalTurnControl(workflow).send(sendUnder(timer.start(20_000)));
+      expire();
+      expect(await settledSoon(sent)).toEqual(err({ kind: "unreachable" }));
       reject(new Error("call failed after the deadline"));
       await new Promise((resolve) => setTimeout(resolve, 50));
       expect(unhandled).not.toHaveBeenCalled();
@@ -214,14 +224,14 @@ describe("temporalTurnControl", () => {
     const { workflow, handle } = client();
     const { promise, reject } = Promise.withResolvers<never>();
     handle.executeUpdate.mockReturnValue(promise);
-    const { timer } = firing(STARTED);
+    const { timer, expire } = manualTimer();
     const warn = vi.spyOn(logger, "warn").mockImplementation(() => undefined);
     const unhandled = vi.fn();
     process.on("unhandledRejection", unhandled);
     try {
-      expect(await settledSoon(temporalTurnControl(workflow, timer).send(SEND))).toEqual(
-        err({ kind: "unreachable" }),
-      );
+      const sent = temporalTurnControl(workflow).send(sendUnder(timer.start(20_000)));
+      expire();
+      expect(await settledSoon(sent)).toEqual(err({ kind: "unreachable" }));
       reject(new TypeError("a message that can carry request content"));
       await vi.waitFor(() => expect(warn).toHaveBeenCalledOnce());
       expect(warn).toHaveBeenCalledWith(
@@ -240,7 +250,7 @@ describe("temporalTurnControl", () => {
     const { workflow, handle } = client();
     handle.executeUpdate.mockResolvedValue({ kind: "superseded", by: "interrupt" });
 
-    await expect(temporalTurnControl(workflow, IDLE).send(SEND)).rejects.toThrow();
+    await expect(temporalTurnControl(workflow).send(SEND)).rejects.toThrow();
   });
 });
 
@@ -252,15 +262,12 @@ describe("sendTurnControl", () => {
     return { ...PHASE_RETRIES, wait: vi.fn(async () => undefined) };
   }
 
-  /** A clock at the request's start. */
-  const now = () => STARTED;
-
   it("resends a phase rejection under the same update id and deadline, a second apart", async () => {
     const turnControl = mock<TurnControlPort>();
     turnControl.send.mockResolvedValueOnce(PHASE).mockResolvedValueOnce(RESUMED);
     const phaseRetry = retry();
 
-    expect(await sendTurnControl({ turnControl, phaseRetry, now }, SEND)).toEqual(RESUMED);
+    expect(await sendTurnControl({ turnControl, phaseRetry }, SEND)).toEqual(RESUMED);
     expect(turnControl.send.mock.calls).toEqual([[SEND], [SEND]]);
     expect(phaseRetry.wait).toHaveBeenCalledExactlyOnceWith(1_000);
   });
@@ -270,7 +277,7 @@ describe("sendTurnControl", () => {
     turnControl.send.mockResolvedValue(PHASE);
     const phaseRetry = retry();
 
-    expect(await sendTurnControl({ turnControl, phaseRetry, now }, SEND)).toEqual(PHASE);
+    expect(await sendTurnControl({ turnControl, phaseRetry }, SEND)).toEqual(PHASE);
     expect(turnControl.send).toHaveBeenCalledTimes(4);
     expect(phaseRetry.wait).toHaveBeenCalledTimes(3);
   });
@@ -285,7 +292,7 @@ describe("sendTurnControl", () => {
     turnControl.send.mockResolvedValue(sent);
     const phaseRetry = retry();
 
-    expect(await sendTurnControl({ turnControl, phaseRetry, now }, SEND)).toEqual(sent);
+    expect(await sendTurnControl({ turnControl, phaseRetry }, SEND)).toEqual(sent);
     expect(turnControl.send).toHaveBeenCalledTimes(1);
     expect(phaseRetry.wait).not.toHaveBeenCalled();
   });
@@ -296,7 +303,7 @@ describe("sendTurnControl", () => {
       .mockResolvedValueOnce(PHASE)
       .mockResolvedValueOnce(err({ kind: "unreachable" }));
 
-    expect(await sendTurnControl({ turnControl, phaseRetry: retry(), now }, SEND)).toEqual(
+    expect(await sendTurnControl({ turnControl, phaseRetry: retry() }, SEND)).toEqual(
       err({ kind: "unreachable" }),
     );
     expect(turnControl.send).toHaveBeenCalledTimes(2);
@@ -306,10 +313,13 @@ describe("sendTurnControl", () => {
     const turnControl = mock<TurnControlPort>();
     turnControl.send.mockResolvedValue(PHASE);
     const phaseRetry = retry();
+    const { timer, advance } = manualTimer();
+    const deadline = timer.start(20_000);
+    advance(19_500);
 
-    expect(
-      await sendTurnControl({ turnControl, phaseRetry, now: () => DEADLINE.getTime() - 500 }, SEND),
-    ).toEqual(err({ kind: "unreachable" }));
+    expect(await sendTurnControl({ turnControl, phaseRetry }, sendUnder(deadline))).toEqual(
+      err({ kind: "unreachable" }),
+    );
     expect(turnControl.send).toHaveBeenCalledOnce();
     expect(phaseRetry.wait).not.toHaveBeenCalled();
   });
@@ -317,17 +327,12 @@ describe("sendTurnControl", () => {
   it("returns unreachable without a second wait when the budget left can't cover it", async () => {
     const turnControl = mock<TurnControlPort>();
     turnControl.send.mockResolvedValue(PHASE);
-    let clock = DEADLINE.getTime() - 1_500;
-    const phaseRetry: PhaseRetry = {
-      ...PHASE_RETRIES,
-      wait: vi.fn(async (ms: number) => {
-        clock += ms;
-      }),
-    };
+    const { timer, advance } = manualTimer();
+    const phaseRetry: PhaseRetry = { ...PHASE_RETRIES, wait: vi.fn(async (ms) => advance(ms)) };
 
-    expect(await sendTurnControl({ turnControl, phaseRetry, now: () => clock }, SEND)).toEqual(
-      err({ kind: "unreachable" }),
-    );
+    expect(
+      await sendTurnControl({ turnControl, phaseRetry }, sendUnder(timer.start(1_500))),
+    ).toEqual(err({ kind: "unreachable" }));
     expect(turnControl.send).toHaveBeenCalledTimes(2);
     expect(phaseRetry.wait).toHaveBeenCalledOnce();
   });
@@ -335,23 +340,48 @@ describe("sendTurnControl", () => {
   it("sends nothing more when the wait oversleeps past the deadline", async () => {
     const { workflow, handle } = client();
     handle.executeUpdate.mockRejectedValue(rejection("phase"));
-    let clock = DEADLINE.getTime() - 1_500;
-    const timer: DeadlineTimer = { now: () => clock, sleep: () => new Promise(() => undefined) };
+    const { timer, advance } = manualTimer();
     const phaseRetry: PhaseRetry = {
       ...PHASE_RETRIES,
       // The process sleeps through the remaining 1.5 s and past the deadline.
-      wait: vi.fn(async () => {
-        clock += 2_000;
-      }),
+      wait: vi.fn(async () => advance(2_000)),
     };
 
     expect(
       await sendTurnControl(
-        { turnControl: temporalTurnControl(workflow, timer), phaseRetry, now: () => clock },
-        SEND,
+        { turnControl: temporalTurnControl(workflow), phaseRetry },
+        sendUnder(timer.start(1_500)),
       ),
     ).toEqual(err({ kind: "unreachable" }));
     expect(handle.executeUpdate).toHaveBeenCalledOnce();
     expect(phaseRetry.wait).toHaveBeenCalledOnce();
+  });
+});
+
+describe("deadlineTimer", () => {
+  it("expires when its scheduled call fires, and stays expired", () => {
+    const { timer, expire } = manualTimer();
+    const deadline = timer.start(20_000);
+    expect([deadline.expired(), deadline.left(), deadline.signal.aborted]).toEqual([
+      false,
+      20_000,
+      false,
+    ]);
+
+    expire();
+    expect([deadline.expired(), deadline.left(), deadline.signal.aborted]).toEqual([true, 0, true]);
+  });
+
+  it("expires when a read finds the clock past its end, before its call fires", () => {
+    const { timer, advance } = manualTimer();
+    const deadline = timer.start(20_000);
+    advance(5_000);
+    expect(deadline.left()).toBe(15_000);
+
+    advance(15_000);
+    expect(deadline.expired()).toBe(true);
+    expect(deadline.signal.aborted).toBe(true);
+    advance(-30_000);
+    expect(deadline.expired()).toBe(true);
   });
 });

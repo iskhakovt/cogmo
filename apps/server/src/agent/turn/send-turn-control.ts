@@ -5,7 +5,7 @@
  * workflow id, so it reaches the latest run across a continue-as-new.
  */
 
-import { setTimeout as sleepFor } from "node:timers/promises";
+import { performance } from "node:perf_hooks";
 import {
   isGrpcServiceError,
   ServiceError,
@@ -40,11 +40,10 @@ export interface TurnControlSend {
   updateId: string;
   request: TurnControlRequest;
   /**
-   * Past it the send ends `unreachable`. Minted at the start of the attempt
-   * or invocation, before any read, and shared by every resend, so it bounds
-   * the request, its resends and their waits.
+   * The request's one deadline, started before its read and shared by every
+   * resend, so it bounds the read, the sends and their waits.
    */
-  deadline: Date;
+  deadline: Deadline;
 }
 
 /**
@@ -72,16 +71,63 @@ export interface PhaseRetry {
   wait: (ms: number) => Promise<void>;
 }
 
-/** The clock and timer the port enforces a send's deadline with. */
-export interface DeadlineTimer {
-  now(): number;
-  /** Resolves after `ms`; an abort of `signal` ends the wait early, rejecting it. */
-  sleep(ms: number, signal: AbortSignal): Promise<void>;
+/**
+ * One request's deadline, the only source of whether it has passed. It
+ * latches: once expired, always expired.
+ */
+export interface Deadline {
+  expired(): boolean;
+  /** Milliseconds left; 0 once expired. */
+  left(): number;
+  /** Aborts when the deadline passes. */
+  readonly signal: AbortSignal;
 }
 
-/** The process's clock and timers. */
+/** Starts a request's deadline. */
+export interface DeadlineTimer {
+  start(ms: number): Deadline;
+}
+
+/** A monotonic clock in milliseconds and a way to call `fire` after `ms` on it. */
+export interface MonotonicClock {
+  now(): number;
+  schedule(fire: () => void, ms: number): void;
+}
+
+/**
+ * Deadlines on `clock`: each expires when its scheduled call fires or when
+ * a read finds the clock past its end, whichever comes first.
+ */
+export function deadlineTimer(clock: MonotonicClock): DeadlineTimer {
+  return {
+    start(ms) {
+      const end = clock.now() + ms;
+      const expiry = new AbortController();
+      clock.schedule(() => expiry.abort(), ms);
+      function expired(): boolean {
+        if (!expiry.signal.aborted && clock.now() >= end) expiry.abort();
+        return expiry.signal.aborted;
+      }
+      return {
+        expired,
+        left: () => (expired() ? 0 : end - clock.now()),
+        signal: expiry.signal,
+      };
+    },
+  };
+}
+
+/**
+ * Deadlines on the process's monotonic clock, which a wall-clock step
+ * doesn't move. The timer is unref'd, so it holds no process open.
+ */
 export function systemTimer(): DeadlineTimer {
-  return { now: () => Date.now(), sleep: (ms, signal) => sleepFor(ms, undefined, { signal }) };
+  return deadlineTimer({
+    now: () => performance.now(),
+    schedule: (fire, ms) => {
+      setTimeout(fire, ms).unref();
+    },
+  });
 }
 
 /** Three retries at one second (design/turn-workflow.md → Controls). */
@@ -132,18 +178,17 @@ function isUnreachable(error: unknown): boolean {
 }
 
 /**
- * The port over a Temporal workflow client. The deadline is the port's own:
+ * The port over a Temporal workflow client. The send's `Deadline` decides:
  * the call runs `withinDeadline`, and a send past it is `unreachable`. A
  * worker's `NativeConnection` sends a `withDeadline` deadline as each RPC's
  * timeout, which its own retries reapply, and ignores an abort signal, so
- * `withDeadline` only bounds each RPC. The validator rejects with an
+ * the time left passed to `withDeadline` only bounds each RPC. The validator rejects with an
  * `ApplicationFailure` whose type is the reason; the server answers an
  * update to a closed or unknown workflow with `NOT_FOUND`, which the client
  * throws as `WorkflowNotFoundError`. Anything else propagates.
  */
 export function temporalTurnControl(
   client: Pick<WorkflowClient, "getHandle" | "withDeadline">,
-  timer: DeadlineTimer,
 ): TurnControlPort {
   async function call({
     executionKey,
@@ -152,7 +197,8 @@ export function temporalTurnControl(
     deadline,
   }: TurnControlSend): Promise<Result<TurnControlSent, TurnControlUnreachable>> {
     try {
-      const answer = await client.withDeadline(deadline, () =>
+      // Each RPC's bound, as the client takes it; `deadline` alone decides expiry.
+      const answer = await client.withDeadline(new Date(Date.now() + deadline.left()), () =>
         client
           .getHandle(executionKey)
           .executeUpdate(turnControlUpdate, { args: [request], updateId }),
@@ -172,7 +218,6 @@ export function temporalTurnControl(
   return {
     send: (args) =>
       withinDeadline(
-        timer,
         args.deadline,
         () => call(args),
         (error) =>
@@ -195,31 +240,22 @@ export function temporalTurnControl(
  * before the deadline propagates.
  */
 export async function withinDeadline<T>(
-  timer: DeadlineTimer,
-  deadline: Date,
+  deadline: Deadline,
   work: () => Promise<Result<T, TurnControlUnreachable>>,
   onLateFailure: (error: unknown) => void,
 ): Promise<Result<T, TurnControlUnreachable>> {
-  const left = deadline.getTime() - timer.now();
-  if (left <= 0) return unreachable();
-  const expiry = new AbortController();
-  let expired = false;
+  if (deadline.expired()) return unreachable();
   const worked = work();
   worked.catch((error: unknown) => {
-    if (expired) onLateFailure(error);
+    if (deadline.expired()) onLateFailure(error);
   });
-  const timedOut = timer.sleep(left, expiry.signal).then(
-    () => {
-      expired = true;
-      return unreachable();
-    },
-    // The sleep's abort: by then the race is decided.
-    () => unreachable(),
-  );
+  const expiry = Promise.withResolvers<Result<never, TurnControlUnreachable>>();
+  const onExpiry = () => expiry.resolve(unreachable());
+  deadline.signal.addEventListener("abort", onExpiry, { once: true });
   try {
-    return await Promise.race([worked, timedOut]);
+    return await Promise.race([worked, expiry.promise]);
   } finally {
-    expiry.abort();
+    deadline.signal.removeEventListener("abort", onExpiry);
   }
 }
 
@@ -235,12 +271,12 @@ export function errorName(error: unknown): string {
  * deadline is `unreachable`, with nothing more sent.
  */
 export async function sendTurnControl(
-  deps: { turnControl: TurnControlPort; phaseRetry: PhaseRetry; now: () => number },
+  deps: { turnControl: TurnControlPort; phaseRetry: PhaseRetry },
   args: TurnControlSend,
 ): Promise<Result<TurnControlSent, TurnControlUnreachable>> {
   let sent = await deps.turnControl.send(args);
   for (let retry = 0; retry < deps.phaseRetry.retries && isPhase(sent); retry++) {
-    if (deps.now() + deps.phaseRetry.delayMs >= args.deadline.getTime()) return unreachable();
+    if (args.deadline.left() <= deps.phaseRetry.delayMs) return unreachable();
     await deps.phaseRetry.wait(deps.phaseRetry.delayMs);
     sent = await deps.turnControl.send(args);
   }

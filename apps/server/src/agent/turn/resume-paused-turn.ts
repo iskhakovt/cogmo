@@ -49,22 +49,18 @@ export async function resumePausedTurn(
   deps: ResumePausedTurnDeps,
   args: ResumePausedTurnArgs,
 ): Promise<Result<ResumePausedTurnVerdict, TurnControlUnreachable>> {
-  const deadline = new Date(deps.timer.now() + TURN_CONTROL_DEADLINES.activityMs);
+  const deadline = deps.timer.start(TURN_CONTROL_DEADLINES.activityMs);
   const sent = await withinDeadline(
-    deps.timer,
     deadline,
     async (): Promise<Result<TurnControlSent, TurnControlUnreachable>> => {
       const turn = await deps.runInTx((tx) => deps.turnStore.getTurn(tx, args.turnId));
       if (turn === undefined) return ok({ kind: "not_running" });
-      return sendTurnControl(
-        { ...deps, now: () => deps.timer.now() },
-        {
-          executionKey: turn.executionKey,
-          updateId: args.requestId,
-          request: { action: "resume_now", generation: args.generation },
-          deadline,
-        },
-      );
+      return sendTurnControl(deps, {
+        executionKey: turn.executionKey,
+        updateId: args.requestId,
+        request: { action: "resume_now", generation: args.generation },
+        deadline,
+      });
     },
     (error) =>
       logger.warn(

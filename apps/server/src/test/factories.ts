@@ -19,7 +19,7 @@ import type { Turn, TurnInboundRow, TurnStore } from "../agent/store/turns.js";
 import type { ToolCallContext, ToolRegistry } from "../agent/tools.js";
 import { openTranscript, type Transcript } from "../agent/transcript.js";
 import { baseDigest, type PrefixViolationPolicy } from "../agent/transcript-head.js";
-import type { DeadlineTimer } from "../agent/turn/send-turn-control.js";
+import { type DeadlineTimer, deadlineTimer } from "../agent/turn/send-turn-control.js";
 import type { CliIo } from "../cli/run.js";
 import type { Transactor } from "../db/transactor.js";
 import type { LlmProvider } from "../llm/provider.js";
@@ -68,28 +68,29 @@ export const FAKE_TX = { __mockTx: true } as never;
 export const fakeRunInTx: Transactor = (cb) => cb(FAKE_TX);
 
 /**
- * A `DeadlineTimer` on a clock the test moves: `advance(ms)` moves `now`,
- * and every `sleep` ends when the test calls `expire()`, or rejects on its
- * signal's abort.
+ * `deadlineTimer` on a clock the test moves: `advance(ms)` moves it, and
+ * `expire()` fires every deadline started so far without moving it, as a
+ * timer does. `start` records each deadline's length.
  */
-export function manualTimer(start: number) {
-  let at = start;
-  const expiry = Promise.withResolvers<void>();
-  const sleep = vi.fn(
-    (_ms: number, signal: AbortSignal) =>
-      new Promise<void>((resolve, reject) => {
-        void expiry.promise.then(() => resolve());
-        signal.addEventListener("abort", () => reject(signal.reason), { once: true });
-      }),
-  );
-  const timer: DeadlineTimer = { now: () => at, sleep };
+export function manualTimer() {
+  let at = 0;
+  const fires: Array<() => void> = [];
+  const timer = deadlineTimer({
+    now: () => at,
+    schedule: (fire) => {
+      fires.push(fire);
+    },
+  });
+  const start = vi.fn((ms: number) => timer.start(ms));
   return {
-    timer,
-    sleep,
+    timer: { start } satisfies DeadlineTimer,
+    start,
     advance: (ms: number) => {
       at += ms;
     },
-    expire: () => expiry.resolve(),
+    expire: () => {
+      for (const fire of fires.splice(0)) fire();
+    },
   };
 }
 

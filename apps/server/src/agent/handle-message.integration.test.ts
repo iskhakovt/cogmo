@@ -1673,11 +1673,11 @@ const SEND_DEADLINE_MS = 30_000;
 
 /** Send a control through the senders' port under `updateId`; an unreachable server fails the test. */
 async function control(started: Started, request: TurnControlRequest, updateId: string) {
-  const sent = await temporalTurnControl(flow.temporal.client.workflow, systemTimer()).send({
+  const sent = await temporalTurnControl(flow.temporal.client.workflow).send({
     executionKey: started.workflowId,
     updateId,
     request,
-    deadline: new Date(Date.now() + SEND_DEADLINE_MS),
+    deadline: systemTimer().start(SEND_DEADLINE_MS),
   });
   if (sent.isErr()) throw new Error(`turnControl: ${sent.error.kind}`);
   return sent.value;
@@ -1844,15 +1844,14 @@ describe("turnWorkflow: controls", () => {
     await until(() => ranSoFar(started.conversationId, "pauseTurn") > 0, 15_000);
     const sent = await sendTurnControl(
       {
-        turnControl: temporalTurnControl(flow.temporal.client.workflow, systemTimer()),
+        turnControl: temporalTurnControl(flow.temporal.client.workflow),
         phaseRetry: { ...PHASE_RETRIES, wait: sleep },
-        now: () => Date.now(),
       },
       {
         executionKey: started.workflowId,
         updateId: randomUUID(),
         request: resumeNow(1),
-        deadline: new Date(Date.now() + SEND_DEADLINE_MS),
+        deadline: systemTimer().start(SEND_DEADLINE_MS),
       },
     );
     expect(sent).toEqual(ok(answered({ kind: "resumed" })));

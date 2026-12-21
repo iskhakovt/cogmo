@@ -9,7 +9,6 @@ import { mock } from "vitest-mock-extended";
 import type { AgentStore } from "../agent/store/index.js";
 import type { Turn } from "../agent/store/turns.js";
 import {
-  type DeadlineTimer,
   PHASE_RETRIES,
   type TurnControlPort,
   type TurnControlSent,
@@ -53,23 +52,21 @@ function deps() {
   return { runInTx: fakeRunInTx, agentStore, owedEventStore };
 }
 
-/** The CLI's clock. */
-const NOW = new Date("2026-12-21T12:00:00.000Z");
-
-/** A timer at `NOW` whose deadline never fires within a test. */
-const IDLE: DeadlineTimer = { now: () => NOW.getTime(), sleep: () => new Promise(() => undefined) };
-
-/** A control port answering each send in turn with `sent`, and a phase retry that doesn't wait. */
+/**
+ * A control port answering each send in turn with `sent`, a phase retry that
+ * doesn't wait, and a timer whose deadlines fire only on `expire()`.
+ */
 function controlDeps(...sent: ReadonlyArray<TurnControlSent>) {
   const port = mock<TurnControlPort>();
   for (const each of sent) port.send.mockResolvedValueOnce(ok(each));
+  const { timer, start, expire } = manualTimer();
   const control: TurnControlCliDeps = {
     withTurnControl: (use) => use(port),
     phaseRetry: { ...PHASE_RETRIES, wait: vi.fn(async () => undefined) },
-    timer: IDLE,
+    timer,
   };
   const withTurnControl = vi.spyOn(control, "withTurnControl");
-  return { port, withTurnControl, control };
+  return { port, withTurnControl, control, start, expire };
 }
 
 function run(
@@ -216,14 +213,18 @@ describe("turnCli", () => {
 
     it("resumes a paused turn with resume_now for its generation (exit 0)", async () => {
       const { io, out, err } = captureIo();
-      const { port, control } = controlDeps({ kind: "answered", answer: { kind: "resumed" } });
+      const { port, control, start } = controlDeps({
+        kind: "answered",
+        answer: { kind: "resumed" },
+      });
 
       expect(await run(["resume", CONVERSATION_ID], holding(paused(3)), io, control)).toBe(0);
+      expect(start).toHaveBeenCalledExactlyOnceWith(60_000);
       expect(port.send).toHaveBeenCalledExactlyOnceWith({
         executionKey: "handle-message:turn-wake-1",
         updateId: expect.stringMatching(new RegExp(`^${UUID.source}$`)),
         request: { action: "resume_now", generation: 3 },
-        deadline: new Date(NOW.getTime() + 60_000),
+        deadline: start.mock.results[0]?.value,
       });
       expect(out).toEqual([`${SUBJECT}: resumed.`]);
       expect(err).toEqual([]);
@@ -286,28 +287,61 @@ describe("turnCli", () => {
       const ids = port.send.mock.calls.map(([sent]) => sent.updateId);
       expect(ids).toHaveLength(3);
       expect(new Set(ids).size).toBe(1);
-      const deadlines = port.send.mock.calls.map(([sent]) => sent.deadline.getTime());
-      expect(new Set(deadlines)).toEqual(new Set([NOW.getTime() + 60_000]));
+      expect(new Set(port.send.mock.calls.map(([sent]) => sent.deadline)).size).toBe(1);
       expect(control.phaseRetry.wait).toHaveBeenCalledTimes(2);
       expect(out).toEqual([`${SUBJECT}: abandoned.`]);
     });
 
-    it("sets the deadline at the invocation's start, before the held turn's read", async () => {
-      let at = NOW.getTime();
-      const { port, control } = controlDeps({ kind: "answered", answer: { kind: "abandoned" } });
+    it("starts the deadline once the dependencies have loaded, before the held turn's read", async () => {
+      const { port, control, start } = controlDeps({
+        kind: "answered",
+        answer: { kind: "abandoned" },
+      });
       const d = deps();
       d.agentStore.findHeldTurn.mockImplementation(async () => {
-        at += 5_000;
+        expect(start).toHaveBeenCalledExactlyOnceWith(60_000);
         return paused(1);
       });
+      const io = captureIo().io;
 
-      await run(["abandon", CONVERSATION_ID], d, captureIo().io, {
-        ...control,
-        timer: { ...IDLE, now: () => at },
-      });
-      expect(port.send).toHaveBeenCalledExactlyOnceWith(
-        expect.objectContaining({ deadline: new Date(NOW.getTime() + 60_000) }),
+      const exit = runCli(
+        turnCli(
+          io,
+          async () => {
+            expect(start).not.toHaveBeenCalled();
+            return d;
+          },
+          async () => control,
+        ),
+        ["abandon", CONVERSATION_ID],
+        io,
       );
+      expect(await exit).toBe(0);
+      expect(port.send).toHaveBeenCalledOnce();
+    });
+
+    it("does not cut off a dependency load that never settles", async () => {
+      const { io, out, err } = captureIo();
+      const { control, start, expire } = controlDeps();
+
+      const exit = runCli(
+        turnCli(
+          io,
+          () => new Promise<TurnCliDeps>(() => undefined),
+          async () => control,
+        ),
+        ["abandon", CONVERSATION_ID],
+        io,
+      );
+      expire();
+      expect(
+        await Promise.race([
+          exit,
+          new Promise((resolve) => setTimeout(() => resolve("still loading"), 200)),
+        ]),
+      ).toBe("still loading");
+      expect(start).not.toHaveBeenCalled();
+      expect([out, err]).toEqual([[], []]);
     });
 
     it("prints unreachable when Temporal gives no answer by the deadline (exit 1)", async () => {
@@ -320,9 +354,9 @@ describe("turnCli", () => {
       workflow.getHandle.mockReturnValue(handle);
       workflow.withDeadline.mockImplementation((_deadline, fn) => fn());
       const control: TurnControlCliDeps = {
-        withTurnControl: (use) => use(temporalTurnControl(workflow, IDLE)),
+        withTurnControl: (use) => use(temporalTurnControl(workflow)),
         phaseRetry: { ...PHASE_RETRIES, wait: vi.fn(async () => undefined) },
-        timer: IDLE,
+        timer: manualTimer().timer,
       };
 
       for (const action of ["resume", "abandon"]) {
@@ -335,16 +369,15 @@ describe("turnCli", () => {
 
     it("prints unreachable at the deadline when the held turn's read never settles (exit 1)", async () => {
       const { io, out, err } = captureIo();
-      const { withTurnControl, control } = controlDeps({
+      const { withTurnControl, control, expire } = controlDeps({
         kind: "answered",
         answer: { kind: "abandoned" },
       });
-      const { timer, sleep, expire } = manualTimer(NOW.getTime());
       const d = deps();
       d.agentStore.getConversation.mockReturnValue(new Promise(() => undefined));
 
-      const exit = run(["abandon", CONVERSATION_ID], d, io, { ...control, timer });
-      await vi.waitFor(() => expect(sleep).toHaveBeenCalledWith(60_000, expect.any(AbortSignal)));
+      const exit = run(["abandon", CONVERSATION_ID], d, io, control);
+      await vi.waitFor(() => expect(d.agentStore.getConversation).toHaveBeenCalled());
       expire();
       expect(await exit).toBe(1);
       expect(withTurnControl).not.toHaveBeenCalled();
