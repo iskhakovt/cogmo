@@ -1,6 +1,6 @@
 import { type Bot, InputFile } from "grammy";
 import { err, ok, type Result } from "neverthrow";
-import { match } from "ts-pattern";
+import { match, P } from "ts-pattern";
 import { parseGeneratedDocumentPayload } from "../../../agent/document-tools.js";
 import { parseGeneratedImagePayload } from "../../../agent/image-tools.js";
 import type { StreamEvent } from "../../../llm/types.js";
@@ -14,6 +14,7 @@ import {
   type Effect,
   type StreamInput,
   type StreamState,
+  type TextWrite,
   type Transition,
   transition,
   type Write,
@@ -202,8 +203,20 @@ export class TelegramStreamHandle implements SettlingStreamHandle {
     this.#inFlight = flight;
   }
 
-  /** Send or edit; resolves with the id of a message it sent. */
+  /** Send, edit or delete; resolves with the id of a message it sent. */
   async #call(write: Write): Promise<number | undefined> {
+    return match(write)
+      .returnType<Promise<number | undefined>>()
+      .with({ role: "delete" }, async ({ messageId }) => {
+        await this.#bot.api.deleteMessage(this.#chatId, messageId);
+        return undefined;
+      })
+      .with({ role: P.union("preview", "chunk", "tail") }, (text) => this.#sendOrEdit(text))
+      .exhaustive();
+  }
+
+  /** Send or edit; resolves with the id of a message it sent. */
+  async #sendOrEdit(write: TextWrite): Promise<number | undefined> {
     const api = this.#bot.api;
     const html = { parse_mode: "HTML" } as const;
     if (write.messageId === undefined) {

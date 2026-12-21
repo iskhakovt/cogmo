@@ -33,6 +33,8 @@ import { renderTelegramHtml } from "./render.js";
  *    when Telegram rejects its HTML;
  *  - when the message a write edits is gone, the stream carries on in a new
  *    message; any other failure fails the handle;
+ *  - a finish whose buffer a take-back emptied deletes the live message, which
+ *    shows only what was taken back; a failed delete leaves it and finishes;
  *  - `done` and `failed` are final and ignore every input.
  */
 
@@ -83,22 +85,34 @@ interface Chunk {
 }
 
 /**
- * What a write is for:
+ * What a text write is for:
  *  - `preview`: the live message so far, in plain text; the next one supersedes it.
  *  - `chunk`: `chunks[0]`, rendered; it must land, and freezes its message.
  *  - `tail`: the abort's error tail, in plain text, on the live message; it must land.
  */
-type WriteRole = "preview" | "chunk" | "tail";
+type TextWriteRole = "preview" | "chunk" | "tail";
 
-/** A write to Telegram. */
-export interface Write {
-  role: WriteRole;
+/** A send or an edit of a message's text. */
+export interface TextWrite {
+  role: TextWriteRole;
   /** The message to edit; absent, a new message is sent. */
   messageId: number | undefined;
   text: string;
   /** Send with `parse_mode: "HTML"`. */
   html: boolean;
 }
+
+/**
+ * At finish, the deletion of a live message that shows only what a take-back
+ * removed. Best effort: a failure leaves the message and the stream finishes.
+ */
+interface DeleteWrite {
+  role: "delete";
+  messageId: number;
+}
+
+/** A write to Telegram. */
+export type Write = TextWrite | DeleteWrite;
 
 /** The stream while it has a live message. */
 interface Live {
@@ -118,6 +132,11 @@ interface Live {
   waiting: boolean;
   /** Writes that have failed in a row and been waited out. */
   failedInARow: number;
+  /**
+   * A take-back emptied the buffer and nothing has been buffered since, so the
+   * live message shows only what was taken back: finish deletes it.
+   */
+  takenBack: boolean;
 }
 
 /** How the stream closes. An abort's error tail is already in the buffer. */
@@ -192,9 +211,10 @@ export function transition(state: StreamState, input: StreamInput, opts: StreamO
       .with([{ kind: "streaming" }, { type: "push" }], ([s, { event, now }]) =>
         onPush(s, event, opts, now, []),
       )
-      .with([{ kind: "streaming" }, { type: "retract" }], ([s, { text, toolUseIds }]) =>
-        stay({ ...s, segments: retract(s.segments, text, new Set(toolUseIds)) }),
-      )
+      .with([{ kind: "streaming" }, { type: "retract" }], ([s, { text, toolUseIds }]) => {
+        const segments = retract(s.segments, text, new Set(toolUseIds));
+        return stay({ ...s, segments, takenBack: segments.length === 0 });
+      })
       .with([{ kind: "streaming" }, { type: "media_sent" }], ([s, { toolName }]) =>
         stay({
           ...s,
@@ -378,8 +398,11 @@ function onPush(
   effects: ReadonlyArray<Effect>,
 ): Transition {
   const segment = segmentFor(event, opts.allowEdits);
-  const segments = segment === null ? state.segments : [...state.segments, segment];
-  return advance(withOverflowCut({ ...state, segments }, opts), opts, now, effects);
+  const next =
+    segment === null
+      ? state
+      : { ...state, segments: [...state.segments, segment], takenBack: false };
+  return advance(withOverflowCut(next, opts), opts, now, effects);
 }
 
 /** Close with what the buffer holds: every remaining chunk is written, the last rendered. */
@@ -434,15 +457,15 @@ function onWritten(
   const write = state.inFlight;
   if (write === null) return stayAndLog(state, "warn", "write result with no write in flight", {});
   const landed = { ...state, inFlight: null, failedInARow: 0 };
-  const next = match(write.role)
+  const next = match(write)
     .returnType<Open>()
-    .with("preview", () => ({
+    .with({ role: "preview" }, (preview) => ({
       ...landed,
-      messageId: write.messageId ?? messageId,
-      shown: write.text,
+      messageId: preview.messageId ?? messageId,
+      shown: preview.text,
       lastEditAt: now,
     }))
-    .with("chunk", () => ({
+    .with({ role: "chunk" }, () => ({
       ...landed,
       chunks: landed.chunks.slice(1),
       messageId: undefined,
@@ -450,7 +473,8 @@ function onWritten(
       // The next message's first preview goes out at once.
       lastEditAt: 0,
     }))
-    .with("tail", () => ({ ...landed, segments: [] }))
+    .with({ role: "tail" }, () => ({ ...landed, segments: [] }))
+    .with({ role: "delete" }, () => ({ ...landed, messageId: undefined, shown: "" }))
     .exhaustive();
   return advance(next, opts, now, []);
 }
@@ -463,6 +487,48 @@ function onWriteFailed(
 ): Transition {
   const write = state.inFlight;
   if (write === null) return stayAndLog(state, "warn", "write result with no write in flight", {});
+  return match(write)
+    .returnType<Transition>()
+    .with({ role: "delete" }, () => onDeleteFailed(state, failure, opts, now))
+    .with({ role: P.union("preview", "chunk", "tail") }, (textWrite) =>
+      onTextWriteFailed(state, textWrite, failure, opts, now),
+    )
+    .exhaustive();
+}
+
+/**
+ * A failed delete leaves the message where it is and lets the stream finish:
+ * the user keeps a stale preview, which the delete was only tidying away.
+ */
+function onDeleteFailed(
+  state: Open,
+  failure: WriteFailure,
+  opts: StreamOpts,
+  now: number,
+): Transition {
+  const reason = match(failure)
+    .returnType<string>()
+    .with({ kind: "not_modified" }, () => "message is not modified")
+    .with(
+      { kind: P.union("unparseable", "rate_limited", "transient", "edit_target_gone", "rejected") },
+      (failed) => failed.reason,
+    )
+    .exhaustive();
+  return advance({ ...state, inFlight: null, messageId: undefined, shown: "" }, opts, now, [
+    logEffect("warn", "telegram: deleting the taken-back preview failed, leaving it", {
+      failure: failure.kind,
+      reason,
+    }),
+  ]);
+}
+
+function onTextWriteFailed(
+  state: Open,
+  write: TextWrite,
+  failure: WriteFailure,
+  opts: StreamOpts,
+  now: number,
+): Transition {
   return match(failure)
     .returnType<Transition>()
     .with({ kind: "not_modified" }, () => onWritten(state, undefined, opts, now))
@@ -509,7 +575,7 @@ function onWriteFailed(
  */
 function waitToRetry(
   state: Open,
-  write: Write,
+  write: TextWrite,
   ms: number,
   reason: string,
   now: number,
@@ -537,7 +603,8 @@ function waitToRetry(
 
 /**
  * Start the next write, if one is due and none is in flight: chunks first, in
- * order; then, once closing, the abort's tail or nothing — the stream is done;
+ * order; then, once closing, the abort's tail, or at finish the deletion of a
+ * live message a take-back emptied, or nothing — the stream is done;
  * otherwise a preview, when edits are on, the text has changed and the edit
  * interval has passed since the last one.
  */
@@ -555,8 +622,17 @@ function advance(
   }
   const text = textOf(state.segments);
   if (state.kind === "finalizing") {
-    if (text === "") return settle({ kind: "done" }, ok(undefined), false, effects);
-    return writing(state, { role: "tail", messageId: state.messageId, text, html: false }, effects);
+    if (text !== "") {
+      return writing(
+        state,
+        { role: "tail", messageId: state.messageId, text, html: false },
+        effects,
+      );
+    }
+    const takenBack = takenBackMessage(state);
+    if (takenBack !== null)
+      return writing(state, { role: "delete", messageId: takenBack }, effects);
+    return settle({ kind: "done" }, ok(undefined), false, effects);
   }
   const due =
     opts.allowEdits &&
@@ -579,8 +655,8 @@ function advance(
 function chunkWrite(
   messageId: number | undefined,
   chunk: Chunk,
-): { write: Write; effects: ReadonlyArray<Effect> } {
-  const plain: Write = { role: "chunk", messageId, text: chunk.source, html: false };
+): { write: TextWrite; effects: ReadonlyArray<Effect> } {
+  const plain: TextWrite = { role: "chunk", messageId, text: chunk.source, html: false };
   if (chunk.plain) return { write: plain, effects: [] };
   let rendered: RenderedMessage;
   try {
@@ -600,6 +676,22 @@ function chunkWrite(
     write: fits ? { role: "chunk", messageId, text: rendered.text, html: true } : plain,
     effects: [],
   };
+}
+
+/**
+ * The live message a finishing stream deletes: one that shows only what a
+ * take-back removed. A buffer emptied otherwise, by a tool banner going once
+ * its photo or file is sent, leaves the message as it is.
+ */
+function takenBackMessage(state: Extract<StreamState, { kind: "finalizing" }>): number | null {
+  return (
+    match(state.closing)
+      .returnType<number | null>()
+      .with("finish", () => (state.takenBack ? (state.messageId ?? null) : null))
+      // An abort writes its error over the message instead.
+      .with("abort", () => null)
+      .exhaustive()
+  );
 }
 
 // --- the buffer ---
@@ -696,7 +788,8 @@ function consumePrefix(
  * handle to edit back: the editable remainder is entirely retracted content,
  * so the buffer empties and the chunk stands. An empty `text` (a degrade that
  * streamed no prose) cuts at the named banners alone. The message id is kept,
- * so the next write replaces the fragment on screen rather than trailing it.
+ * so the next write replaces the fragment on screen rather than trailing it;
+ * when nothing follows, finish deletes the message instead.
  */
 function retract(
   segments: ReadonlyArray<BufferSegment>,
@@ -752,6 +845,7 @@ function open(): Extract<StreamState, { kind: "streaming" }> {
     inFlight: null,
     waiting: false,
     failedInARow: 0,
+    takenBack: false,
   };
 }
 

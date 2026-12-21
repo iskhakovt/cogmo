@@ -692,6 +692,102 @@ describe("telegram stream state", () => {
     });
   });
 
+  describe("a take-back that empties the buffer", () => {
+    const takeBack: StreamInput = { type: "retract", text: "fragment", toolUseIds: [] };
+
+    it("deletes the live message at finish, then settles", () => {
+      const { state, effects } = drive(EDITS, [
+        text("fragment"),
+        landed(T0, 100),
+        takeBack,
+        finish,
+        landed(T0 + 1),
+      ]);
+
+      expect(writes(effects).at(-1)).toEqual({ role: "delete", messageId: 100 });
+      expect(state).toEqual({ kind: "done" });
+      expect(effects.at(-1)).toEqual({ type: "settled", outcome: ok(undefined) });
+    });
+
+    it("deletes the message a preview in flight at the take-back lands as", () => {
+      const { effects } = drive(EDITS, [text("fragment"), takeBack, landed(T0, 100), finish]);
+
+      expect(writes(effects)).toEqual([
+        { role: "preview", messageId: undefined, text: "fragment", html: false },
+        { role: "delete", messageId: 100 },
+      ]);
+    });
+
+    it("leaves the message and finishes cleanly when the delete fails, logging why", () => {
+      const { state, effects } = drive(EDITS, [
+        text("fragment"),
+        landed(T0, 100),
+        takeBack,
+        finish,
+        {
+          type: "api_failed",
+          failure: { kind: "rejected", reason: "Bad Request: message can't be deleted" },
+          now: T0 + 1,
+        },
+      ]);
+
+      expect(writes(effects)).toHaveLength(2);
+      expect(state).toEqual({ kind: "done" });
+      expect(effects.at(-1)).toEqual({ type: "settled", outcome: ok(undefined) });
+      expect(effects).toContainEqual({
+        type: "log",
+        level: "warn",
+        message: "telegram: deleting the taken-back preview failed, leaving it",
+        fields: { failure: "rejected", reason: "Bad Request: message can't be deleted" },
+      });
+    });
+
+    it("leaves the message when a tool banner's removal empties the buffer", () => {
+      const { state, effects } = drive(EDITS, [
+        {
+          type: "push",
+          event: { type: "tool_start", id: "t1", name: "generate_image", input: {} },
+          now: T0,
+        },
+        landed(T0, 100),
+        { type: "media_sent", toolName: "generate_image" },
+        finish,
+      ]);
+
+      expect(writes(effects)).toEqual([
+        { role: "preview", messageId: undefined, text: "\n🔍 generate_image...\n", html: false },
+      ]);
+      expect(state).toEqual({ kind: "done" });
+    });
+
+    it("writes what follows the take-back over the message instead of deleting it", () => {
+      const { effects } = drive(EDITS, [
+        text("fragment"),
+        landed(T0, 100),
+        takeBack,
+        text("Sorry, that failed.", T0 + 1),
+        finish,
+        landed(T0 + 2),
+      ]);
+
+      expect(writes(effects).slice(1)).toMatchObject([{ role: "chunk", messageId: 100 }]);
+    });
+
+    it("writes an abort's error over the message instead of deleting it", () => {
+      const { effects } = drive(EDITS, [
+        text("fragment"),
+        landed(T0, 100),
+        takeBack,
+        { type: "abort", error: "LLM failed", now: T0 + 1 },
+        landed(T0 + 2),
+      ]);
+
+      expect(writes(effects).slice(1)).toEqual([
+        { role: "tail", messageId: 100, text: "⚠️ LLM failed", html: false },
+      ]);
+    });
+  });
+
   describe("crashed", () => {
     it("fails a streaming handle, stopping it", () => {
       const { state } = drive(EDITS, [text("Hello")]);
