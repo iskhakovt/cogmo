@@ -1,4 +1,5 @@
 import type { Logger } from "pino";
+import * as R from "remeda";
 import { match } from "ts-pattern";
 import type { Durable } from "../../inngest/durable.js";
 import { isRetriableProviderError } from "../../llm/fallback.js";
@@ -22,6 +23,7 @@ import type { Transcript } from "../transcript.js";
 import type { PrefixViolationPolicy } from "../transcript-head.js";
 import { turnCacheIntent } from "../turn-cache-intent.js";
 import { asNonRetriable } from "../turn-step-runner.js";
+import { type SessionStream, sentPositions } from "./reply-deliveries.js";
 import type { TurnModel } from "./resolve-turn-model.js";
 
 export interface RunTurnLoopArgs {
@@ -67,6 +69,26 @@ export function mediaSentTo(
   sessionId: string,
 ): ReadonlyArray<string> {
   return mediaSent.find((sent) => sent.sessionId === sessionId)?.paths ?? [];
+}
+
+/**
+ * Each session `close-stream` recorded, as final delivery reads it: its text
+ * covered when the stream covered it, and its sent media as positions in
+ * `media`, the reply's generated media paths in `replyMediaPaths`'s order.
+ */
+export function sessionStreams(
+  stream: StreamOutcome,
+  media: ReadonlyArray<string>,
+): ReadonlyArray<SessionStream> {
+  const sessionIds = R.unique([
+    ...stream.mediaSent.map(({ sessionId }) => sessionId),
+    ...stream.coveredSessionIds,
+  ]);
+  return sessionIds.map((sessionId) => ({
+    sessionId,
+    textCovered: stream.coveredSessionIds.includes(sessionId),
+    mediaSent: sentPositions(media, mediaSentTo(stream.mediaSent, sessionId)),
+  }));
 }
 
 /**
