@@ -547,6 +547,79 @@ describe("createFencedStreams", () => {
     });
   });
 
+  describe("an append stream's take-back of an iteration", () => {
+    it("takes back what each handle shows of the iteration once, however often it is asked", async () => {
+      const { streams, handle } = fenced([S1], LONG);
+      const first = expectOk(await streams.prepareIteration(RUN, { iteration: 1, lease: 11 }));
+      await first.push(text("Hello"));
+      await first.seal();
+      const second = expectOk(await streams.prepareIteration(RUN, { iteration: 2, lease: 11 }));
+      await second.push(text("abc"));
+      await second.push(card);
+      await second.seal();
+
+      const one = expectOk(await streams.prepareAppend(RUN));
+      const other = expectOk(await streams.prepareAppend(RUN));
+      await Promise.all([one.takeBack(2), other.takeBack(2)]);
+      await one.takeBack(2);
+
+      expect(pushed(handle(0))).toEqual([
+        text("Hello"),
+        text("abc"),
+        card,
+        retract("abc", ["toolu_1"]),
+      ]);
+      const closed = await streams.closeStream("run-1", { kind: "finish" });
+      expect(expectDefined(closed.sessions[0], "s1").iterations).toEqual([
+        { iteration: 1, lease: 11, shows: true, complete: true, tookBack: false },
+        { iteration: 2, lease: 11, shows: false, complete: true, tookBack: true },
+      ]);
+      expect(closed.appends).toBe(0);
+    });
+
+    it("sends nothing to a handle that shows nothing of the iteration", async () => {
+      const { streams, handle } = fenced([S1], LONG);
+      const first = expectOk(await streams.prepareIteration(RUN, { iteration: 1, lease: 11 }));
+      await first.push(text("Hello"));
+      await first.seal();
+
+      const append = expectOk(await streams.prepareAppend(RUN));
+      expect((await append.takeBack(2)).isOk()).toBe(true);
+      expect((await append.takeBack(1)).isOk()).toBe(true);
+      expect((await append.takeBack(1)).isOk()).toBe(true);
+
+      expect(pushed(handle(0))).toEqual([text("Hello"), retract("Hello", [])]);
+    });
+
+    it("returns a take-back that failed and sends it on the next request", async () => {
+      const { streams, handle } = fenced([S1], LONG);
+      const first = expectOk(await streams.prepareIteration(RUN, { iteration: 1, lease: 11 }));
+      await first.push(text("abc"));
+      await first.seal();
+      vi.mocked(handle(0).push).mockResolvedValueOnce(err("edit refused"));
+      const append = expectOk(await streams.prepareAppend(RUN));
+
+      const failed = await append.takeBack(1);
+      await append.takeBack(1);
+      await append.takeBack(1);
+
+      expect(failed).toEqual(err({ failures: [{ sessionId: "s1", reason: "edit refused" }] }));
+      expect(pushed(handle(0))).toEqual([text("abc"), retract("abc", []), retract("abc", [])]);
+    });
+
+    it("sends nothing once the key is closing", async () => {
+      const { streams, handle } = fenced([S1], LONG);
+      const first = expectOk(await streams.prepareIteration(RUN, { iteration: 1, lease: 11 }));
+      await first.push(text("abc"));
+      await first.seal();
+      const append = expectOk(await streams.prepareAppend(RUN));
+      await streams.closeStream("run-1", { kind: "finish" });
+
+      expect((await append.takeBack(1)).isOk()).toBe(true);
+      expect(pushed(handle(0))).toEqual([text("abc")]);
+    });
+  });
+
   describe("an adapter call past the deadline", () => {
     it("quarantines a handle whose push hangs, skips it after and sends it its ending without waiting", async () => {
       vi.useFakeTimers();

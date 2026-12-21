@@ -1,12 +1,15 @@
+import { ok, type Result } from "neverthrow";
 import type { Logger } from "pino";
 import { isMatching, match, P } from "ts-pattern";
 import type { LlmProviderResolver } from "../../llm/resolver.js";
-import type { StreamEvent } from "../../llm/types.js";
 import { logger } from "../../logger.js";
-import type { DeliveryRouter, RoutingContext } from "../../transport/delivery-router.js";
+import type {
+  DeliveryRouter,
+  RoutingContext,
+  StreamDeliveryError,
+} from "../../transport/delivery-router.js";
 import { DEFAULT_MAX_ITERATIONS } from "../loop.js";
 import { type DegradeSubtype, synthesizeDegradedReply } from "../repair.js";
-import { computeRetraction } from "../retraction.js";
 import type { AgentStore } from "../store/index.js";
 import type { TurnDegradeReasonValue } from "../store/schema.js";
 import type { TurnIterationWithResults } from "../store/turn-iterations.js";
@@ -52,9 +55,9 @@ export interface DegradedReplyArgs {
 /**
  * The degraded off-ramp's reply (design/turn-workflow.md → The ending): the
  * cap's row at the cap, the apology written once, then appended to the
- * turn's stream, or the take-back alone where the stream showed output the
- * turn doesn't keep. The synthesis's provider failures
- * reach its log as their kind and status only.
+ * turn's stream, or else the degraded iteration's output taken back once per
+ * handle. The synthesis's provider failures reach its log as their kind and
+ * status only.
  *
  * @public `turnWorkflow`'s `degradedReply` activity, build step 5.
  */
@@ -79,7 +82,29 @@ export async function degradedReply(
   const apology =
     degraded.apology ?? (await writeApology(deps, { ending, replayed, degraded, turnLogger }));
   if (apology === null) return;
-  await appendApology(deps, { ending, replayed, apology, turnLogger });
+  await appendApology(deps, {
+    ending,
+    replayed,
+    apology,
+    discards: discardsOutput(rows, degraded.iteration) ? degraded.iteration : null,
+    turnLogger,
+  });
+}
+
+/**
+ * The degraded iteration's output is not kept: a post-stream degrade's
+ * `partial` outcome. A stuck loop's drained output is kept; the cap's row
+ * streamed nothing.
+ */
+function discardsOutput(rows: ReadonlyArray<TurnIterationWithResults>, iteration: number): boolean {
+  const row = rows.find((held) => held.iteration.iteration === iteration)?.iteration;
+  return match(row)
+    .with({ status: "degraded", outcome: { kind: "partial" } }, () => true)
+    .with({ status: "degraded", outcome: { kind: "drained" } }, () => false)
+    .with({ status: P.union("open", "awaiting_tools", "completed", "failed") }, undefined, () => {
+      throw new Error(`degradedReply: iteration ${iteration} is not degraded`);
+    })
+    .exhaustive();
 }
 
 /**
@@ -245,14 +270,23 @@ function synthesisReason(degraded: TurnDegradeReasonValue): {
 }
 
 /**
- * Append to the turn's stream the apology when the stream shows what the turn
- * keeps ({@link streamShowsKept}), else the take-back of what it showed
- * beyond that alone. A push that fails leaves its session to final delivery,
- * since it missed an append; a closed key gets nothing.
+ * Append the apology to the turn's stream when the stream shows what the turn
+ * keeps ({@link streamShowsKept}). Otherwise the text goes to final delivery,
+ * and the stream takes back the degraded iteration's output when the turn
+ * discards it, once per handle (`AppendStream.takeBack`), so a retry sends a
+ * handle that took it nothing. A push or take-back that fails is logged; its
+ * session's text is uncovered either way. A closed key gets nothing.
  */
 async function appendApology(
   deps: DegradedReplyDeps,
-  args: { ending: EndingTurn; replayed: ReplayedTurn; apology: string; turnLogger: Logger },
+  args: {
+    ending: EndingTurn;
+    replayed: ReplayedTurn;
+    apology: string;
+    /** The degraded iteration, when the turn discards its output; else null. */
+    discards: number | null;
+    turnLogger: Logger;
+  },
 ): Promise<void> {
   const { ending, replayed, apology, turnLogger } = args;
   const profile = await deps.runInTx((tx) =>
@@ -268,30 +302,31 @@ async function appendApology(
   const prepared = await deps.deliveryRouter.prepareAppend(ctx);
   if (prepared.isErr()) return;
   const stream = prepared.value;
-  // The stream shows the apology only where it still shows what the turn
-  // keeps; after a take-back the text is uncovered, and final delivery sends it.
-  const events = streamShowsKept(replayed)
-    ? [{ type: "text_delta" as const, text: apology }]
-    : takeBack(replayed, turnLogger);
-  for (const event of events) {
-    const pushed = await stream.push(event);
-    if (pushed.isErr()) {
-      turnLogger.warn(
-        {
-          event: event.type,
-          failedSessionIds: pushed.error.failures.map(({ sessionId }) => sessionId),
-        },
-        "the degraded reply's append missed a session; final delivery reaches it",
-      );
-    }
+  const action: StreamAction = streamShowsKept(replayed)
+    ? { kind: "apology" }
+    : args.discards === null
+      ? { kind: "none" }
+      : { kind: "take_back", iteration: args.discards };
+  const sent = await match(action)
+    .returnType<Promise<Result<void, StreamDeliveryError>>>()
+    .with({ kind: "apology" }, () => stream.push({ type: "text_delta", text: apology }))
+    .with({ kind: "take_back" }, ({ iteration }) => stream.takeBack(iteration))
+    .with({ kind: "none" }, async () => ok(undefined))
+    .exhaustive();
+  if (sent.isErr()) {
+    turnLogger.warn(
+      {
+        action: action.kind,
+        failedSessionIds: sent.error.failures.map(({ sessionId }) => sessionId),
+      },
+      "the degraded reply's stream missed a session; final delivery reaches it",
+    );
   }
 }
 
-/** The take-back of what the stream showed beyond what the turn keeps, if any of it can be named. */
-function takeBack(replayed: ReplayedTurn, turnLogger: Logger): StreamEvent[] {
-  const retraction = computeRetraction(replayed.control.streamed, replayed.kept, turnLogger);
-  return retraction === null ? [] : [{ type: "retract", ...retraction }];
-}
+/** What `degradedReply` sends the stream: the apology, the degraded iteration's take-back, or nothing. */
+type StreamAction =
+  { kind: "apology" } | { kind: "take_back"; iteration: number } | { kind: "none" };
 
 function isOpen(turn: Turn): boolean {
   return match(turn)

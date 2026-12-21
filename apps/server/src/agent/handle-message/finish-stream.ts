@@ -42,9 +42,9 @@ const STREAM_FAILED_COPY = "This reply stopped before it finished.";
  * each session the key reached is reported with the reply's media its handle
  * sent, and with its text covered when its handle covered the stream
  * (`isStreamCovered`), shows what produced the reply, and the stream showed
- * exactly what the turn keeps (`streamShowsKept`). `stopped`, `failed` and a turn no longer `open` report
- * none. Writes nothing in Postgres (design/turn-workflow.md → Streaming and
- * delivery).
+ * exactly what the turn keeps (`streamShowsKept`). `stopped`, `failed` and a
+ * turn no longer `open` report none. Writes nothing in Postgres
+ * (design/turn-workflow.md → Streaming and delivery).
  *
  * @public `turnWorkflow`'s `finishStream` activity, build step 5.
  */
