@@ -54,7 +54,10 @@ function tools(): ToolRegistry {
   return registry;
 }
 
-type Call = { name: "write" | "search"; q: string };
+interface Call {
+  name: "write" | "search";
+  q: string;
+}
 
 function drained(iteration: number, calls: ReadonlyArray<Call>): TurnIterationOutcomeValue {
   const ids = calls.map((_, position) => `toolu_${iteration}_${position}`);
@@ -128,7 +131,8 @@ async function rounds(
   }
 }
 
-function deps(pushed: StreamEvent[] = []) {
+function deps() {
+  const pushed: StreamEvent[] = [];
   const push = vi.fn(async (event: StreamEvent) => {
     pushed.push(event);
     return ok(undefined);
@@ -139,6 +143,31 @@ function deps(pushed: StreamEvent[] = []) {
   const d: CompleteIterationDeps = { runInTx: tx, agentStore: store, deliveryRouter: router };
   return { d, router, pushed };
 }
+
+/** `d` with `act` run just before its close's transaction, the second it opens. */
+function beforeClose(d: CompleteIterationDeps, act: () => Promise<void>): CompleteIterationDeps {
+  let opened = 0;
+  return {
+    ...d,
+    runInTx: async (cb) => {
+      opened += 1;
+      if (opened === 2) await act();
+      return tx(cb);
+    },
+  };
+}
+
+function complete(
+  d: CompleteIterationDeps,
+  turnId: string,
+  iteration: number,
+  lease: number,
+  signal: AbortSignal,
+) {
+  return completeIteration(d, { turnId, iteration, lease, signal });
+}
+
+const live = () => new AbortController().signal;
 
 async function prepared() {
   const prep = await turnPreparation(tx, { tools: tools() });
@@ -155,7 +184,7 @@ async function toolRows(turnId: string, iteration: number) {
 }
 
 describe("completeIteration", () => {
-  it("settles a lost started call unknown, writes a position with no row not_started, and pushes every card", async () => {
+  it("settles a started call unknown, writes a position with no row not_started, and pushes every card", async () => {
     const turnId = await prepared();
     const write = { name: "write", q: "a" } as const;
     await awaiting(turnId, 1, [write, write, write]);
@@ -164,9 +193,8 @@ describe("completeIteration", () => {
     await start(turnId, 1, 1);
     const { d, pushed } = deps();
 
-    const verdict = await completeIteration(d, { turnId, iteration: 1, lost: [1, 2], lease: 12 });
+    expect(await complete(d, turnId, 1, 12, live())).toEqual({ kind: "continue" });
 
-    expect(verdict).toEqual({ kind: "continue" });
     const stored = await toolRows(turnId, 1);
     expect(stored.iteration.status).toBe("completed");
     expect(stored.toolResults.map((r) => [r.position, r.status, r.lease])).toEqual([
@@ -176,12 +204,29 @@ describe("completeIteration", () => {
     ]);
     expect(stored.toolResults[1]).toMatchObject({ outcome: { kind: "unknown" } });
     expect(stored.toolResults[2]).toMatchObject({ syntheticReason: "not_started" });
-    expect(
-      pushed.map((e) => (e.type === "tool_result" ? [e.output, e.isError ?? false] : e)),
-    ).toEqual([
+    expect(cards(pushed)).toEqual([
       ["written", false],
       [UNKNOWN_TOOL_RESULT, true],
       [expect.stringContaining("did not run"), true],
+    ]);
+  });
+
+  it("pushes the cards the close committed, for calls that started or settled after the first read", async () => {
+    const turnId = await prepared();
+    const write = { name: "write", q: "a" } as const;
+    await awaiting(turnId, 1, [write, write]);
+    await start(turnId, 1, 0);
+    const { d, pushed } = deps();
+    const raced = beforeClose(d, async () => {
+      await settle(turnId, 1, 0, { kind: "ok", content: "written" });
+      await start(turnId, 1, 1);
+    });
+
+    expect(await complete(raced, turnId, 1, 11, live())).toEqual({ kind: "continue" });
+
+    expect(cards(pushed)).toEqual([
+      ["written", false],
+      [UNKNOWN_TOOL_RESULT, true],
     ]);
   });
 
@@ -193,14 +238,10 @@ describe("completeIteration", () => {
     await start(turnId, 3, 0);
     await settle(turnId, 3, 0, { kind: "ok", content: "found" });
 
-    const verdict = await completeIteration(deps().d, {
-      turnId,
-      iteration: 3,
-      lost: [],
-      lease: 11,
+    expect(await complete(deps().d, turnId, 3, 11, live())).toEqual({
+      kind: "degrade",
+      reason: "stuck_loop",
     });
-
-    expect(verdict).toEqual({ kind: "degrade", reason: "stuck_loop" });
     expect((await toolRows(turnId, 3)).iteration).toMatchObject({
       status: "degraded",
       degradeReason: "stuck_loop",
@@ -213,33 +254,43 @@ describe("completeIteration", () => {
     await rounds(turnId, 2, write, { kind: "rejected", message: "no" });
     await awaiting(turnId, 3, [write]);
     await start(turnId, 3, 0);
-    const { d, router } = deps();
-    // The call settles while the cards go out: its effect is progress, which resets Class D.
-    vi.mocked(router.prepareAppend).mockImplementationOnce(async () => {
-      await settle(turnId, 3, 0, { kind: "ok", content: "written" });
-      return ok({ push: vi.fn().mockResolvedValue(ok(undefined)) });
-    });
+    // The call settles before the close: its effect is progress, which resets Class D.
+    const raced = beforeClose(deps().d, () =>
+      settle(turnId, 3, 0, { kind: "ok", content: "written" }),
+    );
 
-    const verdict = await completeIteration(d, { turnId, iteration: 3, lost: [], lease: 11 });
-
-    expect(verdict).toEqual({ kind: "continue" });
+    expect(await complete(raced, turnId, 3, 11, live())).toEqual({ kind: "continue" });
     expect((await toolRows(turnId, 3)).toolResults[0]).toMatchObject({
       status: "settled",
       outcome: { kind: "ok" },
     });
   });
 
-  it("returns what a committed close holds on a retry, pushing and writing nothing", async () => {
+  it("returns what a committed close holds on a retry, writing nothing and pushing the cards again", async () => {
     const turnId = await prepared();
     await awaiting(turnId, 1, [{ name: "write", q: "a" }]);
-    await completeIteration(deps().d, { turnId, iteration: 1, lost: [0], lease: 11 });
-    const { d, router } = deps();
+    await complete(deps().d, turnId, 1, 11, live());
+    const { d, pushed } = deps();
     const write = vi.spyOn(store, "completeIteration");
 
-    expect(await completeIteration(d, { turnId, iteration: 1, lost: [0], lease: 12 })).toEqual({
-      kind: "continue",
-    });
+    expect(await complete(d, turnId, 1, 12, live())).toEqual({ kind: "continue" });
     expect(write).not.toHaveBeenCalled();
+    expect(cards(pushed)).toEqual([[expect.stringContaining("did not run"), true]]);
+  });
+
+  it("writes and pushes nothing once cancelled before its close's transaction re-runs on 40001", async () => {
+    const turnId = await prepared();
+    await awaiting(turnId, 1, [{ name: "write", q: "a" }]);
+    const controller = new AbortController();
+    const reason = new Error("cancelled");
+    vi.spyOn(store, "completeIteration").mockImplementationOnce(async () => {
+      controller.abort(reason);
+      throw Object.assign(new Error("could not serialize access"), { code: "40001" });
+    });
+    const { d, router } = deps();
+
+    await expect(complete(d, turnId, 1, 11, controller.signal)).rejects.toBe(reason);
+    expect((await toolRows(turnId, 1)).iteration.status).toBe("awaiting_tools");
     expect(router.prepareAppend).not.toHaveBeenCalled();
   });
 
@@ -257,10 +308,12 @@ describe("completeIteration", () => {
     });
     const { d, router } = deps();
 
-    expect(await completeIteration(d, { turnId, iteration: 1, lost: [0], lease: 11 })).toEqual({
-      kind: "turn_failed",
-    });
+    expect(await complete(d, turnId, 1, 11, live())).toEqual({ kind: "turn_failed" });
     expect((await toolRows(turnId, 1)).toolResults).toEqual([]);
     expect(router.prepareAppend).not.toHaveBeenCalled();
   });
 });
+
+function cards(pushed: ReadonlyArray<StreamEvent>) {
+  return pushed.map((e) => (e.type === "tool_result" ? [e.output, e.isError ?? false] : e));
+}

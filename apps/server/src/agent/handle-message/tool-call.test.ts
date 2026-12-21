@@ -3,6 +3,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest
 import { mock } from "vitest-mock-extended";
 import { z } from "zod";
 import type { Database, Transactor } from "../../db/index.js";
+import { logger } from "../../logger.js";
 import type { McpRegistry } from "../../mcp/registry.js";
 import { expectDefined } from "../../test/assertions.js";
 import { createTestDatabase, truncateAll } from "../../test/pglite.js";
@@ -33,6 +34,7 @@ beforeAll(async () => {
 
 afterEach(async () => {
   await truncateAll(db);
+  vi.restoreAllMocks();
 });
 
 afterAll(async () => {
@@ -83,13 +85,17 @@ async function awaitingCall(handler: Handler) {
   return { prep, turnId, run, deps: prep.deps satisfies ToolCallDeps };
 }
 
-function call(
+function call(deps: ToolCallDeps, turnId: string, lease: number) {
+  return cancellable(deps, turnId, lease, new AbortController());
+}
+
+function cancellable(
   deps: ToolCallDeps,
   turnId: string,
   lease: number,
-  signal = new AbortController().signal,
+  controller: AbortController,
 ) {
-  return toolCall(deps, { turnId, iteration: 1, position: 0, lease, signal });
+  return toolCall(deps, { turnId, iteration: 1, position: 0, lease, signal: controller.signal });
 }
 
 async function row(turnId: string) {
@@ -122,14 +128,14 @@ async function failTurn(prep: TurnPreparation, turnId: string) {
 describe("toolCall", () => {
   it("runs the handler with the call's key, signal and turn, and settles it under its lease", async () => {
     const { turnId, run, deps } = await awaitingCall(async () => ok("done"));
-    const signal = new AbortController().signal;
+    const controller = new AbortController();
 
-    expect(await call(deps, turnId, 11, signal)).toEqual({ kind: "ok" });
+    expect(await cancellable(deps, turnId, 11, controller)).toEqual({ kind: "ok" });
 
     const turn = expectDefined(await tx((trx) => store.getTurn(trx, turnId)), "turn");
     const ctx = expectDefined(run.mock.calls[0]?.[1], "context");
     expect(ctx.idempotencyKey).toMatch(new RegExp(`^${turn.inboundIds[0]}:i1:p0:[0-9a-f]{16}$`));
-    expect(ctx).toMatchObject({ signal, turnId });
+    expect(ctx).toMatchObject({ signal: controller.signal, turnId });
     expect(await row(turnId)).toMatchObject({
       status: "settled",
       lease: 11,
@@ -146,13 +152,20 @@ describe("toolCall", () => {
     expect(await row(turnId)).toMatchObject({ lease: 11, outcome: { message: "not allowed" } });
   });
 
-  it("settles a handler's throw as an error result", async () => {
+  it("settles a handler's throw as an error result, logging only its class", async () => {
     const { turnId, deps } = await awaitingCall(async () => {
-      throw new Error("boom");
+      throw new TypeError("SENTINEL private text");
     });
+    const child = logger.child<string>({});
+    const error = vi.spyOn(child, "error");
+    vi.spyOn(logger, "child").mockReturnValue(child);
 
     expect(await call(deps, turnId, 11)).toEqual({ kind: "error" });
-    expect(await row(turnId)).toMatchObject({ outcome: { kind: "error", message: "boom" } });
+    expect(await row(turnId)).toMatchObject({
+      outcome: { kind: "error", message: "SENTINEL private text" },
+    });
+    expect(error).toHaveBeenCalledWith({ errorClass: "TypeError" }, "tool handler threw");
+    expect(JSON.stringify(error.mock.calls)).not.toContain("SENTINEL");
   });
 
   it("settles nothing for a cancelled call, and its retry runs it again with the same key", async () => {
@@ -165,7 +178,7 @@ describe("toolCall", () => {
       return ok("done");
     });
 
-    await expect(call(deps, turnId, 11, controller.signal)).rejects.toThrow("cancelled");
+    await expect(cancellable(deps, turnId, 11, controller)).rejects.toThrow("cancelled");
     expect(await row(turnId)).toMatchObject({ status: "started", lease: 11 });
 
     expect(await call(deps, turnId, 12)).toEqual({ kind: "ok" });
@@ -200,7 +213,54 @@ describe("toolCall", () => {
       return ok("ran anyway");
     });
 
-    await expect(call(deps, turnId, 11, controller.signal)).rejects.toThrow("cancelled");
+    await expect(cancellable(deps, turnId, 11, controller)).rejects.toThrow("cancelled");
+    expect(await row(turnId)).toMatchObject({ status: "started", lease: 11 });
+  });
+
+  it("throws the cancellation, not the handler's own error, once cancelled", async () => {
+    const controller = new AbortController();
+    const reason = new Error("cancelled");
+    const { turnId, deps } = await awaitingCall(async () => {
+      controller.abort(reason);
+      throw new Error("SENTINEL private text");
+    });
+
+    await expect(cancellable(deps, turnId, 11, controller)).rejects.toBe(reason);
+    expect(await row(turnId)).toMatchObject({ status: "started", lease: 11 });
+  });
+
+  it("settles nothing once cancelled while the settle waits for a transaction", async () => {
+    const controller = new AbortController();
+    const reason = new Error("cancelled");
+    const gate = { armed: false };
+    const { turnId, deps } = await awaitingCall(async () => {
+      gate.armed = true;
+      return ok("done");
+    });
+    const waiting: ToolCallDeps = {
+      ...deps,
+      runInTx: async (cb) => {
+        if (gate.armed) controller.abort(reason);
+        return tx(cb);
+      },
+    };
+
+    await expect(cancellable(waiting, turnId, 11, controller)).rejects.toBe(reason);
+    expect(await row(turnId)).toMatchObject({ status: "started", lease: 11 });
+  });
+
+  it("settles nothing once cancelled before the settle's transaction re-runs on 40001", async () => {
+    const controller = new AbortController();
+    const reason = new Error("cancelled");
+    const { turnId, deps } = await awaitingCall(async () => ok("done"));
+    vi.spyOn(store, "settleToolCall").mockImplementationOnce(async () => {
+      controller.abort(reason);
+      throw Object.assign(new Error("could not serialize access"), { code: "40001" });
+    });
+
+    await expect(cancellable({ ...deps, agentStore: store }, turnId, 11, controller)).rejects.toBe(
+      reason,
+    );
     expect(await row(turnId)).toMatchObject({ status: "started", lease: 11 });
   });
 

@@ -205,6 +205,26 @@ describe("DrizzleTurnIterationStore", () => {
   });
 
   describe("recordIterationOutcome", () => {
+    it("stores a model output holding a NUL, as U+FFFD", async () => {
+      const { turn } = await openTurn();
+      await claim(turn.id, 1, 11);
+      const outcome = drained([]);
+
+      const written = await record(turn.id, 1, 11, {
+        status: "completed",
+        outcome: {
+          ...outcome,
+          content: [{ type: "text", text: "a\u0000b" }],
+          emitted: { text: "a\u0000b", toolUseIds: [] },
+        },
+      });
+
+      assertKind(written, "transitioned");
+      expect(written.iteration).toMatchObject({
+        outcome: { content: [{ type: "text", text: "a\uFFFDb" }], emitted: { text: "a\uFFFDb" } },
+      });
+    });
+
     it("stores the outcome only under the lease that holds the row, once", async () => {
       const { turn } = await openTurn();
       await claim(turn.id, 1, 11);
@@ -326,6 +346,25 @@ describe("DrizzleTurnIterationStore", () => {
       assertKind(equal, "stale");
       assertKind(smaller, "stale");
       expect(smaller.toolResult).toMatchObject({ status: "started", lease: 12 });
+    });
+
+    it("stores a tool output holding a NUL, as U+FFFD", async () => {
+      const { turn } = await openTurn();
+      await awaitingTools(turn.id, 1, 11, ["web_search"]);
+      await start(turn.id, 1, 0, 11);
+
+      const settled = await tx((trx) =>
+        store.settleToolCall(trx, {
+          turnId: turn.id,
+          iteration: 1,
+          position: 0,
+          lease: 11,
+          outcome: { kind: "ok", content: "a\u0000b" },
+        }),
+      );
+
+      assertKind(settled, "transitioned");
+      expect(settled.toolResult).toMatchObject({ outcome: { kind: "ok", content: "a\uFFFDb" } });
     });
 
     it("settles only under the lease that holds the row, and never starts a settled row again", async () => {

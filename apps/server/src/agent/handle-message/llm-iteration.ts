@@ -6,7 +6,7 @@ import type { LlmProvider } from "../../llm/provider.js";
 import { type LlmProviderResolver, ProviderConfigError } from "../../llm/resolver.js";
 import type { ChatParams, StreamEvent } from "../../llm/types.js";
 import { logger } from "../../logger.js";
-import type { DeliveryRouter } from "../../transport/delivery-router.js";
+import type { DeliveryRouter, RoutingContext } from "../../transport/delivery-router.js";
 import {
   decideIteration,
   type InterceptedCall,
@@ -17,12 +17,13 @@ import { reportedTransformations, runLlmIteration, type SentIterationOutcome } f
 import type { DegradeSubtype } from "../repair.js";
 import { countServerMismatches } from "../server-mismatches.js";
 import type { AgentStore } from "../store/index.js";
-import type { TurnIterationOutcomeValue } from "../store/schema.js";
+import type { FrozenTurnInputsValue, TurnIterationOutcomeValue } from "../store/schema.js";
 import type {
   InterceptedToolCall,
   IterationVerdict,
   TurnIterationWithResults,
 } from "../store/turn-iterations.js";
+import type { Turn } from "../store/turns.js";
 import { ToolRegistry } from "../tools.js";
 import {
   PrefixViolationError,
@@ -31,6 +32,7 @@ import {
 } from "../transcript-head.js";
 import { turnCacheIntent } from "../turn-cache-intent.js";
 import { bindFrozenTools } from "../turn-tools.js";
+import { turnRuns, writeUnlessCancelled } from "./attempt-guards.js";
 import { classifyProviderFailure, type ProviderFailureKind } from "./provider-failure.js";
 import { type RebuildTurnViewDeps, rebuildTurnView } from "./rebuild-turn-view.js";
 import { firstDivergingIteration } from "./replayed-heads.js";
@@ -50,7 +52,7 @@ export interface LlmIterationArgs {
   iteration: number;
   /** `10 × generation + attempt` (design/turn-workflow.md → Units). */
   lease: number;
-  /** The activity's cancellation: it aborts the request, and the attempt writes nothing. */
+  /** The activity's cancellation: it aborts the request; a cancelled attempt writes nothing and throws its reason. */
   signal: AbortSignal;
 }
 
@@ -95,12 +97,14 @@ const CALL_CAP_RESULT = `Error: this response made more than ${MAX_CALLS_PER_ITE
  * Activities → `llmIteration`): claim the row under the lease, rebuild the
  * view and the loop's state from iterations `1..n-1`, stream the request
  * through the fenced stream, decide it as the loop does, and store the
- * outcome under the lease before sealing the iteration's stream.
+ * outcome under the lease, then append the truncation notice and seal.
  *
  * A turn that is not `open` is `turn_failed`, and an iteration whose outcome
- * is stored returns it, each before any provider call. Every write is guarded
- * by the lease, and every failure is returned only after a read of the rows,
- * so an attempt another settled returns what the rows hold.
+ * is stored returns it, each before any provider call. Every provider
+ * request, the replay included, runs only after a fence reads the row still
+ * this lease's; every write is guarded by the lease and refused once the
+ * attempt is cancelled; and a failure is returned only after a read of the
+ * rows, so an attempt another settled returns what the rows hold.
  *
  * @public `turnWorkflow`'s `llmIteration` activity, build step 5.
  */
@@ -113,7 +117,7 @@ export async function llmIteration(
   const loaded = await deps.runInTx(async (tx) => {
     const turn = await deps.agentStore.getTurn(tx, turnId);
     if (turn === undefined) throw new Error(`llmIteration: no turn ${turnId}`);
-    if (turn.status !== "open") return null;
+    if (!turnRuns(turn.status)) return null;
     const inputs = await deps.agentStore.getTurnInputs(tx, turnId);
     if (inputs === undefined || turn.userMessageId === null) {
       throw new Error(`llmIteration: turn ${turnId} is not prepared`);
@@ -127,21 +131,19 @@ export async function llmIteration(
     };
   });
   if (loaded === null) return ok({ kind: "turn_failed" });
-  const { turn, inputs, ctx } = loaded;
-  const tools = bindFrozenTools(inputs.toolTable, new ToolRegistry());
+  const tools = bindFrozenTools(loaded.inputs.toolTable, new ToolRegistry());
   const current = loaded.iterations.find((row) => row.iteration.iteration === iteration);
-  if (current !== undefined && current.iteration.status !== "open") {
-    return ok(verdictOf(current, tools));
-  }
+  const stored = current === undefined ? null : storedVerdict(current, tools);
+  if (stored !== null) return ok(stored);
 
-  const claim = await deps.runInTx((tx) =>
+  const claim = await writeUnlessCancelled(deps.runInTx, signal, (tx) =>
     deps.agentStore.claimIteration(tx, { turnId, iteration, lease }),
   );
-  const claimed = match(claim)
-    .returnType<"claimed" | "settled" | "turn_failed">()
-    .with({ kind: "claimed" }, () => "claimed")
-    .with({ kind: "stale" }, () => "settled")
-    .with({ kind: "turn_stale" }, () => "turn_failed")
+  return match(claim)
+    .returnType<Promise<IterationOutcome>>()
+    .with({ kind: "claimed" }, () => runClaimed(deps, args, loaded, tools))
+    .with({ kind: "stale" }, () => settledOrStale(deps, args, tools))
+    .with({ kind: "turn_stale" }, async () => ok({ kind: "turn_failed" }))
     .with({ kind: "out_of_order" }, ({ previous }) => {
       throw new Error(`llmIteration: iteration ${iteration} claimed after a ${previous} one`);
     })
@@ -149,9 +151,25 @@ export async function llmIteration(
       throw new Error(`llmIteration: no turn ${turnId}`);
     })
     .exhaustive();
-  if (claimed === "turn_failed") return ok({ kind: "turn_failed" });
-  if (claimed === "settled") return settledOrStale(deps, args, tools);
+}
 
+interface LoadedTurn {
+  turn: Turn;
+  userMessageId: string;
+  inputs: FrozenTurnInputsValue;
+  iterations: ReadonlyArray<TurnIterationWithResults>;
+  ctx: RoutingContext;
+}
+
+/** The claimed iteration: build its request, send it under the fence, and store what it decided. */
+async function runClaimed(
+  deps: LlmIterationDeps,
+  args: LlmIterationArgs,
+  loaded: LoadedTurn,
+  tools: ToolRegistry,
+): Promise<IterationOutcome> {
+  const { turnId, iteration, lease, signal } = args;
+  const { turn, inputs, ctx } = loaded;
   const turnLogger = logger.child({ turnId, conversationId: turn.conversationId, iteration });
   const prior = loaded.iterations.filter((row) => row.iteration.iteration < iteration);
   const replay = replayLoopControl(prior, tools);
@@ -174,11 +192,11 @@ export async function llmIteration(
     ...(request.tools.length > 0 && { tools: [...request.tools] }),
   };
 
-  const provider = await resolve(deps.resolveProvider, inputs.snapshot.model);
-  if (provider.isErr()) return failed(deps, args, tools, provider.error, turnLogger);
-  // The fence: the turn still open and the row still this lease's, just before the call.
-  const fenced = await settled(deps, args, tools);
-  if (fenced !== null) return fenced;
+  const resolved = await resolve(deps.resolveProvider, inputs.snapshot.model);
+  if (resolved.isErr()) return failed(deps, args, tools, resolved.error, turnLogger);
+  // Opening the stream's handles waits on the same read as each request.
+  const lostBefore = settledOutcome(await ownership(deps, args, tools));
+  if (lostBefore !== null) return lostBefore;
   signal.throwIfAborted();
   const stream = await deps.deliveryRouter.prepareIteration(ctx, { iteration, lease });
   if (stream.isErr()) return settledOrStale(deps, args, tools);
@@ -187,26 +205,28 @@ export async function llmIteration(
     await stream.value.push(event);
   };
 
+  const attempt = fencedAttempt(deps, args, tools, resolved.value);
   let sent: SentIterationOutcome;
   try {
     sent = await runLlmIteration(
-      provider.value,
+      attempt.provider,
       chatParams,
       push,
       replay.control.budgets,
       turnLogger,
-      {
-        signal,
-      },
+      { signal: attempt.signal },
     );
   } catch (error) {
-    if (signal.aborted) throw error;
+    signal.throwIfAborted();
+    const lost = attempt.lost();
+    if (lost !== null) return lost;
+    if (!attempt.threw(error)) throw error;
     return failed(deps, args, tools, classifyProviderFailure(error), turnLogger);
   }
   countServerMismatches(reportedTransformations(sent), "iteration");
 
   const decided = decide(sent, replay, request.head, tools, turnLogger);
-  const written = await deps.runInTx((tx) =>
+  const written = await writeUnlessCancelled(deps.runInTx, signal, (tx) =>
     deps.agentStore.recordIterationOutcome(tx, {
       turnId,
       iteration,
@@ -217,7 +237,8 @@ export async function llmIteration(
   return match(written)
     .returnType<Promise<IterationOutcome>>()
     .with({ kind: "transitioned" }, async () => {
-      await stream.value.seal();
+      // The notice goes before the seal: a notice that never lands leaves the
+      // iteration unsealed, so its sessions read uncovered and get final delivery.
       if (decided.notice !== null) {
         const append = await deps.deliveryRouter.prepareAppend(ctx);
         if (append.isOk()) await append.value.push({ type: "text_delta", text: decided.notice });
@@ -226,6 +247,7 @@ export async function llmIteration(
           "agent loop reply truncated at the output cap",
         );
       }
+      await stream.value.seal();
       return ok(decided.result);
     })
     .with({ kind: "stale" }, () => settledOrStale(deps, args, tools))
@@ -234,6 +256,65 @@ export async function llmIteration(
       throw new Error(`llmIteration: iteration ${iteration} of turn ${turnId} has no row`);
     })
     .exhaustive();
+}
+
+/** What aborts a request once a fence finds the iteration no longer this attempt's. */
+const LOST_ITERATION = new Error("the attempt no longer holds its iteration");
+
+/**
+ * The provider as the attempt sends through it: each request, the stream
+ * and its replay alike, waits on a fence that reads the turn `open` and the
+ * row this lease's, and a fence that finds otherwise aborts the attempt's
+ * requests with what the rows hold. It records what the provider itself
+ * threw, the only errors classified as a provider failure.
+ */
+function fencedAttempt(
+  deps: LlmIterationDeps,
+  args: LlmIterationArgs,
+  tools: ToolRegistry,
+  provider: LlmProvider,
+) {
+  const lostIteration = new AbortController();
+  const signal = AbortSignal.any([args.signal, lostIteration.signal]);
+  const state: { lost: IterationOutcome | null } = { lost: null };
+  const providerErrors = new Set<unknown>();
+  async function fence(): Promise<void> {
+    const lost = settledOutcome(await ownership(deps, args, tools));
+    if (lost !== null) {
+      state.lost = lost;
+      lostIteration.abort(LOST_ITERATION);
+    }
+    signal.throwIfAborted();
+  }
+  const fenced: LlmProvider = {
+    name: provider.name,
+    async chat(params, options) {
+      await fence();
+      try {
+        return await provider.chat(params, options);
+      } catch (error) {
+        providerErrors.add(error);
+        throw error;
+      }
+    },
+    async *chatStream(params, options) {
+      await fence();
+      try {
+        yield* provider.chatStream(params, options);
+      } catch (error) {
+        providerErrors.add(error);
+        throw error;
+      }
+    },
+    countTokens: (params) => provider.countTokens(params),
+    attachmentLimits: (contextWindow) => provider.attachmentLimits(contextWindow),
+  };
+  return {
+    provider: fenced,
+    signal,
+    lost: () => state.lost,
+    threw: (error: unknown) => providerErrors.has(error),
+  };
 }
 
 /** The turn's provider; a route refused for its configuration is `auth`. */
@@ -249,29 +330,33 @@ async function resolve(
   }
 }
 
+/** The row still this attempt's, or what the rows hold instead. */
+type Ownership = { kind: "held" } | { kind: "settled"; outcome: IterationOutcome };
+
 /**
  * What the rows hold for the attempt: `turn_failed` for a turn no longer
  * `open`, the stored verdict for an iteration past `open`, `stale` for one a
- * larger lease holds, and null while the row is `open` under this lease.
+ * larger lease holds, and `held` while the row is `open` under this lease.
  */
-async function settled(
+async function ownership(
   deps: LlmIterationDeps,
   args: LlmIterationArgs,
   tools: ToolRegistry,
-): Promise<IterationOutcome | null> {
+): Promise<Ownership> {
+  const settledAs = (outcome: IterationOutcome): Ownership => ({ kind: "settled", outcome });
   return deps.runInTx(async (tx) => {
     const turn = await deps.agentStore.getTurn(tx, args.turnId);
-    if (turn?.status !== "open") return ok({ kind: "turn_failed" });
+    if (turn === undefined || !turnRuns(turn.status)) return settledAs(ok({ kind: "turn_failed" }));
     const rows = await deps.agentStore.listTurnIterations(tx, args.turnId);
     const row = rows.find((stored) => stored.iteration.iteration === args.iteration);
-    if (row === undefined) return err({ kind: "stale" });
+    if (row === undefined) return settledAs(err({ kind: "stale" }));
     return match(row.iteration)
-      .returnType<IterationOutcome | null>()
+      .returnType<Ownership>()
       .with({ status: "open" }, ({ lease }) =>
-        lease === args.lease ? null : err({ kind: "stale" }),
+        lease === args.lease ? { kind: "held" } : settledAs(err({ kind: "stale" })),
       )
       .with({ status: P.union("awaiting_tools", "completed", "degraded", "failed") }, () =>
-        ok(verdictOf(row, tools)),
+        settledAs(ok(verdictOf(row, tools))),
       )
       .exhaustive();
   });
@@ -282,7 +367,16 @@ async function settledOrStale(
   args: LlmIterationArgs,
   tools: ToolRegistry,
 ): Promise<IterationOutcome> {
-  return (await settled(deps, args, tools)) ?? err({ kind: "stale" });
+  return settledOutcome(await ownership(deps, args, tools)) ?? err({ kind: "stale" });
+}
+
+/** What the rows hold instead of this attempt's row; null while it holds it. */
+function settledOutcome(held: Ownership): IterationOutcome | null {
+  return match(held)
+    .returnType<IterationOutcome | null>()
+    .with({ kind: "held" }, () => null)
+    .with({ kind: "settled" }, ({ outcome }) => outcome)
+    .exhaustive();
 }
 
 /** A provider failure as the attempt returns it, once the rows say no other attempt settled the iteration. */
@@ -293,7 +387,7 @@ async function failed(
   failure: { kind: ProviderFailureKind; status: number | null },
   turnLogger: Logger,
 ): Promise<IterationOutcome> {
-  const answer = await settled(deps, args, tools);
+  const answer = settledOutcome(await ownership(deps, args, tools));
   if (answer !== null) return answer;
   turnLogger.warn({ kind: failure.kind, status: failure.status }, "the turn's iteration failed");
   return err({ kind: failure.kind });
@@ -509,25 +603,45 @@ function classifierSubtype(
     .exhaustive();
 }
 
-/** The verdict an iteration's stored row stands for, which a retry or a late attempt returns. */
+/** The verdict a stored row stands for, which a retry or a late attempt returns; null while it is `open`. */
+function storedVerdict(
+  row: TurnIterationWithResults,
+  tools: ToolRegistry,
+): LlmIterationVerdict | null {
+  return match(row.iteration)
+    .returnType<LlmIterationVerdict | null>()
+    .with({ status: "open" }, () => null)
+    .with({ status: P.union("awaiting_tools", "completed", "degraded", "failed") }, () =>
+      verdictOf(row, tools),
+    )
+    .exhaustive();
+}
+
+/**
+ * The verdict an iteration's row past `open` stands for. An iteration that
+ * awaits its calls returns them; one whose tool round closed returns
+ * `continue`, since its calls have run.
+ */
 function verdictOf(row: TurnIterationWithResults, tools: ToolRegistry): LlmIterationVerdict {
   return match(row.iteration)
     .returnType<LlmIterationVerdict>()
-    .with({ status: P.union("awaiting_tools", "completed") }, ({ outcome }) => {
-      const toolUses = outcome.content.filter((block) => block.type === "tool_use");
-      if (toolUses.length > 0) {
-        const answered = new Set(
-          row.toolResults.filter((r) => r.status === "synthetic").map((r) => r.position),
-        );
-        return {
-          kind: "tools",
-          calls: toolUses.flatMap((block, position) =>
+    .with({ status: "awaiting_tools" }, ({ outcome }) => {
+      const answered = new Set(
+        row.toolResults.filter((r) => r.status === "synthetic").map((r) => r.position),
+      );
+      return {
+        kind: "tools",
+        calls: outcome.content
+          .filter((block) => block.type === "tool_use")
+          .flatMap((block, position) =>
             answered.has(position)
               ? []
               : [{ position, parallelSafe: tools.get(block.name)?.parallelSafe === true }],
           ),
-        };
-      }
+      };
+    })
+    .with({ status: "completed" }, ({ outcome }) => {
+      if (outcome.content.some((block) => block.type === "tool_use")) return { kind: "continue" };
       return match(outcome.verdict)
         .returnType<LlmIterationVerdict>()
         .with({ kind: "repair", instructions: { kind: "continuation_prompt" } }, () => ({
@@ -537,9 +651,7 @@ function verdictOf(row: TurnIterationWithResults, tools: ToolRegistry): LlmItera
         .with(
           { kind: "ok" },
           { kind: "repair", instructions: { kind: "tool_args_cut_off" } },
-          () => ({
-            kind: "final",
-          }),
+          () => ({ kind: "final" }),
         )
         .with(
           { kind: "degrade" },

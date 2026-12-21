@@ -1,8 +1,9 @@
 import { sql } from "drizzle-orm";
-import { ok } from "neverthrow";
+import { err, ok } from "neverthrow";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
 import type { Database, Transactor } from "../../db/index.js";
+import { ProviderProtocolError } from "../../llm/errors.js";
 import { RefusalError } from "../../llm/fallback.js";
 import { ProviderConfigError } from "../../llm/resolver.js";
 import type {
@@ -108,7 +109,7 @@ function streams() {
 function deps(
   prep: TurnPreparation,
   provider: ReturnType<typeof scripted>["provider"],
-  router = streams().router,
+  router: ReturnType<typeof streams>["router"],
 ): LlmIterationDeps {
   return {
     ...prep.deps,
@@ -122,6 +123,11 @@ function deps(
 
 function run(d: LlmIterationDeps, turnId: string, iteration: number, lease: number) {
   return llmIteration(d, { turnId, iteration, lease, signal: new AbortController().signal });
+}
+
+/** Iteration 1 under lease 11, cancelled through `controller`. */
+function cancellable(d: LlmIterationDeps, turnId: string, controller: AbortController) {
+  return llmIteration(d, { turnId, iteration: 1, lease: 11, signal: controller.signal });
 }
 
 async function iterationRow(turnId: string, iteration: number) {
@@ -206,7 +212,7 @@ describe("llmIteration", () => {
       }),
     );
     const rows = scripted(calls("tool_a"), says("done"));
-    const d = deps(prep, rows.provider);
+    const d = deps(prep, rows.provider, streams().router);
 
     expect(expectOk(await run(d, turnId, 1, 11))).toEqual({
       kind: "tools",
@@ -246,7 +252,7 @@ describe("llmIteration", () => {
     async ({ script, expected }) => {
       const prep = await turnPreparation(tx);
       const { turnId } = await preparedTurn(db, tx, prep, "question");
-      await run(deps(prep, scripted(script).provider), turnId, 1, 11);
+      await run(deps(prep, scripted(script).provider, streams().router), turnId, 1, 11);
       const again = scripted();
       const s = streams();
       const claim = vi.spyOn(store, "claimIteration");
@@ -274,7 +280,7 @@ describe("llmIteration", () => {
     await failTurn(prep.conversationId, turnId);
     const { provider, chatStream } = scripted(says("hi"));
 
-    expect(expectOk(await run(deps(prep, provider), turnId, 1, 11))).toEqual({
+    expect(expectOk(await run(deps(prep, provider, streams().router), turnId, 1, 11))).toEqual({
       kind: "turn_failed",
     });
     expect(chatStream).not.toHaveBeenCalled();
@@ -287,7 +293,7 @@ describe("llmIteration", () => {
     await tx((trx) => store.claimIteration(trx, { turnId, iteration: 1, lease: 12 }));
     const { provider, chatStream } = scripted(says("hi"));
 
-    const result = await run(deps(prep, provider), turnId, 1, 11);
+    const result = await run(deps(prep, provider, streams().router), turnId, 1, 11);
 
     expect(result._unsafeUnwrapErr()).toEqual({ kind: "stale" });
     expect(chatStream).not.toHaveBeenCalled();
@@ -299,7 +305,12 @@ describe("llmIteration", () => {
     const { turnId } = await preparedTurn(db, tx, prep, "question");
     await tx((trx) => store.claimIteration(trx, { turnId, iteration: 1, lease: 11 }));
 
-    const result = await run(deps(prep, scripted(says("hi")).provider), turnId, 1, 12);
+    const result = await run(
+      deps(prep, scripted(says("hi")).provider, streams().router),
+      turnId,
+      1,
+      12,
+    );
 
     expect(expectOk(result)).toEqual({ kind: "final" });
     expect(await iterationRow(turnId, 1)).toMatchObject({ status: "completed", lease: 12 });
@@ -313,7 +324,7 @@ describe("llmIteration", () => {
       yield* scriptedStream([{ type: "text_delta", text: "late" }], doneFrame("end_turn", USAGE));
     });
 
-    const result = await run(deps(prep, provider), turnId, 1, 11);
+    const result = await run(deps(prep, provider, streams().router), turnId, 1, 11);
 
     expect(result._unsafeUnwrapErr()).toEqual({ kind: "stale" });
     expect(await iterationRow(turnId, 1)).toMatchObject({ status: "open", lease: 12 });
@@ -342,7 +353,7 @@ describe("llmIteration", () => {
     const { turnId } = await preparedTurn(db, tx, prep, "question");
     const { provider, chatStream } = scripted(says("late"));
     const d: LlmIterationDeps = {
-      ...deps(prep, provider),
+      ...deps(prep, provider, streams().router),
       resolveProvider: async () => {
         await failTurn(prep.conversationId, turnId);
         return { provider, limits: { contextWindow: null, maxOutputTokens: null } };
@@ -369,26 +380,175 @@ describe("llmIteration", () => {
     expect(s.seal).not.toHaveBeenCalled();
   });
 
-  it("rethrows a cancellation mid-stream and writes no outcome", async () => {
+  it("aborts the request on a cancellation mid-stream and writes no outcome", async () => {
     const prep = await turnPreparation(tx);
     const { turnId } = await preparedTurn(db, tx, prep, "question");
     const controller = new AbortController();
+    const reason = new Error("cancelled");
     const { provider, chatStream } = scripted(async function* (_params, options) {
       yield { type: "text_delta", text: "partial" };
-      controller.abort(new Error("cancelled"));
+      controller.abort(reason);
       throw expectDefined(options?.signal, "signal").reason;
     });
 
     await expect(
-      llmIteration(deps(prep, provider), {
-        turnId,
-        iteration: 1,
-        lease: 11,
-        signal: controller.signal,
-      }),
-    ).rejects.toThrow("cancelled");
-    expect(chatStream.mock.calls[0]?.[1]?.signal).toBe(controller.signal);
+      cancellable(deps(prep, provider, streams().router), turnId, controller),
+    ).rejects.toBe(reason);
+    expect(chatStream.mock.calls[0]?.[1]?.signal?.aborted).toBe(true);
     expect(await iterationRow(turnId, 1)).toMatchObject({ status: "open", lease: 11 });
+  });
+
+  it("throws the cancellation, not the provider's own error, once cancelled", async () => {
+    const prep = await turnPreparation(tx);
+    const { turnId } = await preparedTurn(db, tx, prep, "question");
+    const controller = new AbortController();
+    const reason = new Error("cancelled");
+    const { provider } = scripted(async function* () {
+      yield { type: "text_delta", text: "partial" };
+      controller.abort(reason);
+      throw Object.assign(new Error("SENTINEL private text"), { status: 503 });
+    });
+
+    await expect(
+      cancellable(deps(prep, provider, streams().router), turnId, controller),
+    ).rejects.toBe(reason);
+    expect(await iterationRow(turnId, 1)).toMatchObject({ status: "open", lease: 11 });
+  });
+
+  it("writes nothing once cancelled during a stream that then finishes", async () => {
+    const prep = await turnPreparation(tx);
+    const { turnId } = await preparedTurn(db, tx, prep, "question");
+    const controller = new AbortController();
+    const reason = new Error("cancelled");
+    const { provider } = scripted(async function* () {
+      yield { type: "text_delta", text: "partial" };
+      controller.abort(reason);
+      yield* scriptedStream([], doneFrame("end_turn", USAGE));
+    });
+
+    await expect(
+      cancellable(deps(prep, provider, streams().router), turnId, controller),
+    ).rejects.toBe(reason);
+    expect(await iterationRow(turnId, 1)).toMatchObject({ status: "open", lease: 11 });
+  });
+
+  it("writes nothing once cancelled while its write waits for a transaction", async () => {
+    const prep = await turnPreparation(tx);
+    const { turnId } = await preparedTurn(db, tx, prep, "question");
+    const controller = new AbortController();
+    const reason = new Error("cancelled");
+    const gate = { armed: false };
+    const { provider } = scripted(async function* () {
+      yield* scriptedStream([{ type: "text_delta", text: "done" }], doneFrame("end_turn", USAGE));
+      gate.armed = true;
+    });
+    const d: LlmIterationDeps = {
+      ...deps(prep, provider, streams().router),
+      runInTx: async (cb) => {
+        if (gate.armed) controller.abort(reason);
+        return tx(cb);
+      },
+    };
+
+    await expect(cancellable(d, turnId, controller)).rejects.toBe(reason);
+    expect(await iterationRow(turnId, 1)).toMatchObject({ status: "open", lease: 11 });
+  });
+
+  it("writes nothing once cancelled before its write's transaction re-runs on 40001", async () => {
+    const prep = await turnPreparation(tx);
+    const { turnId } = await preparedTurn(db, tx, prep, "question");
+    const controller = new AbortController();
+    const reason = new Error("cancelled");
+    vi.spyOn(store, "recordIterationOutcome").mockImplementationOnce(async () => {
+      controller.abort(reason);
+      throw Object.assign(new Error("could not serialize access"), { code: "40001" });
+    });
+    const d = {
+      ...deps(prep, scripted(says("done")).provider, streams().router),
+      agentStore: store,
+    };
+
+    await expect(cancellable(d, turnId, controller)).rejects.toBe(reason);
+    expect(await iterationRow(turnId, 1)).toMatchObject({ status: "open", lease: 11 });
+  });
+
+  it("sends no request once another attempt stores the outcome while the stream opens", async () => {
+    const prep = await turnPreparation(tx);
+    const { turnId } = await preparedTurn(db, tx, prep, "question");
+    const later = deps(prep, scripted(says("the retry's")).provider, streams().router);
+    const { provider, chatStream } = scripted(says("late"));
+    const s = streams();
+    vi.mocked(s.router.prepareIteration).mockImplementation(async () => {
+      expectOk(await run(later, turnId, 1, 12));
+      return ok({ push: s.push, seal: s.seal });
+    });
+
+    expect(expectOk(await run(deps(prep, provider, s.router), turnId, 1, 11))).toEqual({
+      kind: "final",
+    });
+    expect(chatStream).not.toHaveBeenCalled();
+    expect(await iterationRow(turnId, 1)).toMatchObject({ status: "completed", lease: 12 });
+  });
+
+  it("sends no replay once another attempt stores the outcome after the stream broke", async () => {
+    const prep = await turnPreparation(tx);
+    const { turnId } = await preparedTurn(db, tx, prep, "question");
+    const later = deps(prep, scripted(says("the retry's")).provider, streams().router);
+    const { chatStream } = scripted(async function* () {
+      yield { type: "text_delta", text: "partial" };
+      expectOk(await run(later, turnId, 1, 12));
+      throw new ProviderProtocolError("tool args failed to parse", new SyntaxError("x"));
+    });
+    const chat = vi.fn();
+    const provider = mockProvider({ chatStream, chat });
+
+    expect(expectOk(await run(deps(prep, provider, streams().router), turnId, 1, 11))).toEqual({
+      kind: "final",
+    });
+    expect(chat).not.toHaveBeenCalled();
+  });
+
+  it("returns stale once the stream key is closing, sending nothing", async () => {
+    const prep = await turnPreparation(tx);
+    const { turnId } = await preparedTurn(db, tx, prep, "question");
+    const { provider, chatStream } = scripted(says("hi"));
+    const s = streams();
+    vi.mocked(s.router.prepareIteration).mockResolvedValue(err({ kind: "stream_closed" }));
+
+    expect((await run(deps(prep, provider, s.router), turnId, 1, 11))._unsafeUnwrapErr()).toEqual({
+      kind: "stale",
+    });
+    expect(chatStream).not.toHaveBeenCalled();
+  });
+
+  it("throws what a push threw, classifying it as no provider failure", async () => {
+    const prep = await turnPreparation(tx);
+    const { turnId } = await preparedTurn(db, tx, prep, "question");
+    const s = streams();
+    const broke = new Error("push broke");
+    s.push.mockRejectedValue(broke);
+
+    await expect(
+      run(deps(prep, scripted(says("hi")).provider, s.router), turnId, 1, 11),
+    ).rejects.toBe(broke);
+    expect(await iterationRow(turnId, 1)).toMatchObject({ status: "open" });
+  });
+
+  it("returns continue, not the calls, for an iteration whose tool round closed", async () => {
+    const prep = await turnPreparation(tx);
+    const { turnId } = await preparedTurn(db, tx, prep, "question");
+    expectOk(
+      await run(deps(prep, scripted(calls("tool_a")).provider, streams().router), turnId, 1, 11),
+    );
+    await closeToolRound(turnId, 1, 1, "ok");
+    const again = scripted();
+
+    expect(
+      expectOk(await run(deps(prep, again.provider, streams().router), turnId, 1, 12)),
+    ).toEqual({
+      kind: "continue",
+    });
+    expect(again.chatStream).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -401,7 +561,12 @@ describe("llmIteration", () => {
     const { turnId } = await preparedTurn(db, tx, prep, "question");
     const error = Object.assign(new Error("the provider said something private"), { status });
 
-    const result = await run(deps(prep, scripted({ error }).provider), turnId, 1, 11);
+    const result = await run(
+      deps(prep, scripted({ error }).provider, streams().router),
+      turnId,
+      1,
+      11,
+    );
 
     expect(result._unsafeUnwrapErr()).toEqual({ kind });
     expect(await iterationRow(turnId, 1)).toMatchObject({ status: "open" });
@@ -411,7 +576,7 @@ describe("llmIteration", () => {
     const prep = await turnPreparation(tx);
     const { turnId } = await preparedTurn(db, tx, prep, "question");
     const d: LlmIterationDeps = {
-      ...deps(prep, scripted().provider),
+      ...deps(prep, scripted().provider, streams().router),
       resolveProvider: async () => {
         throw new ProviderConfigError("no route");
       },
@@ -423,14 +588,16 @@ describe("llmIteration", () => {
   it("returns a failure as the rows hold it once a larger lease stored the outcome", async () => {
     const prep = await turnPreparation(tx);
     const { turnId } = await preparedTurn(db, tx, prep, "question");
-    const later = deps(prep, scripted(says("the retry's")).provider);
+    const later = deps(prep, scripted(says("the retry's")).provider, streams().router);
     // biome-ignore lint/correctness/useYield: a stream that fails before its first frame
     const { provider } = scripted(async function* () {
       expectOk(await run(later, turnId, 1, 12));
       throw Object.assign(new Error("overloaded"), { status: 529 });
     });
 
-    expect(expectOk(await run(deps(prep, provider), turnId, 1, 11))).toEqual({ kind: "final" });
+    expect(expectOk(await run(deps(prep, provider, streams().router), turnId, 1, 11))).toEqual({
+      kind: "final",
+    });
   });
 
   it("answers the calls past the cap without running them", async () => {
@@ -439,7 +606,7 @@ describe("llmIteration", () => {
     const names = Array.from({ length: 66 }, () => "tool_a");
 
     const result = expectOk(
-      await run(deps(prep, scripted(calls(...names)).provider), turnId, 1, 11),
+      await run(deps(prep, scripted(calls(...names)).provider, streams().router), turnId, 1, 11),
     );
 
     assertKind(result, "tools");
@@ -451,7 +618,7 @@ describe("llmIteration", () => {
     ]);
   });
 
-  it("appends the truncation notice after the seal", async () => {
+  it("appends the truncation notice before the seal", async () => {
     const prep = await turnPreparation(tx);
     const { turnId } = await preparedTurn(db, tx, prep, "question");
     const s = streams();
@@ -467,7 +634,7 @@ describe("llmIteration", () => {
     });
     const [notice] = expectDefined(s.append.mock.calls[0], "notice");
     expect(notice).toMatchObject({ type: "text_delta" });
-    expect(expectDefined(s.append.mock.invocationCallOrder[0], "append")).toBeGreaterThan(
+    expect(expectDefined(s.append.mock.invocationCallOrder[0], "append")).toBeLessThan(
       expectDefined(s.seal.mock.invocationCallOrder[0], "seal"),
     );
   });
@@ -480,7 +647,9 @@ describe("llmIteration", () => {
       throw new RefusalError("refused");
     });
 
-    expect(expectOk(await run(deps(prep, provider), turnId, 1, 11))).toEqual({ kind: "degrade" });
+    expect(expectOk(await run(deps(prep, provider, streams().router), turnId, 1, 11))).toEqual({
+      kind: "degrade",
+    });
     expect(await iterationRow(turnId, 1)).toMatchObject({
       status: "degraded",
       degradeReason: "refusal",
@@ -491,7 +660,7 @@ describe("llmIteration", () => {
   it("throws under the throw policy when the rows no longer hold a stored head", async () => {
     const prep = await turnPreparation(tx);
     const { turnId } = await preparedTurn(db, tx, prep, "question");
-    const d = deps(prep, scripted(calls("tool_a"), says("done")).provider);
+    const d = deps(prep, scripted(calls("tool_a"), says("done")).provider, streams().router);
     expectOk(await run(d, turnId, 1, 11));
     await closeToolRound(turnId, 1, 1, "ok");
     await db.execute(

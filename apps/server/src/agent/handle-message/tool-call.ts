@@ -7,6 +7,7 @@ import type { AgentStore } from "../store/index.js";
 import type { ToolCallTransition, TurnToolResult } from "../store/turn-iterations.js";
 import type { ToolOutcome } from "../tools.js";
 import { bindFrozenTools } from "../turn-tools.js";
+import { turnRuns, writeUnlessCancelled } from "./attempt-guards.js";
 import { buildChatTurnService, type ChatTurnServiceDeps } from "./chat-turn-service.js";
 import { buildLiveToolCatalog, type LiveToolCatalogDeps } from "./live-tool-catalog.js";
 
@@ -21,7 +22,7 @@ export interface ToolCallArgs {
   position: number;
   /** `10 × generation + attempt` (design/turn-workflow.md → Units). */
   lease: number;
-  /** The activity's cancellation, handed to the handler; an aborted call settles nothing. */
+  /** The activity's cancellation, handed to the handler; a cancelled call settles nothing and throws its reason. */
   signal: AbortSignal;
 }
 
@@ -53,7 +54,7 @@ export async function toolCall(deps: ToolCallDeps, args: ToolCallArgs): Promise<
   const loaded = await deps.runInTx(async (tx) => {
     const turn = await deps.agentStore.getTurn(tx, turnId);
     if (turn === undefined) throw new Error(`toolCall: no turn ${turnId}`);
-    if (turn.status !== "open") return null;
+    if (!turnRuns(turn.status)) return null;
     const inputs = await deps.agentStore.getTurnInputs(tx, turnId);
     if (inputs === undefined) throw new Error(`toolCall: turn ${turnId} is not prepared`);
     const conversation = await deps.agentStore.getConversation(tx, turn.conversationId);
@@ -70,7 +71,7 @@ export async function toolCall(deps: ToolCallDeps, args: ToolCallArgs): Promise<
   const block = callOf(loaded.stored, iteration, position);
   if (block === null) return { kind: "stale" };
 
-  const claim = await deps.runInTx((tx) =>
+  const claim = await writeUnlessCancelled(deps.runInTx, signal, (tx) =>
     deps.agentStore.startToolCall(tx, { turnId, iteration, position, lease }),
   );
   const missed = match(claim)
@@ -110,7 +111,7 @@ export async function toolCall(deps: ToolCallDeps, args: ToolCallArgs): Promise<
   // The fence: the turn still open and the call still this lease's, just before the handler.
   const fenced = await deps.runInTx(async (tx) => {
     const current = await deps.agentStore.getTurn(tx, turnId);
-    if (current?.status !== "open") return { kind: "stale" } as const;
+    if (current === undefined || !turnRuns(current.status)) return { kind: "stale" } as const;
     const rows = await deps.agentStore.listTurnIterations(tx, turnId);
     const held = rows
       .find((row) => row.iteration.iteration === iteration)
@@ -134,6 +135,7 @@ export async function toolCall(deps: ToolCallDeps, args: ToolCallArgs): Promise<
   });
   const settled = await runHandler(
     () =>
+      // The provider's `input` is unknown JSON; the tool's own schema validates it, as in the loop.
       spec.handler(block.input as Record<string, unknown>, service, {
         idempotencyKey,
         signal,
@@ -142,9 +144,8 @@ export async function toolCall(deps: ToolCallDeps, args: ToolCallArgs): Promise<
     signal,
     turnLogger,
   );
-  // An aborted call's outcome is never recorded; the retry runs it again.
-  signal.throwIfAborted();
-  const written = await deps.runInTx((tx) =>
+  // A cancelled call's outcome is never recorded; the retry runs it again with the same key.
+  const written = await writeUnlessCancelled(deps.runInTx, signal, (tx) =>
     deps.agentStore.settleToolCall(tx, { turnId, iteration, position, lease, outcome: settled }),
   );
   return match(written)
@@ -162,7 +163,8 @@ type HandlerOutcome =
 /**
  * The handler's outcome as the row stores it. A throw is a bug in the
  * handler, which the model reads as an error result, unless the call was
- * cancelled: a cancellation rethrows.
+ * cancelled: a cancelled call throws only the signal's reason, never what
+ * the handler threw.
  */
 async function runHandler(
   handler: () => Promise<ToolOutcome>,
@@ -175,8 +177,11 @@ async function runHandler(
       (rejection) => ({ kind: "rejected", message: rejection.message }),
     );
   } catch (error) {
-    if (signal.aborted) throw error;
-    turnLogger.error("tool handler threw");
+    signal.throwIfAborted();
+    turnLogger.error(
+      { errorClass: error instanceof Error ? error.constructor.name : typeof error },
+      "tool handler threw",
+    );
     return { kind: "error", message: error instanceof Error ? error.message : String(error) };
   }
 }
