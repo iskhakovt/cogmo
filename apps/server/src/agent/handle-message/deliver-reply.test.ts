@@ -243,13 +243,21 @@ describe("deliverReply", () => {
 
     await deliverReply(fakeDurable(), deps, twoImages);
 
-    expect(deliveryRouter.sendToSession.mock.calls).toEqual([
+    expect(
+      deliveryRouter.sendToSession.mock.calls.map(([sessionId, outbound]) => [sessionId, outbound]),
+    ).toEqual([
       [
         "s-covered",
         {
           kind: "text",
           content: "",
-          images: [{ data: Buffer.from("generated/b.png"), mediaType: "image/png" }],
+          images: [
+            {
+              data: Buffer.from("generated/b.png"),
+              mediaType: "image/png",
+              path: "generated/b.png",
+            },
+          ],
         },
       ],
       [
@@ -258,8 +266,16 @@ describe("deliverReply", () => {
           kind: "text",
           content: "hello",
           images: [
-            { data: Buffer.from("generated/a.png"), mediaType: "image/png" },
-            { data: Buffer.from("generated/b.png"), mediaType: "image/png" },
+            {
+              data: Buffer.from("generated/a.png"),
+              mediaType: "image/png",
+              path: "generated/a.png",
+            },
+            {
+              data: Buffer.from("generated/b.png"),
+              mediaType: "image/png",
+              path: "generated/b.png",
+            },
           ],
         },
       ],

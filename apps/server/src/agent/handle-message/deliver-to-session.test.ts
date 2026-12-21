@@ -400,11 +400,21 @@ describe("deliverToSession", () => {
     });
 
     expect(outcome).toEqual(ok({ kind: "delivered" }));
-    expect(deliveryRouter.sendToSession).toHaveBeenCalledExactlyOnceWith("session-1", {
-      kind: "text",
-      content: "",
-      images: [{ data: Buffer.from("generated/two.png"), mediaType: "image/png" }],
-    });
+    expect(deliveryRouter.sendToSession).toHaveBeenCalledExactlyOnceWith(
+      "session-1",
+      {
+        kind: "text",
+        content: "",
+        images: [
+          {
+            data: Buffer.from("generated/two.png"),
+            mediaType: "image/png",
+            path: "generated/two.png",
+          },
+        ],
+      },
+      REPLY_CONTEXT,
+    );
     expect(download).toHaveBeenCalledExactlyOnceWith("generated/two.png");
     expect(rows[0]).toMatchObject({ status: "delivered" });
   });
@@ -419,20 +429,32 @@ describe("deliverToSession", () => {
       streams: [{ sessionId: "session-2", textCovered: true, mediaSent: [0, 1, 2] }],
     });
 
-    expect(deliveryRouter.sendToSession).toHaveBeenCalledExactlyOnceWith("session-1", {
-      kind: "text",
-      content: "done",
-      images: [
-        { data: Buffer.from("generated/one.png"), mediaType: "image/png" },
-        { data: Buffer.from("generated/two.png"), mediaType: "image/png" },
-      ],
-      documents: [
-        {
-          data: Buffer.from("generated/report.pdf"),
-          mediaType: "application/pdf",
-          name: "report.pdf",
-        },
-      ],
-    });
+    expect(deliveryRouter.sendToSession).toHaveBeenCalledExactlyOnceWith(
+      "session-1",
+      {
+        kind: "text",
+        content: "done",
+        images: [
+          {
+            data: Buffer.from("generated/one.png"),
+            mediaType: "image/png",
+            path: "generated/one.png",
+          },
+          {
+            data: Buffer.from("generated/two.png"),
+            mediaType: "image/png",
+            path: "generated/two.png",
+          },
+        ],
+        documents: [
+          {
+            data: Buffer.from("generated/report.pdf"),
+            mediaType: "application/pdf",
+            name: "report.pdf",
+          },
+        ],
+      },
+      REPLY_CONTEXT,
+    );
   });
 });
