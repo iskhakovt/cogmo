@@ -7,7 +7,7 @@
  */
 
 import { err, ok, type Result } from "neverthrow";
-import { match } from "ts-pattern";
+import { match, P } from "ts-pattern";
 import type { Transactor } from "../../db/index.js";
 import { buildTurnSettledEvent } from "../../inngest/events.js";
 import type { OwedEventRelay } from "../../temporal/owed/relay.js";
@@ -49,7 +49,7 @@ export type CompleteTurnOutcome =
   | { kind: "completed"; replyMessageId: string; clearedCooldownEpoch: string | null }
   | { kind: "already_completed"; replyMessageId: string };
 
-/** The turn failed while its run lived: nothing is written. */
+/** The turn failed while its run lived, or is paused, which is not runnable: nothing is written. */
 export type CompleteTurnError = { kind: "turn_failed" };
 
 interface Settled {
@@ -74,7 +74,7 @@ export async function completeTurn(
       .with({ status: "completed" }, async ({ replyMessageId }) =>
         ok({ outcome: { kind: "already_completed", replyMessageId }, owesWake: false }),
       )
-      .with({ status: "failed" }, async () => err({ kind: "turn_failed" }))
+      .with({ status: P.union("failed", "paused") }, async () => err({ kind: "turn_failed" }))
       .with({ status: "open" }, async (open) => {
         const reply = await deps.transcriptStore.insertMessages(tx, {
           ...args.reply(),

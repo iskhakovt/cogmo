@@ -14,7 +14,9 @@ import {
   conversations,
   type TurnBatchSourceValue,
   type TurnFailureKindValue,
+  type TurnPauseReasonValue,
   type TurnSettlementWakeValue,
+  type TurnStatusValue,
   turns,
 } from "./schema.js";
 
@@ -40,11 +42,20 @@ interface TurnFields {
   createdAt: Date;
 }
 
-/** One admitted turn, by state (design/turn-batching.md → States). */
+/** One admitted turn, by state (design/turn-workflow.md → States). */
 export type Turn =
   | (TurnFields & { status: "open" })
+  | (TurnFields & { status: "paused"; pauseReason: TurnPauseReasonValue })
   | (TurnFields & { status: "completed"; userMessageId: string; replyMessageId: string })
   | (TurnFields & { status: "failed"; failureKind: TurnFailureKind });
+
+/** Whether a turn in `status` holds its conversation: `open` or `paused` (`uq_turns_open`). */
+function isHeld(status: TurnStatusValue): boolean {
+  return match(status)
+    .with("open", "paused", () => true)
+    .with("completed", "failed", () => false)
+    .exhaustive();
+}
 
 /**
  * A guarded write on a turn: `stale` with the turn as found when its guard
@@ -52,6 +63,28 @@ export type Turn =
  */
 export type TurnStateTransition =
   { kind: "transitioned"; turn: Turn } | { kind: "stale"; turn: Turn } | { kind: "not_found" };
+
+/**
+ * Pause: `open` at generation g − 1 → `paused` at g. `paused` with the turn
+ * paused at g, by this write or by an earlier attempt of it; `stale` with the
+ * turn as found otherwise; `not_found` when no turn has the id.
+ */
+export type PauseTurnTransition =
+  { kind: "paused"; turn: Turn } | { kind: "stale"; turn: Turn } | { kind: "not_found" };
+
+/**
+ * Resume: `paused` at generation g → `open`. `resumed` with the turn open at
+ * g, by this write or by an earlier attempt of it; `stale` with the turn as
+ * found otherwise; `not_found` when no turn has the id.
+ */
+export type ResumeTurnTransition =
+  { kind: "resumed"; turn: Turn } | { kind: "stale"; turn: Turn } | { kind: "not_found" };
+
+/** Pause's arguments: the reason and the generation the pause makes, 1 for the first. */
+export interface TurnPause {
+  reason: TurnPauseReasonValue;
+  generation: number;
+}
 
 /**
  * The conversation as its write found it, and the transaction's clock. Every
@@ -123,8 +156,8 @@ export interface TurnStore {
 
   getTurn(tx: Transaction, turnId: string): Promise<Turn | undefined>;
 
-  /** The conversation's open turn, if any: at most one (`uq_turns_open`). */
-  findOpenTurn(tx: Transaction, conversationId: string): Promise<Turn | undefined>;
+  /** The conversation's held turn, `open` or `paused`, if any: at most one (`uq_turns_open`). */
+  findHeldTurn(tx: Transaction, conversationId: string): Promise<Turn | undefined>;
 
   /** An inbound's batching status and source; undefined when no row has the id. */
   getInboundBatching(
@@ -166,7 +199,10 @@ export interface TurnStore {
    */
   admitTurn(tx: Transaction, locked: LockedConversation, turn: NewTurn): Promise<Turn>;
 
-  /** Defer: `open` → `open`, appending the ids it doesn't hold yet to `deferred_ids`. */
+  /**
+   * Defer: a held turn (`open` or `paused`) keeps its status, appending the
+   * ids it doesn't hold yet to `deferred_ids`.
+   */
   deferToTurn(
     tx: Transaction,
     locked: LockedConversation,
@@ -193,8 +229,33 @@ export interface TurnStore {
   ): Promise<TurnStateTransition>;
 
   /**
-   * Fail: `open` → `failed`, its rows back to `pending`, and `settlement_wake`
-   * `owed` when rows were deferred to it or the kind is `abandoned`.
+   * Pause: `open` → `paused`, `WHERE status = 'open' AND pauses = generation - 1`,
+   * writing the reason and `pauses = generation`. A turn already `paused` at
+   * the generation is this pause, applied before.
+   */
+  pauseTurn(
+    tx: Transaction,
+    locked: LockedConversation,
+    turnId: string,
+    pause: TurnPause,
+  ): Promise<PauseTurnTransition>;
+
+  /**
+   * Resume: `paused` → `open`, `WHERE status = 'paused' AND pauses = generation`,
+   * clearing the reason. A turn already `open` at the generation is this
+   * resume, applied before.
+   */
+  resumeTurn(
+    tx: Transaction,
+    locked: LockedConversation,
+    turnId: string,
+    generation: number,
+  ): Promise<ResumeTurnTransition>;
+
+  /**
+   * Fail: a held turn (`open` or `paused`) → `failed`, its pause reason
+   * cleared, its rows back to `pending`, and `settlement_wake` `owed` when
+   * rows were deferred to it or the kind is `abandoned`.
    */
   failTurn(
     tx: Transaction,
@@ -222,6 +283,9 @@ export interface TurnStore {
 
 type TurnRow = typeof turns.$inferSelect;
 
+/** The statuses that hold a conversation, as {@link isHeld} reads them. */
+const HELD: ReadonlyArray<TurnStatusValue> = ["open", "paused"];
+
 function rowToTurn(row: TurnRow): Turn {
   const fields: TurnFields = {
     id: row.id,
@@ -238,6 +302,11 @@ function rowToTurn(row: TurnRow): Turn {
   };
   return match(row.status)
     .with("open", (): Turn => ({ ...fields, status: "open" }))
+    .with("paused", (): Turn => {
+      // chk_turns_pause_reason sets it on a paused turn.
+      if (row.pauseReason === null) throw new Error(`turn ${row.id}: paused with no reason`);
+      return { ...fields, status: "paused", pauseReason: row.pauseReason };
+    })
     .with("completed", (): Turn => {
       // chk_turns_reply and chk_turns_user_message set both on a completed turn.
       if (row.replyMessageId === null || row.userMessageId === null) {
@@ -315,11 +384,11 @@ export class DrizzleTurnStore implements TurnStore {
     return rows[0] === undefined ? undefined : rowToTurn(rows[0]);
   }
 
-  async findOpenTurn(tx: Transaction, conversationId: string): Promise<Turn | undefined> {
+  async findHeldTurn(tx: Transaction, conversationId: string): Promise<Turn | undefined> {
     const rows = await tx
       .select()
       .from(turns)
-      .where(and(eq(turns.conversationId, conversationId), eq(turns.status, "open")));
+      .where(and(eq(turns.conversationId, conversationId), inArray(turns.status, [...HELD])));
     return rows[0] === undefined ? undefined : rowToTurn(rows[0]);
   }
 
@@ -459,13 +528,63 @@ export class DrizzleTurnStore implements TurnStore {
   ): Promise<TurnStateTransition> {
     const found = await this.#lockedTurn(tx, locked, turnId);
     if (found === undefined) return { kind: "not_found" };
-    if (found.status !== "open") return { kind: "stale", turn: found };
+    if (!isHeld(found.status)) return { kind: "stale", turn: found };
     const rows = await tx
       .update(turns)
       .set({ deferredIds: R.unique([...found.deferredIds, ...ids]) })
-      .where(and(eq(turns.id, turnId), eq(turns.status, "open")))
+      .where(and(eq(turns.id, turnId), inArray(turns.status, [...HELD])))
       .returning();
     return this.#outcome(tx, turnId, rows);
+  }
+
+  async pauseTurn(
+    tx: Transaction,
+    locked: LockedConversation,
+    turnId: string,
+    pause: TurnPause,
+  ): Promise<PauseTurnTransition> {
+    const found = await this.#lockedTurn(tx, locked, turnId);
+    if (found === undefined) return { kind: "not_found" };
+    if (found.status === "paused" && found.pauses === pause.generation) {
+      return { kind: "paused", turn: found };
+    }
+    const [row] = await tx
+      .update(turns)
+      .set({ status: "paused", pauseReason: pause.reason, pauses: pause.generation })
+      .where(
+        and(
+          eq(turns.id, turnId),
+          eq(turns.status, "open"),
+          eq(turns.pauses, pause.generation - 1),
+        ),
+      )
+      .returning();
+    return row === undefined
+      ? { kind: "stale", turn: found }
+      : { kind: "paused", turn: rowToTurn(row) };
+  }
+
+  async resumeTurn(
+    tx: Transaction,
+    locked: LockedConversation,
+    turnId: string,
+    generation: number,
+  ): Promise<ResumeTurnTransition> {
+    const found = await this.#lockedTurn(tx, locked, turnId);
+    if (found === undefined) return { kind: "not_found" };
+    if (found.status === "open" && found.pauses === generation) {
+      return { kind: "resumed", turn: found };
+    }
+    const [row] = await tx
+      .update(turns)
+      .set({ status: "open", pauseReason: null })
+      .where(
+        and(eq(turns.id, turnId), eq(turns.status, "paused"), eq(turns.pauses, generation)),
+      )
+      .returning();
+    return row === undefined
+      ? { kind: "stale", turn: found }
+      : { kind: "resumed", turn: rowToTurn(row) };
   }
 
   async setTurnUserMessage(
@@ -526,7 +645,7 @@ export class DrizzleTurnStore implements TurnStore {
     const found = await this.findTurnByExecutionKey(tx, executionKey);
     if (found === undefined) return { kind: "not_found" };
     assertLockedConversation(locked, found);
-    if (found.status !== "open") return { kind: "stale", turn: found };
+    if (!isHeld(found.status)) return { kind: "stale", turn: found };
     // The rows deferred to the turn owe their wake whatever the kind, and an
     // abandoned turn's own rows owe it too (chk_turns_settlement_wake). The
     // conversation write keeps Defer from changing `deferred_ids` meanwhile.
@@ -551,9 +670,10 @@ export class DrizzleTurnStore implements TurnStore {
       .set({
         status: "failed",
         failureKind,
+        pauseReason: null,
         settlementWake: found.deferredIds.length > 0 || ownRowsOwe ? "owed" : "none",
       })
-      .where(and(eq(turns.id, found.id), eq(turns.status, "open")))
+      .where(and(eq(turns.id, found.id), inArray(turns.status, [...HELD])))
       .returning();
     const row = rows[0];
     if (row === undefined) return this.#outcome(tx, found.id, rows);

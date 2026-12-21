@@ -9,6 +9,7 @@ import { assertKind, expectDefined } from "../../test/assertions.js";
 import { createTestDatabase, truncateAll } from "../../test/pglite.js";
 import { inboundMessages } from "../../transport/store/schema.js";
 import { DrizzleConversationStore } from "./conversations.js";
+import { type TurnPauseReasonValue, turns } from "./schema.js";
 import { DrizzleTranscriptStore } from "./transcript.js";
 import { DrizzleTurnStore, type LockedConversation, type NewTurn } from "./turns.js";
 
@@ -111,6 +112,31 @@ async function openWithUserRow(conv: Seeded, inboundIds: ReadonlyArray<string>) 
   const userRow = await message(conv, "user", inboundIds.at(-1) ?? "");
   await tx((trx) => store.setTurnUserMessage(trx, turn.id, userRow));
   return turn;
+}
+
+/** Pause the turn at `generation` behind the conversation write. */
+async function pause(
+  conv: Seeded,
+  turnId: string,
+  generation: number,
+  reason: TurnPauseReasonValue = "provider_unavailable",
+) {
+  return tx(async (trx) =>
+    store.pauseTurn(trx, await lock(trx, conv), turnId, { reason, generation }),
+  );
+}
+
+async function resume(conv: Seeded, turnId: string, generation: number) {
+  return tx(async (trx) => store.resumeTurn(trx, await lock(trx, conv), turnId, generation));
+}
+
+/** The stored `pause_reason`, read past the store. */
+async function pauseReasonOf(turnId: string) {
+  const [row] = await db
+    .select({ pauseReason: turns.pauseReason })
+    .from(turns)
+    .where(eq(turns.id, turnId));
+  return expectDefined(row, "the turn").pauseReason;
 }
 
 /** The SQLSTATE and constraint a raw write fails with, or null when it succeeds. */
@@ -309,7 +335,7 @@ describe("DrizzleTurnStore", () => {
         { status: "claimed", turnId: turn.id },
         { status: "pending", turnId: null },
       ]);
-      expect(await tx((trx) => store.findOpenTurn(trx, conv.conversationId))).toEqual(turn);
+      expect(await tx((trx) => store.findHeldTurn(trx, conv.conversationId))).toEqual(turn);
       expect(await tx((trx) => store.findTurnByExecutionKey(trx, turn.executionKey))).toEqual(turn);
     });
 
@@ -325,7 +351,7 @@ describe("DrizzleTurnStore", () => {
       await expect(admit(conv, { inboundIds: [a, b] })).rejects.toThrow(
         /wrote 1 inbound rows of 2/,
       );
-      expect(await tx((trx) => store.findOpenTurn(trx, conv.conversationId))).toBeUndefined();
+      expect(await tx((trx) => store.findHeldTurn(trx, conv.conversationId))).toBeUndefined();
       expect(await batchStatuses([a])).toEqual([{ status: "pending", turnId: null }]);
     });
 
@@ -412,6 +438,111 @@ describe("DrizzleTurnStore", () => {
     });
   });
 
+  describe("deferToTurn on a paused turn", () => {
+    it("appends the ids and keeps the turn paused", async () => {
+      const conv = await seedConversation(tx);
+      const [a, b] = [await inbound(conv), await inbound(conv)];
+      const turn = await admit(conv, { inboundIds: [a] });
+      assertKind(await pause(conv, turn.id, 1), "paused");
+
+      const deferred = await tx(async (trx) =>
+        store.deferToTurn(trx, await lock(trx, conv), turn.id, [b]),
+      );
+
+      assertKind(deferred, "transitioned");
+      expect(deferred.turn).toMatchObject({
+        status: "paused",
+        pauseReason: "provider_unavailable",
+        pauses: 1,
+        deferredIds: [b],
+      });
+    });
+  });
+
+  describe("pauseTurn", () => {
+    it("pauses an open turn at the next generation, which the held read returns, and a replay returns it paused", async () => {
+      const conv = await seedConversation(tx);
+      const a = await inbound(conv);
+      const turn = await admit(conv, { inboundIds: [a] });
+
+      const paused = await pause(conv, turn.id, 1, "auth");
+
+      assertKind(paused, "paused");
+      expect(paused.turn).toEqual({ ...turn, status: "paused", pauseReason: "auth", pauses: 1 });
+      expect(await tx((trx) => store.findHeldTurn(trx, conv.conversationId))).toEqual(
+        paused.turn,
+      );
+      expect(await pause(conv, turn.id, 1, "auth")).toEqual(paused);
+      expect(await batchStatuses([a])).toEqual([{ status: "claimed", turnId: turn.id }]);
+    });
+
+    it("is stale at a generation the turn is not one pause short of, and on a settled turn", async () => {
+      const conv = await seedConversation(tx);
+      const a = await inbound(conv);
+      const turn = await admit(conv, { inboundIds: [a] });
+
+      const skipped = await pause(conv, turn.id, 2);
+      assertKind(skipped, "stale");
+      expect(skipped.turn).toMatchObject({ status: "open", pauses: 0 });
+
+      assertKind(await pause(conv, turn.id, 1), "paused");
+      const again = await pause(conv, turn.id, 2);
+      assertKind(again, "stale");
+      expect(again.turn).toMatchObject({ status: "paused", pauses: 1 });
+
+      await tx(async (trx) =>
+        store.failTurn(trx, await lock(trx, conv), turn.executionKey, "internal"),
+      );
+      const failed = await pause(conv, turn.id, 2);
+      assertKind(failed, "stale");
+      expect(failed.turn.status).toBe("failed");
+      expect(await pause(conv, randomUUID(), 1)).toEqual({ kind: "not_found" });
+    });
+  });
+
+  describe("resumeTurn", () => {
+    it("opens a paused turn, clearing its reason, and a replay returns resumed", async () => {
+      const conv = await seedConversation(tx);
+      const a = await inbound(conv);
+      const turn = await admit(conv, { inboundIds: [a] });
+      assertKind(await pause(conv, turn.id, 1), "paused");
+
+      const resumed = await resume(conv, turn.id, 1);
+
+      assertKind(resumed, "resumed");
+      expect(resumed.turn).toEqual({ ...turn, pauses: 1 });
+      expect(await pauseReasonOf(turn.id)).toBeNull();
+      expect(await resume(conv, turn.id, 1)).toEqual(resumed);
+      // The next pause is the next generation.
+      const next = await pause(conv, turn.id, 2, "billing");
+      assertKind(next, "paused");
+      expect(next.turn).toMatchObject({ pauses: 2, pauseReason: "billing" });
+    });
+
+    it("is stale for another generation, on a turn never paused at it, and on a settled turn", async () => {
+      const conv = await seedConversation(tx);
+      const a = await inbound(conv);
+      const turn = await admit(conv, { inboundIds: [a] });
+
+      const never = await resume(conv, turn.id, 1);
+      assertKind(never, "stale");
+      expect(never.turn).toMatchObject({ status: "open", pauses: 0 });
+
+      assertKind(await pause(conv, turn.id, 1), "paused");
+      const other = await resume(conv, turn.id, 2);
+      assertKind(other, "stale");
+      expect(other.turn).toMatchObject({ status: "paused", pauses: 1 });
+
+      await tx(async (trx) =>
+        store.failTurn(trx, await lock(trx, conv), turn.executionKey, "internal"),
+      );
+      const failed = await resume(conv, turn.id, 1);
+      assertKind(failed, "stale");
+      expect(failed.turn.status).toBe("failed");
+      expect(await resume(conv, randomUUID(), 1)).toEqual({ kind: "not_found" });
+    });
+  });
+
   describe("setTurnUserMessage", () => {
     it("sets the user row once", async () => {
       const conv = await seedConversation(tx);
@@ -446,7 +577,7 @@ describe("DrizzleTurnStore", () => {
         settlementWake: "none",
       });
       expect(await batchStatuses([a])).toEqual([{ status: "answered", turnId: turn.id }]);
-      expect(await tx((trx) => store.findOpenTurn(trx, conv.conversationId))).toBeUndefined();
+      expect(await tx((trx) => store.findHeldTurn(trx, conv.conversationId))).toBeUndefined();
     });
 
     it("owes the settlement wake when rows were deferred, and is stale on a second complete", async () => {
@@ -652,6 +783,30 @@ describe("DrizzleTurnStore", () => {
       ).toEqual({
         kind: "not_found",
       });
+    });
+  });
+
+  describe("failTurn of a paused turn", () => {
+    it("fails it, clearing its reason, releasing its rows and owing the wake its deferred rows owe", async () => {
+      const conv = await seedConversation(tx);
+      const [a, b] = [await inbound(conv), await inbound(conv)];
+      const turn = await admit(conv, { inboundIds: [a], deferredIds: [b] });
+      assertKind(await pause(conv, turn.id, 1), "paused");
+
+      const failed = await tx(async (trx) =>
+        store.failTurn(trx, await lock(trx, conv), turn.executionKey, "provider_unavailable"),
+      );
+
+      assertKind(failed, "transitioned");
+      expect(failed.turn).toMatchObject({
+        status: "failed",
+        failureKind: "provider_unavailable",
+        pauses: 1,
+        settlementWake: "owed",
+      });
+      expect(await pauseReasonOf(turn.id)).toBeNull();
+      expect(await batchStatuses([a])).toEqual([{ status: "pending", turnId: null }]);
+      expect(await tx((trx) => store.findHeldTurn(trx, conv.conversationId))).toBeUndefined();
     });
   });
 
@@ -904,6 +1059,43 @@ describe("DrizzleTurnStore", () => {
         constraint: "chk_turns_pauses",
       });
       expect(await turnRow(conv, a, { pauses: "3" })).toBeNull();
+    });
+
+    it("tie the pause reason to the paused state", async () => {
+      const conv = await seedConversation(tx);
+      const a = await inbound(conv);
+
+      expect(await turnRow(conv, a, { status: "'paused'", pauses: "1" })).toEqual({
+        code: "23514",
+        constraint: "chk_turns_pause_reason",
+      });
+      expect(await turnRow(conv, a, { pause_reason: "'auth'" })).toEqual({
+        code: "23514",
+        constraint: "chk_turns_pause_reason",
+      });
+      expect(
+        await turnRow(conv, a, {
+          status: "'failed'",
+          failure_kind: "'auth'",
+          pause_reason: "'auth'",
+        }),
+      ).toEqual({ code: "23514", constraint: "chk_turns_pause_reason" });
+      expect(
+        await turnRow(conv, a, { status: "'paused'", pauses: "1", pause_reason: "'timed_out'" }),
+      ).toBeNull();
+    });
+
+    it("refuse a second held turn on a conversation whose turn is paused", async () => {
+      const conv = await seedConversation(tx);
+      const [a, b] = [await inbound(conv), await inbound(conv)];
+      const paused = { status: "'paused'", pauses: "1", pause_reason: "'billing'" };
+
+      expect(await turnRow(conv, a, paused)).toBeNull();
+      expect(await turnRow(conv, b, {})).toEqual({ code: "23505", constraint: "uq_turns_open" });
+      expect(await turnRow(conv, b, paused)).toEqual({
+        code: "23505",
+        constraint: "uq_turns_open",
+      });
     });
   });
 });

@@ -80,11 +80,11 @@ export async function notifyTurnFailure(
   await deps.deliveryRouter.notifyConversation(args.conversationId, TURN_FAILURE_NOTICE);
 }
 
-/** No turn owes the notice; a failed one by its kind; a completed or open one none. */
+/** No turn owes the notice; a failed one by its kind; a completed or held one none. */
 function turnOwesFailureNotice(turn: Turn | null): boolean {
   return match(turn)
     .with(null, () => true)
     .with({ status: "failed" }, ({ failureKind }) => owesFailureNotice(failureKind))
-    .with({ status: "completed" }, { status: "open" }, () => false)
+    .with({ status: "completed" }, { status: "open" }, { status: "paused" }, () => false)
     .exhaustive();
 }

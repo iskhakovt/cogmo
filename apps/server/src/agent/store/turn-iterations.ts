@@ -738,7 +738,7 @@ export class DrizzleTurnIterationStore implements TurnIterationStore {
     const miss = match(turn.status)
       .returnType<GuardMiss | null>()
       .with("failed", () => null)
-      .with("open", "completed", (status) => ({ kind: "turn_stale", status }))
+      .with("open", "paused", "completed", (status) => ({ kind: "turn_stale", status }))
       .exhaustive();
     if (miss !== null) return miss;
     const iterations = await tx
@@ -774,7 +774,8 @@ export class DrizzleTurnIterationStore implements TurnIterationStore {
     return match(turn.status)
       .returnType<GuardMiss | null>()
       .with("open", () => null)
-      .with("completed", "failed", (status) => ({ kind: "turn_stale", status }))
+      // A paused turn is not runnable (design/turn-workflow.md → Iteration).
+      .with("paused", "completed", "failed", (status) => ({ kind: "turn_stale", status }))
       .exhaustive();
   }
 

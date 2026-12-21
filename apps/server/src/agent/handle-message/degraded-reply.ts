@@ -310,6 +310,6 @@ type StreamAction = { kind: "apology" } | { kind: "take_back"; iteration: number
 function isOpen(turn: Turn): boolean {
   return match(turn)
     .with({ status: "open" }, () => true)
-    .with({ status: P.union("completed", "failed") }, () => false)
+    .with({ status: P.union("paused", "completed", "failed") }, () => false)
     .exhaustive();
 }

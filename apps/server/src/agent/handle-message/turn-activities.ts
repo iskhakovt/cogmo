@@ -21,6 +21,7 @@ import type { FailureReason } from "../../temporal/flow/types.js";
 import type {
   TurnDegradeReasonValue,
   TurnFailureKindValue,
+  TurnPauseReasonValue,
   TurnStatusValue,
 } from "../store/schema.js";
 import type { AnnounceOutcome } from "./announce-reply.js";
@@ -74,6 +75,16 @@ export type TurnFailKind = (typeof TURN_FAIL_KINDS)[number];
  * A Fail kind, for the lane report reading a failure's type as one.
  */
 export const TurnFailKindSchema = z.enum(TURN_FAIL_KINDS);
+
+/** The kinds that pause a turn: a provider call of `prepareTurn` or `llmIteration` out of attempts. */
+const TURN_PAUSE_REASONS = [
+  "auth",
+  "billing",
+  "provider_unavailable",
+  "timed_out",
+] as const satisfies ReadonlyArray<TurnPauseReasonValue>;
+
+export type TurnPauseReason = (typeof TURN_PAUSE_REASONS)[number];
 
 // --- Ids and keys ---
 
@@ -153,10 +164,26 @@ export interface RouteWakeArgs {
 /**
  * How `routeWake` routed the wake (design/turn-workflow.md → Routing a wake).
  * `none`: a window wake authorising no pending row. `deferred`: a held turn
- * took its rows. `forwarded`: the `turn/wake` is owed.
+ * took its rows. `notify_paused`: a paused turn took the rows of a wake
+ * triggered by a `user` row, which owes the pause notice for the turn at the
+ * generation routing read. `forwarded`: the `turn/wake` is owed.
  */
 export type RouteWakeVerdict =
-  { kind: "none" } | { kind: "deferred"; turnId: string } | { kind: "forwarded" };
+  | { kind: "none" }
+  | { kind: "deferred"; turnId: string }
+  | { kind: "notify_paused"; turnId: string; generation: number }
+  | { kind: "forwarded" };
+
+/**
+ * The pause notice for a `notify_paused` route. The binding re-reads the turn
+ * and sends nothing unless it is still `paused` at `generation`.
+ */
+export interface NotifyPausedArgs {
+  conversationId: string;
+  turnId: string;
+  /** `turns.pauses` as routing read it. */
+  generation: number;
+}
 
 /** `route-wake`'s activity (design/turn-workflow.md → Routing a wake). */
 export interface RouteWakeActivities {
@@ -174,13 +201,14 @@ export interface AdmitTurnArgs {
 
 /**
  * Admission's outcome. `admitted`: the turn the admission opened, or the one
- * this execution key opened before. `none`: no pending row to answer.
+ * this execution key opened before, with `admittedAt`, its `turns.created_at`
+ * as ISO, the pause clock's origin. `none`: no pending row to answer.
  * `deferred`: a held turn took the rows. `settled`: the key's turn is
  * terminal. `cooldown`: the cooldown is open, `lastErroredAt` its epoch;
  * `notify` is whether the wake owes the in-cooldown notice.
  */
 export type AdmitTurnVerdict =
-  | { kind: "admitted"; turnId: string }
+  | { kind: "admitted"; turnId: string; admittedAt: string }
   | { kind: "none" }
   | { kind: "deferred"; turnId: string }
   | { kind: "settled" }
@@ -304,6 +332,38 @@ export interface TurnFlags {
   status: TurnStatusValue;
   generation: number;
 }
+
+export interface PauseTurnArgs {
+  conversationId: string;
+  turnId: string;
+  reason: TurnPauseReason;
+  /** `turns.pauses` after this pause: 1 for the turn's first. */
+  generation: number;
+}
+
+/**
+ * Pause's outcome. `paused`: the turn is paused at `generation`, by this
+ * call or an earlier attempt of it. `stale`: the guard didn't hold; the
+ * turn's status and generation as found.
+ */
+export type PauseTurnVerdict =
+  | { kind: "paused"; generation: number }
+  | { kind: "stale"; status: TurnStatusValue; generation: number };
+
+export interface ResumeTurnArgs {
+  conversationId: string;
+  turnId: string;
+  /** The generation of the pause this resume ends. */
+  generation: number;
+}
+
+/**
+ * Resume's outcome. `resumed`: the turn is open at `generation`, by this
+ * call or an earlier attempt of it. `stale`: the guard didn't hold; the
+ * turn's status and generation as found.
+ */
+export type ResumeTurnVerdict =
+  { kind: "resumed" } | { kind: "stale"; status: TurnStatusValue; generation: number };
 
 export interface FailTurnAndArmArgs {
   conversationId: string;

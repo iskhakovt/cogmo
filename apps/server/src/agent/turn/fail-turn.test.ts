@@ -259,6 +259,54 @@ describe("failTurn", () => {
     expect(iterations).toEqual([{ status: "failed" }]);
   });
 
+  it("fails a paused turn as an open one: its reason cleared, the cooldown armed, its open iteration closed, the deferred rows' wake owed", async () => {
+    const conv = await seedConversation(tx);
+    const { executionKey, turnId, row } = await openTurn(conv);
+    const deferred = await scheduledInbound(conv);
+    assertKind((await wake(conv)).admission, "deferred");
+    assertKind(
+      await tx((trx) => agentStore.claimIteration(trx, { turnId, iteration: 1, lease: 11 })),
+      "claimed",
+    );
+    await tx(async (trx) => {
+      const locked = expectDefined(
+        await agentStore.lockConversationForTurn(trx, conv.conversationId),
+        "the conversation",
+      );
+      assertKind(
+        await agentStore.pauseTurn(trx, locked, turnId, {
+          reason: "provider_unavailable",
+          generation: 1,
+        }),
+        "paused",
+      );
+    });
+
+    const verdict = (await fail(conv, executionKey, "provider_unavailable"))._unsafeUnwrap();
+
+    assertKind(verdict, "armed");
+    expect(verdict).toMatchObject({ turnId, consecutiveFailures: 1, causeClass: "A" });
+    expect(await turnRow(turnId)).toMatchObject({
+      status: "failed",
+      failureKind: "provider_unavailable",
+      pauseReason: null,
+      pauses: 1,
+      settlementWake: "owed",
+      deferredIds: [deferred],
+    });
+    const [inbound] = await db.select().from(inboundMessages).where(eq(inboundMessages.id, row));
+    expect(inbound).toMatchObject({ batchStatus: "pending", turnId: null });
+    const iterations = await db
+      .select({ status: turnIterations.status })
+      .from(turnIterations)
+      .where(eq(turnIterations.turnId, turnId));
+    expect(iterations).toEqual([{ status: "failed" }]);
+    expect((await owed()).map((event) => event.id)).toEqual([
+      `cooldown-lapse-armed-${turnFailedWriteKey(executionKey)}`,
+      `turn-settled-${turnId}`,
+    ]);
+  });
+
   it("doubles the cooldown for a streak's second failure, owing no lapse wake", async () => {
     const conv = await seedConversation(tx);
     const first = await openTurn(conv);

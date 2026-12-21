@@ -42,7 +42,7 @@ export type RedriveSettlementTransition =
  * so claim order for a turn, insert order for a delivery) and paged on it.
  */
 export interface TurnReconcileStore {
-  /** Turns holding their conversation (`open`). */
+  /** Turns holding their conversation (`open` or `paused`). */
   listHeldTurns(tx: Transaction, page: ReconcilePage): Promise<ReadonlyArray<ReconcileTurnRow>>;
 
   /**
@@ -85,7 +85,12 @@ function noHeldTurn(tx: Transaction): SQL {
     tx
       .select({ id: held.id })
       .from(held)
-      .where(and(eq(held.conversationId, turns.conversationId), eq(held.status, "open"))),
+      .where(
+        and(
+          eq(held.conversationId, turns.conversationId),
+          inArray(held.status, ["open", "paused"]),
+        ),
+      ),
   );
 }
 
@@ -102,7 +107,7 @@ export class DrizzleTurnReconcileStore implements TurnReconcileStore {
     return tx
       .select(TURN_ROW)
       .from(turns)
-      .where(and(eq(turns.status, "open"), pastCursor(turns.id, page.afterId)))
+      .where(and(inArray(turns.status, ["open", "paused"]), pastCursor(turns.id, page.afterId)))
       .orderBy(asc(turns.id))
       .limit(page.limit);
   }

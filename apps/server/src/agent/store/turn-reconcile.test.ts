@@ -74,6 +74,7 @@ async function message(conv: Seeded): Promise<string> {
 
 type TurnShape =
   | { status: "open" }
+  | { status: "paused" }
   | { status: "completed"; settlementWake: "none" | "owed" | "consumed" }
   | { status: "failed"; settlementWake: "none" | "owed" | "consumed" };
 
@@ -82,7 +83,8 @@ async function turn(
   conv: Seeded,
   shape: TurnShape,
 ): Promise<{ id: string; replyId: string | null }> {
-  const owes = shape.status !== "open" && shape.settlementWake !== "none";
+  const held = shape.status === "open" || shape.status === "paused";
+  const owes = !held && shape.settlementWake !== "none";
   const completed = shape.status === "completed";
   const userMessageId = completed ? await message(conv) : null;
   const replyId = completed ? await message(conv) : null;
@@ -97,11 +99,12 @@ async function turn(
       inboundIds: [randomUUID()],
       // A completed turn owes its wake for rows deferred to it.
       deferredIds: completed && owes ? [randomUUID()] : [],
-      settlementWake: shape.status === "open" ? "none" : shape.settlementWake,
+      settlementWake: held ? "none" : shape.settlementWake,
       probedCooldownEpoch: null,
       userMessageId,
       replyMessageId: replyId,
-      pauses: 0,
+      pauses: shape.status === "paused" ? 1 : 0,
+      pauseReason: shape.status === "paused" ? "provider_unavailable" : null,
     })
     .returning({ id: turns.id });
   return { id: expectDefined(row, "the turn").id, replyId };
@@ -152,6 +155,16 @@ describe("listHeldTurns", () => {
     expect(first.map((row) => row.turnId)).toEqual([a.id, b.id]);
     const rest = await tx((trx) => store.listHeldTurns(trx, { afterId: b.id, limit: 2 }));
     expect(rest.map((row) => row.turnId)).toEqual([c.id]);
+  });
+});
+
+describe("listHeldTurns of a paused turn", () => {
+  it("reads it beside the open ones, in id order", async () => {
+    const open = await turn(await conversation(), { status: "open" });
+    const paused = await turn(await conversation(), { status: "paused" });
+
+    const all = await tx((trx) => store.listHeldTurns(trx, FIRST));
+    expect(all.map((row) => row.turnId)).toEqual([open.id, paused.id]);
   });
 });
 
@@ -222,6 +235,16 @@ describe("listOwedTurnDeliveries", () => {
   });
 });
 
+describe("listOwedSettlementTurns beside a paused turn", () => {
+  it("skips a conversation whose held turn is paused", async () => {
+    const busy = await conversation();
+    await turn(busy, { status: "failed", settlementWake: "owed" });
+    await turn(busy, { status: "paused" });
+
+    expect(await tx((trx) => store.listOwedSettlementTurns(trx, FIRST))).toEqual([]);
+  });
+});
+
 describe("redriveSettlementWake", () => {
   it("moves owed to redriven once, leaving the status", async () => {
     const owed = await turn(await conversation(), { status: "failed", settlementWake: "owed" });
@@ -255,6 +278,17 @@ describe("redriveSettlementWake", () => {
     }
     expect(await wakeOf(consumed.id)).toBe("consumed");
     expect(await wakeOf(none.id)).toBe("none");
+    expect(await wakeOf(behind.id)).toBe("owed");
+  });
+
+  it("is stale on a conversation whose held turn is paused", async () => {
+    const busy = await conversation();
+    const behind = await turn(busy, { status: "failed", settlementWake: "owed" });
+    await turn(busy, { status: "paused" });
+
+    expect(await tx((trx) => store.redriveSettlementWake(trx, behind.id))).toEqual({
+      kind: "stale",
+    });
     expect(await wakeOf(behind.id)).toBe("owed");
   });
 

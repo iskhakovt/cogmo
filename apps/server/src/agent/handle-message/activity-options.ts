@@ -123,6 +123,14 @@ export const ROUTE_WAKE_OPTIONS = {
 } as const satisfies ActivityOptions;
 
 /**
+ * `notifyPaused`: best-effort, after routing deferred a wake to a paused turn.
+ */
+export const NOTIFY_PAUSED_OPTIONS = {
+  startToCloseTimeout: "30s",
+  retry: { maximumAttempts: 3 },
+} as const satisfies ActivityOptions;
+
+/**
  * `reportTurnFailure`: one transaction behind the conversation write.
  */
 export const REPORT_TURN_FAILURE_OPTIONS = {

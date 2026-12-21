@@ -68,7 +68,13 @@ function ownRowsInAuthority(turn: Turn): ReadonlyArray<string> {
   return match(turn)
     .returnType<ReadonlyArray<string>>()
     .with({ status: "failed", failureKind: "abandoned" }, ({ inboundIds }) => inboundIds)
-    .with({ status: "failed" }, { status: "completed" }, { status: "open" }, () => [])
+    .with(
+      { status: "failed" },
+      { status: "completed" },
+      { status: "open" },
+      { status: "paused" },
+      () => [],
+    )
     .exhaustive();
 }
 

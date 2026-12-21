@@ -74,7 +74,8 @@ export async function persistTurnRows(
       replyMessageId,
       clearedCooldownEpoch: null,
     }))
-    .with({ status: "failed" }, async () => ({ kind: "turn_failed" }))
+    // A paused turn is not runnable: the run that holds it reads `turn_failed` and leaves it.
+    .with({ status: P.union("failed", "paused") }, async () => ({ kind: "turn_failed" }))
     .with({ status: "open" }, (open) => completeOpenTurn(deps, args, { ...read, turn: open }))
     .exhaustive();
 }

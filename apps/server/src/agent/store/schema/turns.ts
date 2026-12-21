@@ -22,9 +22,21 @@ import { RequestHeadSchema } from "../../transcript-head.js";
 import { conversations } from "./conversations.js";
 import { messages } from "./transcript.js";
 
-/** Where a turn is (design/turn-batching.md → States). `open` holds the conversation. */
-export const turnStatus = pgEnum("turn_status", ["open", "completed", "failed"]);
+/**
+ * Where a turn is (design/turn-workflow.md → States). `open` and `paused` hold
+ * the conversation.
+ */
+export const turnStatus = pgEnum("turn_status", ["open", "completed", "failed", "paused"]);
 export type TurnStatusValue = (typeof turnStatus.enumValues)[number];
+
+/** Why a turn is paused: the pausing kind its provider call ran out of attempts with. */
+export const turnPauseReason = pgEnum("turn_pause_reason", [
+  "auth",
+  "billing",
+  "provider_unavailable",
+  "timed_out",
+]);
+export type TurnPauseReasonValue = (typeof turnPauseReason.enumValues)[number];
 
 /**
  * Why a turn failed: a reported run (`internal`), an owner that ended with no
@@ -85,6 +97,8 @@ export const turns = pgTable(
     batchSource: turnBatchSource("batch_source").notNull(),
     // Set exactly in `failed` (chk_turns_failure_kind).
     failureKind: turnFailureKind("failure_kind"),
+    // Set exactly in `paused` (chk_turns_pause_reason).
+    pauseReason: turnPauseReason("pause_reason"),
     // Never updated; never empty (chk_turns_inbound_ids).
     inboundIds: uuid("inbound_ids").array().notNull(),
     // Rows other wakes authorised while the turn was open; may be empty.
@@ -102,7 +116,9 @@ export const turns = pgTable(
   },
   (t) => [
     // The invariant the conversation write upholds; it decides nothing.
-    uniqueIndex("uq_turns_open").on(t.conversationId).where(sql`status = 'open'`),
+    uniqueIndex("uq_turns_open")
+      .on(t.conversationId)
+      .where(sql`status IN ('open', 'paused')`),
     // The reconciler's scan for settlement wakes never admitted.
     index("turns_settlement_owed_idx").on(t.createdAt).where(sql`settlement_wake = 'owed'`),
     check("chk_turns_inbound_ids", sql`cardinality(${t.inboundIds}) > 0`),
@@ -110,6 +126,10 @@ export const turns = pgTable(
     check(
       "chk_turns_failure_kind",
       sql`(${t.status} IN ('failed')) = (${t.failureKind} IS NOT NULL)`,
+    ),
+    check(
+      "chk_turns_pause_reason",
+      sql`(${t.status} IN ('paused')) = (${t.pauseReason} IS NOT NULL)`,
     ),
     check(
       "chk_turns_reply",

@@ -101,6 +101,9 @@ interface Call {
   at: number;
 }
 
+/** The scripted admission's claim time. */
+const ADMITTED_AT = "2026-12-21T09:00:00.000Z";
+
 const scripts = new Map<string, Script>();
 const turnToConversation = new Map<string, string>();
 const calls = new Map<string, Call[]>();
@@ -109,7 +112,7 @@ const inFlight = new Map<string, { now: number; max: number }>();
 
 function script(overrides: Partial<Script>): Script {
   return {
-    admit: { kind: "admitted", turnId: randomUUID() },
+    admit: { kind: "admitted", turnId: randomUUID(), admittedAt: ADMITTED_AT },
     admitDelayMs: 0,
     prepare: { kind: "prepared", voice: false },
     iterations: [{ kind: "final" }],
@@ -699,7 +702,7 @@ describe("turnWorkflow: the exit", () => {
       const turnId = randomUUID();
       const ran = await runScripted(
         script({
-          admit: { kind: "admitted", turnId },
+          admit: { kind: "admitted", turnId, admittedAt: ADMITTED_AT },
           iterations: [{ fail: kind }],
           fail: {
             kind: "armed",
@@ -898,7 +901,7 @@ describe("turnWorkflow: the exit's other outcomes", () => {
 
       const failed = await runScripted(
         script({
-          admit: { kind: "admitted", turnId },
+          admit: { kind: "admitted", turnId, admittedAt: ADMITTED_AT },
           iterations: [{ fail: "auth" }],
           fail: {
             kind: "armed",
@@ -956,7 +959,7 @@ describe("turnWorkflow: a native cancel", () => {
     const turnId = randomUUID();
     const ran = await cancelDuring(
       script({
-        admit: { kind: "admitted", turnId },
+        admit: { kind: "admitted", turnId, admittedAt: ADMITTED_AT },
         iterations: [{ kind: "block" }],
         fail: { kind: "failed", turnId },
       }),
@@ -1033,7 +1036,7 @@ describe("turnWorkflow: a native cancel and the lane's report", () => {
     const turnId = randomUUID();
     const ran = await cancelOnLane(
       script({
-        admit: { kind: "admitted", turnId },
+        admit: { kind: "admitted", turnId, admittedAt: ADMITTED_AT },
         iterations: [{ kind: "block" }],
         fail: { kind: "failed", turnId },
       }),
@@ -1050,7 +1053,7 @@ describe("turnWorkflow: a native cancel and the lane's report", () => {
     const turnId = randomUUID();
     const ran = await cancelOnLane(
       script({
-        admit: { kind: "admitted", turnId },
+        admit: { kind: "admitted", turnId, admittedAt: ADMITTED_AT },
         iterations: [{ kind: "block" }],
         fail: { kind: "failed", turnId },
         failByKind: { terminated: { kind: "settled", turnId, status: "failed" } },

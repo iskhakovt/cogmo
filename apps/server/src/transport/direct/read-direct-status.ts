@@ -75,7 +75,9 @@ export async function readDirectStatus(
       return match(turn)
         .returnType<DirectStatus>()
         .with({ status: "failed" }, ({ failureKind }) => ({ state: "failed", failureKind }))
-        .with({ status: "open" }, { status: "completed" }, () => ({ state: "pending" }))
+        .with({ status: "open" }, { status: "paused" }, { status: "completed" }, () => ({
+          state: "pending",
+        }))
         .exhaustive();
     })
     .with("legacy", "exempt", (held) => {

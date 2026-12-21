@@ -7,7 +7,7 @@
 
 import { err, ok, type Result } from "neverthrow";
 import * as R from "remeda";
-import { match } from "ts-pattern";
+import { match, P } from "ts-pattern";
 import type { Transaction, Transactor } from "../../db/index.js";
 import { buildTurnSettledEvent } from "../../inngest/events.js";
 import { logger } from "../../logger.js";
@@ -37,7 +37,7 @@ export interface AdmitWakeDeps {
     TurnStore,
     | "lockConversationForTurn"
     | "findTurnByExecutionKey"
-    | "findOpenTurn"
+    | "findHeldTurn"
     | "getInboundBatching"
     | "listPendingInbound"
     | "listInboundRows"
@@ -66,11 +66,13 @@ export interface AdmittedTurn {
   rows: ReadonlyArray<TurnInboundRow>;
   /** The `lastErroredAt` of the elapsed cooldown the turn probes, or null. */
   probedCooldownEpoch: string | null;
+  /** `turns.created_at`: the claim's time, the pause clock's origin. */
+  admittedAt: Date;
 }
 
 /**
  * What the admission decided. `none`: the wake authorises no pending row.
- * `deferred`: a turn is open, and holds the wake's rows in its `deferred_ids`.
+ * `deferred`: a turn is held, and holds the wake's rows in its `deferred_ids`.
  * `settled`: the execution key's turn is terminal, so the admission claims
  * nothing and a duplicate start can't revive it. `cooldown`: the cooldown is
  * open on the database's clock; `notify` is whether the wake owes the
@@ -98,11 +100,11 @@ function decided(admission: Admission): Result<Decided, AdmitWakeError> {
 
 /**
  * Steps 1–5 of Admission, in one transaction that opens with the conversation
- * write, so every input is read after it: a replay of an open turn returns
+ * write, so every input is read after it: a replay of a held turn returns
  * the turn its key recorded, with the rows that are left (none left before
  * its user row fails it `rows_deleted`, and is `none`), and a replay of a terminal one is
  * `settled`; a settlement wake runs Consume first; a wake with no authorised
- * row is `none`; an open turn takes the rows by Defer; an open cooldown
+ * row is `none`; a held turn takes the rows by Defer; an open cooldown
  * claims nothing; otherwise Admit takes the authorised rows of the oldest
  * row's class and defers the other class to the new turn. A `rows_deleted`
  * Fail that owes its settlement wake records it in the same transaction, and
@@ -143,19 +145,19 @@ async function decide(
   const [oldest] = authorised;
   if (oldest === undefined) return decided({ kind: "none" });
 
-  const open = await turnStore.findOpenTurn(tx, args.conversationId);
-  if (open !== undefined) {
+  const held = await turnStore.findHeldTurn(tx, args.conversationId);
+  if (held !== undefined) {
     const deferred = await turnStore.deferToTurn(
       tx,
       locked,
-      open.id,
+      held.id,
       authorised.map((row) => row.id),
     );
-    // The conversation write holds the open turn open for the transaction.
+    // The conversation write holds the held turn for the transaction.
     if (deferred.kind !== "transitioned") {
-      throw new Error(`admission: Defer to open turn ${open.id} read ${deferred.kind}`);
+      throw new Error(`admission: Defer to held turn ${held.id} read ${deferred.kind}`);
     }
-    return decided({ kind: "deferred", turnId: open.id });
+    return decided({ kind: "deferred", turnId: held.id });
   }
 
   const cooldown = locked.cooldownState;
@@ -195,7 +197,7 @@ async function replay(
 ): Promise<Result<Decided, AdmitWakeError>> {
   return match(replayed)
     .returnType<Promise<Result<Decided, AdmitWakeError>>>()
-    .with({ status: "open" }, async (open) => {
+    .with({ status: P.union("open", "paused") }, async (open) => {
       const turn = await admittedTurn(tx, deps, open);
       // Preparation owns a turn once its user row is written, whatever rows are left.
       if (turn.rows.length > 0 || open.userMessageId !== null) {
@@ -209,7 +211,7 @@ async function replay(
 }
 
 /**
- * An open turn none of whose rows is left, every one deleted with its
+ * A held turn none of whose rows is left, every one deleted with its
  * channel, failed `rows_deleted` in `tx` behind the conversation write,
  * recording the settlement wake when rows were deferred to it. The caller
  * wakes the relay after the commit for what it recorded.
@@ -236,7 +238,7 @@ export async function failEmptiedTurn(
         .exhaustive(),
     )
     .with({ kind: "stale" }, { kind: "not_found" }, ({ kind }) => {
-      // The conversation write holds the open turn open for the transaction.
+      // The conversation write holds the held turn for the transaction.
       throw new Error(`Fail of emptied turn ${open.id} read ${kind}`);
     })
     .exhaustive();
@@ -252,6 +254,7 @@ async function admittedTurn(
     batchSource: turn.batchSource,
     rows: await deps.turnStore.listInboundRows(tx, turn.inboundIds),
     probedCooldownEpoch: turn.probedCooldownEpoch,
+    admittedAt: turn.createdAt,
   };
 }
 
@@ -267,7 +270,11 @@ export async function admitTurn(
   return admitted.map((admission) =>
     match(admission)
       .returnType<AdmitTurnVerdict>()
-      .with({ kind: "admitted" }, ({ turn }) => ({ kind: "admitted", turnId: turn.id }))
+      .with({ kind: "admitted" }, ({ turn }) => ({
+        kind: "admitted",
+        turnId: turn.id,
+        admittedAt: turn.admittedAt.toISOString(),
+      }))
       .with({ kind: "cooldown" }, ({ notify, cooldownState }) => ({
         kind: "cooldown",
         notify,

@@ -1,7 +1,7 @@
 import { err, ok, type Result } from "neverthrow";
 import type { Logger } from "pino";
 import * as R from "remeda";
-import { match } from "ts-pattern";
+import { match, P } from "ts-pattern";
 import type { Durable } from "../../inngest/durable.js";
 import { logger } from "../../logger.js";
 import type { OwedEventRelay } from "../../temporal/owed/relay.js";
@@ -113,7 +113,8 @@ export async function prepareTurn(
     if (turn === undefined) throw new Error(`prepareTurn: no turn ${args.turnId}`);
     const outcome = await match(turn)
       .returnType<Promise<Result<PreparedTurn, PrepareTurnError> | null>>()
-      .with({ status: "failed" }, async () => ok({ kind: "turn_failed" }))
+      // A paused turn is not runnable: a late attempt of the generation before the pause stops.
+      .with({ status: P.union("failed", "paused") }, async () => ok({ kind: "turn_failed" }))
       .with({ status: "completed" }, async () => ok(storedDecision(turn.id, inputs)))
       .with({ status: "open" }, async (open) => {
         if (inputs !== undefined) return ok({ kind: "prepared", voice: inputs.voiceMode });
@@ -183,7 +184,7 @@ async function freezeInputs(
     const frozen = await deps.agentStore.getTurnInputs(tx, turn.id);
     return match(current)
       .returnType<Promise<PreparedTurn | null>>()
-      .with({ status: "failed" }, async () => ({ kind: "turn_failed" }))
+      .with({ status: P.union("failed", "paused") }, async () => ({ kind: "turn_failed" }))
       .with({ status: "completed" }, async () => storedDecision(turn.id, frozen))
       .with({ status: "open" }, async () => {
         if (frozen !== undefined) return { kind: "prepared", voice: frozen.voiceMode };

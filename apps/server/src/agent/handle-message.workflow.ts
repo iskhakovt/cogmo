@@ -272,7 +272,9 @@ async function decide(run: Run, turnId: string): Promise<Decision> {
   const flags = await loadTurnFlags({ turnId });
   return match(flags.status)
     .returnType<Decision>()
-    .with("open", () => ({ kind: "go_on", generation: flags.generation }))
+    // Only this run pauses its turn, and it pauses none: a paused turn's
+    // activities read it not runnable, and the run fails it.
+    .with("open", "paused", () => ({ kind: "go_on", generation: flags.generation }))
     .with("completed", "failed", (status) => {
       log.info("turn: settled by another writer", {
         conversationId: run.conversationId,

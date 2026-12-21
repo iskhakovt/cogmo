@@ -63,7 +63,7 @@ async function loadOwedReply(deps: DeliverOwedReplyDeps, turnId: string): Promis
   }));
   const persisted = match(turn)
     .with({ status: "completed" }, () => true)
-    .with({ status: P.union("open", "failed") }, undefined, () => false)
+    .with({ status: P.union("open", "paused", "failed") }, undefined, () => false)
     .exhaustive();
   if (!persisted || inputs === undefined) {
     throw new Error(`deliverToSession: turn ${turnId} has no persisted reply`);

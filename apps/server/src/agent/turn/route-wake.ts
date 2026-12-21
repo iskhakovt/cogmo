@@ -37,7 +37,7 @@ export interface RouteWakeDeps {
   runInTx: Transactor;
   turnStore: Pick<
     TurnStore,
-    "lockConversationForTurn" | "listPendingInbound" | "findOpenTurn" | "deferToTurn"
+    "lockConversationForTurn" | "listPendingInbound" | "findHeldTurn" | "deferToTurn"
   >;
   owedEvents: Pick<OwedEventStore, "record">;
   relay: Pick<OwedEventRelay, "wake">;
@@ -75,7 +75,7 @@ export async function routeWake(
     match(verdict)
       // After the commit; the relay's own period covers a lost wake.
       .with({ kind: "forwarded" }, () => void deps.relay.wake())
-      .with({ kind: "none" }, { kind: "deferred" }, () => undefined)
+      .with({ kind: "none" }, { kind: "deferred" }, { kind: "notify_paused" }, () => undefined)
       .exhaustive();
     return verdict;
   });
@@ -90,7 +90,7 @@ async function routeWindow(
 ): Promise<Routed> {
   const authorised = await windowAuthority(tx, deps.turnStore, locked);
   if (authorised.length === 0) return { verdict: { kind: "none" }, refused: [] };
-  const held = await deps.turnStore.findOpenTurn(tx, locked.conversationId);
+  const held = await deps.turnStore.findHeldTurn(tx, locked.conversationId);
   if (held === undefined) return forward(tx, deps, args);
   const deferred = await deps.turnStore.deferToTurn(
     tx,
