@@ -21,18 +21,14 @@ const MAX_CPUS = 1_000_000;
 /**
  * Resource caps. `cpus` is fractional CPUs (1.5 = 1.5 cores), at most
  * `MAX_CPUS`; `memory_bytes`
- * and `pids` map to Docker `HostConfig.Memory` and `HostConfig.PidsLimit` on
- * the local backend.
- *
- * `disk_bytes` is Daytona-only — local Docker has no built-in disk quota for
- * runc containers, so the supervisor silently ignores it. Omit to accept the
- * backend's default (Daytona Cloud: 3 GiB).
+ * and `pids` map to Docker `HostConfig.Memory` and `HostConfig.PidsLimit`.
+ * Docker has no disk quota for runc containers, so none is set. A stored row
+ * may carry a `disk_bytes`, which parsing drops.
  */
 export const ResourceLimitsSchema = z.object({
   cpus: z.number().positive().max(MAX_CPUS),
   memory_bytes: z.number().int().positive(),
   pids: z.number().int().positive(),
-  disk_bytes: z.number().int().positive().optional(),
 });
 export type ResourceLimits = z.infer<typeof ResourceLimitsSchema>;
 

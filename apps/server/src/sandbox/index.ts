@@ -1,4 +1,3 @@
-import { z } from "zod";
 import type { ExecOptions, ExecResult, ExecStreamingHandle } from "./exec.js";
 import type { ResourceLimits } from "./types.js";
 
@@ -12,41 +11,21 @@ export type {
 export { ExecError, execFailureError, unwrapExit } from "./exec.js";
 export type { ResourceLimits } from "./types.js";
 
-/**
- * Working-tree material to materialize at session start. Discriminated
- * by transport — consumers pick the variant based on
- * `SandboxClient.capabilities.workingTreeTransport`. `host-path` carries
- * a host filesystem path the backend bind-mounts at `/workspace`;
- * `git-remote` carries a clone URL + branch + auth the backend clones
- * inside the sandbox.
- */
-export type WorktreeSpec = HostPathWorktreeSpec | GitRemoteWorktreeSpec;
-
-export interface HostPathWorktreeSpec {
-  type: "host-path";
+/** The working tree a session starts with. */
+export interface WorktreeSpec {
   /** Host path bind-mounted at `/workspace`. */
   hostPath: string;
 }
 
-export interface GitRemoteWorktreeSpec {
-  type: "git-remote";
-  /** HTTPS clone URL — the GitHub remote the bot account's PAT can authenticate against. */
-  url: string;
-  /** Source branch to clone. Typically the orchestrator's just-pushed `cogmo/run/<task-id>`. */
-  branch: string;
-  /** HTTPS basic-auth credentials. Username is `x-access-token` for GitHub PATs. */
-  auth: { username: string; password: string };
-}
-
 /** Persistent per-task scratch volume mounted at the image's home dir. */
 export interface HomeVolumeSpec {
-  /** Local-Docker: named Docker volume; created on demand. */
+  /** Named Docker volume; created on demand by the backend. */
   volumeName: string;
 }
 
 /**
- * In-container mount point for the container-tier deps cache. Sandbox
- * backends mount {@link DepsCacheVolumeSpec} here; the skills
+ * In-container mount point for the container-tier deps cache. The
+ * backend mounts {@link DepsCacheVolumeSpec} here; the skills
  * populator + supervisor read/write here. Single source of truth so
  * the two modules don't drift.
  */
@@ -58,14 +37,8 @@ export const DEPS_CACHE_VOLUME_TARGET = "/skill-venvs";
  * inside the container. Lives across worker recycles + shared across
  * the pool's workers — first task populates a given `<hash>/`; every
  * subsequent task on any worker reads the same `<hash>/.ready` and
- * skips the populate.
- *
- * Only valid on backends that advertise
- * `capabilities.depsCacheSharing === "shared-volume"` — those provide
- * POSIX storage that honours uv's hardlink + atomic-rename publish.
- * Backends with `depsCacheSharing === "per-sandbox"` reject this field
- * at `create()` so a wiring bug surfaces immediately instead of as a
- * silent EPERM inside uv.
+ * skips the populate. uv's publish needs the volume's hardlinks and
+ * atomic rename.
  */
 export interface DepsCacheVolumeSpec {
   /** Named Docker volume; created on demand by the backend. */
@@ -134,74 +107,14 @@ export interface SessionSpec {
 }
 
 /**
- * Backend-advertised capability flags. Consumers branch on these to pick
- * the right transport / policy without backend awareness.
+ * Which container a session is. JSON-serializable: a workflow carries it
+ * between activities, which a handle can't cross.
  */
-export interface SandboxCapabilities {
-  siblingContainers: "host-proxy" | "sandbox-internal" | "unsupported";
-  hostBindMount: boolean;
-  customImage: boolean;
-  volumes: "docker" | "managed" | "none";
-  workingTreeTransport: "bind-mount" | "git-remote";
-  /**
-   * Container-tier deps-cache placement.
-   *
-   * `shared-volume` — the backend provides a persistent volume with POSIX
-   * semantics (hardlinks, rename(2), O_RDWR on existing files). The skill
-   * runner mounts one volume across every pool worker so the uv cache
-   * and per-lockfile-hash venvs are reused. Local-Docker (ext4 named
-   * volume).
-   *
-   * `per-sandbox` — the backend's only persistent storage is FUSE-backed
-   * object storage that lacks the POSIX ops uv's cache requires (e.g.
-   * Daytona Volumes / mountpoint-s3: no hardlinks, no general rename,
-   * no O_RDWR on existing files). The runner skips the shared volume
-   * and lets each sandbox use container-local ephemeral disk at
-   * `/skill-venvs`. Cold populate per worker; amortised across the
-   * worker's lifetime.
-   *
-   * Consumers gate on this rather than backend identity so a future
-   * backend with a POSIX-compatible volume class can pick `shared-volume`
-   * by declaring the capability.
-   */
-  depsCacheSharing: "shared-volume" | "per-sandbox";
-  /**
-   * Whether the backend creates a session with `network: "none"`. Local-Docker
-   * does (`NetworkMode: none`); Daytona refuses one, since a Tier 1 or 2
-   * organisation's network policy overrides a sandbox's `networkBlockAll`.
-   * Register's container-tier schema import runs skill code only in such a
-   * session, and keeps the legacy schema path without one.
-   */
-  noNetworkSessions: boolean;
-}
-
-/**
- * Discriminator for serialized session state. Each backend gets its own
- * literal; the variant is the entry point Zod uses to dispatch parsing.
- */
-export const LocalDockerSessionStateSchema = z.object({
-  type: z.literal("local-docker"),
-  taskId: z.string().min(1),
-  containerRowId: z.string().min(1),
-  dockerId: z.string().min(1),
-});
-export type LocalDockerSessionState = z.infer<typeof LocalDockerSessionStateSchema>;
-
-/** All backends' state variants — discriminated union by `type`. */
-export const SandboxSessionStateSchema = z.discriminatedUnion("type", [
-  LocalDockerSessionStateSchema,
-]);
-export type SandboxSessionState = z.infer<typeof SandboxSessionStateSchema>;
-
-/**
- * Narrow a session state to its local-docker variant, for paths that read
- * its fields (e.g. `setTaskContainerId`, which writes a FK into the
- * `containers` table).
- */
-export function isLocalDockerSessionState(
-  state: SandboxSessionState,
-): state is LocalDockerSessionState {
-  return state.type === "local-docker";
+export interface SandboxSessionState {
+  taskId: string;
+  /** The session's row in `containers`. */
+  containerRowId: string;
+  dockerId: string;
 }
 
 /**
@@ -210,9 +123,9 @@ export function isLocalDockerSessionState(
  * than a method on the session itself (see [design/sandbox.md] →
  * Backend Architecture).
  */
-export interface SandboxSession<TState extends SandboxSessionState = SandboxSessionState> {
-  /** Serializable state — JSONB-storable, round-trips via `serializeState` / `deserializeState`. */
-  readonly state: TState;
+export interface SandboxSession {
+  /** What `SandboxClient.resume` re-attaches from. */
+  readonly state: SandboxSessionState;
 
   /** Buffered exec — short commands. See `ExecResult` for size-cap behaviour. */
   exec(cmd: readonly string[], opts?: ExecOptions): Promise<ExecResult>;
@@ -223,57 +136,42 @@ export interface SandboxSession<TState extends SandboxSessionState = SandboxSess
 
 /**
  * Backend factory + lifecycle. One instance per Cogmo process; mints
- * `SandboxSession`s for each task. The `TState` parameter narrows session
- * state to the backend's variant — `LocalDockerSandboxClient` is
- * `SandboxClient<LocalDockerSessionState>`.
+ * `SandboxSession`s for each task.
  */
-export interface SandboxClient<TState extends SandboxSessionState = SandboxSessionState> {
-  readonly backendId: string;
-  readonly capabilities: SandboxCapabilities;
-
+export interface SandboxClient {
   /** Verify the backend is reachable and configured correctly. Throws on misconfig. */
   healthCheck(): Promise<{ ok: true; runtime: string }>;
 
   /** Boot-time reconciliation: kill any sessions tagged with a different `cogmo.instance`. */
   reconcileCrashedInstances(currentInstanceId: string): Promise<{ orphansReaped: number }>;
 
-  /**
-   * Pull `image` if the daemon lacks it. Idempotent. `resourceLimits`
-   * is ignored: `create()` applies each session's own. `signal` aborts a pull.
-   */
-  ensureImagePresent(
-    image: string,
-    resourceLimits?: ResourceLimits,
-    signal?: AbortSignal,
-  ): Promise<void>;
+  /** Pull `image` if the daemon lacks it. Idempotent. `signal` aborts a pull. */
+  ensureImagePresent(image: string, signal?: AbortSignal): Promise<void>;
 
   /** Mint a new session per `spec`. */
-  create(spec: SessionSpec): Promise<SandboxSession<TState>>;
+  create(spec: SessionSpec): Promise<SandboxSession>;
 
   /**
-   * Re-attach to an existing session via its serialized state. Pure
-   * factory — verifies the underlying sandbox is still reachable, throws if
-   * it's gone or another process instance started it. Used by orchestrators
-   * that crossed an Inngest `step.run` boundary (which can only return
-   * JSON-serializable values, not handles).
+   * Re-attach to an existing session from its state. Verifies the
+   * underlying sandbox is still reachable, throws if it's gone or another
+   * process instance started it.
    */
-  resume(state: TState): Promise<SandboxSession<TState>>;
+  resume(state: SandboxSessionState): Promise<SandboxSession>;
 
   /**
    * Discover the live root session (the depth-0 container the
-   * orchestrator originally created) for `taskId`, or null when none
-   * is currently alive. Backend-native lookup: Local-Docker queries
-   * the `containers` table for `depth=0` and inspects the daemon. Used in the
-   * orchestrator's get-or-create-session path after an idle TTL where
-   * a prior session may or may not still exist. Child containers
-   * spawned by the task (testcontainers etc.) are deliberately
-   * ignored — the orchestrator wants the root, not whatever the task
-   * spawned underneath it.
+   * orchestrator originally created) for `taskId`, or null when none is
+   * currently alive. A container another process instance started is never
+   * returned: it may still run that instance's execs. Queries the
+   * `containers` table for `depth=0` and inspects the daemon. Child
+   * containers spawned by the task (testcontainers etc.) are deliberately
+   * ignored — the caller wants the root, not whatever the task spawned
+   * underneath it.
    */
-  tryResumeByTaskId(taskId: string): Promise<SandboxSession<TState> | null>;
+  tryResumeByTaskId(taskId: string): Promise<SandboxSession | null>;
 
   /** Tear down the session and its underlying sandbox (cascade). Idempotent. */
-  delete(session: SandboxSession<TState>): Promise<void>;
+  delete(session: SandboxSession): Promise<void>;
 
   /**
    * Tear down every session whose state was created with the given
@@ -283,17 +181,6 @@ export interface SandboxClient<TState extends SandboxSessionState = SandboxSessi
    */
   deleteByTaskId(taskId: string): Promise<void>;
 
-  /**
-   * Encode `state` as a JSONB-shaped object that round-trips through
-   * Postgres + Inngest's step.run boundary. Output must satisfy
-   * `Record<string, unknown>` because Inngest serialises return values
-   * via `JSON.stringify` and the result lands in JSONB columns
-   * (see `coding_tasks.sandbox_session_state`-style fields).
-   */
-  serializeState(state: TState): Record<string, unknown>;
-  /** Inverse of `serializeState`. Validates payload shape; throws on mismatch. */
-  deserializeState(payload: Record<string, unknown>): TState;
-
   /** Release backend-level resources (close docker connections, listeners). */
   shutdown(): Promise<void>;
 }
@@ -302,10 +189,7 @@ export interface SandboxClient<TState extends SandboxSessionState = SandboxSessi
  * What a caller that mints short-lived sessions and deletes them needs of a
  * client: register's lockfile compile, install, checks and schema import.
  */
-export type SessionSandbox = Pick<
-  SandboxClient,
-  "backendId" | "capabilities" | "ensureImagePresent" | "create" | "delete"
->;
+export type SessionSandbox = Pick<SandboxClient, "ensureImagePresent" | "create" | "delete">;
 
 export { CogmoSocketProxy } from "./proxy/index.js";
 export { LocalDockerSandboxClient } from "./supervisor.js";

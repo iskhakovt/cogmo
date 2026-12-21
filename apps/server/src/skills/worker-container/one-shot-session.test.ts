@@ -54,7 +54,7 @@ afterEach(() => {
 
 describe("withOneShotSession", () => {
   it("creates the session it names, expiring 60 s past its budget, and deletes it after use", async () => {
-    const h = sessionHarness({});
+    const h = sessionHarness();
     const before = Date.now();
 
     const result = await withOneShotSession(
@@ -79,15 +79,12 @@ describe("withOneShotSession", () => {
     const expiry = expectDefined(spec, "spec").expiresAt.getTime() - before;
     expect(expiry).toBeGreaterThanOrEqual(180_000);
     expect(expiry).toBeLessThan(181_000);
-    expect(h.sandbox.ensureImagePresent).toHaveBeenCalledWith(
-      "cogmo-skills:test",
-      SPEC.resourceLimits,
-    );
+    expect(h.sandbox.ensureImagePresent).toHaveBeenCalledWith("cogmo-skills:test");
     expect(h.deleted).toBe(1);
   });
 
   it("mounts no volume where the spec names none", async () => {
-    const h = sessionHarness({});
+    const h = sessionHarness();
 
     await withOneShotSession(
       { sandbox: h.sandbox, image: "cogmo-skills:test" },
@@ -101,7 +98,7 @@ describe("withOneShotSession", () => {
   });
 
   it("deletes the session when use errs", async () => {
-    const h = sessionHarness({});
+    const h = sessionHarness();
 
     const result = await withOneShotSession(
       { sandbox: h.sandbox, image: "cogmo-skills:test" },
@@ -116,7 +113,7 @@ describe("withOneShotSession", () => {
   });
 
   it("deletes the session when use throws, and rethrows", async () => {
-    const h = sessionHarness({});
+    const h = sessionHarness();
 
     await expect(
       withOneShotSession(
@@ -134,7 +131,7 @@ describe("withOneShotSession", () => {
 
   it("returns use's result when deleting the session fails, logging the failure", async () => {
     const warn = vi.spyOn(logger, "warn");
-    const h = sessionHarness({});
+    const h = sessionHarness();
     vi.mocked(h.sandbox.delete).mockRejectedValueOnce(new Error("already gone"));
 
     const result = await withOneShotSession(
@@ -154,7 +151,7 @@ describe("withOneShotSession", () => {
   });
 
   it("errs with unavailable when the session does not start, running and deleting nothing", async () => {
-    const h = sessionHarness({});
+    const h = sessionHarness();
     vi.mocked(h.sandbox.create).mockRejectedValueOnce(new Error("daemon unreachable"));
     const use = vi.fn(async () => ok(undefined));
 
@@ -174,7 +171,7 @@ describe("withOneShotSession", () => {
   });
 
   it("starts no session once its signal has aborted, nor past an image wait the signal ends", async () => {
-    const aborted = sessionHarness({});
+    const aborted = sessionHarness();
 
     const refused = await withOneShotSession(
       { sandbox: aborted.sandbox, image: "cogmo-skills:test" },
@@ -189,7 +186,7 @@ describe("withOneShotSession", () => {
     );
     expect(aborted.sandbox.ensureImagePresent).not.toHaveBeenCalled();
 
-    const waiting = sessionHarness({});
+    const waiting = sessionHarness();
     vi.mocked(waiting.sandbox.ensureImagePresent).mockReturnValueOnce(new Promise(() => {}));
     const controller = new AbortController();
     const pending = withOneShotSession(

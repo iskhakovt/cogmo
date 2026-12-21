@@ -15,12 +15,11 @@ import { err, ok, type Result, ResultAsync } from "neverthrow";
 import { match } from "ts-pattern";
 import { logger } from "../../logger.js";
 import { cleanupAskpass } from "../../sandbox/askpass.js";
-import {
-  type AskpassSpec,
-  isLocalDockerSessionState,
-  type SandboxClient,
-  type SandboxSession,
-  type SandboxSessionState,
+import type {
+  AskpassSpec,
+  SandboxClient,
+  SandboxSession,
+  SandboxSessionState,
 } from "../../sandbox/index.js";
 import type { ResourceLimits } from "../../sandbox/types.js";
 import { loadTaskAndRepo } from "./coding-run.js";
@@ -46,7 +45,7 @@ import { provisionVerifyAskpass } from "./verify-askpass.js";
 const log = logger.child({ component: "coding.create-task-sandbox" });
 
 export interface CreateTaskSandboxDeps extends OwnedWriteDeps, SandboxAuthDeps {
-  sandbox: Pick<SandboxClient, "backendId" | "capabilities" | "create">;
+  sandbox: Pick<SandboxClient, "create">;
   devbaseImage: string;
   defaultResourceLimits: ResourceLimits;
   taskTtlMs: number;
@@ -194,7 +193,6 @@ export async function createTaskContainer(
   }
   const limits = deps.defaultResourceLimits;
   const spec = taskSessionSpec({
-    sandbox: deps.sandbox,
     task,
     assignment,
     askpass: opts.askpass,
@@ -212,7 +210,7 @@ export async function createTaskContainer(
     // `containers` is the column's FK target. Verify's container is
     // short-lived and records nothing.
     const container =
-      args.phase !== "verify" && isLocalDockerSessionState(state)
+      args.phase !== "verify"
         ? await deps.store.setOwnedTaskFields(tx, args.taskId, args.token, {
             containerId: state.containerRowId,
           })
@@ -227,7 +225,7 @@ export async function createTaskContainer(
             // The sandbox's raw telemetry: backend, start time, reserved resources.
             deps.store.setTaskResourceUsage(tx, args.taskId, args.token, {
               sandbox: {
-                backend: deps.sandbox.backendId,
+                backend: "local-docker",
                 created_at: createdAt,
                 provisioned: { cpu: limits.cpus, memory_bytes: limits.memory_bytes },
               },

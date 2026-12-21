@@ -109,7 +109,6 @@ function deps(b: CodingBackend, opts: { resumable: boolean }) {
 }
 
 const STATE = {
-  type: "local-docker",
   taskId: "t",
   containerRowId: "row-1",
   dockerId: "docker-1",

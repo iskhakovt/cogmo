@@ -11,7 +11,6 @@ import {
   type ExecOptions,
   type ExecStreamingHandle,
   execFailureError,
-  type LocalDockerSessionState,
   type SandboxSession,
   unwrapExit,
 } from "../../sandbox/index.js";
@@ -75,10 +74,7 @@ function fakeContainer(script: Record<string, FakeExecResult | FakeExecResult[]>
   });
 
   return {
-    container: { execStreaming } as unknown as Pick<
-      SandboxSession<LocalDockerSessionState>,
-      "execStreaming"
-    >,
+    container: { execStreaming } as unknown as Pick<SandboxSession, "execStreaming">,
     calls,
   };
 }

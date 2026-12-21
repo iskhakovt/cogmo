@@ -1,6 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
-import type { SandboxCapabilities } from "../../sandbox/index.js";
 import { fakeRunInTx } from "../../test/factories.js";
 import type { CodingStore } from "./store/index.js";
 import { buildWorktreeSpec, releaseTaskSandbox, taskSessionSpec } from "./task-sandbox.js";
@@ -9,13 +8,13 @@ import type { WorktreeAssignment } from "./types.js";
 const TASK_ID = "019d0000-0000-7000-8000-000000000abc";
 
 describe("buildWorktreeSpec", () => {
-  it("returns the host-path spec of a host-path assignment", () => {
+  it("returns the worktree of a host-path assignment", () => {
     const spec = buildWorktreeSpec({
       type: "host-path",
       branch: "cogmo/abc12345",
       worktreePath: "/srv/cogmo/worktrees/cogmo/abc12345",
     });
-    expect(spec).toEqual({ type: "host-path", hostPath: "/srv/cogmo/worktrees/cogmo/abc12345" });
+    expect(spec).toEqual({ hostPath: "/srv/cogmo/worktrees/cogmo/abc12345" });
   });
 
   it("throws on a git-remote assignment, which only a terminal row holds", () => {
@@ -31,21 +30,8 @@ describe("taskSessionSpec", () => {
   const BASE_SHA = "0123456789abcdef0123456789abcdef01234567";
   const AUTH_ENV = { CLAUDE_CODE_OAUTH_TOKEN: "sk-test-oauth" };
 
-  function specFor(
-    assignment: WorktreeAssignment,
-    siblingContainers: SandboxCapabilities["siblingContainers"],
-  ) {
-    const capabilities: SandboxCapabilities = {
-      siblingContainers,
-      hostBindMount: true,
-      customImage: true,
-      volumes: "docker",
-      workingTreeTransport: "bind-mount",
-      depsCacheSharing: "shared-volume",
-      noNetworkSessions: true,
-    };
+  function specFor(assignment: WorktreeAssignment) {
     return taskSessionSpec({
-      sandbox: { capabilities },
       task: { id: TASK_ID },
       assignment,
       askpass: undefined,
@@ -57,15 +43,12 @@ describe("taskSessionSpec", () => {
   }
 
   it("gives the session the branch's base as COGMO_VERIFY_BASE beside the auth env", () => {
-    const spec = specFor(
-      {
-        type: "host-path",
-        branch: "cogmo/abc12345",
-        worktreePath: "/srv/cogmo/worktrees/cogmo/abc12345",
-        baseSha: BASE_SHA,
-      },
-      "host-proxy",
-    );
+    const spec = specFor({
+      type: "host-path",
+      branch: "cogmo/abc12345",
+      worktreePath: "/srv/cogmo/worktrees/cogmo/abc12345",
+      baseSha: BASE_SHA,
+    });
 
     expect(spec.env).toEqual({
       ...AUTH_ENV,
@@ -75,40 +58,31 @@ describe("taskSessionSpec", () => {
   });
 
   it("sets no COGMO_VERIFY_BASE for an assignment saved before the base was recorded", () => {
-    const spec = specFor(
-      {
-        type: "host-path",
-        branch: "cogmo/abc12345",
-        worktreePath: "/srv/cogmo/worktrees/cogmo/abc12345",
-      },
-      "host-proxy",
-    );
+    const spec = specFor({
+      type: "host-path",
+      branch: "cogmo/abc12345",
+      worktreePath: "/srv/cogmo/worktrees/cogmo/abc12345",
+    });
 
     expect(spec.env).toEqual({ ...AUTH_ENV, TESTCONTAINERS_RYUK_DISABLED: "true" });
   });
 
-  it("leaves testcontainers' Ryuk on where sibling containers are the sandbox's own", () => {
-    const spec = specFor(
-      {
-        type: "host-path",
-        branch: "cogmo/abc12345",
-        worktreePath: "/srv/cogmo/worktrees/cogmo/abc12345",
-      },
-      "sandbox-internal",
-    );
+  it("keeps the task's home on a volume named after the task", () => {
+    const spec = specFor({
+      type: "host-path",
+      branch: "cogmo/abc12345",
+      worktreePath: "/srv/cogmo/worktrees/cogmo/abc12345",
+    });
 
-    expect(spec.env).toEqual(AUTH_ENV);
+    expect(spec.homeVolume).toEqual({ volumeName: `cogmo-task-home-${TASK_ID}` });
   });
 
   it("gives the coding session the Docker socket", () => {
-    const spec = specFor(
-      {
-        type: "host-path",
-        branch: "cogmo/abc12345",
-        worktreePath: "/srv/cogmo/worktrees/cogmo/abc12345",
-      },
-      "host-proxy",
-    );
+    const spec = specFor({
+      type: "host-path",
+      branch: "cogmo/abc12345",
+      worktreePath: "/srv/cogmo/worktrees/cogmo/abc12345",
+    });
 
     expect(spec.dockerSocket).toBe(true);
   });

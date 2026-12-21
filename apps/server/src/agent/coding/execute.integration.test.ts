@@ -62,7 +62,6 @@ const calls = new Map<string, Array<{ name: ActivityName; args: unknown }>>();
 const reconciles: ReconcileCodingRunArgs[] = [];
 
 const PLAN_STATE = {
-  type: "local-docker",
   taskId: "t",
   containerRowId: "row-plan",
   dockerId: "d-plan",
@@ -71,7 +70,6 @@ const PLAN_STATE = {
 const SESSION_COMPLETED = { tokens: { input: 120, output: 30 } };
 
 const CREATED_STATE = {
-  type: "local-docker",
   taskId: "t",
   containerRowId: "row-exec",
   dockerId: "d-exec",

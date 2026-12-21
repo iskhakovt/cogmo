@@ -66,11 +66,9 @@ export function createCodingRuntime(
     announce: { runInTx: core.runInTx, store: core.codingStore, publisher },
   });
 
-  // Register the coding runs' sandbox activities only when a coding-capable
-  // sandbox is configured. They branch on `capabilities.workingTreeTransport`,
-  // never on which sandbox provider is behind it. The database-only
-  // activities, and a sandbox release with nothing to remove, are registered
-  // either way.
+  // Register the coding runs' sandbox activities only when a sandbox is
+  // configured. The database-only activities, and a sandbox release with
+  // nothing to remove, are registered either way.
   const storeActivityDeps = {
     runInTx: core.runInTx,
     store: core.codingStore,

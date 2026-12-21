@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
 import type { Transactor } from "../db/index.js";
 import { createSandboxBackend } from "./factory.js";
+import type { SandboxClient } from "./index.js";
 import type { CogmoSocketProxy } from "./proxy/index.js";
 import type { SandboxStore } from "./store/index.js";
 import { InMemoryVolumeNameLock } from "./volume-name-lock.js";
@@ -24,7 +25,7 @@ beforeEach(() => {
 describe("createSandboxBackend", () => {
   describe("local-docker", () => {
     it("threads docker / store / runInTx / instanceId / proxy / askpassBaseDir", async () => {
-      localDockerCreate.mockResolvedValue({ backendId: "local-docker" });
+      localDockerCreate.mockResolvedValue(mock<SandboxClient>());
       // mock<T>() returns a typed Proxy that satisfies the deps interface
       // without casts. The factory dispatch test never invokes any of these
       // methods — it only asserts the values are threaded through unchanged.
@@ -57,7 +58,7 @@ describe("createSandboxBackend", () => {
 
     it("omits proxy + askpassBaseDir from the call when not supplied", async () => {
       localDockerCreate.mockClear();
-      localDockerCreate.mockResolvedValue({ backendId: "local-docker" });
+      localDockerCreate.mockResolvedValue(mock<SandboxClient>());
       const runInTx: Transactor = vi.fn();
       await createSandboxBackend({
         docker: mock<Docker>(),

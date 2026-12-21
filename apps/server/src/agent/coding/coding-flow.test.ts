@@ -6,12 +6,11 @@ import { promisify } from "node:util";
 import { ok } from "neverthrow";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Database, Transactor } from "../../db/index.js";
-import {
-  type ExecStreamingHandle,
-  type LocalDockerSessionState,
-  LocalDockerSessionStateSchema,
-  type SandboxClient,
-  type SandboxSession,
+import type {
+  ExecStreamingHandle,
+  SandboxClient,
+  SandboxSession,
+  SandboxSessionState,
 } from "../../sandbox/index.js";
 import { DrizzleSandboxStore } from "../../sandbox/store/index.js";
 import { DrizzleOwedEventStore } from "../../temporal/store/index.js";
@@ -156,7 +155,7 @@ function flowBackend(args: {
 }
 
 function fakeSandbox(): {
-  sandbox: SandboxClient<LocalDockerSessionState>;
+  sandbox: SandboxClient;
   createCalls: string[];
   stopCalls: string[];
   liveContainerDockerIds: Set<string>;
@@ -164,7 +163,7 @@ function fakeSandbox(): {
   const createCalls: string[] = [];
   const stopCalls: string[] = [];
   const liveContainerDockerIds = new Set<string>();
-  let lastSessionState: LocalDockerSessionState | null = null;
+  let lastSessionState: SandboxSessionState | null = null;
 
   const exec = (): ExecStreamingHandle => ({
     stdout: process.stdin,
@@ -174,7 +173,7 @@ function fakeSandbox(): {
     dispose: async () => {},
   });
 
-  function makeSession(state: LocalDockerSessionState): SandboxSession<LocalDockerSessionState> {
+  function makeSession(state: SandboxSessionState): SandboxSession {
     return {
       state,
       execStreaming: vi.fn(async () => exec()),
@@ -188,17 +187,7 @@ function fakeSandbox(): {
     };
   }
 
-  const sandbox: SandboxClient<LocalDockerSessionState> = {
-    backendId: "fake",
-    capabilities: {
-      siblingContainers: "host-proxy",
-      hostBindMount: true,
-      customImage: true,
-      volumes: "docker",
-      workingTreeTransport: "bind-mount",
-      depsCacheSharing: "shared-volume",
-      noNetworkSessions: true,
-    },
+  const sandbox: SandboxClient = {
     healthCheck: async () => ({ ok: true, runtime: "runc" }),
     reconcileCrashedInstances: async () => ({ orphansReaped: 0 }),
     ensureImagePresent: vi.fn(async () => {}),
@@ -234,7 +223,6 @@ function fakeSandbox(): {
       );
       liveContainerDockerIds.add(row.dockerId);
       lastSessionState = {
-        type: "local-docker",
         taskId: spec.taskId,
         containerRowId: row.id,
         dockerId: row.dockerId,
@@ -254,8 +242,6 @@ function fakeSandbox(): {
     deleteByTaskId: vi.fn(async (taskId) => {
       stopCalls.push(taskId);
     }),
-    serializeState: (state) => LocalDockerSessionStateSchema.parse(state),
-    deserializeState: (payload) => LocalDockerSessionStateSchema.parse(payload),
     shutdown: async () => {},
   };
 
@@ -278,7 +264,7 @@ async function owedNames(): Promise<string[]> {
 async function planTask(
   taskId: string,
   args: {
-    sandbox: SandboxClient<LocalDockerSessionState>;
+    sandbox: SandboxClient;
     backend: CodingBackend;
     planStream?: (id: string) => PlanStreamHandle;
   },
@@ -320,7 +306,7 @@ async function planTask(
 async function executeTask(
   taskId: string,
   args: {
-    sandbox: SandboxClient<LocalDockerSessionState>;
+    sandbox: SandboxClient;
     backend: CodingBackend;
     executeStream?: (id: string) => ExecuteStreamHandle;
   },

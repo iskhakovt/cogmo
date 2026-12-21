@@ -32,10 +32,7 @@ import { watchedWork } from "./task-watch.js";
 import type { TaskFailure } from "./types.js";
 
 export interface PlanSessionDeps extends Omit<CreateTaskSandboxDeps, "sandbox"> {
-  sandbox: Pick<
-    SandboxClient,
-    "tryResumeByTaskId" | "deleteByTaskId" | "backendId" | "capabilities" | "create"
-  >;
+  sandbox: Pick<SandboxClient, "tryResumeByTaskId" | "deleteByTaskId" | "create">;
   backend: CodingBackend;
   /** The task's plan progress, from the streaming registry. */
   planStream(taskId: string): PlanStreamHandle;

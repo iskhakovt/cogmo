@@ -266,6 +266,25 @@ async function collectMetricsWhen(otel: OtelHarness, requiredNames: ReadonlyArra
   );
 }
 
+/** The finished spans, once one named `name` is among them. A span is exported when it ends. */
+async function collectSpansWhen(otel: OtelHarness, name: string) {
+  return vi.waitFor(
+    () => {
+      const spans = otel.getSpans();
+      if (!spans.some((s) => s.name === name)) {
+        const found = [...new Set(spans.map((s) => s.name))].sort();
+        throw new Error(
+          `span not yet finished: ${name} — seen so far: ${
+            found.length > 0 ? found.join(", ") : "(nothing)"
+          }`,
+        );
+      }
+      return spans;
+    },
+    { timeout: 5_000, interval: 100 },
+  );
+}
+
 async function waitForAssistantMessage(conversationId: string) {
   return vi.waitFor(
     async () => {
@@ -569,7 +588,8 @@ describe("message pipeline", () => {
       "cogmo.llm.tokens",
     ]);
 
-    const chatSpans = otel.getSpans().filter((s) => s.name === "chat");
+    const spans = await collectSpansWhen(otel, "chat");
+    const chatSpans = spans.filter((s) => s.name === "chat");
     expect(chatSpans.length).toBeGreaterThanOrEqual(1);
     const first = chatSpans[0]!;
     expect(first.attributes["gen_ai.operation.name"]).toBe("chat");

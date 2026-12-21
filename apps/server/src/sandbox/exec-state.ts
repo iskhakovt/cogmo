@@ -3,13 +3,13 @@ import { match, P } from "ts-pattern";
 import type { ExecExit, ExecFailure } from "./exec.js";
 
 /**
- * One exec's lifecycle as a pure state machine, shared by every backend.
+ * One exec's lifecycle as a pure state machine.
  * `transition` takes every event in every state; `ExecRun` (`exec-run.ts`)
  * feeds it and carries out the effects it returns. See design/sandbox.md →
  * Exec lifecycle.
  *
  * ```
- *  awaiting_stdin ─stdin_ended─► starting ─started─► running ─stream_ended─► draining ─exit_code─► settled
+ *  starting ─started─► running ─stream_ended─► draining ─exit_code─► settled
  *  any live state ─ deadline · dispose · start_failed · stream_failed ─► settled
  * ```
  *
@@ -17,7 +17,7 @@ import type { ExecExit, ExecFailure } from "./exec.js";
  *  - the first event that settles the run decides its outcome, and `settled` is final;
  *  - a deadline or dispose settles at once: teardown is an effect of settling, never a step before it;
  *  - what the transport reports while the start is in flight takes effect after the start's own outcome;
- *  - the exit code is fetched before teardown, which can erase it;
+ *  - the exit code is fetched before teardown, which can change it;
  *  - output is written only before settlement, and only output while `running` restarts the idle deadline;
  *  - a start that completes or fails after settlement is torn down again, for what it acquired late;
  *  - a dispose while a teardown runs retries it if it fails, and one after a failed teardown retries it
@@ -44,22 +44,17 @@ export interface Teardowns {
 }
 
 export type ExecRunState =
-  /** The backend runs the command only once the caller's stdin has ended. */
-  | { kind: "awaiting_stdin" }
   /** `held`: what the transport reported before the start's outcome, in order. */
   | { kind: "starting"; held: ReadonlyArray<TransportEvent> }
   /** The command runs; the idle deadline, if any, is armed. */
   | { kind: "running" }
-  /** Its output has ended; the exit code, and anything the backend drains with it, is being fetched. */
+  /** Its output has ended; the exit code is being fetched. */
   | { kind: "draining" }
   /** Final. */
   | { kind: "settled"; outcome: ExecOutcome; teardowns: Teardowns };
 
 export type ExecEvent =
   | TransportEvent
-  | { type: "stdin_ended" }
-  /** Stdin a backend buffers failed before the start. */
-  | { type: "stdin_failed"; error: Error }
   | { type: "started" }
   | { type: "start_failed"; error: Error }
   | { type: "exit_code"; exitCode: number }
@@ -94,7 +89,7 @@ export interface ExecTransition {
   effects: ReadonlyArray<ExecEffect>;
 }
 
-const LIVE = ["awaiting_stdin", "starting", "running", "draining"] as const;
+const LIVE = ["starting", "running", "draining"] as const;
 /** States in which the idle deadline is armed. */
 const IDLE_ARMED = ["running", "draining"] as const;
 const TRANSPORT = ["output", "stream_ended", "stream_failed"] as const;
@@ -102,18 +97,15 @@ const TRANSPORT = ["output", "stream_ended", "stream_failed"] as const;
 type Settled = Extract<ExecRunState, { kind: "settled" }>;
 
 /**
- * Where a run begins: waiting for stdin when the backend buffers it,
- * starting otherwise. A run whose signal aborted already settles as
+ * Where a run begins: starting. One whose signal aborted already settles as
  * `disposed` and starts nothing, so there is nothing to tear down.
  */
-export function begin(opts: { buffersStdin: boolean; aborted: boolean }): ExecTransition {
+export function begin(opts: { aborted: boolean }): ExecTransition {
   if (opts.aborted) {
     const outcome: ExecOutcome = err({ kind: "disposed" });
     return step(settledWith(outcome, 0), [{ type: "end_streams" }, { type: "settle", outcome }]);
   }
-  return opts.buffersStdin
-    ? step({ kind: "awaiting_stdin" }, [])
-    : step({ kind: "starting", held: [] }, [{ type: "start" }]);
+  return step({ kind: "starting", held: [] }, [{ type: "start" }]);
 }
 
 export function transition(state: ExecRunState, event: ExecEvent): ExecTransition {
@@ -127,12 +119,6 @@ export function transition(state: ExecRunState, event: ExecEvent): ExecTransitio
     )
     .with([{ kind: P.union(...IDLE_ARMED) }, { type: "deadline", deadline: "idle" }], ([, e]) =>
       settle(err({ kind: "timed_out", deadline: "idle", timeoutMs: e.timeoutMs }), END_STREAMS),
-    )
-    .with([{ kind: "awaiting_stdin" }, { type: "stdin_ended" }], () =>
-      step({ kind: "starting", held: [] }, [{ type: "start" }]),
-    )
-    .with([{ kind: "awaiting_stdin" }, { type: "stdin_failed" }], ([, e]) =>
-      settle(err({ kind: "transport_failed", error: e.error }), failStreams(e.error)),
     )
     .with([{ kind: "starting" }, { type: P.union(...TRANSPORT) }], ([s, e]) =>
       step({ kind: "starting", held: [...s.held, e] }, []),

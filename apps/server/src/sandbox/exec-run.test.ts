@@ -1,4 +1,4 @@
-import type { Writable } from "node:stream";
+import { PassThrough, type Writable } from "node:stream";
 import { err, ok, type Result } from "neverthrow";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
@@ -10,13 +10,13 @@ import type { ExecOutcome } from "./exec-state.js";
  * A backend the test drives: `start`, `fetchExit` and `teardown` each wait
  * on a gate the test opens, and `calls` records their order.
  */
-function fakeBackend(opts: { buffersStdin?: boolean } = {}) {
+function fakeBackend() {
   const started = Promise.withResolvers<{ stdin?: Writable }>();
   const exit = Promise.withResolvers<Result<number, string>>();
   let tornDown = Promise.withResolvers<void>();
   tornDown.resolve();
   const calls: string[] = [];
-  const backend = mock<ExecBackend>({ buffersStdin: opts.buffersStdin ?? false, logFields: {} });
+  const backend = mock<ExecBackend>({ logFields: {} });
   backend.start.mockImplementation(() => {
     calls.push("start");
     return started.promise;
@@ -35,7 +35,7 @@ function fakeBackend(opts: { buffersStdin?: boolean } = {}) {
     exit,
     calls,
     sink: (): ExecSink => expectDefined(backend.start.mock.calls[0], "start call")[0],
-    startSignal: (): AbortSignal => expectDefined(backend.start.mock.calls[0], "start call")[2],
+    startSignal: (): AbortSignal => expectDefined(backend.start.mock.calls[0], "start call")[1],
     /** From now on, a teardown waits until the returned gate opens. */
     holdTeardown: () => {
       tornDown = Promise.withResolvers<void>();
@@ -207,24 +207,29 @@ describe("runExec", () => {
     expect(disposed).toBe(true);
   });
 
-  it("dispose() while the start is in flight resolves only after the late start's teardown", async () => {
-    vi.useFakeTimers();
-    const f = fakeBackend({ buffersStdin: true });
-    const handle = await runExec(f.backend, {});
-    expectDefined(handle.stdin, "stdin").end();
-    await vi.waitFor(() => expect(f.backend.start).toHaveBeenCalled());
-    let disposed = false;
-    void handle.dispose().then(() => {
-      disposed = true;
-    });
-    await flush();
-    expect(f.backend.teardown).toHaveBeenCalledTimes(1);
-    expect(disposed).toBe(false);
+  it("an abort while the start is in flight rejects, and tears down what the start finishes with", async () => {
+    const f = fakeBackend();
+    const controller = new AbortController();
+    const opening = runExec(f.backend, { signal: controller.signal }).catch((e: unknown) => e);
+    controller.abort();
+
+    expect(await opening).toMatchObject({ failure: { kind: "disposed" } });
+    expect(f.startSignal().aborted).toBe(true);
+    expect(f.calls).toEqual(["start", "teardown"]);
 
     f.started.resolve({});
-    await flush();
-    expect(f.backend.teardown).toHaveBeenCalledTimes(2);
-    expect(disposed).toBe(true);
+    await vi.waitFor(() => expect(f.calls).toEqual(["start", "teardown", "teardown"]));
+  });
+
+  it("exposes the started command's own stdin, and none where it has none", async () => {
+    const f = fakeBackend();
+    const stdin = new PassThrough();
+    f.started.resolve({ stdin });
+    expect((await runExec(f.backend, {})).stdin).toBe(stdin);
+
+    const without = fakeBackend();
+    without.started.resolve({});
+    expect(await runExec(without.backend, {})).not.toHaveProperty("stdin");
   });
 
   it("clears the total deadline when the run settles", async () => {
@@ -249,11 +254,11 @@ describe("runExec", () => {
       outcome = o;
     });
     f.sink().ended();
-    // Draining: the backend writes what it drains (the PTY's stderr) with
-    // no idle restart, so the fetch keeps one idle window.
+    // Draining: a late write restarts nothing, so the fetch keeps one idle
+    // window.
     for (let i = 0; i < 3; i++) {
       await vi.advanceTimersByTimeAsync(40);
-      f.sink().output("stderr", Buffer.from("drained"));
+      f.sink().output("stderr", Buffer.from("late"));
     }
     await vi.advanceTimersByTimeAsync(0);
     expect(outcome).toEqual(err({ kind: "timed_out", deadline: "idle", timeoutMs: 100 }));
@@ -350,30 +355,5 @@ describe("runExec", () => {
     await flush();
     expect(await handle.exited).toEqual(err({ kind: "disposed" }));
     expect(vi.getTimerCount()).toBe(0);
-  });
-
-  describe("a backend that buffers stdin", () => {
-    it("starts with the whole payload once the caller ends stdin", async () => {
-      const f = fakeBackend({ buffersStdin: true });
-      const handle = await runExec(f.backend, {});
-      const stdin = expectDefined(handle.stdin, "stdin");
-      stdin.write("a");
-      stdin.end("b");
-      await vi.waitFor(() => expect(f.backend.start).toHaveBeenCalled());
-      expect(expectDefined(f.backend.start.mock.calls[0], "start")[1]?.toString()).toBe("ab");
-    });
-
-    it("closes stdin when the run settles first, so later writes fail quietly", async () => {
-      const f = fakeBackend({ buffersStdin: true });
-      const handle = await runExec(f.backend, {});
-      await handle.dispose();
-      const stdin = expectDefined(handle.stdin, "stdin");
-      const written = await new Promise<Error | null | undefined>((resolve) =>
-        stdin.write("late", resolve),
-      );
-      expect(written).toBeInstanceOf(Error);
-      expect(f.backend.start).not.toHaveBeenCalled();
-      expect(await handle.exited).toEqual(err({ kind: "disposed" }));
-    });
   });
 });

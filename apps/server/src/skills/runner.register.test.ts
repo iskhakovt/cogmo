@@ -4062,7 +4062,6 @@ async def run(inputs, ctx):
 
     it("runs a container skill's tests last, in a session with no network, and records the count that passed", async () => {
       const h = sessionHarness(
-        {},
         checked(true),
         IMPORTED,
         replying({ type: "test_findings", findings: [], count: 2 }),
@@ -4098,7 +4097,6 @@ async def run(inputs, ctx):
       });
       const fatal = replying({ type: "fatal", error: "pytest refused its command line" });
       const h = sessionHarness(
-        {},
         ...[failing, failing, fatal, fatal].flatMap((answer) => [checked(true), IMPORTED, answer]),
       );
       const runner = await makeRunner({ registerSandbox: h.sandbox });
@@ -4164,7 +4162,7 @@ async def run(inputs, ctx):
     ])(
       "records not_run with $name, starting no test session",
       async ({ sandbox, manifest, tests, scripts, reason }) => {
-        const h = sessionHarness({}, ...scripts);
+        const h = sessionHarness(...scripts);
         const runner = await makeRunner(sandbox ? { registerSandbox: h.sandbox } : {});
         await pushEcho(manifest, tests);
 
@@ -4177,7 +4175,7 @@ async def run(inputs, ctx):
     );
 
     it("a repeat at main skips the tests, recording tip_is_main", async () => {
-      const h = sessionHarness({}, checked(true), checked(true));
+      const h = sessionHarness(checked(true), checked(true));
       const runner = await makeRunner({ registerSandbox: h.sandbox });
       const sha = await pushEcho(ECHO_MANIFEST, TESTS);
       const real = DrizzleSkillStore.prototype.executeRegister.bind(store);
@@ -4221,7 +4219,7 @@ async def run(inputs, ctx):
     });
 
     it("bounds test_skill.py's size as skill.py's, before any session", async () => {
-      const h = sessionHarness({});
+      const h = sessionHarness();
       const runner = await makeRunner({ registerSandbox: h.sandbox });
       await pushEcho(ECHO_MANIFEST, "# pad\n".repeat(1001));
 
@@ -4269,7 +4267,7 @@ async def run(inputs, ctx):
         ],
         count: 2,
       });
-      const h = sessionHarness({}, checked(true), IMPORTED, failing);
+      const h = sessionHarness(checked(true), IMPORTED, failing);
       const runner = await makeRunner({ registerSandbox: h.sandbox });
       await pushEcho(CONTAINER, TESTS);
 

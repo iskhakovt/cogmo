@@ -2,12 +2,7 @@ import { PassThrough } from "node:stream";
 import { err, ok } from "neverthrow";
 import { mock } from "vitest-mock-extended";
 import type { ExecFailure, ExecStreamingHandle } from "../sandbox/exec.js";
-import type {
-  SandboxCapabilities,
-  SandboxClient,
-  SandboxSession,
-  SessionSpec,
-} from "../sandbox/index.js";
+import type { SandboxClient, SandboxSession, SessionSpec } from "../sandbox/index.js";
 import { expectDefined } from "./assertions.js";
 
 /** What one exec does: write `stdout` and `stderr`, then exit or fail; or run until its signal aborts. */
@@ -29,22 +24,8 @@ export interface SessionHarness {
  * A sandbox whose sessions answer each exec with the next script, recording
  * every session it creates, every exec and every delete.
  */
-export function sessionHarness(
-  capabilities: Partial<SandboxCapabilities>,
-  ...scripts: ExecScript[]
-): SessionHarness {
-  const sandbox = mock<SandboxClient>({
-    capabilities: {
-      siblingContainers: "host-proxy",
-      hostBindMount: true,
-      customImage: true,
-      volumes: "docker",
-      workingTreeTransport: "bind-mount",
-      depsCacheSharing: "shared-volume",
-      noNetworkSessions: true,
-      ...capabilities,
-    },
-  });
+export function sessionHarness(...scripts: ExecScript[]): SessionHarness {
+  const sandbox = mock<SandboxClient>();
   const state: SessionHarness = { sandbox, specs: [], execs: [], deleted: 0 };
   sandbox.ensureImagePresent.mockResolvedValue();
   sandbox.create.mockImplementation(async (spec) => {

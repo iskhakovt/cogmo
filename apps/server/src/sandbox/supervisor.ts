@@ -18,14 +18,8 @@ import {
 import type { ExecOptions, ExecResult, ExecStreamingHandle } from "./exec.js";
 import { type ExecBackend, type ExecSink, type ExecStarted, runExec } from "./exec-run.js";
 import type { ExecStreamName } from "./exec-state.js";
-import type {
-  LocalDockerSessionState,
-  SandboxCapabilities,
-  SandboxClient,
-  SandboxSession,
-  SessionSpec,
-} from "./index.js";
-import { DEPS_CACHE_VOLUME_TARGET, LocalDockerSessionStateSchema } from "./index.js";
+import type { SandboxClient, SandboxSession, SandboxSessionState, SessionSpec } from "./index.js";
+import { DEPS_CACHE_VOLUME_TARGET } from "./index.js";
 import { killAndRemoveContainer } from "./kill-and-remove-container.js";
 import { LABEL_INSTANCE, LABEL_MANAGED, LABEL_ROOT_TASK, MANAGED_FILTER } from "./labels.js";
 import { markContainerRunning } from "./mark-container-running.js";
@@ -47,11 +41,7 @@ import {
 import { reapListedVolume, reapVolume } from "./reap-volume.js";
 import { assertRuntimeAvailable, OCI_RUNTIME } from "./runtime.js";
 import { type ContainerRow, isCreatedObject, type SandboxStore } from "./store/index.js";
-import {
-  AdmittedResourceLimitsSchema,
-  type ContainerLabels,
-  type ResourceLimits,
-} from "./types.js";
+import { AdmittedResourceLimitsSchema, type ContainerLabels } from "./types.js";
 import type { VolumeNameLock } from "./volume-name-lock.js";
 
 // Dockerode's `Container.create` accepts `Mounts` typed as `MountSettings[]`.
@@ -151,17 +141,6 @@ interface CreateOptions {
   askpassBaseDir?: string;
 }
 
-/** What the backend advertises, known before a client is built. */
-export const LOCAL_DOCKER_CAPABILITIES: Readonly<SandboxCapabilities> = Object.freeze({
-  siblingContainers: "host-proxy",
-  hostBindMount: true,
-  customImage: true,
-  volumes: "docker",
-  workingTreeTransport: "bind-mount",
-  depsCacheSharing: "shared-volume",
-  noNetworkSessions: true,
-});
-
 const HOME_VOLUME_TARGET = "/home/vscode";
 /** Where a task container sees its proxy socket, the path Docker clients dial by default. */
 const DOCKER_SOCKET_TARGET = "/var/run/docker.sock";
@@ -173,10 +152,7 @@ const DOCKER_SOCKET_TARGET = "/var/run/docker.sock";
  * parent, askpass) wired in optionally; the reaper runs as a separate
  * Inngest cron, not on this client.
  */
-export class LocalDockerSandboxClient implements SandboxClient<LocalDockerSessionState> {
-  readonly backendId = "local-docker";
-  readonly capabilities = LOCAL_DOCKER_CAPABILITIES;
-
+export class LocalDockerSandboxClient implements SandboxClient {
   #docker: DockerFacade;
   #store: SandboxStore;
   #runInTx: Transactor;
@@ -211,11 +187,7 @@ export class LocalDockerSandboxClient implements SandboxClient<LocalDockerSessio
    * Concurrent callers on the same image race harmlessly — the daemon
    * deduplicates pulls.
    */
-  async ensureImagePresent(
-    image: string,
-    _resourceLimits?: ResourceLimits,
-    signal?: AbortSignal,
-  ): Promise<void> {
+  async ensureImagePresent(image: string, signal?: AbortSignal): Promise<void> {
     try {
       await this.#docker.getImage(image).inspect();
       return;
@@ -296,7 +268,7 @@ export class LocalDockerSandboxClient implements SandboxClient<LocalDockerSessio
     return { orphansReaped: reaped };
   }
 
-  async create(spec: SessionSpec): Promise<SandboxSession<LocalDockerSessionState>> {
+  async create(spec: SessionSpec): Promise<SandboxSession> {
     const limits = AdmittedResourceLimitsSchema.safeParse(spec.resourceLimits);
     if (!limits.success) {
       throw new Error(
@@ -345,16 +317,7 @@ export class LocalDockerSandboxClient implements SandboxClient<LocalDockerSessio
       : null;
 
     const binds: string[] = [];
-    if (spec.worktree) {
-      if (spec.worktree.type !== "host-path") {
-        // Local-Docker advertises `workingTreeTransport: "bind-mount"`;
-        // an orchestrator passing `git-remote` here is a wiring bug.
-        throw new Error(
-          `LocalDockerSandbox: WorktreeSpec.type "${spec.worktree.type}" is not supported (capabilities advertise "bind-mount")`,
-        );
-      }
-      binds.push(`${spec.worktree.hostPath}:/workspace`);
-    }
+    if (spec.worktree) binds.push(`${spec.worktree.hostPath}:/workspace`);
     if (spec.askpass) {
       // Read-only — the in-container helper only `cat`s the secret file.
       binds.push(`${spec.askpass.hostDir}:${spec.askpass.containerDir}:ro`);
@@ -553,14 +516,13 @@ export class LocalDockerSandboxClient implements SandboxClient<LocalDockerSessio
       .exhaustive();
 
     return this.#wrapSession({
-      type: "local-docker",
       taskId: spec.taskId,
       containerRowId: containerRow.id,
       dockerId: container.id,
     });
   }
 
-  async resume(state: LocalDockerSessionState): Promise<SandboxSession<LocalDockerSessionState>> {
+  async resume(state: SandboxSessionState): Promise<SandboxSession> {
     // Verifies the container is still present on the daemon — bare
     // construction would silently produce a session whose exec calls
     // would 404.
@@ -577,7 +539,7 @@ export class LocalDockerSandboxClient implements SandboxClient<LocalDockerSessio
     return this.#wrapSession(state);
   }
 
-  async tryResumeByTaskId(taskId: string): Promise<SandboxSession<LocalDockerSessionState> | null> {
+  async tryResumeByTaskId(taskId: string): Promise<SandboxSession | null> {
     const rows = await this.#runInTx((tx) => this.#store.listContainersForTask(tx, taskId));
     if (rows.length === 0) return null;
     // Filter to depth=0 — the contract is "root session", not "any
@@ -599,7 +561,6 @@ export class LocalDockerSandboxClient implements SandboxClient<LocalDockerSessio
         const inspected = await this.#docker.getContainer(row.dockerId).inspect();
         if (inspected.State.Status !== "running") continue;
         return this.#wrapSession({
-          type: "local-docker",
           taskId,
           containerRowId: row.id,
           dockerId: row.dockerId,
@@ -614,7 +575,7 @@ export class LocalDockerSandboxClient implements SandboxClient<LocalDockerSessio
     return null;
   }
 
-  async delete(session: SandboxSession<LocalDockerSessionState>): Promise<void> {
+  async delete(session: SandboxSession): Promise<void> {
     await this.deleteByTaskId(session.state.taskId);
   }
 
@@ -678,14 +639,6 @@ export class LocalDockerSandboxClient implements SandboxClient<LocalDockerSessio
         cleanupAskpass({ baseDir: this.#askpassBaseDir, rootTaskId: taskId });
       }
     }
-  }
-
-  serializeState(state: LocalDockerSessionState): Record<string, unknown> {
-    return LocalDockerSessionStateSchema.parse(state);
-  }
-
-  deserializeState(payload: Record<string, unknown>): LocalDockerSessionState {
-    return LocalDockerSessionStateSchema.parse(payload);
   }
 
   async shutdown(): Promise<void> {
@@ -902,7 +855,7 @@ export class LocalDockerSandboxClient implements SandboxClient<LocalDockerSessio
     return { docker: this.#docker, store: this.#store, runInTx: this.#runInTx };
   }
 
-  #wrapSession(state: LocalDockerSessionState): SandboxSession<LocalDockerSessionState> {
+  #wrapSession(state: SandboxSessionState): SandboxSession {
     const docker = this.#docker;
     return {
       state,
@@ -1024,7 +977,6 @@ const KILL_GROUP = [
  * second exec, then closes the socket.
  */
 class DockerExecBackend implements ExecBackend {
-  readonly buffersStdin = false;
   readonly logFields: Record<string, unknown>;
   #docker: DockerFacade;
   #dockerId: string;
@@ -1044,11 +996,7 @@ class DockerExecBackend implements ExecBackend {
     this.logFields = { dockerId, cmd: cmd[0] };
   }
 
-  async start(
-    sink: ExecSink,
-    _stdin: Buffer | undefined,
-    signal: AbortSignal,
-  ): Promise<ExecStarted> {
+  async start(sink: ExecSink, signal: AbortSignal): Promise<ExecStarted> {
     const attachStdin = this.#opts.attachStdin === true;
     const env = this.#opts.env
       ? Object.entries(this.#opts.env).map(([k, v]) => `${k}=${v}`)

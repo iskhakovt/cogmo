@@ -1,6 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
-import type { SandboxCapabilities } from "../../sandbox/index.js";
 import { codingRepoRow, codingTaskRow } from "../../test/coding-fixtures.js";
 import { fakeRunInTx } from "../../test/factories.js";
 import type { CodingStore } from "./store/index.js";
@@ -28,21 +27,7 @@ const TOKEN = "coding-task-start-x@run-1";
 const SIGNAL = new AbortController().signal;
 const WORKTREE_PATH = `${WORKTREES_DIR}/skills/019e0df3be2c`;
 
-function capabilities(
-  workingTreeTransport: SandboxCapabilities["workingTreeTransport"],
-): SandboxCapabilities {
-  return {
-    siblingContainers: "sandbox-internal",
-    hostBindMount: workingTreeTransport === "bind-mount",
-    customImage: true,
-    volumes: "managed",
-    workingTreeTransport,
-    depsCacheSharing: "per-sandbox",
-    noNetworkSessions: false,
-  };
-}
-
-function harness(transport: SandboxCapabilities["workingTreeTransport"]) {
+function harness() {
   const store = mock<CodingStore>();
   let persisted: WorktreeAssignment | null = null;
   store.getTask.mockImplementation(async () =>
@@ -56,7 +41,6 @@ function harness(transport: SandboxCapabilities["workingTreeTransport"]) {
   const deps = {
     runInTx: fakeRunInTx,
     store,
-    sandbox: { capabilities: capabilities(transport) },
     worktreesDir: WORKTREES_DIR,
   };
   const allocate = (saved: WorktreeAssignment | null) => {
@@ -79,7 +63,7 @@ beforeEach(() => {
 
 describe("allocateTaskWorktree on host-path", () => {
   it("reads the parent's HEAD, saves it with the assignment, then cuts the branch at it", async () => {
-    const h = harness("bind-mount");
+    const h = harness();
 
     const outcome = await h.allocate(null);
 
@@ -110,7 +94,7 @@ describe("allocateTaskWorktree on host-path", () => {
   });
 
   it("a retry cuts at the saved base after the parent's HEAD moved, writing nothing", async () => {
-    const h = harness("bind-mount");
+    const h = harness();
     worktreeMocks.readHeadSha.mockResolvedValue(MOVED_MAIN);
     const saved: WorktreeAssignment = {
       type: "host-path",
@@ -127,7 +111,7 @@ describe("allocateTaskWorktree on host-path", () => {
   });
 
   it("an assignment saved before the base was recorded cuts at the parent's HEAD", async () => {
-    const h = harness("bind-mount");
+    const h = harness();
     const legacy: WorktreeAssignment = {
       type: "host-path",
       branch: BRANCH,
@@ -141,7 +125,7 @@ describe("allocateTaskWorktree on host-path", () => {
   });
 
   it("an empty parent saves no base and cuts as without one", async () => {
-    const h = harness("bind-mount");
+    const h = harness();
     worktreeMocks.readHeadSha.mockResolvedValue(null);
 
     const outcome = await h.allocate(null);
@@ -152,7 +136,7 @@ describe("allocateTaskWorktree on host-path", () => {
   });
 
   it("saves no assignment when the base cannot be read", async () => {
-    const h = harness("bind-mount");
+    const h = harness();
     worktreeMocks.readHeadSha.mockRejectedValue(new Error("HEAD names no commit"));
 
     await expect(h.allocate(null)).rejects.toThrow("HEAD names no commit");
@@ -164,7 +148,7 @@ describe("allocateTaskWorktree on host-path", () => {
 
 describe("allocateTaskWorktree for a run that lost the task", () => {
   it("cuts nothing once the assignment's write finds the task moved on", async () => {
-    const h = harness("bind-mount");
+    const h = harness();
     h.store.setOwnedTaskFields.mockResolvedValue({
       kind: "left",
       via: "ended",
@@ -180,23 +164,12 @@ describe("allocateTaskWorktree for a run that lost the task", () => {
 
 describe("allocateTaskWorktree's invariants", () => {
   it("throws on a persisted git-remote assignment, cutting nothing", async () => {
-    const h = harness("bind-mount");
+    const h = harness();
 
     await expect(
       h.allocate({ type: "git-remote", branch: BRANCH, baseSha: SAVED }),
     ).rejects.toThrow("allocate-worktree requires a host-path assignment, got git-remote");
 
     expect(effects).toEqual([]);
-  });
-
-  it("throws on a backend without a bind mount, saving and cutting nothing", async () => {
-    const h = harness("git-remote");
-
-    await expect(h.allocate(null)).rejects.toThrow(
-      "coding needs a bind-mount backend, got git-remote",
-    );
-
-    expect(effects).toEqual([]);
-    expect(h.store.setOwnedTaskFields).not.toHaveBeenCalled();
   });
 });

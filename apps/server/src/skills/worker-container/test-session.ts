@@ -20,8 +20,8 @@ export interface SandboxSkillTestsOptions extends SkillsSessionHost {
 
 /**
  * The test session's limits: memory and CPU each the larger of the
- * dependency sessions' defaults and the skill's own, pids and disk the
- * defaults', so the suite never gets less than the defaults.
+ * dependency sessions' defaults and the skill's own, pids the defaults', so
+ * the suite never gets less than the defaults.
  */
 function testSessionLimits(skill: Partial<ResourceLimits>): ResourceLimits {
   return {

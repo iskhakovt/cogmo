@@ -93,8 +93,8 @@ interface DockerCreateCallArgs {
     CapAdd?: string[];
     CapDrop?: string[];
     // StorageOpt is Docker's per-container disk quota knob (only honored by
-    // some storage drivers). Tracked here so the "disk_bytes silently ignored
-    // on local-docker" test can assert the supervisor never sets it.
+    // some storage drivers). Tracked here so a test can assert the supervisor
+    // never sets it.
     StorageOpt?: Record<string, string>;
   };
 }
@@ -233,7 +233,7 @@ describe("LocalDockerSandboxClient — proxy wiring", () => {
     const taskId = "019d0000-0000-7000-8000-000000000aaa";
     const handle = await sandbox.create({
       taskId,
-      worktree: { type: "host-path", hostPath: "/tmp/wt" },
+      worktree: { hostPath: "/tmp/wt" },
       homeVolume: { volumeName: "vol-1" },
       image: "alpine",
       resourceLimits: RESOURCE_LIMITS,
@@ -290,7 +290,7 @@ describe("LocalDockerSandboxClient — proxy wiring", () => {
     {
       kind: "coding task",
       spec: {
-        worktree: { type: "host-path", hostPath: "/tmp/wt" },
+        worktree: { hostPath: "/tmp/wt" },
         homeVolume: { volumeName: "vol-task" },
         network: "bridge",
         dockerSocket: true,
@@ -308,7 +308,7 @@ describe("LocalDockerSandboxClient — proxy wiring", () => {
     {
       kind: "salvage",
       spec: {
-        worktree: { type: "host-path", hostPath: "/tmp/wt" },
+        worktree: { hostPath: "/tmp/wt" },
         network: "bridge",
         dockerSocket: false,
       },
@@ -343,15 +343,9 @@ describe("LocalDockerSandboxClient — proxy wiring", () => {
     expect(hostConfig?.CapAdd).toBeUndefined();
   });
 
-  it("ignores ResourceLimits.disk_bytes — runc HostConfig has no native disk quota", async () => {
-    // disk_bytes is a Daytona-only knob (mapped onto the platform's `disk`
-    // field); on local-docker the supervisor must drop it. Docker's
-    // closest equivalent (`StorageOpt`) is only honored by a couple of
-    // storage drivers and is deliberately left alone. Regression guard
-    // so a future "let's also wire local disk caps" change has to revisit
-    // this test rather than silently ship a partial implementation.
+  it("caps the container's CPUs, memory and pids, and sets no disk quota", async () => {
     const inst = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 1 }));
-    const { docker, calls } = fakeDocker({ dockerId: "docker-disk" });
+    const { docker, calls } = fakeDocker({ dockerId: "docker-caps" });
     const { proxy } = fakeProxy();
     const sandbox = await LocalDockerSandboxClient.create({
       volumeNameLock: new InMemoryVolumeNameLock(),
@@ -363,28 +357,23 @@ describe("LocalDockerSandboxClient — proxy wiring", () => {
     });
     await sandbox.create({
       taskId: "019d0000-0000-7000-8000-0000000000d1",
-      worktree: { type: "host-path", hostPath: "/tmp/wt" },
-      homeVolume: { volumeName: "vol-disk" },
+      worktree: { hostPath: "/tmp/wt" },
+      homeVolume: { volumeName: "vol-caps" },
       image: "alpine",
       resourceLimits: {
         cpus: 1,
         memory_bytes: 256 * 1024 * 1024,
         pids: 64,
-        // 5 GiB — large enough that an accidental passthrough would be
-        // obvious (and well above Daytona's defaults).
-        disk_bytes: 5 * 1024 * 1024 * 1024,
       },
       expiresAt: new Date(Date.now() + 60_000),
       network: "bridge",
       dockerSocket: true,
     });
     const create0 = expectDefined(calls.create[0], "first create call");
-    // The other three caps still flow through, proving the supervisor
-    // received the spec and didn't error on the extra field.
     expect(create0.HostConfig?.NanoCpus).toBe(1_000_000_000);
     expect(create0.HostConfig?.Memory).toBe(256 * 1024 * 1024);
     expect(create0.HostConfig?.PidsLimit).toBe(64);
-    // …but no disk-quota field landed in HostConfig.
+    // Docker's nearest field, which only some storage drivers honor.
     expect(create0.HostConfig?.StorageOpt).toBeUndefined();
   });
 
@@ -485,7 +474,7 @@ describe("LocalDockerSandboxClient — proxy wiring", () => {
 
     await sandbox.create({
       taskId: "019d0000-0000-7000-8000-000000000bbb",
-      worktree: { type: "host-path", hostPath: "/tmp/wt" },
+      worktree: { hostPath: "/tmp/wt" },
       homeVolume: { volumeName: "vol-2" },
       image: "alpine",
       resourceLimits: RESOURCE_LIMITS,
@@ -514,7 +503,7 @@ describe("LocalDockerSandboxClient — proxy wiring", () => {
     await expect(
       sandbox.create({
         taskId: "019d0000-0000-7000-8000-000000000ccc",
-        worktree: { type: "host-path", hostPath: "/tmp/wt" },
+        worktree: { hostPath: "/tmp/wt" },
         homeVolume: { volumeName: "vol-3" },
         image: "alpine",
         resourceLimits: RESOURCE_LIMITS,
@@ -550,7 +539,7 @@ describe("LocalDockerSandboxClient — proxy wiring", () => {
     await expect(
       sandbox.create({
         taskId: "019d0000-0000-7000-8000-000000000ddd",
-        worktree: { type: "host-path", hostPath: "/tmp/wt" },
+        worktree: { hostPath: "/tmp/wt" },
         homeVolume: { volumeName: "vol-4" },
         image: "alpine",
         resourceLimits: RESOURCE_LIMITS,
@@ -591,7 +580,7 @@ describe("LocalDockerSandboxClient — proxy wiring", () => {
 
     await sandbox.create({
       taskId: "019d0000-0000-7000-8000-000000000eee",
-      worktree: { type: "host-path", hostPath: "/tmp/wt" },
+      worktree: { hostPath: "/tmp/wt" },
       homeVolume: { volumeName: "vol-5" },
       image: "alpine",
       resourceLimits: RESOURCE_LIMITS,
@@ -696,7 +685,7 @@ describe("LocalDockerSandboxClient — proxy wiring", () => {
         });
       const spec = {
         taskId,
-        worktree: { type: "host-path", hostPath: "/tmp/wt" },
+        worktree: { hostPath: "/tmp/wt" },
         image: "alpine",
         resourceLimits: RESOURCE_LIMITS,
         expiresAt: new Date(Date.now() + 60_000),
@@ -733,7 +722,7 @@ describe("LocalDockerSandboxClient — proxy wiring", () => {
 
     await sandbox.create({
       taskId: "019d0000-0000-7000-8000-000000000fff",
-      worktree: { type: "host-path", hostPath: "/tmp/wt" },
+      worktree: { hostPath: "/tmp/wt" },
       homeVolume: { volumeName: "vol-ap" },
       image: "alpine",
       resourceLimits: RESOURCE_LIMITS,
@@ -775,7 +764,7 @@ describe("LocalDockerSandboxClient — proxy wiring", () => {
 
     await sandbox.create({
       taskId: "019d0000-0000-7000-8000-000000abcdef",
-      worktree: { type: "host-path", hostPath: "/tmp/wt" },
+      worktree: { hostPath: "/tmp/wt" },
       homeVolume: { volumeName: "vol-stop-askpass" },
       image: "alpine",
       resourceLimits: RESOURCE_LIMITS,
@@ -838,7 +827,7 @@ describe("LocalDockerSandboxClient — proxy wiring", () => {
 
     await sandbox.create({
       taskId,
-      worktree: { type: "host-path", hostPath: "/tmp/wt" },
+      worktree: { hostPath: "/tmp/wt" },
       homeVolume: { volumeName: "vol-killfail" },
       image: "alpine",
       resourceLimits: RESOURCE_LIMITS,
@@ -870,7 +859,7 @@ describe("LocalDockerSandboxClient — proxy wiring", () => {
 
     await sandbox.create({
       taskId: "019d0000-0000-7000-8000-0000000fffff",
-      worktree: { type: "host-path", hostPath: "/tmp/wt" },
+      worktree: { hostPath: "/tmp/wt" },
       homeVolume: { volumeName: "vol-no-askpass" },
       image: "alpine",
       resourceLimits: RESOURCE_LIMITS,
@@ -898,7 +887,7 @@ describe("LocalDockerSandboxClient — proxy wiring", () => {
     });
     await sandbox.create({
       taskId: "019d0000-0000-7000-8000-000000000e10",
-      worktree: { type: "host-path", hostPath: "/tmp/wt" },
+      worktree: { hostPath: "/tmp/wt" },
       homeVolume: { volumeName: "vol-env" },
       image: "alpine",
       resourceLimits: RESOURCE_LIMITS,
@@ -926,7 +915,7 @@ describe("LocalDockerSandboxClient — proxy wiring", () => {
     });
     await sandbox.create({
       taskId: "019d0000-0000-7000-8000-000000000e11",
-      worktree: { type: "host-path", hostPath: "/tmp/wt" },
+      worktree: { hostPath: "/tmp/wt" },
       homeVolume: { volumeName: "vol-no-env" },
       image: "alpine",
       resourceLimits: RESOURCE_LIMITS,
@@ -959,7 +948,7 @@ describe("LocalDockerSandboxClient — container row transitions", () => {
   const TASK_ID = "019d0000-0000-7000-8000-00000000f00d";
   const SPEC = {
     taskId: TASK_ID,
-    worktree: { type: "host-path" as const, hostPath: "/tmp/wt" },
+    worktree: { hostPath: "/tmp/wt" },
     homeVolume: { volumeName: "vol-race" },
     image: "alpine",
     resourceLimits: RESOURCE_LIMITS,
@@ -2121,13 +2110,11 @@ describe("LocalDockerSandboxClient — execStreaming.dispose()", () => {
 });
 
 /**
- * Crash-recovery contract — when the orchestrator retries a step via Inngest,
- * the supervisor must rehydrate the prior sandbox session against the live
- * Docker daemon, not blindly trust serialized state. Two entry points serve
- * this:
+ * Crash-recovery contract — when a later activity picks a task up again, the
+ * supervisor must rehydrate the prior sandbox session against the live Docker
+ * daemon, not blindly trust recorded state. Two entry points serve this:
  *
- *   - `resume(state)` — caller already has a serialized state blob (e.g. from
- *     a step's previous return value).
+ *   - `resume(state)` — caller already has the session state.
  *   - `tryResumeByTaskId(taskId)` — caller only knows the rootTaskId and asks
  *     the supervisor to find the right row.
  *
@@ -2165,7 +2152,6 @@ describe("LocalDockerSandboxClient — resume + tryResumeByTaskId (crash recover
     });
 
     const session = await sandbox.resume({
-      type: "local-docker",
       taskId,
       containerRowId: row.id,
       dockerId: "docker-resume-1",
@@ -2204,7 +2190,6 @@ describe("LocalDockerSandboxClient — resume + tryResumeByTaskId (crash recover
 
     await expect(
       sandbox.resume({
-        type: "local-docker",
         taskId,
         containerRowId: row.id,
         dockerId: "docker-checkpointed",
@@ -2226,7 +2211,6 @@ describe("LocalDockerSandboxClient — resume + tryResumeByTaskId (crash recover
 
     await expect(
       sandbox.resume({
-        type: "local-docker",
         taskId: "019d0000-0000-7000-8000-000000000b02",
         containerRowId: "019d0000-0000-7000-8000-000000000b03",
         dockerId: "docker-orphan",
@@ -2254,7 +2238,6 @@ describe("LocalDockerSandboxClient — resume + tryResumeByTaskId (crash recover
 
     await expect(
       sandbox.resume({
-        type: "local-docker",
         taskId: "019d0000-0000-7000-8000-000000000b04",
         containerRowId: "019d0000-0000-7000-8000-000000000b05",
         dockerId: "docker-gone",
@@ -2799,7 +2782,7 @@ describe("LocalDockerSandboxClient — ensureImagePresent (first-boot image pull
     });
 
     const signal = new AbortController().signal;
-    await sandbox.ensureImagePresent("alpine:3.20", undefined, signal);
+    await sandbox.ensureImagePresent("alpine:3.20", signal);
 
     expect(docker.pull).toHaveBeenCalledWith("alpine:3.20", { abortSignal: signal });
     expect(docker.modem.followProgress).toHaveBeenCalledOnce();

@@ -41,8 +41,7 @@ function deps(load: typeof loadCodingSandboxEnv) {
   store.getTaskClaim.mockResolvedValue({ status: "executing", claimedByRunId: OWNER.token });
   const owedEvents = mock<Pick<OwedEventStore, "record">>();
   owedEvents.record.mockResolvedValue([]);
-  const sandbox: Pick<SandboxClient, "backendId" | "capabilities" | "create" | "deleteByTaskId"> =
-    fakeCodingSandbox().sandbox;
+  const sandbox: Pick<SandboxClient, "create" | "deleteByTaskId"> = fakeCodingSandbox().sandbox;
   return {
     runInTx: fakeRunInTx,
     store,
@@ -68,7 +67,7 @@ describe("createTaskSandbox", () => {
 
     const state = (await createTaskSandbox(d, PLAN, LIVE))._unsafeUnwrap();
 
-    expect(state).toMatchObject({ type: "local-docker", containerRowId: "row-1" });
+    expect(state).toMatchObject({ containerRowId: "row-1" });
     expect(d.sandbox.create).toHaveBeenCalledTimes(1);
     expect(d.store.setOwnedTaskFields).toHaveBeenCalledWith(
       expect.anything(),
@@ -142,7 +141,7 @@ describe("createTaskSandbox", () => {
       OWNER.token,
       {
         sandbox: {
-          backend: "fake",
+          backend: "local-docker",
           created_at: expect.any(String),
           provisioned: { cpu: 1, memory_bytes: 1 },
         },
