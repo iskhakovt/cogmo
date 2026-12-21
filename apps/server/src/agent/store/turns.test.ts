@@ -607,6 +607,31 @@ describe("DrizzleTurnStore", () => {
       expect(await batchStatuses([a])).toEqual([{ status: "pending", turnId: null }]);
     });
 
+    it.each([
+      "internal",
+      "rows_deleted",
+      "bad_request",
+      "provider_unavailable",
+      "cancelled",
+      "abandoned",
+    ] as const)("%s: owes the settlement wake for the rows deferred to it", async (failureKind) => {
+      const conv = await seedConversation(tx);
+      const a = await inbound(conv);
+      const deferred = await inbound(conv);
+      const turn = await admit(conv, { inboundIds: [a], deferredIds: [deferred] });
+
+      const failed = await tx(async (trx) =>
+        store.failTurn(trx, await lock(trx, conv), turn.executionKey, failureKind),
+      );
+
+      assertKind(failed, "transitioned");
+      expect(failed.turn).toMatchObject({ status: "failed", failureKind, settlementWake: "owed" });
+      expect(await batchStatuses([a, deferred])).toEqual([
+        { status: "pending", turnId: null },
+        { status: "pending", turnId: null },
+      ]);
+    });
+
     it("is stale on a completed turn and not_found for an unknown key", async () => {
       const conv = await seedConversation(tx);
       const a = await inbound(conv);
@@ -664,6 +689,50 @@ describe("DrizzleTurnStore", () => {
       ).toEqual({
         kind: "not_found",
       });
+    });
+  });
+
+  describe("consumeSettlementWake of a re-driven wake", () => {
+    it("moves redriven to consumed once", async () => {
+      const conv = await seedConversation(tx);
+      const owing = await admit(conv, { inboundIds: [await inbound(conv)] });
+      await tx(async (trx) =>
+        store.failTurn(trx, await lock(trx, conv), owing.executionKey, "abandoned"),
+      );
+      // The reconciler's re-drive, written past the store.
+      await db.execute(sql`UPDATE turns SET settlement_wake = 'redriven' WHERE id = ${owing.id}`);
+
+      const consumed = await tx(async (trx) =>
+        store.consumeSettlementWake(trx, await lock(trx, conv), owing.id),
+      );
+
+      assertKind(consumed, "transitioned");
+      expect(consumed.turn.settlementWake).toBe("consumed");
+      const again = await tx(async (trx) =>
+        store.consumeSettlementWake(trx, await lock(trx, conv), owing.id),
+      );
+      assertKind(again, "stale");
+    });
+  });
+
+  describe("boundExitWrite", () => {
+    it("sets lock_timeout and statement_timeout for its transaction only", async () => {
+      const settings = (trx: Transaction) =>
+        trx.execute(
+          sql`SELECT current_setting('lock_timeout') AS lock, current_setting('statement_timeout') AS statement`,
+        );
+      const SettingsSchema = z.object({
+        rows: z.array(z.object({ lock: z.string(), statement: z.string() })),
+      });
+
+      const inside = await tx(async (trx) => {
+        await store.boundExitWrite(trx);
+        return SettingsSchema.parse(await settings(trx)).rows[0];
+      });
+      const after = await tx(async (trx) => SettingsSchema.parse(await settings(trx)).rows[0]);
+
+      expect(inside).toEqual({ lock: "2s", statement: "5s" });
+      expect(after).toEqual({ lock: "0", statement: "0" });
     });
   });
 
@@ -755,6 +824,55 @@ describe("DrizzleTurnStore", () => {
           status: "'failed'",
           settlement_wake: "'consumed'",
           failure_kind: "'abandoned'",
+        }),
+      ).toBeNull();
+    });
+
+    it("hold every exit to the wake its deferred rows owe, and a turn with none to none", async () => {
+      const conv = await seedConversation(tx);
+      const a = await inbound(conv);
+      const b = await inbound(conv);
+      const deferred = `ARRAY['${b}']::uuid[]`;
+      const user = `'${await message(conv, "user", a)}'`;
+      const reply = `'${await message(conv, "assistant", a)}'`;
+      const completed = { status: "'completed'", user_message_id: user, reply_message_id: reply };
+      const wake = { code: "23514", constraint: "chk_turns_settlement_wake" };
+
+      expect(
+        await turnRow(conv, a, {
+          status: "'failed'",
+          failure_kind: "'internal'",
+          deferred_ids: deferred,
+        }),
+      ).toEqual(wake);
+      expect(
+        await turnRow(conv, a, {
+          status: "'failed'",
+          failure_kind: "'rows_deleted'",
+          deferred_ids: deferred,
+          settlement_wake: "'owed'",
+        }),
+      ).toBeNull();
+      expect(
+        await turnRow(conv, a, {
+          status: "'failed'",
+          failure_kind: "'internal'",
+          deferred_ids: deferred,
+          settlement_wake: "'owed'",
+        }),
+      ).toBeNull();
+      expect(await turnRow(conv, a, { ...completed, deferred_ids: deferred })).toEqual(wake);
+      // `failure_kind` is NULL on a completed turn: the CHECK still reads false, not NULL.
+      expect(await turnRow(conv, a, { ...completed, settlement_wake: "'owed'" })).toEqual(wake);
+      expect(await turnRow(conv, a, { ...completed, settlement_wake: "'redriven'" })).toEqual(wake);
+      expect(await turnRow(conv, a, { deferred_ids: deferred, settlement_wake: "'owed'" })).toEqual(
+        wake,
+      );
+      expect(
+        await turnRow(conv, a, {
+          status: "'failed'",
+          failure_kind: "'abandoned'",
+          settlement_wake: "'redriven'",
         }),
       ).toBeNull();
     });

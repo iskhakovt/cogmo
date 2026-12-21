@@ -2,6 +2,7 @@ import { sql } from "drizzle-orm";
 import {
   check,
   foreignKey,
+  index,
   integer,
   pgEnum,
   pgTable,
@@ -51,8 +52,17 @@ export type TurnFailureKindValue = (typeof turnFailureKind.enumValues)[number];
 export const turnBatchSource = pgEnum("turn_batch_source", ["user", "scheduled"]);
 export type TurnBatchSourceValue = (typeof turnBatchSource.enumValues)[number];
 
-/** Whether a settled turn owes the `inbound/ready` that wakes the rows it left, and whether it was spent. */
-export const turnSettlementWake = pgEnum("turn_settlement_wake", ["none", "owed", "consumed"]);
+/**
+ * Whether a settled turn owes the `inbound/ready` that wakes the rows it left,
+ * and whether it was spent: `redriven` once the reconciler recorded it again,
+ * which Consume spends as it spends `owed`.
+ */
+export const turnSettlementWake = pgEnum("turn_settlement_wake", [
+  "none",
+  "owed",
+  "consumed",
+  "redriven",
+]);
 export type TurnSettlementWakeValue = (typeof turnSettlementWake.enumValues)[number];
 
 /**
@@ -93,6 +103,8 @@ export const turns = pgTable(
   (t) => [
     // The invariant the conversation write upholds; it decides nothing.
     uniqueIndex("uq_turns_open").on(t.conversationId).where(sql`status = 'open'`),
+    // The reconciler's scan for settlement wakes never admitted.
+    index("turns_settlement_owed_idx").on(t.createdAt).where(sql`settlement_wake = 'owed'`),
     check("chk_turns_inbound_ids", sql`cardinality(${t.inboundIds}) > 0`),
     check("chk_turns_pauses", sql`${t.pauses} >= 0`),
     check(
@@ -107,9 +119,12 @@ export const turns = pgTable(
       "chk_turns_user_message",
       sql`${t.status} NOT IN ('completed') OR ${t.userMessageId} IS NOT NULL`,
     ),
+    // Every exit owes the wake for its deferred rows, and an abandoned turn for
+    // its own. `failure_kind` is NULL outside `failed`, so its term sits under
+    // the `failed` guard, which keeps the predicate from reading NULL.
     check(
       "chk_turns_settlement_wake",
-      sql`(${t.settlementWake} <> 'none') = ((${t.status} IN ('completed') AND cardinality(${t.deferredIds}) > 0) OR (${t.status} IN ('failed') AND ${t.failureKind} = 'abandoned'))`,
+      sql`(${t.settlementWake} <> 'none') = (${t.status} IN ('completed', 'failed') AND (cardinality(${t.deferredIds}) > 0 OR (${t.status} IN ('failed') AND ${t.failureKind} IN ('abandoned'))))`,
     ),
   ],
 );

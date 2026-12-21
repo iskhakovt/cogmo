@@ -66,10 +66,11 @@ CHECK chk_turns_reply:         (status IN ('completed', 'interrupted')) = (reply
 CHECK chk_turns_user_message:  status NOT IN ('completed', 'interrupted') OR user_message_id IS NOT NULL     -- widened
 CHECK chk_turns_settlement_wake: (settlement_wake <> 'none') =
         (status IN ('completed', 'interrupted', 'failed')
-         AND (cardinality(deferred_ids) > 0 OR failure_kind IN ('abandoned', 'released')))                -- widened
+         AND (cardinality(deferred_ids) > 0
+              OR (status IN ('failed') AND failure_kind IN ('abandoned', 'released')))))      -- widened
 ```
 
-`execution_key` holds the workflow id. `created_at` is the claim's time and the pause clock's origin. A value added by `ADD VALUE` and a CHECK naming it go in two migrations ([architecture-rules.md](../.agents/rules/architecture-rules.md)). `chk_turns_settlement_wake` widens in build step 5 with the Fail that records the wake on every exit, as generated DDL; its `interrupted` and `released` terms land in step 8 with those values. `turns` is empty when the major migrates: the table is the train's, created in the same boot.
+`execution_key` holds the workflow id. `created_at` is the claim's time and the pause clock's origin. A value added by `ADD VALUE` and a CHECK naming it go in two migrations ([architecture-rules.md](../.agents/rules/architecture-rules.md)); `redriven`, `turns_settlement_owed_idx` and the widened `chk_turns_settlement_wake`, which names no new value, share one. `chk_turns_settlement_wake` widens in build step 5 with the Fail that records the wake on every exit, as generated DDL; its `interrupted` and `released` terms land in step 8 with those values. `failure_kind` is NULL outside `failed`, so its term sits under the `failed` guard: bare, it reads NULL on a completed turn with no deferred rows, and the CHECK would pass that turn holding `owed`. `turns` is empty when the major migrates: the table is the train's, created in the same boot.
 
 **Every exit settles the rows deferred to it.** Each terminal transition records the settlement wake when `deferred_ids` is not empty, whatever the kind; `abandoned` and `released` add the turn's own rows to its authority ([turn-batching.md → Admission](turn-batching.md#admission)). After an arming kind the wake meets the cooldown and is spent, and the rows wait for the lapse wake or the next arrival, as turn-batching has it.
 

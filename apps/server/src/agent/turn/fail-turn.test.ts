@@ -1,22 +1,29 @@
+import { randomUUID } from "node:crypto";
 import { eq } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { mock } from "vitest-mock-extended";
 import type { Database, Transactor } from "../../db/index.js";
+import { OwedEventSchema } from "../../temporal/owed/events.js";
+import { DrizzleOwedEventStore } from "../../temporal/store/index.js";
+import { owedEvents } from "../../temporal/store/schema.js";
 import { seedConversation } from "../../test/agent-store-fixtures.js";
 import { assertKind, expectDefined } from "../../test/assertions.js";
 import { fakeRunInTx } from "../../test/factories.js";
 import { createTestDatabase, truncateAll } from "../../test/pglite.js";
 import { inboundMessages } from "../../transport/store/schema.js";
+import { turnFailedWriteKey } from "../handle-message/turn-activities.js";
 import { DrizzleAgentStore } from "../store/index.js";
-import { conversations, turns } from "../store/schema.js";
+import { conversations, turnIterations, turns } from "../store/schema.js";
 import { admitWake } from "./admit-wake.js";
-import { type FailTurnDeps, failTurn } from "./fail-turn.js";
+import { createFailTurnActivities, type FailTurnDeps, failTurn } from "./fail-turn.js";
 import { recordTurnUserMessage } from "./record-turn-user-message.js";
 
 let db: Database;
 let tx: Transactor;
 let close: () => Promise<void>;
 const agentStore = new DrizzleAgentStore();
+const owedEventStore = new DrizzleOwedEventStore();
+const relay = { wake: async () => undefined };
 
 beforeAll(async () => {
   ({ db, tx, close } = await createTestDatabase());
@@ -32,13 +39,23 @@ afterAll(async () => {
 
 type Seeded = Awaited<ReturnType<typeof seedConversation>>;
 
+function deps(): FailTurnDeps {
+  return {
+    runInTx: tx,
+    turnStore: agentStore,
+    conversationStore: agentStore,
+    owedEvents: owedEventStore,
+    relay,
+  };
+}
+
 async function scheduledInbound(conv: Seeded): Promise<string> {
   const [row] = await db
     .insert(inboundMessages)
     .values({
       source: "scheduled",
       batchStatus: "pending",
-      idempotencyKey: `scheduled:${crypto.randomUUID()}`,
+      idempotencyKey: `scheduled:${randomUUID()}`,
       conversationId: conv.conversationId,
       content: "fire",
       platformTs: new Date(),
@@ -47,34 +64,37 @@ async function scheduledInbound(conv: Seeded): Promise<string> {
   return expectDefined(row, "inbound row").id;
 }
 
-async function wake(conv: Seeded, runId: string) {
-  return (
+/** A window wake's admission under a fresh execution key. */
+async function wake(conv: Seeded) {
+  const executionKey = `handle-message:${randomUUID()}`;
+  const admission = (
     await admitWake(
       { runInTx: tx, turnStore: agentStore },
       {
         conversationId: conv.conversationId,
-        executionKey: `inngest:${runId}`,
+        executionKey,
         wake: { origin: "window", triggerInboundId: null },
       },
     )
   )._unsafeUnwrap();
+  return { executionKey, admission };
 }
 
-/** A report's keyed write, under `writeKey`. */
-function failUnder(conv: Seeded, runId: string, writeKey: string) {
-  return failTurn(
-    { runInTx: tx, turnStore: agentStore, conversationStore: agentStore },
-    {
-      conversationId: conv.conversationId,
-      executionKey: `inngest:${runId}`,
-      writeKey,
-    },
-  );
+/** A pending row admitted into a new open turn. */
+async function openTurn(conv: Seeded) {
+  const row = await scheduledInbound(conv);
+  const { executionKey, admission } = await wake(conv);
+  assertKind(admission, "admitted");
+  return { executionKey, turnId: admission.turn.id, row };
 }
 
-/** A report's keyed write, under its `conversation/errored` id. */
-function fail(conv: Seeded, runId: string) {
-  return failUnder(conv, runId, `errored-${runId}`);
+function fail(
+  conv: Seeded,
+  executionKey: string,
+  kind: Parameters<typeof failTurn>[1]["kind"],
+  writeKey = turnFailedWriteKey(executionKey),
+) {
+  return failTurn(deps(), { conversationId: conv.conversationId, executionKey, kind, writeKey });
 }
 
 async function cooldown(conv: Seeded) {
@@ -85,60 +105,221 @@ async function cooldown(conv: Seeded) {
   return row?.cooldownState ?? null;
 }
 
+/** Ages the conversation's cooldown past its end, keeping its keys, so a wake admits again. */
+async function lapse(conv: Seeded): Promise<void> {
+  const state = expectDefined(await cooldown(conv), "the cooldown");
+  await tx((trx) =>
+    agentStore.writeCooldownState(trx, conv.conversationId, {
+      ...state,
+      lastErroredAt: new Date(Date.now() - 2 * 3600_000).toISOString(),
+    }),
+  );
+}
+
+async function owed() {
+  const rows = await db.select().from(owedEvents).orderBy(owedEvents.eventId);
+  return rows.map((row) => ({ id: row.eventId, ...OwedEventSchema.parse(row.event) }));
+}
+
+async function turnRow(turnId: string) {
+  const [row] = await db.select().from(turns).where(eq(turns.id, turnId));
+  return expectDefined(row, "the turn");
+}
+
 describe("failTurn", () => {
-  it("fails the open turn, returns its rows and its deferred rows to pending, and arms the cooldown", async () => {
+  it.each([
+    ["internal", "bug"],
+    ["bad_request", "B"],
+    ["auth", "B"],
+    ["billing", "B"],
+    ["provider_unavailable", "A"],
+    ["timed_out", "A"],
+  ] as const)(
+    "%s fails the open turn, arms the cooldown as %s and owes the lapse wake",
+    async (kind, causeClass) => {
+      const conv = await seedConversation(tx);
+      const { executionKey, turnId, row } = await openTurn(conv);
+      const writeKey = turnFailedWriteKey(executionKey);
+
+      const verdict = (await fail(conv, executionKey, kind))._unsafeUnwrap();
+
+      assertKind(verdict, "armed");
+      expect(verdict).toMatchObject({
+        turnId,
+        cooldownSeconds: 60,
+        consecutiveFailures: 1,
+        causeClass,
+      });
+      expect(await cooldown(conv)).toEqual({
+        lastErroredAt: verdict.lastErroredAt,
+        cooldownSeconds: 60,
+        consecutiveFailures: 1,
+        writeKey,
+      });
+      expect(await turnRow(turnId)).toMatchObject({
+        status: "failed",
+        failureKind: kind,
+        settlementWake: "none",
+      });
+      const [inbound] = await db.select().from(inboundMessages).where(eq(inboundMessages.id, row));
+      expect(inbound).toMatchObject({ batchStatus: "pending", turnId: null });
+      expect(await owed()).toEqual([
+        {
+          id: `cooldown-lapse-armed-${writeKey}`,
+          name: "conversation/cooldown/lapse-armed",
+          data: {
+            conversationId: conv.conversationId,
+            writeKey,
+            cooldownSeconds: 60,
+            maxChecks: 5,
+            minRecheckMs: 1_000,
+          },
+        },
+      ]);
+    },
+  );
+
+  it.each(["cancelled", "terminated"] as const)(
+    "%s fails the open turn and arms nothing",
+    async (kind) => {
+      const conv = await seedConversation(tx);
+      const { executionKey, turnId } = await openTurn(conv);
+
+      expect((await fail(conv, executionKey, kind))._unsafeUnwrap()).toEqual({
+        kind: "failed",
+        turnId,
+      });
+      expect(await cooldown(conv)).toBeNull();
+      expect(await turnRow(turnId)).toMatchObject({ failureKind: kind, settlementWake: "none" });
+      expect(await owed()).toEqual([]);
+    },
+  );
+
+  it("abandoned arms nothing and owes the settlement wake for the turn's own rows", async () => {
     const conv = await seedConversation(tx);
-    const row = await scheduledInbound(conv);
-    assertKind(await wake(conv, "run-1"), "admitted");
+    const { executionKey, turnId } = await openTurn(conv);
+
+    expect((await fail(conv, executionKey, "abandoned"))._unsafeUnwrap()).toEqual({
+      kind: "failed",
+      turnId,
+    });
+    expect(await cooldown(conv)).toBeNull();
+    expect(await turnRow(turnId)).toMatchObject({ settlementWake: "owed" });
+    expect(await owed()).toEqual([
+      {
+        id: `turn-settled-${turnId}`,
+        name: "inbound/ready",
+        data: {
+          conversationId: conv.conversationId,
+          triggerInboundId: null,
+          origin: "settlement",
+          turnId,
+        },
+      },
+    ]);
+  });
+
+  it("owes the settlement wake for rows deferred to an arming kind's turn, beside the lapse wake", async () => {
+    const conv = await seedConversation(tx);
+    const { executionKey, turnId } = await openTurn(conv);
     const deferred = await scheduledInbound(conv);
-    assertKind(await wake(conv, "run-2"), "deferred");
+    assertKind((await wake(conv)).admission, "deferred");
 
-    const outcome = (await fail(conv, "run-1"))._unsafeUnwrap();
+    assertKind((await fail(conv, executionKey, "internal"))._unsafeUnwrap(), "armed");
 
-    assertKind(outcome, "armed");
-    expect(outcome.failedTurn).toBe(true);
-    expect(outcome.state).toMatchObject({
-      cooldownSeconds: 60,
-      consecutiveFailures: 1,
-      writeKey: "errored-run-1",
+    expect(await turnRow(turnId)).toMatchObject({
+      settlementWake: "owed",
+      deferredIds: [deferred],
     });
-    expect(await cooldown(conv)).toEqual(outcome.state);
-    const [turn] = await db.select().from(turns);
-    // An internal Fail owes no settlement wake: the lapse admits the rows.
-    expect(turn).toMatchObject({
-      status: "failed",
-      failureKind: "internal",
-      settlementWake: "none",
-    });
-    const rows = await db.select().from(inboundMessages);
-    expect(rows.map((r) => [r.id, r.batchStatus]).sort()).toEqual(
-      [
-        [row, "pending"],
-        [deferred, "pending"],
-      ].sort(),
+    expect((await owed()).map((event) => event.id)).toEqual([
+      `cooldown-lapse-armed-${turnFailedWriteKey(executionKey)}`,
+      `turn-settled-${turnId}`,
+    ]);
+  });
+
+  it("closes the turn's open iteration in the same transaction", async () => {
+    const conv = await seedConversation(tx);
+    const { executionKey, turnId } = await openTurn(conv);
+    assertKind(
+      await tx((trx) => agentStore.claimIteration(trx, { turnId, iteration: 1, lease: 11 })),
+      "claimed",
     );
+
+    (await fail(conv, executionKey, "internal"))._unsafeUnwrap();
+
+    const iterations = await db
+      .select({ status: turnIterations.status })
+      .from(turnIterations)
+      .where(eq(turnIterations.turnId, turnId));
+    expect(iterations).toEqual([{ status: "failed" }]);
   });
 
-  it("arms the cooldown for a run that admitted no turn", async () => {
+  it("doubles the cooldown for a streak's second failure, owing no lapse wake", async () => {
     const conv = await seedConversation(tx);
+    const first = await openTurn(conv);
+    assertKind((await fail(conv, first.executionKey, "internal"))._unsafeUnwrap(), "armed");
+    await lapse(conv);
+    await db.delete(owedEvents);
+    const second = await openTurn(conv);
 
-    const outcome = (await fail(conv, "run-1"))._unsafeUnwrap();
+    const verdict = (await fail(conv, second.executionKey, "provider_unavailable"))._unsafeUnwrap();
 
-    assertKind(outcome, "armed");
-    expect(outcome.failedTurn).toBe(false);
-    expect(await cooldown(conv)).toEqual(outcome.state);
+    assertKind(verdict, "armed");
+    expect(verdict).toMatchObject({
+      turnId: second.turnId,
+      cooldownSeconds: 120,
+      consecutiveFailures: 2,
+      causeClass: "A",
+    });
+    expect(await cooldown(conv)).toMatchObject({
+      writeKey: turnFailedWriteKey(second.executionKey),
+      priorWriteKeys: [turnFailedWriteKey(first.executionKey)],
+    });
+    expect(await owed()).toEqual([]);
   });
 
-  it("arms nothing for a turn whose reply committed", async () => {
+  it("replays a committed arming write with its recorded blob and turn, writing nothing", async () => {
     const conv = await seedConversation(tx);
-    const row = await scheduledInbound(conv);
-    const admitted = await wake(conv, "run-1");
-    assertKind(admitted, "admitted");
+    const { executionKey } = await openTurn(conv);
+    const first = (await fail(conv, executionKey, "internal"))._unsafeUnwrap();
+    const before = { cooldown: await cooldown(conv), owed: await owed() };
+
+    const replayed = (await fail(conv, executionKey, "internal"))._unsafeUnwrap();
+
+    expect(replayed).toEqual(first);
+    expect({ cooldown: await cooldown(conv), owed: await owed() }).toEqual(before);
+  });
+
+  it("replays a committed non-arming write as failed for the key's turn", async () => {
+    const conv = await seedConversation(tx);
+    const { executionKey, turnId } = await openTurn(conv);
+    (await fail(conv, executionKey, "abandoned"))._unsafeUnwrap();
+
+    expect((await fail(conv, executionKey, "abandoned"))._unsafeUnwrap()).toEqual({
+      kind: "failed",
+      turnId,
+    });
+    expect(await owed()).toHaveLength(1);
+  });
+
+  it("returns no_turn and writes nothing when no turn holds the key", async () => {
+    const conv = await seedConversation(tx);
+
+    const verdict = (await fail(conv, "handle-message:never-admitted", "internal"))._unsafeUnwrap();
+
+    expect(verdict).toEqual({ kind: "no_turn" });
+    expect(await cooldown(conv)).toBeNull();
+    expect(await owed()).toEqual([]);
+  });
+
+  it("returns settled and writes nothing for a turn whose reply committed", async () => {
+    const conv = await seedConversation(tx);
+    const { executionKey, turnId, row } = await openTurn(conv);
     await recordTurnUserMessage(
       { runInTx: tx, turnStore: agentStore, transcriptStore: agentStore },
       {
         conversationId: conv.conversationId,
-        turnId: admitted.turn.id,
+        turnId,
         row: { ...conv.stamp, content: "fire", lastInboundMessageId: row },
       },
     );
@@ -156,60 +337,58 @@ describe("failTurn", () => {
         await agentStore.lockConversationForTurn(trx, conv.conversationId),
         "locked conversation",
       );
-      await agentStore.completeTurn(trx, locked, admitted.turn.id, reply.id);
+      await agentStore.completeTurn(trx, locked, turnId, reply.id);
     });
 
-    const outcome = (await fail(conv, "run-1"))._unsafeUnwrap();
-
-    expect(outcome).toEqual({ kind: "settled", status: "completed" });
+    expect((await fail(conv, executionKey, "internal"))._unsafeUnwrap()).toEqual({
+      kind: "settled",
+      turnId,
+      status: "completed",
+    });
     expect(await cooldown(conv)).toBeNull();
-    const [inbound] = await db.select().from(inboundMessages);
-    expect(inbound?.batchStatus).toBe("answered");
+    expect(await owed()).toEqual([]);
   });
 
-  it("a write retried after its commit returns the recorded epoch for a run with no turn, and advances nothing", async () => {
+  it("returns settled for a turn another write failed, and its own verdict to this write's retry with another kind", async () => {
     const conv = await seedConversation(tx);
-    const first = (await fail(conv, "run-1"))._unsafeUnwrap();
+    const { executionKey, turnId } = await openTurn(conv);
+    const first = (await fail(conv, executionKey, "internal"))._unsafeUnwrap();
     assertKind(first, "armed");
 
-    const retried = (await fail(conv, "run-1"))._unsafeUnwrap();
-
-    expect(retried).toEqual(first);
-    expect(await cooldown(conv)).toEqual(first.state);
-    expect(first.state.consecutiveFailures).toBe(1);
+    expect(
+      (await fail(conv, executionKey, "terminated", `failed:${executionKey}`))._unsafeUnwrap(),
+    ).toEqual({ kind: "settled", turnId, status: "failed" });
+    expect((await fail(conv, executionKey, "terminated"))._unsafeUnwrap()).toEqual(first);
+    expect((await cooldown(conv))?.consecutiveFailures).toBe(1);
   });
 
-  it("a write retried after its commit returns the recorded epoch for the turn it failed", async () => {
+  it("returns superseded for a late attempt of a write a later write replaced", async () => {
     const conv = await seedConversation(tx);
-    await scheduledInbound(conv);
-    await wake(conv, "run-1");
-    const first = (await fail(conv, "run-1"))._unsafeUnwrap();
-    assertKind(first, "armed");
+    const first = await openTurn(conv);
+    assertKind((await fail(conv, first.executionKey, "internal"))._unsafeUnwrap(), "armed");
+    await lapse(conv);
+    const second = await openTurn(conv);
+    assertKind((await fail(conv, second.executionKey, "internal"))._unsafeUnwrap(), "armed");
+    const before = await cooldown(conv);
 
-    const retried = (await fail(conv, "run-1"))._unsafeUnwrap();
-
-    expect(retried).toEqual(first);
-    expect(await cooldown(conv)).toEqual(first.state);
-  });
-
-  it("a later failure of the conversation advances the cooldown past a recorded write", async () => {
-    const conv = await seedConversation(tx);
-    const first = (await fail(conv, "run-1"))._unsafeUnwrap();
-    assertKind(first, "armed");
-
-    const second = (await fail(conv, "run-2"))._unsafeUnwrap();
-
-    assertKind(second, "armed");
-    expect(second.state).toMatchObject({
-      consecutiveFailures: 2,
-      writeKey: "errored-run-2",
-      priorWriteKeys: ["errored-run-1"],
+    expect((await fail(conv, first.executionKey, "internal"))._unsafeUnwrap()).toEqual({
+      kind: "superseded",
     });
+    expect(await cooldown(conv)).toEqual(before);
   });
 
-  it("stamps the epoch with the database's clock, not the process's", async () => {
-    // The conversation write returns the transaction's `now()`, here a time
-    // the process clock is years past.
+  it("returns conversation_not_found as a value", async () => {
+    const outcome = await failTurn(deps(), {
+      conversationId: randomUUID(),
+      executionKey: "handle-message:x",
+      kind: "internal",
+      writeKey: "turn-failed:handle-message:x",
+    });
+
+    expect(outcome._unsafeUnwrapErr()).toEqual({ kind: "conversation_not_found" });
+  });
+
+  it("bounds the transaction before the conversation write, and stamps the epoch with the database's clock", async () => {
     const dbNow = new Date("2020-01-01T00:00:00.000Z");
     const turnStore = mock<FailTurnDeps["turnStore"]>();
     turnStore.lockConversationForTurn.mockResolvedValue({
@@ -217,80 +396,85 @@ describe("failTurn", () => {
       cooldownState: null,
       now: dbNow,
     });
-    turnStore.failTurn.mockResolvedValue({ kind: "not_found" });
-    const conversationStore = mock<FailTurnDeps["conversationStore"]>();
-
-    const outcome = await failTurn(
-      { runInTx: fakeRunInTx, turnStore, conversationStore },
-      {
-        conversationId: "conv-1",
-        executionKey: "inngest:run-1",
-        writeKey: "errored-run-1",
-      },
-    );
-
-    const armed = outcome._unsafeUnwrap();
-    assertKind(armed, "armed");
-    expect(armed.state.lastErroredAt).toBe(dbNow.toISOString());
-    expect(conversationStore.writeCooldownState).toHaveBeenCalledWith(
-      expect.anything(),
-      "conv-1",
-      armed.state,
-    );
-  });
-
-  it("arms nothing on a Fail of an already failed turn under another key", async () => {
-    const conv = await seedConversation(tx);
-    await scheduledInbound(conv);
-    await wake(conv, "run-1");
-    const first = (await fail(conv, "run-1"))._unsafeUnwrap();
-    assertKind(first, "armed");
-
-    const second = (await failUnder(conv, "run-1", "another-report"))._unsafeUnwrap();
-
-    expect(second).toEqual({ kind: "settled", status: "failed" });
-    expect((await cooldown(conv))?.consecutiveFailures).toBe(1);
-  });
-
-  it("is an error for an unknown conversation", async () => {
-    const outcome = await failTurn(
-      { runInTx: tx, turnStore: agentStore, conversationStore: agentStore },
-      {
-        conversationId: crypto.randomUUID(),
-        executionKey: "inngest:run-1",
-        writeKey: "errored-run-1",
-      },
-    );
-
-    expect(outcome._unsafeUnwrapErr()).toEqual({ kind: "conversation_not_found" });
-  });
-
-  it("writes nothing for a late attempt of a write a later report's write replaced", async () => {
-    // A timed-out attempt that ran on after its retry completed and the next
-    // report wrote: with no turn to read, only the blob knows it was applied.
-    const conv = await seedConversation(tx);
-    assertKind((await fail(conv, "run-1"))._unsafeUnwrap(), "armed");
-    const later = (await fail(conv, "run-2"))._unsafeUnwrap();
-    assertKind(later, "armed");
-
-    expect((await fail(conv, "run-1"))._unsafeUnwrap()).toEqual({ kind: "superseded" });
-    expect(await cooldown(conv)).toEqual(later.state);
-  });
-
-  it("keeps the newest superseded keys up to the cap, evicting the oldest", async () => {
-    const conv = await seedConversation(tx);
-    for (const run of ["run-1", "run-2", "run-3", "run-4", "run-5"]) {
-      assertKind((await fail(conv, run))._unsafeUnwrap(), "armed");
-    }
-
-    expect(await cooldown(conv)).toMatchObject({
-      writeKey: "errored-run-5",
-      priorWriteKeys: ["errored-run-4", "errored-run-3", "errored-run-2"],
+    const open = {
+      id: "turn-1",
+      executionKey: "handle-message:x",
+      conversationId: "conv-1",
+      batchSource: "user" as const,
+      inboundIds: ["inbound-1"],
+      deferredIds: [],
+      settlementWake: "none" as const,
+      probedCooldownEpoch: null,
+      userMessageId: null,
+      pauses: 0,
+      createdAt: dbNow,
+    };
+    turnStore.findTurnByExecutionKey.mockResolvedValue({ ...open, status: "open" });
+    turnStore.failTurn.mockResolvedValue({
+      kind: "transitioned",
+      turn: { ...open, status: "failed", failureKind: "internal" },
     });
-    expect((await fail(conv, "run-2"))._unsafeUnwrap()).toEqual({ kind: "superseded" });
-    // Past the cap, a late attempt arms again: the residual.
-    const evicted = (await fail(conv, "run-1"))._unsafeUnwrap();
-    assertKind(evicted, "armed");
-    expect(evicted.state.consecutiveFailures).toBe(6);
+    turnStore.closeFailedTurnRows.mockResolvedValue({
+      kind: "closed",
+      iterations: 0,
+      toolCalls: 0,
+    });
+    const conversationStore = mock<FailTurnDeps["conversationStore"]>();
+    const owedEventsStore = mock<FailTurnDeps["owedEvents"]>();
+    owedEventsStore.record.mockResolvedValue([]);
+    const wakeRelay = mock<FailTurnDeps["relay"]>();
+
+    const verdict = (
+      await failTurn(
+        {
+          runInTx: fakeRunInTx,
+          turnStore,
+          conversationStore,
+          owedEvents: owedEventsStore,
+          relay: wakeRelay,
+        },
+        {
+          conversationId: "conv-1",
+          executionKey: "handle-message:x",
+          kind: "internal",
+          writeKey: "turn-failed:handle-message:x",
+        },
+      )
+    )._unsafeUnwrap();
+
+    assertKind(verdict, "armed");
+    expect(verdict.lastErroredAt).toBe(dbNow.toISOString());
+    const bounded = expectDefined(turnStore.boundExitWrite.mock.invocationCallOrder[0], "bound");
+    const locked = expectDefined(
+      turnStore.lockConversationForTurn.mock.invocationCallOrder[0],
+      "lock",
+    );
+    expect(bounded).toBeLessThan(locked);
+    expect(wakeRelay.wake).toHaveBeenCalledOnce();
+  });
+});
+
+describe("createFailTurnActivities", () => {
+  it("returns the verdict, and conversation_not_found as an outcome", async () => {
+    const { failTurnAndArm } = createFailTurnActivities(deps());
+    const conv = await seedConversation(tx);
+    const { executionKey, turnId } = await openTurn(conv);
+
+    expect(
+      await failTurnAndArm({
+        conversationId: conv.conversationId,
+        executionKey,
+        kind: "cancelled",
+        writeKey: turnFailedWriteKey(executionKey),
+      }),
+    ).toEqual({ ok: true, value: { kind: "failed", turnId } });
+    expect(
+      await failTurnAndArm({
+        conversationId: randomUUID(),
+        executionKey,
+        kind: "internal",
+        writeKey: turnFailedWriteKey(executionKey),
+      }),
+    ).toEqual({ ok: false, error: { kind: "conversation_not_found" } });
   });
 });
