@@ -77,7 +77,7 @@ export const TEST_PREFIX_VIOLATION = "throw" satisfies PrefixViolationPolicy;
 
 /** A turn in the state `status` names, for stubbing the turn store's reads. */
 export function turnFixture(
-  status: "open" | "completed" | "failed",
+  status: Turn["status"],
   over: { id?: string; executionKey?: string; userMessageId?: string | null } = {},
 ): Turn {
   const fields = {
@@ -96,6 +96,7 @@ export function turnFixture(
   return match(status)
     .returnType<Turn>()
     .with("open", () => ({ ...fields, status: "open" }))
+    .with("paused", () => ({ ...fields, status: "paused", pauses: 1, pauseReason: "auth" }))
     .with("completed", () => ({
       ...fields,
       status: "completed",
@@ -111,7 +112,7 @@ type TurnStoreDouble = Pick<
   | "getInboundBatching"
   | "findTurnByExecutionKey"
   | "getTurn"
-  | "findOpenTurn"
+  | "findHeldTurn"
   | "listPendingInbound"
   | "listInboundRows"
   | "admitTurn"
@@ -179,7 +180,9 @@ export function pendingInbound(rows: ReadonlyArray<TurnInboundRow>): TurnStoreDo
         source: row.source,
       };
     }),
-    findOpenTurn: vi.fn(async () => (turn?.status === "open" ? turn : undefined)),
+    findHeldTurn: vi.fn(async () =>
+      turn?.status === "open" || turn?.status === "paused" ? turn : undefined,
+    ),
     listPendingInbound: vi.fn(async () =>
       turn?.status === "open" ? [] : rows.map((row) => ({ id: row.id, source: row.source })),
     ),
@@ -194,13 +197,15 @@ export function pendingInbound(rows: ReadonlyArray<TurnInboundRow>): TurnStoreDo
       });
       return turn;
     }),
-    setTurnUserMessage: vi.fn(async (_tx, id: string, userMessageId: string) => {
-      if (turn?.id !== id) return { kind: "not_found" as const };
-      if (turn.status !== "open" || turn.userMessageId !== null) {
-        return { kind: "stale" as const, turn };
-      }
-      return settle({ ...turn, userMessageId });
-    }),
+    setTurnUserMessage: vi.fn(
+      async (_tx, id: string, generation: number, userMessageId: string) => {
+        if (turn?.id !== id) return { kind: "not_found" as const };
+        if (turn.status !== "open" || turn.pauses !== generation || turn.userMessageId !== null) {
+          return { kind: "stale" as const, turn };
+        }
+        return settle({ ...turn, userMessageId });
+      },
+    ),
     completeTurn: vi.fn(async (_tx, _locked, id: string, replyMessageId: string) => {
       if (turn?.id !== id) return { kind: "not_found" as const };
       if (turn.status !== "open") return { kind: "stale" as const, turn };
@@ -488,10 +493,14 @@ export function mockAgentStore(overrides?: Partial<AgentStore>): AgentStore {
     hasWaitingInbound: vi.fn().mockResolvedValue(false),
     listNewestWaitingInbound: vi.fn().mockResolvedValue([]),
     deferToTurn: vi.fn().mockResolvedValue({ kind: "not_found" }),
+    pauseTurn: vi.fn().mockResolvedValue({ kind: "not_found" }),
+    resumeTurn: vi.fn().mockResolvedValue({ kind: "not_found" }),
     consumeSettlementWake: vi.fn().mockResolvedValue({ kind: "not_found" }),
     clearCooldownEpoch: vi.fn().mockResolvedValue(false),
     boundExitWrite: vi.fn().mockResolvedValue(undefined),
-    readTurnLiveness: vi.fn().mockResolvedValue({ openTurn: null, waiting: null }),
+    readTurnLiveness: vi
+      .fn()
+      .mockResolvedValue({ openTurn: null, pausedTurn: null, waiting: null }),
     insertOrRecoverTurnInputs: vi.fn(async (_tx, _turnId, inputs) => inputs),
     getTurnInputs: vi.fn().mockResolvedValue(undefined),
     getTurnIteration: vi.fn().mockResolvedValue(undefined),

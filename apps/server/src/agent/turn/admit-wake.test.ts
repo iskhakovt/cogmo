@@ -141,7 +141,7 @@ async function settle(conv: Seeded, turnId: string): Promise<void> {
   const user = await message(conv, "user", turnId);
   const reply = await message(conv, "assistant", turnId);
   await tx(async (trx) => {
-    await turnStore.setTurnUserMessage(trx, turnId, user);
+    await turnStore.setTurnUserMessage(trx, turnId, 0, user);
     const locked = expectDefined(
       await turnStore.lockConversationForTurn(trx, conv.conversationId),
       "the conversation",
@@ -252,6 +252,27 @@ describe("admitWake", () => {
     });
   });
 
+  it("defers a wake's rows to the conversation's paused turn", async () => {
+    const conv = await seedConversation(tx);
+    const first = await inbound(conv, "scheduled");
+    await admit(conv, "run-1", first);
+    const paused = await onlyTurn();
+    await tx(async (trx) => {
+      const locked = expectDefined(
+        await turnStore.lockConversationForTurn(trx, conv.conversationId),
+        "the conversation",
+      );
+      assertKind(
+        await turnStore.pauseTurn(trx, locked, paused.id, { reason: "auth", generation: 1 }),
+        "paused",
+      );
+    });
+    const next = await inbound(conv, "scheduled");
+
+    expect(await admit(conv, "run-2", next)).toEqual({ kind: "deferred", turnId: paused.id });
+    expect(await onlyTurn()).toMatchObject({ status: "paused", deferredIds: [next] });
+  });
+
   describe("replay", () => {
     it("returns the recorded rows after a lost result, with an inbound arrived since", async () => {
       const conv = await seedConversation(tx);
@@ -278,6 +299,29 @@ describe("admitWake", () => {
       expect(await admit(conv, "run-1", first)).toEqual({ kind: "settled" });
       expect((await onlyTurn()).status).toBe("failed");
       expect(await statusOf(first)).toBe("pending");
+    });
+
+    it("returns a paused turn's rows, as an open one's", async () => {
+      const conv = await seedConversation(tx);
+      const first = await inbound(conv, "scheduled");
+      await admit(conv, "run-1", first);
+      const turnId = (await onlyTurn()).id;
+      await tx(async (trx) => {
+        const locked = expectDefined(
+          await turnStore.lockConversationForTurn(trx, conv.conversationId),
+          "the conversation",
+        );
+        assertKind(
+          await turnStore.pauseTurn(trx, locked, turnId, {
+            reason: "billing",
+            generation: 1,
+          }),
+          "paused",
+        );
+      });
+
+      expect(ids(await admit(conv, "run-1", first))).toEqual([first]);
+      expect((await onlyTurn()).status).toBe("paused");
     });
 
     it("is settled for a completed turn", async () => {
@@ -326,7 +370,7 @@ describe("admitWake", () => {
       await admit(conv, "run-1", a);
       const turnId = (await onlyTurn()).id;
       const user = await message(conv, "user", turnId);
-      await tx((trx) => turnStore.setTurnUserMessage(trx, turnId, user));
+      await tx((trx) => turnStore.setTurnUserMessage(trx, turnId, 0, user));
       await db.delete(inboundMessages).where(eq(inboundMessages.id, a));
 
       expect(ids(await admit(conv, "run-1", a))).toEqual([]);
@@ -518,14 +562,18 @@ describe("admitTurn", () => {
     });
   }
 
-  it("returns the admitted turn by id", async () => {
+  it("returns the admitted turn by id, with its claim time", async () => {
     const conv = await seedConversation(tx);
     const row = await inbound(conv, "scheduled");
 
     const verdict = (await admitTurnOf(conv, "run-1", row))._unsafeUnwrap();
 
     const turn = await onlyTurn();
-    expect(verdict).toEqual({ kind: "admitted", turnId: turn.id });
+    expect(verdict).toEqual({
+      kind: "admitted",
+      turnId: turn.id,
+      admittedAt: turn.createdAt.toISOString(),
+    });
   });
 
   it("returns an open cooldown by its epoch, and whether the wake owes the notice", async () => {

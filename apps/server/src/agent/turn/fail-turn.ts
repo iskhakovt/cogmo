@@ -35,7 +35,7 @@
  */
 
 import { err, ok, type Result } from "neverthrow";
-import { match } from "ts-pattern";
+import { match, P } from "ts-pattern";
 import type { Transaction, Transactor } from "../../db/index.js";
 import {
   buildTurnSettledEvent,
@@ -127,7 +127,7 @@ export async function failTurn(
             .with({ arms: false }, () => noArmingFail(args.writeKey))
             .exhaustive(),
         )
-        .with(undefined, { status: "open" }, { status: "completed" }, () =>
+        .with(undefined, { status: P.union("open", "paused", "completed") }, () =>
           noArmingFail(args.writeKey),
         )
         .exhaustive();
@@ -148,7 +148,7 @@ export async function failTurn(
             : { kind: "settled", turnId: id, status: "failed" },
         ),
       )
-      .with({ status: "open" }, async (open) => {
+      .with({ status: P.union("open", "paused") }, async (open) => {
         const failed = match(await turnStore.failTurn(tx, locked, args.executionKey, args.kind))
           .returnType<Turn>()
           .with({ kind: "transitioned" }, ({ turn: transitioned }) => transitioned)

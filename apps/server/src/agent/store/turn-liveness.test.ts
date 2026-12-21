@@ -107,6 +107,21 @@ async function openTurn(conv: Seeded, ids: ReadonlyArray<string>, createdAt: Dat
   return turn;
 }
 
+/** An open turn on `ids`, paused once for `auth`, claimed at `createdAt`. */
+async function pausedTurn(conv: Seeded, ids: ReadonlyArray<string>, createdAt: Date) {
+  const turn = await openTurn(conv, ids, createdAt);
+  const paused = await tx(async (trx) =>
+    turnStore.pauseTurn(
+      trx,
+      expectDefined(await turnStore.lockConversationForTurn(trx, conv.conversationId), "lock"),
+      turn.id,
+      { reason: "auth", generation: 1 },
+    ),
+  );
+  expect(paused.kind).toBe("paused");
+  return turn;
+}
+
 async function reply(conv: Seeded, cursor: string, createdAt: Date): Promise<void> {
   const row = await tx((trx) =>
     new DrizzleTranscriptStore().insertMessage(trx, {
@@ -142,7 +157,44 @@ function expectAge(ageMs: number | undefined, atLeastMs: number): void {
 describe("DrizzleTurnLivenessStore.readTurnLiveness", () => {
   it("reads nothing on an empty database", async () => {
     await cutoverAt(ago(60 * MIN));
-    expect(await read()).toEqual({ openTurn: null, waiting: null });
+    expect(await read()).toEqual({ openTurn: null, pausedTurn: null, waiting: null });
+  });
+
+  describe("the oldest paused turn", () => {
+    it("is the paused turn claimed first, aged from its claim, and not an open turn", async () => {
+      await cutoverAt(ago(60 * MIN));
+      const a = await conversation();
+      const b = await conversation();
+      const c = await conversation();
+      await pausedTurn(a, [await pending(a, ago(5 * MIN))], ago(4 * MIN));
+      const older = await pausedTurn(b, [await pending(b, ago(40 * MIN))], ago(26 * 60 * MIN));
+      const open = await openTurn(c, [await pending(c, ago(50 * MIN))], ago(45 * MIN));
+
+      const found = await read();
+      expect(found.pausedTurn).toMatchObject({
+        conversationId: b.conversationId,
+        turnId: older.id,
+      });
+      expectAge(found.pausedTurn?.ageMs, 26 * 60 * MIN);
+      expect(found.openTurn).toMatchObject({ turnId: open.id });
+    });
+
+    it("leaves a paused turn out of the oldest open turn, and a resumed one out of the paused", async () => {
+      await cutoverAt(ago(60 * MIN));
+      const conv = await conversation();
+      const turn = await pausedTurn(conv, [await pending(conv, ago(10 * MIN))], ago(9 * MIN));
+      expect((await read()).openTurn).toBeNull();
+
+      await tx(async (trx) =>
+        turnStore.resumeTurn(
+          trx,
+          expectDefined(await turnStore.lockConversationForTurn(trx, conv.conversationId), "lock"),
+          turn.id,
+          1,
+        ),
+      );
+      expect(await read()).toMatchObject({ openTurn: { turnId: turn.id }, pausedTurn: null });
+    });
   });
 
   describe("the oldest open turn", () => {
@@ -156,6 +208,26 @@ describe("DrizzleTurnLivenessStore.readTurnLiveness", () => {
       const { openTurn: found } = await read();
       expect(found).toMatchObject({ conversationId: b.conversationId, turnId: older.id });
       expectAge(found?.ageMs, 31 * MIN);
+    });
+
+    it("ages a resumed turn from its latest resume, ordering by it", async () => {
+      await cutoverAt(ago(120 * MIN));
+      const a = await conversation();
+      const b = await conversation();
+      const resumed = await pausedTurn(a, [await pending(a, ago(100 * MIN))], ago(90 * MIN));
+      await tx(async (trx) =>
+        turnStore.resumeTurn(
+          trx,
+          expectDefined(await turnStore.lockConversationForTurn(trx, a.conversationId), "lock"),
+          resumed.id,
+          1,
+        ),
+      );
+      const older = await openTurn(b, [await pending(b, ago(20 * MIN))], ago(10 * MIN));
+
+      const { openTurn: found } = await read();
+      expect(found).toMatchObject({ conversationId: b.conversationId, turnId: older.id });
+      expectAge(found?.ageMs, 10 * MIN);
     });
 
     it("leaves out a settled turn", async () => {
@@ -224,6 +296,16 @@ describe("DrizzleTurnLivenessStore.readTurnLiveness", () => {
       await cutoverAt(ago(60 * MIN));
       const conv = await conversation();
       await openTurn(conv, [await pending(conv, ago(30 * MIN))], ago(29 * MIN));
+      await pending(conv, ago(20 * MIN));
+      const counted = await pending(await conversation(), ago(5 * MIN));
+
+      expect((await read()).waiting).toMatchObject({ inboundId: counted });
+    });
+
+    it("leaves out a conversation with a paused turn, pending rows deferred to it included", async () => {
+      await cutoverAt(ago(60 * MIN));
+      const conv = await conversation();
+      await pausedTurn(conv, [await pending(conv, ago(30 * MIN))], ago(29 * MIN));
       await pending(conv, ago(20 * MIN));
       const counted = await pending(await conversation(), ago(5 * MIN));
 

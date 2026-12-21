@@ -69,6 +69,8 @@ export const TURN_ACTIVITY_OPTIONS = {
   deliverToSession: { startToCloseTimeout: "2m", retry: { maximumAttempts: 5 } },
   failDelivery: { startToCloseTimeout: "30s", retry: { maximumAttempts: 5 } },
   announceReply: { startToCloseTimeout: "30s", retry: { maximumAttempts: 5 } },
+  pauseTurn: { startToCloseTimeout: "30s", retry: { maximumAttempts: 5 } },
+  resumeTurn: { startToCloseTimeout: "30s", retry: { maximumAttempts: 5 } },
   failTurnAndArm: { startToCloseTimeout: "30s", retry: UNLIMITED },
 } as const satisfies Record<
   Exclude<keyof TurnActivities, "toolCall" | LocalTurnActivity>,
@@ -120,6 +122,15 @@ export const TELEMETRY_EMIT_OPTIONS = {
 export const ROUTE_WAKE_OPTIONS = {
   startToCloseTimeout: "30s",
   retry: { maximumAttempts: 10, maximumInterval: "1m" },
+} as const satisfies ActivityOptions;
+
+/**
+ * `notifyPaused`: best-effort, after a turn's first pause and after routing
+ * deferred a wake to a paused turn.
+ */
+export const NOTIFY_PAUSED_OPTIONS = {
+  startToCloseTimeout: "30s",
+  retry: { maximumAttempts: 3 },
 } as const satisfies ActivityOptions;
 
 /**

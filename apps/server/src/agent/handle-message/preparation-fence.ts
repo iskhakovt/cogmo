@@ -1,13 +1,15 @@
 /**
  * What holds one `prepareTurn` attempt to a turn no other attempt has
  * settled (design/turn-workflow.md → Activities → `prepareTurn`). The turn is
- * unsettled while it is `open` with no `turn_inputs`. Each write another turn
- * or a rebuild reads is guarded: in its own transaction, under the
- * conversation's lock, which a turn's failure and another attempt's freeze
- * take too. Each provider call is fenced: a read in a transaction of its own
- * just before it, which a call already in flight outlives. Once either finds
- * the turn settled, every later guard and fence stops the attempt with
- * {@link PreparationFence.stop}, which the use case turns into `superseded`.
+ * unsettled while it is `open` at the generation the attempt's build read,
+ * with no `turn_inputs`: a pause and resume since settle it for the attempt.
+ * Each write another turn or a rebuild reads is guarded: in its own
+ * transaction, under the conversation's lock, which a turn's failure, a
+ * pause and another attempt's freeze take too. Each provider call is fenced:
+ * a read in a transaction of its own just before it, which a call already in
+ * flight outlives. Once either finds the turn settled, every later guard and
+ * fence stops the attempt with {@link PreparationFence.stop}, which the use
+ * case turns into `superseded`.
  */
 
 import type { Transaction, Transactor } from "../../db/index.js";
@@ -61,7 +63,7 @@ export interface PreparationFence {
 
 export function preparationFence(
   deps: PreparationFenceDeps,
-  turn: { id: string; conversationId: string },
+  turn: { id: string; conversationId: string; pauses: number },
 ): PreparationFence {
   const stop = new Error("prepareTurn: another attempt settled the turn");
   let superseded = false;
@@ -69,7 +71,7 @@ export function preparationFence(
   const settled = async (tx: Transaction): Promise<boolean> => {
     const current = await deps.agentStore.getTurn(tx, turn.id);
     const inputs = await deps.agentStore.getTurnInputs(tx, turn.id);
-    return current?.status !== "open" || inputs !== undefined;
+    return current?.status !== "open" || current.pauses !== turn.pauses || inputs !== undefined;
   };
   const settledNow = async (): Promise<boolean> => {
     if (!superseded) superseded = await deps.runInTx(settled);

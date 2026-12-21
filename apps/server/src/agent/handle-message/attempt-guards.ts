@@ -2,11 +2,15 @@ import { match } from "ts-pattern";
 import type { Transaction, Transactor } from "../../db/index.js";
 import type { TurnStatusValue } from "../store/schema.js";
 
-/** Whether the turn still runs, so an iteration's use case may read on and write. */
+/**
+ * Whether the turn still runs, so an iteration's use case may read on and
+ * write. A paused turn is not runnable: only a late attempt of the
+ * generation before the pause reads it.
+ */
 export function turnRuns(status: TurnStatusValue): boolean {
   return match(status)
     .with("open", () => true)
-    .with("completed", "failed", () => false)
+    .with("paused", "completed", "failed", () => false)
     .exhaustive();
 }
 

@@ -117,7 +117,7 @@ async function complete(inboundId: string, reply: StoredContent): Promise<string
       content: "hello",
       ...stamp,
     });
-    await agentStore.setTurnUserMessage(trx, turn.id, user.id);
+    await agentStore.setTurnUserMessage(trx, turn.id, 0, user.id);
     const replyRow = await agentStore.insertMessage(trx, {
       conversationId: conv.conversationId,
       role: "assistant",

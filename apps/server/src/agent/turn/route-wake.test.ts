@@ -4,9 +4,10 @@
  * nothing twice.
  */
 
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
+import { z } from "zod";
 import type { Database, Transactor } from "../../db/index.js";
 import { logger } from "../../logger.js";
 import type { OwedEventRelay } from "../../temporal/owed/relay.js";
@@ -14,9 +15,11 @@ import { DrizzleOwedEventStore } from "../../temporal/store/index.js";
 import { owedEvents } from "../../temporal/store/schema.js";
 import { seedConversation } from "../../test/agent-store-fixtures.js";
 import { assertKind, expectDefined } from "../../test/assertions.js";
+import { mockDeliveryRouter } from "../../test/factories.js";
 import { createTestDatabase, truncateAll } from "../../test/pglite.js";
 import { inboundMessages } from "../../transport/store/schema.js";
 import type { RouteWakeArgs, TurnWakeOrigin } from "../handle-message/turn-activities.js";
+import { DrizzleAgentStore } from "../store/index.js";
 import { turns } from "../store/schema.js";
 import { DrizzleTurnStore } from "../store/turns.js";
 import { admitWake } from "./admit-wake.js";
@@ -63,6 +66,60 @@ async function inbound(conv: Seeded): Promise<string> {
     })
     .returning({ id: inboundMessages.id });
   return expectDefined(row, "the inbound row").id;
+}
+
+const IdRowsSchema = z.object({ rows: z.array(z.object({ id: z.string() })) });
+
+/** A pending `user` inbound, on a session of the conversation. */
+async function userInbound(conv: Seeded): Promise<string> {
+  const session = expectDefined(
+    IdRowsSchema.parse(
+      await db.execute(sql`
+        WITH ch AS (
+          INSERT INTO channels (type, credentials, identity_mode)
+          VALUES ('web', '{}', 'fixed')
+          ON CONFLICT DO NOTHING RETURNING id
+        )
+        INSERT INTO channel_sessions (channel_id, platform_address, conversation_id, status, receive)
+        SELECT id, gen_random_uuid()::text, ${conv.conversationId}, 'active', 'routed'
+        FROM (SELECT id FROM ch UNION ALL SELECT id FROM channels) AS c LIMIT 1
+        RETURNING id::text
+      `),
+    ).rows[0],
+    "the session",
+  ).id;
+  const [row] = await db
+    .insert(inboundMessages)
+    .values({
+      source: "user",
+      batchStatus: "pending",
+      channelSessionId: session,
+      conversationId: conv.conversationId,
+      content: "from user",
+      platformTs: new Date(),
+    })
+    .returning({ id: inboundMessages.id });
+  return expectDefined(row, "the inbound row").id;
+}
+
+/** Pause the held turn at `generation`, or resume it from that generation. */
+async function transition(
+  conv: Seeded,
+  turnId: string,
+  to: "paused" | "open",
+  generation: number,
+): Promise<void> {
+  await tx(async (trx) => {
+    const locked = expectDefined(
+      await turnStore.lockConversationForTurn(trx, conv.conversationId),
+      "lock",
+    );
+    const moved =
+      to === "paused"
+        ? await turnStore.pauseTurn(trx, locked, turnId, { reason: "auth", generation })
+        : await turnStore.resumeTurn(trx, locked, turnId, generation);
+    expect(moved.kind).toBe(to === "paused" ? "paused" : "resumed");
+  });
 }
 
 /** A turn held open on the conversation, admitting its pending rows. */
@@ -154,6 +211,103 @@ describe("routeWake", () => {
       expect(d.relay.wake).not.toHaveBeenCalled();
     });
 
+    it("Defers a user-triggered wake to a paused turn and owes the pause notice at its generation", async () => {
+      const conv = await seedConversation(tx);
+      await inbound(conv);
+      const held = await holdTurn(conv);
+      await transition(conv, held, "paused", 1);
+      const a = await inbound(conv);
+      const b = await userInbound(conv);
+      const d = deps(tx);
+
+      const routed = await routeWake(
+        d,
+        args(conv, { origin: "window", triggerInboundId: b }, "ready-1"),
+      );
+
+      expect(routed._unsafeUnwrap()).toEqual({
+        kind: "notify_paused",
+        turnId: held,
+        generation: 1,
+      });
+      expect(await turnRow(held)).toMatchObject({ status: "paused", deferredIds: [a, b] });
+      expect(await statusOf(b)).toBe("pending");
+      expect(await owedRows()).toEqual([]);
+      expect(d.relay.wake).not.toHaveBeenCalled();
+    });
+
+    it("owes the pause notice at the generation of a later pause", async () => {
+      const conv = await seedConversation(tx);
+      await inbound(conv);
+      const held = await holdTurn(conv);
+      await transition(conv, held, "paused", 1);
+      await transition(conv, held, "open", 1);
+      await transition(conv, held, "paused", 2);
+      const row = await userInbound(conv);
+
+      const routed = await routeWake(
+        deps(tx),
+        args(conv, { origin: "window", triggerInboundId: row }, "ready-1"),
+      );
+
+      expect(routed._unsafeUnwrap()).toEqual({
+        kind: "notify_paused",
+        turnId: held,
+        generation: 2,
+      });
+    });
+
+    it.each([
+      ["a scheduled trigger", "scheduled"],
+      ["no trigger", "none"],
+    ] as const)("Defers a wake with %s to a paused turn with no notice", async (_, trigger) => {
+      const conv = await seedConversation(tx);
+      await inbound(conv);
+      const held = await holdTurn(conv);
+      await transition(conv, held, "paused", 1);
+      const row = await inbound(conv);
+
+      const routed = await routeWake(
+        deps(tx),
+        args(
+          conv,
+          { origin: "window", triggerInboundId: trigger === "none" ? null : row },
+          "ready-1",
+        ),
+      );
+
+      expect(routed._unsafeUnwrap()).toEqual({ kind: "deferred", turnId: held });
+      expect((await turnRow(held)).deferredIds).toEqual([row]);
+    });
+
+    it("Defers a user-triggered wake to an open turn with no notice", async () => {
+      const conv = await seedConversation(tx);
+      await inbound(conv);
+      const held = await holdTurn(conv);
+      const row = await userInbound(conv);
+
+      const routed = await routeWake(
+        deps(tx),
+        args(conv, { origin: "window", triggerInboundId: row }, "ready-1"),
+      );
+
+      expect(routed._unsafeUnwrap()).toEqual({ kind: "deferred", turnId: held });
+    });
+
+    it("is none with no pending row, before a paused turn is read", async () => {
+      const conv = await seedConversation(tx);
+      const row = await userInbound(conv);
+      const held = await holdTurn(conv);
+      await transition(conv, held, "paused", 1);
+
+      const routed = await routeWake(
+        deps(tx),
+        args(conv, { origin: "window", triggerInboundId: row }, "ready-1"),
+      );
+
+      expect(routed._unsafeUnwrap()).toEqual({ kind: "none" });
+    });
+
     it("forwards the owed turn/wake when no turn is held, claiming nothing", async () => {
       const conv = await seedConversation(tx);
       const row = await inbound(conv);
@@ -229,6 +383,25 @@ describe("routeWake", () => {
       expect(d.relay.wake).toHaveBeenCalledTimes(1);
     });
 
+    it.each(["settlement", "cooldown_lapse"] as const)(
+      "forwards a %s wake beside a paused turn, deferring nothing",
+      async (origin) => {
+        const conv = await seedConversation(tx);
+        await inbound(conv);
+        const held = await holdTurn(conv);
+        await transition(conv, held, "paused", 1);
+        await userInbound(conv);
+        const wake: TurnWakeOrigin =
+          origin === "settlement" ? { origin, turnId: held } : { origin };
+
+        const routed = await routeWake(deps(tx), args(conv, wake, "ready-1"));
+
+        expect(routed._unsafeUnwrap()).toEqual({ kind: "forwarded" });
+        expect((await turnRow(held)).deferredIds).toEqual([]);
+        expect((await owedRows()).map((row) => row.eventId)).toEqual(["turn-wake-ready-1"]);
+      },
+    );
+
     it("forwards a lapse wake beside a held turn, deferring nothing", async () => {
       const conv = await seedConversation(tx);
       await inbound(conv);
@@ -270,6 +443,32 @@ describe("routeWake", () => {
         turnId: held,
       });
       expect((await turnRow(held)).deferredIds).toEqual([a, b]);
+    });
+
+    it("returns notify_paused again while the turn stays paused, and deferred once it resumed", async () => {
+      const conv = await seedConversation(tx);
+      await inbound(conv);
+      const held = await holdTurn(conv);
+      await transition(conv, held, "paused", 1);
+      const a = await userInbound(conv);
+      const wake = { origin: "window", triggerInboundId: a } as const;
+      const notice = { kind: "notify_paused", turnId: held, generation: 1 };
+
+      expect((await routeWake(deps(tx), args(conv, wake, "ready-1")))._unsafeUnwrap()).toEqual(
+        notice,
+      );
+      expect((await routeWake(deps(tx), args(conv, wake, "ready-1")))._unsafeUnwrap()).toEqual(
+        notice,
+      );
+      expect((await turnRow(held)).deferredIds).toEqual([a]);
+
+      await transition(conv, held, "open", 1);
+      expect((await routeWake(deps(tx), args(conv, wake, "ready-1")))._unsafeUnwrap()).toEqual({
+        kind: "deferred",
+        turnId: held,
+      });
+      expect((await turnRow(held)).deferredIds).toEqual([a]);
+      expect(await owedRows()).toEqual([]);
     });
 
     it("records the turn/wake once across a transaction re-run and a retried attempt", async () => {
@@ -342,10 +541,14 @@ describe("routeWake", () => {
 });
 
 describe("createRouteWakeActivities", () => {
+  function activityDeps(deliveryRouter: ReturnType<typeof mockDeliveryRouter>) {
+    return { ...deps(tx), agentStore: new DrizzleAgentStore(), deliveryRouter };
+  }
+
   it("returns the verdict, and a deleted conversation as an outcome", async () => {
     const conv = await seedConversation(tx);
     await inbound(conv);
-    const { routeWake: activity } = createRouteWakeActivities(deps(tx));
+    const { routeWake: activity } = createRouteWakeActivities(activityDeps(mockDeliveryRouter()));
 
     expect(
       await activity(args(conv, { origin: "window", triggerInboundId: null }, "ready-1")),
@@ -360,5 +563,25 @@ describe("createRouteWakeActivities", () => {
         wake: { origin: "cooldown_lapse" },
       }),
     ).toEqual({ ok: false, error: { kind: "conversation_not_found" } });
+  });
+
+  it("binds notifyPaused: the notice for a turn paused at the generation", async () => {
+    const conv = await seedConversation(tx);
+    await inbound(conv);
+    const turnId = await holdTurn(conv);
+    await tx(async (trx) => {
+      const locked = expectDefined(
+        await turnStore.lockConversationForTurn(trx, conv.conversationId),
+        "lock",
+      );
+      await turnStore.pauseTurn(trx, locked, turnId, { reason: "auth", generation: 1 });
+    });
+    const deliveryRouter = mockDeliveryRouter();
+    const { notifyPaused } = createRouteWakeActivities(activityDeps(deliveryRouter));
+
+    await notifyPaused({ conversationId: conv.conversationId, turnId, generation: 2 });
+    expect(deliveryRouter.notifyConversation).not.toHaveBeenCalled();
+    await notifyPaused({ conversationId: conv.conversationId, turnId, generation: 1 });
+    expect(deliveryRouter.notifyConversation).toHaveBeenCalledOnce();
   });
 });

@@ -295,8 +295,8 @@ The open-turn check of [turn-batching.md](turn-batching.md#rollout) → Rollout 
 
 | Signal | Rows | Age |
 |-|-|-|
-| **Oldest open turn** | `turns` with `status = 'open'`, through `uq_turns_open` | `now()` − `turns.created_at`, the claim's time |
-| **Oldest paused turn** | `turns` with `status = 'paused'`, through `uq_turns_open` | The same |
+| **Oldest open turn** | `turns` with `status = 'open'`, through `uq_turns_open`, oldest by its age's start | `now()` − `coalesce(turns.resumed_at, turns.created_at)`: its latest resume, else the claim's time |
+| **Oldest paused turn** | `turns` with `status = 'paused'`, through `uq_turns_open` | `now()` − `turns.created_at`, the claim's time |
 | **Longest-waiting row** | `inbound_messages` with `batch_status = 'pending'`, through `idx_inbound_pending`, created after the cutover, in a conversation with no held turn (`open` or `paused`) and outside its cooldown | `now()` − the later of the row's `created_at` and its conversation's cooldown end |
 
 - **Waiting rows are `pending` rows.** A `claimed` row has a held turn (`chk_inbound_turn`, and only Complete, Fail and Interrupt end a turn, each moving its rows), so "no held turn" leaves `pending` alone. A row deferred to a paused turn is skipped with it: the pause's own verdict covers it. `legacy`, `answered` and `exempt` rows are never read.
@@ -311,8 +311,8 @@ The open-turn check of [turn-batching.md](turn-batching.md#rollout) → Rollout 
 |-|-|-|-|
 | No read has succeeded for longer than `unreadAfter` | warn | `stale` | `stale: open turns could not be read for too long` |
 | The oldest open turn is at least `openAfter` old | warn | `wedged` | `wedged: a turn has been open for too long` |
-| A paused turn exists | warn | `retrying` | `retrying: a turn is paused, waiting for its model provider` |
 | The longest-waiting row has waited at least `waitingAfter` | warn | `stale` | `stale: a message has waited too long with no turn to answer it` |
+| A paused turn exists | warn | `retrying` | `retrying: a turn is paused, waiting for its model provider` |
 | Otherwise | pass | — | — |
 
 `observedValue` is the deciding age, or under `pass` the larger of the oldest open turn's and the longest-waiting row's, 0 when neither has a row; `null` before the first read. `detail`, which reaches the verdict log line only, names the row and nothing else: `conversation=<id> turn=<id> age=<s>s` or `conversation=<id> inbound=<id> age=<s>s`. No content, names or addresses.
@@ -425,5 +425,5 @@ Messaging the owner when the loop warns works only for a 409 or a wedged handler
 - `cron_heartbeats`: a monotone `last_tick`, a baseline that keeps existing rows and returns all, `no_row`, and a write held on a row lock returning `write_failed` at its deadline, on PGlite and postgres-js.
 - The overdue rule: just inside and past each cutoff, from `last_tick` and from `created_at`: the second tick plus 5 minutes per-minute and six-hourly, the next tick plus 30 minutes daily and weekly; one failed daily run warns; `unrecorded`.
 - The read path: first verdicts from the baseline, evaluation continuing while a read hangs, one warn per failed streak, one recovered line.
-- Open turns, on PGlite: the oldest open turn's age; an open turn past `openAfter` beside an older paused turn (`wedged`), and a paused turn beside an older open turn under `openAfter` (`retrying`); a waiting row before and after the cutover, in cooldown and after it, with an open turn, and with a later stage reply counted from the row; `legacy`, `exempt` and `answered` rows not read. The verdict: each row at its threshold, precedence, and `detail` carrying ids and an age only.
+- Open turns, on PGlite: the oldest open turn's age; an open turn past `openAfter` beside an older paused turn (`wedged`), a resumed turn aged from its resume, a waiting row past `waitingAfter` beside a paused turn (`stale`), and a paused turn beside an older open turn under `openAfter` and a row under `waitingAfter` (`retrying`); a waiting row before and after the cutover, in cooldown and after it, with an open turn, and with a later stage reply counted from the row; `legacy`, `exempt` and `answered` rows not read. The verdict: each row at its threshold, precedence, and `detail` carrying ids and an age only.
 - `createCronFunction`: the event's `scheduledAt` on every return path, nothing on a throw, the same tick from a late or retried step, `no_tick`, nothing on `model-catalog/refresh.requested`, one write under `@inngest/test` replay; and an invariant test that every cron-triggered function is one `CronHeartbeats` recorded.

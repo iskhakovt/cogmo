@@ -63,6 +63,7 @@ export interface TurnRetentionStore {
 /** Which statuses the sweep reads as terminal; a new status takes a side here. */
 const SWEPT: { readonly [S in TurnStatusValue]: boolean } = {
   open: false,
+  paused: false,
   completed: true,
   failed: true,
 };

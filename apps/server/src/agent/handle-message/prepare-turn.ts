@@ -1,7 +1,7 @@
 import { err, ok, type Result } from "neverthrow";
 import type { Logger } from "pino";
 import * as R from "remeda";
-import { match } from "ts-pattern";
+import { match, P } from "ts-pattern";
 import type { Durable } from "../../inngest/durable.js";
 import { logger } from "../../logger.js";
 import type { OwedEventRelay } from "../../temporal/owed/relay.js";
@@ -39,6 +39,7 @@ import {
   transcribeVoice,
   writeTurnUserRow,
 } from "./record-user-message.js";
+import type { PrepareTurnArgs } from "./turn-activities.js";
 import { viewRewriteOf } from "./view-rewrite.js";
 
 export interface PrepareTurnDeps
@@ -98,11 +99,13 @@ const MAX_BUILDS = 3;
  * builds again over them, at most `MAX_BUILDS` times; a turn still
  * unsettled after the last build throws.
  *
- * `turn_failed` for a turn that failed before its inputs were frozen.
+ * `turn_failed` for a turn that failed before its inputs were frozen, and
+ * for an attempt of a generation the turn has resumed past: a late attempt
+ * from before a pause, which builds and freezes nothing.
  */
 export async function prepareTurn(
   deps: PrepareTurnDeps,
-  args: { turnId: string },
+  args: PrepareTurnArgs,
 ): Promise<Result<PreparedTurn, PrepareTurnError>> {
   // One read more than builds: what the last build left settled is returned too.
   for (let build = 0; ; build++) {
@@ -113,8 +116,12 @@ export async function prepareTurn(
     if (turn === undefined) throw new Error(`prepareTurn: no turn ${args.turnId}`);
     const outcome = await match(turn)
       .returnType<Promise<Result<PreparedTurn, PrepareTurnError> | null>>()
-      .with({ status: "failed" }, async () => ok({ kind: "turn_failed" }))
+      // A paused turn is not runnable: a late attempt of the generation before the pause stops.
+      .with({ status: P.union("failed", "paused") }, async () => ok({ kind: "turn_failed" }))
       .with({ status: "completed" }, async () => ok(storedDecision(turn.id, inputs)))
+      .with({ status: "open", pauses: P.when((pauses) => pauses > args.generation) }, async () =>
+        ok({ kind: "turn_failed" }),
+      )
       .with({ status: "open" }, async (open) => {
         if (inputs !== undefined) return ok({ kind: "prepared", voice: inputs.voiceMode });
         if (build === MAX_BUILDS) {
@@ -161,10 +168,11 @@ async function buildAndFreeze(
 }
 
 /**
- * Store the turn's inputs while it is open, under the conversation's lock,
- * which a turn's failure and another attempt's freeze take too: `turn_failed`
- * once it failed, the stored decision once another attempt froze it (a
- * completed turn included), and null,
+ * Store the turn's inputs while it is open at the generation the build read,
+ * under the conversation's lock, which a turn's failure, a pause and another
+ * attempt's freeze take too: `turn_failed` once it failed or paused since,
+ * the stored decision once another attempt froze it (a completed turn
+ * included), and null,
  * to build again, when an original the view sent was marked rejected since it
  * loaded, since every rebuild renders that original's placeholder.
  */
@@ -183,8 +191,11 @@ async function freezeInputs(
     const frozen = await deps.agentStore.getTurnInputs(tx, turn.id);
     return match(current)
       .returnType<Promise<PreparedTurn | null>>()
-      .with({ status: "failed" }, async () => ({ kind: "turn_failed" }))
+      .with({ status: P.union("failed", "paused") }, async () => ({ kind: "turn_failed" }))
       .with({ status: "completed" }, async () => storedDecision(turn.id, frozen))
+      .with({ status: "open", pauses: P.when((pauses) => pauses !== turn.pauses) }, async () => ({
+        kind: "turn_failed",
+      }))
       .with({ status: "open" }, async () => {
         if (frozen !== undefined) return { kind: "prepared", voice: frozen.voiceMode };
         const rejected =
@@ -503,10 +514,11 @@ async function build(
 
 /**
  * A turn none of whose rows is left before its user row, every one deleted
- * with its channel: failed `rows_deleted` under the conversation's lock while
- * it is open with no user row, as admission's replay fails it, and
- * `turn_failed`. A turn another attempt gave its user row since this one read
- * it is `superseded`, to build again over the rows.
+ * with its channel. `turn_failed` in both cases, writing the `rows_deleted`
+ * Fail under the conversation's lock only while the turn is open at the
+ * generation the build read with no user row, as admission's replay fails
+ * it. A turn another attempt gave its user row since this one read it is
+ * `superseded`, to build again over the rows.
  */
 async function failEmptied(
   deps: BuildDeps,
@@ -517,7 +529,9 @@ async function failEmptied(
     if (locked === undefined)
       throw new Error(`prepareTurn: no conversation ${turn.conversationId}`);
     const current = await deps.agentStore.getTurn(tx, turn.id);
-    if (current?.status !== "open") return { kind: "settled" } as const;
+    if (current?.status !== "open" || current.pauses !== turn.pauses) {
+      return { kind: "settled" } as const;
+    }
     if (current.userMessageId !== null) return { kind: "recorded" } as const;
     const written = await failEmptiedTurn(
       tx,
@@ -581,6 +595,7 @@ async function recordUserRow(
     conversationId: turn.conversationId,
     snapshot: args.snapshot,
     turnId: turn.id,
+    generation: turn.pauses,
     maxInboundId: batchCursors(inboundMessages).maxInboundId,
     substitutedMessages,
   });

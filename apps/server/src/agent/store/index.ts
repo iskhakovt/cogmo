@@ -401,7 +401,7 @@ export class DrizzleAgentStore implements AgentStore {
   readonly lockConversationForTurn = this.#turns.lockConversationForTurn.bind(this.#turns);
   readonly findTurnByExecutionKey = this.#turns.findTurnByExecutionKey.bind(this.#turns);
   readonly getTurn = this.#turns.getTurn.bind(this.#turns);
-  readonly findOpenTurn = this.#turns.findOpenTurn.bind(this.#turns);
+  readonly findHeldTurn = this.#turns.findHeldTurn.bind(this.#turns);
   readonly getInboundBatching = this.#turns.getInboundBatching.bind(this.#turns);
   readonly listPendingInbound = this.#turns.listPendingInbound.bind(this.#turns);
   readonly hasWaitingInbound = this.#turns.hasWaitingInbound.bind(this.#turns);
@@ -409,6 +409,8 @@ export class DrizzleAgentStore implements AgentStore {
   readonly listInboundRows = this.#turns.listInboundRows.bind(this.#turns);
   readonly admitTurn = this.#turns.admitTurn.bind(this.#turns);
   readonly deferToTurn = this.#turns.deferToTurn.bind(this.#turns);
+  readonly pauseTurn = this.#turns.pauseTurn.bind(this.#turns);
+  readonly resumeTurn = this.#turns.resumeTurn.bind(this.#turns);
   readonly setTurnUserMessage = this.#turns.setTurnUserMessage.bind(this.#turns);
   readonly completeTurn = this.#turns.completeTurn.bind(this.#turns);
   readonly failTurn = this.#turns.failTurn.bind(this.#turns);

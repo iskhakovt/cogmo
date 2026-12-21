@@ -2,16 +2,18 @@
  * `route-wake` on the dev server: an `inbound/ready` dispatched to
  * `routeWakeWorkflow`, the origin each shape reads as, the verdicts and a
  * deleted conversation returned as the run's result, the activity's budget,
- * one run per event id, and a first attempt lost after its commit. The
- * activity is a fake scripted per wake, except for the wakes it routes
- * through the real binding against the file's database.
+ * one run per event id, a first attempt lost after its commit, and the pause
+ * notice a wake deferred to a paused turn owes. The activity is a fake
+ * scripted per wake, except for the wakes it routes through the real binding
+ * against the file's database; the pause notice is the real binding, failing
+ * for the conversations a test names.
  */
 
 import { randomBytes, randomUUID } from "node:crypto";
 import { eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/postgres-js";
 import postgres from "postgres";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import * as schema from "../db/schemas.js";
 import { type Transactor, transactor } from "../db/transactor.js";
 import type { InboundReadyData } from "../inngest/events.js";
@@ -20,17 +22,21 @@ import { FLOW_CAPS, flowWorkflowId } from "../temporal/flow/dispatcher.js";
 import { DrizzleOwedEventStore } from "../temporal/store/index.js";
 import { owedEvents } from "../temporal/store/schema.js";
 import { type FlowHarness, recordHistory, startFlowHarness } from "../temporal/test/harness.js";
-import { expectDefined, expectOk } from "../test/assertions.js";
+import { assertKind, expectDefined, expectOk } from "../test/assertions.js";
+import { mockDeliveryRouter } from "../test/factories.js";
 import { fileDatabaseUrl, fileDefaultUserId } from "../test/integration-file.js";
-import { inboundMessages } from "../transport/store/schema.js";
+import type { DeliveryRouter } from "../transport/delivery-router.js";
+import { channelSessions, channels, inboundMessages } from "../transport/store/schema.js";
 import type {
   ConversationNotFound,
+  NotifyPausedArgs,
   RouteWakeActivities,
   RouteWakeArgs,
   RouteWakeVerdict,
 } from "./handle-message/turn-activities.js";
 import { DrizzleAgentStore } from "./store/index.js";
 import { DrizzleTurnStore } from "./store/turns.js";
+import { admitWake } from "./turn/admit-wake.js";
 import { createRouteWakeActivities } from "./turn/route-wake.js";
 import { turnFunctions } from "./turn-functions.js";
 
@@ -38,6 +44,11 @@ let flow: FlowHarness;
 let sql: ReturnType<typeof postgres>;
 let runInTx: Transactor;
 const agentStore = new DrizzleAgentStore();
+const turnStore = new DrizzleTurnStore();
+const owedEventStore = new DrizzleOwedEventStore();
+const notifyConversation = vi
+  .fn<DeliveryRouter["notifyConversation"]>()
+  .mockResolvedValue(undefined);
 
 /** What each wake's attempts return, by `inbound/ready` id, in order; the last repeats. */
 const scripts = new Map<
@@ -46,19 +57,30 @@ const scripts = new Map<
 >();
 /** Wakes routed by the real binding, whose first attempt fails after its commit. */
 const committedThenLost = new Set<string>();
+/** Wakes routed by the real binding. */
+const routedForReal = new Set<string>();
+/** Conversations whose pause notice fails every attempt. */
+const failingNotice = new Set<string>();
 const calls: RouteWakeArgs[] = [];
+const noticeCalls: NotifyPausedArgs[] = [];
+
+function real(): RouteWakeActivities {
+  return createRouteWakeActivities({
+    runInTx,
+    turnStore,
+    owedEvents: owedEventStore,
+    relay: { wake: async () => undefined },
+    agentStore,
+    deliveryRouter: mockDeliveryRouter({ notifyConversation }),
+  });
+}
 
 const activities: RouteWakeActivities = {
   routeWake: async (args) => {
     calls.push(args);
+    if (routedForReal.has(args.wakeEventId)) return real().routeWake(args);
     if (committedThenLost.has(args.wakeEventId)) {
-      const real = createRouteWakeActivities({
-        runInTx,
-        turnStore: new DrizzleTurnStore(),
-        owedEvents: new DrizzleOwedEventStore(),
-        relay: { wake: async () => undefined },
-      });
-      const routed = await real.routeWake(args);
+      const routed = await real().routeWake(args);
       if (callsOf(args.wakeEventId).length === 1) throw new Error("worker lost after the commit");
       return routed;
     }
@@ -66,6 +88,11 @@ const activities: RouteWakeActivities = {
     const next = expectDefined(script.length > 1 ? script.shift() : script[0], "an attempt");
     if (next === "throw") throw new Error("connection terminated");
     return next;
+  },
+  notifyPaused: async (args) => {
+    noticeCalls.push(args);
+    if (failingNotice.has(args.conversationId)) throw new Error("delivery unreachable");
+    return real().notifyPaused(args);
   },
 };
 
@@ -128,6 +155,120 @@ async function seedPending(): Promise<string> {
     });
     return conversation.id;
   });
+}
+
+/** A pending inbound on the conversation; a `user` one arrives on a session. */
+async function pendingRow(conversationId: string, source: "user" | "scheduled"): Promise<string> {
+  return runInTx(async (tx) => {
+    const session =
+      source === "user"
+        ? await tx
+            .insert(channels)
+            .values({ type: "web", credentials: {}, identityMode: "fixed" })
+            .onConflictDoNothing()
+            .returning({ id: channels.id })
+            .then(async (inserted) => {
+              const channelId =
+                inserted[0]?.id ??
+                expectDefined(
+                  (await tx.select({ id: channels.id }).from(channels).limit(1))[0],
+                  "a channel",
+                ).id;
+              const [row] = await tx
+                .insert(channelSessions)
+                .values({
+                  channelId,
+                  platformAddress: randomUUID(),
+                  conversationId,
+                  status: "active",
+                  receive: "routed",
+                })
+                .returning({ id: channelSessions.id });
+              return expectDefined(row, "the session").id;
+            })
+        : undefined;
+    const [row] = await tx
+      .insert(inboundMessages)
+      .values({
+        source,
+        batchStatus: "pending",
+        ...(session === undefined
+          ? { idempotencyKey: `${source}:${randomUUID()}` }
+          : { channelSessionId: session }),
+        conversationId,
+        content: `from ${source}`,
+        platformTs: new Date(),
+      })
+      .returning({ id: inboundMessages.id });
+    return expectDefined(row, "the inbound").id;
+  });
+}
+
+/** A conversation whose turn, admitted on its pending row, is paused at generation 1. */
+async function seedPausedTurn(): Promise<{ conversationId: string; turnId: string }> {
+  const conversationId = await seedPending();
+  const admitted = await admitWake(
+    { runInTx, turnStore, owedEvents: owedEventStore, relay: { wake: async () => undefined } },
+    {
+      conversationId,
+      executionKey: `handle-message:${randomUUID()}`,
+      wake: { origin: "window", triggerInboundId: null },
+    },
+  );
+  const admission = admitted._unsafeUnwrap();
+  assertKind(admission, "admitted");
+  const turnId = admission.turn.id;
+  await moveTurn(conversationId, turnId, "paused");
+  return { conversationId, turnId };
+}
+
+/** Pause the turn at generation 1, or resume it from there. */
+async function moveTurn(conversationId: string, turnId: string, to: "paused" | "open") {
+  await runInTx(async (tx) => {
+    const locked = expectDefined(
+      await turnStore.lockConversationForTurn(tx, conversationId),
+      "the conversation",
+    );
+    const moved =
+      to === "paused"
+        ? await turnStore.pauseTurn(tx, locked, turnId, {
+            reason: "provider_unavailable",
+            generation: 1,
+          })
+        : await turnStore.resumeTurn(tx, locked, turnId, 1);
+    expect(moved.kind).toBe(to === "paused" ? "paused" : "resumed");
+  });
+}
+
+async function deferredIdsOf(turnId: string): Promise<ReadonlyArray<string>> {
+  const turn = await runInTx((tx) => agentStore.getTurn(tx, turnId));
+  return expectDefined(turn, "the turn").deferredIds;
+}
+
+async function owedWakeIds(wakeEventId: string): Promise<ReadonlyArray<string>> {
+  const rows = await runInTx((tx) =>
+    tx
+      .select({ eventId: owedEvents.eventId })
+      .from(owedEvents)
+      .where(eq(owedEvents.eventId, `turn-wake-${wakeEventId}`)),
+  );
+  return rows.map((row) => row.eventId);
+}
+
+/** The activities the run scheduled and the signals it sent, from its history. */
+async function commandsOf(workflowId: string) {
+  const history = await flow.temporal.client.workflow.getHandle(workflowId).fetchHistory();
+  const events = history.events ?? [];
+  return {
+    activities: events.flatMap((e) =>
+      e.activityTaskScheduledEventAttributes ? [e.activityTaskScheduledEventAttributes] : [],
+    ),
+    signals: events.filter((e) => e.signalExternalWorkflowExecutionInitiatedEventAttributes),
+  };
+}
+
+function noticesTo(conversationId: string): number {
+  return notifyConversation.mock.calls.filter(([id]) => id === conversationId).length;
 }
 
 describe("route-wake", () => {
@@ -250,5 +391,94 @@ describe("route-wake", () => {
         },
       },
     ]);
+  });
+
+  describe("a paused turn", () => {
+    it("Defers a user window wake to it, sends one pause notice and no lane signal", async () => {
+      const { conversationId, turnId } = await seedPausedTurn();
+      const trigger = await pendingRow(conversationId, "user");
+      const id = `ready-${randomUUID()}`;
+      routedForReal.add(id);
+
+      const workflowId = await ready(
+        { conversationId, triggerInboundId: trigger, origin: "window" },
+        id,
+      );
+
+      expect(await resultOf(workflowId)).toEqual({ kind: "notify_paused", turnId, generation: 1 });
+      expect(await deferredIdsOf(turnId)).toEqual([trigger]);
+      expect(noticesTo(conversationId)).toBe(1);
+      expect(await owedWakeIds(id)).toEqual([]);
+      const { activities: scheduled, signals } = await commandsOf(workflowId);
+      expect(scheduled.map((a) => a.activityType?.name)).toEqual(["routeWake", "notifyPaused"]);
+      const notice = expectDefined(scheduled[1], "the pause notice");
+      expect(notice.startToCloseTimeout?.seconds?.toString()).toBe("30");
+      expect(notice.retryPolicy).toMatchObject({ maximumAttempts: 3 });
+      expect(signals).toEqual([]);
+      await recordHistory(flow, "route-wake-notify-paused", workflowId, null);
+    });
+
+    it("Defers a wake triggered by no user row with no notice", async () => {
+      const { conversationId, turnId } = await seedPausedTurn();
+      const trigger = await pendingRow(conversationId, "scheduled");
+      const id = `ready-${randomUUID()}`;
+      routedForReal.add(id);
+
+      const workflowId = await ready(
+        { conversationId, triggerInboundId: trigger, origin: "window" },
+        id,
+      );
+
+      expect(await resultOf(workflowId)).toEqual({ kind: "deferred", turnId });
+      expect(await deferredIdsOf(turnId)).toEqual([trigger]);
+      expect(noticesTo(conversationId)).toBe(0);
+      expect((await commandsOf(workflowId)).activities.map((a) => a.activityType?.name)).toEqual([
+        "routeWake",
+      ]);
+    });
+
+    it("sends nothing for a wake after the turn resumed", async () => {
+      const { conversationId, turnId } = await seedPausedTurn();
+      await moveTurn(conversationId, turnId, "open");
+      const trigger = await pendingRow(conversationId, "user");
+      const id = `ready-${randomUUID()}`;
+      routedForReal.add(id);
+
+      const workflowId = await ready(
+        { conversationId, triggerInboundId: trigger, origin: "window" },
+        id,
+      );
+
+      expect(await resultOf(workflowId)).toEqual({ kind: "deferred", turnId });
+      expect(noticesTo(conversationId)).toBe(0);
+    });
+
+    it("sends nothing when the turn resumed between routing and the notice", async () => {
+      const { conversationId, turnId } = await seedPausedTurn();
+      await moveTurn(conversationId, turnId, "open");
+      const id = `ready-${randomUUID()}`;
+      scripts.set(id, [{ ok: true, value: { kind: "notify_paused", turnId, generation: 1 } }]);
+
+      const workflowId = await ready({ conversationId, triggerInboundId: null }, id);
+
+      expect(await resultOf(workflowId)).toEqual({ kind: "notify_paused", turnId, generation: 1 });
+      expect(noticeCalls.filter((call) => call.conversationId === conversationId)).toHaveLength(1);
+      expect(noticesTo(conversationId)).toBe(0);
+    });
+
+    it("completes the run when the notice runs out of attempts", async () => {
+      const conversationId = randomUUID();
+      const turnId = randomUUID();
+      failingNotice.add(conversationId);
+      const id = `ready-${randomUUID()}`;
+      scripts.set(id, [{ ok: true, value: { kind: "notify_paused", turnId, generation: 1 } }]);
+
+      const workflowId = await ready({ conversationId, triggerInboundId: null }, id);
+
+      expect(await resultOf(workflowId)).toEqual({ kind: "notify_paused", turnId, generation: 1 });
+      expect(noticeCalls.filter((call) => call.conversationId === conversationId)).toHaveLength(3);
+      const { status } = await flow.temporal.client.workflow.getHandle(workflowId).describe();
+      expect(status.name).toBe("COMPLETED");
+    });
   });
 });

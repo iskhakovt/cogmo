@@ -112,6 +112,7 @@ function frozenInputs(): FrozenTurnInputsValue {
 
 type TurnShape =
   | { status: "open" }
+  | { status: "paused" }
   | { status: "completed" }
   | { status: "failed"; failureKind: "internal" | "abandoned" };
 
@@ -145,7 +146,8 @@ async function turn(shape: TurnShape, createdAt: Date): Promise<SeededTurn> {
       probedCooldownEpoch: null,
       userMessageId,
       replyMessageId: replyId,
-      pauses: 0,
+      pauses: shape.status === "paused" ? 1 : 0,
+      pauseReason: shape.status === "paused" ? "provider_unavailable" : null,
       createdAt,
     })
     .returning({ id: turns.id });
@@ -155,7 +157,7 @@ async function turn(shape: TurnShape, createdAt: Date): Promise<SeededTurn> {
     turnId: id,
     iteration: 1,
     lease: 1,
-    status: shape.status === "open" ? "open" : "failed",
+    status: shape.status === "open" || shape.status === "paused" ? "open" : "failed",
   });
   await db.insert(turnToolResults).values({
     turnId: id,
@@ -268,6 +270,15 @@ describe("sweepTerminalTurns", () => {
     expect(await childRows(young.id)).toEqual(ALL);
     expect(await childRows(failedYoung.id)).toEqual(ALL);
     expect(await deliveryIds([youngDelivered])).toEqual([youngDelivered]);
+  });
+
+  it("keeps an old paused turn whole: it holds its conversation", async () => {
+    const paused = await turn({ status: "paused" }, OLD);
+
+    const swept = await sweep(10);
+
+    expect(swept.turns).toBe(0);
+    expect(await childRows(paused.id)).toEqual(ALL);
   });
 
   it("sweeps oldest first up to the limit, and passes over a turn it already swept", async () => {
