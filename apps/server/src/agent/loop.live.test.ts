@@ -145,6 +145,7 @@ describe.skipIf(API_KEY === undefined)("runStreamingAgentLoop prompt caching (li
         cache: { key: nonce, retention: "long" },
         site: "iteration",
         prefixViolation: TEST_PREFIX_VIOLATION,
+        turnId: null,
         turnLogger: logger,
       }).then(expectFinished);
 

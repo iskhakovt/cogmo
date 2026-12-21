@@ -7,7 +7,7 @@
  * call's idempotency key first, since the active version may have changed
  * since the attempt that committed. A recovered run resumes on its pinned
  * definition and re-sends its first `pipeline/stage.due`, bus-deduped on the
- * run cursor.
+ * run cursor. A call with no key opens a run each time.
  */
 
 import { err, ok, type Result } from "neverthrow";
@@ -26,7 +26,7 @@ export interface StartPipelineRunDeps {
   pipelineStore: Pick<PipelineStore, "getActiveDefinition">;
   runStore: Pick<
     PipelineRunStore,
-    "getRunByIdempotencyKey" | "getRunWithDefinition" | "insertOrRecoverRun"
+    "createRun" | "getRunByIdempotencyKey" | "getRunWithDefinition" | "insertOrRecoverRun"
   >;
   agentStore: Pick<AgentStore, "createConversation">;
   transportStore: Pick<TransportStore, "findReachableChannelsForUserProfile" | "swapSession">;
@@ -39,7 +39,8 @@ export interface StartPipelineRunArgs {
   userId: string;
   profileId: string;
   name: string;
-  idempotencyKey: string;
+  /** The tool call's key; absent outside a retrying context. */
+  idempotencyKey?: string;
   /** The chat conversation whose turn is starting the run. */
   originConversationId?: string;
 }
@@ -73,7 +74,9 @@ export async function startPipelineRun(
 ): Promise<Result<StartedPipelineRun, StartPipelineRunError>> {
   const started = await deps.runInTx(
     async (tx): Promise<Result<StartedPipelineRun, StartPipelineRunError>> => {
-      const existing = await deps.runStore.getRunByIdempotencyKey(tx, args.idempotencyKey);
+      const key = args.idempotencyKey;
+      const existing =
+        key !== undefined ? await deps.runStore.getRunByIdempotencyKey(tx, key) : undefined;
       if (existing) {
         const pinned = await deps.runStore.getRunWithDefinition(tx, existing.id);
         if (!pinned) throw new Error(`pipeline run ${existing.id} lost its definition`);
@@ -113,12 +116,15 @@ export async function startPipelineRun(
       });
       await rotateSessions(deps, tx, { conversationId: conversation.id, channels });
 
-      const { kind, row } = await deps.runStore.insertOrRecoverRun(tx, {
+      const run = {
         definitionId: definition.id,
         conversationId: conversation.id,
         currentStage: firstStageOf(definition.id, definition.compiled),
-        idempotencyKey: args.idempotencyKey,
-      });
+      };
+      const { kind, row } =
+        key !== undefined
+          ? await deps.runStore.insertOrRecoverRun(tx, { ...run, idempotencyKey: key })
+          : { kind: "new" as const, row: await deps.runStore.createRun(tx, run) };
       return ok({
         runId: row.id,
         conversationId: row.conversationId,

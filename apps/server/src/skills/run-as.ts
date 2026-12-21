@@ -41,6 +41,7 @@ export async function resolveSkillRunAs(
     throw new Error(`skill run-as profile ${identity.profileId} not found`);
   }
   const service = await buildTurnService(deps, {
+    conversationId: null,
     userId: identity.userId,
     profile,
     coreMemoryScope: { kind: "none" },

@@ -163,6 +163,8 @@ export interface VeniceGenerateOptions {
   aspectRatio?: string;
   /** Reproducibility seed; honored only when the model declares it. */
   seed?: number;
+  /** Aborts the request. */
+  signal?: AbortSignal;
 }
 
 /** Result shape matching the AI SDK's `{ image }` so the tool handler can re-use the upload path. */
@@ -254,6 +256,7 @@ export class VeniceImageProvider {
         Accept: "application/json",
       },
       body: JSON.stringify(body),
+      ...(opts.signal !== undefined && { signal: opts.signal }),
     });
 
     // Read the content-policy signals first so they survive a future Venice

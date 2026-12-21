@@ -422,13 +422,13 @@ Every call is an activity, and the turn reads `ToolSpec.retry`, which sits besid
 
 **The idempotency key** stays `<first inbound id>:i<n>:p<position>:<digest>` (`agent/loop.ts` `toolCallKey`), so a turn re-admitting a failed turn's rows dedups a call that lands at the same coordinates with the same arguments ([turn-batching.md → Failure modes](turn-batching.md#failure-modes)).
 
-**Cancellation.** `ToolCallContext` gains `signal: AbortSignal`, the activity's `cancellationSignal`: an operator abandon or a server timeout. An interrupt does not cancel a running call.
+**Cancellation.** `ToolCallContext.signal` is the activity's `cancellationSignal`: an operator abandon or a server timeout. On Inngest's path it never aborts, since a step once started runs to its end. An interrupt does not cancel a running call.
 
 | Tool | Effect | `retry` | Honours `signal` | Downstream key |
 |-|-|-|-|-|
 | `delegate_coding` | Task, sandbox, PR | `safe` | Before admission | `coding_tasks.idempotency_key` |
 | `schedule_task` | Recurring fire | `safe` | Before the insert | `scheduled_tasks.idempotency_key` |
-| `start_pipeline` | Run, conversation | `safe` | Before the insert | `pipeline_runs.idempotency_key`; the `randomUUID()` fallback goes |
+| `start_pipeline` | Run, conversation | `safe` | Before the insert | `pipeline_runs.idempotency_key`; a call with no context opens an unkeyed run |
 | Skill tools | Arbitrary | `safe` | Passed to `runner.invoke` | `skill_runs` recovery point |
 | `register_skill` | Deploy | `safe` | Passed to `runner.register` | `no_op` on an unchanged tip |
 | `generate_image`, `send_document` | Billed generation, upload | `safe` | Passed to the provider and the upload | Each attempt writes `generated/<turn_id>/<iteration>/<position>/<lease>`; the `settled` row names the object the transcript uses; the retention sweep removes the rest. Residual: overlapping attempts both bill, as on Inngest today |
@@ -445,7 +445,7 @@ Every call is an activity, and the turn reads `ToolSpec.retry`, which sits besid
 
 | State | Where | A worker restart mid-turn |
 |-|-|-|
-| File-freshness map | `agent/files.ts` `readState`, one per process, keyed by path | Emptied: a later edit gets `not_read` and the model re-reads. **Scoped per conversation** (keyed `conversationId:path`) |
+| File-freshness map | `agent/files.ts` `createFileWorkspace`, one per process, keyed `conversationId:path`; a skill run outside a conversation keeps its own | Emptied: a later edit gets `not_read` and the model re-reads |
 | Delivery handles and sent-media sets | `transport/adapters/telegram/adapter.ts` `#activeStreams`, `#sentMedia`; `transport/adapters/web/index.ts` `#active`, `#finished` | The stream resumes in a new message; the session is not covered, so final delivery sends it the reply and the turn's media |
 | MCP connection pool | `mcp/client/pool.ts` | Reconnects; a stateful server's session is lost; an in-flight call settles `unknown` |
 | Skill workers | `skills/worker-container/pool.ts`, `skills/worker-wasm/pyodide-worker.ts` | The run dies; the keyed retry resumes from its recovery point or reports it lost |

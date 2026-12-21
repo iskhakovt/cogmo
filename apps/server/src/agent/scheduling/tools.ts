@@ -167,6 +167,7 @@ export const scheduleTask = defineTool({
             ...(input.schedule.lateness !== undefined && { lateness: input.schedule.lateness }),
           } as const);
 
+    ctx?.signal.throwIfAborted();
     // Durability covers replay; the key covers the crash between the row
     // committing and Inngest recording the step result. A duplicate schedule
     // is the worst kind of duplicate side effect — it fires on every tick

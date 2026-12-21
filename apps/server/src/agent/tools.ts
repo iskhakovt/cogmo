@@ -28,6 +28,13 @@ export interface ToolCallContext {
    * `skill_runs.idempotency_key`). Absent outside a retrying context.
    */
   idempotencyKey: string;
+  /**
+   * Cancels the call. A handler checks it before its effect or passes it to
+   * the I/O it waits on; an aborted call's outcome is never recorded.
+   */
+  signal: AbortSignal;
+  /** The chat turn making the call; null for a pipeline stage's turn. */
+  turnId: string | null;
 }
 
 /**

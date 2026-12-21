@@ -35,6 +35,7 @@ import { toObjectJsonSchema } from "./json-schema.js";
 import { lookupLitellm } from "./litellm-data.js";
 import type { LlmProvider } from "./provider.js";
 import {
+  type ChatParams,
   DEFAULT_MAX_TOKENS,
   type LlmResponse,
   type Message,
@@ -103,6 +104,8 @@ export interface TypedChatParams<T> {
    * `repair: {}`. Pass explicit fields to override individual defaults.
    */
   repair?: ChatTypedRepair;
+  /** Cancels the call, as `ChatOptions.signal` does each request. */
+  signal?: AbortSignal;
 }
 
 export interface TypedChatResult<T> {
@@ -156,13 +159,16 @@ export async function chatTyped<T>(params: TypedChatParams<T>): Promise<TypedCha
   for (;;) {
     let response: LlmResponse;
     try {
-      response = await provider.chat({
+      const request: ChatParams = {
         model,
         system,
         messages,
         responseFormat: { type: "json_schema", name, schema: jsonSchema },
         ...(maxTokens !== undefined && { maxTokens }),
-      });
+      };
+      response = await (params.signal !== undefined
+        ? provider.chat(request, { signal: params.signal })
+        : provider.chat(request));
     } catch (err) {
       if (!(err instanceof MissingToolCallError)) throw err;
       totalUsage = sumUsage(totalUsage, err.usage);

@@ -164,6 +164,15 @@ describe("createAttachmentStore().upload", () => {
     });
   });
 
+  it("sends the caller's signal with the PUT", async () => {
+    const { store, send } = inMemoryS3();
+    const signal = new AbortController().signal;
+
+    await store.upload(Buffer.from("x"), "image/png", "generated", { signal });
+
+    expect(expectDefined(send.mock.calls[0], "send call")[1]).toEqual({ abortSignal: signal });
+  });
+
   it("honours the caller's prefix", async () => {
     const { store, send } = inMemoryS3();
 
@@ -196,6 +205,16 @@ describe("createAttachmentStore().upload", () => {
 });
 
 describe("createAttachmentStore().download", () => {
+  it("sends the caller's signal with the GET", async () => {
+    const { store, send } = inMemoryS3();
+    const path = await store.upload(Buffer.from("x"), "image/png", "inbound");
+    const signal = new AbortController().signal;
+
+    await store.download(path, { signal });
+
+    expect(expectDefined(send.mock.calls[1], "get call")[1]).toEqual({ abortSignal: signal });
+  });
+
   it("returns what upload wrote to the store's bucket", async () => {
     const { store, objectAt } = inMemoryS3();
     const data = Buffer.from([0xde, 0xad, 0xbe, 0xef]);

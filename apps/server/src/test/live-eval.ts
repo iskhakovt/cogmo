@@ -294,6 +294,7 @@ export async function runEvalTurn(params: {
     tools,
     service: { memory: mock<Service["memory"]>(), files: mock<Service["files"]>(), coreMemory },
     maxTokens: resolveLimits(EVAL_MODEL).maxOutputTokens,
+    turnId: null,
     onEvent: async () => {},
     cache: { key: params.cacheKey, retention: "short" },
     site: "iteration",

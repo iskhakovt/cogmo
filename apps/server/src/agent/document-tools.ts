@@ -80,10 +80,15 @@ export function createDocumentTools(attachments: AttachmentStore): ToolSpec[] {
           .optional()
           .describe("Optional MIME type override. Inferred from filename extension if omitted."),
       }),
-      handler: async (input) => {
+      handler: async (input, _service, ctx) => {
         const mediaType = input.mediaType ?? inferMediaType(input.filename);
         const buffer = Buffer.from(input.content, "utf-8");
-        const path = await attachments.upload(buffer, mediaType, "generated");
+        const path = await attachments.upload(
+          buffer,
+          mediaType,
+          "generated",
+          ctx !== undefined ? { signal: ctx.signal } : {},
+        );
         return ok(JSON.stringify({ path, mediaType, name: input.filename }));
       },
     }),

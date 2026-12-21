@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto";
 /**
  * Agent tools for user-defined pipelines. Dumb adapters over
  * `service.pipelines` — compile/cap/ownership logic lives in the service,
@@ -58,10 +57,13 @@ export const definePipelineTool: ToolSpec = defineTool({
   // The compile is a billable multi-call LLM interaction — cache it across
   // Inngest retries so a crashed turn doesn't re-bill.
   durable: true,
-  handler: async ({ description }, service) => {
+  handler: async ({ description }, service, ctx) => {
     const pipelines = requirePipelines(service);
     if (pipelines.isErr()) return err(pipelines.error);
-    const result = await pipelines.value.define({ sourceText: description });
+    const result = await pipelines.value.define({
+      sourceText: description,
+      ...(ctx !== undefined && { signal: ctx.signal }),
+    });
     return result
       .map(({ name, version, preview }) =>
         JSON.stringify({
@@ -146,11 +148,11 @@ export const startPipelineTool: ToolSpec = defineTool({
   handler: async ({ name }, service, ctx) => {
     const pipelines = requirePipelines(service);
     if (pipelines.isErr()) return err(pipelines.error);
-    // Outside a retrying context nothing re-executes this call, so a fresh
-    // key carries no dedup obligation.
-    const idempotencyKey =
-      ctx !== undefined ? `start_pipeline:${ctx.idempotencyKey}` : randomUUID();
-    const result = await pipelines.value.start({ name, idempotencyKey });
+    ctx?.signal.throwIfAborted();
+    const result = await pipelines.value.start({
+      name,
+      ...(ctx !== undefined && { idempotencyKey: `start_pipeline:${ctx.idempotencyKey}` }),
+    });
     return result
       .map((run) =>
         JSON.stringify({

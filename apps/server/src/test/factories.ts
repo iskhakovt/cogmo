@@ -11,12 +11,13 @@ import { vi } from "vitest";
 import { mock } from "vitest-mock-extended";
 import { z } from "zod";
 import type { NormalizeArrivalDeps } from "../agent/attachments/normalize-arrival.js";
+import type { FileWorkspace } from "../agent/files.js";
 import type { HandleMessageDeps } from "../agent/handle-message.js";
 import type { AgentLoopResult, StreamingLoopOutcome } from "../agent/loop.js";
 import type { Service } from "../agent/service.js";
 import type { AgentStore } from "../agent/store/index.js";
 import type { Turn, TurnInboundRow, TurnStore } from "../agent/store/turns.js";
-import type { ToolRegistry } from "../agent/tools.js";
+import type { ToolCallContext, ToolRegistry } from "../agent/tools.js";
 import { openTranscript, type Transcript } from "../agent/transcript.js";
 import { baseDigest, type PrefixViolationPolicy } from "../agent/transcript-head.js";
 import type { CliIo } from "../cli/run.js";
@@ -903,6 +904,20 @@ export function mockFilesService(overrides?: Partial<Service["files"]>): Service
   files.list.mockResolvedValue([]);
   if (overrides) Object.assign(files, overrides);
   return files;
+}
+
+/** A workspace whose every namespace, per conversation or per run, is one mock files service. */
+export function mockFileWorkspace(): FileWorkspace {
+  const files = mockFilesService();
+  return { forConversation: () => files, forRun: () => files };
+}
+
+/** A tool call's context: `idempotencyKey`, a signal nothing aborts, no turn. */
+export function toolCallContext(
+  idempotencyKey: string,
+  overrides?: Partial<ToolCallContext>,
+): ToolCallContext {
+  return { idempotencyKey, signal: new AbortController().signal, turnId: null, ...overrides };
 }
 
 export function mockMemoryProvider(overrides?: Partial<MemoryProvider>): MemoryProvider {

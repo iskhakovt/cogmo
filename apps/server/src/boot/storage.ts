@@ -4,8 +4,7 @@
  */
 
 import { S3Client } from "@aws-sdk/client-s3";
-import { createFileService } from "../agent/files.js";
-import type { Service } from "../agent/service.js";
+import { createFileWorkspace, type FileWorkspace } from "../agent/files.js";
 import { env } from "../env.js";
 import { logger } from "../logger.js";
 import { deriveMasterKey } from "../secrets/encryption.js";
@@ -17,7 +16,7 @@ import { checkS3KeyPair } from "./checks.js";
 export interface ObjectStorage {
   s3Client: S3Client;
   attachmentStore: AttachmentStore;
-  fileService: Service["files"];
+  fileWorkspace: FileWorkspace;
   /** Non-null when `S3_CLIENT_ENCRYPT=true`. Same key feeds files + attachments. */
   attachmentEncryptionKey: Uint8Array | null;
 }
@@ -41,7 +40,7 @@ export function createObjectStorage(masterKey: Uint8Array): ObjectStorage {
   const attachmentEncryptionKey = env.S3_CLIENT_ENCRYPT
     ? deriveMasterKey(masterKey, "cogmo/s3-objects/v1")
     : null;
-  const fileService = createFileService(
+  const fileWorkspace = createFileWorkspace(
     s3Client,
     env.S3_BUCKET,
     attachmentEncryptionKey ? { key: attachmentEncryptionKey } : undefined,
@@ -55,5 +54,5 @@ export function createObjectStorage(masterKey: Uint8Array): ObjectStorage {
       "S3_CLIENT_ENCRYPT=true — attachments and workspace files encrypted client-side with AES-256-GCM",
     );
   }
-  return { s3Client, attachmentStore, fileService, attachmentEncryptionKey };
+  return { s3Client, attachmentStore, fileWorkspace, attachmentEncryptionKey };
 }
