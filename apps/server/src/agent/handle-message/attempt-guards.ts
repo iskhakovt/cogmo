@@ -12,8 +12,11 @@ export function turnRuns(status: TurnStatusValue): boolean {
 
 /**
  * One write of a cancellable attempt. The signal is checked inside every
- * execution of `write`, the transactor's re-runs on `40001` included, so a
- * cancelled attempt commits nothing and throws only the signal's reason.
+ * execution of `write`, the transactor's re-runs on `40001` included, both
+ * before its work and after it, still inside the transaction: a cancellation
+ * seen by either check throws the signal's reason and rolls the write back.
+ * One that lands after the second check, while the commit is in flight,
+ * commits, and the retry reads the row.
  */
 export function writeUnlessCancelled<T>(
   runInTx: Transactor,
@@ -22,6 +25,22 @@ export function writeUnlessCancelled<T>(
 ): Promise<T> {
   return runInTx(async (tx) => {
     signal.throwIfAborted();
-    return write(tx);
+    const written = await write(tx);
+    signal.throwIfAborted();
+    return written;
   });
+}
+
+/**
+ * A use case's whole body under its cancellation: once the signal has fired,
+ * whatever the body throws (a dependency's own error, a push's) is replaced
+ * by the signal's reason, so a cancelled attempt throws nothing else.
+ */
+export async function cancellable<T>(signal: AbortSignal, body: () => Promise<T>): Promise<T> {
+  try {
+    return await body();
+  } catch (error) {
+    signal.throwIfAborted();
+    throw error;
+  }
 }

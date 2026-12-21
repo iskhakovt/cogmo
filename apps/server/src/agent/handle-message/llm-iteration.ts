@@ -4,9 +4,10 @@ import { match, P } from "ts-pattern";
 import { canonicalizeToolInputs } from "../../llm/content.js";
 import type { LlmProvider } from "../../llm/provider.js";
 import { type LlmProviderResolver, ProviderConfigError } from "../../llm/resolver.js";
-import type { ChatParams, StreamEvent } from "../../llm/types.js";
+import type { ChatOptions, ChatParams, StreamEvent } from "../../llm/types.js";
 import { logger } from "../../logger.js";
 import type { DeliveryRouter, RoutingContext } from "../../transport/delivery-router.js";
+import { withoutNul } from "../../util/without-nul.js";
 import {
   decideIteration,
   type InterceptedCall,
@@ -32,7 +33,7 @@ import {
 } from "../transcript-head.js";
 import { turnCacheIntent } from "../turn-cache-intent.js";
 import { bindFrozenTools } from "../turn-tools.js";
-import { turnRuns, writeUnlessCancelled } from "./attempt-guards.js";
+import { cancellable, turnRuns, writeUnlessCancelled } from "./attempt-guards.js";
 import { classifyProviderFailure, type ProviderFailureKind } from "./provider-failure.js";
 import { type RebuildTurnViewDeps, rebuildTurnView } from "./rebuild-turn-view.js";
 import { firstDivergingIteration } from "./replayed-heads.js";
@@ -52,7 +53,11 @@ export interface LlmIterationArgs {
   iteration: number;
   /** `10 × generation + attempt` (design/turn-workflow.md → Units). */
   lease: number;
-  /** The activity's cancellation: it aborts the request; a cancelled attempt writes nothing and throws its reason. */
+  /**
+   * The activity's cancellation: it aborts the request, and the attempt writes
+   * nothing once it has seen it and throws only its reason. A cancellation that
+   * lands while the outcome's commit is in flight leaves the outcome stored.
+   */
   signal: AbortSignal;
 }
 
@@ -101,14 +106,22 @@ const CALL_CAP_RESULT = `Error: this response made more than ${MAX_CALLS_PER_ITE
  *
  * A turn that is not `open` is `turn_failed`, and an iteration whose outcome
  * is stored returns it, each before any provider call. Every provider
- * request, the replay included, runs only after a fence reads the row still
- * this lease's; every write is guarded by the lease and refused once the
- * attempt is cancelled; and a failure is returned only after a read of the
- * rows, so an attempt another settled returns what the rows hold.
+ * request, the replay and each fallback candidate included, runs only after a
+ * fence reads the row still this lease's; every write is guarded by the lease
+ * and refused once the attempt has seen its cancellation; a cancelled attempt
+ * throws only the signal's reason; and a failure is returned only after a
+ * read of the rows, so an attempt another settled returns what the rows hold.
  *
  * @public `turnWorkflow`'s `llmIteration` activity, build step 5.
  */
 export async function llmIteration(
+  deps: LlmIterationDeps,
+  args: LlmIterationArgs,
+): Promise<IterationOutcome> {
+  return cancellable(args.signal, () => runIteration(deps, args));
+}
+
+async function runIteration(
   deps: LlmIterationDeps,
   args: LlmIterationArgs,
 ): Promise<IterationOutcome> {
@@ -201,6 +214,7 @@ async function runClaimed(
   const stream = await deps.deliveryRouter.prepareIteration(ctx, { iteration, lease });
   if (stream.isErr()) return settledOrStale(deps, args, tools);
   const push = async (event: StreamEvent): Promise<void> => {
+    signal.throwIfAborted();
     // A push that fails is recorded on its handle, which then gets final delivery.
     await stream.value.push(event);
   };
@@ -237,16 +251,20 @@ async function runClaimed(
   return match(written)
     .returnType<Promise<IterationOutcome>>()
     .with({ kind: "transitioned" }, async () => {
-      // The notice goes before the seal: a notice that never lands leaves the
-      // iteration unsealed, so its sessions read uncovered and get final delivery.
+      // The notice goes before the seal, so a notice that never lands leaves
+      // the iteration unsealed. A cancellation stops both, and the retry
+      // returns the stored verdict without them.
       if (decided.notice !== null) {
+        signal.throwIfAborted();
         const append = await deps.deliveryRouter.prepareAppend(ctx);
+        signal.throwIfAborted();
         if (append.isOk()) await append.value.push({ type: "text_delta", text: decided.notice });
         turnLogger.warn(
           { event: "agent.truncated", maxTokens: inputs.limits.maxOutputTokens },
           "agent loop reply truncated at the output cap",
         );
       }
+      signal.throwIfAborted();
       await stream.value.seal();
       return ok(decided.result);
     })
@@ -258,15 +276,19 @@ async function runClaimed(
     .exhaustive();
 }
 
-/** What aborts a request once a fence finds the iteration no longer this attempt's. */
-const LOST_ITERATION = new Error("the attempt no longer holds its iteration");
-
 /**
- * The provider as the attempt sends through it: each request, the stream
- * and its replay alike, waits on a fence that reads the turn `open` and the
- * row this lease's, and a fence that finds otherwise aborts the attempt's
- * requests with what the rows hold. It records what the provider itself
- * threw, the only errors classified as a provider failure.
+ * The provider as the attempt sends through it. Each request, the stream and
+ * its replay alike, waits on a fence that reads the turn `open` and the row
+ * this lease's; the same fence goes to the provider as `beforeRequest`, so a
+ * fallback provider runs it before each candidate after the first. A fence
+ * that finds the iteration another's aborts the attempt's requests and keeps
+ * what the rows hold. The fence does not reach an SDK's own retries of one
+ * candidate's request.
+ *
+ * Every response and stream frame has its NULs replaced where it enters, so
+ * the pushes, the stored outcome, its synthetic rows and every later rebuild
+ * and head read one value. What the provider itself threw is recorded: the
+ * only errors classified as a provider failure.
  */
 function fencedAttempt(
   deps: LlmIterationDeps,
@@ -278,31 +300,56 @@ function fencedAttempt(
   const signal = AbortSignal.any([args.signal, lostIteration.signal]);
   const state: { lost: IterationOutcome | null } = { lost: null };
   const providerErrors = new Set<unknown>();
+  const fenceErrors = new Set<unknown>();
   async function fence(): Promise<void> {
-    const lost = settledOutcome(await ownership(deps, args, tools));
-    if (lost !== null) {
-      state.lost = lost;
-      lostIteration.abort(LOST_ITERATION);
+    try {
+      const lost = settledOutcome(await ownership(deps, args, tools));
+      if (lost !== null) {
+        state.lost = lost;
+        lostIteration.abort(new Error("the attempt no longer holds its iteration"));
+      }
+      signal.throwIfAborted();
+    } catch (error) {
+      fenceErrors.add(error);
+      throw error;
     }
-    signal.throwIfAborted();
+  }
+  /** The request's options: the first candidate reuses the fence just run, each later one runs it again. */
+  function requestOptions(options: ChatOptions | undefined): ChatOptions {
+    let first = true;
+    return {
+      ...options,
+      beforeRequest: async () => {
+        if (first) {
+          first = false;
+          return;
+        }
+        await fence();
+      },
+    };
+  }
+  function record(error: unknown): void {
+    if (!fenceErrors.has(error)) providerErrors.add(error);
   }
   const fenced: LlmProvider = {
     name: provider.name,
     async chat(params, options) {
       await fence();
       try {
-        return await provider.chat(params, options);
+        return withoutNul(await provider.chat(params, requestOptions(options)));
       } catch (error) {
-        providerErrors.add(error);
+        record(error);
         throw error;
       }
     },
     async *chatStream(params, options) {
       await fence();
       try {
-        yield* provider.chatStream(params, options);
+        for await (const frame of provider.chatStream(params, requestOptions(options))) {
+          yield withoutNul(frame);
+        }
       } catch (error) {
-        providerErrors.add(error);
+        record(error);
         throw error;
       }
     },
@@ -439,7 +486,7 @@ function checkStoredHeads(
 
 type DrainedOutcome = Extract<TurnIterationOutcomeValue, { kind: "drained" }>;
 
-/** What the attempt stores, what it returns, and the truncation notice it appends after the seal. */
+/** What the attempt stores, what it returns, and the truncation notice it appends before the seal. */
 interface Decided {
   verdict: IterationVerdict;
   result: LlmIterationVerdict;

@@ -485,3 +485,63 @@ describe("FallbackLlmProvider.chatStream", () => {
     expect(fb.name).toBe("anthropic");
   });
 });
+
+describe("FallbackLlmProvider before each request", () => {
+  const response: LlmResponse = {
+    content: [{ type: "text", text: "ok" }],
+    stopReason: "end_turn",
+    model: "mock",
+    usage: { inputTokens: 1, outputTokens: 1 },
+  };
+
+  it("awaits the hook before each chat candidate, and a rejection starts no further one", async () => {
+    const order: string[] = [];
+    const stop = new Error("stop");
+    const primary = mockProvider({
+      name: "primary",
+      chat: vi.fn(async () => {
+        order.push("primary");
+        throw apiError(503);
+      }),
+    });
+    const secondary = mockProvider({
+      name: "secondary",
+      chat: vi.fn().mockResolvedValue(response),
+    });
+    const beforeRequest = vi.fn(async () => {
+      order.push("fence");
+      if (order.includes("primary")) throw stop;
+    });
+
+    await expect(
+      new FallbackLlmProvider([primary, secondary]).chat(chatParams, { beforeRequest }),
+    ).rejects.toBe(stop);
+    expect(order).toEqual(["fence", "primary", "fence"]);
+    expect(secondary.chat).not.toHaveBeenCalled();
+  });
+
+  it("awaits the hook before each stream candidate, and a rejection starts no further one", async () => {
+    const order: string[] = [];
+    const stop = new Error("stop");
+    const primary = mockProvider({
+      name: "primary",
+      chatStream: vi.fn(() => {
+        order.push("primary");
+        return streamFailsBeforeFirstFrame(apiError(503));
+      }),
+    });
+    const secondaryStream = vi.fn();
+    const secondary = mockProvider({ name: "secondary", chatStream: secondaryStream });
+    const beforeRequest = vi.fn(async () => {
+      order.push("fence");
+      if (order.includes("primary")) throw stop;
+    });
+
+    const frames = new FallbackLlmProvider([primary, secondary]).chatStream(chatParams, {
+      beforeRequest,
+    });
+    await expect(frames.next()).rejects.toBe(stop);
+    expect(order).toEqual(["fence", "primary", "fence"]);
+    expect(secondaryStream).not.toHaveBeenCalled();
+  });
+});

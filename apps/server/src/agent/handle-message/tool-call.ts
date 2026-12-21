@@ -2,12 +2,13 @@ import type { Logger } from "pino";
 import { match, P } from "ts-pattern";
 import type { ToolUseBlock } from "../../llm/types.js";
 import { logger } from "../../logger.js";
+import { withoutNul } from "../../util/without-nul.js";
 import { toolCallKey } from "../loop.js";
 import type { AgentStore } from "../store/index.js";
 import type { ToolCallTransition, TurnToolResult } from "../store/turn-iterations.js";
 import type { ToolOutcome } from "../tools.js";
 import { bindFrozenTools } from "../turn-tools.js";
-import { turnRuns, writeUnlessCancelled } from "./attempt-guards.js";
+import { cancellable, turnRuns, writeUnlessCancelled } from "./attempt-guards.js";
 import { buildChatTurnService, type ChatTurnServiceDeps } from "./chat-turn-service.js";
 import { buildLiveToolCatalog, type LiveToolCatalogDeps } from "./live-tool-catalog.js";
 
@@ -22,7 +23,11 @@ export interface ToolCallArgs {
   position: number;
   /** `10 × generation + attempt` (design/turn-workflow.md → Units). */
   lease: number;
-  /** The activity's cancellation, handed to the handler; a cancelled call settles nothing and throws its reason. */
+  /**
+   * The activity's cancellation, handed to the handler: the attempt writes
+   * nothing once it has seen it and throws only its reason. One that lands
+   * while the settle commits leaves the call settled.
+   */
   signal: AbortSignal;
 }
 
@@ -44,11 +49,17 @@ export type ToolCallVerdict =
  *
  * The claim, a fence just before the handler and the settle each read the
  * turn `open`; a handler past its fence completes, and its settle then reads
- * `stale` and writes nothing.
+ * `stale` and writes nothing. Anything the attempt throws after its
+ * cancellation is the signal's reason. A NUL in the handler's text is stored
+ * as U+FFFD.
  *
  * @public `turnWorkflow`'s `toolCall` activity, build step 5.
  */
-export async function toolCall(deps: ToolCallDeps, args: ToolCallArgs): Promise<ToolCallVerdict> {
+export function toolCall(deps: ToolCallDeps, args: ToolCallArgs): Promise<ToolCallVerdict> {
+  return cancellable(args.signal, () => runToolCall(deps, args));
+}
+
+async function runToolCall(deps: ToolCallDeps, args: ToolCallArgs): Promise<ToolCallVerdict> {
   const { turnId, iteration, position, lease, signal } = args;
   signal.throwIfAborted();
   const loaded = await deps.runInTx(async (tx) => {
@@ -173,8 +184,8 @@ async function runHandler(
 ): Promise<HandlerOutcome> {
   try {
     return (await handler()).match<HandlerOutcome>(
-      (content) => ({ kind: "ok", content }),
-      (rejection) => ({ kind: "rejected", message: rejection.message }),
+      (content) => ({ kind: "ok", content: withoutNul(content) }),
+      (rejection) => ({ kind: "rejected", message: withoutNul(rejection.message) }),
     );
   } catch (error) {
     signal.throwIfAborted();
@@ -182,7 +193,10 @@ async function runHandler(
       { errorClass: error instanceof Error ? error.constructor.name : typeof error },
       "tool handler threw",
     );
-    return { kind: "error", message: error instanceof Error ? error.message : String(error) };
+    return {
+      kind: "error",
+      message: withoutNul(error instanceof Error ? error.message : String(error)),
+    };
   }
 }
 

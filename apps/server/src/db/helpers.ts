@@ -56,7 +56,7 @@ export function ts() {
 }
 
 /**
- * A lone surrogate or a NUL as `JSON.stringify` renders it.
+ * A lone surrogate as `JSON.stringify` renders it.
  *
  * Well-formed `JSON.stringify` (ES2019) emits an unpaired UTF-16 code unit as
  * a lowercase `\udXXX` escape and leaves valid pairs as literal characters, so
@@ -65,13 +65,12 @@ export function ts() {
  * `ud800` encodes to `\\ud800` and matches too. That direction is a false
  * positive costing one needless round trip through parse and re-encode, which
  * returns the same text, so the test is sound as a fast negative for the
- * common case. A NUL renders as `\u0000`, with the same false positive.
+ * common case.
  */
-const ESCAPED_UNSTORABLE = /\\ud[89a-f]|\\u0000/i;
+const ESCAPED_LONE_SURROGATE = /\\ud[89a-f]/i;
 
 /**
- * Replace every lone surrogate and every NUL in a parsed JSON value with
- * U+FFFD: `jsonb` holds neither (a NUL is `22P05`).
+ * Replace every lone surrogate in a parsed JSON value with U+FFFD.
  *
  * The argument is `JSON.parse` output — strings, numbers, booleans, `null`,
  * arrays and plain objects, and nothing else — which is what makes the walk
@@ -83,22 +82,18 @@ const ESCAPED_UNSTORABLE = /\\ud[89a-f]|\\u0000/i;
  * exactly what the output text says. Keys go through it too — a lone surrogate
  * in a key escapes the same way a lone surrogate in a value does.
  *
- * Two keys differing only in their lone surrogates or NULs well-form to one key; the
+ * Two keys differing only in their lone surrogates well-form to one key; the
  * last value wins, the rule Postgres applies to any duplicate key in `jsonb`.
  */
 function wellFormJsonValue(value: unknown): unknown {
-  if (typeof value === "string") return storable(value);
+  if (typeof value === "string") return value.toWellFormed();
   if (Array.isArray(value)) return value.map(wellFormJsonValue);
   if (value !== null && typeof value === "object") {
     return Object.fromEntries(
-      Object.entries(value).map(([key, member]) => [storable(key), wellFormJsonValue(member)]),
+      Object.entries(value).map(([key, member]) => [key.toWellFormed(), wellFormJsonValue(member)]),
     );
   }
   return value;
-}
-
-function storable(text: string): string {
-  return text.toWellFormed().replaceAll("\u0000", "\uFFFD");
 }
 
 /**
@@ -113,8 +108,7 @@ function storable(text: string): string {
  * pill: deterministic on every Inngest retry, with the side effects repeating
  * each time. Lone surrogates are unrepresentable in the target encoding
  * whichever way we turn, so substituting U+FFFD — exactly what UTF-8 encoding
- * does to them — is the option that lets the turn land. A NUL is the same
- * poison pill (`22P05`: `jsonb` holds no NUL), and becomes U+FFFD too.
+ * does to them — is the option that lets the turn land.
  *
  * The common path pays one regex test over the encoded text; only a hit buys
  * the round trip back through `JSON.parse`. Sanitising is logged because it
@@ -123,10 +117,10 @@ function storable(text: string): string {
  */
 export function stringifyWellFormedJson(value: unknown, column: string): string {
   const encoded = JSON.stringify(value);
-  if (!ESCAPED_UNSTORABLE.test(encoded)) return encoded;
+  if (!ESCAPED_LONE_SURROGATE.test(encoded)) return encoded;
   const wellFormed = JSON.stringify(wellFormJsonValue(JSON.parse(encoded)));
   if (wellFormed !== encoded) {
-    logger.warn({ column }, "jsonb value contained lone surrogates or NULs — replaced with U+FFFD");
+    logger.warn({ column }, "jsonb value contained lone surrogates — replaced with U+FFFD");
   }
   return wellFormed;
 }

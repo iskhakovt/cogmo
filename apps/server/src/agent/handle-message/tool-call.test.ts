@@ -309,4 +309,60 @@ describe("toolCall", () => {
     expect(run).not.toHaveBeenCalled();
     expect(await row(turnId)).toMatchObject({ status: "synthetic", lease: 11 });
   });
+
+  it("throws the cancellation, not what a dependency threw after it", async () => {
+    const controller = new AbortController();
+    const reason = new Error("cancelled");
+    const { turnId, run, deps } = await awaitingCall(async () => ok("done"));
+    const failing = between(deps, async () => {
+      controller.abort(reason);
+      throw new Error("SENTINEL private text");
+    });
+
+    await expect(cancellable(failing, turnId, 11, controller)).rejects.toBe(reason);
+    expect(run).not.toHaveBeenCalled();
+  });
+
+  it("settles nothing once cancelled while the settle's callback awaits the store", async () => {
+    const controller = new AbortController();
+    const reason = new Error("cancelled");
+    const { turnId, deps } = await awaitingCall(async () => ok("done"));
+    const settle = store.settleToolCall.bind(store);
+    vi.spyOn(store, "settleToolCall").mockImplementationOnce(async (...args) => {
+      controller.abort(reason);
+      return settle(...args);
+    });
+
+    await expect(cancellable({ ...deps, agentStore: store }, turnId, 11, controller)).rejects.toBe(
+      reason,
+    );
+    expect(await row(turnId)).toMatchObject({ status: "started", lease: 11 });
+  });
+
+  it("stores a NUL in a handler's content as U+FFFD", async () => {
+    const { turnId, deps } = await awaitingCall(async () => ok("a\u0000b"));
+
+    expect(await call(deps, turnId, 11)).toEqual({ kind: "ok" });
+    expect(await row(turnId)).toMatchObject({ outcome: { kind: "ok", content: "a\uFFFDb" } });
+  });
+
+  it("stores a NUL in a handler's rejection as U+FFFD", async () => {
+    const { turnId, deps } = await awaitingCall(async () => reject("no\u0000pe"));
+
+    expect(await call(deps, turnId, 11)).toEqual({ kind: "rejected" });
+    expect(await row(turnId)).toMatchObject({
+      outcome: { kind: "rejected", message: "no\uFFFDpe" },
+    });
+  });
+
+  it("stores a NUL in a handler's thrown message as U+FFFD", async () => {
+    const { turnId, deps } = await awaitingCall(async () => {
+      throw new Error("bad\u0000input");
+    });
+
+    expect(await call(deps, turnId, 11)).toEqual({ kind: "error" });
+    expect(await row(turnId)).toMatchObject({
+      outcome: { kind: "error", message: "bad\uFFFDinput" },
+    });
+  });
 });

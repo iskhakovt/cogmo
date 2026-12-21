@@ -312,6 +312,68 @@ describe("completeIteration", () => {
     expect((await toolRows(turnId, 1)).toolResults).toEqual([]);
     expect(router.prepareAppend).not.toHaveBeenCalled();
   });
+
+  it("writes and pushes nothing once cancelled while its close waits on a lock", async () => {
+    const turnId = await prepared();
+    await awaiting(turnId, 1, [{ name: "write", q: "a" }]);
+    const controller = new AbortController();
+    const reason = new Error("cancelled");
+    const close = store.completeIteration.bind(store);
+    vi.spyOn(store, "completeIteration").mockImplementationOnce(async (...args) => {
+      // The lock is released only after the cancellation has landed.
+      await new Promise<void>((release) =>
+        setTimeout(() => {
+          controller.abort(reason);
+          release();
+        }, 5),
+      );
+      return close(...args);
+    });
+    const { d, router } = deps();
+
+    await expect(complete(d, turnId, 1, 11, controller.signal)).rejects.toBe(reason);
+    expect((await toolRows(turnId, 1)).iteration.status).toBe("awaiting_tools");
+    expect(router.prepareAppend).not.toHaveBeenCalled();
+  });
+
+  it("throws the cancellation, not what a dependency threw after it", async () => {
+    const turnId = await prepared();
+    await awaiting(turnId, 1, [{ name: "write", q: "a" }]);
+    const controller = new AbortController();
+    const reason = new Error("cancelled");
+    const { d, router } = deps();
+    vi.mocked(router.prepareAppend).mockImplementation(async () => {
+      controller.abort(reason);
+      throw new Error("SENTINEL private text");
+    });
+
+    await expect(complete(d, turnId, 1, 11, controller.signal)).rejects.toBe(reason);
+    expect((await toolRows(turnId, 1)).iteration.status).toBe("completed");
+  });
+
+  it("pushes no further card once cancelled between two", async () => {
+    const turnId = await prepared();
+    const write = { name: "write", q: "a" } as const;
+    await awaiting(turnId, 1, [write, write]);
+    const controller = new AbortController();
+    const reason = new Error("cancelled");
+    const pushed: StreamEvent[] = [];
+    const push = vi.fn(async (event: StreamEvent) => {
+      pushed.push(event);
+      controller.abort(reason);
+      return ok(undefined);
+    });
+    const d: CompleteIterationDeps = {
+      runInTx: tx,
+      agentStore: store,
+      deliveryRouter: mockDeliveryRouter({
+        prepareAppend: vi.fn().mockResolvedValue(ok({ push })),
+      }),
+    };
+
+    await expect(complete(d, turnId, 1, 11, controller.signal)).rejects.toBe(reason);
+    expect(pushed).toHaveLength(1);
+  });
 });
 
 function cards(pushed: ReadonlyArray<StreamEvent>) {

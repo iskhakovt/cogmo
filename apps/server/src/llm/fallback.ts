@@ -159,7 +159,7 @@ export class FallbackLlmProvider implements LlmProvider {
   }
 
   async chat(params: ChatParams, options?: ChatOptions): Promise<LlmResponse> {
-    return this.#runWithFallback("chat", options?.signal, (p) => p.chat(params, options));
+    return this.#runWithFallback("chat", options, (p) => p.chat(params, options));
   }
 
   async countTokens(params: CountTokensParams): Promise<number> {
@@ -182,6 +182,7 @@ export class FallbackLlmProvider implements LlmProvider {
   async *chatStream(params: ChatParams, options?: ChatOptions): AsyncGenerator<ChatStreamFrame> {
     const attempts: FallbackAttempt[] = [];
     for (const [index, provider] of this.#providers.entries()) {
+      await options?.beforeRequest?.();
       let forwarded = false;
       try {
         for await (const frame of provider.chatStream(params, options)) {
@@ -200,15 +201,16 @@ export class FallbackLlmProvider implements LlmProvider {
 
   async #runWithFallback<T>(
     op: string,
-    signal: AbortSignal | undefined,
+    options: ChatOptions | undefined,
     run: (p: LlmProvider) => Promise<T>,
   ): Promise<T> {
     const attempts: FallbackAttempt[] = [];
     for (const [index, provider] of this.#providers.entries()) {
+      await options?.beforeRequest?.();
       try {
         return await run(provider);
       } catch (err) {
-        if (signal?.aborted) throw err;
+        if (options?.signal?.aborted) throw err;
         this.#fallBackOrThrow(op, index, err, attempts);
       }
     }

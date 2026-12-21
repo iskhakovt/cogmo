@@ -20,7 +20,7 @@ import type {
 } from "../store/turn-iterations.js";
 import { ToolRegistry } from "../tools.js";
 import { bindFrozenTools } from "../turn-tools.js";
-import { turnRuns, writeUnlessCancelled } from "./attempt-guards.js";
+import { cancellable, turnRuns, writeUnlessCancelled } from "./attempt-guards.js";
 import { turnStreamContext } from "./turn-stream-context.js";
 
 export interface CompleteIterationDeps {
@@ -34,7 +34,11 @@ export interface CompleteIterationArgs {
   iteration: number;
   /** `10 × generation + attempt` (design/turn-workflow.md → Units). */
   lease: number;
-  /** The activity's cancellation: a cancelled attempt writes and pushes nothing, and throws its reason. */
+  /**
+   * The activity's cancellation: the attempt writes and pushes nothing once it
+   * has seen it and throws only its reason. One that lands while the close
+   * commits leaves the close stored, and its cards wait for the retry.
+   */
   signal: AbortSignal;
 }
 
@@ -62,11 +66,19 @@ const NOT_STARTED_TOOL_RESULT =
  * The close is decided from the rows the transition's own transaction reads,
  * so a call that settles meanwhile is either in its decision or raises the
  * `40001` that retries it. A retry after the commit returns what the row
- * holds and appends the cards again.
+ * holds and appends the cards again. Anything the attempt throws after its
+ * cancellation is the signal's reason.
  *
  * @public `turnWorkflow`'s `completeIteration` activity, build step 5.
  */
-export async function completeIteration(
+export function completeIteration(
+  deps: CompleteIterationDeps,
+  args: CompleteIterationArgs,
+): Promise<CompleteIterationVerdict> {
+  return cancellable(args.signal, () => runCompleteIteration(deps, args));
+}
+
+async function runCompleteIteration(
   deps: CompleteIterationDeps,
   args: CompleteIterationArgs,
 ): Promise<CompleteIterationVerdict> {
@@ -115,7 +127,9 @@ export async function completeIteration(
   const turnLogger = logger.child({ turnId, conversationId: read.conversationId, iteration });
   if (closed.trip !== null) logTrip(closed.trip, turnLogger);
   await match(closed.answer)
-    .with({ kind: P.union("continue", "degrade") }, () => pushCards(deps, read.ctx, closed.row))
+    .with({ kind: P.union("continue", "degrade") }, () =>
+      pushCards(deps, read.ctx, closed.row, signal),
+    )
     .with({ kind: "turn_failed" }, async () => undefined)
     .exhaustive();
   return closed.answer;
@@ -145,10 +159,14 @@ async function pushCards(
   deps: CompleteIterationDeps,
   ctx: RoutingContext,
   row: TurnIterationWithResults,
+  signal: AbortSignal,
 ): Promise<void> {
   const append = await deps.deliveryRouter.prepareAppend(ctx);
   if (append.isErr()) return;
-  for (const event of resultCards(row)) await append.value.push(event);
+  for (const event of resultCards(row)) {
+    signal.throwIfAborted();
+    await append.value.push(event);
+  }
 }
 
 /** The close's verdict, once its transition ran. */

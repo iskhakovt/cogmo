@@ -79,21 +79,6 @@ describe("stringifyWellFormedJson", () => {
     expect(JSON.parse(encoded)).toEqual([{ type: "tool_use", input: { nested: ["ok", "x�"] } }]);
   });
 
-  // jsonb has no NUL character and rejects the `\u0000` escape (22P05).
-  it("replaces a NUL in a value and in a key, at any depth, with U+FFFD", () => {
-    const encoded = stringifyWellFormedJson(
-      [{ "k\u0000": { nested: ["ok", "a\u0000b"] } }, "\u0000"],
-      COLUMN,
-    );
-    expect(encoded).not.toContain("\\u0000");
-    expect(JSON.parse(encoded)).toEqual([{ "k\uFFFD": { nested: ["ok", "a\uFFFDb"] } }, "\uFFFD"]);
-  });
-
-  it("does not corrupt a string whose text spells a NUL escape", () => {
-    const value = { pattern: "\\u0000 is NUL" };
-    expect(stringifyWellFormedJson(value, COLUMN)).toBe(JSON.stringify(value));
-  });
-
   it("leaves well-formed surrogate pairs intact", () => {
     const value = { q: "😀🎉" };
     expect(JSON.parse(stringifyWellFormedJson(value, COLUMN))).toEqual(value);
