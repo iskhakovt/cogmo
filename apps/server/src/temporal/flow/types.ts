@@ -25,6 +25,8 @@ export interface ApplicationFailureInfo {
 export interface FunctionFailedData {
   functionId: string;
   jobId: string;
+  /** The child's first execution's run id; absent when the child never started. */
+  childRunId?: string;
   event: FlowEvent;
   reason: FailureReason;
   failure: ApplicationFailureInfo | null;

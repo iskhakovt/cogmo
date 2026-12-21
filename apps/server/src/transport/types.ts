@@ -78,6 +78,12 @@ export const ChannelActionSchema = z.discriminatedUnion("kind", [
     prompt: z.string(),
     timeoutMs: z.number().int().positive(),
   }),
+  /** Follow a coding task's progress in a session: one renderer per task and chat. */
+  z.object({
+    kind: z.literal("follow_coding_task"),
+    platformAddress: z.string(),
+    taskId: z.string(),
+  }),
 ]);
 
 export type ChannelAction = z.infer<typeof ChannelActionSchema>;
@@ -88,6 +94,7 @@ export type ChannelActionKind = ChannelAction["kind"];
 export interface ChannelActionOutcomes {
   edit_boundary_prompt: "edited" | "edit_failed";
   post_pipeline_gate: "posted" | "post_failed";
+  follow_coding_task: "following" | "follow_failed";
 }
 
 type Performed = {

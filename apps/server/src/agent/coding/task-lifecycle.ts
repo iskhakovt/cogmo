@@ -64,7 +64,10 @@ export async function claimTask(
 ): Promise<ClaimOutcome> {
   const transition = await run.stepRun(claim.stepId, () =>
     deps.runInTx((tx) =>
-      deps.store.transitionTaskStatus(tx, run.taskId, claim.from, claim.to, run.runId, fixPass),
+      deps.store.transitionTaskStatus(tx, run.taskId, claim.from, claim.to, {
+        claim: run.runId,
+        ...(fixPass !== undefined && { fixPasses: fixPass }),
+      }),
     ),
   );
   const owned =

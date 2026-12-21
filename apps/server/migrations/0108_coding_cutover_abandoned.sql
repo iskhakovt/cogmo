@@ -1,0 +1,2 @@
+ALTER TYPE "public"."coding_task_failure_reason" ADD VALUE 'cutover_abandoned' BEFORE 'start_emit_failed';--> statement-breakpoint
+ALTER TYPE "public"."coding_task_failure_reason" ADD VALUE 'sandbox_not_released' BEFORE 'start_emit_failed';

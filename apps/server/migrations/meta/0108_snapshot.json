@@ -1,5 +1,5 @@
 {
-  "id": "af688c6e-8047-4697-9714-5fac9f09e7ba",
+  "id": "5a0a4cf5-02fa-4a9a-8d75-c405a489b64b",
   "prevId": "907a3862-c747-46d1-ac25-ab02378f3539",
   "version": "7",
   "dialect": "postgresql",
@@ -5696,119 +5696,6 @@
       },
       "isRLSEnabled": false
     },
-    "public.reply_deliveries": {
-      "name": "reply_deliveries",
-      "schema": "",
-      "columns": {
-        "id": {
-          "name": "id",
-          "type": "uuid",
-          "primaryKey": true,
-          "notNull": true,
-          "default": "uuidv7()"
-        },
-        "reply_message_id": {
-          "name": "reply_message_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "owner_workflow_id": {
-          "name": "owner_workflow_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "session_id": {
-          "name": "session_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "part": {
-          "name": "part",
-          "type": "reply_delivery_part",
-          "typeSchema": "public",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "status": {
-          "name": "status",
-          "type": "reply_delivery_status",
-          "typeSchema": "public",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "reason": {
-          "name": "reason",
-          "type": "reply_delivery_reason",
-          "typeSchema": "public",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "created_at": {
-          "name": "created_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "now()"
-        }
-      },
-      "indexes": {
-        "reply_deliveries_owed_idx": {
-          "name": "reply_deliveries_owed_idx",
-          "columns": [
-            {
-              "expression": "created_at",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "where": "status = 'owed'",
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        }
-      },
-      "foreignKeys": {
-        "reply_deliveries_reply_message_id_messages_id_fk": {
-          "name": "reply_deliveries_reply_message_id_messages_id_fk",
-          "tableFrom": "reply_deliveries",
-          "tableTo": "messages",
-          "columnsFrom": ["reply_message_id"],
-          "columnsTo": ["id"],
-          "onDelete": "no action",
-          "onUpdate": "no action"
-        },
-        "reply_deliveries_session_id_channel_sessions_id_fk": {
-          "name": "reply_deliveries_session_id_channel_sessions_id_fk",
-          "tableFrom": "reply_deliveries",
-          "tableTo": "channel_sessions",
-          "columnsFrom": ["session_id"],
-          "columnsTo": ["id"],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
-        }
-      },
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {
-        "uq_reply_deliveries_reply_session_part": {
-          "name": "uq_reply_deliveries_reply_session_part",
-          "nullsNotDistinct": false,
-          "columns": ["reply_message_id", "session_id", "part"]
-        }
-      },
-      "policies": {},
-      "checkConstraints": {
-        "chk_reply_deliveries_reason": {
-          "name": "chk_reply_deliveries_reason",
-          "value": "(\"reply_deliveries\".\"status\" IN ('owed', 'streamed', 'delivered') AND \"reply_deliveries\".\"reason\" IS NULL) OR (\"reply_deliveries\".\"status\" = 'skipped' AND \"reply_deliveries\".\"reason\" IS NOT NULL AND \"reply_deliveries\".\"reason\" IN ('refused', 'no_text')) OR (\"reply_deliveries\".\"status\" = 'failed' AND \"reply_deliveries\".\"reason\" IS NOT DISTINCT FROM 'out_of_attempts')"
-        }
-      },
-      "isRLSEnabled": false
-    },
     "public.user_identities": {
       "name": "user_identities",
       "schema": "",
@@ -6021,6 +5908,8 @@
         "pr_open_failed",
         "credentials_unavailable",
         "run_terminated",
+        "cutover_abandoned",
+        "sandbox_not_released",
         "start_emit_failed",
         "unexpected_error",
         "user_cancelled",
@@ -6425,21 +6314,6 @@
       "name": "inbound_message_source",
       "schema": "public",
       "values": ["user", "scheduled", "pipeline"]
-    },
-    "public.reply_delivery_part": {
-      "name": "reply_delivery_part",
-      "schema": "public",
-      "values": ["text", "voice"]
-    },
-    "public.reply_delivery_reason": {
-      "name": "reply_delivery_reason",
-      "schema": "public",
-      "values": ["refused", "no_text", "out_of_attempts"]
-    },
-    "public.reply_delivery_status": {
-      "name": "reply_delivery_status",
-      "schema": "public",
-      "values": ["owed", "streamed", "delivered", "skipped", "failed"]
     }
   },
   "schemas": {},
