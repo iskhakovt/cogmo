@@ -10,18 +10,27 @@ import type { TurnStatusValue } from "../store/schema.js";
 import type { FailTurnVerdict } from "./turn-activities.js";
 import type { TurnControlAnswer, TurnControlSupersededBy } from "./turn-control.js";
 
-/** `decide` outside a pause: rows 1 and 3 of the Decide table, else go on. */
-export type SafePointDecision = { kind: "terminal" } | { kind: "abandon" } | { kind: "go_on" };
+/** `decide` outside a pause: rows 1, 3 and 4 of the Decide table, else go on. */
+export type SafePointDecision =
+  { kind: "terminal" } | { kind: "abandon" } | { kind: "interrupt" } | { kind: "go_on" };
 
-/** A terminal turn ends the run with no write; then a pending abandon fails it `operator`. */
+/**
+ * A terminal turn ends the run with no write; then a pending abandon fails it
+ * `operator`; then a recorded interrupt stops it.
+ */
 export function decideAtSafePoint(at: {
   status: TurnStatusValue;
   abandonPending: boolean;
+  interruptRequested: boolean;
 }): SafePointDecision {
   return match(at.status)
     .returnType<SafePointDecision>()
     .with("completed", "interrupted", "failed", () => ({ kind: "terminal" }))
-    .with("open", "paused", () => (at.abandonPending ? { kind: "abandon" } : { kind: "go_on" }))
+    .with("open", "paused", () => {
+      if (at.abandonPending) return { kind: "abandon" };
+      if (at.interruptRequested) return { kind: "interrupt" };
+      return { kind: "go_on" };
+    })
     .exhaustive();
 }
 
@@ -57,15 +66,16 @@ export function abandonAnswer(
 
 /**
  * What a request still pending when the run ends is superseded by: a
- * completed turn's completion; otherwise a failure, this run's or another
- * writer's.
+ * completed turn's completion, an interrupted turn's interrupt; otherwise a
+ * failure, this run's or another writer's.
  */
 export function supersededByEnd(
-  outcome: "skipped" | "completed" | "superseded" | "failed",
+  outcome: "skipped" | "completed" | "interrupted" | "superseded" | "failed",
 ): TurnControlSupersededBy {
   return match(outcome)
     .returnType<TurnControlSupersededBy>()
     .with("completed", () => "completed")
+    .with("interrupted", () => "interrupt")
     .with("skipped", "superseded", "failed", () => "failed")
     .exhaustive();
 }

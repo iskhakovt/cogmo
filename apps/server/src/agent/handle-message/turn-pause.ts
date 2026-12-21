@@ -59,6 +59,7 @@ export type PausedDecision =
   | { kind: "terminal" }
   | { kind: "deadline" }
   | { kind: "abandon" }
+  | { kind: "interrupt" }
   | { kind: "resume"; by: "operator" | "timer" }
   | { kind: "sleep"; ms: number };
 
@@ -66,9 +67,10 @@ export type PausedDecision =
  * A paused turn's decision at a wake (design/turn-workflow.md → Decide), the
  * first that holds: the turn is terminal, ending the run with no write; the
  * deadline is reached, failing it with the pause reason; an abandon is
- * pending, failing it `operator`; a `resume_now` for this generation is
- * pending, or the timer is due, resuming it; otherwise sleep until the timer
- * or the deadline, whichever is first, or until a control arrives.
+ * pending, failing it `operator`; an interrupt is recorded, stopping it; a
+ * `resume_now` for this generation is pending, or the timer is due, resuming
+ * it; otherwise sleep until the timer or the deadline, whichever is first, or
+ * until a control or a signal arrives.
  */
 export function decidePaused(at: {
   status: TurnStatusValue;
@@ -76,6 +78,7 @@ export function decidePaused(at: {
   resumeAt: number;
   deadline: number;
   pending: TurnControlState["pending"];
+  interruptRequested: boolean;
 }): PausedDecision {
   return match(at.status)
     .returnType<PausedDecision>()
@@ -83,6 +86,7 @@ export function decidePaused(at: {
     .with("open", "paused", () => {
       if (at.now >= at.deadline) return { kind: "deadline" };
       if (at.pending.abandon) return { kind: "abandon" };
+      if (at.interruptRequested) return { kind: "interrupt" };
       if (at.pending.resumeNow) return { kind: "resume", by: "operator" };
       if (at.now >= at.resumeAt) return { kind: "resume", by: "timer" };
       return { kind: "sleep", ms: Math.min(at.resumeAt, at.deadline) - at.now };

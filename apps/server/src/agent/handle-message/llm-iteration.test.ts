@@ -14,7 +14,13 @@ import type {
   StopReason,
 } from "../../llm/types.js";
 import { logger } from "../../logger.js";
-import { assertKind, expectDefined, expectFinished, expectOk } from "../../test/assertions.js";
+import {
+  assertKind,
+  assertStatus,
+  expectDefined,
+  expectFinished,
+  expectOk,
+} from "../../test/assertions.js";
 import {
   doneFrame,
   mockDeliveryRouter,
@@ -1225,6 +1231,329 @@ describe("llmIteration", () => {
 
     await expect(run(deps(prep, provider, streams().router), turnId, 1, 11)).rejects.toBe(broke);
     expect(await iterationRow(turnId, 1)).toMatchObject({ status: "open" });
+  });
+});
+
+/** Record an interrupt request on the prepared turn as routing does, the turn made a user turn first. */
+async function requestInterrupt(conversationId: string, turnId: string) {
+  await db.execute(sql`UPDATE turns SET batch_source = 'user' WHERE id = ${turnId}`);
+  await tx(async (trx) => {
+    const locked = expectDefined(await store.lockConversationForTurn(trx, conversationId), "lock");
+    assertKind(
+      await store.requestInterrupt(trx, locked, turnId, `inbound-ready-${turnId}`),
+      "transitioned",
+    );
+  });
+}
+
+/** `interruptTurn`'s writes on a requested turn: its rows closed, then the turn `interrupted`. */
+async function interruptCommitted(conversationId: string, turnId: string) {
+  await tx(async (trx) => {
+    const locked = expectDefined(await store.lockConversationForTurn(trx, conversationId), "lock");
+    const turn = expectDefined(await store.lockTurnForExit(trx, locked, turnId), "turn");
+    const reply = expectDefined(turn.userMessageId, "user row");
+    assertKind(
+      await store.closeInterruptedTurnRows(trx, { turnId, lease: 9, notStartedContent: "no" }),
+      "closed",
+    );
+    assertKind(await store.interruptTurn(trx, locked, turnId, reply), "transitioned");
+  });
+}
+
+const HEAD = { length: expect.any(Number), digest: expect.stringMatching(/^[0-9a-f]{64}$/) };
+
+describe("llmIteration under an interrupt", () => {
+  it("stores what it streamed and the head as the fragment when cancelled under a request, then throws the cancellation", async () => {
+    const prep = await turnPreparation(tx);
+    const { turnId } = await preparedTurn(db, tx, prep, "question");
+    const controller = new AbortController();
+    const reason = new Error("cancelled");
+    const { provider } = scripted(async function* (_params, options) {
+      yield { type: "text_delta", text: "partial" };
+      yield { type: "tool_start", id: "toolu_0", name: "tool_a", input: { q: "0" } };
+      await requestInterrupt(prep.conversationId, turnId);
+      controller.abort(reason);
+      throw expectDefined(options?.signal, "signal").reason;
+    });
+
+    await expect(
+      cancellable(deps(prep, provider, streams().router), turnId, controller),
+    ).rejects.toBe(reason);
+    expect(await iterationRow(turnId, 1)).toMatchObject({
+      status: "interrupted",
+      lease: 11,
+      outcome: {
+        kind: "partial",
+        emitted: { text: "partial", toolUseIds: ["toolu_0"] },
+        head: HEAD,
+      },
+    });
+  });
+
+  it("throws the cancellation when the fragment write fails, logging only the error's name", async () => {
+    const prep = await turnPreparation(tx);
+    const { turnId } = await preparedTurn(db, tx, prep, "question");
+    const controller = new AbortController();
+    const reason = new Error("cancelled");
+    vi.spyOn(store, "recordInterruptedFragment").mockRejectedValue(
+      new Error("SENTINEL private text"),
+    );
+    const child = logger.child<string>({});
+    const warn = vi.spyOn(child, "warn").mockImplementation(() => undefined);
+    vi.spyOn(logger, "child").mockReturnValue(child);
+    const { provider } = scripted(async function* (_params, options) {
+      yield { type: "text_delta", text: "partial" };
+      await requestInterrupt(prep.conversationId, turnId);
+      controller.abort(reason);
+      throw expectDefined(options?.signal, "signal").reason;
+    });
+
+    await expect(
+      cancellable(
+        { ...deps(prep, provider, streams().router), agentStore: store },
+        turnId,
+        controller,
+      ),
+    ).rejects.toBe(reason);
+    expect(warn).toHaveBeenCalledWith(
+      expect.objectContaining({ errorName: "Error" }),
+      "the cancelled attempt's fragment write failed",
+    );
+    expect(JSON.stringify(warn.mock.calls)).not.toContain("SENTINEL");
+    expect(await iterationRow(turnId, 1)).toMatchObject({ status: "open", lease: 11 });
+  });
+
+  it("stores nothing when cancelled with no request recorded", async () => {
+    const prep = await turnPreparation(tx);
+    const { turnId } = await preparedTurn(db, tx, prep, "question");
+    const controller = new AbortController();
+    const reason = new Error("cancelled");
+    const { provider } = scripted(async function* (_params, options) {
+      yield { type: "text_delta", text: "partial" };
+      controller.abort(reason);
+      throw expectDefined(options?.signal, "signal").reason;
+    });
+
+    await expect(
+      cancellable(deps(prep, provider, streams().router), turnId, controller),
+    ).rejects.toBe(reason);
+    expect(await iterationRow(turnId, 1)).toMatchObject({ status: "open", lease: 11 });
+  });
+
+  it("stores no head when cancelled under a request before any fence passed", async () => {
+    const prep = await turnPreparation(tx);
+    const { turnId } = await preparedTurn(db, tx, prep, "question");
+    const controller = new AbortController();
+    const reason = new Error("cancelled");
+    const s = streams();
+    vi.mocked(s.router.prepareIteration).mockImplementation(async () => {
+      await requestInterrupt(prep.conversationId, turnId);
+      controller.abort(reason);
+      return ok({ push: s.push, seal: s.seal });
+    });
+    const { provider, chatStream } = scripted(says("hi"));
+
+    await expect(cancellable(deps(prep, provider, s.router), turnId, controller)).rejects.toBe(
+      reason,
+    );
+    expect(chatStream).not.toHaveBeenCalled();
+    const row = await iterationRow(turnId, 1);
+    assertStatus(row, "interrupted");
+    expect(row.outcome).toStrictEqual({ kind: "partial", emitted: { text: "", toolUseIds: [] } });
+  });
+
+  it("stores nothing when cancelled under a request once a larger lease holds the row", async () => {
+    const prep = await turnPreparation(tx);
+    const { turnId } = await preparedTurn(db, tx, prep, "question");
+    const controller = new AbortController();
+    const reason = new Error("cancelled");
+    const { provider } = scripted(async function* (_params, options) {
+      yield { type: "text_delta", text: "partial" };
+      await tx((trx) => store.claimIteration(trx, { turnId, iteration: 1, lease: 12 }));
+      await requestInterrupt(prep.conversationId, turnId);
+      controller.abort(reason);
+      throw expectDefined(options?.signal, "signal").reason;
+    });
+
+    await expect(
+      cancellable(deps(prep, provider, streams().router), turnId, controller),
+    ).rejects.toBe(reason);
+    expect(await iterationRow(turnId, 1)).toMatchObject({ status: "open", lease: 12 });
+  });
+
+  it("stores nothing when cancelled under a request once the turn resumed at a later generation", async () => {
+    const prep = await turnPreparation(tx);
+    const { turnId } = await preparedTurn(db, tx, prep, "question");
+    const controller = new AbortController();
+    const reason = new Error("cancelled");
+    const { provider } = scripted(async function* (_params, options) {
+      yield { type: "text_delta", text: "partial" };
+      await tx(async (trx) => {
+        const locked = expectDefined(
+          await store.lockConversationForTurn(trx, prep.conversationId),
+          "lock",
+        );
+        await store.pauseTurn(trx, locked, turnId, { reason: "timed_out", generation: 1 });
+        await store.resumeTurn(trx, locked, turnId, 1);
+      });
+      await requestInterrupt(prep.conversationId, turnId);
+      controller.abort(reason);
+      throw expectDefined(options?.signal, "signal").reason;
+    });
+
+    await expect(
+      llmIteration(deps(prep, provider, streams().router), {
+        turnId,
+        iteration: 1,
+        lease: 1,
+        signal: controller.signal,
+      }),
+    ).rejects.toBe(reason);
+    expect(await iterationRow(turnId, 1)).toMatchObject({ status: "open", lease: 1 });
+  });
+
+  it("returns turn_failed for a turn already interrupted, with no claim or provider call", async () => {
+    const prep = await turnPreparation(tx);
+    const { turnId } = await preparedTurn(db, tx, prep, "question");
+    await requestInterrupt(prep.conversationId, turnId);
+    await interruptCommitted(prep.conversationId, turnId);
+    const { provider, chatStream } = scripted(says("hi"));
+
+    expect(expectOk(await run(deps(prep, provider, streams().router), turnId, 1, 11))).toEqual({
+      kind: "turn_failed",
+    });
+    expect(chatStream).not.toHaveBeenCalled();
+    expect(await tx((trx) => store.getTurnIteration(trx, turnId, 1))).toBeUndefined();
+  });
+
+  it("keeps interruptTurn's empty fragment when cancelled after the turn was interrupted", async () => {
+    const prep = await turnPreparation(tx);
+    const { turnId } = await preparedTurn(db, tx, prep, "question");
+    const controller = new AbortController();
+    const reason = new Error("cancelled");
+    const { provider } = scripted(async function* (_params, options) {
+      yield { type: "text_delta", text: "partial" };
+      await requestInterrupt(prep.conversationId, turnId);
+      await interruptCommitted(prep.conversationId, turnId);
+      controller.abort(reason);
+      throw expectDefined(options?.signal, "signal").reason;
+    });
+
+    await expect(
+      cancellable(deps(prep, provider, streams().router), turnId, controller),
+    ).rejects.toBe(reason);
+    const row = await iterationRow(turnId, 1);
+    assertStatus(row, "interrupted");
+    expect(row.outcome).toStrictEqual({ kind: "partial", emitted: { text: "", toolUseIds: [] } });
+  });
+
+  it("sends no stream replay once a fence meets the request, storing what it streamed", async () => {
+    const prep = await turnPreparation(tx);
+    const { turnId } = await preparedTurn(db, tx, prep, "question");
+    const { chatStream } = scripted(async function* () {
+      yield { type: "text_delta", text: "partial" };
+      await requestInterrupt(prep.conversationId, turnId);
+      throw new ProviderProtocolError("tool args failed to parse", new SyntaxError("x"));
+    });
+    const chat = vi.fn();
+    const provider = mockProvider({ chatStream, chat });
+
+    expect(expectOk(await run(deps(prep, provider, streams().router), turnId, 1, 11))).toEqual({
+      kind: "interrupted",
+    });
+    expect(chat).not.toHaveBeenCalled();
+    expect(await iterationRow(turnId, 1)).toMatchObject({
+      status: "interrupted",
+      lease: 11,
+      outcome: { kind: "partial", emitted: { text: "partial", toolUseIds: [] }, head: HEAD },
+    });
+  });
+
+  it("sends no further fallback candidate once a fence meets the request", async () => {
+    const prep = await turnPreparation(tx);
+    const { turnId } = await preparedTurn(db, tx, prep, "question");
+    // biome-ignore lint/correctness/useYield: a candidate that fails before its first frame
+    const primaryStream = vi.fn(async function* (): AsyncGenerator<ChatStreamFrame> {
+      await requestInterrupt(prep.conversationId, turnId);
+      throw Object.assign(new Error("overloaded"), { status: 503 });
+    });
+    const secondaryStream = vi.fn(() => scriptedStream([], doneFrame("end_turn", USAGE)));
+    const provider = new FallbackLlmProvider([
+      mockProvider({ name: "primary", chatStream: primaryStream }),
+      mockProvider({ name: "secondary", chatStream: secondaryStream }),
+    ]);
+
+    expect(expectOk(await run(deps(prep, provider, streams().router), turnId, 1, 11))).toEqual({
+      kind: "interrupted",
+    });
+    expect(primaryStream).toHaveBeenCalledOnce();
+    expect(secondaryStream).not.toHaveBeenCalled();
+    expect(await iterationRow(turnId, 1)).toMatchObject({
+      status: "interrupted",
+      outcome: { kind: "partial", emitted: { text: "", toolUseIds: [] }, head: HEAD },
+    });
+  });
+
+  it("returns interrupted for a request found at its first read, with no claim or provider call", async () => {
+    const prep = await turnPreparation(tx);
+    const { turnId } = await preparedTurn(db, tx, prep, "question");
+    await requestInterrupt(prep.conversationId, turnId);
+    const { provider, chatStream } = scripted(says("hi"));
+    const s = streams();
+
+    expect(expectOk(await run(deps(prep, provider, s.router), turnId, 1, 11))).toEqual({
+      kind: "interrupted",
+    });
+    expect(chatStream).not.toHaveBeenCalled();
+    expect(s.router.prepareIteration).not.toHaveBeenCalled();
+    expect(await tx((trx) => store.getTurnIteration(trx, turnId, 1))).toBeUndefined();
+  });
+
+  it("returns interrupted for a request found between its claim and its request, sending nothing", async () => {
+    const prep = await turnPreparation(tx);
+    const { turnId } = await preparedTurn(db, tx, prep, "question");
+    const { provider, chatStream } = scripted(says("late"));
+    const s = streams();
+    const d: LlmIterationDeps = {
+      ...deps(prep, provider, s.router),
+      resolveProvider: async () => {
+        await requestInterrupt(prep.conversationId, turnId);
+        return { provider, limits: { contextWindow: null, maxOutputTokens: null } };
+      },
+    };
+
+    expect(expectOk(await run(d, turnId, 1, 11))).toEqual({ kind: "interrupted" });
+    expect(chatStream).not.toHaveBeenCalled();
+    expect(s.router.prepareIteration).not.toHaveBeenCalled();
+    expect(await iterationRow(turnId, 1)).toMatchObject({ status: "open", lease: 11 });
+  });
+
+  it("returns interrupted for an iteration stored interrupted, with no claim or provider call", async () => {
+    const prep = await turnPreparation(tx);
+    const { turnId } = await preparedTurn(db, tx, prep, "question");
+    await tx((trx) => store.claimIteration(trx, { turnId, iteration: 1, lease: 11 }));
+    await requestInterrupt(prep.conversationId, turnId);
+    await tx((trx) =>
+      store.recordInterruptedFragment(trx, {
+        turnId,
+        iteration: 1,
+        lease: 11,
+        fragment: { kind: "partial", emitted: { text: "so far", toolUseIds: [] } },
+      }),
+    );
+    const { provider, chatStream } = scripted(says("hi"));
+    const claim = vi.spyOn(store, "claimIteration");
+
+    const result = await run(
+      { ...deps(prep, provider, streams().router), agentStore: store },
+      turnId,
+      1,
+      12,
+    );
+
+    expect(expectOk(result)).toEqual({ kind: "interrupted" });
+    expect(chatStream).not.toHaveBeenCalled();
+    expect(claim).not.toHaveBeenCalled();
   });
 });
 
