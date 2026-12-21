@@ -243,9 +243,9 @@ export interface LlmResponse extends ResponseMeta {
  * `context_overflow` or `refusal` degrade never even executed. Output from
  * earlier iterations of the turn is deliberately NOT named: those messages are
  * persisted, so they stay on screen. See design/agent-resilience.md → Degraded
- * reply. The fence emits it ahead of an iteration's first push under a larger
- * lease, naming what the smaller lease pushed for that iteration, which is the
- * stream's tail (`stream-fence.ts`).
+ * reply. The fence sends it to a handle when a larger lease takes over an
+ * iteration, naming what that handle took from the superseded leases for the
+ * iteration, which is the stream's tail (`transport/fenced-streams.ts`).
  *
  * Attachments already delivered mid-stream (`sendPhoto`, `sendDocument`) can't
  * be taken back and are never named. Adapters apply the retraction to whatever

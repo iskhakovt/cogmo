@@ -1299,7 +1299,7 @@ export function mockDeliveryRouter(overrides?: Partial<DeliveryRouter>): Deliver
     prepareIteration: vi.fn().mockResolvedValue(
       ok({
         push: vi.fn().mockResolvedValue(ok(undefined)),
-        seal: vi.fn().mockReturnValue({ kind: "sealed" }),
+        seal: vi.fn().mockResolvedValue({ kind: "sealed" }),
       }),
     ),
     prepareAppend: vi

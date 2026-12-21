@@ -795,8 +795,8 @@ describe("createDeliveryRouter", () => {
       const iteration = expectOk(await router.prepareIteration(ctx(), { iteration: 1, lease: 12 }));
       await iteration.push(text("a"));
 
-      expect(stale.seal()).toEqual({ kind: "stale", lease: 12 });
-      expect(iteration.seal()).toEqual({ kind: "sealed" });
+      expect(await stale.seal()).toEqual({ kind: "stale", lease: 12 });
+      expect(await iteration.seal()).toEqual({ kind: "sealed" });
       await iteration.push(text("b"));
       const append = expectOk(await router.prepareAppend(ctx()));
       await append.push(text("card"));
@@ -814,10 +814,10 @@ describe("createDeliveryRouter", () => {
       ]);
       const first = expectOk(await router.prepareIteration(ctx(), { iteration: 1, lease: 11 }));
       await first.push(text("a"));
-      first.seal();
+      await first.seal();
       const second = expectOk(await router.prepareIteration(ctx(), { iteration: 2, lease: 13 }));
       await second.push(text("b"));
-      second.seal();
+      await second.seal();
 
       const closed = await router.closeStream("run-1", { kind: "finish" });
 
@@ -832,6 +832,10 @@ describe("createDeliveryRouter", () => {
             carried: true,
             closedCleanly: true,
             mediaSent: ["generated/addr-s1.png"],
+            iterations: [
+              { iteration: 1, lease: 11, complete: true, tookBack: false },
+              { iteration: 2, lease: 13, complete: true, tookBack: false },
+            ],
           },
           {
             sessionId: "s2",
@@ -840,6 +844,10 @@ describe("createDeliveryRouter", () => {
             carried: true,
             closedCleanly: true,
             mediaSent: ["generated/addr-s2.png"],
+            iterations: [
+              { iteration: 1, lease: 11, complete: true, tookBack: false },
+              { iteration: 2, lease: 13, complete: true, tookBack: false },
+            ],
           },
         ],
         sealed: [
@@ -873,7 +881,7 @@ describe("createDeliveryRouter", () => {
       replace("addr-s1", "run-1", mockStreamHandle());
       const retry = expectOk(await router.prepareIteration(ctx(), { iteration: 1, lease: 12 }));
       await retry.push(text("a"));
-      retry.seal();
+      await retry.seal();
 
       const closed = await router.closeStream("run-1", { kind: "finish" });
 
@@ -929,8 +937,8 @@ describe("createDeliveryRouter", () => {
       expect(openStream).toHaveBeenCalledTimes(2);
     });
 
-    it("refuses a prepare the key closed under while it resolved its sessions", async () => {
-      const { router, getSourceSessions } = fencedRouter();
+    it("opens no handle for a prepare the key closed under while it resolved its sessions", async () => {
+      const { router, getSourceSessions, openStream } = fencedRouter();
       let resolve: (sessions: ReadonlyArray<Session>) => void = () => undefined;
       getSourceSessions.mockReturnValueOnce(
         new Promise((r) => {
@@ -938,17 +946,20 @@ describe("createDeliveryRouter", () => {
         }),
       );
       const preparing = router.prepareIteration(ctx(), { iteration: 1, lease: 11 });
-      await router.closeStream("run-1", { kind: "finish" });
+      await vi.waitFor(() => expect(getSourceSessions).toHaveBeenCalled());
+      const closing = router.closeStream("run-1", { kind: "finish" });
       resolve([session("s1", "ch-stream")]);
 
       expect(await preparing).toEqual(err({ kind: "stream_closed" }));
+      expect(await closing).toEqual({ sessions: [], sealed: [] });
+      expect(openStream).not.toHaveBeenCalled();
     });
 
     it("returns a copy of the first close's report on a repeat, ending each handle once", async () => {
       const { router, handle } = fencedRouter();
       const iteration = expectOk(await router.prepareIteration(ctx(), { iteration: 1, lease: 11 }));
       await iteration.push(text("a"));
-      iteration.seal();
+      await iteration.seal();
 
       const first = await router.closeStream("run-1", { kind: "finish" });
       const reported = structuredClone(first);
@@ -977,6 +988,185 @@ describe("createDeliveryRouter", () => {
       expect(await iteration.push(text("a"))).toEqual(
         err({ failures: [{ sessionId: "s1", reason: "chat not found" }] }),
       );
+    });
+    /** The events `handle` was pushed, in order. */
+    function pushed(handle: StreamHandle): ReadonlyArray<StreamEvent> {
+      return vi.mocked(handle.push).mock.calls.map(([event]) => event);
+    }
+
+    /** A push mock whose take-backs settle a macrotask later, as a chat API call would. */
+    function slowRetracts() {
+      return vi.fn(async (event: StreamEvent): Promise<Result<void, string>> => {
+        if (event.type === "retract") await new Promise((r) => setTimeout(r, 0));
+        return ok(undefined);
+      });
+    }
+
+    it("takes back only what a handle was delivered when a lease takes over mid take-back, and drops the superseded lease's later push", async () => {
+      const { router, handle } = fencedRouter();
+      const at11 = expectOk(await router.prepareIteration(ctx(), { iteration: 1, lease: 11 }));
+      vi.mocked(handle(0).push).mockImplementation(slowRetracts());
+      await at11.push(text("a"));
+      const at12 = expectOk(await router.prepareIteration(ctx(), { iteration: 1, lease: 12 }));
+      const pushing = at12.push(text("b"));
+      const at13 = expectOk(await router.prepareIteration(ctx(), { iteration: 1, lease: 13 }));
+      const atTakeover = [...pushed(handle(0))];
+      await pushing;
+      await at12.push(text("late"));
+      await at13.push(text("c"));
+
+      expect(atTakeover).toEqual([
+        text("a"),
+        { type: "retract", text: "a", toolUseIds: [] },
+        text("b"),
+        { type: "retract", text: "b", toolUseIds: [] },
+      ]);
+      expect(pushed(handle(0))).toEqual([...atTakeover, text("c")]);
+    });
+
+    it("keeps each session's take-back to what it received when one session's take-back fails", async () => {
+      const { router, handle } = fencedRouter([
+        session("s1", "ch-stream"),
+        session("s2", "ch-stream"),
+      ]);
+      const at11 = expectOk(await router.prepareIteration(ctx(), { iteration: 1, lease: 11 }));
+      await at11.push(text("a"));
+      // s1's take-backs fail; its other pushes go through.
+      vi.mocked(handle(0).push).mockImplementation(async (event) =>
+        event.type === "retract" ? err("chat not found") : ok(undefined),
+      );
+      const at12 = expectOk(await router.prepareIteration(ctx(), { iteration: 1, lease: 12 }));
+      await at12.push(text("b"));
+      const at13 = expectOk(await router.prepareIteration(ctx(), { iteration: 1, lease: 13 }));
+      await at13.push(text("c"));
+
+      expect(pushed(handle(1))).toEqual([
+        text("a"),
+        { type: "retract", text: "a", toolUseIds: [] },
+        text("b"),
+        { type: "retract", text: "b", toolUseIds: [] },
+        text("c"),
+      ]);
+      expect(pushed(handle(0)).filter((event) => event.type !== "retract")).toEqual([text("a")]);
+      expect(
+        pushed(handle(0)).flatMap((event) => (event.type === "retract" ? [event.text] : [])),
+      ).toEqual(["a", "a", "a", "a"]);
+    });
+
+    it("sends no take-back to a session that joins at the larger lease", async () => {
+      const { router, handle, getSourceSessions } = fencedRouter();
+      const at11 = expectOk(await router.prepareIteration(ctx(), { iteration: 1, lease: 11 }));
+      await at11.push(text("a"));
+      getSourceSessions.mockResolvedValue([session("s1", "ch-stream"), session("s2", "ch-stream")]);
+      const at12 = expectOk(await router.prepareIteration(ctx(), { iteration: 1, lease: 12 }));
+      await at12.push(text("b"));
+
+      expect(pushed(handle(0))).toEqual([
+        text("a"),
+        { type: "retract", text: "a", toolUseIds: [] },
+        text("b"),
+      ]);
+      expect(pushed(handle(1))).toEqual([text("b")]);
+    });
+
+    it("takes back, and reports at the superseded lease, a session the larger lease's routing left out", async () => {
+      const { router, handle, getSourceSessions } = fencedRouter([
+        session("s1", "ch-stream"),
+        session("s2", "ch-stream"),
+      ]);
+      const at11 = expectOk(await router.prepareIteration(ctx(), { iteration: 1, lease: 11 }));
+      await at11.push(text("a"));
+      getSourceSessions.mockResolvedValue([session("s2", "ch-stream")]);
+      const at12 = expectOk(await router.prepareIteration(ctx(), { iteration: 1, lease: 12 }));
+      await at12.push(text("b"));
+      await at12.seal();
+
+      const closed = await router.closeStream("run-1", { kind: "finish" });
+
+      expect(pushed(handle(0))).toEqual([
+        text("a"),
+        { type: "retract", text: "a", toolUseIds: [] },
+      ]);
+      expect(closed.sessions.map(({ sessionId, iterations }) => [sessionId, iterations])).toEqual([
+        ["s1", [{ iteration: 1, lease: 11, complete: true, tookBack: true }]],
+        ["s2", [{ iteration: 1, lease: 12, complete: true, tookBack: true }]],
+      ]);
+      expect(closed.sealed).toEqual([{ iteration: 1, lease: 12 }]);
+    });
+
+    it("reports a session absent from an iteration's routing without that iteration", async () => {
+      const { router, getSourceSessions } = fencedRouter([
+        session("s1", "ch-stream"),
+        session("s2", "ch-stream"),
+      ]);
+      for (const iteration of [1, 2, 3]) {
+        if (iteration === 2) getSourceSessions.mockResolvedValueOnce([session("s2", "ch-stream")]);
+        const at = expectOk(
+          await router.prepareIteration(ctx(), { iteration, lease: iteration * 10 + 1 }),
+        );
+        await at.push(text(`t${iteration}`));
+        await at.seal();
+      }
+
+      const closed = await router.closeStream("run-1", { kind: "finish" });
+
+      expect(
+        closed.sessions.map(({ sessionId, iterations }) => [
+          sessionId,
+          iterations.map(({ iteration }) => iteration),
+        ]),
+      ).toEqual([
+        ["s1", [1, 3]],
+        ["s2", [1, 2, 3]],
+      ]);
+    });
+
+    it("takes back a smaller lease's text and tool card when the larger lease seals without pushing", async () => {
+      const { router, handle } = fencedRouter();
+      const at11 = expectOk(await router.prepareIteration(ctx(), { iteration: 1, lease: 11 }));
+      await at11.push(text("a"));
+      await at11.push({ type: "tool_start", id: "toolu_1", name: "web_search", input: {} });
+      const at12 = expectOk(await router.prepareIteration(ctx(), { iteration: 1, lease: 12 }));
+
+      expect(await at12.seal()).toEqual({ kind: "sealed" });
+      expect(pushed(handle(0)).at(-1)).toEqual({
+        type: "retract",
+        text: "a",
+        toolUseIds: ["toolu_1"],
+      });
+    });
+
+    it("ends the handles once, with the first close's ending, when two closes race", async () => {
+      const { router, handle } = fencedRouter();
+      expectOk(await router.prepareIteration(ctx(), { iteration: 1, lease: 11 }));
+      vi.mocked(handle(0).finish).mockImplementation(async () => {
+        await new Promise((r) => setTimeout(r, 0));
+        return ok(undefined);
+      });
+
+      const [finished, aborted] = await Promise.all([
+        router.closeStream("run-1", { kind: "finish" }),
+        router.closeStream("run-1", { kind: "abort", error: "turn failed" }),
+      ]);
+
+      expect(handle(0).finish).toHaveBeenCalledTimes(1);
+      expect(handle(0).abort).not.toHaveBeenCalled();
+      expect(aborted).toEqual(finished);
+    });
+
+    it("keeps an open key's handles past the bound on kept keys, so its close ends them", async () => {
+      const { router, handle } = fencedRouter();
+      expectOk(await router.prepareIteration(ctx(), { iteration: 1, lease: 11 }));
+      for (let other = 0; other <= 256; other++) {
+        const streamKey = `other-${other}`;
+        expectOk(await router.prepareAppend(ctx({ streamKey })));
+        await router.closeStream(streamKey, { kind: "finish" });
+      }
+
+      const closed = await router.closeStream("run-1", { kind: "finish" });
+
+      expect(handle(0).finish).toHaveBeenCalledTimes(1);
+      expect(closed.sessions.map(({ sessionId }) => sessionId)).toEqual(["s1"]);
     });
   });
 

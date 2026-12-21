@@ -1,174 +1,95 @@
 import { describe, expect, it } from "vitest";
 import type { StreamEvent } from "../llm/types.js";
-import { type StreamFence, StreamKeyFence } from "./stream-fence.js";
+import { createLeaseFence, EMPTY_LEDGER, joined, retractionOf, shown } from "./stream-fence.js";
 
-function at(iteration: number, lease: number): Extract<StreamFence, { kind: "iteration" }> {
-  return { kind: "iteration", iteration, lease };
-}
+describe("createLeaseFence", () => {
+  it("names an iteration's first lease, its current lease, a larger one and a smaller one", () => {
+    const fence = createLeaseFence();
 
-const APPEND: StreamFence = { kind: "append" };
-
-function text(value: string): StreamEvent {
-  return { type: "text_delta", text: value };
-}
-
-function toolStart(id: string): StreamEvent {
-  return { type: "tool_start", id, name: "web_search", input: {} };
-}
-
-const FORWARD = { kind: "forward", retract: null } as const;
-const DROP = { kind: "drop" } as const;
-
-describe("StreamKeyFence", () => {
-  it("forwards an iteration's pushes under the lease that opened it", () => {
-    const fence = new StreamKeyFence();
-    fence.open(at(1, 11));
-
-    expect(fence.push(at(1, 11), text("a"))).toEqual(FORWARD);
-    expect(fence.push(at(1, 11), text("b"))).toEqual(FORWARD);
+    expect(fence.open(1, 12)).toEqual({ kind: "first" });
+    expect(fence.open(1, 12)).toEqual({ kind: "current" });
+    expect(fence.open(1, 11)).toEqual({ kind: "superseded" });
+    expect(fence.open(1, 13)).toEqual({ kind: "took_over" });
+    expect(fence.open(1, 12)).toEqual({ kind: "superseded" });
   });
 
-  it("drops a push for an iteration no attempt opened", () => {
-    const fence = new StreamKeyFence();
-    fence.open(at(1, 11));
+  it("lets only the iteration's largest lease push, and none once it is sealed", () => {
+    const fence = createLeaseFence();
+    fence.open(1, 11);
+    fence.open(1, 12);
 
-    expect(fence.push(at(2, 11), text("a"))).toEqual(DROP);
+    expect(fence.isCurrent(1, 11)).toBe(false);
+    expect(fence.isCurrent(1, 12)).toBe(true);
+    expect(fence.isCurrent(2, 12)).toBe(false);
+    fence.seal(1, 12);
+    expect(fence.isCurrent(1, 12)).toBe(false);
   });
 
-  it("drops a smaller lease's pushes once a larger one opened the iteration", () => {
-    const fence = new StreamKeyFence();
-    fence.open(at(1, 12));
-    fence.open(at(1, 11));
+  it("refuses a larger lease on a sealed iteration", () => {
+    const fence = createLeaseFence();
+    fence.open(1, 11);
+    fence.seal(1, 11);
 
-    expect(fence.push(at(1, 11), text("late"))).toEqual(DROP);
-    expect(fence.push(at(1, 12), text("live"))).toEqual(FORWARD);
-  });
-
-  it("takes back what a smaller lease pushed at the larger lease's first push, once", () => {
-    const fence = new StreamKeyFence();
-    fence.open(at(1, 11));
-    fence.push(at(1, 11), text("Hel"));
-    fence.push(at(1, 11), text("lo"));
-    fence.push(at(1, 11), toolStart("toolu_1"));
-    fence.push(at(1, 11), { type: "thinking_delta", thinking: "t", signature: "s" });
-    fence.open(at(1, 12));
-
-    expect(fence.push(at(1, 11), text("late"))).toEqual(DROP);
-    expect(fence.push(at(1, 12), text("Hi"))).toEqual({
-      kind: "forward",
-      retract: { type: "retract", text: "Hello", toolUseIds: ["toolu_1"] },
-    });
-    expect(fence.push(at(1, 12), text(" there"))).toEqual(FORWARD);
-  });
-
-  it("takes back every superseded lease's pushes when two larger leases open before either pushes", () => {
-    const fence = new StreamKeyFence();
-    fence.open(at(1, 11));
-    fence.push(at(1, 11), text("one"));
-    fence.open(at(1, 12));
-    fence.open(at(1, 13));
-
-    expect(fence.push(at(1, 12), text("two"))).toEqual(DROP);
-    expect(fence.push(at(1, 13), text("three"))).toEqual({
-      kind: "forward",
-      retract: { type: "retract", text: "one", toolUseIds: [] },
-    });
-  });
-
-  it("owes only its own pushes once a lease that took back the one before it is superseded", () => {
-    const fence = new StreamKeyFence();
-    fence.open(at(1, 11));
-    fence.push(at(1, 11), text("one"));
-    fence.open(at(1, 12));
-    fence.push(at(1, 12), text("two"));
-    fence.open(at(1, 13));
-
-    expect(fence.push(at(1, 13), text("three"))).toEqual({
-      kind: "forward",
-      retract: { type: "retract", text: "two", toolUseIds: [] },
-    });
-  });
-
-  it("owes nothing when the superseded lease pushed nothing", () => {
-    const fence = new StreamKeyFence();
-    fence.open(at(1, 11));
-    fence.open(at(1, 12));
-
-    expect(fence.push(at(1, 12), text("a"))).toEqual(FORWARD);
-  });
-
-  it("reopening under the same lease keeps what it pushed and owes nothing", () => {
-    const fence = new StreamKeyFence();
-    fence.open(at(1, 11));
-    fence.push(at(1, 11), text("a"));
-    fence.open(at(1, 11));
-
-    expect(fence.push(at(1, 11), text("b"))).toEqual(FORWARD);
-  });
-
-  it("seals by the iteration's largest lease and drops every later push for it", () => {
-    const fence = new StreamKeyFence();
-    fence.open(at(1, 11));
-    fence.push(at(1, 11), text("a"));
-
-    expect(fence.seal(at(1, 11))).toEqual({ kind: "sealed" });
-    expect(fence.push(at(1, 11), text("b"))).toEqual(DROP);
-    fence.open(at(1, 12));
-    expect(fence.push(at(1, 12), text("c"))).toEqual(DROP);
+    expect(fence.open(1, 12)).toEqual({ kind: "superseded" });
+    expect(fence.seal(1, 12)).toEqual({ kind: "stale", lease: 11 });
+    expect(fence.seal(1, 11)).toEqual({ kind: "sealed" });
     expect(fence.sealed()).toEqual([{ iteration: 1, lease: 11 }]);
   });
 
   it("refuses a seal by a lease the fence moved past, naming the held lease", () => {
-    const fence = new StreamKeyFence();
-    fence.open(at(1, 11));
-    fence.open(at(1, 12));
+    const fence = createLeaseFence();
+    fence.open(1, 11);
+    fence.open(1, 12);
 
-    expect(fence.seal(at(1, 11))).toEqual({ kind: "stale", lease: 12 });
+    expect(fence.seal(1, 11)).toEqual({ kind: "stale", lease: 12 });
     expect(fence.sealed()).toEqual([]);
   });
 
-  it("keeps the first sealing lease when a larger one seals after it", () => {
-    const fence = new StreamKeyFence();
-    fence.open(at(1, 11));
-    fence.seal(at(1, 11));
-    fence.open(at(1, 12));
-
-    expect(fence.seal(at(1, 12))).toEqual({ kind: "stale", lease: 11 });
-    expect(fence.seal(at(1, 11))).toEqual({ kind: "sealed" });
-    expect(fence.sealed()).toEqual([{ iteration: 1, lease: 11 }]);
-  });
-
-  it("refuses a seal for an iteration no attempt opened", () => {
-    const fence = new StreamKeyFence();
-
-    expect(fence.seal(at(1, 11))).toEqual({ kind: "stale", lease: 11 });
+  it("refuses a seal for an iteration no lease opened with its own outcome", () => {
+    expect(createLeaseFence().seal(1, 11)).toEqual({ kind: "not_opened" });
   });
 
   it("reports sealed iterations in iteration order with their sealing lease", () => {
-    const fence = new StreamKeyFence();
-    fence.open(at(2, 21));
-    fence.open(at(1, 11));
-    fence.open(at(3, 31));
-    fence.seal(at(2, 21));
-    fence.seal(at(1, 11));
+    const fence = createLeaseFence();
+    fence.open(2, 21);
+    fence.open(1, 11);
+    fence.open(3, 31);
+    fence.seal(2, 21);
+    fence.seal(1, 11);
 
     expect(fence.sealed()).toEqual([
       { iteration: 1, lease: 11 },
       { iteration: 2, lease: 21 },
     ]);
   });
+});
 
-  it("forwards appends until the key closes, and drops everything after", () => {
-    const fence = new StreamKeyFence();
-    fence.open(at(1, 11));
-    fence.seal(at(1, 11));
-    fence.open(APPEND);
-    fence.open(at(2, 21));
+describe("ledgers", () => {
+  const events: ReadonlyArray<StreamEvent> = [
+    { type: "text_delta", text: "Hel" },
+    { type: "thinking_delta", thinking: "t", signature: "s" },
+    { type: "tool_start", id: "toolu_1", name: "web_search", input: {} },
+    { type: "status", message: "searching" },
+    { type: "tool_result", name: "web_search", output: "{}" },
+    { type: "text_delta", text: "lo" },
+  ];
 
-    expect(fence.push(APPEND, toolStart("toolu_1"))).toEqual(FORWARD);
-    fence.close();
-    expect(fence.closed).toBe(true);
-    expect(fence.push(APPEND, text("sorry"))).toEqual(DROP);
-    expect(fence.push(at(2, 21), text("a"))).toEqual(DROP);
+  it("records the text and tool starts a handle was shown", () => {
+    const ledger = events.reduce(shown, EMPTY_LEDGER);
+
+    expect(ledger).toEqual({ text: "Hello", toolUseIds: ["toolu_1"] });
+    expect(EMPTY_LEDGER).toEqual({ text: "", toolUseIds: [] });
+  });
+
+  it("takes back a joined ledger, and nothing for an empty one", () => {
+    const earlier = shown(EMPTY_LEDGER, { type: "text_delta", text: "a" });
+    const later = shown(EMPTY_LEDGER, { type: "tool_start", id: "toolu_2", name: "x", input: {} });
+
+    expect(retractionOf(joined(earlier, later))).toEqual({
+      type: "retract",
+      text: "a",
+      toolUseIds: ["toolu_2"],
+    });
+    expect(retractionOf(EMPTY_LEDGER)).toBeNull();
   });
 });
