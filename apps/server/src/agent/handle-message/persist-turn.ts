@@ -9,7 +9,10 @@ import {
   conversationDegraded,
 } from "../../inngest/events.js";
 import { agentIterations } from "../../metrics.js";
+import type { DeliveryRouter, ReplyRouting, ReplyTarget } from "../../transport/delivery-router.js";
+import type { NewReplyDelivery } from "../../transport/store/index.js";
 import { calculateElapsedCooldown } from "../cooldown.js";
+import { extractGeneratedDocuments, extractGeneratedImages } from "../extract-images.js";
 import { reportInTurnViolation } from "../in-turn-violation.js";
 import type { AgentLoopResult } from "../loop.js";
 import { toStoredMessage } from "../stored-content.js";
@@ -19,6 +22,8 @@ import { type CompleteTurnDeps, completeTurn } from "../turn/complete-turn.js";
 export interface PersistTurnDeps {
   runInTx: Transactor;
   agentStore: CompleteTurnDeps["turnStore"] & CompleteTurnDeps["transcriptStore"];
+  transportStore: CompleteTurnDeps["deliveryStore"];
+  deliveryRouter: Pick<DeliveryRouter, "resolveReplyTargets">;
   owedEvents: CompleteTurnDeps["owedEvents"];
   relay: CompleteTurnDeps["relay"];
 }
@@ -35,6 +40,12 @@ export interface PersistTurnArgs {
   result: AgentLoopResult;
   /** The view the turn's requests sent, which its assistant rows' transcript heads record. */
   view: HeadView;
+  /** The turn's routing, which resolves the reply's targets. */
+  routing: ReplyRouting;
+  /** The sessions the turn's stream covered (`close-stream`). */
+  streamedSessionIds: ReadonlyArray<string>;
+  /** The frozen decision that adds a `voice` row per voice-capable target. */
+  voiceMode: boolean;
   turnLogger: Logger;
 }
 
@@ -59,10 +70,12 @@ const PersistOutcomeSchema = z.discriminatedUnion("kind", [
 /**
  * Persist the turn's new messages — tool turns and the final assistant — by
  * Complete ({@link completeTurn}): the rows, the turn `completed` with its
- * inbounds `answered`, the probed cooldown cleared where it is still the
- * epoch the turn probed, and the settlement wake owed for rows deferred to
- * the turn, in one transaction. A re-run after the commit finds the turn
- * `completed` and returns its reply, writing nothing. Each assistant row
+ * inbounds `answered`, a `reply_deliveries` row per target and part
+ * ({@link planReplyDeliveries}), the probed cooldown cleared where it is still
+ * the epoch the turn probed, and the settlement wake owed for rows deferred
+ * to the turn, in one transaction. The targets are read first, outside it.
+ * A re-run after the commit finds the turn `completed` and returns its
+ * reply, writing nothing. Each assistant row
  * carries its transcript head ({@link rowHeads}). A loop whose in-turn head
  * check failed counts `cogmo.prompt.prefix_violations{site: "iteration"}`
  * once, when it writes.
@@ -85,17 +98,23 @@ export async function persistTurn(
     if (result.newMessages.length === 0) {
       throw new Error("persistTurn: the loop returned no messages");
     }
+    const targets = await deps.deliveryRouter.resolveReplyTargets(args.routing);
     const completed = await completeTurn(
       {
         runInTx: deps.runInTx,
         turnStore: deps.agentStore,
         transcriptStore: deps.agentStore,
+        deliveryStore: deps.transportStore,
         owedEvents: deps.owedEvents,
         relay: deps.relay,
       },
       {
         conversationId,
         turnId: args.turnId,
+        deliveries: {
+          ownerWorkflowId: args.runId,
+          rows: planReplyDeliveries(targets, args),
+        },
         reply: () => {
           // Hashed inside the write, so a re-run after the commit hashes nothing.
           const heads = rowHeads(result.requests, result.newMessages, args.view);
@@ -148,6 +167,34 @@ export async function persistTurn(
     .exhaustive();
   await emitTurnEvents(step, args, clearedCooldownEpoch);
   return outcome;
+}
+
+/**
+ * A row per target and part. `text`: `streamed` for a session the stream
+ * covered, else `owed`, or `skipped` (`no_text`) when the reply has neither
+ * text nor media. `voice`, for a voice-capable target when the turn is in
+ * voice mode: `owed`, or `skipped` (`no_text`) when the reply has no text.
+ */
+function planReplyDeliveries(
+  targets: ReadonlyArray<ReplyTarget>,
+  { result, streamedSessionIds, voiceMode }: PersistTurnArgs,
+): ReadonlyArray<NewReplyDelivery> {
+  const hasText = result.text.length > 0;
+  const hasMedia =
+    extractGeneratedImages(result.newMessages).length > 0 ||
+    extractGeneratedDocuments(result.newMessages).length > 0;
+  return targets.flatMap(({ sessionId, voice }): NewReplyDelivery[] => {
+    const text: NewReplyDelivery = streamedSessionIds.includes(sessionId)
+      ? { sessionId, part: "text", status: "streamed" }
+      : hasText || hasMedia
+        ? { sessionId, part: "text", status: "owed" }
+        : { sessionId, part: "text", status: "skipped", reason: "no_text" };
+    if (!voiceMode || !voice) return [text];
+    const spoken: NewReplyDelivery = hasText
+      ? { sessionId, part: "voice", status: "owed" }
+      : { sessionId, part: "voice", status: "skipped", reason: "no_text" };
+    return [text, spoken];
+  });
 }
 
 async function emitTurnEvents(

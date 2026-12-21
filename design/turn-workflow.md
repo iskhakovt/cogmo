@@ -88,7 +88,7 @@ CHECK chk_turns_settlement_wake: (settlement_wake <> 'none') =
 
 ### `turn_inputs`
 
-`turn_id` (UUID FK `turns.id`, NOT NULL, UNIQUE) and `inputs` (JSONB NOT NULL, `FrozenTurnInputsSchema`): the snapshot (profile, model, summarization model), the frozen tool table as text, voice mode, batch-delivery flag, core-memory scope, model limits, last-token count, and the view's pins (the compaction cutoff, the attachment cutoff, the system-prompt epoch, the turn-context row id). Insert-once through `ON CONFLICT (turn_id) DO UPDATE` with a no-op SET, returning the stored row.
+`turn_id` (UUID FK `turns.id`, NOT NULL, UNIQUE) and `inputs` (JSONB NOT NULL, `FrozenTurnInputsSchema`): the snapshot (profile, model, summarization model), the frozen tool table as text, voice mode, core-memory scope, model limits, last-token count, and the view's pins (the compaction cutoff, the attachment cutoff, the system-prompt epoch, the turn-context row id). Insert-once through `ON CONFLICT (turn_id) DO UPDATE` with a no-op SET, returning the stored row.
 
 ### `turn_iterations`
 

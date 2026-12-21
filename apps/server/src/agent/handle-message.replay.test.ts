@@ -1093,7 +1093,7 @@ describe("handle-message — a turn that fails while its run lives", () => {
   const POST_PERSIST_STEPS = [
     "emit-cooldown-cleared",
     "emit-conversation-degraded",
-    "batch-delivery",
+    "list-owed-deliveries",
     "send-response",
   ];
 
@@ -1163,7 +1163,7 @@ describe("handle-message — a turn that fails while its run lives", () => {
     expect(deps.agentStore.clearCooldownEpoch).not.toHaveBeenCalled();
     expect(R.intersection(plannedSteps(ctx), POST_PERSIST_STEPS)).toEqual([
       "emit-conversation-degraded",
-      "batch-delivery",
+      "list-owed-deliveries",
       "send-response",
     ]);
     expect(announced()).toMatchObject({
@@ -1206,7 +1206,7 @@ describe("handle-message — a turn that fails while its run lives", () => {
       expect(handle.abort).not.toHaveBeenCalled();
       const planned = plannedSteps(ctx);
       expect(planned).toContain("llm-iter1");
-      expect(planned).toContain("finish-stream");
+      expect(planned).toContain("close-stream");
       expect(planned).not.toContain("degraded-reply");
       expect(planned).not.toContain("persist-new-messages");
       expect(R.intersection(planned, POST_PERSIST_STEPS)).toEqual([]);
@@ -1247,7 +1247,7 @@ describe("handle-message — a turn that fails while its run lives", () => {
       expect(textPushes).toEqual([]);
       const planned = plannedSteps(ctx);
       expect(planned).toContain("llm-iter2");
-      expect(planned).toContain("finish-stream");
+      expect(planned).toContain("close-stream");
       expect(planned).not.toContain("persist-new-messages");
       expect(deps.agentStore.insertMessages).not.toHaveBeenCalled();
     });
@@ -1890,7 +1890,7 @@ describe("handle-message — turn inputs frozen across re-invocations", () => {
         steps: [
           {
             id: "freeze-turn-inputs",
-            handler: () => ({ voiceMode: false, batchDelivery: false, tools: frozenNonDurable }),
+            handler: () => ({ voiceMode: false, tools: frozenNonDurable }),
           },
           // Never consulted: a non-durable call plans no step.
           { id: "tool-iter1-0", handler: () => CACHED_TIME },
@@ -1910,9 +1910,11 @@ describe("handle-message — turn inputs frozen across re-invocations", () => {
       name: "openai",
       tts: vi.fn().mockResolvedValue({ audio: Buffer.from([1]), mediaType: "audio/ogg" }),
     };
-    const handle = mockDeliveryHandle({
-      canDeliverVoice: vi.fn().mockReturnValue(true),
-      hasBatchTargets: vi.fn().mockReturnValue(false),
+    const router = mockDeliveryRouter({
+      prepare: vi
+        .fn()
+        .mockResolvedValue(mockDeliveryHandle({ canDeliverVoice: vi.fn().mockReturnValue(true) })),
+      resolveReplyTargets: vi.fn().mockResolvedValue([{ sessionId: "session-1", voice: true }]),
     });
     const echo = {
       name: "echo",
@@ -1925,7 +1927,7 @@ describe("handle-message — turn inputs frozen across re-invocations", () => {
         getProfile: vi.fn().mockResolvedValue(profile({ voiceMode: "never" })),
       }),
       voiceResolver: mockVoiceResolver(mockVoiceBundle({ tts })),
-      deliveryRouter: mockDeliveryRouter({ prepare: vi.fn().mockResolvedValue(handle) }),
+      deliveryRouter: router,
     });
 
     await new InngestTestEngine({
@@ -1934,7 +1936,7 @@ describe("handle-message — turn inputs frozen across re-invocations", () => {
       steps: [
         {
           id: "freeze-turn-inputs",
-          handler: () => ({ voiceMode: true, batchDelivery: false, tools: JSON.stringify([echo]) }),
+          handler: () => ({ voiceMode: true, tools: JSON.stringify([echo]) }),
         },
       ],
     }).execute();
@@ -1952,7 +1954,10 @@ describe("handle-message — turn inputs frozen across re-invocations", () => {
     );
     expect(loopParams.tools.definitions()).toEqual(definitions);
     expect(tts.tts).toHaveBeenCalledTimes(1);
-    expect(handle.deliverVoice).toHaveBeenCalledTimes(1);
+    expect(router.sendToSession).toHaveBeenCalledWith("session-1", {
+      kind: "voice",
+      audio: { audio: Buffer.from([1]), mediaType: "audio/ogg" },
+    });
   });
 
   it("delivers the voice reply its turn context announced when the profile changes mid-turn", async () => {
@@ -1963,9 +1968,11 @@ describe("handle-message — turn inputs frozen across re-invocations", () => {
       name: "openai",
       tts: vi.fn().mockResolvedValue({ audio: Buffer.from([1]), mediaType: "audio/ogg" }),
     };
-    const handle = mockDeliveryHandle({
-      canDeliverVoice: vi.fn().mockReturnValue(true),
-      hasBatchTargets: vi.fn().mockReturnValue(false),
+    const router = mockDeliveryRouter({
+      prepare: vi
+        .fn()
+        .mockResolvedValue(mockDeliveryHandle({ canDeliverVoice: vi.fn().mockReturnValue(true) })),
+      resolveReplyTargets: vi.fn().mockResolvedValue([{ sessionId: "session-1", voice: true }]),
     });
     const deps = mockDeps({
       agentStore: mockAgentStore({
@@ -1979,7 +1986,7 @@ describe("handle-message — turn inputs frozen across re-invocations", () => {
         configuration: vi.fn().mockResolvedValue("configuration"),
       },
       voiceResolver: mockVoiceResolver(mockVoiceBundle({ tts })),
-      deliveryRouter: mockDeliveryRouter({ prepare: vi.fn().mockResolvedValue(handle) }),
+      deliveryRouter: router,
       transportStore: mockTransportStore({
         getVoiceMaxReplyChars: vi.fn().mockResolvedValue(700),
       }),
@@ -1990,7 +1997,10 @@ describe("handle-message — turn inputs frozen across re-invocations", () => {
     expect(deps.promptSource.assemble).toHaveBeenCalled();
     expect(turnContextSent(deps)).toContain("Reply modality: voice");
     expect(tts.tts).toHaveBeenCalledTimes(1);
-    expect(handle.deliverVoice).toHaveBeenCalledTimes(1);
+    expect(router.sendToSession).toHaveBeenCalledWith("session-1", {
+      kind: "voice",
+      audio: { audio: Buffer.from([1]), mediaType: "audio/ogg" },
+    });
   });
 });
 

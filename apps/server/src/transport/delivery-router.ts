@@ -10,7 +10,7 @@ import type {
   OutboundVoice,
   RenderedMessage,
 } from "./adapter-module.js";
-import type { TransportStore } from "./store/index.js";
+import type { Session, TransportStore } from "./store/index.js";
 import {
   type Adapter,
   isStreamingAdapter,
@@ -44,6 +44,30 @@ export interface RoutingContext {
   streamOpts?: StreamOpts;
 }
 
+/** What a reply's targets are resolved from: the turn's routing, without its stream. */
+export type ReplyRouting = Pick<RoutingContext, "conversationId" | "isPrivate" | "routing">;
+
+/** A session the turn's reply goes to, and whether its adapter can take the voice part. */
+export interface ReplyTarget {
+  sessionId: string;
+  voice: boolean;
+}
+
+/** One part of a reply, sent to one session. */
+export type SessionOutbound =
+  | {
+      kind: "text";
+      content: string;
+      images?: readonly OutboundImage[];
+      documents?: readonly OutboundDocument[];
+    }
+  | { kind: "voice"; audio: OutboundVoice };
+
+/** The session can't take the part: it is gone, its adapter isn't running, or the adapter lacks the capability. */
+export interface SessionRefused {
+  kind: "refused";
+}
+
 /** A stream target a fan-out could not reach. */
 export interface StreamFailure {
   sessionId: string;
@@ -68,6 +92,8 @@ export interface DeliveryHandle {
   push(event: StreamEvent): Promise<Result<void, StreamDeliveryError>>;
   finish(): Promise<Result<void, StreamDeliveryError>>;
   abort(error: string): Promise<Result<void, StreamDeliveryError>>;
+  /** The sessions this delivery streams to. */
+  streamSessionIds(): ReadonlyArray<string>;
   /**
    * Whether this delivery has any non-streaming targets.
    *
@@ -101,14 +127,6 @@ export interface DeliveryHandle {
    * (e.g., Direct CLI conversations, future text-only adapters).
    */
   canDeliverVoice(): boolean;
-  /**
-   * Deliver a TTS clip to every active routing target whose adapter
-   * implements `sendVoice`. No-op for sessions on adapters that don't
-   * support voice. Called by the orchestrator AFTER the streamed text
-   * has been delivered (Option B in design/voice.md — voice plus
-   * transcript), so a TTS failure doesn't strand the user.
-   */
-  deliverVoice(audio: OutboundVoice): Promise<void>;
 }
 
 /**
@@ -126,6 +144,16 @@ export interface DeliveryHandle {
 export interface DeliveryRouter {
   prepare(ctx: RoutingContext): Promise<DeliveryHandle>;
   notifyConversation(conversationId: string, text: string): Promise<void>;
+  /** The sessions `prepare` would reach for this routing, each with its voice capability. */
+  resolveReplyTargets(ctx: ReplyRouting): Promise<ReadonlyArray<ReplyTarget>>;
+  /**
+   * Send one part to one session through its adapter's batch `deliver` or
+   * `sendVoice`. An adapter failure rejects, for the caller's retry.
+   */
+  sendToSession(
+    sessionId: string,
+    outbound: SessionOutbound,
+  ): Promise<Result<void, SessionRefused>>;
 }
 
 export interface AdapterEntry {
@@ -146,45 +174,51 @@ export interface DeliveryRouterDeps {
 export function createDeliveryRouter(deps: DeliveryRouterDeps): DeliveryRouter {
   const { runInTx, adapters, transportStore } = deps;
 
+  /** The routing's sessions: its primary sessions and the receive-all overlay, deduplicated. */
+  async function resolveSessions(ctx: ReplyRouting): Promise<ReadonlyArray<Session>> {
+    if (ctx.routing.kind === "broadcast" && !ctx.isPrivate) {
+      // Broadcast routing fans out to every reachable session on the
+      // conversation. On a group thread that would leak proactive
+      // context into unrelated chats. Scheduled fires only target
+      // private conversations; any other broadcast caller is a bug.
+      throw new Error("broadcast routing is not allowed on non-private conversations");
+    }
+
+    const { primarySessions, receiveAllSessions } = await runInTx(async (tx) => {
+      const primary = await match(ctx.routing)
+        .with({ kind: "broadcast" }, () =>
+          transportStore.getActiveSessionsForConversation(tx, ctx.conversationId),
+        )
+        .with({ kind: "reply" }, ({ inboundIds }) =>
+          transportStore.getSourceSessions(tx, {
+            conversationId: ctx.conversationId,
+            inboundIds,
+          }),
+        )
+        .exhaustive();
+      // Receive-all overlay only applies to private conversations.
+      const receiveAll = ctx.isPrivate
+        ? await transportStore.getReceiveAllSessions(tx, ctx.conversationId)
+        : [];
+      return { primarySessions: primary, receiveAllSessions: receiveAll };
+    });
+
+    // Merge + dedup by session ID
+    const sessionMap = new Map(primarySessions.map((s) => [s.id, s]));
+    for (const s of receiveAllSessions) {
+      sessionMap.set(s.id, s);
+    }
+    const sessions = [...sessionMap.values()];
+
+    if (sessions.length === 0) {
+      logger.warn({ conversationId: ctx.conversationId }, "no routing targets found");
+    }
+    return sessions;
+  }
+
   return {
     async prepare(ctx: RoutingContext): Promise<DeliveryHandle> {
-      if (ctx.routing.kind === "broadcast" && !ctx.isPrivate) {
-        // Broadcast routing fans out to every reachable session on the
-        // conversation. On a group thread that would leak proactive
-        // context into unrelated chats. Scheduled fires only target
-        // private conversations; any other broadcast caller is a bug.
-        throw new Error("broadcast routing is not allowed on non-private conversations");
-      }
-
-      const { primarySessions, receiveAllSessions } = await runInTx(async (tx) => {
-        const primary = await match(ctx.routing)
-          .with({ kind: "broadcast" }, () =>
-            transportStore.getActiveSessionsForConversation(tx, ctx.conversationId),
-          )
-          .with({ kind: "reply" }, ({ inboundIds }) =>
-            transportStore.getSourceSessions(tx, {
-              conversationId: ctx.conversationId,
-              inboundIds,
-            }),
-          )
-          .exhaustive();
-        // Receive-all overlay only applies to private conversations.
-        const receiveAll = ctx.isPrivate
-          ? await transportStore.getReceiveAllSessions(tx, ctx.conversationId)
-          : [];
-        return { primarySessions: primary, receiveAllSessions: receiveAll };
-      });
-
-      // Merge + dedup by session ID
-      const sessionMap = new Map(primarySessions.map((s) => [s.id, s]));
-      for (const s of receiveAllSessions) {
-        sessionMap.set(s.id, s);
-      }
-      const sessions = [...sessionMap.values()];
-
-      if (sessions.length === 0) {
-        logger.warn({ conversationId: ctx.conversationId }, "no routing targets found");
-      }
+      const sessions = await resolveSessions(ctx);
 
       const streamTargets: StreamTarget[] = [];
       const batchTargets: Array<{
@@ -192,14 +226,8 @@ export function createDeliveryRouter(deps: DeliveryRouterDeps): DeliveryRouter {
         adapter: Adapter;
         renderOutput?: ((markdown: string) => RenderedMessage) | undefined;
       }> = [];
-      // Voice fan-out targets — populated for both streaming and batch
-      // adapters that implement `sendVoice`. Decoupled from streamHandles /
-      // batchTargets so a Telegram session contributes once for text
-      // (streamed) and once for voice (separate sendVoice call).
-      const voiceTargets: Array<{
-        platformAddress: string;
-        sendVoice: NonNullable<Adapter["sendVoice"]>;
-      }> = [];
+      // Whether any target's adapter implements `sendVoice`, streaming or batch.
+      let voiceCapable = false;
 
       for (const session of sessions) {
         const entry = adapters.get(session.channelId);
@@ -224,13 +252,7 @@ export function createDeliveryRouter(deps: DeliveryRouterDeps): DeliveryRouter {
             renderOutput: entry.renderOutput,
           });
         }
-
-        // Adapters opt into voice fan-out by implementing `sendVoice`.
-        // Bind to the adapter so the call site doesn't need to re-narrow.
-        const send = entry.adapter.sendVoice?.bind(entry.adapter);
-        if (send) {
-          voiceTargets.push({ platformAddress: session.platformAddress, sendVoice: send });
-        }
+        if (entry.adapter.sendVoice !== undefined) voiceCapable = true;
       }
 
       // (notifyConversation is defined below at the router level — it doesn't
@@ -240,6 +262,7 @@ export function createDeliveryRouter(deps: DeliveryRouterDeps): DeliveryRouter {
         push: (event) => fanOut(streamTargets, (handle) => handle.push(event)),
         finish: () => fanOut(streamTargets, (handle) => handle.finish()),
         abort: (error) => fanOut(streamTargets, (handle) => handle.abort(error)),
+        streamSessionIds: () => streamTargets.map((target) => target.sessionId),
         async deliverUnstreamed(sessionIds, content): Promise<void> {
           const targets = streamTargets.filter((target) => sessionIds.includes(target.sessionId));
           const settled = await Promise.allSettled(
@@ -265,46 +288,52 @@ export function createDeliveryRouter(deps: DeliveryRouterDeps): DeliveryRouter {
         },
         async deliverBatch(content, images, documents): Promise<void> {
           for (const { platformAddress, adapter, renderOutput } of batchTargets) {
-            // When attachments are present, always produce a RenderedMessage
-            // so adapters can find them on `.images` / `.documents` — even if
-            // the channel has no renderOutput and would otherwise receive raw
-            // markdown.
-            const hasAttachments =
-              (images && images.length > 0) || (documents && documents.length > 0);
-            const rendered: RenderedMessage | string = renderOutput
-              ? {
-                  ...renderOutput(content),
-                  ...(images && { images }),
-                  ...(documents && { documents }),
-                }
-              : hasAttachments
-                ? {
-                    text: content,
-                    ...(images && { images }),
-                    ...(documents && { documents }),
-                  }
-                : content;
-            await adapter.deliver(platformAddress, rendered);
+            await adapter.deliver(
+              platformAddress,
+              renderReply(renderOutput, content, images, documents),
+            );
           }
         },
         canDeliverVoice(): boolean {
-          return voiceTargets.length > 0;
-        },
-        async deliverVoice(audio): Promise<void> {
-          // Per-target resilience — one failed sendVoice shouldn't block
-          // others, matching the per-image swallow-and-log pattern in the
-          // batch path. Errors are logged at the router level so the
-          // orchestrator's outcome stays "delivered" even when one
-          // session's voice call fails.
-          for (const { platformAddress, sendVoice } of voiceTargets) {
-            try {
-              await sendVoice(platformAddress, audio);
-            } catch (err) {
-              logger.error({ err, platformAddress }, "deliverVoice: per-session sendVoice failed");
-            }
-          }
+          return voiceCapable;
         },
       };
+    },
+
+    async resolveReplyTargets(ctx: ReplyRouting): Promise<ReadonlyArray<ReplyTarget>> {
+      const sessions = await resolveSessions(ctx);
+      return sessions.flatMap((session) => {
+        const entry = adapters.get(session.channelId);
+        return entry === undefined
+          ? []
+          : [{ sessionId: session.id, voice: entry.adapter.sendVoice !== undefined }];
+      });
+    },
+
+    async sendToSession(
+      sessionId: string,
+      outbound: SessionOutbound,
+    ): Promise<Result<void, SessionRefused>> {
+      const session = await runInTx((tx) => transportStore.getSession(tx, sessionId));
+      const entry = session === undefined ? undefined : adapters.get(session.channelId);
+      if (session === undefined || entry === undefined) return err({ kind: "refused" });
+      const { adapter, renderOutput } = entry;
+      return match(outbound)
+        .returnType<Promise<Result<void, SessionRefused>>>()
+        .with({ kind: "text" }, async ({ content, images, documents }) => {
+          if (!hasDeliver(adapter)) return err({ kind: "refused" });
+          await adapter.deliver(
+            session.platformAddress,
+            renderReply(renderOutput, content, images, documents),
+          );
+          return ok(undefined);
+        })
+        .with({ kind: "voice" }, async ({ audio }) => {
+          if (adapter.sendVoice === undefined) return err({ kind: "refused" });
+          await adapter.sendVoice(session.platformAddress, audio);
+          return ok(undefined);
+        })
+        .exhaustive();
     },
 
     async notifyConversation(conversationId: string, text: string): Promise<void> {
@@ -384,4 +413,24 @@ async function fanOut(
 
 function hasDeliver(adapter: AdapterEntry["adapter"]): adapter is Adapter {
   return "deliver" in adapter;
+}
+
+/**
+ * A reply as an adapter's batch `deliver` takes it. With attachments it is
+ * always a `RenderedMessage`, so the adapter finds them on `.images` and
+ * `.documents` even when the channel has no `renderOutput`.
+ */
+function renderReply(
+  renderOutput: AdapterEntry["renderOutput"],
+  content: string,
+  images: readonly OutboundImage[] | undefined,
+  documents: readonly OutboundDocument[] | undefined,
+): RenderedMessage | string {
+  const hasAttachments = (images && images.length > 0) || (documents && documents.length > 0);
+  if (renderOutput) {
+    return { ...renderOutput(content), ...(images && { images }), ...(documents && { documents }) };
+  }
+  return hasAttachments
+    ? { text: content, ...(images && { images }), ...(documents && { documents }) }
+    : content;
 }

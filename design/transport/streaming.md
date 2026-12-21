@@ -208,9 +208,10 @@ inngest.createFunction({
       provider, model, systemPrompt, history, tools, service,
       onEvent: (event) => pushOrThrow(delivery, event),
     });
-    unstreamed = await step.run("finish-stream", async () => {
+    streamedSessionIds = await step.run("close-stream", async () => {
       const finished = await delivery.finish();
-      return finished.isOk() ? [] : finished.error.failures.map((f) => f.sessionId);
+      const failed = finished.isOk() ? [] : finished.error.failures.map((f) => f.sessionId);
+      return delivery.streamSessionIds().filter((id) => !failed.includes(id));
     });
   } catch (err) {
     const aborted = await delivery.abort(err instanceof Error ? err.message : "Unknown error");
@@ -224,7 +225,7 @@ A delivery failure is handled by where it happens:
 | Call | On a failed target | Why |
 |-|-|-|
 | `push` | `pushOrThrow` throws, failing the step that pushed | The step's retry re-streams the iteration into a fresh handle. |
-| `finish` | Logged; once persisted, the reply goes to those sessions through their adapter's batch `deliver`, in the `redeliver-unstreamed` step | The stream may have shown nothing (append-only mode writes only at chunk boundaries and at finish) or a cut-short preview, and replayed iterations re-emit nothing, so a retry of the turn wouldn't deliver it. The step's own retries can outlast a wait the handle gave up on. |
+| `finish` | Logged; the session is left out of the stream's coverage, so the persisted reply owes it a `text` delivery row, sent through its adapter's batch `deliver` in a `deliver-reply-<i>` step ([crash-recovery.md](../crash-recovery.md)) | The stream may have shown nothing (append-only mode writes only at chunk boundaries and at finish) or a cut-short preview, and replayed iterations re-emit nothing, so a retry of the turn wouldn't deliver it. The step's own retries can outlast a wait the handle gave up on. |
 | `abort` | Logged; the loop's error is rethrown with its classification | A delivery failure must not turn a deterministic 4xx retriable, or the reverse. |
 
 **Crash behavior:** If the process crashes mid-stream, the `llm-iter<N>` step never completed, so the retry re-runs that iteration's body and re-streams it from the top; completed iterations replay from cache without re-emitting. The adapter deduplicates the handle via `runId` — see Retry Deduplication below.
@@ -420,7 +421,7 @@ Each failure has one answer:
 | Rate limit: wait `retry_after` | Wait; the first preview after it carries the latest text | Wait, then write it again |
 | Transient: wait 1s, doubling with each further failure in a row | Wait; the first preview after it carries the latest text | Wait, then write it again |
 | The fifth rate-limited or transient failure in a row, or a wait over 30s | Fail | Fail |
-| A wait that would end more than 60s after `finish` or `abort` | — (previews don't wait on a close) | Fail; the reply goes out again through `redeliver-unstreamed` |
+| A wait that would end more than 60s after `finish` or `abort` | — (previews don't wait on a close) | Fail; the reply goes out again through the session's delivery row |
 | `can't parse entities` | — (previews are plain) | Write the source as plain text; fail if that is rejected too |
 | Edit target gone | The stream carries on in a new message: the next preview is a send | Send it as a new message, so the user never keeps a cut-short reply the turn persists in full |
 | Anything else | Fail | Fail |

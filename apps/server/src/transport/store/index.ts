@@ -16,6 +16,7 @@ import type { Transaction } from "../../db/index.js";
 import type { FinishedOriginal, NormalizedImageResult } from "../attachment-original.js";
 import { type DirectClientStore, DrizzleDirectClientStore } from "./direct-clients.js";
 import { type DirectStatusStore, DrizzleDirectStatusStore } from "./direct-status.js";
+import { DrizzleReplyDeliveryStore, type ReplyDeliveryStore } from "./reply-deliveries.js";
 import {
   ACTIVE_SESSION,
   type AttachmentOriginalState,
@@ -36,6 +37,7 @@ import {
 
 export * from "./direct-clients.js";
 export * from "./direct-status.js";
+export * from "./reply-deliveries.js";
 
 export interface Session {
   id: string;
@@ -155,7 +157,7 @@ export interface KeyedInbound {
   platformAddress: string;
 }
 
-export interface TransportStore extends DirectClientStore, DirectStatusStore {
+export interface TransportStore extends DirectClientStore, DirectStatusStore, ReplyDeliveryStore {
   /** List all channels. */
   getAllChannels(tx: Transaction): Promise<ReadonlyArray<ChannelRow>>;
 
@@ -604,6 +606,19 @@ export class DrizzleTransportStore implements TransportStore {
     this.#directStatus,
   );
   readonly findTurnReply = this.#directStatus.findTurnReply.bind(this.#directStatus);
+
+  readonly #replyDeliveries = new DrizzleReplyDeliveryStore();
+
+  readonly insertReplyDeliveries = this.#replyDeliveries.insertReplyDeliveries.bind(
+    this.#replyDeliveries,
+  );
+  readonly listOwedReplyDeliveries = this.#replyDeliveries.listOwedReplyDeliveries.bind(
+    this.#replyDeliveries,
+  );
+  readonly getReplyDelivery = this.#replyDeliveries.getReplyDelivery.bind(this.#replyDeliveries);
+  readonly settleReplyDelivery = this.#replyDeliveries.settleReplyDelivery.bind(
+    this.#replyDeliveries,
+  );
 
   async getAllChannels(tx: Transaction): Promise<ReadonlyArray<ChannelRow>> {
     // Cast for `credentials`: see `ChannelRow`.

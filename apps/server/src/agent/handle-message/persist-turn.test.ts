@@ -6,7 +6,7 @@ import type { Message } from "../../llm/types.js";
 import { logger } from "../../logger.js";
 import { agentIterations, promptPrefixViolations } from "../../metrics.js";
 import { expectDefined } from "../../test/assertions.js";
-import { FAKE_TX, turnFixture } from "../../test/factories.js";
+import { FAKE_TX, fakeReplyDeliveries, turnFixture } from "../../test/factories.js";
 import { fakeDurable } from "../../test/fake-durable.js";
 import type { AgentLoopResult } from "../loop.js";
 import type { CooldownState } from "../store/schema.js";
@@ -47,6 +47,9 @@ const ARGS: PersistTurnArgs = {
   maxInboundId: "in-2",
   result: RESULT,
   view: { historyStart: "m1", compacted: false },
+  routing: { conversationId: "conv", isPrivate: true, routing: { kind: "broadcast" } },
+  streamedSessionIds: [],
+  voiceMode: false,
   turnLogger: logger,
 };
 
@@ -59,6 +62,8 @@ interface Setup {
   turn?: Turn;
   /** Whether rows were deferred to the turn, so Complete owes a settlement wake. */
   owesWake?: boolean;
+  /** The reply's targets; one text-only session by default. */
+  targets?: ReadonlyArray<{ sessionId: string; voice: boolean }>;
 }
 
 function setup(opts: Setup) {
@@ -87,9 +92,23 @@ function setup(opts: Setup) {
     return cb(FAKE_TX);
   };
   const step = fakeDurable({ memo: opts.memo ?? {} });
+  const deliveries = fakeReplyDeliveries();
+  const deliveryRouter = mock<PersistTurnDeps["deliveryRouter"]>();
+  deliveryRouter.resolveReplyTargets.mockResolvedValue(
+    opts.targets ?? [{ sessionId: "session-1", voice: false }],
+  );
   return {
     step,
-    deps: { runInTx, agentStore, owedEvents, relay },
+    deps: {
+      runInTx,
+      agentStore,
+      transportStore: deliveries.store,
+      deliveryRouter,
+      owedEvents,
+      relay,
+    },
+    deliveries: deliveries.rows,
+    deliveryRouter,
     agentStore,
     owedEvents,
     relay,
@@ -397,6 +416,105 @@ describe("persistTurn", () => {
         undefined,
         undefined,
       ]);
+    });
+  });
+
+  describe("reply deliveries", () => {
+    const TWO_TARGETS = [
+      { sessionId: "s-stream", voice: true },
+      { sessionId: "s-batch", voice: false },
+    ];
+
+    /** The recorded rows, as `(session, part, status, reason)`. */
+    function recorded(rows: ReturnType<typeof setup>["deliveries"]) {
+      return rows.map(({ sessionId, part, status, reason }) => ({
+        sessionId,
+        part,
+        status,
+        reason,
+      }));
+    }
+
+    it("records a row per target and part on the reply, owed by the run", async () => {
+      const { step, deps, deliveries, deliveryRouter } = setup({ targets: TWO_TARGETS });
+
+      await persistTurn(step, deps, { ...ARGS, streamedSessionIds: ["s-stream"], voiceMode: true });
+
+      expect(deliveryRouter.resolveReplyTargets).toHaveBeenCalledWith(ARGS.routing);
+      expect(recorded(deliveries)).toEqual([
+        { sessionId: "s-stream", part: "text", status: "streamed", reason: null },
+        { sessionId: "s-stream", part: "voice", status: "owed", reason: null },
+        { sessionId: "s-batch", part: "text", status: "owed", reason: null },
+      ]);
+      expect(
+        deliveries.every(
+          (row) => row.replyMessageId === "asst-new" && row.ownerWorkflowId === "run-1",
+        ),
+      ).toBe(true);
+    });
+
+    it("records no voice row outside voice mode", async () => {
+      const { step, deps, deliveries } = setup({ targets: TWO_TARGETS });
+
+      await persistTurn(step, deps, { ...ARGS, streamedSessionIds: ["s-stream"] });
+
+      expect(recorded(deliveries).map(({ part }) => part)).toEqual(["text", "text"]);
+    });
+
+    it("skips the parts of a reply with no text as no_text", async () => {
+      const { step, deps, deliveries } = setup({ targets: TWO_TARGETS });
+
+      await persistTurn(step, deps, {
+        ...ARGS,
+        result: { ...RESULT, text: "" },
+        streamedSessionIds: ["s-stream"],
+        voiceMode: true,
+      });
+
+      expect(recorded(deliveries)).toEqual([
+        { sessionId: "s-stream", part: "text", status: "streamed", reason: null },
+        { sessionId: "s-stream", part: "voice", status: "skipped", reason: "no_text" },
+        { sessionId: "s-batch", part: "text", status: "skipped", reason: "no_text" },
+      ]);
+    });
+
+    it("owes the text part of a reply with media and no text", async () => {
+      const { step, deps, deliveries } = setup({});
+      const image: Message[] = [
+        {
+          role: "assistant",
+          content: [{ type: "tool_use", id: "t1", name: "generate_image", input: {} }],
+        },
+        {
+          role: "user",
+          content: [
+            {
+              type: "tool_result",
+              toolUseId: "t1",
+              content: JSON.stringify({ path: "generated/a.png", mediaType: "image/png" }),
+            },
+          ],
+        },
+      ];
+
+      await persistTurn(step, deps, {
+        ...ARGS,
+        result: { ...RESULT, text: "", newMessages: [...image, ...RESULT.newMessages] },
+      });
+
+      expect(recorded(deliveries)).toEqual([
+        { sessionId: "session-1", part: "text", status: "owed", reason: null },
+      ]);
+    });
+
+    it("records none on a re-run after the commit, or for a failed turn", async () => {
+      const rerun = setup({ turn: turnFixture("completed") });
+      await persistTurn(rerun.step, rerun.deps, ARGS);
+      expect(rerun.deliveries).toEqual([]);
+
+      const failed = setup({ turn: turnFixture("failed") });
+      await persistTurn(failed.step, failed.deps, ARGS);
+      expect(failed.deliveries).toEqual([]);
     });
   });
 

@@ -53,8 +53,8 @@ export type TurnLoopOutcome =
       kind: "replied";
       /** The loop's result, a degraded turn's apology appended. */
       result: AgentLoopResult;
-      /** Sessions whose stream failed at finish; the reply goes to them again once persisted. */
-      unstreamed: ReadonlyArray<string>;
+      /** Sessions whose stream closed cleanly, which the stream covered; final delivery reaches the rest. */
+      streamedSessionIds: ReadonlyArray<string>;
     }
   | { kind: "turn_failed" };
 
@@ -65,7 +65,7 @@ export type TurnLoopOutcome =
  * finished, with whatever it holds.
  *
  * Steps, in order: the loop's `llm-iter<N>` / `tool-iter<N>-<P>` / … steps,
- * `degraded-reply` (when the loop degraded), `finish-stream`.
+ * `degraded-reply` (when the loop degraded), `close-stream`.
  */
 export async function runTurnLoop(
   step: Durable,
@@ -123,8 +123,8 @@ export async function runTurnLoop(
         const result = finished.degraded
           ? await withDegradedReply(step, finished, finished.degraded, args)
           : finished;
-        const unstreamed = await finishStream(step, delivery, turnLogger);
-        return { kind: "replied", result, unstreamed };
+        const streamedSessionIds = await finishStream(step, delivery, turnLogger);
+        return { kind: "replied", result, streamedSessionIds };
       })
       .exhaustive();
   } catch (err) {
@@ -153,26 +153,31 @@ export async function runTurnLoop(
 }
 
 /**
- * Close the stream; returns the sessions whose stream failed.
+ * Close the stream; returns the sessions whose stream closed cleanly.
  *
- * A step, so the sessions whose stream failed are known on every later
- * invocation. Such a stream may have shown the user nothing: append-only mode
- * writes only at chunk boundaries and at finish. A retry of the turn wouldn't
- * help, since replayed iterations re-emit nothing, so the reply reaches those
- * sessions through batch delivery once it is persisted.
+ * A step, so the coverage is known on every later invocation. A stream that
+ * failed at finish may have shown the user nothing: append-only mode writes
+ * only at chunk boundaries and at finish. A retry of the turn wouldn't help,
+ * since replayed iterations re-emit nothing, so the persisted reply owes that
+ * session a final delivery.
  *
- * Step: `finish-stream`.
+ * Step: `close-stream`.
  */
 function finishStream(
   step: Durable,
   delivery: DeliveryHandle,
   turnLogger: Logger,
 ): Promise<ReadonlyArray<string>> {
-  return step.run("finish-stream", async () => {
+  return step.run("close-stream", async () => {
     const finished = await delivery.finish();
-    if (finished.isOk()) return [];
-    turnLogger.warn({ failures: finished.error.failures }, "stream delivery failed at finish");
-    return finished.error.failures.map((failure) => failure.sessionId);
+    const failed = finished.match(
+      (): ReadonlyArray<string> => [],
+      ({ failures }) => {
+        turnLogger.warn({ failures }, "stream delivery failed at finish");
+        return failures.map((failure) => failure.sessionId);
+      },
+    );
+    return delivery.streamSessionIds().filter((sessionId) => !failed.includes(sessionId));
   });
 }
 

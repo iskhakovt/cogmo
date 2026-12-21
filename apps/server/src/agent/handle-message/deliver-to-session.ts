@@ -1,0 +1,209 @@
+import { err, ok, type Result } from "neverthrow";
+import type { Logger } from "pino";
+import { match, P } from "ts-pattern";
+import type { Transactor } from "../../db/index.js";
+import type { AttachmentStore } from "../../transport/attachment-store.js";
+import type {
+  DeliveryRouter,
+  SessionOutbound,
+  SessionRefused,
+} from "../../transport/delivery-router.js";
+import type {
+  ReplyDeliveryRow,
+  ReplyDeliverySettlement,
+  TransportStore,
+} from "../../transport/store/index.js";
+import type { ReplyDeliveryStatus } from "../../transport/store/schema.js";
+import type { VoiceBundle } from "../../voice/resolver.js";
+import { extractGeneratedDocuments, extractGeneratedImages } from "../extract-images.js";
+import type { AgentLoopResult } from "../loop.js";
+
+export interface DeliverToSessionDeps {
+  runInTx: Transactor;
+  transportStore: Pick<
+    TransportStore,
+    "getReplyDelivery" | "settleReplyDelivery" | "getVoiceMaxReplyChars"
+  >;
+  attachments: Pick<AttachmentStore, "download">;
+  deliveryRouter: Pick<DeliveryRouter, "sendToSession">;
+}
+
+export interface DeliverToSessionArgs {
+  deliveryId: string;
+  conversationId: string;
+  /** The persisted reply's text, and the turn's messages its generated media come from. */
+  reply: Pick<AgentLoopResult, "text" | "newMessages">;
+  voiceBundle: VoiceBundle | undefined;
+  turnLogger: Logger;
+}
+
+/**
+ * `delivered` and `skipped` (`refused`): this call settled the row.
+ * `settled`: the row was already past `owed`, so nothing was sent. `gone`:
+ * no row, its session deleted.
+ */
+export type DeliverToSessionOutcome =
+  | { kind: "delivered" }
+  | { kind: "skipped"; reason: "refused" }
+  | { kind: "settled"; status: ReplyDeliveryStatus }
+  | { kind: "gone" };
+
+/** The TTS cap a channel without its own uses. */
+const DEFAULT_VOICE_MAX_REPLY_CHARS = 700;
+
+const VOICE_OVER_CAP_NOTE = "(text reply too long for voice — see above)";
+
+/**
+ * Send one `owed` delivery row and settle it (design/turn-workflow.md →
+ * `reply_deliveries`): `text` sends the reply and the turn's generated media
+ * through the session's batch `deliver`; `voice` synthesizes the reply and
+ * sends the clip. A session that can't take the part settles `skipped`
+ * (`refused`). An adapter or TTS failure throws, for the caller's retry, and
+ * the row stays `owed`; a send that landed before a crash sends again.
+ */
+export async function deliverToSession(
+  deps: DeliverToSessionDeps,
+  args: DeliverToSessionArgs,
+): Promise<DeliverToSessionOutcome> {
+  const row = await deps.runInTx((tx) => deps.transportStore.getReplyDelivery(tx, args.deliveryId));
+  if (row === undefined) return { kind: "gone" };
+  return match(row)
+    .returnType<Promise<DeliverToSessionOutcome>>()
+    .with({ status: "owed" }, async (owed) => {
+      const sent = await send(deps, args, owed);
+      const to = sent.match(
+        (): ReplyDeliverySettlement => ({ status: "delivered" }),
+        (): ReplyDeliverySettlement => ({ status: "skipped", reason: "refused" }),
+      );
+      const settled = await deps.runInTx((tx) =>
+        deps.transportStore.settleReplyDelivery(tx, owed.id, to),
+      );
+      return match(settled)
+        .returnType<DeliverToSessionOutcome>()
+        .with({ kind: "transitioned" }, () =>
+          sent.match(
+            (): DeliverToSessionOutcome => ({ kind: "delivered" }),
+            (): DeliverToSessionOutcome => ({ kind: "skipped", reason: "refused" }),
+          ),
+        )
+        .with({ kind: "stale" }, ({ status }) => {
+          args.turnLogger.warn({ deliveryId: owed.id, status }, "reply delivery settled meanwhile");
+          return { kind: "settled", status };
+        })
+        .with({ kind: "not_found" }, () => ({ kind: "gone" }))
+        .exhaustive();
+    })
+    .with(
+      { status: P.union("streamed", "delivered", "skipped", "failed") },
+      async ({ status }) => ({
+        kind: "settled",
+        status,
+      }),
+    )
+    .exhaustive();
+}
+
+/** Build the row's part and send it; `refused` when the session can't take it. */
+async function send(
+  deps: DeliverToSessionDeps,
+  args: DeliverToSessionArgs,
+  row: ReplyDeliveryRow,
+): Promise<Result<void, SessionRefused>> {
+  const outbound = await match(row.part)
+    .returnType<Promise<Result<SessionOutbound, SessionRefused>>>()
+    .with("text", async () => ok(await textOutbound(deps, args)))
+    .with("voice", () => voiceOutbound(deps, args, row.sessionId))
+    .exhaustive();
+  return outbound.isErr()
+    ? err(outbound.error)
+    : deps.deliveryRouter.sendToSession(row.sessionId, outbound.value);
+}
+
+async function textOutbound(
+  deps: DeliverToSessionDeps,
+  { reply, turnLogger }: DeliverToSessionArgs,
+): Promise<SessionOutbound> {
+  const images = await downloadEach(
+    deps.attachments,
+    extractGeneratedImages(reply.newMessages),
+    (ref, data) => ({ data, mediaType: ref.mediaType }),
+    "outbound image download failed, skipping",
+    turnLogger,
+  );
+  const documents = await downloadEach(
+    deps.attachments,
+    extractGeneratedDocuments(reply.newMessages),
+    (ref, data) => ({ data, mediaType: ref.mediaType, name: ref.name }),
+    "outbound document download failed, skipping",
+    turnLogger,
+  );
+  return {
+    kind: "text",
+    content: reply.text,
+    ...(images.length > 0 && { images }),
+    ...(documents.length > 0 && { documents }),
+  };
+}
+
+/**
+ * The reply as a voice clip, or `refused` when this session gets none: no TTS
+ * provider, or a reply over the conversation's cap, which sends the session a
+ * note instead. Voice is the bonus of Option B (design/voice.md): the text
+ * reply reaches the session through its own row.
+ */
+async function voiceOutbound(
+  deps: DeliverToSessionDeps,
+  { conversationId, reply, voiceBundle, turnLogger }: DeliverToSessionArgs,
+  sessionId: string,
+): Promise<Result<SessionOutbound, SessionRefused>> {
+  const tts = voiceBundle?.tts;
+  if (tts === undefined) {
+    turnLogger.warn("voice reply skipped — no TTS provider");
+    return err({ kind: "refused" });
+  }
+  const cap =
+    (await deps.runInTx((tx) => deps.transportStore.getVoiceMaxReplyChars(tx, conversationId))) ??
+    DEFAULT_VOICE_MAX_REPLY_CHARS;
+  if (reply.text.length > cap) {
+    turnLogger.info({ length: reply.text.length, cap }, "voice reply skipped — over cap");
+    // Best-effort: the note explains a missing clip, and the text reply stands.
+    try {
+      await deps.deliveryRouter.sendToSession(sessionId, {
+        kind: "text",
+        content: VOICE_OVER_CAP_NOTE,
+      });
+    } catch (notifyErr) {
+      turnLogger.warn({ err: notifyErr }, "voice over-cap note failed; the text reply stands");
+    }
+    return err({ kind: "refused" });
+  }
+  const { audio, mediaType } = await tts.provider.tts({
+    text: reply.text,
+    voice: tts.voice,
+    model: tts.model,
+    format: "ogg",
+  });
+  return ok({ kind: "voice", audio: { audio, mediaType } });
+}
+
+/**
+ * Download every ref, logging and skipping the ones that fail, so one S3 miss
+ * doesn't block the others.
+ */
+async function downloadEach<Ref extends { path: string }, Out>(
+  attachments: Pick<AttachmentStore, "download">,
+  refs: ReadonlyArray<Ref>,
+  toOutbound: (ref: Ref, data: Buffer) => Out,
+  failureMessage: string,
+  turnLogger: Logger,
+): Promise<Out[]> {
+  const settled = await Promise.allSettled(
+    refs.map(async (ref) => toOutbound(ref, await attachments.download(ref.path))),
+  );
+  for (const [i, r] of settled.entries()) {
+    if (r.status === "rejected") {
+      turnLogger.error({ err: r.reason, path: refs[i]?.path }, failureMessage);
+    }
+  }
+  return settled.filter((r) => r.status === "fulfilled").map((r) => r.value);
+}

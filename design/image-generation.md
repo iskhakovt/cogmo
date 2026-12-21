@@ -403,43 +403,7 @@ interface RenderedMessage {
 }
 ```
 
-Orchestrator, after the agent loop — wrapped in a durable `step.run` so it's exactly-once on Inngest retry and observable in the Inngest UI. `DeliveryHandle.hasBatchTargets()` gates the whole block so streaming-only setups (e.g., Telegram-only) skip the S3 downloads entirely.
-
-```typescript
-if (delivery.hasBatchTargets()) {
-  await step.run("batch-delivery", async () => {
-    const imageRefs = extractGeneratedImages(result.newMessages);
-
-    // Per-image resilience: one S3 miss shouldn't block the rest. Matches
-    // the stream handle's swallow-and-log pattern.
-    const settled = await Promise.allSettled(
-      imageRefs.map(async (ref) => ({
-        data: await attachments.download(ref.path),
-        mediaType: ref.mediaType,
-      })),
-    );
-    const fulfilled = settled
-      .filter((r) => r.status === "fulfilled")
-      .map((r) => r.value);
-
-    await delivery.deliverBatch(
-      result.text,
-      fulfilled.length > 0 ? fulfilled : undefined,
-    );
-    // Return value is small — image bytes flow through the step body in
-    // memory but never into Inngest state.
-    return { delivered: fulfilled.length, failed: settled.length - fulfilled.length };
-  });
-}
-```
-
-**Why step-wrap this one.** Batch delivery runs *after* the streaming section completes and *after* the assistant message is persisted — a single self-contained side effect with a small JSON result, exactly what a step wants (see [crash-recovery.md](crash-recovery.md)). Wrapping it in `step.run` gives us:
-
-- **Exactly-once semantics** on Inngest retry — no double `sendMessage` / `sendPhoto` to batch adapters
-- **Observability** per delivery (timing, success/fail counts surface in the Inngest UI)
-- **Small state payload** — the step returns `{ delivered, failed }`, image bytes flow through the body in memory only
-
-Combined with `Promise.allSettled`, one slow/failed S3 download doesn't block the rest of the batch.
+Orchestrator, after the reply persists: each session the stream didn't cover has an `owed` `text` row in `reply_deliveries`, and its `deliver-reply-<i>` step downloads the turn's generated images and documents and sends them with the reply through the session's batch `deliver` (`deliverToSession`, `src/agent/handle-message/deliver-to-session.ts`; [crash-recovery.md](crash-recovery.md)). Downloads go through `Promise.allSettled`, so one slow or failed S3 download is logged and skipped and the rest are sent. A streaming-only conversation (Telegram) owes no `text` row, so no download happens. The bytes flow through the step body in memory; the step returns only its outcome. A send that lands before the step's result is recorded is sent again on the retry.
 
 **Direct adapter** extends the `directOutbound` event payload with optional `images: Array<{ data: string /* base64 */; mediaType: string }>` — events must serialize, so bytes are base64-encoded. Console clients opt into rendering.
 
@@ -575,7 +539,7 @@ The `ai` package also exports `generateText`/`streamText` which we don't use for
 | Tool injection | Closure (`createImageTools(model, store)`) | Same as `createWebTools`. Not per-user scoped — no need for `Service` namespace. |
 | Image extraction | Convention-based (parse tool results) | Pure function, no interface changes. Replace when a second tool produces non-text output. |
 | Delivery — streaming channels | Mid-stream via `tool_result` event | Telegram is a streaming adapter — `DeliveryRouter` partitions its sessions into `streamHandles`, `deliverBatch` is never called. Mid-stream delivery via existing `tool_result` event (parsed by adapter) is the only path that reaches Telegram users. Dedup on `runId + path`. |
-| Delivery — batch channels | `deliverBatch(text, images)` wrapped in `step.run("batch-delivery")` | Non-streaming adapters (Direct, future) get images via extended `deliverBatch`. Step-wrap gives exactly-once semantics on Inngest retry + observability; small return value (`{ delivered, failed }`) keeps state lean. `hasBatchTargets()` gate skips S3 downloads entirely for streaming-only setups. `Promise.allSettled` for per-image resilience. |
+| Delivery — batch channels | The session's `owed` `text` row, sent in its `deliver-reply-<i>` step through the extended batch `deliver` | Non-streaming adapters (Direct, future) get images with the reply. A step per session and part retries one session's send alone, at least once; a streaming-only conversation owes no `text` row and downloads nothing. `Promise.allSettled` for per-image resilience. |
 | No new `StreamEvent` type | Reuse existing `tool_result` event | Adapter recognizes `name === "generate_image"`, parses output JSON. Zero changes to agent loop or tool handler signatures. |
 | Catalog storage | `image_providers` + `image_models` tables, `pgEnum` for `type` | User-defined models without redeploy. Mirrors `llm_providers` precedent. Wizard manages the rows. Adding a new provider type is always a code change *and* a migration anyway, so enum vs text costs the same and the enum gives exhaustive `switch` checking. |
 | OpenAI-compat second provider type | `@ai-sdk/openai-compatible` with per-provider `baseURL` | Venice's image endpoint is OpenAI-shaped; the AI SDK adapter covers it without bespoke code. Custom `ImageModelV2` is the fallback for non-OAI-shaped endpoints. |

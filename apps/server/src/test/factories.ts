@@ -38,7 +38,11 @@ import type { SecretsStore } from "../secrets/store/index.js";
 import type { DispatchGate } from "../skills/protocol.js";
 import { type AttachmentStore, mediaTypeToExt } from "../transport/attachment-store.js";
 import type { DeliveryHandle, DeliveryRouter } from "../transport/delivery-router.js";
-import type { TransportStore } from "../transport/store/index.js";
+import type {
+  ReplyDeliveryRow,
+  ReplyDeliveryStore,
+  TransportStore,
+} from "../transport/store/index.js";
 import type { ChannelSessionReceive } from "../transport/store/schema.js";
 import type { Transport } from "../transport/transport.js";
 import type { Adapter, StreamHandle, StreamingAdapter } from "../transport/types.js";
@@ -530,8 +534,53 @@ export function mockAgentStore(overrides?: Partial<AgentStore>): AgentStore {
   };
 }
 
+/**
+ * An in-memory `reply_deliveries` table behind the store's methods: inserts
+ * number their rows `delivery-<n>`, and settles honour `WHERE status = 'owed'`.
+ */
+export function fakeReplyDeliveries(): {
+  store: ReplyDeliveryStore;
+  rows: ReplyDeliveryRow[];
+} {
+  const rows: ReplyDeliveryRow[] = [];
+  const store: ReplyDeliveryStore = {
+    insertReplyDeliveries: vi.fn(async (_tx, { replyMessageId, ownerWorkflowId, deliveries }) => {
+      for (const delivery of deliveries) {
+        rows.push({
+          id: `delivery-${rows.length + 1}`,
+          replyMessageId,
+          ownerWorkflowId,
+          sessionId: delivery.sessionId,
+          part: delivery.part,
+          status: delivery.status,
+          reason: "reason" in delivery ? delivery.reason : null,
+        });
+      }
+    }),
+    listOwedReplyDeliveries: vi.fn(async (_tx, replyMessageId) =>
+      rows
+        .filter((row) => row.replyMessageId === replyMessageId && row.status === "owed")
+        .map((row) => ({ ...row })),
+    ),
+    getReplyDelivery: vi.fn(async (_tx, id) => {
+      const row = rows.find((candidate) => candidate.id === id);
+      return row === undefined ? undefined : { ...row };
+    }),
+    settleReplyDelivery: vi.fn(async (_tx, id, to) => {
+      const row = rows.find((candidate) => candidate.id === id);
+      if (row === undefined) return { kind: "not_found" as const };
+      if (row.status !== "owed") return { kind: "stale" as const, status: row.status };
+      row.status = to.status;
+      row.reason = "reason" in to ? to.reason : null;
+      return { kind: "transitioned" as const };
+    }),
+  };
+  return { store, rows };
+}
+
 export function mockTransportStore(overrides?: Partial<TransportStore>): TransportStore {
   return {
+    ...fakeReplyDeliveries().store,
     getAllChannels: vi.fn().mockResolvedValue([]),
     getChannelByType: vi.fn().mockResolvedValue(null),
     getChannelIdentityMode: vi.fn().mockResolvedValue("fixed"),
@@ -1206,11 +1255,11 @@ export function mockDeliveryHandle(overrides?: Partial<DeliveryHandle>): Deliver
     push: vi.fn().mockResolvedValue(ok(undefined)),
     finish: vi.fn().mockResolvedValue(ok(undefined)),
     abort: vi.fn().mockResolvedValue(ok(undefined)),
+    streamSessionIds: vi.fn().mockReturnValue([]),
     hasBatchTargets: vi.fn().mockReturnValue(true),
     deliverBatch: vi.fn().mockResolvedValue(undefined),
     deliverUnstreamed: vi.fn().mockResolvedValue(undefined),
     canDeliverVoice: vi.fn().mockReturnValue(false),
-    deliverVoice: vi.fn().mockResolvedValue(undefined),
     ...overrides,
   };
 }
@@ -1219,6 +1268,8 @@ export function mockDeliveryRouter(overrides?: Partial<DeliveryRouter>): Deliver
   return {
     prepare: vi.fn().mockResolvedValue(mockDeliveryHandle()),
     notifyConversation: vi.fn().mockResolvedValue(undefined),
+    resolveReplyTargets: vi.fn().mockResolvedValue([{ sessionId: "session-1", voice: false }]),
+    sendToSession: vi.fn().mockResolvedValue(ok(undefined)),
     ...overrides,
   };
 }

@@ -1,4 +1,4 @@
-import { NonRetriableError } from "inngest";
+import { NonRetriableError, StepError } from "inngest";
 import { err, ok } from "neverthrow";
 import * as R from "remeda";
 import { afterEach, beforeEach, describe, expect, it, type MockInstance, vi } from "vitest";
@@ -22,6 +22,7 @@ import {
   directStep,
   doneFrame,
   FAKE_TX,
+  fakeReplyDeliveries,
   fakeRunInTx,
   finishedLoop,
   invokeInngestFn,
@@ -1040,11 +1041,57 @@ describe("createHandleMessage", () => {
     expect((caught as Error).constructor.name).not.toBe("NonRetriableError");
   });
 
-  it("calls delivery.deliverBatch after persist when there are batch targets", async () => {
-    const handle = mockDeliveryHandle({
-      hasBatchTargets: vi.fn().mockReturnValue(true),
-    });
+  it("records the reply's delivery rows with it and sends each owed one in its own step", async () => {
+    const deliveries = fakeReplyDeliveries();
+    const sendToSession = vi.fn().mockResolvedValue(ok(undefined));
     const deps = mockDeps({
+      transportStore: mockTransportStore(deliveries.store),
+      deliveryRouter: mockDeliveryRouter({
+        resolveReplyTargets: vi.fn().mockResolvedValue([
+          { sessionId: "session-1", voice: false },
+          { sessionId: "session-2", voice: false },
+        ]),
+        sendToSession,
+      }),
+    });
+    const step = mockStep();
+
+    await invokeInngestFn<HandleMessageCtx>(createHandleMessage(deps), {
+      event: testEvent,
+      step,
+      runId: testRunId,
+    });
+
+    expect(
+      deliveries.rows.map(({ sessionId, part, status, ownerWorkflowId }) => ({
+        sessionId,
+        part,
+        status,
+        ownerWorkflowId,
+      })),
+    ).toEqual([
+      { sessionId: "session-1", part: "text", status: "delivered", ownerWorkflowId: testRunId },
+      { sessionId: "session-2", part: "text", status: "delivered", ownerWorkflowId: testRunId },
+    ]);
+    expect(sendToSession.mock.calls).toEqual([
+      ["session-1", { kind: "text", content: "Hello from assistant" }],
+      ["session-2", { kind: "text", content: "Hello from assistant" }],
+    ]);
+    const ids = step.run.mock.calls.map(([id]) => id);
+    expect(ids.slice(ids.indexOf("persist-new-messages"))).toEqual([
+      "persist-new-messages",
+      "list-owed-deliveries",
+      "deliver-reply-0",
+      "deliver-reply-1",
+      "send-response",
+    ]);
+  });
+
+  it("sends nothing to a session the stream covered", async () => {
+    const deliveries = fakeReplyDeliveries();
+    const handle = mockDeliveryHandle({ streamSessionIds: vi.fn().mockReturnValue(["session-1"]) });
+    const deps = mockDeps({
+      transportStore: mockTransportStore(deliveries.store),
       deliveryRouter: mockDeliveryRouter({ prepare: vi.fn().mockResolvedValue(handle) }),
     });
 
@@ -1054,71 +1101,67 @@ describe("createHandleMessage", () => {
       runId: testRunId,
     });
 
-    expect(handle.deliverBatch).toHaveBeenCalledWith("Hello from assistant", undefined, undefined);
+    expect(deliveries.rows.map(({ status }) => status)).toEqual(["streamed"]);
+    expect(deps.deliveryRouter.sendToSession).not.toHaveBeenCalled();
   });
 
-  it("skips deliverBatch when there are no batch targets (streaming-only setup)", async () => {
-    const handle = mockDeliveryHandle({
-      hasBatchTargets: vi.fn().mockReturnValue(false),
-    });
-    const deps = mockDeps({
-      deliveryRouter: mockDeliveryRouter({ prepare: vi.fn().mockResolvedValue(handle) }),
-    });
+  it("plans the same steps on a replay when the targets change between invocations", async () => {
+    const resolveReplyTargets = vi
+      .fn()
+      .mockResolvedValue([{ sessionId: "session-1", voice: false }]);
+    const deps = mockDeps({ deliveryRouter: mockDeliveryRouter({ resolveReplyTargets }) });
+    const fn = createHandleMessage(deps);
+    const memo: Record<string, unknown> = {};
+    const first = directStep(memo, null);
+    const replay = directStep(memo, null);
 
-    await invokeInngestFn<HandleMessageCtx>(createHandleMessage(deps), {
+    await invokeInngestFn(fn, { event: testEvent, step: first, runId: testRunId });
+    resolveReplyTargets.mockResolvedValue([]);
+    await invokeInngestFn(fn, { event: testEvent, step: replay, runId: testRunId });
+
+    const stepIds = (step: typeof first) => step.run.mock.calls.map(([id]) => id);
+    expect(stepIds(replay)).toEqual(stepIds(first));
+    expect(stepIds(first)).toContain("deliver-reply-0");
+    expect(deps.deliveryRouter.sendToSession).toHaveBeenCalledTimes(1);
+  });
+
+  it("settles a delivery whose step fails for good as failed, and still announces the reply", async () => {
+    const deliveries = fakeReplyDeliveries();
+    const publisher = mock<EventPublisher>();
+    const deps = mockDeps({
+      publisher,
+      transportStore: mockTransportStore(deliveries.store),
+      deliveryRouter: mockDeliveryRouter({
+        sendToSession: vi.fn().mockRejectedValue(new Error("telegram down")),
+      }),
+    });
+    // Every step body that throws is out of retries, as Inngest reports it.
+    const memo: Record<string, unknown> = {};
+    const step = directStep(memo, null);
+    const run = step.run.getMockImplementation();
+    step.run.mockImplementation(async (id: string, body: () => Promise<unknown>) =>
+      expectDefined(run, "directStep run")(id, async () => {
+        try {
+          return await body();
+        } catch (error) {
+          throw new StepError(id, error);
+        }
+      }),
+    );
+
+    const result = await invokeInngestFn<HandleMessageCtx>(createHandleMessage(deps), {
       event: testEvent,
-      step: mockStep(),
+      step,
       runId: testRunId,
     });
 
-    // No batch targets → no S3 downloads, no deliverBatch call.
-    expect(handle.deliverBatch).not.toHaveBeenCalled();
-  });
-
-  it.each([
-    { change: "disappear", before: true, after: false },
-    { change: "appear", before: false, after: true },
-  ])(
-    "plans the same steps on a replay when batch targets $change between invocations",
-    async ({ before, after }) => {
-      const hasBatchTargets = vi.fn().mockReturnValue(before);
-      const handle = mockDeliveryHandle({ hasBatchTargets });
-      const fn = createHandleMessage(
-        mockDeps({
-          deliveryRouter: mockDeliveryRouter({ prepare: vi.fn().mockResolvedValue(handle) }),
-        }),
-      );
-      const memo: Record<string, unknown> = {};
-      const first = directStep(memo, null);
-      const replay = directStep(memo, null);
-
-      await invokeInngestFn(fn, { event: testEvent, step: first, runId: testRunId });
-      hasBatchTargets.mockReturnValue(after);
-      await invokeInngestFn(fn, { event: testEvent, step: replay, runId: testRunId });
-
-      const stepIds = (step: typeof first) => step.run.mock.calls.map(([id]) => id);
-      expect(stepIds(replay)).toEqual(stepIds(first));
-      expect(handle.deliverBatch).toHaveBeenCalledTimes(before ? 1 : 0);
-    },
-  );
-
-  it("skips batch delivery when the targets it was frozen for are gone", async () => {
-    const handle = mockDeliveryHandle({ hasBatchTargets: vi.fn().mockReturnValue(false) });
-    const deps = mockDeps({
-      deliveryRouter: mockDeliveryRouter({ prepare: vi.fn().mockResolvedValue(handle) }),
-    });
-    const memo: Record<string, unknown> = {
-      "freeze-turn-inputs": { voiceMode: false, batchDelivery: true, tools: "[]" },
-    };
-
-    await invokeInngestFn(createHandleMessage(deps), {
-      event: testEvent,
-      step: directStep(memo, null),
-      runId: testRunId,
-    });
-
-    expect(memo["batch-delivery"]).toEqual({ skipped: "unavailable" });
-    expect(handle.deliverBatch).not.toHaveBeenCalled();
+    expect(result).toEqual({ status: "processed", conversationId: "conv-1" });
+    expect(deliveries.rows).toEqual([
+      expect.objectContaining({ status: "failed", reason: "out_of_attempts" }),
+    ]);
+    expect(publisher.send).toHaveBeenCalledWith(
+      expect.objectContaining({ name: "response/ready" }),
+    );
   });
 
   it("resolves inbound document_ref into a base64 DocumentBlock for the agent loop", async () => {
@@ -1217,13 +1260,9 @@ describe("createHandleMessage", () => {
     expect(docBlock).not.toHaveProperty("name");
   });
 
-  it("delivers generated documents via batch path when send_document tool ran", async () => {
+  it("delivers generated documents with the reply when send_document tool ran", async () => {
     const docBytes = Buffer.from("# Hello");
-    const handle = mockDeliveryHandle({
-      hasBatchTargets: vi.fn().mockReturnValue(true),
-    });
     const deps = mockDeps({
-      deliveryRouter: mockDeliveryRouter({ prepare: vi.fn().mockResolvedValue(handle) }),
       attachments: mockAttachmentStore({
         upload: vi.fn().mockResolvedValue("inbound/x"),
         download: vi.fn().mockResolvedValue(docBytes),
@@ -1270,16 +1309,15 @@ describe("createHandleMessage", () => {
     });
 
     expect(deps.attachments.download).toHaveBeenCalledWith("generated/abc.md");
-    expect(handle.deliverBatch).toHaveBeenCalledWith("here you go", undefined, [
-      { data: docBytes, mediaType: "text/markdown", name: "report.md" },
-    ]);
+    expect(deps.deliveryRouter.sendToSession).toHaveBeenCalledWith("session-1", {
+      kind: "text",
+      content: "here you go",
+      documents: [{ data: docBytes, mediaType: "text/markdown", name: "report.md" }],
+    });
   });
 
   it("survives a partial document download failure (one ok, one rejected)", async () => {
     const okBytes = Buffer.from("ok");
-    const handle = mockDeliveryHandle({
-      hasBatchTargets: vi.fn().mockReturnValue(true),
-    });
     const download = vi
       .fn()
       // first download succeeds
@@ -1288,7 +1326,6 @@ describe("createHandleMessage", () => {
       .mockRejectedValueOnce(new Error("S3 boom"));
 
     const deps = mockDeps({
-      deliveryRouter: mockDeliveryRouter({ prepare: vi.fn().mockResolvedValue(handle) }),
       attachments: mockAttachmentStore({
         upload: vi.fn().mockResolvedValue("inbound/x"),
         download,
@@ -1339,16 +1376,15 @@ describe("createHandleMessage", () => {
     });
 
     // Only the fulfilled document is delivered; the failed one is logged-and-skipped.
-    expect(handle.deliverBatch).toHaveBeenCalledWith("here", undefined, [
-      { data: okBytes, mediaType: "text/markdown", name: "a.md" },
-    ]);
+    expect(deps.deliveryRouter.sendToSession).toHaveBeenCalledWith("session-1", {
+      kind: "text",
+      content: "here",
+      documents: [{ data: okBytes, mediaType: "text/markdown", name: "a.md" }],
+    });
   });
 
-  it("delivers the surviving image and counts the failed one when a download rejects", async () => {
+  it("delivers the surviving image when a download rejects", async () => {
     const okBytes = Buffer.from("png");
-    const handle = mockDeliveryHandle({
-      hasBatchTargets: vi.fn().mockReturnValue(true),
-    });
     const download = vi.fn(async (path: string) => {
       if (path === "generated/b.png") throw new Error("S3 boom");
       return okBytes;
@@ -1359,7 +1395,6 @@ describe("createHandleMessage", () => {
       content: JSON.stringify({ path, mediaType: "image/png" }),
     });
     const deps = mockDeps({
-      deliveryRouter: mockDeliveryRouter({ prepare: vi.fn().mockResolvedValue(handle) }),
       attachments: mockAttachmentStore({
         upload: vi.fn().mockResolvedValue("inbound/x"),
         download,
@@ -1386,26 +1421,16 @@ describe("createHandleMessage", () => {
         }),
       ),
     });
-    const step = mockStep();
-
     await invokeInngestFn<HandleMessageCtx>(createHandleMessage(deps), {
       event: testEvent,
-      step,
+      step: mockStep(),
       runId: testRunId,
     });
 
-    expect(handle.deliverBatch).toHaveBeenCalledWith(
-      "pictures",
-      [{ data: okBytes, mediaType: "image/png" }],
-      undefined,
-    );
-    const batchCall = step.run.mock.calls.findIndex((call) => call[0] === "batch-delivery");
-    expect(batchCall).not.toBe(-1);
-    await expect(step.run.mock.results[batchCall]?.value).resolves.toEqual({
-      imagesDelivered: 1,
-      imagesFailed: 1,
-      documentsDelivered: 0,
-      documentsFailed: 0,
+    expect(deps.deliveryRouter.sendToSession).toHaveBeenCalledWith("session-1", {
+      kind: "text",
+      content: "pictures",
+      images: [{ data: okBytes, mediaType: "image/png" }],
     });
   });
 
@@ -2494,7 +2519,6 @@ describe("createHandleMessage", () => {
           {
             "freeze-turn-inputs": {
               voiceMode: false,
-              batchDelivery: false,
               tools: JSON.stringify([echo]),
             },
           },
@@ -2906,6 +2930,26 @@ describe("createHandleMessage", () => {
   });
 
   describe("voice", () => {
+    /** A router whose one session takes voice. */
+    function voiceRouter(overrides: Parameters<typeof mockDeliveryRouter>[0] = {}) {
+      return mockDeliveryRouter({
+        prepare: vi
+          .fn()
+          .mockResolvedValue(
+            mockDeliveryHandle({ canDeliverVoice: vi.fn().mockReturnValue(true) }),
+          ),
+        resolveReplyTargets: vi.fn().mockResolvedValue([{ sessionId: "session-1", voice: true }]),
+        ...overrides,
+      });
+    }
+
+    /** The voice clips sent to any session. */
+    function voiceSends(router: ReturnType<typeof mockDeliveryRouter>) {
+      return vi
+        .mocked(router.sendToSession)
+        .mock.calls.flatMap(([, outbound]) => (outbound.kind === "voice" ? [outbound.audio] : []));
+    }
+
     it("transcribes inbound voice blocks via stt provider before persisting the user message", async () => {
       const stt = vi.fn().mockResolvedValue({ text: "hello there" });
       const sttProvider = { name: "openai", stt };
@@ -2989,16 +3033,13 @@ describe("createHandleMessage", () => {
       ]);
     });
 
-    it("delivers TTS voice via deliverVoice when voice mode is on and within the cap", async () => {
+    it("sends the TTS clip when voice mode is on and within the cap", async () => {
       const ttsAudio = Buffer.from([0x4f, 0x67, 0x67, 0x53]);
       const ttsProvider = {
         name: "openai",
         tts: vi.fn().mockResolvedValue({ audio: ttsAudio, mediaType: "audio/ogg" }),
       };
-      const handle = mockDeliveryHandle({
-        canDeliverVoice: vi.fn().mockReturnValue(true),
-        hasBatchTargets: vi.fn().mockReturnValue(false),
-      });
+      const router = voiceRouter();
       const deps = mockDeps({
         voiceResolver: mockVoiceResolver(mockVoiceBundle({ tts: ttsProvider })),
         agentStore: mockAgentStore({
@@ -3016,7 +3057,7 @@ describe("createHandleMessage", () => {
             memoryScope: null,
           }),
         }),
-        deliveryRouter: mockDeliveryRouter({ prepare: vi.fn().mockResolvedValue(handle) }),
+        deliveryRouter: router,
         transportStore: mockTransportStore({
           getVoiceMaxReplyChars: vi.fn().mockResolvedValue(700),
         }),
@@ -3034,23 +3075,19 @@ describe("createHandleMessage", () => {
         model: "gpt-4o-mini-tts",
         format: "ogg",
       });
-      expect(handle.deliverVoice).toHaveBeenCalledWith({
-        audio: ttsAudio,
-        mediaType: "audio/ogg",
-      });
+      expect(voiceSends(router)).toEqual([{ audio: ttsAudio, mediaType: "audio/ogg" }]);
     });
 
-    it("over-cap notify failure is swallowed — turn still succeeds", async () => {
-      // The streamed text reply already landed, so a notify failure on
-      // the over-cap branch (Telegram rate limit, network blip) must
-      // not fail the whole turn. Without the try/catch, Inngest would
-      // retry an already-successful turn.
+    it("a failed over-cap note leaves the voice row refused and the turn processed", async () => {
       const ttsProvider = { name: "openai", tts: vi.fn() };
-      const handle = mockDeliveryHandle({
-        canDeliverVoice: vi.fn().mockReturnValue(true),
-        hasBatchTargets: vi.fn().mockReturnValue(false),
+      const router = voiceRouter({
+        sendToSession: vi.fn(async (_sessionId, outbound) =>
+          outbound.kind === "text" && outbound.content.includes("too long for voice")
+            ? Promise.reject(new Error("rate limited"))
+            : ok(undefined),
+        ),
       });
-      const notifyConversation = vi.fn().mockRejectedValue(new Error("rate limited"));
+      const replyDeliveries = fakeReplyDeliveries();
       const deps = mockDeps({
         voiceResolver: mockVoiceResolver(mockVoiceBundle({ tts: ttsProvider })),
         agentStore: mockAgentStore({
@@ -3068,16 +3105,13 @@ describe("createHandleMessage", () => {
             memoryScope: null,
           }),
         }),
-        deliveryRouter: mockDeliveryRouter({
-          prepare: vi.fn().mockResolvedValue(handle),
-          notifyConversation,
-        }),
+        deliveryRouter: router,
         transportStore: mockTransportStore({
+          ...replyDeliveries.store,
           getVoiceMaxReplyChars: vi.fn().mockResolvedValue(5),
         }),
       });
 
-      // Turn must complete without rethrowing the notify failure.
       await expect(
         invokeInngestFn<HandleMessageCtx>(createHandleMessage(deps), {
           event: testEvent,
@@ -3086,17 +3120,16 @@ describe("createHandleMessage", () => {
         }),
       ).resolves.toMatchObject({ status: "processed" });
 
-      expect(notifyConversation).toHaveBeenCalled();
       expect(ttsProvider.tts).not.toHaveBeenCalled();
+      expect(replyDeliveries.rows.map((r) => [r.part, r.status, r.reason])).toEqual([
+        ["text", "delivered", null],
+        ["voice", "skipped", "refused"],
+      ]);
     });
 
     it("skips TTS when text exceeds the per-channel cap and posts a note", async () => {
       const ttsProvider = { name: "openai", tts: vi.fn() };
-      const handle = mockDeliveryHandle({
-        canDeliverVoice: vi.fn().mockReturnValue(true),
-        hasBatchTargets: vi.fn().mockReturnValue(false),
-      });
-      const notifyConversation = vi.fn().mockResolvedValue(undefined);
+      const router = voiceRouter();
       const deps = mockDeps({
         voiceResolver: mockVoiceResolver(mockVoiceBundle({ tts: ttsProvider })),
         agentStore: mockAgentStore({
@@ -3114,10 +3147,7 @@ describe("createHandleMessage", () => {
             memoryScope: null,
           }),
         }),
-        deliveryRouter: mockDeliveryRouter({
-          prepare: vi.fn().mockResolvedValue(handle),
-          notifyConversation,
-        }),
+        deliveryRouter: router,
         transportStore: mockTransportStore({
           // Tiny cap that the canned reply ("Hello from assistant" = 20 chars) exceeds.
           getVoiceMaxReplyChars: vi.fn().mockResolvedValue(5),
@@ -3131,13 +3161,12 @@ describe("createHandleMessage", () => {
       });
 
       expect(ttsProvider.tts).not.toHaveBeenCalled();
-      expect(handle.deliverVoice).not.toHaveBeenCalled();
-      // The user gets a brief note that voice was skipped — text already
-      // streamed via the normal path.
-      expect(notifyConversation).toHaveBeenCalledWith(
-        "conv-1",
-        expect.stringContaining("too long for voice"),
-      );
+      expect(voiceSends(router)).toEqual([]);
+      // The voice session gets a note that the clip was skipped.
+      expect(router.sendToSession).toHaveBeenCalledWith("session-1", {
+        kind: "text",
+        content: expect.stringContaining("too long for voice"),
+      });
     });
 
     it("mixed inbound (caption + voice) joins both into the persisted user text", async () => {
@@ -3214,10 +3243,7 @@ describe("createHandleMessage", () => {
         name: "openai",
         stt: vi.fn().mockResolvedValue({ text: "what's the weather" }),
       };
-      const handle = mockDeliveryHandle({
-        canDeliverVoice: vi.fn().mockReturnValue(true),
-        hasBatchTargets: vi.fn().mockReturnValue(false),
-      });
+      const router = voiceRouter();
       const deps = mockDeps({
         voiceResolver: mockVoiceResolver(mockVoiceBundle({ tts: ttsProvider, stt: sttProvider })),
         // Profile defaults to auto — mirror inbound
@@ -3249,7 +3275,7 @@ describe("createHandleMessage", () => {
           upload: vi.fn().mockResolvedValue("inbound/x"),
           download: vi.fn().mockResolvedValue(Buffer.from("ogg-bytes")),
         }),
-        deliveryRouter: mockDeliveryRouter({ prepare: vi.fn().mockResolvedValue(handle) }),
+        deliveryRouter: router,
         transportStore: mockTransportStore({
           // Voice inbound — last inbound was voice, so auto mirrors true.
           getVoiceMaxReplyChars: vi.fn().mockResolvedValue(700),
@@ -3275,10 +3301,7 @@ describe("createHandleMessage", () => {
         model: "gpt-4o-mini-tts",
         format: "ogg",
       });
-      expect(handle.deliverVoice).toHaveBeenCalledWith({
-        audio: ttsAudio,
-        mediaType: "audio/ogg",
-      });
+      expect(voiceSends(router)).toEqual([{ audio: ttsAudio, mediaType: "audio/ogg" }]);
     });
 
     it("auto + a forwarded voice note → no TTS (the user didn't speak)", async () => {
@@ -3287,10 +3310,7 @@ describe("createHandleMessage", () => {
         tts: vi.fn().mockResolvedValue({ audio: Buffer.from("ogg"), mediaType: "audio/ogg" }),
       };
       const sttProvider = { name: "openai", stt: vi.fn().mockResolvedValue({ text: "hi" }) };
-      const handle = mockDeliveryHandle({
-        canDeliverVoice: vi.fn().mockReturnValue(true),
-        hasBatchTargets: vi.fn().mockReturnValue(false),
-      });
+      const router = voiceRouter();
       const deps = mockDeps({
         voiceResolver: mockVoiceResolver(mockVoiceBundle({ tts: ttsProvider, stt: sttProvider })),
         agentStore: mockAgentStore({
@@ -3325,7 +3345,7 @@ describe("createHandleMessage", () => {
           upload: vi.fn().mockResolvedValue("inbound/x"),
           download: vi.fn().mockResolvedValue(Buffer.from("ogg-bytes")),
         }),
-        deliveryRouter: mockDeliveryRouter({ prepare: vi.fn().mockResolvedValue(handle) }),
+        deliveryRouter: router,
         transportStore: mockTransportStore({
           getVoiceMaxReplyChars: vi.fn().mockResolvedValue(700),
         }),
@@ -3340,7 +3360,7 @@ describe("createHandleMessage", () => {
       // Transcribed, but answered in text.
       expect(sttProvider.stt).toHaveBeenCalled();
       expect(ttsProvider.tts).not.toHaveBeenCalled();
-      expect(handle.deliverVoice).not.toHaveBeenCalled();
+      expect(voiceSends(router)).toEqual([]);
     });
 
     it("auto + batch [voice, text] → no TTS (user typed last)", async () => {
@@ -3353,10 +3373,7 @@ describe("createHandleMessage", () => {
         name: "openai",
         stt: vi.fn().mockResolvedValue({ text: "first message" }),
       };
-      const handle = mockDeliveryHandle({
-        canDeliverVoice: vi.fn().mockReturnValue(true),
-        hasBatchTargets: vi.fn().mockReturnValue(false),
-      });
+      const router = voiceRouter();
       const deps = mockDeps({
         voiceResolver: mockVoiceResolver(mockVoiceBundle({ tts: ttsProvider, stt: sttProvider })),
         agentStore: mockAgentStore({
@@ -3388,7 +3405,7 @@ describe("createHandleMessage", () => {
           upload: vi.fn().mockResolvedValue("inbound/x"),
           download: vi.fn().mockResolvedValue(Buffer.from("ogg-bytes")),
         }),
-        deliveryRouter: mockDeliveryRouter({ prepare: vi.fn().mockResolvedValue(handle) }),
+        deliveryRouter: router,
       });
 
       await invokeInngestFn<HandleMessageCtx>(createHandleMessage(deps), {
@@ -3401,7 +3418,7 @@ describe("createHandleMessage", () => {
       expect(sttProvider.stt).toHaveBeenCalled();
       // But TTS does NOT — last inbound was text.
       expect(ttsProvider.tts).not.toHaveBeenCalled();
-      expect(handle.deliverVoice).not.toHaveBeenCalled();
+      expect(voiceSends(router)).toEqual([]);
     });
 
     it("auto + batch [text, voice] → TTS (user dictated last)", async () => {
@@ -3416,10 +3433,7 @@ describe("createHandleMessage", () => {
         name: "openai",
         stt: vi.fn().mockResolvedValue({ text: "follow-up by voice" }),
       };
-      const handle = mockDeliveryHandle({
-        canDeliverVoice: vi.fn().mockReturnValue(true),
-        hasBatchTargets: vi.fn().mockReturnValue(false),
-      });
+      const router = voiceRouter();
       const deps = mockDeps({
         voiceResolver: mockVoiceResolver(mockVoiceBundle({ tts: ttsProvider, stt: sttProvider })),
         agentStore: mockAgentStore({
@@ -3448,7 +3462,7 @@ describe("createHandleMessage", () => {
           upload: vi.fn().mockResolvedValue("inbound/x"),
           download: vi.fn().mockResolvedValue(Buffer.from("ogg-bytes")),
         }),
-        deliveryRouter: mockDeliveryRouter({ prepare: vi.fn().mockResolvedValue(handle) }),
+        deliveryRouter: router,
         transportStore: mockTransportStore({
           getVoiceMaxReplyChars: vi.fn().mockResolvedValue(700),
         }),
@@ -3461,22 +3475,16 @@ describe("createHandleMessage", () => {
       });
 
       expect(ttsProvider.tts).toHaveBeenCalled();
-      expect(handle.deliverVoice).toHaveBeenCalledWith({
-        audio: ttsAudio,
-        mediaType: "audio/ogg",
-      });
+      expect(voiceSends(router)).toEqual([{ audio: ttsAudio, mediaType: "audio/ogg" }]);
     });
 
     it("does not run TTS when voice mode resolves to false (auto + text inbound)", async () => {
       const ttsProvider = { name: "openai", tts: vi.fn() };
-      const handle = mockDeliveryHandle({
-        canDeliverVoice: vi.fn().mockReturnValue(true),
-        hasBatchTargets: vi.fn().mockReturnValue(false),
-      });
+      const router = voiceRouter();
       const deps = mockDeps({
         voiceResolver: mockVoiceResolver(mockVoiceBundle({ tts: ttsProvider })),
         // Profile defaults to "auto"; no voice inbound; conversation override null.
-        deliveryRouter: mockDeliveryRouter({ prepare: vi.fn().mockResolvedValue(handle) }),
+        deliveryRouter: router,
       });
 
       await invokeInngestFn<HandleMessageCtx>(createHandleMessage(deps), {
@@ -3486,13 +3494,11 @@ describe("createHandleMessage", () => {
       });
 
       expect(ttsProvider.tts).not.toHaveBeenCalled();
-      expect(handle.deliverVoice).not.toHaveBeenCalled();
+      expect(voiceSends(router)).toEqual([]);
     });
 
     it("states a voice reply in the turn context, leaving the system prompt alone", async () => {
-      const handle = mockDeliveryHandle({
-        canDeliverVoice: vi.fn().mockReturnValue(true),
-      });
+      const router = voiceRouter();
       const deps = mockDeps({
         voiceResolver: mockVoiceResolver(
           mockVoiceBundle({
@@ -3517,7 +3523,7 @@ describe("createHandleMessage", () => {
             memoryScope: null,
           }),
         }),
-        deliveryRouter: mockDeliveryRouter({ prepare: vi.fn().mockResolvedValue(handle) }),
+        deliveryRouter: router,
       });
 
       await invokeInngestFn<HandleMessageCtx>(createHandleMessage(deps), {
@@ -3536,28 +3542,26 @@ describe("createHandleMessage", () => {
       );
     });
 
-    it("skips TTS when the session can no longer take voice after the decision was frozen", async () => {
+    it("records no voice row for a session that can't take voice when the reply persists", async () => {
       const ttsProvider = { name: "openai", tts: vi.fn() };
-      const handle = mockDeliveryHandle({
-        canDeliverVoice: vi.fn().mockReturnValue(false),
-        hasBatchTargets: vi.fn().mockReturnValue(false),
+      const router = voiceRouter({
+        resolveReplyTargets: vi.fn().mockResolvedValue([{ sessionId: "session-1", voice: false }]),
       });
+      const replyDeliveries = fakeReplyDeliveries();
       const deps = mockDeps({
         voiceResolver: mockVoiceResolver(mockVoiceBundle({ tts: ttsProvider })),
-        deliveryRouter: mockDeliveryRouter({ prepare: vi.fn().mockResolvedValue(handle) }),
+        deliveryRouter: router,
+        transportStore: mockTransportStore(replyDeliveries.store),
       });
-      const step = directStep(
-        { "freeze-turn-inputs": { voiceMode: true, batchDelivery: false, tools: "[]" } },
-        null,
-      );
+      const step = directStep({ "freeze-turn-inputs": { voiceMode: true, tools: "[]" } }, null);
 
       await expect(
         invokeInngestFn(createHandleMessage(deps), { event: testEvent, step, runId: testRunId }),
       ).resolves.toMatchObject({ status: "processed" });
 
-      expect(step.run.mock.calls.map(([id]) => id)).toContain("voice-delivery");
+      expect(replyDeliveries.rows.map(({ part }) => part)).toEqual(["text"]);
       expect(ttsProvider.tts).not.toHaveBeenCalled();
-      expect(handle.deliverVoice).not.toHaveBeenCalled();
+      expect(voiceSends(router)).toEqual([]);
     });
   });
 
@@ -4593,9 +4597,6 @@ describe("createHandleMessage", () => {
   });
 
   it("preserves successful intermediate iterations and appends the synthesized apology", async () => {
-    const handle = mockDeliveryHandle({
-      hasBatchTargets: vi.fn().mockReturnValue(false),
-    });
     const synthesisProvider = mockProvider({
       chat: vi.fn().mockResolvedValue({
         content: [
@@ -4621,7 +4622,6 @@ describe("createHandleMessage", () => {
     ];
     const deps = mockDeps({
       resolveProvider: mockResolver(synthesisProvider),
-      deliveryRouter: mockDeliveryRouter({ prepare: vi.fn().mockResolvedValue(handle) }),
       runStreamingAgentLoop: vi.fn<typeof runStreamingAgentLoop>().mockResolvedValue(
         finishedLoop({
           // The successful tool round IS persisted; the apology is appended.
@@ -4808,13 +4808,21 @@ describe("createHandleMessage", () => {
       expect(await runTurn(deps)).toBe(transient);
     });
 
-    it("delivers the persisted reply through a durable step when a stream fails at finish", async () => {
-      // An append-only stream shows nothing before its finish, so the reply
-      // goes out again through the target's batch delivery, in a step whose
-      // retries can outlast a long wait.
-      const handle = mockDeliveryHandle({ finish: vi.fn().mockResolvedValue(err(deliveryFailed)) });
+    it("owes the reply to a session whose stream failed at finish, and sends it in a step", async () => {
+      // An append-only stream shows nothing before its finish, so the session
+      // gets the reply through its own delivery row.
+      const handle = mockDeliveryHandle({
+        streamSessionIds: vi.fn().mockReturnValue(["session-tg"]),
+        finish: vi.fn().mockResolvedValue(err(deliveryFailed)),
+      });
+      const deliveries = fakeReplyDeliveries();
+      const router = mockDeliveryRouter({
+        prepare: vi.fn().mockResolvedValue(handle),
+        resolveReplyTargets: vi.fn().mockResolvedValue([{ sessionId: "session-tg", voice: false }]),
+      });
       const deps = mockDeps({
-        deliveryRouter: mockDeliveryRouter({ prepare: vi.fn().mockResolvedValue(handle) }),
+        deliveryRouter: router,
+        transportStore: mockTransportStore(deliveries.store),
       });
       const step = mockStep();
 
@@ -4829,25 +4837,16 @@ describe("createHandleMessage", () => {
 
       expect(caught).toBeUndefined();
       expect(handle.abort).not.toHaveBeenCalled();
-      expect(handle.deliverUnstreamed).toHaveBeenCalledExactlyOnceWith(
-        ["session-tg"],
-        "Hello from assistant",
-      );
+      expect(router.sendToSession).toHaveBeenCalledExactlyOnceWith("session-tg", {
+        kind: "text",
+        content: "Hello from assistant",
+      });
+      expect(deliveries.rows.map(({ status }) => status)).toEqual(["delivered"]);
       const stepIds = step.run.mock.calls.map((call) => String(call[0]));
-      expect(stepIds.indexOf("finish-stream")).toBeGreaterThan(-1);
-      expect(stepIds.indexOf("redeliver-unstreamed")).toBeGreaterThan(
+      expect(stepIds.indexOf("close-stream")).toBeGreaterThan(-1);
+      expect(stepIds.indexOf("deliver-reply-0")).toBeGreaterThan(
         stepIds.indexOf("persist-new-messages"),
       );
-    });
-
-    it("redelivers nothing when every stream finished", async () => {
-      const handle = mockDeliveryHandle();
-      const deps = mockDeps({
-        deliveryRouter: mockDeliveryRouter({ prepare: vi.fn().mockResolvedValue(handle) }),
-      });
-
-      expect(await runTurn(deps)).toBeUndefined();
-      expect(handle.deliverUnstreamed).not.toHaveBeenCalled();
     });
 
     it("fails the streaming step when a push fails, so its retry reopens the streams", async () => {

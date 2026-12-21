@@ -116,7 +116,7 @@ export interface HandleMessageDeps {
    * their model/voice ids) when `voice_config` is present and both
    * providers can be constructed. Called once per turn at the orchestrator
    * top so a single bundle threads through STT (transcribe-voice step),
-   * voice-mode resolution, and TTS (voice-delivery step). Optional only
+   * voice-mode resolution, and TTS (each voice row's delivery step). Optional only
    * because some unit tests bypass voice entirely; production wiring
    * always populates it. See `src/voice/resolver.ts`.
    */
@@ -240,16 +240,17 @@ export function createHandleMessage(deps: HandleMessageDeps) {
         turnId: turn.id,
       });
 
+      const routing = turnRouting(
+        turn.batchSource,
+        inboundMessages.map((row) => row.id),
+      );
       const frozen = await freezeTurnInputs(durable, deps, {
         conversationId,
         runId,
         userId,
         profileId,
         conversation: conv,
-        routing: turnRouting(
-          turn.batchSource,
-          inboundMessages.map((row) => row.id),
-        ),
+        routing,
         voiceBundle,
         lastInboundContent: inboundMessages.at(-1)?.content ?? "",
       });
@@ -360,7 +361,7 @@ export function createHandleMessage(deps: HandleMessageDeps) {
         turnLogger.warn("the turn failed while its run lived; stopped before streaming");
         return { status: "skipped" as const, reason: "turn_failed" as const };
       }
-      const { result, unstreamed } = looped;
+      const { result, streamedSessionIds } = looped;
 
       turnLogger.info(
         {
@@ -384,6 +385,9 @@ export function createHandleMessage(deps: HandleMessageDeps) {
           historyStart: historyStart(transcript.history.messageIds, compacted.storedCutoff),
           compacted: compacted.rewroteView,
         },
+        routing: { conversationId, isPrivate: conv.isPrivate, routing },
+        streamedSessionIds,
+        voiceMode: frozen.voiceMode,
         turnLogger,
       });
 
@@ -396,11 +400,8 @@ export function createHandleMessage(deps: HandleMessageDeps) {
         .with({ kind: "persisted" }, async ({ messageId }) => {
           await deliverReply(durable, deps, {
             conversationId,
-            delivery,
+            replyMessageId: messageId,
             result,
-            batchDelivery: frozen.batchDelivery,
-            unstreamed,
-            voiceMode: frozen.voiceMode,
             voiceBundle,
             turnLogger,
           });

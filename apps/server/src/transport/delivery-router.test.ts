@@ -565,98 +565,152 @@ describe("createDeliveryRouter", () => {
       expect(delivery.canDeliverVoice()).toBe(true);
     });
 
-    it("deliverVoice() fans out to every voice-capable session", async () => {
-      const a = mockAdapter({ sendVoice: vi.fn().mockResolvedValue(undefined) });
-      const b = mockAdapter({ sendVoice: vi.fn().mockResolvedValue(undefined) });
-      const c = mockAdapter(); // no sendVoice — must be skipped
-      const adapters = new Map<string, any>([
-        ["ch-a", { adapter: a }],
-        ["ch-b", { adapter: b }],
-        ["ch-c", { adapter: c }],
-      ]);
-      const transportStore = mockTransportStore({
-        getSourceSessions: vi
-          .fn()
-          .mockResolvedValue([session("s1", "ch-a"), session("s2", "ch-b"), session("s3", "ch-c")]),
-      });
-
-      const router = createDeliveryRouter({
-        runInTx: fakeRunInTx,
-        adapters,
-        transportStore,
-      });
-      const delivery = await router.prepare(ctx());
-
-      const audio = { audio: Buffer.from([1, 2, 3]), mediaType: "audio/ogg" };
-      await delivery.deliverVoice(audio);
-
-      expect(a.sendVoice).toHaveBeenCalledWith("addr-s1", audio);
-      expect(b.sendVoice).toHaveBeenCalledWith("addr-s2", audio);
-      // c has no sendVoice — nothing called for it
-    });
-
-    it("StreamingAdapter that also implements sendVoice gets BOTH stream and voice fan-out", async () => {
-      // Production-shaped: Telegram is a StreamingAdapter that also
-      // implements sendVoice. The router's partition loop must put it in
-      // streamHandles (for text edits) AND voiceTargets (for TTS clips)
-      // — this is the realistic single-channel voice flow.
+    it("StreamingAdapter that also implements sendVoice streams and counts as voice-capable", async () => {
       const handle = mockStreamHandle();
-      const sendVoice = vi.fn().mockResolvedValue(undefined);
       const streamingWithVoice = mockStreamingAdapter({
         openStream: vi.fn().mockResolvedValue(handle),
-        sendVoice,
+        sendVoice: vi.fn().mockResolvedValue(undefined),
       });
       const adapters = new Map([["ch-tg", { adapter: streamingWithVoice }]]);
       const transportStore = mockTransportStore({
         getSourceSessions: vi.fn().mockResolvedValue([session("s1", "ch-tg")]),
       });
 
-      const router = createDeliveryRouter({
-        runInTx: fakeRunInTx,
-        adapters,
-        transportStore,
-      });
+      const router = createDeliveryRouter({ runInTx: fakeRunInTx, adapters, transportStore });
       const delivery = await router.prepare(ctx());
 
-      // Streaming side gets text events.
       await delivery.push(textDelta);
-      await delivery.finish();
       expect(handle.push).toHaveBeenCalledWith(textDelta);
-      expect(handle.finish).toHaveBeenCalled();
-
-      // Voice side picks up the same session.
+      expect(delivery.streamSessionIds()).toEqual(["s1"]);
       expect(delivery.canDeliverVoice()).toBe(true);
-      const audio = { audio: Buffer.from([1, 2, 3]), mediaType: "audio/ogg" };
-      await delivery.deliverVoice(audio);
-      expect(sendVoice).toHaveBeenCalledWith("addr-s1", audio);
     });
+  });
 
-    it("deliverVoice() swallows per-session errors so one failure doesn't block others", async () => {
-      const failing = mockAdapter({
-        sendVoice: vi.fn().mockRejectedValue(new Error("rate-limited")),
-      });
-      const ok = mockAdapter({ sendVoice: vi.fn().mockResolvedValue(undefined) });
-      const adapters = new Map<string, any>([
-        ["ch-fail", { adapter: failing }],
-        ["ch-ok", { adapter: ok }],
+  describe("streamSessionIds", () => {
+    it("names the sessions the delivery streams to, not its batch targets", async () => {
+      const adapters = new Map<string, AdapterEntry>([
+        ["ch-stream", { adapter: mockStreamingAdapter() }],
+        ["ch-batch", { adapter: mockAdapter() }],
       ]);
       const transportStore = mockTransportStore({
         getSourceSessions: vi
           .fn()
-          .mockResolvedValue([session("s1", "ch-fail"), session("s2", "ch-ok")]),
+          .mockResolvedValue([session("s1", "ch-stream"), session("s2", "ch-batch")]),
       });
 
+      const router = createDeliveryRouter({ runInTx: fakeRunInTx, adapters, transportStore });
+
+      expect((await router.prepare(ctx())).streamSessionIds()).toEqual(["s1"]);
+    });
+  });
+
+  describe("resolveReplyTargets", () => {
+    it("names the routing's sessions with their voice capability, skipping unknown adapters", async () => {
+      const adapters = new Map<string, AdapterEntry>([
+        ["ch-voice", { adapter: mockStreamingAdapter({ sendVoice: vi.fn() }) }],
+        ["ch-text", { adapter: mockAdapter() }],
+      ]);
+      const transportStore = mockTransportStore({
+        getSourceSessions: vi
+          .fn()
+          .mockResolvedValue([
+            session("s1", "ch-voice"),
+            session("s2", "ch-text"),
+            session("s3", "ch-gone"),
+          ]),
+        getReceiveAllSessions: vi.fn().mockResolvedValue([session("s2", "ch-text", "all")]),
+      });
+
+      const router = createDeliveryRouter({ runInTx: fakeRunInTx, adapters, transportStore });
+      const targets = await router.resolveReplyTargets(ctx());
+
+      expect(targets).toEqual([
+        { sessionId: "s1", voice: true },
+        { sessionId: "s2", voice: false },
+      ]);
+    });
+
+    it("rejects broadcast routing on a non-private conversation", async () => {
       const router = createDeliveryRouter({
         runInTx: fakeRunInTx,
-        adapters,
-        transportStore,
+        adapters: new Map(),
+        transportStore: mockTransportStore(),
       });
-      const delivery = await router.prepare(ctx());
 
-      const audio = { audio: Buffer.from([]), mediaType: "audio/ogg" };
-      await delivery.deliverVoice(audio);
+      await expect(
+        router.resolveReplyTargets(ctx({ isPrivate: false, routing: { kind: "broadcast" } })),
+      ).rejects.toThrow("broadcast routing is not allowed");
+    });
+  });
 
-      expect(ok.sendVoice).toHaveBeenCalledWith("addr-s2", audio);
+  describe("sendToSession", () => {
+    const audio = { audio: Buffer.from([1, 2, 3]), mediaType: "audio/ogg" };
+    const image = { data: Buffer.from([9]), mediaType: "image/png" };
+
+    function routerFor(entry: AdapterEntry | undefined, found: Session | null) {
+      const adapters = new Map<string, AdapterEntry>(entry === undefined ? [] : [["ch-1", entry]]);
+      const transportStore = mockTransportStore({
+        getSession: vi.fn().mockResolvedValue(found ?? undefined),
+      });
+      return createDeliveryRouter({ runInTx: fakeRunInTx, adapters, transportStore });
+    }
+
+    it("sends the text and its media, rendered, through the session's batch deliver", async () => {
+      const adapter = mockAdapter();
+      const router = routerFor(
+        { adapter, renderOutput: (markdown) => ({ text: `<${markdown}>` }) },
+        session("s1", "ch-1"),
+      );
+
+      const sent = await router.sendToSession("s1", {
+        kind: "text",
+        content: "hi",
+        images: [image],
+      });
+
+      expect(sent.isOk()).toBe(true);
+      expect(adapter.deliver).toHaveBeenCalledWith("addr-s1", { text: "<hi>", images: [image] });
+    });
+
+    it("sends the voice clip through the session's sendVoice", async () => {
+      const sendVoice = vi.fn().mockResolvedValue(undefined);
+      const router = routerFor(
+        { adapter: mockStreamingAdapter({ sendVoice }) },
+        session("s1", "ch-1"),
+      );
+
+      expect((await router.sendToSession("s1", { kind: "voice", audio })).isOk()).toBe(true);
+      expect(sendVoice).toHaveBeenCalledWith("addr-s1", audio);
+    });
+
+    it.each([
+      ["no session", undefined, null, { kind: "text", content: "hi" }],
+      ["no adapter", undefined, session("s1", "ch-1"), { kind: "text", content: "hi" }],
+      [
+        "an adapter without batch deliver",
+        { adapter: mockStreamingAdapter() },
+        session("s1", "ch-1"),
+        { kind: "text", content: "hi" },
+      ],
+      [
+        "an adapter without sendVoice",
+        { adapter: mockAdapter() },
+        session("s1", "ch-1"),
+        { kind: "voice", audio },
+      ],
+    ] as const)("refuses for %s", async (_label, entry, found, outbound) => {
+      const router = routerFor(entry, found);
+
+      expect(await router.sendToSession("s1", outbound)).toEqual(err({ kind: "refused" }));
+    });
+
+    it("rejects when the adapter fails, for the caller's retry", async () => {
+      const adapter = mockAdapter({ deliver: vi.fn().mockRejectedValue(new Error("down")) });
+      const router = routerFor({ adapter }, session("s1", "ch-1"));
+
+      await expect(router.sendToSession("s1", { kind: "text", content: "hi" })).rejects.toThrow(
+        "down",
+      );
     });
   });
 
