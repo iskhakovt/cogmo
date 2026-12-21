@@ -10,6 +10,7 @@ import {
   PARKED_PR_METADATA,
 } from "../../test/coding-fixtures.js";
 import { createTestDatabase, truncateAll } from "../../test/pglite.js";
+import { GITHUB_REQUEST_TIMEOUT_MS } from "./github-budgets.js";
 import {
   buildBody,
   openPullRequest,
@@ -345,6 +346,7 @@ describe("with the task's row", () => {
         relay: { wake: vi.fn<() => Promise<void>>().mockResolvedValue(undefined) },
         secretsStore: identitySecrets(),
         octokitFactory: () => octokit,
+        githubRequestTimeoutMs: GITHUB_REQUEST_TIMEOUT_MS,
       },
     };
   }
@@ -394,6 +396,31 @@ describe("with the task's row", () => {
       expect(
         expectOk(await openPullRequest(c.deps, { taskId, token: TOKEN, branchSha: SHA }, LIVE)),
       ).toEqual({ prNumber: 42 });
+    });
+
+    it("creates the PR after a lookup whose body did not arrive", async () => {
+      const taskId = await taskAt("pushed");
+      // Octokit's answer to a JSON body whose read failed.
+      const c = client({ list: vi.fn().mockResolvedValue({ status: 200, data: "" }) });
+
+      expect(
+        expectOk(await openPullRequest(c.deps, { taskId, token: TOKEN, branchSha: SHA }, LIVE)),
+      ).toEqual({ prNumber: 42 });
+      expect(c.create).toHaveBeenCalledTimes(1);
+    });
+
+    it("adopts the PR a create whose body did not arrive opened", async () => {
+      const taskId = await taskAt("pushed");
+      const list = vi
+        .fn()
+        .mockResolvedValueOnce({ data: [] })
+        .mockResolvedValueOnce({ data: [openPr(8)] });
+      const c = client({ list, create: vi.fn().mockResolvedValue({ status: 201, data: "" }) });
+
+      expect(
+        expectOk(await openPullRequest(c.deps, { taskId, token: TOKEN, branchSha: SHA }, LIVE)),
+      ).toEqual({ prNumber: 8 });
+      expect(list).toHaveBeenCalledTimes(2);
     });
 
     it.each([

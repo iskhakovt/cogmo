@@ -12,6 +12,11 @@ import {
   PARKED_PR_METADATA,
 } from "../../test/coding-fixtures.js";
 import { createTestDatabase, truncateAll } from "../../test/pglite.js";
+import {
+  GITHUB_REQUEST_TIMEOUT_MS,
+  OPEN_PULL_REQUEST_TIMEOUT_MS,
+  RECORD_PR_OPENED_TIMEOUT_MS,
+} from "./github-budgets.js";
 import { DrizzleCodingStore } from "./store/index.js";
 import { commitAndPush, markPushed, recordPrOpened } from "./verify-publish.js";
 
@@ -140,6 +145,7 @@ describe("recordPrOpened", () => {
     ...writeDeps(),
     secretsStore: identitySecrets(),
     octokitFactory,
+    githubRequestTimeoutMs: GITHUB_REQUEST_TIMEOUT_MS,
   });
 
   it("attaches the PR and moves pushed → pr_open with pr-opened owed", async () => {
@@ -262,11 +268,10 @@ describe("recordPrOpened", () => {
     expect(client.get).toHaveBeenCalledTimes(2);
   });
 
-  it("reads the PR again inside the activity's minute after a read hangs to its deadline", async () => {
+  it("reads the PR again after a read hangs to its request deadline", async () => {
     const taskId = await pushedTask();
     const client = prClient({ number: 9, sha: SHA });
     const answer = client.get.getMockImplementation();
-    const started = Date.now();
     client.get.mockImplementationOnce(
       (params: { request: { signal: AbortSignal } }) =>
         new Promise((_, reject) =>
@@ -278,15 +283,38 @@ describe("recordPrOpened", () => {
     if (answer !== undefined) client.get.mockImplementationOnce(answer);
 
     const recorded = await recordPrOpened(
-      deps(client.factory),
+      { ...deps(client.factory), githubRequestTimeoutMs: 50 },
       { taskId, token: TOKEN, prNumber: 9, branchSha: SHA },
-      AbortSignal.timeout(60_000),
+      AbortSignal.timeout(5_000),
     );
 
     expect(expectOk(recorded)).toBe("advanced");
     expect(client.get).toHaveBeenCalledTimes(2);
-    expect(Date.now() - started).toBeLessThan(60_000);
-  }, 70_000);
+  });
+
+  it("reads the PR again after a success whose body did not arrive", async () => {
+    const taskId = await pushedTask();
+    const client = prClient({ number: 9, sha: SHA });
+    // Octokit's answer to a JSON body whose read failed.
+    client.get.mockResolvedValueOnce({ status: 200, data: "" });
+
+    const recorded = await recordPrOpened(
+      deps(client.factory),
+      { taskId, token: TOKEN, prNumber: 9, branchSha: SHA },
+      LIVE,
+    );
+
+    expect(expectOk(recorded)).toBe("advanced");
+    expect(client.get).toHaveBeenCalledTimes(2);
+    expect((await row(taskId)).prMetadata?.number).toBe(9);
+  });
+
+  it("fits its requests in the activities' timeouts", () => {
+    // Lookup, create and the adopting lookup.
+    expect(3 * GITHUB_REQUEST_TIMEOUT_MS).toBeLessThan(OPEN_PULL_REQUEST_TIMEOUT_MS);
+    // A read and one retry after the longest backoff.
+    expect(2 * GITHUB_REQUEST_TIMEOUT_MS + 2_000).toBeLessThan(RECORD_PR_OPENED_TIMEOUT_MS);
+  });
 
   it("fails a task that holds another PR, naming the held one", async () => {
     const taskId = await pushedTask();

@@ -455,6 +455,44 @@ describe("runPresubmit", () => {
     expect(await verdictOf(taskId)).toMatchObject({ kind: "passed", runId: "verify-run-1" });
   });
 
+  it("two runs at the same pass and attempt fetch to two scratch refs", async () => {
+    const { taskId } = await seed("verifying", SKILLS_CODING_REPO_NAME);
+    const sha = await pushBranch();
+    const first = harness(taskId, "verify-run-1");
+    const second = harness(taskId, "verify-run-2");
+    const released = Promise.withResolvers<RegisterDryRun>();
+    const judging = Promise.withResolvers<void>();
+    first.skillRunner.checkRegister.mockImplementationOnce(async () => {
+      judging.resolve();
+      return released.promise;
+    });
+    let seen = "";
+    const key = (token: string) => ({ taskId, token, fixPass: 0, branchSha: sha });
+
+    // The first run's attempt 1 stalls in its dry run; a successor's attempt 1 starts.
+    const stalled = first.judge({ branchSha: sha, fixPass: 0 }, { attempt: 1 });
+    await judging.promise;
+    second.skillRunner.checkRegister.mockImplementationOnce(async () => {
+      seen = await scratchRefs();
+      released.resolve({ kind: "passed", sha, riskTier: "notify" });
+      await stalled;
+      return { kind: "passed", sha, riskTier: "notify" };
+    });
+
+    expect(await second.judge({ branchSha: sha, fixPass: 0 }, { attempt: 1 })).toEqual(
+      ok("proceed"),
+    );
+    const refs = seen.split("\n");
+    expect(refs).toHaveLength(2);
+    expect(refs.filter((line) => line.endsWith(scratchRef(key("verify-run-1"), 1)))).toHaveLength(
+      1,
+    );
+    expect(refs.filter((line) => line.endsWith(scratchRef(key("verify-run-2"), 1)))).toHaveLength(
+      1,
+    );
+    expect(await scratchRefs()).toBe("");
+  });
+
   it("fetches beside a scratch ref a released build left at the task's old name", async () => {
     const { taskId } = await seed("verifying", SKILLS_CODING_REPO_NAME);
     const sha = await pushBranch();

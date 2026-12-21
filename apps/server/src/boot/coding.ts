@@ -7,6 +7,7 @@
 
 import { ClaudeCodeBackend } from "../agent/coding/claude.js";
 import { findEndedCodingTasks } from "../agent/coding/find-ended-coding-tasks.js";
+import { GITHUB_REQUEST_TIMEOUT_MS } from "../agent/coding/github-budgets.js";
 import { createCodingLeafActivities } from "../agent/coding/leaf-activities.js";
 import { createCodingService } from "../agent/coding/service.js";
 import { CodingStreamingRegistry } from "../agent/coding/streaming-registry.js";
@@ -100,6 +101,7 @@ export function createCodingRuntime(
         skillsRepoPath: env.COGMO_SKILLS_PATH,
         releaseVersion: env.VERSION,
       },
+      githubRequestTimeoutMs: GITHUB_REQUEST_TIMEOUT_MS,
       ...(opts.octokitFactory && { octokitFactory: opts.octokitFactory }),
       ...(opts.codingAuthOverride && { loadCodingSandboxEnv: opts.codingAuthOverride }),
     });

@@ -11,6 +11,7 @@ import type { OwedEventStore } from "../../temporal/store/index.js";
 import { expectDefined } from "../../test/assertions.js";
 import { codingRepoRow, codingTaskRow, identitySecrets } from "../../test/coding-fixtures.js";
 import { fakeRunInTx } from "../../test/factories.js";
+import { GITHUB_REQUEST_TIMEOUT_MS } from "../coding/github-budgets.js";
 import type { CodingStore, CutoverTask } from "../coding/store/index.js";
 import { rearmCodingTasks } from "./rearm-coding-tasks.js";
 
@@ -95,6 +96,7 @@ function harness(tasks: CutoverTask[], sandboxKind: "configured" | "absent" = "c
           owedEvents,
           secretsStore: identitySecrets(),
           octokitFactory: () => octokit,
+          githubRequestTimeoutMs: GITHUB_REQUEST_TIMEOUT_MS,
           dispatcher,
           codingSandbox,
         },

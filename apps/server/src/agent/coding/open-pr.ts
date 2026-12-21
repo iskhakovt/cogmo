@@ -16,6 +16,7 @@ import { RequestError } from "@octokit/request-error";
 import { Octokit } from "@octokit/rest";
 import { err, ok, type Result, ResultAsync } from "neverthrow";
 import { match, P } from "ts-pattern";
+import { z } from "zod";
 import { logger } from "../../logger.js";
 import type { GitHubIdentity } from "../../secrets/github.js";
 import { describeError } from "../../util/describe-error.js";
@@ -36,17 +37,9 @@ import type { TaskFailure } from "./types.js";
 
 const log = logger.child({ component: "coding.open-pr" });
 
-/**
- * How long one GitHub request waits: a lookup, a read, or a create, whose
- * outcome then reads as ambiguous. `openPullRequest`'s three requests (the
- * lookup, the create, the adopt after it) fit its 2 minutes, and
- * `recordPrOpened`'s read with one retry its minute.
- */
-const GITHUB_REQUEST_TIMEOUT_MS = 25_000;
-
-/** One request's signal: the caller's, or the request's own deadline. */
-function requestSignal(signal: AbortSignal): AbortSignal {
-  return AbortSignal.any([signal, AbortSignal.timeout(GITHUB_REQUEST_TIMEOUT_MS)]);
+/** One request's signal: the caller's, or the request's own deadline (`GitHubDeps`). */
+function requestSignal(deps: GitHubDeps, signal: AbortSignal): AbortSignal {
+  return AbortSignal.any([signal, AbortSignal.timeout(deps.githubRequestTimeoutMs)]);
 }
 
 const TITLE_MAX_CHARS = 70;
@@ -195,6 +188,11 @@ function longestBacktickRun(s: string): number {
 export interface GitHubDeps {
   /** Test-only override for the client a PAT authenticates. */
   octokitFactory?: (pat: string) => Octokit;
+  /**
+   * One request's deadline, `GITHUB_REQUEST_TIMEOUT_MS` at boot: a lookup,
+   * a read or a create, whose outcome then reads as ambiguous.
+   */
+  githubRequestTimeoutMs: number;
 }
 
 function octokitFor(deps: GitHubDeps, identity: GitHubIdentity): Octokit {
@@ -216,9 +214,42 @@ interface OpenPr {
 }
 
 /**
+ * The fields of a PR the code reads. Octokit resolves a JSON response whose
+ * body read was cut short (its deadline, the activity's cancellation) with
+ * the empty string, so every response is parsed against these inside its
+ * call's retry or error boundary, and a body that fails reads as a failed
+ * request. The body itself is never logged.
+ */
+const PullSchema = z.object({
+  number: z.number().int(),
+  html_url: z.string(),
+  created_at: z.string(),
+  head: z.object({ sha: z.string() }),
+});
+const ListedPullSchema = PullSchema.extend({
+  head: z.object({
+    ref: z.string(),
+    sha: z.string(),
+    repo: z.object({ full_name: z.string() }).nullable(),
+  }),
+  base: z.object({ ref: z.string() }),
+});
+const CreatedPullSchema = z.object({ number: z.number().int() });
+
+/**
+ * `data` parsed against `schema`, or a throw naming `call`, never the body:
+ * the failure of a request, inside its call's retry or error boundary.
+ */
+function parseResponse<T>(schema: z.ZodType<T>, data: unknown, call: string): T {
+  const parsed = schema.safeParse(data);
+  if (!parsed.success) throw new Error(`GitHub's ${call} response has an unexpected body`);
+  return parsed.data;
+}
+
+/**
  * The PR `number` in `remote`, as GitHub reports it; a failed request is its
- * error. A read, so a network error, a 5xx, a 429 or a request past its
- * deadline is retried in place, until `signal` aborts.
+ * error. A read, so a network error, a 5xx, a 429, a request past its
+ * deadline or a malformed body is retried in place, until `signal` aborts.
  */
 export function getPullRequest(
   deps: GitHubDeps,
@@ -230,13 +261,15 @@ export function getPullRequest(
   const octokit = octokitFor(deps, identity);
   return ResultAsync.fromPromise(
     withRetry(
-      () =>
-        octokit.pulls.get({
+      async () => {
+        const { data } = await octokit.pulls.get({
           owner: remote.owner,
           repo: remote.repo,
           pull_number: number,
-          request: { signal: requestSignal(signal) },
-        }),
+          request: { signal: requestSignal(deps, signal) },
+        });
+        return parseResponse(PullSchema, data, "pull request read");
+      },
       {
         retries: 2,
         minTimeoutMs: 200,
@@ -248,7 +281,7 @@ export function getPullRequest(
       },
     ),
     (error: unknown) => error,
-  ).map(({ data }) => ({
+  ).map((data) => ({
     number: data.number,
     url: data.html_url,
     headSha: data.head.sha,
@@ -264,10 +297,12 @@ function transientGitHubError(error: unknown): boolean {
 
 /**
  * The oldest open PR from `remote`'s own `branch` into `base`, at `sha` when
- * one is given, or null; a failed request, or one past its deadline or
- * `signal`, is its error. A fork's branch of the same name never matches.
+ * one is given, or null; a failed request, one past its deadline or
+ * `signal`, or a malformed body is its error. A fork's branch of the same
+ * name never matches.
  */
 function findOpenTaskPr(
+  deps: GitHubDeps,
   octokit: Octokit,
   remote: Remote,
   refs: { branch: string; base: string; sha: string | null },
@@ -275,19 +310,21 @@ function findOpenTaskPr(
 ): ResultAsync<OpenPr | null, unknown> {
   const fullName = `${remote.owner}/${remote.repo}`.toLowerCase();
   return ResultAsync.fromPromise(
-    octokit.pulls.list({
-      owner: remote.owner,
-      repo: remote.repo,
-      state: "open",
-      head: `${remote.owner}:${refs.branch}`,
-      base: refs.base,
-      sort: "created",
-      direction: "asc",
-      per_page: 100,
-      request: { signal: requestSignal(signal) },
-    }),
+    octokit.pulls
+      .list({
+        owner: remote.owner,
+        repo: remote.repo,
+        state: "open",
+        head: `${remote.owner}:${refs.branch}`,
+        base: refs.base,
+        sort: "created",
+        direction: "asc",
+        per_page: 100,
+        request: { signal: requestSignal(deps, signal) },
+      })
+      .then(({ data }) => parseResponse(z.array(ListedPullSchema), data, "pull request list")),
     (error: unknown) => error,
-  ).map(({ data }) => {
+  ).map((data) => {
     const pr = data.find(
       (candidate) =>
         candidate.head.ref === refs.branch &&
@@ -339,7 +376,14 @@ export async function runOpenPr(params: OpenPrParams): Promise<OpenPrResult> {
       body,
       ...(params.signal !== undefined && { request: { signal: params.signal } }),
     });
-    return { kind: "opened", number: response.data.number };
+    const created = CreatedPullSchema.safeParse(response.data);
+    // A body cut short: the create may have landed, so it reads as ambiguous.
+    if (!created.success)
+      return {
+        kind: "failed",
+        message: "GitHub's create response has an unexpected body",
+      };
+    return { kind: "opened", number: created.data.number };
   } catch (error) {
     if (error instanceof RequestError) {
       if (error.status === 401 || error.status === 403) {
@@ -384,7 +428,7 @@ export async function openPullRequest(
   const octokit = octokitFor(deps, identity.value);
   const refs = { branch, base: repo.defaultBranch, sha: args.branchSha };
   const adopt = async (): Promise<number | null> =>
-    (await findOpenTaskPr(octokit, remote, refs, signal)).match(
+    (await findOpenTaskPr(deps, octokit, remote, refs, signal)).match(
       (pr) => pr?.number ?? null,
       (lookupErr) => {
         log.warn({ err: lookupErr, taskId: args.taskId }, "open PR lookup failed");
@@ -404,7 +448,7 @@ export async function openPullRequest(
     goal: task.goal,
     plan: task.plan ?? "",
     verifyOutput: task.verifyOutput ?? "",
-    signal: requestSignal(signal),
+    signal: requestSignal(deps, signal),
   });
   return match(created)
     .returnType<Promise<Result<{ prNumber: number }, RunExit>>>()
@@ -490,7 +534,7 @@ export async function attachOpenTaskPr(
   }
   const refs = { branch: task.worktreeAssignment.branch, base: repo.defaultBranch, sha: null };
   const found = (
-    await findOpenTaskPr(octokitFor(deps, identity.value), remote, refs, signal)
+    await findOpenTaskPr(deps, octokitFor(deps, identity.value), remote, refs, signal)
   ).match(
     (pr) => pr,
     (lookupErr) => {

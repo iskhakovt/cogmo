@@ -66,6 +66,7 @@ import {
 } from "../../test/gitea.js";
 import { fileDatabaseUrl } from "../../test/integration-file.js";
 import type { CodingBackend } from "./backend.js";
+import { GITHUB_REQUEST_TIMEOUT_MS } from "./github-budgets.js";
 import { NULL_EXECUTE_STREAM, NULL_PLAN_STREAM } from "./progress-stream.js";
 import { DrizzleCodingStore } from "./store/index.js";
 import { type CodingTaskActivityDeps, createCodingTaskActivities } from "./task-activities.js";
@@ -311,6 +312,7 @@ beforeAll(async () => {
     askpassBaseDir: HOST_ASKPASS_BASE,
     presubmit: idlePresubmitDeps(),
     octokitFactory: fakeOctokit,
+    githubRequestTimeoutMs: GITHUB_REQUEST_TIMEOUT_MS,
     // The "container" is the host: the salvage's scratch repo goes in the
     // test's own directory.
     salvageScratchGitDir: join(SCRATCH_ROOT, "scratch.git"),

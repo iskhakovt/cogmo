@@ -10,6 +10,7 @@
 import { lookup } from "node:dns/promises";
 import { metrics } from "@opentelemetry/api";
 import { match } from "ts-pattern";
+import { GITHUB_REQUEST_TIMEOUT_MS } from "../agent/coding/github-budgets.js";
 import { codingLeafFunctions } from "../agent/coding/leaf-functions.js";
 import { codingTaskFunctions } from "../agent/coding/task-functions.js";
 import { cooldownLapseWakeFunction } from "../agent/cooldown-lapse-wake.js";
@@ -113,6 +114,7 @@ async function cutoverAtBoot(
     secretsStore: core.secretsStore,
     dispatcher,
     codingSandbox,
+    githubRequestTimeoutMs: GITHUB_REQUEST_TIMEOUT_MS,
     ...(octokitFactory && { octokitFactory }),
   };
   const outcome = await runCutover(

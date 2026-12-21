@@ -24,6 +24,11 @@ import { match, P } from "ts-pattern";
 import type { SandboxSessionState } from "../../sandbox/index.js";
 import type { FlowEventOf } from "../../temporal/flow/types.js";
 import type { RunOwner } from "./fail-owned-task.js";
+import {
+  OPEN_PULL_REQUEST_TIMEOUT_MS,
+  RECONCILE_TASK_PR_TIMEOUT_MS,
+  RECORD_PR_OPENED_TIMEOUT_MS,
+} from "./github-budgets.js";
 import type { CodingRunResult, RunExit, VERIFY_PHASES } from "./run-exit.js";
 import {
   causeOf,
@@ -98,13 +103,13 @@ const { handBackForFix, failPresubmit, markPushed } = proxyActivities<CodingTask
 
 const { openPullRequest } = proxyActivities<CodingTaskActivities>({
   ...FORWARD,
-  startToCloseTimeout: "2m",
+  startToCloseTimeout: OPEN_PULL_REQUEST_TIMEOUT_MS,
   retry: { maximumAttempts: 1 },
 });
 
 const { recordPrOpened } = proxyActivities<CodingTaskActivities>({
   ...FORWARD,
-  startToCloseTimeout: "1m",
+  startToCloseTimeout: RECORD_PR_OPENED_TIMEOUT_MS,
   retry: { maximumAttempts: 1 },
 });
 
@@ -114,7 +119,7 @@ const { readVerifyHandOff } = proxyActivities<CodingTaskActivities>({
 });
 
 const { reconcileTaskPr } = proxyActivities<CodingTaskActivities>({
-  startToCloseTimeout: "1m",
+  startToCloseTimeout: RECONCILE_TASK_PR_TIMEOUT_MS,
   retry: { maximumAttempts: 3 },
 });
 
