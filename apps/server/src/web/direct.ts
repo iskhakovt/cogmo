@@ -36,7 +36,7 @@ export const DIRECT_MAX_OPEN_POLLS = 16;
 
 /**
  * A feed response's write deadline. A full page is 16 MiB decoded plus its
- * last entry, over 21 MiB as base64; five minutes carries about 37 MiB at
+ * last entry, over 21 MiB as base64; five minutes carries about 36 MiB at
  * 1 Mbit/s.
  */
 export const DIRECT_FEED_WRITE_DEADLINE_MS = 5 * 60 * 1000;
@@ -279,23 +279,38 @@ async function handleReplies(
   const empty = { position: query.after, replies: [] };
   try {
     const answer = await answerPoll(deps, tokenHash, query, gone.signal);
+    const deadlineMs = deps.feedWriteDeadlineMs;
     match(answer)
       .with({ kind: "none" }, () => undefined)
-      .with({ kind: "empty" }, () => sendJson(res, 200, empty))
-      .with({ kind: "page" }, ({ page }) => sendJson(res, 200, DirectReplyPageSchema.parse(page)))
-      .with({ kind: "unauthorized" }, () => sendText(res, 401, "Unauthorized"))
+      .with({ kind: "empty" }, () => {
+        sendJson(res, 200, empty);
+        armWriteDeadline(req, res, deadlineMs);
+      })
+      .with({ kind: "page" }, ({ page }) => {
+        sendJson(res, 200, DirectReplyPageSchema.parse(page));
+        armWriteDeadline(req, res, deadlineMs);
+      })
+      .with({ kind: "unauthorized" }, () => {
+        sendText(res, 401, "Unauthorized");
+        armWriteDeadline(req, res, deadlineMs);
+      })
       .exhaustive();
-    if (answer.kind !== "none") armWriteDeadline(res, deps.feedWriteDeadlineMs);
   } catch (error) {
     release();
     throw error;
   }
 }
 
-/** Destroy `res` if it has not finished within `ms`; its `close` then frees its slot. */
-function armWriteDeadline(res: ServerResponse, ms: number): void {
+/**
+ * Destroy the request's connection if `res` has not finished within `ms`, so a
+ * slot is free only once its response has finished or its connection is gone.
+ * The connection, not `res`: a response queued behind another on a pipelined
+ * connection emits `close` on `res.destroy()` and still sends its bytes once
+ * the response ahead of it ends.
+ */
+function armWriteDeadline(req: IncomingMessage, res: ServerResponse, ms: number): void {
   if (res.writableFinished || res.closed) return;
-  const deadline = setTimeout(() => res.destroy(), ms);
+  const deadline = setTimeout(() => req.socket.destroy(), ms);
   deadline.unref();
   const clear = () => clearTimeout(deadline);
   res.once("finish", clear);

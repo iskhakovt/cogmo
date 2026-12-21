@@ -28,6 +28,12 @@ let writeDeadlineMs: number;
 beforeAll(async () => {
   server = createServer((req, res) => {
     const path = (req.url ?? "/").split("?", 1)[0] ?? "/";
+    if (path === "/held") {
+      // A long-lived response, as an SSE stream is, that never ends.
+      res.writeHead(200, { "Content-Type": "text/event-stream" });
+      res.write("held\n");
+      return;
+    }
     // As the web server does: a handler's throw answers `500`.
     handleDirect(req, res, path, {
       transport,
@@ -753,6 +759,43 @@ describe("GET /api/direct/replies", () => {
 
     await vi.waitFor(async () => expect((await feed("")).status).toBe(200), { timeout: 3000 });
     stalled.destroy();
+  });
+
+  it("closes a pipelined feed response's connection at the write deadline, with no byte of its page sent", async () => {
+    polls = new DirectPollSlots(1);
+    writeDeadlineMs = 300;
+    poll.mockResolvedValueOnce(
+      ok({
+        position: 1,
+        replies: [{ kind: "notice", position: 1, address: "main", text: "PAGE-MARKER" }],
+      }),
+    );
+    const { port } = server.address() as AddressInfo;
+    // The feed poll queues behind a response on the same connection that never ends.
+    const pipelined = connect(port, "127.0.0.1");
+    pipelined.on("error", () => undefined);
+    let received = "";
+    pipelined.on("data", (chunk: Buffer) => {
+      received += chunk.toString("latin1");
+    });
+    const closed = new Promise<void>((resolve) => pipelined.once("close", () => resolve()));
+    pipelined.write(
+      "GET /held HTTP/1.1\r\nHost: x\r\n\r\n" +
+        `GET /api/direct/replies HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer ${TOKEN}\r\n\r\n`,
+    );
+    await vi.waitFor(() => expect(poll).toHaveBeenCalledOnce());
+    try {
+      const outcome = await Promise.race([
+        closed.then(() => "closed"),
+        new Promise((resolve) => setTimeout(() => resolve("open"), 2_000)),
+      ]);
+
+      expect(outcome).toBe("closed");
+      expect(received).not.toContain("PAGE-MARKER");
+      expect((await feed("")).status).toBe(200);
+    } finally {
+      pipelined.destroy();
+    }
   });
 
   it("ends an open poll with an empty 200 on shutdown", async () => {
