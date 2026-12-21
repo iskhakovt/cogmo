@@ -28,8 +28,6 @@ import { db } from "../db/index.js";
 import { bootstrap } from "../index.js";
 import {
   buildPipelineGateTapEvent,
-  directInbound,
-  directOutbound,
   inboundReady,
   pipelineGateKey,
   pipelineGateSettled,
@@ -40,7 +38,14 @@ import { anthropicAttachmentLimits } from "../llm/attachment-limits.js";
 import type { LlmProvider } from "../llm/provider.js";
 import type { ChatParams, LlmResponse } from "../llm/types.js";
 import { channelSessions, channels, inboundMessages } from "../transport/store/schema.js";
+import { hashBearerToken } from "../util/bearer-token.js";
 import { expectDefined, expectOk } from "./assertions.js";
+import {
+  addTestDirectClient,
+  entryText,
+  FeedReader,
+  type TestDirectClient,
+} from "./direct-client.js";
 import { type FileWorker, startFileWorker } from "./file-worker.js";
 import { createIsolatedUser } from "./isolated-user.js";
 
@@ -110,8 +115,10 @@ let temporalWorker: FileWorker | undefined;
 let userId: string;
 let directChannelId: string;
 let telegramChannelId: string;
+/** The Direct client whose addresses the runs reach, and its reply feed. */
+let client: TestDirectClient;
+let feed: FeedReader;
 
-const outbound: Array<{ platformAddress: string; content: string }> = [];
 const settled: Array<{ gateKey: string }> = [];
 const stagesDue: Array<{ id: string | undefined; runId: string; stageId: string }> = [];
 const readyConversations: string[] = [];
@@ -120,12 +127,6 @@ beforeAll(async () => {
   app = await bootstrap({ providerOverride: stubProvider });
 
   const captures = [
-    app.inngest.createFunction(
-      { id: "test-capture-run-outbound", triggers: [directOutbound] },
-      async ({ event }) => {
-        outbound.push({ platformAddress: event.data.platformAddress, content: event.data.content });
-      },
-    ),
     app.inngest.createFunction(
       { id: "test-capture-gate-settled", triggers: [pipelineGateSettled] },
       async ({ event }) => {
@@ -161,6 +162,8 @@ beforeAll(async () => {
     ).id;
   directChannelId = await channelIdOf("direct");
   telegramChannelId = await channelIdOf("telegram");
+  client = await addTestDirectClient(app, "pipeline-run");
+  feed = new FeedReader(expectDefined(app.directTransport, "the Direct transport"), client);
 });
 
 afterAll(async () => {
@@ -172,8 +175,8 @@ afterAll(async () => {
 type Gate = NonNullable<Stage["gate"]>;
 
 /**
- * A user profile with a chat conversation reachable on the direct channel
- * (whose deliveries the test captures) and on Telegram (a gate-capable
+ * A user profile with a chat conversation reachable at an address of the
+ * file's Direct client (whose feed the test reads) and on Telegram (a gate-capable
  * channel, which a pipeline with gates requires), plus an active
  * draft → gate → build definition.
  */
@@ -202,7 +205,7 @@ async function seedRunnable(gate: Gate) {
   await db.insert(channelSessions).values([
     {
       channelId: directChannelId,
-      platformAddress: directAddress,
+      platformAddress: client.sessionAddress(directAddress),
       conversationId: origin.id,
       status: "active",
       receive: "routed",
@@ -277,16 +280,13 @@ async function waitForRun(
   );
 }
 
+/** The client's feed entry at `address` whose text contains `text`. */
 function waitForOutbound(address: string, text: string) {
-  return vi.waitFor(
-    () => {
-      const match = outbound.find((o) => o.platformAddress === address && o.content.includes(text));
-      if (!match)
-        throw new Error(`no delivery to ${address} containing ${JSON.stringify(text)} yet`);
-      return match;
-    },
-    { timeout: 45_000, interval: 250 },
-  );
+  return feed.waitFor((e) => e.address === address && entryText(e).includes(text), {
+    timeoutMs: 45_000,
+    from: 0,
+    label: `at ${address} containing ${JSON.stringify(text)}`,
+  });
 }
 
 describe("pipeline run engine", () => {
@@ -431,13 +431,16 @@ describe("pipeline run engine", () => {
       );
 
       // The user's session is routed onto the run conversation.
-      await app.inngest.send(
-        directInbound.create({
-          platformAddress: seeded.directAddress,
-          text: `${CHAT_MARKER} ${randomUUID()}`,
-          platformTs: new Date().toISOString(),
-        }),
+      const accepted = expectOk(
+        await expectDefined(app.directTransport, "the Direct transport").acceptKeyed(
+          hashBearerToken(client.token),
+          seeded.directAddress,
+          `${CHAT_MARKER} ${randomUUID()}`,
+          new Date(),
+          randomUUID(),
+        ),
       );
+      expect(accepted.conversationId).toBe(conversationId);
       await vi.waitFor(
         () => {
           if (!readyConversations.includes(conversationId))

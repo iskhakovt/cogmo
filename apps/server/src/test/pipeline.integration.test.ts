@@ -2,6 +2,7 @@
 
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
+import type { DirectReply } from "@cogmo/contracts";
 import type { ResourceMetrics } from "@opentelemetry/sdk-metrics";
 import { asc, sql as drizzleSql, eq } from "drizzle-orm";
 import { connect } from "inngest/connect";
@@ -10,15 +11,23 @@ import { conversations, messages, voiceConfig } from "../agent/store/schema.js";
 import { db, transactor } from "../db/index.js";
 import { bootstrap } from "../index.js";
 import type { EventPublisher } from "../inngest/durable.js";
-import { buildInboundArrivedEvent, directOutbound } from "../inngest/events.js";
+import { buildInboundArrivedEvent } from "../inngest/events.js";
 import { deriveMasterKey, parseMasterKey } from "../secrets/encryption.js";
 import { DrizzleSecretsStore } from "../secrets/store/index.js";
 import type { TemporalConnection } from "../temporal/client.js";
 import { createAttachmentStore } from "../transport/attachment-store.js";
+import { DirectHttpClient } from "../transport/direct/http-client.js";
 import { channelSessions, channels, inboundMessages } from "../transport/store/schema.js";
 import { OpenAIVoiceProvider } from "../voice/openai.js";
-import { expectDefined } from "./assertions.js";
+import type { WebServer } from "../web/server.js";
+import { expectDefined, expectOk } from "./assertions.js";
 import { pinOrgProfileToCassetteModel } from "./cassette-model.js";
+import {
+  addTestDirectClient,
+  FeedReader,
+  startDirectWebServer,
+  type TestDirectClient,
+} from "./direct-client.js";
 import { createFalFetch } from "./fal-mock.js";
 import { type FileWorker, startFileWorker } from "./file-worker.js";
 import { fileDefaultUserId, fileLlmockUrl } from "./integration-file.js";
@@ -39,16 +48,12 @@ const VOICE_FIXTURE_DIR = "./test/fixtures/voice";
 const INBOUND_OGG_PATH = join(VOICE_FIXTURE_DIR, "inbound.ogg");
 const INBOUND_PHRASE = "Hello, this is the voice integration test.";
 
-interface CapturedOutbound {
-  platformAddress: string;
-  content: string;
-  images?: Array<{ data: string; mediaType: string }> | undefined;
-  voice?: { data: string; mediaType: string } | undefined;
-}
-// File-scoped capture buffer for `adapter/direct/outbound` events. A dedicated
-// Inngest function (registered alongside the app's functions) pushes each
-// event here, letting tests assert on delivery without polling the dev server.
-const capturedOutbound: CapturedOutbound[] = [];
+/** The Direct client whose addresses the tests seed, and its reply feed. */
+let client: TestDirectClient;
+let feed: FeedReader;
+/** The Direct routes, which the HTTP turn drives. */
+let web: WebServer | undefined;
+let webUrl: string;
 
 beforeAll(async () => {
   // Set up the OTel harness BEFORE bootstrap so the global tracer/meter
@@ -98,33 +103,25 @@ beforeAll(async () => {
   temporal = orchestration.temporal;
   publisher = orchestration.publisher;
 
-  // Capture directOutbound events for test assertions — same pattern the
-  // app uses, just consumed by the test harness instead of a console client.
-  const captureOutbound = inngest.createFunction(
-    { id: "test-capture-outbound", triggers: [directOutbound] },
-    async ({ event }) => {
-      capturedOutbound.push(event.data);
-      return { captured: true };
-    },
-  );
-
-  connection = await connect({
-    apps: [{ client: inngest, functions: [...functions, captureOutbound] }],
-  });
+  connection = await connect({ apps: [{ client: inngest, functions }] });
   temporalWorker = await startFileWorker(app);
+
+  client = await addTestDirectClient(app, "pipeline");
+  feed = new FeedReader(expectDefined(app.directTransport, "the Direct transport"), client);
+  const started = await startDirectWebServer(app);
+  web = started.web;
+  webUrl = started.url;
 });
 
 afterAll(async () => {
+  await web?.close(0);
   if (connection) await connection.close();
   await temporalWorker?.stop();
   await temporal?.close();
   if (otel) await otel.shutdown();
 });
 
-// Reset the outbound capture buffer between tests so events from a previous
-// test can't leak into a later test's `waitForOutbound` search.
 beforeEach(async () => {
-  capturedOutbound.length = 0;
   await otel.reset();
 });
 
@@ -300,79 +297,64 @@ async function waitForAssistantMessage(conversationId: string) {
   );
 }
 
-/**
- * Poll the captured directOutbound buffer for an event matching `predicate`.
- *
- * `conversationId` is used only to label the timeout error message — correlation
- * against the actual event is done by the caller via `predicate` (typically
- * matching on the `platformAddress` we set per-test to disambiguate runs).
- */
-async function waitForOutbound(
-  conversationId: string,
-  predicate: (e: CapturedOutbound) => boolean,
-  timeoutMs = 30_000,
-): Promise<CapturedOutbound> {
-  return vi.waitFor(
-    () => {
-      const match = capturedOutbound.find(predicate);
-      if (!match) throw new Error(`no directOutbound for ${conversationId} yet`);
-      return match;
-    },
-    { timeout: timeoutMs, interval: 500 },
-  );
+/** The feed entry at the client's `address` that `predicate` accepts. */
+async function waitForEntry<K extends DirectReply["kind"]>(
+  address: string,
+  kind: K,
+  predicate: (e: Extract<DirectReply, { kind: K }>) => boolean,
+  timeoutMs: number,
+): Promise<Extract<DirectReply, { kind: K }>> {
+  const isKind = (e: DirectReply): e is Extract<DirectReply, { kind: K }> => e.kind === kind;
+  const found = await feed.waitFor((e) => e.address === address && isKind(e) && predicate(e), {
+    timeoutMs,
+    from: 0,
+    label: `of kind ${kind} at ${address}`,
+  });
+  if (!isKind(found)) throw new Error(`feed entry ${found.position} is not a ${kind}`);
+  return found;
 }
 
 describe("message pipeline", () => {
-  it("processes inbound/arrived end-to-end", async () => {
-    const defaultUserId = fileDefaultUserId();
+  it("drives one turn over HTTP: accepted, answered, and read from the feed", async () => {
+    const api = new DirectHttpClient(webUrl, client.token, fetch);
+    const address = `http-test-${Date.now()}`;
 
-    const channelRows = await db
-      .select({ id: channels.id })
-      .from(channels)
-      .where(eq(channels.type, "direct"))
-      .limit(1);
-    expect(channelRows.length).toBeGreaterThanOrEqual(1);
-
-    const channelId = channelRows[0]!.id;
-
-    const [conv] = await db
-      .insert(conversations)
-      .values({ userId: defaultUserId, profileId, isPrivate: true })
-      .returning({ id: conversations.id });
-
-    const [session] = await db
-      .insert(channelSessions)
-      .values({
-        channelId,
-        platformAddress: `test-${Date.now()}`,
-        conversationId: conv!.id,
-        status: "active",
-        receive: "routed",
-      })
-      .returning({ id: channelSessions.id });
-
-    const [inbound] = await db
-      .insert(inboundMessages)
-      .values({
-        channelSessionId: session!.id,
-        conversationId: conv!.id,
-        content: "Hello integration test",
-        platformTs: new Date(),
-        source: "user",
-        batchStatus: "pending",
-      })
-      .returning({ id: inboundMessages.id });
-
-    await publisher.send(
-      buildInboundArrivedEvent({ conversationId: conv!.id, inboundMessageId: inbound!.id }),
+    const accepted = expectOk(
+      await api.accept({
+        address,
+        text: "Hello integration test",
+        sentAt: new Date(),
+        idempotencyKey: `http-${address}`,
+      }),
     );
+    expect(accepted.replayed).toBe(false);
 
-    const assistantMsg = await waitForAssistantMessage(conv!.id);
-    expect(assistantMsg.content).toBeDefined();
+    // The reply arrives on the feed, read by long poll from the start.
+    let after = 0;
+    let entry: Extract<DirectReply, { kind: "reply" }> | undefined;
+    const deadline = Date.now() + 30_000;
+    while (entry === undefined && Date.now() < deadline) {
+      const page = expectOk(await api.replies(after, 5));
+      after = page.position;
+      entry = page.replies.find(
+        (e): e is Extract<DirectReply, { kind: "reply" }> =>
+          e.kind === "reply" && e.address === address,
+      );
+    }
+    const reply = expectDefined(entry, `a reply entry at ${address}`);
 
-    const allMsgs = await db.select().from(messages).where(eq(messages.conversationId, conv!.id));
-    const userMsg = allMsgs.find((r) => r.role === "user");
-    expect(userMsg).toBeDefined();
+    // The status route names the same message, which the transcript holds.
+    expect(expectOk(await api.status(accepted.inboundMessageId))).toMatchObject({
+      state: "answered",
+      messageId: reply.messageId,
+    });
+    const allMsgs = await db
+      .select()
+      .from(messages)
+      .where(eq(messages.conversationId, accepted.conversationId))
+      .orderBy(asc(messages.id));
+    expect(allMsgs.find((r) => r.id === reply.messageId)?.role).toBe("assistant");
+    expect(allMsgs.find((r) => r.role === "user")?.content).toBe("Hello integration test");
   });
 
   it("generates and delivers image end-to-end", async () => {
@@ -387,7 +369,7 @@ describe("message pipeline", () => {
       .limit(1);
     if (!channel) throw new Error("seed incomplete");
 
-    const platformAddress = `img-test-${Date.now()}`;
+    const address = `img-test-${Date.now()}`;
     const [conv] = await db
       .insert(conversations)
       .values({ userId: defaultUserId, profileId, isPrivate: true })
@@ -397,7 +379,7 @@ describe("message pipeline", () => {
       .insert(channelSessions)
       .values({
         channelId: channel.id,
-        platformAddress,
+        platformAddress: client.sessionAddress(address),
         conversationId: conv!.id,
         status: "active",
         receive: "routed",
@@ -423,20 +405,17 @@ describe("message pipeline", () => {
       buildInboundArrivedEvent({ conversationId: conv!.id, inboundMessageId: inbound!.id }),
     );
 
-    // Response delivered via Direct adapter's batch path — directOutbound
-    // event carries base64 image bytes alongside text.
+    // The reply's feed entry carries the generated image's bytes, read back
+    // from object storage, beside its text.
     // Record mode needs more time than replay — real fal call (~3s) + image
     // download (~1s) + two Anthropic round trips. Replay is ~2s total.
     const timeoutMs = process.env.RECORD === "1" ? 60_000 : 30_000;
-    const outbound = await waitForOutbound(
-      conv!.id,
-      (e) => e.platformAddress === platformAddress && !!e.images?.length,
-      timeoutMs,
-    );
+    const outbound = await waitForEntry(address, "reply", (e) => e.images.length > 0, timeoutMs);
 
-    expect(outbound.content).toBeTruthy();
+    expect(outbound.text).toBeTruthy();
+    expect(outbound.expired).toBe(false);
     expect(outbound.images).toHaveLength(1);
-    const img = outbound.images![0]!;
+    const img = expectDefined(outbound.images[0], "the image");
     expect(img.mediaType).toMatch(/^image\//);
     const bytes = Buffer.from(img.data, "base64");
     expect(bytes.length).toBeGreaterThan(0);
@@ -452,7 +431,7 @@ describe("message pipeline", () => {
       .limit(1);
     if (!channel) throw new Error("seed incomplete");
 
-    const platformAddress = `voice-test-${Date.now()}`;
+    const address = `voice-test-${Date.now()}`;
     const [conv] = await db
       .insert(conversations)
       .values({
@@ -460,8 +439,8 @@ describe("message pipeline", () => {
         profileId,
         isPrivate: true,
         // Force voice on regardless of inbound modality detection — the
-        // integration test asserts the full TTS path lands a voice payload
-        // on directOutbound.
+        // integration test asserts the full TTS path lands a voice entry on
+        // the feed.
         voiceMode: "always",
       })
       .returning({ id: conversations.id });
@@ -470,7 +449,7 @@ describe("message pipeline", () => {
       .insert(channelSessions)
       .values({
         channelId: channel.id,
-        platformAddress,
+        platformAddress: client.sessionAddress(address),
         conversationId: conv!.id,
         status: "active",
         receive: "routed",
@@ -511,15 +490,11 @@ describe("message pipeline", () => {
     );
 
     const timeoutMs = process.env.RECORD === "1" ? 60_000 : 30_000;
-    const outbound = await waitForOutbound(
-      conv!.id,
-      (e) => e.platformAddress === platformAddress && !!e.voice,
-      timeoutMs,
-    );
+    const outbound = await waitForEntry(address, "voice", (e) => e.voice !== null, timeoutMs);
 
-    expect(outbound.voice).toBeDefined();
-    expect(outbound.voice!.mediaType).toBe("audio/ogg");
-    const audioBytes = Buffer.from(outbound.voice!.data, "base64");
+    const voice = expectDefined(outbound.voice, "the clip");
+    expect(voice.mediaType).toBe("audio/ogg");
+    const audioBytes = Buffer.from(voice.data, "base64");
     expect(audioBytes.length).toBeGreaterThan(0);
     // OGG container magic bytes — confirms the interceptor returned the
     // recorded audio fixture rather than e.g. a non-empty error body.
@@ -558,7 +533,7 @@ describe("message pipeline", () => {
       .insert(channelSessions)
       .values({
         channelId: channel.id,
-        platformAddress: `otel-test-${Date.now()}`,
+        platformAddress: client.sessionAddress(`otel-test-${Date.now()}`),
         conversationId: conv!.id,
         status: "active",
         receive: "routed",

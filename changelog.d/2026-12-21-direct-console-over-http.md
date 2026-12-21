@@ -1,0 +1,1 @@
+The dev console is a Direct client over HTTP: it takes a token from `cogmo direct-client add`, sends each line under an idempotency key and reads replies from the feed. The `pipeline`, `pipeline-run` and `skill-authoring` suites talk to client-scoped addresses and read the feed, and the smoke e2e test sends its turn over HTTP.

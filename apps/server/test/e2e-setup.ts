@@ -29,6 +29,8 @@ const BAKE_KILL_GRACE_MS = 10_000;
 /** The app container's Temporal namespace, which the dev server creates at start, and task queue. */
 const TEMPORAL_NAMESPACE = "cogmo";
 const TEMPORAL_TASK_QUEUE = "cogmo-e2e";
+/** The app container's web port: `WEB_PORT`'s default, which the container keeps. */
+const WEB_PORT = 9090;
 
 /**
  * Build the app image through the same bake file CI uses, so both tiers build
@@ -243,6 +245,8 @@ export async function setup({ provide }: GlobalSetupContext) {
   const appContainer = await appImage
     .withNetwork(network)
     .withCommand(["serve"])
+    // The web port, where the Direct routes answer.
+    .withExposedPorts(WEB_PORT)
     .withEnvironment({
       DATABASE_URL: inNetworkDatabaseUrl,
       COGMO_MASTER_KEY: masterKey,
@@ -298,6 +302,7 @@ export async function setup({ provide }: GlobalSetupContext) {
   // way to pass the testcontainers handle itself through `provide` (not
   // JSON), so we hand back the raw ID and tests use the host docker CLI.
   provide("appContainerId", appContainer.getId());
+  provide("e2eWebUrl", `http://${appContainer.getHost()}:${appContainer.getMappedPort(WEB_PORT)}`);
 
   console.log(`E2E environment ready — ${JSON.stringify({ ...urls, hindsightUrl })}`);
 }
