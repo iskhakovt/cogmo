@@ -67,6 +67,7 @@ export async function persistTurnRows(
       rows: await deps.agentStore.listTurnIterations(tx, args.turnId),
     };
   });
+  // A paused turn is not runnable: the run that holds it reads `turn_failed` and leaves it.
   return match(read.turn)
     .returnType<Promise<PersistedTurn>>()
     .with({ status: "completed" }, async ({ replyMessageId }) => ({
@@ -74,7 +75,6 @@ export async function persistTurnRows(
       replyMessageId,
       clearedCooldownEpoch: null,
     }))
-    // A paused turn is not runnable: the run that holds it reads `turn_failed` and leaves it.
     .with({ status: P.union("failed", "paused") }, async () => ({ kind: "turn_failed" }))
     .with({ status: "open" }, (open) => completeOpenTurn(deps, args, { ...read, turn: open }))
     .exhaustive();

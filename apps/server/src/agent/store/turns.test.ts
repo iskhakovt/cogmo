@@ -469,9 +469,7 @@ describe("DrizzleTurnStore", () => {
 
       assertKind(paused, "paused");
       expect(paused.turn).toEqual({ ...turn, status: "paused", pauseReason: "auth", pauses: 1 });
-      expect(await tx((trx) => store.findHeldTurn(trx, conv.conversationId))).toEqual(
-        paused.turn,
-      );
+      expect(await tx((trx) => store.findHeldTurn(trx, conv.conversationId))).toEqual(paused.turn);
       expect(await pause(conv, turn.id, 1, "auth")).toEqual(paused);
       expect(await batchStatuses([a])).toEqual([{ status: "claimed", turnId: turn.id }]);
     });

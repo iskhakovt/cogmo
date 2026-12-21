@@ -552,11 +552,7 @@ export class DrizzleTurnStore implements TurnStore {
       .update(turns)
       .set({ status: "paused", pauseReason: pause.reason, pauses: pause.generation })
       .where(
-        and(
-          eq(turns.id, turnId),
-          eq(turns.status, "open"),
-          eq(turns.pauses, pause.generation - 1),
-        ),
+        and(eq(turns.id, turnId), eq(turns.status, "open"), eq(turns.pauses, pause.generation - 1)),
       )
       .returning();
     return row === undefined
@@ -578,9 +574,7 @@ export class DrizzleTurnStore implements TurnStore {
     const [row] = await tx
       .update(turns)
       .set({ status: "open", pauseReason: null })
-      .where(
-        and(eq(turns.id, turnId), eq(turns.status, "paused"), eq(turns.pauses, generation)),
-      )
+      .where(and(eq(turns.id, turnId), eq(turns.status, "paused"), eq(turns.pauses, generation)))
       .returning();
     return row === undefined
       ? { kind: "stale", turn: found }

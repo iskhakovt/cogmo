@@ -771,10 +771,10 @@ export class DrizzleTurnIterationStore implements TurnIterationStore {
       .where(eq(turns.id, turnId))
       .for("share");
     if (turn === undefined) return { kind: "not_found" };
+    // A paused turn is not runnable (design/turn-workflow.md → Iteration).
     return match(turn.status)
       .returnType<GuardMiss | null>()
       .with("open", () => null)
-      // A paused turn is not runnable (design/turn-workflow.md → Iteration).
       .with("paused", "completed", "failed", (status) => ({ kind: "turn_stale", status }))
       .exhaustive();
   }

@@ -116,9 +116,7 @@ export const turns = pgTable(
   },
   (t) => [
     // The invariant the conversation write upholds; it decides nothing.
-    uniqueIndex("uq_turns_open")
-      .on(t.conversationId)
-      .where(sql`status IN ('open', 'paused')`),
+    uniqueIndex("uq_turns_open").on(t.conversationId).where(sql`status IN ('open', 'paused')`),
     // The reconciler's scan for settlement wakes never admitted.
     index("turns_settlement_owed_idx").on(t.createdAt).where(sql`settlement_wake = 'owed'`),
     check("chk_turns_inbound_ids", sql`cardinality(${t.inboundIds}) > 0`),
