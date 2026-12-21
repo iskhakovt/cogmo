@@ -8,6 +8,7 @@ import { agentIterations, promptPrefixViolations } from "../../metrics.js";
 import { expectDefined } from "../../test/assertions.js";
 import { FAKE_TX, fakeReplyDeliveries, turnFixture } from "../../test/factories.js";
 import { fakeDurable } from "../../test/fake-durable.js";
+import { CASE_MEDIA, REPLY_DELIVERY_CASES } from "../../test/reply-delivery-cases.js";
 import type { ReplyTarget } from "../../transport/delivery-router.js";
 import type { AgentLoopResult } from "../loop.js";
 import type { CooldownState } from "../store/schema.js";
@@ -620,6 +621,52 @@ describe("persistTurn", () => {
         { sessionId: "s-web", part: "text", status: "streamed", reason: null },
         { sessionId: "s-web-away", part: "text", status: "owed", reason: null },
       ]);
+    });
+
+    it.each(REPLY_DELIVERY_CASES)("records the shared case's text row: $name", async (c) => {
+      const { step, deps, deliveries } = setup({
+        targets: [{ sessionId: "s1", voice: false, batch: c.batch }],
+      });
+      const media: Message[] = CASE_MEDIA.flatMap((path, position): Message[] => [
+        {
+          role: "assistant",
+          content: [{ type: "tool_use", id: `img${position}`, name: "generate_image", input: {} }],
+        },
+        {
+          role: "user",
+          content: [
+            {
+              type: "tool_result",
+              toolUseId: `img${position}`,
+              content: JSON.stringify({ path, mediaType: "image/png" }),
+            },
+          ],
+        },
+      ]);
+      const text = c.hasText ? "here they are" : "";
+
+      await persistTurn(step, deps, {
+        ...ARGS,
+        result: {
+          ...RESULT,
+          text,
+          newMessages: [
+            ...media,
+            { role: "assistant", content: c.hasText ? [{ type: "text", text }] : [] },
+          ],
+        },
+        stream: {
+          mediaSent: [
+            {
+              sessionId: "s1",
+              paths: CASE_MEDIA.filter((_, position) => c.mediaSent.includes(position)),
+            },
+          ],
+          coveredSessionIds: c.textCovered ? ["s1"] : [],
+        },
+      });
+
+      expect(recorded(deliveries)).toEqual([{ sessionId: "s1", part: "text", ...c.expected }]);
     });
 
     it("records none on a re-run after the commit, or for a failed turn", async () => {
