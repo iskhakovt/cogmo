@@ -689,7 +689,7 @@ describe("createFencedStreams", () => {
       opening.resolve(late);
 
       expect(await preparing).toEqual(err({ kind: "stream_closed" }));
-      expect((await closing).sealed).toEqual([]);
+      expect((await closing).sessions.map((session) => session.iterations)).toEqual([[]]);
       expect(late.finish).toHaveBeenCalledTimes(1);
     });
 
