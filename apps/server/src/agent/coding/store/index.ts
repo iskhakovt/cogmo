@@ -6,6 +6,7 @@ import {
   eq,
   getTableColumns,
   inArray,
+  isNotNull,
   isNull,
   lt,
   ne,
@@ -945,22 +946,25 @@ export class DrizzleCodingStore implements CodingStore {
     deletedAt: string,
   ): Promise<void> {
     // `jsonb_set` updates the nested `sandbox.deleted_at` path
-    // atomically. The WHERE clause gates on (a) the `sandbox` block
-    // existing (resume-path tasks may not have one) and (b)
+    // atomically. The WHERE clause gates on (a) the claimant, (b) the
+    // `sandbox` block existing (resume-path tasks may not have one) and (c)
     // `deleted_at` being unset, which makes the call idempotent under
-    // Inngest replay even if the cached return path were ever skipped.
-    await tx.execute(sql`
-      UPDATE coding_tasks
-      SET resource_usage = jsonb_set(
-        resource_usage,
-        '{sandbox,deleted_at}',
-        to_jsonb(${deletedAt}::text)
-      )
-      WHERE id = ${id}
-        AND claimed_by_run_id = ${claimant}
-        AND resource_usage->'sandbox' IS NOT NULL
-        AND (resource_usage->'sandbox'->>'deleted_at') IS NULL
-    `);
+    // replay even if the cached return path were ever skipped.
+    const usageJson = codingTasks.resourceUsage;
+    await tx
+      .update(codingTasks)
+      .set({
+        resourceUsage: sql`jsonb_set(${usageJson}, '{sandbox,deleted_at}', to_jsonb(${deletedAt}::text))`,
+      })
+      .where(
+        and(
+          eq(codingTasks.id, id),
+          eq(codingTasks.claimedByRunId, claimant),
+          // JSONB paths, which the typed API does not reach.
+          isNotNull(sql`${usageJson}->'sandbox'`),
+          isNull(sql`${usageJson}->'sandbox'->>'deleted_at'`),
+        ),
+      );
   }
 
   async countActiveTasksForRepo(tx: Transaction, repoId: string): Promise<number> {

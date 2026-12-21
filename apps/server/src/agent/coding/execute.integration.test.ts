@@ -24,7 +24,7 @@ import {
 } from "../../temporal/test/harness.js";
 import { expectDefined } from "../../test/assertions.js";
 import { codingExecuteStateQuery } from "./execute.workflow.js";
-import type { HandOffEvidence } from "./execute-outcomes.js";
+import type { HandOffDisposition } from "./execute-outcomes.js";
 import type { ReconcileCodingRunArgs } from "./reconcile-coding-run.js";
 import { RECORDED_AT_SOURCE, type RunExit } from "./run-exit.js";
 import type { CodingTaskActivities } from "./task-activities.js";
@@ -53,7 +53,7 @@ interface Script {
   /** What `recordRunFailure` finds, when not the run's own failure. */
   failureExit?: RunExit;
   /** What `readHandOff` reads from the row. */
-  handOff?: HandOffEvidence;
+  handOff?: HandOffDisposition;
 }
 
 const scripts = new Map<string, Script>();
@@ -158,8 +158,7 @@ const activities: CodingTaskActivities = {
           reason: args.cause.kind === "failed" ? "unexpected_error" : "run_terminated",
         } as const),
     ),
-  readHandOff: (args) =>
-    plain("readHandOff", args, scripts.get(args.taskId)?.handOff ?? "not_handed_off"),
+  readHandOff: (args) => plain("readHandOff", args, scripts.get(args.taskId)?.handOff ?? "moved"),
   releaseTaskSandbox: async (args) => {
     const removed = await plain("releaseTaskSandbox", args, "removed" as const);
     return scripts.get(args.taskId)?.steps.releaseTaskSandbox?.kind === "unconfirmed"
@@ -456,12 +455,31 @@ describe("codingExecuteWorkflow", () => {
       {
         ...APPROVED,
         failureExit: { kind: "left", via: "ended", status: "cancelled" },
-        handOff: "not_handed_off",
+        handOff: "ended",
       },
     );
 
     expect(await result(workflowId)).toBe("ended");
     expect(names(taskId)).toEqual([...RESUMED, "recordRunFailure", "readHandOff", ...EXIT]);
+    expect(argsOf(taskId, "notifyCodingStream")).toMatchObject({ notice: "ended" });
+  });
+
+  it("cleans up once when a Cancel lands between the failure write's read and the hand-off read", async () => {
+    // The failure write saw the parked hand-off; the user cancelled before
+    // verify claimed it, so the evidence read finds the task ended.
+    const { taskId, workflowId } = await start(
+      { handOffToVerify: { kind: "throw" } },
+      {
+        ...APPROVED,
+        failureExit: { kind: "left", via: "moved", status: "pending_verify" },
+        handOff: "ended",
+      },
+    );
+
+    expect(await result(workflowId)).toBe("ended");
+    expect(names(taskId)).toEqual([...RESUMED, "recordRunFailure", "readHandOff", ...EXIT]);
+    expect(count(taskId, "releaseTaskSandbox")).toBe(1);
+    expect(count(taskId, "notifyCodingStream")).toBe(1);
     expect(argsOf(taskId, "notifyCodingStream")).toMatchObject({ notice: "ended" });
   });
 

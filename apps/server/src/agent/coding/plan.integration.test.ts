@@ -117,7 +117,7 @@ const activities: CodingTaskActivities = {
   tryResumeTaskSandbox: (args) => plain("tryResumeTaskSandbox", args, null),
   runExecuteSession: (args) => scripted("runExecuteSession", args, { tokens: null }),
   handOffToVerify: (args) => scripted("handOffToVerify", args, "handed_off" as const),
-  readHandOff: (args) => plain("readHandOff", args, "not_handed_off" as const),
+  readHandOff: (args) => plain("readHandOff", args, "moved" as const),
   notifyPlanFinalized: (args) => plain("notifyPlanFinalized", args, undefined),
   recordRunFailure: async (args) =>
     plain("recordRunFailure", args, {

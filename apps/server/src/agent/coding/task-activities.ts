@@ -34,7 +34,7 @@ import {
 import { type CreateTaskSandboxArgs, createTaskSandbox } from "./create-task-sandbox.js";
 import { ensureTaskImage } from "./ensure-task-image.js";
 import {
-  type HandOffEvidence,
+  type HandOffDisposition,
   type HandOffToVerifyArgs,
   handOffToVerify,
   readHandOff,
@@ -108,7 +108,7 @@ export interface CodingTaskActivities {
     args: RunExecuteSessionArgs,
   ): Promise<ActivityOutcome<ExecuteSessionCompleted, RunExit>>;
   handOffToVerify(args: HandOffToVerifyArgs): Promise<ActivityOutcome<"handed_off", RunExit>>;
-  readHandOff(args: HandOffToVerifyArgs): Promise<HandOffEvidence>;
+  readHandOff(args: HandOffToVerifyArgs): Promise<HandOffDisposition>;
   parkPlan(args: RunOwner): Promise<ActivityOutcome<{ gate: Gate }, RunExit>>;
   notifyPlanFinalized(args: { taskId: string }): Promise<void>;
   recordRunFailure(args: RecordRunFailureArgs): Promise<RunExit>;

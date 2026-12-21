@@ -18,7 +18,7 @@ import { refusedOf } from "../../temporal/store/index.js";
 import type { TaskStoreDeps } from "./coding-run.js";
 import { confirmOwned, exitOfLeft, type OwnedWriteDeps, type RunOwner } from "./fail-owned-task.js";
 import type { RunExit } from "./run-exit.js";
-import { type CodingTaskRow, leftRow } from "./store/index.js";
+import { type CodingTaskRow, isTerminalCodingTaskStatus, leftRow } from "./store/index.js";
 
 const log = logger.child({ component: "coding.hand-off-to-verify" });
 
@@ -93,40 +93,49 @@ export async function handOffToVerify(
     .exhaustive();
 }
 
-/** Whether this pass's hand-off committed, as the row shows it. */
-export type HandOffEvidence = "handed_off" | "not_handed_off";
+/**
+ * Where a lost hand-off left the task, from one read of its row:
+ * `handed_off`, the hand-off committed; otherwise `ended` (terminal, the
+ * run's to clean up) or `moved` (another writer holds it).
+ */
+export type HandOffDisposition = "handed_off" | "ended" | "moved";
 
 /**
  * The `readHandOff` activity: for a run whose `handOffToVerify` result was
- * lost, whether the hand-off committed, read from durable state. Once the run
- * claimed `executing`, a hand-off status, a status downstream of it, a later
- * pass's run, or a terminal row a successor claimed is reachable only through
- * this pass's hand-off. A terminal row this run still claims ended before a
- * successor took it, and is the run's to clean up.
+ * lost, whether the hand-off committed and, if not, where the task went, both
+ * from the one row it reads. Once the run claimed `executing`, a hand-off
+ * status, a status downstream of it, a later pass's run, or a terminal row a
+ * successor claimed is reachable only through this pass's hand-off. A
+ * terminal row this run still claims ended before a successor took it, and is
+ * the run's to clean up. A retry reads afresh, and each read is
+ * self-consistent.
  */
 export async function readHandOff(
   deps: TaskStoreDeps,
   args: HandOffToVerifyArgs,
-): Promise<HandOffEvidence> {
+): Promise<HandOffDisposition> {
   const task = await deps.runInTx((tx) => deps.store.getTask(tx, args.taskId));
-  return task === undefined ? "not_handed_off" : handOffEvidence(task, args);
+  // The run's claim read the row; with none, nothing is left to clean up.
+  return task === undefined ? "moved" : dispositionOf(task, args);
 }
 
-export function handOffEvidence(
+function dispositionOf(
   task: Pick<CodingTaskRow, "status" | "claimedByRunId" | "presubmitFixPasses">,
   args: HandOffToVerifyArgs,
-): HandOffEvidence {
+): HandOffDisposition {
   const successor = task.claimedByRunId !== null && task.claimedByRunId !== args.token;
+  const notHandedOff = (): HandOffDisposition =>
+    isTerminalCodingTaskStatus(task.status) ? "ended" : "moved";
   return match(task.status)
-    .returnType<HandOffEvidence>()
+    .returnType<HandOffDisposition>()
     .with(
       P.union("pending_verify", "verifying", "pending_fix", "pushed", "pr_open"),
       () => "handed_off",
     )
     .with("executing", () =>
-      successor && task.presubmitFixPasses > args.fixPass ? "handed_off" : "not_handed_off",
+      successor && task.presubmitFixPasses > args.fixPass ? "handed_off" : notHandedOff(),
     )
-    .with(P.union("failed", "cancelled"), () => (successor ? "handed_off" : "not_handed_off"))
-    .with(P.union("queued", "planning", "awaiting_approval"), () => "not_handed_off")
+    .with(P.union("failed", "cancelled"), () => (successor ? "handed_off" : notHandedOff()))
+    .with(P.union("queued", "planning", "awaiting_approval"), notHandedOff)
     .exhaustive();
 }

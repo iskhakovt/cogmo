@@ -1,11 +1,13 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { mock } from "vitest-mock-extended";
 import type { Database, Transactor } from "../../db/index.js";
 import { DrizzleOwedEventStore } from "../../temporal/store/index.js";
 import { expectOk } from "../../test/assertions.js";
-import { fakeCodingSandbox, parkCodingTaskAt } from "../../test/coding-fixtures.js";
+import { codingTaskRow, fakeCodingSandbox, parkCodingTaskAt } from "../../test/coding-fixtures.js";
+import { fakeRunInTx } from "../../test/factories.js";
 import { createTestDatabase, truncateAll } from "../../test/pglite.js";
-import { handOffEvidence, handOffToVerify, readHandOff } from "./execute-outcomes.js";
-import { DrizzleCodingStore } from "./store/index.js";
+import { handOffToVerify, readHandOff } from "./execute-outcomes.js";
+import { type CodingStore, DrizzleCodingStore } from "./store/index.js";
 
 let db: Database;
 let tx: Transactor;
@@ -167,35 +169,65 @@ describe("readHandOff", () => {
     expect(await readHandOff({ runInTx: tx, store }, args)).toBe("handed_off");
   });
 
-  it("reads a task the run still holds, or that ended under it, as not handed off", async () => {
+  it("reads a hand-off cancelled before verify claimed it as ended, the run's to clean up", async () => {
+    const taskId = await executingTask();
+    expectOk(await handOffToVerify(deps().deps, { taskId, token: TOKEN, fixPass: 0 }));
+    await tx((trx) => store.cancelTaskIfActive(trx, taskId, "user_cancelled"));
+
+    expect(await readHandOff({ runInTx: tx, store }, { taskId, token: TOKEN, fixPass: 0 })).toBe(
+      "ended",
+    );
+  });
+
+  it("reads a task the run still holds as moved, and one that ended under it as ended", async () => {
     const taskId = await executingTask();
     const args = { taskId, token: TOKEN, fixPass: 0 };
 
-    expect(await readHandOff({ runInTx: tx, store }, args)).toBe("not_handed_off");
+    expect(await readHandOff({ runInTx: tx, store }, args)).toBe("moved");
 
     await tx((trx) => store.cancelTaskIfActive(trx, taskId, "user_cancelled"));
-    expect(await readHandOff({ runInTx: tx, store }, args)).toBe("not_handed_off");
+    expect(await readHandOff({ runInTx: tx, store }, args)).toBe("ended");
   });
 
   it.each([
-    { status: "pending_verify", claimedByRunId: TOKEN, passes: 0, evidence: "handed_off" },
-    { status: "pushed", claimedByRunId: "verify@r", passes: 0, evidence: "handed_off" },
-    { status: "pr_open", claimedByRunId: "verify@r", passes: 0, evidence: "handed_off" },
-    { status: "pending_fix", claimedByRunId: "verify@r", passes: 1, evidence: "handed_off" },
-    { status: "executing", claimedByRunId: "fix@r", passes: 1, evidence: "handed_off" },
-    { status: "executing", claimedByRunId: TOKEN, passes: 0, evidence: "not_handed_off" },
-    { status: "executing", claimedByRunId: "other@r", passes: 0, evidence: "not_handed_off" },
-    { status: "failed", claimedByRunId: "verify@r", passes: 0, evidence: "handed_off" },
-    { status: "failed", claimedByRunId: TOKEN, passes: 0, evidence: "not_handed_off" },
+    { status: "pending_verify", claimedByRunId: TOKEN, passes: 0, disposition: "handed_off" },
+    { status: "verifying", claimedByRunId: "verify@r", passes: 0, disposition: "handed_off" },
+    { status: "pushed", claimedByRunId: "verify@r", passes: 0, disposition: "handed_off" },
+    { status: "pr_open", claimedByRunId: "verify@r", passes: 0, disposition: "handed_off" },
+    { status: "pending_fix", claimedByRunId: "verify@r", passes: 1, disposition: "handed_off" },
+    { status: "executing", claimedByRunId: "fix@r", passes: 1, disposition: "handed_off" },
+    { status: "failed", claimedByRunId: "verify@r", passes: 0, disposition: "handed_off" },
+    { status: "cancelled", claimedByRunId: "verify@r", passes: 0, disposition: "handed_off" },
+    { status: "executing", claimedByRunId: TOKEN, passes: 0, disposition: "moved" },
+    { status: "executing", claimedByRunId: "other@r", passes: 0, disposition: "moved" },
+    { status: "failed", claimedByRunId: TOKEN, passes: 0, disposition: "ended" },
+    { status: "cancelled", claimedByRunId: TOKEN, passes: 0, disposition: "ended" },
   ] as const)(
-    "$status claimed by $claimedByRunId at pass $passes reads $evidence",
-    ({ status, claimedByRunId, passes, evidence }) => {
+    "$status claimed by $claimedByRunId at pass $passes reads $disposition",
+    async ({ status, claimedByRunId, passes, disposition }) => {
+      const mocked = mock<CodingStore>();
+      mocked.getTask.mockResolvedValue(
+        codingTaskRow({ status, claimedByRunId, presubmitFixPasses: passes }),
+      );
+
       expect(
-        handOffEvidence(
-          { status, claimedByRunId, presubmitFixPasses: passes },
+        await readHandOff(
+          { runInTx: fakeRunInTx, store: mocked },
           { taskId: "t", token: TOKEN, fixPass: 0 },
         ),
-      ).toBe(evidence);
+      ).toBe(disposition);
     },
   );
+
+  it("reads a missing row as moved, leaving nothing to clean up", async () => {
+    const mocked = mock<CodingStore>();
+    mocked.getTask.mockResolvedValue(undefined);
+
+    expect(
+      await readHandOff(
+        { runInTx: fakeRunInTx, store: mocked },
+        { taskId: "t", token: TOKEN, fixPass: 0 },
+      ),
+    ).toBe("moved");
+  });
 });

@@ -275,17 +275,18 @@ async function exit(
   const runExit = await exitOf(ownerIds(owner), cause);
   return match({ runExit, from })
     .returnType<Promise<CodingRunResult>>()
-    .with({ runExit: { kind: "left" }, from: "handing_off" }, async ({ runExit: left }) => {
-      // The hand-off may have committed with its result lost: the row says
-      // whether verify, or what followed it, holds the task.
-      const evidence = await readHandOff({ ...ownerIds(owner), fixPass: owner.fixPass });
-      return match(evidence)
+    .with({ runExit: { kind: "left" }, from: "handing_off" }, async () => {
+      // The hand-off may have committed with its result lost. One read of
+      // the row says both whether it did and, if not, where the task went:
+      // the failure write's earlier read may predate a Cancel.
+      const disposition = await readHandOff({ ...ownerIds(owner), fixPass: owner.fixPass });
+      return match(disposition)
         .returnType<Promise<CodingRunResult>>()
         .with("handed_off", async () => {
           await notifyHandedOff(owner.taskId, tokens);
           return "pending_verify";
         })
-        .with("not_handed_off", () => leave(left.via))
+        .with("ended", "moved", (via) => leave(via))
         .exhaustive();
     })
     .with({ runExit: { kind: "left" } }, ({ runExit: left }) => leave(left.via))

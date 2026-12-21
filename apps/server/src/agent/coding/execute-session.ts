@@ -38,14 +38,15 @@ export interface ExecuteSessionDeps extends OwnedWriteDeps {
   executeStream(taskId: string): ExecuteStreamHandle;
 }
 
-/** The session's own token counts, for the completion banner: null when the backend reported neither pair. */
+/** A session's own token counts, for the completion banner. */
 export interface SessionTokens {
   input: number;
   output: number;
 }
 
-/** A completed session, with its own token counts. */
+/** A completed session. */
 export interface ExecuteSessionCompleted {
+  /** The session's own counts; null unless the backend reported both. */
   tokens: SessionTokens | null;
 }
 
