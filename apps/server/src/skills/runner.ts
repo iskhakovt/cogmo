@@ -3,7 +3,6 @@ import { match, P } from "ts-pattern";
 import { computeNextRun } from "../agent/scheduling/cron.js";
 import type { Transactor } from "../db/index.js";
 import { defaultSkillsImage } from "../env.js";
-import { logger } from "../logger.js";
 import type { SandboxClient, SessionSandbox } from "../sandbox/index.js";
 import type { SecretsStore } from "../secrets/store/index.js";
 import { describeError } from "../util/describe-error.js";
@@ -102,8 +101,6 @@ export type { RegisterForTestsParams } from "./seed-for-tests.js";
  * Shares the helper with `env.ts` so the two never drift.
  */
 const DEFAULT_CONTAINER_IMAGE = defaultSkillsImage();
-
-const log = logger.child({ component: "skills.runner" });
 
 /** How the skills remote stands to local `main`, and why the last push failed. */
 export interface SkillsMirrorView {
@@ -264,8 +261,7 @@ export interface SkillRunnerOptions {
   };
   /**
    * Tests inject a container-tier schema importer that starts no session.
-   * Otherwise register imports container skills over `registerSandbox` when
-   * its backend creates sessions with no network.
+   * Otherwise register imports container skills over `registerSandbox`.
    */
   containerSchemaImporter?: ContainerSchemaImporter;
   /** Tests inject CPython checks that start no session; otherwise they run over `registerSandbox`. */
@@ -360,25 +356,7 @@ export class SkillRunnerImpl implements SkillRunner {
 
   private constructor(opts: SkillRunnerOptions) {
     const containerImage = opts.containerImage ?? DEFAULT_CONTAINER_IMAGE;
-    // Both are the same backend's: `cogmo serve` passes one client as both,
-    // and `cogmo skills` only the register's.
-    const backend = opts.sandbox ?? opts.registerSandbox;
-    // A shared deps-cache volume only makes sense when the sandbox
-    // backend can honour uv's POSIX assumptions (hardlinks, atomic
-    // rename, O_RDWR). Backends that advertise `per-sandbox` use
-    // container-local /skill-venvs and pay a cold populate per worker;
-    // omit the volume name regardless of what wiring passed in.
-    const sandboxIncompatible = backend?.capabilities.depsCacheSharing === "per-sandbox";
-    const depsCacheVolumeName = sandboxIncompatible ? undefined : opts.depsCacheVolumeName;
-    if (sandboxIncompatible && opts.depsCacheVolumeName !== undefined) {
-      log.warn(
-        {
-          backend: backend?.backendId,
-          depsCacheVolumeName: opts.depsCacheVolumeName,
-        },
-        "ignoring depsCacheVolumeName — backend advertises depsCacheSharing: 'per-sandbox' (each sandbox uses ephemeral /skill-venvs)",
-      );
-    }
+    const depsCacheVolumeName = opts.depsCacheVolumeName;
     const clock = opts.clock ?? (() => new Date());
     const skillsRepo =
       opts.skillsRepoPath === undefined
@@ -451,7 +429,7 @@ export class SkillRunnerImpl implements SkillRunner {
     const registerSandbox = opts.registerSandbox;
     const containerImporter =
       opts.containerSchemaImporter ??
-      (registerSandbox?.capabilities.noNetworkSessions
+      (registerSandbox
         ? makeSandboxSchemaImporter({
             sandbox: registerSandbox,
             image: containerImage,

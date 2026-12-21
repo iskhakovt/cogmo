@@ -1,8 +1,7 @@
 /**
  * `reapUnreachableSkillDeps` tests. Verifies the gating branches
- * — sandbox missing, volume missing, backend advertises per-sandbox
- * cache — without exercising the underlying `reapSkillVenvs` shell
- * pipeline (covered in `deps-reaper.test.ts`).
+ * — sandbox missing, volume missing — without exercising the underlying
+ * `reapSkillVenvs` shell pipeline (covered in `deps-reaper.test.ts`).
  */
 
 import { chmod, mkdir, mkdtemp, readdir, rm, utimes } from "node:fs/promises";
@@ -12,7 +11,7 @@ import { err } from "neverthrow";
 import { describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
 import type { Transactor } from "../db/index.js";
-import type { SandboxCapabilities, SandboxClient } from "../sandbox/index.js";
+import type { SandboxClient } from "../sandbox/index.js";
 import {
   createSkillDepsReaperActivities,
   type SkillDepsReaperDeps,
@@ -25,30 +24,6 @@ vi.mock("../temporal/heartbeat.js", () => ({
   heartbeating: <T>(work: (signal: AbortSignal) => Promise<T>) =>
     work(new AbortController().signal),
 }));
-
-function sharedVolumeCapabilities(): SandboxCapabilities {
-  return {
-    siblingContainers: "host-proxy",
-    hostBindMount: true,
-    customImage: true,
-    volumes: "docker",
-    workingTreeTransport: "bind-mount",
-    depsCacheSharing: "shared-volume",
-    noNetworkSessions: true,
-  };
-}
-
-function perSandboxCapabilities(): SandboxCapabilities {
-  return {
-    siblingContainers: "sandbox-internal",
-    hostBindMount: false,
-    customImage: true,
-    volumes: "managed",
-    workingTreeTransport: "git-remote",
-    depsCacheSharing: "per-sandbox",
-    noNetworkSessions: false,
-  };
-}
 
 const runInTx: Transactor = (cb) => cb({ __mockTx: true } as never);
 
@@ -89,10 +64,7 @@ describe("reapUnreachableSkillDeps", () => {
 
   it("skips when no deps-cache volume name is configured", async () => {
     const store = mock<SkillStore>();
-    const sandbox = mock<SandboxClient>({
-      backendId: "local-docker",
-      capabilities: sharedVolumeCapabilities(),
-    });
+    const sandbox = mock<SandboxClient>();
 
     const deps: SkillDepsReaperDeps = {
       runInTx,
@@ -108,14 +80,12 @@ describe("reapUnreachableSkillDeps", () => {
     expect(store.listReachableLockfileHashes).not.toHaveBeenCalled();
   });
 
-  it("skips when the backend advertises depsCacheSharing: 'per-sandbox'", async () => {
+  it("runs the venv sweep when a sandbox and a volume are configured", async () => {
     const store = mock<SkillStore>();
-    // Even with a volume name passed in, the per-sandbox capability wins —
-    // there's no shared volume to reap. Matches the runner's gating.
-    const sandbox = mock<SandboxClient>({
-      backendId: "daytona",
-      capabilities: perSandboxCapabilities(),
-    });
+    store.listReachableLockfileHashes.mockResolvedValue(new Set());
+    const sandbox = mock<SandboxClient>();
+    sandbox.ensureImagePresent.mockResolvedValue();
+    sandbox.create.mockRejectedValue(new Error("no daemon in this test"));
 
     const deps: SkillDepsReaperDeps = {
       runInTx,
@@ -127,9 +97,11 @@ describe("reapUnreachableSkillDeps", () => {
     };
     const result = await reapUnreachableSkillDeps(deps);
 
-    expect(result).toEqual({ skipped: true });
-    expect(store.listReachableLockfileHashes).not.toHaveBeenCalled();
-    expect(sandbox.create).not.toHaveBeenCalled();
+    expect(store.listReachableLockfileHashes).toHaveBeenCalledTimes(1);
+    expect(result).toEqual({
+      venvs: { reapedHashes: [], error: "transport_failed" },
+      wasmWheels: { skipped: true },
+    });
   });
 
   it("reaps the wasm wheel directories with the reachable set under the installed Pyodide release", async () => {

@@ -50,9 +50,9 @@ export interface DeployDeps {
    */
   skillTests: SkillTests | undefined;
   /**
-   * The container tier's schema import at register, or undefined when the
-   * backend creates no session with no network: every container skill then
-   * takes the legacy schema path, its frontmatter. Without the shared venv
+   * The container tier's schema import at register, or undefined when no
+   * register sandbox is configured: every container skill then takes the
+   * legacy schema path, its frontmatter. Without the shared venv
    * volume (`installsDependencies` false), so does one with dependencies
    * (design/skills.md → Contracts).
    */

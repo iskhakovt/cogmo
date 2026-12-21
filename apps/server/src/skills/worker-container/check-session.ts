@@ -31,10 +31,9 @@ export interface SandboxCpythonChecksOptions extends SkillsSessionHost {
  * dependencies and the shared volume, an install session with network
  * populates the lockfile's venv there, and the check session mounts it.
  * Without the volume, the check session populates the venv on its own disk
- * first, so it has network. Otherwise the check session has no network where
- * the backend allows it. Each session is deleted whatever the outcome, and
- * none outlives the register's signal. Every session's bounds are Cogmo's,
- * never the skill's.
+ * first, so it has network. Otherwise the check session has no network. Each
+ * session is deleted whatever the outcome, and none outlives the register's
+ * signal. Every session's bounds are Cogmo's, never the skill's.
  */
 export function makeSandboxCpythonChecks(opts: SandboxCpythonChecksOptions): CpythonChecks {
   return {
@@ -70,8 +69,7 @@ export function makeSandboxCpythonChecks(opts: SandboxCpythonChecksOptions): Cpy
         opts,
         {
           name: "check",
-          network:
-            populating === null && opts.sandbox.capabilities.noNetworkSessions ? "none" : "bridge",
+          network: populating === null ? "none" : "bridge",
           depsCacheVolume,
           resourceLimits: DEFAULT_DEPENDENCY_SESSION_LIMITS,
           budgetMs: CHECK_TIMEOUT_MS + (populating === null ? 0 : INSTALL_TIMEOUT_MS),
