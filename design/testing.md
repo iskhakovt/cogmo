@@ -2,12 +2,17 @@
 
 ## Local Development `[confirmed]`
 
-Direct channel + console script for dev/test. Start infra + app, interact in a separate terminal:
+Direct channel + console script for dev/test. Start infra + app, register the console as a Direct client once, and interact in a separate terminal:
 
 ```bash
 pnpm dev:infra          # start infra + seed + app
-pnpm console            # interactive console (separate terminal)
+cd apps/server && COGMO_MASTER_KEY_FILE=.dev/master-key pnpm exec tsx \
+  --env-file-if-exists=../../.env --env-file-if-exists=.dev/env \
+  src/main.ts direct-client add console   # prints the console's token once
+COGMO_DIRECT_TOKEN=<token> pnpm console   # interactive console (separate terminal)
 ```
+
+The console is a Direct client over HTTP ([transport/direct-ingress.md](transport/direct-ingress.md)): it reads `COGMO_URL` (default `http://localhost:9090`) and `COGMO_DIRECT_TOKEN`, sends each line under its own idempotency key, retrying with it while the server is unreachable, and prints the reply feed from the position it reached at start. It talks on one address, `console`, so a restart resumes the conversation; `/new` closes its session.
 
 ## Unit Tests `[confirmed]`
 
