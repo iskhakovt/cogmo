@@ -30,10 +30,11 @@ import {
   type OwnedWriteDeps,
   type RunOwner,
 } from "./fail-owned-task.js";
+import { READ_RETRY_WINDOW_MS } from "./github-budgets.js";
 import { loadRepoIdentity, type RepoIdentityDeps } from "./repo-identity.js";
 import type { RunExit } from "./run-exit.js";
 import type { CodingRepoRow, CodingTaskRow } from "./store/index.js";
-import type { TaskFailure } from "./types.js";
+import { PrMetadataSchema, type TaskFailure } from "./types.js";
 
 const log = logger.child({ component: "coding.open-pr" });
 
@@ -218,23 +219,26 @@ interface OpenPr {
  * body read was cut short (its deadline, the activity's cancellation) with
  * the empty string, so every response is parsed against these inside its
  * call's retry or error boundary, and a body that fails reads as a failed
- * request. The body itself is never logged.
+ * request. Each field the task's `pr_metadata` stores takes its constraint
+ * from `PrMetadataSchema`, so a value the store would refuse fails here. The
+ * body itself is never logged.
  */
+const stored = PrMetadataSchema.shape;
 const PullSchema = z.object({
-  number: z.number().int(),
-  html_url: z.string(),
-  created_at: z.string(),
-  head: z.object({ sha: z.string() }),
+  number: stored.number,
+  html_url: stored.url,
+  created_at: stored.openedAt,
+  head: z.object({ sha: stored.branchSha }),
 });
 const ListedPullSchema = PullSchema.extend({
   head: z.object({
     ref: z.string(),
-    sha: z.string(),
+    sha: stored.branchSha,
     repo: z.object({ full_name: z.string() }).nullable(),
   }),
   base: z.object({ ref: z.string() }),
 });
-const CreatedPullSchema = z.object({ number: z.number().int() });
+const CreatedPullSchema = z.object({ number: stored.number });
 
 /**
  * `data` parsed against `schema`, or a throw naming `call`, never the body:
@@ -274,8 +278,7 @@ export function getPullRequest(
         retries: 2,
         minTimeoutMs: 200,
         maxTimeoutMs: 2_000,
-        // Long enough to retry after one request hung to its deadline.
-        maxRetryTimeMs: 30_000,
+        maxRetryTimeMs: READ_RETRY_WINDOW_MS,
         context: "coding.get-pull-request",
         shouldRetry: (error) => !signal.aborted && transientGitHubError(error),
       },

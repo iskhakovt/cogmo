@@ -409,6 +409,32 @@ describe("with the task's row", () => {
       expect(c.create).toHaveBeenCalledTimes(1);
     });
 
+    it("creates the PR after a lookup listing a field the store would refuse", async () => {
+      const taskId = await taskAt("pushed");
+      const c = client({
+        list: vi.fn().mockResolvedValue({ data: [{ ...openPr(7), created_at: "" }] }),
+      });
+
+      expect(
+        expectOk(await openPullRequest(c.deps, { taskId, token: TOKEN, branchSha: SHA }, LIVE)),
+      ).toEqual({ prNumber: 42 });
+      expect(c.create).toHaveBeenCalledTimes(1);
+    });
+
+    it("adopts the PR a create answering PR number 0 opened", async () => {
+      const taskId = await taskAt("pushed");
+      const list = vi
+        .fn()
+        .mockResolvedValueOnce({ data: [] })
+        .mockResolvedValueOnce({ data: [openPr(8)] });
+      const c = client({ list, create: vi.fn().mockResolvedValue({ data: { number: 0 } }) });
+
+      expect(
+        expectOk(await openPullRequest(c.deps, { taskId, token: TOKEN, branchSha: SHA }, LIVE)),
+      ).toEqual({ prNumber: 8 });
+      expect(list).toHaveBeenCalledTimes(2);
+    });
+
     it("adopts the PR a create whose body did not arrive opened", async () => {
       const taskId = await taskAt("pushed");
       const list = vi

@@ -15,6 +15,7 @@ import { createTestDatabase, truncateAll } from "../../test/pglite.js";
 import {
   GITHUB_REQUEST_TIMEOUT_MS,
   OPEN_PULL_REQUEST_TIMEOUT_MS,
+  READ_RETRY_WINDOW_MS,
   RECORD_PR_OPENED_TIMEOUT_MS,
 } from "./github-budgets.js";
 import { DrizzleCodingStore } from "./store/index.js";
@@ -309,11 +310,38 @@ describe("recordPrOpened", () => {
     expect((await row(taskId)).prMetadata?.number).toBe(9);
   });
 
+  it("reads the PR again after a success with a field the store would refuse", async () => {
+    const taskId = await pushedTask();
+    const client = prClient({ number: 9, sha: SHA });
+    client.get.mockResolvedValueOnce({
+      data: {
+        number: 9,
+        html_url: "https://github.com/example/fixture/pull/9",
+        created_at: "",
+        head: { sha: SHA },
+      },
+    });
+
+    const recorded = await recordPrOpened(
+      deps(client.factory),
+      { taskId, token: TOKEN, prNumber: 9, branchSha: SHA },
+      LIVE,
+    );
+
+    expect(expectOk(recorded)).toBe("advanced");
+    expect(client.get).toHaveBeenCalledTimes(2);
+    expect((await row(taskId)).prMetadata?.openedAt).toBe("2026-12-21T10:00:00Z");
+  });
+
   it("fits its requests in the activities' timeouts", () => {
     // Lookup, create and the adopting lookup.
     expect(3 * GITHUB_REQUEST_TIMEOUT_MS).toBeLessThan(OPEN_PULL_REQUEST_TIMEOUT_MS);
-    // A read and one retry after the longest backoff.
-    expect(2 * GITHUB_REQUEST_TIMEOUT_MS + 2_000).toBeLessThan(RECORD_PR_OPENED_TIMEOUT_MS);
+    // The last read starts inside the window and runs to its deadline at most.
+    expect(READ_RETRY_WINDOW_MS + GITHUB_REQUEST_TIMEOUT_MS).toBeLessThan(
+      RECORD_PR_OPENED_TIMEOUT_MS,
+    );
+    // A retry can start after a read hung to its deadline.
+    expect(READ_RETRY_WINDOW_MS).toBeGreaterThan(GITHUB_REQUEST_TIMEOUT_MS);
   });
 
   it("fails a task that holds another PR, naming the held one", async () => {

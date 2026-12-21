@@ -8,8 +8,17 @@
 /** `openPullRequest`: the lookup, the create and the adopt after it. */
 export const OPEN_PULL_REQUEST_TIMEOUT_MS = 120_000;
 
-/** `recordPrOpened`: the PR's read and one retry. */
+/**
+ * `recordPrOpened`: the PR's read and its retries within
+ * `READ_RETRY_WINDOW_MS`, whose last request can run one request deadline past it.
+ */
 export const RECORD_PR_OPENED_TIMEOUT_MS = 60_000;
+
+/**
+ * `getPullRequest`'s retry window: the read and its retries start within it.
+ * Longer than one request deadline, so a retry can start after a read hung to it.
+ */
+export const READ_RETRY_WINDOW_MS = 30_000;
 
 /** `reconcileTaskPr`: one lookup. */
 export const RECONCILE_TASK_PR_TIMEOUT_MS = 60_000;
