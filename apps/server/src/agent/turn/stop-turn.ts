@@ -27,6 +27,7 @@ import { buildTurnSettledEvent } from "../../inngest/events.js";
 import { logger } from "../../logger.js";
 import type { OwedEventRelay } from "../../temporal/owed/relay.js";
 import { type OwedEventStore, refusedOf } from "../../temporal/store/index.js";
+import { NOT_STARTED_TOOL_RESULT } from "../handle-message/complete-iteration.js";
 import {
   INTERRUPT_NOTICE_BLOCK,
   replayInterruptedTurn,
@@ -46,18 +47,6 @@ import type { LockedConversation, Turn, TurnStore } from "../store/turns.js";
 import { toStoredMessage } from "../stored-content.js";
 import { rowHeads } from "../transcript-head.js";
 
-/** What the model reads for a call the interrupt closed before its handler ran. */
-const NOT_STARTED_TOOL_RESULT =
-  "Error: the call did not run, so it had no effect. Make it again if it is still needed.";
-
-/** The profile and model a message row is stamped with. */
-interface MessageStampReader {
-  getMessageStamp(
-    tx: Transaction,
-    messageId: string,
-  ): Promise<{ profileId: string; model: string } | undefined>;
-}
-
 export interface StopTurnDeps {
   runInTx: Transactor;
   turnStore: Pick<
@@ -73,7 +62,7 @@ export interface StopTurnDeps {
       "closeInterruptedTurnRows" | "closeFailedTurnRows" | "listTurnIterations"
     > &
     Pick<TurnInputStore, "getTurnInputs">;
-  transcriptStore: Pick<TranscriptStore, "insertMessages"> & MessageStampReader;
+  transcriptStore: Pick<TranscriptStore, "insertMessages" | "getMessageStamp">;
   owedEvents: Pick<OwedEventStore, "record">;
   relay: Pick<OwedEventRelay, "wake">;
 }

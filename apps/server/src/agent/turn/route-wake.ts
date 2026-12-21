@@ -26,9 +26,8 @@
 
 import { err, ok, type Result } from "neverthrow";
 import { isMatching, match, P } from "ts-pattern";
-import type { z } from "zod";
 import type { Transaction, Transactor } from "../../db/index.js";
-import type { TurnBusyPolicySchema } from "../../env.js";
+import type { TurnBusyPolicy } from "../../env.js";
 import { buildTurnWakeEvent, type InboundReadyData } from "../../inngest/events.js";
 import { logger } from "../../logger.js";
 import { resultActivity } from "../../temporal/activity.js";
@@ -43,9 +42,6 @@ import type {
 } from "../handle-message/turn-activities.js";
 import type { LockedConversation, Turn, TurnStore } from "../store/turns.js";
 import { owesUserNotice, type Wake, windowAuthority } from "./wake-authority.js";
-
-/** `TURN_BUSY_POLICY`'s values (design/turn-batching.md → Busy policy). */
-type TurnBusyPolicy = NonNullable<z.input<typeof TurnBusyPolicySchema>>;
 
 export interface RouteWakeDeps {
   runInTx: Transactor;

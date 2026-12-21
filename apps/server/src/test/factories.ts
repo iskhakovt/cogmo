@@ -289,6 +289,7 @@ export function mockAgentStore(overrides?: Partial<AgentStore>): AgentStore {
       .fn()
       .mockResolvedValue({ id: "msg-1", createdAt: MOCK_MESSAGE_CREATED_AT }),
     findUserMessage: vi.fn().mockResolvedValue({ id: "msg-1", createdAt: MOCK_MESSAGE_CREATED_AT }),
+    getMessageStamp: vi.fn().mockResolvedValue(undefined),
     insertMessages: vi.fn().mockResolvedValue({ id: "msg-1" }),
     getLastAssistantMessage: vi.fn().mockResolvedValue(null),
     listConversationsAnsweredSince: vi.fn().mockResolvedValue([]),

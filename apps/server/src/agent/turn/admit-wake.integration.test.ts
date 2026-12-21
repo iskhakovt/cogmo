@@ -145,6 +145,7 @@ function route(runInTx: Transactor, conv: Seeded, wakeEventId: string) {
       turnStore: agentStore,
       owedEvents: new DrizzleOwedEventStore(),
       relay: { wake: async () => undefined },
+      busyPolicy: "queue",
     },
     {
       conversationId: conv.conversationId,

@@ -169,6 +169,12 @@ export interface TranscriptStore {
     messageId: string,
   ): Promise<{ id: string; createdAt: Date } | undefined>;
 
+  /** The profile and model the row `messageId` is stamped with; undefined when there is none. */
+  getMessageStamp(
+    tx: Transaction,
+    messageId: string,
+  ): Promise<{ profileId: string; model: string } | undefined>;
+
   /**
    * Insert multiple messages atomically in a single transaction. Returns the
    * last inserted ID. All rows share the same `profileId` + `model` snapshot.
@@ -445,6 +451,17 @@ export class DrizzleTranscriptStore implements TranscriptStore {
           eq(messages.role, "user"),
         ),
       );
+    return rows[0];
+  }
+
+  async getMessageStamp(
+    tx: Transaction,
+    messageId: string,
+  ): Promise<{ profileId: string; model: string } | undefined> {
+    const rows = await tx
+      .select({ profileId: messages.profileId, model: messages.model })
+      .from(messages)
+      .where(eq(messages.id, messageId));
     return rows[0];
   }
 

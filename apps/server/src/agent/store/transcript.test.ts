@@ -1003,6 +1003,29 @@ describe("DrizzleTranscriptStore", () => {
         await tx((trx) => store.findUserMessage(trx, conversationId, assistant)),
       ).toBeUndefined();
     });
+
+    it("getMessageStamp returns the profile and model a row is stamped with", async () => {
+      const { conversationId, stamp } = await seedConversation(tx);
+      const { id } = await tx((trx) =>
+        store.insertMessage(trx, {
+          conversationId,
+          role: "user",
+          content: "words",
+          lastInboundMessageId: IN_1,
+          firstInboundMessageId: null,
+          profileId: stamp.profileId,
+          model: "stamped-model",
+        }),
+      );
+
+      expect(await tx((trx) => store.getMessageStamp(trx, id))).toEqual({
+        profileId: stamp.profileId,
+        model: "stamped-model",
+      });
+      expect(
+        await tx((trx) => store.getMessageStamp(trx, "019d0000-0000-7000-8000-0000000000ff")),
+      ).toBeUndefined();
+    });
   });
 
   describe("turn reads", () => {

@@ -70,6 +70,7 @@ function real(): RouteWakeActivities {
     turnStore,
     owedEvents: owedEventStore,
     relay: { wake: async () => undefined },
+    busyPolicy: "queue",
     agentStore,
     deliveryRouter: mockDeliveryRouter({ notifyConversation }),
   });

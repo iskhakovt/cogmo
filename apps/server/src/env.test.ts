@@ -69,11 +69,10 @@ describe("the busy policy", () => {
     expect(env.TURN_BUSY_POLICY).toBe("queue");
   });
 
-  it("refuses interrupt until the turn workflow ships it", async () => {
-    const { loaded, reported } = loadEnv({ TURN_BUSY_POLICY: "interrupt" });
+  it("accepts interrupt", async () => {
+    const { env } = await loadEnv({ TURN_BUSY_POLICY: "interrupt" }).loaded;
 
-    await expect(loaded).rejects.toThrow();
-    expect(JSON.stringify(reported.mock.calls)).toContain("TURN_BUSY_POLICY=interrupt is reserved");
+    expect(env.TURN_BUSY_POLICY).toBe("interrupt");
   });
 
   it.each([

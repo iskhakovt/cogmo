@@ -52,7 +52,7 @@ export type CompleteIterationVerdict =
  * What the model reads for a call whose handler never ran: an iteration
  * closed before its `toolCall` started it.
  */
-const NOT_STARTED_TOOL_RESULT =
+export const NOT_STARTED_TOOL_RESULT =
   "Error: the call did not run, so it had no effect. Make it again if it is still needed.";
 
 /**

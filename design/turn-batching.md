@@ -361,7 +361,7 @@ Unit tier, PGlite:
 - **Failure after the reply committed:** no cooldown, no notice, rows `answered`.
 - **Wake authority.** A window wake with a lower-id pending row: admitted. A row committed during an open window is taken early, and its own wake then finds nothing.
 - **After a failure.** An `internal` Fail returns its rows and deferred rows to `pending`; a wake during the cooldown claims nothing, and one a `user` row triggered sends one notice; the first window wake after the lapse, a fire's included, admits every pending chat row as one batch per class; a settlement wake that arrives first admits only its turn's deferred rows, and the other failed rows stay `pending`.
-- **Busy policy config.** Boot refuses a set `DEBOUNCE_RESUME_POLICY` with the outcome for each of `debounce`, `flush` and `await_input`, and refuses `TURN_BUSY_POLICY=interrupt` before slice 6.
+- **Busy policy config.** Boot refuses a set `DEBOUNCE_RESUME_POLICY` with the outcome for each of `debounce`, `flush` and `await_input`, and accepts `TURN_BUSY_POLICY=interrupt`.
 - **Lapse wake** (slice 4):
   - **Trigger.** `conversation/cooldown/lapse-armed` is emitted at count 1 and not at 2; a retried Fail records it once, under the same id.
   - **One run per arming write.** A duplicate trigger starts no second workflow; two epochs of one conversation run at once, neither queued behind the other or behind the turn's lane; two epochs with one `lastErroredAt` each wake.

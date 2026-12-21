@@ -33,7 +33,7 @@ export interface FinishedStream {
 }
 
 /** What an aborted handle shows: fixed copy, never an error's text. */
-const STREAM_STOPPED_COPY = "Stopped to read your new message.";
+export const STREAM_STOPPED_COPY = "Stopped to read your new message.";
 const STREAM_FAILED_COPY = "This reply stopped before it finished.";
 
 /**

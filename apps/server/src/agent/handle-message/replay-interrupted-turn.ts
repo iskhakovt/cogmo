@@ -13,16 +13,17 @@ import type { TurnIterationOutcomeValue } from "../store/schema.js";
 import type { TurnIterationWithResults } from "../store/turn-iterations.js";
 import type { ToolRegistry } from "../tools.js";
 import type { SentRequest } from "../transcript-head.js";
+import { STREAM_STOPPED_COPY } from "./finish-stream.js";
 
 type PartialOutcome = Extract<TurnIterationOutcomeValue, { kind: "partial" }>;
 
-/** The interrupted turn's closing copy: the text its stream's abort shows. */
-const INTERRUPT_NOTICE_COPY = "Stopped to read your new message.";
-
-/** The closing copy as its block: an assistant text block tagged `interrupt_notice`. */
+/**
+ * The interrupted turn's closing copy, the text its stream's abort shows, as
+ * an assistant text block tagged `interrupt_notice`.
+ */
 export const INTERRUPT_NOTICE_BLOCK: Readonly<TextBlock> = {
   type: "text",
-  text: INTERRUPT_NOTICE_COPY,
+  text: STREAM_STOPPED_COPY,
   harness: "interrupt_notice",
 };
 

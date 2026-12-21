@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { asc, eq } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import type { Database, Transaction, Transactor } from "../../db/index.js";
+import type { Database, Transactor } from "../../db/index.js";
 import { DrizzleOwedEventStore } from "../../temporal/store/index.js";
 import { owedEvents } from "../../temporal/store/schema.js";
 import { seedConversation } from "../../test/agent-store-fixtures.js";
@@ -35,24 +35,11 @@ afterAll(async () => {
 
 type Seeded = Awaited<ReturnType<typeof seedConversation>>;
 
-const stamps: Pick<StopTurnDeps["transcriptStore"], "getMessageStamp"> = {
-  getMessageStamp: async (trx: Transaction, messageId: string) => {
-    const [row] = await trx
-      .select({ profileId: messages.profileId, model: messages.model })
-      .from(messages)
-      .where(eq(messages.id, messageId));
-    return row;
-  },
-};
-
 function deps(): StopTurnDeps & { relay: { wake: ReturnType<typeof vi.fn> } } {
   return {
     runInTx: tx,
     turnStore: store,
-    transcriptStore: {
-      insertMessages: (trx, params) => store.insertMessages(trx, params),
-      getMessageStamp: stamps.getMessageStamp,
-    },
+    transcriptStore: store,
     owedEvents: owedEventStore,
     relay: { wake: vi.fn(async () => undefined) },
   };

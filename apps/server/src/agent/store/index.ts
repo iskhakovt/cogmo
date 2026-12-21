@@ -181,6 +181,7 @@ export class DrizzleAgentStore implements AgentStore {
     this.#transcript,
   );
   readonly findUserMessage = this.#transcript.findUserMessage.bind(this.#transcript);
+  readonly getMessageStamp = this.#transcript.getMessageStamp.bind(this.#transcript);
   readonly insertMessages = this.#transcript.insertMessages.bind(this.#transcript);
   readonly getLastAssistantMessage = this.#transcript.getLastAssistantMessage.bind(
     this.#transcript,

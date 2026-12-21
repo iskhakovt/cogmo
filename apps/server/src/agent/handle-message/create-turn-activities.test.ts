@@ -1,5 +1,7 @@
+import { randomUUID } from "node:crypto";
 import { Context } from "@temporalio/activity";
 import { ApplicationFailure } from "@temporalio/common";
+import { eq } from "drizzle-orm";
 import { err, ok } from "neverthrow";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
@@ -22,6 +24,7 @@ import {
   turnPreparation,
 } from "../../test/turn-preparation.js";
 import { DrizzleAgentStore } from "../store/index.js";
+import { turns } from "../store/schema.js";
 import { defineTool, ToolRegistry } from "../tools.js";
 import { createTurnActivities, type TurnActivityDeps } from "./create-turn-activities.js";
 
@@ -424,5 +427,25 @@ describe("createTurnActivities", () => {
       value: { kind: "failed", turnId: turn.turnId },
     });
     expect(turn.deps.failTurn).toHaveBeenCalledWith(fail);
+  });
+
+  it("returns interruptTurn's missing conversation as an outcome, and its verdict as a value", async () => {
+    const turn = await boundTurn();
+    // Past the store: the request needs a `user` turn, which the fixture doesn't admit.
+    await db
+      .update(turns)
+      .set({ batchSource: "user", interruptWakeId: "inbound-ready-interrupt" })
+      .where(eq(turns.id, turn.turnId));
+    vi.mocked(turn.deps.owedEvents.record).mockResolvedValue([]);
+    const args = { conversationId: turn.conversationId, turnId: turn.turnId, generation: 0 };
+
+    expect(await turn.activities.interruptTurn({ ...args, conversationId: randomUUID() })).toEqual({
+      ok: false,
+      error: { kind: "conversation_not_found" },
+    });
+    expect(await turn.activities.interruptTurn(args)).toEqual({
+      ok: true,
+      value: { kind: "released" },
+    });
   });
 });

@@ -28,21 +28,10 @@ import { recordTurnUserMessage } from "../turn/record-turn-user-message.js";
 import { type InterruptTurnDeps, interruptTurn } from "./interrupt-turn.js";
 import { INTERRUPT_NOTICE_BLOCK } from "./replay-interrupted-turn.js";
 
-/** The store with the message stamp read `S8`'s closing row copies. */
-class StampedStore extends DrizzleAgentStore {
-  async getMessageStamp(trx: Transaction, messageId: string) {
-    const [row] = await trx
-      .select({ profileId: messages.profileId, model: messages.model })
-      .from(messages)
-      .where(eq(messages.id, messageId));
-    return row;
-  }
-}
-
 let db: Database;
 let tx: Transactor;
 let close: () => Promise<void>;
-const store = new StampedStore();
+const store = new DrizzleAgentStore();
 const owedEventStore = new DrizzleOwedEventStore();
 
 beforeAll(async () => {
