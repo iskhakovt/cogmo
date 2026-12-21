@@ -275,6 +275,11 @@ async function dryRunWithin(
     (judged) => ok<Judged, Aborted>(judged),
     (e: unknown) => {
       if (!signal.aborted) throw e;
+      // The caller's abort alone, after the dry run failed on its own: the
+      // failure stands, and no deadline passed to judge it by.
+      if (caller?.aborted === true && signal.reason === caller.reason && !rejectedBy(caller, e)) {
+        throw e;
+      }
       dryRun.catch((late: unknown) => {
         // A check that honours the signal rejects with its reason: that is the
         // deadline doing its job, not a failure.

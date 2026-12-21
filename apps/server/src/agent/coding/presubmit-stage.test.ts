@@ -688,7 +688,7 @@ describe("runPresubmit", () => {
     });
   });
 
-  it("a deadline that passed during the fetch before a late abort keeps its verdict", {
+  it("a deadline and a caller both aborted at the fetch keep the deadline's verdict", {
     timeout: 5_000,
   }, async () => {
     const { taskId, repo } = await seed("verifying", SKILLS_CODING_REPO_NAME);
@@ -740,6 +740,34 @@ describe("runPresubmit", () => {
       cause: "deadline",
       runId: "verify-run-2",
     });
+  });
+
+  it("a dry run that failed on its own before a late abort rethrows its failure", {
+    timeout: 5_000,
+  }, async () => {
+    const { taskId, repo } = await seed("verifying", SKILLS_CODING_REPO_NAME);
+    const sha = await pushBranch();
+    const h = harness(taskId, "verify-run-1");
+    const caller = new AbortController();
+    const failure = new Error("actual failure");
+    h.skillRunner.checkRegister.mockImplementation(() => {
+      // Two microtasks on: after the rejection has passed the deadline race,
+      // before the stage reads it.
+      queueMicrotask(() => queueMicrotask(() => caller.abort()));
+      return Promise.reject(failure);
+    });
+    await expect(
+      runPresubmit(h.run, h.deps, {
+        repo,
+        branch: BRANCH,
+        branchSha: sha,
+        identity: IDENTITY,
+        fixPass: 0,
+        signal: caller.signal,
+      }),
+    ).rejects.toBe(failure);
+    expect(caller.signal.aborted).toBe(true);
+    expect(await verdictOf(taskId)).toBeNull();
   });
 
   it("aborting during the dry run stops it and returns aborted, not the deadline's verdict", {
