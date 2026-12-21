@@ -3,6 +3,7 @@ import { mock } from "vitest-mock-extended";
 import type { Transactor } from "../../db/index.js";
 import type { OwedEventRelay } from "../../temporal/owed/relay.js";
 import type { OwedEventStore } from "../../temporal/store/index.js";
+import { expectDefined } from "../../test/assertions.js";
 import { mockAgentStore, mockTransportStore } from "../../test/factories.js";
 import type { AttachmentStore } from "../attachment-store.js";
 import { createSessions } from "./sessions.js";
@@ -442,5 +443,60 @@ describe("acceptKeyed", () => {
 
     expect(result._unsafeUnwrapErr()).toEqual({ kind: "unauthorized" });
     expect(relay.wake).not.toHaveBeenCalled();
+  });
+});
+
+describe("directStatus", () => {
+  const ID = "0190f5a0-0000-7000-8000-000000000000";
+
+  it("reads in one transaction, scoped to the channel and the token's client", async () => {
+    const ts = mockTransportStore({
+      findActiveDirectClient: vi.fn().mockResolvedValue({ id: "client-1" }),
+      findClientInbound: vi
+        .fn()
+        .mockResolvedValue({ conversationId: "conv-1", batchStatus: "claimed", turnId: "turn-1" }),
+    });
+    let transactions = 0;
+    const countingRunInTx: Transactor = (cb) => {
+      transactions += 1;
+      return cb(FAKE_TX);
+    };
+    const { sessions } = setup({ transportStore: ts, runInTx: countingRunInTx });
+
+    const result = await sessions.directStatus("hash", ID);
+
+    expect(result._unsafeUnwrap()).toEqual({ state: "running" });
+    expect(transactions).toBe(1);
+    expect(ts.findActiveDirectClient).toHaveBeenCalledWith(expect.anything(), "hash");
+    expect(ts.findClientInbound).toHaveBeenCalledWith(expect.anything(), {
+      channelId: "ch-1",
+      clientId: "client-1",
+      inboundMessageId: ID,
+    });
+  });
+});
+
+describe("closeDirectSession", () => {
+  it("locks the client, then closes its address's session on the channel, in one transaction", async () => {
+    const ts = mockTransportStore({
+      lockActiveDirectClient: vi.fn().mockResolvedValue({ id: "client-1" }),
+      closeActiveSession: vi.fn().mockResolvedValue({ kind: "closed", sessionId: "session-9" }),
+    });
+    let transactions = 0;
+    const countingRunInTx: Transactor = (cb) => {
+      transactions += 1;
+      return cb(FAKE_TX);
+    };
+    const { sessions } = setup({ transportStore: ts, runInTx: countingRunInTx });
+
+    const result = await sessions.closeDirectSession("hash", "main");
+
+    expect(result._unsafeUnwrap()).toEqual({ closedSessionId: "session-9" });
+    expect(transactions).toBe(1);
+    expect(ts.lockActiveDirectClient).toHaveBeenCalledWith(expect.anything(), "hash");
+    expect(ts.closeActiveSession).toHaveBeenCalledWith(expect.anything(), "ch-1", "client-1/main");
+    const [lockOrder] = vi.mocked(ts.lockActiveDirectClient).mock.invocationCallOrder;
+    const [closeOrder] = vi.mocked(ts.closeActiveSession).mock.invocationCallOrder;
+    expect(expectDefined(lockOrder, "lock")).toBeLessThan(expectDefined(closeOrder, "close"));
   });
 });
