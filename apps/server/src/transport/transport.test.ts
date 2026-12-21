@@ -7,6 +7,7 @@ import type { OwedEventRelay } from "../temporal/owed/relay.js";
 import type { OwedEventStore } from "../temporal/store/index.js";
 import { mockAgentStore, mockTransportStore } from "../test/factories.js";
 import type { AttachmentStore } from "./attachment-store.js";
+import { DirectReplySignal } from "./direct/reply-signal.js";
 import { createTransport, type TransportDeps } from "./transport.js";
 
 const FAKE_TX = { __mockTx: true } as never;
@@ -27,6 +28,7 @@ function setup(overrides: Partial<TransportDeps> = {}) {
     owedEvents: mock<OwedEventStore>(),
     owedRelay: mock<OwedEventRelay>(),
     attachments: mock<AttachmentStore>(),
+    directReplySignal: new DirectReplySignal(),
     idleTimeoutMs: 0,
     ...overrides,
   });

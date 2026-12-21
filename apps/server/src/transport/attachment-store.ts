@@ -1,5 +1,11 @@
 import { randomUUID } from "node:crypto";
-import { GetObjectCommand, NoSuchKey, PutObjectCommand, type S3Client } from "@aws-sdk/client-s3";
+import {
+  DeleteObjectCommand,
+  GetObjectCommand,
+  NoSuchKey,
+  PutObjectCommand,
+  type S3Client,
+} from "@aws-sdk/client-s3";
 import { err, ok, type Result } from "neverthrow";
 
 /**
@@ -42,6 +48,11 @@ export interface AttachmentStore {
    * bucket unreachable, a timeout) throws, so a retry reads it.
    */
   read(path: string): Promise<Result<Buffer, AttachmentUnreadable>>;
+  /**
+   * Remove the object at `path`. A missing object is already removed, so a
+   * repeat, or two calls at once, succeed; a transient failure throws.
+   */
+  delete(path: string): Promise<void>;
 }
 
 const MIME_EXT: Record<string, string> = {
@@ -108,5 +119,10 @@ export function createAttachmentStore(client: S3Client, bucket: string): Attachm
     },
 
     read: (path) => getObject(path, undefined),
+
+    async delete(path) {
+      // S3 answers a missing key's delete with success.
+      await client.send(new DeleteObjectCommand({ Bucket: bucket, Key: path }));
+    },
   };
 }

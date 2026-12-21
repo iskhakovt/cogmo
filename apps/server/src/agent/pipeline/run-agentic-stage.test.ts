@@ -597,12 +597,14 @@ describe("runAgenticStage", () => {
     );
   });
 
-  it("delivers the stage's reply to batch targets", async () => {
+  it("delivers the stage's reply to batch targets, as its persisted message", async () => {
     const h = await harness();
 
     await runAgenticStage(h.deps, stageArgs(), recordingSteps().steps, log);
 
-    expect(h.delivery.deliverBatch).toHaveBeenCalledWith("Here is the plan.");
+    expect(h.delivery.deliverBatch).toHaveBeenCalledWith("Here is the plan.", {
+      messageId: "msg-1",
+    });
   });
 
   it("recovers an already-persisted stage prompt instead of writing it again", async () => {
@@ -1054,7 +1056,7 @@ describe("runAgenticStage", () => {
       failure: { reason: "turn_truncated", detail: null },
     });
     expect(h.agentStore.insertMessages).toHaveBeenCalled();
-    expect(h.delivery.deliverBatch).toHaveBeenCalledWith(partial);
+    expect(h.delivery.deliverBatch).toHaveBeenCalledWith(partial, { messageId: "msg-1" });
     expect(steps.ids).not.toContain("extract-artifact");
   });
 

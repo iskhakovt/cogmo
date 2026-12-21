@@ -1,5 +1,5 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { DirectStatusSchema } from "@cogmo/contracts";
+import { DirectReplyPageSchema, DirectStatusSchema } from "@cogmo/contracts";
 import { match } from "ts-pattern";
 import { z } from "zod";
 import type { Transport } from "../transport/transport.js";
@@ -13,14 +13,48 @@ import { readStrictJsonBody, sendBodyError } from "./body.js";
  *
  *   POST   /api/direct/messages                    accept a user turn under an `Idempotency-Key`
  *   GET    /api/direct/messages/{inboundMessageId}  an accepted message's status
+ *   GET    /api/direct/replies                     the client's reply feed, long-polled
  *   DELETE /api/direct/sessions/{address}           close the address's session (`/new`)
  */
 
 export interface DirectRouteDeps {
   /** The Direct channel's Transport. */
   transport: Transport;
-  /** Server-lifetime signal; once aborted, requests answer `503`. */
+  /** Server-lifetime signal; once aborted, requests answer `503` and open polls end empty. */
   shutdownSignal: AbortSignal;
+  /** The server's open feed polls. */
+  polls: DirectPollSlots;
+}
+
+/** Feed polls open at once, across clients; one past it answers `429`. */
+export const DIRECT_MAX_OPEN_POLLS = 16;
+
+/** The longest `wait` a poll may ask, in seconds: under common proxies' read timeouts. */
+const MAX_WAIT_SECONDS = 25;
+
+/** A feed position: a non-negative integer Postgres' `bigint` and a JS number both hold exactly. */
+const POSITION_RE = /^(0|[1-9][0-9]{0,14})$/;
+const WAIT_RE = /^(0|[1-9][0-9]?)$/;
+
+/** The open feed polls, each holding a slot until its response ends or its client goes. */
+export class DirectPollSlots {
+  #open = 0;
+  readonly #max: number;
+
+  constructor(max: number) {
+    this.#max = max;
+  }
+
+  /** Take a slot; false when every slot is held. */
+  acquire(): boolean {
+    if (this.#open >= this.#max) return false;
+    this.#open += 1;
+    return true;
+  }
+
+  release(): void {
+    this.#open -= 1;
+  }
 }
 
 /** 1–255 printable ASCII characters, so never U+0000 or a lone surrogate. */
@@ -110,6 +144,10 @@ export async function handleDirect(
     await handleAccept(req, res, deps);
     return;
   }
+  if (method === "GET" && path === "/api/direct/replies") {
+    await handleReplies(req, res, deps);
+    return;
+  }
   const statusId = method === "GET" ? STATUS_PATH_RE.exec(path)?.[1] : undefined;
   if (statusId !== undefined) {
     await handleStatus(req, res, statusId, deps);
@@ -162,6 +200,67 @@ async function handleStatus(
         .with({ kind: "not_found" }, () => sendText(res, 404, "Not Found"))
         .exhaustive(),
   );
+}
+
+/** `after` and `wait` from the query, or null when either is malformed. */
+function parseFeedQuery(req: IncomingMessage): { after: number; waitSeconds: number } | null {
+  const query = new URLSearchParams((req.url ?? "").split("?")[1] ?? "");
+  const after = query.get("after");
+  const wait = query.get("wait");
+  if (after !== null && !POSITION_RE.test(after)) return null;
+  if (wait !== null && !WAIT_RE.test(wait)) return null;
+  const waitSeconds = wait === null ? 0 : Number(wait);
+  if (waitSeconds > MAX_WAIT_SECONDS) return null;
+  return { after: after === null ? 0 : Number(after), waitSeconds };
+}
+
+/**
+ * The client's feed after `after`, waiting up to `wait` seconds (0 when
+ * absent) for an entry while the read is empty. A slot is held until the
+ * response ends; a client that disconnects ends its wait and frees it, and a
+ * shutdown ends every wait with an empty page.
+ */
+async function handleReplies(
+  req: IncomingMessage,
+  res: ServerResponse,
+  deps: DirectRouteDeps,
+): Promise<void> {
+  const query = parseFeedQuery(req);
+  if (query === null) {
+    sendText(res, 400, "Bad Request");
+    return;
+  }
+  const tokenHash = bearerTokenHash(req);
+  if (tokenHash === null) {
+    sendText(res, 401, "Unauthorized");
+    return;
+  }
+  if (!deps.polls.acquire()) {
+    sendText(res, 429, "Too Many Requests");
+    return;
+  }
+  const gone = new AbortController();
+  const onClose = () => gone.abort();
+  res.on("close", onClose);
+  try {
+    const page = await deps.transport.directReplies.poll(
+      tokenHash,
+      query.after,
+      query.waitSeconds * 1000,
+      AbortSignal.any([gone.signal, deps.shutdownSignal]),
+    );
+    if (gone.signal.aborted) return;
+    page.match(
+      (body) => sendJson(res, 200, DirectReplyPageSchema.parse(body)),
+      (error) =>
+        match(error)
+          .with({ kind: "unauthorized" }, () => sendText(res, 401, "Unauthorized"))
+          .exhaustive(),
+    );
+  } finally {
+    res.off("close", onClose);
+    deps.polls.release();
+  }
 }
 
 async function handleCloseSession(

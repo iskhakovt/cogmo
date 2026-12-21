@@ -84,9 +84,25 @@ describe("createDeliveryRouter", () => {
     });
     const delivery = await router.prepare(ctx());
 
-    await delivery.deliverBatch("full response");
+    await delivery.deliverBatch("full response", null);
 
     expect(batch.deliver).toHaveBeenCalledWith("addr-s1", "full response");
+  });
+
+  it("passes deliverBatch's context to each batch adapter", async () => {
+    const batch = mockAdapter();
+    const router = createDeliveryRouter({
+      runInTx: fakeRunInTx,
+      adapters: new Map([["ch-1", { adapter: batch }]]),
+      transportStore: mockTransportStore({
+        getSourceSessions: vi.fn().mockResolvedValue([session("s1", "ch-1")]),
+      }),
+    });
+    const delivery = await router.prepare(ctx());
+
+    await delivery.deliverBatch("full response", { messageId: "m-1" });
+
+    expect(batch.deliver).toHaveBeenCalledWith("addr-s1", "full response", { messageId: "m-1" });
   });
 
   it("partitions mixed adapters correctly", async () => {
@@ -111,7 +127,7 @@ describe("createDeliveryRouter", () => {
     const delivery = await router.prepare(ctx());
 
     await delivery.push(textDelta);
-    await delivery.deliverBatch("full response");
+    await delivery.deliverBatch("full response", null);
 
     // Streaming adapter got push, not deliver
     expect(handle.push).toHaveBeenCalledWith(textDelta);
@@ -136,7 +152,7 @@ describe("createDeliveryRouter", () => {
     await delivery.push(textDelta);
     await delivery.finish();
     await delivery.abort("error");
-    await delivery.deliverBatch("content");
+    await delivery.deliverBatch("content", null);
   });
 
   it("calls abort on all stream handles on error", async () => {
@@ -198,7 +214,7 @@ describe("createDeliveryRouter", () => {
     // No errors, just no-ops
     await delivery.push(textDelta);
     await delivery.finish();
-    await delivery.deliverBatch("content");
+    await delivery.deliverBatch("content", null);
   });
 
   it("asks getSourceSessions for the sessions of the turn's inbounds", async () => {
@@ -238,7 +254,7 @@ describe("createDeliveryRouter", () => {
     const delivery = await router.prepare(ctx({ isPrivate: true }));
 
     await delivery.push(textDelta);
-    await delivery.deliverBatch("response");
+    await delivery.deliverBatch("response", null);
 
     expect(handle.push).toHaveBeenCalledWith(textDelta);
     expect(batch.deliver).toHaveBeenCalledWith("addr-s2", "response");
@@ -262,7 +278,7 @@ describe("createDeliveryRouter", () => {
     });
     const delivery = await router.prepare(ctx({ isPrivate: false }));
 
-    await delivery.deliverBatch("response");
+    await delivery.deliverBatch("response", null);
 
     expect(batch.deliver).toHaveBeenCalledWith("addr-s1", "response");
     // getReceiveAllSessions should not even be called
@@ -286,7 +302,7 @@ describe("createDeliveryRouter", () => {
     });
     const delivery = await router.prepare(ctx({ isPrivate: true }));
 
-    await delivery.deliverBatch("response");
+    await delivery.deliverBatch("response", null);
 
     // Should deliver once, not twice
     expect(batch.deliver).toHaveBeenCalledTimes(1);
@@ -307,7 +323,7 @@ describe("createDeliveryRouter", () => {
     });
     const delivery = await router.prepare(ctx());
 
-    await delivery.deliverBatch("**rendered**");
+    await delivery.deliverBatch("**rendered**", null);
 
     expect(renderOutput).toHaveBeenCalledWith("**rendered**");
     expect(batch.deliver).toHaveBeenCalledWith("addr-s1", {
@@ -330,7 +346,7 @@ describe("createDeliveryRouter", () => {
     });
     const delivery = await router.prepare(ctx());
 
-    await delivery.deliverBatch("plain markdown");
+    await delivery.deliverBatch("plain markdown", null);
 
     expect(batch.deliver).toHaveBeenCalledWith("addr-s1", "plain markdown");
   });
@@ -400,8 +416,8 @@ describe("createDeliveryRouter", () => {
     });
     const delivery = await router.prepare(ctx());
 
-    const images = [{ data: Buffer.from([1, 2]), mediaType: "image/png" }];
-    await delivery.deliverBatch("text", images);
+    const images = [{ data: Buffer.from([1, 2]), mediaType: "image/png", path: "generated/a.png" }];
+    await delivery.deliverBatch("text", null, images);
 
     expect(batch.deliver).toHaveBeenCalledWith("addr-s1", {
       text: "<b>text</b>",
@@ -424,8 +440,8 @@ describe("createDeliveryRouter", () => {
     });
     const delivery = await router.prepare(ctx());
 
-    const images = [{ data: Buffer.from([1, 2]), mediaType: "image/png" }];
-    await delivery.deliverBatch("plain text", images);
+    const images = [{ data: Buffer.from([1, 2]), mediaType: "image/png", path: "generated/a.png" }];
+    await delivery.deliverBatch("plain text", null, images);
 
     // No renderOutput → normally raw string, but images require a RenderedMessage wrapper
     expect(batch.deliver).toHaveBeenCalledWith("addr-s1", {
@@ -448,7 +464,7 @@ describe("createDeliveryRouter", () => {
     });
     const delivery = await router.prepare(ctx());
 
-    await delivery.deliverBatch("plain text");
+    await delivery.deliverBatch("plain text", null);
 
     expect(batch.deliver).toHaveBeenCalledWith("addr-s1", "plain text");
   });
@@ -471,7 +487,7 @@ describe("createDeliveryRouter", () => {
     const documents = [
       { data: Buffer.from("body"), mediaType: "text/markdown", name: "report.md" },
     ];
-    await delivery.deliverBatch("text", undefined, documents);
+    await delivery.deliverBatch("text", null, undefined, documents);
 
     expect(batch.deliver).toHaveBeenCalledWith("addr-s1", {
       text: "<b>text</b>",
@@ -497,7 +513,7 @@ describe("createDeliveryRouter", () => {
     const documents = [
       { data: Buffer.from("body"), mediaType: "text/markdown", name: "report.md" },
     ];
-    await delivery.deliverBatch("plain text", undefined, documents);
+    await delivery.deliverBatch("plain text", null, undefined, documents);
 
     expect(batch.deliver).toHaveBeenCalledWith("addr-s1", {
       text: "plain text",
@@ -519,11 +535,11 @@ describe("createDeliveryRouter", () => {
     });
     const delivery = await router.prepare(ctx());
 
-    const images = [{ data: Buffer.from([1, 2]), mediaType: "image/png" }];
+    const images = [{ data: Buffer.from([1, 2]), mediaType: "image/png", path: "generated/a.png" }];
     const documents = [
       { data: Buffer.from("body"), mediaType: "text/markdown", name: "report.md" },
     ];
-    await delivery.deliverBatch("plain text", images, documents);
+    await delivery.deliverBatch("plain text", null, images, documents);
 
     expect(batch.deliver).toHaveBeenCalledWith("addr-s1", {
       text: "plain text",
@@ -804,7 +820,7 @@ describe("createDeliveryRouter", () => {
 
   describe("sendToSession", () => {
     const audio = { audio: Buffer.from([1, 2, 3]), mediaType: "audio/ogg" };
-    const image = { data: Buffer.from([9]), mediaType: "image/png" };
+    const image = { data: Buffer.from([9]), mediaType: "image/png", path: "generated/a.png" };
 
     function routerFor(entry: AdapterEntry | undefined, found: Session | null) {
       const adapters = new Map<string, AdapterEntry>(entry === undefined ? [] : [["ch-1", entry]]);
@@ -821,14 +837,34 @@ describe("createDeliveryRouter", () => {
         session("s1", "ch-1"),
       );
 
-      const sent = await router.sendToSession("s1", {
-        kind: "text",
-        content: "hi",
-        images: [image],
-      });
+      const sent = await router.sendToSession(
+        "s1",
+        { kind: "text", content: "hi", images: [image] },
+        null,
+      );
 
       expect(sent.isOk()).toBe(true);
       expect(adapter.deliver).toHaveBeenCalledWith("addr-s1", { text: "<hi>", images: [image] });
+    });
+
+    it("passes the delivery context to deliver and sendVoice, and none for a notice", async () => {
+      const deliver = vi.fn().mockResolvedValue(undefined);
+      const sendVoice = vi.fn().mockResolvedValue(undefined);
+      const router = routerFor(
+        { adapter: mockAdapter({ deliver, sendVoice }) },
+        session("s1", "ch-1"),
+      );
+      const context = { messageId: "m-1" };
+
+      await router.sendToSession("s1", { kind: "text", content: "hi" }, context);
+      await router.sendToSession("s1", { kind: "voice", audio }, context);
+      await router.sendToSession("s1", { kind: "text", content: "note" }, null);
+
+      expect(deliver.mock.calls).toEqual([
+        ["addr-s1", "hi", context],
+        ["addr-s1", "note"],
+      ]);
+      expect(sendVoice.mock.calls).toEqual([["addr-s1", audio, context]]);
     });
 
     it("sends the voice clip through the session's sendVoice", async () => {
@@ -838,7 +874,7 @@ describe("createDeliveryRouter", () => {
         session("s1", "ch-1"),
       );
 
-      expect((await router.sendToSession("s1", { kind: "voice", audio })).isOk()).toBe(true);
+      expect((await router.sendToSession("s1", { kind: "voice", audio }, null)).isOk()).toBe(true);
       expect(sendVoice).toHaveBeenCalledWith("addr-s1", audio);
     });
 
@@ -860,17 +896,17 @@ describe("createDeliveryRouter", () => {
     ] as const)("refuses for %s", async (_label, entry, found, outbound) => {
       const router = routerFor(entry, found);
 
-      expect(await router.sendToSession("s1", outbound)).toEqual(err({ kind: "refused" }));
+      expect(await router.sendToSession("s1", outbound, null)).toEqual(err({ kind: "refused" }));
     });
 
     it("refuses a session closed since the reply was planned, calling no adapter", async () => {
       const adapter = mockAdapter({ sendVoice: vi.fn().mockResolvedValue(undefined) });
       const router = routerFor({ adapter }, { ...session("s1", "ch-1"), status: "closed" });
 
-      expect(await router.sendToSession("s1", { kind: "text", content: "hi" })).toEqual(
+      expect(await router.sendToSession("s1", { kind: "text", content: "hi" }, null)).toEqual(
         err({ kind: "refused" }),
       );
-      expect(await router.sendToSession("s1", { kind: "voice", audio })).toEqual(
+      expect(await router.sendToSession("s1", { kind: "voice", audio }, null)).toEqual(
         err({ kind: "refused" }),
       );
       expect(adapter.deliver).not.toHaveBeenCalled();
@@ -894,7 +930,7 @@ describe("createDeliveryRouter", () => {
           session("s1", "ch-1"),
         );
 
-        expect(await router.sendToSession("s1", { kind: "text", content })).toEqual(
+        expect(await router.sendToSession("s1", { kind: "text", content }, null)).toEqual(
           err({ kind: "nothing_to_send" }),
         );
         expect(adapter.deliver).not.toHaveBeenCalled();
@@ -908,7 +944,11 @@ describe("createDeliveryRouter", () => {
         session("s1", "ch-1"),
       );
 
-      const sent = await router.sendToSession("s1", { kind: "text", content: "", images: [image] });
+      const sent = await router.sendToSession(
+        "s1",
+        { kind: "text", content: "", images: [image] },
+        null,
+      );
 
       expect(sent.isOk()).toBe(true);
       expect(adapter.deliver).toHaveBeenCalledOnce();
@@ -918,9 +958,9 @@ describe("createDeliveryRouter", () => {
       const adapter = mockAdapter({ deliver: vi.fn().mockRejectedValue(new Error("down")) });
       const router = routerFor({ adapter }, session("s1", "ch-1"));
 
-      await expect(router.sendToSession("s1", { kind: "text", content: "hi" })).rejects.toThrow(
-        "down",
-      );
+      await expect(
+        router.sendToSession("s1", { kind: "text", content: "hi" }, null),
+      ).rejects.toThrow("down");
     });
   });
 
@@ -1157,7 +1197,7 @@ describe("createDeliveryRouter", () => {
         transportStore,
       });
       const delivery = await router.prepare(ctx({ routing: { kind: "broadcast" } }));
-      await delivery.deliverBatch("morning briefing");
+      await delivery.deliverBatch("morning briefing", null);
 
       expect(transportStore.getActiveSessionsForConversation).toHaveBeenCalledWith(
         expect.anything(),
@@ -1188,7 +1228,7 @@ describe("createDeliveryRouter", () => {
       const delivery = await router.prepare(
         ctx({ routing: { kind: "broadcast" }, isPrivate: true }),
       );
-      await delivery.deliverBatch("hello");
+      await delivery.deliverBatch("hello", null);
 
       expect(batch1.deliver).toHaveBeenCalledWith("addr-s1", "hello");
       expect(batch2.deliver).toHaveBeenCalledWith("addr-s-web", "hello");
@@ -1318,7 +1358,7 @@ describe("createDeliveryRouter", () => {
     });
     const delivery = await router.prepare(ctx());
 
-    await delivery.deliverBatch("**hi**");
+    await delivery.deliverBatch("**hi**", null);
 
     // Telegram gets rendered HTML
     expect(telegramAdapter.deliver).toHaveBeenCalledWith("addr-s1", {

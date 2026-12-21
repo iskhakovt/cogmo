@@ -36,6 +36,7 @@ const EXPECTED = [
   "cooldown-lapse-wake-unconfirmed",
   "cron-tick",
   "debounce-router",
+  "direct-reply-sweep",
   "idle-timer",
   "lane-alarms",
   "lane-buffered-completion",

@@ -1110,8 +1110,8 @@ describe("createHandleMessage", () => {
       { sessionId: "session-2", part: "text", status: "delivered", ownerWorkflowId: testRunId },
     ]);
     expect(sendToSession.mock.calls).toEqual([
-      ["session-1", { kind: "text", content: "Hello from assistant" }],
-      ["session-2", { kind: "text", content: "Hello from assistant" }],
+      ["session-1", { kind: "text", content: "Hello from assistant" }, { messageId: "msg-1" }],
+      ["session-2", { kind: "text", content: "Hello from assistant" }, { messageId: "msg-1" }],
     ]);
     const ids = step.run.mock.calls.map(([id]) => id);
     expect(ids.slice(ids.indexOf("persist-new-messages"))).toEqual([
@@ -1349,11 +1349,15 @@ describe("createHandleMessage", () => {
     });
 
     expect(deps.attachments.download).toHaveBeenCalledWith("generated/abc.md");
-    expect(deps.deliveryRouter.sendToSession).toHaveBeenCalledWith("session-1", {
-      kind: "text",
-      content: "here you go",
-      documents: [{ data: docBytes, mediaType: "text/markdown", name: "report.md" }],
-    });
+    expect(deps.deliveryRouter.sendToSession).toHaveBeenCalledWith(
+      "session-1",
+      {
+        kind: "text",
+        content: "here you go",
+        documents: [{ data: docBytes, mediaType: "text/markdown", name: "report.md" }],
+      },
+      { messageId: "msg-1" },
+    );
   });
 
   it("survives a partial document download failure (one ok, one rejected)", async () => {
@@ -1416,11 +1420,15 @@ describe("createHandleMessage", () => {
     });
 
     // Only the fulfilled document is delivered; the failed one is logged-and-skipped.
-    expect(deps.deliveryRouter.sendToSession).toHaveBeenCalledWith("session-1", {
-      kind: "text",
-      content: "here",
-      documents: [{ data: okBytes, mediaType: "text/markdown", name: "a.md" }],
-    });
+    expect(deps.deliveryRouter.sendToSession).toHaveBeenCalledWith(
+      "session-1",
+      {
+        kind: "text",
+        content: "here",
+        documents: [{ data: okBytes, mediaType: "text/markdown", name: "a.md" }],
+      },
+      { messageId: "msg-1" },
+    );
   });
 
   it("delivers the surviving image when a download rejects", async () => {
@@ -1467,11 +1475,15 @@ describe("createHandleMessage", () => {
       runId: testRunId,
     });
 
-    expect(deps.deliveryRouter.sendToSession).toHaveBeenCalledWith("session-1", {
-      kind: "text",
-      content: "pictures",
-      images: [{ data: okBytes, mediaType: "image/png" }],
-    });
+    expect(deps.deliveryRouter.sendToSession).toHaveBeenCalledWith(
+      "session-1",
+      {
+        kind: "text",
+        content: "pictures",
+        images: [{ data: okBytes, mediaType: "image/png", path: "generated/a.png" }],
+      },
+      { messageId: "msg-1" },
+    );
   });
 
   // Cooldown guard — `recover-conversation` writes `cooldown_state` after
@@ -3205,10 +3217,11 @@ describe("createHandleMessage", () => {
       expect(ttsProvider.tts).not.toHaveBeenCalled();
       expect(voiceSends(router)).toEqual([]);
       // The voice session gets a note that the clip was skipped.
-      expect(router.sendToSession).toHaveBeenCalledWith("session-1", {
-        kind: "text",
-        content: expect.stringContaining("too long for voice"),
-      });
+      expect(router.sendToSession).toHaveBeenCalledWith(
+        "session-1",
+        { kind: "text", content: expect.stringContaining("too long for voice") },
+        null,
+      );
     });
 
     it("mixed inbound (caption + voice) joins both into the persisted user text", async () => {
@@ -4885,10 +4898,11 @@ describe("createHandleMessage", () => {
 
       expect(caught).toBeUndefined();
       expect(handle.abort).not.toHaveBeenCalled();
-      expect(router.sendToSession).toHaveBeenCalledExactlyOnceWith("session-tg", {
-        kind: "text",
-        content: "Hello from assistant",
-      });
+      expect(router.sendToSession).toHaveBeenCalledExactlyOnceWith(
+        "session-tg",
+        { kind: "text", content: "Hello from assistant" },
+        { messageId: "msg-1" },
+      );
       expect(deliveries.rows.map(({ status }) => status)).toEqual(["delivered"]);
       const stepIds = step.run.mock.calls.map((call) => String(call[0]));
       expect(stepIds.indexOf("close-stream")).toBeGreaterThan(-1);

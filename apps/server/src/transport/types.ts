@@ -106,6 +106,16 @@ export type ChannelActionVerdict<K extends ChannelActionKind> =
   Performed[K] | { kind: "unsupported" };
 
 /**
+ * What a delivery is part of: the persisted reply message it carries. A
+ * delivery with none is a notice, such as a failure notice, with no message
+ * behind it. An adapter may ignore it; the Direct adapter keys its feed
+ * entries by it (design/transport/direct-ingress.md → Replies).
+ */
+export interface DeliveryContext {
+  messageId: string;
+}
+
+/**
  * Running adapter instance — handles platform-specific delivery.
  * Batch-only: receives the complete message after persist.
  */
@@ -113,14 +123,22 @@ export interface Adapter {
   stop(): Promise<void>;
   /** The receive loop's projection; `null` for an adapter with no loop of its own. */
   liveness(): ChannelLiveness | null;
-  deliver(platformAddress: string, content: RenderedMessage | JsonValue): Promise<void>;
+  deliver(
+    platformAddress: string,
+    content: RenderedMessage | JsonValue,
+    context?: DeliveryContext,
+  ): Promise<void>;
   /**
    * Optional voice delivery — adapters that support voice messages
    * implement this; others omit it and the delivery router skips them
    * for voice fan-out. Called once per active session per turn after
    * the orchestrator has TTS'd the assistant text.
    */
-  sendVoice?(platformAddress: string, audio: OutboundVoice): Promise<void>;
+  sendVoice?(
+    platformAddress: string,
+    audio: OutboundVoice,
+    context?: DeliveryContext,
+  ): Promise<void>;
   /** Optional: perform an outbound action on this channel. An adapter without it supports none. */
   act?(action: ChannelAction): Promise<ChannelActionVerdict<ChannelActionKind>>;
 }
@@ -135,7 +153,11 @@ export interface StreamingAdapter {
   liveness(): ChannelLiveness | null;
   openStream(platformAddress: string, streamKey: string, opts?: StreamOpts): Promise<StreamHandle>;
   /** Same shape as Adapter.sendVoice — optional capability flag. */
-  sendVoice?(platformAddress: string, audio: OutboundVoice): Promise<void>;
+  sendVoice?(
+    platformAddress: string,
+    audio: OutboundVoice,
+    context?: DeliveryContext,
+  ): Promise<void>;
   /** Same contract as `Adapter.act`. */
   act?(action: ChannelAction): Promise<ChannelActionVerdict<ChannelActionKind>>;
 }

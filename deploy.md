@@ -218,6 +218,7 @@ Required by `serve`, which checks the bucket at boot. With `S3_ENDPOINT` unset t
 | `WEB_HOST` | `0.0.0.0` | Bind host for the web UI and health server. Keep the container default and restrict at the publish layer (see [Web UI](#web-ui)); set `127.0.0.1` on a bare-metal run with no proxy. |
 | `WEB_PORT` | `9090` | Port for the web UI and `/health`. |
 | `WEB_SESSION_TTL_DAYS` | `30` | Absolute lifetime of a web UI login session. |
+| `DIRECT_REPLY_RETENTION_DAYS` | `7` | How long a Direct client's reply feed keeps an entry, and a voice reply its clip in object storage, before the daily `direct-reply-sweep` deletes them. A client that reads less often loses the bytes of what it missed. |
 | `WEB_STATIC_ROOT` | `./apps/web/dist` | Built SPA directory. The image ships it at the default. |
 | `WEB_INSECURE_COOKIES`, `WEB_DEV_ALLOW_ORIGIN` | — | Local dev only: drop the `__Host-`/`Secure` cookie hardening and allow a cross-origin SPA. Leave unset in production. |
 
@@ -502,7 +503,7 @@ The app's auth is defense in depth, not the boundary. Keep the port off the open
 
 ## Direct clients
 
-A Direct client is a program that sends turns over HTTP, such as a terminal console or an automation ([`design/transport/direct-ingress.md`](design/transport/direct-ingress.md)). Register each with `cogmo direct-client add <name>`, which prints its bearer token once; `rotate` replaces the token and `revoke` retires the client, and either stops the old token at once. The client posts to `POST /api/direct/messages` with `Authorization: Bearer <token>` and an `Idempotency-Key` header, and retries with the same key. With the same token it reads a message's status at `GET /api/direct/messages/{inboundMessageId}` and starts a new conversation at an address with `DELETE /api/direct/sessions/{address}`.
+A Direct client is a program that sends turns over HTTP, such as a terminal console or an automation ([`design/transport/direct-ingress.md`](design/transport/direct-ingress.md)). Register each with `cogmo direct-client add <name>`, which prints its bearer token once; `rotate` replaces the token and `revoke` retires the client, and either stops the old token at once. The client posts to `POST /api/direct/messages` with `Authorization: Bearer <token>` and an `Idempotency-Key` header, and retries with the same key. With the same token it reads a message's status at `GET /api/direct/messages/{inboundMessageId}`, reads replies at `GET /api/direct/replies?after=<position>&wait=<seconds>`, a long poll of up to 25 seconds that answers the entries after `position` and the position to read on from, and starts a new conversation at an address with `DELETE /api/direct/sessions/{address}`. Feed entries are kept `DIRECT_REPLY_RETENTION_DAYS`.
 
 The routes answer wherever the web port does, so the same rule holds: keep the port off the open network, and reach it over loopback, a tailnet or a TLS-terminating proxy, since the token crosses in the request.
 

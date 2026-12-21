@@ -1,0 +1,45 @@
+import type { DirectReplyPage } from "@cogmo/contracts";
+import type { Result } from "neverthrow";
+import type { AttachmentStore } from "../attachment-store.js";
+import { type DirectPollError, pollDirectReplies } from "../direct/poll-direct-replies.js";
+import type { DirectReplySignal } from "../direct/reply-signal.js";
+import {
+  type DirectTextReply,
+  type DirectVoiceReply,
+  writeDirectReply,
+  writeDirectVoice,
+} from "../direct/write-direct-reply.js";
+import type { DirectReplyAppend } from "../store/index.js";
+import type { TransportContext } from "./context.js";
+
+/** The Direct reply feed (design/transport/direct-ingress.md → Replies): the adapter writes it, the route polls it. */
+export interface DirectRepliesNamespace {
+  /** Write a `reply` or `notice` entry to the feed of the client whose session `platformAddress` is. */
+  write(platformAddress: string, reply: DirectTextReply): Promise<DirectReplyAppend>;
+  /** Upload the clip unless the entry exists, then write the `voice` entry naming it. */
+  writeVoice(platformAddress: string, voice: DirectVoiceReply): Promise<DirectReplyAppend>;
+  /**
+   * The page after `after` of the feed of the client holding `tokenHash`;
+   * an empty read waits up to `waitMs` for an entry, or until `abort`.
+   */
+  poll(
+    tokenHash: string,
+    after: number,
+    waitMs: number,
+    abort: AbortSignal,
+  ): Promise<Result<DirectReplyPage, DirectPollError>>;
+}
+
+export function createDirectReplies(
+  deps: Pick<TransportContext, "runInTx" | "transportStore"> & {
+    attachments: AttachmentStore;
+    signal: DirectReplySignal;
+  },
+): DirectRepliesNamespace {
+  return {
+    write: (platformAddress, reply) => writeDirectReply(deps, { platformAddress, reply }),
+    writeVoice: (platformAddress, voice) => writeDirectVoice(deps, { platformAddress, voice }),
+    poll: (tokenHash, after, waitMs, abort) =>
+      pollDirectReplies(deps, { tokenHash, after, waitMs, abort }),
+  };
+}

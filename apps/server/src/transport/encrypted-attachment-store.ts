@@ -77,5 +77,7 @@ export function wrapAttachmentStoreWithEncryption(
         return err({ kind: "undecryptable" });
       }
     },
+
+    delete: (path) => inner.delete(path),
   };
 }

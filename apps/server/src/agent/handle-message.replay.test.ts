@@ -809,7 +809,9 @@ describe("handle-message — crash recovery / step replay", () => {
       expect(deliveries.rows.map(({ part, status }) => [part, status])).toEqual([
         ["text", "delivered"],
       ]);
-      expect(adapter.deliver).toHaveBeenCalledExactlyOnceWith("chat-1", "cached reply");
+      expect(adapter.deliver).toHaveBeenCalledExactlyOnceWith("chat-1", "cached reply", {
+        messageId: "msg-1",
+      });
     });
 
     const BOTH = ["generated/a.png", "generated/b.png"];
@@ -869,7 +871,7 @@ describe("handle-message — crash recovery / step replay", () => {
         });
         const IMAGE_A = JSON.stringify({ path: "generated/a.png", mediaType: "image/png" });
         const IMAGE_B = JSON.stringify({ path: "generated/b.png", mediaType: "image/png" });
-        const png = (path: string) => ({ data: Buffer.from(path), mediaType: "image/png" });
+        const png = (path: string) => ({ data: Buffer.from(path), mediaType: "image/png", path });
         const deps = mockDeps({
           transportStore,
           deliveryRouter: createDeliveryRouter({
@@ -919,14 +921,16 @@ describe("handle-message — crash recovery / step replay", () => {
           transformCtx: pinRunId,
         }).execute();
 
-        expect(streaming.deliver).toHaveBeenCalledExactlyOnceWith("chat-tg", {
-          text: finished ? "" : text,
-          images: resent.map(png),
-        });
-        expect(batch.deliver).toHaveBeenCalledExactlyOnceWith("chat-cli", {
-          text,
-          images: BOTH.map(png),
-        });
+        expect(streaming.deliver).toHaveBeenCalledExactlyOnceWith(
+          "chat-tg",
+          { text: finished ? "" : text, images: resent.map(png) },
+          { messageId: "msg-1" },
+        );
+        expect(batch.deliver).toHaveBeenCalledExactlyOnceWith(
+          "chat-cli",
+          { text, images: BOTH.map(png) },
+          { messageId: "msg-1" },
+        );
       },
     );
 
@@ -2201,10 +2205,11 @@ describe("handle-message — turn inputs frozen across re-invocations", () => {
     );
     expect(loopParams.tools.definitions()).toEqual(definitions);
     expect(tts.tts).toHaveBeenCalledTimes(1);
-    expect(router.sendToSession).toHaveBeenCalledWith("session-1", {
-      kind: "voice",
-      audio: { audio: Buffer.from([1]), mediaType: "audio/ogg" },
-    });
+    expect(router.sendToSession).toHaveBeenCalledWith(
+      "session-1",
+      { kind: "voice", audio: { audio: Buffer.from([1]), mediaType: "audio/ogg" } },
+      { messageId: "msg-1" },
+    );
   });
 
   it("delivers the voice reply its turn context announced when the profile changes mid-turn", async () => {
@@ -2246,10 +2251,11 @@ describe("handle-message — turn inputs frozen across re-invocations", () => {
     expect(deps.promptSource.assemble).toHaveBeenCalled();
     expect(turnContextSent(deps)).toContain("Reply modality: voice");
     expect(tts.tts).toHaveBeenCalledTimes(1);
-    expect(router.sendToSession).toHaveBeenCalledWith("session-1", {
-      kind: "voice",
-      audio: { audio: Buffer.from([1]), mediaType: "audio/ogg" },
-    });
+    expect(router.sendToSession).toHaveBeenCalledWith(
+      "session-1",
+      { kind: "voice", audio: { audio: Buffer.from([1]), mediaType: "audio/ogg" } },
+      { messageId: "msg-1" },
+    );
   });
 });
 

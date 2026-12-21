@@ -200,6 +200,8 @@ export const env = createEnv({
     CONNECTOR_LEASE_SECONDS: ConnectorLeaseSecondsSchema.default(120),
     /** Absolute web-session TTL (days). */
     WEB_SESSION_TTL_DAYS: z.coerce.number().int().positive().default(30),
+    /** How long a Direct client's reply feed keeps an entry before `direct-reply-sweep` deletes it (days). */
+    DIRECT_REPLY_RETENTION_DAYS: z.coerce.number().int().positive().default(7),
     /**
      * Filesystem root of the built SPA (`apps/web/dist`) served by sirv. sirv
      * 404s gracefully when absent (PR1 ships no dist; PR2 adds it).

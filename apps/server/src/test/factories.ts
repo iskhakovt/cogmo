@@ -662,6 +662,11 @@ export function mockTransportStore(overrides?: Partial<TransportStore>): Transpo
     listDirectClients: vi.fn().mockResolvedValue([]),
     lockActiveDirectClient: vi.fn().mockResolvedValue(undefined),
     findActiveDirectClient: vi.fn().mockResolvedValue(undefined),
+    appendDirectReply: vi.fn().mockResolvedValue({ kind: "appended", position: 1 }),
+    probeDirectReply: vi.fn().mockResolvedValue({ kind: "absent" }),
+    listDirectReplies: vi.fn().mockResolvedValue([]),
+    listExpiredDirectReplies: vi.fn().mockResolvedValue([]),
+    deleteDirectReply: vi.fn().mockResolvedValue(true),
     findClientInbound: vi.fn().mockResolvedValue(undefined),
     findNewestTurnHolding: vi.fn().mockResolvedValue(undefined),
     findTurnReply: vi.fn().mockResolvedValue(undefined),
@@ -716,6 +721,7 @@ export function mockTransportDeep(overrides: DeepPartial<Transport> = {}): Trans
     scheduling: { ...base.scheduling, ...(overrides.scheduling ?? {}) },
     mcp: { ...base.mcp, ...(overrides.mcp ?? {}) },
     evolution: { ...base.evolution, ...(overrides.evolution ?? {}) },
+    directReplies: { ...base.directReplies, ...(overrides.directReplies ?? {}) },
   };
 }
 
@@ -944,6 +950,11 @@ export function mockTransport(overrides?: Partial<Transport>): Transport {
       listEvents: vi.fn().mockResolvedValue(ok([])),
       getEvent: vi.fn().mockResolvedValue(ok(null)),
       triggerReflection: vi.fn().mockResolvedValue(ok({ status: "no_session" })),
+    },
+    directReplies: {
+      write: vi.fn().mockResolvedValue({ kind: "appended", position: 1 }),
+      writeVoice: vi.fn().mockResolvedValue({ kind: "appended", position: 1 }),
+      poll: vi.fn().mockResolvedValue(ok({ position: 0, replies: [] })),
     },
     ...overrides,
   };
@@ -1296,6 +1307,7 @@ export function mockAttachmentStore(overrides?: Partial<AttachmentStore>): Attac
     ),
     download: vi.fn().mockResolvedValue(Buffer.from([1, 2, 3])),
     read: vi.fn().mockResolvedValue(ok(Buffer.from([1, 2, 3]))),
+    delete: vi.fn().mockResolvedValue(undefined),
     ...overrides,
   };
 }

@@ -19,6 +19,7 @@ import { expectDefined, expectOk } from "../../test/assertions.js";
 import { codingAuthSecrets, parkCodingTaskAt } from "../../test/coding-fixtures.js";
 import { mockAgentStore, mockTransportStore } from "../../test/factories.js";
 import { createTestDatabase, truncateAll } from "../../test/pglite.js";
+import { DirectReplySignal } from "../../transport/direct/reply-signal.js";
 import { createTransport } from "../../transport/transport.js";
 import { DrizzleAgentStore } from "../store/index.js";
 import { allocateTaskWorktree } from "./allocate-task-worktree.js";
@@ -459,6 +460,7 @@ describe("coding flow — plan → approve → execute → pending_verify", () =
     // resolveUser, so the identity check passes.
     const transport = createTransport({
       channelId: "ch-1",
+      directReplySignal: new DirectReplySignal(),
       defaultUserId: ownerUserId,
       defaultProfileId: "profile-1",
       runInTx: tx,
@@ -604,6 +606,7 @@ describe("coding flow — plan → approve → execute → pending_verify", () =
 
     const transport = createTransport({
       channelId: "ch-1",
+      directReplySignal: new DirectReplySignal(),
       defaultUserId: "owner",
       defaultProfileId: "p",
       runInTx: tx,

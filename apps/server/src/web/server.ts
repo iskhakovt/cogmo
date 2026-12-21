@@ -17,7 +17,12 @@ import {
 import { type AuthStrategy, authenticate, cookieStrategy, csrfReject } from "./auth/gate.js";
 import { readJsonBody, sendBodyError } from "./body.js";
 import { handleChat, SessionCloses } from "./chat.js";
-import { handleDirect, loggableDirectUrl } from "./direct.js";
+import {
+  DIRECT_MAX_OPEN_POLLS,
+  DirectPollSlots,
+  handleDirect,
+  loggableDirectUrl,
+} from "./direct.js";
 import { writeHealth } from "./health-route.js";
 import { OWNER_HANDLE } from "./rpc/context.js";
 import { handleRpc } from "./rpc/handler.js";
@@ -112,6 +117,7 @@ export function createWebServer(deps: CreateWebServerDeps): WebServer {
   // Aborted by `close()`: ends the chat streams, which never end on their own.
   const shutdown = new AbortController();
   const sessionCloses = new SessionCloses();
+  const directPolls = new DirectPollSlots(DIRECT_MAX_OPEN_POLLS);
   const cookieName = sessionCookieName(deps.cookieSecure);
   const serveStatic = createStaticHandler(deps.staticRoot);
 
@@ -249,6 +255,7 @@ export function createWebServer(deps: CreateWebServerDeps): WebServer {
       await handleDirect(req, res, path, {
         transport: deps.directTransport,
         shutdownSignal: shutdown.signal,
+        polls: directPolls,
       });
       return;
     }

@@ -58,6 +58,9 @@ function fakeStore(): {
       const blob = blobs.get(path);
       return blob === undefined ? err({ kind: "missing" as const }) : ok(blob);
     }),
+    delete: vi.fn(async (path: string) => {
+      blobs.delete(path);
+    }),
   };
   return { store, uploads, puts, blobs };
 }

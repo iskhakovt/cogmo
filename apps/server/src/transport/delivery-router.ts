@@ -22,6 +22,7 @@ import { isReplyContent } from "./reply-content.js";
 import type { Session, TransportStore } from "./store/index.js";
 import {
   type Adapter,
+  type DeliveryContext,
   isStreamingAdapter,
   type StreamHandle,
   type StreamingAdapter,
@@ -142,12 +143,14 @@ export interface DeliveryHandle {
    */
   hasBatchTargets(): boolean;
   /**
-   * Deliver final content to batch (non-streaming) adapters after persist.
+   * Deliver final content to batch (non-streaming) adapters after persist,
+   * as the persisted message `context` names, or as a notice with none.
    * No-op for sessions handled by streaming adapters — those receive content
    * via `push` events during the loop.
    */
   deliverBatch(
     content: string,
+    context: DeliveryContext | null,
     images?: readonly OutboundImage[],
     documents?: readonly OutboundDocument[],
   ): Promise<void>;
@@ -214,10 +217,15 @@ export interface DeliveryRouter {
   resolveReplyTargets(ctx: ReplyRouting): Promise<ReadonlyArray<ReplyTarget>>;
   /**
    * Send one part to one session through its adapter's batch `deliver` or
-   * `sendVoice`; `nothing_to_send` for a text part that would reach the chat
-   * empty. An adapter failure rejects, for the caller's retry.
+   * `sendVoice`, as part of the persisted message `context` names, or as a
+   * notice with none; `nothing_to_send` for a text part that would reach the
+   * chat empty. An adapter failure rejects, for the caller's retry.
    */
-  sendToSession(sessionId: string, outbound: SessionOutbound): Promise<Result<void, SendRefusal>>;
+  sendToSession(
+    sessionId: string,
+    outbound: SessionOutbound,
+    context: DeliveryContext | null,
+  ): Promise<Result<void, SendRefusal>>;
 }
 
 export interface AdapterEntry {
@@ -404,12 +412,12 @@ export function createDeliveryRouter(deps: DeliveryRouterDeps): DeliveryRouter {
         hasBatchTargets(): boolean {
           return batchTargets.length > 0;
         },
-        async deliverBatch(content, images, documents): Promise<void> {
+        async deliverBatch(content, context, images, documents): Promise<void> {
           for (const { platformAddress, adapter, renderOutput } of batchTargets) {
-            await adapter.deliver(
-              platformAddress,
-              renderReply(renderOutput, content, images, documents),
-            );
+            const rendered = renderReply(renderOutput, content, images, documents);
+            await (context === null
+              ? adapter.deliver(platformAddress, rendered)
+              : adapter.deliver(platformAddress, rendered, context));
           }
         },
         canDeliverVoice(): boolean {
@@ -437,6 +445,7 @@ export function createDeliveryRouter(deps: DeliveryRouterDeps): DeliveryRouter {
     async sendToSession(
       sessionId: string,
       outbound: SessionOutbound,
+      context: DeliveryContext | null,
     ): Promise<Result<void, SendRefusal>> {
       const found = await runInTx((tx) => transportStore.getSession(tx, sessionId));
       // A session closed since the reply was planned (`/new`, `/end`) gets nothing.
@@ -453,12 +462,16 @@ export function createDeliveryRouter(deps: DeliveryRouterDeps): DeliveryRouter {
           if (!hasDeliver(adapter)) return err({ kind: "refused" });
           const rendered = renderReply(renderOutput, content, images, documents);
           if (rendersToNothing(rendered)) return err({ kind: "nothing_to_send" });
-          await adapter.deliver(session.platformAddress, rendered);
+          await (context === null
+            ? adapter.deliver(session.platformAddress, rendered)
+            : adapter.deliver(session.platformAddress, rendered, context));
           return ok(undefined);
         })
         .with({ kind: "voice" }, async ({ audio }) => {
           if (adapter.sendVoice === undefined) return err({ kind: "refused" });
-          await adapter.sendVoice(session.platformAddress, audio);
+          await (context === null
+            ? adapter.sendVoice(session.platformAddress, audio)
+            : adapter.sendVoice(session.platformAddress, audio, context));
           return ok(undefined);
         })
         .exhaustive();

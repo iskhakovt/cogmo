@@ -21,6 +21,7 @@ import {
 } from "../test/factories.js";
 import type { AdapterModule, AdapterSetupResult } from "./adapter-module.js";
 import type { WebStreamRegistry } from "./adapters/web/stream-registry.js";
+import { DirectReplySignal } from "./direct/reply-signal.js";
 import { type RegistryDeps, resolveCredentialSecrets, startChannels } from "./registry.js";
 import type { ChannelRow } from "./store/index.js";
 import { createTransport, type Transport } from "./transport.js";
@@ -64,6 +65,7 @@ function registryDeps(
     owedEvents: mock<OwedEventStore>(),
     owedRelay: mock<OwedEventRelay>(),
     attachments: mockAttachmentStore(),
+    directReplySignal: new DirectReplySignal(),
     idleTimeoutMs: 60_000,
     boundary: { promptTimeoutMs: 60_000, minUserTurns: 1 },
     secretsStore: mockSecretsStore(),

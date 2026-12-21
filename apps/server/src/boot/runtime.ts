@@ -54,6 +54,10 @@ import {
   createCodingProgressActivities,
 } from "../transport/coding-progress.js";
 import {
+  createDirectReplySweepActivities,
+  directReplySweepFunction,
+} from "../transport/direct/reply-sweep.js";
+import {
   createPipelineGatePromptActivities,
   pipelineGatePromptFunction,
 } from "../transport/pipeline-gate-prompt.js";
@@ -82,6 +86,7 @@ export function temporalFunctions(): RegisteredFunction[] {
     skillVenvsReaperFunction,
     skillsMirrorReconcileFunction,
     sandboxReaperFunction,
+    directReplySweepFunction,
     ...modelCatalogFunctions(),
     ...boundaryFunctions(),
     ...codingLeafFunctions(),
@@ -290,6 +295,12 @@ export async function bootstrapRuntime(
     ...skills.activities,
     ...coding.codingActivities,
     ...createIdleTimerActivities({ runInTx: core.runInTx, agentStore: core.agentStore }),
+    ...createDirectReplySweepActivities({
+      runInTx: core.runInTx,
+      transportStore: core.transportStore,
+      attachments: core.attachmentStore,
+      retentionDays: env.DIRECT_REPLY_RETENTION_DAYS,
+    }),
     ...createDebounceRouterActivities({
       runInTx: core.runInTx,
       transportStore: core.transportStore,
