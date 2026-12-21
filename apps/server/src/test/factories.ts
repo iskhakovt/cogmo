@@ -93,6 +93,7 @@ export function turnFixture(
     settlementWake: "none" as const,
     probedCooldownEpoch: null,
     userMessageId: over.userMessageId === undefined ? "msg-user-1" : over.userMessageId,
+    pauses: 0,
     createdAt: new Date("2026-06-01T09:00:00.000Z"),
   };
   return match(status)
@@ -158,6 +159,7 @@ export function pendingInbound(
     inboundIds: [...fields.inboundIds],
     deferredIds: [...fields.deferredIds],
     settlementWake: "none",
+    pauses: 0,
     createdAt: MOCK_MESSAGE_CREATED_AT,
     status: "open",
   });
@@ -494,6 +496,18 @@ export function mockAgentStore(overrides?: Partial<AgentStore>): AgentStore {
     consumeSettlementWake: vi.fn().mockResolvedValue({ kind: "not_found" }),
     clearCooldownEpoch: vi.fn().mockResolvedValue(false),
     readTurnLiveness: vi.fn().mockResolvedValue({ openTurn: null, waiting: null }),
+    insertOrRecoverTurnInputs: vi.fn(async (_tx, _turnId, inputs) => inputs),
+    getTurnInputs: vi.fn().mockResolvedValue(undefined),
+    getTurnIteration: vi.fn().mockResolvedValue(undefined),
+    listTurnIterations: vi.fn().mockResolvedValue([]),
+    claimIteration: vi.fn().mockResolvedValue({ kind: "not_found" }),
+    recordIterationOutcome: vi.fn().mockResolvedValue({ kind: "not_found" }),
+    completeIteration: vi.fn().mockResolvedValue({ kind: "not_found" }),
+    insertCapIteration: vi.fn().mockResolvedValue({ kind: "not_found" }),
+    setIterationApology: vi.fn().mockResolvedValue({ kind: "not_found" }),
+    startToolCall: vi.fn().mockResolvedValue({ kind: "not_found" }),
+    settleToolCall: vi.fn().mockResolvedValue({ kind: "not_found" }),
+    closeFailedTurnRows: vi.fn().mockResolvedValue({ kind: "not_found" }),
     // --- Admin (Chunk 3) ---
     listProfiles: vi.fn().mockResolvedValue([]),
     getProfileOwner: vi.fn().mockResolvedValue(null),

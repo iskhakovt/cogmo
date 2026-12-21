@@ -35,6 +35,8 @@ interface TurnFields {
   probedCooldownEpoch: string | null;
   /** Null until the turn's user row is written. */
   userMessageId: string | null;
+  /** The pause generation: 0 before any pause. */
+  pauses: number;
   createdAt: Date;
 }
 
@@ -220,6 +222,7 @@ function rowToTurn(row: TurnRow): Turn {
     settlementWake: row.settlementWake,
     probedCooldownEpoch: row.probedCooldownEpoch,
     userMessageId: row.userMessageId,
+    pauses: row.pauses,
     createdAt: row.createdAt,
   };
   return match(row.status)
@@ -410,6 +413,7 @@ export class DrizzleTurnStore implements TurnStore {
           deferredIds: R.unique(turn.deferredIds),
           settlementWake: "none",
           probedCooldownEpoch: turn.probedCooldownEpoch,
+          pauses: 0,
         })
         .returning(),
     );
@@ -510,7 +514,18 @@ export class DrizzleTurnStore implements TurnStore {
         settlementWake: match(failureKind)
           .returnType<"owed" | "none">()
           .with("abandoned", () => "owed")
-          .with("internal", "rows_deleted", () => "none")
+          .with(
+            "internal",
+            "rows_deleted",
+            "bad_request",
+            "auth",
+            "billing",
+            "provider_unavailable",
+            "timed_out",
+            "cancelled",
+            "terminated",
+            () => "none",
+          )
           .exhaustive(),
       })
       .where(

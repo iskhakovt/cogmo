@@ -18,7 +18,18 @@ export const DirectStatusSchema = z.discriminatedUnion("state", [
   z.object({ state: z.literal("answered"), messageId: z.string(), text: z.string() }),
   z.object({
     state: z.literal("failed"),
-    failureKind: z.enum(["internal", "abandoned", "rows_deleted"]),
+    failureKind: z.enum([
+      "internal",
+      "abandoned",
+      "rows_deleted",
+      "bad_request",
+      "auth",
+      "billing",
+      "provider_unavailable",
+      "timed_out",
+      "cancelled",
+      "terminated",
+    ]),
   }),
 ]);
 export type DirectStatus = z.infer<typeof DirectStatusSchema>;
