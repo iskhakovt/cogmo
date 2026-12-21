@@ -66,8 +66,6 @@ beforeAll(async () => {
   client = postgres(fileDatabaseUrl(), { max: 2 });
   db = drizzle(client, { schema });
   runInTx = transactor(db);
-  // The step-5 migration adds the value; this file's database predates it.
-  await client`ALTER TYPE turn_settlement_wake ADD VALUE IF NOT EXISTS 'redriven'`;
   const reconcileFunction = turnFunctions().filter((fn) => fn.id === "turn-reconcile");
   flow = await startFlowHarness(reconcileFunction, FLOW_CAPS, {
     activities: {

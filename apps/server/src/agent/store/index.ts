@@ -410,6 +410,7 @@ export class DrizzleAgentStore implements AgentStore {
   readonly failTurn = this.#turns.failTurn.bind(this.#turns);
   readonly consumeSettlementWake = this.#turns.consumeSettlementWake.bind(this.#turns);
   readonly clearCooldownEpoch = this.#turns.clearCooldownEpoch.bind(this.#turns);
+  readonly boundExitWrite = this.#turns.boundExitWrite.bind(this.#turns);
 
   readonly insertOrRecoverTurnInputs = this.#turnInputs.insertOrRecoverTurnInputs.bind(
     this.#turnInputs,

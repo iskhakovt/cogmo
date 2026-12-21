@@ -23,6 +23,7 @@ import { assertKind, expectDefined, expectOk } from "../../test/assertions.js";
 import { fileDatabaseUrl, fileDefaultUserId } from "../../test/integration-file.js";
 import { DrizzleTransportStore } from "../../transport/store/index.js";
 import { inboundMessages } from "../../transport/store/schema.js";
+import { turnFailedWriteKey } from "../handle-message/turn-activities.js";
 import { DrizzleAgentStore } from "../store/index.js";
 import { turns } from "../store/schema.js";
 import { admitWake } from "./admit-wake.js";
@@ -171,6 +172,26 @@ function complete(runInTx: Transactor, conv: Seeded, turnId: string, cursor: str
   ).then(expectOk);
 }
 
+/** Fail `internal` of the run's turn, under the workflow's write key. */
+function fail(runInTx: Transactor, conv: Seeded, runId: string) {
+  const executionKey = `inngest:${runId}`;
+  return failTurn(
+    {
+      runInTx,
+      turnStore: agentStore,
+      conversationStore: agentStore,
+      owedEvents: new DrizzleOwedEventStore(),
+      relay: { wake: async () => undefined },
+    },
+    {
+      conversationId: conv.conversationId,
+      executionKey,
+      kind: "internal",
+      writeKey: turnFailedWriteKey(executionKey),
+    },
+  ).then(expectOk);
+}
+
 /**
  * The winner runs in a transaction it commits once the loser, run through
  * the transactor, waits on a lock.
@@ -245,32 +266,35 @@ describe("the conversation write (real Postgres)", () => {
     expect(turn).toMatchObject({ status: "open", inboundIds: [first], deferredIds: [arrived] });
   });
 
-  it("a cooldown write first: the admission's retry reads the cooldown and claims nothing", async () => {
+  it("a Fail first: the admission's retry reads the cooldown and claims nothing", async () => {
     const conv = await seedConversation();
+    const failing = freshRun();
+    const held = await pending(conv);
+    assertKind(await admit(observer, conv, failing), "admitted");
     const row = await pending(conv);
 
-    const failed = freshRun();
     const { won, lost, attempts } = await race(
-      (runInTx) =>
-        failTurn(
-          { runInTx, turnStore: agentStore, conversationStore: agentStore },
-          {
-            conversationId: conv.conversationId,
-            executionKey: `inngest:${failed}`,
-            writeKey: `errored-${failed}`,
-          },
-        ).then(expectOk),
+      (runInTx) => fail(runInTx, conv, failing),
       (runInTx) => admit(runInTx, conv, freshRun()),
     );
 
     assertKind(won, "armed");
     assertKind(fulfilled(lost), "cooldown");
     expect(attempts).toBe(2);
-    expect(await turnsOf(conv)).toEqual([]);
-    const [inbound] = await observer((tx) =>
-      tx.select().from(inboundMessages).where(eq(inboundMessages.id, row)),
+    const [turn] = await turnsOf(conv);
+    expect(turn?.status).toBe("failed");
+    const inbound = await observer((tx) =>
+      tx
+        .select()
+        .from(inboundMessages)
+        .where(eq(inboundMessages.conversationId, conv.conversationId)),
     );
-    expect(inbound?.batchStatus).toBe("pending");
+    expect(inbound.map((r) => [r.id, r.batchStatus]).sort()).toEqual(
+      [
+        [held, "pending"],
+        [row, "pending"],
+      ].sort(),
+    );
   });
 
   it("an admission first: the Fail's retry finds the turn open, fails it and arms the cooldown", async () => {
@@ -280,19 +304,14 @@ describe("the conversation write (real Postgres)", () => {
     const run = freshRun();
     const { won, lost, attempts } = await race(
       (runInTx) => admit(runInTx, conv, run),
-      (runInTx) =>
-        failTurn(
-          { runInTx, turnStore: agentStore, conversationStore: agentStore },
-          {
-            conversationId: conv.conversationId,
-            executionKey: `inngest:${run}`,
-            writeKey: `errored-${run}`,
-          },
-        ).then(expectOk),
+      (runInTx) => fail(runInTx, conv, run),
     );
 
     assertKind(won, "admitted");
-    expect(lost).toMatchObject({ kind: "fulfilled", value: { kind: "armed", failedTurn: true } });
+    expect(lost).toMatchObject({
+      kind: "fulfilled",
+      value: { kind: "armed", turnId: won.turn.id },
+    });
     expect(attempts).toBe(2);
     const [turn] = await turnsOf(conv);
     expect(turn?.status).toBe("failed");

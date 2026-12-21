@@ -1,4 +1,4 @@
-import { and, asc, eq, gt, inArray, notExists, type SQL, sql } from "drizzle-orm";
+import { and, asc, eq, gt, inArray, notExists, type SQL } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import type { Transaction } from "../../db/index.js";
 import { replyDeliveries } from "../../transport/store/schema.js";
@@ -35,13 +35,6 @@ export interface ReconcilePage {
  */
 export type RedriveSettlementTransition =
   { kind: "redriven" } | { kind: "stale" } | { kind: "not_found" };
-
-/**
- * The value the re-drive writes. `turn_settlement_wake` gains `redriven` with
- * the step-5 migration; until then the value is spelled here alone, so the
- * write is one line to change to the typed `"redriven"`.
- */
-const REDRIVEN = sql`'redriven'`;
 
 /**
  * The reconciler's reads and its one write on `turns` (design/turn-workflow.md
@@ -164,7 +157,7 @@ export class DrizzleTurnReconcileStore implements TurnReconcileStore {
   ): Promise<RedriveSettlementTransition> {
     const [row] = await tx
       .update(turns)
-      .set({ settlementWake: REDRIVEN })
+      .set({ settlementWake: "redriven" })
       .where(and(eq(turns.id, turnId), eq(turns.settlementWake, "owed"), noHeldTurn(tx)))
       .returning({ id: turns.id });
     if (row !== undefined) return { kind: "redriven" };

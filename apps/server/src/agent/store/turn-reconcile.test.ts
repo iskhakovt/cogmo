@@ -21,8 +21,6 @@ let seeded: Seeded | null = null;
 
 beforeAll(async () => {
   ({ db, tx, close } = await createTestDatabase());
-  // The step-5 migration adds the value; the schema pushed here predates it.
-  await db.execute(sql`ALTER TYPE turn_settlement_wake ADD VALUE IF NOT EXISTS 'redriven'`);
 });
 
 afterEach(async () => {
