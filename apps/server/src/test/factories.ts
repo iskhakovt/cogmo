@@ -83,7 +83,7 @@ export function turnFixture(
 ): Turn {
   const fields = {
     id: over.id ?? "turn-1",
-    executionKey: over.executionKey ?? "inngest:run-1",
+    executionKey: over.executionKey ?? "handle-message:turn-wake-1",
     conversationId: "conv-1",
     batchSource: "user" as const,
     inboundIds: ["inbound-1"],
@@ -124,21 +124,14 @@ type TurnStoreDouble = Pick<
 /**
  * A turn store over `rows`, the conversation's pending chat inbounds: Admit
  * claims them into one turn (`turn-1`), whose later reads and transitions
- * see it, so a run of `handle-message` admits, records and completes the
- * turn as it would against the database. Every execution key finds that
- * turn while it is open, so a second invocation replays the first one's
- * run, as `@inngest/test` re-runs a function under a fresh run id; once the
- * turn is terminal, a second invocation admits the rows afresh.
- * `recordedUserMessage` is the user row an earlier attempt recorded on the
- * turn, for a run whose `create-user-message` is memoized. A read of
- * `turn-1` before any admission finds the turn an earlier invocation
- * admitted over every row and recorded `msg-1` on, for a run whose
- * `load-inbound` is memoized.
+ * see it, so a turn admits, records and completes as it would against the
+ * database. Every execution key finds that turn while it is open, so a
+ * second admission under another key replays the first; once the turn is
+ * terminal, a second admission claims the rows afresh. A read of `turn-1`
+ * before any admission finds a turn already admitted over every row, with
+ * `msg-1` as its user row.
  */
-export function pendingInbound(
-  rows: ReadonlyArray<TurnInboundRow>,
-  opts: { recordedUserMessage?: string } = {},
-): TurnStoreDouble {
+export function pendingInbound(rows: ReadonlyArray<TurnInboundRow>): TurnStoreDouble {
   let turn: Turn | undefined;
   const settle = (next: Turn) => {
     turn = next;
@@ -167,13 +160,13 @@ export function pendingInbound(
     getTurn: vi.fn(async (_tx, id: string) => {
       if (turn === undefined && id === "turn-1" && rows[0] !== undefined) {
         turn = admitted({
-          executionKey: "inngest:earlier",
+          executionKey: "handle-message:turn-wake-earlier",
           conversationId: "conv-1",
           batchSource: rows[0].source,
           inboundIds: rows.map((row) => row.id),
           deferredIds: [],
           probedCooldownEpoch: null,
-          userMessageId: opts.recordedUserMessage ?? "msg-1",
+          userMessageId: "msg-1",
         });
       }
       return turn?.id === id ? turn : undefined;
@@ -198,7 +191,7 @@ export function pendingInbound(
       turn = admitted({
         ...next,
         conversationId: locked.conversationId,
-        userMessageId: opts.recordedUserMessage ?? null,
+        userMessageId: null,
       });
       return turn;
     }),

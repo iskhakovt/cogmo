@@ -1,8 +1,8 @@
 /// <reference path="../../test/vitest.d.ts" />
 /**
  * The learning loop, end to end: what one conversation teaches changes what a
- * later conversation sends to the model. Real `handle-message` and the real
- * Observer run through Inngest against llmock fixtures and a real Hindsight.
+ * later conversation sends to the model. The real turn workflow and the real
+ * Observer run on Temporal against llmock fixtures and a real Hindsight.
  *
  * 1. Conversation 1 — the user states a core fact, which the agent writes to
  *    core memory in the turn; mentions a dinner, a Hindsight detail; and asks
@@ -46,19 +46,13 @@ import {
 import { db } from "../db/index.js";
 import { bootstrap } from "../index.js";
 import { buildInboundArrivedEvent } from "../inngest/events.js";
-import { logger } from "../logger.js";
 import { DEFAULT_BASE_PROMPT } from "../setup/seed.js";
-import {
-  createTemporalWorker,
-  productionWorkflowBundle,
-  type TemporalWorker,
-} from "../temporal/worker.js";
 import { channelSessions, inboundMessages } from "../transport/store/schema.js";
 import { expectDefined, expectOk } from "./assertions.js";
 import { CASSETTE_CHAT_MODEL } from "./cassette-model.js";
+import { type FileWorker, startFileWorker } from "./file-worker.js";
 import { fileLlmockUrl } from "./integration-file.js";
 import { createIsolatedUser } from "./isolated-user.js";
-import { fileTemporal } from "./worker-temporal.js";
 
 const RECORDING = process.env.RECORD === "1";
 /** This file's profile has no class, so it renders the unclassed bucket. */
@@ -93,7 +87,7 @@ const HEALTH_NEWS = "My doctor says my cholesterol is high, so I'm cutting back 
 const CHANNEL_TYPE = "direct";
 
 let connection: Awaited<ReturnType<typeof connect>>;
-let temporalWorker: { worker: TemporalWorker; running: Promise<void> } | undefined;
+let temporalWorker: FileWorker | undefined;
 let bootstrapped: Awaited<ReturnType<typeof bootstrap>>;
 let hindsight: HindsightClient;
 let hindsightSdk: ReturnType<typeof createClient>;
@@ -111,22 +105,7 @@ beforeAll(async () => {
   });
   const { inngest, functions, runInTx, agentStore, transportStore } = bootstrapped;
   connection = await connect({ apps: [{ client: inngest, functions }] });
-  // The worker `cogmo serve` runs, without its Schedule reconcile, which
-  // would delete the Schedules of other files sharing the namespace.
-  const { temporal, dispatcher, publisher } = bootstrapped.orchestration;
-  const worker = await createTemporalWorker({
-    connection: temporal.connection,
-    namespace: temporal.namespace,
-    taskQueue: fileTemporal().taskQueue,
-    dispatcher,
-    publisher,
-    activities: bootstrapped.temporalActivities,
-    workflowBundle: await productionWorkflowBundle(logger),
-    shutdownGraceTime: "1s",
-    logger,
-    sinks: {},
-  });
-  temporalWorker = { worker, running: worker.run() };
+  temporalWorker = await startFileWorker(bootstrapped);
 
   const hindsightUrl = inject("hindsightUrl");
   const apiKey = inject("hindsightApiKey");
@@ -167,10 +146,7 @@ afterAll(async () => {
     }
   }
   if (connection) await connection.close();
-  if (temporalWorker) {
-    temporalWorker.worker.shutdown();
-    await temporalWorker.running;
-  }
+  await temporalWorker?.stop();
   await bootstrapped?.orchestration.temporal.close();
 });
 

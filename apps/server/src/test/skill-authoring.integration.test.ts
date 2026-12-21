@@ -67,7 +67,6 @@ import { transactor } from "../db/transactor.js";
 import { type BootstrapOptions, bootstrap } from "../index.js";
 import { buildInboundArrivedEvent, directOutbound } from "../inngest/events.js";
 import { AnthropicProvider } from "../llm/anthropic.js";
-import { logger } from "../logger.js";
 import { LocalDockerSandboxClient } from "../sandbox/index.js";
 import { LABEL_INSTANCE, LABEL_MANAGED } from "../sandbox/labels.js";
 import { DrizzleSandboxStore } from "../sandbox/store/index.js";
@@ -77,11 +76,6 @@ import { withGitAskpass } from "../secrets/git-askpass.js";
 import { secrets } from "../secrets/store/schema.js";
 import { bootstrapSkillsRepo } from "../skills/repo.js";
 import { skillRuns, skills } from "../skills/store/schema.js";
-import {
-  createTemporalWorker,
-  productionWorkflowBundle,
-  type TemporalWorker,
-} from "../temporal/worker.js";
 import { channelSessions, channels, inboundMessages } from "../transport/store/schema.js";
 import { expectDefined } from "./assertions.js";
 import { CASSETTE_CHAT_MODEL, pinOrgProfileToCassetteModel } from "./cassette-model.js";
@@ -92,6 +86,7 @@ import {
   removeIgnoringNotFound,
   resolveContainerHost,
 } from "./container-host.js";
+import { type FileWorker, startFileWorker } from "./file-worker.js";
 import {
   createGiteaRepo,
   GITEA_USER,
@@ -102,7 +97,6 @@ import {
 } from "./gitea.js";
 import { fileDatabaseUrl, fileDefaultUserId, fileLlmockUrl } from "./integration-file.js";
 import { runTeardown, type TeardownStep } from "./teardown.js";
-import { fileTemporal } from "./worker-temporal.js";
 
 const execFileP = promisify(execFileCb);
 
@@ -163,8 +157,8 @@ describe.skipIf("skip" in daemon)("skill-authoring e2e", { timeout: 40 * 60_000 
   let bootstrapResult: Awaited<ReturnType<typeof bootstrap>>;
   let db: ReturnType<typeof drizzle<typeof schema>>;
   let connection: Awaited<ReturnType<typeof connect>>;
-  /** The file's Temporal worker, which runs `coding-auto-register-skill`. */
-  let temporalWorker: { worker: TemporalWorker; running: Promise<void> } | undefined;
+  /** The file's Temporal worker, which runs the chat turns and `coding-auto-register-skill`. */
+  let temporalWorker: FileWorker | undefined;
   let defaultUserId: string;
   let giteaContainer: StartedTestContainer | undefined;
   let gitea: StartedGitea | undefined;
@@ -289,22 +283,7 @@ describe.skipIf("skip" in daemon)("skill-authoring e2e", { timeout: 40 * 60_000 
         },
       ],
     });
-    // The worker `cogmo serve` runs, without its Schedule reconcile, which
-    // would delete the Schedules of other files sharing the namespace.
-    const { temporal, dispatcher, publisher } = bootstrapResult.orchestration;
-    const worker = await createTemporalWorker({
-      connection: temporal.connection,
-      namespace: temporal.namespace,
-      taskQueue: fileTemporal().taskQueue,
-      dispatcher,
-      publisher,
-      activities: bootstrapResult.temporalActivities,
-      workflowBundle: await productionWorkflowBundle(logger),
-      shutdownGraceTime: "1s",
-      logger,
-      sinks: {},
-    });
-    temporalWorker = { worker, running: worker.run() };
+    temporalWorker = await startFileWorker(bootstrapResult);
   }, 10 * 60_000);
 
   afterAll(async () => {
@@ -319,14 +298,7 @@ describe.skipIf("skip" in daemon)("skill-authoring e2e", { timeout: 40 * 60_000 
         },
       ],
       ["inngest connection", async () => connection?.close()],
-      [
-        "temporal worker",
-        async () => {
-          if (!temporalWorker) return;
-          temporalWorker.worker.shutdown();
-          await temporalWorker.running;
-        },
-      ],
+      ["temporal worker", async () => temporalWorker?.stop()],
       ...(bootstrapResult ? bootstrapTeardown(bootstrapResult) : []),
       ["task containers", () => removeTaskContainers(sandboxInstanceId)],
       [
