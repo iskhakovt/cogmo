@@ -16,6 +16,7 @@ import { manualTimer } from "../../test/factories.js";
 import { TURN_CONTROL_REJECTIONS } from "../handle-message/turn-control.js";
 import {
   type Deadline,
+  deadlineTimer,
   PHASE_RETRIES,
   type PhaseRetry,
   sendTurnControl,
@@ -355,6 +356,22 @@ describe("sendTurnControl", () => {
     ).toEqual(err({ kind: "unreachable" }));
     expect(handle.executeUpdate).toHaveBeenCalledOnce();
     expect(phaseRetry.wait).toHaveBeenCalledOnce();
+  });
+
+  it("sends nothing when the deadline passes between the port's check and the send", async () => {
+    const { workflow, handle } = client();
+    handle.executeUpdate.mockReturnValue(new Promise(() => undefined));
+    // The clock as read at the start, at the port's check and just before the send.
+    const readings = [0, 19_999.99, 20_000];
+    const timer = deadlineTimer({
+      now: () => readings.shift() ?? 20_000,
+      schedule: () => undefined,
+    });
+
+    expect(
+      await settledSoon(temporalTurnControl(workflow).send(sendUnder(timer.start(20_000)))),
+    ).toEqual(err({ kind: "unreachable" }));
+    expect(handle.executeUpdate).not.toHaveBeenCalled();
   });
 });
 

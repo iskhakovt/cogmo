@@ -104,15 +104,15 @@ export function deadlineTimer(clock: MonotonicClock): DeadlineTimer {
       const end = clock.now() + ms;
       const expiry = new AbortController();
       clock.schedule(() => expiry.abort(), ms);
-      function expired(): boolean {
-        if (!expiry.signal.aborted && clock.now() >= end) expiry.abort();
-        return expiry.signal.aborted;
+      // One clock sample per read decides both the latch and the time left.
+      function left(): number {
+        if (expiry.signal.aborted) return 0;
+        const remaining = end - clock.now();
+        if (remaining > 0) return remaining;
+        expiry.abort();
+        return 0;
       }
-      return {
-        expired,
-        left: () => (expired() ? 0 : end - clock.now()),
-        signal: expiry.signal,
-      };
+      return { expired: () => left() === 0, left, signal: expiry.signal };
     },
   };
 }
@@ -182,10 +182,10 @@ function isUnreachable(error: unknown): boolean {
  * the call runs `withinDeadline`, and a send past it is `unreachable`. A
  * worker's `NativeConnection` sends a `withDeadline` deadline as each RPC's
  * timeout, which its own retries reapply, and ignores an abort signal, so
- * the time left passed to `withDeadline` only bounds each RPC. The validator rejects with an
- * `ApplicationFailure` whose type is the reason; the server answers an
- * update to a closed or unknown workflow with `NOT_FOUND`, which the client
- * throws as `WorkflowNotFoundError`. Anything else propagates.
+ * the time left passed to `withDeadline` only bounds each RPC. The validator
+ * rejects with an `ApplicationFailure` whose type is the reason; the server
+ * answers an update to a closed or unknown workflow with `NOT_FOUND`, which
+ * the client throws as `WorkflowNotFoundError`. Anything else propagates.
  */
 export function temporalTurnControl(
   client: Pick<WorkflowClient, "getHandle" | "withDeadline">,
@@ -196,9 +196,12 @@ export function temporalTurnControl(
     request,
     deadline,
   }: TurnControlSend): Promise<Result<TurnControlSent, TurnControlUnreachable>> {
+    // Read once, just before the send: no time left sends nothing.
+    const left = deadline.left();
+    if (left <= 0) return unreachable();
     try {
       // Each RPC's bound, as the client takes it; `deadline` alone decides expiry.
-      const answer = await client.withDeadline(new Date(Date.now() + deadline.left()), () =>
+      const answer = await client.withDeadline(new Date(Date.now() + left), () =>
         client
           .getHandle(executionKey)
           .executeUpdate(turnControlUpdate, { args: [request], updateId }),
@@ -235,24 +238,28 @@ export function temporalTurnControl(
 
 /**
  * `work`'s result, or `unreachable` if `deadline` passes first; a deadline
- * already passed runs nothing. Past the deadline nothing awaits `work`: its
- * result is dropped and its failure goes to `onLateFailure`. A failure
- * before the deadline propagates.
+ * already passed runs nothing. The deadline bounds the wait, not the
+ * result: one that settles is taken, even as the clock reaches the end, since
+ * an answer in hand says what the workflow did. Once the deadline has won,
+ * nothing awaits `work`: its result is dropped and its failure goes to
+ * `onLateFailure`. A failure before then propagates.
  */
 export async function withinDeadline<T>(
   deadline: Deadline,
   work: () => Promise<Result<T, TurnControlUnreachable>>,
   onLateFailure: (error: unknown) => void,
 ): Promise<Result<T, TurnControlUnreachable>> {
-  if (deadline.expired()) return unreachable();
-  const worked = work();
-  worked.catch((error: unknown) => {
-    if (deadline.expired()) onLateFailure(error);
-  });
+  // Listening before `work` starts: a read inside it that latches the
+  // deadline aborts the signal synchronously.
   const expiry = Promise.withResolvers<Result<never, TurnControlUnreachable>>();
   const onExpiry = () => expiry.resolve(unreachable());
   deadline.signal.addEventListener("abort", onExpiry, { once: true });
   try {
+    if (deadline.expired()) return unreachable();
+    const worked = work();
+    worked.catch((error: unknown) => {
+      if (deadline.expired()) onLateFailure(error);
+    });
     return await Promise.race([worked, expiry.promise]);
   } finally {
     deadline.signal.removeEventListener("abort", onExpiry);
