@@ -10,6 +10,7 @@ import {
   isNull,
   lt,
   ne,
+  not,
   notInArray,
   or,
   sql,
@@ -252,6 +253,12 @@ export type AttachPrResult =
   | { kind: "conflict"; heldNumber: number }
   | { kind: "not_attachable"; status: CodingTaskStatus | null };
 
+/** `setTaskPresubmitVerdict`'s outcome: written, an earlier write for the key kept, or the run's task left. */
+export type SetPresubmitVerdictResult =
+  | { kind: "recorded" }
+  | { kind: "kept"; verdict: PresubmitVerdict }
+  | { kind: "left"; status: CodingTaskStatus };
+
 /** Outcome of {@link CodingStore.failTaskIfOwned}. */
 export type FailOwnedResult =
   | { kind: "failed" }
@@ -441,14 +448,17 @@ export interface CodingStore {
 
   /**
    * Records the pre-submit's verdict iff the task is `verifying` under the
-   * verdict's run, its `runId`. `left`: the run no longer owns the task (a
-   * Cancel during the dry run), and the row keeps what the Cancel left.
+   * verdict's run, its `runId`, and holds no verdict keyed to that run and
+   * pass: the first write for a key wins, in one conditional statement.
+   * `kept`: an earlier attempt's verdict for the key, unchanged. `left`: the
+   * run no longer owns the task (a Cancel during the dry run), and the row
+   * keeps what the Cancel left.
    */
   setTaskPresubmitVerdict(
     tx: Transaction,
     id: string,
     verdict: PresubmitVerdict,
-  ): Promise<{ kind: "recorded" } | { kind: "left"; status: CodingTaskStatus }>;
+  ): Promise<SetPresubmitVerdictResult>;
 
   /**
    * An owning run's **shallow merge** of `patch` into `resource_usage`, iff
@@ -893,7 +903,12 @@ export class DrizzleCodingStore implements CodingStore {
     tx: Transaction,
     id: string,
     verdict: PresubmitVerdict,
-  ): Promise<{ kind: "recorded" } | { kind: "left"; status: CodingTaskStatus }> {
+  ): Promise<SetPresubmitVerdictResult> {
+    // `->>` on the JSONB column: Drizzle's typed API has no JSON path operator.
+    const heldKey = and(
+      sql`${codingTasks.presubmitVerdict}->>'runId' = ${verdict.runId}`,
+      sql`(${codingTasks.presubmitVerdict}->>'fixPass')::int = ${verdict.fixPass}`,
+    );
     const updated = await tx
       .update(codingTasks)
       .set({ presubmitVerdict: verdict })
@@ -902,18 +917,30 @@ export class DrizzleCodingStore implements CodingStore {
           eq(codingTasks.id, id),
           eq(codingTasks.status, "verifying"),
           eq(codingTasks.claimedByRunId, verdict.runId),
+          or(isNull(codingTasks.presubmitVerdict), not(heldKey ?? sql`false`)),
         ),
       )
       .returning({ id: codingTasks.id });
     if (updated.length > 0) return { kind: "recorded" };
     // The verify run that writes the verdict claimed this row.
-    const { status } = single(
+    const row = single(
       await tx
-        .select({ status: codingTasks.status })
+        .select({
+          status: codingTasks.status,
+          claimedByRunId: codingTasks.claimedByRunId,
+          presubmitVerdict: codingTasks.presubmitVerdict,
+        })
         .from(codingTasks)
         .where(eq(codingTasks.id, id)),
     );
-    return { kind: "left", status };
+    const held = row.presubmitVerdict;
+    const kept =
+      row.status === "verifying" &&
+      row.claimedByRunId === verdict.runId &&
+      held !== null &&
+      held.runId === verdict.runId &&
+      held.fixPass === verdict.fixPass;
+    return kept ? { kind: "kept", verdict: held } : { kind: "left", status: row.status };
   }
 
   async setTaskResourceUsage(

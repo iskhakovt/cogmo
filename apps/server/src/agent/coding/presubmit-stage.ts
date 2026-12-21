@@ -80,12 +80,16 @@ function stageUnavailable(sha: string | null, cause: StageCause, detail: string)
  * refusal an earlier pass stored for the same tip and release with nothing
  * written: the same tip under the same release gets the same verdict.
  * Otherwise the tip is judged under the watch and the verdict written under
- * the run's token.
+ * the run's token, first write for the run and pass winning, so two
+ * overlapping attempts both return the decision of the verdict that landed.
+ * `attempt` is the activity's attempt number, which keeps each attempt's
+ * scratch ref its own.
  */
 export async function runPresubmit(
   deps: PresubmitStageDeps,
   args: RunPresubmitArgs,
   bounds: { cancellation: AbortSignal; intervalMs: number },
+  attempt: number,
 ): Promise<Result<PresubmitDecision, RunExit>> {
   const { task, repo } = await loadTaskAndRepo(deps, args.taskId);
   if (repo.name !== SKILLS_CODING_REPO_NAME) return ok("proceed");
@@ -117,6 +121,7 @@ export async function runPresubmit(
         branch: assignment.branch,
         branchSha: args.branchSha,
         identity: identity.value,
+        attempt,
         signal,
       });
       // `watchedWork` returns the watch's exit or throws Temporal's
@@ -141,6 +146,13 @@ export async function runPresubmit(
     .with({ kind: "recorded" }, () => {
       log.info({ taskId: args.taskId, verdict: verdict.kind }, "register dry run judged the tip");
       return ok(decisionOf(verdict, key));
+    })
+    .with({ kind: "kept" }, ({ verdict: held }) => {
+      log.info(
+        { taskId: args.taskId, verdict: held.kind, dropped: verdict.kind },
+        "an earlier attempt's verdict stands",
+      );
+      return ok(decisionOf(held, key));
     })
     .with({ kind: "left" }, ({ status }) => err(exitOfLeft(leftRow(status))))
     .exhaustive();
@@ -207,13 +219,15 @@ interface JudgeArgs {
   branch: string;
   branchSha: string;
   identity: GitHubIdentity;
+  /** The activity's attempt, naming the attempt's own scratch ref. */
+  attempt: number;
   /** Aborting it stops the fetch and the dry run as their deadline does; nothing is judged. */
   signal: AbortSignal;
 }
 
 /**
  * Fetches the pushed branch from the remote into the bare repo, as the
- * auto-register does, under `refs/cogmo-presubmit/<task-id>`, and dry-runs
+ * auto-register does, under `refs/cogmo-presubmit/<task-id>/<attempt>`, and dry-runs
  * register on the fetched tip within the auto-register's deadline. The ref
  * sits outside `refs/heads/`, so no `cogmo skills register --branch` can name
  * it, and goes once the stage has its verdict. A failed fetch, a tip other
@@ -222,7 +236,7 @@ interface JudgeArgs {
  * its deadline first keeps that verdict. Any other throw is a bug.
  */
 async function judgeTip(deps: PresubmitDeps, args: JudgeArgs): Promise<Result<Judged, Aborted>> {
-  const ref = `refs/cogmo-presubmit/${args.taskId}`;
+  const ref = `refs/cogmo-presubmit/${args.taskId}/${args.attempt}`;
   const deadline = AbortSignal.timeout(REGISTER_TIMEOUT_MS);
   const signal = AbortSignal.any([deadline, args.signal]);
   try {

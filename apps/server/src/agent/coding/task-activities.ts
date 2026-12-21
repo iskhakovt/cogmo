@@ -258,7 +258,12 @@ export function createCodingTaskActivities(deps: CodingTaskActivityDeps): Coding
     ),
     runPresubmit: recordingActivity("runPresubmit", recording, (args) =>
       heartbeating((cancellation) =>
-        runPresubmit(deps, args, { cancellation, intervalMs: TASK_WATCH_INTERVAL_MS }),
+        runPresubmit(
+          deps,
+          args,
+          { cancellation, intervalMs: TASK_WATCH_INTERVAL_MS },
+          Context.current().info.attempt,
+        ),
       ),
     ),
     handBackForFix: recordingActivity("handBackForFix", recording, (args) =>

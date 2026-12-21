@@ -970,6 +970,27 @@ describe("DrizzleCodingStore", () => {
         kind: "recorded",
       });
       expect((await tx((trx) => store.getTask(trx, t.id)))?.presubmitVerdict).toEqual(refused);
+      const overlapping = {
+        ...PASSED_PRESUBMIT_VERDICT,
+        runId: refused.runId,
+        fixPass: refused.fixPass,
+      };
+      expect(await tx((trx) => store.setTaskPresubmitVerdict(trx, t.id, overlapping))).toEqual({
+        kind: "kept",
+        verdict: refused,
+      });
+      expect((await tx((trx) => store.getTask(trx, t.id)))?.presubmitVerdict).toEqual(refused);
+      const nextPass = {
+        ...PASSED_PRESUBMIT_VERDICT,
+        runId: refused.runId,
+        fixPass: refused.fixPass + 1,
+      };
+      expect(await tx((trx) => store.setTaskPresubmitVerdict(trx, t.id, nextPass))).toEqual({
+        kind: "recorded",
+      });
+      await db.execute(
+        sql`UPDATE coding_tasks SET presubmit_verdict = ${JSON.stringify(refused)}::jsonb WHERE id = ${t.id}`,
+      );
 
       const shaless = { ...PASSED_PRESUBMIT_VERDICT, sha: null };
       await expect(
@@ -1767,6 +1788,8 @@ describe("DrizzleCodingStore", () => {
         expect(await violatedCheck(db.execute(toPendingFix))).toBe("chk_coding_tasks_fix_owed");
         await tx((trx) => store.setTaskPresubmitVerdict(trx, id, PASSED_PRESUBMIT_VERDICT));
         expect(await violatedCheck(db.execute(toPendingFix))).toBe("chk_coding_tasks_fix_owed");
+        // The first verdict for a run and pass stands; clear it to store the refusal.
+        await db.execute(sql`UPDATE coding_tasks SET presubmit_verdict = NULL WHERE id = ${id}`);
         await tx((trx) => store.setTaskPresubmitVerdict(trx, id, REFUSED_PRESUBMIT_VERDICT));
         expect(
           await violatedCheck(

@@ -28,9 +28,9 @@
  *   attached, then `cutover_abandoned`.
  *
  * With no coding sandbox configured, a task waiting on a run has its askpass
- * dir released and is `cutover_abandoned`, since no run could take it. Every item uses
- * its normal path's id, so a re-run lands once, and the claims make a
- * repeated trigger safe. Resolves to the number of tasks re-armed.
+ * dir released and is `cutover_abandoned`, since no run could take it. Every
+ * item uses its normal path's id, so a re-run lands once, and the claims make
+ * a repeated trigger safe. Resolves to the number of tasks re-armed.
  */
 
 import { err, ok, type Result } from "neverthrow";

@@ -20,6 +20,7 @@ import {
 import {
   exitOfFailure,
   failOwnedTask,
+  fenceEffect,
   type OwnedWriteDeps,
   ownedWrite,
   type RunOwner,
@@ -64,7 +65,7 @@ export async function runPlanSession(
     { ...args, live: ["planning"] },
     bounds,
     async (signal): Promise<Streamed> => {
-      const container = await attachContainer(deps, args);
+      const container = await attachContainer(deps, args, signal);
       if (container.isErr()) return { kind: "exit", exit: container.error };
       return streamPlan(deps, {
         owner: args,
@@ -104,12 +105,17 @@ export async function runPlanSession(
 async function attachContainer(
   deps: PlanSessionDeps,
   owner: RunOwner,
+  signal: AbortSignal,
 ): Promise<Result<SandboxSession, RunExit>> {
   const live = await deps.sandbox.tryResumeByTaskId(owner.taskId);
   if (live !== null) return ok(live);
-  const removed = await removeTaskContainers(deps, owner);
+  const removed = await removeTaskContainers(deps, owner, signal);
   if (removed.isErr()) return err(removed.error);
-  return createTaskContainer(deps, { ...owner, phase: "plan" });
+  return createTaskContainer(
+    deps,
+    { ...owner, phase: "plan" },
+    { askpass: undefined, fence: () => fenceEffect(deps, owner, signal) },
+  );
 }
 
 async function fail(

@@ -314,6 +314,39 @@ describe("createTaskSandbox", () => {
     expect(d.sandbox.create).not.toHaveBeenCalled();
   });
 
+  it("creates nothing when the task fails while the Claude token loads", async () => {
+    const loaded = Promise.withResolvers<void>();
+    const loading = Promise.withResolvers<void>();
+    const d = deps(async (tx, secrets) => {
+      loading.resolve();
+      await loaded.promise;
+      return TOKEN_PRESENT(tx, secrets);
+    });
+
+    const attempt = createTaskSandbox(d, EXECUTE, LIVE);
+    await loading.promise;
+    // The attempt outlived its timeout, and the run's exit failed the task.
+    d.store.getTaskClaim.mockResolvedValue({ status: "failed", claimedByRunId: OWNER.token });
+    loaded.resolve();
+
+    expect((await attempt)._unsafeUnwrapErr()).toEqual({
+      kind: "left",
+      via: "ended",
+      status: "failed",
+    });
+    expect(d.sandbox.create).not.toHaveBeenCalled();
+  });
+
+  it("a cancelled attempt removes nothing", async () => {
+    const d = deps(TOKEN_PRESENT);
+    const cancelled = new AbortController();
+    cancelled.abort();
+
+    await expect(createTaskSandbox(d, EXECUTE, cancelled.signal)).rejects.toThrow();
+    expect(d.sandbox.deleteByTaskId).not.toHaveBeenCalled();
+    expect(d.sandbox.create).not.toHaveBeenCalled();
+  });
+
   it("mounts no askpass dir for plan or execute", async () => {
     const d = deps(TOKEN_PRESENT);
 

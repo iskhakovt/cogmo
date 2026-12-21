@@ -147,7 +147,7 @@ function harness(taskId: string, token: string) {
   };
   const judge = async (
     args: Omit<RunPresubmitArgs, "taskId" | "token">,
-    bounds: { cancellation?: AbortSignal; intervalMs?: number } = {},
+    bounds: { cancellation?: AbortSignal; intervalMs?: number; attempt?: number } = {},
   ) => {
     await claimAs(taskId, token);
     return runPresubmit(
@@ -157,6 +157,7 @@ function harness(taskId: string, token: string) {
         cancellation: bounds.cancellation ?? new AbortController().signal,
         intervalMs: bounds.intervalMs ?? 3_600_000,
       },
+      bounds.attempt ?? 1,
     );
   };
   return { deps, skillRunner, judge };
@@ -371,7 +372,7 @@ describe("runPresubmit", () => {
     const { taskId } = await seed("verifying", SKILLS_CODING_REPO_NAME);
     const sha = await pushBranch();
     const h = harness(taskId, "verify-run-1");
-    const ref = `refs/cogmo-presubmit/${taskId}`;
+    const ref = `refs/cogmo-presubmit/${taskId}/1`;
     h.skillRunner.checkRegister.mockImplementation(async () => {
       // Another writer's lock on the ref, which `update-ref -d` cannot take.
       await writeFile(join(bare, `${ref}.lock`), "");
@@ -382,6 +383,46 @@ describe("runPresubmit", () => {
 
     expect(await verdictOf(taskId)).toMatchObject({ kind: "passed", runId: "verify-run-1" });
     expect(await git("-C", bare, "rev-parse", ref)).toBe(sha);
+  });
+
+  it("two overlapping attempts both return the verdict that landed first, each on its own scratch ref", async () => {
+    const { taskId } = await seed("verifying", SKILLS_CODING_REPO_NAME);
+    const sha = await pushBranch();
+    const h = harness(taskId, "verify-run-1");
+    const first = Promise.withResolvers<RegisterDryRun>();
+    const second = Promise.withResolvers<RegisterDryRun>();
+    const judging = [Promise.withResolvers<void>(), Promise.withResolvers<void>()] as const;
+    const refs: string[][] = [];
+    h.skillRunner.checkRegister
+      .mockImplementationOnce(async () => {
+        refs.push((await scratchRefs()).split("\n"));
+        judging[0].resolve();
+        return first.promise;
+      })
+      .mockImplementationOnce(async () => {
+        refs.push((await scratchRefs()).split("\n"));
+        judging[1].resolve();
+        return second.promise;
+      });
+
+    // Attempt 1 judges and stalls before its write; attempt 2 starts beside it.
+    const stalled = h.judge({ branchSha: sha, fixPass: 0 }, { attempt: 1 });
+    await judging[0].promise;
+    const retry = h.judge({ branchSha: sha, fixPass: 0 }, { attempt: 2 });
+    await judging[1].promise;
+    second.resolve({ kind: "passed", sha, riskTier: "notify" });
+    expect(await retry).toEqual(ok("proceed"));
+    first.resolve({ kind: "refused", sha, findings: ["ruff: E501"] });
+
+    expect(await stalled).toEqual(ok("proceed"));
+    expect(await verdictOf(taskId)).toMatchObject({ kind: "passed", runId: "verify-run-1" });
+    expect(
+      refs[1]?.filter((line) => line.endsWith(`refs/cogmo-presubmit/${taskId}/1`)),
+    ).toHaveLength(1);
+    expect(
+      refs[1]?.filter((line) => line.endsWith(`refs/cogmo-presubmit/${taskId}/2`)),
+    ).toHaveLength(1);
+    expect(await scratchRefs()).toBe("");
   });
 
   it("a refusal with no pass left fails, its findings cut at 8 KiB at a finding boundary", async () => {

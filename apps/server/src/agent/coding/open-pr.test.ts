@@ -458,19 +458,20 @@ describe("with the task's row", () => {
     it("ends the lookup with the activity's cancellation", async () => {
       const taskId = await taskAt("pushed");
       const cancellation = new AbortController();
+      let requestSignal: AbortSignal | undefined;
       const list = vi
         .fn()
-        .mockImplementation(async (params: { request: { signal: AbortSignal } }) => {
+        .mockImplementation(async (params: { request?: { signal?: AbortSignal } }) => {
+          requestSignal = params.request?.signal;
           cancellation.abort();
-          expect(params.request.signal.aborted).toBe(true);
-          throw params.request.signal.reason;
+          return { data: [] };
         });
       const c = client({ list });
 
       await expect(
         openPullRequest(c.deps, { taskId, token: TOKEN, branchSha: SHA }, cancellation.signal),
       ).rejects.toThrow();
-      expect(list).toHaveBeenCalledTimes(1);
+      expect(requestSignal?.aborted).toBe(true);
       expect(c.create).not.toHaveBeenCalled();
     });
 
