@@ -21,13 +21,23 @@
  * included, is an abandon with kind `cancelled`, its exit non-cancellable and
  * its notice included, and is rethrown.
  *
+ * The `turnControl` update (design/turn-workflow.md → Controls) records an
+ * accepted `resume_now` or `abandon`; the run acts on it at its next
+ * decision and answers it. Each step that can be abandoned runs in a scope of
+ * its own, which a pending abandon cancels; an abandon pending when the step
+ * ends fails the turn `operator`, whatever the step returned.
+ *
  * The phase is readable through `turnStateQuery`. A run continues as new at
  * an iteration boundary or a resume once the server suggests it or the
  * history passes `TURN_HISTORY_LIMIT` events, carrying the turn's position;
- * never while paused.
+ * never while paused or with a control pending. Before it continues as new
+ * or returns, it answers every pending control, stops accepting controls and
+ * waits for their handlers to finish.
  */
 
 import {
+  ActivityFailure,
+  ApplicationFailure,
   allHandlersFinished,
   CancellationScope,
   CancelledFailure,
@@ -39,11 +49,10 @@ import {
   proxyActivities,
   proxyLocalActivities,
   setHandler,
-  sleep,
   workflowInfo,
 } from "@temporalio/workflow";
 import * as R from "remeda";
-import { match } from "ts-pattern";
+import { isMatching, match } from "ts-pattern";
 import type { ActivityOutcome } from "../temporal/activity.js";
 import { rethrowUnlessActivityFailure } from "../temporal/activity-failure.js";
 import type { FlowActivities } from "../temporal/flow/activities.js";
@@ -63,6 +72,7 @@ import {
 import type { IterationCall } from "./handle-message/llm-iteration.js";
 import {
   conversationDegradedEventId,
+  type FailTurnVerdict,
   type RouteWakeActivities,
   type TurnActivities,
   type TurnFailKind,
@@ -70,6 +80,18 @@ import {
   type TurnWakeOrigin,
   turnFailedWriteKey,
 } from "./handle-message/turn-activities.js";
+import {
+  rejectTurnControl,
+  type TurnControlAnswer,
+  type TurnControlState,
+  type TurnControlSupersededBy,
+  turnControlUpdate,
+} from "./handle-message/turn-control.js";
+import {
+  abandonAnswer,
+  decideAtSafePoint,
+  supersededByEnd,
+} from "./handle-message/turn-controls.js";
 import {
   decidePaused,
   type PauseTimer,
@@ -198,9 +220,11 @@ export type TurnWorkflowResult =
   | { status: "superseded"; turnId: string }
   | { status: "failed"; kind: TurnFailKind };
 
-/** The body's end: a result, or the exit to run with a kind. */
+/** The body's end: a result, the exit to run with a kind, or an abandon's exit. */
 type Ended =
-  { kind: "result"; result: TurnWorkflowResult } | { kind: "fail"; failKind: TurnFailKind };
+  | { kind: "result"; result: TurnWorkflowResult }
+  | { kind: "fail"; failKind: TurnFailKind }
+  | { kind: "abandoned" };
 
 /**
  * What a turn's limits are in one run, which a test workflow lowers: the
@@ -239,6 +263,108 @@ interface Run {
   phase: TurnPhase;
   /** The admitted turn, once admission returned it. */
   turnId: string | null;
+  controls: Controls;
+}
+
+/** An accepted control, answered once: its handler returns what `answer` resolves. */
+interface PendingControl {
+  answered: Promise<TurnControlAnswer>;
+  answer: (answer: TurnControlAnswer) => void;
+}
+
+/** The run's controls: each action's pending request, and whether the validator takes more. */
+interface Controls {
+  resumeNow: PendingControl | null;
+  abandon: PendingControl | null;
+  /** False once the run has answered its requests before a continue-as-new or its return. */
+  accepting: boolean;
+}
+
+/** What `rejectTurnControl` decides from. */
+function controlState(run: Run): TurnControlState {
+  return {
+    phase: run.phase,
+    pending: {
+      resumeNow: run.controls.resumeNow !== null,
+      abandon: run.controls.abandon !== null,
+    },
+    accepting: run.controls.accepting,
+  };
+}
+
+function hasPending(controls: Controls): boolean {
+  return controls.resumeNow !== null || controls.abandon !== null;
+}
+
+/** Answer the pending request of `action`, if any. */
+function answer(run: Run, action: "resumeNow" | "abandon", answered: TurnControlAnswer): void {
+  const pending = run.controls[action];
+  if (pending === null) return;
+  run.controls[action] = null;
+  pending.answer(answered);
+  log.info("turn: control answered", {
+    conversationId: run.conversationId,
+    turnId: run.turnId,
+    action,
+    answer: answered.kind,
+  });
+}
+
+/** Answer every pending request `superseded { by }`. */
+function supersedePending(run: Run, by: TurnControlSupersededBy): void {
+  answer(run, "resumeNow", { kind: "superseded", by });
+  answer(run, "abandon", { kind: "superseded", by });
+}
+
+/**
+ * The `turnControl` handler. The validator refuses with `rejectTurnControl`'s
+ * reason as the failure's type, which leaves nothing in history; the handler
+ * records the request and returns its answer once the run gives it.
+ */
+function handleControls(run: Run): void {
+  setHandler(
+    turnControlUpdate,
+    async (request) => {
+      const { promise, resolve } = Promise.withResolvers<TurnControlAnswer>();
+      const pending: PendingControl = { answered: promise, answer: resolve };
+      match(request)
+        .with({ action: "resume_now" }, () => {
+          run.controls.resumeNow = pending;
+        })
+        .with({ action: "abandon" }, () => {
+          run.controls.abandon = pending;
+        })
+        .exhaustive();
+      log.info("turn: control accepted", {
+        conversationId: run.conversationId,
+        turnId: run.turnId,
+        action: request.action,
+      });
+      return pending.answered;
+    },
+    {
+      validator: (request) => {
+        const rejection = rejectTurnControl(controlState(run), request);
+        if (rejection !== null) {
+          throw ApplicationFailure.create({
+            type: rejection,
+            message: rejection,
+            nonRetryable: true,
+          });
+        }
+      },
+    },
+  );
+}
+
+/**
+ * Stop accepting controls, answering what is still pending `superseded { by }`,
+ * and wait for every handler to return: before a return or a continue-as-new.
+ */
+async function closeControls(run: Run, by: TurnControlSupersededBy): Promise<void> {
+  run.controls.accepting = false;
+  supersedePending(run, by);
+  await CancellationScope.nonCancellable(() => condition(allHandlersFinished));
 }
 
 /** The admitted turn and its pause clock's end. */
@@ -261,8 +387,17 @@ type Pausable<T> = { kind: "ran"; value: T; generation: number } | { kind: "ende
 /** How a pause ended: resumed at its generation, or the run's end. */
 type PauseEnd = { kind: "resumed"; generation: number } | { kind: "ended"; ended: Ended };
 
-/** `decide` at a safe point: a terminal turn ends the run with no write; otherwise the run goes on. */
-type Decision = { kind: "go_on"; generation: number } | { kind: "terminal" };
+/**
+ * `decide` at a safe point: a terminal turn ends the run with no write, a
+ * pending abandon fails it `operator`; otherwise the run goes on.
+ */
+type Decision = { kind: "go_on"; generation: number } | { kind: "ended"; ended: Ended };
+
+/** A step run under `abandonable`: its value, or the abandon that ended it. */
+type Abandonable<T> = { kind: "ran"; value: T } | { kind: "abandoned" };
+
+/** The abandon's end: Fail with `operator`, then the abandon's answer. */
+const ABANDONED: Ended = { kind: "abandoned" };
 
 /**
  * The turn's run, `turnWorkflow`'s body under the given limits; the test
@@ -280,8 +415,10 @@ export async function runTurn(
     limits,
     phase: carried === null ? { kind: "admitting" } : phaseOf(carried.turnId, carried.next),
     turnId: carried?.turnId ?? null,
+    controls: { resumeNow: null, abandon: null, accepting: true },
   };
   setHandler(turnStateQuery, () => ({ ...run.phase }));
+  handleControls(run);
 
   let ended: Ended;
   try {
@@ -290,6 +427,7 @@ export async function runTurn(
     if (isCancellation(error)) {
       await cancelExit(run);
       run.phase = { kind: "done", outcome: "failed" };
+      await closeControls(run, "failed");
       throw error;
     }
     ended = { kind: "fail", failKind: failKindOf(error) };
@@ -297,9 +435,15 @@ export async function runTurn(
   const result = await match(ended)
     .returnType<Promise<TurnWorkflowResult>>()
     .with({ kind: "result" }, async (r) => r.result)
-    .with({ kind: "fail" }, ({ failKind }) => exit(run, failKind))
+    .with({ kind: "fail" }, async ({ failKind }) => (await exit(run, failKind)).result)
+    .with({ kind: "abandoned" }, async () => {
+      const exited = await exit(run, "operator");
+      answer(run, "abandon", abandonAnswer(exited.written));
+      return exited.result;
+    })
     .exhaustive();
   run.phase = { kind: "done", outcome: result.status };
+  await closeControls(run, supersededByEnd(result.status));
   // A result returned after a cancel request would swallow it.
   if (CancellationScope.current().consideredCancelled) {
     throw new CancelledFailure("turn cancelled");
@@ -357,18 +501,61 @@ async function decide(run: Run, turnId: string): Promise<Decision> {
   const flags = await loadTurnFlags({ turnId });
   // Only this run pauses its turn, and it resumes a pause before it goes on:
   // a turn read `paused` here has activities that read it not runnable.
-  return match(flags.status)
+  const decision = decideAtSafePoint({
+    status: flags.status,
+    abandonPending: run.controls.abandon !== null,
+  });
+  return match(decision)
     .returnType<Decision>()
-    .with("open", "paused", () => ({ kind: "go_on", generation: flags.generation }))
-    .with("completed", "failed", (status) => {
+    .with({ kind: "go_on" }, () => ({ kind: "go_on", generation: flags.generation }))
+    .with({ kind: "abandon" }, () => ({ kind: "ended", ended: ABANDONED }))
+    .with({ kind: "terminal" }, () => {
       log.info("turn: settled by another writer", {
         conversationId: run.conversationId,
         turnId,
-        status,
+        status: flags.status,
       });
-      return { kind: "terminal" };
+      return { kind: "ended", ended: superseded(turnId) };
     })
     .exhaustive();
+}
+
+/**
+ * Run one step in a scope of its own, which a pending abandon cancels; the
+ * watcher's scope ends with the step. An abandon pending when the step ends,
+ * by a cancellation or a failure of the step or with its value, ends it
+ * `abandoned`. The workflow's own cancellation, and an error that is neither
+ * a cancellation nor an activity's failure, are rethrown.
+ */
+async function abandonable<T>(run: Run, call: () => Promise<T>): Promise<Abandonable<T>> {
+  const step = new CancellationScope();
+  const watch = new CancellationScope();
+  const watching = watch
+    .run(() => condition(() => run.controls.abandon !== null))
+    .then(
+      () => step.cancel(),
+      (error: unknown) => {
+        if (!isCancellation(error)) throw error;
+      },
+    );
+  try {
+    const value = await step.run(call);
+    return run.controls.abandon === null ? { kind: "ran", value } : { kind: "abandoned" };
+  } catch (error) {
+    const stepEnded = isCancellation(error) || error instanceof ActivityFailure;
+    if (stepEnded && run.controls.abandon !== null && !nativelyCancelled()) {
+      return { kind: "abandoned" };
+    }
+    throw error;
+  } finally {
+    watch.cancel();
+    await watching;
+  }
+}
+
+/** Whether the workflow itself is cancelled, as against a step's scope. */
+function nativelyCancelled(): boolean {
+  return CancellationScope.current().consideredCancelled;
 }
 
 /** Admission, non-cancellable so a cancel acts on the turn it admitted or none; then preparation and the loop. */
@@ -422,7 +609,7 @@ async function prepareAndIterate(run: Run, held: HeldTurn): Promise<Ended> {
   const decided = await decide(run, turnId);
   return match(decided)
     .returnType<Promise<Ended>>()
-    .with({ kind: "terminal" }, async () => superseded(turnId))
+    .with({ kind: "ended" }, async ({ ended }) => ended)
     .with({ kind: "go_on" }, async ({ generation }) => {
       const ran = await pausable(run, held, generation, { step: "prepare" }, (g) =>
         prepareTurn({ turnId, generation: g }),
@@ -443,10 +630,11 @@ async function prepareAndIterate(run: Run, held: HeldTurn): Promise<Ended> {
 }
 
 /**
- * Run `call` at `generation`; a pausing kind out of attempts pauses the turn
- * and, once resumed, runs it again at the new generation. Any other failure
- * out of attempts ends the run with the exit of its kind; a cancellation, or
- * an error that isn't an activity's failure, is rethrown.
+ * Run `call` at `generation` under `abandonable`; a pausing kind out of
+ * attempts pauses the turn and, once resumed, runs it again at the new
+ * generation. Any other failure out of attempts ends the run with the exit
+ * of its kind; a cancellation, or an error that isn't an activity's failure,
+ * is rethrown.
  */
 async function pausable<T>(
   run: Run,
@@ -458,7 +646,12 @@ async function pausable<T>(
   run.phase = phaseOf(held.turnId, next);
   let kind: TurnFailKind;
   try {
-    return { kind: "ran", value: await call(generation), generation };
+    const ran = await abandonable(run, () => call(generation));
+    return match(ran)
+      .returnType<Pausable<T>>()
+      .with({ kind: "ran" }, ({ value }) => ({ kind: "ran", value, generation }))
+      .with({ kind: "abandoned" }, () => ({ kind: "ended", ended: ABANDONED }))
+      .exhaustive();
   } catch (error) {
     kind = failKindOf(error);
   }
@@ -468,6 +661,8 @@ async function pausable<T>(
     .returnType<Promise<Pausable<T>>>()
     .with({ kind: "ended" }, async ({ ended }) => ({ kind: "ended", ended }))
     .with({ kind: "resumed" }, async (resumed) => {
+      // An abandon accepted while `resumeTurn` ran: the turn is open again.
+      if (run.controls.abandon !== null) return { kind: "ended", ended: ABANDONED };
       const info = workflowInfo();
       const position = {
         continueAsNewSuggested: info.continueAsNewSuggested,
@@ -559,15 +754,23 @@ type PausedPhase = Extract<TurnPhase, { kind: "paused" }>;
 
 /**
  * A paused turn's wake: `loadTurnFlags`, then `decidePaused`. A terminal
- * turn ends the run superseded; the deadline fails it with the reason; a due
- * timer resumes it; otherwise the run sleeps to the timer or the deadline
- * and wakes again.
+ * turn ends the run superseded; the deadline fails it with the reason,
+ * superseding the pending controls; an abandon fails it `operator`,
+ * superseding a pending `resume_now`; a pending `resume_now` or a due timer
+ * resumes it, answering the `resume_now` `resumed`; otherwise the run sleeps
+ * to the timer or the deadline, or until a control arrives, and wakes again.
  */
 async function waitPaused(run: Run, paused: PausedPhase): Promise<PauseEnd> {
   const { conversationId } = run;
   const { turnId, generation, reason, resumeAt, deadline } = paused;
   const flags = await loadTurnFlags({ turnId });
-  const decision = decidePaused({ status: flags.status, now: Date.now(), resumeAt, deadline });
+  const decision = decidePaused({
+    status: flags.status,
+    now: Date.now(),
+    resumeAt,
+    deadline,
+    pending: controlState(run).pending,
+  });
   return match(decision)
     .returnType<Promise<PauseEnd>>()
     .with({ kind: "terminal" }, async () => {
@@ -586,18 +789,25 @@ async function waitPaused(run: Run, paused: PausedPhase): Promise<PauseEnd> {
         reason,
         generation,
       });
+      supersedePending(run, "deadline");
       return { kind: "ended", ended: { kind: "fail", failKind: reason } };
     })
+    .with({ kind: "abandon" }, async () => {
+      log.info("turn: abandoned while paused", { conversationId, turnId, generation });
+      answer(run, "resumeNow", { kind: "superseded", by: "abandon" });
+      return { kind: "ended", ended: ABANDONED };
+    })
     .with({ kind: "sleep" }, async ({ ms }) => {
-      await sleep(ms);
+      await condition(() => hasPending(run.controls), ms);
       return waitPaused(run, paused);
     })
-    .with({ kind: "resume" }, async () => {
+    .with({ kind: "resume" }, async ({ by }) => {
       const resumed = await resumeTurn({ conversationId, turnId, generation });
       return match(resumed)
         .returnType<PauseEnd>()
         .with({ kind: "resumed" }, () => {
-          log.info("turn: resumed", { conversationId, turnId, generation });
+          log.info("turn: resumed", { conversationId, turnId, generation, by });
+          answer(run, "resumeNow", { kind: "resumed" });
           return { kind: "resumed", generation };
         })
         .with({ kind: "stale" }, (stale) => ({
@@ -644,13 +854,19 @@ function staleTransition(
     .exhaustive();
 }
 
-/** Continue as new with the turn's position; every handler finished first. */
+/**
+ * Continue as new with the turn's position. Its callers reach it with no
+ * control pending, straight after `decide` or after a resume answered its
+ * `resume_now`, with no await between; the run stops accepting controls and
+ * every handler finishes first.
+ */
 async function continueTurnAsNew(
   run: Run,
   held: HeldTurn,
   generation: number,
   next: TurnNext,
 ): Promise<never> {
+  run.controls.accepting = false;
   await condition(allHandlersFinished);
   return continueAsNew<typeof turnWorkflow>(run.event, {
     turnId: held.turnId,
@@ -673,13 +889,15 @@ async function iterate(
   const { turnId } = held;
   let generation = startGeneration;
   for (let iteration = firstIteration; iteration <= MAX_ITERATIONS; iteration++) {
-    const open = match(await decide(run, turnId))
-      .returnType<number | null>()
-      .with({ kind: "terminal" }, () => null)
-      .with({ kind: "go_on" }, (decided) => decided.generation)
+    const stopped = match(await decide(run, turnId))
+      .returnType<Ended | null>()
+      .with({ kind: "ended" }, ({ ended }) => ended)
+      .with({ kind: "go_on" }, (decided) => {
+        generation = decided.generation;
+        return null;
+      })
       .exhaustive();
-    if (open === null) return superseded(turnId);
-    generation = open;
+    if (stopped !== null) return stopped;
     const info = workflowInfo();
     const boundary = {
       continueAsNewSuggested: info.continueAsNewSuggested,
@@ -747,7 +965,7 @@ async function iterationStep(
     const decided = await decide(run, turnId);
     return match(decided)
       .returnType<Step>()
-      .with({ kind: "terminal" }, () => ({ kind: "ended", ended: superseded(turnId) }))
+      .with({ kind: "ended" }, ({ ended }) => ({ kind: "ended", ended }))
       .with({ kind: "go_on" }, () => {
         log.error("turn: iteration stale on an open turn", {
           conversationId: run.conversationId,
@@ -765,29 +983,41 @@ async function iterationStep(
     .with({ kind: "degrade" }, async ({ reason }) => ({ kind: "degrade", reason, generation }))
     .with({ kind: "turn_failed" }, async () => ({ kind: "ended", ended: superseded(turnId) }))
     .with({ kind: "tools" }, async ({ calls }) => {
-      await runCalls(run, { turnId, generation, iteration }, calls);
-      const decided = await decide(run, turnId);
-      return match(decided)
+      const ran = await runCalls(run, { turnId, generation, iteration }, calls);
+      return match(ran)
         .returnType<Promise<Step>>()
-        .with({ kind: "terminal" }, async () => ({ kind: "ended", ended: superseded(turnId) }))
-        .with({ kind: "go_on" }, async (after) => {
-          run.phase = { kind: "closing", turnId, iteration, step: "complete" };
-          const completed = await completeIteration({
-            turnId,
-            generation: after.generation,
-            iteration,
-          });
-          return match(completed)
-            .returnType<Step>()
-            .with({ kind: "continue" }, () => ({ kind: "next" }))
-            .with({ kind: "degrade" }, ({ reason }) => ({
-              kind: "degrade",
-              reason,
-              generation: after.generation,
-            }))
-            .with({ kind: "turn_failed" }, () => ({ kind: "ended", ended: superseded(turnId) }))
-            .exhaustive();
-        })
+        .with({ kind: "abandoned" }, async () => ({ kind: "ended", ended: ABANDONED }))
+        .with({ kind: "ran" }, () => closeIteration(run, { turnId, iteration }))
+        .exhaustive();
+    })
+    .exhaustive();
+}
+
+/** After a tool round: `decide`, then `completeIteration` under `abandonable`. */
+async function closeIteration(run: Run, at: { turnId: string; iteration: number }): Promise<Step> {
+  const { turnId, iteration } = at;
+  const decided = await decide(run, turnId);
+  return match(decided)
+    .returnType<Promise<Step>>()
+    .with({ kind: "ended" }, async ({ ended }) => ({ kind: "ended", ended }))
+    .with({ kind: "go_on" }, async ({ generation }) => {
+      run.phase = { kind: "closing", turnId, iteration, step: "complete" };
+      const closed = await abandonable(run, () =>
+        completeIteration({ turnId, generation, iteration }),
+      );
+      return match(closed)
+        .returnType<Step>()
+        .with({ kind: "abandoned" }, () => ({ kind: "ended", ended: ABANDONED }))
+        .with({ kind: "ran", value: { kind: "continue" } }, () => ({ kind: "next" }))
+        .with({ kind: "ran", value: { kind: "degrade" } }, ({ value }) => ({
+          kind: "degrade",
+          reason: value.reason,
+          generation,
+        }))
+        .with({ kind: "ran", value: { kind: "turn_failed" } }, () => ({
+          kind: "ended",
+          ended: superseded(turnId),
+        }))
         .exhaustive();
     })
     .exhaustive();
@@ -795,37 +1025,43 @@ async function iterationStep(
 
 /**
  * Every call of an iteration, group by group: consecutive parallel-safe
- * calls at once, each through the proxy of its retry class. A position whose
- * activity runs out of attempts is left to `completeIteration`, which reads
- * it from the rows.
+ * calls at once, each through the proxy of its retry class, each group under
+ * `abandonable`. A position whose activity runs out of attempts is left to
+ * `completeIteration`, which reads it from the rows; a cancellation of a call
+ * is rethrown, so an abandon ends the group `abandoned`.
  */
 async function runCalls(
   run: Run,
   at: { turnId: string; generation: number; iteration: number },
   calls: ReadonlyArray<IterationCall>,
-): Promise<void> {
+): Promise<Abandonable<null>> {
   let settled = 0;
   for (const group of planCallGroups(calls, MAX_PARALLEL_CALLS)) {
     run.phase = { kind: "tools", ...at, running: group.length, settled };
-    const results = await Promise.allSettled(
-      group.map((call) => toolCallBy[call.retry]({ ...at, position: call.position })),
-    );
-    for (const [index, result] of results.entries()) {
-      match(result)
-        .with({ status: "fulfilled" }, () => undefined)
-        .with({ status: "rejected" }, ({ reason }) => {
-          rethrowUnlessActivityFailure(reason);
-          log.warn("turn: tool call out of attempts", {
-            conversationId: run.conversationId,
-            turnId: at.turnId,
-            iteration: at.iteration,
-            position: group[index]?.position,
-          });
-        })
-        .exhaustive();
-    }
+    const ran = await abandonable(run, async () => {
+      const results = await Promise.allSettled(
+        group.map((call) => toolCallBy[call.retry]({ ...at, position: call.position })),
+      );
+      for (const [index, result] of results.entries()) {
+        match(result)
+          .with({ status: "fulfilled" }, () => undefined)
+          .with({ status: "rejected" }, ({ reason }) => {
+            rethrowUnlessActivityFailure(reason);
+            log.warn("turn: tool call out of attempts", {
+              conversationId: run.conversationId,
+              turnId: at.turnId,
+              iteration: at.iteration,
+              position: group[index]?.position,
+            });
+          })
+          .exhaustive();
+      }
+      return null;
+    });
+    if (isMatching({ kind: "abandoned" }, ran)) return ran;
     settled += group.length;
   }
+  return { kind: "ran", value: null };
 }
 
 async function degradeAndFinish(
@@ -839,8 +1075,12 @@ async function degradeAndFinish(
 ): Promise<Ended> {
   const { turnId, generation, iteration, reason } = degrade;
   run.phase = { kind: "closing", turnId, iteration, step: "degrade" };
-  await degradedReply({ turnId, generation, reason });
-  return finish(run, turnId, reason);
+  const replied = await abandonable(run, () => degradedReply({ turnId, generation, reason }));
+  return match(replied)
+    .returnType<Promise<Ended>>()
+    .with({ kind: "abandoned" }, async () => ABANDONED)
+    .with({ kind: "ran" }, () => finish(run, turnId, reason))
+    .exhaustive();
 }
 
 /** The ending: close the stream, persist the reply and its deliveries, deliver and announce it, then its telemetry. */
@@ -951,22 +1191,25 @@ async function closeFailedStream(run: Run): Promise<void> {
   }
 }
 
+/** Fail's verdict at the exit. */
+type ExitWritten = FailTurnVerdict | { kind: "conversation_not_found" };
+
 /** Fail's `entered` telemetry, for an arming Fail. */
 type Entered = FlowEventOf<"conversation/cooldown/entered">;
 
 /**
  * Fail with `kind`, then the failure notice `exitOwesNotice` gives Fail's
- * verdict, then an armed cooldown's telemetry. Its callers run it
- * non-cancellable.
+ * verdict, then an armed cooldown's telemetry; Fail's verdict. Its callers
+ * run it non-cancellable.
  */
-async function writeExit(run: Run, kind: TurnFailKind): Promise<void> {
+async function writeExit(run: Run, kind: TurnFailKind): Promise<ExitWritten> {
   const { conversationId, executionKey } = run;
   run.phase = { kind: "failing", turnId: run.turnId, failureKind: kind };
   const writeKey = turnFailedWriteKey(executionKey);
   const written = await failTurnAndArm({ conversationId, executionKey, kind, writeKey });
   if (!written.ok) {
     log.warn("turn: conversation not found at the exit", { conversationId, kind });
-    return;
+    return written.error;
   }
   // The notice names the admitted turn, else the turn Fail found by the key.
   const [turnId, entered] = match(written.value)
@@ -1005,32 +1248,42 @@ async function writeExit(run: Run, kind: TurnFailKind): Promise<void> {
     await bestEffort(run, "notifyTurnFailure", () => notifyTurnFailure({ conversationId, turnId }));
   }
   if (entered !== null) await bestEffort(run, "emit", () => emitTelemetry([entered]));
+  return written.value;
 }
 
 /**
- * The exit after a failure out of attempts. A cancellation of the workflow
- * during its stream close follows the native-cancel rule: the turn fails
- * `cancelled` and the cancellation is rethrown.
+ * The exit after a failure out of attempts or an abandon, with Fail's
+ * verdict. A cancellation of the workflow during its
+ * stream close follows the native-cancel rule: the pending controls are
+ * superseded, the turn fails `cancelled` and the cancellation is rethrown.
  */
-async function exit(run: Run, kind: TurnFailKind): Promise<TurnWorkflowResult> {
+async function exit(
+  run: Run,
+  kind: TurnFailKind,
+): Promise<{ result: TurnWorkflowResult; written: ExitWritten }> {
   run.phase = { kind: "failing", turnId: run.turnId, failureKind: kind };
   try {
     await closeFailedStream(run);
   } catch (error) {
     if (!isCancellation(error)) throw error;
+    supersedePending(run, "failed");
     await CancellationScope.nonCancellable(() => writeExit(run, "cancelled"));
+    run.phase = { kind: "done", outcome: "failed" };
+    await closeControls(run, "failed");
     throw error;
   }
-  await CancellationScope.nonCancellable(() => writeExit(run, kind));
-  return { status: "failed", kind };
+  const written = await CancellationScope.nonCancellable(() => writeExit(run, kind));
+  return { result: { status: "failed", kind }, written };
 }
 
 /**
- * The native cancel's exit: an admitted turn fails `cancelled` and gets the
+ * The native cancel's exit: the pending controls are answered `superseded {
+ * by: "failed" }`, then an admitted turn fails `cancelled` and gets the
  * notice, its cleanup non-cancellable. Admission is non-cancellable and sets
  * `turnId` before any cancellable step, so a run with none admitted no turn.
  */
 async function cancelExit(run: Run): Promise<void> {
+  supersedePending(run, "failed");
   if (run.turnId === null) return;
   await CancellationScope.nonCancellable(async () => {
     run.phase = { kind: "failing", turnId: run.turnId, failureKind: "cancelled" };
