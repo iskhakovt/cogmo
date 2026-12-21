@@ -11,6 +11,7 @@
 import { err, ok, type Result } from "neverthrow";
 import { match } from "ts-pattern";
 import type { Transactor } from "../../db/index.js";
+import { logger } from "../../logger.js";
 import { resultActivity } from "../../temporal/activity.js";
 import type {
   ResumePausedTurnActivities,
@@ -20,10 +21,14 @@ import type {
 import type { TurnControlUnreachable } from "../handle-message/turn-control.js";
 import type { TurnStore } from "../store/turns.js";
 import {
+  type DeadlineTimer,
+  errorName,
   type PhaseRetry,
   sendTurnControl,
   TURN_CONTROL_DEADLINES,
   type TurnControlPort,
+  type TurnControlSent,
+  withinDeadline,
 } from "./send-turn-control.js";
 
 export interface ResumePausedTurnDeps {
@@ -31,30 +36,41 @@ export interface ResumePausedTurnDeps {
   turnStore: Pick<TurnStore, "getTurn">;
   turnControl: TurnControlPort;
   phaseRetry: PhaseRetry;
-  clock: () => Date;
+  timer: DeadlineTimer;
 }
 
 /**
- * The workflow's verdict on the request, sent under a deadline
- * `TURN_CONTROL_DEADLINES.activityMs` from the attempt's start, before the
- * turn's read. A turn with no row has no running workflow to resume:
- * `not_running`.
+ * The workflow's verdict on the request, under a deadline
+ * `TURN_CONTROL_DEADLINES.activityMs` from the attempt's start that bounds
+ * the turn's read and the send alike. A turn with no row has no running
+ * workflow to resume: `not_running`.
  */
 export async function resumePausedTurn(
   deps: ResumePausedTurnDeps,
   args: ResumePausedTurnArgs,
 ): Promise<Result<ResumePausedTurnVerdict, TurnControlUnreachable>> {
-  const deadline = new Date(deps.clock().getTime() + TURN_CONTROL_DEADLINES.activityMs);
-  const turn = await deps.runInTx((tx) => deps.turnStore.getTurn(tx, args.turnId));
-  if (turn === undefined) return ok({ kind: "not_running" });
-  const sent = await sendTurnControl(
-    { ...deps, now: () => deps.clock().getTime() },
-    {
-      executionKey: turn.executionKey,
-      updateId: args.requestId,
-      request: { action: "resume_now", generation: args.generation },
-      deadline,
+  const deadline = new Date(deps.timer.now() + TURN_CONTROL_DEADLINES.activityMs);
+  const sent = await withinDeadline(
+    deps.timer,
+    deadline,
+    async (): Promise<Result<TurnControlSent, TurnControlUnreachable>> => {
+      const turn = await deps.runInTx((tx) => deps.turnStore.getTurn(tx, args.turnId));
+      if (turn === undefined) return ok({ kind: "not_running" });
+      return sendTurnControl(
+        { ...deps, now: () => deps.timer.now() },
+        {
+          executionKey: turn.executionKey,
+          updateId: args.requestId,
+          request: { action: "resume_now", generation: args.generation },
+          deadline,
+        },
+      );
     },
+    (error) =>
+      logger.warn(
+        { turnId: args.turnId, requestId: args.requestId, errorName: errorName(error) },
+        "resume-paused-turn failed after its deadline",
+      ),
   );
   if (sent.isErr()) return err(sent.error);
   return ok(

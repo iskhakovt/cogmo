@@ -18,6 +18,7 @@ import { ApplicationFailure } from "@temporalio/common";
 import { err, ok, type Result } from "neverthrow";
 import { isMatching } from "ts-pattern";
 import { z } from "zod";
+import { logger } from "../../logger.js";
 import {
   TURN_CONTROL_REJECTIONS,
   TURN_CONTROL_SUPERSEDED_BY,
@@ -91,7 +92,7 @@ export const PHASE_RETRIES = { retries: 3, delayMs: 1_000 } as const;
  * (design/turn-workflow.md → Controls).
  */
 export const TURN_CONTROL_DEADLINES = {
-  /** Inside `resumePausedTurn`'s 30 s attempt, which also reads the turn. */
+  /** Inside `resumePausedTurn`'s 30 s attempt, the turn's read included. */
   activityMs: 20_000,
   /** An abandon during a model call waits for its cancellation or 15 s heartbeat timeout. */
   cliMs: 60_000,
@@ -132,10 +133,9 @@ function isUnreachable(error: unknown): boolean {
 
 /**
  * The port over a Temporal workflow client. The deadline is the port's own:
- * the call races a timer set to the time left, and a send past it is
- * `unreachable` while the abandoned call settles unobserved. A worker's
- * `NativeConnection` sends a `withDeadline` deadline as each RPC's timeout,
- * which its own retries reapply, and ignores an abort signal, so
+ * the call runs `withinDeadline`, and a send past it is `unreachable`. A
+ * worker's `NativeConnection` sends a `withDeadline` deadline as each RPC's
+ * timeout, which its own retries reapply, and ignores an abort signal, so
  * `withDeadline` only bounds each RPC. The validator rejects with an
  * `ApplicationFailure` whose type is the reason; the server answers an
  * update to a closed or unknown workflow with `NOT_FOUND`, which the client
@@ -170,25 +170,62 @@ export function temporalTurnControl(
   }
 
   return {
-    async send(args) {
-      const left = args.deadline.getTime() - timer.now();
-      if (left <= 0) return unreachable();
-      const expiry = new AbortController();
-      const sent = call(args);
-      // Past the deadline nothing awaits the call: its later failure is dropped here.
-      sent.catch(() => undefined);
-      // An aborted sleep rejects; by then the race is decided.
-      const expired = timer
-        .sleep(left, expiry.signal)
-        .catch(() => undefined)
-        .then(() => unreachable());
-      try {
-        return await Promise.race([sent, expired]);
-      } finally {
-        expiry.abort();
-      }
-    },
+    send: (args) =>
+      withinDeadline(
+        timer,
+        args.deadline,
+        () => call(args),
+        (error) =>
+          logger.warn(
+            {
+              executionKey: args.executionKey,
+              updateId: args.updateId,
+              errorName: errorName(error),
+            },
+            "turn control call failed after its deadline",
+          ),
+      ),
   };
+}
+
+/**
+ * `work`'s result, or `unreachable` if `deadline` passes first; a deadline
+ * already passed runs nothing. Past the deadline nothing awaits `work`: its
+ * result is dropped and its failure goes to `onLateFailure`. A failure
+ * before the deadline propagates.
+ */
+export async function withinDeadline<T>(
+  timer: DeadlineTimer,
+  deadline: Date,
+  work: () => Promise<Result<T, TurnControlUnreachable>>,
+  onLateFailure: (error: unknown) => void,
+): Promise<Result<T, TurnControlUnreachable>> {
+  const left = deadline.getTime() - timer.now();
+  if (left <= 0) return unreachable();
+  const expiry = new AbortController();
+  let expired = false;
+  const worked = work();
+  worked.catch((error: unknown) => {
+    if (expired) onLateFailure(error);
+  });
+  const timedOut = timer.sleep(left, expiry.signal).then(
+    () => {
+      expired = true;
+      return unreachable();
+    },
+    // The sleep's abort: by then the race is decided.
+    () => unreachable(),
+  );
+  try {
+    return await Promise.race([worked, timedOut]);
+  } finally {
+    expiry.abort();
+  }
+}
+
+/** An error's name, never its message, which can carry request content. */
+export function errorName(error: unknown): string {
+  return error instanceof Error ? error.name : typeof error;
 }
 
 /**

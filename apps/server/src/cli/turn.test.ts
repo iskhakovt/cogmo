@@ -9,15 +9,15 @@ import { mock } from "vitest-mock-extended";
 import type { AgentStore } from "../agent/store/index.js";
 import type { Turn } from "../agent/store/turns.js";
 import {
+  type DeadlineTimer,
   PHASE_RETRIES,
-  systemTimer,
   type TurnControlPort,
   type TurnControlSent,
   temporalTurnControl,
 } from "../agent/turn/send-turn-control.js";
 import { OwedEventSchema } from "../temporal/owed/events.js";
 import type { OwedEventStore } from "../temporal/store/index.js";
-import { captureIo, fakeRunInTx, turnFixture } from "../test/factories.js";
+import { captureIo, fakeRunInTx, manualTimer, turnFixture } from "../test/factories.js";
 import { type CliIo, type LoadDeps, runCli } from "./run.js";
 import { type TurnCliDeps, type TurnControlCliDeps, turnCli } from "./turn.js";
 
@@ -56,6 +56,9 @@ function deps() {
 /** The CLI's clock. */
 const NOW = new Date("2026-12-21T12:00:00.000Z");
 
+/** A timer at `NOW` whose deadline never fires within a test. */
+const IDLE: DeadlineTimer = { now: () => NOW.getTime(), sleep: () => new Promise(() => undefined) };
+
 /** A control port answering each send in turn with `sent`, and a phase retry that doesn't wait. */
 function controlDeps(...sent: ReadonlyArray<TurnControlSent>) {
   const port = mock<TurnControlPort>();
@@ -63,7 +66,7 @@ function controlDeps(...sent: ReadonlyArray<TurnControlSent>) {
   const control: TurnControlCliDeps = {
     withTurnControl: (use) => use(port),
     phaseRetry: { ...PHASE_RETRIES, wait: vi.fn(async () => undefined) },
-    clock: () => NOW,
+    timer: IDLE,
   };
   const withTurnControl = vi.spyOn(control, "withTurnControl");
   return { port, withTurnControl, control };
@@ -199,6 +202,7 @@ describe("turnCli", () => {
   describe("resume and abandon", () => {
     const TURN_ID = "turn-1";
     const SUBJECT = `Turn ${TURN_ID} of conversation ${CONVERSATION_ID}`;
+    const UNREACHABLE = `Conversation ${CONVERSATION_ID}: unreachable; no answer within 60 s.`;
 
     function holding(turn: Turn | undefined) {
       const d = deps();
@@ -299,7 +303,7 @@ describe("turnCli", () => {
 
       await run(["abandon", CONVERSATION_ID], d, captureIo().io, {
         ...control,
-        clock: () => new Date(at),
+        timer: { ...IDLE, now: () => at },
       });
       expect(port.send).toHaveBeenCalledExactlyOnceWith(
         expect.objectContaining({ deadline: new Date(NOW.getTime() + 60_000) }),
@@ -316,18 +320,35 @@ describe("turnCli", () => {
       workflow.getHandle.mockReturnValue(handle);
       workflow.withDeadline.mockImplementation((_deadline, fn) => fn());
       const control: TurnControlCliDeps = {
-        withTurnControl: (use) => use(temporalTurnControl(workflow, systemTimer())),
+        withTurnControl: (use) => use(temporalTurnControl(workflow, IDLE)),
         phaseRetry: { ...PHASE_RETRIES, wait: vi.fn(async () => undefined) },
-        clock: () => NOW,
+        timer: IDLE,
       };
 
       for (const action of ["resume", "abandon"]) {
         expect(await run([action, CONVERSATION_ID], holding(paused(1)), io, control)).toBe(1);
       }
-      expect(err).toEqual([
-        `${SUBJECT}: unreachable; no answer from Temporal within 60 s.`,
-        `${SUBJECT}: unreachable; no answer from Temporal within 60 s.`,
-      ]);
+      expect(handle.executeUpdate).toHaveBeenCalledTimes(2);
+      expect(err).toEqual([UNREACHABLE, UNREACHABLE]);
+      expect(out).toEqual([]);
+    });
+
+    it("prints unreachable at the deadline when the held turn's read never settles (exit 1)", async () => {
+      const { io, out, err } = captureIo();
+      const { withTurnControl, control } = controlDeps({
+        kind: "answered",
+        answer: { kind: "abandoned" },
+      });
+      const { timer, sleep, expire } = manualTimer(NOW.getTime());
+      const d = deps();
+      d.agentStore.getConversation.mockReturnValue(new Promise(() => undefined));
+
+      const exit = run(["abandon", CONVERSATION_ID], d, io, { ...control, timer });
+      await vi.waitFor(() => expect(sleep).toHaveBeenCalledWith(60_000, expect.any(AbortSignal)));
+      expire();
+      expect(await exit).toBe(1);
+      expect(withTurnControl).not.toHaveBeenCalled();
+      expect(err).toEqual([UNREACHABLE]);
       expect(out).toEqual([]);
     });
 

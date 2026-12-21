@@ -10,6 +10,7 @@ import { ApplicationFailure } from "@temporalio/common";
 import { err, ok } from "neverthrow";
 import { describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
+import { logger } from "../../logger.js";
 import { TURN_CONTROL_REJECTIONS } from "../handle-message/turn-control.js";
 import {
   type DeadlineTimer,
@@ -209,6 +210,32 @@ describe("temporalTurnControl", () => {
     }
   });
 
+  it("logs a failure after the deadline with the execution key, the update id and the error's name only", async () => {
+    const { workflow, handle } = client();
+    const { promise, reject } = Promise.withResolvers<never>();
+    handle.executeUpdate.mockReturnValue(promise);
+    const { timer } = firing(STARTED);
+    const warn = vi.spyOn(logger, "warn").mockImplementation(() => undefined);
+    const unhandled = vi.fn();
+    process.on("unhandledRejection", unhandled);
+    try {
+      expect(await settledSoon(temporalTurnControl(workflow, timer).send(SEND))).toEqual(
+        err({ kind: "unreachable" }),
+      );
+      reject(new TypeError("a message that can carry request content"));
+      await vi.waitFor(() => expect(warn).toHaveBeenCalledOnce());
+      expect(warn).toHaveBeenCalledWith(
+        { executionKey: SEND.executionKey, updateId: SEND.updateId, errorName: "TypeError" },
+        expect.any(String),
+      );
+      expect(JSON.stringify(warn.mock.calls)).not.toContain("request content");
+      expect(unhandled).not.toHaveBeenCalled();
+    } finally {
+      process.off("unhandledRejection", unhandled);
+      warn.mockRestore();
+    }
+  });
+
   it("refuses an answer outside the contract", async () => {
     const { workflow, handle } = client();
     handle.executeUpdate.mockResolvedValue({ kind: "superseded", by: "interrupt" });
@@ -287,7 +314,7 @@ describe("sendTurnControl", () => {
     expect(phaseRetry.wait).not.toHaveBeenCalled();
   });
 
-  it("sends nothing more when the deadline passes during the wait", async () => {
+  it("returns unreachable without a second wait when the budget left can't cover it", async () => {
     const turnControl = mock<TurnControlPort>();
     turnControl.send.mockResolvedValue(PHASE);
     let clock = DEADLINE.getTime() - 1_500;
@@ -302,6 +329,29 @@ describe("sendTurnControl", () => {
       err({ kind: "unreachable" }),
     );
     expect(turnControl.send).toHaveBeenCalledTimes(2);
+    expect(phaseRetry.wait).toHaveBeenCalledOnce();
+  });
+
+  it("sends nothing more when the wait oversleeps past the deadline", async () => {
+    const { workflow, handle } = client();
+    handle.executeUpdate.mockRejectedValue(rejection("phase"));
+    let clock = DEADLINE.getTime() - 1_500;
+    const timer: DeadlineTimer = { now: () => clock, sleep: () => new Promise(() => undefined) };
+    const phaseRetry: PhaseRetry = {
+      ...PHASE_RETRIES,
+      // The process sleeps through the remaining 1.5 s and past the deadline.
+      wait: vi.fn(async () => {
+        clock += 2_000;
+      }),
+    };
+
+    expect(
+      await sendTurnControl(
+        { turnControl: temporalTurnControl(workflow, timer), phaseRetry, now: () => clock },
+        SEND,
+      ),
+    ).toEqual(err({ kind: "unreachable" }));
+    expect(handle.executeUpdate).toHaveBeenCalledOnce();
     expect(phaseRetry.wait).toHaveBeenCalledOnce();
   });
 });

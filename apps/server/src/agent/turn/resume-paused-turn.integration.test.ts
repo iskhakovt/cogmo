@@ -158,6 +158,7 @@ beforeAll(async () => {
     if (turn === undefined) return undefined;
     return turnFixture("paused", { id: turnId, executionKey: turn.executionKey });
   });
+  const timer = systemTimer();
   flow = await startFlowHarness(
     turnFunctions().filter((fn) => fn.id === "handle-message" || fn.id === "resume-paused-turn"),
     FLOW_CAPS,
@@ -170,11 +171,10 @@ beforeAll(async () => {
           turnStore,
           // The harness's client exists only once `startFlowHarness` returns.
           turnControl: {
-            send: (send) =>
-              temporalTurnControl(flow.temporal.client.workflow, systemTimer()).send(send),
+            send: (send) => temporalTurnControl(flow.temporal.client.workflow, timer).send(send),
           },
           phaseRetry: { ...PHASE_RETRIES, wait: sleep },
-          clock: () => new Date(),
+          timer,
         }),
       },
     },

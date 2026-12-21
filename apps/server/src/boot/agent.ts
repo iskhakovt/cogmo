@@ -199,6 +199,8 @@ export function createAgentFunctions(
   // The chat turn on Temporal (design/turn-workflow.md): routing, the turn
   // workflow's activities, its lane report, `/repair`'s resume, the reconciler
   // and the retention sweep.
+  // `/repair`'s resume sets its deadline on the clock its port enforces it with.
+  const controlTimer = systemTimer();
   const turnActivities = {
     ...createRouteWakeActivities({
       runInTx: core.runInTx,
@@ -240,9 +242,9 @@ export function createAgentFunctions(
     ...createResumePausedTurnActivities({
       runInTx: core.runInTx,
       turnStore: core.agentStore,
-      turnControl: temporalTurnControl(temporal.client.workflow, systemTimer()),
+      turnControl: temporalTurnControl(temporal.client.workflow, controlTimer),
       phaseRetry: { ...PHASE_RETRIES, wait: (ms) => sleepFor(ms) },
-      clock: () => new Date(),
+      timer: controlTimer,
     }),
     ...createTurnReconcileActivities({
       runInTx: core.runInTx,

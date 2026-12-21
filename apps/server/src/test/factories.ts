@@ -19,6 +19,7 @@ import type { Turn, TurnInboundRow, TurnStore } from "../agent/store/turns.js";
 import type { ToolCallContext, ToolRegistry } from "../agent/tools.js";
 import { openTranscript, type Transcript } from "../agent/transcript.js";
 import { baseDigest, type PrefixViolationPolicy } from "../agent/transcript-head.js";
+import type { DeadlineTimer } from "../agent/turn/send-turn-control.js";
 import type { CliIo } from "../cli/run.js";
 import type { Transactor } from "../db/transactor.js";
 import type { LlmProvider } from "../llm/provider.js";
@@ -65,6 +66,32 @@ export const FAKE_TX = { __mockTx: true } as never;
  * mock-based test imports the same sentinel.
  */
 export const fakeRunInTx: Transactor = (cb) => cb(FAKE_TX);
+
+/**
+ * A `DeadlineTimer` on a clock the test moves: `advance(ms)` moves `now`,
+ * and every `sleep` ends when the test calls `expire()`, or rejects on its
+ * signal's abort.
+ */
+export function manualTimer(start: number) {
+  let at = start;
+  const expiry = Promise.withResolvers<void>();
+  const sleep = vi.fn(
+    (_ms: number, signal: AbortSignal) =>
+      new Promise<void>((resolve, reject) => {
+        void expiry.promise.then(() => resolve());
+        signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+      }),
+  );
+  const timer: DeadlineTimer = { now: () => at, sleep };
+  return {
+    timer,
+    sleep,
+    advance: (ms: number) => {
+      at += ms;
+    },
+    expire: () => expiry.resolve(),
+  };
+}
 
 /** `created_at` of the turn row `mockAgentStore` finds: 08:14 UTC on a Friday. */
 export const MOCK_MESSAGE_CREATED_AT = new Date("2026-09-25T08:14:00.000Z");

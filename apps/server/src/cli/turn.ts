@@ -6,6 +6,7 @@
 
 import { randomUUID } from "node:crypto";
 import { command, positional, subcommands } from "cmd-ts";
+import { ok, type Result } from "neverthrow";
 import { match } from "ts-pattern";
 import type {
   TurnControlRequest,
@@ -18,12 +19,16 @@ import {
   recordOperatorWake,
 } from "../agent/turn/record-operator-wake.js";
 import {
+  type DeadlineTimer,
+  errorName,
   type PhaseRetry,
   sendTurnControl,
   TURN_CONTROL_DEADLINES,
   type TurnControlPort,
   type TurnControlSent,
+  withinDeadline,
 } from "../agent/turn/send-turn-control.js";
+import { logger } from "../logger.js";
 import type { OwedEventStore } from "../temporal/store/index.js";
 import { uuid } from "./args.js";
 import type { CliIo, LoadDeps } from "./run.js";
@@ -39,7 +44,8 @@ export interface TurnControlCliDeps {
   /** Runs `use` over a Temporal connection opened for it and closed after. */
   withTurnControl<T>(use: (port: TurnControlPort) => Promise<T>): Promise<T>;
   phaseRetry: PhaseRetry;
-  clock: () => Date;
+  /** The clock the deadline is set on and the timer that ends it, the port's own. */
+  timer: DeadlineTimer;
 }
 
 const conversationId = positional({
@@ -117,11 +123,20 @@ async function wake(
 /** The conversation's held turn as one transaction reads it. */
 type HeldTurn = { kind: "no_conversation" } | { kind: "no_turn" } | { kind: "held"; turn: Turn };
 
+/** What an invocation found and, for a held turn it could control, what the send returned. */
+type ControlOutcome =
+  | { kind: "no_conversation" }
+  | { kind: "no_turn" }
+  | { kind: "not_paused"; turn: Turn }
+  | { kind: "sent"; turn: Turn; sent: TurnControlSent };
+
 /**
  * Send `turnControl` to the conversation's held turn and print one line of
  * ids and kinds: 0 for an answer (`resumed`, `abandoned`, `superseded`), 1
  * for no conversation, no turn, a `resume` of a turn that isn't paused, a
- * rejection, `not_running`, or `unreachable`.
+ * rejection, `not_running`, or `unreachable`. One deadline from the
+ * invocation's start bounds the held turn's read and the send alike, and the
+ * line prints only once the outcome is in.
  */
 async function control(
   action: "resume" | "abandon",
@@ -130,62 +145,62 @@ async function control(
   loadControlDeps: LoadDeps<TurnControlCliDeps>,
   io: CliIo,
 ): Promise<number> {
-  // One deadline per invocation, from its start, before any read.
   const controlDeps = await loadControlDeps();
-  const deadline = new Date(controlDeps.clock().getTime() + TURN_CONTROL_DEADLINES.cliMs);
-  const deps = await loadDeps();
+  const deadline = new Date(controlDeps.timer.now() + TURN_CONTROL_DEADLINES.cliMs);
+  const outcome = await withinDeadline(
+    controlDeps.timer,
+    deadline,
+    async () => controlOnce(action, args.conversationId, deadline, await loadDeps(), controlDeps),
+    (error) =>
+      logger.warn(
+        { conversationId: args.conversationId, errorName: errorName(error) },
+        "turn control failed after its deadline",
+      ),
+  );
+  return outcome.match(
+    (value) => report(value, args.conversationId, io),
+    (error) => reportUnreachable(error, args.conversationId, io),
+  );
+}
+
+async function controlOnce(
+  action: "resume" | "abandon",
+  conversationId: string,
+  deadline: Date,
+  deps: TurnCliDeps,
+  controlDeps: TurnControlCliDeps,
+): Promise<Result<ControlOutcome, TurnControlUnreachable>> {
   const held = await deps.runInTx(async (tx): Promise<HeldTurn> => {
-    const conversation = await deps.agentStore.getConversation(tx, args.conversationId);
+    const conversation = await deps.agentStore.getConversation(tx, conversationId);
     if (conversation === undefined) return { kind: "no_conversation" };
-    const turn = await deps.agentStore.findHeldTurn(tx, args.conversationId);
+    const turn = await deps.agentStore.findHeldTurn(tx, conversationId);
     return turn === undefined ? { kind: "no_turn" } : { kind: "held", turn };
   });
   return match(held)
-    .with({ kind: "no_conversation" }, async () => {
-      io.err(`No conversation ${args.conversationId}.`);
-      return 1;
-    })
-    .with({ kind: "no_turn" }, async () => {
-      io.err(`Conversation ${args.conversationId}: no_turn.`);
-      return 1;
-    })
-    .with({ kind: "held" }, ({ turn }) =>
-      controlHeld(action, turn, { conversationId: args.conversationId, deadline }, controlDeps, io),
-    )
+    .returnType<Promise<Result<ControlOutcome, TurnControlUnreachable>>>()
+    .with({ kind: "no_conversation" }, { kind: "no_turn" }, async (found) => ok(found))
+    .with({ kind: "held" }, ({ turn }) => controlHeld(action, turn, deadline, controlDeps))
     .exhaustive();
 }
 
 async function controlHeld(
   action: "resume" | "abandon",
   turn: Turn,
-  at: { conversationId: string; deadline: Date },
+  deadline: Date,
   controlDeps: TurnControlCliDeps,
-  io: CliIo,
-): Promise<number> {
-  const { conversationId, deadline } = at;
+): Promise<Result<ControlOutcome, TurnControlUnreachable>> {
   const request = requestFor(action, turn);
-  const subject = `Turn ${turn.id} of conversation ${conversationId}`;
-  if (request === null) {
-    io.err(`${subject}: not_paused (${turn.status}).`);
-    return 1;
-  }
+  if (request === null) return ok({ kind: "not_paused", turn });
   // One update id per invocation, minted before the first send and reused
   // by every retry.
   const updateId = randomUUID();
   const sent = await controlDeps.withTurnControl((turnControl) =>
     sendTurnControl(
-      {
-        turnControl,
-        phaseRetry: controlDeps.phaseRetry,
-        now: () => controlDeps.clock().getTime(),
-      },
+      { turnControl, phaseRetry: controlDeps.phaseRetry, now: () => controlDeps.timer.now() },
       { executionKey: turn.executionKey, updateId, request, deadline },
     ),
   );
-  return sent.match(
-    (value) => report(value, subject, io),
-    (error) => reportUnreachable(error, subject, io),
-  );
+  return sent.map((value) => ({ kind: "sent", turn, sent: value }));
 }
 
 /** `resume` names the paused generation, so only a paused turn takes one: null otherwise. */
@@ -203,18 +218,41 @@ function requestFor(action: "resume" | "abandon", turn: Turn): TurnControlReques
     .exhaustive();
 }
 
-function reportUnreachable(error: TurnControlUnreachable, subject: string, io: CliIo): number {
+function reportUnreachable(
+  error: TurnControlUnreachable,
+  conversationId: string,
+  io: CliIo,
+): number {
   return match(error)
     .with({ kind: "unreachable" }, () => {
       io.err(
-        `${subject}: unreachable; no answer from Temporal within ${TURN_CONTROL_DEADLINES.cliMs / 1_000} s.`,
+        `Conversation ${conversationId}: unreachable; no answer within ${TURN_CONTROL_DEADLINES.cliMs / 1_000} s.`,
       );
       return 1;
     })
     .exhaustive();
 }
 
-function report(sent: TurnControlSent, subject: string, io: CliIo): number {
+function report(outcome: ControlOutcome, conversationId: string, io: CliIo): number {
+  const subject = (turn: Turn) => `Turn ${turn.id} of conversation ${conversationId}`;
+  return match(outcome)
+    .with({ kind: "no_conversation" }, () => {
+      io.err(`No conversation ${conversationId}.`);
+      return 1;
+    })
+    .with({ kind: "no_turn" }, () => {
+      io.err(`Conversation ${conversationId}: no_turn.`);
+      return 1;
+    })
+    .with({ kind: "not_paused" }, ({ turn }) => {
+      io.err(`${subject(turn)}: not_paused (${turn.status}).`);
+      return 1;
+    })
+    .with({ kind: "sent" }, ({ turn, sent }) => reportSent(sent, subject(turn), io))
+    .exhaustive();
+}
+
+function reportSent(sent: TurnControlSent, subject: string, io: CliIo): number {
   return match(sent)
     .with({ kind: "answered" }, ({ answer }) => {
       const line = match(answer)

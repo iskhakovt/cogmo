@@ -1,15 +1,25 @@
+import type { WorkflowClient, WorkflowHandle } from "@temporalio/client";
 import { ApplicationFailure } from "@temporalio/common";
 import { err, ok } from "neverthrow";
 import { describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
-import { fakeRunInTx, turnFixture } from "../../test/factories.js";
+import { fakeRunInTx, manualTimer, turnFixture } from "../../test/factories.js";
 import type { ResumePausedTurnArgs } from "../handle-message/turn-activities.js";
 import type { TurnStore } from "../store/turns.js";
 import { createResumePausedTurnActivities, resumePausedTurn } from "./resume-paused-turn.js";
-import { PHASE_RETRIES, type TurnControlPort, type TurnControlSent } from "./send-turn-control.js";
+import {
+  type DeadlineTimer,
+  PHASE_RETRIES,
+  type TurnControlPort,
+  type TurnControlSent,
+  temporalTurnControl,
+} from "./send-turn-control.js";
 
 /** The activity's clock. */
 const NOW = new Date("2026-12-21T12:00:00.000Z");
+
+/** A timer at `NOW` whose deadline never fires within a test. */
+const IDLE: DeadlineTimer = { now: () => NOW.getTime(), sleep: () => new Promise(() => undefined) };
 
 const ARGS: ResumePausedTurnArgs = {
   requestId: "turn-resume-turn-1-2",
@@ -28,7 +38,7 @@ function deps(...sent: ReadonlyArray<TurnControlSent>) {
     turnControl.send.mockResolvedValueOnce(ok(each));
   }
   const phaseRetry = { ...PHASE_RETRIES, wait: vi.fn(async () => undefined) };
-  return { runInTx: fakeRunInTx, turnStore, turnControl, phaseRetry, clock: () => NOW };
+  return { runInTx: fakeRunInTx, turnStore, turnControl, phaseRetry, timer: IDLE };
 }
 
 describe("resumePausedTurn", () => {
@@ -49,7 +59,7 @@ describe("resumePausedTurn", () => {
     let at = NOW.getTime();
     const d = {
       ...deps({ kind: "answered", answer: { kind: "resumed" } }),
-      clock: () => new Date(at),
+      timer: { ...IDLE, now: () => at },
     };
     d.turnStore.getTurn.mockImplementation(async () => {
       at += 5_000;
@@ -117,6 +127,41 @@ describe("resumePausedTurn", () => {
     const d = deps({ kind: "answered", answer: { kind: "abandoned" } });
 
     await expect(resumePausedTurn(d, ARGS)).rejects.toThrow(/answered a resume abandoned/);
+  });
+
+  it("returns unreachable at the deadline when the turn's read never settles, and sends nothing", async () => {
+    const d = deps({ kind: "answered", answer: { kind: "resumed" } });
+    d.turnStore.getTurn.mockReturnValue(new Promise(() => undefined));
+    const { timer, sleep, expire } = manualTimer(NOW.getTime());
+
+    const resumed = resumePausedTurn({ ...d, timer }, ARGS);
+    await vi.waitFor(() => expect(sleep).toHaveBeenCalledWith(20_000, expect.any(AbortSignal)));
+    expire();
+    expect(await resumed).toEqual(err({ kind: "unreachable" }));
+    expect(d.turnControl.send).not.toHaveBeenCalled();
+  });
+
+  it("starts no update when the turn's read settles after the deadline", async () => {
+    const d = deps();
+    const read = Promise.withResolvers<ReturnType<typeof turnFixture>>();
+    d.turnStore.getTurn.mockReturnValue(read.promise);
+    const { timer, sleep, advance, expire } = manualTimer(NOW.getTime());
+    const handle = mock<WorkflowHandle>();
+    const workflow = mock<Pick<WorkflowClient, "getHandle" | "withDeadline">>();
+    workflow.getHandle.mockReturnValue(handle);
+    workflow.withDeadline.mockImplementation((_deadline, fn) => fn());
+
+    const resumed = resumePausedTurn(
+      { ...d, timer, turnControl: temporalTurnControl(workflow, timer) },
+      ARGS,
+    );
+    await vi.waitFor(() => expect(sleep).toHaveBeenCalled());
+    advance(20_000);
+    expire();
+    expect(await resumed).toEqual(err({ kind: "unreachable" }));
+    read.resolve(turnFixture("paused", { executionKey: "handle-message:turn-wake-1" }));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(handle.executeUpdate).not.toHaveBeenCalled();
   });
 
   it("returns unreachable when the send gets no answer", async () => {
