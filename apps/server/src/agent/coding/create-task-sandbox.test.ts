@@ -337,6 +337,30 @@ describe("createTaskSandbox", () => {
     expect(d.sandbox.create).not.toHaveBeenCalled();
   });
 
+  it.each([
+    { at: "while the Claude token loads", during: "load" },
+    { at: "under the create", during: "create" },
+  ] as const)("removes the askpass dir it wrote when cancelled $at", async ({ during }) => {
+    const cancelled = new AbortController();
+    const dir = join(ASKPASS_BASE, OWNER.taskId);
+    let written = false;
+    const d = deps(async (tx, secrets) => {
+      written = existsSync(dir);
+      if (during === "load") cancelled.abort();
+      return TOKEN_PRESENT(tx, secrets);
+    });
+    d.store.getTaskClaim.mockResolvedValue({ status: "verifying", claimedByRunId: OWNER.token });
+    vi.mocked(d.sandbox.create).mockImplementation(async (spec) => {
+      cancelled.abort();
+      return fakeCodingSandbox().sandbox.create(spec);
+    });
+
+    await expect(createTaskSandbox(d, VERIFY, cancelled.signal)).rejects.toThrow();
+    expect(written).toBe(true);
+    expect(existsSync(dir)).toBe(false);
+    expect(d.sandbox.create).toHaveBeenCalledTimes(during === "create" ? 1 : 0);
+  });
+
   it("a cancelled attempt removes nothing", async () => {
     const d = deps(TOKEN_PRESENT);
     const cancelled = new AbortController();

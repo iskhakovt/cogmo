@@ -19,6 +19,7 @@ import {
   presubmitFailure,
   type RunPresubmitArgs,
   runPresubmit,
+  scratchRef,
 } from "./presubmit-stage.js";
 import { type CodingTaskStatus, DrizzleCodingStore } from "./store/index.js";
 import { PRESUBMIT_FIX_PASSES, type PresubmitVerdict } from "./types.js";
@@ -372,7 +373,7 @@ describe("runPresubmit", () => {
     const { taskId } = await seed("verifying", SKILLS_CODING_REPO_NAME);
     const sha = await pushBranch();
     const h = harness(taskId, "verify-run-1");
-    const ref = `refs/cogmo-presubmit/${taskId}/1`;
+    const ref = scratchRef({ taskId, token: "verify-run-1", fixPass: 0, branchSha: sha }, 1);
     h.skillRunner.checkRegister.mockImplementation(async () => {
       // Another writer's lock on the ref, which `update-ref -d` cannot take.
       await writeFile(join(bare, `${ref}.lock`), "");
@@ -416,13 +417,56 @@ describe("runPresubmit", () => {
 
     expect(await stalled).toEqual(ok("proceed"));
     expect(await verdictOf(taskId)).toMatchObject({ kind: "passed", runId: "verify-run-1" });
-    expect(
-      refs[1]?.filter((line) => line.endsWith(`refs/cogmo-presubmit/${taskId}/1`)),
-    ).toHaveLength(1);
-    expect(
-      refs[1]?.filter((line) => line.endsWith(`refs/cogmo-presubmit/${taskId}/2`)),
-    ).toHaveLength(1);
+    const key = { taskId, token: "verify-run-1", fixPass: 0, branchSha: sha };
+    expect(refs[1]?.filter((line) => line.endsWith(scratchRef(key, 1)))).toHaveLength(1);
+    expect(refs[1]?.filter((line) => line.endsWith(scratchRef(key, 2)))).toHaveLength(1);
     expect(await scratchRefs()).toBe("");
+  });
+
+  it("a stalled attempt of an earlier pass removes only its own scratch ref", async () => {
+    const { taskId } = await seed("verifying", SKILLS_CODING_REPO_NAME);
+    const sha = await pushBranch();
+    const earlier = harness(taskId, "verify-run-0");
+    const later = harness(taskId, "verify-run-1");
+    const released = Promise.withResolvers<RegisterDryRun>();
+    const judging = Promise.withResolvers<void>();
+    earlier.skillRunner.checkRegister.mockImplementationOnce(async () => {
+      judging.resolve();
+      return released.promise;
+    });
+    let seen = "";
+    const laterKey = { taskId, token: "verify-run-1", fixPass: 1, branchSha: sha };
+
+    // Pass 0's attempt 1 stalls in its dry run; pass 1's attempt 1 starts.
+    const stalled = earlier.judge({ branchSha: sha, fixPass: 0 }, { attempt: 1 });
+    await judging.promise;
+    later.skillRunner.checkRegister.mockImplementationOnce(async () => {
+      // Pass 0's attempt ends now, its cleanup running while pass 1 judges.
+      released.resolve({ kind: "passed", sha, riskTier: "notify" });
+      await stalled;
+      seen = await scratchRefs();
+      return { kind: "passed", sha, riskTier: "notify" };
+    });
+
+    expect(await later.judge({ branchSha: sha, fixPass: 1 }, { attempt: 1 })).toEqual(
+      ok("proceed"),
+    );
+    expect(seen).toContain(scratchRef(laterKey, 1));
+    expect(await verdictOf(taskId)).toMatchObject({ kind: "passed", runId: "verify-run-1" });
+  });
+
+  it("fetches beside a scratch ref a released build left at the task's old name", async () => {
+    const { taskId } = await seed("verifying", SKILLS_CODING_REPO_NAME);
+    const sha = await pushBranch();
+    const h = harness(taskId, "verify-run-1");
+    // As a released build's fetch leaves it when its ref delete fails.
+    await git("-C", bare, "fetch", "-q", upstream, `+${BRANCH}:refs/cogmo-presubmit/${taskId}`);
+    h.skillRunner.checkRegister.mockResolvedValue({ kind: "passed", sha, riskTier: "notify" });
+
+    expect(await h.judge({ branchSha: sha, fixPass: 0 })).toEqual(ok("proceed"));
+
+    expect(h.skillRunner.checkRegister).toHaveBeenCalledTimes(1);
+    expect(await verdictOf(taskId)).toMatchObject({ kind: "passed" });
   });
 
   it("a refusal with no pass left fails, its findings cut at 8 KiB at a finding boundary", async () => {

@@ -8,6 +8,7 @@
  * other verdict proceeds to the PR.
  */
 
+import { createHash } from "node:crypto";
 import { err, ok, type Result, ResultAsync } from "neverthrow";
 import { isMatching, match, P } from "ts-pattern";
 import { logger } from "../../logger.js";
@@ -82,8 +83,8 @@ function stageUnavailable(sha: string | null, cause: StageCause, detail: string)
  * Otherwise the tip is judged under the watch and the verdict written under
  * the run's token, first write for the run and pass winning, so two
  * overlapping attempts both return the decision of the verdict that landed.
- * `attempt` is the activity's attempt number, which keeps each attempt's
- * scratch ref its own.
+ * `attempt` is the activity's attempt number, which with the run and pass
+ * keeps each attempt's scratch ref its own.
  */
 export async function runPresubmit(
   deps: PresubmitStageDeps,
@@ -117,11 +118,11 @@ export async function runPresubmit(
     async (signal) => {
       const judged = await judgeTip(deps.presubmit, {
         taskId: args.taskId,
+        ref: scratchRef(args, attempt),
         repo,
         branch: assignment.branch,
         branchSha: args.branchSha,
         identity: identity.value,
-        attempt,
         signal,
       });
       // `watchedWork` returns the watch's exit or throws Temporal's
@@ -219,16 +220,28 @@ interface JudgeArgs {
   branch: string;
   branchSha: string;
   identity: GitHubIdentity;
-  /** The activity's attempt, naming the attempt's own scratch ref. */
-  attempt: number;
+  /** The attempt's own scratch ref, `scratchRef`. */
+  ref: string;
   /** Aborting it stops the fetch and the dry run as their deadline does; nothing is judged. */
   signal: AbortSignal;
 }
 
 /**
+ * One attempt's scratch ref, flat under `refs/cogmo-presubmit/`:
+ * `<task-id>-<run>-<fixPass>-<attempt>`, where `<run>` is the first 16 hex
+ * digits of the run token's SHA-256, since the token's `:` is not allowed in a
+ * ref name. Attempts of one run, and of runs of other passes, never share a
+ * ref, and none nests beneath another ref of the directory.
+ */
+export function scratchRef(owner: RunPresubmitArgs, attempt: number): string {
+  const run = createHash("sha256").update(owner.token).digest("hex").slice(0, 16);
+  return `refs/cogmo-presubmit/${owner.taskId}-${run}-${owner.fixPass}-${attempt}`;
+}
+
+/**
  * Fetches the pushed branch from the remote into the bare repo, as the
- * auto-register does, under `refs/cogmo-presubmit/<task-id>/<attempt>`, and dry-runs
- * register on the fetched tip within the auto-register's deadline. The ref
+ * auto-register does, under the attempt's scratch ref, and dry-runs register
+ * on the fetched tip within the auto-register's deadline. The ref
  * sits outside `refs/heads/`, so no `cogmo skills register --branch` can name
  * it, and goes once the stage has its verdict. A failed fetch, a tip other
  * than the pushed one and the deadline judge nothing; a fetch or dry run the
@@ -236,7 +249,7 @@ interface JudgeArgs {
  * its deadline first keeps that verdict. Any other throw is a bug.
  */
 async function judgeTip(deps: PresubmitDeps, args: JudgeArgs): Promise<Result<Judged, Aborted>> {
-  const ref = `refs/cogmo-presubmit/${args.taskId}/${args.attempt}`;
+  const { ref } = args;
   const deadline = AbortSignal.timeout(REGISTER_TIMEOUT_MS);
   const signal = AbortSignal.any([deadline, args.signal]);
   try {

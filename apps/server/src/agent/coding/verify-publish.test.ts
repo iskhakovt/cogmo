@@ -262,6 +262,32 @@ describe("recordPrOpened", () => {
     expect(client.get).toHaveBeenCalledTimes(2);
   });
 
+  it("reads the PR again inside the activity's minute after a read hangs to its deadline", async () => {
+    const taskId = await pushedTask();
+    const client = prClient({ number: 9, sha: SHA });
+    const answer = client.get.getMockImplementation();
+    const started = Date.now();
+    client.get.mockImplementationOnce(
+      (params: { request: { signal: AbortSignal } }) =>
+        new Promise((_, reject) =>
+          params.request.signal.addEventListener("abort", () =>
+            reject(params.request.signal.reason),
+          ),
+        ),
+    );
+    if (answer !== undefined) client.get.mockImplementationOnce(answer);
+
+    const recorded = await recordPrOpened(
+      deps(client.factory),
+      { taskId, token: TOKEN, prNumber: 9, branchSha: SHA },
+      AbortSignal.timeout(60_000),
+    );
+
+    expect(expectOk(recorded)).toBe("advanced");
+    expect(client.get).toHaveBeenCalledTimes(2);
+    expect(Date.now() - started).toBeLessThan(60_000);
+  }, 70_000);
+
   it("fails a task that holds another PR, naming the held one", async () => {
     const taskId = await pushedTask();
     await tx((trx) => store.attachTaskPr(trx, taskId, PARKED_PR_METADATA));

@@ -38,9 +38,11 @@ const log = logger.child({ component: "coding.open-pr" });
 
 /**
  * How long one GitHub request waits: a lookup, a read, or a create, whose
- * outcome then reads as ambiguous.
+ * outcome then reads as ambiguous. `openPullRequest`'s three requests (the
+ * lookup, the create, the adopt after it) fit its 2 minutes, and
+ * `recordPrOpened`'s read with one retry its minute.
  */
-const GITHUB_REQUEST_TIMEOUT_MS = 60_000;
+const GITHUB_REQUEST_TIMEOUT_MS = 25_000;
 
 /** One request's signal: the caller's, or the request's own deadline. */
 function requestSignal(signal: AbortSignal): AbortSignal {
@@ -239,7 +241,8 @@ export function getPullRequest(
         retries: 2,
         minTimeoutMs: 200,
         maxTimeoutMs: 2_000,
-        maxRetryTimeMs: 20_000,
+        // Long enough to retry after one request hung to its deadline.
+        maxRetryTimeMs: 30_000,
         context: "coding.get-pull-request",
         shouldRetry: (error) => !signal.aborted && transientGitHubError(error),
       },
