@@ -58,7 +58,12 @@ async function coolDown(conv: Seeded, lastErroredAt: string): Promise<void> {
 /** Admit the pending rows under `runId`'s key, returning the turn id. */
 async function admit(conv: Seeded, runId: string): Promise<string> {
   const admitted = await admitWake(
-    { runInTx: tx, turnStore: agentStore },
+    {
+      runInTx: tx,
+      turnStore: agentStore,
+      owedEvents: new DrizzleOwedEventStore(),
+      relay: { wake: async () => undefined },
+    },
     {
       conversationId: conv.conversationId,
       executionKey: `inngest:${runId}`,
@@ -168,7 +173,12 @@ describe("completeTurn", () => {
     await scheduledInbound(conv);
     // A second wake while the turn is open defers the new row to it.
     await admitWake(
-      { runInTx: tx, turnStore: agentStore },
+      {
+        runInTx: tx,
+        turnStore: agentStore,
+        owedEvents: new DrizzleOwedEventStore(),
+        relay: { wake: async () => undefined },
+      },
       {
         conversationId: conv.conversationId,
         executionKey: "inngest:run-2",

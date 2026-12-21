@@ -43,7 +43,6 @@ import {
   conversationCooldownLapseArmed,
 } from "../../inngest/events.js";
 import { logger } from "../../logger.js";
-import { resultActivity } from "../../temporal/activity.js";
 import type { OwedEvent } from "../../temporal/owed/events.js";
 import type { OwedEventRelay } from "../../temporal/owed/relay.js";
 import { type OwedEventStore, refusedOf } from "../../temporal/store/index.js";
@@ -52,7 +51,6 @@ import type {
   ConversationNotFound,
   FailTurnAndArmArgs,
   FailTurnVerdict,
-  TurnActivities,
 } from "../handle-message/turn-activities.js";
 import type { ConversationStore } from "../store/index.js";
 import type { CooldownState, TurnFailureKindValue } from "../store/schema.js";
@@ -253,22 +251,5 @@ function armed(
     cooldownSeconds: state.cooldownSeconds,
     consecutiveFailures: state.consecutiveFailures,
     causeClass,
-  };
-}
-
-/**
- * `failTurnAndArm`, Fail registered under the name of what it does:
- * `conversation_not_found` is an outcome; a database error or a bug throws,
- * and the workflow retries it without limit.
- *
- * @public consumed by `createTurnActivities`' deps and the worker's wiring (turn step 5, W2 and W7b).
- */
-export function createFailTurnActivities(
-  deps: FailTurnDeps,
-): Pick<TurnActivities, "failTurnAndArm"> {
-  return {
-    failTurnAndArm: resultActivity((args: FailTurnAndArmArgs) => failTurn(deps, args), {
-      conversation_not_found: "outcome",
-    }),
   };
 }

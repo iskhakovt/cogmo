@@ -4,9 +4,11 @@
  */
 
 import { eq, inArray, sql } from "drizzle-orm";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import type { Database, Transactor } from "../../db/index.js";
+import { DrizzleOwedEventStore } from "../../temporal/store/index.js";
+import { owedEvents } from "../../temporal/store/schema.js";
 import { seedConversation } from "../../test/agent-store-fixtures.js";
 import { assertKind, expectDefined } from "../../test/assertions.js";
 import { createTestDatabase, truncateAll } from "../../test/pglite.js";
@@ -14,7 +16,7 @@ import { inboundMessages } from "../../transport/store/schema.js";
 import { conversations, turns } from "../store/schema.js";
 import { DrizzleTranscriptStore } from "../store/transcript.js";
 import { DrizzleTurnStore } from "../store/turns.js";
-import { type Admission, admitWake, type Wake } from "./admit-wake.js";
+import { type Admission, admitTurn, admitWake, type Wake } from "./admit-wake.js";
 
 const IdRowsSchema = z.object({ rows: z.array(z.object({ id: z.string() })) });
 
@@ -22,6 +24,8 @@ let db: Database;
 let tx: Transactor;
 let close: () => Promise<void>;
 const turnStore = new DrizzleTurnStore();
+const relay = { wake: vi.fn(async () => undefined) };
+const deps = () => ({ runInTx: tx, turnStore, owedEvents: new DrizzleOwedEventStore(), relay });
 const transcript = new DrizzleTranscriptStore();
 
 beforeAll(async () => {
@@ -166,14 +170,11 @@ async function admit(
   trigger: string | null,
   over?: Wake,
 ): Promise<Admission> {
-  const result = await admitWake(
-    { runInTx: tx, turnStore },
-    {
-      conversationId: conv.conversationId,
-      executionKey: `inngest:${runId}`,
-      wake: over ?? { origin: "window", triggerInboundId: trigger },
-    },
-  );
+  const result = await admitWake(deps(), {
+    conversationId: conv.conversationId,
+    executionKey: `inngest:${runId}`,
+    wake: over ?? { origin: "window", triggerInboundId: trigger },
+  });
   return result._unsafeUnwrap();
 }
 
@@ -197,14 +198,11 @@ async function onlyTurn() {
 
 describe("admitWake", () => {
   it("is conversation_not_found for an unknown conversation", async () => {
-    const result = await admitWake(
-      { runInTx: tx, turnStore },
-      {
-        conversationId: crypto.randomUUID(),
-        executionKey: "inngest:run-1",
-        wake: { origin: "window", triggerInboundId: null },
-      },
-    );
+    const result = await admitWake(deps(), {
+      conversationId: crypto.randomUUID(),
+      executionKey: "inngest:run-1",
+      wake: { origin: "window", triggerInboundId: null },
+    });
     expect(result._unsafeUnwrapErr()).toEqual({ kind: "conversation_not_found" });
   });
 
@@ -329,9 +327,32 @@ describe("admitWake", () => {
         failureKind: "rows_deleted",
         settlementWake: "none",
       });
+      expect(await db.select().from(owedEvents)).toEqual([]);
+      expect(relay.wake).not.toHaveBeenCalled();
       // The conversation is free for its next arrival.
       const next = await inbound(conv, "scheduled");
       expect(ids(await admit(conv, "run-2", next))).toEqual([next]);
+    });
+
+    it("records the settlement wake an emptied turn owes its deferred rows, and wakes the relay", async () => {
+      const conv = await seedConversation(tx);
+      const a = await inbound(conv, "scheduled");
+      await admit(conv, "run-1", a);
+      const deferred = await inbound(conv, "scheduled");
+      assertKind(await admit(conv, "run-2", deferred), "deferred");
+      await db.delete(inboundMessages).where(eq(inboundMessages.id, a));
+
+      expect(await admit(conv, "run-1", a)).toEqual({ kind: "none" });
+      const turn = await onlyTurn();
+      expect(turn).toMatchObject({
+        status: "failed",
+        failureKind: "rows_deleted",
+        settlementWake: "owed",
+      });
+      const recorded = await db.select().from(owedEvents);
+      expect(recorded.map((row) => row.eventId)).toEqual([`turn-settled-${turn.id}`]);
+      expect(relay.wake).toHaveBeenCalledOnce();
+      expect(await statusOf(deferred)).toBe("pending");
     });
   });
 
@@ -486,5 +507,66 @@ describe("admitWake", () => {
       assertKind(second, "admitted");
       expect(second.turn.batchSource).toBe("scheduled");
     });
+  });
+});
+
+describe("admitTurn", () => {
+  function admitTurnOf(conv: Seeded, runId: string, trigger: string | null) {
+    return admitTurn(deps(), {
+      conversationId: conv.conversationId,
+      executionKey: `turn:${runId}`,
+      wake: { origin: "window", triggerInboundId: trigger },
+    });
+  }
+
+  it("returns the admitted turn by id and claim time", async () => {
+    const conv = await seedConversation(tx);
+    const row = await inbound(conv, "scheduled");
+
+    const verdict = (await admitTurnOf(conv, "run-1", row))._unsafeUnwrap();
+
+    const turn = await onlyTurn();
+    expect(verdict).toEqual({
+      kind: "admitted",
+      turnId: turn.id,
+      createdAt: turn.createdAt.toISOString(),
+    });
+  });
+
+  it("returns an open cooldown by its epoch, and whether the wake owes the notice", async () => {
+    const conv = await seedConversation(tx);
+    const user = await inbound(conv, "user");
+    await setCooldown(conv);
+    const [stored] = await db
+      .select({ cooldownState: conversations.cooldownState })
+      .from(conversations)
+      .where(eq(conversations.id, conv.conversationId));
+
+    expect((await admitTurnOf(conv, "run-1", user))._unsafeUnwrap()).toEqual({
+      kind: "cooldown",
+      notify: true,
+      lastErroredAt: expectDefined(stored?.cooldownState, "the cooldown").lastErroredAt,
+    });
+  });
+
+  it("passes none, deferred and settled through, and conversation_not_found as the error", async () => {
+    const conv = await seedConversation(tx);
+    expect((await admitTurnOf(conv, "run-1", null))._unsafeUnwrap()).toEqual({ kind: "none" });
+    const row = await inbound(conv, "scheduled");
+    assertKind((await admitTurnOf(conv, "run-2", row))._unsafeUnwrap(), "admitted");
+    const next = await inbound(conv, "scheduled");
+    expect((await admitTurnOf(conv, "run-3", next))._unsafeUnwrap()).toEqual({
+      kind: "deferred",
+      turnId: (await onlyTurn()).id,
+    });
+    await settle(conv, (await onlyTurn()).id);
+    expect((await admitTurnOf(conv, "run-2", row))._unsafeUnwrap()).toEqual({ kind: "settled" });
+
+    const gone = await admitTurn(deps(), {
+      conversationId: crypto.randomUUID(),
+      executionKey: "turn:run-4",
+      wake: { origin: "window", triggerInboundId: null },
+    });
+    expect(gone._unsafeUnwrapErr()).toEqual({ kind: "conversation_not_found" });
   });
 });

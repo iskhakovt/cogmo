@@ -1,13 +1,14 @@
 /**
  * The lane report's reading of a failed turn job (design/turn-workflow.md →
- * The lane report): the Fail kind a report's reason and failure type map to,
- * and which kinds owe the failure notice (the `turns` kind table).
- * Workflow-safe: pure functions and types only, so the report's workflow and
- * its use case share them.
+ * The lane report): the Fail kind a report's reason and failure type map to;
+ * and which kinds owe the failure notice (the `turns` kind table), the one
+ * decision the turn workflow, the report and the notice's binding share.
+ * Workflow-safe: pure functions and types only.
  */
 
 import { match } from "ts-pattern";
 import type { FailureReason } from "../../temporal/flow/types.js";
+import type { TurnFailureKindValue } from "../store/schema.js";
 import { type TurnFailKind, TurnFailKindSchema } from "./turn-activities.js";
 
 /**
@@ -26,8 +27,12 @@ export function reportFailKind(reason: FailureReason, failureType: string | null
     .exhaustive();
 }
 
-/** Whether a turn failed with `kind` owes its conversation the failure notice. */
-export function owesFailureNotice(kind: TurnFailKind): boolean {
+/**
+ * Whether a turn failed with `kind` owes its conversation the failure notice:
+ * every kind whose own rows wait for the next arrival. An `abandoned` turn's
+ * rows its settlement wake retries, and a `rows_deleted` one has none.
+ */
+export function owesFailureNotice(kind: TurnFailureKindValue): boolean {
   return match(kind)
     .with(
       "internal",
@@ -40,6 +45,6 @@ export function owesFailureNotice(kind: TurnFailKind): boolean {
       "terminated",
       () => true,
     )
-    .with("abandoned", () => false)
+    .with("abandoned", "rows_deleted", () => false)
     .exhaustive();
 }

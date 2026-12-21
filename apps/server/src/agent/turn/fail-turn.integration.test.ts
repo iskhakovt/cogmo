@@ -20,6 +20,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { findPgErrorByCode } from "../../db/pg-errors.js";
 import * as schema from "../../db/schemas.js";
 import { type Transactor, transactor } from "../../db/transactor.js";
+import { resultActivity } from "../../temporal/activity.js";
 import { FLOW_CAPS, flowWorkflowId } from "../../temporal/flow/dispatcher.js";
 import { OWED_RELAY_BOUNDS, startOwedEventRelay } from "../../temporal/owed/relay.js";
 import { createDualPublisher } from "../../temporal/publisher.js";
@@ -43,7 +44,7 @@ import {
 import { DrizzleAgentStore } from "../store/index.js";
 import { conversations, type TurnIterationOutcomeValue, turns } from "../store/schema.js";
 import { admitWake } from "./admit-wake.js";
-import { createFailTurnActivities, type FailTurnDeps, failTurn } from "./fail-turn.js";
+import { type FailTurnDeps, failTurn } from "./fail-turn.js";
 import type { FailExitArgs } from "./test/fail-exit.workflow.js";
 
 const agentStore = new DrizzleAgentStore();
@@ -92,7 +93,10 @@ beforeAll(async () => {
     }
     return observer(cb);
   };
-  const { failTurnAndArm } = createFailTurnActivities(failDeps(outageTransactor));
+  const failTurnAndArm = resultActivity(
+    (args: FailTurnAndArmArgs) => failTurn(failDeps(outageTransactor), args),
+    { conversation_not_found: "outcome" },
+  );
   const activities: CooldownLapseWakeActivities & {
     failTurnAndArm: (args: FailTurnAndArmArgs) => ReturnType<typeof failTurnAndArm>;
   } = {
@@ -164,7 +168,12 @@ async function openTurn(conv: Seeded): Promise<{ turnId: string; executionKey: s
   );
   const executionKey = `handle-message:${randomUUID()}`;
   const admission = await admitWake(
-    { runInTx: observer, turnStore: agentStore },
+    {
+      runInTx: observer,
+      turnStore: agentStore,
+      owedEvents: owedEventStore,
+      relay: { wake: async () => undefined },
+    },
     {
       conversationId: conv.conversationId,
       executionKey,

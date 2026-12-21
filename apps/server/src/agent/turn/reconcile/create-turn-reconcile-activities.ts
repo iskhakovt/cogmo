@@ -24,7 +24,6 @@ export type TurnReconcileDeps = ListStrandedTurnsDeps &
   RewakeSettlementDeps &
   AbandonTurnDeps;
 
-/** @public registered by `boot/agent.ts` (turn step 5, W7b). */
 export function createTurnReconcileActivities(deps: TurnReconcileDeps): TurnReconcileActivities {
   const abandon = resultActivity((args: StrandedTurn) => abandonTurn(deps, args), {
     conversation_not_found: "outcome",

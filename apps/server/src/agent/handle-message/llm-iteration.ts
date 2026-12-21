@@ -14,13 +14,19 @@ import type {
 } from "../../llm/types.js";
 import { logger } from "../../logger.js";
 import type { DeliveryRouter, RoutingContext } from "../../transport/delivery-router.js";
+import type { TransportStore } from "../../transport/store/index.js";
 import {
   decideIteration,
   type InterceptedCall,
   type LoopReplay,
   replayLoopControl,
 } from "../loop/control.js";
-import { reportedTransformations, runLlmIteration, type SentIterationOutcome } from "../loop.js";
+import {
+  llmIterStepId,
+  reportedTransformations,
+  runLlmIteration,
+  type SentIterationOutcome,
+} from "../loop.js";
 import type { DegradeSubtype } from "../repair.js";
 import { countServerMismatches } from "../server-mismatches.js";
 import type { AgentStore } from "../store/index.js";
@@ -44,6 +50,7 @@ import {
 import { turnCacheIntent } from "../turn-cache-intent.js";
 import { bindFrozenTools } from "../turn-tools.js";
 import { cancellable, turnRuns, writeUnlessCancelled } from "./attempt-guards.js";
+import { markTurnOriginals, rejectionOf } from "./mark-rejected-attachments.js";
 import { classifyProviderFailure, type ProviderFailureKind } from "./provider-failure.js";
 import { type RebuildTurnViewDeps, rebuildTurnView } from "./rebuild-turn-view.js";
 import { firstDivergingIteration } from "./replayed-heads.js";
@@ -52,6 +59,8 @@ import { turnStreamContext } from "./turn-stream-context.js";
 
 export interface LlmIterationDeps extends RebuildTurnViewDeps {
   agentStore: AgentStore;
+  transportStore: RebuildTurnViewDeps["transportStore"] &
+    Pick<TransportStore, "rejectAttachmentOriginals">;
   resolveProvider: LlmProviderResolver;
   deliveryRouter: Pick<DeliveryRouter, "prepareIteration" | "prepareAppend">;
   /** What the in-turn head check does when the rebuilt transcript lacks a stored head. */
@@ -221,7 +230,7 @@ async function runClaimed(
   };
 
   const resolved = await resolve(deps.resolveProvider, inputs.snapshot.model);
-  if (resolved.isErr()) return failed(deps, args, tools, resolved.error, turnLogger);
+  if (resolved.isErr()) return failed(deps, args, turn, tools, resolved.error, turnLogger);
   // Opening the stream's handles waits on the same read as each request.
   const lostBefore = settledOutcome(await ownership(deps, args, tools));
   if (lostBefore !== null) return lostBefore;
@@ -250,7 +259,7 @@ async function runClaimed(
     const lost = attempt.lost();
     if (lost !== null) return lost;
     if (!attempt.threw(error)) throw error;
-    return failed(deps, args, tools, classifyProviderFailure(error), turnLogger);
+    return failed(deps, args, turn, tools, classifyProviderFailure(error), turnLogger);
   }
   countServerMismatches(reportedTransformations(sent), "iteration");
 
@@ -467,10 +476,16 @@ function settledOutcome(held: Ownership): IterationOutcome | null {
     .exhaustive();
 }
 
-/** A provider failure as the attempt returns it, once the rows say no other attempt settled the iteration. */
+/**
+ * A provider failure as the attempt returns it, once the rows say no other
+ * attempt settled the iteration. A 400 or 413 on the turn's first iteration
+ * marks the originals its rows carried rejected first, so the next turn sends
+ * their placeholders (design/transport/attachments.md → Rejected attachments).
+ */
 async function failed(
   deps: LlmIterationDeps,
   args: LlmIterationArgs,
+  turn: Turn,
   tools: ToolRegistry,
   failure: { kind: ProviderFailureKind; status: number | null },
   turnLogger: Logger,
@@ -478,6 +493,22 @@ async function failed(
   const answer = settledOutcome(await ownership(deps, args, tools));
   if (answer !== null) return answer;
   turnLogger.warn({ kind: failure.kind, status: failure.status }, "the turn's iteration failed");
+  const rejection =
+    failure.status === null
+      ? null
+      : rejectionOf({ status: failure.status, step: llmIterStepId(args.iteration) });
+  if (rejection !== null) {
+    const marked = await deps.runInTx((tx) =>
+      markTurnOriginals(tx, deps, {
+        conversationId: turn.conversationId,
+        executionKey: turn.executionKey,
+        rejection,
+      }),
+    );
+    if (marked > 0) {
+      turnLogger.info({ rejection, marked }, "the provider refused the turn's attachments");
+    }
+  }
   return err({ kind: failure.kind });
 }
 

@@ -40,7 +40,11 @@ import type { ActivityOutcome } from "../temporal/activity.js";
 import { rethrowUnlessActivityFailure } from "../temporal/activity-failure.js";
 import type { FlowActivities } from "../temporal/flow/activities.js";
 import type { FlowEventOf } from "../temporal/flow/types.js";
-import { calculateElapsedCooldown, cooldownEnteredEventId } from "./cooldown.js";
+import {
+  calculateElapsedCooldown,
+  cooldownClearedEventId,
+  cooldownEnteredEventId,
+} from "./cooldown.js";
 import {
   TOOL_CALL_OPTIONS,
   TURN_ACTIVITY_OPTIONS,
@@ -57,12 +61,12 @@ import {
 import {
   degradedEventFields,
   failKindOf,
-  failureNoticeOwed,
   MAX_ITERATIONS,
   MAX_PARALLEL_CALLS,
   planCallGroups,
   shouldContinueAsNew,
 } from "./handle-message/turn-plan.js";
+import { owesFailureNotice } from "./handle-message/turn-report-kind.js";
 import type { TurnDegradeReasonValue } from "./store/schema.js";
 
 const { admitTurn } = proxyActivities<TurnActivities>(TURN_ACTIVITY_OPTIONS.admitTurn);
@@ -310,9 +314,11 @@ async function admitAndPrepare(run: Run): Promise<Ended> {
     .with({ kind: "none" }, { kind: "deferred" }, { kind: "settled" }, async ({ kind }) =>
       done({ status: "skipped", reason: kind }),
     )
-    .with({ kind: "cooldown" }, async ({ notify }) => {
+    .with({ kind: "cooldown" }, async ({ notify, lastErroredAt }) => {
       if (notify) {
-        await bestEffort(run, "notifyInCooldown", () => notifyInCooldown({ conversationId }));
+        await bestEffort(run, "notifyInCooldown", () =>
+          notifyInCooldown({ conversationId, lastErroredAt }),
+        );
       }
       return done({ status: "skipped", reason: "cooldown" });
     })
@@ -569,7 +575,7 @@ function endingEvents(
       : [
           {
             name: "conversation/cooldown/cleared" as const,
-            id: `cooldown-cleared-${conversationId}-${clearedCooldownEpoch}`,
+            id: cooldownClearedEventId(conversationId, clearedCooldownEpoch),
             data: {
               conversationId,
               clearedBy: "success" as const,
@@ -663,7 +669,7 @@ async function writeExit(run: Run, kind: TurnFailKind): Promise<void> {
   await match(notice)
     .with({ kind: "none" }, async () => undefined)
     .with({ kind: "owed" }, async ({ turnId }) => {
-      if (!failureNoticeOwed(kind)) return;
+      if (!owesFailureNotice(kind)) return;
       await bestEffort(run, "notifyTurnFailure", () =>
         notifyTurnFailure({ conversationId, turnId }),
       );

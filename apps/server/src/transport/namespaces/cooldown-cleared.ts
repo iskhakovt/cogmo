@@ -1,4 +1,4 @@
-import { calculateElapsedCooldown } from "../../agent/cooldown.js";
+import { calculateElapsedCooldown, cooldownClearedEventId } from "../../agent/cooldown.js";
 import type { CooldownState } from "../../agent/store/schema.js";
 import type { EventPublisher } from "../../inngest/durable.js";
 import {
@@ -36,7 +36,7 @@ export async function emitCooldownClearedIfAny(
         clearedBy,
         elapsedCooldownSeconds: calculateElapsedCooldown(priorState.lastErroredAt),
       },
-      `cooldown-cleared-${conversationId}-${priorState.lastErroredAt}`,
+      cooldownClearedEventId(conversationId, priorState.lastErroredAt),
     ),
   );
 }

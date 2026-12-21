@@ -9,7 +9,16 @@ import { err, ok, type Result } from "neverthrow";
 import * as R from "remeda";
 import { match } from "ts-pattern";
 import type { Transaction, Transactor } from "../../db/index.js";
+import { buildTurnSettledEvent } from "../../inngest/events.js";
+import { logger } from "../../logger.js";
+import type { OwedEventRelay } from "../../temporal/owed/relay.js";
+import { type OwedEventStore, refusedOf } from "../../temporal/store/index.js";
 import { isInCooldown } from "../cooldown.js";
+import type {
+  AdmitTurnArgs,
+  AdmitTurnVerdict,
+  ConversationNotFound,
+} from "../handle-message/turn-activities.js";
 import type { CooldownState } from "../store/schema.js";
 import type {
   LockedConversation,
@@ -37,11 +46,14 @@ export interface AdmitWakeDeps {
     | "consumeSettlementWake"
     | "failTurn"
   >;
+  /** Where a replay that fails its emptied turn records the settlement wake it owes. */
+  owedEvents: Pick<OwedEventStore, "record">;
+  relay: Pick<OwedEventRelay, "wake">;
 }
 
 export interface AdmitWakeArgs {
   conversationId: string;
-  /** The turn's execution key: the turn workflow's id, or `turn/execution-key.ts`'s on Inngest. */
+  /** The turn's execution key: the turn workflow's id. */
   executionKey: string;
   wake: Wake;
 }
@@ -75,6 +87,17 @@ export type Admission =
 
 export type AdmitWakeError = { kind: "conversation_not_found" };
 
+/** An admission, and the settlement wake its transaction recorded, if any. */
+interface Decided {
+  admission: Admission;
+  recorded: number;
+  refused: ReturnType<typeof refusedOf>;
+}
+
+function decided(admission: Admission): Result<Decided, AdmitWakeError> {
+  return ok({ admission, recorded: 0, refused: [] });
+}
+
 /**
  * Steps 1–5 of Admission, in one transaction that opens with the conversation
  * write, so every input is read after it: a replay of an open turn returns
@@ -83,91 +106,125 @@ export type AdmitWakeError = { kind: "conversation_not_found" };
  * `settled`; a settlement wake runs Consume first; a wake with no authorised
  * row is `none`; an open turn takes the rows by Defer; an open cooldown
  * claims nothing; otherwise Admit takes the authorised rows of the oldest
- * row's class and defers the other class to the new turn.
+ * row's class and defers the other class to the new turn. A `rows_deleted`
+ * Fail that owes its settlement wake records it in the same transaction, and
+ * the relay is woken after the commit.
  */
 export async function admitWake(
   deps: AdmitWakeDeps,
   args: AdmitWakeArgs,
 ): Promise<Result<Admission, AdmitWakeError>> {
-  const { turnStore } = deps;
-  return deps.runInTx(async (tx): Promise<Result<Admission, AdmitWakeError>> => {
-    const locked = await turnStore.lockConversationForTurn(tx, args.conversationId);
-    if (locked === undefined) return err({ kind: "conversation_not_found" });
-
-    const replayed = await turnStore.findTurnByExecutionKey(tx, args.executionKey);
-    if (replayed !== undefined) return replay(tx, deps, locked, replayed);
-
-    const authorised = await authorisedRows(tx, turnStore, locked, args.wake);
-    // Authorised rows are in id order, so the first is the oldest.
-    const [oldest] = authorised;
-    if (oldest === undefined) return ok({ kind: "none" });
-
-    const open = await turnStore.findOpenTurn(tx, args.conversationId);
-    if (open !== undefined) {
-      const deferred = await turnStore.deferToTurn(
-        tx,
-        locked,
-        open.id,
-        authorised.map((row) => row.id),
+  const result = await deps.runInTx((tx) => decide(tx, deps, args));
+  return result.map(({ admission, recorded, refused }) => {
+    if (refused.length > 0) {
+      logger.error(
+        { conversationId: args.conversationId, refused },
+        "admission: owed events refused",
       );
-      // The conversation write holds the open turn open for the transaction.
-      if (deferred.kind !== "transitioned") {
-        throw new Error(`admission: Defer to open turn ${open.id} read ${deferred.kind}`);
-      }
-      return ok({ kind: "deferred", turnId: open.id });
     }
-
-    const cooldown = locked.cooldownState;
-    if (cooldown !== null && isInCooldown(cooldown, locked.now)) {
-      return ok({
-        kind: "cooldown",
-        cooldownState: cooldown,
-        now: locked.now.toISOString(),
-        notify: await owesCooldownNotice(tx, turnStore, args.wake),
-      });
-    }
-
-    const batchSource = oldest.source;
-    const [own, other] = R.partition(authorised, (row) => row.source === batchSource);
-    const turn = await turnStore.admitTurn(tx, locked, {
-      executionKey: args.executionKey,
-      batchSource,
-      inboundIds: own.map((row) => row.id),
-      deferredIds: other.map((row) => row.id),
-      probedCooldownEpoch: cooldown?.lastErroredAt ?? null,
-    });
-    return ok({ kind: "admitted", turn: await admittedTurn(tx, deps, turn) });
+    // After the commit; the relay's own period covers a lost wake.
+    if (recorded > 0) void deps.relay.wake();
+    return admission;
   });
+}
+
+async function decide(
+  tx: Transaction,
+  deps: AdmitWakeDeps,
+  args: AdmitWakeArgs,
+): Promise<Result<Decided, AdmitWakeError>> {
+  const { turnStore } = deps;
+  const locked = await turnStore.lockConversationForTurn(tx, args.conversationId);
+  if (locked === undefined) return err({ kind: "conversation_not_found" });
+
+  const replayed = await turnStore.findTurnByExecutionKey(tx, args.executionKey);
+  if (replayed !== undefined) return replay(tx, deps, locked, replayed);
+
+  const authorised = await authorisedRows(tx, turnStore, locked, args.wake);
+  // Authorised rows are in id order, so the first is the oldest.
+  const [oldest] = authorised;
+  if (oldest === undefined) return decided({ kind: "none" });
+
+  const open = await turnStore.findOpenTurn(tx, args.conversationId);
+  if (open !== undefined) {
+    const deferred = await turnStore.deferToTurn(
+      tx,
+      locked,
+      open.id,
+      authorised.map((row) => row.id),
+    );
+    // The conversation write holds the open turn open for the transaction.
+    if (deferred.kind !== "transitioned") {
+      throw new Error(`admission: Defer to open turn ${open.id} read ${deferred.kind}`);
+    }
+    return decided({ kind: "deferred", turnId: open.id });
+  }
+
+  const cooldown = locked.cooldownState;
+  if (cooldown !== null && isInCooldown(cooldown, locked.now)) {
+    return decided({
+      kind: "cooldown",
+      cooldownState: cooldown,
+      now: locked.now.toISOString(),
+      notify: await owesCooldownNotice(tx, turnStore, args.wake),
+    });
+  }
+
+  const batchSource = oldest.source;
+  const [own, other] = R.partition(authorised, (row) => row.source === batchSource);
+  const turn = await turnStore.admitTurn(tx, locked, {
+    executionKey: args.executionKey,
+    batchSource,
+    inboundIds: own.map((row) => row.id),
+    deferredIds: other.map((row) => row.id),
+    probedCooldownEpoch: cooldown?.lastErroredAt ?? null,
+  });
+  return decided({ kind: "admitted", turn: await admittedTurn(tx, deps, turn) });
 }
 
 /**
  * Step 1: the turn this execution key opened. While it holds the
  * conversation it is `admitted` with the rows that are left; every row
  * deleted with its channel fails it `rows_deleted`, which frees the
- * conversation, and is `none`. Once terminal it is `settled`.
+ * conversation, records the settlement wake when rows were deferred to it,
+ * and is `none`. Once terminal it is `settled`.
  */
 async function replay(
   tx: Transaction,
   deps: AdmitWakeDeps,
   locked: LockedConversation,
   replayed: Turn,
-): Promise<Result<Admission, AdmitWakeError>> {
+): Promise<Result<Decided, AdmitWakeError>> {
   return match(replayed)
-    .returnType<Promise<Result<Admission, AdmitWakeError>>>()
+    .returnType<Promise<Result<Decided, AdmitWakeError>>>()
     .with({ status: "open" }, async (open) => {
       const turn = await admittedTurn(tx, deps, open);
-      if (turn.rows.length > 0) return ok({ kind: "admitted", turn });
+      if (turn.rows.length > 0) return decided({ kind: "admitted", turn });
       const failed = await deps.turnStore.failTurn(tx, locked, open.executionKey, "rows_deleted");
       return match(failed)
-        .returnType<Result<Admission, AdmitWakeError>>()
-        .with({ kind: "transitioned" }, () => ok({ kind: "none" }))
+        .returnType<Promise<Result<Decided, AdmitWakeError>>>()
+        .with({ kind: "transitioned" }, async ({ turn: emptied }) =>
+          match(emptied.settlementWake)
+            .returnType<Promise<Result<Decided, AdmitWakeError>>>()
+            .with("owed", async () => {
+              const outcomes = await deps.owedEvents.record(tx, [
+                buildTurnSettledEvent({
+                  conversationId: emptied.conversationId,
+                  turnId: emptied.id,
+                }),
+              ]);
+              return ok({ admission: { kind: "none" }, recorded: 1, refused: refusedOf(outcomes) });
+            })
+            .with("none", "consumed", "redriven", async () => decided({ kind: "none" }))
+            .exhaustive(),
+        )
         .with({ kind: "stale" }, { kind: "not_found" }, ({ kind }) => {
           // The conversation write holds the open turn open for the transaction.
           throw new Error(`admission: Fail of emptied turn ${open.id} read ${kind}`);
         })
         .exhaustive();
     })
-    .with({ status: "completed" }, { status: "failed" }, async () => ok({ kind: "settled" }))
+    .with({ status: "completed" }, { status: "failed" }, async () => decided({ kind: "settled" }))
     .exhaustive();
 }
 
@@ -183,4 +240,32 @@ async function admittedTurn(
     probedCooldownEpoch: turn.probedCooldownEpoch,
     createdAt: turn.createdAt.toISOString(),
   };
+}
+
+/**
+ * Admission as the turn workflow's `admitTurn` returns it: the admitted turn
+ * by id and claim time, and an open cooldown by its epoch.
+ */
+export async function admitTurn(
+  deps: AdmitWakeDeps,
+  args: AdmitTurnArgs,
+): Promise<Result<AdmitTurnVerdict, ConversationNotFound>> {
+  const admitted = await admitWake(deps, args);
+  return admitted.map((admission) =>
+    match(admission)
+      .returnType<AdmitTurnVerdict>()
+      .with({ kind: "admitted" }, ({ turn }) => ({
+        kind: "admitted",
+        turnId: turn.id,
+        createdAt: turn.createdAt,
+      }))
+      .with({ kind: "cooldown" }, ({ notify, cooldownState }) => ({
+        kind: "cooldown",
+        notify,
+        lastErroredAt: cooldownState.lastErroredAt,
+      }))
+      .with({ kind: "deferred" }, ({ turnId }) => ({ kind: "deferred", turnId }))
+      .with({ kind: "none" }, { kind: "settled" }, ({ kind }) => ({ kind }))
+      .exhaustive(),
+  );
 }

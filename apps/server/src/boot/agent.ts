@@ -1,16 +1,20 @@
 /**
  * The agent: its tools and prompt source, the `/reflect` and `/compact`
- * drivers, and the Inngest functions that run turns, pipelines, the Observer
- * and scheduled tasks.
+ * drivers, the pipeline stage runner, and the activities of the functions
+ * that run the chat turn, the Observer and scheduled tasks.
  */
 
 import { createAttachmentReader } from "../agent/attachments/attachment-reader.js";
+import { normalizeImage, screenImage } from "../agent/attachments/normalize-image.js";
 import { BUILT_IN_SERVICE_GUIDANCE, builtInToolSpecs } from "../agent/built-ins.js";
 import type { CodingService } from "../agent/coding/service.js";
 import { compactConversation } from "../agent/conversation/compact-conversation.js";
 import { createCooldownLapseWakeActivities } from "../agent/cooldown-lapse-wake.js";
 import { createDocumentTools } from "../agent/document-tools.js";
 import { createObserverActivities, triggerReflection } from "../agent/evolution/index.js";
+import { createTurnActivities } from "../agent/handle-message/create-turn-activities.js";
+import { createTurnReportActivities } from "../agent/handle-message/report-turn-failure.js";
+import type { FailTurnAndArmArgs } from "../agent/handle-message/turn-activities.js";
 import { ImageToolsLoader } from "../agent/image-tools-loader.js";
 import { runStreamingAgentLoop } from "../agent/loop.js";
 import { createPipelineGateActivities } from "../agent/pipeline/gate-functions.js";
@@ -20,13 +24,21 @@ import { DefaultPromptSource } from "../agent/prompt.js";
 import { createScheduledTaskFireActivities } from "../agent/scheduling/scheduled-task-fire.js";
 import { createSchedulingTickerActivities } from "../agent/scheduling/ticker.js";
 import { createDefaultTools, type ToolSpec } from "../agent/tools.js";
+import { admitTurn } from "../agent/turn/admit-wake.js";
+import { failTurn } from "../agent/turn/fail-turn.js";
+import { createTurnReconcileActivities } from "../agent/turn/reconcile/create-turn-reconcile-activities.js";
+import { temporalOwnerWorkflows } from "../agent/turn/reconcile/owner-workflows.js";
+import { createRouteWakeActivities } from "../agent/turn/route-wake.js";
 import { env } from "../env.js";
 import type { EventPublisher } from "../inngest/durable.js";
 import { LARGEST_ATTACHMENT_BUDGET_BYTES } from "../llm/attachment-limits.js";
 import type { McpRegistryImpl } from "../mcp/registry.js";
 import type { SkillRunnerImpl } from "../skills/runner.js";
+import type { TemporalConnection } from "../temporal/client.js";
 import type { OwedEventRelay } from "../temporal/owed/relay.js";
+import { adapterModules } from "../transport/adapters/index.js";
 import type { DeliveryRouter } from "../transport/delivery-router.js";
+import { createDbVoiceResolver } from "../voice/resolver.js";
 import type { BootstrapOptions, CoreDeps } from "./stages.js";
 import type { SessionTiming } from "./transport.js";
 
@@ -103,9 +115,15 @@ export interface AgentFunctionWiring {
   skillRunner: SkillRunnerImpl;
   mcpRegistry: McpRegistryImpl;
   owedRelay: Pick<OwedEventRelay, "wake">;
+  /** What the turn reconciler asks about a row's owner workflow. */
+  temporal: Pick<TemporalConnection, "client" | "namespace">;
 }
 
-export function createAgentFunctions(core: CoreDeps, wiring: AgentFunctionWiring) {
+export function createAgentFunctions(
+  core: CoreDeps,
+  wiring: AgentFunctionWiring,
+  opts: BootstrapOptions,
+) {
   const {
     publisher,
     agentTools,
@@ -115,6 +133,7 @@ export function createAgentFunctions(core: CoreDeps, wiring: AgentFunctionWiring
     skillRunner,
     mcpRegistry,
     owedRelay,
+    temporal,
   } = wiring;
   const { tools, imageToolsLoader, promptSource } = agentTools;
 
@@ -142,6 +161,77 @@ export function createAgentFunctions(core: CoreDeps, wiring: AgentFunctionWiring
     prefixViolation: "reopen",
   };
 
+  // Voice: a lazy per-turn resolver over `voice_config` and its secrets,
+  // caching constructed providers by content hash, so a config edit or a
+  // secret rotation takes effect on the next turn (design/voice.md).
+  const voiceResolver = createDbVoiceResolver({
+    runInTx: core.runInTx,
+    agentStore: core.agentStore,
+    secretsStore: core.secretsStore,
+    ...(opts.voiceFetchOverride && { fetch: opts.voiceFetchOverride }),
+  });
+
+  // Fail over the kind (design/turn-workflow.md → Failure exit): the turn's
+  // own exit, the lane report's and the reconciler's abandon all run it.
+  const failTurnEdge = (args: FailTurnAndArmArgs) =>
+    failTurn(
+      {
+        runInTx: core.runInTx,
+        turnStore: core.agentStore,
+        conversationStore: core.agentStore,
+        owedEvents: core.owedEventStore,
+        relay: owedRelay,
+      },
+      args,
+    );
+
+  // The chat turn on Temporal (design/turn-workflow.md): routing, the turn
+  // workflow's activities, its lane report and the reconciler.
+  const turnActivities = {
+    ...createRouteWakeActivities({
+      runInTx: core.runInTx,
+      turnStore: core.agentStore,
+      owedEvents: core.owedEventStore,
+      relay: owedRelay,
+    }),
+    ...createTurnActivities({
+      ...turnDeps,
+      attachments: core.attachmentStore,
+      images: { screen: screenImage, normalize: normalizeImage },
+      owedEvents: core.owedEventStore,
+      relay: owedRelay,
+      voiceResolver,
+      pipelineStore: core.pipelineStore,
+      pipelineRunStore: core.pipelineRunStore,
+      pipelineGateChannelTypes: new Set(
+        adapterModules
+          .filter((module) => module.pipelineGates === true)
+          .map((module) => module.channelType),
+      ),
+      admitTurn: (args) =>
+        admitTurn(
+          {
+            runInTx: core.runInTx,
+            turnStore: core.agentStore,
+            owedEvents: core.owedEventStore,
+            relay: owedRelay,
+          },
+          args,
+        ),
+      failTurn: failTurnEdge,
+    }),
+    ...createTurnReportActivities({ failTurnAndArm: failTurnEdge }),
+    ...createTurnReconcileActivities({
+      runInTx: core.runInTx,
+      turnReconcileStore: core.agentStore,
+      owners: temporalOwnerWorkflows(temporal),
+      now: () => new Date(),
+      owedEvents: core.owedEventStore,
+      relay: owedRelay,
+      failTurn: failTurnEdge,
+    }),
+  };
+
   // User-defined pipeline runs (design/pipelines.md → Execution Model): one
   // short function per stage, gates parked in the DB behind a timeout waiter,
   // and a resolver that owns the `waiting_gate` transition for taps and
@@ -158,6 +248,7 @@ export function createAgentFunctions(core: CoreDeps, wiring: AgentFunctionWiring
   // `scheduled_tasks` and owes their `agent/scheduled-task.fire` events.
   // See `src/agent/scheduling/ticker.ts`.
   const activities = {
+    ...turnActivities,
     ...createSchedulingTickerActivities({
       runInTx: core.runInTx,
       store: core.agentStore,

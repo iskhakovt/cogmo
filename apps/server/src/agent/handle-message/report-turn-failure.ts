@@ -73,11 +73,7 @@ export async function reportTurnFailure(
   return failed;
 }
 
-/**
- * The lane report's activity, its deps bound at boot.
- *
- * @public bound by `boot/agent.ts` (turn step 5, W7b).
- */
+/** The lane report's activity, its deps bound at boot. */
 export function createTurnReportActivities(deps: ReportTurnFailureDeps): TurnReportActivities {
   return {
     reportTurnFailure: resultActivity(

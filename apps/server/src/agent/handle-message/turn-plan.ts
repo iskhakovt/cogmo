@@ -1,9 +1,9 @@
 /**
  * The pure decisions `turnWorkflow` makes (design/turn-workflow.md → The
  * workflow): how an iteration's calls run, when a run continues as new, which
- * Fail kind a failure out of attempts is, which kinds owe the failure notice,
- * and what `conversation/degraded` carries. Workflow-safe: the workflow SDK's
- * failure classes, pure helpers and types only.
+ * Fail kind a failure out of attempts is, and what `conversation/degraded`
+ * carries. Workflow-safe: the workflow SDK's failure classes, pure helpers and
+ * types only.
  */
 
 import { ActivityFailure, isCancellation, TimeoutFailure } from "@temporalio/workflow";
@@ -71,24 +71,6 @@ export function failKindOf(error: unknown): TurnFailKind {
     if (error.cause instanceof TimeoutFailure) return "timed_out";
   }
   return readActivityFailure(error, TurnProviderFailureSchema).kind;
-}
-
-/** Whether a turn failed with `kind` owes the failure notice (design/turn-workflow.md → `turns` kind table). */
-export function failureNoticeOwed(kind: TurnFailKind): boolean {
-  return match(kind)
-    .with(
-      "internal",
-      "bad_request",
-      "auth",
-      "billing",
-      "provider_unavailable",
-      "timed_out",
-      "cancelled",
-      "terminated",
-      () => true,
-    )
-    .with("abandoned", () => false)
-    .exhaustive();
 }
 
 /**

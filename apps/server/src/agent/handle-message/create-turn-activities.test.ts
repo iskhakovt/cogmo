@@ -360,9 +360,10 @@ describe("createTurnActivities", () => {
   it("returns admission's and Fail's missing conversation as an outcome, and their verdicts as values", async () => {
     const turn = await boundTurn();
     const { conversationId } = turn;
+    const EPOCH = "2026-05-19T12:00:00.000Z";
     vi.mocked(turn.deps.admitTurn)
       .mockResolvedValueOnce(err({ kind: "conversation_not_found" }))
-      .mockResolvedValueOnce(ok({ kind: "cooldown", notify: true }));
+      .mockResolvedValueOnce(ok({ kind: "cooldown", notify: true, lastErroredAt: EPOCH }));
     vi.mocked(turn.deps.failTurn)
       .mockResolvedValueOnce(err({ kind: "conversation_not_found" }))
       .mockResolvedValueOnce(ok({ kind: "failed", turnId: turn.turnId }));
@@ -380,7 +381,7 @@ describe("createTurnActivities", () => {
     });
     expect(await turn.activities.admitTurn({ conversationId, executionKey: "k", wake })).toEqual({
       ok: true,
-      value: { kind: "cooldown", notify: true },
+      value: { kind: "cooldown", notify: true, lastErroredAt: EPOCH },
     });
     expect(await turn.activities.failTurnAndArm(fail)).toEqual({
       ok: false,

@@ -29,6 +29,7 @@ import { pipelineGateFunctions } from "../agent/pipeline/gate-functions.js";
 import { loadGateInstructions } from "../agent/pipeline/load-gate-instructions.js";
 import { scheduledTaskFireFunction } from "../agent/scheduling/scheduled-task-fire.js";
 import { scheduledTaskTickerFunction } from "../agent/scheduling/ticker.js";
+import { turnFunctions } from "../agent/turn-functions.js";
 import { createWebTools } from "../agent/web-tools.js";
 import { env } from "../env.js";
 import { channelChecks } from "../liveness/channel-check.js";
@@ -97,6 +98,7 @@ export function temporalFunctions(): RegisteredFunction[] {
     pipelineGatePromptFunction,
     observerFunction(),
     cooldownLapseWakeFunction,
+    ...turnFunctions(),
   ];
 }
 
@@ -158,7 +160,7 @@ export async function bootstrapRuntime(
   core: CoreDeps,
   sandbox: SandboxDeps,
   skillRunner: SkillRunnerImpl,
-  orchestration: Pick<Orchestration, "publisher" | "dispatcher">,
+  orchestration: Pick<Orchestration, "publisher" | "dispatcher" | "temporal">,
   opts: BootstrapOptions = {},
 ): Promise<RuntimeDeps> {
   const { publisher } = orchestration;
@@ -225,16 +227,21 @@ export async function bootstrapRuntime(
     triggerReflection: triggers.reflectionTrigger,
     compactConversation: triggers.compactionTrigger,
   });
-  const agent = createAgentFunctions(core, {
-    publisher,
-    agentTools,
-    timing,
-    deliveryRouter: transport.deliveryRouter,
-    codingServiceFactory: coding.codingServiceFactory,
-    skillRunner,
-    mcpRegistry,
-    owedRelay,
-  });
+  const agent = createAgentFunctions(
+    core,
+    {
+      publisher,
+      agentTools,
+      timing,
+      deliveryRouter: transport.deliveryRouter,
+      codingServiceFactory: coding.codingServiceFactory,
+      skillRunner,
+      mcpRegistry,
+      owedRelay,
+      temporal: orchestration.temporal,
+    },
+    opts,
+  );
   const skills = createSkillFunctions(core, sandbox, skillRunner, owedRelay);
   // Built before `serve` starts the web UI, so `/health`'s first read has a verdict.
   const meter = metrics.getMeter("cogmo");

@@ -68,7 +68,7 @@ async function inbound(conv: Seeded): Promise<string> {
 /** A turn held open on the conversation, admitting its pending rows. */
 async function holdTurn(conv: Seeded): Promise<string> {
   const admitted = await admitWake(
-    { runInTx: tx, turnStore },
+    { runInTx: tx, turnStore, owedEvents: owedEventStore, relay: { wake: async () => undefined } },
     {
       conversationId: conv.conversationId,
       executionKey: `handle-message:${crypto.randomUUID()}`,

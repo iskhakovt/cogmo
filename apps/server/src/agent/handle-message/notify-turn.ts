@@ -7,7 +7,7 @@
  * whether or not a notice reached anyone. Log lines carry ids and kinds only.
  */
 
-import { match, P } from "ts-pattern";
+import { match } from "ts-pattern";
 import type { Transactor } from "../../db/index.js";
 import { logger } from "../../logger.js";
 import type { DeliveryRouter } from "../../transport/delivery-router.js";
@@ -15,6 +15,7 @@ import { buildInCooldownReply, isInCooldown } from "../cooldown.js";
 import type { AgentStore } from "../store/index.js";
 import type { Turn } from "../store/turns.js";
 import type { NotifyInCooldownArgs, NotifyTurnFailureArgs } from "./turn-activities.js";
+import { owesFailureNotice } from "./turn-report-kind.js";
 
 export interface NotifyTurnDeps {
   runInTx: Transactor;
@@ -29,7 +30,8 @@ const TURN_FAILURE_NOTICE =
 /**
  * The in-cooldown notice, built from the cooldown as it stands when the
  * notice runs, on the database's clock: a cooldown that has lapsed since
- * admission, or a conversation since deleted, gets nothing.
+ * admission, one whose epoch is no longer the one admission found, or a
+ * conversation since deleted, gets nothing.
  */
 export async function notifyInCooldown(
   deps: NotifyTurnDeps,
@@ -40,8 +42,13 @@ export async function notifyInCooldown(
     deps.agentStore.lockConversationForTurn(tx, args.conversationId),
   );
   const cooldown = locked?.cooldownState ?? null;
-  if (locked === undefined || cooldown === null || !isInCooldown(cooldown, locked.now)) {
-    log.info("the cooldown has lapsed since admission; no in-cooldown notice");
+  if (
+    locked === undefined ||
+    cooldown === null ||
+    cooldown.lastErroredAt !== args.lastErroredAt ||
+    !isInCooldown(cooldown, locked.now)
+  ) {
+    log.info("the cooldown admission found is no longer open; no in-cooldown notice");
     return;
   }
   await deps.deliveryRouter.notifyConversation(
@@ -66,36 +73,18 @@ export async function notifyTurnFailure(
   const turn =
     turnId === null ? null : await deps.runInTx((tx) => deps.agentStore.getTurn(tx, turnId));
   if (turn === undefined) throw new Error(`notifyTurnFailure: no turn ${turnId}`);
-  if (!owesFailureNotice(turn)) {
+  if (!turnOwesFailureNotice(turn)) {
     log.info({ status: turn?.status }, "the turn owes no failure notice");
     return;
   }
   await deps.deliveryRouter.notifyConversation(args.conversationId, TURN_FAILURE_NOTICE);
 }
 
-function owesFailureNotice(turn: Turn | null): boolean {
+/** No turn owes the notice; a failed one by its kind; a completed or open one none. */
+function turnOwesFailureNotice(turn: Turn | null): boolean {
   return match(turn)
     .with(null, () => true)
-    .with(
-      {
-        status: "failed",
-        failureKind: P.union(
-          "internal",
-          "bad_request",
-          "auth",
-          "billing",
-          "provider_unavailable",
-          "timed_out",
-          "cancelled",
-          "terminated",
-        ),
-      },
-      () => true,
-    )
-    .with(
-      { status: "failed", failureKind: P.union("abandoned", "rows_deleted") },
-      { status: P.union("completed", "open") },
-      () => false,
-    )
+    .with({ status: "failed" }, ({ failureKind }) => owesFailureNotice(failureKind))
+    .with({ status: "completed" }, { status: "open" }, () => false)
     .exhaustive();
 }

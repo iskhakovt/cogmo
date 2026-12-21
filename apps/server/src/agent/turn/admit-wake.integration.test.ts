@@ -29,6 +29,7 @@ import { turns } from "../store/schema.js";
 import { admitWake } from "./admit-wake.js";
 import { completeTurn } from "./complete-turn.js";
 import { failTurn } from "./fail-turn.js";
+import { rewakeSettlement } from "./reconcile/rewake-settlement.js";
 import { recordTurnUserMessage } from "./record-turn-user-message.js";
 import { routeWake } from "./route-wake.js";
 
@@ -105,7 +106,12 @@ function freshRun(): string {
 
 function admit(runInTx: Transactor, conv: Seeded, runId: string) {
   return admitWake(
-    { runInTx, turnStore: agentStore },
+    {
+      runInTx,
+      turnStore: agentStore,
+      owedEvents: new DrizzleOwedEventStore(),
+      relay: { wake: async () => undefined },
+    },
     {
       conversationId: conv.conversationId,
       executionKey: `inngest:${runId}`,
@@ -416,5 +422,85 @@ describe("the conversation write (real Postgres)", () => {
         .where(eq(owedEvents.eventId, `turn-settled-${turnId}`)),
     );
     expect(owed).toHaveLength(1);
+  });
+});
+
+describe("a re-driven settlement wake", () => {
+  it("is consumed by whichever copy admission reads first, and the other copy admits nothing", async () => {
+    const conv = await seedConversation();
+    const own = await pending(conv);
+    const run = freshRun();
+    const admitted = await admit(observer, conv, run);
+    assertKind(admitted, "admitted");
+    const turnId = admitted.turn.id;
+    const deferred = await pending(conv);
+    expect(await admit(observer, conv, freshRun())).toEqual({ kind: "deferred", turnId });
+    const executionKey = `inngest:${run}`;
+    await failTurn(
+      {
+        runInTx: observer,
+        turnStore: agentStore,
+        conversationStore: agentStore,
+        owedEvents: new DrizzleOwedEventStore(),
+        relay: { wake: async () => undefined },
+      },
+      {
+        conversationId: conv.conversationId,
+        executionKey,
+        kind: "abandoned",
+        writeKey: `abandoned:${executionKey}`,
+      },
+    ).then(expectOk);
+    expect(
+      await rewakeSettlement(
+        {
+          runInTx: observer,
+          turnReconcileStore: agentStore,
+          owedEvents: new DrizzleOwedEventStore(),
+          relay: { wake: async () => undefined },
+        },
+        { turnId, conversationId: conv.conversationId },
+      ),
+    ).toEqual({ kind: "rewoken" });
+    const settlementWake = async () =>
+      (await turnsOf(conv)).find((turn) => turn.id === turnId)?.settlementWake;
+    expect(await settlementWake()).toBe("redriven");
+
+    const settlement = { origin: "settlement", turnId } as const;
+    const first = await admitWake(
+      {
+        runInTx: observer,
+        turnStore: agentStore,
+        owedEvents: new DrizzleOwedEventStore(),
+        relay: { wake: async () => undefined },
+      },
+      {
+        conversationId: conv.conversationId,
+        executionKey: `inngest:${freshRun()}`,
+        wake: settlement,
+      },
+    ).then(expectOk);
+
+    assertKind(first, "admitted");
+    expect(first.turn.rows.map((row) => row.id).sort()).toEqual([own, deferred].sort());
+    expect(await settlementWake()).toBe("consumed");
+
+    const second = await admitWake(
+      {
+        runInTx: observer,
+        turnStore: agentStore,
+        owedEvents: new DrizzleOwedEventStore(),
+        relay: { wake: async () => undefined },
+      },
+      {
+        conversationId: conv.conversationId,
+        executionKey: `inngest:${freshRun()}`,
+        wake: settlement,
+      },
+    ).then(expectOk);
+
+    expect(second).toEqual({ kind: "none" });
+    const open = (await turnsOf(conv)).filter((turn) => turn.status === "open");
+    expect(open.map((turn) => turn.id)).toEqual([first.turn.id]);
   });
 });

@@ -64,7 +64,7 @@ describe("notifyInCooldown", () => {
     const cooldown = await armCooldown(conversationId, 10, 600);
     const d = deps();
 
-    await notifyInCooldown(d, { conversationId });
+    await notifyInCooldown(d, { conversationId, lastErroredAt: cooldown.lastErroredAt });
 
     const [sentTo, text] = expectDefined(d.notified.mock.calls[0], "notice");
     expect(sentTo).toBe(conversationId);
@@ -74,10 +74,21 @@ describe("notifyInCooldown", () => {
 
   it("sends nothing once the cooldown has lapsed", async () => {
     const { conversationId } = await seedConversation(tx);
-    await armCooldown(conversationId, 700, 600);
+    const lapsed = await armCooldown(conversationId, 700, 600);
     const d = deps();
 
-    await notifyInCooldown(d, { conversationId });
+    await notifyInCooldown(d, { conversationId, lastErroredAt: lapsed.lastErroredAt });
+
+    expect(d.notified).not.toHaveBeenCalled();
+  });
+
+  it("sends nothing for a cooldown re-armed since admission", async () => {
+    const { conversationId } = await seedConversation(tx);
+    const admitted = await armCooldown(conversationId, 30, 600);
+    await armCooldown(conversationId, 5, 1200);
+    const d = deps();
+
+    await notifyInCooldown(d, { conversationId, lastErroredAt: admitted.lastErroredAt });
 
     expect(d.notified).not.toHaveBeenCalled();
   });
@@ -85,9 +96,10 @@ describe("notifyInCooldown", () => {
   it("sends nothing to a conversation with no cooldown, or none at all", async () => {
     const { conversationId } = await seedConversation(tx);
     const d = deps();
+    const lastErroredAt = new Date().toISOString();
 
-    await notifyInCooldown(d, { conversationId });
-    await notifyInCooldown(d, { conversationId: crypto.randomUUID() });
+    await notifyInCooldown(d, { conversationId, lastErroredAt });
+    await notifyInCooldown(d, { conversationId: crypto.randomUUID(), lastErroredAt });
 
     expect(d.notified).not.toHaveBeenCalled();
   });

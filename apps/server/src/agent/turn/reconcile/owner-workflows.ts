@@ -70,8 +70,6 @@ export async function scanByOwner<R>(
  * The port over a Temporal client: `describe()` of the id's latest run, a
  * `WorkflowNotFoundError` read as `unknown`; the retention from
  * `describeNamespace`.
- *
- * @public bound by `boot/agent.ts` (turn step 5, W7b).
  */
 export function temporalOwnerWorkflows(temporal: {
   client: Client;

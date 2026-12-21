@@ -15,7 +15,7 @@ import { turnFailedWriteKey } from "../handle-message/turn-activities.js";
 import { DrizzleAgentStore } from "../store/index.js";
 import { conversations, turnIterations, turns } from "../store/schema.js";
 import { admitWake } from "./admit-wake.js";
-import { createFailTurnActivities, type FailTurnDeps, failTurn } from "./fail-turn.js";
+import { type FailTurnDeps, failTurn } from "./fail-turn.js";
 import { recordTurnUserMessage } from "./record-turn-user-message.js";
 
 let db: Database;
@@ -69,7 +69,12 @@ async function wake(conv: Seeded) {
   const executionKey = `handle-message:${randomUUID()}`;
   const admission = (
     await admitWake(
-      { runInTx: tx, turnStore: agentStore },
+      {
+        runInTx: tx,
+        turnStore: agentStore,
+        owedEvents: owedEventStore,
+        relay: { wake: async () => undefined },
+      },
       {
         conversationId: conv.conversationId,
         executionKey,
@@ -451,30 +456,5 @@ describe("failTurn", () => {
     );
     expect(bounded).toBeLessThan(locked);
     expect(wakeRelay.wake).toHaveBeenCalledOnce();
-  });
-});
-
-describe("createFailTurnActivities", () => {
-  it("returns the verdict, and conversation_not_found as an outcome", async () => {
-    const { failTurnAndArm } = createFailTurnActivities(deps());
-    const conv = await seedConversation(tx);
-    const { executionKey, turnId } = await openTurn(conv);
-
-    expect(
-      await failTurnAndArm({
-        conversationId: conv.conversationId,
-        executionKey,
-        kind: "cancelled",
-        writeKey: turnFailedWriteKey(executionKey),
-      }),
-    ).toEqual({ ok: true, value: { kind: "failed", turnId } });
-    expect(
-      await failTurnAndArm({
-        conversationId: randomUUID(),
-        executionKey,
-        kind: "internal",
-        writeKey: turnFailedWriteKey(executionKey),
-      }),
-    ).toEqual({ ok: false, error: { kind: "conversation_not_found" } });
   });
 });

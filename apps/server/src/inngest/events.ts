@@ -211,8 +211,8 @@ export type ConversationCooldownClearedData = z.infer<typeof conversationCooldow
  * `Durable.sendEvent` would otherwise produce duplicate events; same risk
  * for caller-side retries through `inngest.send`).
  *
- * Canonical id shape: `cooldown-cleared-${conversationId}-${lastErroredAt}`
- * — keys on the specific cooldown being cleared. Two paths attempting
+ * Canonical id: `cooldownClearedEventId` (`agent/cooldown.ts`), keyed on the
+ * specific cooldown being cleared. Two paths attempting
  * to clear the same cooldown (theoretical race; in practice the second
  * sees `priorState === null` and skips) dedup to one event.
  */

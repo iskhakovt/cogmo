@@ -50,11 +50,17 @@ export const COOLDOWN_LAPSE_CAPS = { maxChecks: 5, minRecheckMs: 1_000 } as cons
 /**
  * The `conversation/cooldown/entered` id of the write that armed a cooldown,
  * by the Fail's write key: one per arming write.
- *
- * @public consumed by the Fail exits that emit `conversation/cooldown/entered` (turn step 5, W1 and W5).
  */
 export function cooldownEnteredEventId(key: string): string {
   return `cooldown-entered-${key}`;
+}
+
+/**
+ * The `conversation/cooldown/cleared` id of a clear, keyed on the cleared
+ * epoch: two clears of one cooldown are one event.
+ */
+export function cooldownClearedEventId(conversationId: string, lastErroredAt: string): string {
+  return `cooldown-cleared-${conversationId}-${lastErroredAt}`;
 }
 
 /**

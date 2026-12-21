@@ -23,11 +23,7 @@ const conversationTurnLane = {
   limit: 1,
 };
 
-/**
- * The four functions, registered with the worker's others at boot.
- *
- * @public registered by `boot/runtime.ts`'s `temporalFunctions()` (turn step 5, W7b).
- */
+/** The four functions, registered with the worker's others at boot. */
 export function turnFunctions(): RegisteredFunction[] {
   return [
     defineFunction({

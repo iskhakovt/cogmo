@@ -12,7 +12,6 @@ import type { IterationCall } from "./llm-iteration.js";
 import {
   degradedEventFields,
   failKindOf,
-  failureNoticeOwed,
   MAX_ITERATIONS,
   planCallGroups,
   shouldContinueAsNew,
@@ -97,15 +96,6 @@ describe("failKindOf", () => {
     expect(() => failKindOf(cancelled)).toThrow(cancelled);
     const other = new Error("workflow bug");
     expect(() => failKindOf(other)).toThrow(other);
-  });
-});
-
-describe("failureNoticeOwed", () => {
-  it("owes the notice for every kind but abandoned", () => {
-    expect(failureNoticeOwed("internal")).toBe(true);
-    expect(failureNoticeOwed("bad_request")).toBe(true);
-    expect(failureNoticeOwed("cancelled")).toBe(true);
-    expect(failureNoticeOwed("abandoned")).toBe(false);
   });
 });
 

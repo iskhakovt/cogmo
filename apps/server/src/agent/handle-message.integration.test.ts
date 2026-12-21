@@ -22,6 +22,7 @@ import { FLOW_CAPS, flowWorkflowId } from "../temporal/flow/dispatcher.js";
 import type { FlowEventOf } from "../temporal/flow/types.js";
 import { type FlowHarness, recordHistory, startFlowHarness } from "../temporal/test/harness.js";
 import { expectDefined } from "../test/assertions.js";
+import { cooldownClearedEventId } from "./cooldown.js";
 import type { CompleteIterationVerdict } from "./handle-message/complete-iteration.js";
 import type { IterationCall, LlmIterationVerdict } from "./handle-message/llm-iteration.js";
 import type { PreparedTurn } from "./handle-message/prepare-turn.js";
@@ -387,25 +388,32 @@ function tools(...plan: Array<[number, boolean, IterationCall["retry"]]>): LlmIt
   };
 }
 
+/** The epoch of the cooldown a scripted admission finds open. */
+const COOLDOWN_EPOCH = "2026-05-19T12:00:00.000Z";
+
 describe("turnWorkflow: admission", () => {
   it.each([
     [{ kind: "none" } as const, "none"],
     [{ kind: "deferred", turnId: randomUUID() } as const, "deferred"],
     [{ kind: "settled" } as const, "settled"],
-    [{ kind: "cooldown", notify: false } as const, "cooldown"],
+    [{ kind: "cooldown", notify: false, lastErroredAt: COOLDOWN_EPOCH } as const, "cooldown"],
   ])("%o ends the run skipped, with nothing after admission", async (admit, reason) => {
     const ran = await runScripted(script({ admit }), "turnWorkflow");
     expect(ran.result).toEqual({ status: "skipped", reason });
     expect(names(ran)).toEqual(["admitTurn"]);
   });
 
-  it("sends the in-cooldown notice when admission owes it", async () => {
+  it("sends the in-cooldown notice when admission owes it, for the cooldown admission found", async () => {
     const ran = await runScripted(
-      script({ admit: { kind: "cooldown", notify: true } }),
+      script({ admit: { kind: "cooldown", notify: true, lastErroredAt: COOLDOWN_EPOCH } }),
       "turnWorkflow",
     );
     expect(ran.result).toEqual({ status: "skipped", reason: "cooldown" });
     expect(names(ran)).toEqual(["admitTurn", "notifyInCooldown"]);
+    expect(expectDefined(ran.calls[1], "notifyInCooldown").args).toEqual({
+      conversationId: ran.conversationId,
+      lastErroredAt: COOLDOWN_EPOCH,
+    });
   });
 
   it("ends a run whose conversation is gone skipped", async () => {
@@ -607,7 +615,7 @@ describe("turnWorkflow: degraded endings", () => {
     expect(emitted(ran.conversationId)).toEqual([
       expect.objectContaining({
         name: "conversation/cooldown/cleared",
-        id: `cooldown-cleared-${ran.conversationId}-${epoch}`,
+        id: cooldownClearedEventId(ran.conversationId, epoch),
         data: expect.objectContaining({ conversationId: ran.conversationId, clearedBy: "success" }),
       }),
     ]);
@@ -802,7 +810,10 @@ describe("turnWorkflow: the exit's other outcomes", () => {
 
   it("goes on past every best-effort activity out of attempts", async () => {
     const cooldown = await runScripted(
-      script({ admit: { kind: "cooldown", notify: true }, bestEffortThrows: true }),
+      script({
+        admit: { kind: "cooldown", notify: true, lastErroredAt: COOLDOWN_EPOCH },
+        bestEffortThrows: true,
+      }),
       "turnWorkflow",
     );
     expect(cooldown.result).toEqual({ status: "skipped", reason: "cooldown" });

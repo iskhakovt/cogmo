@@ -35,9 +35,6 @@ export interface RebuildTurnViewArgs {
  * and the stored turn context. The bytes `prepareTurn` built, so the heads an
  * iteration stores chain from the same base and messages
  * (design/turn-workflow.md → `turn_inputs`).
- *
- * @public `turnWorkflow`'s `llmIteration`, `completeIteration`,
- * `degradedReply` and `persistTurn` activities, build step 5.
  */
 export async function rebuildTurnView(
   deps: RebuildTurnViewDeps,
@@ -50,8 +47,6 @@ export async function rebuildTurnView(
  * {@link rebuildTurnView}, with the first row after the pinned summary: the
  * `historyStart` the turn's row heads record (design/prompt-caching.md → Head
  * check).
- *
- * @public `persistTurnRows`, the `persistTurn` activity's use case, build step 5.
  */
 export async function rebuildTurnViewAt(
   deps: RebuildTurnViewDeps,

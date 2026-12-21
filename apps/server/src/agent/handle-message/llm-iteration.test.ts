@@ -31,6 +31,7 @@ import {
   turnPreparation,
 } from "../../test/turn-preparation.js";
 import { createFencedStreams, isStreamCovered } from "../../transport/fenced-streams.js";
+import { DrizzleTransportStore } from "../../transport/store/index.js";
 import { runStreamingAgentLoop } from "../loop.js";
 import type { Service } from "../service.js";
 import { DrizzleAgentStore } from "../store/index.js";
@@ -44,6 +45,7 @@ let db: Database;
 let tx: Transactor;
 let close: () => Promise<void>;
 const store = new DrizzleAgentStore();
+const transportStore = new DrizzleTransportStore();
 
 beforeAll(async () => {
   ({ db, tx, close } = await createTestDatabase());
@@ -637,6 +639,55 @@ describe("llmIteration", () => {
 
     expect(result._unsafeUnwrapErr()).toEqual({ kind });
     expect(await iterationRow(turnId, 1)).toMatchObject({ status: "open" });
+  });
+
+  it.each([400, 413])(
+    "marks the turn's attachments rejected when its first iteration is refused with %i",
+    async (status) => {
+      const prep = await turnPreparation(tx);
+      const photo = "inbound/photo.jpg";
+      const { turnId } = await preparedTurn(db, tx, prep, [
+        { type: "image", path: photo, mediaType: "image/jpeg" },
+      ]);
+      const error = Object.assign(new Error("the provider said something private"), { status });
+
+      const result = await run(
+        deps(prep, scripted({ error }).provider, streams().router),
+        turnId,
+        1,
+        11,
+      );
+
+      expect(result._unsafeUnwrapErr()).toEqual({ kind: "bad_request" });
+      await expect(
+        tx((trx) => transportStore.listRejectedAttachmentOriginals(trx, [photo])),
+      ).resolves.toEqual([photo]);
+    },
+  );
+
+  it("marks nothing rejected for a refusal after the first iteration", async () => {
+    const prep = await turnPreparation(tx);
+    const photo = "inbound/photo.jpg";
+    const { turnId } = await preparedTurn(db, tx, prep, [
+      { type: "image", path: photo, mediaType: "image/jpeg" },
+    ]);
+    expectOk(
+      await run(deps(prep, scripted(calls("tool_a")).provider, streams().router), turnId, 1, 11),
+    );
+    await closeToolRound(turnId, 1, 1, "ok");
+    const error = Object.assign(new Error("the provider said something private"), { status: 400 });
+
+    const result = await run(
+      deps(prep, scripted({ error }).provider, streams().router),
+      turnId,
+      2,
+      11,
+    );
+
+    expect(result._unsafeUnwrapErr()).toEqual({ kind: "bad_request" });
+    await expect(
+      tx((trx) => transportStore.listRejectedAttachmentOriginals(trx, [photo])),
+    ).resolves.toEqual([]);
   });
 
   it("returns a provider's synchronous throw on opening its stream as its failure kind", async () => {

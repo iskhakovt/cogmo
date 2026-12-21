@@ -113,9 +113,8 @@ export interface AgentLoopParams {
   /**
    * Per-invocation child logger with `runId` + `conversationId` bound. All
    * per-turn log emissions inside the loop route through it so downstream
-   * consumers can join structured logs to `conversation/degraded` /
-   * `conversation/errored` events by `runId` + `conversationId` without
-   * per-emission field stuffing.
+   * consumers can join structured logs to `conversation/degraded` events by
+   * `runId` + `conversationId` without per-emission field stuffing.
    */
   turnLogger: Logger;
 }
@@ -796,7 +795,7 @@ export async function runLlmIteration(
     // A Class A failure during the replay propagates as a step failure
     // into Inngest's per-step retries; a Class C failure (provider
     // protocol / refusal) maps to a degrade outcome with the matching
-    // subtype rather than bubbling out as an `errored` conversation. See
+    // subtype rather than failing the turn. See
     // design/agent-resilience.md → Per-subtype repair, stream-truncation
     // row.
     log.warn(
@@ -1309,8 +1308,8 @@ async function drainStream(
  * surface: it can raise another `ProviderProtocolError` (model still
  * can't emit clean tool-arg JSON) or a `RefusalError` (model refuses the
  * non-streaming retry). Both map to a `degrade` with the matching
- * subtype rather than propagating to the orchestrator's `errored`
- * off-ramp — we attempted the documented recovery and it didn't work.
+ * subtype rather than failing the turn — we attempted the documented
+ * recovery and it didn't work.
  * Class A errors (network, 5xx, unknown failures) re-throw and resume
  * the normal Inngest retry path.
  */

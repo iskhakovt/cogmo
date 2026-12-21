@@ -177,23 +177,25 @@ export interface AdmitTurnArgs {
  * this execution key opened before, with its claim's time (`turns.created_at`,
  * RFC 3339), the pause clock's origin. `none`: no pending row to answer.
  * `deferred`: a held turn took the rows. `settled`: the key's turn is
- * terminal. `cooldown`: the cooldown is open; `notify` is whether the wake
- * owes the in-cooldown notice.
+ * terminal. `cooldown`: the cooldown is open, `lastErroredAt` its epoch;
+ * `notify` is whether the wake owes the in-cooldown notice.
  */
 export type AdmitTurnVerdict =
   | { kind: "admitted"; turnId: string; createdAt: string }
   | { kind: "none" }
   | { kind: "deferred"; turnId: string }
   | { kind: "settled" }
-  | { kind: "cooldown"; notify: boolean };
+  | { kind: "cooldown"; notify: boolean; lastErroredAt: string };
 
 /**
- * The in-cooldown notice. The contract carries no cooldown snapshot: the
- * binding re-reads the conversation's cooldown and sends nothing if it has
- * lapsed or its epoch changed since admission.
+ * The in-cooldown notice for the cooldown admission found open. The binding
+ * re-reads the conversation's cooldown and sends nothing if it has lapsed or
+ * its epoch is no longer `lastErroredAt`.
  */
 export interface NotifyInCooldownArgs {
   conversationId: string;
+  /** The epoch of the cooldown admission found open: `AdmitTurnVerdict.cooldown`'s. */
+  lastErroredAt: string;
 }
 
 export interface NotifyTurnFailureArgs {

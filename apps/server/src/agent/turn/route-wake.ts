@@ -147,8 +147,6 @@ function readyDataOf(conversationId: string, wake: Wake): InboundReadyData {
 /**
  * `routeWake` as an activity: a deleted conversation is an outcome the
  * workflow logs.
- *
- * @public registered by `boot/` (turn step 5, W7b).
  */
 export function createRouteWakeActivities(deps: RouteWakeDeps): RouteWakeActivities {
   return {

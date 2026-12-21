@@ -82,11 +82,7 @@ export type TurnActivityDeps = PrepareTurnDeps &
   NotifyTurnDeps &
   TurnActivityEdges;
 
-/**
- * The turn workflow's activities, by the names `TurnActivities` fixes.
- *
- * @public wired by boot (turn step 5b)
- */
+/** The turn workflow's activities, by the names `TurnActivities` fixes. */
 export function createTurnActivities(deps: TurnActivityDeps): TurnActivities {
   const admitTurn = resultActivity(deps.admitTurn, { conversation_not_found: "outcome" });
   const prepare = resultActivity(

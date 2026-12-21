@@ -43,7 +43,7 @@ describe("reportFailKind", () => {
 });
 
 describe("owesFailureNotice", () => {
-  it("owes the notice for every kind the kind table gives one, and none for abandoned", () => {
+  it("owes the notice for every kind the kind table gives one, and none for abandoned or rows_deleted", () => {
     const owing = TurnFailKindSchema.options.filter(owesFailureNotice);
     expect(owing.sort()).toEqual(
       [
@@ -58,5 +58,6 @@ describe("owesFailureNotice", () => {
       ].sort(),
     );
     expect(owesFailureNotice("abandoned")).toBe(false);
+    expect(owesFailureNotice("rows_deleted")).toBe(false);
   });
 });
