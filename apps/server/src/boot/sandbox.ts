@@ -184,7 +184,7 @@ export async function bootstrapSandbox(
   // Test-only injection — see `BootstrapOptions.sandboxClientOverride`
   // for shape + intent. `sandboxDocker` stays null because the override
   // brings no Docker handle, and the reaper, which queries the daemon
-  // through one, isn't registered without it.
+  // through one, does nothing without it.
   if (opts.sandboxClientOverride) {
     const { client: sandbox, instanceId: sandboxInstanceId } = opts.sandboxClientOverride;
     scheduleReconcileCrashedInstances(sandbox, sandboxInstanceId);

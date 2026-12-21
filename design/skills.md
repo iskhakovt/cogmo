@@ -1123,7 +1123,7 @@ pyrefly honors only its own pragmas (`enabled-ignores = ["pyrefly"]`), so `# typ
 
 **Which session.** One check session per register, with register's `signal`, deleted whatever the outcome. Its bounds are Cogmo's, never the skill's `resources`:
 
-- **Limits:** `DEFAULT_DEPENDENCY_SESSION_LIMITS` (1 CPU, 512 MiB of memory and of disk, 256 pids).
+- **Limits:** `DEFAULT_DEPENDENCY_SESSION_LIMITS` (1 CPU, 512 MiB of memory, 256 pids).
 - **Budget:** 120 s for the tools, plus `INSTALL_TIMEOUT_MS` (180 s) when the session populates.
 - **Expiry:** `expiresAt` 60 s past the budget, the schema import's margin.
 
@@ -1225,7 +1225,7 @@ Each finding names its file in `CheckFindingSchema.file`, optional and absent me
 
 **The session.**
 
-- **Limits:** memory and CPU each the larger of `DEFAULT_DEPENDENCY_SESSION_LIMITS`'s and the skill's own (`memory_mb`, `cpu_shares`); pids and disk the defaults'. A container-tier skill's `memory_mb` caps its run's cgroup and a wasm-tier skill's caps Pyodide's linear memory, so neither budgets CPython with pytest and the runner beside it, and the suite never gets less than the defaults.
+- **Limits:** memory and CPU each the larger of `DEFAULT_DEPENDENCY_SESSION_LIMITS`'s and the skill's own (`memory_mb`, `cpu_shares`); pids the defaults'. A container-tier skill's `memory_mb` caps its run's cgroup and a wasm-tier skill's caps Pyodide's linear memory, so neither budgets CPython with pytest and the runner beside it, and the suite never gets less than the defaults.
 - **Budget:** 60 s for the suite, which the runner enforces, and 30 s for the runner around it; the expiry 60 s past that.
 - **The runner.** `/opt/cogmo-skills/.venv/bin/python3 -I -m cogmo_skills_runtime.skill_tests` reads `{ files, lockfileHash }` on stdin. `files` holds the skill's files at the tip: `SKILL.md`, `skill.py`, `test_skill.py`, and `requirements.lock` when it has one, the set `.cogmo/verify`'s run sees in `skills/<name>/`. With a lockfile hash, the runner resolves the skill venv as `_activate_skill_venv` does and replies `fatal` when it has no site-packages, as `check.py` and `schema.py` do, before any test runs. It writes the files to a fresh temporary directory and runs the tools venv's pytest there under the runtime interpreter, with the skill venv's site-packages and then the tools venv's on `PYTHONPATH` ahead of the runtime venv's own, as a child in its own process group, with `oom_score_adj` 1000, which the child's own children inherit, so the OOM killer takes the suite and never the runner unless code under test changes the scores (the forge row).
 - **The child** runs under the interpreter's `-P -s` (`-I` without `-E`) and an environment of its own, with the skill venv's site-packages on `PYTHONPATH` ahead of the tools venv's, as activation and `.cogmo/verify`'s `uv run --with-requirements` order them. pytest takes the toolchain's `pyproject.toml` (`-c`: `asyncio_mode = "auto"`, and `pythonpath`, read against that file's directory, putting the toolchain's `cogmo_ctx` first), the temporary directory as its rootdir, `-p no:cacheprovider`, `-v`, and a JUnit XML report giving each test's line (`junit_family=xunit1`).

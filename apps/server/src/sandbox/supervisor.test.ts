@@ -2110,13 +2110,11 @@ describe("LocalDockerSandboxClient — execStreaming.dispose()", () => {
 });
 
 /**
- * Crash-recovery contract — when the orchestrator retries a step via Inngest,
- * the supervisor must rehydrate the prior sandbox session against the live
- * Docker daemon, not blindly trust recorded state. Two entry points serve
- * this:
+ * Crash-recovery contract — when a later activity picks a task up again, the
+ * supervisor must rehydrate the prior sandbox session against the live Docker
+ * daemon, not blindly trust recorded state. Two entry points serve this:
  *
- *   - `resume(state)` — caller already has the session state (e.g. from
- *     a step's previous return value).
+ *   - `resume(state)` — caller already has the session state.
  *   - `tryResumeByTaskId(taskId)` — caller only knows the rootTaskId and asks
  *     the supervisor to find the right row.
  *

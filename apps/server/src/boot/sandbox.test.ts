@@ -608,7 +608,8 @@ describe("bootstrapCliSandbox", () => {
     });
     const sandbox = expectDefined(cli.sandbox, "the CLI's sandbox");
 
-    await sandbox.ensureImagePresent("cogmo-skills:test");
+    const { signal } = new AbortController();
+    await sandbox.ensureImagePresent("cogmo-skills:test", signal);
     expect(await sandbox.create(SPEC)).toBe(session);
     await sandbox.delete(session);
 
@@ -623,6 +624,7 @@ describe("bootstrapCliSandbox", () => {
       instanceId: expectDefined(row, "instance row").id,
       volumeNameLock: expect.any(InMemoryVolumeNameLock),
     });
+    expect(client.ensureImagePresent).toHaveBeenCalledWith("cogmo-skills:test", signal);
     expect(client.create).toHaveBeenCalledWith(SPEC);
     expect(client.delete).toHaveBeenCalledWith(session);
     expect(client.reconcileCrashedInstances).not.toHaveBeenCalled();

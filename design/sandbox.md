@@ -228,9 +228,9 @@ any live state ─ deadline · dispose · start_failed · stream_failed ─► s
 
 ### Session state
 
-`SandboxSessionState` is `{ taskId, containerRowId, dockerId }`. A session handle can't cross an activity boundary, so the activity that creates a coding task's container returns its state and the workflow carries it. Each later activity looks the task's root container up with `tryResumeByTaskId`, which skips one that has stopped or that another process instance started, and runs only if its `dockerId` is the state's. That is the crash-recovery contract. The state lives in workflow history; no column stores it.
+`SandboxSessionState` is `{ taskId, containerRowId, dockerId }`. A session handle can't cross an activity boundary, so the activity that creates a coding task's container returns its state and the workflow carries it. Execute's and verify's later activities look the task's root container up with `tryResumeByTaskId`, which skips one that has stopped or that another process instance started, and run only if its `dockerId` is the state's. That is the crash-recovery contract. The state lives in workflow history; no column stores it.
 
-Two paths hold no state and work from the task id: execute finds the plan's container with `tryResumeByTaskId`, and every teardown reaps with `deleteByTaskId`.
+Three paths hold no state and work from the task id: the plan session attaches to the live container `tryResumeByTaskId` finds or replaces it, execute finds the plan's container the same way, and every teardown reaps with `deleteByTaskId`.
 
 ### Backend selection
 
@@ -1012,7 +1012,7 @@ The removal migrates nothing and writes to no existing row.
 
 | Shape | Where | Decision |
 |-|-|-|
-| `{ type: "git-remote", branch, baseSha? }` | `coding_tasks.worktree_assignment` | The variant stays in `WorktreeAssignmentSchema`, since `jsonbZod` parses reads and writes with one schema and terminal rows must keep parsing. `setTaskWorktreeAssignment` takes only the host-path variant, so nothing writes this one. Three readers keep an arm for it: teardown returns `no_host_worktree`, and `buildWorktreeSpec` and `allocate-worktree` throw on it as an invariant. |
+| `{ type: "git-remote", branch, baseSha? }` | `coding_tasks.worktree_assignment` | The variant stays in `WorktreeAssignmentSchema`, since `jsonbZod` parses reads and writes with one schema and terminal rows must keep parsing. `allocateTaskWorktree` saves only a host-path assignment, so nothing writes this one. Three readers keep an arm for it: teardown returns `no_host_worktree`, and `buildWorktreeSpec` and `allocate-worktree` throw on it as an invariant. |
 | `{ type: "daytona", taskId, sandboxId }` | No column. Only the step results of Inngest runs, which the major never reads | Deleted, and `SandboxSessionState` has no `type`. |
 | `sandbox.backend: "daytona"` | `coding_tasks.resource_usage` | Kept: the field is a free string. Execute writes `"local-docker"`. |
 | `not_run: no_offline_session` | a skill deploy's `tests` record (`SkillTestsRecordSchema`) | The enum value stays so stored rows parse, as `wasm_tier_held` does; nothing writes it. `no_shared_venv` keeps its writer, for a runner wired without a deps volume. |

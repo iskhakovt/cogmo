@@ -205,8 +205,8 @@ export interface CoreDeps {
 export interface SandboxDeps {
   sandbox: SandboxClient | null;
   /**
-   * The client coding tasks run on: the same handle as `sandbox`. Null, no
-   * coding orchestrator is registered.
+   * The client coding tasks run on: the same handle as `sandbox`. Null, the
+   * coding runs' sandbox activities aren't registered.
    */
   codingSandbox: SandboxClient | null;
   sandboxInstanceId: string | null;
