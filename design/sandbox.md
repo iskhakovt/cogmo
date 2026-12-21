@@ -213,7 +213,7 @@ starting ─started─► running ─stream_ended─► draining ─exit_code─
 any live state ─ deadline · dispose · start_failed · stream_failed ─► settled
 ```
 
-`execStreaming()` resolves with the handle once the command has started, its `stdin` attached. `exited` reports a stream that fails after that, and writes to `stdin` fail from then on. `draining` fetches the exit code.
+`execStreaming()` resolves with the handle once the command has started, with `stdin` attached if `attachStdin` asked for it. `exited` reports a stream that fails after that, and writes to `stdin` fail from then on. `draining` fetches the exit code.
 
 - **Settlement never waits on teardown.** A deadline, `dispose()` or an aborted `signal` settles `exited` at once; teardown is an effect of settling, bounded by its own timeout. A teardown that fails (an unreachable daemon) leaves a logged failure, not a hung caller.
 - **What a teardown stops.** The Engine API has no exec kill, and closing the attach socket leaves the process running, so each command runs under a `sh` wrapper that records its process group, and teardown signals the group (TERM, then KILL) from a second exec.
@@ -1041,7 +1041,7 @@ The unit is the `coding_tasks` row, keyed on its id. The removal adds no state, 
 | A start with `SANDBOX_BACKEND=daytona`, or with a non-terminal `git-remote` task on a database the major hasn't migrated | The process exits ahead of migrations; the cutover stays `stopped` | The previous release starts on the same data and finishes the work. |
 | A crash after the probe, before or during migrations | The migrations that committed | If none committed, the next start probes again; once the major's first has, it passes at the table check without reading tasks. Either is safe: only the previous release writes a `git-remote` assignment, and it is stopped. |
 | Two starts at once | One waits on the bootstrap lock | Each probes while it holds the lock. |
-| A `queued` task at the stop | `queued` | No run has claimed it, so it has no assignment. The re-arm sends its trigger again, and it runs on a host worktree. |
+| A `queued` task at the stop | `queued` | No run has claimed it, so it has no assignment. The re-arm sends its trigger again, and it runs on a host worktree. **Residual:** with `SANDBOX_RUNTIME` unset nothing runs it, and it stays `queued` until the operator cancels it with `cogmo coding cancel`. |
 | A `planning` task at the stop, ahead of `allocate-worktree`'s write | `failed` (`cutover_abandoned`) | The re-arm fails every task a run held. This one holds nothing of Daytona's, and the user delegates it again. |
 | A run in flight at the stop whose task has ended (`cancelled`, `failed`, `pr_open`) | The terminal row; the run abandoned with Inngest | The re-arm reads only unfinished tasks. **Residual:** a sandbox the run hadn't torn down stays at Daytona until the operator's cleanup. |
 | A skill check, at registration or approval, cut off by the stop | No new row; a deploy being approved stays `pending_approval` | A check writes only once it has passed, and the user registers or approves again. **Residual:** its sandbox stays until the operator's cleanup, or is the organization owner's to delete in a shared one. |

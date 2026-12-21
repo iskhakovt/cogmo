@@ -65,9 +65,9 @@ export interface ExecBackend {
 
 /**
  * Run one exec through its lifecycle (`exec-state.ts`) on `backend`.
- * Resolves with the handle once the command has started, its stdin attached.
- * A run that settles before its handle is out rejects with what `wait()`
- * would throw.
+ * Resolves with the handle once the command has started, with its stdin when
+ * `attachStdin` asked for one. A run that settles before its handle is out
+ * rejects with what `wait()` would throw.
  */
 export function runExec(backend: ExecBackend, opts: ExecOptions): Promise<ExecStreamingHandle> {
   return new ExecRun(backend, opts).open();
