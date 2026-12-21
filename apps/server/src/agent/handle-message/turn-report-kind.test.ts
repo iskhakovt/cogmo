@@ -1,7 +1,12 @@
 import { describe, expect, it } from "vitest";
 import { FAILURE_REASONS } from "../../temporal/flow/types.js";
 import { TurnFailKindSchema } from "./turn-activities.js";
-import { owesFailureNotice, reportFailKind } from "./turn-report-kind.js";
+import {
+  exitOwesNotice,
+  owesFailureNotice,
+  reportFailKind,
+  reportOwesNotice,
+} from "./turn-report-kind.js";
 
 describe("reportFailKind", () => {
   it.each([
@@ -60,4 +65,40 @@ describe("owesFailureNotice", () => {
     expect(owesFailureNotice("abandoned")).toBe(false);
     expect(owesFailureNotice("rows_deleted")).toBe(false);
   });
+});
+
+describe("exitOwesNotice", () => {
+  it("notifies for a kind that owes it, cancelled included, unless another writer settled the turn", () => {
+    for (const kind of TurnFailKindSchema.options) {
+      for (const verdict of ["armed", "failed", "no_turn"] as const) {
+        expect(exitOwesNotice(verdict, kind)).toBe(owesFailureNotice(kind));
+      }
+      expect(exitOwesNotice("settled", kind)).toBe(false);
+      expect(exitOwesNotice("superseded", kind)).toBe(false);
+    }
+    expect(exitOwesNotice("failed", "cancelled")).toBe(true);
+  });
+});
+
+describe("reportOwesNotice", () => {
+  it.each([
+    ["armed", "failed", "internal", true],
+    ["failed", "failed", "internal", true],
+    ["failed", "failed", "abandoned", false],
+    ["failed", "terminated", "terminated", true],
+    ["failed", "cancelled", "cancelled", false],
+    ["no_turn", "failed", "internal", true],
+    ["no_turn", "timed_out", "internal", true],
+    ["no_turn", "lane_error", "internal", true],
+    ["no_turn", "cancelled", "cancelled", false],
+    ["no_turn", "terminated", "terminated", false],
+    ["settled", "failed", "internal", false],
+    ["settled", "terminated", "terminated", false],
+    ["superseded", "failed", "internal", false],
+  ] as const)(
+    "a %s verdict of a %s job (%s) owes the notice: %s",
+    (verdict, reason, kind, owes) => {
+      expect(reportOwesNotice(verdict, reason, kind)).toBe(owes);
+    },
+  );
 });

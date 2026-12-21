@@ -504,7 +504,9 @@ async function build(
 /**
  * A turn none of whose rows is left before its user row, every one deleted
  * with its channel: failed `rows_deleted` under the conversation's lock while
- * it is open, as admission's replay fails it, and `turn_failed` either way.
+ * it is open with no user row, as admission's replay fails it, and
+ * `turn_failed`. A turn another attempt gave its user row since this one read
+ * it is `superseded`, to build again over the rows.
  */
 async function failEmptied(
   deps: BuildDeps,
@@ -515,25 +517,32 @@ async function failEmptied(
     if (locked === undefined)
       throw new Error(`prepareTurn: no conversation ${turn.conversationId}`);
     const current = await deps.agentStore.getTurn(tx, turn.id);
-    if (current?.status !== "open") return null;
-    return failEmptiedTurn(
+    if (current?.status !== "open") return { kind: "settled" } as const;
+    if (current.userMessageId !== null) return { kind: "recorded" } as const;
+    const written = await failEmptiedTurn(
       tx,
       { turnStore: deps.agentStore, owedEvents: deps.owedEvents },
       locked,
       current,
     );
+    return { kind: "failed", ...written } as const;
   });
-  if (emptied !== null) {
-    if (emptied.refused.length > 0) {
-      logger.error(
-        { conversationId: turn.conversationId, refused: emptied.refused },
-        "prepareTurn: owed events refused",
-      );
-    }
-    // After the commit; the relay's own period covers a lost wake.
-    if (emptied.recorded > 0) void deps.relay.wake();
-  }
-  return { kind: "turn_failed" };
+  return match(emptied)
+    .returnType<BuildOutcome>()
+    .with({ kind: "settled" }, () => ({ kind: "turn_failed" }))
+    .with({ kind: "recorded" }, () => ({ kind: "superseded" }))
+    .with({ kind: "failed" }, ({ recorded, refused }) => {
+      if (refused.length > 0) {
+        logger.error(
+          { conversationId: turn.conversationId, refused },
+          "prepareTurn: owed events refused",
+        );
+      }
+      // After the commit; the relay's own period covers a lost wake.
+      if (recorded > 0) void deps.relay.wake();
+      return { kind: "turn_failed" };
+    })
+    .exhaustive();
 }
 
 /**

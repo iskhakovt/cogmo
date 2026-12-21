@@ -217,7 +217,7 @@ When a subtype's budget exhausts or the classifier returns `degrade` (refusal go
 
 > I had trouble generating a clean response — the model returned an output I couldn't process. Could you rephrase or try again?
 
-The degraded reply is persisted as a normal assistant message (role `assistant`, single `text` block). Conversation status stays `active`. `conversation/degraded` is emitted after `persistTurn` commits, through the workflow's `emit`, with id `conversation-degraded-<turnId>`, so a retried emit delivers once.
+The degraded reply is persisted as a normal assistant message (role `assistant`, single `text` block). Conversation status stays `active`. `conversation/degraded` is telemetry, emitted best-effort through the workflow's `emit` after the reply is delivered and announced, with id `conversation-degraded-<turnId>`; after three failed attempts it is logged and dropped.
 
 **Persistence boundary on a degraded turn:**
 
@@ -436,7 +436,7 @@ Every repair attempt and every degrade decision emits a structured log line (Pin
 { event: "agent.truncated", maxTokens }   // reply kept with a truncation notice; not a degrade
 ```
 
-The durable signal is `conversation/degraded` (emitted once per degraded turn after the persist — see "Degraded reply" above). The structured logs are the per-attempt forensic record. The evolution failure-reflector subscribes to the event and can join the logs by `conversationId` for subtype-level analysis.
+The signal is `conversation/degraded`, best-effort: sent after the reply's delivery, dropped after three failed attempts (see "Degraded reply" above). The structured logs are the per-attempt forensic record. The evolution failure-reflector subscribes to the event and can join the logs by `conversationId` for subtype-level analysis.
 
 **Baseline: child logger threaded through the loop.** Each turn activity creates `turnLogger = logger.child({ turnId, conversationId, … })` and passes it to the loop's functions. The classifier emits through `turnLogger.warn(...)`; subtype/instructions fields are added per-emission, and the turn's ids are inherited from the child's bound context. Future telemetry calls inside the loop get the run context for free without per-call ceremony.
 

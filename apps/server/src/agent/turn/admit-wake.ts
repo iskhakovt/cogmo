@@ -62,12 +62,10 @@ export interface AdmitWakeArgs {
 export interface AdmittedTurn {
   id: string;
   batchSource: TurnBatchSource;
-  /** The turn's rows, in id order; never empty. */
+  /** The turn's rows, in id order; empty only when they were deleted after its user row. */
   rows: ReadonlyArray<TurnInboundRow>;
   /** The `lastErroredAt` of the elapsed cooldown the turn probes, or null. */
   probedCooldownEpoch: string | null;
-  /** The claim's time (`turns.created_at`, RFC 3339): the pause clock's origin. */
-  createdAt: string;
 }
 
 /**
@@ -101,8 +99,8 @@ function decided(admission: Admission): Result<Decided, AdmitWakeError> {
 /**
  * Steps 1–5 of Admission, in one transaction that opens with the conversation
  * write, so every input is read after it: a replay of an open turn returns
- * the turn its key recorded, with the rows that are left (none left fails it
- * `rows_deleted`, and is `none`), and a replay of a terminal one is
+ * the turn its key recorded, with the rows that are left (none left before
+ * its user row fails it `rows_deleted`, and is `none`), and a replay of a terminal one is
  * `settled`; a settlement wake runs Consume first; a wake with no authorised
  * row is `none`; an open turn takes the rows by Defer; an open cooldown
  * claims nothing; otherwise Admit takes the authorised rows of the oldest
@@ -185,9 +183,9 @@ async function decide(
 /**
  * Step 1: the turn this execution key opened. While it holds the
  * conversation it is `admitted` with the rows that are left; every row
- * deleted with its channel fails it `rows_deleted`, which frees the
- * conversation, records the settlement wake when rows were deferred to it,
- * and is `none`. Once terminal it is `settled`.
+ * deleted with its channel before its user row fails it `rows_deleted`,
+ * which frees the conversation, records the settlement wake when rows were
+ * deferred to it, and is `none`. Once terminal it is `settled`.
  */
 async function replay(
   tx: Transaction,
@@ -199,7 +197,10 @@ async function replay(
     .returnType<Promise<Result<Decided, AdmitWakeError>>>()
     .with({ status: "open" }, async (open) => {
       const turn = await admittedTurn(tx, deps, open);
-      if (turn.rows.length > 0) return decided({ kind: "admitted", turn });
+      // Preparation owns a turn once its user row is written, whatever rows are left.
+      if (turn.rows.length > 0 || open.userMessageId !== null) {
+        return decided({ kind: "admitted", turn });
+      }
       const emptied = await failEmptiedTurn(tx, deps, locked, open);
       return ok({ admission: { kind: "none" }, ...emptied });
     })
@@ -251,13 +252,12 @@ async function admittedTurn(
     batchSource: turn.batchSource,
     rows: await deps.turnStore.listInboundRows(tx, turn.inboundIds),
     probedCooldownEpoch: turn.probedCooldownEpoch,
-    createdAt: turn.createdAt.toISOString(),
   };
 }
 
 /**
  * Admission as the turn workflow's `admitTurn` returns it: the admitted turn
- * by id and claim time, and an open cooldown by its epoch.
+ * by id, and an open cooldown by its epoch.
  */
 export async function admitTurn(
   deps: AdmitWakeDeps,
@@ -267,11 +267,7 @@ export async function admitTurn(
   return admitted.map((admission) =>
     match(admission)
       .returnType<AdmitTurnVerdict>()
-      .with({ kind: "admitted" }, ({ turn }) => ({
-        kind: "admitted",
-        turnId: turn.id,
-        createdAt: turn.createdAt,
-      }))
+      .with({ kind: "admitted" }, ({ turn }) => ({ kind: "admitted", turnId: turn.id }))
       .with({ kind: "cooldown" }, ({ notify, cooldownState }) => ({
         kind: "cooldown",
         notify,

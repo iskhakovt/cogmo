@@ -42,6 +42,7 @@ import {
   type FailTurnVerdict,
   type PersistTurnVerdict,
   type TurnActivities,
+  type TurnFailKind,
   turnFailedWriteKey,
 } from "./handle-message/turn-activities.js";
 import { type TurnWorkflowResult, turnStateQuery } from "./handle-message.workflow.js";
@@ -83,6 +84,10 @@ interface Script {
   /** Fail's attempts that throw before one commits. */
   failThrows: number;
   fail: FailTurnVerdict | "conversation_not_found";
+  /** Fail's verdict for a kind listed here, in place of `fail`. */
+  failByKind: Partial<Record<TurnFailKind, FailTurnVerdict>>;
+  /** The turn workflow's failure notice terminates the workflow before it returns. */
+  terminateOnNotice: boolean;
   /** The best-effort activities (the notices, `failDelivery`, `announceReply`) fail non-retryably. */
   bestEffortThrows: boolean;
   /** `loadTurnFlags`' status by call, from 0; past the end, `open`. */
@@ -104,7 +109,7 @@ const inFlight = new Map<string, { now: number; max: number }>();
 
 function script(overrides: Partial<Script>): Script {
   return {
-    admit: { kind: "admitted", turnId: randomUUID(), createdAt: new Date().toISOString() },
+    admit: { kind: "admitted", turnId: randomUUID() },
     admitDelayMs: 0,
     prepare: { kind: "prepared", voice: false },
     iterations: [{ kind: "final" }],
@@ -120,6 +125,8 @@ function script(overrides: Partial<Script>): Script {
     failedStream: "closes",
     failThrows: 0,
     fail: { kind: "failed", turnId: randomUUID() },
+    failByKind: {},
+    terminateOnNotice: false,
     bestEffortThrows: false,
     flags: [],
     ...overrides,
@@ -221,7 +228,15 @@ const activities: TurnActivities = {
       .otherwise((verdict) => ({ ok: true, value: verdict }));
   },
   notifyInCooldown: (args) => bestEffortCall("notifyInCooldown", args),
-  notifyTurnFailure: (args) => bestEffortCall("notifyTurnFailure", args),
+  notifyTurnFailure: async (args) => {
+    await bestEffortCall("notifyTurnFailure", args);
+    const s = expectDefined(scripts.get(args.conversationId), "the script");
+    const workflowId = Context.current().info.workflowExecution?.workflowId ?? "";
+    // The turn workflow's notice, not the report's: terminate the turn while it runs.
+    if (s.terminateOnNotice && workflowId.startsWith("handle-message:")) {
+      await flow.temporal.client.workflow.getHandle(workflowId).terminate("test");
+    }
+  },
   prepareTurn: fakePrepareTurn,
   llmIteration: fakeLlmIteration,
   toolCall: async (args) => {
@@ -301,9 +316,10 @@ const activities: TurnActivities = {
     if (ranSoFar(args.conversationId, "failTurnAndArm") <= s.failThrows) {
       throw crash("database unreachable");
     }
-    return s.fail === "conversation_not_found"
+    const verdict = s.failByKind[args.kind] ?? s.fail;
+    return verdict === "conversation_not_found"
       ? { ok: false, error: { kind: "conversation_not_found" } }
-      : { ok: true, value: s.fail };
+      : { ok: true, value: verdict };
   },
 };
 
@@ -683,7 +699,7 @@ describe("turnWorkflow: the exit", () => {
       const turnId = randomUUID();
       const ran = await runScripted(
         script({
-          admit: { kind: "admitted", turnId, createdAt: new Date().toISOString() },
+          admit: { kind: "admitted", turnId },
           iterations: [{ fail: kind }],
           fail: {
             kind: "armed",
@@ -882,7 +898,7 @@ describe("turnWorkflow: the exit's other outcomes", () => {
 
       const failed = await runScripted(
         script({
-          admit: { kind: "admitted", turnId, createdAt: new Date().toISOString() },
+          admit: { kind: "admitted", turnId },
           iterations: [{ fail: "auth" }],
           fail: {
             kind: "armed",
@@ -936,11 +952,22 @@ function expectCancelled(failure: unknown): void {
 }
 
 describe("turnWorkflow: a native cancel", () => {
-  it("fails the turn cancelled through a non-cancellable exit, leaves the notice to the lane's report and ends cancelled", async () => {
-    const ran = await cancelDuring(script({ iterations: [{ kind: "block" }] }), "llmIteration");
+  it("fails the turn cancelled through a non-cancellable exit, sends the notice with no report and ends cancelled", async () => {
+    const turnId = randomUUID();
+    const ran = await cancelDuring(
+      script({
+        admit: { kind: "admitted", turnId },
+        iterations: [{ kind: "block" }],
+        fail: { kind: "failed", turnId },
+      }),
+      "llmIteration",
+    );
     expectCancelled(ran.failure);
-    expect(names(ran).slice(-2)).toEqual(["finishStream", "failTurnAndArm"]);
+    expect(names(ran).slice(-3)).toEqual(["finishStream", "failTurnAndArm", "notifyTurnFailure"]);
     expect(callsOf(ran, "failTurnAndArm").map((c) => c.args.kind)).toEqual(["cancelled"]);
+    expect(callsOf(ran, "notifyTurnFailure").map((c) => c.args)).toEqual([
+      { conversationId: expect.any(String), turnId },
+    ]);
   });
 
   it("turns an exit cancelled during its stream close into the cancel's exit", async () => {
@@ -950,7 +977,7 @@ describe("turnWorkflow: a native cancel", () => {
     );
     expectCancelled(ran.failure);
     expect(callsOf(ran, "failTurnAndArm").map((c) => c.args.kind)).toEqual(["cancelled"]);
-    expect(names(ran).at(-1)).toBe("failTurnAndArm");
+    expect(names(ran).slice(-2)).toEqual(["failTurnAndArm", "notifyTurnFailure"]);
   });
 
   it("rethrows a cancel that arrived while admission opened no turn, writing no exit", async () => {
@@ -990,23 +1017,51 @@ async function cancelOnLane(s: Script, activity: keyof TurnActivities): Promise<
   return { calls: calls.get(conversationId) ?? [] };
 }
 
+/** Fail's calls by kind and the notices by turn, in the order they ran. */
+function exitCalls(ran: { calls: Call[] }): Array<[string, unknown]> {
+  return ran.calls.flatMap((c) =>
+    match(c.activity)
+      .returnType<Array<[string, unknown]>>()
+      .with("failTurnAndArm", (activity) => [[activity, c.args.kind]])
+      .with("notifyTurnFailure", (activity) => [[activity, c.args.turnId]])
+      .otherwise(() => []),
+  );
+}
+
 describe("turnWorkflow: a native cancel and the lane's report", () => {
-  it("sends one failure notice for a cancelled turn: the report's", async () => {
+  it("sends one failure notice for a cancelled turn: the exit's, the report's Fail replaying it", async () => {
     const turnId = randomUUID();
     const ran = await cancelOnLane(
       script({
-        admit: { kind: "admitted", turnId, createdAt: new Date().toISOString() },
+        admit: { kind: "admitted", turnId },
         iterations: [{ kind: "block" }],
         fail: { kind: "failed", turnId },
       }),
       "llmIteration",
     );
-    expect(callsOf(ran, "failTurnAndArm").map((c) => c.args.kind)).toEqual([
-      "cancelled",
-      "cancelled",
+    expect(exitCalls(ran)).toEqual([
+      ["failTurnAndArm", "cancelled"],
+      ["notifyTurnFailure", turnId],
+      ["failTurnAndArm", "cancelled"],
     ]);
-    expect(callsOf(ran, "notifyTurnFailure").map((c) => c.args)).toEqual([
-      { conversationId: expect.any(String), turnId },
+  });
+
+  it("sends one failure notice when the run is terminated after its cancel exit notified", async () => {
+    const turnId = randomUUID();
+    const ran = await cancelOnLane(
+      script({
+        admit: { kind: "admitted", turnId },
+        iterations: [{ kind: "block" }],
+        fail: { kind: "failed", turnId },
+        failByKind: { terminated: { kind: "settled", turnId, status: "failed" } },
+        terminateOnNotice: true,
+      }),
+      "llmIteration",
+    );
+    expect(exitCalls(ran)).toEqual([
+      ["failTurnAndArm", "cancelled"],
+      ["notifyTurnFailure", turnId],
+      ["failTurnAndArm", "terminated"],
     ]);
   });
 

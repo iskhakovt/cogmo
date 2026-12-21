@@ -290,20 +290,6 @@ describe("admitWake", () => {
       expect(await statusOf(first)).toBe("answered");
     });
 
-    it("returns the claim's time, the same on a replay", async () => {
-      const conv = await seedConversation(tx);
-      const first = await inbound(conv, "scheduled");
-
-      const admitted = await admit(conv, "run-1", first);
-      const replayed = await admit(conv, "run-1", first);
-
-      assertKind(admitted, "admitted");
-      assertKind(replayed, "admitted");
-      const createdAt = (await onlyTurn()).createdAt.toISOString();
-      expect(admitted.turn.createdAt).toBe(createdAt);
-      expect(replayed.turn.createdAt).toBe(createdAt);
-    });
-
     it("returns the rows that are left when one was deleted", async () => {
       const conv = await seedConversation(tx);
       const a = await inbound(conv, "scheduled");
@@ -332,6 +318,19 @@ describe("admitWake", () => {
       // The conversation is free for its next arrival.
       const next = await inbound(conv, "scheduled");
       expect(ids(await admit(conv, "run-2", next))).toEqual([next]);
+    });
+
+    it("leaves open a turn with its user row when every row was deleted: a late attempt's replay", async () => {
+      const conv = await seedConversation(tx);
+      const a = await inbound(conv, "scheduled");
+      await admit(conv, "run-1", a);
+      const turnId = (await onlyTurn()).id;
+      const user = await message(conv, "user", turnId);
+      await tx((trx) => turnStore.setTurnUserMessage(trx, turnId, user));
+      await db.delete(inboundMessages).where(eq(inboundMessages.id, a));
+
+      expect(ids(await admit(conv, "run-1", a))).toEqual([]);
+      expect(await onlyTurn()).toMatchObject({ status: "open", userMessageId: user });
     });
 
     it("records the settlement wake an emptied turn owes its deferred rows, and wakes the relay", async () => {
@@ -519,18 +518,14 @@ describe("admitTurn", () => {
     });
   }
 
-  it("returns the admitted turn by id and claim time", async () => {
+  it("returns the admitted turn by id", async () => {
     const conv = await seedConversation(tx);
     const row = await inbound(conv, "scheduled");
 
     const verdict = (await admitTurnOf(conv, "run-1", row))._unsafeUnwrap();
 
     const turn = await onlyTurn();
-    expect(verdict).toEqual({
-      kind: "admitted",
-      turnId: turn.id,
-      createdAt: turn.createdAt.toISOString(),
-    });
+    expect(verdict).toEqual({ kind: "admitted", turnId: turn.id });
   });
 
   it("returns an open cooldown by its epoch, and whether the wake owes the notice", async () => {

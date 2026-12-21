@@ -499,13 +499,19 @@ async function failed(
       : rejectionOf({ status: failure.status, step: llmIterStepId(iteration) });
   const marked = await writeUnlessCancelled(deps.runInTx, args.signal, async (tx) => {
     const held = await deps.agentStore.holdIteration(tx, { turnId, iteration, lease });
-    if (held.kind !== "held") return null;
-    if (rejection === null) return 0;
-    return markTurnOriginals(tx, deps, {
-      conversationId: turn.conversationId,
-      executionKey: turn.executionKey,
-      rejection,
-    });
+    return match(held)
+      .returnType<Promise<number | null>>()
+      .with({ kind: "stale" }, { kind: "turn_stale" }, { kind: "not_found" }, async () => null)
+      .with({ kind: "held" }, async () =>
+        rejection === null
+          ? 0
+          : markTurnOriginals(tx, deps, {
+              conversationId: turn.conversationId,
+              executionKey: turn.executionKey,
+              rejection,
+            }),
+      )
+      .exhaustive();
   });
   if (marked === null) return settledOrStale(deps, args, tools);
   turnLogger.warn({ kind: failure.kind, status: failure.status }, "the turn's iteration failed");

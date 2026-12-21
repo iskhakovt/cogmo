@@ -304,6 +304,28 @@ describe("prepareTurn", () => {
     await expect(preparationRowCounts(db)).resolves.toMatchObject({ messages: 0 });
   });
 
+  it("leaves open a turn another attempt gave its user row before this one found its rows deleted", async () => {
+    const prep = await turnPreparation(tx);
+    const turnId = await admitScheduledTurn(db, tx, prep.conversationId, "question 1");
+    // After this attempt reads the turn, with no user row: the other attempt
+    // prepares it, then the channel's rows are deleted.
+    let overlapped = false;
+    const runInTx: Transactor = async (cb) => {
+      const result = await prep.deps.runInTx(cb);
+      if (!overlapped) {
+        overlapped = true;
+        await prepareTurn(prep.deps, { turnId });
+        await db.delete(inboundMessages);
+      }
+      return result;
+    };
+
+    const prepared = await prepareTurn({ ...prep.deps, runInTx }, { turnId });
+
+    expect(prepared).toEqual(ok({ kind: "prepared", voice: false }));
+    expect(await readOpenTurn(tx, turnId)).toMatchObject({ status: "open" });
+  });
+
   it("returns a completed turn's stored decision", async () => {
     const prep = await turnPreparation(tx);
     const turnId = await admitScheduledTurn(db, tx, prep.conversationId, "question 1");

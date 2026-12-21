@@ -13,8 +13,8 @@
  * notice per the kind table; the `entered` telemetry when Fail armed the
  * cooldown; and a `failed` result, so the lane reports nothing. A pausing
  * kind fails the turn with its kind. The workflow's own cancellation is an
- * abandon with kind `cancelled`, its exit non-cancellable, and is rethrown;
- * its notice is the lane report's, which every cancelled job gets.
+ * abandon with kind `cancelled`, its exit non-cancellable and its notice
+ * included, and is rethrown.
  *
  * The phase is readable through `turnStateQuery`. A run continues as new at
  * an iteration boundary once the server suggests it or the history passes
@@ -68,7 +68,7 @@ import {
   planCallGroups,
   shouldContinueAsNew,
 } from "./handle-message/turn-plan.js";
-import { owesFailureNotice } from "./handle-message/turn-report-kind.js";
+import { exitOwesNotice } from "./handle-message/turn-report-kind.js";
 import type { TurnDegradeReasonValue } from "./store/schema.js";
 
 const { admitTurn } = proxyActivities<TurnActivities>(TURN_ACTIVITY_OPTIONS.admitTurn);
@@ -594,16 +594,12 @@ async function closeFailedStream(run: Run): Promise<void> {
   }
 }
 
-/** Whom the exit's failure notice names, or that it sends none. */
-type Notice = { kind: "owed"; turnId: string | null } | { kind: "none" };
-
 /** Fail's `entered` telemetry, for an arming Fail. */
 type Entered = FlowEventOf<"conversation/cooldown/entered">;
 
 /**
- * Fail with `kind`, then the failure notice the kind owes, then an armed
- * cooldown's telemetry. A `cancelled` exit sends no notice: the lane reports
- * every cancelled job, and the report sends it. Its callers run it
+ * Fail with `kind`, then the failure notice `exitOwesNotice` gives Fail's
+ * verdict, then an armed cooldown's telemetry. Its callers run it
  * non-cancellable.
  */
 async function writeExit(run: Run, kind: TurnFailKind): Promise<void> {
@@ -615,10 +611,11 @@ async function writeExit(run: Run, kind: TurnFailKind): Promise<void> {
     log.warn("turn: conversation not found at the exit", { conversationId, kind });
     return;
   }
-  const [notice, entered] = match(written.value)
-    .returnType<[Notice, Entered | null]>()
+  // The notice names the admitted turn, else the turn Fail found by the key.
+  const [turnId, entered] = match(written.value)
+    .returnType<[string | null, Entered | null]>()
     .with({ kind: "armed" }, (armed) => [
-      { kind: "owed", turnId: run.turnId ?? armed.turnId },
+      run.turnId ?? armed.turnId,
       {
         name: "conversation/cooldown/entered",
         id: cooldownEnteredEventId(writeKey),
@@ -632,34 +629,24 @@ async function writeExit(run: Run, kind: TurnFailKind): Promise<void> {
         },
       },
     ])
-    .with({ kind: "failed" }, (failed) => [
-      { kind: "owed", turnId: run.turnId ?? failed.turnId },
-      null,
-    ])
-    // The admitted turn, if admission returned one; none when it never did.
-    .with({ kind: "no_turn" }, () => [{ kind: "owed", turnId: run.turnId }, null])
+    .with({ kind: "failed" }, (failed) => [run.turnId ?? failed.turnId, null])
+    .with({ kind: "no_turn" }, () => [run.turnId, null])
     .with({ kind: "settled" }, (settled) => {
       log.info("turn: already terminal at the exit", {
         conversationId,
         turnId: settled.turnId,
         status: settled.status,
       });
-      return [{ kind: "none" }, null];
+      return [settled.turnId, null];
     })
     .with({ kind: "superseded" }, () => {
       log.info("turn: exit write superseded", { conversationId, kind });
-      return [{ kind: "none" }, null];
+      return [run.turnId, null];
     })
     .exhaustive();
-  await match(notice)
-    .with({ kind: "none" }, async () => undefined)
-    .with({ kind: "owed" }, async ({ turnId }) => {
-      if (!owesFailureNotice(kind) || kind === "cancelled") return;
-      await bestEffort(run, "notifyTurnFailure", () =>
-        notifyTurnFailure({ conversationId, turnId }),
-      );
-    })
-    .exhaustive();
+  if (exitOwesNotice(written.value.kind, kind)) {
+    await bestEffort(run, "notifyTurnFailure", () => notifyTurnFailure({ conversationId, turnId }));
+  }
   if (entered !== null) await bestEffort(run, "emit", () => emitTelemetry([entered]));
 }
 
@@ -681,7 +668,11 @@ async function exit(run: Run, kind: TurnFailKind): Promise<TurnWorkflowResult> {
   return { status: "failed", kind };
 }
 
-/** The native cancel's exit: an admitted turn fails `cancelled`, its cleanup non-cancellable. */
+/**
+ * The native cancel's exit: an admitted turn fails `cancelled` and gets the
+ * notice, its cleanup non-cancellable. Admission is non-cancellable and sets
+ * `turnId` before any cancellable step, so a run with none admitted no turn.
+ */
 async function cancelExit(run: Run): Promise<void> {
   if (run.turnId === null) return;
   await CancellationScope.nonCancellable(async () => {

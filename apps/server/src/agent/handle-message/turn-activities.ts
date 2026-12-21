@@ -174,14 +174,13 @@ export interface AdmitTurnArgs {
 
 /**
  * Admission's outcome. `admitted`: the turn the admission opened, or the one
- * this execution key opened before, with its claim's time (`turns.created_at`,
- * RFC 3339), the pause clock's origin. `none`: no pending row to answer.
+ * this execution key opened before. `none`: no pending row to answer.
  * `deferred`: a held turn took the rows. `settled`: the key's turn is
  * terminal. `cooldown`: the cooldown is open, `lastErroredAt` its epoch;
  * `notify` is whether the wake owes the in-cooldown notice.
  */
 export type AdmitTurnVerdict =
-  | { kind: "admitted"; turnId: string; createdAt: string }
+  | { kind: "admitted"; turnId: string }
   | { kind: "none" }
   | { kind: "deferred"; turnId: string }
   | { kind: "settled" }
