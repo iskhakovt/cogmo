@@ -36,6 +36,7 @@ import {
   serializeGitHubIdentity,
 } from "../../secrets/github.js";
 import type { SecretsStore } from "../../secrets/store/index.js";
+import type { OwedEventStore } from "../../temporal/store/index.js";
 import {
   codingRepoRow,
   codingTaskRow,
@@ -138,6 +139,10 @@ function fakeSecrets(): SecretsStore {
 
 interface Harness {
   deps: VerifyOrchestratorDeps;
+  /** The events the run owed, in the order it recorded them. */
+  owed: Array<{ name: string; data: unknown; id: string }>;
+  /** Runs when an event is owed. */
+  onOwed: { current: () => void };
   store: StatefulCodingStore;
   sandbox: FakeCodingSandbox;
   log: ExecLog;
@@ -160,14 +165,26 @@ function setup(
       created_at: "2026-08-20T00:02:00Z",
     },
   }));
+  const owed: Harness["owed"] = [];
+  const onOwed = { current: () => {} };
+  const owedEvents = mock<Pick<OwedEventStore, "record">>();
+  owedEvents.record.mockImplementation(async (_tx, events) => {
+    owed.push(...events.map(({ name, data, id }) => ({ name, data, id })));
+    onOwed.current();
+    return [];
+  });
   return {
     log,
     store,
     sandbox,
     create,
+    owed,
+    onOwed,
     deps: {
       runInTx: fakeRunInTx,
       store: store.store,
+      owedEvents,
+      relay: { wake: vi.fn<() => Promise<void>>().mockResolvedValue(undefined) },
       sandbox: sandbox.sandbox,
       secretsStore: fakeSecrets(),
       askpassBaseDir: "/tmp/cogmo-replay-askpass",
@@ -485,18 +502,13 @@ describe("coding-task-verify — Inngest replay", () => {
         ...overrides,
       });
 
-    /** The fix pass's execute run provisioning the same askpass path once the emit is out. */
-    function provisionOnEmit(askpassDir: string): void {
-      sendSpy.mockImplementation(async (arg) => {
-        const { payload } = EmittedSchema.parse(arg);
-        const events = (Array.isArray(payload) ? payload : [payload]).map((e) =>
-          EventSchema.parse(e),
-        );
-        if (events.some((e) => e.name === "coding/task/presubmit-refused")) {
-          mkdirSync(askpassDir, { recursive: true });
+    /** The fix pass provisioning the same askpass path once its trigger is owed. */
+    function provisionOnOwed(h: ReturnType<typeof skillsSetup>): void {
+      h.onOwed.current = () => {
+        if (h.owed.some((e) => e.name === "coding/task/presubmit-refused")) {
+          mkdirSync(h.askpassDir, { recursive: true });
         }
-        return { ids: [] };
-      });
+      };
     }
 
     /** The steps a run memoized up to its pre-submit, which judged the pushed tip refused. */
@@ -536,10 +548,10 @@ describe("coding-task-verify — Inngest replay", () => {
     }
 
     it.each([0, 1])(
-      "a refusal at pass %i hands the task back to the next pass, reaping before the emit, and opens no PR",
+      "a refusal at pass %i hands the task back to the next pass, reaping before the trigger is owed, and opens no PR",
       async (fixPass) => {
         const h = skillsSetup(atPass(fixPass));
-        provisionOnEmit(h.askpassDir);
+        provisionOnOwed(h);
         const fn = createCodingVerifyOrchestrator(h.deps, inngest, inngest);
 
         const { result, error } = await new InngestTestEngine({
@@ -565,6 +577,8 @@ describe("coding-task-verify — Inngest replay", () => {
             name: "coding/task/verify-complete",
             id: `verify-complete-${FIXTURE_TASK_ID}${suffix}`,
           }),
+        ]);
+        expect(h.owed).toEqual([
           {
             name: "coding/task/presubmit-refused",
             data: { taskId: FIXTURE_TASK_ID, fixPass: fixPass + 1 },
@@ -579,7 +593,7 @@ describe("coding-task-verify — Inngest replay", () => {
       },
     );
 
-    it("a reap that fails inside `teardown-before-fix` is swallowed, and the hand-back still emits", async () => {
+    it("a reap that fails inside `teardown-before-fix` is swallowed, and the hand-back still owes its trigger", async () => {
       const h = skillsSetup(atPass(0));
       vi.mocked(h.sandbox.sandbox.deleteByTaskId).mockRejectedValue(new Error("docker daemon 503"));
       const fn = createCodingVerifyOrchestrator(h.deps, inngest, inngest);
@@ -593,10 +607,8 @@ describe("coding-task-verify — Inngest replay", () => {
       expect(error).toBeUndefined();
       expect(result).toEqual({ status: "pending_fix" });
       expect(h.store.current()).toMatchObject({ status: "pending_fix", presubmitFixPasses: 1 });
-      expect(emittedEventNames(sendSpy)).toEqual([
-        "coding/task/verify-complete",
-        "coding/task/presubmit-refused",
-      ]);
+      expect(emittedEventNames(sendSpy)).toEqual(["coding/task/verify-complete"]);
+      expect(h.owed.map((e) => e.name)).toEqual(["coding/task/presubmit-refused"]);
       // The step's reap alone: the `finally` does not sweep again.
       expect(h.sandbox.sandbox.deleteByTaskId).toHaveBeenCalledTimes(1);
       expect(existsSync(h.askpassDir)).toBe(false);
@@ -689,7 +701,7 @@ describe("coding-task-verify — Inngest replay", () => {
       expect(h.sandbox.teardownCalls()).toBe(0);
     });
 
-    it("`stale` at `pending_fix` with the next count is `transition-pending-fix`'s own commit: it reaps and emits", async () => {
+    it("`stale` at `pending_fix` with the next count is `transition-pending-fix`'s own commit: it reaps and owes nothing again", async () => {
       const h = skillsSetup(atPass(0, { status: "pending_fix", presubmitFixPasses: 1 }));
       const fn = createCodingVerifyOrchestrator(h.deps, inngest, inngest);
 
@@ -703,7 +715,9 @@ describe("coding-task-verify — Inngest replay", () => {
       expect(error).toBeUndefined();
       expect(result).toEqual({ status: "pending_fix" });
       expect(h.skillRunner.checkRegister).not.toHaveBeenCalled();
-      expect(emittedEventNames(sendSpy)).toEqual(["coding/task/presubmit-refused"]);
+      // The first commit owed the trigger with the transition.
+      expect(emittedEventNames(sendSpy)).toEqual([]);
+      expect(h.owed).toEqual([]);
       expect(h.sandbox.teardownCalls()).toBe(1);
     });
 
@@ -734,7 +748,7 @@ describe("coding-task-verify — Inngest replay", () => {
 
       expect(String(JSON.stringify(error))).toContain("not this run's refusal at pass 0");
       expect(h.store.current()).toMatchObject({ status: "verifying", presubmitFixPasses: 1 });
-      expect(emittedEventNames(sendSpy)).not.toContain("coding/task/presubmit-refused");
+      expect(h.owed).toEqual([]);
     });
 
     /**
@@ -758,25 +772,21 @@ describe("coding-task-verify — Inngest replay", () => {
       return invokeInngestFn(fn, { event: cliDoneEvent, step, runId: RUN_ID });
     }
 
-    it("an `emit-presubmit-refused` that fails fails the task, and the `finally` skips its sweep and release", async () => {
+    it("a `transition-pending-fix` that fails after the teardown fails the task, owing no trigger", async () => {
       const h = skillsSetup(atPass(0));
 
-      const result = await runWithFailedStep(h, {
-        run: null,
-        emit: "emit-presubmit-refused",
-        // The send reached the bus: the fix pass provisions the same path.
-        onSend: () => mkdirSync(h.askpassDir, { recursive: true }),
-      });
+      const result = await runWithFailedStep(h, { run: "transition-pending-fix" });
 
       expect(result).toMatchObject({ status: "failed", failure: { reason: "unexpected_error" } });
       expect(h.store.current()).toMatchObject({
         status: "failed",
         failureReason: "unexpected_error",
-        presubmitFixPasses: 1,
+        presubmitFixPasses: 0,
       });
+      expect(h.owed).toEqual([]);
       // `teardown-before-fix`'s reap alone.
       expect(h.sandbox.teardownCalls()).toBe(1);
-      expect(existsSync(h.askpassDir)).toBe(true);
+      expect(existsSync(h.askpassDir)).toBe(false);
     });
 
     it("a run whose `teardown-before-fix` never returned sweeps and releases in its `finally`", async () => {
@@ -785,7 +795,9 @@ describe("coding-task-verify — Inngest replay", () => {
       const result = await runWithFailedStep(h, { run: "teardown-before-fix" });
 
       expect(result).toMatchObject({ status: "failed", failure: { reason: "unexpected_error" } });
-      expect(h.store.current()).toMatchObject({ status: "failed", presubmitFixPasses: 1 });
+      // The teardown precedes the transition: no pass is granted, no trigger owed.
+      expect(h.store.current()).toMatchObject({ status: "failed", presubmitFixPasses: 0 });
+      expect(h.owed).toEqual([]);
       expect(h.sandbox.teardownCalls()).toBe(1);
       expect(existsSync(h.askpassDir)).toBe(false);
     });

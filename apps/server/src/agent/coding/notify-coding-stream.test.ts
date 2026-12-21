@@ -3,7 +3,7 @@ import { mock } from "vitest-mock-extended";
 import { codingTaskRow } from "../../test/coding-fixtures.js";
 import { fakeRunInTx } from "../../test/factories.js";
 import { notifyCodingStream } from "./notify-coding-stream.js";
-import type { PlanStreamHandle } from "./progress-stream.js";
+import type { ExecuteStreamHandle, PlanStreamHandle } from "./progress-stream.js";
 import type { CodingStore, CodingTaskRow } from "./store/index.js";
 import { describeTaskFailure } from "./task-failure.js";
 
@@ -17,10 +17,17 @@ function notify(
   const store = mock<CodingStore>();
   store.getTask.mockResolvedValue(row);
   const planStream = () => ({ appendText: vi.fn(), finalize: vi.fn(), fail });
+  const execute = mock<ExecuteStreamHandle>();
+  execute.complete.mockResolvedValue(undefined);
+  execute.fail.mockResolvedValue(undefined);
+  const deps = { runInTx: fakeRunInTx, store, planStream, executeStream: () => execute };
   return {
     fail,
+    execute,
     run: (notice: "failed" | "ended") =>
-      notifyCodingStream({ runInTx: fakeRunInTx, store, planStream }, { taskId: row.id, notice }),
+      notifyCodingStream(deps, { taskId: row.id, phase: "plan", notice }),
+    runExecute: (notice: "failed" | "ended" | "handed_off") =>
+      notifyCodingStream(deps, { taskId: row.id, phase: "execute", notice }),
   };
 }
 
@@ -55,6 +62,29 @@ describe("notifyCodingStream", () => {
     await n.run("ended");
 
     expect(n.fail).toHaveBeenCalledWith("The task had already ended (pr_open).");
+  });
+
+  it("completes the execute stream on a hand-off, with the row's token counts", async () => {
+    const n = notify(
+      codingTaskRow({
+        status: "pending_verify",
+        resourceUsage: { tokens_input: 120, tokens_output: 30 },
+      }),
+    );
+
+    await n.runExecute("handed_off");
+
+    expect(n.execute.complete).toHaveBeenCalledWith(true, { input: 120, output: 30 });
+    expect(n.fail).not.toHaveBeenCalled();
+  });
+
+  it("fails the execute stream with what the row says ended the run", async () => {
+    const n = notify(codingTaskRow({ status: "cancelled", failureReason: "user_cancelled" }));
+
+    await n.runExecute("ended");
+
+    expect(n.execute.fail).toHaveBeenCalledWith("Task cancelled while executing.");
+    expect(n.fail).not.toHaveBeenCalled();
   });
 
   it("logs a failed delivery rather than throwing", async () => {

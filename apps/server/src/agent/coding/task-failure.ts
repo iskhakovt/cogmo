@@ -45,7 +45,7 @@ const FAILURE_LABELS: Readonly<Record<CodingTaskFailureReason, string>> = {
   credentials_unavailable: "Credentials unavailable",
   run_terminated: "The run terminated abnormally",
   cutover_abandoned: "The upgrade abandoned the run",
-  sandbox_not_released: "The task's previous container could not be removed",
+  sandbox_not_released: "The task's container was not released to this run",
   start_emit_failed: "The task could not be started",
   unexpected_error: "Unexpected error",
   user_cancelled: "Cancelled by the user",
@@ -57,14 +57,6 @@ const FAILURE_LABELS: Readonly<Record<CodingTaskFailureReason, string>> = {
 export function describeTaskFailure(failure: TaskFailure): string {
   const label = FAILURE_LABELS[failure.reason];
   return failure.detail === "" ? label : `${label}: ${failure.detail}`;
-}
-
-/** What the progress stream says once a run's failure is settled. */
-export function describeRecordedFailure(recorded: RecordedFailure): string {
-  return match(recorded)
-    .with({ kind: "recorded" }, ({ failure }) => describeTaskFailure(failure))
-    .with({ kind: "ended" }, ({ status }) => `The task had already ended (${status}).`)
-    .exhaustive();
 }
 
 /**

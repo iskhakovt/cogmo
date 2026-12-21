@@ -113,6 +113,10 @@ const activities: CodingTaskActivities = {
   createTaskSandbox: (args) => scripted("createTaskSandbox", args, STATE),
   runPlanSession: (args) => scripted("runPlanSession", args, "completed" as const),
   parkPlan: (args) => scripted("parkPlan", args, { gate: "human_tap" as const }),
+  checkExecutable: (args) => plain("checkExecutable", args, { session: "resume" as const }),
+  tryResumeTaskSandbox: (args) => plain("tryResumeTaskSandbox", args, null),
+  runExecuteSession: (args) => scripted("runExecuteSession", args, "completed" as const),
+  handOffToVerify: (args) => scripted("handOffToVerify", args, "handed_off" as const),
   notifyPlanFinalized: (args) => plain("notifyPlanFinalized", args, undefined),
   recordRunFailure: async (args) =>
     plain("recordRunFailure", args, {
@@ -242,6 +246,7 @@ describe("codingPlanWorkflow", () => {
     expect(argsOf(taskId, "releaseTaskSandbox")).toEqual({ taskId, stamp: true });
     expect(argsOf(taskId, "notifyCodingStream")).toEqual({
       taskId,
+      phase: "plan",
       notice: "failed",
     });
   });
@@ -260,6 +265,7 @@ describe("codingPlanWorkflow", () => {
     ]);
     expect(argsOf(taskId, "notifyCodingStream")).toEqual({
       taskId,
+      phase: "plan",
       notice: "ended",
     });
   });

@@ -76,13 +76,52 @@ export const PLAN_PHASES = [
   "exiting",
 ] as const;
 
+/** The execute workflow's phases, readable through `codingRunStateQuery`. */
+export const EXECUTE_PHASES = [
+  "claiming",
+  "checking",
+  "resuming",
+  "checking_credentials",
+  "pulling_image",
+  "creating_sandbox",
+  "executing",
+  "handing_off",
+  "notifying",
+  "exiting",
+] as const;
+
+type RunPhase = (typeof PLAN_PHASES)[number] | (typeof EXECUTE_PHASES)[number];
+
+/** Every coding run's phases, as the lane's report carries them. */
+const RUN_PHASES = [
+  "claiming",
+  "checking",
+  "resuming",
+  "checking_credentials",
+  "allocating",
+  "pulling_image",
+  "creating_sandbox",
+  "planning",
+  "executing",
+  "parking",
+  "handing_off",
+  "notifying",
+  "exiting",
+] as const satisfies ReadonlyArray<RunPhase>;
+
+/** Compiles only while `RUN_PHASES` names every workflow's phases. */
+const RUN_PHASES_COMPLETE: Exclude<RunPhase, (typeof RUN_PHASES)[number]> extends never
+  ? true
+  : never = true;
+void RUN_PHASES_COMPLETE;
+
 /** The type of the failure a coding run's workflow reports to the lane. */
 export const CODING_RUN_FAILED = "coding_run_failed";
 
 /** What the lane's report of a coding run carries as its failure: its type and the run's phase. */
 export const CodingRunFailureSchema = z.object({
   type: z.literal(CODING_RUN_FAILED),
-  details: z.tuple([z.object({ kind: z.literal(CODING_RUN_FAILED), phase: z.enum(PLAN_PHASES) })]),
+  details: z.tuple([z.object({ kind: z.literal(CODING_RUN_FAILED), phase: z.enum(RUN_PHASES) })]),
 });
 
 /** The coding orchestrators whose lane reports `coding-task-run-failed` reconciles. */
@@ -115,4 +154,5 @@ export const CodingRunReportSchema = z.object({
 });
 
 /** What a coding run's workflow returns when it ends through its designed channel. */
-export type CodingRunResult = "awaiting_approval" | "failed" | "ended" | "skipped";
+export type CodingRunResult =
+  "awaiting_approval" | "pending_verify" | "failed" | "ended" | "skipped";

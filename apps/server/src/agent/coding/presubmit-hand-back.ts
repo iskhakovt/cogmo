@@ -1,14 +1,17 @@
 /**
  * The verify run's hand-back of a refused skills-repo tip to a fix pass
  * (design/coding-delegation.md → Skills-repo pre-submit → The fix pass):
- * `transition-pending-fix`, `teardown-before-fix`, then
- * `emit-presubmit-refused`, which the execute orchestrator takes as its
- * second trigger.
+ * `teardown-before-fix`, then `transition-pending-fix`, whose transaction
+ * records `coding/task/presubmit-refused` owed, the execute run's second
+ * trigger. The teardown comes first so it never removes the container the
+ * fix pass creates.
  */
 
 import { match, P } from "ts-pattern";
-import { codingTaskPresubmitRefused } from "../../inngest/events.js";
+import { buildCodingTaskPresubmitRefusedEvent } from "../../inngest/events.js";
 import type { SandboxClient } from "../../sandbox/index.js";
+import type { OwedEventRelay } from "../../temporal/owed/relay.js";
+import { type OwedEventStore, refusedOf } from "../../temporal/store/index.js";
 import type { AskpassLease } from "./askpass-lease.js";
 import type { CodingRun, TaskStoreDeps } from "./coding-run.js";
 import { type TaskLeft, taskLeft } from "./task-lifecycle.js";
@@ -24,21 +27,44 @@ import { type TaskLeft, taskLeft } from "./task-lifecycle.js";
 export type PendingFix =
   { kind: "advanced" } | { kind: "failed_by_run" } | { kind: "settled" } | TaskLeft;
 
+/** What the hand-back's transaction takes: the store, and the owed trigger's recorder. */
+export interface HandBackDeps extends TaskStoreDeps {
+  owedEvents: Pick<OwedEventStore, "record">;
+  relay: Pick<OwedEventRelay, "wake">;
+}
+
 /**
  * `transition-pending-fix`: `verifying → pending_fix` at pass `fixPass`, the
- * run's own refusal on the row. The claim pins the count, so the row at
- * `verifying`, or at `pending_fix` with a count other than `fixPass + 1`, is
- * an invariant violation, and the step throws.
+ * run's own refusal on the row, with `presubmit-refused` for pass
+ * `fixPass + 1` owed in its transaction. The claim pins the count, so the
+ * row at `verifying`, or at `pending_fix` with a count other than
+ * `fixPass + 1`, is an invariant violation, and the step throws.
  */
 export async function transitionPendingFix(
   run: CodingRun,
-  deps: TaskStoreDeps,
+  deps: HandBackDeps,
   fixPass: number,
 ): Promise<PendingFix> {
   const transition = await run.stepRun("transition-pending-fix", async () => {
-    const written = await deps.runInTx((tx) =>
-      deps.store.transitionTaskPendingFix(tx, run.taskId, { runId: run.runId, fixPass }),
-    );
+    const written = await deps.runInTx(async (tx) => {
+      const moved = await deps.store.transitionTaskPendingFix(tx, run.taskId, {
+        runId: run.runId,
+        fixPass,
+      });
+      await match(moved)
+        .with({ kind: "transitioned" }, async () => {
+          const recorded = await deps.owedEvents.record(tx, [
+            buildCodingTaskPresubmitRefusedEvent({ taskId: run.taskId, fixPass: fixPass + 1 }),
+          ]);
+          const refused = refusedOf(recorded);
+          if (refused.length > 0) run.log.error({ refused }, "presubmit-refused refused");
+        })
+        .with({ kind: "stale" }, { kind: "not_found" }, async () => undefined)
+        .exhaustive();
+      return moved;
+    });
+    // After the commit, so the relay finds the owed trigger.
+    void deps.relay.wake();
     const violated = ({ status, fixPasses }: { status: string; fixPasses: number }): never => {
       throw new Error(
         `coding task ${run.taskId} at ${status} with ${fixPasses} fix passes, not this run's refusal at pass ${fixPass}`,
@@ -69,19 +95,11 @@ export async function transitionPendingFix(
     .exhaustive();
 }
 
-/** `emit-presubmit-refused`, under `presubmit-refused-<taskId>-f<n>` for the pass it grants. */
-export async function emitPresubmitRefused(run: CodingRun, fixPass: number): Promise<void> {
-  await run.stepSendEvent("emit-presubmit-refused", {
-    ...codingTaskPresubmitRefused.create({ taskId: run.taskId, fixPass }),
-    id: `presubmit-refused-${run.taskId}-f${fixPass}`,
-  });
-}
-
 /**
  * The verify run's sandbox and askpass dir. A hand-back reaps both in
- * `teardown-before-fix`, ahead of the emit, since the fix pass's sandbox
- * carries the same task label and askpass path; the run's `finally` reaps
- * them otherwise. Only that step's returned result moves the reap.
+ * `teardown-before-fix`, ahead of the transition that owes the fix pass's
+ * trigger, since the fix pass's sandbox carries the same task label; the
+ * run's `finally` reaps them otherwise. Only that step's returned result moves the reap.
  */
 export class VerifySandboxLease {
   readonly #sandbox: Pick<SandboxClient, "deleteByTaskId">;

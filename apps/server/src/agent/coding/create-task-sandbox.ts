@@ -1,11 +1,16 @@
 /**
  * The `createTaskSandbox` activity: create the task container a session runs
  * in, labelled with the task, and write its `container_id` under the run's
- * token. The Claude token is loaded here, where it is used, and goes no
- * further than the container's env.
+ * token, with the execute phase's sandbox usage block. The task's containers
+ * are removed first: a container another process instance started may still
+ * run that instance's execs, and one a hand-back failed to remove shares the
+ * task's worktree. The Claude token is loaded here, where it is used, and goes
+ * no further than the container's env.
  */
 
-import { err, ok, type Result } from "neverthrow";
+import { err, ok, type Result, ResultAsync } from "neverthrow";
+import { match } from "ts-pattern";
+import { logger } from "../../logger.js";
 import {
   isLocalDockerSessionState,
   type SandboxClient,
@@ -22,37 +27,73 @@ import {
   type RunOwner,
 } from "./fail-owned-task.js";
 import type { RunExit } from "./run-exit.js";
+import type { TaskLeftRow } from "./store/index.js";
 import {
   loadSandboxEnv,
   type SandboxAuthDeps,
   taskImage,
   taskSessionSpec,
 } from "./task-sandbox.js";
+import type { TaskFailure } from "./types.js";
+
+const log = logger.child({ component: "coding.create-task-sandbox" });
 
 export interface CreateTaskSandboxDeps extends OwnedWriteDeps, SandboxAuthDeps {
-  sandbox: Pick<SandboxClient, "capabilities" | "create">;
+  sandbox: Pick<SandboxClient, "backendId" | "capabilities" | "create">;
   devbaseImage: string;
   defaultResourceLimits: ResourceLimits;
   taskTtlMs: number;
 }
 
+/** The run a container is created for: the plan's, or the execute's, which records its usage. */
+export interface CreateTaskSandboxArgs extends RunOwner {
+  phase: "plan" | "execute";
+}
+
+/** A removal of the task's containers refused or unconfirmed. */
+export const PREVIOUS_CONTAINER_UNREMOVED: TaskFailure = {
+  reason: "sandbox_not_released",
+  detail: "the task's previous container could not be removed",
+};
+
 /**
  * A create that throws may leave a labelled container; the exit's release
  * sweeps the label. A run that lost the task after the create leaves the
- * container to the exit (`left` ended) or the reaper's TTL pass (`left`
+ * container to the exit (`left` ended) or the reaper's passes (`left`
  * moved).
  */
 export async function createTaskSandbox(
-  deps: CreateTaskSandboxDeps,
-  args: RunOwner,
+  deps: CreateTaskSandboxDeps & { sandbox: Pick<SandboxClient, "deleteByTaskId"> },
+  args: CreateTaskSandboxArgs,
 ): Promise<Result<SandboxSessionState, RunExit>> {
+  const removed = await removeTaskContainers(deps, args);
+  if (removed.isErr()) return err(removed.error);
   return (await createTaskContainer(deps, args)).map((session) => session.state);
+}
+
+/**
+ * Removes the task's containers through their rows. `deleteByTaskId`
+ * resolves only once each container is confirmed gone; a removal refused or
+ * unconfirmed fails the task rather than create a container beside it.
+ */
+export async function removeTaskContainers(
+  deps: OwnedWriteDeps & { sandbox: Pick<SandboxClient, "deleteByTaskId"> },
+  owner: RunOwner,
+): Promise<Result<void, RunExit>> {
+  const removed = await ResultAsync.fromPromise(
+    deps.sandbox.deleteByTaskId(owner.taskId),
+    (error: unknown) => error,
+  );
+  if (removed.isOk()) return ok(undefined);
+  log.warn({ err: removed.error, taskId: owner.taskId }, "removing the task's containers failed");
+  const failure = PREVIOUS_CONTAINER_UNREMOVED;
+  return err(exitOfFailure(await failOwnedTask(deps, owner, failure), failure));
 }
 
 /** The create, returning the session for a caller that runs in it. */
 export async function createTaskContainer(
   deps: CreateTaskSandboxDeps,
-  args: RunOwner,
+  args: CreateTaskSandboxArgs,
 ): Promise<Result<SandboxSession, RunExit>> {
   const { task, repo } = await loadTaskAndRepo(deps, args.taskId);
   const assignment = task.worktreeAssignment;
@@ -62,6 +103,7 @@ export async function createTaskContainer(
     const failure = { reason: "credentials_unavailable", detail: env.error.message } as const;
     return err(exitOfFailure(await failOwnedTask(deps, args, failure), failure));
   }
+  const limits = deps.defaultResourceLimits;
   const session = await deps.sandbox.create(
     taskSessionSpec({
       sandbox: deps.sandbox,
@@ -69,18 +111,40 @@ export async function createTaskContainer(
       assignment,
       askpass: undefined,
       image: taskImage(repo, deps.devbaseImage),
-      resourceLimits: deps.defaultResourceLimits,
+      resourceLimits: limits,
       taskTtlMs: deps.taskTtlMs,
       env: env.value,
     }),
   );
+  const createdAt = new Date().toISOString();
   const { state } = session;
-  if (!isLocalDockerSessionState(state)) return ok(session);
-  // `containers` is the column's FK target.
-  const written = await deps.runInTx((tx) =>
-    deps.store.setOwnedTaskFields(tx, args.taskId, args.token, {
-      containerId: state.containerRowId,
-    }),
-  );
+  const written = await deps.runInTx(async (tx) => {
+    // `containers` is the column's FK target.
+    const container = isLocalDockerSessionState(state)
+      ? await deps.store.setOwnedTaskFields(tx, args.taskId, args.token, {
+          containerId: state.containerRowId,
+        })
+      : ({ kind: "written" } as const);
+    return match(container)
+      .returnType<Promise<{ kind: "written" } | TaskLeftRow>>()
+      .with({ kind: "written" }, () =>
+        match(args.phase)
+          .returnType<Promise<{ kind: "written" } | TaskLeftRow>>()
+          .with("plan", async () => ({ kind: "written" }))
+          .with("execute", () =>
+            // The sandbox's raw telemetry: backend, start time, reserved resources.
+            deps.store.setTaskResourceUsage(tx, args.taskId, args.token, {
+              sandbox: {
+                backend: deps.sandbox.backendId,
+                created_at: createdAt,
+                provisioned: { cpu: limits.cpus, memory_bytes: limits.memory_bytes },
+              },
+            }),
+          )
+          .exhaustive(),
+      )
+      .with({ kind: "left" }, { kind: "not_found" }, async (left) => left)
+      .exhaustive();
+  });
   return ownedWrite(written).map(() => session);
 }

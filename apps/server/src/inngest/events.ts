@@ -508,6 +508,14 @@ export const codingTaskPresubmitRefused = eventType("coding/task/presubmit-refus
   }),
 });
 
+/** Build a `coding/task/presubmit-refused` event under `presubmit-refused-<taskId>-f<n>` for the pass it grants. */
+export function buildCodingTaskPresubmitRefusedEvent(data: { taskId: string; fixPass: number }) {
+  return {
+    ...codingTaskPresubmitRefused.create(data),
+    id: `presubmit-refused-${data.taskId}-f${data.fixPass}`,
+  };
+}
+
 /**
  * Coding delegation — verify step finished. Observability only; the
  * `coding-task-verify` function continues with push + PR (or marks the
