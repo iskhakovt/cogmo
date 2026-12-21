@@ -20,6 +20,9 @@ import { createWebTools } from "./web-tools.js";
 // constructs that from the message when the abort was built from a string,
 // so the class is lost and `instanceof AbortError` is false downstream.
 //
+// So is its signal contract: no attempt starts once the signal has aborted,
+// and an abort rejects with the signal's reason.
+//
 // Tests that mock a 5xx (retryable) response must use mockResolvedValue
 // instead of mockResolvedValueOnce — otherwise the second attempt sees
 // `undefined` and throws a TypeError instead of the expected error.
@@ -28,13 +31,18 @@ vi.mock("../util/with-retry.js", async () => {
     await vi.importActual<typeof import("../util/with-retry.js")>("../util/with-retry.js");
   return {
     ...actual,
-    withRetry: async <T>(fn: () => Promise<T>, opts?: { retries?: number }): Promise<T> => {
+    withRetry: async <T>(
+      fn: () => Promise<T>,
+      opts?: { retries?: number; signal?: AbortSignal },
+    ): Promise<T> => {
       const maxAttempts = (opts?.retries ?? 3) + 1;
       let lastError: unknown;
       for (let i = 0; i < maxAttempts; i++) {
+        opts?.signal?.throwIfAborted();
         try {
           return await fn();
         } catch (e) {
+          opts?.signal?.throwIfAborted();
           lastError = e;
           if (e instanceof actual.AbortError) {
             throw (e as { originalError?: unknown }).originalError ?? e;
@@ -240,23 +248,33 @@ describe("the call's signal", () => {
     expect(fetchInit(1)?.signal).toBe(ctx.signal);
   });
 
-  it("aborts fetch_url's direct request and its Tavily fallback", async () => {
-    mockFetch.mockImplementation(async (url: string) =>
-      url === TAVILY_EXTRACT ? tavilyExtracts("the article") : redirectTo("/article"),
+  it("interrupts fetch_url's direct request in flight and sends no Tavily fallback", async () => {
+    mockFetch.mockImplementation((url: string, init?: FetchInit) =>
+      url === TAVILY_EXTRACT
+        ? Promise.resolve(tavilyExtracts("the article"))
+        : new Promise((_resolve, rejectFetch) => {
+            const signal = init?.signal;
+            signal?.addEventListener("abort", () => rejectFetch(signal.reason), { once: true });
+          }),
     );
     const controller = new AbortController();
 
-    await fetchUrlTool("tavily-key", publicHost).handler(
+    const call = fetchUrlTool("tavily-key", publicHost).handler(
       { url: "https://example.com/article" },
       stubService(),
       toolCallContext("k", { signal: controller.signal }),
     );
+    await vi.waitFor(() => expect(mockFetch).toHaveBeenCalledOnce());
     const direct = expectDefined(fetchInit(0)?.signal, "direct request's signal");
-    const tavily = expectDefined(fetchInit(mockFetch.mock.calls.length - 1)?.signal, "Tavily's");
-    controller.abort();
+    expect(direct.aborted).toBe(false);
+    controller.abort(new Error("call cancelled"));
 
-    expect(direct.aborted).toBe(true);
-    expect(tavily.aborted).toBe(true);
+    await vi.waitFor(() => expect(direct.aborted).toBe(true));
+    const outcome = await call;
+    expect(outcome._unsafeUnwrapErr().message).toBe(
+      "Failed to fetch URL. Direct fetch: call cancelled. Tavily fallback: call cancelled",
+    );
+    expect(mockFetch.mock.calls.map(([url]) => url)).toEqual(["https://example.com/article"]);
   });
 });
 

@@ -25,7 +25,7 @@ type CommandLog =
   | { kind: "list"; input: ListObjectsV2CommandInput };
 
 /**
- * Subset of the SDK's response shapes that `createFileService` actually
+ * Subset of the SDK's response shapes that `createFileWorkspace` actually
  * reads. Decoupled from the SDK's union types — the production code
  * only touches `Body.transformTo*` and `LastModified`, so a structural
  * stub avoids having to fabricate full ReadableStream + SdkStreamMixin
@@ -94,11 +94,19 @@ function s3Mock(routes: Routes = {}) {
 }
 
 function body(content: string): StreamLike {
-  return { transformToString: async () => content };
+  return rawBody(Buffer.from(content, "utf-8"));
 }
 
 function bytesBody(bytes: Uint8Array): StreamLike {
   return { transformToByteArray: async () => bytes };
+}
+
+/** Stored bytes readable either way, decoded as the SDK decodes them. */
+function rawBody(bytes: Uint8Array): StreamLike {
+  return {
+    transformToString: async () => Buffer.from(bytes).toString("utf-8"),
+    transformToByteArray: async () => bytes,
+  };
 }
 
 function testKey(): Uint8Array {
@@ -542,6 +550,38 @@ describe("createFileWorkspace.write — bytes already stored", () => {
     expect(calls.some((c) => c.kind === "put")).toBe(false);
   });
 
+  it("refuses as unread when the stored bytes cannot be fetched", async () => {
+    const { client, calls } = s3Mock({
+      head: () => ({ LastModified: T0 }),
+      get: () => {
+        throw new Error("storage unavailable");
+      },
+    });
+    const files = conversationFiles(client, "bucket");
+
+    expect(await files.write("notes/x.md", "new bytes")).toEqual(
+      err({ kind: "not_read", path: "notes/x.md", op: "overwrite" }),
+    );
+    expect(calls.some((c) => c.kind === "put")).toBe(false);
+  });
+
+  it("rethrows an abort of the fetch of the stored bytes", async () => {
+    const caller = new AbortController();
+    const reason = new Error("call cancelled");
+    const { client } = s3Mock({
+      head: () => ({ LastModified: T0 }),
+      get: () => {
+        caller.abort(reason);
+        throw reason;
+      },
+    });
+    const files = conversationFiles(client, "bucket");
+
+    await expect(files.write("notes/x.md", "new bytes", { signal: caller.signal })).rejects.toBe(
+      reason,
+    );
+  });
+
   it("records the write as read, so an edit follows without a read", async () => {
     const { client, calls } = s3Mock({
       head: () => ({ LastModified: T0 }),
@@ -594,6 +634,31 @@ describe("createFileWorkspace.write — bytes already stored", () => {
 
     expect(await files.write("n.md", "secret note")).toEqual(ok(undefined));
     expect(calls.some((c) => c.kind === "put")).toBe(false);
+  });
+
+  it("refuses unread when the stored plaintext bytes only decode to the content", async () => {
+    const malformed = Uint8Array.of(0xff);
+    const plain = s3Mock({
+      head: () => ({ LastModified: T0 }),
+      get: () => ({ Body: rawBody(malformed), LastModified: T0 }),
+    });
+    expect(await conversationFiles(plain.client, "bucket").write("b.bin", "\uFFFD")).toEqual(
+      err({ kind: "not_read", path: "b.bin", op: "overwrite" }),
+    );
+    expect(plain.calls.some((c) => c.kind === "put")).toBe(false);
+  });
+
+  it("refuses unread when the decrypted bytes only decode to the content", async () => {
+    const malformed = Uint8Array.of(0xff);
+    const key = testKey();
+    const encrypted = s3Mock({
+      head: () => ({ LastModified: T0 }),
+      get: () => ({ Body: rawBody(encryptBuffer(Buffer.from(malformed), key)), LastModified: T0 }),
+    });
+    expect(
+      await conversationFiles(encrypted.client, "bucket", { key }).write("b.bin", "\uFFFD"),
+    ).toEqual(err({ kind: "not_read", path: "b.bin", op: "overwrite" }));
+    expect(encrypted.calls.some((c) => c.kind === "put")).toBe(false);
   });
 
   it("refuses unread when the stored bytes differ, or the object is gone by the compare", async () => {

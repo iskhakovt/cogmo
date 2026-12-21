@@ -258,6 +258,19 @@ describe("withRetry", () => {
     }
   });
 
+  it("starts no attempt after the signal's abort when RETRY_DISABLED is set", async () => {
+    vi.stubEnv("RETRY_DISABLED", "true");
+    try {
+      const fn = vi.fn().mockResolvedValue("ok");
+      const controller = new AbortController();
+      controller.abort(new Error("cancelled"));
+      await expect(withRetry(fn, { signal: controller.signal })).rejects.toThrow("cancelled");
+      expect(fn).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("keeps an essential retry when RETRY_DISABLED is set", async () => {
     // A retry that is part of the operation's contract — resolving a lost
     // race, not smoothing over a blip — must behave in tests as in production.

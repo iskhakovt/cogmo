@@ -529,8 +529,12 @@ export function createImageTools(deps: {
         let referenceImageBytes: Buffer | undefined;
         if (input.referenceImage) {
           try {
-            referenceImageBytes = await deps.attachments.download(input.referenceImage);
+            referenceImageBytes = await deps.attachments.download(
+              input.referenceImage,
+              signal !== undefined ? { signal } : {},
+            );
           } catch (e) {
+            if (signal?.aborted === true) throw e;
             const reason = e instanceof Error ? e.message : String(e);
             return reject(`couldn't load referenceImage "${input.referenceImage}": ${reason}`);
           }

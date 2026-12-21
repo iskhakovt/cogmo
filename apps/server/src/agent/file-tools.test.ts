@@ -181,7 +181,10 @@ describe("file tools in the loop", () => {
     const send = vi.fn(async (cmd: unknown) => {
       if (cmd instanceof HeadObjectCommand) return { LastModified: MODIFIED };
       if (cmd instanceof GetObjectCommand) {
-        return { Body: { transformToString: async () => "hello world" }, LastModified: MODIFIED };
+        return {
+          Body: { transformToByteArray: async () => Buffer.from("hello world", "utf-8") },
+          LastModified: MODIFIED,
+        };
       }
       throw new Error("unexpected S3 command");
     });

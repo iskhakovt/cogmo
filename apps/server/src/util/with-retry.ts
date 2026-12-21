@@ -88,6 +88,7 @@ export function withRetry<T>(fn: () => Promise<T>, opts?: RetryOptions): Promise
   // Stays out of the typed env schema because it's a test concern, not
   // production config.
   if (process.env.RETRY_DISABLED === "true" && opts?.essential !== true) {
+    if (opts?.signal?.aborted === true) return Promise.reject(opts.signal.reason);
     return fn();
   }
 

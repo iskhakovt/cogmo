@@ -61,8 +61,8 @@ export function wrapAttachmentStoreWithEncryption(
       return inner.put(stem, encryptBuffer(data, key), "application/octet-stream");
     },
 
-    async download(path: string): Promise<Buffer> {
-      const blob = await inner.download(path);
+    async download(path, opts) {
+      const blob = await inner.download(path, opts);
       return isEncrypted(blob) ? decryptBuffer(blob, key) : blob;
     },
 

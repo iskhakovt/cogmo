@@ -49,7 +49,7 @@ function fakeStore(): {
       blobs.set(path, data);
       return path;
     }),
-    download: vi.fn(async (path: string) => {
+    download: vi.fn(async (path: string, _opts?: { signal?: AbortSignal }) => {
       const blob = blobs.get(path);
       if (!blob) throw new Error(`Attachment not found: ${path}`);
       return blob;
@@ -82,6 +82,17 @@ describe("wrapAttachmentStoreWithEncryption", () => {
     expect(written.data.includes(plaintext)).toBe(false);
     expect(written.data.subarray(0, 4).equals(MAGIC)).toBe(true);
     expect(written.data.readUInt16BE(4)).toBe(1);
+  });
+
+  it("hands the caller's signal to the inner download", async () => {
+    const { store } = fakeStore();
+    const wrapped = wrapAttachmentStoreWithEncryption(store, testKey());
+    const path = await wrapped.upload(Buffer.from("x"), "image/jpeg", "inbound");
+    const signal = new AbortController().signal;
+
+    await wrapped.download(path, { signal });
+
+    expect(store.download).toHaveBeenCalledWith(path, { signal });
   });
 
   it("hands the caller's signal to the inner upload", async () => {

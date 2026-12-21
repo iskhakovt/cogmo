@@ -680,7 +680,7 @@ describe("createImageTools", () => {
       },
       FAKE_SERVICE,
     );
-    expect(attachments.download).toHaveBeenCalledWith("inbound/cat.png");
+    expect(attachments.download).toHaveBeenCalledWith("inbound/cat.png", {});
     const callArg = mockGenerateImage.mock.calls[0]?.[0];
     expect(callArg).toMatchObject({
       prompt: {
@@ -715,6 +715,48 @@ describe("createImageTools", () => {
     expect(outcome._unsafeUnwrapErr().message).toMatch(
       /referenceImage "normalized\/notes\.bin" isn't a JPEG, PNG, WebP or GIF image/,
     );
+    expect(mockGenerateImage).not.toHaveBeenCalled();
+  });
+
+  it("stops at an abort while the reference image downloads, generating nothing", async () => {
+    const sharp = await loadSharp();
+    const refBytes = await sharp({
+      create: { width: 8, height: 8, channels: 3, background: { r: 10, g: 20, b: 30 } },
+    })
+      .jpeg()
+      .toBuffer();
+    mockGenerateImage.mockResolvedValue({ image: healthyImage() });
+    const stored = Promise.withResolvers<Buffer>();
+    const attachments = fakeAttachments();
+    attachments.download = vi.fn((_path: string, opts?: { signal?: AbortSignal }) => {
+      const signal = opts?.signal;
+      signal?.addEventListener("abort", () => stored.reject(signal.reason), { once: true });
+      return stored.promise;
+    });
+    const [tool] = createImageTools({
+      models: [
+        falModel({
+          name: "fal/flux-kontext",
+          modelString: "fal-ai/flux-pro/kontext",
+          capabilities: { aspectRatios: ["1:1"], imageInput: "required" },
+        }),
+      ],
+      providers: new Map([["provider-1", fakeFalProvider().provider]]),
+      attachments,
+    });
+    const caller = new AbortController();
+    const reason = new Error("call cancelled");
+
+    const call = expectDefined(tool, "generate_image").handler(
+      { prompt: "x", model: "flux-kontext", referenceImage: "inbound/cat.png" },
+      FAKE_SERVICE,
+      toolCallContext("k", { signal: caller.signal }),
+    );
+    await vi.waitFor(() => expect(attachments.download).toHaveBeenCalled());
+    caller.abort(reason);
+    stored.resolve(refBytes);
+
+    await expect(call).rejects.toBe(reason);
     expect(mockGenerateImage).not.toHaveBeenCalled();
   });
 

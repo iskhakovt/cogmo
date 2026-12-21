@@ -9,6 +9,7 @@ import {
 } from "@aws-sdk/client-s3";
 import { err, ok, type Result } from "neverthrow";
 import { match } from "ts-pattern";
+import { logger } from "../logger.js";
 import { decryptBuffer, encryptBuffer, isEncrypted } from "../secrets/blob-envelope.js";
 import type { FileError, Service } from "./service.js";
 
@@ -98,16 +99,18 @@ interface ReadEntry {
 
 interface FetchResult {
   content: string;
+  /** The stored plaintext, which `content` decodes lossily when it is not UTF-8. */
+  bytes: Buffer;
   lastModified: Date;
 }
 
-/** The read state one files namespace gates its writes and edits on, by path. */
 /** A failed freshness check, with the stored object when the check fetched it. */
 interface Unfresh {
   refusal: FileError;
   stored: FetchResult | null;
 }
 
+/** The read state one files namespace gates its writes and edits on, by path. */
 interface ReadState {
   get(path: string): ReadEntry | undefined;
   set(path: string, entry: ReadEntry): void;
@@ -180,15 +183,9 @@ function createFiles(
     const body = response.Body;
     if (!body) throw new Error(`Empty response for: ${path}`);
     const lastModified = response.LastModified ?? new Date();
-    let content: string;
-    if (encryption) {
-      const blob = Buffer.from(await body.transformToByteArray());
-      const plaintext = isEncrypted(blob) ? decryptBuffer(blob, encryption.key) : blob;
-      content = plaintext.toString("utf-8");
-    } else {
-      content = await body.transformToString("utf-8");
-    }
-    return { content, lastModified };
+    const blob = Buffer.from(await body.transformToByteArray());
+    const bytes = encryption && isEncrypted(blob) ? decryptBuffer(blob, encryption.key) : blob;
+    return { content: bytes.toString("utf-8"), bytes, lastModified };
   }
 
   async function headExisting(path: string, signal: AbortSignal | undefined): Promise<Date | null> {
@@ -255,6 +252,26 @@ function createFiles(
     }
   }
 
+  /**
+   * The stored object for the equal-bytes check; null when it is gone or the
+   * fetch fails, so the caller keeps its refusal. An abort rethrows.
+   */
+  async function fetchStoredOrNull(
+    path: string,
+    signal: AbortSignal | undefined,
+  ): Promise<FetchResult | null> {
+    try {
+      return await fetchIfPresent(path, signal);
+    } catch (e) {
+      if (signal?.aborted === true) throw e;
+      logger.warn(
+        { errName: e instanceof Error ? e.name : "unknown" },
+        "write_file could not read the stored bytes; refusing as unread",
+      );
+      return null;
+    }
+  }
+
   async function putObject(
     path: string,
     content: string,
@@ -300,8 +317,10 @@ function createFiles(
         const fresh = await checkFresh(path, "overwrite", head, signal);
         if (fresh.isErr()) {
           // Bytes already stored are the write's outcome: record them as read, store nothing.
-          const stored = fresh.error.stored ?? (await fetchIfPresent(path, signal));
-          if (stored?.content !== content) return err(fresh.error.refusal);
+          const stored = fresh.error.stored ?? (await fetchStoredOrNull(path, signal));
+          if (stored === null || !stored.bytes.equals(Buffer.from(content, "utf-8"))) {
+            return err(fresh.error.refusal);
+          }
           readState.set(path, { content, lastModified: stored.lastModified, isPartialView: false });
           return ok(undefined);
         }

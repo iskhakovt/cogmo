@@ -100,11 +100,26 @@ export class SdkMcpConnection implements McpConnection {
     opts: { timeoutMs: number; signal?: AbortSignal },
   ): Promise<unknown> {
     if (this.#closed) throw new Error("MCP connection is closed");
-    return this.#client.callTool(
-      { name, arguments: (input ?? {}) as Record<string, unknown> },
-      undefined,
-      { timeout: opts.timeoutMs, ...(opts.signal !== undefined && { signal: opts.signal }) },
-    );
+    const params = { name, arguments: (input ?? {}) as Record<string, unknown> };
+    const caller = opts.signal;
+    if (caller === undefined) {
+      return this.#client.callTool(params, undefined, { timeout: opts.timeoutMs });
+    }
+    // The SDK never removes the abort listener it adds, and on an abort after
+    // the request settled it cancels the settled request; it gets a signal of
+    // its own, which the caller's abort reaches only while the request runs.
+    const request = new AbortController();
+    const relay = () => request.abort(caller.reason);
+    caller.addEventListener("abort", relay, { once: true });
+    if (caller.aborted) relay();
+    try {
+      return await this.#client.callTool(params, undefined, {
+        timeout: opts.timeoutMs,
+        signal: request.signal,
+      });
+    } finally {
+      caller.removeEventListener("abort", relay);
+    }
   }
 
   async listTools(): Promise<readonly McpToolDescriptor[]> {

@@ -1,6 +1,10 @@
-import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { getEventListeners } from "node:events";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
+import { CallToolRequestSchema, ErrorCode, McpError } from "@modelcontextprotocol/sdk/types.js";
 import { describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
 import { logger } from "../../logger.js";
@@ -186,7 +190,7 @@ describe("SdkMcpConnection", () => {
     expect(client.close).toHaveBeenCalledOnce();
   });
 
-  it("hands callTool's timeout and signal to the SDK request", async () => {
+  it("hands callTool's timeout and a signal of the request's own to the SDK", async () => {
     const client = fakeClient();
     const callTool = vi.fn(async () => ({ content: [] }));
     const sdk = Object.assign(client, { callTool });
@@ -198,8 +202,67 @@ describe("SdkMcpConnection", () => {
 
     expect(callTool).toHaveBeenCalledWith({ name: "x", arguments: { a: 1 } }, undefined, {
       timeout: 1000,
-      signal,
+      signal: expect.any(AbortSignal),
     });
+  });
+
+  it("leaves the caller's signal as it found it once a request settles", async () => {
+    const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
+    const server = new Server({ name: "probe", version: "1" }, { capabilities: { tools: {} } });
+    server.setRequestHandler(CallToolRequestSchema, (request) => {
+      if (request.params.name === "fails") throw new McpError(ErrorCode.InternalError, "boom");
+      return { content: [] };
+    });
+    await server.connect(serverSide);
+    const sent = vi.spyOn(clientSide, "send");
+    const conn = new SdkMcpConnection(
+      new Client({ name: "cogmo", version: "1" }),
+      clientSide,
+      SERVER_NAME,
+    );
+    await conn.connect();
+    const caller = new AbortController();
+
+    await conn.callTool("ok", {}, { timeoutMs: 1000, signal: caller.signal });
+    await expect(
+      conn.callTool("fails", {}, { timeoutMs: 1000, signal: caller.signal }),
+    ).rejects.toThrow(/boom/);
+
+    expect(getEventListeners(caller.signal, "abort")).toHaveLength(0);
+    caller.abort(new Error("call cancelled"));
+    const methods = sent.mock.calls.map(([message]) =>
+      "method" in message ? message.method : null,
+    );
+    expect(methods).not.toContain("notifications/cancelled");
+    await conn.close();
+  });
+
+  it("cancels the request in flight when the caller's signal aborts", async () => {
+    const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
+    const server = new Server({ name: "probe", version: "1" }, { capabilities: { tools: {} } });
+    server.setRequestHandler(CallToolRequestSchema, () => new Promise(() => {}));
+    await server.connect(serverSide);
+    const sent = vi.spyOn(clientSide, "send");
+    const conn = new SdkMcpConnection(
+      new Client({ name: "cogmo", version: "1" }),
+      clientSide,
+      SERVER_NAME,
+    );
+    await conn.connect();
+    const caller = new AbortController();
+
+    const call = conn.callTool("hangs", {}, { timeoutMs: 10_000, signal: caller.signal });
+    await vi.waitFor(() =>
+      expect(sent.mock.calls.some(([m]) => "method" in m && m.method === "tools/call")).toBe(true),
+    );
+    caller.abort(new Error("call cancelled"));
+
+    await expect(call).rejects.toThrow(/call cancelled/);
+    expect(
+      sent.mock.calls.some(([m]) => "method" in m && m.method === "notifications/cancelled"),
+    ).toBe(true);
+    expect(getEventListeners(caller.signal, "abort")).toHaveLength(0);
+    await conn.close();
   });
 
   it("rejects callTool / listTools after close", async () => {

@@ -35,7 +35,8 @@ export interface AttachmentStore {
    * object.
    */
   put(stem: string, data: Buffer, mediaType: string): Promise<string>;
-  download(path: string): Promise<Buffer>;
+  /** `signal` aborts the GET. */
+  download(path: string, opts?: { signal?: AbortSignal }): Promise<Buffer>;
   /**
    * The object's bytes, or why it can never be read. A transient failure (the
    * bucket unreachable, a timeout) throws, so a retry reads it.
@@ -61,9 +62,15 @@ export function mediaTypeToExt(mediaType: string): string {
  * S3-backed attachment store.
  */
 export function createAttachmentStore(client: S3Client, bucket: string): AttachmentStore {
-  async function read(path: string): Promise<Result<Buffer, AttachmentUnreadable>> {
+  async function getObject(
+    path: string,
+    signal: AbortSignal | undefined,
+  ): Promise<Result<Buffer, AttachmentUnreadable>> {
     try {
-      const response = await client.send(new GetObjectCommand({ Bucket: bucket, Key: path }));
+      const response = await client.send(
+        new GetObjectCommand({ Bucket: bucket, Key: path }),
+        signal !== undefined ? { abortSignal: signal } : {},
+      );
       const body = response.Body;
       if (!body) throw new Error(`Empty response for: ${path}`);
       return ok(Buffer.from(await body.transformToByteArray()));
@@ -94,12 +101,12 @@ export function createAttachmentStore(client: S3Client, bucket: string): Attachm
 
     put: (stem, data, mediaType) => putObject(stem, data, mediaType, undefined),
 
-    async download(path: string): Promise<Buffer> {
-      const bytes = await read(path);
+    async download(path, opts) {
+      const bytes = await getObject(path, opts?.signal);
       if (bytes.isErr()) throw new Error(`Attachment not found: ${path}`);
       return bytes.value;
     },
 
-    read,
+    read: (path) => getObject(path, undefined),
   };
 }

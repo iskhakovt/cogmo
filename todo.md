@@ -20,7 +20,8 @@
 - [ ] `p2` Write the major's release notes by hand where a fragment from `main` describes code the major removes: the Daytona arm of the CPU floor (#876), the run-branch staleness fix (#877, its sweep is deleted) and the Daytona builder in the lockfile-compile bound (#900). The fragments stay as written.
 - [ ] `p3` Take the skills image to Python 3.14.11 with the next change that re-records the skill-authoring cassette. Dependabot's PR for it carries the regenerated toolchain pin and stays open: the pin is part of what the recordings key on, and a patch bump alone does not justify a paid re-record.
 - [ ] `p3` Re-evaluate Temporal's Agent Kit (`temporal-community/temporal-agent-kit`, announced as the Agent Harness) once it has a stable release and either an Anthropic integration or a bring-your-own-SDK path, and once it documents how model and tool content stays out of workflow history. Today it wraps the OpenAI Agents SDK, Pydantic AI and Gemini, and its server ships only in the Python package. Its approval-policy model is worth reading when tool approvals are next touched.
-- [ ] `p3` Evict the file freshness map (`createFileWorkspace` in `agent/files.ts`): its entries are keyed by conversation and path and live as long as the process.
+- [ ] `p2` With the turn's move (design/turn-workflow.md → Build order, step 5), have the web tools rethrow the call's abort: `fetch_url`, `web_search` and `web_answer` map an aborted request to a rejection the loop would record (`agent/web-tools.ts`).
+- [ ] `p3` Bound the file freshness map (`createFileWorkspace` in `agent/files.ts`): it keeps each read file's bytes per conversation and path for the life of the process, and every pipeline run opens a conversation.
 
 ### Coding delegation & sandbox
 
