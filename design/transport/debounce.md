@@ -165,7 +165,7 @@ When `inbound/ready` fires while the orchestrator is busy (concurrency limit 1 p
 
 ## Failed Turn Recovery
 
-A turn that fails returns its rows to `pending` and arms the cooldown (`recover-conversation`'s Fail, [turn-batching.md → After a failure](../turn-batching.md#after-a-failure)). The first wake after the lapse admits them with whatever arrived since. The failed turn's user row stays in the transcript; the next turn writes its own.
+A turn that fails returns its rows to `pending` and arms the cooldown (the turn's Fail, [turn-batching.md → After a failure](../turn-batching.md#after-a-failure)). The first wake after the lapse admits them with whatever arrived since. The failed turn's user row stays in the transcript; the next turn writes its own.
 
 ## response/ready
 

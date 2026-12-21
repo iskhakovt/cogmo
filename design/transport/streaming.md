@@ -233,7 +233,7 @@ A delivery failure is handled by where it happens:
 | Call | On a failed target | Why |
 |-|-|-|
 | `push` | `pushOrThrow` throws, failing the step that pushed | The step's retry re-streams the iteration into a fresh handle. |
-| `finish` | Logged; the session is left out of the stream's coverage, so the persisted reply owes it a `text` delivery row, sent through its adapter's batch `deliver` in a `deliver-reply-<i>` step ([crash-recovery.md](../crash-recovery.md)) | The stream may have shown nothing (append-only mode writes only at chunk boundaries and at finish) or a cut-short preview, and replayed iterations re-emit nothing, so a retry of the turn wouldn't deliver it. The step's own retries can outlast a wait the handle gave up on. The web handle's pushes never fail (SSE is best effort); its `finish` errs when a content frame reached no tab, so a tab that missed the reply isn't counted covered. A tool's result counts as received only when the tab also received that tool's start, since the browser pairs a result with a pending tool of its name. |
+| `finish` | Logged; the session is left out of the stream's coverage, so the persisted reply owes it a `text` delivery row, sent through its adapter's batch `deliver` by `deliverToSession` ([turn-workflow.md → Streaming and delivery](../turn-workflow.md#streaming-and-delivery)) | The stream may have shown nothing (append-only mode writes only at chunk boundaries and at finish) or a cut-short preview, and replayed iterations re-emit nothing, so a retry of the turn wouldn't deliver it. The activity's own retries can outlast a wait the handle gave up on. The web handle's pushes never fail (SSE is best effort); its `finish` errs when a content frame reached no tab, so a tab that missed the reply isn't counted covered. A tool's result counts as received only when the tab also received that tool's start, since the browser pairs a result with a pending tool of its name. |
 | `abort` | Logged; the loop's error is rethrown with its classification | A delivery failure must not turn a deterministic 4xx retriable, or the reverse. |
 
 **Crash behavior:** If the process crashes mid-stream, the `llm-iter<N>` step never completed, so the retry re-runs that iteration's body and re-streams it from the top; completed iterations replay from cache without re-emitting. The adapter deduplicates the handle via `runId` — see Retry Deduplication below.
@@ -495,4 +495,4 @@ The per-channel `createRespond()` Inngest functions are eliminated.
 | `StreamingAdapter`, `StreamHandle` | `src/transport/types.ts` | `StreamEvent` |
 | `DeliveryRouter`, `DeliveryHandle` | `src/transport/` | `StreamingAdapter`, `Adapter`, routing logic |
 | `chatStream()` on `LlmProvider` | `src/llm/provider.ts` | `ChatStreamFrame` |
-| Orchestrator changes | `src/agent/handle-message.ts` | `DeliveryRouter` |
+| Orchestrator changes | `src/agent/handle-message.workflow.ts` and its activities | `DeliveryRouter` |

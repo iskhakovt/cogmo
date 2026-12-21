@@ -269,7 +269,7 @@ Future: if per-observation precision matters (rule graduated from mixed channels
 
 Inngest re-invokes the whole function at every step boundary (on success, not just retry); cached steps replay from state without re-executing their bodies. In `handle-message`, every expensive or user-visible unit inside the streaming section is itself a durable step — each LLM iteration (`llm-iter<N>`, which streams tokens live from inside its body and is suppressed on replay), each durable tool handler (`tool-iter<N>-<P>`), the degraded-reply off-ramp, and auto-recall. Only cheap deterministic glue re-executes per invocation.
 
-See [crash-recovery.md](crash-recovery.md) for the full durability map of `handle-message`, the tool durability policy, the streaming dedup story, and the test contract.
+See [turn-workflow.md](turn-workflow.md) for the chat turn's durability, and [crash-recovery.md](crash-recovery.md) for a pipeline stage's on Inngest: its durability map, the tool durability policy, the streaming dedup story, and the test contract.
 
 ## Activity-Based Timeouts `[proposed]`
 

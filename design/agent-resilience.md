@@ -2,7 +2,7 @@
 
 How the agent loop handles **LLM provider misbehavior** — empty assistant turns, malformed tool arguments, truncated structured output, refusals where a tool call was required.
 
-Distinct from [crash-recovery.md](crash-recovery.md), which covers Inngest durability (process death, step replay, exactly-once side effects). That doc answers *we lost the worker*; this one answers *the model returned something we can't use*.
+Distinct from [turn-workflow.md](turn-workflow.md), which covers the turn's durability (process death, retried activities, exactly-once side effects). That doc answers *we lost the worker*; this one answers *the model returned something we can't use*.
 
 ## Failure taxonomy `[confirmed]`
 
@@ -10,8 +10,8 @@ Every provider failure falls into one of four classes. The class determines the 
 
 | Class | Examples | Response |
 |-|-|-|
-| **A. Transport / infra** | DNS/TLS timeout, 408, 425, 429, any 5xx, mid-stream socket reset before first event | Provider chain (`FallbackLlmProvider`) tries the next candidate. Inngest `retries: 2` retries the whole turn if the chain exhausts. |
-| **B. Provider-permanent** | 4xx auth/quota, model deprecated, malformed tool schema (ours), `ProviderConfigError` | `NonRetriableError`. `onFailure` emits `conversation/errored`. `recover-conversation` writes a `cooldown_state` blob on the conversation (see [Auto-repair](#auto-repair-confirmed)). New inbounds get an in-cooldown reply until the cooldown elapses or a clear-trigger command (`/repair`, `/model`, `/profile`) runs. |
+| **A. Transport / infra** | DNS/TLS timeout, 408, 425, 429, any 5xx, mid-stream socket reset before first event | Provider chain (`FallbackLlmProvider`) tries the next candidate. The activity's attempts retry it if the chain exhausts; out of attempts, the turn fails `provider_unavailable` or `timed_out`. |
+| **B. Provider-permanent** | 4xx auth/quota, model deprecated, malformed tool schema (ours), `ProviderConfigError` | A non-retryable activity failure. The turn's Fail writes a `cooldown_state` blob on the conversation (see [Auto-repair](#auto-repair-confirmed)). New inbounds get an in-cooldown reply until the cooldown elapses or a clear-trigger command (`/repair`, `/model`, `/profile`) runs. |
 | **C. Model misbehavior, recoverable** | Empty `content` + `end_turn`, truncated tool-arg JSON, schema-invalid `chatTyped` output, model refusal (`stop_reason: "refusal"` / `finish_reason: "content_filter"` / 400 with content-policy class), reply cut off at the output cap (`stop_reason: "max_tokens"`) | **In-loop per-subtype repair budgets** (most subtypes: 1; refusal and context overflow: 0, immediate degrade). On exhaustion: degraded reply, conversation stays `active`. A text reply cut off at `max_tokens` is the exception: it is kept and marked, and the turn ends on the normal off-ramp (see [Truncated reply](#truncated-reply-confirmed)). |
 | **D. Loop pathology** | N consecutive turns producing the same tool calls with no successful side effect; iteration cap hit | Progress fingerprint trips → degraded reply, conversation stays `active`. |
 
@@ -25,7 +25,7 @@ A turn ends in one of three states. Each is a durable signal downstream consumer
 |-|-|-|
 | Normal | `response/ready` | Turn produced a usable assistant reply — including one cut off at the output cap, which is kept and marked (see [Truncated reply](#truncated-reply-confirmed)) |
 | Degraded | `conversation/degraded` | Class C repair budget exhausted, or Class D fingerprint tripped. User sees a system-generated apology; can retry. |
-| Errored | `conversation/errored` | Class B failure, Inngest function retries exhausted on Class A, history-invariant violation, programmer-bug exception. Enters auto-repair cooldown — see [Auto-repair](#auto-repair-confirmed). |
+| Errored | `conversation/cooldown/entered` | Class B failure, activity attempts exhausted on Class A, history-invariant violation, programmer-bug exception. Enters auto-repair cooldown — see [Auto-repair](#auto-repair-confirmed). |
 
 The Errored off-ramp is the conversation-level circuit breaker: it sets an exponentially-backing-off cooldown that holds off new turns until either the cooldown elapses or an explicit clear-trigger command runs. `degraded` is a soft recovery for "the model wouldn't cooperate" — conversation continues. Class C never escalates to Errored — repeated Class C exhaustion on the same conversation produces repeated `degraded` events, each carrying its subtype tag for telemetry.
 
@@ -39,15 +39,15 @@ Inbounds to a conversation that just took the Errored off-ramp wait through an e
 
 | State | Predicate | Behavior |
 |-|-|-|
-| **Closed** | `cooldown_state IS NULL` | Normal operation. Every inbound runs `handle-message`. |
-| **Open** | `cooldown_state IS NOT NULL AND now() < lastErroredAt + cooldownSeconds` | Inbound emits a terse reply with a retry-time estimate. `handle-message` returns `{ status: "skipped", reason: "cooldown" }` without invoking the LLM. |
-| (Half-open) | `cooldown_state IS NOT NULL AND now() >= lastErroredAt + cooldownSeconds` | Implicit — the next inbound IS the probe. Entry guard does **not** skip; full `handle-message` runs as a normal turn. Success clears `cooldown_state` to `NULL`; failure routes back through `onFailure` → `recover-conversation` which doubles `cooldownSeconds` (capped at 3600s) and resets `lastErroredAt`. |
+| **Closed** | `cooldown_state IS NULL` | Normal operation. Every wake admits a turn. |
+| **Open** | `cooldown_state IS NOT NULL AND now() < lastErroredAt + cooldownSeconds` | Inbound emits a terse reply with a retry-time estimate. Admission returns `cooldown` and the turn ends `skipped` without invoking the LLM. |
+| (Half-open) | `cooldown_state IS NOT NULL AND now() >= lastErroredAt + cooldownSeconds` | Implicit — the next inbound IS the probe. Admission does **not** skip; the turn runs as normal. Success clears `cooldown_state` to `NULL`; failure runs Fail, which doubles `cooldownSeconds` (capped at 3600s) and resets `lastErroredAt`. |
 
 Standard three-state circuit breakers reserve `HALF-OPEN` to gate concurrent probes ("send one request, see if it works, before opening the floodgates"). At single-user scale there's no concurrent traffic to gate — the next inbound IS the probe. Collapsing to two persistent states is a deliberate simplification, not an oversight.
 
 ### Cooldown curve `[confirmed]`
 
-- **Base:** 60 seconds. Sub-minute backoffs belong inside Inngest's per-step retry budget, not the conversation layer.
+- **Base:** 60 seconds. Sub-minute backoffs belong inside the activities' retry budget, not the conversation layer.
 - **Multiplier:** 2× per consecutive failure.
 - **Cap:** 3600 seconds (1 hour). Past an hour the user has either fixed something themselves or moved on; longer cooldowns don't buy more recovery.
 - **Reset:** Any successful turn clears `cooldown_state` to `NULL`. The next failure starts the curve over at 60s, not where it left off.
@@ -66,7 +66,7 @@ const CooldownStateSchema = z.object({
   lastErroredAt: z.string().datetime(),
   cooldownSeconds: z.number().int().positive(),
   consecutiveFailures: z.number().int().positive(),
-  writeKey: z.string().optional(), // the arming write's key: its `conversation/errored` id
+  writeKey: z.string().optional(), // the arming write's key: its Fail's write key
   priorWriteKeys: z.array(z.string()).optional(), // keys of the writes absorbed since the last clear, newest first, at most 3
 });
 
@@ -84,18 +84,16 @@ The existing `conversations.status` enum and column are dropped. `'errored'` was
 
 ### Triggers `[confirmed]`
 
-Two paths emit `conversation/errored`; one handler writes `cooldown_state`:
+Fail writes `cooldown_state` for an arming failure kind ([turn-workflow.md → `turns`](turn-workflow.md#turns-what-slice-6-adds)). Two paths run it:
 
-1. **`handle-message.onFailure`** — Inngest function failure handler. Fires after Inngest's per-invocation retry budget exhausts (Class A persistence, Class B `NonRetriableError`, history-invariant violation, programmer-bug exception). Emits `conversation/errored` with `id: "errored-${runId}"`, then, on a provider's 400 or 413 to the turn's first count or iteration, marks the turn's attachments rejected ([transport/attachments.md](transport/attachments.md#rejected-attachments-confirmed)).
-2. **Worker-death reconcile** — new Inngest function subscribed to the environment-wide `inngest/function.failed` system event (`src/inngest/events.ts` → `inngestFunctionFailed`), filtered to `handle-message`. Catches the case where the worker dies before `onFailure` can fire. Emits `conversation/errored` with the **same** `id: "errored-${runId}"`. `recover-conversation`'s job id derives from it, so one run serves whichever path emitted first, within the namespace's retention.
+1. **The turn's exit** — a failure out of an activity's attempts (Class A persistence, Class B, history-invariant violation, programmer-bug exception), under the write key `turn-failed:<execution_key>` ([turn-workflow.md → Failure exit and cooldown ordering](turn-workflow.md#failure-exit-and-cooldown-ordering)). A provider's 400 or 413 to the turn's first count or iteration marks the turn's attachments rejected first ([transport/attachments.md](transport/attachments.md#rejected-attachments-confirmed)).
+2. **The lane report** — `report-turn-failure`, for a turn workflow that failed before reaching its Fail or was terminated, under `failed:<jobId>` ([turn-workflow.md → The lane report](turn-workflow.md#the-lane-report)).
 
-`recover-conversation`, a Temporal function laned per conversation, consumes `conversation/errored` and runs Fail inside its keyed cooldown write, behind the conversation write ([turn-batching.md → States](turn-batching.md#states)). The write is keyed on the event's id: a blob that holds the key returns as recorded; otherwise it reads the prior blob (if any), increments `consecutiveFailures`, doubles `cooldownSeconds` (or starts at 60s) capped at 3600s, and writes the new blob with the key. A run whose turn already settled writes nothing. Two writes at once conflict on the conversation row, and the later retries through the transactor on the earlier's commit. The workflow then emits `conversation/cooldown/entered`, and at `consecutiveFailures` 1 the lapse wake's trigger ([turn-batching.md → After a failure](turn-batching.md#after-a-failure)). The error's message stays in the reporters' logs: the event reaches Temporal's history, which holds no conversation content.
+Fail runs in one transaction behind the conversation write ([turn-batching.md → States](turn-batching.md#states)). The cooldown write is keyed: a blob that holds the key returns as recorded; otherwise it reads the prior blob (if any), increments `consecutiveFailures`, doubles `cooldownSeconds` (or starts at 60s) capped at 3600s, and writes the new blob with the key. A Fail whose turn already settled writes nothing. Two writes at once conflict on the conversation row, and the later retries through the transactor on the earlier's commit. At `consecutiveFailures` 1 the same transaction records the lapse wake's trigger ([turn-batching.md → After a failure](turn-batching.md#after-a-failure)); after the commit the workflow emits `conversation/cooldown/entered`. The error's message stays in the logs: Temporal's history holds no conversation content.
 
-**Half-open failure** — first inbound past the cooldown threshold runs `handle-message`; if it fails again, path 1 applies, the `recover-conversation` handler reads the prior `cooldownSeconds` and doubles it (not starting fresh at 60s).
+**Half-open failure** — the first wake past the cooldown threshold runs a turn; if it fails again, Fail reads the prior `cooldownSeconds` and doubles it (not starting fresh at 60s).
 
 **Degraded does NOT trigger cooldown.** A degraded reply means the loop produced *something* the user can act on; conversation flow continues. Repeated `degraded` on the same conversation surfaces in telemetry but doesn't escalate. (Telemetry-driven escalation — "5 degrades in 10 min → cooldown" — is a deferred follow-up.)
-
-**`errorClass` on `conversation/errored` is best-effort under bus race.** Both paths emit with the same dedup `id`, so `recover-conversation` runs once — but on *whichever* event reached it first. When `onFailure` runs successfully AND the worker exits cleanly, `inngest/function.failed` still fires; if the reconcile's emit arrives first, `recover-conversation` sees `errorClass: "WorkerDeath"` even though the real cause was e.g. `NonRetriableError(BadRequestError)`. Cooldown writes don't branch on `errorClass`, so this is harmless for the circuit-breaker layer. Downstream consumers that DO want to bucket by class (evolution failure-reflector) must cross-check against `runId` in the structured logs — `agent.repair` / `agent.degrade` log lines and Inngest's run metadata carry the authoritative class. Treat `errorClass` as a hint, not a label.
 
 ### In-cooldown reply `[confirmed]`
 
@@ -105,11 +103,11 @@ Inbound arriving in the Open state gets a terse system-generated reply rather th
 
 Rules:
 
-- **Delivered through the same transport path as normal replies** (`response/ready` event → channel adapter). The reply is generated by `handle-message`'s entry guard, not by invoking the LLM.
+- **Delivered to the conversation's sessions** by the turn's `notifyInCooldown` activity (`notifyConversation`), built from the cooldown as it stands when it runs, not by invoking the LLM.
 - **Ephemeral — not persisted to `messages`.** The cooldown reply exists only on the outbound transport; no `assistant` row is written. Persisting it would leave an assistant row with no corresponding user row (inbounds stay `pending` — see below), producing a transcript hole that future-turn retrieval and the failure-reflector would have to special-case. It pairs with the `[Previous conversation summary]` turn, which the loader renders from the stored summary and never writes as a row. The next successful turn's transcript covers the user's cooldown-era messages with a real LLM-generated response; the canned cooldown text only ever existed in the user's inbox.
 - **Retry-time estimate** is the remaining cooldown rounded to a coarse unit (seconds under a minute, minutes under an hour). Stale by the time the user reads it — acceptable: they get an order-of-magnitude, not a stopwatch.
 - **One reply per debounce window.** A burst of user messages during cooldown coalesces through the debouncer into one `inbound/ready` and gets one in-cooldown reply. The notice goes only to a window wake whose trigger is a `user` row; a settlement wake or a scheduled fire in cooldown claims nothing and sends nothing. Subsequent activity (after the debounce idle window) triggers another `inbound/ready` and another reply if still in cooldown — N user-active windows → N replies, not a tight loop.
-- **Inbounds are NOT consumed.** Admission (`load-inbound`, `src/agent/turn/admit-wake.ts`) reads the cooldown against the database's `now()` inside its transaction, and a wake that finds it open returns `cooldown`, claims nothing and writes no user message; the function returns `{ status: "skipped", reason: "cooldown" }`. The rows stay `pending`. When cooldown elapses, the next wake admits the backlog — one source class per batch, the oldest pending row's class first, the other class deferred to the next turn — and the user's cooldown-era messages get a real response as part of the next successful turn. Pile-up semantic, not consume-and-acknowledge ([turn-batching.md](turn-batching.md#admission)). Plan slice 4 adds one wake at the cooldown's lapse for the first failure of a streak, which retries every pending row, the failed ones included, so failed messages no longer wait for the user ([After a failure](turn-batching.md#after-a-failure)).
+- **Inbounds are NOT consumed.** Admission (`load-inbound`, `src/agent/turn/admit-wake.ts`) reads the cooldown against the database's `now()` inside its transaction, and a wake that finds it open returns `cooldown`, claims nothing and writes no user message; the turn ends `skipped`. The rows stay `pending`. When cooldown elapses, the next wake admits the backlog — one source class per batch, the oldest pending row's class first, the other class deferred to the next turn — and the user's cooldown-era messages get a real response as part of the next successful turn. Pile-up semantic, not consume-and-acknowledge ([turn-batching.md](turn-batching.md#admission)). Plan slice 4 adds one wake at the cooldown's lapse for the first failure of a streak, which retries every pending row, the failed ones included, so failed messages no longer wait for the user ([After a failure](turn-batching.md#after-a-failure)).
 - **Model is NOT invoked.** The in-cooldown reply is a hand-built text response; no tokens spent. Cooldown's whole point is to stop burning tokens on something that just failed.
 
 ### Clear triggers `[confirmed]`
@@ -139,11 +137,9 @@ Structured logs at each transition use the per-turn `turnLogger` so `runId` + `c
 
 | Layer | Responsibility |
 |-|-|
-| **Inngest per-function retries** | `retries: 2`. Catches Class A transients. Already in place. Doesn't touch cooldown. |
-| **`handle-message.onFailure`** | Emits `conversation/errored`. Already in place; payload extends with `causeClass` for the reflector. |
-| **`recover-conversation`** | Subscribes to `conversation/errored`, runs Fail inside the keyed cooldown write, emits `conversation/cooldown/entered`, and at a streak's first failure `conversation/cooldown/lapse-armed`. |
-| **Worker-death reconcile** | New Inngest function subscribed to `inngest/function.failed` filtered to `handle-message`. Writes `cooldown_state` directly when the row's still-`NULL` state proves the worker died before `onFailure` ran. |
-| **`handle-message` entry guard** | Reads `cooldown_state`. In Open state, generates the in-cooldown reply via the transport and returns; doesn't invoke the LLM. |
+| **Activity retries** | Each activity's attempts ([turn-workflow.md → Activities](turn-workflow.md#activities)). Catch Class A transients. Don't touch cooldown. |
+| **Fail** | The turn's exit and the lane report: the keyed cooldown write, at a streak's first failure the owed `conversation/cooldown/lapse-armed`, then `conversation/cooldown/entered`. |
+| **Admission** | Reads `cooldown_state`. In Open state, returns `cooldown`; `notifyInCooldown` sends the in-cooldown reply; doesn't invoke the LLM. |
 | **Command handlers (`/model`, `/profile`, `/repair`)** | After the state change, call `clearCooldown(conversationId, "model_switch" | "profile_switch" | "user_repair")`. `/repair`'s implementation switches from a `status` enum flip to the `clearCooldown` call; the user-facing command shape (current vs. named target, idempotent on already-clear) is preserved. |
 
 ### Non-goals `[confirmed]`
@@ -153,7 +149,7 @@ Structured logs at each transition use the per-turn `turnLogger` so `runId` + `c
 | Jitter on cooldown | Anti-thundering-herd measure. Single user, no herd to anti-correlate. |
 | Explicit half-open probe state in storage | The next inbound IS the probe at single-user scale; persisting an explicit state adds writes for nothing. |
 | Degraded → cooldown escalation | Degraded means the loop produced something usable. Cooldown is for "couldn't produce anything." Escalating one to the other conflates two distinct off-ramps. |
-| Per-error-class thresholds (LiteLLM-style `AuthenticationErrorAllowedFails: 1`) | Conversation-level cooldown has a single trigger (`onFailure` fires for any class that escapes the loop). Per-class thresholds live one layer down in the provider resolver — orthogonal concern. |
+| Per-error-class thresholds (LiteLLM-style `AuthenticationErrorAllowedFails: 1`) | Conversation-level cooldown has a single trigger (Fail runs for any class that escapes the loop). Per-class thresholds live one layer down in the provider resolver — orthogonal concern. |
 
 ## Class C: model misbehavior `[confirmed]`
 
@@ -180,7 +176,7 @@ type TurnOutcome =
 
 #### Repair budgets
 
-**Per-subtype**, not shared. Each subtype that warrants a retry attempt carries its own counter. The counter is on the turn boundary (one Inngest invocation of `handle-message`). Per-subtype rather than shared because the subtypes have genuinely different failure dynamics — a continuation prompt for empty `end_turn` is a different repair against a different model state than a non-streaming replay for stream truncation; there's no cost reason to make exhausting one shut the other out. This matches Pydantic AI's split between `tool_retries` (per tool) and `output_retries` (per output path); Instructor's single shared `max_retries` is the outlier.
+**Per-subtype**, not shared. Each subtype that warrants a retry attempt carries its own counter. The counter is on the turn boundary: replayed from the turn's stored iterations by `replayLoopControl`. Per-subtype rather than shared because the subtypes have genuinely different failure dynamics — a continuation prompt for empty `end_turn` is a different repair against a different model state than a non-streaming replay for stream truncation; there's no cost reason to make exhausting one shut the other out. This matches Pydantic AI's split between `tool_retries` (per tool) and `output_retries` (per output path); Instructor's single shared `max_retries` is the outlier.
 
 | Subtype | Budget | Notes |
 |-|-|-|
@@ -221,7 +217,7 @@ When a subtype's budget exhausts or the classifier returns `degrade` (refusal go
 
 > I had trouble generating a clean response — the model returned an output I couldn't process. Could you rephrase or try again?
 
-The degraded reply is persisted as a normal assistant message (role `assistant`, single `text` block). Conversation status stays `active`. `conversation/degraded` is emitted right after the durable persist step as a separate `Durable.sendEvent` step, the step shape `conversation/errored` has in `onFailure`: once per step, with at-least-once delivery. Unlike that event it carries no `id`, so a retry after the send and before the step is recorded delivers a duplicate.
+The degraded reply is persisted as a normal assistant message (role `assistant`, single `text` block). Conversation status stays `active`. `conversation/degraded` is emitted after `persistTurn` commits, through the workflow's `emit`, with id `conversation-degraded-<turnId>`, so a retried emit delivers once.
 
 **Persistence boundary on a degraded turn:**
 
@@ -237,7 +233,7 @@ The degraded reply is persisted as a normal assistant message (role `assistant`,
 - An **iteration-cap** degrade persists every iteration, so nothing is retracted and no event is pushed at all. Same for a degrade that streamed nothing.
 - The **non-streaming replay** (stream-truncation repair) persists content whose deltas it deliberately never re-emitted, so the streamed text is not a prefix of the persisted text. There is no honest text retraction in that case: the orchestrator logs the mismatch, retracts no text, and reconciles tool cards only.
 - Attachments already sent mid-stream (`sendPhoto`, `sendDocument`) cannot be taken back and are never named.
-- A turn **failed while its run lived**, stopped before an iteration because its `turns` row is `failed`, persists nothing and retracts nothing. Its earlier iterations' tool calls and their side effects ran, so what they showed stays on screen, though no transcript row records it and the next turn's model doesn't see it ([crash-recovery.md](crash-recovery.md#late-replies-confirmed) → Late replies).
+- A turn **failed while its run lived**, stopped before an iteration because its `turns` row is `failed`, persists nothing and retracts nothing. Its earlier iterations' tool calls and their side effects ran, so what they showed stays on screen, though no transcript row records it and the next turn's model doesn't see it ([turn-workflow.md → Failure modes](turn-workflow.md#failure-modes)).
 - It is best-effort where the surface is immutable: a Telegram chunk that already overflowed into its own message cannot be edited back, so a retraction reaching into a sent chunk clears the editable remainder and leaves that chunk visible.
 
 The forensic record of *what the model produced before degrading* lives in the `agent.repair` / `agent.degrade` structured logs (see Telemetry below), not in `messages`. The `messages` table is the conversation transcript; structured logs are the failure audit.
@@ -440,19 +436,17 @@ Every repair attempt and every degrade decision emits a structured log line (Pin
 { event: "agent.truncated", maxTokens }   // reply kept with a truncation notice; not a degrade
 ```
 
-The durable Inngest signal is `conversation/degraded` (emitted once per degraded turn from inside the persist step — see "Degraded reply" above). The structured logs are the per-attempt forensic record. The evolution failure-reflector subscribes to the Inngest event and can join the logs by `runId` + `conversationId` for subtype-level analysis.
+The durable signal is `conversation/degraded` (emitted once per degraded turn after the persist — see "Degraded reply" above). The structured logs are the per-attempt forensic record. The evolution failure-reflector subscribes to the event and can join the logs by `conversationId` for subtype-level analysis.
 
-**Prerequisite: log context plumbing.** The base Pino logger today (`logger.ts:13-18`) carries no per-invocation context, and `runId` (exposed by Inngest as `async ({ event, step, runId })`) is never threaded into child loggers. The join is broken until plumbing lands.
+**Baseline: child logger threaded through the loop.** Each turn activity creates `turnLogger = logger.child({ turnId, conversationId, … })` and passes it to the loop's functions. The classifier emits through `turnLogger.warn(...)`; subtype/instructions fields are added per-emission, and the turn's ids are inherited from the child's bound context. Future telemetry calls inside the loop get the run context for free without per-call ceremony.
 
-**Baseline: child logger threaded through the loop.** `handle-message` creates `const turnLogger = logger.child({ runId, conversationId })` at function entry and passes it as a new field on `StreamingAgentLoopParams`. The classifier inside `runStreamingAgentLoop` emits through `turnLogger.warn(...)`; subtype/instructions fields are added per-emission, but `runId` and `conversationId` are inherited from the child's bound context. Future telemetry calls inside the loop get the run context for free without per-call ceremony.
-
-The per-emission alternative — `logger.warn({ runId, conversationId, ... }, "...")` at every callsite — looked cheaper but isn't: the classifier sits deep inside `runStreamingAgentLoop`, so `runId` has to be threaded through the params anyway. The signature change is the same; the child logger costs one extra field, and every future emission inherits the context.
+The per-emission alternative — `logger.warn({ runId, conversationId, ... }, "...")` at every callsite — looked cheaper but isn't: the classifier sits deep inside `runStreamingAgentLoop`, so `runId` has to be threaded through the params anyway. The child logger costs one extra field, and every future emission inherits the context.
 
 ## Where the layers compose `[confirmed]`
 
 ```
-Inngest function `handle-message`             (Class A retries: 2)
-  └── runStreamingAgentLoop                   (Class C per-subtype budgets, Class D fingerprint)
+turn workflow's activities                   (Class A: each activity's attempts)
+  └── the loop's functions                    (Class C per-subtype budgets, Class D fingerprint)
         └── FallbackLlmProvider               (Class A provider chain)
               └── Anthropic / OpenAI adapter  (SDK-level HTTP retries)
 ```
@@ -463,7 +457,7 @@ Each layer handles one class. None of them double-handles another layer's class:
 - `FallbackLlmProvider` tries next provider on Class A; propagates everything else. Its `isRetriableProviderError` predicate stays binary (`true` = try next, `false` = propagate); the trick is an `instanceof ProviderProtocolError` guard placed before the `status == null → true` rule, so Class C escapes the chain without changing the predicate's two-way shape. This is the **only** Class C interaction with the provider layer — once propagated, the in-loop classifier owns the rest.
 - The in-loop classifier owns all Class C/D handling for callsites inside the agent loop.
 - Non-loop Class C callsites (evolution drains, summarization — see "Outside the agent loop" above) use single-call retry inside `chatTyped` / wrapper; they never reach the classifier.
-- Class A failures that escape the provider chain (mid-stream socket reset after first event, etc.) fail the `llm-iter<N>` step; Inngest's per-step retries re-run just that iteration while every cached step — including earlier iterations — replays. The function-level `retries: 2` remains the outer budget for failures outside the loop's steps.
+- Class A failures that escape the provider chain (mid-stream socket reset after first event, etc.) fail the `llmIteration` attempt; its retry re-runs just that iteration, rebuilding the earlier ones from their stored rows. Out of attempts, the turn fails and Fail arms the cooldown.
 
 ## Out of scope / explicit non-goals `[confirmed]`
 
@@ -480,19 +474,19 @@ Each layer handles one class. None of them double-handles another layer's class:
 
 Decisions taken with their follow-up trigger. Not blockers — listed so the rationale is durable and reviewers don't relitigate.
 
-1. **Per-conversation repair budget.** Current design budgets per-turn (one Inngest invocation). Per-conversation would catch "this conversation keeps repairing" without an extra signal but risks one bad model burning budget across many turns. Wire if telemetry shows the same conversation repairing on most turns.
+1. **Per-conversation repair budget.** Current design budgets per-turn. Per-conversation would catch "this conversation keeps repairing" without an extra signal but risks one bad model burning budget across many turns. Wire if telemetry shows the same conversation repairing on most turns.
 2. **`repair_attempts` column on `messages`.** Today the design persists only the final degraded reply plus successful intermediate iterations. A JSONB column would let the failure-reflector query historically by SQL. In the interim the `agent.repair` / `agent.degrade` structured logs (see [Telemetry](#telemetry-confirmed)) carry the same forensic data — the reflector joins logs to events by `runId` + `conversationId` without an extra column. Wire when SQL access becomes necessary.
 3. **Per-provider Class C rate counter with paging threshold.** A per-provider counter (`agent.classC.rate{provider}`) with a threshold ("rate > 10% over 1h → page") would surface a degraded provider before the bill. Wire when there's a metrics sink to attach to.
 4. **Per-adapter `decodeRefusal` hook for OpenAI-compat.** OpenAI-compat refusals degrade through the empty-content path in v1 (see [Class C](#class-c-model-misbehavior-confirmed)). Wire a permissive regex-default hook when telemetry shows the wasted continuation-prompt budget is a real cost driver.
 5. **Telemetry-driven degraded → cooldown escalation.** Today repeated `degraded` events on the same conversation surface in telemetry but never escalate. A threshold ("5 degrades within 10 minutes → enter cooldown") would treat chronic in-loop failure as equivalent to a Class B failure for circuit-breaker purposes. Wire when telemetry shows real conversations stuck in repeat-degrade loops.
-6. **Refine `deriveCauseClass` with the inner provider class.** Today's mapping in `src/agent/cooldown.ts` uses only `event.data.errorClass`: `NonRetriableError → B`, `WorkerDeath → A`, else `bug`. Class A retriable errors (Anthropic/OpenAI rate-limit, 5xx, network) that exhaust Inngest's retry budget propagate as their original class name (e.g. `RateLimitError`) — the current mapping collapses them into `bug`. The `providerCauseClass` (event.data.causeClass — the upstream provider error class) carries the discriminator needed to distinguish "transport-class retriable that exhausted" from "history-invariant violation that surfaced as a generic Error". Wire a richer mapping when telemetry shows the `bug` bucket conflating signals the failure-reflector wants separated. Until then the residual bucket is acceptable — `errorClass` + `causeClass` are both preserved on `conversation/errored`, so subscribers can re-derive precisely if they need to.
+6. **An `invariant` cause class.** Fail derives `causeClass` from the failure kind ([turn-workflow.md → `turns`](turn-workflow.md#turns-what-slice-6-adds)): `A` for `provider_unavailable` and `timed_out`, `B` for `bad_request`, `auth` and `billing`, `bug` for `internal`. A history-invariant violation fails as `internal`, so `invariant` is never sent. Wire a kind for it when the failure-reflector wants it separated from `bug`.
 
 The failure-reflector's downstream consumption — proposing steering rules from repair-subtype telemetry — lives in [evolution.md](evolution.md), not here.
 
 ## Related docs `[confirmed]`
 
-- [crash-recovery.md](crash-recovery.md) — Inngest durability. The repair budget lives inside one Inngest invocation; the durability map is unchanged.
+- [turn-workflow.md](turn-workflow.md) — the turn's durability; the repair budgets are replayed from its stored iterations.
 - [agents.md](agents.md) → Tool Architecture — the `is_error: true` `tool_result` channel used here for schema-validation feedback.
 - [providers.md](providers.md) — `FallbackLlmProvider` and Class A handling.
 - [transport/streaming.md](transport/streaming.md) — degraded replies use the same delivery path as normal replies.
-- [evolution.md](evolution.md) → failure-reflector — consumes `conversation/errored` and `conversation/degraded`.
+- [evolution.md](evolution.md) → failure-reflector — consumes `conversation/cooldown/entered` and `conversation/degraded`.

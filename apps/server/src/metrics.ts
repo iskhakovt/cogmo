@@ -194,12 +194,12 @@ export const flowLaneAlarms = {
 };
 
 /**
- * Delivered replies whose `response/ready` the `send-response` step could not
- * confirm published (`agent/handle-message.ts`). `reason` is `refused` (the
- * publisher rejected the event on its contract: a bug, and the reply arms no
- * idle timer) or `unreachable` (no send succeeded within the retry budget, so
- * the reply may arm none). Incremented inside the step body, so a
- * re-invocation that replays the cached step adds nothing.
+ * Delivered replies whose `response/ready` the `announceReply` activity could
+ * not confirm published (`agent/handle-message/announce-reply.ts`). `reason` is
+ * `refused` (the publisher rejected the event on its contract: a bug, and the
+ * reply arms no idle timer) or `unreachable` (no send succeeded within the
+ * retry budget, so the reply may arm none). Incremented once per attempt that
+ * gives up, so an attempt re-run after a lost result counts again.
  */
 export const replyAnnounceFailures = {
   add(value: number, attrs?: MetricAttributes): void {
