@@ -1,6 +1,6 @@
 {
-  "id": "1383ca61-a74d-4d34-8cb3-5fbd24247213",
-  "prevId": "758e8677-e17f-4322-a0d5-575a0aec8fb2",
+  "id": "10573435-0719-4421-a579-294c7563f3be",
+  "prevId": "1e87a44d-c0bf-4718-99b6-e9c956d40e79",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
@@ -3272,6 +3272,12 @@
           "type": "integer",
           "primaryKey": false,
           "notNull": true
+        },
+        "resumed_at": {
+          "name": "resumed_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
         },
         "created_at": {
           "name": "created_at",
