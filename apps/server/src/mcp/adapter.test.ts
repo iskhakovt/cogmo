@@ -99,6 +99,8 @@ describe("mcpDescriptorToToolSpec", () => {
       timeoutMs: 30_000,
     });
     expect(spec.durable).toBe(true);
+    // An MCP server's effect is unknown and the contract has no key slot.
+    expect(spec.retry).toBe("once");
   });
 
   it("dispatches via the pool with the SDK-shaped timeout option", async () => {
@@ -217,6 +219,24 @@ describe("mcpDescriptorToToolSpec", () => {
     expect((await spec.handler({}, {} as never))._unsafeUnwrapErr().message).toBe(
       `MCP error ${code}: ${message}`,
     );
+  });
+
+  it("throws the abort of a call cancelled in flight, which the SDK reports with the timeout's code", async () => {
+    const controller = new AbortController();
+    const reason = new Error("call cancelled");
+    const spec = mcpDescriptorToToolSpec({
+      server: makeServer(),
+      descriptor: makeDescriptor(),
+      pool: makePool(async () => {
+        controller.abort(reason);
+        throw new McpError(ErrorCode.RequestTimeout, String(reason));
+      }),
+      timeoutMs: 30_000,
+    });
+
+    await expect(
+      spec.handler({}, {} as never, toolCallContext("k", { signal: controller.signal })),
+    ).rejects.toBe(reason);
   });
 
   it("throws a connection-level failure", async () => {

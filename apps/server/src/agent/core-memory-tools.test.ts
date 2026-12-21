@@ -223,5 +223,11 @@ describe("offeredBuiltIns", () => {
 });
 
 function toolNamed(name: string): ToolSpec {
-  return defineTool({ name, description: name, schema: z.object({}), handler: async () => ok("") });
+  return defineTool({
+    retry: "safe",
+    name,
+    description: name,
+    schema: z.object({}),
+    handler: async () => ok(""),
+  });
 }

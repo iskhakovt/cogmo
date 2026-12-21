@@ -13,6 +13,7 @@ import {
   type TurnPreparation,
   turnPreparation,
 } from "../../test/turn-preparation.js";
+import { memoryRetain } from "../memory-tools.js";
 import { DrizzleAgentStore } from "../store/index.js";
 import {
   defineTool,
@@ -20,6 +21,7 @@ import {
   type ToolCallContext,
   type ToolOutcome,
   ToolRegistry,
+  type ToolSpec,
 } from "../tools.js";
 import { type ToolCallDeps, toolCall } from "./tool-call.js";
 
@@ -46,15 +48,20 @@ type Handler = (input: { q: string }, ctx: ToolCallContext | undefined) => Promi
 /** A turn whose iteration 1 awaits one call to `write`, which runs `handler`. */
 async function awaitingCall(handler: Handler) {
   const run = vi.fn(handler);
+  const write = defineTool({
+    retry: "safe",
+    name: "write",
+    description: "writes",
+    schema: z.object({ q: z.string() }),
+    handler: async (input, _service, ctx) => run(input, ctx),
+  });
+  return { ...(await awaitingCallTo(write, { q: "a" })), run };
+}
+
+/** A turn whose iteration 1 awaits one call to `tool` with `input`. */
+async function awaitingCallTo(tool: ToolSpec, input: Record<string, unknown>) {
   const registry = new ToolRegistry();
-  registry.register(
-    defineTool({
-      name: "write",
-      description: "writes",
-      schema: z.object({ q: z.string() }),
-      handler: async (input, _service, ctx) => run(input, ctx),
-    }),
-  );
+  registry.register(tool);
   const prep = await turnPreparation(tx, { tools: registry });
   await offerEveryTool(db, prep);
   const { turnId } = await preparedTurn(db, tx, prep, "question");
@@ -69,7 +76,7 @@ async function awaitingCall(handler: Handler) {
         intercepted: [],
         outcome: {
           kind: "drained",
-          content: [{ type: "tool_use", id: "toolu_1", name: "write", input: { q: "a" } }],
+          content: [{ type: "tool_use", id: "toolu_1", name: tool.name, input }],
           stopReason: "tool_use",
           model: "mock-model",
           usage: { inputTokens: 10, outputTokens: 5 },
@@ -82,7 +89,7 @@ async function awaitingCall(handler: Handler) {
       },
     });
   });
-  return { prep, turnId, run, deps: prep.deps satisfies ToolCallDeps };
+  return { prep, turnId, deps: prep.deps satisfies ToolCallDeps };
 }
 
 function call(deps: ToolCallDeps, turnId: string, lease: number) {
@@ -363,6 +370,90 @@ describe("toolCall", () => {
     expect(await call(deps, turnId, 11)).toEqual({ kind: "error" });
     expect(await row(turnId)).toMatchObject({
       outcome: { kind: "error", message: "bad\uFFFDinput" },
+    });
+  });
+  describe("an in_settle call", () => {
+    /** A `memory_retain` call; `during` runs inside its first handler run, after the retain. */
+    async function awaitingRetain(during: () => Promise<void>) {
+      const runs = { count: 0 };
+      const retain: ToolSpec = {
+        ...memoryRetain,
+        handler: async (input, service, ctx) => {
+          const outcome = await memoryRetain.handler(input, service, ctx);
+          runs.count += 1;
+          if (runs.count === 1) await during();
+          return outcome;
+        },
+      };
+      return awaitingCallTo(retain, { content: "the user likes tea" });
+    }
+
+    async function pendingRows(userId: string) {
+      return tx((trx) => store.getPendingMemories(trx, userId, 100));
+    }
+
+    /** The Observer's drain: reads the pending rows and deletes them. */
+    async function drain(userId: string) {
+      const rows = await pendingRows(userId);
+      await tx((trx) =>
+        store.deletePendingMemories(
+          trx,
+          rows.map((r) => r.id),
+        ),
+      );
+      return rows.length;
+    }
+
+    async function userOf(prep: TurnPreparation) {
+      const conversation = await tx((trx) => store.getConversation(trx, prep.conversationId));
+      return expectDefined(conversation, "conversation").userId;
+    }
+
+    it("stages one row when retried after a drain between its attempts", async () => {
+      const { prep, turnId, deps } = await awaitingRetain(async () => {});
+      const userId = await userOf(prep);
+      vi.spyOn(store, "settleToolCall").mockRejectedValueOnce(new Error("connection lost"));
+
+      await expect(call({ ...deps, agentStore: store }, turnId, 11)).rejects.toThrow(
+        "connection lost",
+      );
+      const drained = await drain(userId);
+      expect(await call({ ...deps, agentStore: store }, turnId, 12)).toEqual({ kind: "ok" });
+
+      expect(drained + (await pendingRows(userId)).length).toBe(1);
+      expect(await row(turnId)).toMatchObject({ status: "settled", lease: 12 });
+    });
+
+    it("stages nothing from a late attempt whose call a larger lease settled", async () => {
+      const holder: { retry: { deps: ToolCallDeps; turnId: string } | null } = { retry: null };
+      const { prep, turnId, deps } = await awaitingRetain(async () => {
+        const { retry } = holder;
+        if (retry === null) return;
+        expect(await call(retry.deps, retry.turnId, 12)).toEqual({ kind: "ok" });
+      });
+      holder.retry = { deps, turnId };
+
+      expect(await call(deps, turnId, 11)).toEqual({ kind: "ok" });
+
+      const staged = await pendingRows(await userOf(prep));
+      expect(staged.map((r) => r.content)).toEqual(["the user likes tea"]);
+      expect(await row(turnId)).toMatchObject({ status: "settled", lease: 12 });
+    });
+
+    it("stages its row in the settle transaction, after the guarded update", async () => {
+      const { prep, turnId, deps } = await awaitingRetain(async () => {});
+      const userId = await userOf(prep);
+      const settle = store.settleToolCall.bind(store);
+      const atSettle: number[] = [];
+      vi.spyOn(store, "settleToolCall").mockImplementationOnce(async (trx, args) => {
+        atSettle.push((await store.getPendingMemories(trx, userId, 100)).length);
+        return settle(trx, args);
+      });
+
+      expect(await call({ ...deps, agentStore: store }, turnId, 11)).toEqual({ kind: "ok" });
+
+      expect(atSettle).toEqual([0]);
+      expect((await pendingRows(userId)).length).toBe(1);
     });
   });
 });

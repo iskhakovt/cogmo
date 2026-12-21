@@ -9,6 +9,7 @@ function registryOf(...names: string[]): ToolRegistry {
   for (const name of names) {
     registry.register(
       defineTool({
+        retry: "safe",
         name,
         description: name,
         schema: z.object({}),

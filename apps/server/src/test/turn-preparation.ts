@@ -84,6 +84,7 @@ export async function turnPreparation(
     .mockResolvedValue(summaryResponse("the summary", "end_turn"));
   const tools = new ToolRegistry();
   tools.register({
+    retry: "safe",
     name: "tool_a",
     description: "A test tool.",
     inputSchema: { type: "object", properties: { q: { type: "string" } } },

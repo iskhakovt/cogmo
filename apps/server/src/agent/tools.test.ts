@@ -39,6 +39,7 @@ describe("ToolRegistry", () => {
   it("registers and retrieves a tool", () => {
     const registry = new ToolRegistry();
     const spec = defineTool({
+      retry: "safe",
       name: "my_tool",
       description: "does stuff",
       schema: z.object({}),
@@ -53,6 +54,32 @@ describe("ToolRegistry", () => {
     expect(retrieved?.description).toBe("does stuff");
   });
 
+  it("refuses an in_settle tool whose Service calls the settle can't scope", () => {
+    const registry = new ToolRegistry();
+    const spec = defineTool({
+      name: "core_memory_update",
+      description: "writes a block",
+      schema: z.object({}),
+      retry: "in_settle",
+      handler: async () => ok("written"),
+    });
+
+    expect(() => registry.register(spec)).toThrow(/in_settle/);
+    expect(registry.get("core_memory_update")).toBeUndefined();
+  });
+
+  it("registers memory_retain as in_settle", () => {
+    const registry = new ToolRegistry();
+    const retain = expectDefined(
+      memoryTools.find((t) => t.name === "memory_retain"),
+      "memory_retain",
+    );
+
+    registry.register(retain);
+
+    expect(registry.get("memory_retain")?.retry).toBe("in_settle");
+  });
+
   it("returns undefined for unknown tool", () => {
     const registry = new ToolRegistry();
     expect(registry.get("nope")).toBeUndefined();
@@ -62,6 +89,7 @@ describe("ToolRegistry", () => {
     const registry = new ToolRegistry();
     registry.register(
       defineTool({
+        retry: "safe",
         name: "a",
         description: "tool a",
         schema: z.object({}),
@@ -70,6 +98,7 @@ describe("ToolRegistry", () => {
     );
     registry.register(
       defineTool({
+        retry: "safe",
         name: "b",
         description: "tool b",
         schema: z.object({ x: z.string() }),
@@ -91,6 +120,7 @@ describe("ToolRegistry", () => {
 describe("defineTool", () => {
   it("generates inputSchema from Zod schema", () => {
     const spec = defineTool({
+      retry: "safe",
       name: "test",
       description: "test tool",
       schema: z.object({ query: z.string() }),
@@ -105,6 +135,7 @@ describe("defineTool", () => {
   it("rejects input that fails validation without running the handler", async () => {
     const handler = vi.fn(async () => ok("ok"));
     const spec = defineTool({
+      retry: "safe",
       name: "test",
       description: "test tool",
       schema: z.object({ query: z.string() }),
@@ -120,6 +151,7 @@ describe("defineTool", () => {
 
   it("propagates a non-validation error the schema throws", async () => {
     const spec = defineTool({
+      retry: "safe",
       name: "test",
       description: "test tool",
       schema: z.object({
@@ -135,6 +167,7 @@ describe("defineTool", () => {
 
   it("passes parsed typed input to handler", async () => {
     const spec = defineTool({
+      retry: "safe",
       name: "test",
       description: "test tool",
       schema: z.object({ query: z.string(), count: z.number().optional() }),
@@ -148,6 +181,7 @@ describe("defineTool", () => {
   it("passes service to handler", async () => {
     let received: Service | undefined;
     const spec = defineTool({
+      retry: "safe",
       name: "test",
       description: "test",
       schema: z.object({}),
@@ -169,6 +203,7 @@ describe("defineTool", () => {
   it("rejects invocationBudget < 1", () => {
     expect(() =>
       defineTool({
+        retry: "safe",
         name: "bad_zero",
         description: "x",
         schema: z.object({}),
@@ -181,6 +216,7 @@ describe("defineTool", () => {
   it("rejects negative invocationBudget", () => {
     expect(() =>
       defineTool({
+        retry: "safe",
         name: "bad_negative",
         description: "x",
         schema: z.object({}),
@@ -193,6 +229,7 @@ describe("defineTool", () => {
   it("rejects non-integer invocationBudget", () => {
     expect(() =>
       defineTool({
+        retry: "safe",
         name: "bad_float",
         description: "x",
         schema: z.object({}),
@@ -205,6 +242,7 @@ describe("defineTool", () => {
   it("accepts positive integer invocationBudget", () => {
     expect(() =>
       defineTool({
+        retry: "safe",
         name: "ok_one",
         description: "x",
         schema: z.object({}),
@@ -216,6 +254,7 @@ describe("defineTool", () => {
 
   it("accepts omitted invocationBudget (default at consumer)", () => {
     const spec = defineTool({
+      retry: "safe",
       name: "no_budget",
       description: "x",
       schema: z.object({}),
@@ -229,6 +268,7 @@ describe("ToolSpec.sideEffectful", () => {
   // Type-level: accept true, false, and omit.
   it("accepts sideEffectful: true, false, and omitted", () => {
     const explicitFalse = defineTool({
+      retry: "safe",
       name: "explicit_false",
       description: "",
       schema: z.object({}),
@@ -236,6 +276,7 @@ describe("ToolSpec.sideEffectful", () => {
       sideEffectful: false,
     });
     const explicitTrue = defineTool({
+      retry: "safe",
       name: "explicit_true",
       description: "",
       schema: z.object({}),
@@ -243,6 +284,7 @@ describe("ToolSpec.sideEffectful", () => {
       sideEffectful: true,
     });
     const omitted = defineTool({
+      retry: "safe",
       name: "omitted",
       description: "",
       schema: z.object({}),
@@ -409,6 +451,37 @@ describe("durability policy invariant", () => {
     expect(specs.length).toBeGreaterThan(15);
     const violations = specs.filter((spec) => spec.durable !== true).map((spec) => spec.name);
     expect(violations).toEqual([]);
+  });
+
+  // The retry classes of design/turn-workflow.md → Tools under activities.
+  it("every built-in tool declares its retry class", async () => {
+    const classes = Object.fromEntries((await builtInSpecs()).map((s) => [s.name, s.retry]));
+
+    expect(classes).toEqual({
+      memory_recall: "safe",
+      memory_retain: "in_settle",
+      memory_reflect: "safe",
+      read_file: "safe",
+      write_file: "safe",
+      edit_file: "once",
+      list_files: "safe",
+      core_memory_update: "safe",
+      core_memory_read: "safe",
+      schedule_task: "safe",
+      list_tasks: "safe",
+      remove_task: "safe",
+      define_pipeline: "safe",
+      activate_pipeline: "safe",
+      list_pipelines: "safe",
+      start_pipeline: "safe",
+      delegate_coding: "safe",
+      register_skill: "safe",
+      web_search: "safe",
+      web_answer: "safe",
+      fetch_url: "safe",
+      send_document: "safe",
+      get_current_time: "safe",
+    });
   });
 
   // `ToolCallContext.idempotencyKey` is digested from `normalizeInput`'s

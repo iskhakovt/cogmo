@@ -35,6 +35,8 @@ export const registerSkillTool: ToolSpec = defineTool({
   // git state). Exactly-once per turn, not once per step boundary after
   // the call.
   durable: true,
+  // Retry safe: registering an unchanged tip is a `no_op`.
+  retry: "safe",
   schema: RegisterSkillInput,
   handler: async ({ branch }, service, ctx) => {
     if (!service.skills) {

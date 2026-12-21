@@ -17,6 +17,8 @@ export const memoryRecall = defineTool({
   // and re-bills — once per boundary after it; caching also pins the
   // persisted tool_result to the exact text the model saw.
   durable: true,
+  // Retry safe: a read, billed.
+  retry: "safe",
   parallelSafe: true,
   sideEffectful: false,
   // Repeated recall on one turn usually means the model isn't finding what it
@@ -51,6 +53,8 @@ export const memoryRetain = defineTool({
   // downstream dedup absorbs the duplicates, but each one costs an LLM
   // classification pass in the drain.
   durable: true,
+  // Retry in_settle: its only effect is the `pending_memories` row, written in the settle transaction.
+  retry: "in_settle",
   schema: z.object({
     content: z.string().describe("The fact or information to remember"),
     context: z.string().optional().describe("Optional context about when/why this was learned"),
@@ -71,6 +75,8 @@ export const memoryReflect = defineTool({
   // billable LLM round-trips per call. On Inngest retry the cached synthesized
   // answer replays, avoiding re-running the whole loop.
   durable: true,
+  // Retry safe: a read, billed.
+  retry: "safe",
   parallelSafe: true,
   // Read-only synthesis: no writes to memory or anywhere else. Marked false
   // so Class D's progress gate (identical fingerprint + sideEffectful: false)

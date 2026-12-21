@@ -137,7 +137,8 @@ the rule (`file` + a short exact quote).
   not only its slot.
 - 4d No bare-body gate on state the run's own steps mutate.
 - 4e Nothing after a parallel step group assumes a body ran in this invocation.
-- 4f `ToolSpec.durable` set and justified on both sides.
+- 4f `ToolSpec.durable` set and justified on both sides, and beside it
+  `ToolSpec.retry` set and justified by temporal.md → Activities.
 - 4g No broad catch around `step.run` outside the rule's carve-outs; StepError
   rethrown unwrapped.
 

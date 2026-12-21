@@ -57,6 +57,8 @@ export const definePipelineTool: ToolSpec = defineTool({
   // The compile is a billable multi-call LLM interaction — cache it across
   // Inngest retries so a crashed turn doesn't re-bill.
   durable: true,
+  // Retry safe: a second compile leaves a stray inert version.
+  retry: "safe",
   handler: async ({ description }, service, ctx) => {
     const pipelines = requirePipelines(service);
     if (pipelines.isErr()) return err(pipelines.error);
@@ -88,6 +90,8 @@ export const activatePipelineTool: ToolSpec = defineTool({
   // Durable: flips pipeline activation state. Exactly-once per turn, not
   // once per step boundary after the call.
   durable: true,
+  // Retry safe: activating the same version converges.
+  retry: "safe",
   schema: activateSchema,
   handler: async (input, service) => {
     const pipelines = requirePipelines(service);
@@ -120,6 +124,8 @@ export const listPipelinesTool: ToolSpec = defineTool({
   // `define_pipeline` or `activate_pipeline`, a non-durable handler would
   // record versions the model never saw.
   durable: true,
+  // Retry safe: a read.
+  retry: "safe",
   parallelSafe: true,
   sideEffectful: false,
   handler: async (_input, service) => {
@@ -145,6 +151,8 @@ export const startPipelineTool: ToolSpec = defineTool({
   // Durable: opens a run, a conversation, and moves the user's sessions onto
   // it. The call's idempotency key makes a retry recover that run.
   durable: true,
+  // Retry safe: a retry dedups on `pipeline_runs.idempotency_key`.
+  retry: "safe",
   handler: async ({ name }, service, ctx) => {
     const pipelines = requirePipelines(service);
     if (pipelines.isErr()) return err(pipelines.error);
