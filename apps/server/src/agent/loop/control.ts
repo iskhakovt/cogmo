@@ -441,13 +441,15 @@ export interface LoopReplay {
 }
 
 /**
- * The control state, and the messages the loop appended, that the next
- * iteration starts from: rebuilt from a prefix of the turn's stored
- * iterations, 1 to k in order, each closed `completed`, or `degraded` by a
- * stuck loop, with a result at every position of its calls. A turn's terminal
- * `partial` iteration or post-stream degrade is never followed by another
- * iteration and is not its input: any other status, an outcome other than
- * `drained`, or results that don't pair one to one with the calls throw.
+ * The control state and the messages the loop appended, rebuilt from a prefix
+ * of the turn's stored iterations, 1 to k in order, with a result at every
+ * position of their calls. Over iterations each closed `completed`, it is
+ * what the next iteration starts from. A last iteration closed `degraded` by
+ * a stuck loop ends the turn: the result is the messages that ending keeps,
+ * its own pair left out. A turn's terminal `partial` iteration or post-stream
+ * degrade is never its input: any other status, an iteration after a
+ * stuck-loop ending, an outcome other than `drained`, or results that don't
+ * pair one to one with the calls throw.
  *
  * Reads each iteration's stored verdict rather than classifying again, and
  * runs Class D's counters over its stored results against `tools`, the
@@ -455,16 +457,20 @@ export interface LoopReplay {
  * Class D ending follows the stored status, not that recount: an iteration an
  * interrupt closed `completed` keeps its pair.
  *
- * @public Called by `llmIteration` and `completeIteration`, build step 4.
+ * @public Called by `llmIteration` and `completeIteration` over iterations
+ * `1..n-1`, and by `persistTurn` over the turn's iterations, build step 4.
  */
 export function replayLoopControl(
   iterations: ReadonlyArray<TurnIterationWithResults>,
   tools: ToolLookup,
 ): LoopReplay {
-  return iterations.reduce<LoopReplay>(
-    (replay, stored, index) => replayIteration(replay, followable(stored, index + 1), tools),
-    { control: initialLoopControl(), messages: [] },
-  );
+  const rows = iterations.map((stored, index) => followable(stored, index + 1));
+  const ending = rows.slice(0, -1).find((row) => row.closedBy === "stuck_loop");
+  if (ending !== undefined) refuse(ending.iteration + 1, "follows a stuck-loop ending");
+  return rows.reduce<LoopReplay>((replay, row) => replayIteration(replay, row, tools), {
+    control: initialLoopControl(),
+    messages: [],
+  });
 }
 
 /** A stored iteration inside {@link replayLoopControl}'s contract. */
@@ -472,8 +478,8 @@ interface Followable {
   iteration: number;
   outcome: Extract<TurnIterationOutcomeValue, { kind: "drained" }>;
   toolResults: ReadonlyArray<ClosedToolResult>;
-  /** Closed `degraded` by Class D: its pair is not in the transcript. */
-  stuckLoop: boolean;
+  /** How the iteration closed: `stuck_loop` is `degraded` by Class D, its pair not in the transcript. */
+  closedBy: "completed" | "stuck_loop";
 }
 
 function refuse(iteration: number, why: string): never {
@@ -494,7 +500,7 @@ function followable(
       iteration: n,
       outcome,
       toolResults: closed,
-      stuckLoop: false,
+      closedBy: "completed" as const,
     }))
     .with(
       {
@@ -502,7 +508,12 @@ function followable(
         degradeReason: P.union("stuck_loop", "stuck_loop_cumulative"),
         outcome: { kind: "drained" },
       },
-      ({ outcome }) => ({ iteration: n, outcome, toolResults: closed, stuckLoop: true }),
+      ({ outcome }) => ({
+        iteration: n,
+        outcome,
+        toolResults: closed,
+        closedBy: "stuck_loop" as const,
+      }),
     )
     .with({ status: "degraded" }, ({ degradeReason, outcome }) =>
       refuse(n, `is degraded (${degradeReason}) with a ${outcome.kind} outcome`),
@@ -539,7 +550,7 @@ function pairResults(
 
 function replayIteration(
   replay: LoopReplay,
-  { iteration, outcome, toolResults, stuckLoop }: Followable,
+  { iteration, outcome, toolResults, closedBy }: Followable,
   tools: ToolLookup,
 ): LoopReplay {
   const { verdict } = outcome;
@@ -559,7 +570,10 @@ function replayIteration(
   const synthetic = outcome.syntheticMessages;
   // Class D closes only a tool round.
   const withoutCalls = (): LoopControl =>
-    stuckLoop ? refuse(iteration, "is a stuck loop without a tool round") : control;
+    match(closedBy)
+      .with("completed", () => control)
+      .with("stuck_loop", () => refuse(iteration, "is a stuck loop without a tool round"))
+      .exhaustive();
   return match(verdict)
     .with({ kind: "degrade" }, () => refuse(iteration, "holds a post-stream degrade"))
     .with({ kind: "repair", instructions: { kind: "stream_replay" } }, () =>
@@ -597,7 +611,10 @@ function replayIteration(
         };
       }
       const { control: next } = closeIteration(control, toolUses, results, tools);
-      const pair = stuckLoop ? [] : [assistant, { role: "user" as const, content: results }];
+      const pair = match(closedBy)
+        .with("completed", () => [assistant, { role: "user" as const, content: results }])
+        .with("stuck_loop", () => [])
+        .exhaustive();
       return { control: next, messages: [...replay.messages, ...pair, ...synthetic] };
     })
     .exhaustive();

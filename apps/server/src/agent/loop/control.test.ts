@@ -592,6 +592,24 @@ describe("replayLoopControl", () => {
         "stored iteration 2 is at index 1 of the prefix",
       );
     });
+
+    it("an iteration after a stuck-loop ending", () => {
+      const stuck: TurnIterationWithResults = {
+        iteration: {
+          ...ROW,
+          iteration: 1,
+          status: "degraded",
+          degradeReason: "stuck_loop",
+          outcome: outcome(reading, { kind: "ok" }, []),
+          apology: null,
+        },
+        toolResults: [okResult(1, 0, "r1")],
+      };
+      const [, next] = readingRounds(2);
+      expect(() => replayLoopControl([stuck, expectDefined(next, "round 2")], tools)).toThrow(
+        "stored iteration 2 follows a stuck-loop ending",
+      );
+    });
   });
 
   describe("refuses results that don't pair one to one with the calls", () => {
