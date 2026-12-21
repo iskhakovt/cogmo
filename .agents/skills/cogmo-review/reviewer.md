@@ -170,7 +170,8 @@ the rule (`file` + a short exact quote).
   workflow id derives from durable state through the dispatcher; an event a
   Temporal function concerns carries an id; workflows emit through `emit`.
 - 5h A moved function is deleted from Inngest in the same PR, together with
-  every function sharing its concurrency key.
+  every function sharing its concurrency key (temporal.md → On the train
+  names the one exception).
 - 5i A new or changed workflow has an integration test on the dev server and
   a committed history replayed by `src/temporal/flow/replay.test.ts`
   (testing.md → Temporal Tests).
