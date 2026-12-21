@@ -1,6 +1,7 @@
 import { describe, expect, expectTypeOf, it } from "vitest";
 import type { TurnPhase } from "../handle-message.workflow.js";
 import {
+  parseTurnControlArgs,
   rejectTurnControl,
   type TurnControlPhase,
   TurnControlRequestSchema,
@@ -14,7 +15,13 @@ function state(
   phase: TurnControlPhase,
   overrides: Partial<TurnControlState> = {},
 ): TurnControlState {
-  return { phase, pending: { resumeNow: false, abandon: false }, accepting: true, ...overrides };
+  return {
+    phase,
+    pending: { resumeNow: false, abandon: false },
+    pausing: null,
+    accepting: true,
+    ...overrides,
+  };
 }
 
 const paused = (generation: number): TurnControlPhase => ({ kind: "paused", generation });
@@ -33,6 +40,20 @@ describe("rejectTurnControl", () => {
 
   it.each([...RUNNING_PHASES, ...CLOSED_PHASES])("refuses a resume in %s as not_paused", (kind) => {
     expect(rejectTurnControl(state({ kind }), resume(1))).toBe("not_paused");
+  });
+
+  it("refuses a resume of the generation the turn is pausing at as phase, another as not_paused", () => {
+    expect(rejectTurnControl(state({ kind: "model" }, { pausing: 2 }), resume(2))).toBe("phase");
+    expect(rejectTurnControl(state({ kind: "preparing" }, { pausing: 1 }), resume(1))).toBe(
+      "phase",
+    );
+    expect(rejectTurnControl(state({ kind: "model" }, { pausing: 2 }), resume(1))).toBe(
+      "not_paused",
+    );
+  });
+
+  it("accepts an abandon while the turn is pausing", () => {
+    expect(rejectTurnControl(state({ kind: "model" }, { pausing: 1 }), abandon)).toBeNull();
   });
 
   it("refuses a resume of another generation as stale_generation, an earlier or a later one", () => {
@@ -99,5 +120,22 @@ describe("TurnControlRequestSchema", () => {
     ]) {
       expect(TurnControlRequestSchema.safeParse(bad).success).toBe(false);
     }
+  });
+});
+
+describe("parseTurnControlArgs", () => {
+  it("returns the one request of a valid argument list", () => {
+    expect(parseTurnControlArgs([resume(2)])).toEqual(resume(2));
+    expect(parseTurnControlArgs([abandon])).toEqual(abandon);
+  });
+
+  it.each<[string, ReadonlyArray<unknown>]>([
+    ["an extra field", [{ action: "abandon", label: "text" }]],
+    ["a second argument", [abandon, "text"]],
+    ["no argument", []],
+    ["an unknown action", [{ action: "interrupt" }]],
+    ["a non-object", ["abandon"]],
+  ])("refuses %s", (_label, args) => {
+    expect(parseTurnControlArgs(args)).toBeNull();
   });
 });

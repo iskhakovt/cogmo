@@ -1,10 +1,15 @@
+import { ApplicationFailure } from "@temporalio/common";
+import { err, ok } from "neverthrow";
 import { describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
 import { fakeRunInTx, turnFixture } from "../../test/factories.js";
 import type { ResumePausedTurnArgs } from "../handle-message/turn-activities.js";
 import type { TurnStore } from "../store/turns.js";
-import { resumePausedTurn } from "./resume-paused-turn.js";
+import { createResumePausedTurnActivities, resumePausedTurn } from "./resume-paused-turn.js";
 import { PHASE_RETRIES, type TurnControlPort, type TurnControlSent } from "./send-turn-control.js";
+
+/** The activity's clock. */
+const NOW = new Date("2026-12-21T12:00:00.000Z");
 
 const ARGS: ResumePausedTurnArgs = {
   requestId: "turn-resume-turn-1-2",
@@ -20,22 +25,23 @@ function deps(...sent: ReadonlyArray<TurnControlSent>) {
   );
   const turnControl = mock<TurnControlPort>();
   for (const each of sent) {
-    turnControl.send.mockResolvedValueOnce(each);
+    turnControl.send.mockResolvedValueOnce(ok(each));
   }
   const phaseRetry = { ...PHASE_RETRIES, wait: vi.fn(async () => undefined) };
-  return { runInTx: fakeRunInTx, turnStore, turnControl, phaseRetry };
+  return { runInTx: fakeRunInTx, turnStore, turnControl, phaseRetry, clock: () => NOW };
 }
 
 describe("resumePausedTurn", () => {
   it("sends resume_now for the generation to the turn's execution key, under the request id", async () => {
     const d = deps({ kind: "answered", answer: { kind: "resumed" } });
 
-    expect(await resumePausedTurn(d, ARGS)).toEqual({ kind: "resumed" });
+    expect(await resumePausedTurn(d, ARGS)).toEqual(ok({ kind: "resumed" }));
     expect(d.turnStore.getTurn).toHaveBeenCalledWith(expect.anything(), "turn-1");
     expect(d.turnControl.send).toHaveBeenCalledExactlyOnceWith({
       executionKey: "handle-message:turn-wake-1",
       updateId: "turn-resume-turn-1-2",
       request: { action: "resume_now", generation: 2 },
+      deadline: new Date(NOW.getTime() + 20_000),
     });
   });
 
@@ -58,7 +64,7 @@ describe("resumePausedTurn", () => {
     ],
     [{ kind: "not_running" }, { kind: "not_running" }],
   ])("maps %j to %j", async (sent, verdict) => {
-    expect(await resumePausedTurn(deps(sent), ARGS)).toEqual(verdict);
+    expect(await resumePausedTurn(deps(sent), ARGS)).toEqual(ok(verdict));
   });
 
   it("resends a phase rejection under the same update id before its verdict", async () => {
@@ -67,7 +73,7 @@ describe("resumePausedTurn", () => {
       { kind: "answered", answer: { kind: "resumed" } },
     );
 
-    expect(await resumePausedTurn(d, ARGS)).toEqual({ kind: "resumed" });
+    expect(await resumePausedTurn(d, ARGS)).toEqual(ok({ kind: "resumed" }));
     expect(d.turnControl.send.mock.calls.map(([sent]) => sent.updateId)).toEqual([
       "turn-resume-turn-1-2",
       "turn-resume-turn-1-2",
@@ -78,7 +84,7 @@ describe("resumePausedTurn", () => {
     const phase: TurnControlSent = { kind: "rejected", reason: "phase" };
     const d = deps(phase, phase, phase, phase);
 
-    expect(await resumePausedTurn(d, ARGS)).toEqual({ kind: "rejected", reason: "phase" });
+    expect(await resumePausedTurn(d, ARGS)).toEqual(ok({ kind: "rejected", reason: "phase" }));
     expect(d.turnControl.send).toHaveBeenCalledTimes(4);
   });
 
@@ -86,7 +92,7 @@ describe("resumePausedTurn", () => {
     const d = deps({ kind: "answered", answer: { kind: "resumed" } });
     d.turnStore.getTurn.mockResolvedValue(undefined);
 
-    expect(await resumePausedTurn(d, ARGS)).toEqual({ kind: "not_running" });
+    expect(await resumePausedTurn(d, ARGS)).toEqual(ok({ kind: "not_running" }));
     expect(d.turnControl.send).not.toHaveBeenCalled();
   });
 
@@ -96,10 +102,34 @@ describe("resumePausedTurn", () => {
     await expect(resumePausedTurn(d, ARGS)).rejects.toThrow(/answered a resume abandoned/);
   });
 
-  it("propagates a transport failure for the activity's retry", async () => {
+  it("returns unreachable when the send gets no answer", async () => {
     const d = deps();
-    d.turnControl.send.mockRejectedValue(new Error("unavailable"));
+    d.turnControl.send.mockResolvedValue(err({ kind: "unreachable" }));
 
-    await expect(resumePausedTurn(d, ARGS)).rejects.toThrow("unavailable");
+    expect(await resumePausedTurn(d, ARGS)).toEqual(err({ kind: "unreachable" }));
+  });
+});
+
+describe("createResumePausedTurnActivities", () => {
+  it("returns the verdict as the activity's outcome", async () => {
+    const { resumePausedTurn: activity } = createResumePausedTurnActivities(
+      deps({ kind: "answered", answer: { kind: "resumed" } }),
+    );
+
+    expect(await activity(ARGS)).toEqual({ ok: true, value: { kind: "resumed" } });
+  });
+
+  it("fails the attempt retryable with unreachable", async () => {
+    const d = deps();
+    d.turnControl.send.mockResolvedValue(err({ kind: "unreachable" }));
+    const { resumePausedTurn: activity } = createResumePausedTurnActivities(d);
+
+    const failure = await activity(ARGS).catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(ApplicationFailure);
+    expect(failure).toMatchObject({
+      type: "unreachable",
+      nonRetryable: false,
+      details: [{ kind: "unreachable" }],
+    });
   });
 });

@@ -1,8 +1,8 @@
 /**
  * The turn workflow's `turnControl` update (design/turn-workflow.md →
- * Controls): its request, its answer, the validator's rejections and the
- * validator's decision. Requests, answers and rejections hold actions, kinds
- * and generations only.
+ * Controls): its request and the parse of its arguments, its answer, the
+ * validator's rejections and decision, and a sender's transport failure.
+ * Requests, answers and rejections hold actions, kinds and generations only.
  *
  * Workflow-safe: Zod, ts-pattern, the workflow SDK's `defineUpdate` and types
  * only, so the workflow bundle imports it.
@@ -19,8 +19,25 @@ export const TurnControlRequestSchema = z.discriminatedUnion("action", [
 ]);
 export type TurnControlRequest = z.infer<typeof TurnControlRequestSchema>;
 
+/** The update's whole argument list: one request, and nothing else. */
+const TurnControlArgsSchema = z.tuple([TurnControlRequestSchema]);
+
+/** The request of an argument list inside the contract; null for any other list. */
+export function parseTurnControlArgs(args: ReadonlyArray<unknown>): TurnControlRequest | null {
+  const parsed = TurnControlArgsSchema.safeParse(args);
+  return parsed.success ? parsed.data[0] : null;
+}
+
+/**
+ * The failure type the validator refuses an argument list outside the
+ * contract with. It is no `TurnControlRejection`: no sender sends one, so a
+ * sender reads it as a bug.
+ */
+export const TURN_CONTROL_INVALID = "invalid_request";
+
 /** What took an accepted request's place: `decide`'s other exit, or the turn's end. */
-export type TurnControlSupersededBy = "deadline" | "abandon" | "completed" | "failed";
+export const TURN_CONTROL_SUPERSEDED_BY = ["deadline", "abandon", "completed", "failed"] as const;
+export type TurnControlSupersededBy = (typeof TURN_CONTROL_SUPERSEDED_BY)[number];
 
 /** How `decide` answers an accepted request. */
 export type TurnControlAnswer =
@@ -30,7 +47,8 @@ export type TurnControlAnswer =
  * Why the validator refused a request; the rejection's failure type.
  * `not_paused`: a `resume_now` outside `paused`. `stale_generation`: a
  * `resume_now` of another generation. `pending`: one of its kind is pending.
- * `phase`: an `abandon` in a phase that takes none, or either action once the
+ * `phase`: an `abandon` in a phase that takes none, a `resume_now` of the
+ * generation `pauseTurn` is pausing the turn at, or either action once the
  * run has stopped accepting controls.
  */
 export const TURN_CONTROL_REJECTIONS = [
@@ -44,6 +62,10 @@ export type TurnControlRejection = (typeof TURN_CONTROL_REJECTIONS)[number];
 export const turnControlUpdate = defineUpdate<TurnControlAnswer, [TurnControlRequest]>(
   "turnControl",
 );
+
+/** A send's transport failure: no answer by its deadline, or no server to reach. */
+export const TurnControlUnreachableSchema = z.object({ kind: z.literal("unreachable") }).strict();
+export type TurnControlUnreachable = z.infer<typeof TurnControlUnreachableSchema>;
 
 /** The workflow's phase as the validator reads it: its kind, and a paused turn's generation. */
 export type TurnControlPhase =
@@ -65,6 +87,11 @@ export interface TurnControlState {
   phase: TurnControlPhase;
   /** Whether a request of each action is accepted and not yet answered. */
   pending: { resumeNow: boolean; abandon: boolean };
+  /**
+   * The generation `pauseTurn` is pausing the turn at while it runs, else
+   * null: the database may hold the turn paused before the phase says so.
+   */
+  pausing: number | null;
   /** False once the run has answered its requests before a continue-as-new or its return. */
   accepting: boolean;
 }
@@ -84,7 +111,9 @@ export function rejectTurnControl(
           if (paused.generation !== generation) return "stale_generation";
           return state.pending.resumeNow ? "pending" : null;
         })
-        .with({ kind: P.not("paused") }, () => "not_paused")
+        .with({ kind: P.not("paused") }, () =>
+          state.pausing === generation ? "phase" : "not_paused",
+        )
         .exhaustive(),
     )
     .with({ action: "abandon" }, () =>

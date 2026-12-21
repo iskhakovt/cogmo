@@ -1,3 +1,9 @@
+import {
+  type WorkflowClient,
+  type WorkflowHandle,
+  WorkflowUpdateRPCTimeoutOrCancelledError,
+} from "@temporalio/client";
+import { ok } from "neverthrow";
 import { describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
 import type { AgentStore } from "../agent/store/index.js";
@@ -6,6 +12,7 @@ import {
   PHASE_RETRIES,
   type TurnControlPort,
   type TurnControlSent,
+  temporalTurnControl,
 } from "../agent/turn/send-turn-control.js";
 import { OwedEventSchema } from "../temporal/owed/events.js";
 import type { OwedEventStore } from "../temporal/store/index.js";
@@ -45,13 +52,17 @@ function deps() {
   return { runInTx: fakeRunInTx, agentStore, owedEventStore };
 }
 
+/** The CLI's clock. */
+const NOW = new Date("2026-12-21T12:00:00.000Z");
+
 /** A control port answering each send in turn with `sent`, and a phase retry that doesn't wait. */
 function controlDeps(...sent: ReadonlyArray<TurnControlSent>) {
   const port = mock<TurnControlPort>();
-  for (const each of sent) port.send.mockResolvedValueOnce(each);
+  for (const each of sent) port.send.mockResolvedValueOnce(ok(each));
   const control: TurnControlCliDeps = {
     withTurnControl: (use) => use(port),
     phaseRetry: { ...PHASE_RETRIES, wait: vi.fn(async () => undefined) },
+    clock: () => NOW,
   };
   const withTurnControl = vi.spyOn(control, "withTurnControl");
   return { port, withTurnControl, control };
@@ -207,6 +218,7 @@ describe("turnCli", () => {
         executionKey: "handle-message:turn-wake-1",
         updateId: expect.stringMatching(new RegExp(`^${UUID.source}$`)),
         request: { action: "resume_now", generation: 3 },
+        deadline: new Date(NOW.getTime() + 60_000),
       });
       expect(out).toEqual([`${SUBJECT}: resumed.`]);
       expect(err).toEqual([]);
@@ -269,8 +281,35 @@ describe("turnCli", () => {
       const ids = port.send.mock.calls.map(([sent]) => sent.updateId);
       expect(ids).toHaveLength(3);
       expect(new Set(ids).size).toBe(1);
+      const deadlines = port.send.mock.calls.map(([sent]) => sent.deadline.getTime());
+      expect(new Set(deadlines)).toEqual(new Set([NOW.getTime() + 60_000]));
       expect(control.phaseRetry.wait).toHaveBeenCalledTimes(2);
       expect(out).toEqual([`${SUBJECT}: abandoned.`]);
+    });
+
+    it("prints unreachable when Temporal gives no answer by the deadline (exit 1)", async () => {
+      const { io, out, err } = captureIo();
+      const handle = mock<WorkflowHandle>();
+      handle.executeUpdate.mockRejectedValue(
+        new WorkflowUpdateRPCTimeoutOrCancelledError("Workflow update call timeout or cancelled"),
+      );
+      const workflow = mock<Pick<WorkflowClient, "getHandle" | "withDeadline">>();
+      workflow.getHandle.mockReturnValue(handle);
+      workflow.withDeadline.mockImplementation((_deadline, fn) => fn());
+      const control: TurnControlCliDeps = {
+        withTurnControl: (use) => use(temporalTurnControl(workflow)),
+        phaseRetry: { ...PHASE_RETRIES, wait: vi.fn(async () => undefined) },
+        clock: () => NOW,
+      };
+
+      for (const action of ["resume", "abandon"]) {
+        expect(await run([action, CONVERSATION_ID], holding(paused(1)), io, control)).toBe(1);
+      }
+      expect(err).toEqual([
+        `${SUBJECT}: unreachable; no answer from Temporal within 60 s.`,
+        `${SUBJECT}: unreachable; no answer from Temporal within 60 s.`,
+      ]);
+      expect(out).toEqual([]);
     });
 
     it("prints a phase rejection past three retries (exit 1)", async () => {
@@ -342,14 +381,14 @@ describe("turnCli", () => {
       },
     );
 
-    it("propagates a transport failure instead of reporting an outcome", async () => {
+    it("propagates a failure outside the port's contract instead of reporting an outcome", async () => {
       const { io, out, err } = captureIo();
       const { port, control } = controlDeps();
-      port.send.mockRejectedValue(new Error("unavailable"));
+      port.send.mockRejectedValue(new Error("a bug"));
 
       await expect(
         run(["abandon", CONVERSATION_ID], holding(paused(1)), io, control),
-      ).rejects.toThrow("unavailable");
+      ).rejects.toThrow("a bug");
       expect(out).toEqual([]);
       expect(err).toEqual([]);
     });

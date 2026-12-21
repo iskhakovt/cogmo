@@ -8,16 +8,21 @@
  * native cancel, a paused turn's included, and the lane's report of it,
  * continue-as-new at a boundary and at a resume under a lowered history bound,
  * the `turnControl` update (resume now, the Decide precedence, its
- * rejections, abandon at each phase, a control racing the turn's completion
- * and a native cancel, continue-as-new at a resume a control asked for), and
- * no content in history. The pause tests run the test bundle's short pause
+ * rejections, a request outside the contract, a resume while the turn is
+ * pausing, abandon at each phase, a control racing the turn's completion and
+ * a native cancel, continue-as-new at a resume a control asked for, the
+ * controls' query), and no content in history. The pause tests run the test bundle's short pause
  * limits, the control tests its one-minute pause timer.
  * The fakes make no model call, so the file has no cassette.
  */
 
 import { randomUUID } from "node:crypto";
 import { Context } from "@temporalio/activity";
-import { WorkflowFailedError, WorkflowUpdateStage } from "@temporalio/client";
+import {
+  WorkflowFailedError,
+  WorkflowUpdateFailedError,
+  WorkflowUpdateStage,
+} from "@temporalio/client";
 import { ApplicationFailure, CancelledFailure } from "@temporalio/common";
 import { historyToJSON } from "@temporalio/common/proto-utils";
 import { err, ok, type Result } from "neverthrow";
@@ -61,10 +66,11 @@ import {
 import {
   type TurnPhase,
   type TurnWorkflowResult,
+  turnControlsQuery,
   turnStateQuery,
 } from "./handle-message.workflow.js";
 import type { TurnStatusValue } from "./store/schema.js";
-import { temporalTurnControl } from "./turn/send-turn-control.js";
+import { PHASE_RETRIES, sendTurnControl, temporalTurnControl } from "./turn/send-turn-control.js";
 import { turnFunctions } from "./turn-functions.js";
 
 /**
@@ -115,6 +121,8 @@ interface Script {
   persist: PersistTurnVerdict;
   /** How long `persistTurn` takes. */
   persistDelayMs: number;
+  /** How long `pauseTurn` takes once it has paused the turn, the pause not yet readable. */
+  pauseDelayMs: number;
   /** How long the pause notice takes, the pause already readable. */
   pauseNoticeDelayMs: number;
   /** How long `resumeTurn` takes. */
@@ -187,6 +195,7 @@ function script(overrides: Partial<Script>): Script {
       owedDeliveryIds: [],
     },
     persistDelayMs: 0,
+    pauseDelayMs: 0,
     pauseNoticeDelayMs: 0,
     resumeDelayMs: 0,
     failingDeliveries: new Set(),
@@ -436,6 +445,7 @@ const activities: TurnActivities = {
       state.status = "paused";
       state.generation = args.generation;
     }
+    await sleep(s.pauseDelayMs);
     return state.status === "paused" && state.generation === args.generation
       ? { kind: "paused", generation: state.generation }
       : { kind: "stale", status: state.status, generation: state.generation };
@@ -1653,13 +1663,19 @@ async function untilPhase(started: Started, kind: TurnPhase["kind"]): Promise<Tu
   return phase;
 }
 
-/** Send a control through the senders' port under `updateId`. */
-function control(started: Started, request: TurnControlRequest, updateId: string) {
-  return temporalTurnControl(flow.temporal.client.workflow).send({
+/** How long a test's send waits for its answer. */
+const SEND_DEADLINE_MS = 30_000;
+
+/** Send a control through the senders' port under `updateId`; an unreachable server fails the test. */
+async function control(started: Started, request: TurnControlRequest, updateId: string) {
+  const sent = await temporalTurnControl(flow.temporal.client.workflow).send({
     executionKey: started.workflowId,
     updateId,
     request,
+    deadline: new Date(Date.now() + SEND_DEADLINE_MS),
   });
+  if (sent.isErr()) throw new Error(`turnControl: ${sent.error.kind}`);
+  return sent.value;
 }
 
 /** Start a control and return once the validator accepted it, its answer still to come. */
@@ -1763,6 +1779,83 @@ describe("turnWorkflow: controls", () => {
     expect(generations({ calls: started.calls() }, "resumeTurn")).toEqual([1]);
     expect(await control(started, abandon, randomUUID())).toEqual(answered({ kind: "abandoned" }));
     expect((await started.ended).result).toEqual({ status: "failed", kind: "operator" });
+  });
+
+  it("refuses a request outside the contract with a failure that echoes none of it, and no history holds it", async () => {
+    const started = await startScripted(
+      script({ iterations: [{ fail: "auth" }] }),
+      "turnControlTestWorkflow",
+    );
+    await untilPhase(started, "paused");
+    const outside: Array<[unknown, ...unknown[]]> = [
+      [{ ...abandon, label: MARKER }],
+      [abandon, MARKER],
+    ];
+    for (const args of outside) {
+      const refused = await started.handle
+        .executeUpdate<unknown, [unknown, ...unknown[]]>("turnControl", {
+          args,
+          updateId: randomUUID(),
+        })
+        .catch((error: unknown) => error);
+      expect(refused).toBeInstanceOf(WorkflowUpdateFailedError);
+      expect(refused).toMatchObject({
+        cause: { type: "invalid_request", message: "invalid_request", details: [] },
+      });
+    }
+    expect(await started.handle.query(turnStateQuery)).toMatchObject({ kind: "paused" });
+    expect(await control(started, abandon, randomUUID())).toEqual(answered({ kind: "abandoned" }));
+    expect((await started.ended).result).toEqual({ status: "failed", kind: "operator" });
+    expect((await updatesIn(started.workflowId)).requests).toEqual([abandon]);
+    const history = await started.handle.fetchHistory();
+    expect(readable(history)).not.toContain(MARKER);
+  });
+
+  it("resends a resume of the generation the turn is pausing at, and resumes the turn once it is paused", async () => {
+    const started = await startScripted(
+      script({ iterations: [{ fail: "auth", pauses: 1 }], pauseDelayMs: 1_500 }),
+      "turnControlTestWorkflow",
+    );
+    await until(() => ranSoFar(started.conversationId, "pauseTurn") > 0, 15_000);
+    const sent = await sendTurnControl(
+      {
+        turnControl: temporalTurnControl(flow.temporal.client.workflow),
+        phaseRetry: { ...PHASE_RETRIES, wait: sleep },
+      },
+      {
+        executionKey: started.workflowId,
+        updateId: randomUUID(),
+        request: resumeNow(1),
+        deadline: new Date(Date.now() + SEND_DEADLINE_MS),
+      },
+    );
+    expect(sent).toEqual(ok(answered({ kind: "resumed" })));
+    expect((await started.ended).result).toMatchObject({ status: "completed" });
+    expect(generations({ calls: started.calls() }, "resumeTurn")).toEqual([1]);
+  });
+
+  it("reads the pending controls and whether the run accepts more through turnControlsQuery", async () => {
+    const started = await startScripted(
+      script({ iterations: [{ fail: "auth", pauses: 1 }], resumeDelayMs: 1_500 }),
+      "turnControlTestWorkflow",
+    );
+    await untilPhase(started, "paused");
+    expect(await started.handle.query(turnControlsQuery)).toEqual({
+      pending: { resumeNow: false, abandon: false },
+      accepting: true,
+    });
+    const resumed = accepted(started, resumeNow(1));
+    await until(() => ranSoFar(started.conversationId, "resumeTurn") > 0, 15_000);
+    expect(await started.handle.query(turnControlsQuery)).toEqual({
+      pending: { resumeNow: true, abandon: false },
+      accepting: true,
+    });
+    expect(await resumed).toEqual({ kind: "resumed" });
+    expect((await started.ended).result).toMatchObject({ status: "completed" });
+    expect(await started.handle.query(turnControlsQuery)).toEqual({
+      pending: { resumeNow: false, abandon: false },
+      accepting: false,
+    });
   });
 
   it("abandons a paused turn: Fail with operator, the notice, no resume, ids and kinds alone in history", async () => {

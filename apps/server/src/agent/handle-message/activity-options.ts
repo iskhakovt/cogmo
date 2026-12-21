@@ -134,8 +134,10 @@ export const NOTIFY_PAUSED_OPTIONS = {
 } as const satisfies ActivityOptions;
 
 /**
- * `resumePausedTurn`: one `turnControl` update, retried through a `phase`
- * rejection; out of attempts, the pause timer resumes the turn.
+ * `resumePausedTurn`: one `turnControl` update, resent through a `phase`
+ * rejection under a deadline inside the attempt
+ * (`TURN_CONTROL_DEADLINES.activityMs`); `unreachable` retries the attempt,
+ * and out of attempts the pause timer resumes the turn.
  */
 export const RESUME_PAUSED_TURN_OPTIONS = {
   startToCloseTimeout: "30s",

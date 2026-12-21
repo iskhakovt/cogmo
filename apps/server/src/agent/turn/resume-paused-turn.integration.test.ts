@@ -4,8 +4,9 @@
  * whose `resumePausedTurn` sends `turnControl { resume_now }` to the turn's
  * workflow over the client, and the turn resumes long before its one-minute
  * pause timer. A request for another generation is rejected, and one for a
- * turn whose workflow has closed is `not_running`. The turn's activities are
- * fakes that make no model call, so the file has no cassette.
+ * turn whose workflow has closed is `not_running`. A send no worker answers
+ * ends `unreachable` at its deadline. The turn's activities are fakes that
+ * make no model call, so the file has no cassette.
  */
 
 import { randomUUID } from "node:crypto";
@@ -35,7 +36,7 @@ import type { ResumePausedTurnResult } from "../resume-paused-turn.workflow.js";
 import type { TurnStatusValue } from "../store/schema.js";
 import type { TurnStore } from "../store/turns.js";
 import { turnFunctions } from "../turn-functions.js";
-import { resumePausedTurn } from "./resume-paused-turn.js";
+import { createResumePausedTurnActivities } from "./resume-paused-turn.js";
 import { PHASE_RETRIES, temporalTurnControl } from "./send-turn-control.js";
 
 /** One turn's state as the fakes keep it. */
@@ -146,6 +147,10 @@ const activities: TurnActivities = {
 
 let flow: FlowHarness;
 
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 beforeAll(async () => {
   const turnStore = mock<Pick<TurnStore, "getTurn">>();
   turnStore.getTurn.mockImplementation(async (_tx, turnId) => {
@@ -160,19 +165,16 @@ beforeAll(async () => {
       activities: {
         ...activities,
         notifyPaused: async () => undefined,
-        resumePausedTurn: (args: Parameters<typeof resumePausedTurn>[1]) =>
-          resumePausedTurn(
-            {
-              runInTx: fakeRunInTx,
-              turnStore,
-              turnControl: temporalTurnControl(flow.temporal.client.workflow),
-              phaseRetry: {
-                ...PHASE_RETRIES,
-                wait: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
-              },
-            },
-            args,
-          ),
+        ...createResumePausedTurnActivities({
+          runInTx: fakeRunInTx,
+          turnStore,
+          // The harness's client exists only once `startFlowHarness` returns.
+          turnControl: {
+            send: (send) => temporalTurnControl(flow.temporal.client.workflow).send(send),
+          },
+          phaseRetry: { ...PHASE_RETRIES, wait: sleep },
+          clock: () => new Date(),
+        }),
       },
     },
   );
@@ -266,5 +268,42 @@ describe("resume-paused-turn", () => {
     await flow.temporal.client.workflow.getHandle(workflowId).terminate("test");
     const closed = await requestResume(turnId, 1);
     expect(closed.verdict).toEqual({ kind: "not_running" });
+  });
+
+  it("ends a send no worker answers unreachable at its deadline", async () => {
+    const readyId = `ready-${randomUUID()}`;
+    const wake: FlowEventOf<"turn/wake"> = {
+      name: "turn/wake",
+      id: `turn-wake-${readyId}`,
+      data: {
+        conversationId: randomUUID(),
+        wakeEventId: readyId,
+        origin: "window",
+        triggerInboundId: null,
+      },
+    };
+    const workflowId = flowWorkflowId("handle-message", wake.id);
+    // A task queue no worker polls: the update is never accepted.
+    const handle = await flow.temporal.client.workflow.start("turnWorkflow", {
+      taskQueue: `unpolled-${randomUUID()}`,
+      workflowId,
+      args: [wake],
+    });
+    try {
+      const sentAt = Date.now();
+      const sent = await Promise.race([
+        temporalTurnControl(flow.temporal.client.workflow).send({
+          executionKey: workflowId,
+          updateId: randomUUID(),
+          request: { action: "abandon" },
+          deadline: new Date(sentAt + 2_000),
+        }),
+        sleep(10_000).then(() => "no answer within 10 s"),
+      ]);
+      expect(sent).toEqual(err({ kind: "unreachable" }));
+      expect(Date.now() - sentAt).toBeLessThan(5_000);
+    } finally {
+      await handle.terminate("test");
+    }
   });
 });

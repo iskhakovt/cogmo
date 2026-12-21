@@ -23,16 +23,19 @@
  *
  * The `turnControl` update (design/turn-workflow.md → Controls) records an
  * accepted `resume_now` or `abandon`; the run acts on it at its next
- * decision and answers it. Each step that can be abandoned runs in a scope of
- * its own, which a pending abandon cancels; an abandon pending when the step
- * ends fails the turn `operator`, whatever the step returned.
+ * decision and answers it. Its validator parses the whole argument list, so
+ * history records only a request inside the contract. Each step that can be
+ * abandoned runs in a scope of its own, which a pending abandon cancels; an
+ * abandon pending when the step ends fails the turn `operator`, whatever the
+ * step returned.
  *
- * The phase is readable through `turnStateQuery`. A run continues as new at
- * an iteration boundary or a resume once the server suggests it or the
- * history passes `TURN_HISTORY_LIMIT` events, carrying the turn's position;
- * never while paused or with a control pending. Before it continues as new
- * or returns, it answers every pending control, stops accepting controls and
- * waits for their handlers to finish.
+ * The phase is readable through `turnStateQuery`, the controls through
+ * `turnControlsQuery`. A run continues as new at an iteration boundary or a
+ * resume once the server suggests it or the history passes
+ * `TURN_HISTORY_LIMIT` events, carrying the turn's position; never while
+ * paused or with a control pending. Before it continues as new or returns,
+ * it answers every pending control, stops accepting controls and waits for
+ * their handlers to finish.
  */
 
 import {
@@ -81,7 +84,9 @@ import {
   turnFailedWriteKey,
 } from "./handle-message/turn-activities.js";
 import {
+  parseTurnControlArgs,
   rejectTurnControl,
+  TURN_CONTROL_INVALID,
   type TurnControlAnswer,
   type TurnControlState,
   type TurnControlSupersededBy,
@@ -192,6 +197,11 @@ export type TurnPhase =
 
 export const turnStateQuery = defineQuery<TurnPhase>("turnState");
 
+/** What `turnControlsQuery` returns: the pending actions, and whether the run takes more. */
+export type TurnControlsView = Pick<TurnControlState, "pending" | "accepting">;
+
+export const turnControlsQuery = defineQuery<TurnControlsView>("turnControls");
+
 /** What a continued run carries: the turn's position, ids, counts and times only. */
 export interface TurnCarry {
   turnId: string;
@@ -264,6 +274,8 @@ interface Run {
   /** The admitted turn, once admission returned it. */
   turnId: string | null;
   controls: Controls;
+  /** The generation `pauseTurn` is pausing the turn at while it runs, else null. */
+  pausing: number | null;
 }
 
 /** An accepted control, answered once: its handler returns what `answer` resolves. */
@@ -288,6 +300,7 @@ function controlState(run: Run): TurnControlState {
       resumeNow: run.controls.resumeNow !== null,
       abandon: run.controls.abandon !== null,
     },
+    pausing: run.pausing,
     accepting: run.controls.accepting,
   };
 }
@@ -317,9 +330,11 @@ function supersedePending(run: Run, by: TurnControlSupersededBy): void {
 }
 
 /**
- * The `turnControl` handler. The validator refuses with `rejectTurnControl`'s
- * reason as the failure's type, which leaves nothing in history; the handler
- * records the request and returns its answer once the run gives it.
+ * The `turnControl` handler. The validator refuses an argument list outside
+ * the contract with `TURN_CONTROL_INVALID`, echoing none of it, and a request
+ * inside it with `rejectTurnControl`'s reason as the failure's type; a
+ * rejected update leaves nothing in history. The handler records the request
+ * and returns its answer once the run gives it.
  */
 function handleControls(run: Run): void {
   setHandler(
@@ -343,8 +358,10 @@ function handleControls(run: Run): void {
       return pending.answered;
     },
     {
-      validator: (request) => {
-        const rejection = rejectTurnControl(controlState(run), request);
+      validator: (...args: ReadonlyArray<unknown>) => {
+        const request = parseTurnControlArgs(args);
+        const rejection =
+          request === null ? TURN_CONTROL_INVALID : rejectTurnControl(controlState(run), request);
         if (rejection !== null) {
           throw ApplicationFailure.create({
             type: rejection,
@@ -416,8 +433,13 @@ export async function runTurn(
     phase: carried === null ? { kind: "admitting" } : phaseOf(carried.turnId, carried.next),
     turnId: carried?.turnId ?? null,
     controls: { resumeNow: null, abandon: null, accepting: true },
+    pausing: null,
   };
   setHandler(turnStateQuery, () => ({ ...run.phase }));
+  setHandler(turnControlsQuery, () => {
+    const { pending, accepting } = controlState(run);
+    return { pending, accepting };
+  });
   handleControls(run);
 
   let ended: Ended;
@@ -710,11 +732,14 @@ async function pause(
       return { kind: "ended", ended: { kind: "fail", failKind: reason } };
     })
     .with({ kind: "pause" }, async (pausing) => {
+      run.pausing = pausing.generation;
       const paused = await pauseTurn({
         conversationId,
         turnId,
         reason,
         generation: pausing.generation,
+      }).finally(() => {
+        run.pausing = null;
       });
       return match(paused)
         .returnType<Promise<PauseEnd>>()

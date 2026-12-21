@@ -114,6 +114,25 @@ describe("recordTurnResume", () => {
     ]);
   });
 
+  it("builds the event from the turn's conversation id, however the caller spells it", async () => {
+    const conv = await seedConversation(tx);
+    const turn = await admitOpenTurn(conv);
+    await pause(conv, turn.id, 1);
+
+    const first = await repair(conv);
+    const upper = await tx((trx) =>
+      recordTurnResume(deps, trx, { conversationId: conv.conversationId.toUpperCase() }),
+    );
+
+    expect(upper).toEqual(first);
+    expect((await owedRows()).map(({ event }) => event)).toEqual([
+      {
+        name: "turn/resume.requested",
+        data: { conversationId: conv.conversationId, turnId: turn.id, generation: 1 },
+      },
+    ]);
+  });
+
   it("records the next generation's event once the turn pauses again", async () => {
     const conv = await seedConversation(tx);
     const turn = await admitOpenTurn(conv);

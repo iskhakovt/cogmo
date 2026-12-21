@@ -3,16 +3,17 @@
  * inside the repair's transaction, an owed `turn/resume.requested` for the
  * conversation's held turn and its generation, when that turn is `paused`.
  * The id is one per generation, so a repeated `/repair` within one pause
- * records the same row while it is pending. The read takes no conversation
- * lock: a pause that ends meanwhile leaves a request for a generation the
- * turn's validator rejects.
+ * records the same row while it is pending. The event carries the turn row's
+ * conversation id, so the caller's spelling of it reaches no payload. The
+ * read takes no conversation lock: a pause that ends meanwhile leaves a
+ * request for a generation the turn's validator rejects.
  */
 
 import { match } from "ts-pattern";
 import type { Transaction } from "../../db/index.js";
 import { buildTurnResumeRequestedEvent } from "../../inngest/events.js";
 import type { OwedEventRefusal, OwedEventStore } from "../../temporal/store/index.js";
-import type { TurnStore } from "../store/turns.js";
+import type { Turn, TurnStore } from "../store/turns.js";
 
 export interface RecordTurnResumeDeps {
   turnStore: Pick<TurnStore, "findHeldTurn">;
@@ -42,9 +43,24 @@ export async function recordTurnResume(
   args: { conversationId: string },
 ): Promise<RecordTurnResumeOutcome> {
   const held = await deps.turnStore.findHeldTurn(tx, args.conversationId);
-  if (held?.status !== "paused") return { kind: "not_paused" };
+  if (held === undefined) return { kind: "not_paused" };
+  return match(held)
+    .returnType<Promise<RecordTurnResumeOutcome>>()
+    .with({ status: "paused" }, (paused) => recordPaused(deps, tx, paused))
+    .with({ status: "open" }, { status: "completed" }, { status: "failed" }, async () => ({
+      kind: "not_paused",
+    }))
+    .exhaustive();
+}
+
+/** The event for the paused turn's generation, from the row's own conversation id. */
+async function recordPaused(
+  deps: RecordTurnResumeDeps,
+  tx: Transaction,
+  held: Turn,
+): Promise<RecordTurnResumeOutcome> {
   const event = buildTurnResumeRequestedEvent({
-    conversationId: args.conversationId,
+    conversationId: held.conversationId,
     turnId: held.id,
     generation: held.pauses,
   });

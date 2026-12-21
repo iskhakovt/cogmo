@@ -510,9 +510,15 @@ export type ResumePausedTurnVerdict =
   | { kind: "rejected"; reason: TurnControlRejection }
   | { kind: "not_running" };
 
-/** `resume-paused-turn`'s activity: `turnControl { resume_now }` sent to the turn's workflow. */
+/**
+ * `resume-paused-turn`'s activity: `turnControl { resume_now }` sent to the
+ * turn's workflow. `unreachable` is thrown retryable, for
+ * `readActivityFailure` with `TurnControlUnreachableSchema` out of attempts.
+ */
 export interface ResumePausedTurnActivities {
-  resumePausedTurn(args: ResumePausedTurnArgs): Promise<ResumePausedTurnVerdict>;
+  resumePausedTurn(
+    args: ResumePausedTurnArgs,
+  ): Promise<ActivityOutcome<ResumePausedTurnVerdict, never>>;
 }
 
 // --- turn-retention ---

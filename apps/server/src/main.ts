@@ -163,6 +163,7 @@ async function loadTurnControlDeps(): Promise<TurnControlCliDeps> {
     withTurnControl: (use) =>
       withTemporalClient((temporal) => use(temporalTurnControl(temporal.client.workflow))),
     phaseRetry: { ...PHASE_RETRIES, wait: (ms) => setTimeout(ms) },
+    clock: () => new Date(),
   };
 }
 

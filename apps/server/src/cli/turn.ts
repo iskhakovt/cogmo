@@ -7,7 +7,10 @@
 import { randomUUID } from "node:crypto";
 import { command, positional, subcommands } from "cmd-ts";
 import { match } from "ts-pattern";
-import type { TurnControlRequest } from "../agent/handle-message/turn-control.js";
+import type {
+  TurnControlRequest,
+  TurnControlUnreachable,
+} from "../agent/handle-message/turn-control.js";
 import type { AgentStore } from "../agent/store/index.js";
 import type { Turn } from "../agent/store/turns.js";
 import {
@@ -17,6 +20,7 @@ import {
 import {
   type PhaseRetry,
   sendTurnControl,
+  TURN_CONTROL_DEADLINES,
   type TurnControlPort,
   type TurnControlSent,
 } from "../agent/turn/send-turn-control.js";
@@ -35,6 +39,7 @@ export interface TurnControlCliDeps {
   /** Runs `use` over a Temporal connection opened for it and closed after. */
   withTurnControl<T>(use: (port: TurnControlPort) => Promise<T>): Promise<T>;
   phaseRetry: PhaseRetry;
+  clock: () => Date;
 }
 
 const conversationId = positional({
@@ -116,7 +121,7 @@ type HeldTurn = { kind: "no_conversation" } | { kind: "no_turn" } | { kind: "hel
  * Send `turnControl` to the conversation's held turn and print one line of
  * ids and kinds: 0 for an answer (`resumed`, `abandoned`, `superseded`), 1
  * for no conversation, no turn, a `resume` of a turn that isn't paused, a
- * rejection, or `not_running`.
+ * rejection, `not_running`, or `unreachable`.
  */
 async function control(
   action: "resume" | "abandon",
@@ -160,17 +165,21 @@ async function controlHeld(
     io.err(`${subject}: not_paused (${turn.status}).`);
     return 1;
   }
-  // One update id per invocation, minted before the first send and reused
-  // by every retry.
+  // One update id and deadline per invocation, minted before the first send
+  // and reused by every retry.
   const updateId = randomUUID();
   const controlDeps = await loadControlDeps();
+  const deadline = new Date(controlDeps.clock().getTime() + TURN_CONTROL_DEADLINES.cliMs);
   const sent = await controlDeps.withTurnControl((turnControl) =>
     sendTurnControl(
       { turnControl, phaseRetry: controlDeps.phaseRetry },
-      { executionKey: turn.executionKey, updateId, request },
+      { executionKey: turn.executionKey, updateId, request, deadline },
     ),
   );
-  return report(sent, subject, io);
+  return sent.match(
+    (value) => report(value, subject, io),
+    (error) => reportUnreachable(error, subject, io),
+  );
 }
 
 /** `resume` names the paused generation, so only a paused turn takes one: null otherwise. */
@@ -185,6 +194,17 @@ function requestFor(action: "resume" | "abandon", turn: Turn): TurnControlReques
         .with({ status: "open" }, { status: "completed" }, { status: "failed" }, () => null)
         .exhaustive(),
     )
+    .exhaustive();
+}
+
+function reportUnreachable(error: TurnControlUnreachable, subject: string, io: CliIo): number {
+  return match(error)
+    .with({ kind: "unreachable" }, () => {
+      io.err(
+        `${subject}: unreachable; no answer from Temporal within ${TURN_CONTROL_DEADLINES.cliMs / 1_000} s.`,
+      );
+      return 1;
+    })
     .exhaustive();
 }
 
