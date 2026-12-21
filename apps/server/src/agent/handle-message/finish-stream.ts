@@ -2,6 +2,7 @@ import { match } from "ts-pattern";
 import type { Transactor } from "../../db/index.js";
 import type { DeliveryRouter } from "../../transport/delivery-router.js";
 import {
+  type ClosedSessionStream,
   type ClosedStream,
   isStreamCovered,
   type StreamEnding,
@@ -13,6 +14,7 @@ import {
   replayTurnEnding,
   replyMediaPaths,
   streamShowsKept,
+  type TurnEnding,
 } from "./replay-turn-ending.js";
 import { type SessionStream, sentPositions } from "./reply-deliveries.js";
 
@@ -39,8 +41,8 @@ const STREAM_FAILED_COPY = "This reply stopped before it finished.";
  * `finish` on `complete` and the adapter's abort otherwise. On `complete`,
  * each session the key reached is reported with the reply's media its handle
  * sent, and with its text covered when its handle covered the stream
- * (`isStreamCovered`) and the stream showed exactly what the turn keeps
- * (`streamShowsKept`). `stopped`, `failed` and a turn no longer `open` report
+ * (`isStreamCovered`), shows what produced the reply, and the stream showed
+ * exactly what the turn keeps (`streamShowsKept`). `stopped`, `failed` and a turn no longer `open` report
  * none. Writes nothing in Postgres (design/turn-workflow.md → Streaming and
  * delivery).
  *
@@ -94,11 +96,38 @@ async function reachedSessions(
   const replayed = replayTurnEnding(rows, frozenTools(inputs));
   const shown = streamShowsKept(replayed);
   const media = replyMediaPaths(replayed);
+  const last = rows.at(-1)?.iteration.iteration;
+  if (last === undefined) throw new Error(`finishStream: turn ${turn.id} has no iteration`);
   return {
     sessions: closed.sessions.map((session) => ({
       sessionId: session.sessionId,
-      textCovered: shown && isStreamCovered(session, closed),
+      textCovered:
+        shown &&
+        isStreamCovered(session, closed) &&
+        showsReply(session, closed, replayed.ending, last),
       mediaSent: sentPositions(media, session.mediaSent),
     })),
   };
+}
+
+/**
+ * The handle shows what produced the reply: a final reply's iteration, the
+ * turn's last, sealed and shown; a truncated one's too, with an append taken,
+ * the notice; a degraded reply an append taken, the apology, its degraded
+ * iteration showing nothing the turn keeps. Appends are counted, not named.
+ */
+function showsReply(
+  session: ClosedSessionStream,
+  closed: Pick<ClosedStream, "sealed">,
+  ending: TurnEnding,
+  last: number,
+): boolean {
+  const showsLast =
+    closed.sealed.some(({ iteration }) => iteration === last) &&
+    session.iterations.some(({ iteration, shows }) => iteration === last && shows);
+  return match(ending)
+    .with({ kind: "final" }, () => showsLast)
+    .with({ kind: "truncated" }, () => showsLast && session.appendsTaken > 0)
+    .with({ kind: "degraded" }, () => session.appendsTaken > 0)
+    .exhaustive();
 }

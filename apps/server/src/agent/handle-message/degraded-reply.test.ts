@@ -3,6 +3,7 @@ import pino from "pino";
 import { match, P } from "ts-pattern";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { Database, Transactor } from "../../db/index.js";
+import { ProviderConfigError } from "../../llm/resolver.js";
 import type { StreamEvent } from "../../llm/types.js";
 import { logger } from "../../logger.js";
 import { expectDefined } from "../../test/assertions.js";
@@ -124,7 +125,7 @@ const capRound = (n: number): ScriptStep => ({
 });
 
 describe("degradedReply", () => {
-  it("synthesizes over the turn's messages as the Inngest turn does, writes the apology once, and appends it", async () => {
+  it("synthesizes over the turn's messages as the Inngest turn does, writes the apology once, and takes back what it streamed", async () => {
     const { deps, prep, turnId, result, view, pushed } = await setup([TOOL_ROUND, REFUSAL]);
 
     await degradedReply(deps, { turnId, reason: "refusal", lease: 1 });
@@ -139,13 +140,23 @@ describe("degradedReply", () => {
       computeRetraction(result.streamed, result.newMessages, logger),
       "retraction",
     );
-    expect(pushed).toEqual([
-      { type: "retract", ...retraction },
-      { type: "text_delta", text: APOLOGY },
-    ]);
+    // The stream showed output the turn doesn't keep: it takes that back, and
+    // final delivery sends the apology.
+    expect(pushed).toEqual([{ type: "retract", ...retraction }]);
   });
 
-  it("calls nothing on a retry after the apology is written, and appends again", async () => {
+  it("appends the apology alone when the degraded iteration streamed nothing", async () => {
+    const { deps, turnId, pushed } = await setup([
+      TOOL_ROUND,
+      { frames: [], stopReason: "refusal", partial: "refusal" },
+    ]);
+
+    await degradedReply(deps, { turnId, reason: "refusal", lease: 1 });
+
+    expect(pushed).toEqual([{ type: "text_delta", text: APOLOGY }]);
+  });
+
+  it("calls nothing on a retry after the apology is written, and repeats its appends", async () => {
     const { deps, prep, turnId, pushed } = await setup([TOOL_ROUND, REFUSAL]);
     const args = { turnId, reason: "refusal" as const, lease: 1 };
 
@@ -153,12 +164,7 @@ describe("degradedReply", () => {
     await degradedReply(deps, { ...args, lease: 2 });
 
     expect(prep.chat).toHaveBeenCalledOnce();
-    expect(pushed.map(({ type }) => type)).toEqual([
-      "retract",
-      "text_delta",
-      "retract",
-      "text_delta",
-    ]);
+    expect(pushed.map(({ type }) => type)).toEqual(["retract", "retract"]);
   });
 
   it("inserts the cap's row under the attempt's lease and apologises on it, once", async () => {
@@ -230,7 +236,7 @@ describe("degradedReply", () => {
     expect(await apologyOf(turnId, 1)).toBe(APOLOGY);
   });
 
-  it("logs a failed synthesis call as its kind and status, nothing the provider said, and falls back", async () => {
+  it("writes a failed synthesis call to the turn's log line as its kind and status, nothing the provider said, and falls back", async () => {
     const { deps, prep, turnId } = await setup([TOOL_ROUND, REFUSAL]);
     const said = "upstream echoed the conversation: question 2";
     prep.chat.mockReset();
@@ -248,7 +254,21 @@ describe("degradedReply", () => {
     expect(await apologyOf(turnId, 2)).not.toBeNull();
   });
 
-  it("warns with the session ids of a push that missed, and still appends the apology", async () => {
+  it("rethrows a provider resolution failure with its type, writing nothing", async () => {
+    const { deps, turnId, deliveryRouter } = await setup([TOOL_ROUND, REFUSAL]);
+    const refused = new ProviderConfigError("no credentials for the route");
+
+    await expect(
+      degradedReply(
+        { ...deps, resolveProvider: vi.fn().mockRejectedValue(refused) },
+        { turnId, reason: "refusal", lease: 1 },
+      ),
+    ).rejects.toBe(refused);
+    expect(await apologyOf(turnId, 2)).toBeNull();
+    expect(deliveryRouter.prepareAppend).not.toHaveBeenCalled();
+  });
+
+  it("warns with the session ids of a push that missed", async () => {
     const { deps, turnId, deliveryRouter } = await setup([TOOL_ROUND, REFUSAL]);
     const pushed: StreamEvent[] = [];
     vi.mocked(deliveryRouter.prepareAppend).mockResolvedValue(
@@ -273,7 +293,7 @@ describe("degradedReply", () => {
         msg: "the degraded reply's append missed a session; final delivery reaches it",
       }),
     );
-    expect(pushed.map(({ type }) => type)).toEqual(["retract", "text_delta"]);
+    expect(pushed.map(({ type }) => type)).toEqual(["retract"]);
   });
 
   it("refuses a reason the turn's last iteration doesn't hold", async () => {

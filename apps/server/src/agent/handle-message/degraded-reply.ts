@@ -1,6 +1,7 @@
 import type { Logger } from "pino";
 import { isMatching, match, P } from "ts-pattern";
 import type { LlmProviderResolver } from "../../llm/resolver.js";
+import type { StreamEvent } from "../../llm/types.js";
 import { logger } from "../../logger.js";
 import type { DeliveryRouter, RoutingContext } from "../../transport/delivery-router.js";
 import { DEFAULT_MAX_ITERATIONS } from "../loop.js";
@@ -10,12 +11,13 @@ import type { AgentStore } from "../store/index.js";
 import type { TurnDegradeReasonValue } from "../store/schema.js";
 import type { TurnIterationWithResults } from "../store/turn-iterations.js";
 import type { Turn } from "../store/turns.js";
-import { recordProviderFailures } from "./provider-failure.js";
+import { withPlainFailures } from "./provider-failure.js";
 import { type RebuildTurnViewDeps, rebuildTurnView } from "./rebuild-turn-view.js";
 import {
   frozenTools,
   type ReplayedTurn,
   replayTurnEnding,
+  streamShowsKept,
   type TurnEnding,
 } from "./replay-turn-ending.js";
 import { type EndingTurn, loadEndingTurn } from "./resolve-reply-targets.js";
@@ -49,8 +51,9 @@ export interface DegradedReplyArgs {
 
 /**
  * The degraded off-ramp's reply (design/turn-workflow.md → The ending): the
- * cap's row at the cap, the apology written once, then the take-back and the
- * apology appended to the turn's stream. The synthesis's provider failures
+ * cap's row at the cap, the apology written once, then appended to the
+ * turn's stream, or the take-back alone where the stream showed output the
+ * turn doesn't keep. The synthesis's provider failures
  * reach its log as their kind and status only.
  *
  * @public `turnWorkflow`'s `degradedReply` activity, build step 5.
@@ -180,9 +183,10 @@ async function writeApology(
     .exhaustive();
   if (settled !== null) return settled.apology;
 
-  // A failed call rethrows as its kind and status, which is all the synthesis logs of it.
-  const resolve = recordProviderFailures(() => null).resolver(deps.resolveProvider);
-  const { provider } = await resolve(inputs.snapshot.model);
+  // A resolution failure keeps its type; a failed call rethrows as its kind
+  // and status, which is all the synthesis's log line carries of it.
+  const resolved = await deps.resolveProvider(inputs.snapshot.model);
+  const provider = withPlainFailures(resolved.provider);
   const { reason, subtype } = synthesisReason(args.degraded.reason);
   const { text } = await synthesizeDegradedReply({
     provider,
@@ -241,9 +245,10 @@ function synthesisReason(degraded: TurnDegradeReasonValue): {
 }
 
 /**
- * Append the take-back of the degraded iteration's streamed output, then the
- * apology, to the turn's stream. A push that fails leaves its session to
- * final delivery, since it missed an append; a closed key gets nothing.
+ * Append to the turn's stream the apology when the stream shows what the turn
+ * keeps ({@link streamShowsKept}), else the take-back of what it showed
+ * beyond that alone. A push that fails leaves its session to final delivery,
+ * since it missed an append; a closed key gets nothing.
  */
 async function appendApology(
   deps: DegradedReplyDeps,
@@ -263,11 +268,11 @@ async function appendApology(
   const prepared = await deps.deliveryRouter.prepareAppend(ctx);
   if (prepared.isErr()) return;
   const stream = prepared.value;
-  const retraction = computeRetraction(replayed.control.streamed, replayed.kept, turnLogger);
-  const events = [
-    ...(retraction === null ? [] : [{ type: "retract" as const, ...retraction }]),
-    { type: "text_delta" as const, text: apology },
-  ];
+  // The stream shows the apology only where it still shows what the turn
+  // keeps; after a take-back the text is uncovered, and final delivery sends it.
+  const events = streamShowsKept(replayed)
+    ? [{ type: "text_delta" as const, text: apology }]
+    : takeBack(replayed, turnLogger);
   for (const event of events) {
     const pushed = await stream.push(event);
     if (pushed.isErr()) {
@@ -280,6 +285,12 @@ async function appendApology(
       );
     }
   }
+}
+
+/** The take-back of what the stream showed beyond what the turn keeps, if any of it can be named. */
+function takeBack(replayed: ReplayedTurn, turnLogger: Logger): StreamEvent[] {
+  const retraction = computeRetraction(replayed.control.streamed, replayed.kept, turnLogger);
+  return retraction === null ? [] : [{ type: "retract", ...retraction }];
 }
 
 function isOpen(turn: Turn): boolean {

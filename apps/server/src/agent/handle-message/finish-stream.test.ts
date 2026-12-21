@@ -1,5 +1,6 @@
 import { ok } from "neverthrow";
 import * as R from "remeda";
+import { match, P } from "ts-pattern";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { Database, Transactor } from "../../db/index.js";
 import type { ContentFrame } from "../../llm/types.js";
@@ -168,39 +169,115 @@ describe("finishStream", () => {
     });
   });
 
+  const DEGRADED_QUIETLY: ReadonlyArray<ScriptStep> = [
+    TOOL_ROUND,
+    { frames: [], stopReason: "refusal", partial: "refusal" },
+  ];
+  const TRUNCATED: ReadonlyArray<ScriptStep> = [
+    { frames: [say("A long answ")], stopReason: "max_tokens", verdict: { kind: "truncated" } },
+  ];
+
   it.each([
     {
-      name: "a degraded reply with nothing to take back",
-      script: [TOOL_ROUND, { frames: [], stopReason: "refusal", partial: "refusal" }],
+      name: "a degraded reply with nothing to take back, its apology taken",
+      script: DEGRADED_QUIETLY,
       iterations: 2,
-      // The apology alone.
       appends: 1,
-      degradedAt: 2,
+      covers: true,
     },
     {
-      name: "a reply cut at the output cap, with its notice",
-      script: [
-        { frames: [say("A long answ")], stopReason: "max_tokens", verdict: { kind: "truncated" } },
-      ],
+      name: "a degraded reply whose apology the key never appended",
+      script: DEGRADED_QUIETLY,
+      iterations: 2,
+      appends: 0,
+      covers: false,
+    },
+    {
+      name: "a reply cut at the output cap, its notice taken",
+      script: TRUNCATED,
+      iterations: 1,
+      appends: 1,
+      covers: true,
+    },
+    {
+      name: "a reply cut at the output cap, its notice never appended",
+      script: TRUNCATED,
       iterations: 1,
       appends: 0,
-      degradedAt: null,
+      covers: false,
     },
   ] satisfies ReadonlyArray<{
     name: string;
     script: ReadonlyArray<ScriptStep>;
     iterations: number;
     appends: number;
-    degradedAt: number | null;
-  }>)("covers the text of $name", async ({ script, iterations, appends, degradedAt }) => {
+    covers: boolean;
+  }>)("covers the text of $name: $covers", async ({ script, iterations, appends, covers }) => {
     const { deps, deliveryRouter, turnId } = await setup(script);
-    if (degradedAt !== null) {
-      await tx((trx) =>
-        store.setIterationApology(trx, { turnId, iteration: degradedAt, apology: "Sorry." }),
-      );
-    }
+    const last = expectDefined(
+      (await tx((trx) => store.listTurnIterations(trx, turnId))).at(-1),
+      "last iteration",
+    ).iteration;
+    await match(last)
+      .with({ status: "degraded" }, ({ iteration }) =>
+        tx((trx) => store.setIterationApology(trx, { turnId, iteration, apology: "Sorry." })),
+      )
+      .with({ status: P.union("open", "awaiting_tools", "completed", "failed") }, async () => {})
+      .exhaustive();
     vi.mocked(deliveryRouter.closeStream).mockResolvedValue(
       closed([covered("s1", [], iterations, appends)], iterations, appends),
+    );
+
+    expect(await finishStream(deps, { turnId, ending: "complete" })).toEqual({
+      sessions: [{ sessionId: "s1", textCovered: covers, mediaSent: [] }],
+    });
+  });
+
+  it("leaves a handle that took the notice but not its append uncovered", async () => {
+    const { deps, deliveryRouter, turnId } = await setup(TRUNCATED);
+    vi.mocked(deliveryRouter.closeStream).mockResolvedValue(
+      closed([covered("s1", [], 1, 0)], 1, 1),
+    );
+
+    expect(await finishStream(deps, { turnId, ending: "complete" })).toEqual({
+      sessions: [{ sessionId: "s1", textCovered: false, mediaSent: [] }],
+    });
+  });
+
+  it.each([
+    {
+      name: "the final iteration never sealed",
+      stream: closed([{ ...covered("s1", [], 1, 0) }], 1, 0),
+    },
+    {
+      name: "the final iteration sealed but shown on another handle only",
+      stream: closed(
+        [
+          {
+            ...covered("s1", [], 2, 0),
+            iterations: [
+              { iteration: 1, lease: 1, shows: true, complete: true, tookBack: false },
+              { iteration: 2, lease: 1, shows: false, complete: true, tookBack: false },
+            ],
+          },
+        ],
+        2,
+        0,
+      ),
+    },
+  ])("leaves a handle uncovered when $name", async ({ stream }) => {
+    const { deps, deliveryRouter, turnId } = await setup([TOOL_ROUND, REPLY]);
+    vi.mocked(deliveryRouter.closeStream).mockResolvedValue(stream);
+
+    expect(await finishStream(deps, { turnId, ending: "complete" })).toEqual({
+      sessions: [{ sessionId: "s1", textCovered: false, mediaSent: [] }],
+    });
+  });
+
+  it("covers an ordinary reply its handle showed and sealed", async () => {
+    const { deps, deliveryRouter, turnId } = await setup([TOOL_ROUND, REPLY]);
+    vi.mocked(deliveryRouter.closeStream).mockResolvedValue(
+      closed([covered("s1", [], 2, 0)], 2, 0),
     );
 
     expect(await finishStream(deps, { turnId, ending: "complete" })).toEqual({
