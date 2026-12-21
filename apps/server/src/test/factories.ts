@@ -497,7 +497,9 @@ export function mockAgentStore(overrides?: Partial<AgentStore>): AgentStore {
     consumeSettlementWake: vi.fn().mockResolvedValue({ kind: "not_found" }),
     clearCooldownEpoch: vi.fn().mockResolvedValue(false),
     boundExitWrite: vi.fn().mockResolvedValue(undefined),
-    readTurnLiveness: vi.fn().mockResolvedValue({ openTurn: null, waiting: null }),
+    readTurnLiveness: vi
+      .fn()
+      .mockResolvedValue({ openTurn: null, pausedTurn: null, waiting: null }),
     insertOrRecoverTurnInputs: vi.fn(async (_tx, _turnId, inputs) => inputs),
     getTurnInputs: vi.fn().mockResolvedValue(undefined),
     getTurnIteration: vi.fn().mockResolvedValue(undefined),
