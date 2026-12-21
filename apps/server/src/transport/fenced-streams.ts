@@ -180,8 +180,8 @@ interface HandleIteration {
   tookBack: boolean;
   /** A push or take-back for the iteration failed on the handle, or found it quarantined. */
   failed: boolean;
-  /** The handle reached `lease` after `lease` had pushed for the iteration. */
-  missedStart: boolean;
+  /** The pushes of `lease` for the iteration the handle took. */
+  took: number;
 }
 
 /** One physical handle and what it took, whichever sessions it serves. */
@@ -216,8 +216,8 @@ interface FencedKey {
   records: Map<StreamHandle, HandleRecord>;
   sessions: Map<string, SessionLink>;
   appends: number;
-  /** Each iteration's lease that has pushed through the fence. */
-  pushedUnder: Map<number, number>;
+  /** The pushes each lease made for each iteration, by iteration then lease. */
+  pushes: Map<number, Map<number, number>>;
 }
 
 /** How a close left one handle: ended cleanly or not, and the media it reports sent (null when that read threw). */
@@ -246,7 +246,7 @@ export function createFencedStreams(deps: FencedStreamsDeps): FencedStreams {
       records: new Map(),
       sessions: new Map(),
       appends: 0,
-      pushedUnder: new Map(),
+      pushes: new Map(),
     };
     keys.set(streamKey, key);
     return key;
@@ -443,7 +443,10 @@ export function createFencedStreams(deps: FencedStreamsDeps): FencedStreams {
         return match(sent)
           .returnType<ReadonlyArray<StreamFailure>>()
           .with({ kind: "sent" }, () => {
-            if (held !== undefined) held.shown = shown(held.shown, event);
+            if (held !== undefined) {
+              held.shown = shown(held.shown, event);
+              held.took += 1;
+            }
             if (iteration === null) record.appendsTaken += 1;
             if (isReplyContent(event)) record.content = true;
             return [];
@@ -473,7 +476,9 @@ export function createFencedStreams(deps: FencedStreamsDeps): FencedStreams {
       push: (event) =>
         serial(key, async () => {
           if (!isOpen(key.status) || !key.leases.isCurrent(iteration, lease)) return ok(undefined);
-          key.pushedUnder.set(iteration, lease);
+          const made = key.pushes.get(iteration) ?? new Map<number, number>();
+          made.set(lease, (made.get(lease) ?? 0) + 1);
+          key.pushes.set(iteration, made);
           return pushEach(key, links, event, iteration);
         }),
       seal: () =>
@@ -492,8 +497,8 @@ export function createFencedStreams(deps: FencedStreamsDeps): FencedStreams {
   /**
    * `lease` took over `iteration`: what each handle the key holds was shown
    * under the leases it supersedes is owed back. A handle this prepare reaches
-   * moves to `lease`, marked as having missed its start when `lease` already
-   * pushed; one it doesn't keeps the superseded lease, so it reads uncovered.
+   * moves to `lease` and counts the pushes of `lease` it takes from here; one
+   * it doesn't keeps the superseded lease, so it reads uncovered.
    */
   function enterLease(
     key: FencedKey,
@@ -507,7 +512,6 @@ export function createFencedStreams(deps: FencedStreamsDeps): FencedStreams {
       held.owed = joined(held.owed, held.shown);
       held.shown = EMPTY_LEDGER;
     }
-    const missedStart = key.pushedUnder.get(iteration) === lease;
     for (const { record } of links) {
       const held = record.iterations.get(iteration);
       if (held === undefined) {
@@ -517,11 +521,11 @@ export function createFencedStreams(deps: FencedStreamsDeps): FencedStreams {
           owed: EMPTY_LEDGER,
           tookBack: false,
           failed: false,
-          missedStart,
+          took: 0,
         });
       } else if (held.lease < lease) {
         held.lease = lease;
-        held.missedStart = missedStart;
+        held.took = 0;
       }
     }
   }
@@ -571,7 +575,10 @@ export function createFencedStreams(deps: FencedStreamsDeps): FencedStreams {
               iteration,
               lease: held.lease,
               shows: retractionOf(joined(held.owed, held.shown)) !== null,
-              complete: !held.failed && !held.missedStart && retractionOf(held.owed) === null,
+              complete:
+                !held.failed &&
+                held.took === (key.pushes.get(iteration)?.get(held.lease) ?? 0) &&
+                retractionOf(held.owed) === null,
               tookBack: held.tookBack,
             }))
             .sort((a, b) => a.iteration - b.iteration),
@@ -593,6 +600,7 @@ export function createFencedStreams(deps: FencedStreamsDeps): FencedStreams {
           .with({ kind: P.union("first", "current", "took_over") }, async () => {
             const opened = await openLinks(key, ctx, iteration);
             if (opened.isErr()) return err(opened.error);
+            if (!isOpen(key.status)) return err(CLOSED);
             key.leases.take(iteration, lease);
             enterLease(key, iteration, lease, opened.value);
             await takeBackAll(key, iteration);
@@ -607,6 +615,7 @@ export function createFencedStreams(deps: FencedStreamsDeps): FencedStreams {
       return serial(key, async () => {
         if (!isOpen(key.status)) return err(CLOSED);
         const opened = await openLinks(key, ctx, null);
+        if (!isOpen(key.status)) return err(CLOSED);
         return opened.map(
           (links): AppendStream => ({
             push: (event) =>
