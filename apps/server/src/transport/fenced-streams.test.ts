@@ -235,6 +235,71 @@ describe("createFencedStreams", () => {
         err({ failures: [{ sessionId: "s1", reason: "chat not found" }] }),
       );
     });
+
+    it("reads a session uncovered when the close comes after a take-back and before the seal", async () => {
+      const { streams, handle } = fenced([S1], LONG);
+      const at11 = expectOk(await streams.prepareIteration(RUN, { iteration: 1, lease: 11 }));
+      await at11.push(text("a"));
+      expectOk(await streams.prepareIteration(RUN, { iteration: 1, lease: 12 }));
+
+      const closed = await streams.closeStream("run-1", { kind: "finish" });
+
+      expect(pushed(handle(0))).toEqual([text("a"), retract("a", [])]);
+      expect(closed.sessions.map((s) => isStreamCovered(s, closed))).toEqual([false]);
+    });
+
+    it("reads a session a second prepare linked after its lease pushed uncovered", async () => {
+      const { streams, resolveSessions } = fenced([S1], LONG);
+      const first = expectOk(await streams.prepareIteration(RUN, { iteration: 1, lease: 11 }));
+      await first.push(text("a"));
+      resolveSessions.mockResolvedValue([S1, S2]);
+      const again = expectOk(await streams.prepareIteration(RUN, { iteration: 1, lease: 11 }));
+      await again.push(text("b"));
+      await again.seal();
+
+      const closed = await streams.closeStream("run-1", { kind: "finish" });
+
+      expect(
+        closed.sessions.map((s) => [
+          s.sessionId,
+          s.iterations[0]?.complete,
+          isStreamCovered(s, closed),
+        ]),
+      ).toEqual([
+        ["s1", true, true],
+        ["s2", false, false],
+      ]);
+    });
+  });
+
+  describe("a seal once the key is closing", () => {
+    it("sends and records nothing for a seal after the close", async () => {
+      const { streams, handle } = fenced([S1], LONG);
+      const at11 = expectOk(await streams.prepareIteration(RUN, { iteration: 1, lease: 11 }));
+      await at11.push(text("a"));
+      vi.mocked(handle(0).push).mockResolvedValueOnce(err("timeout"));
+      const at12 = expectOk(await streams.prepareIteration(RUN, { iteration: 1, lease: 12 }));
+      const closed = await streams.closeStream("run-1", { kind: "finish" });
+
+      expect(await at12.seal()).toEqual({ kind: "stream_closed" });
+      expect(pushed(handle(0))).toEqual([text("a"), retract("a", [])]);
+      expect(await streams.closeStream("run-1", { kind: "finish" })).toEqual(closed);
+    });
+
+    it("sends and records nothing for a seal queued before the close", async () => {
+      const { streams, handle } = fenced([S1], LONG);
+      const at11 = expectOk(await streams.prepareIteration(RUN, { iteration: 1, lease: 11 }));
+      await at11.push(text("a"));
+      vi.mocked(handle(0).push).mockResolvedValueOnce(err("timeout"));
+      const at12 = expectOk(await streams.prepareIteration(RUN, { iteration: 1, lease: 12 }));
+
+      const sealing = at12.seal();
+      const closed = await streams.closeStream("run-1", { kind: "finish" });
+
+      expect(await sealing).toEqual({ kind: "stream_closed" });
+      expect(closed.sealed).toEqual([]);
+      expect(pushed(handle(0))).toEqual([text("a"), retract("a", [])]);
+    });
   });
 
   describe("one handle under two sessions", () => {
@@ -261,6 +326,21 @@ describe("createFencedStreams", () => {
         ["s1", false, false],
         ["s2", true, false],
       ]);
+    });
+
+    it("reports a failed push on a shared handle for every session linked to it", async () => {
+      const { streams, handle } = fenced([tab, reconnected], LONG);
+      const iteration = expectOk(await streams.prepareIteration(RUN, { iteration: 1, lease: 11 }));
+      vi.mocked(handle(0).push).mockResolvedValue(err("chat not found"));
+
+      expect(await iteration.push(text("a"))).toEqual(
+        err({
+          failures: [
+            { sessionId: "s1", reason: "chat not found" },
+            { sessionId: "s2", reason: "chat not found" },
+          ],
+        }),
+      );
     });
 
     it("covers the session that held the handle from iteration 1, not the one that joined it", async () => {
@@ -343,7 +423,7 @@ describe("createFencedStreams", () => {
       ]);
     });
 
-    it("reports a handle that replaced the session's earlier one, ending only the latest", async () => {
+    it("takes back and ends a handle the session's later one replaced", async () => {
       const { streams, handle, replace } = fenced([S1], LONG);
       const first = expectOk(await streams.prepareIteration(RUN, { iteration: 1, lease: 11 }));
       await first.push(text("a"));
@@ -354,7 +434,8 @@ describe("createFencedStreams", () => {
 
       const closed = await streams.closeStream("run-1", { kind: "finish" });
 
-      expect(handle(0).finish).not.toHaveBeenCalled();
+      expect(pushed(handle(0))).toEqual([text("a"), retract("a", [])]);
+      expect(handle(0).finish).toHaveBeenCalledTimes(1);
       expect(handle(1).finish).toHaveBeenCalledTimes(1);
       expect(closed.sessions).toEqual([
         expect.objectContaining({ sessionId: "s1", openedAtIteration: 1, replaced: true }),
@@ -444,28 +525,62 @@ describe("createFencedStreams", () => {
   });
 
   describe("an adapter call past the deadline", () => {
-    it("quarantines a handle whose push hangs, sends it nothing more and still closes", async () => {
+    it("quarantines a handle whose push hangs, skips it after and sends it its ending without waiting", async () => {
       const { streams, handle } = fenced([S1, S2], 20);
       const iteration = expectOk(await streams.prepareIteration(RUN, { iteration: 1, lease: 11 }));
       const late = Promise.withResolvers<Result<void, string>>();
       vi.mocked(handle(0).push).mockImplementationOnce(() => late.promise);
+      vi.mocked(handle(0).finish).mockImplementation(never);
 
-      expect(await iteration.push(text("a"))).toEqual(
-        err({ failures: [{ sessionId: "s1", reason: "call ran past 20ms" }] }),
-      );
-      await iteration.push(text("b"));
+      expect(await iteration.push(text("a"))).toEqual(ok(undefined));
+      expect(await iteration.push(text("b"))).toEqual(ok(undefined));
       await iteration.seal();
       late.resolve(ok(undefined));
       const closed = await streams.closeStream("run-1", { kind: "finish" });
 
       expect(pushed(handle(0))).toEqual([text("a")]);
-      expect(handle(0).finish).not.toHaveBeenCalled();
+      expect(handle(0).finish).toHaveBeenCalledTimes(1);
       expect(pushed(handle(1))).toEqual([text("a"), text("b")]);
       expect(closed.sessions.map((s) => [s.sessionId, s.carried, s.closedCleanly])).toEqual([
         ["s1", false, false],
         ["s2", true, true],
       ]);
       expect(closed.sessions.map((s) => isStreamCovered(s, closed))).toEqual([false, true]);
+    });
+
+    it("skips a handle quarantined in an earlier iteration, without an error", async () => {
+      const { streams, handle } = fenced([S1], 20);
+      const first = expectOk(await streams.prepareIteration(RUN, { iteration: 1, lease: 11 }));
+      vi.mocked(handle(0).push).mockImplementationOnce(never);
+      await first.push(text("a"));
+      await first.seal();
+
+      const second = expectOk(await streams.prepareIteration(RUN, { iteration: 2, lease: 21 }));
+      expect(await second.push(text("b"))).toEqual(ok(undefined));
+      await second.seal();
+      const closed = await streams.closeStream("run-1", { kind: "abort", error: "failed" });
+
+      expect(pushed(handle(0))).toEqual([text("a")]);
+      expect(handle(0).abort).toHaveBeenCalledWith("failed");
+      expect(closed.sessions.map((s) => isStreamCovered(s, closed))).toEqual([false]);
+    });
+
+    it("lets the process exit while a call's deadline runs, and clears it once the call settles", async () => {
+      const setTimer = vi.spyOn(globalThis, "setTimeout");
+      const clearTimer = vi.spyOn(globalThis, "clearTimeout");
+      const { streams } = fenced([S1], LONG);
+      const iteration = expectOk(await streams.prepareIteration(RUN, { iteration: 1, lease: 11 }));
+      await iteration.push(text("a"));
+
+      const timers = setTimer.mock.calls.flatMap(([, delay], index) =>
+        delay === LONG ? [setTimer.mock.results[index]?.value] : [],
+      );
+      const cleared = clearTimer.mock.calls.map(([timer]) => timer);
+      setTimer.mockRestore();
+      clearTimer.mockRestore();
+      expect(timers.length).toBeGreaterThan(0);
+      expect(timers.map((timer) => timer.hasRef())).toEqual(timers.map(() => false));
+      expect(cleared).toEqual(expect.arrayContaining(timers));
     });
 
     it("closes past a hung ending, reporting the handle uncovered", async () => {
@@ -703,6 +818,16 @@ describe("isStreamCovered", () => {
       { iterations: [iteration({ tookBack: true }), iteration({ iteration: 2, lease: 21 })] },
     ],
     [
+      "sent a take-back for an unsealed iteration",
+      {
+        iterations: [
+          iteration({}),
+          iteration({ iteration: 2, lease: 21 }),
+          iteration({ iteration: 3, lease: 31, shows: false, tookBack: true }),
+        ],
+      },
+    ],
+    [
       "showing an unsealed iteration",
       {
         iterations: [
@@ -726,5 +851,11 @@ describe("isStreamCovered", () => {
     });
 
     expect(isStreamCovered(reached, CLOSED)).toBe(true);
+  });
+
+  it("leaves a session that carried content, none of which remains, to final delivery", () => {
+    const emptied = stream({ appendsTaken: 0, iterations: [iteration({ shows: false })] });
+
+    expect(isStreamCovered(emptied, { sealed: [], appends: 0 })).toBe(false);
   });
 });

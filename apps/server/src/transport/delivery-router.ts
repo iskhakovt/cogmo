@@ -514,10 +514,13 @@ export async function pushOrThrow(delivery: DeliveryHandle, event: StreamEvent):
 
 /**
  * How long one adapter call on a fenced stream may take before its handle is
- * quarantined. Above Telegram's longest wait between two writes (30 s,
- * `MAX_WAIT_MS` in its stream state) with room for the write after it, and
- * below the shortest budget of an activity that streams (`completeIteration`,
- * 1 min), so a hung call frees the key within one attempt.
+ * quarantined. It bounds each call, not an operation: a prepare opens its
+ * sessions one after another, and a push sends a handle the take-back it owes
+ * before the push, so one operation can take a multiple of it. Above
+ * Telegram's longest wait between two writes (30 s, `MAX_WAIT_MS` in its
+ * stream state) with room for the write after it, and below the shortest
+ * budget of an activity that streams (`completeIteration`, 1 min), so one hung
+ * call frees the key within one attempt.
  */
 const STREAM_CALL_DEADLINE_MS = 45_000;
 
