@@ -1,5 +1,6 @@
 /// <reference path="../../test/vitest.d.ts" />
 import { execFileSync } from "node:child_process";
+import type { DirectReply } from "@cogmo/contracts";
 import { Client, Connection } from "@temporalio/client";
 import { eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/postgres-js";
@@ -18,6 +19,7 @@ import { transactor } from "../db/transactor.js";
 import { buildInboundArrivedEvent } from "../inngest/events.js";
 import { createRegistry } from "../temporal/flow/define.js";
 import { createDispatcher, FLOW_CAPS } from "../temporal/flow/dispatcher.js";
+import { DirectHttpClient } from "../transport/direct/http-client.js";
 import { DrizzleTransportStore } from "../transport/store/index.js";
 import {
   boundaryPending,
@@ -25,6 +27,7 @@ import {
   channels,
   inboundMessages,
 } from "../transport/store/schema.js";
+import { expectDefined, expectOk } from "./assertions.js";
 import { CASSETTE_CHAT_MODEL } from "./cassette-model.js";
 
 let db: ReturnType<typeof drizzle<typeof schema>>;
@@ -131,6 +134,51 @@ describe("e2e smoke", () => {
     );
 
     expect(assistantMsg.content).toBeDefined();
+  });
+
+  it("answers a Direct client's turn over HTTP on its feed", async () => {
+    // `cogmo direct-client add` prints the token alone on its first line.
+    const added = execFileSync(
+      "docker",
+      ["exec", inject("appContainerId"), "node", "dist/main.js", "direct-client", "add", "smoke"],
+      { encoding: "utf-8", stdio: ["ignore", "pipe", "pipe"] },
+    );
+    const token = added.split("\n", 1)[0]?.trim() ?? "";
+    // Checked without an expect, which would print the token.
+    if (!/^[A-Za-z0-9_-]{43}$/.test(token)) throw new Error("direct-client add printed no token");
+    const api = new DirectHttpClient(inject("e2eWebUrl"), token, fetch);
+
+    const accepted = expectOk(
+      await api.accept(
+        {
+          address: "smoke",
+          text: "Hello integration test",
+          sentAt: new Date(),
+          idempotencyKey: "smoke-1",
+        },
+        AbortSignal.timeout(10_000),
+      ),
+    );
+
+    let after = 0;
+    let replyId: string | undefined;
+    const deadline = Date.now() + 30_000;
+    while (replyId === undefined && Date.now() < deadline) {
+      const page = expectOk(await api.replies(after, 5, AbortSignal.timeout(10_000)));
+      after = page.position;
+      replyId = page.replies.find(
+        (e): e is Extract<DirectReply, { kind: "reply" }> =>
+          e.kind === "reply" && e.address === "smoke",
+      )?.messageId;
+    }
+    const messageId = expectDefined(replyId, "a reply entry on the feed");
+
+    expect(
+      expectOk(await api.status(accepted.inboundMessageId, AbortSignal.timeout(10_000))),
+    ).toMatchObject({
+      state: "answered",
+      messageId,
+    });
   });
 
   it("bundled binary loads the LiteLLM snapshot — `cogmo model list` reports source=litellm", async () => {

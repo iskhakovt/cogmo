@@ -61,11 +61,17 @@ import type { StartedTestContainer } from "testcontainers";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { codingTasks } from "../agent/coding/store/schema.js";
-import { conversations, llmProviders, modelProviders, profiles } from "../agent/store/schema.js";
+import {
+  conversations,
+  llmProviders,
+  messages,
+  modelProviders,
+  profiles,
+} from "../agent/store/schema.js";
 import * as schema from "../db/schemas.js";
 import { transactor } from "../db/transactor.js";
 import { type BootstrapOptions, bootstrap } from "../index.js";
-import { buildInboundArrivedEvent, directOutbound } from "../inngest/events.js";
+import { buildInboundArrivedEvent } from "../inngest/events.js";
 import { AnthropicProvider } from "../llm/anthropic.js";
 import { LocalDockerSandboxClient } from "../sandbox/index.js";
 import { LABEL_INSTANCE, LABEL_MANAGED } from "../sandbox/labels.js";
@@ -77,7 +83,7 @@ import { secrets } from "../secrets/store/schema.js";
 import { bootstrapSkillsRepo } from "../skills/repo.js";
 import { skillRuns, skills } from "../skills/store/schema.js";
 import { channelSessions, channels, inboundMessages } from "../transport/store/schema.js";
-import { expectDefined } from "./assertions.js";
+import { assertKind, expectDefined } from "./assertions.js";
 import { CASSETTE_CHAT_MODEL, pinOrgProfileToCassetteModel } from "./cassette-model.js";
 import {
   type ContainerHost,
@@ -86,6 +92,13 @@ import {
   removeIgnoringNotFound,
   resolveContainerHost,
 } from "./container-host.js";
+import {
+  addTestDirectClient,
+  entryText,
+  FeedReader,
+  type ReplyFeed,
+  type TestDirectClient,
+} from "./direct-client.js";
 import { type FileWorker, startFileWorker } from "./file-worker.js";
 import {
   createGiteaRepo,
@@ -142,16 +155,8 @@ async function probeDaemon(): Promise<ContainerHost | { skip: string }> {
 
 const daemon = await probeDaemon();
 
-// --- Outbound capture (mirrors pipeline.integration.test.ts) ─────────
-
-interface CapturedOutbound {
-  platformAddress: string;
-  content: string;
-}
-const capturedOutbound: CapturedOutbound[] = [];
-
-/** Encoded in the session's platform address, so it is the same in every run. */
-const TEST_RUN_ID = "skill-author";
+/** The Direct client's address for the conversation: the same in every run. */
+const ADDRESS = "skill-skill-author";
 
 describe.skipIf("skip" in daemon)("skill-authoring e2e", { timeout: 40 * 60_000 }, () => {
   let bootstrapResult: Awaited<ReturnType<typeof bootstrap>>;
@@ -172,6 +177,9 @@ describe.skipIf("skip" in daemon)("skill-authoring e2e", { timeout: 40 * 60_000 
   const taskIds = new Set<string>();
   /** The bodies of the `POST /pulls` calls the stub Octokit answered. */
   const pullsCreated: Array<z.infer<typeof PullsCreateSchema>> = [];
+  /** The Direct client whose address the conversation is on, and its reply feed. */
+  let client: TestDirectClient;
+  let feed: ReplyFeed;
 
   beforeAll(async () => {
     if ("skip" in daemon) return;
@@ -267,23 +275,15 @@ describe.skipIf("skip" in daemon)("skill-authoring e2e", { timeout: 40 * 60_000 
       ),
     });
 
-    const captureOutbound = bootstrapResult.inngest.createFunction(
-      { id: "skill-authoring-capture-outbound", triggers: [directOutbound] },
-      async ({ event }) => {
-        capturedOutbound.push(event.data);
-        return { captured: true };
-      },
-    );
-
     connection = await connect({
-      apps: [
-        {
-          client: bootstrapResult.inngest,
-          functions: [...bootstrapResult.functions, captureOutbound],
-        },
-      ],
+      apps: [{ client: bootstrapResult.inngest, functions: bootstrapResult.functions }],
     });
     temporalWorker = await startFileWorker(bootstrapResult);
+    client = await addTestDirectClient(bootstrapResult, "skill-authoring");
+    feed = new FeedReader(
+      expectDefined(bootstrapResult.directTransport, "the Direct transport"),
+      client,
+    );
   }, 10 * 60_000);
 
   afterAll(async () => {
@@ -350,6 +350,7 @@ describe.skipIf("skip" in daemon)("skill-authoring e2e", { timeout: 40 * 60_000 
       db,
       defaultUserId,
       bootstrapResult.profile.id,
+      client.sessionAddress(ADDRESS),
     );
     await sendInbound(
       db,
@@ -400,14 +401,14 @@ describe.skipIf("skip" in daemon)("skill-authoring e2e", { timeout: 40 * 60_000 
     // --- Turn 2: invoke the new skill -------------------------------
     // Names the skill: the turn tests that the new tool is offered and runs,
     // not which of it and `web_answer` the model prefers for a price.
-    // Only a reply captured after turn two's request can answer it.
-    const turnTwoFrom = capturedOutbound.length;
+    // The feed is read to its end first, so only an entry delivered after
+    // turn two's request can answer it.
+    await feed.drain();
+    const turnTwoFrom = feed.count;
     await sendInbound(db, sessionId, conversationId, "What's bitcoin at? Use the btc-spot skill.");
+    const turnTwoInboundId = await latestInboundId(db, conversationId);
     await bootstrapResult.orchestration.publisher.send(
-      buildInboundArrivedEvent({
-        conversationId,
-        inboundMessageId: await latestInboundId(db, conversationId),
-      }),
+      buildInboundArrivedEvent({ conversationId, inboundMessageId: turnTwoInboundId }),
     );
 
     // Assert on the skill's own run, not on the reply text. The prose the
@@ -429,10 +430,18 @@ describe.skipIf("skip" in daemon)("skill-authoring e2e", { timeout: 40 * 60_000 
     const figure = new RegExp(
       `(?<![\\d,.]|-\\$?)(?:${STUB_BTC_USD}|${STUB_BTC_USD.toLocaleString("en-US")})(?!\\d|,\\d|\\.\\d*[1-9])`,
     );
-    await waitForOutbound((e) => e.platformAddress === sessionId && figure.test(e.content), {
+    const answer = await feed.waitFor((e) => e.address === ADDRESS && figure.test(entryText(e)), {
       from: turnTwoFrom,
       timeoutMs: 60_000,
+      label: "with the stub figure",
     });
+    // The entry is turn two's reply: its message answers turn two's inbound.
+    assertKind(answer, "reply");
+    const [replyRow] = await db
+      .select({ lastInboundMessageId: messages.lastInboundMessageId })
+      .from(messages)
+      .where(eq(messages.id, answer.messageId));
+    expect(replyRow?.lastInboundMessageId).toBe(turnTwoInboundId);
   });
 });
 
@@ -855,16 +864,22 @@ async function seedSecretsAndProvider(opts: {
 }
 
 /**
- * `profileId` is the org profile `bootstrap()` resolves as the default, not an
- * unordered pick of a `profiles` row.
+ * A conversation with a Direct session at `platformAddress`. `profileId` is
+ * the org profile `bootstrap()` resolves as the default, not an unordered pick
+ * of a `profiles` row.
  */
 async function seedConversation(
   db: ReturnType<typeof drizzle<typeof schema>>,
   userId: string,
   profileId: string,
+  platformAddress: string,
 ): Promise<{ conversationId: string; sessionId: string }> {
-  const channelRows = await db.select({ id: channels.id }).from(channels).limit(1);
-  const channelId = expectDefined(channelRows[0]?.id);
+  const channelRows = await db
+    .select({ id: channels.id })
+    .from(channels)
+    .where(eq(channels.type, "direct"))
+    .limit(1);
+  const channelId = expectDefined(channelRows[0]?.id, "the direct channel");
   const [conv] = await db
     .insert(conversations)
     .values({ userId, profileId, isPrivate: true })
@@ -874,9 +889,7 @@ async function seedConversation(
     .insert(channelSessions)
     .values({
       channelId,
-      // Encodes TEST_RUN_ID rather than Date.now(), so the platform
-      // address is the same in every run.
-      platformAddress: `skill-${TEST_RUN_ID}`,
+      platformAddress,
       conversationId,
       status: "active",
       receive: "routed",
@@ -990,20 +1003,5 @@ async function waitForSkillRun(
       return row;
     },
     { timeout: timeoutMs, interval: 500 },
-  );
-}
-
-/** The first captured outbound at index `from` or later that `predicate` accepts. */
-async function waitForOutbound(
-  predicate: (e: CapturedOutbound) => boolean,
-  opts: { from: number; timeoutMs: number },
-): Promise<CapturedOutbound> {
-  return vi.waitFor(
-    () => {
-      const match = capturedOutbound.slice(opts.from).find(predicate);
-      if (!match) throw new Error("no matching directOutbound event yet");
-      return match;
-    },
-    { timeout: opts.timeoutMs, interval: 200 },
   );
 }
