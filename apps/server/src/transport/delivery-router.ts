@@ -10,6 +10,7 @@ import type {
   OutboundVoice,
   RenderedMessage,
 } from "./adapter-module.js";
+import { isReplyContent } from "./reply-content.js";
 import type { Session, TransportStore } from "./store/index.js";
 import {
   type Adapter,
@@ -307,7 +308,7 @@ export function createDeliveryRouter(deps: DeliveryRouterDeps): DeliveryRouter {
       return {
         async push(event) {
           const pushed = await fanOut(streamTargets, (handle) => handle.push(event));
-          if (carriesContent(event)) {
+          if (isReplyContent(event)) {
             const failed = pushed.match(
               (): ReadonlyArray<string> => [],
               ({ failures }) => failures.map((failure) => failure.sessionId),
@@ -470,15 +471,6 @@ interface StreamCarried {
   content: boolean;
   /** The handle replaced an earlier one, which may hold part of the reply. */
   replaced: boolean;
-}
-
-/** Whether an event is reply content a stream takes: text, or a tool's result. */
-function carriesContent(event: StreamEvent): boolean {
-  return match(event)
-    .with({ type: "text_delta" }, ({ text }) => text !== "")
-    .with({ type: "tool_result" }, () => true)
-    .with({ type: P.union("thinking_delta", "tool_start", "status", "retract") }, () => false)
-    .exhaustive();
 }
 
 /** An open stream, and the session and adapter it delivers to. */

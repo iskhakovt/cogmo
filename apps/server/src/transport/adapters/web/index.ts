@@ -2,6 +2,7 @@ import { err, ok, type Result } from "neverthrow";
 import { match, P } from "ts-pattern";
 import type { StreamEvent } from "../../../llm/types.js";
 import type { AdapterModule } from "../../adapter-module.js";
+import { isReplyContent } from "../../reply-content.js";
 import type { StreamHandle, StreamingAdapter } from "../../types.js";
 import type { WebStreamRegistry } from "./stream-registry.js";
 
@@ -21,18 +22,12 @@ const TURN_ABORT = "turn-abort";
  * If the tab isn't connected, `registry.send` drops the frame (Phase 2a has no
  * replay buffer — a mid-stream disconnect loses in-flight deltas; the completed
  * turn still lands in history). Phase 2b adds `id:` + `Last-Event-ID` replay.
- * A dropped push stays ok; a dropped content frame (text, a tool's result)
- * fails `finish`, so the tab doesn't count as having seen the reply stream.
+ * A dropped push stays ok; a content frame the tab didn't get fails `finish`,
+ * so the tab doesn't count as having seen the reply stream. A tool's result
+ * counts as received only after the tab received its tool's start: the
+ * browser pairs a result with a pending tool of its name and drops it
+ * otherwise.
  */
-/** Whether an event is reply content: text, or a tool's result. */
-function isContent(event: StreamEvent): boolean {
-  return match(event)
-    .with({ type: "text_delta" }, ({ text }) => text !== "")
-    .with({ type: "tool_result" }, () => true)
-    .with({ type: P.union("thinking_delta", "tool_start", "status", "retract") }, () => false)
-    .exhaustive();
-}
-
 class WebStreamHandle implements StreamHandle {
   readonly #registry: WebStreamRegistry;
   readonly #platformAddress: string;
@@ -40,6 +35,8 @@ class WebStreamHandle implements StreamHandle {
   readonly #finishTurn: () => void;
   /** A content frame reached no connection. */
   #dropped = false;
+  /** The tools whose start the tab received and whose result it hasn't, in order. */
+  #pendingTools: Array<{ id: string; name: string }> = [];
 
   constructor(
     registry: WebStreamRegistry,
@@ -55,8 +52,33 @@ class WebStreamHandle implements StreamHandle {
 
   async push(event: StreamEvent): Promise<Result<void, string>> {
     const received = this.#registry.send(this.#platformAddress, { data: JSON.stringify(event) });
-    if (!received && isContent(event)) this.#dropped = true;
+    const shown = received && this.#track(event);
+    if (!shown && isReplyContent(event)) this.#dropped = true;
     return ok(undefined);
+  }
+
+  /**
+   * Follow the browser's pairing of tool frames it received: whether the tab
+   * can show the event, as far as a tool's result is concerned.
+   */
+  #track(event: StreamEvent): boolean {
+    return match(event)
+      .with({ type: "tool_start" }, ({ id, name }) => {
+        this.#pendingTools.push({ id, name });
+        return true;
+      })
+      .with({ type: "tool_result" }, ({ name }) => {
+        const at = this.#pendingTools.findLastIndex((tool) => tool.name === name);
+        if (at === -1) return false;
+        this.#pendingTools.splice(at, 1);
+        return true;
+      })
+      .with({ type: "retract" }, ({ toolUseIds }) => {
+        this.#pendingTools = this.#pendingTools.filter(({ id }) => !toolUseIds.includes(id));
+        return true;
+      })
+      .with({ type: P.union("text_delta", "thinking_delta", "status") }, () => true)
+      .exhaustive();
   }
 
   async finish(): Promise<Result<void, string>> {

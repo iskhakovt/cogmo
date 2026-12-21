@@ -191,6 +191,27 @@ describe("WebUiAdapter", () => {
     expect(await handle.finish()).toEqual(ok(undefined));
   });
 
+  it("fails its finish for a tool result whose tool start the tab never received", async () => {
+    // A tab that joins mid-call can't pair the result with a tool, so it shows nothing of it.
+    const { adapter, connect } = setup();
+    const handle = await adapter.openStream("tab-1", "run-1");
+    await handle.push({ type: "tool_start", id: "t1", name: "generate_image", input: {} });
+    connect("tab-1");
+    await handle.push({ type: "tool_result", name: "generate_image", output: "{}" });
+
+    expect(await handle.finish()).toEqual(err(expect.stringContaining("no connection")));
+  });
+
+  it("finishes ok for a tool result whose tool start the tab received", async () => {
+    const { adapter, connect } = setup();
+    connect("tab-1");
+    const handle = await adapter.openStream("tab-1", "run-1");
+    await handle.push({ type: "tool_start", id: "t1", name: "generate_image", input: {} });
+    await handle.push({ type: "tool_result", name: "generate_image", output: "{}" });
+
+    expect(await handle.finish()).toEqual(ok(undefined));
+  });
+
   it("drops frames when the tab has no live connection", async () => {
     const { adapter } = setup(); // no connect()
     const handle = await adapter.openStream("ghost", "run-1");
