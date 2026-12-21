@@ -21,7 +21,6 @@ import { openTranscript, type Transcript } from "../agent/transcript.js";
 import { baseDigest, type PrefixViolationPolicy } from "../agent/transcript-head.js";
 import type { CliIo } from "../cli/run.js";
 import type { Transactor } from "../db/transactor.js";
-import type { Durable } from "../inngest/durable.js";
 import type { LlmProvider } from "../llm/provider.js";
 import { constantResolver, type LlmProviderResolver } from "../llm/resolver.js";
 import type {
@@ -1029,11 +1028,6 @@ export function mockMemoryProvider(overrides?: Partial<MemoryProvider>): MemoryP
     reflect: vi.fn().mockResolvedValue({ answer: "" }),
     ...overrides,
   };
-}
-
-/** Passthrough `Durable.run`: invokes the body inline and returns its result. */
-export function makeStepRun(): Durable["run"] {
-  return (_id, fn) => fn();
 }
 
 /**

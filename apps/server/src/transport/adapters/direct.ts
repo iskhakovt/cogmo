@@ -1,8 +1,5 @@
 import { match } from "ts-pattern";
 import type { JsonValue } from "type-fest";
-import type { z } from "zod";
-import { type Durable, runFromStepTools } from "../../inngest/durable.js";
-import { directInbound, directOutbound } from "../../inngest/events.js";
 import { logger } from "../../logger.js";
 import {
   type AdapterDeps,
@@ -15,182 +12,58 @@ import { isClientAddress } from "../direct/client-address.js";
 import type { DirectTextReply } from "../direct/write-direct-reply.js";
 import type { DirectReplyAppend } from "../store/index.js";
 import type { DirectReplyKind } from "../store/schema.js";
-import type { Transport, TransportError } from "../transport.js";
+import type { Transport } from "../transport.js";
 import type { DeliveryContext } from "../types.js";
 
 export const channelType = "direct";
 
-type DirectInboundData = z.infer<typeof directInbound.schema>;
-
-export type DirectInboundResult =
-  | { status: "new_conversation" }
-  | { status: "emitted"; conversationId: string }
-  /** Transport refused the message: an unknown sender, or a session gone before emit. */
-  | { status: "rejected"; reason: TransportError }
-  /** The address is a registered client's, which only the HTTP ingress reaches. */
-  | { status: "client_address" };
-
-/**
- * Inbound body for the Direct channel — extracted from the Inngest function
- * so it's unit-testable by direct call with `makeStepRun()`, no real client
- * required. `/new` closes the session; anything else resolves (or creates)
- * the session and emits the message. Each transport touch is its own
- * `step.run` so an Inngest retry replays from the durable cache.
- *
- * Transport's refusals are deterministic, so the run completes as `rejected`
- * rather than throwing into a retry that meets the same answer. Steps return
- * them as plain records: a neverthrow `Result` does not survive the step's
- * JSON round trip.
- */
-export async function handleDirectInbound(
-  deps: { transport: Transport },
-  event: DirectInboundData,
-  stepRun: Durable["run"],
-): Promise<DirectInboundResult> {
-  const { transport } = deps;
-  const { platformAddress, text, platformTs } = event;
-
-  if (isClientAddress(platformAddress)) {
-    logger.warn({ platformAddress }, "direct: refused an event for a client's address");
-    return { status: "client_address" };
-  }
-
-  if (text === "/new") {
-    await stepRun("close-session", async () => {
-      // One statement on the address: no lookup for a concurrent swap to stale.
-      match(await transport.closeActiveSession(platformAddress))
-        .with({ kind: "closed" }, ({ sessionId }) =>
-          logger.info({ platformAddress, sessionId }, "direct: session closed"),
-        )
-        .with({ kind: "none" }, () =>
-          logger.info({ platformAddress }, "direct: no active session to close"),
-        )
-        .exhaustive();
-    });
-    return { status: "new_conversation" };
-  }
-
-  const resolved = await stepRun("resolve-or-create-session", async () => {
-    const existing = await transport.resolveSession(platformAddress);
-    if (existing) return { ok: true as const, session: existing };
-    const created = await transport.createConversation(platformAddress, platformAddress, {
-      isPrivate: true,
-    });
-    return created.match(
-      (session) => ({ ok: true as const, session }),
-      (reason) => ({ ok: false as const, reason }),
-    );
-  });
-  if (!resolved.ok) return rejected(platformAddress, resolved.reason);
-  const { session } = resolved;
-
-  const emitted = await stepRun("emit-inbound", async () => {
-    const first = await transport.emit(session.id, text, new Date(platformTs));
-    if (first.isOk()) return { ok: true as const, conversationId: session.conversationId };
-    return match(first.error)
-      .with({ code: "session_closed" }, async (reason) => {
-        // The session closed between the resolve step and this one — a
-        // rotation or `/new` landed. The message belongs to whatever is active
-        // on the address now; one more lookup finds it.
-        const current = await transport.resolveSession(platformAddress);
-        if (!current) return { ok: false as const, reason };
-        const retry = await transport.emit(current.id, text, new Date(platformTs));
-        return retry.match(
-          () => ({ ok: true as const, conversationId: current.conversationId }),
-          (again) => ({ ok: false as const, reason: again }),
-        );
-      })
-      .otherwise((reason) => ({ ok: false as const, reason }));
-  });
-  if (!emitted.ok) return rejected(platformAddress, emitted.reason);
-
-  return { status: "emitted", conversationId: emitted.conversationId };
-}
-
-function rejected(platformAddress: string, reason: TransportError): DirectInboundResult {
-  logger.warn({ platformAddress, reason }, "direct: transport rejected the inbound message");
-  return { status: "rejected", reason };
-}
-
 /**
  * Direct channel adapter — no long-running process.
  *
- * Inbound: the HTTP ingress (`web/direct.ts`) for a registered client's
- * addresses; the `adapter/direct/inbound` Inngest function for any other.
- * Outbound: a delivery to a client's session writes an entry to the client's
- * reply feed (design/transport/direct-ingress.md → Replies), a `reply` or
- * `voice` keyed by the delivery's message and a `notice` without one; a
- * delivery to any other session emits `adapter/direct/outbound`.
+ * Inbound: the HTTP ingress (`web/direct.ts`), for a registered client's
+ * addresses. Outbound: a delivery to a client's session writes an entry to
+ * the client's reply feed (design/transport/direct-ingress.md → Replies), a
+ * `reply` or `voice` keyed by the delivery's message and a `notice` without
+ * one. A session with no client prefix has no reader, so its deliveries are
+ * dropped with a debug line.
  */
 export async function setup(deps: AdapterDeps): Promise<AdapterSetupResult> {
-  const { transport, inngest } = deps;
-
-  const inboundFn = inngest.createFunction(
-    { id: "direct-inbound", triggers: [directInbound] },
-    async ({ event, step }) =>
-      handleDirectInbound({ transport }, event.data, runFromStepTools(step)),
-  );
+  const { transport } = deps;
 
   return {
     adapter: {
       deliver: async (platformAddress, content, context) => {
-        if (isClientAddress(platformAddress)) {
-          await writeReply(transport, platformAddress, content, context);
+        if (!isClientAddress(platformAddress)) {
+          logUnread("text");
           return;
         }
-        if (isRenderedMessage(content)) {
-          const images = content.images?.map((img) => ({
-            data: img.data.toString("base64"),
-            mediaType: img.mediaType,
-          }));
-          await inngest.send(
-            directOutbound.create({
-              platformAddress,
-              content: content.text,
-              ...(images && images.length > 0 && { images }),
-            }),
-          );
-        } else {
-          const text = typeof content === "string" ? content : JSON.stringify(content);
-          await inngest.send(
-            directOutbound.create({
-              platformAddress,
-              content: text,
-            }),
-          );
-        }
+        await writeReply(transport, platformAddress, content, context);
       },
-      // Voice rides on its own `directOutbound` event with `content: ""`, so a
-      // console client correlates it to the text by `platformAddress`.
       sendVoice: async (platformAddress, audio, context) => {
-        if (isClientAddress(platformAddress)) {
-          // A clip is always a reply's part; the router passes its message.
-          if (context === undefined) throw new Error("direct: a voice delivery with no message");
-          const written = await transport.directReplies.writeVoice(platformAddress, {
-            messageId: context.messageId,
-            audio: audio.audio,
-            mediaType: audio.mediaType,
-          });
-          logUnwritten(written, "voice");
+        if (!isClientAddress(platformAddress)) {
+          logUnread("voice");
           return;
         }
-        await inngest.send(
-          directOutbound.create({
-            platformAddress,
-            content: "",
-            voice: {
-              data: audio.audio.toString("base64"),
-              mediaType: audio.mediaType,
-            },
-          }),
-        );
+        // A clip is always a reply's part; the router passes its message.
+        if (context === undefined) throw new Error("direct: a voice delivery with no message");
+        const written = await transport.directReplies.writeVoice(platformAddress, {
+          messageId: context.messageId,
+          audio: audio.audio,
+          mediaType: audio.mediaType,
+        });
+        logUnwritten(written, "voice");
       },
       stop: async () => {},
-      // No receive loop: inbound arrives over HTTP or on an Inngest function.
+      // No receive loop: inbound arrives over HTTP.
       liveness: () => null,
     },
-    functions: [inboundFn],
+    functions: [],
   };
+}
+
+/** A delivery to a session no client can read is done; it leaves a debug line. */
+function logUnread(part: "text" | "voice"): void {
+  logger.debug({ part }, "direct: no client reads this session; delivery dropped");
 }
 
 /**

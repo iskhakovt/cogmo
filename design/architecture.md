@@ -87,7 +87,7 @@ Additive-only writes. Never fail a write. Hindsight consolidates each `retain()`
 | Evolution supervisor (planned) | Inngest function, cron-triggered | Durable steps in main process |
 | Memory | Hindsight HTTP client → self-hosted Hindsight server | Docker service (Python, uses PostgreSQL + pgvector internally) |
 | Orchestration | Inngest (self-hosted) | Go binary (Connect via WebSocket) |
-| Interfaces | Channel adapters (`AdapterModule` contract) | Table-driven: direct (Inngest events), Telegram (long polling), Web UI (oRPC + SSE from the in-process server, [web-ui.md](web-ui.md)) |
+| Interfaces | Channel adapters (`AdapterModule` contract) | Table-driven: direct (HTTP routes and a reply feed on the in-process server, [transport/direct-ingress.md](transport/direct-ingress.md)), Telegram (long polling), Web UI (oRPC + SSE from the in-process server, [web-ui.md](web-ui.md)) |
 | MCP integrations | MCP client SDK | Per-integration MCP servers |
 | Skills runtime | Pyodide workers and containers ([skills.md](skills.md)) | Worker threads in main process; sibling containers |
 | Sandbox | containers on a rootless Docker daemon behind a Docker API proxy ([sandbox.md](sandbox.md)) | Sibling containers reaped by `sandbox-reaper` |

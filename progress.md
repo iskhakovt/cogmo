@@ -29,7 +29,7 @@ The minimum useful system: talk to it, it remembers things.
 - [x] Typed LLM calls — `chatTyped()` with Zod schemas, `responseFormat`, `ThinkingBlock`, retry with feedback injection
 - [x] Telegram adapter — grammY, long polling, DMs only, `AdapterModule` contract
 - [x] Channel registry — table-driven adapter discovery via `AdapterModule` + `satisfies` barrel
-- [x] Direct channel adapter — event-driven via Inngest (`adapter/direct/inbound`, `adapter/direct/outbound`)
+- [x] Direct channel adapter — registered clients over HTTP, reply feed
 - [x] Memory: Hindsight integration — `retain()`, `recall()`, `reflect()`
 - [x] Memory: 4 networks (world, bank, opinion, observation) — tag-based classification (`network:world/bank/opinion/observation`), Observer extraction with `chatTyped()`, `retainBatch` with `observation_scopes: "per_tag"`
 - [x] Memory: route intention gate — profile-level `auto_recall` setting (`off/always/heuristic/llm`), heuristic gate skips greetings/acks/continuations

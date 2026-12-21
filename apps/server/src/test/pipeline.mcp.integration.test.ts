@@ -30,11 +30,8 @@ import { fileDefaultUserId, fileLlmockUrl } from "./integration-file.js";
  *    echoed payload.
  *
  * Assertion strategy: poll the persisted `messages` table for the final
- * assistant turn rather than registering a function to capture
- * `directOutbound`. The persisted turn is the most direct record of what
- * this test is about; the outbound event itself is covered by
- * `pipeline.integration.test.ts`'s `processes inbound/arrived end-to-end`
- * case.
+ * assistant turn, the most direct record of what this test is about.
+ * Delivery to a client's feed is covered by `pipeline.integration.test.ts`.
  *
  * Fixture stability: the test's tool schema lives inside
  * `src/test/mcp-http-echo-server.ts` (frozen with the test, not with
@@ -59,10 +56,9 @@ beforeAll(async () => {
   bootstrapped = await bootstrap({ providerOverride: provider });
   const { inngest, functions } = bootstrapped;
 
-  // Connect this worker so the app's Inngest functions (the direct-channel
-  // adapter, etc.) are reachable from the gateway; the turn runs on the
-  // file's Temporal worker. No test capture function: the assertion polls
-  // `messages` directly (see the file header).
+  // Connect this worker so the app's Inngest functions are reachable from
+  // the gateway; the turn runs on the file's Temporal worker. No test capture
+  // function: the assertion polls `messages` directly (see the file header).
   connection = await connect({ apps: [{ client: inngest, functions }] });
   temporalWorker = await startFileWorker(bootstrapped);
 });

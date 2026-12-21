@@ -4,7 +4,7 @@
 
 Each adapter implements the `AdapterModule` contract (`channelType` + `setup()`) and receives a scoped `Transport`. The channel registry discovers adapters from the DB and starts them at boot. See [transport/adapters.md](transport/adapters.md) for the interface contract. Per-channel:
 
-- **Direct** — event-driven via Inngest (`adapter/direct/inbound`, `adapter/direct/outbound`). Console script (`scripts/console.ts`) for dev interaction. Its HTTP edge once Inngest leaves: [transport/direct-ingress.md](transport/direct-ingress.md).
+- **Direct** — registered clients over HTTP: `/api/direct/` on the web server, a reply feed per client ([transport/direct-ingress.md](transport/direct-ingress.md)). The console script (`scripts/console.ts`) is one such client, for dev interaction.
 - [transport/telegram.md](transport/telegram.md) — Telegram (primary): grammY, long polling, DMs only
 - [web-ui.md](web-ui.md) — Web UI: single-user browser cockpit (chat channel + admin surface over `Transport`), designed, not yet implemented
 - Discord, Slack — future
