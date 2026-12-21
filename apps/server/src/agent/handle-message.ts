@@ -29,7 +29,7 @@ import { loadTurnTranscript } from "./handle-message/load-turn-transcript.js";
 import { persistTurn } from "./handle-message/persist-turn.js";
 import { prepareTurnView } from "./handle-message/prepare-turn-view.js";
 import { recordUserMessage } from "./handle-message/record-user-message.js";
-import { reportTurnFailure } from "./handle-message/report-turn-failure.js";
+import { reportInngestTurnFailure } from "./handle-message/report-inngest-turn-failure.js";
 import { runTurnLoop } from "./handle-message/run-turn-loop.js";
 import type { ImageToolsLoader } from "./image-tools-loader.js";
 import type { StreamingAgentLoopParams, StreamingLoopOutcome } from "./loop.js";
@@ -168,7 +168,7 @@ export function createHandleMessage(deps: HandleMessageDeps) {
       concurrency: conversationTurnConcurrency,
       onFailure: async ({ event, error, step }) => {
         const { conversationId, triggerInboundId } = event.data.event.data;
-        await reportTurnFailure(fromStepTools(step, deps.publisher), deps, {
+        await reportInngestTurnFailure(fromStepTools(step, deps.publisher), deps, {
           conversationId,
           triggerInboundId,
           runId: event.data.run_id,

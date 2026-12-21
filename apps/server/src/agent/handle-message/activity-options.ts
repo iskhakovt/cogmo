@@ -119,8 +119,6 @@ export const ROUTE_WAKE_OPTIONS = {
 
 /**
  * `reportTurnFailure`: one transaction behind the conversation write.
- *
- * @public consumed by `reportTurnFailureWorkflow` (turn step 5, W5).
  */
 export const REPORT_TURN_FAILURE_OPTIONS = {
   startToCloseTimeout: "30s",

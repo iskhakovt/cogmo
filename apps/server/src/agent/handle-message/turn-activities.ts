@@ -74,8 +74,6 @@ export type TurnFailKind = (typeof TURN_FAIL_KINDS)[number];
 
 /**
  * A Fail kind, for the lane report reading a failure's type as one.
- *
- * @public consumed by `reportTurnFailure` (turn step 5, W5).
  */
 export const TurnFailKindSchema = z.enum(TURN_FAIL_KINDS);
 
@@ -92,8 +90,6 @@ export function turnFailedWriteKey(executionKey: string): string {
 
 /**
  * The lane report's Fail write key for a failed job (design/turn-workflow.md → The lane report).
- *
- * @public consumed by `reportTurnFailure` (turn step 5, W5).
  */
 export function turnReportWriteKey(jobId: string): string {
   return `failed:${jobId}`;
@@ -378,8 +374,6 @@ export interface ReportTurnFailureArgs {
 /**
  * The lane report's activity (design/turn-workflow.md → The lane report): the
  * Fail a report maps its reason to, under {@link turnReportWriteKey}.
- *
- * @public consumed by `reportTurnFailureWorkflow` and its binding (turn step 5, W5).
  */
 export interface TurnReportActivities {
   reportTurnFailure(
