@@ -14,6 +14,7 @@ import {
   CLAUDE_CODE_OAUTH_TOKEN_SECRET_DESCRIPTION,
 } from "../agent/coding/auth.js";
 import { addProvider } from "../agent/provider/add-provider.js";
+import { describeLlmCatalogError } from "../agent/store/errors.js";
 import type { AgentStore } from "../agent/store/index.js";
 import type { Transactor } from "../db/index.js";
 import { logger } from "../logger.js";
@@ -304,7 +305,7 @@ async function persistProvider(deps: PersistDeps, answers: NonInteractiveAnswers
   // `validateNonInteractive` checked the key before anything was written, so
   // addProvider takes that result rather than calling the provider again.
   const cacheDialect = defaultCacheDialect(answers.llmProviderType, answers.llmCacheDialect);
-  const { providerId } = await addProvider(deps, {
+  const added = await addProvider(deps, {
     name: providerName,
     type: adapterType,
     ...(baseUrl && { baseUrl }),
@@ -312,6 +313,9 @@ async function persistProvider(deps: PersistDeps, answers: NonInteractiveAnswers
     ...(cacheDialect && { cacheDialect }),
     validation: { valid: true },
   });
+  // The name was cleared above, so only a concurrent setup run can take it.
+  if (added.isErr()) throw new Error(`setup: ${describeLlmCatalogError(added.error)}`);
+  const { providerId } = added.value;
 
   await deps.runInTx(async (tx) => {
     // Default to the seeded profile's model when COGMO_LLM_MODEL is omitted —
@@ -326,7 +330,7 @@ async function persistProvider(deps: PersistDeps, answers: NonInteractiveAnswers
       model = profile.model;
     }
     const nextPosition = await deps.agentStore.getNextModelProviderPosition(tx, model);
-    await deps.agentStore.addModelProvider(tx, {
+    const routed = await deps.agentStore.addModelProvider(tx, {
       model,
       providerId,
       position: nextPosition,
@@ -334,6 +338,9 @@ async function persistProvider(deps: PersistDeps, answers: NonInteractiveAnswers
       contextWindow: answers.llmContextWindow ?? null,
       maxOutputTokens: answers.llmMaxOutputTokens ?? null,
     });
+    // The provider is new and the position the next free one, so only a
+    // concurrent setup run can collide.
+    if (routed.isErr()) throw new Error(`setup: ${describeLlmCatalogError(routed.error)}`);
   });
 }
 

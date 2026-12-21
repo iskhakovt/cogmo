@@ -1,3 +1,4 @@
+import { err as failed, ok } from "neverthrow";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
 import type { AgentStore } from "../agent/store/index.js";
@@ -34,11 +35,9 @@ function makeDeps() {
 
 beforeEach(() => {
   addProviderSpy.mockReset();
-  addProviderSpy.mockResolvedValue({
-    providerId: "p-1",
-    secretId: "s-1",
-    validation: { valid: true },
-  });
+  addProviderSpy.mockResolvedValue(
+    ok({ providerId: "p-1", secretId: "s-1", validation: { valid: true } }),
+  );
 });
 
 describe("cogmo provider add — cache dialect", () => {
@@ -164,14 +163,24 @@ describe("cogmo provider add — cache dialect", () => {
     expect(addProviderSpy).not.toHaveBeenCalled();
   });
 
-  it("reports addProvider's failure as a failed add, exit 1", async () => {
-    addProviderSpy.mockRejectedValue(new Error("duplicate provider name"));
-    const { io, err } = captureIo();
+  it("reports a taken name as a failed add, exit 1", async () => {
+    addProviderSpy.mockResolvedValue(failed({ kind: "llm_provider_name_taken", name: "or" }));
+    const { io, out, err } = captureIo();
 
     const code = await run(["add", "openrouter", "or", "sk-or-1234567890"], makeDeps(), io);
 
     expect(code).toBe(1);
-    expect(err).toEqual(["Failed to add provider: duplicate provider name"]);
+    expect(err).toEqual(['Failed to add provider: a provider named "or" already exists']);
+    expect(out).toEqual([]);
+  });
+
+  it("lets an unexpected addProvider failure propagate", async () => {
+    addProviderSpy.mockRejectedValue(new Error("connection reset"));
+    const { io } = captureIo();
+
+    await expect(
+      run(["add", "openrouter", "or", "sk-or-1234567890"], makeDeps(), io),
+    ).rejects.toThrow("connection reset");
   });
 
   it("lets a bootstrap failure propagate instead of reporting a failed add", async () => {

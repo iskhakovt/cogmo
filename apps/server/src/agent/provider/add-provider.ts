@@ -4,8 +4,9 @@
  *
  * Validates the supplied API key against the provider's `/v1/models` (or
  * Anthropic's equivalent), persists the encrypted secret, and inserts the
- * `llm_providers` row. Returns the new provider id so the caller can chain
- * a model-routing add against it.
+ * `llm_providers` row in one transaction. Returns the new provider id so the
+ * caller can chain a model-routing add against it, or `Err` for a taken name,
+ * having written nothing.
  *
  * Validation is best-effort — we save the credentials regardless and let
  * the caller surface a warning when the live check fails. This matches the
@@ -16,7 +17,9 @@
  * An OpenAI-compatible row gets a cache dialect: the caller's, or the one
  * its base URL's host implies (`cacheDialectForBaseUrl`).
  */
+import type { Result } from "neverthrow";
 import type { Transactor } from "../../db/index.js";
+import { commitIfOk } from "../../db/transactor.js";
 import { type CacheDialect, cacheDialectForBaseUrl } from "../../llm/cache-dialect.js";
 import type { SecretsStore } from "../../secrets/store/index.js";
 import {
@@ -24,6 +27,7 @@ import {
   validateAnthropicKey,
   validateOpenAICompatibleKey,
 } from "../../setup/validate.js";
+import type { LlmProviderNameTaken } from "../store/errors.js";
 import type { LlmProviderStore } from "../store/index.js";
 import type { ProviderAttrs } from "../store/schema.js";
 
@@ -66,17 +70,14 @@ export interface AddProviderResult {
 export async function addProvider(
   deps: AddProviderDeps,
   args: AddProviderArgs,
-): Promise<AddProviderResult> {
+): Promise<Result<AddProviderResult, LlmProviderNameTaken>> {
   const validation = args.validation ?? (await validateKey(args));
   const secretName = `${args.name}_api_key`;
 
-  // One transaction wraps secret insert + validation mark + provider
-  // insert. A failing `createProvider` (e.g. duplicate `name` UNIQUE
-  // violation on a re-add) would otherwise leave the secret behind with
-  // no owner — recoverable manually but ugly. With a single tx the
-  // failure rolls everything back atomically.
-  const { providerId, secretId } = await deps.runInTx(async (tx) => {
-    const { id: sId } = await deps.secretsStore.putSecret(tx, {
+  // The secret upsert is keyed on the provider's name, so a taken name must
+  // not commit it: that would rotate the existing provider's key.
+  const created = await commitIfOk(deps.runInTx, async (tx) => {
+    const { id: secretId } = await deps.secretsStore.putSecret(tx, {
       name: secretName,
       plaintext: args.apiKey,
       description: `API key for ${args.name}`,
@@ -84,17 +85,17 @@ export async function addProvider(
     if (validation.valid) {
       await deps.secretsStore.markValidated(tx, secretName);
     }
-    const { id: pId } = await deps.agentStore.createProvider(tx, {
+    const provider = await deps.agentStore.createProvider(tx, {
       name: args.name,
       type: args.type,
       ...(args.baseUrl && { baseUrl: args.baseUrl }),
-      secretId: sId,
+      secretId,
       attrs: providerAttrs(args),
     });
-    return { providerId: pId, secretId: sId };
+    return provider.map(({ id }) => ({ providerId: id, secretId }));
   });
 
-  return { providerId, secretId, validation };
+  return created.map((ids) => ({ ...ids, validation }));
 }
 
 function providerAttrs(args: AddProviderArgs): ProviderAttrs {

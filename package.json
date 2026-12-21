@@ -21,6 +21,8 @@
     "console": "pnpm --filter cogmo console",
     "tokei": "pnpm --filter cogmo tokei",
     "test": "pnpm --filter cogmo test",
+    "test:unit": "pnpm --filter cogmo test:unit",
+    "test:unit-pyodide": "pnpm --filter cogmo test:unit-pyodide",
     "test:integration": "pnpm --filter cogmo test:integration",
     "test:record": "pnpm --filter cogmo test:record",
     "test:record:e2e": "pnpm --filter cogmo test:record:e2e",

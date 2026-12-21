@@ -20,6 +20,7 @@ import type {
   PendingMemory,
   TurnObservation,
 } from "../store/index.js";
+import { NO_CORRECTIONS } from "./extraction-result.js";
 import type { StepFailureKind } from "./observation/settled.js";
 import { ObserverStepErrorSchema } from "./observation/step-error.js";
 import {
@@ -1005,6 +1006,88 @@ describe("runObserver phase outcomes", () => {
     });
     expect(recordedPayload(deps)).toMatchObject({
       failedPhases: ["consolidation", "memories", "drain"],
+    });
+  });
+});
+
+describe("runObserver results", () => {
+  it.each([
+    ["conversation_not_found", { getConversation: vi.fn().mockResolvedValue(undefined) }],
+    ["profile_not_found", { getProfile: vi.fn().mockResolvedValue(undefined) }],
+  ] as const)("skips with %s, calling no model and writing no row", async (reason, store) => {
+    const provider = routedProvider();
+    const deps = observerDeps({ provider, store });
+
+    const result = await fire(exhaustedRetriesStep(), deps, {
+      triggeredBy: "idle",
+      runId: "run-1",
+    });
+
+    expect(result).toEqual({ status: "skipped", reason });
+    expect(provider.chat).not.toHaveBeenCalled();
+    expect(deps.agentStore.recordEvolutionEvent).not.toHaveBeenCalled();
+  });
+
+  it.each(["evo-a", "evo-b"])(
+    "returns the audit row's id %s with the outcome it recorded",
+    async (eventId) => {
+      const deps = observerDeps({
+        provider: routedProvider(),
+        store: { recordEvolutionEvent: vi.fn().mockResolvedValue({ id: eventId }) },
+      });
+
+      const result = await fire(exhaustedRetriesStep(), deps, {
+        triggeredBy: "idle",
+        runId: "run-1",
+      });
+
+      const outcome = {
+        corrections: NO_CORRECTIONS,
+        consolidation: null,
+        memories: { extracted: 1, byNetwork: { bank: 1 }, skippedForUnseenRules: 0 },
+        drained: { drained: 1, byNetwork: { bank: 1 }, withheld: 0, deferredToFirstParty: 0 },
+        failedPhases: [],
+      };
+      expect(result).toEqual({
+        status: "processed",
+        conversationId: "conv-1",
+        eventId,
+        ...outcome,
+      });
+      expect(recordedPayload(deps)).toMatchObject(outcome);
+    },
+  );
+
+  it("consolidates once the learned rules pass the threshold, and returns what it merged", async () => {
+    const step = exhaustedRetriesStep();
+    const deps = observerDeps({
+      provider: routedProvider({
+        consolidation: {
+          groups: [{ originalIds: ["R1", "R2"], mergedRule: "Keep it short", category: "style" }],
+        },
+      }),
+      store: {
+        getCorrections: vi.fn().mockResolvedValue(RULES),
+        countLiveLearnedRules: vi.fn().mockResolvedValue(21),
+      },
+    });
+
+    const result = await fire(step, deps, { triggeredBy: "idle", runId: "run-1" });
+
+    expect(step.ids).toContain("consolidateCorrectionRules");
+    expect(deps.agentStore.replaceRules).toHaveBeenCalledOnce();
+    expect(deps.agentStore.replaceRules).toHaveBeenCalledWith(expect.anything(), {
+      oldIds: ["rule-a", "rule-b"],
+      newRule: expect.objectContaining({ rule: "Keep it short", category: "style" }),
+    });
+    expect(result).toMatchObject({
+      status: "processed",
+      corrections: { consolidationNeeded: true },
+      consolidation: { mergedGroups: 1, rulesRemoved: 1 },
+      failedPhases: [],
+    });
+    expect(recordedPayload(deps)).toMatchObject({
+      consolidation: { mergedGroups: 1, rulesRemoved: 1 },
     });
   });
 });

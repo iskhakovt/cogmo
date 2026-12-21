@@ -11,6 +11,7 @@
 
 import { command, extendType, flag, option, positional, string, subcommands } from "cmd-ts";
 import { addModelRouting } from "../agent/provider/add-model-routing.js";
+import { describeLlmCatalogError } from "../agent/store/errors.js";
 import type { AgentStore } from "../agent/store/index.js";
 import type { Transactor } from "../db/index.js";
 import { type ExtraBody, parseExtraBody } from "../llm/extra-body.js";
@@ -207,20 +208,19 @@ async function addModelCmd(args: AddArgs, deps: ModelCliDeps, io: CliIo): Promis
     return EXIT_USAGE;
   }
 
-  let result: { id: string; position: number };
-  try {
-    result = await addModelRouting(deps, {
-      model,
-      providerId: provider.id,
-      ...(contextWindow !== undefined && { contextWindow }),
-      ...(maxOutputTokens !== undefined && { maxOutputTokens }),
-      ...(position !== undefined && { position }),
-      ...(extraBody !== undefined && { extraBody }),
-    });
-  } catch (err) {
-    io.err(`Failed to add model routing: ${(err as Error).message}`);
+  const added = await addModelRouting(deps, {
+    model,
+    providerId: provider.id,
+    ...(contextWindow !== undefined && { contextWindow }),
+    ...(maxOutputTokens !== undefined && { maxOutputTokens }),
+    ...(position !== undefined && { position }),
+    ...(extraBody !== undefined && { extraBody }),
+  });
+  if (added.isErr()) {
+    io.err(`Failed to add model routing: ${describeLlmCatalogError(added.error)}`);
     return 1;
   }
+  const result = added.value;
 
   // Show what the resolver will see, so the operator knows whether their
   // --context / --max-output landed or LiteLLM / the default is doing the work.

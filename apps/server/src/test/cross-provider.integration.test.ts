@@ -19,6 +19,7 @@ import { FallbackLlmProvider } from "../llm/fallback.js";
 import { createDbProviderResolver } from "../llm/resolver.js";
 import { deriveMasterKey, parseMasterKey } from "../secrets/encryption.js";
 import { DrizzleSecretsStore } from "../secrets/store/index.js";
+import { expectOk } from "./assertions.js";
 import { fileDatabaseUrl, fileLlmockUrl } from "./integration-file.js";
 
 const SUITE = randomBytes(4).toString("hex");
@@ -73,42 +74,50 @@ beforeAll(async () => {
   // Two providers, both pointing at llmock (which serves both Anthropic
   // and OpenAI-compatible endpoints from one process). Different secrets
   // and types so a wrong-adapter construction is observable.
-  const anthropic = await tx((trx) =>
-    agentStore.createProvider(trx, {
-      name: tag("anthropic-direct"),
-      type: "anthropic",
-      baseUrl: llmockBaseUrl,
-      secretId: anthropicSecret.id,
-      attrs: {},
-    }),
+  const anthropic = expectOk(
+    await tx((trx) =>
+      agentStore.createProvider(trx, {
+        name: tag("anthropic-direct"),
+        type: "anthropic",
+        baseUrl: llmockBaseUrl,
+        secretId: anthropicSecret.id,
+        attrs: {},
+      }),
+    ),
   );
-  const openai = await tx((trx) =>
-    agentStore.createProvider(trx, {
-      name: tag("xai-grok"),
-      type: "openai_compatible",
-      baseUrl: `${llmockBaseUrl}/v1`,
-      secretId: openaiSecret.id,
-      attrs: { cacheDialect: "none" },
-    }),
+  const openai = expectOk(
+    await tx((trx) =>
+      agentStore.createProvider(trx, {
+        name: tag("xai-grok"),
+        type: "openai_compatible",
+        baseUrl: `${llmockBaseUrl}/v1`,
+        secretId: openaiSecret.id,
+        attrs: { cacheDialect: "none" },
+      }),
+    ),
   );
 
   // Route each model to its provider. Position 0 = primary (no fallback
   // chain — single-row FallbackLlmProvider is a no-op pass-through).
-  await tx((trx) =>
-    agentStore.addModelProvider(trx, {
-      model: MODEL_ANTHROPIC,
-      providerId: anthropic.id,
-      position: 0,
-      userSelectable: true,
-    }),
+  expectOk(
+    await tx((trx) =>
+      agentStore.addModelProvider(trx, {
+        model: MODEL_ANTHROPIC,
+        providerId: anthropic.id,
+        position: 0,
+        userSelectable: true,
+      }),
+    ),
   );
-  await tx((trx) =>
-    agentStore.addModelProvider(trx, {
-      model: MODEL_XAI,
-      providerId: openai.id,
-      position: 0,
-      userSelectable: true,
-    }),
+  expectOk(
+    await tx((trx) =>
+      agentStore.addModelProvider(trx, {
+        model: MODEL_XAI,
+        providerId: openai.id,
+        position: 0,
+        userSelectable: true,
+      }),
+    ),
   );
 });
 

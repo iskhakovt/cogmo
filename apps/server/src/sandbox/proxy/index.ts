@@ -6,7 +6,7 @@ import { match } from "ts-pattern";
 import { z } from "zod";
 import { logger } from "../../logger.js";
 import { describeError } from "../../util/describe-error.js";
-import { ResourceLimitsSchema } from "../types.js";
+import { AdmittedResourceLimitsSchema } from "../types.js";
 import type { VolumeNameLock } from "../volume-name-lock.js";
 import { planContainerCreate } from "./child-plan.js";
 import { childWrites } from "./child-writes.js";
@@ -210,13 +210,14 @@ export class CogmoSocketProxy {
    * registration gets a socket of its own, bound before this resolves; an
    * upsert of a live one replaces its scope, without disrupting connections
    * in flight, and keeps its path, and its anchor unless `scope` names one.
-   * Rejects if the scope's resource limits fail `ResourceLimitsSchema`,
-   * which keeps every nano-CPU count the policy derives a safe integer; if
+   * Rejects if the scope's resource limits fail `AdmittedResourceLimitsSchema`,
+   * which keeps every nano-CPU count the policy derives a safe integer and
+   * at least 1; if
    * the socket can't be bound; and when `unregisterTask` or `close` runs
    * before the bind completes.
    */
   async registerTask(scope: TaskScope): Promise<string> {
-    const limits = ResourceLimitsSchema.safeParse(scope.resourceLimits);
+    const limits = AdmittedResourceLimitsSchema.safeParse(scope.resourceLimits);
     if (!limits.success) {
       throw new Error(
         `task ${scope.taskId} has invalid resource limits: ${z.prettifyError(limits.error)}`,

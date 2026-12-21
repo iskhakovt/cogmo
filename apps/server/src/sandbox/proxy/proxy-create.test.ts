@@ -823,9 +823,27 @@ describe("create policy: resources", () => {
     expect(forwarded().HostConfig.NanoCpus).toBe(500_000_000);
   });
 
+  it("injects one nano-CPU for the smallest limit", async () => {
+    const task = await proxy.registerTask({
+      ...SCOPE,
+      taskId: "019d0000-0000-7000-8000-0000000000cc",
+      resourceLimits: { ...SCOPE.resourceLimits, cpus: 1e-9 },
+    });
+    const r = await requestOverSocket(task, {
+      method: "POST",
+      path: "/containers/create",
+      body: JSON.stringify({ Image: "alpine" }),
+    });
+
+    expect(r.status, r.body).toBe(201);
+    expect(forwarded().HostConfig.NanoCpus).toBe(1);
+  });
+
   it.each([
     0,
     -1,
+    1e-10,
+    9.99e-10,
     1_000_000.0000000001,
     9007200.000000004,
     Number.MAX_VALUE,

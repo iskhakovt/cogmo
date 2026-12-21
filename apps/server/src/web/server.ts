@@ -101,7 +101,7 @@ const LoginBody = z.object({ token: z.string() });
  * server plus the auth-gated oRPC admin API and the static SPA. Exported
  * unbound so tests can use an ephemeral port.
  *
- * Routes: `GET /health` (public; `checks` with a valid session) · `POST /api/session` (public login) ·
+ * Routes: `GET|HEAD /health` (public; `checks` with a valid session) · `POST /api/session` (public login) ·
  * `DELETE /api/session` (gated logout) · `ALL /rpc/*` (gated oRPC) ·
  * `ALL /api/direct/*` (a Direct client's bearer token, no cookie) ·
  * `GET /*` (sirv SPA fallback). Fail-closed: anything gated without a valid
@@ -226,9 +226,14 @@ export function createWebServer(deps: CreateWebServerDeps): WebServer {
       }
     }
 
-    // Public, safe: liveness, with its checks for a valid session.
+    // Public, safe: liveness, with its checks for a valid session. HEAD skips
+    // the session lookup: Node drops the body, and the headers don't depend on it.
     if (method === "GET" && path === "/health") {
       writeHealth(res, deps.liveness, await healthShowsChecks(req));
+      return;
+    }
+    if (method === "HEAD" && path === "/health") {
+      writeHealth(res, deps.liveness, false);
       return;
     }
 

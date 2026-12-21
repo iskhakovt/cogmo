@@ -14,6 +14,7 @@ import {
   CogmoSocketProxy,
   type SandboxCapabilities,
   type SandboxClient,
+  type SandboxSession,
   type SessionSandbox,
 } from "../sandbox/index.js";
 import { fetchRootless } from "../sandbox/proxy/daemon-lookups.js";
@@ -312,9 +313,20 @@ export interface CliSandbox {
    * them starts; null when no backend is configured.
    */
   sandbox: SessionSandbox | null;
-  /** Close the instance row the client inserted, if it did. Idempotent; never rejects. */
+  /**
+   * Wait up to {@link OPEN_SESSIONS_GRACE_MS} for sessions not yet deleted,
+   * one still starting included, to be deleted by their callers, then close
+   * the instance row the client inserted, if it did. Idempotent; never rejects.
+   */
   close(): Promise<void>;
 }
+
+/**
+ * How long a command's close waits for sessions not yet deleted: an approve
+ * that stops waiting at its compile deadline leaves the compile to delete a
+ * session that starts late.
+ */
+const OPEN_SESSIONS_GRACE_MS = 30_000;
 
 /**
  * The sandbox client `cogmo skills` builds: stage 2's backend selection, and
@@ -383,43 +395,55 @@ function localDockerCliSandbox(
       });
     }
   };
-  const sandbox = lazySessionSandbox("local-docker", LOCAL_DOCKER_CAPABILITIES, async () => {
-    const docker = new Docker();
-    // No proxy: the CLI's sessions mount no Docker socket.
-    await checkRootlessDaemons([taskDaemon(docker)], allowRootfulDaemon, systemBootClock);
-    const instance = await core.runInTx((tx) =>
-      core.sandboxStore.insertInstance(tx, { host: hostname(), pid: process.pid }),
-    );
-    row = { id: instance.id, closing: null };
-    closeOnSignals();
-    try {
-      return await opts.createBackend({
-        docker,
-        store: core.sandboxStore,
-        runInTx: core.runInTx,
-        instanceId: instance.id,
-        // The CLI runs no proxy and no reaper, so its sessions' cascades are the lock's only holders.
-        volumeNameLock: new InMemoryVolumeNameLock(),
-      });
-    } catch (e) {
-      // No container carries the row's id yet; the next attempt inserts its own.
+  const { sandbox, awaitOpenSessions } = lazySessionSandbox(
+    "local-docker",
+    LOCAL_DOCKER_CAPABILITIES,
+    async () => {
+      const docker = new Docker();
+      // No proxy: the CLI's sessions mount no Docker socket.
+      await checkRootlessDaemons([taskDaemon(docker)], allowRootfulDaemon, systemBootClock);
+      const instance = await core.runInTx((tx) =>
+        core.sandboxStore.insertInstance(tx, { host: hostname(), pid: process.pid }),
+      );
+      row = { id: instance.id, closing: null };
+      closeOnSignals();
+      try {
+        return await opts.createBackend({
+          docker,
+          store: core.sandboxStore,
+          runInTx: core.runInTx,
+          instanceId: instance.id,
+          // The CLI runs no proxy and no reaper, so its sessions' cascades are the lock's only holders.
+          volumeNameLock: new InMemoryVolumeNameLock(),
+        });
+      } catch (e) {
+        // No container carries the row's id yet; the next attempt inserts its own.
+        await close();
+        row = null;
+        throw e;
+      }
+    },
+  );
+  return {
+    sandbox,
+    close: async () => {
+      await awaitOpenSessions();
       await close();
-      row = null;
-      throw e;
-    }
-  });
-  return { sandbox, close };
+    },
+  };
 }
 
 /**
  * A {@link SessionSandbox} whose client `build` makes on first use; a build
- * that fails is retried by the next call.
+ * that fails is retried by the next call. `awaitOpenSessions` waits, up to
+ * {@link OPEN_SESSIONS_GRACE_MS}, until every session started before it
+ * is called has been deleted or failed to start.
  */
 function lazySessionSandbox(
   backendId: string,
   capabilities: Readonly<SandboxCapabilities>,
   build: () => Promise<SandboxClient>,
-): SessionSandbox {
+): { sandbox: SessionSandbox; awaitOpenSessions: () => Promise<void> } {
   let client: Promise<SandboxClient> | undefined;
   const built = (): Promise<SandboxClient> => {
     client ??= build().catch((e: unknown) => {
@@ -428,11 +452,53 @@ function lazySessionSandbox(
     });
     return client;
   };
-  return {
+  /** One per session started and not yet deleted; settles once it is deleted or its create fails. */
+  const starting = new Set<Promise<void>>();
+  const onDeleted = new Map<SandboxSession, () => void>();
+  const awaitOpenSessions = async (): Promise<void> => {
+    const pending = [...starting];
+    if (pending.length === 0) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const graceOver = new Promise<"grace_over">((resolve) => {
+      timer = setTimeout(() => resolve("grace_over"), OPEN_SESSIONS_GRACE_MS);
+    });
+    const outcome = await Promise.race([Promise.all(pending), graceOver]);
+    clearTimeout(timer);
+    if (outcome === "grace_over") {
+      logger.warn(
+        { backendId, sessions: starting.size },
+        "cli sandbox: a session not deleted at exit may outlive the command",
+      );
+    }
+  };
+  const sandbox: SessionSandbox = {
     backendId,
     capabilities,
     ensureImagePresent: async (image, limits) => (await built()).ensureImagePresent(image, limits),
-    create: async (spec) => (await built()).create(spec),
-    delete: async (session) => (await built()).delete(session),
+    create: async (spec) => {
+      let settle: () => void = () => {};
+      const done = new Promise<void>((resolve) => {
+        settle = resolve;
+      });
+      starting.add(done);
+      void done.then(() => starting.delete(done));
+      try {
+        const session = await (await built()).create(spec);
+        onDeleted.set(session, settle);
+        return session;
+      } catch (e) {
+        settle();
+        throw e;
+      }
+    },
+    delete: async (session) => {
+      try {
+        await (await built()).delete(session);
+      } finally {
+        onDeleted.get(session)?.();
+        onDeleted.delete(session);
+      }
+    },
   };
+  return { sandbox, awaitOpenSessions };
 }

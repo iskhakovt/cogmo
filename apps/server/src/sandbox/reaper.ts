@@ -146,21 +146,19 @@ export async function runReap(deps: ReaperDeps): Promise<ReapResult> {
   }
 
   // 2. Orphan pass — discover from Docker side. The dockerListOk flag
-  // gates the stale-DB pass below: if listContainers failed, an empty
-  // `dockerContainers` array is indistinguishable from "no containers",
-  // and the stale pass would mark every live row `exited`. Skip the
-  // stale pass when we don't have a trusted Docker view.
-  let dockerContainers: ReadonlyArray<ListedContainer> = [];
-  let dockerListOk = false;
-  try {
-    dockerContainers = await deps.docker.listContainers({
-      all: true,
-      filters: MANAGED_FILTER,
-    });
-    dockerListOk = true;
-  } catch (err) {
-    log.warn({ err }, "reaper orphan pass: docker.listContainers failed");
+  // gates the stale-DB pass below: if listContainers failed or was cut
+  // off at its 30-second bound, an empty `dockerContainers` array is
+  // indistinguishable from "no containers", and the stale pass would mark
+  // every live row `exited`. Skip the stale pass when we don't have a
+  // trusted Docker view.
+  const listed = await boundedDaemonCall((abortSignal) =>
+    deps.docker.listContainers({ all: true, filters: MANAGED_FILTER, abortSignal }),
+  );
+  if (listed.isErr()) {
+    log.warn({ err: listed.error.error }, "reaper orphan pass: docker.listContainers failed");
   }
+  const dockerListOk = listed.isOk();
+  const dockerContainers: ReadonlyArray<ListedContainer> = listed.unwrapOr([]);
 
   const liveInstanceIds = new Set(
     (await deps.runInTx((tx) => deps.store.listLiveInstances(tx))).map((i) => i.id),

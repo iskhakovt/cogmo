@@ -1,0 +1,62 @@
+{
+  "fixtures": [
+    {
+      "match": {
+        "userMessage": "<turn_context>\nCurrent time: [NOW]\n\nReply modality: text\n</turn_context>\n\nCreate a skill called btc-spot that fetches the current bitcoin USD price from coingecko (https://api.coingecko.com/api/v3/simple/price?ids=bitcoin&vs_currencies=usd) and returns { price: <number> }. Fetch it with `await ctx.http.get(url)`, which returns a dict with 'status' and 'body' — parse the body with json.loads. Do NOT use urllib or any third-party HTTP library, do NOT declare dependencies in SKILL.md, do NOT create a requirements.lock file.",
+        "model": "claude-sonnet-5",
+        "turnIndex": 2,
+        "hasToolResult": true
+      },
+      "response": {
+        "content": "Submitted the coding task for the `btc-spot` skill — I'll let you know when the plan is ready for your approval.\n\nBy the way, since we haven't properly met: I'm your AI assistant. I don't have your name, role, or timezone on file yet — happy to grab those whenever convenient, no rush.",
+        "usage": {
+          "input_tokens": 2,
+          "cache_creation_input_tokens": 843,
+          "cache_read_input_tokens": 14452,
+          "cache_creation": {
+            "ephemeral_5m_input_tokens": 0,
+            "ephemeral_1h_input_tokens": 843
+          },
+          "output_tokens": 99
+        }
+      },
+      "recordedTimings": {
+        "ttftMs": 597,
+        "interChunkDelaysMs": [
+          0,
+          0,
+          0,
+          167,
+          0,
+          0,
+          0,
+          55,
+          55,
+          50,
+          42,
+          47,
+          46,
+          45,
+          49,
+          55,
+          46,
+          52,
+          53,
+          50,
+          53,
+          47,
+          49,
+          49,
+          0,
+          0,
+          0
+        ],
+        "totalDurationMs": 1607
+      },
+      "metadata": {
+        "systemHash": "115b955b",
+        "toolsHash": "40938454"
+      }
+    }
+  ]
+}

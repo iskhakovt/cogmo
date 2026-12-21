@@ -1,8 +1,12 @@
-import { describe, expect, it, vi } from "vitest";
+import { err, ok } from "neverthrow";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import type { Transactor } from "../../db/index.js";
 import type { CacheDialect } from "../../llm/cache-dialect.js";
-import type { SecretsStore } from "../../secrets/store/index.js";
-import { expectDefined } from "../../test/assertions.js";
-import type { AgentStore } from "../store/index.js";
+import { deriveMasterKey, generateMasterKey, parseMasterKey } from "../../secrets/encryption.js";
+import { DrizzleSecretsStore, type SecretsStore } from "../../secrets/store/index.js";
+import { expectDefined, expectOk } from "../../test/assertions.js";
+import { createTestDatabase } from "../../test/pglite.js";
+import { type AgentStore, DrizzleAgentStore } from "../store/index.js";
 import { addProvider } from "./add-provider.js";
 
 const FAKE_TX = { __mockTx: true } as never;
@@ -21,7 +25,7 @@ interface StubSetup {
 function makeDeps(opts: StubSetup = {}) {
   const putSecret = opts.putSecret ?? vi.fn().mockResolvedValue({ id: "secret-1" });
   const markValidated = opts.markValidated ?? vi.fn().mockResolvedValue(undefined);
-  const createProvider = opts.createProvider ?? vi.fn().mockResolvedValue({ id: "provider-1" });
+  const createProvider = opts.createProvider ?? vi.fn().mockResolvedValue(ok({ id: "provider-1" }));
 
   const secretsStore = { putSecret, markValidated } as unknown as SecretsStore;
   const agentStore = { createProvider } as unknown as AgentStore;
@@ -61,24 +65,22 @@ describe("addProvider — transaction atomicity", () => {
     );
   });
 
-  it("rolls back the secret write when createProvider throws", async () => {
-    // The runInTx fake propagates the rejection; in production a
-    // PostgreSQL UNIQUE violation on llm_providers.name would roll back
-    // the whole transaction including the secret insert.
-    const createProvider = vi.fn().mockRejectedValue(new Error("duplicate key"));
+  it("returns a taken name as an Err from the same transaction", async () => {
+    const createProvider = vi
+      .fn()
+      .mockResolvedValue(err({ kind: "llm_provider_name_taken", name: "anthropic" }));
     const deps = makeDeps({ createProvider });
 
-    await expect(
-      addProvider(deps, {
-        name: "anthropic",
-        type: "anthropic",
-        apiKey: "sk-ant-test-1234567890",
-      }),
-    ).rejects.toThrow(/duplicate key/);
+    const result = await addProvider(deps, {
+      name: "anthropic",
+      type: "anthropic",
+      apiKey: "sk-ant-test-1234567890",
+    });
 
-    // Both writes attempted, but a real DB would discard both via the tx
-    // rollback. Our fake doesn't simulate rollback; the structural
-    // guarantee is "everything ran under the same runInTx callback".
+    expect(result._unsafeUnwrapErr()).toEqual({
+      kind: "llm_provider_name_taken",
+      name: "anthropic",
+    });
     expect(deps.runInTx).toHaveBeenCalledTimes(1);
   });
 
@@ -95,7 +97,7 @@ describe("addProvider — transaction atomicity", () => {
     });
 
     expect(validateOpenAICompatibleKey).not.toHaveBeenCalled();
-    expect(result.validation).toEqual({ valid: true });
+    expect(expectOk(result).validation).toEqual({ valid: true });
     expect(deps.markValidated).toHaveBeenCalledWith(FAKE_TX, "openrouter_api_key");
   });
 
@@ -111,12 +113,42 @@ describe("addProvider — transaction atomicity", () => {
       type: "anthropic",
       apiKey: "sk-ant-bad-1234567890",
     });
-    expect(result.validation.valid).toBe(false);
+    expect(expectOk(result).validation.valid).toBe(false);
     expect(deps.markValidated).not.toHaveBeenCalled();
     // putSecret + createProvider still run — the wizard prompts "save
     // anyway?" semantics live at the caller, not in this domain function.
     expect(deps.putSecret).toHaveBeenCalled();
     expect(deps.createProvider).toHaveBeenCalled();
+  });
+});
+
+describe("addProvider — taken name", () => {
+  let runInTx: Transactor;
+  let close: () => Promise<void>;
+  const key = deriveMasterKey(parseMasterKey(generateMasterKey()), "cogmo/secrets-at-rest/v1");
+  const secretsStore = new DrizzleSecretsStore(key);
+  const agentStore = new DrizzleAgentStore();
+
+  beforeAll(async () => {
+    ({ tx: runInTx, close } = await createTestDatabase());
+  });
+
+  afterAll(async () => {
+    await close();
+  });
+
+  it("returns an Err and keeps the existing provider's key", async () => {
+    const deps = { runInTx, agentStore, secretsStore };
+    const args = { name: "claude", type: "anthropic", validation: { valid: true } } as const;
+    expectOk(await addProvider(deps, { ...args, apiKey: "sk-ant-first-1234567890" }));
+
+    const second = await addProvider(deps, { ...args, apiKey: "sk-ant-second-1234567890" });
+
+    expect(second._unsafeUnwrapErr()).toEqual({ kind: "llm_provider_name_taken", name: "claude" });
+    expect(await runInTx((tx) => secretsStore.getSecret(tx, "claude_api_key"))).toBe(
+      "sk-ant-first-1234567890",
+    );
+    expect(await runInTx((tx) => agentStore.listProviders(tx))).toHaveLength(1);
   });
 });
 

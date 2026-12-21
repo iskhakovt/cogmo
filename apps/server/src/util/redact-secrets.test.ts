@@ -192,6 +192,67 @@ describe("redactSecretsInText", () => {
     expect(redactSecretsInText(input)).toBe(expected);
   });
 
+  /** Shaped like an OpenAI key: base64url either side of the `T3BlbkFJ` marker. */
+  const OPENAI_BODY = `${"aB3_-Zq9".repeat(9)}xyT3BlbkFJ${"Kp-7_wE2".repeat(9)}uv`;
+  /** Shaped like an OpenRouter key: 64 lowercase hex characters. */
+  const OPENROUTER_KEY = `sk-or-v1-${"0123456789abcdef".repeat(4)}`;
+
+  it.each(["proj", "svcacct", "admin"])("masks an OpenAI sk-%s- key", (kind) => {
+    expect(redactSecretsInText(`OPENAI_API_KEY=sk-${kind}-${OPENAI_BODY} rest`)).toBe(
+      `OPENAI_API_KEY=sk-${kind}-REDACTED rest`,
+    );
+  });
+
+  it("masks an OpenAI key whole when its body holds a GitHub token prefix", () => {
+    const key = `sk-proj-${"aB3_-Zq9".repeat(6)}ghp_${"A1b2C3d4".repeat(3)}T3BlbkFJ${"Kp-7_wE2".repeat(9)}uv`;
+
+    expect(redactSecretsInText(`OPENAI_API_KEY=${key} rest`)).toBe(
+      "OPENAI_API_KEY=sk-proj-REDACTED rest",
+    );
+  });
+
+  it.each([
+    [
+      "an Anthropic key whose body holds an OpenAI key",
+      `sk-ant-api03-aask-proj-${"b".repeat(20)}T3BlbkFJxyz`,
+      "sk-ant-REDACTED",
+    ],
+    [
+      "an OpenAI key whose body holds an Anthropic key",
+      `sk-proj-${"aB3_-Zq9".repeat(3)}sk-ant-api03-${"c".repeat(20)}T3BlbkFJxyz`,
+      "sk-proj-REDACTED",
+    ],
+    [
+      "a URL whose password is an OpenAI key",
+      `https://u:sk-proj-${OPENAI_BODY}@h/x`,
+      "https://REDACTED@h/x",
+    ],
+    [
+      "a GitHub token running into an OpenAI key it partly overlaps",
+      `ghp_${"A".repeat(20)}sk-proj-${OPENAI_BODY}`,
+      "ghp_REDACTED",
+    ],
+  ])("masks overlapping shapes as one: %s", (_label, input, expected) => {
+    expect(redactSecretsInText(input)).toBe(expected);
+  });
+
+  it.each([
+    ["alone", OPENROUTER_KEY, "sk-or-v1-REDACTED"],
+    [
+      "in a JSON-escaped error body",
+      String.raw`{"msg":"llm failed","body":"Incorrect API key: ${OPENROUTER_KEY}\n"}`,
+      String.raw`{"msg":"llm failed","body":"Incorrect API key: sk-or-v1-REDACTED\n"}`,
+    ],
+    [
+      "as a bearer",
+      `Authorization: Bearer ${OPENROUTER_KEY}`,
+      "Authorization: Bearer sk-or-v1-REDACTED",
+    ],
+    ["cut short", `key ${OPENROUTER_KEY.slice(0, 9 + 24)}`, "key sk-or-v1-REDACTED"],
+  ])("masks an OpenRouter key %s", (_label, input, expected) => {
+    expect(redactSecretsInText(input)).toBe(expected);
+  });
+
   it.each([
     ["an scp-style remote", "To git@github.com:o/r.git"],
     ["a URL with no userinfo", "remote: https://github.com/o/r/pull/new/cogmo/abc"],
@@ -204,13 +265,18 @@ describe("redactSecretsInText", () => {
     ["a word ending in a token prefix", "highs_and_lows_of_the_quarterly_report"],
     ["another such word", "laughs_per_minute_aggregate_counter_v2"],
     ["a hyphenated word ending in sk", "task-ant-colony-simulation-config-file"],
+    ["a hyphenated word ending in sk-proj", "task-proj-management-overview-document-template"],
+    ["an OpenAI-prefixed word without the marker", `sk-svcacct-${"a".repeat(80)}`],
+    ["a hyphenated word ending in sk-or", "risk-or-v1-assessment-checklist-for-the-quarter"],
+    ["OpenRouter's masked key label", "sk-or-v1-0e6...1c96"],
+    ["an OpenRouter-prefixed word that is not hex", "sk-or-v1-configuration-overview-document"],
   ])("leaves %s untouched", (_label, input) => {
     expect(redactSecretsInText(input)).toBe(input);
   });
 
   it("is idempotent", () => {
     const once = redactSecretsInText(
-      `https://u:${PAT}@github.com ${PAT} sk-ant-api03-${"y".repeat(30)}`,
+      `https://u:${PAT}@github.com ${PAT} sk-ant-api03-${"y".repeat(30)} sk-proj-${OPENAI_BODY} ${OPENROUTER_KEY}`,
     );
     expect(redactSecretsInText(once)).toBe(once);
   });
@@ -218,17 +284,24 @@ describe("redactSecretsInText", () => {
   // A linear pass over 200k characters takes milliseconds, a quadratic one
   // tens of seconds, so a 5 s bound holds under any test load. A regex runs
   // synchronously, out of reach of the test timeout, so a larger input would
-  // only make a regression block its worker for longer before failing.
+  // only make a regression block its worker for longer before failing. Keys
+  // after the adversarial run show each shape still ran over all of it.
   it.each([
     ["a long word", "a".repeat(200_000)],
     ["repeated scheme separators", "://x".repeat(50_000)],
     ["repeated token prefixes", "ghp_".repeat(50_000)],
     ["repeated key prefixes", "sk-ant-".repeat(30_000)],
-  ])("stays linear on %s", (_label, input) => {
+    ["repeated OpenAI key prefixes", "sk-proj-".repeat(25_000)],
+    ["OpenAI key prefixes with no marker", `sk-admin-${"a".repeat(100)}`.repeat(1_800)],
+    ["repeated OpenRouter key prefixes", "sk-or-v1-".repeat(22_000)],
+    ["repeated valid tokens", `${PAT} ${OPENROUTER_KEY} `.repeat(1_800)],
+  ])("stays linear on %s", (_label, run) => {
+    const input = `${run} ${PAT} sk-proj-${OPENAI_BODY} ${OPENROUTER_KEY}`;
     const start = performance.now();
-    redactSecretsInText(input);
-    truncationSafeLength(input);
+    const output = redactSecretsInText(input);
+    truncationSafeLength(run);
     expect(performance.now() - start).toBeLessThan(5_000);
+    expect(output.endsWith(" ghp_REDACTED sk-proj-REDACTED sk-or-v1-REDACTED")).toBe(true);
   });
 });
 
@@ -274,6 +347,8 @@ describe("truncationSafeLength", () => {
     ["a last run after a tab", "a\tghs_123", 2],
     ["a whole text that is one run", "/bot123:abc", 0],
     ["an encoded token the cut ran through", "fetch https%3A%2F%2Fh%2Fbot12", 21],
+    ["an OpenAI key the cut ran through", "env\nOPENAI_API_KEY=sk-proj-aB3_", 19],
+    ["an OpenRouter key the cut ran through", "auth Bearer sk-or-v1-0e6", 12],
   ])("keeps all before a cut secret could begin: %s", (_label, text, expected) => {
     expect(truncationSafeLength(text)).toBe(expected);
   });

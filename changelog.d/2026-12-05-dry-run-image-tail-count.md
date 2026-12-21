@@ -1,0 +1,1 @@
+The register dry run counts a skills-image tail it cuts past its first 100 findings (`ruff: skills/<name>/skill.py: and 20 more ruff findings`) as the findings it stands for, not as one, and keeps the tail's file.

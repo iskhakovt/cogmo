@@ -9,10 +9,18 @@ import { logger } from "../logger.js";
 import { abortable } from "../util/abortable.js";
 import { isBlockedAddress, type ResolveHost } from "../util/blocked-address.js";
 import { describeError } from "../util/describe-error.js";
+import { type CappedBody, readCapped } from "../util/read-capped.js";
 import { AbortError, withRetry } from "../util/with-retry.js";
 import { defineTool, reject, type ToolRejection, type ToolSpec } from "./tools.js";
 
 const MAX_CONTENT_LENGTH = 50_000;
+
+/**
+ * The most of a body read before extraction. A page's HTML runs to several
+ * times its text, so this sits well above `MAX_CONTENT_LENGTH`; past it the
+ * read stops and the head is used.
+ */
+const MAX_BODY_BYTES = 5 * 1024 * 1024;
 
 const MAX_REDIRECTS = 10;
 
@@ -256,19 +264,35 @@ function createFetchUrl(tavilyApiKey: string | undefined, resolveHost: ResolveHo
     }),
     handler: async (input) => {
       const direct = await directFetch(new URL(input.url), resolveHost);
-      const fetched: Result<string, ToolRejection> = direct.isOk()
+      const fetched: Result<Page, ToolRejection> = direct.isOk()
         ? ok(direct.value)
-        : await afterDirectFailure(direct.error, input.url, tavilyApiKey);
-      if (fetched.isErr()) return err(fetched.error);
-      let content = fetched.value;
-
-      if (content.length > MAX_CONTENT_LENGTH) {
-        content = `${content.slice(0, MAX_CONTENT_LENGTH)}\n\n[Content truncated at ${MAX_CONTENT_LENGTH} characters]`;
-      }
-
-      return ok(content || "No content could be extracted from this URL.");
+        : (await afterDirectFailure(direct.error, input.url, tavilyApiKey)).map(
+            (text): Page => ({ text, body: "whole" }),
+          );
+      return fetched.map(formatPage);
     },
   });
+}
+
+/** A page's text, and whether it came from all of the body or its head. */
+interface Page {
+  text: string;
+  body: CappedBody["kind"];
+}
+
+/** The tool's answer: the text cut at `MAX_CONTENT_LENGTH`, each cut noted. */
+function formatPage(page: Page): string {
+  const text =
+    page.text.length > MAX_CONTENT_LENGTH
+      ? `${page.text.slice(0, MAX_CONTENT_LENGTH)}\n\n[Content truncated at ${MAX_CONTENT_LENGTH} characters]`
+      : page.text || "No content could be extracted from this URL.";
+  return match(page.body)
+    .with("whole", () => text)
+    .with(
+      "truncated",
+      () => `${text}\n\n[Content truncated: the body ran past ${MAX_BODY_BYTES} bytes]`,
+    )
+    .exhaustive();
 }
 
 /**
@@ -335,7 +359,7 @@ function afterDirectFailure(
 async function directFetch(
   url: URL,
   resolveHost: ResolveHost,
-): Promise<Result<string, DirectFetchFailure>> {
+): Promise<Result<Page, DirectFetchFailure>> {
   let attempt = 0;
   let retrying: RetryableFailure | undefined;
   const reached = await withRetry(
@@ -388,15 +412,16 @@ async function directFetch(
   if (reached.isErr()) return err(reached.error);
 
   const { response, finalUrl } = reached.value;
-  const body = await response.text().then(
-    (text) => ok(text),
+  const body = await readCapped(response, MAX_BODY_BYTES).then(
+    (capped) => ok(capped),
     (e: unknown) => err(transientFailure(e)),
   );
   if (body.isErr()) return err(body.error);
   const contentType = response.headers.get("content-type") ?? "";
-  return contentType.includes("text/html")
-    ? Result.fromThrowable(extractArticle, transientFailure)(body.value, finalUrl.href)
-    : ok(body.value);
+  const text = contentType.includes("text/html")
+    ? Result.fromThrowable(extractArticle, transientFailure)(body.value.text, finalUrl.href)
+    : ok(body.value.text);
+  return text.map((t): Page => ({ text: t, body: body.value.kind }));
 }
 
 function retriesExhausted(failure: RetryableFailure): DirectFetchFailure {

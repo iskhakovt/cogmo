@@ -73,8 +73,8 @@ function capped(
  * denied. With neither, `NanoCpus` is injected, rounded down to whole
  * nano-CPUs, and a lone `CpuPeriod` dropped, since a period means nothing
  * without a quota. A request is compared with the limit's exact value.
- * `registerTask` holds the limit to `ResourceLimitsSchema`'s range, so the
- * injected count is a safe integer.
+ * `registerTask` holds the limit to `AdmittedResourceLimitsSchema`'s range,
+ * so the injected count is a safe integer of at least 1.
  */
 function cpuQuantity(host: ResourceRequest, cpus: number): Result<CpuFields, ProxyRejection> {
   const limit = exactRatio(cpus);

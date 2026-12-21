@@ -50,12 +50,25 @@ export function parseBody<S extends z.ZodType>(
  * Zero as the daemon reads a field nobody set: `null`, `false`, `0`, `""`,
  * an empty list (except under `EMPTY_LIST_SETS`), or an object whose values
  * are all zero. The Docker CLI sends `Devices` and the `Blkio*` device lists
- * as `[]`.
+ * as `[]`. The walk keeps its own stack, so an object of any depth is read
+ * without exhausting the call stack.
  */
 export function isZero(key: string, value: unknown): boolean {
+  const pending: Array<[string, unknown]> = [[key, value]];
+  for (let next = pending.pop(); next !== undefined; next = pending.pop()) {
+    const [k, v] = next;
+    if (isJsonObject(v)) {
+      for (const entry of Object.entries(v)) pending.push(entry);
+    } else if (!isLeafZero(k, v)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function isLeafZero(key: string, value: unknown): boolean {
   if (value === null || value === false || value === 0 || value === "") return true;
-  if (Array.isArray(value)) return value.length === 0 && !EMPTY_LIST_SETS.has(key.toLowerCase());
-  return isJsonObject(value) && Object.entries(value).every(([k, v]) => isZero(k, v));
+  return Array.isArray(value) && value.length === 0 && !EMPTY_LIST_SETS.has(key.toLowerCase());
 }
 
 function isJsonObject(value: unknown): value is Record<string, unknown> {

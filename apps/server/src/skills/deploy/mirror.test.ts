@@ -108,6 +108,17 @@ describe("mirrorMain", () => {
     expect(d.store.recordMirrorLanded).toHaveBeenCalledWith(FAKE_TX, sha);
   });
 
+  it("pushes to an origin that starts with a dash as a repository, not an option", async () => {
+    const sha = await commitLocal("a");
+    const dashUrl = "-dash@host.invalid:o/skills.git";
+    await git(local, "config", "remote.origin.url", dashUrl);
+    // pushInsteadOf points the dash-leading URL at the remote once git reads it as a repository.
+    await git(local, "config", `url.${remote}.pushInsteadOf`, dashUrl);
+
+    expect(await mirrorMain(deps(), local, sha)).toEqual({ kind: "landed", sha });
+    expect(await git(remote, "rev-parse", "refs/heads/main")).toBe(sha);
+  });
+
   it("records diverged when a remote main local main does not descend from rejects the push", async () => {
     const theirs = await commitLocal("theirs");
     await git(local, "push", "-q", remote, `${theirs}:refs/heads/main`);
@@ -349,6 +360,16 @@ describe("readRemoteMain", () => {
     expect(await readRemoteMain(d, local)).toEqual(ok(sha));
     await git(local, "remote", "remove", "origin");
     expect(await readRemoteMain(d, local)).toEqual(ok(null));
+  });
+
+  it("reads an origin that starts with a dash as a repository, not an option", async () => {
+    const marker = join(root, "upload-pack-ran");
+    await git(local, "config", "remote.origin.url", `--upload-pack=touch ${marker};`);
+
+    const remoteMain = await readRemoteMain(deps(), local);
+
+    expect(remoteMain._unsafeUnwrapErr()).toMatchObject({ kind: "unreadable" });
+    await expect(readFile(marker)).rejects.toThrow(/ENOENT/);
   });
 
   it("returns unreadable for a remote it cannot reach", async () => {

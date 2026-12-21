@@ -26,7 +26,7 @@ export async function validateAnthropicKey(
     if (res.status === 401) return { valid: false, error: "Invalid API key" };
     return { valid: false, error: `Unexpected response: ${res.status}` };
   } catch (err) {
-    return { valid: false, error: `Connection failed: ${(err as Error).message}` };
+    return { valid: false, error: `Connection failed: ${messageOf(err)}` };
   }
 }
 
@@ -44,7 +44,7 @@ export async function validateOpenAICompatibleKey(
     if (res.status === 401) return { valid: false, error: "Invalid API key" };
     return { valid: false, error: `Unexpected response: ${res.status}` };
   } catch (err) {
-    return { valid: false, error: `Connection failed: ${(err as Error).message}` };
+    return { valid: false, error: `Connection failed: ${messageOf(err)}` };
   }
 }
 
@@ -63,7 +63,7 @@ export async function validateTelegramToken(token: string): Promise<ValidationRe
       meta: { botUsername: body.result?.username ?? "unknown" },
     };
   } catch (err) {
-    return { valid: false, error: `Connection failed: ${(err as Error).message}` };
+    return { valid: false, error: `Connection failed: ${messageOf(err)}` };
   }
 }
 
@@ -81,7 +81,7 @@ export async function validateTavilyKey(apiKey: string): Promise<ValidationResul
     }
     return { valid: false, error: `Unexpected response: ${res.status}` };
   } catch (err) {
-    return { valid: false, error: `Connection failed: ${(err as Error).message}` };
+    return { valid: false, error: `Connection failed: ${messageOf(err)}` };
   }
 }
 
@@ -121,7 +121,7 @@ export async function validateGitHubPat(pat: string): Promise<ValidationResult> 
     }
     return { valid: true, meta: { login: body.login, id: String(body.id) } };
   } catch (err) {
-    return { valid: false, error: `Connection failed: ${(err as Error).message}` };
+    return { valid: false, error: `Connection failed: ${messageOf(err)}` };
   }
 }
 
@@ -146,7 +146,7 @@ export async function validateClaudeCodeOauthToken(token: string): Promise<Valid
     if (res.status === 401) return { valid: false, error: "Token rejected (401 Unauthorized)" };
     return { valid: false, error: `Unexpected response: ${res.status}` };
   } catch (err) {
-    return { valid: false, error: `Connection failed: ${(err as Error).message}` };
+    return { valid: false, error: `Connection failed: ${messageOf(err)}` };
   }
 }
 
@@ -157,6 +157,31 @@ export async function validateHindsight(url: string): Promise<ValidationResult> 
     if (res.ok) return { valid: true };
     return { valid: false, error: `Health check returned ${res.status}` };
   } catch (err) {
-    return { valid: false, error: `Connection failed: ${(err as Error).message}` };
+    return { valid: false, error: `Connection failed: ${messageOf(err)}` };
+  }
+}
+
+const UNPRINTABLE = "unprintable thrown value";
+
+/**
+ * A caught value's text: its string `message` when it has one, else the value
+ * stringified. Total: reading `message` or stringifying can itself throw (a
+ * throwing getter or proxy trap, a revoked proxy, a null-prototype object), and
+ * either failure yields a fixed placeholder.
+ */
+function messageOf(err: unknown): string {
+  if ((typeof err === "object" && err !== null) || typeof err === "function") {
+    let message: unknown;
+    try {
+      message = Reflect.get(err, "message");
+    } catch {
+      return UNPRINTABLE;
+    }
+    if (typeof message === "string") return message;
+  }
+  try {
+    return String(err);
+  } catch {
+    return UNPRINTABLE;
   }
 }

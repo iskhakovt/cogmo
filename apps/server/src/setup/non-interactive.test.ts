@@ -9,6 +9,7 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { eq } from "drizzle-orm";
+import { err } from "neverthrow";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { DrizzleAgentStore } from "../agent/store/index.js";
 import { llmProviders, modelProviders } from "../agent/store/schema.js";
@@ -114,6 +115,29 @@ function tempFile(content: string): string {
 // --- validateNonInteractive + persistNonInteractive ---
 
 describe("non-interactive setup", () => {
+  it("fails setup when a concurrent run takes the provider name", async () => {
+    const spy = vi
+      .spyOn(agentStore, "createProvider")
+      .mockResolvedValueOnce(err({ kind: "llm_provider_name_taken", name: "anthropic" }));
+
+    await expect(persist(baseEnv(), validators())).rejects.toThrow(
+      'setup: a provider named "anthropic" already exists',
+    );
+    spy.mockRestore();
+  });
+
+  it("fails setup and writes no route when a concurrent run takes the model's position", async () => {
+    const spy = vi
+      .spyOn(agentStore, "addModelProvider")
+      .mockResolvedValueOnce(err({ kind: "model_position_taken", model: "m", position: 0 }));
+
+    await expect(persist(baseEnv(), validators())).rejects.toThrow(
+      'setup: "m" already has a provider at position 0',
+    );
+    expect(await db.select().from(modelProviders)).toEqual([]);
+    spy.mockRestore();
+  });
+
   it("writes provider + model_providers + secret with only the required vars", async () => {
     const v = validators();
     await persist(baseEnv(), v);

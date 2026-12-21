@@ -44,7 +44,7 @@ Pointers are relative to `apps/server/src/` unless they start with `design/`, `a
 | D3 | Medium | The docs say a truncating turn opens an epoch; one opens only when the configuration digest or history start changes. | addressed (#766) | design/context-management.md, agent/handle-message/finalize-turn-context.ts |
 | D4 | Medium | The `[confirmed]` proxy design specifies ownership checks, row inserts, an allowed-mount set, inherited caps and crash resume; none is implemented. | open (todo) | design/sandbox.md |
 | D5 | Medium | The scheduling doc claims advance and emit share a transaction, a cap of 50 (the code uses 200), one-offs through a deferred Inngest event, and drift anchored to the schedule, all contradicted by the code. | open (todo) | design/scheduling.md, agent/scheduling/ticker.ts |
-| D6 | Medium | The coding doc names a weekly WIP-ref prune that does not exist, a permission-prompt wait that is no longer a step wait, and an auth failure reason with no writer. | partly addressed (#706; the WIP-ref prune and the permission-prompt wait remain) | design/coding-delegation.md |
+| D6 | Medium | The coding doc names a weekly WIP-ref prune that does not exist, a permission-prompt wait that is no longer a step wait, and an auth failure reason with no writer. | addressed (#706, #878) | design/coding-delegation.md |
 | D7 | Low | AGENTS.md lists 9 of 17 modules and the store-pattern rule lists 2 of 10 stores. | addressed (#726) | AGENTS.md, .agents/rules/store-pattern.md |
 | D8 | Low | The data-model index misses 16 live tables and lists four live ones as deferred. | open (todo) | design/data-model.md |
 | D9 | Medium | The architecture doc describes background work through the Claude CLI, tools through MCP and a future SSE interface, and says nothing about skills, sandbox, pipelines or the web UI. | addressed (#693, #726) | design/architecture.md |
@@ -60,7 +60,7 @@ Pointers are relative to `apps/server/src/` unless they start with `design/`, `a
 | A7 | Low | The sysbox worker host and worker import each other's values, which the code-style rule forbids. | open (todo) | skills/worker-sysbox/host.ts, skills/worker-sysbox/worker.ts |
 | A8 | Medium | The agent loop, repair, the transport and skills stores, the Daytona client and the agentic pipeline stage are each several modules in one file, which is where replay invariants are hardest to review. | open (todo) | agent/loop.ts, agent/repair.ts, transport/store/index.ts, skills/store/index.ts, sandbox/daytona/client.ts, agent/pipeline/run-agentic-stage.ts |
 | A9 | Low | The LLM layer signals expected failures through Error subclasses matched by instanceof and unwraps Results into throws, against the rule that expected failures are values. | open (todo) | llm/errors.ts, agent/loop.ts, agent/repair.ts, llm/typed.ts |
-| A10 | Low | The orphan run-branch sweep gates its delete steps on a bare-body clock. | open (todo) | agent/coding/cleanup-orphan-run-branches.ts |
+| A10 | Low | The orphan run-branch sweep gates its delete steps on a bare-body clock. | addressed (#877); the sweep was removed with the git-remote transport (#948) | agent/coding/cleanup-orphan-run-branches.ts |
 | S1 | Medium | The steering rule lifecycle was a boolean plus a timestamp whose meaning depended on the source. | addressed (#703) | agent/store/schema/steering-rules.ts |
 | S2 | Medium | Pipeline run failure reasons were free text compared as strings. | addressed (#705) | agent/pipeline/store/schema.ts |
 | S3 | Medium | Coding tasks held seven nullable per-state columns with no CHECK and a free-text failure reason. | addressed (#706) | agent/coding/store/schema.ts |
@@ -82,7 +82,7 @@ Pointers are relative to `apps/server/src/` unless they start with `design/`, `a
 | L11 | Low | Pipeline output schemas the model writes compile with Ajv's strict mode off, which leaves regex patterns unchecked. | open (todo) | agent/pipeline/output-schema.ts |
 | L12 | Low | Approve recompiles the lockfile, so a reviewed sha becomes unapprovable once a transitive dependency publishes a release. | open (todo) | skills/deploy/approve.ts |
 | L13 | Low | The skills-remote wizard step imports the full environment at load, so every setup run requires the Hindsight variables. | open (todo) | setup/wizard/skills-remote.ts |
-| L14 | Low | A duplicate provider name in the CLI surfaces as a raw database error with its SQL instead of a value. | open (todo) | cli/provider.ts, cli/model.ts |
+| L14 | Low | A duplicate provider name in the CLI surfaces as a raw database error with its SQL instead of a value. | addressed | cli/provider.ts, cli/model.ts |
 | L15 | Low | A push failure on one streaming target fails the LLM iteration, re-running and re-billing the stream to the healthy targets. | open (todo) | agent/handle-message/, transport/delivery-router.ts |
 
 ## Architecture

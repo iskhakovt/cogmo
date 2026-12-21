@@ -25,7 +25,11 @@
         "src/temporal/test/workflows.ts",
         "src/temporal/test/hold-interceptor.ts",
         "src/temporal/test/fault-interceptor.ts",
-        "src/temporal/test/disallowed.workflow.ts"
+        "src/temporal/test/disallowed.workflow.ts",
+        // The probe process otel.test.ts bundles by path and preloads with otel.ts.
+        "src/test/otel-pino-probe.ts",
+        // The snapshot builder pglite-setup.ts runs by path in a process of its own.
+        "src/test/pglite-snapshot.ts"
       ],
       "project": ["src/**/*.ts", "scripts/**/*.ts", "test/**/*.ts", "dev/**/*.ts"],
       "ignoreDependencies": [

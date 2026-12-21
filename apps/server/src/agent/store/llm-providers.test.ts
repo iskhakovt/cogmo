@@ -6,7 +6,7 @@ import type { CacheDialect } from "../../llm/cache-dialect.js";
 import type { ExtraBody } from "../../llm/extra-body.js";
 import { deriveMasterKey, generateMasterKey, parseMasterKey } from "../../secrets/encryption.js";
 import { DrizzleSecretsStore } from "../../secrets/store/index.js";
-import { expectDefined } from "../../test/assertions.js";
+import { expectDefined, expectOk } from "../../test/assertions.js";
 import { createTestDatabase, truncateAll } from "../../test/pglite.js";
 import { DrizzleLlmProviderStore } from "./llm-providers.js";
 import type { ProviderAttrs } from "./schema.js";
@@ -40,13 +40,15 @@ describe("DrizzleLlmProviderStore", () => {
           plaintext: "sk-test",
         }),
       );
-      return tx((trx) =>
-        store.createProvider(trx, {
-          name,
-          type: "anthropic",
-          secretId,
-          attrs: {},
-        }),
+      return expectOk(
+        await tx((trx) =>
+          store.createProvider(trx, {
+            name,
+            type: "anthropic",
+            secretId,
+            attrs: {},
+          }),
+        ),
       );
     }
 
@@ -54,6 +56,26 @@ describe("DrizzleLlmProviderStore", () => {
       const { id } = await seedProvider();
       const provider = await tx((trx) => store.getProvider(trx, id));
       expect(provider).toMatchObject({ name: "test-provider", type: "anthropic" });
+    });
+
+    it("returns a taken name as a value and leaves the transaction usable", async () => {
+      await seedProvider("claude");
+      const { id: secretId } = await tx((trx) =>
+        secretsStore.putSecret(trx, { name: "other_key", plaintext: "sk-test" }),
+      );
+
+      const { created, listed } = await tx(async (trx) => ({
+        created: await store.createProvider(trx, {
+          name: "claude",
+          type: "anthropic",
+          secretId,
+          attrs: {},
+        }),
+        listed: await store.listProviders(trx),
+      }));
+
+      expect(created).toMatchObject({ error: { kind: "llm_provider_name_taken", name: "claude" } });
+      expect(listed.map((p) => p.name)).toEqual(["claude"]);
     });
 
     it("lists providers", async () => {
@@ -67,14 +89,16 @@ describe("DrizzleLlmProviderStore", () => {
       const { id: secretId } = await tx((trx) =>
         secretsStore.putSecret(trx, { name: "gateway_key", plaintext: "sk-test" }),
       );
-      return tx((trx) =>
-        store.createProvider(trx, {
-          name: "gateway",
-          type: "openai_compatible",
-          baseUrl: "https://gateway.internal/v1",
-          secretId,
-          attrs,
-        }),
+      return expectOk(
+        await tx((trx) =>
+          store.createProvider(trx, {
+            name: "gateway",
+            type: "openai_compatible",
+            baseUrl: "https://gateway.internal/v1",
+            secretId,
+            attrs,
+          }),
+        ),
       );
     }
 
@@ -152,13 +176,15 @@ describe("DrizzleLlmProviderStore", () => {
 
     it("deleteProvider cascades to model_providers", async () => {
       const { id: providerId } = await seedProvider();
-      await tx((trx) =>
-        store.addModelProvider(trx, {
-          model: "claude-test",
-          providerId,
-          position: 0,
-          userSelectable: true,
-        }),
+      expectOk(
+        await tx((trx) =>
+          store.addModelProvider(trx, {
+            model: "claude-test",
+            providerId,
+            position: 0,
+            userSelectable: true,
+          }),
+        ),
       );
 
       await tx((trx) => store.deleteProvider(trx, providerId));
@@ -176,22 +202,26 @@ describe("DrizzleLlmProviderStore", () => {
           plaintext: "sk-test",
         }),
       );
-      return tx((trx) =>
-        store.createProvider(trx, { name, type: "anthropic", secretId, attrs: {} }),
+      return expectOk(
+        await tx((trx) =>
+          store.createProvider(trx, { name, type: "anthropic", secretId, attrs: {} }),
+        ),
       );
     }
 
     describe("extra body", () => {
       async function seedRow(extraBody?: ExtraBody | null) {
         const { id: providerId } = await seedProviderWithSecret("custom");
-        await tx((trx) =>
-          store.addModelProvider(trx, {
-            model: "qwen-3-6-plus",
-            providerId,
-            position: 0,
-            userSelectable: true,
-            ...(extraBody !== undefined && { extraBody }),
-          }),
+        expectOk(
+          await tx((trx) =>
+            store.addModelProvider(trx, {
+              model: "qwen-3-6-plus",
+              providerId,
+              position: 0,
+              userSelectable: true,
+              ...(extraBody !== undefined && { extraBody }),
+            }),
+          ),
         );
         return providerId;
       }
@@ -237,13 +267,15 @@ describe("DrizzleLlmProviderStore", () => {
 
       it("changes only the (model, provider) row it names", async () => {
         const providerId = await seedRow();
-        await tx((trx) =>
-          store.addModelProvider(trx, {
-            model: "other-model",
-            providerId,
-            position: 0,
-            userSelectable: true,
-          }),
+        expectOk(
+          await tx((trx) =>
+            store.addModelProvider(trx, {
+              model: "other-model",
+              providerId,
+              position: 0,
+              userSelectable: true,
+            }),
+          ),
         );
 
         await tx((trx) =>
@@ -320,21 +352,25 @@ describe("DrizzleLlmProviderStore", () => {
       const { id: fallbackId } = await seedProviderWithSecret("fallback");
       const { id: primaryId } = await seedProviderWithSecret("primary");
 
-      await tx((trx) =>
-        store.addModelProvider(trx, {
-          model: "claude-sonnet-4",
-          providerId: fallbackId,
-          position: 1,
-          userSelectable: true,
-        }),
+      expectOk(
+        await tx((trx) =>
+          store.addModelProvider(trx, {
+            model: "claude-sonnet-4",
+            providerId: fallbackId,
+            position: 1,
+            userSelectable: true,
+          }),
+        ),
       );
-      await tx((trx) =>
-        store.addModelProvider(trx, {
-          model: "claude-sonnet-4",
-          providerId: primaryId,
-          position: 0,
-          userSelectable: true,
-        }),
+      expectOk(
+        await tx((trx) =>
+          store.addModelProvider(trx, {
+            model: "claude-sonnet-4",
+            providerId: primaryId,
+            position: 0,
+            userSelectable: true,
+          }),
+        ),
       );
 
       const rows = await tx((trx) => store.listProvidersForModel(trx, "claude-sonnet-4"));
@@ -348,21 +384,25 @@ describe("DrizzleLlmProviderStore", () => {
 
     it("removes model_providers by provider", async () => {
       const { id: providerId } = await seedProviderWithSecret("removable");
-      await tx((trx) =>
-        store.addModelProvider(trx, {
-          model: "model-a",
-          providerId,
-          position: 0,
-          userSelectable: true,
-        }),
+      expectOk(
+        await tx((trx) =>
+          store.addModelProvider(trx, {
+            model: "model-a",
+            providerId,
+            position: 0,
+            userSelectable: true,
+          }),
+        ),
       );
-      await tx((trx) =>
-        store.addModelProvider(trx, {
-          model: "model-b",
-          providerId,
-          position: 0,
-          userSelectable: true,
-        }),
+      expectOk(
+        await tx((trx) =>
+          store.addModelProvider(trx, {
+            model: "model-b",
+            providerId,
+            position: 0,
+            userSelectable: true,
+          }),
+        ),
       );
 
       await tx((trx) => store.removeModelProvidersByProvider(trx, providerId));
@@ -371,17 +411,19 @@ describe("DrizzleLlmProviderStore", () => {
       expect(await tx((trx) => store.listProvidersForModel(trx, "model-b"))).toEqual([]);
     });
 
-    it("enforces unique (model, position)", async () => {
+    it("returns a taken (model, position) as a value", async () => {
       const { id: p1 } = await seedProviderWithSecret("p1");
       const { id: p2 } = await seedProviderWithSecret("p2");
 
-      await tx((trx) =>
-        store.addModelProvider(trx, {
-          model: "claude-test",
-          providerId: p1,
-          position: 0,
-          userSelectable: true,
-        }),
+      expectOk(
+        await tx((trx) =>
+          store.addModelProvider(trx, {
+            model: "claude-test",
+            providerId: p1,
+            position: 0,
+            userSelectable: true,
+          }),
+        ),
       );
 
       await expect(
@@ -393,7 +435,55 @@ describe("DrizzleLlmProviderStore", () => {
             userSelectable: true,
           }),
         ),
-      ).rejects.toThrow();
+      ).resolves.toMatchObject({
+        error: { kind: "model_position_taken", model: "claude-test", position: 0 },
+      });
+    });
+
+    it("returns a provider that no longer exists as a value", async () => {
+      const { id: providerId } = await seedProviderWithSecret("gone");
+      await tx((trx) => store.deleteProvider(trx, providerId));
+
+      await expect(
+        tx((trx) =>
+          store.addModelProvider(trx, {
+            model: "claude-test",
+            providerId,
+            position: 0,
+            userSelectable: true,
+          }),
+        ),
+      ).resolves.toMatchObject({ error: { kind: "llm_provider_not_found", providerId } });
+    });
+
+    it("returns a model already routed to the provider as a value", async () => {
+      const { id: p1 } = await seedProviderWithSecret("p1");
+
+      expectOk(
+        await tx((trx) =>
+          store.addModelProvider(trx, {
+            model: "claude-test",
+            providerId: p1,
+            position: 0,
+            userSelectable: true,
+          }),
+        ),
+      );
+
+      const { added, rows } = await tx(async (trx) => ({
+        added: await store.addModelProvider(trx, {
+          model: "claude-test",
+          providerId: p1,
+          position: 1,
+          userSelectable: true,
+        }),
+        rows: await store.listProvidersForModel(trx, "claude-test"),
+      }));
+
+      expect(added).toMatchObject({
+        error: { kind: "model_already_routed", model: "claude-test", providerId: p1 },
+      });
+      expect(rows.map((r) => r.position)).toEqual([0]);
     });
 
     it("listProvidersForModel returns all providers in position ASC order", async () => {
@@ -402,29 +492,35 @@ describe("DrizzleLlmProviderStore", () => {
       const { id: pTwo } = await seedProviderWithSecret("ter");
 
       // Insert out-of-order to verify sort isn't insertion-order-dependent.
-      await tx((trx) =>
-        store.addModelProvider(trx, {
-          model: "claude-x",
-          providerId: pZero,
-          position: 0,
-          userSelectable: true,
-        }),
+      expectOk(
+        await tx((trx) =>
+          store.addModelProvider(trx, {
+            model: "claude-x",
+            providerId: pZero,
+            position: 0,
+            userSelectable: true,
+          }),
+        ),
       );
-      await tx((trx) =>
-        store.addModelProvider(trx, {
-          model: "claude-x",
-          providerId: pTwo,
-          position: 2,
-          userSelectable: true,
-        }),
+      expectOk(
+        await tx((trx) =>
+          store.addModelProvider(trx, {
+            model: "claude-x",
+            providerId: pTwo,
+            position: 2,
+            userSelectable: true,
+          }),
+        ),
       );
-      await tx((trx) =>
-        store.addModelProvider(trx, {
-          model: "claude-x",
-          providerId: pOne,
-          position: 1,
-          userSelectable: true,
-        }),
+      expectOk(
+        await tx((trx) =>
+          store.addModelProvider(trx, {
+            model: "claude-x",
+            providerId: pOne,
+            position: 1,
+            userSelectable: true,
+          }),
+        ),
       );
 
       const list = await tx((trx) => store.listProvidersForModel(trx, "claude-x"));
@@ -437,21 +533,25 @@ describe("DrizzleLlmProviderStore", () => {
 
     it("listDistinctUserSelectableModels excludes internal-only models", async () => {
       const { id: p } = await seedProviderWithSecret("p");
-      await tx((trx) =>
-        store.addModelProvider(trx, {
-          model: "model-public",
-          providerId: p,
-          position: 0,
-          userSelectable: true,
-        }),
+      expectOk(
+        await tx((trx) =>
+          store.addModelProvider(trx, {
+            model: "model-public",
+            providerId: p,
+            position: 0,
+            userSelectable: true,
+          }),
+        ),
       );
-      await tx((trx) =>
-        store.addModelProvider(trx, {
-          model: "model-internal",
-          providerId: p,
-          position: 1,
-          userSelectable: false,
-        }),
+      expectOk(
+        await tx((trx) =>
+          store.addModelProvider(trx, {
+            model: "model-internal",
+            providerId: p,
+            position: 1,
+            userSelectable: false,
+          }),
+        ),
       );
 
       expect(await tx((trx) => store.listDistinctUserSelectableModels(trx))).toEqual([

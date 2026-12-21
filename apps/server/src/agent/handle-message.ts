@@ -1,3 +1,5 @@
+import { trace } from "@opentelemetry/api";
+import { ATTR_GEN_AI_CONVERSATION_ID } from "@opentelemetry/semantic-conventions/incubating";
 import { match, P } from "ts-pattern";
 import type { Transactor } from "../db/index.js";
 import { inngest } from "../inngest/client.js";
@@ -152,6 +154,9 @@ export interface HandleMessageDeps {
   prefixViolation: PrefixViolationPolicy;
 }
 
+/** Span attribute for the Inngest run id; each invocation of a run is a trace of its own. */
+const ATTR_COGMO_RUN_ID = "cogmo.run_id";
+
 /**
  * Main message pipeline — thin orchestration only.
  *
@@ -181,6 +186,15 @@ export function createHandleMessage(deps: HandleMessageDeps) {
     },
     async ({ event, step, runId }) => {
       const { conversationId, triggerInboundId } = event.data;
+      // Inngest makes its `inngest.execution` span active around each
+      // invocation of the handler (inngest/client.ts), and each invocation is
+      // a trace of its own: the conversation and run ids on it, the
+      // `turnLogger` line fields below, find every trace of a run or a
+      // conversation. Ids only.
+      trace.getActiveSpan()?.setAttributes({
+        [ATTR_GEN_AI_CONVERSATION_ID]: conversationId,
+        [ATTR_COGMO_RUN_ID]: runId,
+      });
       const durable = fromStepTools(step, deps.publisher);
       const wake = wakeOf(event.data);
 

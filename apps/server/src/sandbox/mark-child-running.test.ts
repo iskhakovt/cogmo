@@ -112,8 +112,15 @@ describe("markChildRunning", () => {
     );
 
     expect(expectOk(outcome)).toEqual({ kind: "reaped" });
-    expect(container.kill).toHaveBeenCalledWith({ signal: "SIGTERM" });
-    expect(container.remove).toHaveBeenCalledWith({ force: true, v: true });
+    expect(container.kill).toHaveBeenCalledWith({
+      signal: "SIGTERM",
+      abortSignal: expect.any(AbortSignal),
+    });
+    expect(container.remove).toHaveBeenCalledWith({
+      force: true,
+      v: true,
+      abortSignal: expect.any(AbortSignal),
+    });
     expect((await tx((trx) => store.getContainer(trx, id)))?.status).toBe("reaped");
   });
 

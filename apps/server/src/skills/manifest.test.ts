@@ -255,6 +255,22 @@ dependencies:
       expect(result.value.manifest.dependencies).toHaveLength(3);
     });
 
+    it("reads version letters case-insensitively, as PEP 440 does", () => {
+      const yaml = `${MIN_FIELDS}
+dependencies:
+  - alpha==1.0RC1
+  - beta==V2.0.POST1
+  - gamma==3.0.Dev1`;
+      const result = parseManifest(frontmatter(yaml));
+      expect(result.isOk()).toBe(true);
+      if (!result.isOk()) return;
+      expect(result.value.manifest.dependencies).toEqual([
+        "alpha==1.0RC1",
+        "beta==V2.0.POST1",
+        "gamma==3.0.Dev1",
+      ]);
+    });
+
     it("accepts PEP 440 epoch versions (e.g. project version-scheme resets)", () => {
       // Epoch syntax is `N!X.Y.Z` — used when a project changes its
       // versioning scheme and needs the new versions to sort below the

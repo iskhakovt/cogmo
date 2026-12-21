@@ -121,6 +121,14 @@ describe("isBlockedAddress", () => {
     ["2001:0:4136:e378:8000:63bf:80ff:fffe"],
     ["2001:0:53aa:64c:0:5bfe:7f00:1"],
     ["2001::1"],
+    // Local-use NAT64 (RFC 8215), whatever it embeds and wherever: a /96
+    // carrying 10.0.0.1, RFC 8215's checksum-neutral /96 carrying a public
+    // address, and a /64 (RFC 6052) carrying 127.0.0.1 in bytes 9–12.
+    ["64:ff9b:1::a00:1"],
+    ["64:ff9b:1::10.0.0.1"],
+    ["64:ff9b:1:fffe::5db8:d70e"],
+    ["64:ff9b:1:0:7f:0:100:0"],
+    ["64:ff9b:1:ffff:ffff:ffff:ffff:ffff"],
   ])("blocks %s", (address) => {
     expect(isBlockedAddress(address, 6)).toBe(true);
   });
@@ -131,6 +139,9 @@ describe("isBlockedAddress", () => {
     // Beside Teredo's 2001::/32, not inside it.
     ["2001:4860:4860::8888"],
     ["2001:db8::1"],
+    // Beside the local-use NAT64 /48, on either side.
+    ["64:ff9b:0:ffff::1"],
+    ["64:ff9b:2::a00:1"],
   ])("allows %s", (address) => {
     expect(isBlockedAddress(address, 6)).toBe(false);
   });

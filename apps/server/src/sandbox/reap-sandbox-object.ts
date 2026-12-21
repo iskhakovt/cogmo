@@ -14,7 +14,7 @@ const log = logger.child({ component: "sandbox" });
  */
 export const REAPER_LOCK_WAIT_MS = 5_000;
 
-/** How long each reaper call to the daemon on a network or volume may take. */
+/** How long each reaper call to the daemon may take. */
 const REAPER_DAEMON_CALL_MS = 30_000;
 
 export interface ReapSandboxObjectDeps {

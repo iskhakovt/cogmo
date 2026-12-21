@@ -1,53 +1,174 @@
-import { describe, expect, it, vi } from "vitest";
+import * as R from "remeda";
+import { beforeEach, describe, expect, it, type Mock, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
-import type { Transactor } from "../db/index.js";
+import type { CodingStore } from "../agent/coding/store/index.js";
+import type { CodingStreamingRegistry } from "../agent/coding/streaming-registry.js";
 import type { EventPublisher } from "../inngest/durable.js";
 import { logger } from "../logger.js";
+import type { SkillStore } from "../skills/store/index.js";
 import type { OwedEventRelay } from "../temporal/owed/relay.js";
 import type { OwedEventStore } from "../temporal/store/index.js";
+import { expectDefined } from "../test/assertions.js";
 import {
+  fakeRunInTx,
+  mockAdapter,
   mockAgentStore,
   mockAttachmentStore,
   mockInngest,
   mockSecretsStore,
+  mockStreamingAdapter,
   mockTransportStore,
 } from "../test/factories.js";
-import { resolveCredentialSecrets, startChannels } from "./registry.js";
+import type { AdapterModule, AdapterSetupResult } from "./adapter-module.js";
+import type { WebStreamRegistry } from "./adapters/web/stream-registry.js";
+import { type RegistryDeps, resolveCredentialSecrets, startChannels } from "./registry.js";
+import type { ChannelRow } from "./store/index.js";
+import { createTransport, type Transport } from "./transport.js";
 
-const FAKE_TX = { __mockTx: true } as never;
-const fakeRunInTx: Transactor = (cb) => cb(FAKE_TX);
+const modules = vi.hoisted(() => ({
+  alpha: {
+    channelType: "alpha",
+    setup: vi.fn<AdapterModule["setup"]>(),
+    renderOutput: (markdown: string) => ({ text: `<alpha>${markdown}` }),
+  },
+  beta: { channelType: "beta", setup: vi.fn<AdapterModule["setup"]>() },
+}));
+
+vi.mock("./adapters/index.js", () => ({
+  adaptersByType: new Map([
+    ["alpha", modules.alpha],
+    ["beta", modules.beta],
+  ]),
+}));
+
+vi.mock("./transport.js", () => ({ createTransport: vi.fn() }));
+
+function channel(id: string, type: string, credentials: ChannelRow["credentials"]): ChannelRow {
+  return { id, type, credentials, identityMode: "fixed" };
+}
+
+function registryDeps(
+  channels: ReadonlyArray<ChannelRow>,
+  overrides?: Partial<RegistryDeps>,
+): RegistryDeps {
+  return {
+    defaultUserId: "user-1",
+    defaultProfileId: "profile-1",
+    runInTx: fakeRunInTx,
+    transportStore: mockTransportStore({
+      getAllChannels: vi.fn().mockResolvedValue(channels),
+    }),
+    agentStore: mockAgentStore(),
+    inngest: mockInngest(),
+    publisher: mock<EventPublisher>(),
+    owedEvents: mock<OwedEventStore>(),
+    owedRelay: mock<OwedEventRelay>(),
+    attachments: mockAttachmentStore(),
+    idleTimeoutMs: 60_000,
+    boundary: { promptTimeoutMs: 60_000, minUserTurns: 1 },
+    secretsStore: mockSecretsStore(),
+    ...overrides,
+  };
+}
+
+/** The `AdapterDeps` the module's nth `setup` call received. */
+function setupDeps(setup: Mock<AdapterModule["setup"]>, n: number) {
+  return expectDefined(setup.mock.calls[n], `setup call ${n}`)[0];
+}
+
+beforeEach(() => {
+  vi.mocked(createTransport).mockImplementation(() => mock<Transport>());
+  modules.alpha.setup.mockReset();
+  modules.beta.setup.mockReset();
+});
 
 describe("startChannels", () => {
-  it("reports a row whose type this build has no adapter for, and starts nothing for it", async () => {
+  it("returns empty results when there are no channel rows", async () => {
+    const result = await startChannels(registryDeps([]));
+
+    expect(result).toEqual({ functions: [], adapters: [], unsupported: [], adapterMap: new Map() });
+    expect(createTransport).not.toHaveBeenCalled();
+  });
+
+  it("sets up one adapter per row, in row order, and collects what each returns", async () => {
+    const alphaOne: AdapterSetupResult = { adapter: mockAdapter(), functions: ["a1", "a2"] };
+    const alphaTwo: AdapterSetupResult = { adapter: mockAdapter(), functions: [] };
+    const betaOne: AdapterSetupResult = { adapter: mockStreamingAdapter(), functions: ["b1"] };
+    modules.alpha.setup.mockResolvedValueOnce(alphaOne).mockResolvedValueOnce(alphaTwo);
+    modules.beta.setup.mockResolvedValueOnce(betaOne);
+
+    const result = await startChannels(
+      registryDeps([
+        channel("ch-1", "alpha", {}),
+        channel("ch-2", "beta", {}),
+        channel("ch-3", "alpha", {}),
+      ]),
+    );
+
+    const setupCalls = [modules.alpha.setup, modules.beta.setup].flatMap((setup) =>
+      setup.mock.calls.map(([deps], i) => ({
+        channelId: deps.channelId,
+        order: expectDefined(setup.mock.invocationCallOrder[i], "call order"),
+      })),
+    );
+    expect(R.sortBy(setupCalls, (c) => c.order).map((c) => c.channelId)).toEqual([
+      "ch-1",
+      "ch-2",
+      "ch-3",
+    ]);
+    expect(result.functions).toEqual(["a1", "a2", "b1"]);
+    expect(result.adapters).toEqual([
+      { channelType: "alpha", channelId: "ch-1", adapter: alphaOne.adapter },
+      { channelType: "beta", channelId: "ch-2", adapter: betaOne.adapter },
+      { channelType: "alpha", channelId: "ch-3", adapter: alphaTwo.adapter },
+    ]);
+    expect(result.unsupported).toEqual([]);
+    expect([...result.adapterMap.keys()]).toEqual(["ch-1", "ch-2", "ch-3"]);
+    expect(result.adapterMap.get("ch-1")).toEqual({
+      adapter: alphaOne.adapter,
+      renderOutput: modules.alpha.renderOutput,
+    });
+    expect(result.adapterMap.get("ch-2")).toEqual({
+      adapter: betaOne.adapter,
+      renderOutput: undefined,
+    });
+    expect(result.adapterMap.get("ch-3")?.adapter).toBe(alphaTwo.adapter);
+  });
+
+  it("hands each adapter a Transport built for its own channel", async () => {
+    modules.alpha.setup.mockResolvedValue({ adapter: mockAdapter(), functions: [] });
+
+    await startChannels(registryDeps([channel("ch-1", "alpha", {}), channel("ch-2", "alpha", {})]));
+
+    expect(vi.mocked(createTransport).mock.calls.map(([deps]) => deps.channelId)).toEqual([
+      "ch-1",
+      "ch-2",
+    ]);
+    const [first, second] = vi.mocked(createTransport).mock.results.map((r) => r.value);
+    expect(first).not.toBe(second);
+    expect(setupDeps(modules.alpha.setup, 0).channelId).toBe("ch-1");
+    expect(setupDeps(modules.alpha.setup, 0).transport).toBe(first);
+    expect(setupDeps(modules.alpha.setup, 1).channelId).toBe("ch-2");
+    expect(setupDeps(modules.alpha.setup, 1).transport).toBe(second);
+  });
+
+  it("reports a row whose type this build has no adapter for, and still starts the rest", async () => {
     const warn = vi.spyOn(logger, "warn").mockImplementation(() => {});
     try {
-      const transportStore = mockTransportStore({
-        getAllChannels: vi
-          .fn()
-          .mockResolvedValue([
-            { id: "dc-1", type: "discord", credentials: {}, identityMode: "fixed" },
-          ]),
-      });
+      const started: AdapterSetupResult = { adapter: mockAdapter(), functions: ["a1"] };
+      modules.alpha.setup.mockResolvedValue(started);
 
-      const result = await startChannels({
-        defaultUserId: "user-1",
-        defaultProfileId: "profile-1",
-        runInTx: fakeRunInTx,
-        transportStore,
-        agentStore: mockAgentStore(),
-        inngest: mockInngest(),
-        publisher: mock<EventPublisher>(),
-        owedEvents: mock<OwedEventStore>(),
-        owedRelay: mock<OwedEventRelay>(),
-        attachments: mockAttachmentStore(),
-        idleTimeoutMs: 60_000,
-        boundary: { promptTimeoutMs: 60_000, minUserTurns: 1 },
-        secretsStore: mockSecretsStore(),
-      });
+      const result = await startChannels(
+        registryDeps([channel("dc-1", "discord", {}), channel("ch-1", "alpha", {})]),
+      );
 
       expect(result.unsupported).toEqual([{ channelType: "discord", channelId: "dc-1" }]);
-      expect(result.adapters).toEqual([]);
-      expect(result.adapterMap.size).toBe(0);
+      expect(result.adapters).toEqual([
+        { channelType: "alpha", channelId: "ch-1", adapter: started.adapter },
+      ]);
+      expect([...result.adapterMap.keys()]).toEqual(["ch-1"]);
+      expect(result.functions).toEqual(["a1"]);
+      expect(createTransport).toHaveBeenCalledTimes(1);
       expect(warn).toHaveBeenCalledWith(
         { type: "discord", channelId: "dc-1" },
         "unknown channel type",
@@ -55,6 +176,102 @@ describe("startChannels", () => {
     } finally {
       warn.mockRestore();
     }
+  });
+
+  it("resolves secret references in the credentials before the adapter sees them", async () => {
+    modules.alpha.setup.mockResolvedValue({ adapter: mockAdapter(), functions: [] });
+    const secretsStore = mockSecretsStore({
+      getSecret: vi.fn().mockResolvedValue("plain-token"),
+    });
+
+    await startChannels(
+      registryDeps(
+        [channel("ch-1", "alpha", { tokenSecretName: "bot_token", apiRoot: "https://api" })],
+        { secretsStore },
+      ),
+    );
+
+    expect(secretsStore.getSecret).toHaveBeenCalledWith(expect.anything(), "bot_token");
+    expect(setupDeps(modules.alpha.setup, 0).credentials).toEqual({
+      token: "plain-token",
+      apiRoot: "https://api",
+    });
+  });
+
+  it("rejects on a missing secret without setting up that channel or any after it", async () => {
+    modules.alpha.setup.mockResolvedValue({ adapter: mockAdapter(), functions: [] });
+
+    await expect(
+      startChannels(
+        registryDeps([
+          channel("ch-1", "alpha", {}),
+          channel("ch-2", "beta", { tokenSecretName: "missing" }),
+          channel("ch-3", "alpha", {}),
+        ]),
+      ),
+    ).rejects.toThrow(/secret "missing" but it was not found/);
+
+    expect(modules.alpha.setup).toHaveBeenCalledTimes(1);
+    expect(modules.beta.setup).not.toHaveBeenCalled();
+  });
+
+  it("rejects when an adapter's setup fails, without setting up the channels after it", async () => {
+    modules.alpha.setup.mockResolvedValue({ adapter: mockAdapter(), functions: [] });
+    modules.beta.setup.mockRejectedValue(new Error("bad token"));
+
+    await expect(
+      startChannels(
+        registryDeps([
+          channel("ch-1", "alpha", {}),
+          channel("ch-2", "beta", {}),
+          channel("ch-3", "alpha", {}),
+        ]),
+      ),
+    ).rejects.toThrow("bad token");
+
+    expect(modules.alpha.setup).toHaveBeenCalledTimes(1);
+  });
+
+  it("leaves optional wiring out when its deps are absent", async () => {
+    modules.alpha.setup.mockResolvedValue({ adapter: mockAdapter(), functions: [] });
+    const deps = registryDeps([channel("ch-1", "alpha", {})], {
+      codingStore: mock<CodingStore>(),
+    });
+
+    await startChannels(deps);
+
+    const adapterDeps = setupDeps(modules.alpha.setup, 0);
+    expect(adapterDeps).not.toHaveProperty("codingProgress");
+    expect(adapterDeps).not.toHaveProperty("skillsDeploy");
+    expect(adapterDeps).not.toHaveProperty("webStream");
+  });
+
+  it("passes coding progress, skills deploy and the web stream when their deps are present", async () => {
+    modules.alpha.setup.mockResolvedValue({ adapter: mockAdapter(), functions: [] });
+    const codingStore = mock<CodingStore>();
+    const streamingRegistry = mock<Pick<CodingStreamingRegistry, "subscribe">>();
+    const webStream = mock<WebStreamRegistry>();
+    const deps = registryDeps([channel("ch-1", "alpha", {})], {
+      codingStore,
+      codingStreamingRegistry: streamingRegistry,
+      skillStore: mock<SkillStore>(),
+      webStream,
+    });
+
+    await startChannels(deps);
+
+    const adapterDeps = setupDeps(modules.alpha.setup, 0);
+    expect(adapterDeps.codingProgress).toEqual({
+      runInTx: deps.runInTx,
+      codingStore,
+      transportStore: deps.transportStore,
+      streamingRegistry,
+    });
+    expect(adapterDeps.skillsDeploy).toEqual({
+      runInTx: deps.runInTx,
+      transportStore: deps.transportStore,
+    });
+    expect(adapterDeps.webStream).toBe(webStream);
   });
 });
 

@@ -5,6 +5,11 @@ import { match } from "ts-pattern";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
 import type { Database, Transactor } from "../db/index.js";
+import {
+  fakeAbortSignalTimeout,
+  type HungDaemonCall,
+  hungDaemonCall,
+} from "../test/hung-daemon-call.js";
 import { createTestDatabase, truncateAll } from "../test/pglite.js";
 import type { DockerFacade } from "./docker-facade.js";
 import { createSandboxReaperActivities, runReap, sandboxReaperFunction } from "./reaper.js";
@@ -91,6 +96,10 @@ function fakeDocker(
     failVolumeRemove?: Map<string, number>;
     /** Runs before a network remove is recorded — another path finishing the row mid-pass. */
     onNetworkRemove?: (id: string) => Promise<void>;
+    /** A container listing the daemon never answers. */
+    hungListing?: HungDaemonCall;
+    /** A container kill the daemon never answers, for every container. */
+    hungKill?: HungDaemonCall;
   } = {},
 ): {
   docker: DockerFacade;
@@ -105,12 +114,14 @@ function fakeDocker(
   const volumeRemoveCalls: string[] = [];
   const containers = opts.containers ?? [];
   const docker = {
-    listContainers: vi.fn(async () => {
+    listContainers: vi.fn(async (listing?: Docker.ContainerListOptions) => {
+      if (opts.hungListing !== undefined) return opts.hungListing.call(listing);
       await opts.onList?.();
       return containers;
     }),
     getContainer: (id: string) => ({
-      kill: vi.fn(async () => {
+      kill: vi.fn(async (killing?: { abortSignal?: AbortSignal }) => {
+        if (opts.hungKill !== undefined) return opts.hungKill.call(killing);
         await opts.onKill?.(id);
         const code = opts.failKill?.get(id);
         if (code !== undefined) {
@@ -815,6 +826,66 @@ describe("runReap — resilience", () => {
     expect(result.staleMarked).toBe(0);
     expect((await tx((trx) => store.getContainer(trx, aliveA)))?.status).toBe("running");
     expect((await tx((trx) => store.getContainer(trx, aliveB)))?.status).toBe("starting");
+  });
+});
+
+describe("runReap — a container call the daemon never answers", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  async function expiredNetwork(): Promise<string> {
+    const net = await tx((trx) =>
+      store.insertNetwork(trx, {
+        dockerId: "net-old",
+        parentId: null,
+        rootTaskId: TASK_ID,
+        depth: 0,
+        labels: labels(),
+        ttlExpiresAt: new Date(NOW().getTime() - 1000),
+        instanceId,
+      }),
+    );
+    return net.id;
+  }
+
+  /** One tick whose `hung` call is cut off at its 30-second bound. */
+  async function reapPast(hung: HungDaemonCall, docker: DockerFacade) {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    fakeAbortSignalTimeout();
+    const ticking = reap(docker);
+    await hung.reached;
+    await vi.advanceTimersByTimeAsync(30_000);
+    return ticking;
+  }
+
+  it("cuts the listing off at 30 seconds, skips the stale pass, and still reaps the networks", async () => {
+    const live = await insertContainer({ dockerId: "c-live", ttlMs: 60_000, status: "running" });
+    const net = await expiredNetwork();
+    const hung = hungDaemonCall();
+    const { docker, networkRemoveCalls } = fakeDocker({ hungListing: hung });
+
+    const result = await reapPast(hung, docker);
+
+    expect(result).toMatchObject({ staleMarked: 0, orphansReaped: 0, networksReaped: 1 });
+    expect(networkRemoveCalls).toEqual(["net-old"]);
+    expect((await tx((trx) => store.getContainer(trx, live)))?.status).toBe("running");
+    expect((await tx((trx) => store.getNetwork(trx, net)))?.status).toBe("reaped");
+  });
+
+  it("cuts an expired container's kill off at 30 seconds, leaves its row live for the next tick, and still reaps the networks", async () => {
+    const expired = await insertContainer({ dockerId: "c-exp", ttlMs: -1000, status: "running" });
+    const net = await expiredNetwork();
+    const hung = hungDaemonCall();
+    const { docker, removeCalls } = fakeDocker({ hungKill: hung });
+
+    const result = await reapPast(hung, docker);
+
+    expect(result).toMatchObject({ ttlReaped: 0, networksReaped: 1 });
+    expect(removeCalls).toEqual([]);
+    expect((await tx((trx) => store.getContainer(trx, expired)))?.status).toBe("running");
+    expect((await tx((trx) => store.getNetwork(trx, net)))?.status).toBe("reaped");
   });
 });
 

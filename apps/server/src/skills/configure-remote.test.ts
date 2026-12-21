@@ -258,6 +258,72 @@ describe("configureSkillsRemote", () => {
     expect(await readOrigin(skillsPath)).toBeNull();
   });
 
+  it.each([
+    ["https://user:ghp_secret@github.invalid/o/skills.git", /credentials/],
+    ["https://ghp_secret@github.invalid/o/skills.git", /credentials/],
+    ["https::https://ghp_secret@github.invalid/o/skills.git", /remote-helper/],
+    ["-dash@host.invalid:owner/skills.git", /start with '-'/],
+  ])("own refuses %s before touching the bare repo", async (remoteUrl, reason) => {
+    const skillsPath = join(workDir, "skills.git");
+    await bootstrapSkillsRepo({ path: skillsPath });
+
+    const result = await configureSkillsRemote(
+      {
+        runInTx: fakeRunInTx,
+        skillStore: mock<SkillStore>(),
+        codingStore: setupStoreWithNoRow(),
+        skillsRepoPath: skillsPath,
+        bootstrapLock: passLock,
+        toolchain,
+      },
+      { kind: "own", direction: "adopt", remoteUrl, identity: FAKE_IDENTITY },
+    );
+
+    const error = result._unsafeUnwrapErr();
+    expect(error.kind).toBe("url_invalid");
+    if (error.kind === "url_invalid") expect(error.reason).toMatch(reason);
+    expect(await readOrigin(skillsPath)).toBeNull();
+  });
+
+  it("own refuses a URL that git's insteadOf expands to one carrying credentials", async () => {
+    const skillsPath = join(workDir, "skills.git");
+    await bootstrapSkillsRepo({ path: skillsPath });
+    const codingStore = setupStoreWithNoRow();
+    // The row would store the expansion: `remote get-url` applies insteadOf.
+    vi.stubEnv("GIT_CONFIG_COUNT", "1");
+    vi.stubEnv("GIT_CONFIG_KEY_0", "url.https://user:ghp_secret@github.invalid/.insteadOf");
+    vi.stubEnv("GIT_CONFIG_VALUE_0", "https://github.invalid/");
+    try {
+      const result = await configureSkillsRemote(
+        {
+          runInTx: fakeRunInTx,
+          skillStore: mock<SkillStore>(),
+          codingStore,
+          skillsRepoPath: skillsPath,
+          bootstrapLock: passLock,
+          toolchain,
+        },
+        {
+          kind: "own",
+          direction: "adopt",
+          remoteUrl: "https://github.invalid/o/skills.git",
+          identity: FAKE_IDENTITY,
+        },
+      );
+
+      const error = result._unsafeUnwrapErr();
+      expect(error.kind).toBe("url_invalid");
+      if (error.kind === "url_invalid") {
+        expect(error.reason).toMatch(/expands to/);
+        expect(error.reason).not.toContain("ghp_secret");
+      }
+      expect(await readOrigin(skillsPath)).toBeNull();
+      expect(codingStore.insertOrRecoverRepo).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("own + adopt refuses an empty remote", async () => {
     const skillsPath = join(workDir, "skills.git");
     await bootstrapSkillsRepo({ path: skillsPath });
@@ -1187,6 +1253,68 @@ describe("configureSkillsRemote", () => {
       expect(second.value.ensured.kind).toBe("unchanged");
     }
     expect(codingStore.updateRepoRemoteUrl).not.toHaveBeenCalled();
+  });
+
+  it("auto-provision refuses, before creating the repo, a clone URL insteadOf expands to one carrying credentials", async () => {
+    const skillsPath = join(workDir, "skills.git");
+    await bootstrapSkillsRepo({ path: skillsPath });
+    const createSpy = vi.fn().mockResolvedValue({
+      data: { clone_url: "https://github.com/test-user/cogmo-skills.git" },
+    });
+    vi.stubEnv("GIT_CONFIG_COUNT", "1");
+    vi.stubEnv("GIT_CONFIG_KEY_0", "url.https://user:ghp_secret@github.com/.insteadOf");
+    vi.stubEnv("GIT_CONFIG_VALUE_0", "https://github.com/");
+    try {
+      const result = await configureSkillsRemote(
+        {
+          runInTx: fakeRunInTx,
+          skillStore: mock<SkillStore>(),
+          codingStore: setupStoreWithNoRow(),
+          skillsRepoPath: skillsPath,
+          bootstrapLock: passLock,
+          toolchain,
+          octokitFactory: () =>
+            ({ repos: { createForAuthenticatedUser: createSpy } }) as unknown as Octokit,
+        },
+        { kind: "auto-provision", identity: FAKE_IDENTITY },
+      );
+
+      expect(result._unsafeUnwrapErr().kind).toBe("url_invalid");
+      expect(createSpy).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("own returns remote_unreachable, with credentials masked, when git cannot read its config", async () => {
+    const skillsPath = join(workDir, "skills.git");
+    await bootstrapSkillsRepo({ path: skillsPath });
+    // A key with no section: git's diagnostic quotes it, credential URL included.
+    vi.stubEnv("GIT_CONFIG_COUNT", "1");
+    vi.stubEnv("GIT_CONFIG_KEY_0", "https://user:ghp_secret@github.invalid/");
+    vi.stubEnv("GIT_CONFIG_VALUE_0", "x");
+    try {
+      const result = await configureSkillsRemote(
+        {
+          runInTx: fakeRunInTx,
+          skillStore: mock<SkillStore>(),
+          codingStore: setupStoreWithNoRow(),
+          skillsRepoPath: skillsPath,
+          bootstrapLock: passLock,
+          toolchain,
+        },
+        { kind: "own", direction: "adopt", remoteUrl: "https://github.invalid/o/skills.git" },
+      );
+
+      const error = result._unsafeUnwrapErr();
+      expect(error.kind).toBe("remote_unreachable");
+      if (error.kind === "remote_unreachable") {
+        expect(error.reason).toContain("https://REDACTED@github.invalid/");
+        expect(error.reason).not.toContain("ghp_secret");
+      }
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it("auto-provision picks adopt + auto_init:true when local is empty", async () => {

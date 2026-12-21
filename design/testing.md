@@ -15,7 +15,7 @@ Use Vitest (fast, native TS, ESM). Test what's deterministic:
 
 | Layer | What to test | How |
 |-|-|-|
-| Store implementations | Drizzle queries against real SQL | PGlite (in-process PG18 WASM), `pushSchema` from `drizzle-kit/api` |
+| Store implementations | Drizzle queries against real SQL | PGlite (in-process PG18 WASM), schema from `pushSchema` (`drizzle-kit/api`) |
 | Typed LLM calls | Zod schema validation, retry logic | Mock the SDK client, inject known responses |
 | Adapter modules | Setup, deliver, inbound handling | Mock Transport, use shared test factories |
 | Prompt assembly | System prompt + rules + memories | Mock AgentStore |
@@ -28,7 +28,7 @@ Shared test factories in `src/test/factories.ts` — `mockAgentStore()`, `mockTr
 
 Nothing in the suite leans on the auto-clear today — it passes in full with `clearMocks: false`, because tests count calls within the test that makes them, as above. That is the point of the discipline: a Vitest major that flips the default would surface only in tests that broke the rule, which is why the setting is inherited rather than pinned in `vitest.config.ts`.
 
-**PGlite setup:** `src/test/pglite.ts` — `createTestDatabase()` boots PGlite (PG18, so the schema's `uuidv7()` PK default resolves against core), applies schema via `pushSchema`, returns driver-agnostic `Database` type. `truncateAll()` clears tables between tests.
+**PGlite setup:** `src/test/pglite-setup.ts`, a global setup, builds a schema snapshot once per project that lists it, and again before each watch rerun: `src/test/pglite-snapshot.ts`, run as a process of its own so it imports the schema as it is on disk, applies it via `pushSchema` (PG18, so the schema's `uuidv7()` PK default resolves against core) and dumps the data directory. `createTestDatabase()` (`src/test/pglite.ts`) restores that dump into a fresh PGlite and returns the driver-agnostic `Database` type. `truncateAll()` empties every table between tests.
 
 **Naming:** `.test.ts` suffix. `pnpm test`.
 

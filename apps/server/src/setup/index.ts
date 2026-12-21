@@ -29,13 +29,15 @@ export interface SetupOptions {
 }
 
 /**
- * Run the setup wizard or non-interactive setup.
+ * Run the setup wizard or non-interactive setup, resolving to the exit code:
+ * 1 when the configuration is missing or invalid, 0 otherwise (a cancelled
+ * wizard included).
  *
  * Handles its own DB connection (like `seed`), migrates and seeds defaults
  * (`migrateAndSeed`), then delegates to the interactive wizard or
  * non-interactive mode.
  */
-export async function runSetup(opts: SetupOptions = {}): Promise<void> {
+export async function runSetup(opts: SetupOptions = {}): Promise<number> {
   // Master key is required for setup
   const masterKey = resolveEnvFile(process.env, "COGMO_MASTER_KEY");
   if (!masterKey) {
@@ -44,7 +46,7 @@ export async function runSetup(opts: SetupOptions = {}): Promise<void> {
         "Generate one with: cogmo gen-key\n" +
         "Then set it in your environment (docker-compose.yml, systemd, etc.)",
     );
-    process.exit(1);
+    return 1;
   }
 
   const databaseUrl =
@@ -60,8 +62,7 @@ export async function runSetup(opts: SetupOptions = {}): Promise<void> {
       const result = await validateNonInteractive(process.env, defaultValidators);
       if (result.isErr()) {
         console.error(result.error.message);
-        process.exitCode = 1;
-        return;
+        return 1;
       }
       validatedNonInteractive = result.value;
     }
@@ -81,7 +82,7 @@ export async function runSetup(opts: SetupOptions = {}): Promise<void> {
 
     if (validatedNonInteractive) {
       await persistNonInteractive(stores, validatedNonInteractive, userId);
-      return;
+      return 0;
     }
 
     const releaseToolchain = await loadReleaseToolchain(
@@ -89,15 +90,15 @@ export async function runSetup(opts: SetupOptions = {}): Promise<void> {
       env.VERSION,
     );
     await runWizard({ ...stores, bootstrapLock: lock, releaseToolchain, userId });
+    return 0;
   } catch (err) {
     if (err instanceof WizardCancelled) {
       logger.info("setup cancelled by user");
-      return;
+      return 0;
     }
     if (err instanceof SetupEnvError || err instanceof NonInteractiveValidationError) {
       console.error(err.message);
-      process.exitCode = 1;
-      return;
+      return 1;
     }
     throw err;
   } finally {

@@ -1078,6 +1078,58 @@ describe("DrizzleCodingStore", () => {
       const rowsB = await tx((trx) => store.listTasksForConversation(trx, convB));
       expect(rowsB).toHaveLength(1);
     });
+
+    describe("listTasks", () => {
+      it("is empty when there are no tasks", async () => {
+        await seedRepo();
+        expect(await tx((trx) => store.listTasks(trx))).toEqual([]);
+      });
+
+      it("returns every task with its repo's name, newest first", async () => {
+        const cogmo = await seedRepo("cogmo");
+        const skills = await seedRepo("skills");
+        const insert = (repoId: string, goal: string) =>
+          tx((trx) =>
+            store.insertTask(trx, {
+              repoId,
+              goal,
+              triggerSource: "user",
+              backend: "claude",
+            }),
+          );
+        const first = await insert(cogmo, "first");
+        // `created_at` is the transaction timestamp; keep the inserts apart.
+        await new Promise((r) => setTimeout(r, 5));
+        const second = await insert(skills, "second");
+        await new Promise((r) => setTimeout(r, 5));
+        const third = await insert(cogmo, "third");
+        await tx((trx) => store.cancelTaskIfActive(trx, second.id, "user_cancelled"));
+
+        expect(await tx((trx) => store.listTasks(trx))).toEqual([
+          {
+            id: third.id,
+            status: "queued",
+            repoName: "cogmo",
+            goal: "third",
+            createdAt: third.createdAt,
+          },
+          {
+            id: second.id,
+            status: "cancelled",
+            repoName: "skills",
+            goal: "second",
+            createdAt: second.createdAt,
+          },
+          {
+            id: first.id,
+            status: "queued",
+            repoName: "cogmo",
+            goal: "first",
+            createdAt: first.createdAt,
+          },
+        ]);
+      });
+    });
   });
 
   describe("approvePlanIfPending / cancelTaskIfActive", () => {

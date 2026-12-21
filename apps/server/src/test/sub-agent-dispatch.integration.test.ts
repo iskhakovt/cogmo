@@ -84,41 +84,49 @@ beforeAll(async () => {
 
   // Orchestrator on Anthropic, specialist on an OpenAI-compatible provider —
   // both at llmock, which serves both endpoints from one process.
-  const anthropic = await tx((trx) =>
-    agentStore.createProvider(trx, {
-      name: tag("anthropic-direct"),
-      type: "anthropic",
-      baseUrl: llmockBaseUrl,
-      secretId: orchestratorSecret.id,
-      attrs: {},
-    }),
+  const anthropic = expectOk(
+    await tx((trx) =>
+      agentStore.createProvider(trx, {
+        name: tag("anthropic-direct"),
+        type: "anthropic",
+        baseUrl: llmockBaseUrl,
+        secretId: orchestratorSecret.id,
+        attrs: {},
+      }),
+    ),
   );
   openaiProviderName = tag("openai-compat");
-  const openai = await tx((trx) =>
-    agentStore.createProvider(trx, {
-      name: openaiProviderName,
-      type: "openai_compatible",
-      baseUrl: `${llmockBaseUrl}/v1`,
-      secretId: specialistSecret.id,
-      attrs: { cacheDialect: "none" },
-    }),
+  const openai = expectOk(
+    await tx((trx) =>
+      agentStore.createProvider(trx, {
+        name: openaiProviderName,
+        type: "openai_compatible",
+        baseUrl: `${llmockBaseUrl}/v1`,
+        secretId: specialistSecret.id,
+        attrs: { cacheDialect: "none" },
+      }),
+    ),
   );
 
-  await tx((trx) =>
-    agentStore.addModelProvider(trx, {
-      model: MODEL_ORCHESTRATOR,
-      providerId: anthropic.id,
-      position: 0,
-      userSelectable: true,
-    }),
+  expectOk(
+    await tx((trx) =>
+      agentStore.addModelProvider(trx, {
+        model: MODEL_ORCHESTRATOR,
+        providerId: anthropic.id,
+        position: 0,
+        userSelectable: true,
+      }),
+    ),
   );
-  await tx((trx) =>
-    agentStore.addModelProvider(trx, {
-      model: MODEL_SPECIALIST,
-      providerId: openai.id,
-      position: 0,
-      userSelectable: true,
-    }),
+  expectOk(
+    await tx((trx) =>
+      agentStore.addModelProvider(trx, {
+        model: MODEL_SPECIALIST,
+        providerId: openai.id,
+        position: 0,
+        userSelectable: true,
+      }),
+    ),
   );
 
   await tx((trx) =>

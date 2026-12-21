@@ -5,6 +5,7 @@
 
 import * as p from "@clack/prompts";
 import { addProvider } from "../../agent/provider/add-provider.js";
+import { describeLlmCatalogError } from "../../agent/store/errors.js";
 import { defaultCacheDialect, PROVIDER_BASE_URLS, type ProviderType } from "../providers.js";
 import { stepAddModelsForProvider, stepAddModelToExisting } from "./llm-models.js";
 import { cancelGuard, WizardCancelled, type WizardDeps } from "./step.js";
@@ -126,7 +127,7 @@ export async function stepConfigureProvider(deps: WizardDeps): Promise<void> {
   s.start("Validating API key...");
 
   const cacheDialect = defaultCacheDialect(providerType, undefined);
-  const { providerId, validation } = await retryPrompt(
+  const added = await retryPrompt(
     () =>
       addProvider(deps, {
         name: providerType,
@@ -137,6 +138,11 @@ export async function stepConfigureProvider(deps: WizardDeps): Promise<void> {
       }),
     `add provider "${providerType}"`,
   );
+  if (added.isErr()) {
+    s.stop(`Failed to add provider: ${describeLlmCatalogError(added.error)}`);
+    return;
+  }
+  const { providerId, validation } = added.value;
 
   if (!validation.valid) {
     s.stop(`Validation warning: ${validation.error ?? "unknown"}`);

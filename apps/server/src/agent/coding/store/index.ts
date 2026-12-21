@@ -192,6 +192,15 @@ export interface CodingTaskRow {
   createdAt: Date;
 }
 
+/** A task as `cogmo coding list` shows it. */
+export interface CodingTaskListing {
+  id: string;
+  status: CodingTaskStatus;
+  repoName: string;
+  goal: string;
+  createdAt: Date;
+}
+
 export interface CodingStore {
   // --- Repos ---
 
@@ -294,6 +303,9 @@ export interface CodingStore {
     tx: Transaction,
     conversationId: string,
   ): Promise<readonly CodingTaskRow[]>;
+
+  /** Every task with its repo's name, newest first, for `cogmo coding list`. */
+  listTasks(tx: Transaction): Promise<readonly CodingTaskListing[]>;
 
   getTask(tx: Transaction, id: string): Promise<CodingTaskRow | undefined>;
 
@@ -688,6 +700,20 @@ export class DrizzleCodingStore implements CodingStore {
       .from(codingTasks)
       .where(eq(codingTasks.conversationId, conversationId))
       .orderBy(desc(codingTasks.createdAt));
+  }
+
+  async listTasks(tx: Transaction): Promise<readonly CodingTaskListing[]> {
+    return tx
+      .select({
+        id: codingTasks.id,
+        status: codingTasks.status,
+        repoName: codingRepos.name,
+        goal: codingTasks.goal,
+        createdAt: codingTasks.createdAt,
+      })
+      .from(codingTasks)
+      .innerJoin(codingRepos, eq(codingTasks.repoId, codingRepos.id))
+      .orderBy(desc(codingTasks.createdAt), desc(codingTasks.id));
   }
 
   async getTask(tx: Transaction, id: string): Promise<CodingTaskRow | undefined> {

@@ -799,4 +799,87 @@ describe("bootstrapCliSandbox", () => {
       warn.mockRestore();
     }
   });
+
+  /** A client whose create waits for `start`, so a session can still be starting when the command closes. */
+  function startingClient() {
+    const client = mock<SandboxClient>();
+    const session = mock<SandboxSession>();
+    let start: () => void = () => {};
+    client.create.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          start = () => resolve(session);
+        }),
+    );
+    return { client, session, start: () => start() };
+  }
+
+  it("close waits for a session still starting until its caller deletes it", async () => {
+    const { client, session, start } = startingClient();
+    const cli = await bootstrapCliSandbox(core, {
+      config: LOCAL_DOCKER,
+      createBackend: backendBuilding(client),
+      signals: fakeSignals().signals,
+    });
+    const sandbox = expectDefined(cli.sandbox, "the CLI's sandbox");
+    // The caller's create-then-delete, as the lockfile compile runs it after
+    // its approve stopped waiting.
+    const owner = (async () => {
+      const started = await sandbox.create(SPEC);
+      await sandbox.delete(started);
+    })();
+    await vi.waitFor(() => expect(client.create).toHaveBeenCalled());
+
+    let closed = false;
+    const closing = cli.close().then(() => {
+      closed = true;
+    });
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(closed).toBe(false);
+
+    // Started, then held in its delete: close still waits.
+    let finishDelete: () => void = () => {};
+    client.delete.mockImplementation(
+      () =>
+        new Promise<void>((resolve) => {
+          finishDelete = resolve;
+        }),
+    );
+    start();
+    await vi.waitFor(() => expect(client.delete).toHaveBeenCalledWith(session));
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(closed).toBe(false);
+
+    finishDelete();
+    await owner;
+    await closing;
+    const rows = await instances();
+    expect(rows.every((row) => row.stoppedAt instanceof Date)).toBe(true);
+  });
+
+  it("close gives up on a session not deleted within its 30 s grace", async () => {
+    const { client } = startingClient();
+    const cli = await bootstrapCliSandbox(core, {
+      config: LOCAL_DOCKER,
+      createBackend: backendBuilding(client),
+      signals: fakeSignals().signals,
+    });
+    void expectDefined(cli.sandbox, "the CLI's sandbox").create(SPEC);
+    await vi.waitFor(() => expect(client.create).toHaveBeenCalled());
+
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      let closed = false;
+      const closing = cli.close().then(() => {
+        closed = true;
+      });
+      await vi.advanceTimersByTimeAsync(29_999);
+      expect(closed).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      await closing;
+      expect(closed).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
