@@ -10,6 +10,7 @@
  */
 
 import { randomBytes, randomUUID } from "node:crypto";
+import { isGrpcDeadlineError } from "@temporalio/client";
 import { eq, inArray } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/postgres-js";
 import postgres from "postgres";
@@ -53,7 +54,7 @@ beforeAll(async () => {
         turnRetentionStore: agentStore,
         // The harness's connection, which exists by the time an activity runs.
         owners: {
-          status: (id) => temporalOwnerWorkflows(flow.temporal).status(id),
+          status: (id, deadline) => temporalOwnerWorkflows(flow.temporal).status(id, deadline),
           retentionMs: () => temporalOwnerWorkflows(flow.temporal).retentionMs(),
         },
         now: () => new Date(),
@@ -276,5 +277,18 @@ describe("turn-retention", () => {
     expect(await db.select({ id: turns.id }).from(turns).where(eq(turns.id, lost.id))).toEqual([
       { id: lost.id },
     ]);
+  });
+
+  it("bounds an owner read by its deadline on the worker's connection", async () => {
+    const owners = temporalOwnerWorkflows(flow.temporal);
+    const id = await owner("running");
+
+    const late = await owners.status(id, new Date(Date.now() - 1_000)).then(
+      () => null,
+      (error: unknown) => error,
+    );
+
+    expect(isGrpcDeadlineError(late)).toBe(true);
+    expect(await owners.status(id, new Date(Date.now() + 60_000))).toEqual({ kind: "running" });
   });
 });

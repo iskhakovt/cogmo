@@ -16,8 +16,11 @@ export type OwnerStatus =
   { kind: "running" } | { kind: "closed"; closedAt: Date } | { kind: "unknown" };
 
 export interface OwnerWorkflows {
-  /** The latest run of the workflow with this id; `signal` cancels the call. */
-  status(workflowId: string, signal?: AbortSignal): Promise<OwnerStatus>;
+  /**
+   * The latest run of the workflow with this id; past `deadline` the call
+   * fails with gRPC's `DEADLINE_EXCEEDED`.
+   */
+  status(workflowId: string, deadline?: Date): Promise<OwnerStatus>;
   /** The namespace's workflow-execution retention, in milliseconds. */
   retentionMs(): Promise<number>;
 }
@@ -69,7 +72,9 @@ export async function scanByOwner<R>(
 /**
  * The port over a Temporal client: `describe()` of the id's latest run, a
  * `WorkflowNotFoundError` read as `unknown`, under the client's
- * `withAbortSignal` when the caller passes a signal; the retention from
+ * `withDeadline` when the caller passes a deadline: the worker's
+ * `NativeConnection` sends a deadline as the request's timeout and ignores an
+ * abort signal; the retention from
  * `describeNamespace`.
  */
 export function temporalOwnerWorkflows(temporal: {
@@ -77,11 +82,11 @@ export function temporalOwnerWorkflows(temporal: {
   namespace: string;
 }): OwnerWorkflows {
   return {
-    async status(workflowId, signal) {
+    async status(workflowId, deadline) {
       const describe = () => temporal.client.workflow.getHandle(workflowId).describe();
-      const described = await (signal === undefined
+      const described = await (deadline === undefined
         ? describe()
-        : temporal.client.withAbortSignal(signal, describe)
+        : temporal.client.withDeadline(deadline, describe)
       ).catch((error: unknown) => {
         if (error instanceof WorkflowNotFoundError) return null;
         throw error;

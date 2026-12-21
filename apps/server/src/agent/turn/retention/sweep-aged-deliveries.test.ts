@@ -227,9 +227,9 @@ describe("sweepAgedDeliveries", () => {
       a: closed,
       c: closed,
     });
-    const reads: AbortSignal[] = [];
-    ownerPort.status.mockImplementation((id, signal) => {
-      if (signal !== undefined) reads.push(signal);
+    const deadlines: Array<Date | undefined> = [];
+    ownerPort.status.mockImplementation((id, deadline) => {
+      deadlines.push(deadline);
       return id === "stuck" ? new Promise<never>(() => {}) : Promise.resolve(closed);
     });
 
@@ -248,9 +248,11 @@ describe("sweepAgedDeliveries", () => {
     ]);
     expect(ownerPort.status).toHaveBeenCalledTimes(2);
     expect(store.listAgedDeliveries).toHaveBeenCalledTimes(1);
-    // The port gets each read's signal; the stuck read's has aborted.
-    expect(reads).toHaveLength(2);
-    expect(reads[1]?.aborted).toBe(true);
+    // Each call carries its own deadline, just past the sweep's wait.
+    expect(deadlines).toEqual([
+      new Date(CUTOFF.getTime() + READ_MS + 5_000),
+      new Date(CUTOFF.getTime() + READ_MS + 5_000),
+    ]);
   });
 
   it("deletes nothing once the signal aborts while the delete's transaction waits", async () => {
