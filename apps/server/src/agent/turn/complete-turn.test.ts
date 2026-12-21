@@ -78,6 +78,7 @@ async function admit(conv: Seeded, runId: string): Promise<string> {
     {
       conversationId: conv.conversationId,
       turnId: admission.turn.id,
+      generation: 0,
       row: {
         ...conv.stamp,
         content: "fire",

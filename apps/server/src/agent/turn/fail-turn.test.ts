@@ -407,6 +407,7 @@ describe("failTurn", () => {
       {
         conversationId: conv.conversationId,
         turnId,
+        generation: 0,
         row: { ...conv.stamp, content: "fire", lastInboundMessageId: row },
       },
     );

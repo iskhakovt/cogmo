@@ -141,7 +141,7 @@ async function settle(conv: Seeded, turnId: string): Promise<void> {
   const user = await message(conv, "user", turnId);
   const reply = await message(conv, "assistant", turnId);
   await tx(async (trx) => {
-    await turnStore.setTurnUserMessage(trx, turnId, user);
+    await turnStore.setTurnUserMessage(trx, turnId, 0, user);
     const locked = expectDefined(
       await turnStore.lockConversationForTurn(trx, conv.conversationId),
       "the conversation",
@@ -370,7 +370,7 @@ describe("admitWake", () => {
       await admit(conv, "run-1", a);
       const turnId = (await onlyTurn()).id;
       const user = await message(conv, "user", turnId);
-      await tx((trx) => turnStore.setTurnUserMessage(trx, turnId, user));
+      await tx((trx) => turnStore.setTurnUserMessage(trx, turnId, 0, user));
       await db.delete(inboundMessages).where(eq(inboundMessages.id, a));
 
       expect(ids(await admit(conv, "run-1", a))).toEqual([]);

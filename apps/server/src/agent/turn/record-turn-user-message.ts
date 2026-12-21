@@ -25,10 +25,16 @@ export type TurnUserRow = Omit<
 export interface RecordTurnUserMessageArgs {
   conversationId: string;
   turnId: string;
+  /** The pause generation the writer runs at; the row is written only at it. */
+  generation: number;
   row: TurnUserRow;
 }
 
-/** The turn settled before its user row was written: a failed turn's rows are released. */
+/**
+ * The turn settled before its user row was written, for its writer: it
+ * failed, and its rows are released, or it paused, or it resumed at a later
+ * generation, whose own attempt writes the row.
+ */
 export type RecordTurnUserMessageError = { kind: "turn_settled" };
 
 export async function recordTurnUserMessage(
@@ -39,7 +45,9 @@ export async function recordTurnUserMessage(
     const turn = await deps.turnStore.getTurn(tx, args.turnId);
     if (turn === undefined) throw new Error(`user row: no turn ${args.turnId}`);
     if (turn.userMessageId !== null) return ok({ userMessageId: turn.userMessageId });
-    if (turn.status !== "open") return err({ kind: "turn_settled" });
+    if (turn.status !== "open" || turn.pauses !== args.generation) {
+      return err({ kind: "turn_settled" });
+    }
     const inserted = await deps.transcriptStore.insertMessage(tx, {
       ...args.row,
       conversationId: args.conversationId,
@@ -47,12 +55,12 @@ export async function recordTurnUserMessage(
       // A turn with a `turns` row names its batch there.
       firstInboundMessageId: null,
     });
-    const set = await deps.turnStore.setTurnUserMessage(tx, turn.id, inserted.id);
+    const set = await deps.turnStore.setTurnUserMessage(tx, turn.id, args.generation, inserted.id);
     return match(set)
       .returnType<Result<{ userMessageId: string }, RecordTurnUserMessageError>>()
       .with({ kind: "transitioned" }, () => ok({ userMessageId: inserted.id }))
       .with({ kind: "stale" }, { kind: "not_found" }, ({ kind }) => {
-        // Read open with no user row in this transaction a statement ago.
+        // Read open at the generation with no user row in this transaction a statement ago.
         throw new Error(`user row: turn ${turn.id} read ${kind}`);
       })
       .exhaustive();

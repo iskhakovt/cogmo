@@ -66,6 +66,8 @@ export async function writeTurnUserRow(
     snapshot: { profileId: string; model: string };
     /** The turn whose user row this is. */
     turnId: string;
+    /** The pause generation the attempt's build read the turn at. */
+    generation: number;
     /** The batch's greatest inbound: the cursor the user row is written with. */
     maxInboundId: string;
     substitutedMessages: ReadonlyArray<SubstitutedInbound>;
@@ -82,6 +84,7 @@ export async function writeTurnUserRow(
     {
       conversationId: args.conversationId,
       turnId: args.turnId,
+      generation: args.generation,
       row: {
         content,
         profileId: snapshot.profileId,

@@ -197,13 +197,15 @@ export function pendingInbound(rows: ReadonlyArray<TurnInboundRow>): TurnStoreDo
       });
       return turn;
     }),
-    setTurnUserMessage: vi.fn(async (_tx, id: string, userMessageId: string) => {
-      if (turn?.id !== id) return { kind: "not_found" as const };
-      if (turn.status !== "open" || turn.userMessageId !== null) {
-        return { kind: "stale" as const, turn };
-      }
-      return settle({ ...turn, userMessageId });
-    }),
+    setTurnUserMessage: vi.fn(
+      async (_tx, id: string, generation: number, userMessageId: string) => {
+        if (turn?.id !== id) return { kind: "not_found" as const };
+        if (turn.status !== "open" || turn.pauses !== generation || turn.userMessageId !== null) {
+          return { kind: "stale" as const, turn };
+        }
+        return settle({ ...turn, userMessageId });
+      },
+    ),
     completeTurn: vi.fn(async (_tx, _locked, id: string, replyMessageId: string) => {
       if (turn?.id !== id) return { kind: "not_found" as const };
       if (turn.status !== "open") return { kind: "stale" as const, turn };
