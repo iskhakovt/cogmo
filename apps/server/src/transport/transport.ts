@@ -193,6 +193,8 @@ export function createTransport(deps: TransportDeps): Transport {
       ...ctx,
       defaultProfileId: deps.defaultProfileId,
       inngest,
+      owedEvents: deps.owedEvents,
+      relay: deps.owedRelay,
       mcpRegistry: deps.mcpRegistry,
       compactConversation: deps.compactConversation,
     }),

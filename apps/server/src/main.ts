@@ -10,6 +10,7 @@ import type { ModelCliDeps } from "./cli/model.js";
 import { CONSOLE_IO, type CommandTree, loadCommandGroups, runCli } from "./cli/run.js";
 import type { SchedulesCliDeps } from "./cli/schedules.js";
 import type { SkillsCliDeps } from "./cli/skills.js";
+import type { TurnControlCliDeps } from "./cli/turn.js";
 import { sendLogsTo } from "./logger.js";
 import { RESET_SCOPES, type ResetScope } from "./setup/reset-scopes.js";
 
@@ -80,7 +81,8 @@ const GROUPS: Record<string, () => Promise<CommandTree>> = {
   skills: async () => (await import("./cli/skills.js")).skillsCli(CONSOLE_IO, loadSkillsDeps),
   coding: async () => (await import("./cli/coding.js")).codingCli(CONSOLE_IO, loadCore),
   events: async () => (await import("./cli/events.js")).eventsCli(CONSOLE_IO, loadCore),
-  turn: async () => (await import("./cli/turn.js")).turnCli(CONSOLE_IO, loadCore),
+  turn: async () =>
+    (await import("./cli/turn.js")).turnCli(CONSOLE_IO, loadCore, loadTurnControlDeps),
   schedules: async () =>
     (await import("./cli/schedules.js")).schedulesCli(CONSOLE_IO, loadSchedulesDeps),
   "migrate-memories": async () =>
@@ -146,6 +148,21 @@ async function loadSchedulesDeps(): Promise<SchedulesCliDeps> {
     owedEvents: owedEventStore,
     idleTimeoutMs: sessionTiming().idleTimeoutMs,
     clock: () => new Date(),
+  };
+}
+
+/**
+ * What `turn resume` and `turn abandon` reach the turn's workflow through.
+ * Loading connects to nothing: `withTurnControl` opens a connection per call,
+ * so a command that finds nothing to send never connects.
+ */
+async function loadTurnControlDeps(): Promise<TurnControlCliDeps> {
+  const { withTemporalClient } = await import("./boot/temporal.js");
+  const { PHASE_RETRIES, temporalTurnControl } = await import("./agent/turn/send-turn-control.js");
+  return {
+    withTurnControl: (use) =>
+      withTemporalClient((temporal) => use(temporalTurnControl(temporal.client.workflow))),
+    phaseRetry: { ...PHASE_RETRIES, wait: (ms) => setTimeout(ms) },
   };
 }
 

@@ -795,7 +795,7 @@ export function mockTransport(overrides?: Partial<Transport>): Transport {
       summary: vi.fn().mockResolvedValue(ok(null)),
       setAlias: vi.fn().mockResolvedValue(ok(undefined)),
       setProfile: vi.fn().mockResolvedValue(ok(undefined)),
-      repair: vi.fn().mockResolvedValue(ok({ wasCoolingDown: false })),
+      repair: vi.fn().mockResolvedValue(ok({ wasCoolingDown: false, resumeRequested: false })),
       compact: vi.fn().mockResolvedValue(
         ok({
           status: "compacted",

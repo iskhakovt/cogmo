@@ -11,7 +11,12 @@ describe("bundleWorkflows", () => {
       interceptorModules: [],
       logger,
     });
-    for (const name of ["laneWorkflow", "debounceWindowWorkflow", "cronTickWorkflow"])
+    for (const name of [
+      "laneWorkflow",
+      "debounceWindowWorkflow",
+      "cronTickWorkflow",
+      "resumePausedTurnWorkflow",
+    ])
       expect(code).toContain(name);
   });
 

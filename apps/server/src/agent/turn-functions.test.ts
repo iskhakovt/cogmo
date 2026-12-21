@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { buildInboundArrivedEvent, buildTurnWakeEvent } from "../inngest/events.js";
+import {
+  buildInboundArrivedEvent,
+  buildTurnResumeRequestedEvent,
+  buildTurnWakeEvent,
+} from "../inngest/events.js";
 import { createRegistry } from "../temporal/flow/define.js";
 import { runId } from "../temporal/flow/dispatcher.js";
 import type { FlowEvent, FunctionFailedData } from "../temporal/flow/types.js";
@@ -37,6 +41,7 @@ describe("turnFunctions", () => {
       ["route-wake", "routeWakeWorkflow"],
       ["handle-message", "turnWorkflow"],
       ["report-turn-failure", "reportTurnFailureWorkflow"],
+      ["resume-paused-turn", "resumePausedTurnWorkflow"],
       ["turn-reconcile", "turnReconcileWorkflow"],
       ["turn-retention", "turnRetentionWorkflow"],
     ]);
@@ -71,6 +76,18 @@ describe("turnFunctions", () => {
     expect(where(failed(wake, "route-wake"))).toBe(false);
     expect(key(failed(wake, "handle-message"))).toBe("conv-1");
     expect(key(failed(other, "handle-message"))).toBe("handle-message:job-1");
+  });
+
+  it("sends every /repair resume request, unlaned, its workflow id the request's", () => {
+    const resume = fn("resume-paused-turn");
+    const request = buildTurnResumeRequestedEvent({
+      conversationId: "conv-1",
+      turnId: "turn-1",
+      generation: 2,
+    });
+
+    expect(resume).toMatchObject({ trigger: "turn/resume.requested", lane: null, where: null });
+    expect(runId(resume, request)).toBe("resume-paused-turn:turn-resume-turn-1-2");
   });
 
   it("reconciles on a five-minute Schedule", () => {

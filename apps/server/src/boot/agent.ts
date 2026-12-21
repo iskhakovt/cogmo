@@ -4,6 +4,7 @@
  * that run the chat turn, the Observer and scheduled tasks.
  */
 
+import { setTimeout as sleepFor } from "node:timers/promises";
 import { createAttachmentReader } from "../agent/attachments/attachment-reader.js";
 import { normalizeImage, screenImage } from "../agent/attachments/normalize-image.js";
 import { BUILT_IN_SERVICE_GUIDANCE, builtInToolSpecs } from "../agent/built-ins.js";
@@ -14,7 +15,10 @@ import { createDocumentTools } from "../agent/document-tools.js";
 import { createObserverActivities, triggerReflection } from "../agent/evolution/index.js";
 import { createTurnActivities } from "../agent/handle-message/create-turn-activities.js";
 import { createTurnReportActivities } from "../agent/handle-message/report-turn-failure.js";
-import type { FailTurnAndArmArgs } from "../agent/handle-message/turn-activities.js";
+import type {
+  FailTurnAndArmArgs,
+  ResumePausedTurnActivities,
+} from "../agent/handle-message/turn-activities.js";
 import { ImageToolsLoader } from "../agent/image-tools-loader.js";
 import { runStreamingAgentLoop } from "../agent/loop.js";
 import { createPipelineGateActivities } from "../agent/pipeline/gate-functions.js";
@@ -28,8 +32,10 @@ import { admitTurn } from "../agent/turn/admit-wake.js";
 import { failTurn } from "../agent/turn/fail-turn.js";
 import { createTurnReconcileActivities } from "../agent/turn/reconcile/create-turn-reconcile-activities.js";
 import { temporalOwnerWorkflows } from "../agent/turn/reconcile/owner-workflows.js";
+import { resumePausedTurn } from "../agent/turn/resume-paused-turn.js";
 import { createTurnRetentionActivities } from "../agent/turn/retention/create-turn-retention-activities.js";
 import { createRouteWakeActivities } from "../agent/turn/route-wake.js";
+import { PHASE_RETRIES, temporalTurnControl } from "../agent/turn/send-turn-control.js";
 import { env } from "../env.js";
 import type { EventPublisher } from "../inngest/durable.js";
 import { LARGEST_ATTACHMENT_BUDGET_BYTES } from "../llm/attachment-limits.js";
@@ -116,7 +122,10 @@ export interface AgentFunctionWiring {
   skillRunner: SkillRunnerImpl;
   mcpRegistry: McpRegistryImpl;
   owedRelay: Pick<OwedEventRelay, "wake">;
-  /** What the turn reconciler and the retention sweep ask about a row's owner workflow. */
+  /**
+   * What the turn reconciler and the retention sweep ask about a row's owner
+   * workflow, and what `resume-paused-turn` sends a turn's workflow its update through.
+   */
   temporal: Pick<TemporalConnection, "client" | "namespace">;
 }
 
@@ -186,8 +195,24 @@ export function createAgentFunctions(
       args,
     );
 
+  // `/repair`'s resume request sent to the paused turn's workflow
+  // (design/turn-workflow.md → Controls).
+  const resumePausedTurnActivities: ResumePausedTurnActivities = {
+    resumePausedTurn: (args) =>
+      resumePausedTurn(
+        {
+          runInTx: core.runInTx,
+          turnStore: core.agentStore,
+          turnControl: temporalTurnControl(temporal.client.workflow),
+          phaseRetry: { ...PHASE_RETRIES, wait: (ms) => sleepFor(ms) },
+        },
+        args,
+      ),
+  };
+
   // The chat turn on Temporal (design/turn-workflow.md): routing, the turn
-  // workflow's activities, its lane report, the reconciler and the retention sweep.
+  // workflow's activities, its lane report, `/repair`'s resume, the reconciler
+  // and the retention sweep.
   const turnActivities = {
     ...createRouteWakeActivities({
       runInTx: core.runInTx,
@@ -224,6 +249,7 @@ export function createAgentFunctions(
       failTurn: failTurnEdge,
     }),
     ...createTurnReportActivities({ failTurnAndArm: failTurnEdge }),
+    ...resumePausedTurnActivities,
     ...createTurnReconcileActivities({
       runInTx: core.runInTx,
       turnReconcileStore: core.agentStore,

@@ -148,4 +148,56 @@ describe("createTransport", () => {
     ]);
     expect(owedRelay.wake).toHaveBeenCalledOnce();
   });
+
+  it("wires the owed-event store and the relay into repair", async () => {
+    const agentStore = mockAgentStore({
+      getConversation: vi.fn().mockResolvedValue({
+        id: "conv-1",
+        userId: "user-1",
+        profileId: "profile-1",
+        isPrivate: true,
+        cooldownState: null,
+      }),
+      findHeldTurn: vi.fn().mockResolvedValue({
+        id: "turn-1",
+        executionKey: "temporal:turn-1",
+        conversationId: "conv-1",
+        batchSource: "user",
+        inboundIds: ["in-1"],
+        deferredIds: [],
+        settlementWake: "none",
+        probedCooldownEpoch: null,
+        userMessageId: null,
+        createdAt: new Date("2026-12-21T10:00:00.000Z"),
+        status: "paused",
+        pauseReason: "provider_unavailable",
+        pauses: 2,
+      }),
+    });
+    const owedEvents = mock<OwedEventStore>();
+    owedEvents.record.mockResolvedValue([
+      {
+        kind: "owed",
+        row: {
+          id: "row-1",
+          eventId: "turn-resume-turn-1-2",
+          event: {
+            name: "turn/resume.requested",
+            data: { conversationId: "conv-1", turnId: "turn-1", generation: 2 },
+          },
+        },
+      },
+    ]);
+    const owedRelay = mock<OwedEventRelay>();
+    owedRelay.wake.mockResolvedValue(undefined);
+    const { transport } = setup({ agentStore, owedEvents, owedRelay });
+
+    const result = await transport.conversations.repair("handle-1", "conv-1");
+
+    expect(result._unsafeUnwrap()).toEqual({ wasCoolingDown: false, resumeRequested: true });
+    expect(owedEvents.record).toHaveBeenCalledWith(expect.anything(), [
+      expect.objectContaining({ name: "turn/resume.requested", id: "turn-resume-turn-1-2" }),
+    ]);
+    expect(owedRelay.wake).toHaveBeenCalledOnce();
+  });
 });

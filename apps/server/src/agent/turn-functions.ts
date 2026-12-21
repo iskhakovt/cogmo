@@ -2,8 +2,9 @@
  * The chat turn on Temporal (design/turn-workflow.md): `route-wake` on every
  * `inbound/ready`, unlaned; `handle-message` on `turn/wake`, one turn at a
  * time per conversation on the conversation's turn lane; the lane report of a
- * `handle-message` job that failed outside its exit; and the `turn-reconcile`
- * and `turn-retention` Schedules. Each names its workflow by type, so a
+ * `handle-message` job that failed outside its exit; `resume-paused-turn` on
+ * `/repair`'s `turn/resume.requested`, unlaned; and the `turn-reconcile` and
+ * `turn-retention` Schedules. Each names its workflow by type, so a
  * workflow lands in its own file and is exported from `temporal/workflows.ts`.
  */
 
@@ -23,7 +24,7 @@ const conversationTurnLane = {
   limit: 1,
 };
 
-/** The five functions, registered with the worker's others at boot. */
+/** The six functions, registered with the worker's others at boot. */
 export function turnFunctions(): RegisteredFunction[] {
   return [
     defineFunction({
@@ -54,6 +55,11 @@ export function turnFunctions(): RegisteredFunction[] {
             .exhaustive(),
         limit: 1,
       },
+    }),
+    defineFunction({
+      id: "resume-paused-turn",
+      trigger: "turn/resume.requested",
+      workflowType: "resumePausedTurnWorkflow",
     }),
     defineFunction({
       id: "turn-reconcile",
