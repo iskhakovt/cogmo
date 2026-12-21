@@ -210,10 +210,11 @@ export interface TurnStore {
     ids: ReadonlyArray<string>,
   ): Promise<TurnStateTransition>;
 
-  /** The turn's user row, on an `open` turn that has none yet. */
+  /** The turn's user row, on a turn `open` at `generation` that has none yet. */
   setTurnUserMessage(
     tx: Transaction,
     turnId: string,
+    generation: number,
     userMessageId: string,
   ): Promise<TurnStateTransition>;
 
@@ -590,12 +591,20 @@ export class DrizzleTurnStore implements TurnStore {
   async setTurnUserMessage(
     tx: Transaction,
     turnId: string,
+    generation: number,
     userMessageId: string,
   ): Promise<TurnStateTransition> {
     const rows = await tx
       .update(turns)
       .set({ userMessageId })
-      .where(and(eq(turns.id, turnId), eq(turns.status, "open"), isNull(turns.userMessageId)))
+      .where(
+        and(
+          eq(turns.id, turnId),
+          eq(turns.status, "open"),
+          eq(turns.pauses, generation),
+          isNull(turns.userMessageId),
+        ),
+      )
       .returning();
     return this.#outcome(tx, turnId, rows);
   }

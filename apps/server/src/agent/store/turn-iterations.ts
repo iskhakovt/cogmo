@@ -151,9 +151,9 @@ export type IterationClose =
  * nothing unless its lease is of the turn's generation (`turns.pauses`) or a
  * later one, so a write that commits after Fail reads the terminal status,
  * directly or through the `40001` its share lock raises, and one of an
- * attempt from before a resume reads the turn past its generation. Each takes the rows in the lock order: the turn, the
- * iteration, its tool rows. A lease is `10 × generation + attempt`
- * (design/turn-workflow.md → Units).
+ * attempt from before a resume reads the turn past its generation. Each
+ * takes the rows in the lock order: the turn, the iteration, its tool rows.
+ * A lease is `10 × generation + attempt` (design/turn-workflow.md → Units).
  *
  * @public Consumed by the turn's use cases from build step 4.
  */

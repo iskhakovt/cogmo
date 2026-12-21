@@ -62,12 +62,13 @@ async function admitted(conv: Seeded): Promise<{ row: string; turnId: string }> 
   return { row, turnId: admission.turn.id };
 }
 
-function record(conv: Seeded, turnId: string, cursor: string) {
+function record(conv: Seeded, turnId: string, cursor: string, generation = 0) {
   return recordTurnUserMessage(
     { runInTx: tx, turnStore: agentStore, transcriptStore: agentStore },
     {
       conversationId: conv.conversationId,
       turnId,
+      generation,
       row: { ...conv.stamp, content: "fire", lastInboundMessageId: cursor },
     },
   );
@@ -109,5 +110,24 @@ describe("recordTurnUserMessage", () => {
 
     expect(outcome._unsafeUnwrapErr()).toEqual({ kind: "turn_settled" });
     expect(await db.select().from(messages)).toEqual([]);
+  });
+
+  it("writes nothing for a writer of the generation before a pause the turn resumed from", async () => {
+    const conv = await seedConversation(tx);
+    const { row, turnId } = await admitted(conv);
+    await tx(async (trx) => {
+      const locked = expectDefined(
+        await agentStore.lockConversationForTurn(trx, conv.conversationId),
+        "locked conversation",
+      );
+      await agentStore.pauseTurn(trx, locked, turnId, { reason: "auth", generation: 1 });
+      await agentStore.resumeTurn(trx, locked, turnId, 1);
+    });
+
+    const late = await record(conv, turnId, row, 0);
+
+    expect(late._unsafeUnwrapErr()).toEqual({ kind: "turn_settled" });
+    expect(await db.select().from(messages)).toEqual([]);
+    expect((await record(conv, turnId, row, 1)).isOk()).toBe(true);
   });
 });

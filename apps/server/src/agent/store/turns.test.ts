@@ -110,7 +110,7 @@ async function lock(trx: Transaction, conv: Seeded): Promise<LockedConversation>
 async function openWithUserRow(conv: Seeded, inboundIds: ReadonlyArray<string>) {
   const turn = await admit(conv, { inboundIds });
   const userRow = await message(conv, "user", inboundIds.at(-1) ?? "");
-  await tx((trx) => store.setTurnUserMessage(trx, turn.id, userRow));
+  await tx((trx) => store.setTurnUserMessage(trx, turn.id, 0, userRow));
   return turn;
 }
 
@@ -548,12 +548,27 @@ describe("DrizzleTurnStore", () => {
       const turn = await admit(conv, { inboundIds: [a] });
       const row = await message(conv, "user", a);
 
-      const first = await tx((trx) => store.setTurnUserMessage(trx, turn.id, row));
+      const first = await tx((trx) => store.setTurnUserMessage(trx, turn.id, 0, row));
       assertKind(first, "transitioned");
       expect(first.turn.userMessageId).toBe(row);
-      const again = await tx((trx) => store.setTurnUserMessage(trx, turn.id, row));
+      const again = await tx((trx) => store.setTurnUserMessage(trx, turn.id, 0, row));
       assertKind(again, "stale");
       expect(again.turn.userMessageId).toBe(row);
+    });
+
+    it("sets nothing for a generation the turn has resumed past, then sets it at the turn's", async () => {
+      const conv = await seedConversation(tx);
+      const a = await inbound(conv);
+      const turn = await admit(conv, { inboundIds: [a] });
+      const row = await message(conv, "user", a);
+      await pause(conv, turn.id, 1);
+      await resume(conv, turn.id, 1);
+
+      const late = await tx((trx) => store.setTurnUserMessage(trx, turn.id, 0, row));
+      assertKind(late, "stale");
+      expect(late.turn.userMessageId).toBeNull();
+      const current = await tx((trx) => store.setTurnUserMessage(trx, turn.id, 1, row));
+      assertKind(current, "transitioned");
     });
   });
 

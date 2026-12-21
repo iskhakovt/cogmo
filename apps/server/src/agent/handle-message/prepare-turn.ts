@@ -515,8 +515,9 @@ async function build(
 /**
  * A turn none of whose rows is left before its user row, every one deleted
  * with its channel: failed `rows_deleted` under the conversation's lock while
- * it is open with no user row, as admission's replay fails it, and
- * `turn_failed`. A turn another attempt gave its user row since this one read
+ * it is open at the generation the build read with no user row, as
+ * admission's replay fails it, and `turn_failed`; `turn_failed` with no write
+ * for a turn settled or paused since, or resumed at a later generation. A turn another attempt gave its user row since this one read
  * it is `superseded`, to build again over the rows.
  */
 async function failEmptied(
@@ -528,7 +529,9 @@ async function failEmptied(
     if (locked === undefined)
       throw new Error(`prepareTurn: no conversation ${turn.conversationId}`);
     const current = await deps.agentStore.getTurn(tx, turn.id);
-    if (current?.status !== "open") return { kind: "settled" } as const;
+    if (current?.status !== "open" || current.pauses !== turn.pauses) {
+      return { kind: "settled" } as const;
+    }
     if (current.userMessageId !== null) return { kind: "recorded" } as const;
     const written = await failEmptiedTurn(
       tx,
@@ -592,6 +595,7 @@ async function recordUserRow(
     conversationId: turn.conversationId,
     snapshot: args.snapshot,
     turnId: turn.id,
+    generation: turn.pauses,
     maxInboundId: batchCursors(inboundMessages).maxInboundId,
     substitutedMessages,
   });

@@ -1042,6 +1042,58 @@ describe("prepareTurn's refusals", () => {
     await expect(preparationRowCounts(db)).resolves.toMatchObject({ turnInputs: 1 });
   });
 
+  /** A runInTx that pauses and resumes the turn at generation 1 after the attempt's first read, then runs `then`. */
+  function resumedAfterFirstRead(
+    prep: TurnPreparation,
+    turnId: string,
+    then: () => Promise<unknown>,
+  ): Transactor {
+    let resumed = false;
+    return async (cb) => {
+      const result = await prep.deps.runInTx(cb);
+      if (!resumed) {
+        resumed = true;
+        await tx(async (trx) => {
+          const lock = expectDefined(
+            await store.lockConversationForTurn(trx, prep.conversationId),
+            "lock",
+          );
+          await store.pauseTurn(trx, lock, turnId, { reason: "timed_out", generation: 1 });
+          await store.resumeTurn(trx, lock, turnId, 1);
+        });
+        await then();
+      }
+      return result;
+    };
+  }
+
+  it("writes no user row for an attempt of the generation before a pause the turn resumed from", async () => {
+    const prep = await turnPreparation(tx);
+    const turnId = await admitScheduledTurn(db, tx, prep.conversationId, "question 1");
+    const runInTx = resumedAfterFirstRead(prep, turnId, async () => {});
+
+    const prepared = await prepareTurn({ ...prep.deps, runInTx }, { turnId, generation: 0 });
+
+    expect(prepared).toEqual(ok({ kind: "turn_failed" }));
+    expect(await readOpenTurn(tx, turnId)).toMatchObject({ pauses: 1, userMessageId: null });
+    await expect(preparationRowCounts(db)).resolves.toMatchObject({ messages: 0 });
+    expect(expectOk(await prepareTurn(prep.deps, { turnId, generation: 1 }))).toMatchObject({
+      kind: "prepared",
+    });
+    await expect(preparationRowCounts(db)).resolves.toMatchObject({ messages: 1 });
+  });
+
+  it("fails nothing for an attempt of the generation before a pause that finds the rows deleted after the resume", async () => {
+    const prep = await turnPreparation(tx);
+    const turnId = await admitScheduledTurn(db, tx, prep.conversationId, "question 1");
+    const runInTx = resumedAfterFirstRead(prep, turnId, () => db.delete(inboundMessages));
+
+    const prepared = await prepareTurn({ ...prep.deps, runInTx }, { turnId, generation: 0 });
+
+    expect(prepared).toEqual(ok({ kind: "turn_failed" }));
+    expect(await readOpenTurn(tx, turnId)).toMatchObject({ status: "open", pauses: 1 });
+  });
+
   it("builds nothing for an attempt of a generation the turn has resumed past", async () => {
     const prep = await turnPreparation(tx);
     const turnId = await admitScheduledTurn(db, tx, prep.conversationId, "question 1");
