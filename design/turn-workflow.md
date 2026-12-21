@@ -728,7 +728,8 @@ The major's tool table carries `retry` where the last release's carried `durable
 | An `owed` delivery past retention, its owner closed or unknown | Row deleted by `sweepTurnRows` | Residual: the reply is lost to that session; the transcript holds it |
 | The reconciler's `deliverToSession` out of attempts | `failed` (`out_of_attempts`) | `failDelivery`; no retry loop |
 | A native cancel or termination | `failed` (`cancelled`/`terminated`) | As `operator`; one notice, the cancel exit's or the report's |
-| A termination between the cancel exit's Fail commit and its notice | `failed` (`cancelled`) | Residual: no notice; the report's Fail reads the turn settled |
+| A termination while the cancel exit's Fail is in flight, or between its commit and its notice | `failed` (`cancelled`) | Residual: no notice; the Fail can commit after the termination, and the report's Fail reads the turn settled |
+| An `admitTurn` attempt that timed out admits rows after its retry returned `none` | Turn `open`, no workflow running it | The reconciler abandons it and its settlement wake admits the rows again. Residual under a native cancel: the report's Fail is the turn's first, `cancelled`, and sends no notice; the rows wait for the next arrival |
 | History near its limit | Continued as new | At a boundary or a resume |
 
 **Cost bounds.** One `llmIteration`: 3 attempts × 2 requests (a stream and its `stream_replay`). One turn: 20 iterations × 6, plus `prepareTurn` and `degradedReply` × 3. Each resume re-runs the paused activity, at most 50; auth and billing failures are refused unbilled.
