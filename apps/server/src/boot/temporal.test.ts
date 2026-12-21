@@ -2,15 +2,25 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
-import { mockDeep } from "vitest-mock-extended";
+import { mock, mockDeep } from "vitest-mock-extended";
+import { turnAttemptKeys } from "../agent/handle-message/attempt-keys.js";
+import type { EventPublisher } from "../inngest/durable.js";
 import { inngest } from "../inngest/index.js";
 import { connectTemporal, type TemporalConnection } from "../temporal/client.js";
-import { defineFunction } from "../temporal/flow/define.js";
+import { createRegistry, defineFunction } from "../temporal/flow/define.js";
+import type { Dispatcher } from "../temporal/flow/dispatcher.js";
+import { reconcileSchedules } from "../temporal/flow/schedules.js";
+import { createTemporalWorker, type TemporalWorker } from "../temporal/worker.js";
 import { BootCheckError, independentProbeContext } from "./checks.js";
-import { connectOrchestration, withPublisher } from "./temporal.js";
+import { connectOrchestration, startTemporalWorker, withPublisher } from "./temporal.js";
 
 vi.mock("../temporal/client.js", () => ({ connectTemporal: vi.fn() }));
 vi.mock("../inngest/index.js", () => ({ inngest: { send: vi.fn() } }));
+vi.mock("../temporal/flow/schedules.js", () => ({ reconcileSchedules: vi.fn() }));
+vi.mock("../temporal/worker.js", () => ({
+  createTemporalWorker: vi.fn(),
+  productionWorkflowBundle: vi.fn(async () => ({ codePath: "bundle.js" })),
+}));
 
 const REFRESH = {
   name: "model-catalog/refresh.requested",
@@ -133,5 +143,29 @@ describe("connectOrchestration", () => {
     await expect(checked).rejects.toThrow(BootCheckError);
     await expect(checked).rejects.toThrow(/TEMPORAL_TLS_CA_FILE .* can't be read: .*ENOENT/);
     expect(connectTemporal).not.toHaveBeenCalled();
+  });
+});
+
+describe("startTemporalWorker", () => {
+  it("gives the worker the turn's attempt keys", async () => {
+    vi.mocked(reconcileSchedules).mockResolvedValue({ created: [], updated: [], deleted: [] });
+    const worker = mock<TemporalWorker>();
+    worker.run.mockResolvedValue(undefined);
+    vi.mocked(createTemporalWorker).mockResolvedValue(worker);
+
+    await startTemporalWorker(
+      {
+        temporal: temporalConnection(),
+        registry: createRegistry([]),
+        dispatcher: mock<Dispatcher>(),
+        publisher: mock<EventPublisher>(),
+      },
+      {},
+      1000,
+    );
+
+    expect(createTemporalWorker).toHaveBeenCalledWith(
+      expect.objectContaining({ attemptKeys: turnAttemptKeys }),
+    );
   });
 });
