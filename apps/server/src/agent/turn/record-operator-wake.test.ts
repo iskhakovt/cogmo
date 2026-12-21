@@ -1,3 +1,4 @@
+import { err, ok } from "neverthrow";
 import { describe, expect, it } from "vitest";
 import { mock } from "vitest-mock-extended";
 import type { Transactor } from "../../db/index.js";
@@ -47,7 +48,7 @@ describe("recordOperatorWake", () => {
 
     expect(
       await recordOperatorWake(d, { conversationId: CONVERSATION_ID, wakeId: WAKE_ID }),
-    ).toEqual({ kind: "recorded", eventId: EVENT_ID, pendingCount: 2 });
+    ).toEqual(ok({ kind: "recorded", eventId: EVENT_ID, pendingCount: 2 }));
     expect(d.owedEvents.record).toHaveBeenCalledTimes(1);
     expect(d.owedEvents.record).toHaveBeenCalledWith(expect.anything(), [
       expect.objectContaining({
@@ -63,7 +64,7 @@ describe("recordOperatorWake", () => {
 
     expect(
       await recordOperatorWake(d, { conversationId: CONVERSATION_ID, wakeId: WAKE_ID }),
-    ).toEqual({ kind: "nothing_pending" });
+    ).toEqual(ok({ kind: "nothing_pending" }));
     expect(d.owedEvents.record).not.toHaveBeenCalled();
   });
 
@@ -73,7 +74,7 @@ describe("recordOperatorWake", () => {
 
     expect(
       await recordOperatorWake(d, { conversationId: CONVERSATION_ID, wakeId: WAKE_ID }),
-    ).toEqual({ kind: "conversation_not_found" });
+    ).toEqual(err({ kind: "conversation_not_found" }));
     expect(d.owedEvents.record).not.toHaveBeenCalled();
   });
 
@@ -87,7 +88,7 @@ describe("recordOperatorWake", () => {
 
     expect(
       await recordOperatorWake(d, { conversationId: CONVERSATION_ID, wakeId: WAKE_ID }),
-    ).toEqual({ kind: "recorded", eventId: EVENT_ID, pendingCount: 2 });
+    ).toEqual(ok({ kind: "recorded", eventId: EVENT_ID, pendingCount: 2 }));
     const ids = d.owedEvents.record.mock.calls.map(([, events]) => events.map((e) => e.id));
     expect(ids).toEqual([[EVENT_ID], [EVENT_ID]]);
   });
@@ -101,6 +102,15 @@ describe("recordOperatorWake", () => {
     await expect(
       recordOperatorWake(d, { conversationId: CONVERSATION_ID, wakeId: WAKE_ID }),
     ).rejects.toThrow(/recorded before and refused/);
+  });
+
+  it("throws when the store returns no outcome for the event", async () => {
+    const d = deps(TWO_ROWS);
+    d.owedEvents.record.mockResolvedValue([]);
+
+    await expect(
+      recordOperatorWake(d, { conversationId: CONVERSATION_ID, wakeId: WAKE_ID }),
+    ).rejects.toThrow(`operator wake: no outcome for ${EVENT_ID}`);
   });
 
   it("propagates a store failure", async () => {

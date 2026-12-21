@@ -56,8 +56,9 @@ export type ToolCallVerdict =
  * as U+FFFD.
  *
  * An `in_settle` tool's `Service` holds its staged retains, and the settle
- * transaction writes them after its guarded UPDATE: they commit with the
- * settled result, and a stale or failed settle writes none.
+ * transaction writes them after its guarded UPDATE when the handler returned
+ * content: they commit with an `ok` result, and a rejected or thrown call, or
+ * a stale or failed settle, writes none.
  *
  * @public `turnWorkflow`'s `toolCall` activity, build step 5.
  */
@@ -176,7 +177,7 @@ async function runToolCall(deps: ToolCallDeps, args: ToolCallArgs): Promise<Tool
       outcome: settled,
     });
     await match(transition)
-      .with({ kind: "transitioned" }, () => writeHeld(tx, held))
+      .with({ kind: "transitioned" }, () => writeHeld(tx, settled, held))
       .with(
         { kind: P.union("stale", "iteration_stale", "turn_stale", "not_found") },
         async () => {},
@@ -193,12 +194,22 @@ async function runToolCall(deps: ToolCallDeps, args: ToolCallArgs): Promise<Tool
     .exhaustive();
 }
 
-/** An `in_settle` call's held writes, in the order its handler made them. */
+/**
+ * An `in_settle` call's held writes, in the order its handler made them, when
+ * the handler returned content; a rejected or thrown call writes none, so the
+ * model's retry of it stages once.
+ */
 async function writeHeld(
   tx: Transaction,
+  settled: HandlerOutcome,
   held: ReadonlyArray<(tx: Transaction) => Promise<void>>,
 ): Promise<void> {
-  for (const write of held) await write(tx);
+  await match(settled)
+    .with({ kind: "ok" }, async () => {
+      for (const write of held) await write(tx);
+    })
+    .with({ kind: P.union("rejected", "error") }, async () => {})
+    .exhaustive();
 }
 
 type HandlerOutcome =

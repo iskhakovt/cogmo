@@ -207,6 +207,46 @@ describe("deliverReply", () => {
     expect(step.stepIds()).not.toContain("fail-delivery-0");
   });
 
+  it("counts a path two results share as sent to a covered session whose stream sent it once", async () => {
+    const { deps, deliveryRouter } = await setup([
+      { sessionId: "s-covered", part: "text", status: "owed" },
+    ]);
+    vi.mocked(deps.attachments.download).mockImplementation(async (path) => Buffer.from(path));
+    const image = (id: string) => [
+      {
+        role: "assistant" as const,
+        content: [{ type: "tool_use" as const, id, name: "generate_image", input: {} }],
+      },
+      {
+        role: "user" as const,
+        content: [
+          {
+            type: "tool_result" as const,
+            toolUseId: id,
+            content: JSON.stringify({ path: "generated/a.png", mediaType: "image/png" }),
+          },
+        ],
+      },
+    ];
+    const samePathTwice: DeliverReplyArgs = {
+      ...ARGS,
+      result: { ...ARGS.result, newMessages: [...image("t1"), ...image("t2")] },
+      stream: {
+        mediaSent: [{ sessionId: "s-covered", paths: ["generated/a.png"] }],
+        coveredSessionIds: ["s-covered"],
+      },
+    };
+
+    await deliverReply(fakeDurable(), deps, samePathTwice);
+
+    expect(deps.attachments.download).not.toHaveBeenCalled();
+    expect(
+      deliveryRouter.sendToSession.mock.calls.flatMap(([, outbound]) =>
+        outbound.kind === "text" ? (outbound.images ?? []) : [],
+      ),
+    ).toEqual([]);
+  });
+
   it("sends a covered session only the media its stream didn't send, read from close-stream's paths", async () => {
     const { deps, deliveryRouter } = await setup([
       { sessionId: "s-covered", part: "text", status: "owed" },

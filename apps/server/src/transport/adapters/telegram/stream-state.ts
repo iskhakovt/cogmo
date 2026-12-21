@@ -213,7 +213,8 @@ export function transition(state: StreamState, input: StreamInput, opts: StreamO
       )
       .with([{ kind: "streaming" }, { type: "retract" }], ([s, { text, toolUseIds }]) => {
         const segments = retract(s.segments, text, new Set(toolUseIds));
-        return stay({ ...s, segments, takenBack: segments.length === 0 });
+        const emptied = s.segments.length > 0 && segments.length === 0;
+        return stay({ ...s, segments, takenBack: s.takenBack || emptied });
       })
       .with([{ kind: "streaming" }, { type: "media_sent" }], ([s, { toolName }]) =>
         stay({

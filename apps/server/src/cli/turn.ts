@@ -50,11 +50,19 @@ async function wake(
   // One id per invocation, minted before the first attempt and reused by the
   // transaction's retries.
   const wakeId = randomUUID();
-  const outcome = await recordOperatorWake(
+  const recorded = await recordOperatorWake(
     { runInTx: deps.runInTx, agentStore: deps.agentStore, owedEvents: deps.owedEventStore },
     { conversationId: args.conversationId, wakeId },
   );
-  return match(outcome)
+  if (recorded.isErr()) {
+    return match(recorded.error)
+      .with({ kind: "conversation_not_found" }, () => {
+        io.err(`No conversation ${args.conversationId}.`);
+        return 1;
+      })
+      .exhaustive();
+  }
+  return match(recorded.value)
     .with({ kind: "recorded" }, ({ eventId, pendingCount }) => {
       io.out(
         `Recorded wake ${eventId} for conversation ${args.conversationId} (${pendingCount} pending); a running \`cogmo serve\` publishes it.`,
@@ -64,10 +72,6 @@ async function wake(
     .with({ kind: "nothing_pending" }, () => {
       io.out(`Conversation ${args.conversationId} has no pending message; nothing recorded.`);
       return 0;
-    })
-    .with({ kind: "conversation_not_found" }, () => {
-      io.err(`No conversation ${args.conversationId}.`);
-      return 1;
     })
     .exhaustive();
 }

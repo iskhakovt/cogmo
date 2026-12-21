@@ -417,7 +417,7 @@ Rate limits: Telegram allows ~30 messages/sec globally and about one per second 
   └─finish─► done
 ```
 
-- **State.** `streaming` and `finalizing` carry the live message (`messageId?`), the buffer (`segments`), the chunks cut from it at `chunkChars` and not yet written, `lastEditAt`, and the write in flight.
+- **State.** `streaming` and `finalizing` carry the live message (`messageId?`), the buffer (`segments`), the chunks cut from it at `chunkChars` and not yet written, `lastEditAt`, the write in flight, and whether a retraction emptied the buffer (`takenBack`, cleared by the next text).
 - **Inputs.** `push`, `retract`, `media_sent`, `finish`, `abort`, and each write's result: `api_ok(messageId)` or `api_failed(failure)`, and `throttle_elapsed` once a wait ends.
 - **Effects.** `write`, `wait(ms)`, `start_typing`, `stopped`, `settled(Result)`, `log`.
 - **One write at a time.** The machine starts a write only when none is in flight, and takes its result back as an input before choosing the next: chunks in order, then the abort's error tail, or at finish the deletion of a live message a take-back emptied (a failure is logged and the stream finishes), then a preview once 500ms have passed since the last. `push` resolves once no write is in flight, so on the happy path its writes have landed when it returns.
@@ -435,7 +435,7 @@ Each failure has one answer:
 | Edit target gone | The stream carries on in a new message: the next preview is a send | Send it as a new message, so the user never keeps a cut-short reply the turn persists in full |
 | Anything else | Fail | Fail |
 
-A send can't find its edit target gone, so a lost message costs one resend. The 60s close budget is two of the longest waits, or a whole transient backoff with room for the writes; waits while streaming don't count against it, since nothing awaits them. A throw inside `transition` fails the handle rather than leave a write it thinks is in flight, and a chunk whose HTML render throws is written as plain text.
+The delete at finish is one attempt: whatever its failure, it is logged, the message stays and the stream finishes. A send can't find its edit target gone, so a lost message costs one resend. The 60s close budget is two of the longest waits, or a whole transient backoff with room for the writes; waits while streaming don't count against it, since nothing awaits them. A throw inside `transition` fails the handle rather than leave a write it thinks is in flight, and a chunk whose HTML render throws is written as plain text.
 
 A failed handle resolves `done` with `err(reason)`, stops the typing heartbeat, leaves `#activeStreams`, and answers every later call with its failure without writing. The heartbeat is bound to the handle's `AbortSignal`, which aborts once the stream takes no more content, and its interval is unref'd.
 

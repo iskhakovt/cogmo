@@ -455,5 +455,54 @@ describe("toolCall", () => {
       expect(atSettle).toEqual([0]);
       expect((await pendingRows(userId)).length).toBe(1);
     });
+
+    /** A `memory_retain` call whose handler stages the retain, then ends as `end` does. */
+    function stagingThen(end: () => Promise<ToolOutcome>): ToolSpec {
+      return {
+        ...memoryRetain,
+        handler: async (input, service, ctx) => {
+          await memoryRetain.handler(input, service, ctx);
+          return end();
+        },
+      };
+    }
+
+    it("stages nothing when its handler throws after staging", async () => {
+      const throwing = stagingThen(async () => {
+        throw new Error("after the stage");
+      });
+      const { prep, turnId, deps } = await awaitingCallTo(throwing, { content: "tea" });
+
+      expect(await call(deps, turnId, 11)).toEqual({ kind: "error" });
+
+      expect(await pendingRows(await userOf(prep))).toEqual([]);
+      expect(await row(turnId)).toMatchObject({ status: "settled", outcome: { kind: "error" } });
+    });
+
+    it("stages nothing when its handler rejects after staging", async () => {
+      const rejecting = stagingThen(async () => reject("not now"));
+      const { prep, turnId, deps } = await awaitingCallTo(rejecting, { content: "tea" });
+
+      expect(await call(deps, turnId, 11)).toEqual({ kind: "rejected" });
+
+      expect(await pendingRows(await userOf(prep))).toEqual([]);
+      expect(await row(turnId)).toMatchObject({ status: "settled", outcome: { kind: "rejected" } });
+    });
+
+    it("commits one row when the settle transaction re-runs on 40001 after the staged insert", async () => {
+      const { prep, turnId, deps } = await awaitingRetain(async () => {});
+      const userId = await userOf(prep);
+      const stage = store.stagePendingMemory.bind(store);
+      const staged = vi.spyOn(store, "stagePendingMemory").mockImplementationOnce(async (...a) => {
+        await stage(...a);
+        throw Object.assign(new Error("could not serialize access"), { code: "40001" });
+      });
+
+      expect(await call({ ...deps, agentStore: store }, turnId, 11)).toEqual({ kind: "ok" });
+
+      expect(staged).toHaveBeenCalledTimes(2);
+      expect((await pendingRows(userId)).map((r) => r.content)).toEqual(["the user likes tea"]);
+      expect(await row(turnId)).toMatchObject({ status: "settled", lease: 11 });
+    });
   });
 });

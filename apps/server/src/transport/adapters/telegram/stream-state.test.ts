@@ -760,6 +760,37 @@ describe("telegram stream state", () => {
       expect(state).toEqual({ kind: "done" });
     });
 
+    it("leaves the message when a retraction finds the buffer a banner's removal emptied", () => {
+      const { state, effects } = drive(EDITS, [
+        {
+          type: "push",
+          event: { type: "tool_start", id: "t1", name: "generate_image", input: {} },
+          now: T0,
+        },
+        landed(T0, 100),
+        { type: "media_sent", toolName: "generate_image" },
+        { type: "retract", text: "", toolUseIds: ["t2"] },
+        finish,
+      ]);
+
+      expect(writes(effects)).toEqual([
+        { role: "preview", messageId: undefined, text: "\n🔍 generate_image...\n", html: false },
+      ]);
+      expect(state).toEqual({ kind: "done" });
+    });
+
+    it("still deletes the message when a second retraction finds the buffer its first emptied", () => {
+      const { effects } = drive(EDITS, [
+        text("fragment"),
+        landed(T0, 100),
+        takeBack,
+        { type: "retract", text: "", toolUseIds: ["t2"] },
+        finish,
+      ]);
+
+      expect(writes(effects).at(-1)).toEqual({ role: "delete", messageId: 100 });
+    });
+
     it("writes what follows the take-back over the message instead of deleting it", () => {
       const { effects } = drive(EDITS, [
         text("fragment"),

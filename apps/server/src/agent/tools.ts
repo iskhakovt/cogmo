@@ -345,7 +345,7 @@ export function createDefaultTools(extraTools: ToolSpec[], defaultTimezone: stri
       // Durable: a non-durable handler would return a new timestamp on every
       // later step boundary, which the model never saw.
       durable: true,
-      // Safe: a read.
+      // Retry safe: a read.
       retry: "safe",
       parallelSafe: true,
       sideEffectful: false,

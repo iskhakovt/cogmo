@@ -1,6 +1,8 @@
 import { ErrorCode, McpError } from "@modelcontextprotocol/sdk/types.js";
 import { err, ok } from "neverthrow";
 import { describe, expect, it, vi } from "vitest";
+import { mock } from "vitest-mock-extended";
+import type { Service } from "../agent/service.js";
 import { toolCallContext } from "../test/factories.js";
 import { mcpDescriptorToToolSpec } from "./adapter.js";
 import type { McpConnectionPool } from "./client/pool.js";
@@ -235,7 +237,7 @@ describe("mcpDescriptorToToolSpec", () => {
     });
 
     await expect(
-      spec.handler({}, {} as never, toolCallContext("k", { signal: controller.signal })),
+      spec.handler({}, mock<Service>(), toolCallContext("k", { signal: controller.signal })),
     ).rejects.toBe(reason);
   });
 

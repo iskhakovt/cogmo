@@ -57,7 +57,8 @@ export const definePipelineTool: ToolSpec = defineTool({
   // The compile is a billable multi-call LLM interaction — cache it across
   // Inngest retries so a crashed turn doesn't re-bill.
   durable: true,
-  // Retry safe: a second compile leaves a stray inert version.
+  // Retry safe, though not without a trace: a second compile re-bills and
+  // leaves a stray inert version, which no key dedups.
   retry: "safe",
   handler: async ({ description }, service, ctx) => {
     const pipelines = requirePipelines(service);
