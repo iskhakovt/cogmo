@@ -49,7 +49,6 @@ function planTests(
   if (skill.files === null) return notRun("no_test_file");
   if (skill.atMain) return notRun("tip_is_main");
   if (skill.manifest.tier === "wasm") return notRun("wasm_tier_held");
-  if (!tests.offline) return notRun("no_offline_session");
   if (skill.lockfile !== null && !tests.sharedVenv) return notRun("no_shared_venv");
   if (!testRunner) return notRun("image_lacks_runner");
   return { kind: "run", tests, files: skill.files };

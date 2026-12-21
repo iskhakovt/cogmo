@@ -1,5 +1,4 @@
 import { describe, expect, it, vi } from "vitest";
-import type { SandboxCapabilities } from "../../sandbox/index.js";
 import { expectDefined } from "../../test/assertions.js";
 import {
   type ExecScript,
@@ -212,25 +211,12 @@ describe("makeSandboxSkillTests", () => {
     expect(h.deleted).toBe(1);
   });
 
-  it("tells register whether its backend creates sessions with no network and shares a venv volume", () => {
-    const daytona: Partial<SandboxCapabilities> = { noNetworkSessions: false };
-
-    expect(tests(sessionHarness({}), VOLUME)).toMatchObject({ offline: true, sharedVenv: true });
-    expect(tests(sessionHarness(daytona), undefined)).toMatchObject({
-      offline: false,
-      sharedVenv: false,
-    });
+  it("tells register whether it shares a venv volume", () => {
+    expect(tests(sessionHarness({}), VOLUME).sharedVenv).toBe(true);
+    expect(tests(sessionHarness({}), undefined).sharedVenv).toBe(false);
   });
 
-  it("throws on a run its backend or volume cannot hold, a caller bug", async () => {
-    await expect(
-      tests(sessionHarness({ noNetworkSessions: false }), VOLUME).run({
-        files: FILES,
-        lockfile: null,
-        resourceLimits: {},
-        signal: undefined,
-      }),
-    ).rejects.toThrow("the backend creates no session with no network");
+  it("throws on a lockfile without the shared venv volume, a caller bug", async () => {
     await expect(
       tests(sessionHarness({}), undefined).run({
         files: FILES,
