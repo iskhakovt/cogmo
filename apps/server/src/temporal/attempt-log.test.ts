@@ -45,6 +45,10 @@ interface AttemptOptions {
   brokenReads?: ReadonlyArray<"info" | "cancellationSignal">;
   /** The interceptor's input, in place of one built from `args`. */
   input?: ActivityExecuteInput;
+  /** How many reads of `Context.info` succeed before every later one throws. */
+  infoReads?: number;
+  /** The logger defines a throwing enumerable getter on every fields object it is handed. */
+  poisonFields?: true;
 }
 
 interface Attempt {
@@ -76,6 +80,17 @@ function fakeContext(
     heartbeat: vi.fn(),
   });
   Object.defineProperty(ctx, "cancellationDetails", { get: () => details.current });
+  if (options.infoReads !== undefined) {
+    const info = ctx.info;
+    let reads = 0;
+    Object.defineProperty(ctx, "info", {
+      get: () => {
+        reads += 1;
+        if (reads > (options.infoReads ?? 0)) throw new Error(PLANTED);
+        return info;
+      },
+    });
+  }
   for (const name of options.brokenReads ?? []) {
     Object.defineProperty(ctx, name, {
       get: () => {
@@ -106,6 +121,14 @@ function attempt(options: AttemptOptions): Attempt {
     if (msg !== undefined && rejectOn.includes(msg))
       return Promise.reject(new Error("logger down"));
     write(fields, msg);
+    if (options.poisonFields && typeof fields === "object" && fields !== null) {
+      Object.defineProperty(fields, "poison", {
+        enumerable: true,
+        get: () => {
+          throw new Error("poisoned");
+        },
+      });
+    }
     return undefined;
   };
   const controller = new AbortController();
@@ -544,5 +567,38 @@ describe("logActivityAttempts", () => {
     }
     const raw = ids.raw + cancellation.raw;
     expect(raw).not.toContain("Alice");
+  });
+
+  it("returns the result and rethrows the error unchanged when the logger poisons its fields", async () => {
+    const result = { kind: "final" };
+    const returning = attempt({ poisonFields: true, next: async () => result });
+    expect(await returning.settled).toBe(result);
+    expect(returning.lines).toHaveLength(2);
+
+    const error = ApplicationFailure.create({ type: "provider_unavailable" });
+    const failing = attempt({ poisonFields: true, next: () => Promise.reject(error) });
+    await expect(failing.settled).rejects.toBe(error);
+    expect(failing.lines).toHaveLength(2);
+  });
+
+  it("reads the attempt's context once, for its ids and the extractor alike", async () => {
+    const keys = vi.fn<AttemptKeyExtractor>(() => ({ turnId: TURN_ID }));
+    const once = attempt({ infoReads: 1, keys, next: async () => ({ kind: "final" }) });
+    await once.settled;
+    for (const line of once.lines) {
+      expect(line).toMatchObject({ ...IDS, turnId: TURN_ID });
+      expect(line).not.toHaveProperty("keys");
+      expect(line).not.toHaveProperty("context");
+    }
+
+    const unread = vi.fn<AttemptKeyExtractor>(() => ({ turnId: TURN_ID }));
+    const failed = attempt({ infoReads: 0, keys: unread, next: async () => ({ kind: "final" }) });
+    await failed.settled;
+    expect(unread).not.toHaveBeenCalled();
+    for (const line of failed.lines) {
+      expect(line).toMatchObject({ context: "read_failed" });
+      expect(line).not.toHaveProperty("keys");
+      expect(line).not.toHaveProperty("turnId");
+    }
   });
 });

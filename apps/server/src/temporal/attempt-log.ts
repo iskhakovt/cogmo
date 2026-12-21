@@ -90,23 +90,22 @@ export function logActivityAttempts(
   return (ctx) => ({
     inbound: {
       execute: async (input, next) => {
-        const fields = {
-          ...total(() => idsOf(ctx), CONTEXT_UNREAD),
-          ...keyFields(keysOf, ctx, input),
-        };
-        write(logger, fields, "activity attempt started");
+        const info = total<AttemptInfo | undefined>(() => infoOf(ctx), undefined);
+        const fields: Fields =
+          info === undefined ? CONTEXT_UNREAD : { ...info, ...keyFields(keysOf, info, input) };
+        write(logger, () => fields, "activity attempt started");
         const startedAt = performance.now();
         const ended = (settlement: Fields): void =>
           write(
             logger,
-            {
+            () => ({
               ...fields,
               ...settlement,
               ...total<Fields>(() => cancellationFields(ctx), CONTEXT_UNREAD),
               durationMs: Math.round(performance.now() - startedAt),
               // Present only for an activity whose work runs inside `heartbeating`.
               ...total<Fields | undefined>(() => beatRecordOf(ctx), CONTEXT_UNREAD),
-            },
+            }),
             "activity attempt ended",
           );
         let result: unknown;
@@ -133,11 +132,14 @@ function total<T>(build: () => T, fallback: T): T {
   }
 }
 
-/** Writes a line; a logger that throws, or returns a promise that rejects, loses the line and nothing else. */
-function write(logger: Logger, fields: Fields, msg: string): void {
+/**
+ * Builds a line and writes it, the logger getting its own copy of the fields. A build that throws, or
+ * a logger that throws or returns a promise that rejects, loses the line and nothing else.
+ */
+function write(logger: Logger, build: () => Fields, msg: string): void {
   try {
     // A `void` method at the type level; at run time a logger may still hand back a promise.
-    const returned: unknown = logger.info(fields, msg);
+    const returned: unknown = logger.info({ ...build() }, msg);
     settleQuietly(returned);
   } catch {
     // The logger is the only channel a failed write could be reported on.
@@ -161,7 +163,16 @@ function settleQuietly(value: unknown): boolean {
   return true;
 }
 
-function idsOf(ctx: Context): Fields {
+/** The attempt's ids, read from its `Context` once. */
+interface AttemptInfo {
+  activityType: string;
+  activityId: string;
+  attempt: number;
+  workflowType: string | undefined;
+  runId: string | undefined;
+}
+
+function infoOf(ctx: Context): AttemptInfo {
   const { activityId, activityType, attempt, workflowExecution, workflowType } = ctx.info;
   return {
     activityType,
@@ -174,17 +185,17 @@ function idsOf(ctx: Context): Fields {
 }
 
 /**
- * The extractor's keys whose values have their key's type. A throw, or a thenable answer, reads as
- * the `keys` marker.
+ * The extractor's keys whose values have their key's type. A throw, a thenable answer or one that is
+ * not an object reads as the `keys` marker.
  */
 function keyFields(
   keysOf: AttemptKeyExtractor | undefined,
-  ctx: Context,
+  info: AttemptInfo,
   input: ActivityExecuteInput,
 ): Fields {
   if (keysOf === undefined) return {};
   return total<Fields>(() => {
-    const { activityType, attempt } = ctx.info;
+    const { activityType, attempt } = info;
     const answer: unknown = keysOf({ activityType, attempt, args: input.args });
     if (settleQuietly(answer)) return EXTRACTOR_FAILED;
     const keys = AnswerSchema.parse(answer);
