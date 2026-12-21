@@ -411,6 +411,29 @@ Each is a use-case file under `agent/handle-message/`, registered through `creat
 
 **`completeIteration(n)`** settles a lost `started` call as `unknown` and writes a lost position with no row `synthetic` `not_started`, since its handler never ran, then pushes the iteration's `tool_result` cards, replays the control state over iterations `1..n-1`, and runs Class D on iteration `n` with `closeIteration`.
 
+**The ending.** `degradedReply`, `finishStream` and `persistTurn` read the turn's end from its rows through `replayTurnEnding` (`agent/handle-message/replay-turn-ending.ts`): `replayLoopControl` over the iterations up to the last `completed` or stuck-loop one, then a terminal `partial` iteration's emitted ledger and head added with `recordSent`. A loop that hasn't ended throws. The `reply_deliveries` rows are planned by `planReplyDeliveries` (`agent/handle-message/reply-deliveries.ts`), which the Inngest turn's `persist-new-messages` runs too.
+
+**`degradedReply(turn, reason, lease)`** (`degraded-reply.ts`) takes the lease its binding computes, as `llmIteration` does. At the cap it inserts the cap's row; then it synthesizes the apology over the rebuilt view and the appended messages, with the subtype the row's `degrade_reason` names, writes it, and appends the take-back of the degraded iteration's output and the apology through `prepareAppend`. A retry finds the apology and calls nothing, and appends both again.
+
+| Write or call | Guard or fence | What a stale attempt can still do |
+|-|-|-|
+| The cap's row | As the iteration table's; the last row `completed` at the cap, else a bug | Nothing |
+| The synthesis call | Fenced: in a transaction of its own, the turn `open` and the row's apology unset | Two attempts past the fence both bill the call; the first write's text stands |
+| `apology` | As the iteration table's; `stale` returns the stored text, `turn_stale` stops | Nothing |
+| The take-back and apology | None: `prepareAppend` carries no lease; `stream_closed` sends nothing; a failed push is logged and leaves its session to final delivery | Append them again |
+
+**`finishStream(turn, ending)`** (`finish-stream.ts`) writes nothing in Postgres. It closes the key with the ending (`complete` finishes; `stopped` and `failed` abort with fixed copy, never an error's text) and returns the sessions `isStreamCovered` admits whose handle reports every generated medium of the kept messages sent or whose adapter has no batch `deliver`. A turn no longer `open` streams none. Media paths stay inside the call. A retry gets the first close's report.
+
+**`resolveReplyTargets(turn)`** (`resolve-reply-targets.ts`) reads the turn, its conversation and `turn_inputs` and asks the router for the routing's targets; it writes nothing.
+
+**`persistTurn(turn, targets, streamed)`** (`persist-turn-rows.ts`) is Complete (`turn/complete-turn.ts`). The messages it writes are the kept messages and a degraded turn's apology, each assistant row with its head over the rebuilt view (`compacted` when `pins.viewRewrite` is set), the usage summed over the drained responses. A degraded turn without its apology is a bug.
+
+| Write | Guard | What a stale attempt can still do |
+|-|-|-|
+| The reply rows, `completed`, the inbounds `answered`, the delivery rows, the cooldown clear, the settlement wake | Complete's: under the conversation lock, the turn `open`; `completed` returns its reply with `clearedCooldownEpoch` null, `failed` returns `turn_failed`; both write nothing | Nothing |
+
+A `text` row is `streamed` for a session in `streamed`, otherwise `owed` when the reply has text or media and `skipped` (`no_text`) when it has neither. Residuals: a post-stream degrade stores no response, so its usage and reported transformations are missing from the reply's counts and `diverged`; and a covered session left out of `streamed` because it is owed media gets an `owed` row that does not say it was covered.
+
 ### Pauses
 
 A pausing kind out of attempts (`auth`, `billing` at once; `provider_unavailable`, `timed_out` after three) pauses; the timer is one minute doubling to one hour, clamped to `deadline`. `deadline` is `turns.created_at` plus `PAUSE_CEILING` (24 h), wall-clock age fixed at admission and carried across continue-as-new; a skew between the database's clock and the workflow's moves it by the skew. The first pause sends one notice ("I can't reach the model right now; I'll answer when it's back"). The ceiling keeps a turn's progress through a long outage; meanwhile the paused turn holds its conversation's scheduled fires and stages, up to a day late, and `cogmo turn abandon` is the way out.

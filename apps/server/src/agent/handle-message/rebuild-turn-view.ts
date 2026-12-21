@@ -6,7 +6,7 @@ import { renderStoredMessages } from "../attachments/render-stored-content.js";
 import { loadTurnHistoryUnder } from "../conversation/load-turn-history.js";
 import type { FrozenTurnInputsValue } from "../store/schema.js";
 import type { TranscriptStore } from "../store/transcript.js";
-import { stripThinkingBefore } from "../system-prompt-snapshot.js";
+import { historyStart, stripThinkingBefore } from "../system-prompt-snapshot.js";
 import { ToolRegistry } from "../tools.js";
 import { openTranscript, type Transcript } from "../transcript.js";
 import { bindFrozenTools } from "../turn-tools.js";
@@ -43,6 +43,20 @@ export async function rebuildTurnView(
   deps: RebuildTurnViewDeps,
   args: RebuildTurnViewArgs,
 ): Promise<Transcript> {
+  return (await rebuildTurnViewAt(deps, args)).transcript;
+}
+
+/**
+ * {@link rebuildTurnView}, with the first row after the pinned summary: the
+ * `historyStart` the turn's row heads record (design/prompt-caching.md → Head
+ * check).
+ *
+ * @public `turnWorkflow`'s `degradedReply` and `persistTurn` activities, build step 5.
+ */
+export async function rebuildTurnViewAt(
+  deps: RebuildTurnViewDeps,
+  args: RebuildTurnViewArgs,
+): Promise<{ transcript: Transcript; historyStart: string }> {
   const { pins, toolTable } = args.inputs;
   const epoch = await deps.runInTx((tx) =>
     deps.agentStore.getSystemPromptSnapshot(tx, pins.systemPromptSnapshotId),
@@ -83,7 +97,7 @@ export async function rebuildTurnView(
     opened || openerIndex === -1 ? view.length - 1 : openerIndex,
   );
 
-  return openTranscript(
+  const transcript = openTranscript(
     {
       system: epoch.rendered,
       tools: bindFrozenTools(toolTable, new ToolRegistry()).definitions(),
@@ -92,4 +106,5 @@ export async function rebuildTurnView(
     { kind: pins.viewRewrite === null ? "unchanged" : "rewritten", messages },
     args.log,
   );
+  return { transcript, historyStart: historyStart(messageIds, null) };
 }
