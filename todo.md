@@ -20,6 +20,8 @@
 - [ ] `p2` Write the major's release notes by hand where a fragment from `main` describes code the major removes: the Daytona arm of the CPU floor (#876), the run-branch staleness fix (#877, its sweep is deleted) and the Daytona builder in the lockfile-compile bound (#900). The fragments stay as written.
 - [ ] `p3` Take the skills image to Python 3.14.11 with the next change that re-records the skill-authoring cassette. Dependabot's PR for it carries the regenerated toolchain pin and stays open: the pin is part of what the recordings key on, and a patch bump alone does not justify a paid re-record.
 - [ ] `p3` Re-evaluate Temporal's Agent Kit (`temporal-community/temporal-agent-kit`, announced as the Agent Harness) once it has a stable release and either an Anthropic integration or a bring-your-own-SDK path, and once it documents how model and tool content stays out of workflow history. Today it wraps the OpenAI Agents SDK, Pydantic AI and Gemini, and its server ships only in the Python package. Its approval-policy model is worth reading when tool approvals are next touched.
+- [ ] `p2` Coding on Temporal, missing integration cases: an activity lost to its timeout (the `lost` exit of `codingPlanWorkflow`), and a worker shutdown mid-plan (`coding-shutdown.integration.test.ts`).
+- [ ] `p3` Drop finished tasks from the Telegram coding-progress follower's set of followed tasks (`transport/adapters/telegram/coding-progress-follower.ts`); it grows for the life of the process.
 
 ### Coding delegation & sandbox
 
