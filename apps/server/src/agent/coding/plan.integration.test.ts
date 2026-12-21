@@ -102,7 +102,22 @@ async function plain<T>(name: ActivityName, args: { taskId: string }, value: T):
   return outcome.value;
 }
 
-const activities: CodingTaskActivities = {
+/** The verify run's own activities, which this file's runs never call. */
+type VerifyActivityName =
+  | "readVerifyHandOff"
+  | "readVerifyTimeout"
+  | "runVerify"
+  | "commitAndPush"
+  | "releaseVerifySandbox"
+  | "runPresubmit"
+  | "handBackForFix"
+  | "failPresubmit"
+  | "markPushed"
+  | "openPullRequest"
+  | "recordPrOpened"
+  | "reconcileTaskPr";
+
+const activities: Omit<CodingTaskActivities, VerifyActivityName> = {
   claimCodingTask: async (args) => {
     const outcome = await scripted("claimCodingTask", args, null);
     return outcome.ok ? { kind: "owned" } : { kind: "lost", status: "planning" };

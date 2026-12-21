@@ -10,7 +10,6 @@ import * as R from "remeda";
 import { match, P } from "ts-pattern";
 import { vi } from "vitest";
 import { mock } from "vitest-mock-extended";
-import { z } from "zod";
 import type { NormalizeArrivalDeps } from "../agent/attachments/normalize-arrival.js";
 import type { FileWorkspace } from "../agent/files.js";
 import type { HandleMessageDeps } from "../agent/handle-message.js";
@@ -23,7 +22,7 @@ import { openTranscript, type Transcript } from "../agent/transcript.js";
 import { baseDigest, type PrefixViolationPolicy } from "../agent/transcript-head.js";
 import type { CliIo } from "../cli/run.js";
 import type { Transactor } from "../db/transactor.js";
-import type { Durable, EventPublisher } from "../inngest/durable.js";
+import type { Durable } from "../inngest/durable.js";
 import type { LlmProvider } from "../llm/provider.js";
 import { constantResolver, type LlmProviderResolver } from "../llm/resolver.js";
 import type {
@@ -1043,31 +1042,6 @@ export function makeStepRun(): Durable["run"] {
   return (_id, fn) => fn();
 }
 
-/** `makeStepRun`, recording each step id it runs, so a test can assert which steps a path took. */
-export function recordingStepRun(): { ids: string[]; stepRun: Durable["run"] } {
-  const ids: string[] = [];
-  const stepRun: Durable["run"] = (id, fn) => {
-    ids.push(id);
-    return fn();
-  };
-  return { ids, stepRun };
-}
-
-/**
- * `Durable.sendEvent` that forwards each emission to `inngest.send` on the
- * supplied publisher, so an orchestrator test asserts on `send` calls.
- */
-export function makeStepSendEvent(inngest: EventPublisher): Durable["sendEvent"] {
-  return async (_id, events) => {
-    await inngest.send(events);
-  };
-}
-
-/** Discard-only `Durable.sendEvent`, for a test that doesn't assert on emits. */
-export function nullStepSendEvent(): Durable["sendEvent"] {
-  return async () => {};
-}
-
 /**
  * A hand-built `step` for driving a handler directly with `invokeInngestFn` /
  * `invokeInngestOnFailure`. `run` throws a `StepError` for `failingStep` —
@@ -1414,19 +1388,6 @@ export function mockSecretsStore(overrides?: Partial<SecretsStore>): SecretsStor
 export function spyOnInngestSend(client: Inngest) {
   type InngestSendShape = { _send(args: unknown): Promise<{ ids: string[] }> };
   return vi.spyOn(client as unknown as InngestSendShape, "_send");
-}
-
-/** `_send` takes `{ payload, fn, … }`; `fn` carries the client, so only the payload is read. */
-const InngestSendArgsSchema = z.object({
-  payload: z.union([z.array(z.object({ name: z.string() })), z.object({ name: z.string() })]),
-});
-
-/** The names of every event a `spyOnInngestSend` spy saw, in order. */
-export function emittedEventNames(spy: ReturnType<typeof spyOnInngestSend>): string[] {
-  return spy.mock.calls.flatMap(([arg]) => {
-    const { payload } = InngestSendArgsSchema.parse(arg);
-    return (Array.isArray(payload) ? payload : [payload]).map((event) => event.name);
-  });
 }
 
 /**

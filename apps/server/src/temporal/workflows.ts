@@ -5,6 +5,7 @@ export { autoRegisterSkillWorkflow } from "../agent/coding/auto-register-skill.w
 export { codingExecuteWorkflow } from "../agent/coding/execute.workflow.js";
 export { codingPlanWorkflow } from "../agent/coding/plan.workflow.js";
 export { codingRunFailedWorkflow } from "../agent/coding/run-failed.workflow.js";
+export { codingVerifyWorkflow } from "../agent/coding/verify.workflow.js";
 export { cooldownLapseWakeWorkflow } from "../agent/cooldown-lapse-wake.workflow.js";
 export { debounceRouterWorkflow } from "../agent/debounce.workflow.js";
 export { observerWorkflow } from "../agent/evolution/observer.workflow.js";

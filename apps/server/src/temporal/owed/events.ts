@@ -14,7 +14,10 @@ import {
   codingTaskFailed,
   codingTaskPlanApproved,
   codingTaskPresubmitRefused,
+  codingTaskPrOpened,
+  codingTaskPushed,
   codingTaskStart,
+  codingTaskVerifyComplete,
   inboundArrived,
   inboundReady,
   scheduledTaskFire,
@@ -31,6 +34,9 @@ export const OWED_EVENT_TYPES = [
   codingTaskPlanApproved,
   codingTaskCliDone,
   codingTaskPresubmitRefused,
+  codingTaskVerifyComplete,
+  codingTaskPushed,
+  codingTaskPrOpened,
   codingTaskFailed,
 ] as const;
 
@@ -53,6 +59,12 @@ export const OwedEventSchema = z.discriminatedUnion("name", [
     name: z.literal(codingTaskPresubmitRefused.name),
     data: codingTaskPresubmitRefused.schema,
   }),
+  z.object({
+    name: z.literal(codingTaskVerifyComplete.name),
+    data: codingTaskVerifyComplete.schema,
+  }),
+  z.object({ name: z.literal(codingTaskPushed.name), data: codingTaskPushed.schema }),
+  z.object({ name: z.literal(codingTaskPrOpened.name), data: codingTaskPrOpened.schema }),
   z.object({ name: z.literal(codingTaskFailed.name), data: codingTaskFailed.schema }),
 ]);
 

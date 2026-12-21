@@ -66,6 +66,15 @@ export async function failOwnedTask(
   return result;
 }
 
+/** A failure recorded at source, as the run's exit. */
+export async function failedExit(
+  deps: OwnedWriteDeps,
+  owner: RunOwner,
+  failure: TaskFailure,
+): Promise<Result<never, RunExit>> {
+  return err(exitOfFailure(await failOwnedTask(deps, owner, failure), failure));
+}
+
 /**
  * The run's ownership, read before a destructive operation that no guarded
  * write covers, such as removing the task's containers. A successor takes the
@@ -79,6 +88,24 @@ export async function confirmOwned(
   const row = await deps.runInTx((tx) => deps.store.getTaskClaim(tx, owner.taskId));
   if (row === undefined) return err(exitOfLeft({ kind: "not_found" }));
   return ownsTask(row, owner.token) ? ok(undefined) : err(exitOfLeft(leftRow(row.status)));
+}
+
+/**
+ * The fence immediately before an external effect no guarded write covers
+ * (design/coding-delegation.md → Late attempts): the run's ownership, read
+ * while the activity's attempt is still live. An attempt the server has
+ * timed out, whose signal a heartbeat has aborted, throws the signal's reason
+ * and acts no further; the run has already moved to its exit.
+ */
+export async function fenceEffect(
+  deps: Pick<OwnedWriteDeps, "runInTx" | "store">,
+  owner: RunOwner,
+  signal: AbortSignal,
+): Promise<Result<void, RunExit>> {
+  signal.throwIfAborted();
+  const owned = await confirmOwned(deps, owner);
+  signal.throwIfAborted();
+  return owned;
 }
 
 /** An owned field write's result: written, or the run's exit. */

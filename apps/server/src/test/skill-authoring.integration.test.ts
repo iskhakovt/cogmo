@@ -265,7 +265,12 @@ describe.skipIf("skip" in daemon)("skill-authoring e2e", { timeout: 40 * 60_000 
           ANTHROPIC_MODEL: "claude-haiku-4-5-20251001",
           MAX_THINKING_TOKENS: "0",
         }),
-      octokitFactory: makeStubOctokitFactory(pullsCreated),
+      octokitFactory: makeStubOctokitFactory(pullsCreated, async (branch) =>
+        expectDefined(
+          await giteaBranchSha(expectDefined(gitea, "gitea"), SKILLS_REPO, branch),
+          "the pushed branch",
+        ),
+      ),
     });
 
     const captureOutbound = bootstrapResult.inngest.createFunction(
@@ -649,40 +654,86 @@ function makeStubSkillNetwork(): NonNullable<BootstrapOptions["skillCtxHttpOverr
 }
 
 /** The part of a `POST /pulls` body the suite asserts on. */
-const PullsCreateSchema = z.object({ head: z.string() });
+const PullsCreateSchema = z.object({ head: z.string(), base: z.string() });
 
 /**
  * Real Octokit + stub fetch — answers the GitHub calls the task makes, in both
- * modes, and records each `POST /pulls` body in `pullsCreated`. The PR's head
- * branch is already on the Gitea remote, where the task container pushed it.
+ * modes, as GitHub would: the open-PR lookup lists the PRs created so far, the
+ * create records its body in `pullsCreated`, and the read returns the PR. The
+ * PR's head branch is already on the Gitea remote, where the task container
+ * pushed it, so its head sha is the branch's there (`branchSha`).
  */
 function makeStubOctokitFactory(
   pullsCreated: Array<z.infer<typeof PullsCreateSchema>>,
+  branchSha: (branch: string) => Promise<string>,
 ): (pat: string) => Octokit {
+  const prs: Array<{ number: number; owner: string; repo: string; head: string; base: string }> =
+    [];
+  const view = async (pr: (typeof prs)[number]) => ({
+    number: pr.number,
+    html_url: `https://github.example/${pr.owner}/${pr.repo}/pull/${pr.number}`,
+    created_at: "2026-12-21T10:00:00Z",
+    head: {
+      ref: pr.head,
+      sha: await branchSha(pr.head),
+      repo: { full_name: `${pr.owner}/${pr.repo}` },
+    },
+    base: { ref: pr.base },
+  });
+  const json = (body: unknown, status: number) =>
+    new Response(JSON.stringify(body), {
+      status,
+      headers: { "content-type": "application/json" },
+    });
   const stubFetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
-    const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+    const url = new URL(
+      typeof input === "string" ? input : input instanceof URL ? input.href : input.url,
+    );
     const method = init?.method ?? "GET";
-    const pullsMatch = url.match(/\/repos\/([^/]+)\/([^/]+)\/pulls$/);
+    const pullsMatch = url.pathname.match(/^\/repos\/([^/]+)\/([^/]+)\/pulls$/);
+    const pullMatch = url.pathname.match(/^\/repos\/([^/]+)\/([^/]+)\/pulls\/(\d+)$/);
+    if (method === "GET" && pullsMatch) {
+      const [, owner, repo] = pullsMatch;
+      const listed = prs.filter(
+        (pr) =>
+          pr.owner === owner &&
+          pr.repo === repo &&
+          `${owner}:${pr.head}` === url.searchParams.get("head") &&
+          pr.base === url.searchParams.get("base"),
+      );
+      return json(await Promise.all(listed.map(view)), 200);
+    }
     if (method === "POST" && pullsMatch) {
       const [, owner, repo] = pullsMatch;
       const body = PullsCreateSchema.parse(
         JSON.parse(typeof init?.body === "string" ? init.body : "{}"),
       );
       pullsCreated.push(body);
-      return new Response(
-        JSON.stringify({
-          number: 1,
-          html_url: `https://github.example/${owner}/${repo}/pull/1`,
-          head: { sha: "0".repeat(40), ref: body.head },
-        }),
-        { status: 201, headers: { "content-type": "application/json" } },
+      const pr = {
+        number: prs.length + 1,
+        owner: expectDefined(owner, "owner"),
+        repo: expectDefined(repo, "repo"),
+        head: body.head,
+        base: body.base,
+      };
+      prs.push(pr);
+      return json(await view(pr), 201);
+    }
+    if (method === "GET" && pullMatch) {
+      const [, owner, repo, number] = pullMatch;
+      const pr = prs.find(
+        (candidate) =>
+          candidate.owner === owner &&
+          candidate.repo === repo &&
+          candidate.number === Number(number),
       );
+      if (pr !== undefined) return json(await view(pr), 200);
     }
     // Fail loud: a 503 here would surface as a generic Octokit retry
     // exhaustion several layers from the missing handler. Throwing
     // puts the unsupported call directly in the test stack trace.
     // Extend this stub (above) when adding new GitHub touchpoints.
-    throw new Error(`stub octokit: unsupported ${method} ${url}`);
+    throw new Error(`stub octokit: unsupported ${method} ${url.href}`);
   };
   return (pat: string) => new Octokit({ auth: pat, request: { fetch: stubFetch } });
 }

@@ -1,6 +1,6 @@
 /**
- * Each test runs the probe against a database migrated to all but the last
- * committed file. Dropping `owed_events`, the table the probe's gate checks
+ * Each test runs the probe against a database migrated to every committed
+ * file. Dropping `owed_events`, the table the probe's gate checks
  * and the major's first migration creates, and `orchestration_cutovers`, a
  * later one's, stands in for a database the major hasn't migrated.
  */
@@ -10,10 +10,10 @@ import { sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/pglite";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import type { Database, Transactor } from "../../db/index.js";
+import { migratePerFile } from "../../db/migrate-per-file.js";
 import * as schema from "../../db/schemas.js";
 import { transactor } from "../../db/transactor.js";
 import { insertCodingTaskAt } from "../../test/coding-fixtures.js";
-import { migrateAllButLast } from "../../test/pending-migration.js";
 import { type CutoverStatusValue, orchestrationCutovers } from "../store/schema.js";
 import { checkNoUnfinishedGitRemoteTasks } from "./check-git-remote-tasks.js";
 import { type CodingTaskStatus, DrizzleCodingStore } from "./store/index.js";
@@ -32,7 +32,8 @@ let tx: Transactor;
 const codingStore = new DrizzleCodingStore();
 
 beforeAll(async () => {
-  base = await migrateAllButLast();
+  base = new PGlite();
+  await migratePerFile(drizzle({ client: base, schema }), { migrationsFolder: "./migrations" });
 }, 60_000);
 
 afterAll(async () => {

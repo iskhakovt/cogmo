@@ -30,6 +30,8 @@ const EXPECTED = [
   "coding-task-run-failed",
   "coding-task-start",
   "coding-task-start-cancelled",
+  "coding-task-verify",
+  "coding-task-verify-hand-back",
   "cooldown-lapse-wake",
   "cooldown-lapse-wake-unconfirmed",
   "cron-tick",
