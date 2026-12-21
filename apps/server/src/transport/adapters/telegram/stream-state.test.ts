@@ -668,6 +668,28 @@ describe("telegram stream state", () => {
 
       expect(writes(effects).at(-1)).toMatchObject({ messageId: 100, text: "Hello" });
     });
+
+    it("cuts from the first banner with a retracted call's id, kept iterations' included, when a provider repeats ids", () => {
+      const banner = (now: number): StreamInput => ({
+        type: "push",
+        event: { type: "tool_start", id: "call_0", name: "search", input: {} },
+        now,
+      });
+      const { effects } = drive(EDITS, [
+        text("Searching 1."),
+        landed(T0, 100),
+        banner(T0 + 1),
+        text("Searching 2.", T0 + 2),
+        banner(T0 + 3),
+        text("Searching 3.", T0 + 4),
+        banner(T0 + 5),
+        { type: "retract", text: "Searching 3.", toolUseIds: ["call_0"] },
+        { type: "finish", now: T0 + 6 },
+      ]);
+
+      // Today's behaviour: the kept second iteration's text and banners go too.
+      expect(writes(effects).at(-1)).toMatchObject({ messageId: 100, text: "Searching 1." });
+    });
   });
 
   describe("crashed", () => {

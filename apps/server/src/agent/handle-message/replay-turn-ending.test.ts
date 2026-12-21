@@ -8,7 +8,7 @@ import { runLive, type ScriptStep, scriptRows } from "../../test/turn-ending.js"
 import type { AgentLoopResult } from "../loop.js";
 import type { TurnIterationWithResults } from "../store/turn-iterations.js";
 import { defineTool, ToolRegistry } from "../tools.js";
-import { replayTurnEnding, replyText } from "./replay-turn-ending.js";
+import { replayTurnEnding, replyText, streamShowsKept } from "./replay-turn-ending.js";
 
 function registry(): ToolRegistry {
   const tools = new ToolRegistry();
@@ -115,6 +115,37 @@ describe("replayTurnEnding", () => {
       apology: null,
     });
     expect(replyText(replayed, "Sorry.")).toBe("Sorry.");
+  });
+
+  it.each([{ prose: true }, { prose: false }])(
+    "reads a stuck loop's dropped call as not shown when the provider repeats its id (prose $prose)",
+    async ({ prose }) => {
+      const step = (n: number, close?: ScriptStep["close"]): ScriptStep => ({
+        frames: [...(prose ? [say(`Searching ${n}.`)] : []), search("call_0", "a")],
+        stopReason: "tool_use",
+        results: ["results for a"],
+        ...(close !== undefined && { close }),
+      });
+      const { tools, result, rows } = await live([step(1), step(2), step(3, "stuck_loop")]);
+      expect(result.degraded?.subtype).toBe("stuck_loop");
+
+      expect(streamShowsKept(expectEndingMatchesLive(rows, tools, result))).toBe(false);
+    },
+  );
+
+  it("reads a turn whose provider repeats a call id across kept iterations as shown", async () => {
+    const step: ScriptStep = {
+      frames: [search("call_0", "a")],
+      stopReason: "tool_use",
+      results: ["results for a"],
+    };
+    const { tools, result, rows } = await live([
+      step,
+      { ...step, frames: [search("call_0", "b")], results: ["results for b"] },
+      reply("Done."),
+    ]);
+
+    expect(streamShowsKept(expectEndingMatchesLive(rows, tools, result))).toBe(true);
   });
 
   it("adds a post-stream degrade's streamed output and request, which no response holds", async () => {

@@ -4,6 +4,7 @@
  * kept, and its control state, the head chain and streamed ledger included.
  */
 
+import * as R from "remeda";
 import { isMatching, match, P } from "ts-pattern";
 import { extractText } from "../../llm/content.js";
 import type { Message, Usage } from "../../llm/types.js";
@@ -147,19 +148,28 @@ export function replyMediaPaths(replayed: Pick<ReplayedTurn, "kept">): ReadonlyA
  * (a stream replay's suppressed deltas, a degraded iteration's output, which
  * `degradedReply` takes back), and no session's stream covers the reply's text
  * (design/turn-workflow.md → Streaming and delivery).
+ *
+ * Calls are counted per id: a provider may repeat an id across iterations, and
+ * the ledger holds ids alone, with no iteration, so a call is dropped when the
+ * stream showed its id more often than the kept messages hold it.
  */
 export function streamShowsKept(replayed: Pick<ReplayedTurn, "control" | "kept">): boolean {
   const assistant = replayed.kept.filter((m) => m.role === "assistant");
   const keptText = assistant.map((m) => extractText(m.content)).join("");
-  const keptCalls = new Set(
+  const keptCalls = R.countBy(
     assistant.flatMap((m) =>
       typeof m.content === "string"
         ? []
         : m.content.filter((b) => b.type === "tool_use").map((b) => b.id),
     ),
+    (id) => id,
   );
   const { streamed } = replayed.control;
-  return streamed.text === keptText && streamed.toolUseIds.every((id) => keptCalls.has(id));
+  const streamedCalls = R.countBy(streamed.toolUseIds, (id) => id);
+  return (
+    streamed.text === keptText &&
+    Object.entries(streamedCalls).every(([id, count]) => count <= (keptCalls[id] ?? 0))
+  );
 }
 
 /** The reply text the turn persists: the apology on a degraded ending, else the last assistant message's text. */

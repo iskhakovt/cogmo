@@ -305,6 +305,31 @@ describe("degradedReply", () => {
     },
   );
 
+  it.each([{ prose: true }, { prose: false }])(
+    "takes back a stuck loop whose provider repeats the call id (prose $prose)",
+    async ({ prose }) => {
+      const script = [1, 2, 3].map(
+        (n): ScriptStep => ({
+          frames: [
+            ...(prose ? [{ type: "text_delta" as const, text: `Searching ${n}.` }] : []),
+            { type: "tool_start", id: "call_0", name: "search", input: { q: "a" } },
+          ],
+          stopReason: "tool_use",
+          results: ["results for a"],
+          ...(n === 3 && { close: "stuck_loop" as const }),
+        }),
+      );
+      const { deps, turnId, result, telegram } = await setup(script, { tools: searchTools() });
+      expect(result.degraded?.subtype).toBe("stuck_loop");
+
+      await degradedReply(deps, { turnId, reason: "stuck_loop", lease: 1 });
+
+      expect(telegram.pushed()).toEqual([
+        { type: "retract", text: prose ? "Searching 3." : "", toolUseIds: ["call_0"] },
+      ]);
+    },
+  );
+
   it("calls nothing on a retry after the apology is written, and takes back once per handle", async () => {
     const { deps, prep, turnId, telegram } = await setup([TOOL_ROUND, REFUSAL]);
     const args = { turnId, reason: "refusal" as const, lease: 1 };

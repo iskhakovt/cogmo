@@ -2,6 +2,7 @@ import { ok } from "neverthrow";
 import * as R from "remeda";
 import { match, P } from "ts-pattern";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { z } from "zod";
 import type { Database, Transactor } from "../../db/index.js";
 import type { ContentFrame } from "../../llm/types.js";
 import { expectDefined } from "../../test/assertions.js";
@@ -10,7 +11,7 @@ import { createTestDatabase, truncateAll } from "../../test/pglite.js";
 import { endedTurn, type ScriptStep } from "../../test/turn-ending.js";
 import type { ClosedSessionStream, ClosedStream } from "../../transport/fenced-streams.js";
 import { DrizzleAgentStore } from "../store/index.js";
-import { ToolRegistry } from "../tools.js";
+import { defineTool, ToolRegistry } from "../tools.js";
 import { type FinishStreamDeps, finishStream } from "./finish-stream.js";
 
 let db: Database;
@@ -168,6 +169,45 @@ describe("finishStream", () => {
       sessions: [{ sessionId: "s1", textCovered: false, mediaSent: [] }],
     });
   });
+
+  it.each([{ prose: true }, { prose: false }])(
+    "leaves text uncovered after a stuck loop whose provider repeats the call id (prose $prose)",
+    async ({ prose }) => {
+      const tools = new ToolRegistry();
+      tools.register(
+        defineTool({
+          name: "search",
+          description: "a read-only search",
+          schema: z.object({ q: z.string() }),
+          parallelSafe: true,
+          sideEffectful: false,
+          handler: async () => ok("results"),
+        }),
+      );
+      const script = [1, 2, 3].map(
+        (n): ScriptStep => ({
+          frames: [
+            ...(prose ? [say(`Searching ${n}.`)] : []),
+            { type: "tool_start", id: "call_0", name: "search", input: { q: "a" } },
+          ],
+          stopReason: "tool_use",
+          results: ["results"],
+          ...(n === 3 && { close: "stuck_loop" as const }),
+        }),
+      );
+      const { deps, deliveryRouter, turnId } = await setup(script, { tools });
+      await tx((trx) =>
+        store.setIterationApology(trx, { turnId, iteration: 3, apology: "Sorry." }),
+      );
+      vi.mocked(deliveryRouter.closeStream).mockResolvedValue(
+        closed([covered("s1", [], 3, 1)], 3, 1),
+      );
+
+      expect(await finishStream(deps, { turnId, ending: "complete" })).toEqual({
+        sessions: [{ sessionId: "s1", textCovered: false, mediaSent: [] }],
+      });
+    },
+  );
 
   const DEGRADED_QUIETLY: ReadonlyArray<ScriptStep> = [
     TOOL_ROUND,

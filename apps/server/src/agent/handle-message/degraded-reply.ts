@@ -256,10 +256,11 @@ function synthesisReason(degraded: TurnDegradeReasonValue): {
 /**
  * Append the apology to the turn's stream when the stream shows what the turn
  * keeps ({@link streamShowsKept}). Otherwise the text goes to final delivery,
- * and the stream takes back what each handle shows of the degraded
- * iteration, which the turn never keeps, once per handle
- * (`AppendStream.takeBack`), so a retry sends a handle that took it nothing. A push or take-back that fails is logged; its
- * session's text is uncovered either way. A closed key gets nothing.
+ * and the stream takes back what each handle shows of the degraded iteration,
+ * which the turn never keeps, once per handle (`AppendStream.takeBack`), so a
+ * retry sends a handle that took it nothing. A push or take-back that fails is
+ * logged; its session's text is uncovered either way. A closed key gets
+ * nothing.
  */
 async function appendApology(
   deps: DegradedReplyDeps,
