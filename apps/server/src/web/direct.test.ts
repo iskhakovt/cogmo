@@ -1,5 +1,5 @@
 import { createServer, request, type Server } from "node:http";
-import type { AddressInfo } from "node:net";
+import { type AddressInfo, connect } from "node:net";
 import { DirectStatusSchema } from "@cogmo/contracts";
 import { err, ok } from "neverthrow";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, type Mock, vi } from "vitest";
@@ -26,7 +26,16 @@ let polls: DirectPollSlots;
 beforeAll(async () => {
   server = createServer((req, res) => {
     const path = (req.url ?? "/").split("?", 1)[0] ?? "/";
-    void handleDirect(req, res, path, { transport, shutdownSignal: shutdown.signal, polls });
+    // As the web server does: a handler's throw answers `500`.
+    handleDirect(req, res, path, { transport, shutdownSignal: shutdown.signal, polls }).catch(
+      () => {
+        if (res.headersSent) res.end();
+        else {
+          res.writeHead(500);
+          res.end();
+        }
+      },
+    );
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
@@ -630,6 +639,55 @@ describe("GET /api/direct/replies", () => {
 
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ position: 8, replies: [] });
+  });
+
+  it("answers an empty 200 when a read rejects as shutdown fires", async () => {
+    // The poll's cutoff transaction, held open, fails once shutdown closes its connection.
+    poll.mockImplementationOnce(async () => {
+      shutdown.abort();
+      throw new Error("connection terminated");
+    });
+
+    const res = await feed("?after=3");
+
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ position: 3, replies: [] });
+  });
+
+  it("surfaces a read's rejection when nothing aborted it, and frees the slot", async () => {
+    polls = new DirectPollSlots(1);
+    poll.mockRejectedValueOnce(new Error("connection terminated"));
+
+    expect((await feed("")).status).toBe(500);
+    expect((await feed("")).status).toBe(200);
+  });
+
+  it("holds a slot until its response has finished, not when it is handed to the socket", async () => {
+    polls = new DirectPollSlots(1);
+    // A page larger than the socket buffers, so `end()` returns with bytes still queued.
+    poll.mockResolvedValueOnce(
+      ok({
+        position: 1,
+        replies: [
+          { kind: "notice", position: 1, address: "main", text: "x".repeat(32 * 1024 * 1024) },
+        ],
+      }),
+    );
+    const { port } = server.address() as AddressInfo;
+    const slow = connect(port, "127.0.0.1");
+    slow.pause();
+    slow.write(
+      `GET /api/direct/replies HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer ${TOKEN}\r\n\r\n`,
+    );
+    try {
+      await vi.waitFor(() => expect(poll).toHaveBeenCalledOnce());
+      await new Promise((resolve) => setTimeout(resolve, 200));
+
+      expect((await feed("")).status).toBe(429);
+    } finally {
+      slow.destroy();
+    }
+    await vi.waitFor(async () => expect((await feed("")).status).toBe(200));
   });
 
   it("ends an open poll with an empty 200 on shutdown", async () => {

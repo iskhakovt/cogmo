@@ -23,7 +23,8 @@ export interface DirectVoiceReply {
 
 /**
  * The key a message's clip to one address is stored under: one object per
- * message and address, so a retried upload overwrites it and two addresses on
+ * message and address, so a retried upload replaces it (speech is synthesized
+ * per attempt, so with a fresh rendering of the same text) and two addresses on
  * one conversation keep their own clips. The address enters as a digest, since
  * a client names it freely.
  */

@@ -13,7 +13,9 @@ import type {
  * hold this and no transactor or store, so every statement they issue runs
  * here: each binds an entry's text or a client's address, which Drizzle's
  * error for a failed statement quotes in its message, stack and parameters,
- * and no log line or step failure may carry them.
+ * and no log line or step failure may carry them. It is a sanitizing port over
+ * the tx-first stores, not a store under store-pattern.md: it owns no table and
+ * opens one transaction per statement.
  */
 export interface DirectFeedStore {
   /** `appendDirectReply` in its own transaction. */

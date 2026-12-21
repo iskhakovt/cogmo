@@ -1,5 +1,5 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { DirectReplyPageSchema, DirectStatusSchema } from "@cogmo/contracts";
+import { type DirectReplyPage, DirectReplyPageSchema, DirectStatusSchema } from "@cogmo/contracts";
 import { match } from "ts-pattern";
 import { z } from "zod";
 import type { Transport } from "../transport/transport.js";
@@ -216,10 +216,12 @@ function parseFeedQuery(req: IncomingMessage): { after: number; waitSeconds: num
 
 /**
  * The client's feed after `after`, waiting up to `wait` seconds (0 when
- * absent) for an entry while the read is empty. A slot is held until the
- * response ends or the client disconnects, whichever is first: a disconnect
- * frees it at once and ends the poll wherever it is, and a shutdown ends
- * every open poll with an empty page.
+ * absent) for an entry while the read is empty. From taking its slot, the
+ * poll has one boundary that decides what is answered and when the slot is
+ * freed: on the response's `finish` or the socket's `close`, whichever is
+ * first, or at once when the handler throws. A disconnect ends the poll
+ * wherever it is and answers nothing; a shutdown ends it with an empty page,
+ * whether its read resolved or rejected.
  */
 async function handleReplies(
   req: IncomingMessage,
@@ -251,37 +253,78 @@ async function handleReplies(
     deps.polls.release();
   };
   const gone = new AbortController();
-  const onClose = () => {
+  res.once("finish", release);
+  res.once("close", () => {
     gone.abort();
     release();
-  };
-  res.on("close", onClose);
+  });
   // A socket that closed before the listener was attached emits nothing more.
-  if (res.closed || req.socket.destroyed) onClose();
+  if (res.closed || req.socket.destroyed) {
+    gone.abort();
+    release();
+  }
+  const empty = { position: query.after, replies: [] };
   try {
-    const page = await deps.transport.directReplies.poll(
+    const answer = await answerPoll(deps, tokenHash, query, gone.signal);
+    match(answer)
+      .with({ kind: "none" }, () => undefined)
+      .with({ kind: "empty" }, () => sendJson(res, 200, empty))
+      .with({ kind: "page" }, ({ page }) => sendJson(res, 200, DirectReplyPageSchema.parse(page)))
+      .with({ kind: "unauthorized" }, () => sendText(res, 401, "Unauthorized"))
+      .exhaustive();
+  } catch (error) {
+    release();
+    throw error;
+  }
+}
+
+/** What a poll answers: nothing to a client gone, the empty page at shutdown, or the poll's own verdict. */
+type FeedAnswer =
+  | { kind: "none" }
+  | { kind: "empty" }
+  | { kind: "page"; page: DirectReplyPage }
+  | { kind: "unauthorized" };
+
+/**
+ * The poll's answer. The signals are read after the poll settles, either way:
+ * a read that resolves or rejects as the client goes or the server shuts down
+ * answers what those answer; a rejection with neither surfaces as it is.
+ */
+async function answerPoll(
+  deps: DirectRouteDeps,
+  tokenHash: string,
+  query: { after: number; waitSeconds: number },
+  gone: AbortSignal,
+): Promise<FeedAnswer> {
+  try {
+    const polled = await deps.transport.directReplies.poll(
       tokenHash,
       query.after,
       query.waitSeconds * 1000,
-      AbortSignal.any([gone.signal, deps.shutdownSignal]),
+      AbortSignal.any([gone, deps.shutdownSignal]),
     );
-    if (gone.signal.aborted) return;
-    // A poll that answered as shutdown fired answers what shutdown does.
-    if (deps.shutdownSignal.aborted) {
-      sendJson(res, 200, { position: query.after, replies: [] });
-      return;
-    }
-    page.match(
-      (body) => sendJson(res, 200, DirectReplyPageSchema.parse(body)),
-      (error) =>
-        match(error)
-          .with({ kind: "unauthorized" }, () => sendText(res, 401, "Unauthorized"))
-          .exhaustive(),
+    return (
+      abortedAnswer(gone, deps.shutdownSignal) ??
+      polled.match(
+        (page): FeedAnswer => ({ kind: "page", page }),
+        (error): FeedAnswer =>
+          match(error)
+            .with({ kind: "unauthorized" }, (): FeedAnswer => ({ kind: "unauthorized" }))
+            .exhaustive(),
+      )
     );
-  } finally {
-    res.off("close", onClose);
-    release();
+  } catch (error) {
+    const answer = abortedAnswer(gone, deps.shutdownSignal);
+    if (answer === null) throw error;
+    return answer;
   }
+}
+
+/** Nothing once the client is gone, the empty page once the server shuts down, else null. */
+function abortedAnswer(gone: AbortSignal, shutdown: AbortSignal): FeedAnswer | null {
+  if (gone.aborted) return { kind: "none" };
+  if (shutdown.aborted) return { kind: "empty" };
+  return null;
 }
 
 async function handleCloseSession(
