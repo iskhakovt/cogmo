@@ -82,6 +82,11 @@ export interface ContextManagerDeps {
    * discard. Omitted means never.
    */
   abandoned?: () => boolean;
+  /**
+   * Whether an error Strategy 2 caught is the caller's own stop, which it
+   * drops without a log; every other error is logged. Omitted means none is.
+   */
+  isStop?: (error: unknown) => boolean;
 }
 
 /**
@@ -457,7 +462,7 @@ export async function compactMessages(
         tokens = await count(result);
       }
     } catch (err) {
-      if (!deps.abandoned?.()) {
+      if (!deps.isStop?.(err)) {
         logger.warn({ err }, "summarization failed, falling through to truncation");
       }
     }

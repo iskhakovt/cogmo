@@ -39,7 +39,7 @@ import {
 import { viewRewriteOf } from "./view-rewrite.js";
 
 export interface PrepareTurnDeps
-  extends Omit<PrepareTurnViewDeps, "deliveryRouter" | "shouldSummarize" | "abandoned">,
+  extends Omit<PrepareTurnViewDeps, "deliveryRouter" | "shouldSummarize" | "abandoned" | "isStop">,
     RecordUserMessageDeps {
   agentStore: AgentStore;
   transportStore: TransportStore;
@@ -89,7 +89,8 @@ const MAX_BUILDS = 3;
  * finds each committed row by its key and writes it no second time
  * (design/turn-workflow.md → Activities). An attempt that finds another's
  * summary or inputs before its summarization call abandons its build and
- * builds again over them, at most `MAX_BUILDS` times, then throws.
+ * builds again over them, at most `MAX_BUILDS` times; a turn still
+ * unsettled after the last build throws.
  *
  * `turn_failed` for a turn that failed before its inputs were frozen.
  *
@@ -99,7 +100,8 @@ export async function prepareTurn(
   deps: PrepareTurnDeps,
   args: { turnId: string },
 ): Promise<Result<PreparedTurn, PrepareTurnError>> {
-  for (let build = 0; build < MAX_BUILDS; build++) {
+  // One read more than builds: what the last build left settled is returned too.
+  for (let build = 0; ; build++) {
     const { turn, inputs } = await deps.runInTx(async (tx) => ({
       turn: await deps.agentStore.getTurn(tx, args.turnId),
       inputs: await deps.agentStore.getTurnInputs(tx, args.turnId),
@@ -109,15 +111,18 @@ export async function prepareTurn(
       .returnType<Promise<Result<PreparedTurn, PrepareTurnError> | null>>()
       .with({ status: "failed" }, async () => ok({ kind: "turn_failed" }))
       .with({ status: "completed" }, async () => ok(storedDecision(turn.id, inputs)))
-      .with({ status: "open" }, async (open) =>
-        inputs !== undefined
-          ? ok({ kind: "prepared", voice: inputs.voiceMode })
-          : buildAndFreeze(deps, open),
-      )
+      .with({ status: "open" }, async (open) => {
+        if (inputs !== undefined) return ok({ kind: "prepared", voice: inputs.voiceMode });
+        if (build === MAX_BUILDS) {
+          throw new Error(
+            `prepareTurn: turn ${args.turnId} still unprepared after ${MAX_BUILDS} builds`,
+          );
+        }
+        return buildAndFreeze(deps, open);
+      })
       .exhaustive();
     if (outcome !== null) return outcome;
   }
-  throw new Error(`prepareTurn: turn ${args.turnId} was superseded ${MAX_BUILDS} times`);
 }
 
 /**
@@ -225,6 +230,7 @@ export async function buildTurnInputs(
     deliveryRouter: preparationDelivery(deps.deliveryRouter),
     shouldSummarize: fence.shouldSummarize,
     abandoned: fence.superseded,
+    isStop: (error) => error === fence.stop,
   };
   const gate = { failures, fence };
   try {

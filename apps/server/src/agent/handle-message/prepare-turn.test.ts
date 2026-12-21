@@ -328,6 +328,108 @@ describe("prepareTurn", () => {
       ok({ kind: "prepared", voice: false }),
     );
   });
+
+  it("returns the stored decision when the turn completed between its view and its freeze", async () => {
+    const prep = await turnPreparation(tx);
+    const turnId = await admitScheduledTurn(db, tx, prep.conversationId, "question 1");
+    // The other attempt freezes its own decision; the turn completes on it.
+    const other = () =>
+      prepareTurn(
+        {
+          ...prep.deps,
+          agentStore: {
+            ...prep.deps.agentStore,
+            insertOrRecoverTurnInputs: (trx, id, inputs) =>
+              store.insertOrRecoverTurnInputs(trx, id, { ...inputs, voiceMode: true }),
+          },
+        },
+        { turnId },
+      );
+    // This attempt's view is settled once it reads its epoch's row; the other
+    // runs before its next transaction, the freeze's.
+    let viewSettled = false;
+    const runInTx: Transactor = async (cb) => {
+      if (viewSettled) {
+        viewSettled = false;
+        expectOk(await other());
+        await completeTurn(prep, turnId);
+      }
+      return tx(cb);
+    };
+    const agentStore = {
+      ...prep.deps.agentStore,
+      findSystemPromptSnapshot: (...args: Parameters<typeof store.findSystemPromptSnapshot>) => {
+        viewSettled = true;
+        return store.findSystemPromptSnapshot(...args);
+      },
+    };
+
+    const prepared = await prepareTurn({ ...prep.deps, runInTx, agentStore }, { turnId });
+
+    expect(prepared).toEqual(ok({ kind: "prepared", voice: true }));
+    expect((await tx((trx) => store.getTurn(trx, turnId)))?.status).toBe("completed");
+  });
+
+  it("returns what the rows hold when its last build is superseded by another attempt's freeze", async () => {
+    const prep = await turnPreparation(tx);
+    const photo = "inbound/photo.jpg";
+    const turnId = await admitScheduledTurn(db, tx, prep.conversationId, [
+      { type: "image", path: photo, mediaType: "image/jpeg" },
+    ]);
+    // The first two builds find the photo they sent rejected at their freeze.
+    let rejectAtFreeze = false;
+    const rejecting = Object.assign(new DrizzleTransportStore(), {
+      listRejectedAttachmentOriginals: async (
+        ...args: Parameters<DrizzleTransportStore["listRejectedAttachmentOriginals"]>
+      ) => {
+        if (!rejectAtFreeze) return transportStore.listRejectedAttachmentOriginals(...args);
+        rejectAtFreeze = false;
+        return [...args[1]];
+      },
+    });
+    // The third build counts while the other attempt prepares the turn.
+    let counts = 0;
+    prep.countTokens.mockImplementation(async () => {
+      counts += 1;
+      if (counts <= 2) rejectAtFreeze = true;
+      if (counts === 3) expectOk(await prepareTurn(prep.deps, { turnId }));
+      return 100;
+    });
+
+    const prepared = await prepareTurn({ ...prep.deps, transportStore: rejecting }, { turnId });
+
+    // Its three builds' counts and the other's.
+    expect(counts).toBe(4);
+    expect(prepared).toEqual(ok({ kind: "prepared", voice: false }));
+  });
+
+  it("throws for a turn its last build leaves unsettled", async () => {
+    const prep = await turnPreparation(tx);
+    const turnId = await admitScheduledTurn(db, tx, prep.conversationId, [
+      { type: "image", path: "inbound/photo.jpg", mediaType: "image/jpeg" },
+    ]);
+    // Every build finds the photo it sent rejected at its freeze.
+    let rejectAtFreeze = false;
+    const rejecting = Object.assign(new DrizzleTransportStore(), {
+      listRejectedAttachmentOriginals: async (
+        ...args: Parameters<DrizzleTransportStore["listRejectedAttachmentOriginals"]>
+      ) => {
+        if (!rejectAtFreeze) return transportStore.listRejectedAttachmentOriginals(...args);
+        rejectAtFreeze = false;
+        return [...args[1]];
+      },
+    });
+    prep.countTokens.mockImplementation(async () => {
+      rejectAtFreeze = true;
+      return 100;
+    });
+
+    await expect(
+      prepareTurn({ ...prep.deps, transportStore: rejecting }, { turnId }),
+    ).rejects.toThrow("still unprepared after 3 builds");
+    expect(prep.countTokens).toHaveBeenCalledTimes(3);
+    await expect(preparationRowCounts(db)).resolves.toMatchObject({ turnInputs: 0 });
+  });
 });
 
 describe("prepareTurn's compaction", () => {

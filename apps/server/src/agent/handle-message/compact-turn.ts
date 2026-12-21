@@ -45,6 +45,11 @@ export interface CompactTurnDeps {
    * ends: true abandons the compaction as a declined summarization does.
    */
   abandoned: () => boolean;
+  /**
+   * Whether a caught error is the caller's own stop, which compaction drops
+   * without a log; every other error it degrades is logged.
+   */
+  isStop: (error: unknown) => boolean;
 }
 
 export interface CompactTurnArgs {
@@ -159,6 +164,7 @@ export async function compactTurn(
       canSummarizePrefix: (candidate) => summarizedSpan(args.messageIds, candidate) !== null,
       summarize: summarizer.summarize,
       abandoned: () => summarizer.declined() || deps.abandoned(),
+      isStop: deps.isStop,
     },
     skipBudgetStrategies,
   );
@@ -365,7 +371,7 @@ function prefixSummarizer(
  */
 async function persistTurnSummary(
   stepRun: StepRunner,
-  deps: Pick<CompactTurnDeps, "runInTx" | "agentStore" | "abandoned">,
+  deps: Pick<CompactTurnDeps, "runInTx" | "agentStore" | "isStop">,
   args: {
     conversationId: string;
     text: string;
@@ -409,8 +415,8 @@ async function persistTurnSummary(
     });
     return span.cutoff;
   } catch (err) {
-    // An abandoned preparation's guard refused the write: no failure to report.
-    if (!deps.abandoned()) {
+    // The caller's guard refused the write: no failure to report.
+    if (!deps.isStop(err)) {
       turnLogger.warn({ err }, "failed to persist conversation summary, continuing the turn");
     }
     return null;

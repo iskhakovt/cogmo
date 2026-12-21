@@ -1761,6 +1761,37 @@ describe("prefix veto", () => {
     expect(countTokens).toHaveBeenCalledOnce();
   });
 
+  it("logs a summarization failure caught once the caller abandons, unless it is the caller's stop", async () => {
+    const stop = new Error("stop");
+    const warned = async (thrown: Error) => {
+      const warn = vi.spyOn(logger, "warn");
+      try {
+        await compactMessages(
+          "system",
+          sevenMessages(),
+          undefined,
+          {
+            ...summarizeDeps(vi.fn().mockRejectedValue(thrown)),
+            countTokens: vi.fn().mockResolvedValue(990),
+            abandoned: () => true,
+            isStop: (error) => error === stop,
+          },
+          false,
+        );
+        return warn.mock.calls.map((call) => call.at(-1));
+      } finally {
+        warn.mockRestore();
+      }
+    };
+
+    await expect(warned(new Error("provider down"))).resolves.toContain(
+      "summarization failed, falling through to truncation",
+    );
+    await expect(warned(stop)).resolves.not.toContain(
+      "summarization failed, falling through to truncation",
+    );
+  });
+
   it("skips the LLM call when the caller vetoes the split", async () => {
     const summarize = vi.fn().mockResolvedValue("a summary");
     const canSummarizePrefix = vi.fn().mockReturnValue(false);
