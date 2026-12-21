@@ -6,7 +6,12 @@ import {
   mockTransportStore,
 } from "../../test/factories.js";
 import type { CompactionSummary } from "../store/index.js";
-import { loadTurnHistory, summarizedSpan, TurnRowMissingError } from "./load-turn-history.js";
+import {
+  loadTurnHistory,
+  loadTurnHistoryUnder,
+  summarizedSpan,
+  TurnRowMissingError,
+} from "./load-turn-history.js";
 
 function summaryRow(overrides: Partial<CompactionSummary> = {}): CompactionSummary {
   return {
@@ -281,6 +286,110 @@ describe("loadTurnHistory", () => {
         ],
       },
     ]);
+  });
+});
+
+describe("loadTurnHistoryUnder", () => {
+  const deps = (agentStore: ReturnType<typeof mockAgentStore>) => ({
+    runInTx: fakeRunInTx,
+    agentStore,
+    transportStore: mockTransportStore(),
+  });
+
+  it("loads under the summary through the cutoff it names, not the newest", async () => {
+    const agentStore = mockAgentStore({
+      getLatestSummary: vi.fn().mockResolvedValue(summaryRow({ throughMessageId: "m5" })),
+      getSummaryThrough: vi.fn().mockResolvedValue(summaryRow()),
+      getHistoryAfter: vi.fn().mockResolvedValue([{ id: "m4", role: "user", content: "and then" }]),
+    });
+
+    const { history, summaryCutoff } = await loadTurnHistoryUnder(deps(agentStore), {
+      conversationId: "conv-1",
+      turnRow: null,
+      summary: { kind: "through", cutoff: "m3" },
+      turnRowContext: "applied",
+    });
+
+    expect(agentStore.getSummaryThrough).toHaveBeenCalledWith(expect.anything(), "conv-1", "m3");
+    expect(agentStore.getLatestSummary).not.toHaveBeenCalled();
+    expect(agentStore.getHistoryAfter).toHaveBeenCalledWith(expect.anything(), "conv-1", "m3");
+    expect(summaryCutoff).toBe("m3");
+    expect(history.messageIds).toEqual([null, "m4"]);
+  });
+
+  it("loads every row under no summary when the cutoff it names is null", async () => {
+    const agentStore = mockAgentStore({
+      getLatestSummary: vi.fn().mockResolvedValue(summaryRow()),
+      listMessages: vi.fn().mockResolvedValue([{ id: "m1", role: "user", content: "hi" }]),
+    });
+
+    const { history, summaryCutoff } = await loadTurnHistoryUnder(deps(agentStore), {
+      conversationId: "conv-1",
+      turnRow: null,
+      summary: { kind: "through", cutoff: null },
+      turnRowContext: "applied",
+    });
+
+    expect(agentStore.getLatestSummary).not.toHaveBeenCalled();
+    expect(agentStore.getSummaryThrough).not.toHaveBeenCalled();
+    expect(summaryCutoff).toBeNull();
+    expect(history.messageIds).toEqual(["m1"]);
+  });
+
+  it("throws for a cutoff no stored summary has", async () => {
+    const agentStore = mockAgentStore({
+      getSummaryThrough: vi.fn().mockResolvedValue(undefined),
+    });
+
+    await expect(
+      loadTurnHistoryUnder(deps(agentStore), {
+        conversationId: "conv-1",
+        turnRow: null,
+        summary: { kind: "through", cutoff: "m3" },
+        turnRowContext: "applied",
+      }),
+    ).rejects.toThrow("conversation conv-1 has no summary through m3");
+  });
+
+  it("omits the turn's own row's context, keeping every other row's", async () => {
+    const context = {
+      recalledMemories: [],
+      voiceMode: false,
+      channelTypes: [],
+      announcedCoreMemoryBlocks: [],
+    };
+    const agentStore = mockAgentStore({
+      getLatestSummary: vi.fn().mockResolvedValue(undefined),
+      listMessages: vi.fn().mockResolvedValue([
+        { id: "m1", role: "user", content: "earlier" },
+        { id: "m2", role: "assistant", content: "reply" },
+        { id: "msg-1", role: "user", content: "this turn" },
+      ]),
+      listTurnContexts: vi.fn().mockResolvedValue([
+        { messageId: "m1", rendered: "<earlier/>", context },
+        { messageId: "msg-1", rendered: "<this/>", context },
+      ]),
+    });
+
+    const { history } = await loadTurnHistoryUnder(deps(agentStore), {
+      conversationId: "conv-1",
+      turnRow: { kind: "message", id: "msg-1" },
+      summary: { kind: "latest" },
+      turnRowContext: "omitted",
+    });
+
+    expect(history.messages).toEqual([
+      {
+        role: "user",
+        content: [
+          { type: "text", text: "<earlier/>" },
+          { type: "text", text: "earlier" },
+        ],
+      },
+      { role: "assistant", content: "reply" },
+      { role: "user", content: "this turn" },
+    ]);
+    expect(history.turnContexts).toEqual([context, null, null]);
   });
 });
 

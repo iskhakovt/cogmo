@@ -23,27 +23,19 @@ import type { CodingService } from "./coding/service.js";
 import type { FileWorkspace } from "./files.js";
 import { admitTurn } from "./handle-message/admit-turn.js";
 import { announceReply } from "./handle-message/announce-reply.js";
-import { assembleTurnContext } from "./handle-message/assemble-turn-context.js";
-import { buildChatTurnService } from "./handle-message/chat-turn-service.js";
-import { checkTurnHead } from "./handle-message/check-turn-head.js";
-import { compactTurn } from "./handle-message/compact-turn.js";
 import { deliverReply } from "./handle-message/deliver-reply.js";
-import { finalizeTurnContext } from "./handle-message/finalize-turn-context.js";
-import { freezeTurnInputs } from "./handle-message/freeze-turn-inputs.js";
 import { batchCursors, turnRouting } from "./handle-message/inbound-batch.js";
 import { loadTurnTranscript } from "./handle-message/load-turn-transcript.js";
 import { persistTurn } from "./handle-message/persist-turn.js";
+import { prepareTurnView } from "./handle-message/prepare-turn-view.js";
 import { recordUserMessage } from "./handle-message/record-user-message.js";
-import { renderTurnView } from "./handle-message/render-turn-view.js";
 import { reportTurnFailure } from "./handle-message/report-turn-failure.js";
-import { resolveTurnModel } from "./handle-message/resolve-turn-model.js";
 import { runTurnLoop } from "./handle-message/run-turn-loop.js";
 import type { ImageToolsLoader } from "./image-tools-loader.js";
 import type { StreamingAgentLoopParams, StreamingLoopOutcome } from "./loop.js";
 import type { PipelineRunStore, PipelineStore } from "./pipeline/store/index.js";
 import type { PromptSource } from "./prompt.js";
 import type { AgentStore } from "./store/index.js";
-import type { StoredContent } from "./stored-content.js";
 import { historyStart } from "./system-prompt-snapshot.js";
 import type { ToolRegistry } from "./tools.js";
 import type { PrefixViolationPolicy } from "./transcript-head.js";
@@ -213,7 +205,6 @@ export function createHandleMessage(deps: HandleMessageDeps) {
         return { status: "skipped", reason: admission.reason };
       }
       const { conv, snapshot, turn, inboundMessages } = admission;
-      const { userId, profileId } = conv;
       const { maxInboundId, firstInboundId } = batchCursors(inboundMessages);
 
       // Voice bundle resolved once per turn (one indexed singleton read +
@@ -244,102 +235,34 @@ export function createHandleMessage(deps: HandleMessageDeps) {
         turn.batchSource,
         inboundMessages.map((row) => row.id),
       );
-      const frozen = await freezeTurnInputs(durable, deps, {
-        conversationId,
-        runId,
-        userId,
-        profileId,
-        conversation: conv,
-        routing,
-        voiceBundle,
-        lastInboundContent: inboundMessages.at(-1)?.content ?? "",
-      });
-      const { profile, coreMemoryScope, delivery, loadedSystemPrompt } = frozen;
-
-      // ──── Streaming section: bare-body glue + in-loop durable steps ────
-
-      const service = await buildChatTurnService(deps, {
-        conversationId,
-        userId,
-        profileId,
-        profile,
-        coreMemoryScope,
-        model: snapshot.model,
-        toolDefs: frozen.toolDefs,
-      });
 
       // In-turn durable boundary wrapper — per-step-kind retry policy lives in
       // `createTurnStepRunner`.
       const stepRun = createTurnStepRunner(durable.run, { cursor: maxInboundId });
 
-      // Ahead of the view, whose attachment cutoff reads the route's frozen limits.
-      const turnModel = await resolveTurnModel(stepRun, deps.resolveProvider, snapshot.model);
+      const { frozen, service, turnModel, compacted, finalize } = await prepareTurnView(
+        durable,
+        stepRun,
+        // Every summarization compaction asks for runs, and nothing abandons or stops it.
+        { ...deps, shouldSummarize: async () => true, abandoned: () => false, isStop: () => false },
+        {
+          conversationId,
+          runId,
+          conversation: conv,
+          snapshot,
+          routing,
+          voiceBundle,
+          lastInboundContent: inboundMessages.at(-1)?.content ?? "",
+          substitutedMessages,
+          transcript,
+          turnLogger,
+          recordedVoiceMode: null,
+        },
+      );
+      const finalized = await finalize();
+      const { delivery } = frozen;
 
-      const view = await renderTurnView(deps, {
-        transcript,
-        turnModel,
-        snapshot: loadedSystemPrompt.snapshot,
-        substitutedMessages,
-      });
-
-      const head = checkTurnHead({
-        transcript,
-        view,
-        snapshot: loadedSystemPrompt.snapshot,
-        toolDefs: frozen.toolDefs,
-        policy: deps.prefixViolation,
-      });
-
-      const context = await assembleTurnContext(stepRun, service, {
-        userId,
-        autoRecallMode: profile?.autoRecall ?? "heuristic",
-        substitutedMessages,
-        transcript,
-        view,
-        loadedSystemPrompt,
-        head,
-        voiceMode: frozen.voiceMode,
-        coreMemoryScope,
-        timezone: deps.userTimezone,
-        turnLogger,
-      });
-
-      const compacted = await compactTurn(stepRun, deps, {
-        conversationId,
-        turnModel,
-        summarizationModel: snapshot.summarizationModel,
-        system: context.continuing?.rendered ?? loadedSystemPrompt.rendered,
-        messages: context.messages,
-        toolDefs: frozen.toolDefs,
-        messageIds: transcript.history.messageIds,
-        storedMessages: transcript.history.messages,
-        attachmentCutoff: view.cutoff.cutoff,
-        newContentChars:
-          storedChars(transcript.history.messages[view.turnIndex]?.content ?? "") +
-          context.provisionalTurnContext.length,
-        delivery,
-        turnLogger,
-      });
-
-      const finalized = await finalizeTurnContext(durable, frozen.systemPromptDeps, {
-        compacted: compacted.view,
-        provisionalTurnContext: context.provisionalTurnContext,
-        transcript,
-        view,
-        continuing: context.continuing,
-        storedCutoff: compacted.storedCutoff,
-        rewroteView: compacted.rewroteView,
-        loadedSystemPrompt,
-        head,
-        toolDefs: frozen.toolDefs,
-        systemPromptArgs: frozen.systemPromptArgs,
-        recalledMemories: context.recalledMemories,
-        handledAt: context.handledAt,
-        voiceMode: frozen.voiceMode,
-        coreMemoryScope,
-        timezone: deps.userTimezone,
-        turnLogger,
-      });
+      // ──── Streaming section: bare-body glue + in-loop durable steps ────
 
       const looped = await runTurnLoop(durable, stepRun, deps.runStreamingAgentLoop, {
         conversationId,
@@ -438,9 +361,4 @@ function wakeOf(data: InboundReadyData): Wake {
     .with({ origin: "cooldown_lapse" }, () => ({ origin: "window", triggerInboundId: null }))
     .with({ origin: "settlement" }, ({ turnId }) => ({ origin: "settlement", turnId }))
     .exhaustive();
-}
-
-/** A stored row's size in characters, as the compaction estimate reads new content. */
-function storedChars(content: StoredContent): number {
-  return typeof content === "string" ? content.length : JSON.stringify(content).length;
 }

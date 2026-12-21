@@ -1,10 +1,10 @@
 import * as R from "remeda";
-import { match } from "ts-pattern";
+import { match, P } from "ts-pattern";
 import type { Transaction, Transactor } from "../../db/index.js";
 import type { TransportStore } from "../../transport/store/index.js";
 import { withRejectedOriginals } from "../attachments/render-stored-content.js";
 import { formatSummaryMessage } from "../context.js";
-import type { TranscriptStore } from "../store/index.js";
+import type { CompactionSummary, TranscriptStore } from "../store/index.js";
 import { refOriginals, type StoredMessage } from "../stored-content.js";
 import type { TranscriptHead } from "../transcript-head.js";
 import { type TurnContext, withTurnContext } from "../turn-context.js";
@@ -82,9 +82,39 @@ export async function loadTurnHistory(
   deps: LoadTurnHistoryDeps,
   args: { conversationId: string; turnRow: TurnRowRef | null },
 ): Promise<TurnHistory> {
+  const { history } = await loadTurnHistoryUnder(deps, {
+    ...args,
+    summary: { kind: "latest" },
+    turnRowContext: "applied",
+  });
+  return history;
+}
+
+/**
+ * Which summary a history loads under: the conversation's newest, or the one
+ * through a given cutoff, `null` naming none.
+ */
+export type SummarySelection = { kind: "latest" } | { kind: "through"; cutoff: string | null };
+
+/**
+ * {@link loadTurnHistory} under the summary `summary` selects, with that
+ * summary's cutoff: the history a turn's frozen inputs pin. A cutoff with no
+ * stored summary throws. `turnRowContext` `omitted` loads the turn's own row
+ * without its stored turn context, as the turn that is still settling it
+ * reads the row.
+ */
+export async function loadTurnHistoryUnder(
+  deps: LoadTurnHistoryDeps,
+  args: {
+    conversationId: string;
+    turnRow: TurnRowRef | null;
+    summary: SummarySelection;
+    turnRowContext: "applied" | "omitted";
+  },
+): Promise<{ history: TurnHistory; summaryCutoff: string | null }> {
   return deps.runInTx(async (tx) => {
     const turn = await findTurn(tx, deps.agentStore, args.conversationId, args.turnRow);
-    const summary = await deps.agentStore.getLatestSummary(tx, args.conversationId);
+    const summary = await selectSummary(tx, deps.agentStore, args.conversationId, args.summary);
     const rows = summary
       ? await deps.agentStore.getHistoryAfter(tx, args.conversationId, summary.throughMessageId)
       : await deps.agentStore.listMessages(tx, args.conversationId);
@@ -95,7 +125,9 @@ export async function loadTurnHistory(
           args.conversationId,
           summary?.throughMessageId ?? null,
         )
-      ).map((c) => [c.messageId, c] as const),
+      )
+        .filter((c) => args.turnRowContext === "applied" || c.messageId !== turn?.id)
+        .map((c) => [c.messageId, c] as const),
     );
 
     const rejected = new Set(
@@ -114,15 +146,39 @@ export async function loadTurnHistory(
     const turnContexts = rows.map((row) => stored.get(row.id)?.context ?? null);
     const heads = rows.map((row) => row.transcriptHead);
 
-    if (!summary) return { messages, messageIds, turnContexts, heads, turn };
+    if (!summary) {
+      return { history: { messages, messageIds, turnContexts, heads, turn }, summaryCutoff: null };
+    }
     return {
-      messages: [formatSummaryMessage(summary.summary), ...messages],
-      messageIds: [null, ...messageIds],
-      turnContexts: [null, ...turnContexts],
-      heads: [null, ...heads],
-      turn,
+      history: {
+        messages: [formatSummaryMessage(summary.summary), ...messages],
+        messageIds: [null, ...messageIds],
+        turnContexts: [null, ...turnContexts],
+        heads: [null, ...heads],
+        turn,
+      },
+      summaryCutoff: summary.throughMessageId,
     };
   });
+}
+
+async function selectSummary(
+  tx: Transaction,
+  agentStore: TranscriptStore,
+  conversationId: string,
+  selection: SummarySelection,
+): Promise<CompactionSummary | undefined> {
+  return match(selection)
+    .with({ kind: "latest" }, () => agentStore.getLatestSummary(tx, conversationId))
+    .with({ kind: "through", cutoff: null }, () => Promise.resolve(undefined))
+    .with({ kind: "through", cutoff: P.string }, async ({ cutoff }) => {
+      const found = await agentStore.getSummaryThrough(tx, conversationId, cutoff);
+      if (found === undefined) {
+        throw new Error(`conversation ${conversationId} has no summary through ${cutoff}`);
+      }
+      return found;
+    })
+    .exhaustive();
 }
 
 async function findTurn(

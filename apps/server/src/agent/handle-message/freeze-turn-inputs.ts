@@ -41,6 +41,11 @@ export interface FreezeTurnInputsArgs {
   voiceBundle: VoiceBundle | undefined;
   /** The batch's most recent inbound: the voice decision mirrors its modality. */
   lastInboundContent: InboundContent;
+  /**
+   * The voice decision the turn's stored turn context already records, which
+   * the turn keeps; null to decide it here.
+   */
+  recordedVoiceMode: boolean | null;
 }
 
 /** The system prompt's render arguments, which an epoch the turn opens renders from again. */
@@ -71,7 +76,7 @@ export interface FrozenTurnInputs {
  * `load-system-prompt`.
  */
 export async function freezeTurnInputs(
-  step: Durable,
+  step: Pick<Durable, "run">,
   deps: FreezeTurnInputsDeps,
   args: FreezeTurnInputsArgs,
 ): Promise<FrozenTurnInputs> {
@@ -127,19 +132,21 @@ export async function freezeTurnInputs(
     // Decision gates: adapter capability, TTS provider configured,
     // conversation override (NULL = follow profile default), profile
     // mode, modality of the most recent inbound. See design/voice.md.
-    voiceMode: resolveVoiceMode({
-      adapterSupportsVoice: delivery.canDeliverVoice(),
-      voiceConfigPresent: voiceBundle !== undefined,
-      conversationMode: conversation.voiceMode,
-      profileMode: profile?.voiceMode ?? "auto",
-      // Inspect ONLY the most recent inbound message in the debounced
-      // batch — the user's latest intent. If the batch is [voice, text]
-      // (user dictated, then typed a follow-up), they're at the keyboard
-      // now and shouldn't get a voice reply just because the batch
-      // started with voice. Symmetrically, [text, voice] correctly
-      // mirrors voice. A forwarded voice note isn't the user speaking.
-      lastInboundWasVoice: isVoiceContent(args.lastInboundContent),
-    }),
+    voiceMode:
+      args.recordedVoiceMode ??
+      resolveVoiceMode({
+        adapterSupportsVoice: delivery.canDeliverVoice(),
+        voiceConfigPresent: voiceBundle !== undefined,
+        conversationMode: conversation.voiceMode,
+        profileMode: profile?.voiceMode ?? "auto",
+        // Inspect ONLY the most recent inbound message in the debounced
+        // batch — the user's latest intent. If the batch is [voice, text]
+        // (user dictated, then typed a follow-up), they're at the keyboard
+        // now and shouldn't get a voice reply just because the batch
+        // started with voice. Symmetrically, [text, voice] correctly
+        // mirrors voice. A forwarded voice note isn't the user speaking.
+        lastInboundWasVoice: isVoiceContent(args.lastInboundContent),
+      }),
     tools: freezeToolTable(liveTools),
   }));
   const turnTools = bindFrozenTools(turnInputs.tools, liveTools);
