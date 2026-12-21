@@ -22,37 +22,27 @@ import type {
 import { sumUsage, ZERO_USAGE } from "../llm/usage.js";
 import { canonicalJson, sha256 } from "../util/canonical-json.js";
 import {
-  classifyClassDTrip,
-  classifyPostStream,
-  classifyStreamError,
-  classifyVolumeCluster,
-  computeIterationFingerprint,
-  type DegradeSubtype,
-  formatCutOffToolArgsContent,
-  formatVolumeClusterContent,
-  freshBudgets,
-  type RepairBudgets,
-  summarizeToolHistory,
-  truncationNotice,
-} from "./repair.js";
+  closeIteration,
+  decideIteration,
+  type InterceptedCall,
+  initialLoopControl,
+  interceptCalls,
+  type LoopControl,
+  recordSent,
+  type StreamedLedger,
+  type VolumeNudge,
+} from "./loop/control.js";
+import { classifyStreamError, type DegradeSubtype, type RepairBudgets } from "./repair.js";
 import { countServerMismatches } from "./server-mismatches.js";
 import type { Service } from "./service.js";
 import { fromToolStepResult, toToolStepResult } from "./tool-step-result.js";
-import {
-  DEFAULT_INVOCATION_BUDGET,
-  type ToolCallContext,
-  type ToolOutcome,
-  type ToolRegistry,
-  type ToolSpec,
-} from "./tools.js";
+import type { ToolCallContext, ToolOutcome, ToolRegistry, ToolSpec } from "./tools.js";
 import type { Transcript } from "./transcript.js";
 import {
-  isDivergingTransformation,
   type LoopRequests,
   PrefixViolationError,
   type PrefixViolationPolicy,
   type RequestHead,
-  type SentRequest,
 } from "./transcript-head.js";
 
 const tracer = trace.getTracer("cogmo.agent");
@@ -238,6 +228,7 @@ export async function runAgentLoop(params: AgentLoopParams): Promise<AgentLoopRe
     // Append assistant response. The same canonical blocks are appended and
     // executed, so handlers see what the transcript records.
     const content = canonicalizeToolInputs(response.content);
+    const history = transcript.messages.slice(initialLength);
     transcript.append({ role: "assistant", content });
 
     // Drive flow on content, not `stop_reason`. Models occasionally return a
@@ -259,20 +250,15 @@ export async function runAgentLoop(params: AgentLoopParams): Promise<AgentLoopRe
       );
     }
 
-    // Volume-cluster intercept (Class D) — same shape as the streaming
-    // variant. See computeVolumeClusterInterceptions and
-    // design/agent-resilience.md → Volume cluster trigger.
-    const interceptions = computeVolumeClusterInterceptions(
-      transcript.messages,
-      initialLength,
-      tools,
-      log,
-    );
+    // Volume-cluster intercept (Class D) and unknown tools, as in the
+    // streaming variant. See design/agent-resilience.md → Volume cluster trigger.
+    const { intercepted, nudges } = interceptCalls(history, content, tools, null);
+    logVolumeNudges(log, nudges);
     const toolResults = await executeToolCalls(
       content,
       toolExecution(params, log),
       iterations,
-      interceptions,
+      intercepted,
     );
     transcript.append({ role: "user", content: toolResults });
 
@@ -398,117 +384,18 @@ interface PlannedCall {
   block: ToolUseBlock;
   spec: ToolSpec | null;
   stepKey: ToolStepKey;
+  /** The position's result when it was intercepted, its handler never run. */
+  intercepted: ContentBlock | null;
 }
 
-/**
- * Decide volume-cluster interceptions for this iteration's tool_use
- * blocks. Returns a map (toolUseId → synthetic tool_result) for blocks
- * that should NOT be dispatched to their handler. Returns an empty map
- * when nothing trips the per-tool `invocationBudget`.
- *
- * Counter semantics — **per iteration, not per block**. Budget `B` for
- * tool `T` admits the first `B` *iterations* in which the model emits
- * any `tool_use` for `T`; the `(B+1)`th iteration intercepts the entire
- * same-tool batch within it. An iteration emitting 10 parallel
- * `tool_use` blocks for `T` is one batch — all 10 run when the iteration
- * is admitted; all 10 intercept when it isn't. This distinguishes the
- * model "re-deciding to call T" (multiple iterations — the stuck-loop
- * signature) from "deciding once to parallel-call T N times" (one
- * iteration — a user-requested batch).
- *
- * Counter is derived from the message array (not stored) so Inngest
- * function replay doesn't reset it. The just-pushed assistant message
- * at the tail of `messages` is the current iteration; the prior-batch
- * scan caps at one short of it.
- *
- * See `design/agent-resilience.md` → Volume cluster trigger.
- */
-function computeVolumeClusterInterceptions(
-  messages: ReadonlyArray<Message>,
-  initialLength: number,
-  tools: ToolRegistry,
-  log: Logger,
-): Map<string, ContentBlock> {
-  const interceptions = new Map<string, ContentBlock>();
-
-  // The current iteration's content is the last assistant message —
-  // the caller just pushed it. Deriving it here (rather than accepting
-  // it as a parameter) makes the function's invariant structural
-  // instead of an undocumented caller contract: it isn't possible to
-  // pass a stale `iterationContent` that disagrees with what's
-  // actually on the end of `messages`.
-  const lastMsg = messages.at(-1);
-  if (lastMsg?.role !== "assistant" || !Array.isArray(lastMsg.content)) {
-    return interceptions;
-  }
-  const iterationContent: ReadonlyArray<ContentBlock> = lastMsg.content;
-
-  // Group this iteration's tool_use blocks by tool name — each name
-  // gets exactly one batch decision regardless of how many blocks it
-  // emitted in this iteration.
-  const blocksByName = R.pipe(
-    iterationContent,
-    R.filter((b) => b.type === "tool_use"),
-    R.groupBy((b) => b.name),
-  );
-
-  // One pass over the turn's messages builds the call/batch/outcome
-  // counts for every tool in the slice. The per-tool loop below is an
-  // O(1) lookup against this map rather than re-scanning the array
-  // per tool.
-  const history = summarizeToolHistory(messages, initialLength);
-
-  // for...of here is side-effectful (mutates `interceptions`, emits
-  // `log.warn`), the documented carve-out from the functional-only rule.
-  for (const [toolName, batchBlocks] of Object.entries(blocksByName)) {
-    if (batchBlocks === undefined) continue;
-    const spec = tools.get(toolName);
-    // Unknown tool falls through to runOne's existing unknown-tool
-    // error path. Don't budget it — no spec, no budget, and the error
-    // result is already explanatory.
-    if (!spec) continue;
-
-    const summary = history.get(toolName);
-    // Every tool with blocks in this iteration must have a summary —
-    // summarizeToolHistory scans the same message array that contains
-    // them. Defensive guard so a TS-narrowed map access doesn't need
-    // a non-null assertion.
-    if (summary === undefined) continue;
-
-    const budget = spec.invocationBudget ?? DEFAULT_INVOCATION_BUDGET;
-    // Including this iteration's batch.
-    const batchCount = summary.priorBatchCount + 1;
-    const verdict = classifyVolumeCluster(batchCount, budget);
-    if (verdict === null) continue;
-
-    const content = formatVolumeClusterContent(toolName, summary.callCount, summary.outcomes);
-    for (const block of batchBlocks) {
-      interceptions.set(block.id, {
-        type: "tool_result",
-        toolUseId: block.id,
-        content,
-        isError: true,
-        harness: "volume_nudge",
-      });
-    }
+/** Logs each volume-cluster intercept of an iteration. */
+function logVolumeNudges(log: Logger, nudges: ReadonlyArray<VolumeNudge>): void {
+  for (const nudge of nudges) {
     log.warn(
-      {
-        event: "agent.repair",
-        subtype: "volume_cluster",
-        tool: toolName,
-        batchCount,
-        callCount: summary.callCount,
-        blocksInBatch: batchBlocks.length,
-        budget,
-        outcomeMix: {
-          successes: summary.outcomes.successes,
-          failures: summary.outcomes.failures,
-        },
-      },
+      { event: "agent.repair", subtype: "volume_cluster", ...nudge },
       "agent loop class D volume-cluster intercept",
     );
   }
-  return interceptions;
 }
 
 // Unknown tools short-circuit to an error result with no side effects, so
@@ -521,15 +408,17 @@ async function executeToolCalls(
   content: ContentBlock[],
   exec: ToolExecution,
   iteration: number,
-  interceptions: ReadonlyMap<string, ContentBlock>,
+  intercepted: ReadonlyArray<InterceptedCall>,
 ): Promise<ContentBlock[]> {
   const toolUseBlocks = content.filter((b) => b.type === "tool_use");
   if (toolUseBlocks.length === 0) return [];
 
+  const interceptedAt = new Map(intercepted.map((call) => [call.position, call.result]));
   const planned: PlannedCall[] = toolUseBlocks.map((block, position) => ({
     block,
     spec: exec.tools.get(block.name) ?? null,
     stepKey: { iteration, position },
+    intercepted: interceptedAt.get(position) ?? null,
   }));
 
   // Coalesce consecutive safe entries; unsafe entries stay as singletons so
@@ -552,51 +441,13 @@ async function executeToolCalls(
   const results: ContentBlock[] = [];
   for (const group of groups) {
     const batch = await Promise.all(
-      group.map(({ block, spec, stepKey }) => runOne(block, spec, exec, stepKey, interceptions)),
+      group.map(({ block, spec, stepKey, intercepted }) =>
+        runOne(block, spec, exec, stepKey, intercepted),
+      ),
     );
     results.push(...batch);
   }
   return results;
-}
-
-/**
- * Did this iteration produce an observable side effect on the world?
- *
- * An iteration counts as side-effectful if any tool call:
- *   - ran to completion (its `tool_result` is not `isError: true`), AND
- *   - declares `sideEffectful !== false` on its spec (default `true`,
- *     fail-safe: a missing flag is treated as side-effectful so Class
- *     D never wrongly trips on a tool that genuinely makes progress).
- *
- * Errored tool calls (Zod validation failures, rejections, handler throws,
- * unknown tool) contribute no side effect. This is exactly the "free upside"
- * the design calls out — runaway identical-malformed-args sequences
- * trip Class D rather than burning to the iteration cap.
- *
- * See design/agent-resilience.md → Class D.
- */
-function iterationHadSideEffect(
-  toolUses: ReadonlyArray<ToolUseBlock>,
-  toolResults: ReadonlyArray<ContentBlock>,
-  tools: ToolRegistry,
-): boolean {
-  const errorIds = new Set(
-    toolResults
-      .filter(
-        (b): b is Extract<ContentBlock, { type: "tool_result" }> =>
-          b.type === "tool_result" && b.isError === true,
-      )
-      .map((b) => b.toolUseId),
-  );
-  for (const block of toolUses) {
-    if (errorIds.has(block.id)) continue;
-    const spec = tools.get(block.name);
-    // Unknown tool short-circuits to an error result, so it's already
-    // in errorIds — this branch handles known tools only. Default
-    // `sideEffectful` to true (fail-safe) when the flag is unset.
-    if ((spec?.sideEffectful ?? true) === true) return true;
-  }
-  return false;
 }
 
 async function runOne(
@@ -604,21 +455,13 @@ async function runOne(
   spec: ToolSpec | null,
   exec: ToolExecution,
   stepKey: ToolStepKey,
-  interceptions: ReadonlyMap<string, ContentBlock>,
+  intercepted: ContentBlock | null,
 ): Promise<ContentBlock> {
-  // Volume-cluster intercept short-circuits the handler — synthetic
-  // tool_result already prepared by the caller, no span / step.run.
-  const intercepted = interceptions.get(block.id);
-  if (intercepted) return intercepted;
-
-  if (!spec) {
-    return {
-      type: "tool_result",
-      toolUseId: block.id,
-      content: `Error: unknown tool "${block.name}"`,
-      isError: true,
-    };
-  }
+  // An intercepted position short-circuits the handler: its synthetic
+  // tool_result is already prepared, no span, no step.
+  if (intercepted !== null) return intercepted;
+  // `interceptCalls` intercepts every call to a tool the registry doesn't hold.
+  if (!spec) throw new Error(`tool "${block.name}" has no spec and was not intercepted`);
 
   const { service, stepRun, turnKey, turnId, signal, log } = exec;
   return tracer.startActiveSpan(
@@ -698,7 +541,7 @@ function buildResult(
   usage: Usage,
   model: string,
   iterations: number,
-  streamed: EmittedLedger,
+  streamed: StreamedLedger,
   requests: LoopRequests,
 ): AgentLoopResult {
   const lastAssistant = [...messages].reverse().find((m) => m.role === "assistant");
@@ -739,7 +582,7 @@ function buildDegradedResult(
   iterations: number,
   reason: string,
   subtype: DegradeSubtype | null,
-  streamed: EmittedLedger,
+  streamed: StreamedLedger,
   requests: LoopRequests,
 ): AgentLoopResult {
   const kept = messages.slice(initialLength);
@@ -1029,33 +872,19 @@ export async function runStreamingAgentLoop(
   assertDispatchesTranscriptTools(tools, transcript);
   const initialLength = transcript.openedLength;
   let totalUsage: Readonly<Usage> = ZERO_USAGE;
-  const budgets: RepairBudgets = freshBudgets();
-  // Class D loop-pathology state. `consecutiveFingerprint` tracks the most
-  // recent side-effect-free iteration's fingerprint (paired with a
-  // counter); `cumulativeCounts` accumulates the side-effect-free
-  // occurrences across the whole run. An iteration that produces an
-  // observable side effect resets the consecutive counter (the model
-  // made progress) but does NOT contribute to the cumulative count —
-  // the design counts only side-effect-free occurrences toward both
-  // triggers. See design/agent-resilience.md → Class D.
-  let consecutiveFingerprint: string | null = null;
-  let consecutiveCount = 0;
-  const cumulativeCounts = new Map<string, number>();
-  // Turn-wide emission ledger, rebuilt every invocation from the durable
-  // iteration outcomes (cached or live) — see AgentLoopResult.streamed.
-  const streamed: EmittedLedger = { text: "", toolUseIds: [] };
-  // The requests the iterations sent, rebuilt every invocation from their
-  // outcomes like the ledger above: each memo's head, which the in-turn check
-  // compares with the head of the request the transcript records for it on
-  // this invocation.
-  const sent: SentRequest[] = [];
-  let diverged = false;
+  // The loop's control state (repair budgets, Class D counters, the stream
+  // ledger, the head chain), rebuilt every invocation from the durable
+  // iteration outcomes, cached or live, through the pure functions of
+  // `loop/control.ts`. The ledger is AgentLoopResult.streamed; the head chain
+  // is each memo's head, which the in-turn check compares with the head of the
+  // request the transcript records for it on this invocation.
+  let control: LoopControl = initialLoopControl();
   let violatedAt: number | null = null;
   const requests = (): LoopRequests => ({
     base: transcript.base,
     historyLength: initialLength,
-    sent: [...sent],
-    diverged,
+    sent: [...control.sent],
+    diverged: control.diverged,
     violatedAt,
   });
   let iterations = 0;
@@ -1063,9 +892,6 @@ export async function runStreamingAgentLoop(
 
   while (iterations < maxIterations) {
     iterations++;
-    // Set when the output cap cut off this iteration's last tool call: it is
-    // answered with a synthetic `is_error` tool_result instead of running.
-    let cutOffCall: { toolUseId: string; toolName: string } | null = null;
 
     // Recorded in the bare body, so every invocation records the requests
     // the run sent, replayed iterations included.
@@ -1093,6 +919,7 @@ export async function runStreamingAgentLoop(
     // body, so its verdict is memoized with the iteration it gates. The body
     // returns the head of the request it sends and counts what the provider
     // reported changing in it, so the count happens once, live.
+    const budgets = control.budgets;
     const iterate = async (): Promise<LlmIterationOutcome> => {
       if (await turnFailed?.()) return { kind: "turn_failed" };
       const outcome = await runLlmIteration(provider, chatParams, onEvent, budgets, log);
@@ -1113,13 +940,14 @@ export async function runStreamingAgentLoop(
     ) {
       violatedAt ??= iterations;
     }
-    sent.push(iterOutcome.head ?? { length: request.messages.length, digest: null });
-    if (reportedTransformations(iterOutcome).some(isDivergingTransformation)) diverged = true;
-
-    streamed.text += iterOutcome.emitted.text;
-    streamed.toolUseIds.push(...iterOutcome.emitted.toolUseIds);
+    const sent = {
+      head: iterOutcome.head ?? { length: request.messages.length, digest: null },
+      transformations: reportedTransformations(iterOutcome),
+      emitted: iterOutcome.emitted,
+    };
 
     if (iterOutcome.kind === "degrade") {
+      control = recordSent(control, sent);
       return finished(
         buildDegradedResult(
           transcript.messages,
@@ -1129,42 +957,59 @@ export async function runStreamingAgentLoop(
           iterations,
           iterOutcome.reason,
           iterOutcome.subtype,
-          streamed,
+          control.streamed,
           requests(),
         ),
       );
     }
 
-    // Budget decrement lives OUT here, driven by the cached outcome, so a
-    // replayed invocation recomputes the same budget state the live pass
-    // had — a decrement inside the step body would be lost on replay.
-    if (iterOutcome.repaired !== null) {
-      budgets[iterOutcome.repaired]--;
-    }
-
     // Outside the step, so a cached outcome is canonical whatever key order
     // the step state returns it in.
     const iterationContent = canonicalizeToolInputs(iterOutcome.content);
-    const iterationStopReason = iterOutcome.stopReason;
     finalModel = iterOutcome.model;
     totalUsage = sumUsage(totalUsage, iterOutcome.usage);
 
     // Append assistant response to the transcript
+    const history = transcript.messages.slice(initialLength);
     transcript.append({ role: "assistant", content: iterationContent });
 
-    // Post-stream classifier. Runs BEFORE the hasToolUse gate so an empty
-    // end_turn that still has a tool_use somehow (unlikely) doesn't trip
-    // the empty-content path, and so a call the output cap cut off is
-    // answered rather than dispatched. See `repair.ts` for the verdicts.
-    const outcome = classifyPostStream(iterationContent, iterationStopReason, budgets);
-    if (outcome.kind === "degrade") {
+    // The post-stream decision, driven by the cached outcome, so a replayed
+    // invocation recomputes the state the live pass had: the replay's and the
+    // repair's budget decrements, the classifier's verdict, and the calls
+    // answered without running. The classifier runs before the tool-use gate,
+    // so a call the output cap cut off is answered rather than dispatched.
+    const decision = decideIteration(
+      control,
+      {
+        ...sent,
+        content: iterationContent,
+        stopReason: iterOutcome.stopReason,
+        repaired: iterOutcome.repaired,
+      },
+      history,
+      tools,
+    );
+    control = decision.control;
+    const { postStream, verdict } = decision;
+    if (postStream.kind === "repair") {
+      log.warn(
+        {
+          event: "agent.repair",
+          subtype: postStream.subtype,
+          instructions: { kind: postStream.instructions.kind },
+        },
+        "agent loop class C repair (post-stream)",
+      );
+    }
+
+    if (verdict.kind === "degrade") {
       // The just-appended assistant message is the one that triggered the
       // degrade — discard it, unsent, so newMessages doesn't carry the failing
       // iteration's output. See design/agent-resilience.md → Persistence
       // boundary on a degraded turn.
       transcript.discardUnsent();
       log.warn(
-        { event: "agent.degrade", reason: outcome.reason, subtype: outcome.subtype },
+        { event: "agent.degrade", reason: verdict.reason, subtype: verdict.subtype },
         "agent loop degraded (post-stream)",
       );
       return finished(
@@ -1174,55 +1019,33 @@ export async function runStreamingAgentLoop(
           totalUsage,
           finalModel,
           iterations,
-          outcome.reason,
-          outcome.subtype,
-          streamed,
+          verdict.reason,
+          verdict.subtype,
+          control.streamed,
           requests(),
         ),
       );
     }
-    if (outcome.kind === "repair") {
-      budgets[outcome.subtype]--;
-      log.warn(
-        {
-          event: "agent.repair",
-          subtype: outcome.subtype,
-          instructions: { kind: outcome.instructions.kind },
-        },
-        "agent loop class C repair (post-stream)",
-      );
-      if (outcome.instructions.kind === "continuation_prompt") {
-        // Discard the just-appended empty assistant message, unsent — it has
-        // no content the model can build on and would just confuse next
-        // iteration's view of history. Then append the continuation
-        // prompt, tagged harness-authored. It persists with the turn, since
-        // the reply's thinking is bound to it, and follows a user row (see
-        // design/context-management.md → Pair-Aware Compaction).
-        transcript.discardUnsent();
-        transcript.append({
-          role: "user",
-          content: [{ type: "text", text: outcome.instructions.text, harness: "continuation" }],
-        });
-      }
-      if (outcome.instructions.kind === "tool_args_cut_off") {
-        // The one repair that stays inside the iteration: the cut-off call is
-        // answered below, alongside its intact siblings' real results.
-        cutOffCall = outcome.instructions;
-      } else {
-        // continuation_prompt re-iterates; stream_replay was handled in-line
-        // in the catch above.
-        continue;
-      }
+    if (verdict.kind === "continue") {
+      // Discard the just-appended empty assistant message, unsent — it has
+      // no content the model can build on and would just confuse next
+      // iteration's view of history. Then append the continuation
+      // prompt, tagged harness-authored. It persists with the turn, since
+      // the reply's thinking is bound to it, and follows a user row (see
+      // design/context-management.md → Pair-Aware Compaction).
+      transcript.discardUnsent();
+      transcript.append(verdict.continuation);
+      continue;
     }
-    if (outcome.kind === "truncated") {
+    if (verdict.kind === "truncated") {
       // The reply stays — it has been on the user's screen since it
       // streamed — and gains a notice, live and in the persisted message.
       // Its own step for the same reason as `emit-tool-results-iter<N>`: in
       // the bare body the push would repeat once per remaining boundary.
       // The log follows the push so it counts delivered notices. The notice
       // derives from cached content, so every invocation appends the same
-      // block.
-      const notice = truncationNotice(extractText(iterationContent));
+      // block, and the decision has already added it to the ledger.
+      const { notice } = verdict;
       const emitNotice = async (): Promise<null> => {
         await onEvent({ type: "text_delta", text: notice });
         log.warn(
@@ -1236,7 +1059,6 @@ export async function runStreamingAgentLoop(
       } else {
         await emitNotice();
       }
-      streamed.text += notice;
       transcript.amendUnsent([{ type: "text", text: notice, harness: "truncation_notice" }]);
       return finished({
         ...buildResult(
@@ -1245,7 +1067,7 @@ export async function runStreamingAgentLoop(
           totalUsage,
           finalModel,
           iterations,
-          streamed,
+          control.streamed,
           requests(),
         ),
         truncated: true,
@@ -1253,8 +1075,7 @@ export async function runStreamingAgentLoop(
     }
 
     // Drive flow on content, not `stop_reason` — see runAgentLoop above.
-    const hasToolUse = iterationContent.some((b) => b.type === "tool_use");
-    if (!hasToolUse) {
+    if (verdict.kind === "final") {
       return finished(
         buildResult(
           transcript.messages,
@@ -1262,47 +1083,27 @@ export async function runStreamingAgentLoop(
           totalUsage,
           finalModel,
           iterations,
-          streamed,
+          control.streamed,
           requests(),
         ),
       );
     }
 
-    // Volume-cluster intercept (Class D). For each tool_use in this
-    // iteration's content, count same-tool emissions across the whole
-    // turn so far (prior assistant messages plus in-iteration blocks
-    // before this one). If the count exceeds the tool's
-    // `invocationBudget`, synthesize an `is_error: true` tool_result
-    // with an outcome-aware nudge in place of running the handler. The
-    // synthetic tool_result carries the intercepted tool_use's id so
-    // the Anthropic pairing invariant holds. The trigger is a repair:
+    // Volume-cluster intercept (Class D): a call to a tool past its
+    // `invocationBudget` gets a synthetic `is_error: true` tool_result with
+    // an outcome-aware nudge in place of running the handler, carrying the
+    // call's id so the pairing invariant holds. The trigger is a repair:
     // the loop continues; if the model ignores the nudge and emits
-    // identical args, the existing fingerprint catches it and
-    // degrades. See design/agent-resilience.md → Volume cluster
-    // trigger.
-    const interceptions = computeVolumeClusterInterceptions(
-      transcript.messages,
-      initialLength,
-      tools,
-      log,
-    );
-    if (cutOffCall) {
-      // Whatever the volume-cluster verdict was for this call, the output cap
-      // is the more specific reason it isn't running.
-      interceptions.set(cutOffCall.toolUseId, {
-        type: "tool_result",
-        toolUseId: cutOffCall.toolUseId,
-        content: formatCutOffToolArgsContent(cutOffCall.toolName),
-        isError: true,
-      });
-    }
+    // identical args, the fingerprint catches it and degrades. See
+    // design/agent-resilience.md → Volume cluster trigger.
+    logVolumeNudges(log, verdict.nudges);
 
     // Execute tool calls, emit results, append to messages
     const toolResults = await executeToolCalls(
       iterationContent,
       toolExecution(params, log),
       iterations,
-      interceptions,
+      verdict.intercepted,
     );
 
     // The iteration's tool_result events are emitted from their own durable
@@ -1351,55 +1152,20 @@ export async function runStreamingAgentLoop(
 
     // Class D loop-pathology trip. Computed AFTER tool execution so the
     // side-effect gate observes actual handler outcomes (a Zod-rejected
-    // tool call is `isError: true` and contributes no side effect, which
-    // is exactly the "free upside" the design calls out — runaway
-    // identical-malformed-args sequences trip Class D rather than
-    // burning to the iteration cap). An iteration whose tool calls all
-    // either errored or are `sideEffectful: false` qualifies as
-    // side-effect-free; the fingerprint then counts toward both the
-    // consecutive and cumulative triggers. See
-    // design/agent-resilience.md → Class D.
+    // tool call is `isError: true` and contributes no side effect, so
+    // runaway identical-malformed-args sequences trip Class D rather than
+    // burning to the iteration cap). See design/agent-resilience.md → Class D.
     const toolUseBlocks = iterationContent.filter((b) => b.type === "tool_use");
-    const hadSideEffect = iterationHadSideEffect(toolUseBlocks, toolResults, tools);
-    if (hadSideEffect) {
-      // Progress made — reset the consecutive run and do NOT touch
-      // cumulativeCounts. The design counts only side-effect-free
-      // occurrences in either trigger.
-      consecutiveFingerprint = null;
-      consecutiveCount = 0;
-      continue;
-    }
-
-    const fingerprint = computeIterationFingerprint(toolUseBlocks);
-    if (fingerprint === null) {
-      // Invariant: `hasToolUse` guarded entry into this branch, so
-      // `toolUseBlocks` is non-empty and `computeIterationFingerprint`
-      // cannot return `null` here. Throwing surfaces the bug instead
-      // of silently skipping Class D detection for the iteration.
-      throw new Error(
-        "computeIterationFingerprint returned null for non-empty toolUseBlocks (invariant violated)",
-      );
-    }
-
-    const cumulativeCount = (cumulativeCounts.get(fingerprint) ?? 0) + 1;
-    cumulativeCounts.set(fingerprint, cumulativeCount);
-
-    if (consecutiveFingerprint === fingerprint) {
-      consecutiveCount++;
-    } else {
-      consecutiveFingerprint = fingerprint;
-      consecutiveCount = 1;
-    }
-
-    const trip = classifyClassDTrip(consecutiveCount, cumulativeCount);
-    if (trip !== null) {
+    const close = closeIteration(control, toolUseBlocks, toolResults, tools);
+    control = close.control;
+    if (close.kind === "degrade") {
       log.warn(
         {
           event: "agent.degrade",
           reason: "stuck_loop",
-          subtype: trip,
-          consecutiveCount,
-          cumulativeCount,
+          subtype: close.subtype,
+          consecutiveCount: close.consecutiveCount,
+          cumulativeCount: close.cumulativeCount,
         },
         "agent loop degraded (loop pathology)",
       );
@@ -1419,8 +1185,8 @@ export async function runStreamingAgentLoop(
           finalModel,
           iterations,
           "stuck_loop",
-          trip,
-          streamed,
+          close.subtype,
+          control.streamed,
           requests(),
         ),
       );
@@ -1441,7 +1207,7 @@ export async function runStreamingAgentLoop(
       iterations,
       "iteration_cap",
       null,
-      streamed,
+      control.streamed,
       requests(),
     ),
   );
