@@ -163,9 +163,12 @@ export const codingTasks = pgTable(
     // repo's task (design/coding-delegation.md → Skills-repo pre-submit).
     presubmitVerdict: jsonbZod("presubmit_verdict", PresubmitVerdictSchema),
     // Fix passes granted after pre-submit refusals, moved only by
-    // `transition-pending-fix`. The default starts every task's count and
+    // `transitionTaskPendingFix`. The default starts every task's count and
     // backfills the rows before it.
     presubmitFixPasses: smallint("presubmit_fix_passes").notNull().default(0),
+    // The suite's masked output, at most 8 KiB, written by `runVerify` under
+    // the run's claim for the PR body; the hand-back to a fix pass clears it.
+    verifyOutput: text("verify_output"),
     createdAt: ts(),
   },
   (t) => [
@@ -196,8 +199,9 @@ export const codingTasks = pgTable(
       "chk_coding_tasks_approval_after_gate",
       sql`(${t.planApprovedAt} IS NULL OR ${t.status} <> 'planning') AND (${t.status} NOT IN ('executing', 'pending_verify', 'verifying', 'pending_fix', 'pushed', 'pr_open') OR ${t.planApprovedAt} IS NOT NULL)`,
     ),
-    // `set-pr-metadata` runs at `pushed`, ahead of `transition-pr-open`; a
-    // Cancel or a failure can land between the two.
+    // `attachTaskPr` writes it at `pushed`, with `pushed → pr_open` in the same
+    // transaction; the exit's `reconcileTaskPr` and the cutover attach it to a
+    // task that ended or stopped at `pushed`.
     check(
       "chk_coding_tasks_pr_metadata_after_push",
       sql`(${t.prMetadata} IS NULL OR ${t.status} IN ('pushed', 'pr_open', 'failed', 'cancelled')) AND (${t.status} <> 'pr_open' OR ${t.prMetadata} IS NOT NULL)`,
@@ -209,6 +213,12 @@ export const codingTasks = pgTable(
     check(
       "chk_coding_tasks_fix_owed",
       sql`${t.status} <> 'pending_fix' OR (COALESCE(${t.presubmitVerdict}->>'kind' = 'refused', false) AND ${t.presubmitFixPasses} >= 1)`,
+    ),
+    // `runVerify` writes it at `verifying`; the hand-back to `pending_fix`
+    // clears it, so a fix pass's `executing` holds none.
+    check(
+      "chk_coding_tasks_verify_output_with_verify",
+      sql`${t.verifyOutput} IS NULL OR ${t.status} IN ('verifying', 'pushed', 'pr_open', 'failed', 'cancelled')`,
     ),
   ],
 );

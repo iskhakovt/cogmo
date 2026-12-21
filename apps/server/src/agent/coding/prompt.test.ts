@@ -52,6 +52,7 @@ function task(overrides: Partial<CodingTaskRow> = {}): CodingTaskRow {
     claimedByRunId: null,
     presubmitVerdict: null,
     presubmitFixPasses: 0,
+    verifyOutput: null,
     createdAt: new Date(),
     ...overrides,
   };

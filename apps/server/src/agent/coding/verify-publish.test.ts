@@ -1,0 +1,335 @@
+import type { Octokit } from "@octokit/rest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import type { Database, Transactor } from "../../db/index.js";
+import { DrizzleOwedEventStore } from "../../temporal/store/index.js";
+import { expectDefined, expectOk } from "../../test/assertions.js";
+import {
+  fakeCodingSandbox,
+  fakeExecHandle,
+  identitySecrets,
+  insertCodingTaskAt,
+  PARKED_PR_METADATA,
+} from "../../test/coding-fixtures.js";
+import { createTestDatabase, truncateAll } from "../../test/pglite.js";
+import { DrizzleCodingStore } from "./store/index.js";
+import { commitAndPush, markPushed, recordPrOpened } from "./verify-publish.js";
+
+let db: Database;
+let tx: Transactor;
+let close: () => Promise<void>;
+const store = new DrizzleCodingStore();
+const owedEvents = new DrizzleOwedEventStore();
+
+beforeAll(async () => {
+  ({ db, tx, close } = await createTestDatabase());
+});
+afterEach(async () => {
+  await truncateAll(db);
+});
+afterAll(async () => {
+  await close();
+});
+
+const TOKEN = "coding-task-verify:cli-done-t@run-1";
+const OTHER = "coding-task-verify:cli-done-t@run-0";
+const ASSIGNMENT = { type: "host-path", branch: "cogmo/t", worktreePath: "/worktrees/t" } as const;
+const BOUNDS = { cancellation: new AbortController().signal, intervalMs: 3_600_000 };
+const SHA = "b".repeat(40);
+const LIVE_STATE = {
+  type: "local-docker",
+  taskId: "t",
+  containerRowId: "row-1",
+  dockerId: "docker-1",
+} as const;
+
+/** A task the verify run `token` claimed at `verifying`. */
+async function verifyingTask(token = TOKEN): Promise<string> {
+  const taskId = await insertCodingTaskAt(tx, store, "pending_verify", ASSIGNMENT);
+  await tx((trx) =>
+    store.transitionTaskStatus(trx, taskId, "pending_verify", "verifying", { claim: token }),
+  );
+  return taskId;
+}
+
+/** A task the verify run `TOKEN` moved to `pushed`. */
+async function pushedTask(): Promise<string> {
+  const taskId = await verifyingTask();
+  expectOk(await markPushed(writeDeps(), { taskId, token: TOKEN, branchSha: SHA }));
+  return taskId;
+}
+
+function writeDeps() {
+  return {
+    runInTx: tx,
+    store,
+    owedEvents,
+    relay: { wake: vi.fn<() => Promise<void>>().mockResolvedValue(undefined) },
+  };
+}
+
+/** An octokit whose `pulls.get` answers PR `number` at head `sha`, or rejects. */
+function prClient(pr: { number: number; sha: string } | Error): (pat: string) => Octokit {
+  const get = vi.fn(async () => {
+    if (pr instanceof Error) throw pr;
+    return {
+      data: {
+        number: pr.number,
+        html_url: `https://github.com/example/fixture/pull/${pr.number}`,
+        created_at: "2026-12-21T10:00:00Z",
+        head: { sha: pr.sha },
+      },
+    };
+  });
+  // A partial client: `recordPrOpened` calls `pulls.get` alone.
+  return () => ({ pulls: { get } }) as unknown as Octokit;
+}
+
+async function owed(): Promise<string[]> {
+  const due = await tx((trx) => owedEvents.listDue(trx, { afterId: null, limit: 100 }));
+  return due.flatMap((d) => (d.kind === "parsed" ? [d.row.eventId] : []));
+}
+
+const row = async (taskId: string) =>
+  expectDefined(await tx((trx) => store.getTask(trx, taskId)), "the task");
+
+describe("markPushed", () => {
+  it("moves verifying → pushed under the run's token with pushed owed", async () => {
+    const taskId = await verifyingTask();
+
+    expect(expectOk(await markPushed(writeDeps(), { taskId, token: TOKEN, branchSha: SHA }))).toBe(
+      "advanced",
+    );
+
+    expect((await row(taskId)).status).toBe("pushed");
+    expect(await owed()).toEqual([`pushed-${taskId}`]);
+  });
+
+  it("leaves a task another run claimed, owing nothing", async () => {
+    const taskId = await verifyingTask(OTHER);
+
+    expect(
+      (await markPushed(writeDeps(), { taskId, token: TOKEN, branchSha: SHA }))._unsafeUnwrapErr(),
+    ).toEqual({ kind: "left", via: "moved", status: "verifying" });
+    expect((await row(taskId)).status).toBe("verifying");
+    expect(await owed()).toEqual([]);
+  });
+});
+
+describe("recordPrOpened", () => {
+  const deps = (octokitFactory: (pat: string) => Octokit) => ({
+    ...writeDeps(),
+    secretsStore: identitySecrets(),
+    octokitFactory,
+  });
+
+  it("attaches the PR and moves pushed → pr_open with pr-opened owed", async () => {
+    const taskId = await pushedTask();
+
+    const recorded = await recordPrOpened(deps(prClient({ number: 9, sha: SHA })), {
+      taskId,
+      token: TOKEN,
+      prNumber: 9,
+      branchSha: SHA,
+    });
+
+    expect(expectOk(recorded)).toBe("advanced");
+    const task = await row(taskId);
+    expect(task.status).toBe("pr_open");
+    expect(task.prMetadata).toEqual({
+      url: "https://github.com/example/fixture/pull/9",
+      number: 9,
+      branchSha: SHA,
+      openedAt: "2026-12-21T10:00:00Z",
+    });
+    expect(await owed()).toEqual([`pushed-${taskId}`, `pr-opened-${taskId}`]);
+  });
+
+  it("a re-run after its own record finds the PR already attached and advances", async () => {
+    const taskId = await pushedTask();
+    const args = { taskId, token: TOKEN, prNumber: 9, branchSha: SHA };
+    const client = prClient({ number: 9, sha: SHA });
+    await tx((trx) =>
+      store.attachTaskPr(trx, taskId, {
+        url: "https://github.com/example/fixture/pull/9",
+        number: 9,
+        branchSha: SHA,
+        openedAt: "2026-12-21T10:00:00Z",
+      }),
+    );
+
+    expect(expectOk(await recordPrOpened(deps(client), args))).toBe("advanced");
+    expect((await row(taskId)).status).toBe("pr_open");
+  });
+
+  it("fails the task pr_open_failed when the PR's head is not the published tip", async () => {
+    const taskId = await pushedTask();
+
+    const recorded = await recordPrOpened(deps(prClient({ number: 9, sha: "c".repeat(40) })), {
+      taskId,
+      token: TOKEN,
+      prNumber: 9,
+      branchSha: SHA,
+    });
+
+    expect(recorded._unsafeUnwrapErr()).toEqual({ kind: "recorded", reason: "pr_open_failed" });
+    const task = await row(taskId);
+    expect(task.failureDetail).toMatch(/^PR #9 head c+ is not the published b+$/);
+    expect(task.prMetadata).toBeNull();
+  });
+
+  it("fails the task pr_open_failed when the PR cannot be read", async () => {
+    const taskId = await pushedTask();
+
+    const recorded = await recordPrOpened(deps(prClient(new Error("503 unavailable"))), {
+      taskId,
+      token: TOKEN,
+      prNumber: 9,
+      branchSha: SHA,
+    });
+
+    expect(recorded._unsafeUnwrapErr()).toEqual({ kind: "recorded", reason: "pr_open_failed" });
+    expect((await row(taskId)).failureDetail).toContain("PR #9 could not be read");
+  });
+
+  it("fails a task that holds another PR, naming the held one", async () => {
+    const taskId = await pushedTask();
+    await tx((trx) => store.attachTaskPr(trx, taskId, PARKED_PR_METADATA));
+
+    const recorded = await recordPrOpened(deps(prClient({ number: 9, sha: SHA })), {
+      taskId,
+      token: TOKEN,
+      prNumber: 9,
+      branchSha: SHA,
+    });
+
+    expect(recorded._unsafeUnwrapErr()).toEqual({ kind: "recorded", reason: "pr_open_failed" });
+    const task = await row(taskId);
+    expect(task.failureDetail).toBe(
+      `PR #${PARKED_PR_METADATA.number} is attached; #9 not recorded`,
+    );
+    expect(task.prMetadata?.number).toBe(PARKED_PR_METADATA.number);
+    expect(await owed()).toEqual([`pushed-${taskId}`, `task-failed-${taskId}`]);
+  });
+
+  it("keeps the PR on a task cancelled after the push, advancing nothing", async () => {
+    const taskId = await pushedTask();
+    await tx((trx) => store.cancelTaskIfActive(trx, taskId, "user_cancelled"));
+
+    const recorded = await recordPrOpened(deps(prClient({ number: 9, sha: SHA })), {
+      taskId,
+      token: TOKEN,
+      prNumber: 9,
+      branchSha: SHA,
+    });
+
+    expect(recorded._unsafeUnwrapErr()).toEqual({
+      kind: "left",
+      via: "ended",
+      status: "cancelled",
+    });
+    const task = await row(taskId);
+    expect(task.status).toBe("cancelled");
+    expect(task.prMetadata?.number).toBe(9);
+    expect(await owed()).toEqual([`pushed-${taskId}`]);
+  });
+});
+
+describe("commitAndPush", () => {
+  /** The run's live container, answering each git command by its subcommand. */
+  function container(answers: Partial<Record<string, { stdout?: string; exitCode?: number }>>) {
+    const commands: string[][] = [];
+    const fake = fakeCodingSandbox(async (cmd) => {
+      commands.push([...cmd]);
+      const sub = cmd.find((arg) => ["status", "add", "commit", "push", "rev-parse"].includes(arg));
+      return fakeExecHandle(answers[sub ?? ""] ?? {});
+    });
+    fake.setResumable(true);
+    return {
+      fake,
+      commands,
+      deps: {
+        ...writeDeps(),
+        sandbox: fake.sandbox,
+        secretsStore: identitySecrets(),
+        askpassBaseDir: "/askpass",
+      },
+    };
+  }
+
+  it("commits a dirty tree as the identity and publishes the pushed sha", async () => {
+    const taskId = await verifyingTask();
+    const c = container({ status: { stdout: " M a.ts\n" }, "rev-parse": { stdout: `${SHA}\n` } });
+
+    const pushed = await commitAndPush(c.deps, { taskId, token: TOKEN, state: LIVE_STATE }, BOUNDS);
+
+    expect(expectOk(pushed)).toEqual({ branchSha: SHA });
+    const commit = expectDefined(
+      c.commands.find((cmd) => cmd.includes("commit")),
+      "the commit",
+    );
+    expect(commit).toContain("user.name=cogmo-bot");
+    expect(commit.at(-1)).toBe("a task the previous release started");
+    expect(c.commands.find((cmd) => cmd.includes("push"))).toContain("cogmo/t");
+  });
+
+  it("publishes HEAD for a clean tree, a re-run of a pushed task", async () => {
+    const taskId = await verifyingTask();
+    const c = container({ "rev-parse": { stdout: `${SHA}\n` } });
+
+    const pushed = await commitAndPush(c.deps, { taskId, token: TOKEN, state: LIVE_STATE }, BOUNDS);
+
+    expect(expectOk(pushed)).toEqual({ branchSha: SHA });
+    expect(c.commands.some((cmd) => cmd.includes("commit"))).toBe(false);
+  });
+
+  it("throws on a HEAD that does not read as a sha, publishing nothing", async () => {
+    const taskId = await verifyingTask();
+    const c = container({ "rev-parse": { stdout: "\n" } });
+
+    await expect(
+      commitAndPush(c.deps, { taskId, token: TOKEN, state: LIVE_STATE }, BOUNDS),
+    ).rejects.toThrow(/rev-parse HEAD failed/);
+  });
+
+  it.each([
+    {
+      output: "remote: Invalid username or password.\nfatal: Authentication failed",
+      reason: "auth_failed",
+    },
+    { output: " ! [rejected] cogmo/t -> cogmo/t (non-fast-forward)", reason: "branch_conflict" },
+    { output: "fatal: unable to access: Could not resolve host", reason: "push_failed" },
+  ] as const)("a refused push fails the task $reason", async ({ output, reason }) => {
+    const taskId = await verifyingTask();
+    const c = container({ push: { stdout: output, exitCode: 1 } });
+
+    const pushed = await commitAndPush(c.deps, { taskId, token: TOKEN, state: LIVE_STATE }, BOUNDS);
+
+    expect(pushed._unsafeUnwrapErr()).toEqual({ kind: "recorded", reason });
+    expect((await row(taskId)).failureReason).toBe(reason);
+  });
+
+  it("a container this process did not start fails the task sandbox_not_released", async () => {
+    const taskId = await verifyingTask();
+    const c = container({});
+    c.fake.setResumable(false);
+
+    const pushed = await commitAndPush(c.deps, { taskId, token: TOKEN, state: LIVE_STATE }, BOUNDS);
+
+    expect(pushed._unsafeUnwrapErr()).toEqual({ kind: "recorded", reason: "sandbox_not_released" });
+    expect(c.commands).toEqual([]);
+  });
+
+  it("a missing GitHub identity fails the task credentials_unavailable before any git", async () => {
+    const taskId = await verifyingTask();
+    const c = container({});
+    c.deps.secretsStore.getSecret.mockResolvedValue(undefined);
+
+    const pushed = await commitAndPush(c.deps, { taskId, token: TOKEN, state: LIVE_STATE }, BOUNDS);
+
+    expect(pushed._unsafeUnwrapErr()).toEqual({
+      kind: "recorded",
+      reason: "credentials_unavailable",
+    });
+    expect(c.commands).toEqual([]);
+  });
+});

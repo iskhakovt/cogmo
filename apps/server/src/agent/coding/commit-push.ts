@@ -502,9 +502,8 @@ async function captureGit(handle: ExecStreamingHandle): Promise<GitOutcome> {
   };
 }
 
-// `output` is a step result and ends up in `failure_detail`, the Inngest
-// event payload and the chat's failure message — cap from the tail so the
-// actionable stderr survives.
+// `output` ends up in `failure_detail` and the chat's failure message — cap
+// from the tail so the actionable stderr survives.
 const MAX_OUTPUT_BYTES = 8 * 1024;
 const OUTPUT_TRUNCATED_PREFIX = "[cogmo: output truncated to last 8 KiB]\n";
 

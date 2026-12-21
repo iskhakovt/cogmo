@@ -1,13 +1,13 @@
 /**
  * Coding delegation: the progress streams, the per-conversation coding
- * service, the leaf functions' Temporal activities, and the orchestrator
- * functions registered when a coding-capable sandbox is configured.
+ * service, and the Temporal activities of the leaf functions and the coding
+ * runs, the runs' sandbox activities registered when a coding-capable
+ * sandbox is configured.
  */
 
 import { ClaudeCodeBackend } from "../agent/coding/claude.js";
 import { findEndedCodingTasks } from "../agent/coding/find-ended-coding-tasks.js";
 import { createCodingLeafActivities } from "../agent/coding/leaf-activities.js";
-import { createCodingTaskReconcile } from "../agent/coding/reconcile-on-failure.js";
 import { createCodingService } from "../agent/coding/service.js";
 import { CodingStreamingRegistry } from "../agent/coding/streaming-registry.js";
 import {
@@ -15,10 +15,8 @@ import {
   createCodingTaskActivities,
   createCodingTaskStoreActivities,
 } from "../agent/coding/task-activities.js";
-import { createCodingVerifyOrchestrator } from "../agent/coding/verify-orchestrator.js";
 import { env } from "../env.js";
 import type { EventPublisher } from "../inngest/durable.js";
-import { inngest } from "../inngest/index.js";
 import { createSandboxReaperActivities } from "../sandbox/reaper.js";
 import type { SkillRunnerImpl } from "../skills/runner.js";
 import type { OwedEventRelay } from "../temporal/owed/relay.js";
@@ -67,13 +65,11 @@ export function createCodingRuntime(
     announce: { runInTx: core.runInTx, store: core.codingStore, publisher },
   });
 
-  // Register the verify orchestrator and the coding runs' sandbox activities
-  // only when a coding-capable sandbox is configured. They branch on
-  // `capabilities.workingTreeTransport`, never on which sandbox provider is
-  // behind it. The database-only activities, and a sandbox release with
-  // nothing to remove, are registered either way.
-  // biome-ignore lint/suspicious/noExplicitAny: Inngest function types vary by trigger
-  const codingFunctions: any[] = [];
+  // Register the coding runs' sandbox activities only when a coding-capable
+  // sandbox is configured. They branch on `capabilities.workingTreeTransport`,
+  // never on which sandbox provider is behind it. The database-only
+  // activities, and a sandbox release with nothing to remove, are registered
+  // either way.
   const storeActivityDeps = {
     runInTx: core.runInTx,
     store: core.codingStore,
@@ -85,63 +81,28 @@ export function createCodingRuntime(
   let taskActivities: CodingTaskStoreActivities =
     createCodingTaskStoreActivities(storeActivityDeps);
   if (sandbox.codingSandbox) {
-    // Every coding function reads tasks and repos, and authenticates to
-    // GitHub through the stored identity: the plan and execute runs use
-    // it to push dirty/unpushed worktrees to `refs/cogmo-wip/<taskId>` on
-    // failure (`safeTeardownWorktree`); verify uses it to sign and push.
-    const repoDeps = {
-      runInTx: core.runInTx,
-      store: core.codingStore,
+    // Each run loads what it needs by task id. The stored GitHub identity
+    // signs and pushes verify's commit, opens its PR, and pushes a failed
+    // run's dirty or unpushed worktree to `refs/cogmo-wip/<taskId>`
+    // (`safeTeardownWorktree`).
+    taskActivities = createCodingTaskActivities({
+      ...storeActivityDeps,
       secretsStore: core.secretsStore,
-    };
-    const octokit = opts.octokitFactory && { octokitFactory: opts.octokitFactory };
-    // What every orchestrator that runs a task in a sandbox shares.
-    const sandboxTaskDeps = {
-      ...repoDeps,
       sandbox: sandbox.codingSandbox,
+      backend: codingBackend,
       devbaseImage: env.COGMO_DEVBASE_IMAGE,
       defaultResourceLimits: DEFAULT_CODING_RESOURCE_LIMITS,
       taskTtlMs: env.CODING_TASK_IDLE_TTL_MINUTES * 60 * 1000,
-      askpassBaseDir: env.SANDBOX_ASKPASS_DIR,
-      ...(opts.codingAuthOverride && { loadCodingSandboxEnv: opts.codingAuthOverride }),
-    };
-    // The plan and execute runs' activities (`codingTaskFunctions`), each
-    // loading what it needs by task id.
-    taskActivities = createCodingTaskActivities({
-      ...sandboxTaskDeps,
-      ...storeActivityDeps,
-      backend: codingBackend,
       worktreesDir: env.COGMO_WORKTREES_DIR,
+      askpassBaseDir: env.SANDBOX_ASKPASS_DIR,
+      presubmit: {
+        skillRunner,
+        skillsRepoPath: env.COGMO_SKILLS_PATH,
+        releaseVersion: env.VERSION,
+      },
+      ...(opts.octokitFactory && { octokitFactory: opts.octokitFactory }),
+      ...(opts.codingAuthOverride && { loadCodingSandboxEnv: opts.codingAuthOverride }),
     });
-    codingFunctions.push(
-      createCodingVerifyOrchestrator(
-        {
-          ...sandboxTaskDeps,
-          ...octokit,
-          owedEvents: core.owedEventStore,
-          relay: owedRelay,
-          presubmit: {
-            skillRunner,
-            skillsRepoPath: env.COGMO_SKILLS_PATH,
-            releaseVersion: env.VERSION,
-          },
-        },
-        inngest,
-        publisher,
-      ),
-    );
-
-    // Subscribes to `inngest/function.failed` and flips any non-terminal
-    // `coding_tasks` row whose function id matches a coding orchestrator
-    // to `failed`. Covers the worker-disconnect class that the in-worker
-    // `try/catch` and per-function `onFailure` both miss — see
-    // design/coding-delegation.md → Worker-death reconciliation.
-    codingFunctions.push(
-      createCodingTaskReconcile(
-        { runInTx: core.runInTx, store: core.codingStore, publisher },
-        inngest,
-      ),
-    );
   }
 
   const coding = sandbox.codingSandbox !== null;
@@ -165,5 +126,5 @@ export function createCodingRuntime(
     ),
   };
 
-  return { codingStreamingRegistry, codingServiceFactory, codingFunctions, codingActivities };
+  return { codingStreamingRegistry, codingServiceFactory, codingActivities };
 }

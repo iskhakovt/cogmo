@@ -1,7 +1,8 @@
 /**
  * The `createTaskSandbox` activity: create the task container a session runs
  * in, labelled with the task, and write its `container_id` under the run's
- * token, with the execute phase's sandbox usage block. The task's containers
+ * token, with the execute phase's sandbox usage block. Verify's container
+ * mounts the task's askpass dir and writes neither. The task's containers
  * are removed first: a container another process instance started may still
  * run that instance's execs, and one a hand-back failed to remove shares the
  * task's worktree. The Claude token is loaded here, where it is used, and goes
@@ -11,7 +12,9 @@
 import { err, ok, type Result, ResultAsync } from "neverthrow";
 import { match } from "ts-pattern";
 import { logger } from "../../logger.js";
+import { askpassMaterialsFor } from "../../sandbox/askpass.js";
 import {
+  type AskpassSpec,
   isLocalDockerSessionState,
   type SandboxClient,
   type SandboxSession,
@@ -46,9 +49,12 @@ export interface CreateTaskSandboxDeps extends OwnedWriteDeps, SandboxAuthDeps {
   taskTtlMs: number;
 }
 
-/** The run a container is created for: the plan's, or the execute's, which records its usage. */
+/**
+ * The run a container is created for: the plan's; the execute's, which
+ * records its usage; or the verify's, which mounts the askpass dir.
+ */
 export interface CreateTaskSandboxArgs extends RunOwner {
-  phase: "plan" | "execute";
+  phase: "plan" | "execute" | "verify";
 }
 
 /** A removal of the task's containers refused or unconfirmed. */
@@ -64,12 +70,18 @@ const PREVIOUS_CONTAINER_UNREMOVED: TaskFailure = {
  * moved).
  */
 export async function createTaskSandbox(
-  deps: CreateTaskSandboxDeps & { sandbox: Pick<SandboxClient, "deleteByTaskId"> },
+  deps: CreateTaskSandboxDeps & {
+    sandbox: Pick<SandboxClient, "deleteByTaskId">;
+    /** Host root of the per-task askpass dirs `provisionVerifyAskpass` writes. */
+    askpassBaseDir: string;
+  },
   args: CreateTaskSandboxArgs,
 ): Promise<Result<SandboxSessionState, RunExit>> {
   const removed = await removeTaskContainers(deps, args);
   if (removed.isErr()) return err(removed.error);
-  return (await createTaskContainer(deps, args)).map((session) => session.state);
+  const askpass =
+    args.phase === "verify" ? askpassMaterialsFor(deps.askpassBaseDir, args.taskId) : undefined;
+  return (await createTaskContainer(deps, args, askpass)).map((session) => session.state);
 }
 
 /**
@@ -99,6 +111,7 @@ export async function removeTaskContainers(
 export async function createTaskContainer(
   deps: CreateTaskSandboxDeps,
   args: CreateTaskSandboxArgs,
+  askpass?: AskpassSpec,
 ): Promise<Result<SandboxSession, RunExit>> {
   const { task, repo } = await loadTaskAndRepo(deps, args.taskId);
   const assignment = task.worktreeAssignment;
@@ -114,7 +127,7 @@ export async function createTaskContainer(
       sandbox: deps.sandbox,
       task,
       assignment,
-      askpass: undefined,
+      askpass,
       image: taskImage(repo, deps.devbaseImage),
       resourceLimits: limits,
       taskTtlMs: deps.taskTtlMs,
@@ -124,18 +137,20 @@ export async function createTaskContainer(
   const createdAt = new Date().toISOString();
   const { state } = session;
   const written = await deps.runInTx(async (tx) => {
-    // `containers` is the column's FK target.
-    const container = isLocalDockerSessionState(state)
-      ? await deps.store.setOwnedTaskFields(tx, args.taskId, args.token, {
-          containerId: state.containerRowId,
-        })
-      : ({ kind: "written" } as const);
+    // `containers` is the column's FK target. Verify's container is
+    // short-lived and records nothing.
+    const container =
+      args.phase !== "verify" && isLocalDockerSessionState(state)
+        ? await deps.store.setOwnedTaskFields(tx, args.taskId, args.token, {
+            containerId: state.containerRowId,
+          })
+        : ({ kind: "written" } as const);
     return match(container)
       .returnType<Promise<{ kind: "written" } | TaskLeftRow>>()
       .with({ kind: "written" }, () =>
         match(args.phase)
           .returnType<Promise<{ kind: "written" } | TaskLeftRow>>()
-          .with("plan", async () => ({ kind: "written" }))
+          .with("plan", "verify", async () => ({ kind: "written" }))
           .with("execute", () =>
             // The sandbox's raw telemetry: backend, start time, reserved resources.
             deps.store.setTaskResourceUsage(tx, args.taskId, args.token, {

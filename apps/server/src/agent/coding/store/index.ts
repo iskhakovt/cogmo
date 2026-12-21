@@ -190,6 +190,8 @@ export interface CodingTaskRow {
   presubmitVerdict: PresubmitVerdict | null;
   /** Fix passes granted after pre-submit refusals, 0 to `PRESUBMIT_FIX_PASSES`. */
   presubmitFixPasses: number;
+  /** The suite's masked output, for the PR body; set at `verifying`, cleared by a hand-back to a fix pass. */
+  verifyOutput: string | null;
   createdAt: Date;
 }
 
@@ -235,6 +237,21 @@ export type TaskLeftRow =
   /** `ended`: terminal under another writer. `moved`: a successor or a parked status holds it. */
   { kind: "left"; via: "ended" | "moved"; status: CodingTaskStatus } | { kind: "not_found" };
 
+/** The statuses `chk_coding_tasks_pr_metadata_after_push` lets hold a PR. */
+const PR_HOLDING_STATUSES: ReadonlyArray<CodingTaskStatus> = [
+  "pushed",
+  "pr_open",
+  "failed",
+  "cancelled",
+];
+
+/** Outcome of {@link CodingStore.attachTaskPr}. */
+export type AttachPrResult =
+  | { kind: "attached" }
+  | { kind: "already" }
+  | { kind: "conflict"; heldNumber: number }
+  | { kind: "not_attachable"; status: CodingTaskStatus | null };
+
 /** Outcome of {@link CodingStore.failTaskIfOwned}. */
 export type FailOwnedResult =
   | { kind: "failed" }
@@ -248,6 +265,7 @@ export interface OwnedTaskFields {
   sessionId?: string;
   containerId?: string;
   plan?: string;
+  verifyOutput?: string;
 }
 
 /** Where a task at `status` went from a run that no longer owns it. */
@@ -277,6 +295,8 @@ export interface CutoverTask {
   triggerSource: CodingTriggerSource;
   planApprovedAt: Date | null;
   presubmitFixPasses: number;
+  /** The token of the run that last claimed the task. */
+  claimedByRunId: string | null;
 }
 
 export interface CodingStore {
@@ -409,13 +429,20 @@ export interface CodingStore {
   /** Persist the plan text once the plan phase produces it. */
   setTaskPlan(tx: Transaction, id: string, plan: string): Promise<void>;
 
-  /** Persist the PR metadata blob once the PR is opened (slice 4.0g). */
-  setTaskPrMetadata(tx: Transaction, id: string, metadata: PrMetadata): Promise<void>;
+  /**
+   * Attaches `metadata`'s PR to the task, the one write outside a run's
+   * ownership (design/coding-delegation.md → Failure exits and cleanup →
+   * GitHub): iff the task is at a status that can hold a PR and holds none, or
+   * holds this one. `already`: the row holds this PR, unchanged. `conflict`:
+   * it holds another, never overwritten. `not_attachable`: the task is at a
+   * status before the push, or missing.
+   */
+  attachTaskPr(tx: Transaction, id: string, metadata: PrMetadata): Promise<AttachPrResult>;
 
   /**
-   * Records the pre-submit's verdict iff the task is `verifying`. `left`: the
-   * task moved out of `verifying` during the dry run, and keeps the row its
-   * Cancel left.
+   * Records the pre-submit's verdict iff the task is `verifying` under the
+   * verdict's run, its `runId`. `left`: the run no longer owns the task (a
+   * Cancel during the dry run), and the row keeps what the Cancel left.
    */
   setTaskPresubmitVerdict(
     tx: Transaction,
@@ -479,11 +506,8 @@ export interface CodingStore {
    * `failure` iff the row's current status is non-terminal
    * (`!= pr_open && != failed && != cancelled`). Single SQL `UPDATE ... WHERE
    * status NOT IN (...)`, returns whether the row was actually written
-   * (caller can short-circuit the cleanup-event emit when it lost the race
-   * against the in-worker catch path or a concurrent reconcile). Used by the
-   * `coding-task-reconcile` Inngest function (`inngest/function.failed`
-   * subscriber) to recover from worker disconnect / OOM where the in-worker
-   * catch never ran.
+   * (caller can short-circuit the cleanup-event emit when it lost the race).
+   * Used by the coding cutover re-arm, which abandons a task no run holds.
    */
   failTaskIfNonTerminal(
     tx: Transaction,
@@ -492,27 +516,6 @@ export interface CodingStore {
   ): Promise<
     | { kind: "failed" }
     | { kind: "already_terminal"; status: CodingTaskStatus }
-    | { kind: "not_found" }
-  >;
-
-  /**
-   * Atomic conditional fail: `failed` with `failure` iff the task is at
-   * `from`. `stale` carries the status and failure reason the row holds, so
-   * the caller tells its own committed write (`failed` with its reason) from
-   * another writer's.
-   */
-  failTaskFromStatus(
-    tx: Transaction,
-    id: string,
-    from: CodingTaskStatus,
-    failure: TaskFailure,
-  ): Promise<
-    | { kind: "failed" }
-    | {
-        kind: "stale";
-        status: CodingTaskStatus;
-        failureReason: CodingTaskFailureReason | null;
-      }
     | { kind: "not_found" }
   >;
 
@@ -580,9 +583,10 @@ export interface CodingStore {
   >;
 
   /**
-   * `verifying → pending_fix`, moving `presubmit_fix_passes` to `fixPass + 1`,
-   * iff the task is `verifying` at `fixPass` with a refused verdict keyed to
-   * `runId` at that pass. `stale` carries what the row holds.
+   * `verifying → pending_fix`, moving `presubmit_fix_passes` to `fixPass + 1`
+   * and clearing `verify_output`, iff the task is `verifying` at `fixPass`,
+   * claimed by `runId`, with a refused verdict keyed to `runId` at that pass.
+   * `stale` carries what the row holds.
    */
   transitionTaskPendingFix(
     tx: Transaction,
@@ -595,6 +599,7 @@ export interface CodingStore {
         status: CodingTaskStatus;
         fixPasses: number;
         failureReason: CodingTaskFailureReason | null;
+        claimedByRunId: string | null;
       }
     | { kind: "not_found" }
   >;
@@ -854,8 +859,34 @@ export class DrizzleCodingStore implements CodingStore {
     await tx.update(codingTasks).set({ plan }).where(eq(codingTasks.id, id));
   }
 
-  async setTaskPrMetadata(tx: Transaction, id: string, metadata: PrMetadata): Promise<void> {
-    await tx.update(codingTasks).set({ prMetadata: metadata }).where(eq(codingTasks.id, id));
+  async attachTaskPr(tx: Transaction, id: string, metadata: PrMetadata): Promise<AttachPrResult> {
+    const attached = await tx
+      .update(codingTasks)
+      .set({ prMetadata: metadata })
+      .where(
+        and(
+          eq(codingTasks.id, id),
+          inArray(codingTasks.status, [...PR_HOLDING_STATUSES]),
+          isNull(codingTasks.prMetadata),
+        ),
+      )
+      .returning({ id: codingTasks.id });
+    if (attached.length > 0) return { kind: "attached" };
+    const rows = await tx
+      .select({ status: codingTasks.status, prMetadata: codingTasks.prMetadata })
+      .from(codingTasks)
+      .where(eq(codingTasks.id, id))
+      .limit(1);
+    const row = rows[0];
+    if (!row) return { kind: "not_attachable", status: null };
+    if (!PR_HOLDING_STATUSES.includes(row.status)) {
+      return { kind: "not_attachable", status: row.status };
+    }
+    // The row holds a PR: a status that can hold one and no PR attached above.
+    const held = row.prMetadata?.number ?? null;
+    if (held === metadata.number) return { kind: "already" };
+    if (held === null) throw new Error(`coding task ${id} refused a PR it could hold`);
+    return { kind: "conflict", heldNumber: held };
   }
 
   async setTaskPresubmitVerdict(
@@ -866,7 +897,13 @@ export class DrizzleCodingStore implements CodingStore {
     const updated = await tx
       .update(codingTasks)
       .set({ presubmitVerdict: verdict })
-      .where(and(eq(codingTasks.id, id), eq(codingTasks.status, "verifying")))
+      .where(
+        and(
+          eq(codingTasks.id, id),
+          eq(codingTasks.status, "verifying"),
+          eq(codingTasks.claimedByRunId, verdict.runId),
+        ),
+      )
       .returning({ id: codingTasks.id });
     if (updated.length > 0) return { kind: "recorded" };
     // The verify run that writes the verdict claimed this row.
@@ -1010,37 +1047,6 @@ export class DrizzleCodingStore implements CodingStore {
     return { kind: "already_terminal" as const, status: row.status };
   }
 
-  async failTaskFromStatus(
-    tx: Transaction,
-    id: string,
-    from: CodingTaskStatus,
-    failure: TaskFailure,
-  ): Promise<
-    | { kind: "failed" }
-    | {
-        kind: "stale";
-        status: CodingTaskStatus;
-        failureReason: CodingTaskFailureReason | null;
-      }
-    | { kind: "not_found" }
-  > {
-    const updated = await tx
-      .update(codingTasks)
-      .set({ status: "failed", ...failureColumns(failure) })
-      .where(and(eq(codingTasks.id, id), eq(codingTasks.status, from)))
-      .returning({ id: codingTasks.id });
-    if (updated.length > 0) return { kind: "failed" as const };
-
-    const rows = await tx
-      .select({ status: codingTasks.status, failureReason: codingTasks.failureReason })
-      .from(codingTasks)
-      .where(eq(codingTasks.id, id))
-      .limit(1);
-    const row = rows[0];
-    if (!row) return { kind: "not_found" as const };
-    return { kind: "stale" as const, status: row.status, failureReason: row.failureReason };
-  }
-
   async getTaskClaim(
     tx: Transaction,
     id: string,
@@ -1132,6 +1138,7 @@ export class DrizzleCodingStore implements CodingStore {
         triggerSource: codingTasks.triggerSource,
         planApprovedAt: codingTasks.planApprovedAt,
         presubmitFixPasses: codingTasks.presubmitFixPasses,
+        claimedByRunId: codingTasks.claimedByRunId,
       })
       .from(codingTasks)
       .where(
@@ -1208,17 +1215,19 @@ export class DrizzleCodingStore implements CodingStore {
         status: CodingTaskStatus;
         fixPasses: number;
         failureReason: CodingTaskFailureReason | null;
+        claimedByRunId: string | null;
       }
     | { kind: "not_found" }
   > {
     const verdict = codingTasks.presubmitVerdict;
     const updated = await tx
       .update(codingTasks)
-      .set({ status: "pending_fix", presubmitFixPasses: key.fixPass + 1 })
+      .set({ status: "pending_fix", presubmitFixPasses: key.fixPass + 1, verifyOutput: null })
       .where(
         and(
           eq(codingTasks.id, id),
           eq(codingTasks.status, "verifying"),
+          eq(codingTasks.claimedByRunId, key.runId),
           eq(codingTasks.presubmitFixPasses, key.fixPass),
           // JSONB paths, which the typed API does not reach.
           sql`${verdict}->>'kind' = 'refused'`,
@@ -1233,6 +1242,7 @@ export class DrizzleCodingStore implements CodingStore {
         status: codingTasks.status,
         fixPasses: codingTasks.presubmitFixPasses,
         failureReason: codingTasks.failureReason,
+        claimedByRunId: codingTasks.claimedByRunId,
       })
       .from(codingTasks)
       .where(eq(codingTasks.id, id))

@@ -66,6 +66,15 @@ export async function failOwnedTask(
   return result;
 }
 
+/** A failure recorded at source, as the run's exit. */
+export async function failedExit(
+  deps: OwnedWriteDeps,
+  owner: RunOwner,
+  failure: TaskFailure,
+): Promise<Result<never, RunExit>> {
+  return err(exitOfFailure(await failOwnedTask(deps, owner, failure), failure));
+}
+
 /**
  * The run's ownership, read before a destructive operation that no guarded
  * write covers, such as removing the task's containers. A successor takes the

@@ -9,8 +9,15 @@
 import { match } from "ts-pattern";
 import type { TaskStoreDeps } from "./coding-run.js";
 import type { RunOwner } from "./fail-owned-task.js";
-import type { CodingTaskStatus } from "./store/index.js";
-import { CLAIMS } from "./task-lifecycle.js";
+import type { CodingTaskForwardStatus, CodingTaskStatus } from "./store/index.js";
+
+/** Each run's claim: the trigger's status, and the run's first live status. */
+const CLAIMS = {
+  plan: { from: "queued", to: "planning" },
+  execute: { from: "awaiting_approval", to: "executing" },
+  fix: { from: "pending_fix", to: "executing" },
+  verify: { from: "pending_verify", to: "verifying" },
+} as const satisfies Record<string, { from: CodingTaskStatus; to: CodingTaskForwardStatus }>;
 
 export interface ClaimCodingTaskArgs extends RunOwner {
   claim: keyof typeof CLAIMS;

@@ -18,6 +18,7 @@ import { heartbeating } from "../../temporal/heartbeat.js";
 import type { OwedEventRelay } from "../../temporal/owed/relay.js";
 import type { OwedEventStore } from "../../temporal/store/index.js";
 import { allocateTaskWorktree } from "./allocate-task-worktree.js";
+import { provisionVerifyAskpass } from "./askpass-lease.js";
 import type { loadCodingSandboxEnv } from "./auth.js";
 import type { CodingBackend } from "./backend.js";
 import {
@@ -25,7 +26,7 @@ import {
   type ExecuteSessionKind,
   type ExecuteTrigger,
 } from "./check-executable.js";
-import { checkTaskCredentials } from "./check-task-credentials.js";
+import { type CheckTaskCredentialsArgs, checkTaskCredentials } from "./check-task-credentials.js";
 import {
   type ClaimCodingTaskArgs,
   type ClaimVerdict,
@@ -46,8 +47,26 @@ import {
 } from "./execute-session.js";
 import type { RunOwner } from "./fail-owned-task.js";
 import { type NotifyCodingStreamArgs, notifyCodingStream } from "./notify-coding-stream.js";
+import {
+  type GitHubDeps,
+  type OpenPullRequestArgs,
+  openPullRequest,
+  reconcileTaskPr,
+} from "./open-pr.js";
 import { type Gate, notifyPlanFinalized, parkPlan } from "./plan-gate-stage.js";
 import { runPlanSession } from "./plan-session.js";
+import {
+  failPresubmit,
+  type HandBackForFixArgs,
+  handBackForFix,
+  releaseVerifySandbox,
+} from "./presubmit-hand-back.js";
+import {
+  type PresubmitDecision,
+  type PresubmitDeps,
+  type RunPresubmitArgs,
+  runPresubmit,
+} from "./presubmit-stage.js";
 import type { ExecuteStreamHandle, PlanStreamHandle } from "./progress-stream.js";
 import {
   type ReconcileCodingRunArgs,
@@ -56,11 +75,21 @@ import {
 } from "./reconcile-coding-run.js";
 import { type RecordRunFailureArgs, recordRunFailure } from "./record-run-failure.js";
 import { recordingActivity } from "./recording-activity.js";
-import type { RunExit } from "./run-exit.js";
+import { RUN_EXIT_DISPOSITIONS, type RunExit } from "./run-exit.js";
 import type { CodingStore } from "./store/index.js";
 import { releaseTaskSandbox, tryResumeTaskSandbox } from "./task-sandbox.js";
 import { TASK_WATCH_INTERVAL_MS } from "./task-watch.js";
 import { type SafeTeardownResult, teardownTaskWorktree } from "./teardown.js";
+import { type ReadVerifyHandOffArgs, readVerifyHandOff } from "./verify-outcomes.js";
+import {
+  type CommitAndPushArgs,
+  commitAndPush,
+  type MarkPushedArgs,
+  markPushed,
+  type RecordPrOpenedArgs,
+  recordPrOpened,
+} from "./verify-publish.js";
+import { type RunVerifyArgs, readVerifyTimeout, runVerify } from "./verify-stage.js";
 
 const log = logger.child({ component: "coding.task-activities" });
 
@@ -76,7 +105,7 @@ export interface CodingTaskStoreActivityDeps {
   executeStream(taskId: string): ExecuteStreamHandle;
 }
 
-export interface CodingTaskActivityDeps extends CodingTaskStoreActivityDeps {
+export interface CodingTaskActivityDeps extends CodingTaskStoreActivityDeps, GitHubDeps {
   sandbox: SandboxClient;
   backend: CodingBackend;
   /** Resolves the Claude Code token, and the GitHub identity behind a teardown's WIP push. */
@@ -86,13 +115,17 @@ export interface CodingTaskActivityDeps extends CodingTaskStoreActivityDeps {
   taskTtlMs: number;
   worktreesDir: string;
   askpassBaseDir: string;
+  /** The skills repo's pre-submit: register's dry run on the pushed tip. */
+  presubmit: PresubmitDeps;
   /** Test-only override for the in-sandbox coding-auth resolver. */
   loadCodingSandboxEnv?: typeof loadCodingSandboxEnv;
 }
 
 export interface CodingTaskActivities {
   claimCodingTask(args: ClaimCodingTaskArgs): Promise<ClaimVerdict>;
-  checkTaskCredentials(args: RunOwner): Promise<ActivityOutcome<"present", RunExit>>;
+  checkTaskCredentials(
+    args: CheckTaskCredentialsArgs,
+  ): Promise<ActivityOutcome<"present", RunExit>>;
   allocateTaskWorktree(args: RunOwner): Promise<ActivityOutcome<"allocated", RunExit>>;
   ensureTaskImage(args: { taskId: string }): Promise<void>;
   createTaskSandbox(
@@ -109,6 +142,21 @@ export interface CodingTaskActivities {
   ): Promise<ActivityOutcome<ExecuteSessionCompleted, RunExit>>;
   handOffToVerify(args: HandOffToVerifyArgs): Promise<ActivityOutcome<"handed_off", RunExit>>;
   readHandOff(args: HandOffToVerifyArgs): Promise<HandOffDisposition>;
+  readVerifyHandOff(args: ReadVerifyHandOffArgs): Promise<HandOffDisposition>;
+  readVerifyTimeout(args: { taskId: string }): Promise<number>;
+  provisionVerifyAskpass(args: { taskId: string }): Promise<void>;
+  runVerify(args: RunVerifyArgs): Promise<ActivityOutcome<"passed", RunExit>>;
+  commitAndPush(args: CommitAndPushArgs): Promise<ActivityOutcome<{ branchSha: string }, RunExit>>;
+  releaseVerifySandbox(args: RunOwner): Promise<ActivityOutcome<"released", RunExit>>;
+  runPresubmit(args: RunPresubmitArgs): Promise<ActivityOutcome<PresubmitDecision, RunExit>>;
+  handBackForFix(args: HandBackForFixArgs): Promise<ActivityOutcome<"handed_off", RunExit>>;
+  failPresubmit(args: RunOwner): Promise<ActivityOutcome<never, RunExit>>;
+  markPushed(args: MarkPushedArgs): Promise<ActivityOutcome<"advanced", RunExit>>;
+  openPullRequest(
+    args: OpenPullRequestArgs,
+  ): Promise<ActivityOutcome<{ prNumber: number }, RunExit>>;
+  recordPrOpened(args: RecordPrOpenedArgs): Promise<ActivityOutcome<"advanced", RunExit>>;
+  reconcileTaskPr(args: { taskId: string }): Promise<{ prNumber: number | null }>;
   parkPlan(args: RunOwner): Promise<ActivityOutcome<{ gate: Gate }, RunExit>>;
   notifyPlanFinalized(args: { taskId: string }): Promise<void>;
   recordRunFailure(args: RecordRunFailureArgs): Promise<RunExit>;
@@ -123,6 +171,7 @@ export type CodingTaskStoreActivities = Pick<
   | "claimCodingTask"
   | "checkExecutable"
   | "readHandOff"
+  | "readVerifyHandOff"
   | "recordRunFailure"
   | "releaseTaskSandbox"
   | "teardownTaskWorktree"
@@ -147,6 +196,7 @@ export function createCodingTaskStoreActivities(
   return {
     claimCodingTask: (args) => claimCodingTask(deps, args),
     readHandOff: (args) => readHandOff(deps, args),
+    readVerifyHandOff: (args) => readVerifyHandOff(deps, args),
     checkExecutable: async (args) => {
       const checked = await executable(args);
       // `error` is `never`: every kind is thrown.
@@ -191,6 +241,41 @@ export function createCodingTaskActivities(deps: CodingTaskActivityDeps): Coding
     handOffToVerify: recordingActivity("handOffToVerify", recording, (args) =>
       handOffToVerify(deps, args),
     ),
+    readVerifyTimeout: (args) => readVerifyTimeout(deps, args),
+    provisionVerifyAskpass: (args) => provisionVerifyAskpass(deps, args),
+    runVerify: recordingActivity("runVerify", recording, (args) =>
+      heartbeating((cancellation) =>
+        runVerify(deps, args, { cancellation, intervalMs: TASK_WATCH_INTERVAL_MS }),
+      ),
+    ),
+    commitAndPush: recordingActivity("commitAndPush", recording, (args) =>
+      heartbeating((cancellation) =>
+        commitAndPush(deps, args, { cancellation, intervalMs: TASK_WATCH_INTERVAL_MS }),
+      ),
+    ),
+    releaseVerifySandbox: resultActivity(
+      (args: RunOwner) => releaseVerifySandbox(deps, args),
+      RUN_EXIT_DISPOSITIONS,
+    ),
+    runPresubmit: recordingActivity("runPresubmit", recording, (args) =>
+      heartbeating((cancellation) =>
+        runPresubmit(deps, args, { cancellation, intervalMs: TASK_WATCH_INTERVAL_MS }),
+      ),
+    ),
+    handBackForFix: recordingActivity("handBackForFix", recording, (args) =>
+      handBackForFix(deps, args),
+    ),
+    failPresubmit: recordingActivity("failPresubmit", recording, (args) =>
+      failPresubmit(deps, args),
+    ),
+    markPushed: recordingActivity("markPushed", recording, (args) => markPushed(deps, args)),
+    openPullRequest: recordingActivity("openPullRequest", recording, (args) =>
+      openPullRequest(deps, args),
+    ),
+    recordPrOpened: recordingActivity("recordPrOpened", recording, (args) =>
+      recordPrOpened(deps, args),
+    ),
+    reconcileTaskPr: (args) => reconcileTaskPr(deps, args),
     parkPlan: recordingActivity("parkPlan", recording, (args) => parkPlan(deps, args)),
     notifyPlanFinalized: (args) => notifyPlanFinalized(deps, args),
     releaseTaskSandbox: (args) => releaseTaskSandbox(deps, args),

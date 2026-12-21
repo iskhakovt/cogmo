@@ -26,6 +26,7 @@ import { loadFixContext } from "./fix-pass.js";
 import type { ExecuteStreamHandle } from "./progress-stream.js";
 import type { RunExit } from "./run-exit.js";
 import type { CodingRepoRow, CodingTaskRow } from "./store/index.js";
+import { CONTAINER_NOT_LIVE, liveRunContainer } from "./task-sandbox.js";
 import { watchedWork } from "./task-watch.js";
 import type { SessionUsage, TaskFailure } from "./types.js";
 
@@ -65,11 +66,6 @@ type Streamed =
   | { kind: "not_live" }
   | { kind: "aborted" };
 
-const CONTAINER_NOT_LIVE: TaskFailure = {
-  reason: "sandbox_not_released",
-  detail: "the run's container is gone, or another process instance started it",
-};
-
 export async function runExecuteSession(
   deps: ExecuteSessionDeps,
   args: RunExecuteSessionArgs,
@@ -82,7 +78,7 @@ export async function runExecuteSession(
     { ...args, live: ["executing"] },
     bounds,
     async (signal): Promise<Streamed> => {
-      const container = await runContainer(deps, args);
+      const container = await liveRunContainer(deps.sandbox, args.taskId, args.state);
       if (container === null) return { kind: "not_live" };
       await stream.started();
       const events = await sessionEvents(deps, { args, task, repo, container, signal });
@@ -103,19 +99,6 @@ export async function runExecuteSession(
       throw new Error("execute session aborted with no abort signalled");
     })
     .exhaustive();
-}
-
-/**
- * The run's container, iff it is the task's live root container and this
- * process started it (`tryResumeByTaskId` skips another instance's).
- */
-async function runContainer(
-  deps: ExecuteSessionDeps,
-  args: RunExecuteSessionArgs,
-): Promise<SandboxSession | null> {
-  const live = await deps.sandbox.tryResumeByTaskId(args.taskId);
-  if (live === null) return null;
-  return live.state.dockerId === args.state.dockerId ? live : null;
 }
 
 /** The session's events: the plan's session resumed, or a fix pass's prompt built from the row. */

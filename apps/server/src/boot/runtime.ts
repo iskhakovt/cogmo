@@ -102,6 +102,7 @@ async function cutoverAtBoot(
   dispatcher: Dispatcher,
   idleTimeoutMs: number,
   codingSandbox: CodingSandboxAtCutover,
+  octokitFactory: BootstrapOptions["octokitFactory"],
 ): Promise<void> {
   const deps = { runInTx: core.runInTx, agentStore: core.agentStore, dispatcher, idleTimeoutMs };
   const gateDeps = { runInTx: core.runInTx, runStore: core.pipelineRunStore, dispatcher };
@@ -109,8 +110,10 @@ async function cutoverAtBoot(
     runInTx: core.runInTx,
     store: core.codingStore,
     owedEvents: core.owedEventStore,
+    secretsStore: core.secretsStore,
     dispatcher,
     codingSandbox,
+    ...(octokitFactory && { octokitFactory }),
   };
   const outcome = await runCutover(
     { bootstrapLock: core.bootstrapLock, runInTx: core.runInTx, store: core.agentStore },
@@ -193,6 +196,7 @@ export async function bootstrapRuntime(
           askpassBaseDir: env.SANDBOX_ASKPASS_DIR,
         }
       : { kind: "absent" },
+    opts.octokitFactory,
   );
 
   // Before the channels start, so an edge's first tap has a relay to wake.
@@ -275,7 +279,6 @@ export async function bootstrapRuntime(
     agent.handleMessageReconcile,
     agent.pipelineStageRunner,
     ...transport.channelFunctions,
-    ...coding.codingFunctions,
   ];
   // The activities of `temporalFunctions()`, by name.
   const temporalActivities: RuntimeDeps["temporalActivities"] = {

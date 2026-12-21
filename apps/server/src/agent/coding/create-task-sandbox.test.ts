@@ -14,6 +14,7 @@ import type { CodingStore } from "./store/index.js";
 const OWNER = { taskId: "task-1", token: "coding-task-start-x@run-1" };
 const PLAN = { ...OWNER, phase: "plan" } as const;
 const EXECUTE = { ...OWNER, phase: "execute" } as const;
+const VERIFY = { ...OWNER, phase: "verify" } as const;
 const ASSIGNMENT = { type: "host-path", branch: "cogmo/task-1", worktreePath: "/wt/t" } as const;
 
 function deps(load: typeof loadCodingSandboxEnv) {
@@ -37,6 +38,7 @@ function deps(load: typeof loadCodingSandboxEnv) {
     loadCodingSandboxEnv: load,
     sandbox,
     devbaseImage: "devbase",
+    askpassBaseDir: "/askpass",
     defaultResourceLimits: { cpus: 1, memory_bytes: 1, pids: 1 },
     taskTtlMs: 60_000,
   };
@@ -176,5 +178,27 @@ describe("createTaskSandbox", () => {
       via: "ended",
       status: "cancelled",
     });
+  });
+
+  it("mounts the task's askpass dir for verify, writing no container id or usage", async () => {
+    const d = deps(TOKEN_PRESENT);
+
+    expectOk(await createTaskSandbox(d, VERIFY));
+
+    expect(d.sandbox.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        askpass: expect.objectContaining({ hostDir: `/askpass/${OWNER.taskId}` }),
+      }),
+    );
+    expect(d.store.setOwnedTaskFields).not.toHaveBeenCalled();
+    expect(d.store.setTaskResourceUsage).not.toHaveBeenCalled();
+  });
+
+  it("mounts no askpass dir for plan or execute", async () => {
+    const d = deps(TOKEN_PRESENT);
+
+    expectOk(await createTaskSandbox(d, EXECUTE));
+
+    expect(vi.mocked(d.sandbox.create).mock.calls[0]?.[0]).not.toHaveProperty("askpass");
   });
 });

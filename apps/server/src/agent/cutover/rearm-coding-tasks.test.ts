@@ -1,3 +1,4 @@
+import type { Octokit } from "@octokit/rest";
 import { err, ok } from "neverthrow";
 import { describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
@@ -5,6 +6,7 @@ import type { SandboxClient } from "../../sandbox/index.js";
 import type { Dispatcher } from "../../temporal/flow/dispatcher.js";
 import type { OwedEventStore } from "../../temporal/store/index.js";
 import { expectDefined } from "../../test/assertions.js";
+import { codingRepoRow, codingTaskRow, identitySecrets } from "../../test/coding-fixtures.js";
 import { fakeRunInTx } from "../../test/factories.js";
 import type { CodingStore, CutoverTask } from "../coding/store/index.js";
 import { rearmCodingTasks } from "./rearm-coding-tasks.js";
@@ -19,6 +21,7 @@ function task(id: string, overrides: Partial<CutoverTask>): CutoverTask {
     triggerSource: "user",
     planApprovedAt: null,
     presubmitFixPasses: 0,
+    claimedByRunId: null,
     ...overrides,
   };
 }
@@ -26,10 +29,7 @@ function task(id: string, overrides: Partial<CutoverTask>): CutoverTask {
 const APPROVED_AT = new Date("2026-12-08T11:00:00Z");
 
 function harness(tasks: CutoverTask[], sandboxKind: "configured" | "absent" = "configured") {
-  const store =
-    mock<
-      Pick<CodingStore, "listTasksForCutover" | "failTaskIfNonTerminal" | "approvePlanIfPending">
-    >();
+  const store = mock<CodingStore>();
   store.listTasksForCutover.mockResolvedValue(tasks);
   store.failTaskIfNonTerminal.mockResolvedValue({ kind: "failed" });
   store.approvePlanIfPending.mockResolvedValue({
@@ -53,7 +53,22 @@ function harness(tasks: CutoverTask[], sandboxKind: "configured" | "absent" = "c
     return ok(undefined);
   });
   dispatcher.startRun.mockResolvedValue(ok(undefined));
+  store.setTaskSandboxDeletedAt.mockImplementation(async (_tx, taskId) => {
+    order.push(`stamp:${taskId}`);
+  });
+  store.attachTaskPr.mockImplementation(async (_tx, taskId) => {
+    order.push(`attach:${taskId}`);
+    return { kind: "attached" };
+  });
+  store.failTaskIfNonTerminal.mockImplementation(async (_tx, taskId) => {
+    order.push(`abandon:${taskId}`);
+    return { kind: "failed" };
+  });
+  const list = vi.fn().mockResolvedValue({ data: [] });
+  // A partial client: the PR lookup calls `pulls.list` alone.
+  const octokit = { pulls: { list } } as unknown as Octokit;
   return {
+    list,
     store,
     owedEvents,
     dispatcher,
@@ -61,7 +76,15 @@ function harness(tasks: CutoverTask[], sandboxKind: "configured" | "absent" = "c
     order,
     run: () =>
       rearmCodingTasks(
-        { runInTx: fakeRunInTx, store, owedEvents, dispatcher, codingSandbox },
+        {
+          runInTx: fakeRunInTx,
+          store,
+          owedEvents,
+          secretsStore: identitySecrets(),
+          octokitFactory: () => octokit,
+          dispatcher,
+          codingSandbox,
+        },
         bounds,
       ),
   };
@@ -259,18 +282,115 @@ describe("rearmCodingTasks", () => {
     ]);
   });
 
-  it("leaves the verify statuses alone", async () => {
+  it("removes a pending verify's containers, stamps them gone under its claimant, then sends its cli-done", async () => {
     const h = harness([
-      task("t-verify", { status: "pending_verify" }),
-      task("t-verifying", { status: "verifying" }),
+      task("t-verify", { status: "pending_verify", presubmitFixPasses: 1, claimedByRunId: "x@1" }),
     ]);
+
+    expect((await h.run())._unsafeUnwrap()).toBe(1);
+
+    expect(h.order).toEqual(["delete:t-verify", "stamp:t-verify", "emit:cli-done-t-verify-f1"]);
+    expect(h.store.setTaskSandboxDeletedAt).toHaveBeenCalledWith(
+      expect.anything(),
+      "t-verify",
+      "x@1",
+      expect.any(String),
+    );
+    expect(h.dispatcher.emit).toHaveBeenCalledWith([
+      expect.objectContaining({
+        name: "coding/task/cli-done",
+        data: { taskId: "t-verify", fixPass: 1 },
+      }),
+    ]);
+  });
+
+  it("sends a pending verify's trigger unstamped when the removal is unconfirmed or no run claimed it", async () => {
+    const h = harness([
+      task("t-1", { status: "pending_verify", claimedByRunId: "x@1" }),
+      task("t-2", { status: "pending_verify" }),
+    ]);
+    h.sandbox.deleteByTaskId.mockRejectedValueOnce(new Error("container not confirmed gone"));
+
+    expect((await h.run())._unsafeUnwrap()).toBe(2);
+
+    expect(h.store.setTaskSandboxDeletedAt).not.toHaveBeenCalled();
+    expect(h.dispatcher.emit).toHaveBeenCalledTimes(2);
+  });
+
+  it("abandons a verifying task, and a pending verify when no coding sandbox is configured", async () => {
+    const h = harness(
+      [
+        task("t-verifying", { status: "verifying" }),
+        task("t-verify", { status: "pending_verify" }),
+      ],
+      "absent",
+    );
+
+    expect((await h.run())._unsafeUnwrap()).toBe(2);
+
+    expect(h.order).toEqual(["abandon:t-verifying", "abandon:t-verify"]);
+    expect(h.dispatcher.emit).not.toHaveBeenCalled();
+  });
+
+  it("attaches a pushed task's open PR, then abandons it", async () => {
+    const h = harness([task("t-pushed", { status: "pushed" })]);
+    const row = codingTaskRow({
+      id: "t-pushed",
+      status: "pushed",
+      worktreeAssignment: { type: "host-path", branch: "cogmo/t", worktreePath: "/wt/t" },
+    });
+    h.store.getTask.mockResolvedValue(row);
+    h.store.getRepoById.mockResolvedValue(
+      codingRepoRow({ remoteUrl: "git@github.com:user/repo.git" }),
+    );
+    h.list.mockResolvedValue({
+      data: [
+        {
+          number: 3,
+          html_url: "https://github.com/user/repo/pull/3",
+          created_at: "2026-12-08T11:30:00Z",
+          head: { ref: "cogmo/t", sha: "e".repeat(40), repo: { full_name: "user/repo" } },
+          base: { ref: "main" },
+        },
+      ],
+    });
+
+    expect((await h.run())._unsafeUnwrap()).toBe(1);
+
+    expect(h.order).toEqual(["attach:t-pushed", "abandon:t-pushed"]);
+    expect(h.store.attachTaskPr).toHaveBeenCalledWith(expect.anything(), "t-pushed", {
+      url: "https://github.com/user/repo/pull/3",
+      number: 3,
+      branchSha: "e".repeat(40),
+      openedAt: "2026-12-08T11:30:00Z",
+    });
+  });
+
+  it("still abandons a pushed task whose PR lookup fails", async () => {
+    const h = harness([task("t-pushed", { status: "pushed" })]);
+    h.store.getTask.mockResolvedValue(
+      codingTaskRow({
+        id: "t-pushed",
+        status: "pushed",
+        worktreeAssignment: { type: "host-path", branch: "cogmo/t", worktreePath: "/wt/t" },
+      }),
+    );
+    h.store.getRepoById.mockResolvedValue(
+      codingRepoRow({ remoteUrl: "git@github.com:user/repo.git" }),
+    );
+    h.list.mockRejectedValue(new Error("503"));
+
+    expect((await h.run())._unsafeUnwrap()).toBe(1);
+
+    expect(h.order).toEqual(["abandon:t-pushed"]);
+  });
+
+  it("leaves a pr_open task alone", async () => {
+    const h = harness([task("t-pr", { status: "pr_open" })]);
 
     expect((await h.run())._unsafeUnwrap()).toBe(0);
 
-    expect(h.dispatcher.emit).not.toHaveBeenCalled();
-    expect(h.dispatcher.startRun).not.toHaveBeenCalled();
-    expect(h.store.failTaskIfNonTerminal).not.toHaveBeenCalled();
-    expect(vi.mocked(h.sandbox.deleteByTaskId)).not.toHaveBeenCalled();
+    expect(h.order).toEqual([]);
   });
 
   it("stops at a refused dispatch", async () => {

@@ -1,55 +1,32 @@
 /**
- * The run-scoped lifetime of a task's host-side askpass directory, which
- * holds the PAT in plaintext and the SSH signing key.
+ * The `provisionVerifyAskpass` activity: the task's host-side askpass dir,
+ * which holds the PAT in plaintext and the SSH signing key, written for the
+ * verify container to mount. It overwrites the dir, so a retry or a later
+ * pass writes it afresh. The verify run releases it with its container
+ * (`releaseVerifySandbox`), and the exit's removal of the task's containers
+ * wipes it.
  */
 
-import { type AskpassMaterials, cleanupAskpass, provisionAskpass } from "../../sandbox/askpass.js";
-import type { GitHubIdentity } from "../../secrets/github.js";
-import type { CodingRun } from "./coding-run.js";
+import { provisionAskpass } from "../../sandbox/askpass.js";
+import { loadTaskAndRepo } from "./coding-run.js";
+import { loadRepoIdentity, type RepoIdentityDeps } from "./repo-identity.js";
 
-/**
- * Askpass material this run may have written to the host. An orchestrator
- * releases it in its `finally`: every exit, early returns included. Safe
- * there because a step boundary abandons the function rather than unwinding
- * it (see .agents/rules/inngest.md), so the release runs once, at the end of
- * the run. It covers every exit, including those that never reach
- * `sandbox.deleteByTaskId`, whose supervisor also wipes the bind-mount
- * source.
- */
-export class AskpassLease {
-  readonly #baseDir: string;
-  readonly #taskId: string;
-  #provisioned = false;
+export interface ProvisionVerifyAskpassDeps extends RepoIdentityDeps {
+  askpassBaseDir: string;
+}
 
-  constructor(baseDir: string, taskId: string) {
-    this.#baseDir = baseDir;
-    this.#taskId = taskId;
-  }
-
-  /**
-   * The `provision-askpass` step. Marks the lease before the body runs, so
-   * a partial provision (the mkdir landed, a write threw) is still released.
-   * `identity` is called inside the body, so a replay neither loads nor
-   * needs it.
-   */
-  async provision(
-    run: CodingRun,
-    identity: () => Promise<GitHubIdentity>,
-  ): Promise<AskpassMaterials> {
-    this.#provisioned = true;
-    return run.stepRun("provision-askpass", async () =>
-      provisionAskpass({
-        baseDir: this.#baseDir,
-        rootTaskId: this.#taskId,
-        identity: await identity(),
-      }),
-    );
-  }
-
-  /** Idempotent and tolerant of a missing or partial dir. */
-  release(): void {
-    if (this.#provisioned) {
-      cleanupAskpass({ baseDir: this.#baseDir, rootTaskId: this.#taskId });
-    }
-  }
+export async function provisionVerifyAskpass(
+  deps: ProvisionVerifyAskpassDeps,
+  args: { taskId: string },
+): Promise<void> {
+  const { repo } = await loadTaskAndRepo(deps, args.taskId);
+  const identity = await loadRepoIdentity(deps, repo);
+  // `checkTaskCredentials` resolved it just before; a miss now is a secret
+  // removed between the two, a throw the run records.
+  if (identity.isErr()) throw new Error(`coding task ${args.taskId}'s GitHub identity is gone`);
+  provisionAskpass({
+    baseDir: deps.askpassBaseDir,
+    rootTaskId: args.taskId,
+    identity: identity.value,
+  });
 }

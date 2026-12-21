@@ -11,10 +11,6 @@
  * whichever path observed the failure first. The error message stays in
  * this function's log: the event reaches Temporal, whose history holds no
  * conversation content. See design/agent-resilience.md → Triggers.
- *
- * Mirrors `src/agent/coding/reconcile-on-failure.ts` in shape; the two
- * differ in (a) what function id they accept, (b) which inner-event
- * fields they read, and (c) what durable event they emit.
  */
 
 import type { Inngest } from "inngest";

@@ -1,7 +1,7 @@
 /**
  * The coding runs on Temporal (design/coding-delegation.md → Functions and
- * units): the plan and execute orchestrators, one run per task on each
- * orchestrator's lane, execute's two triggers sharing one, and the consumer
+ * units): the plan, execute and verify orchestrators, one run per task on
+ * each orchestrator's lane, execute's two triggers sharing one, and the consumer
  * of the lane's report of a coding run that failed outside its designed
  * channel.
  */
@@ -35,6 +35,12 @@ export function codingTaskFunctions(): RegisteredFunction[] {
       trigger: "coding/task/presubmit-refused",
       workflowType: "codingExecuteWorkflow",
       concurrency: { scope: EXECUTE_SCOPE, key: (data) => data.taskId, limit: 1 },
+    }),
+    defineFunction({
+      id: "coding-task-verify",
+      trigger: "coding/task/cli-done",
+      workflowType: "codingVerifyWorkflow",
+      concurrency: { key: (data) => data.taskId, limit: 1 },
     }),
     defineFunction({
       id: "coding-task-run-failed",

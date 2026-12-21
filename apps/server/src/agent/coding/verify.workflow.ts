@@ -1,0 +1,349 @@
+/**
+ * `coding-task-verify`'s run (design/coding-delegation.md → The workflows):
+ * claim the task, then the suite's timeout, credentials → askpass → image →
+ * sandbox, the suite, the commit and push, the container's release, and the
+ * pre-submit, which hands back to a fix pass, fails the task, or proceeds to
+ * `pushed`, the PR and its record at `pr_open`. Every `RunExit`, and every
+ * failure the catch maps, takes the exit: release the sandbox, tear the
+ * worktree down, and past the push attach any open PR to the ended task. The
+ * exit runs in a non-cancellable scope. A failure that reaches the top, other
+ * than the workflow's own cancellation, reports as `coding_run_failed` with
+ * the phase.
+ */
+
+import {
+  CancellationScope,
+  defineQuery,
+  log,
+  proxyActivities,
+  setHandler,
+  workflowInfo,
+} from "@temporalio/workflow";
+import { match, P } from "ts-pattern";
+import type { SandboxSessionState } from "../../sandbox/index.js";
+import type { FlowEventOf } from "../../temporal/flow/types.js";
+import type { RunOwner } from "./fail-owned-task.js";
+import type { CodingRunResult, RunExit, VERIFY_PHASES } from "./run-exit.js";
+import {
+  causeOf,
+  type ExitCause,
+  endUnlessCancelled,
+  exitOf,
+  FORWARD,
+  type RunState,
+  releaseTaskSandbox,
+  reported,
+  settleWorktree,
+  type WorktreeFate,
+} from "./run-workflow.js";
+import type { CodingTaskActivities } from "./task-activities.js";
+
+type VerifyPhase = (typeof VERIFY_PHASES)[number];
+
+/** Where the run is, and the sandbox it holds; `exiting` carries why. */
+export type VerifyRunState = RunState<VerifyPhase>;
+
+export const codingVerifyStateQuery = defineQuery<VerifyRunState>("codingRunState");
+
+const { claimCodingTask, readVerifyTimeout, checkTaskCredentials } =
+  proxyActivities<CodingTaskActivities>({
+    ...FORWARD,
+    startToCloseTimeout: "30s",
+    retry: { maximumAttempts: 3 },
+  });
+
+const { provisionVerifyAskpass } = proxyActivities<CodingTaskActivities>({
+  ...FORWARD,
+  startToCloseTimeout: "1m",
+  retry: { maximumAttempts: 1 },
+});
+
+const { ensureTaskImage } = proxyActivities<CodingTaskActivities>({
+  ...FORWARD,
+  startToCloseTimeout: "30m",
+  heartbeatTimeout: "1m",
+  retry: { maximumAttempts: 1 },
+});
+
+const { createTaskSandbox } = proxyActivities<CodingTaskActivities>({
+  ...FORWARD,
+  startToCloseTimeout: "5m",
+  retry: { maximumAttempts: 1 },
+});
+
+const { commitAndPush } = proxyActivities<CodingTaskActivities>({
+  ...FORWARD,
+  startToCloseTimeout: "10m",
+  heartbeatTimeout: "1m",
+  retry: { maximumAttempts: 1 },
+});
+
+const { releaseVerifySandbox } = proxyActivities<CodingTaskActivities>({
+  ...FORWARD,
+  startToCloseTimeout: "2m",
+  retry: { maximumAttempts: 3 },
+});
+
+const { runPresubmit } = proxyActivities<CodingTaskActivities>({
+  ...FORWARD,
+  startToCloseTimeout: "6m",
+  heartbeatTimeout: "1m",
+  retry: { maximumAttempts: 1 },
+});
+
+const { handBackForFix, failPresubmit, markPushed } = proxyActivities<CodingTaskActivities>({
+  ...FORWARD,
+  startToCloseTimeout: "30s",
+  retry: { maximumAttempts: 1 },
+});
+
+const { openPullRequest } = proxyActivities<CodingTaskActivities>({
+  ...FORWARD,
+  startToCloseTimeout: "2m",
+  retry: { maximumAttempts: 1 },
+});
+
+const { recordPrOpened } = proxyActivities<CodingTaskActivities>({
+  ...FORWARD,
+  startToCloseTimeout: "1m",
+  retry: { maximumAttempts: 1 },
+});
+
+const { readVerifyHandOff } = proxyActivities<CodingTaskActivities>({
+  startToCloseTimeout: "30s",
+  retry: { maximumAttempts: 3 },
+});
+
+const { reconcileTaskPr } = proxyActivities<CodingTaskActivities>({
+  startToCloseTimeout: "1m",
+  retry: { maximumAttempts: 3 },
+});
+
+/** The suite's activity, its timeout the repo's cap plus five minutes. */
+function suiteActivity(timeoutSeconds: number): Pick<CodingTaskActivities, "runVerify"> {
+  return proxyActivities<CodingTaskActivities>({
+    ...FORWARD,
+    startToCloseTimeout: (timeoutSeconds + 5 * 60) * 1000,
+    heartbeatTimeout: "1m",
+    retry: { maximumAttempts: 1 },
+  });
+}
+
+/** The verify run's trigger: the execute run's hand-off. */
+export type VerifyEvent = FlowEventOf<"coding/task/cli-done">;
+
+/** The run's owner, and the pass its trigger names: 0 for the approved plan's. */
+interface VerifyOwner extends RunOwner {
+  fixPass: number;
+}
+
+/** Where a parked forward path left the task. */
+type Parked = "pending_fix" | "pr_open";
+
+/** How the forward path ended: a hand-off, or an owned write's exit. */
+type Forward = { kind: "parked"; at: Parked } | { kind: "exit"; exit: RunExit };
+
+/** How the forward path ended, with the phase an exit left from. */
+type Ended = { kind: "parked"; at: Parked } | { kind: "exit"; cause: ExitCause; from: VerifyPhase };
+
+/** The run's progress, as the forward path reports it. */
+interface Progress {
+  enter(phase: Exclude<VerifyPhase, "exiting" | "verifying">): void;
+  verifying(sandbox: SandboxSessionState): void;
+  released(): void;
+}
+
+/** The phases from which the task's branch may have an open PR. */
+const PAST_THE_PUSH = ["marking_pushed", "opening_pr", "recording_pr"] as const;
+
+export async function codingVerifyWorkflow(event: VerifyEvent): Promise<CodingRunResult> {
+  const { workflowId, runId } = workflowInfo();
+  const owner: VerifyOwner = {
+    taskId: event.data.taskId,
+    token: `${workflowId}@${runId}`,
+    fixPass: event.data.fixPass ?? 0,
+  };
+  let state: VerifyRunState = { phase: "claiming", sandbox: null };
+  setHandler(codingVerifyStateQuery, () => ({ ...state }));
+  const progress: Progress = {
+    enter: (phase) => {
+      state = { phase, sandbox: state.sandbox };
+    },
+    verifying: (sandbox) => {
+      state = { phase: "verifying", sandbox };
+    },
+    released: () => {
+      state = { phase: "releasing", sandbox: null };
+    },
+  };
+
+  try {
+    const claim = await claimCodingTask({
+      ...ownerIds(owner),
+      claim: "verify",
+      fixPass: owner.fixPass,
+    });
+    return await match(claim)
+      .returnType<Promise<CodingRunResult>>()
+      .with({ kind: "lost" }, async ({ status }) => {
+        log.info("verify claim lost", { taskId: owner.taskId, fixPass: owner.fixPass, status });
+        return "skipped";
+      })
+      .with({ kind: "owned" }, () => run())
+      .exhaustive();
+  } catch (error) {
+    throw reported(error, state.phase);
+  }
+
+  /** The forward path, then the exit once when it ended in one. */
+  async function run(): Promise<CodingRunResult> {
+    const ended = await forwardOrCause();
+    return match(ended)
+      .returnType<Promise<CodingRunResult>>()
+      .with({ kind: "parked" }, async ({ at }) => endUnlessCancelled(at))
+      .with({ kind: "exit" }, async ({ cause, from }) => {
+        state = { phase: "exiting", sandbox: state.sandbox, cause };
+        const result = await CancellationScope.nonCancellable(() => exit(owner, cause, from));
+        // A cancel that arrived with a mapped failure, or during the exit.
+        return endUnlessCancelled(result);
+      })
+      .exhaustive();
+  }
+
+  /** The forward path's end; the catch covers the forward activities only. */
+  async function forwardOrCause(): Promise<Ended> {
+    try {
+      const forward = await verify(owner, progress);
+      return match(forward)
+        .returnType<Ended>()
+        .with({ kind: "parked" }, (parked) => parked)
+        .with({ kind: "exit" }, ({ exit }) => ({
+          kind: "exit",
+          cause: { kind: "exit", exit },
+          from: state.phase,
+        }))
+        .exhaustive();
+    } catch (error) {
+      return { kind: "exit", cause: causeOf(error), from: state.phase };
+    }
+  }
+}
+
+function ownerIds(owner: VerifyOwner): RunOwner {
+  return { taskId: owner.taskId, token: owner.token };
+}
+
+/** The forward path, from the claim to a hand-off or an exit. */
+async function verify(owner: VerifyOwner, progress: Progress): Promise<Forward> {
+  const exited = (exit: RunExit): Forward => ({ kind: "exit", exit });
+  const ids = ownerIds(owner);
+  progress.enter("reading_timeout");
+  const timeoutSeconds = await readVerifyTimeout({ taskId: owner.taskId });
+  progress.enter("checking_credentials");
+  const credentials = await checkTaskCredentials({ ...ids, scope: "verify" });
+  if (!credentials.ok) return exited(credentials.error);
+  progress.enter("provisioning_askpass");
+  await provisionVerifyAskpass({ taskId: owner.taskId });
+  progress.enter("pulling_image");
+  await ensureTaskImage({ taskId: owner.taskId });
+  progress.enter("creating_sandbox");
+  const created = await createTaskSandbox({ ...ids, phase: "verify" });
+  if (!created.ok) return exited(created.error);
+  const sandbox = created.value;
+  progress.verifying(sandbox);
+  const { runVerify } = suiteActivity(timeoutSeconds);
+  const verified = await runVerify({ ...ids, state: sandbox, fixPass: owner.fixPass });
+  if (!verified.ok) return exited(verified.error);
+  progress.enter("pushing");
+  const pushed = await commitAndPush({ ...ids, state: sandbox });
+  if (!pushed.ok) return exited(pushed.error);
+  const { branchSha } = pushed.value;
+  progress.enter("releasing");
+  const released = await releaseVerifySandbox(ids);
+  if (!released.ok) return exited(released.error);
+  progress.released();
+  progress.enter("presubmit");
+  const decision = await runPresubmit({ ...ids, fixPass: owner.fixPass, branchSha });
+  if (!decision.ok) return exited(decision.error);
+  return match(decision.value)
+    .returnType<Promise<Forward>>()
+    .with("fail", async () => {
+      progress.enter("failing_presubmit");
+      const failed = await failPresubmit(ids);
+      return exited(failed.ok ? failed.value : failed.error);
+    })
+    .with("hand_back", async () => {
+      progress.enter("handing_back");
+      const handedBack = await handBackForFix({ ...ids, fixPass: owner.fixPass });
+      return handedBack.ok ? { kind: "parked", at: "pending_fix" } : exited(handedBack.error);
+    })
+    .with("proceed", async () => {
+      progress.enter("marking_pushed");
+      const marked = await markPushed({ ...ids, branchSha });
+      if (!marked.ok) return exited(marked.error);
+      progress.enter("opening_pr");
+      const opened = await openPullRequest({ ...ids, branchSha });
+      if (!opened.ok) return exited(opened.error);
+      progress.enter("recording_pr");
+      const { prNumber } = opened.value;
+      const recorded = await recordPrOpened({ ...ids, prNumber, branchSha });
+      return recorded.ok ? { kind: "parked", at: "pr_open" } : exited(recorded.error);
+    })
+    .exhaustive();
+}
+
+/** The exit (The workflows → `exit`), for a cause the run reached its catch with. */
+async function exit(
+  owner: VerifyOwner,
+  cause: ExitCause,
+  from: VerifyPhase,
+): Promise<CodingRunResult> {
+  const ids = ownerIds(owner);
+  const runExit = await exitOf(ids, cause);
+  return match({ runExit, from })
+    .returnType<Promise<CodingRunResult>>()
+    .with(
+      { runExit: { kind: "left" }, from: P.union("handing_back", "recording_pr") },
+      async ({ from: at }) => {
+        // The hand-off may have committed with its result lost. One read of
+        // the row says both whether it did and, if not, where the task went:
+        // the failure write's earlier read may predate a Cancel.
+        const handOff = at === "handing_back" ? "pending_fix" : "pr_open";
+        const disposition = await readVerifyHandOff({ ...ids, fixPass: owner.fixPass, handOff });
+        return match(disposition)
+          .returnType<Promise<CodingRunResult>>()
+          .with("handed_off", async () => handOff)
+          .with("ended", "moved", (via) => leave(via))
+          .exhaustive();
+      },
+    )
+    .with({ runExit: { kind: "left" } }, ({ runExit: left }) => leave(left.via))
+    .with({ runExit: { kind: "recorded" } }, () => cleanUp("failed"))
+    .exhaustive();
+
+  /** A task another writer moved is its successor's; one that ended is the run's to clean up. */
+  function leave(via: "ended" | "moved"): Promise<CodingRunResult> {
+    return match(via)
+      .returnType<Promise<CodingRunResult>>()
+      .with("moved", async () => "skipped")
+      .with("ended", () => cleanUp("ended"))
+      .exhaustive();
+  }
+
+  async function cleanUp(result: "failed" | "ended"): Promise<CodingRunResult> {
+    const release = await releaseTaskSandbox(ids);
+    // The plan phase allocated the worktree, so every verify exit has one.
+    const fate = match(release)
+      .returnType<WorktreeFate>()
+      .with("unconfirmed", () => ({ kind: "keep", why: "release_unconfirmed" }))
+      .with("removed", () => ({ kind: "tear_down" }))
+      .exhaustive();
+    await settleWorktree(owner.taskId, fate);
+    if (PAST_THE_PUSH.some((phase) => phase === from)) {
+      const { prNumber } = await reconcileTaskPr({ taskId: owner.taskId });
+      if (prNumber !== null)
+        log.info("ended task's PR attached", { taskId: owner.taskId, prNumber });
+    }
+    return result;
+  }
+}

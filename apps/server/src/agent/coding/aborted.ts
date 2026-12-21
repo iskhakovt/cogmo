@@ -14,14 +14,6 @@ export interface Aborted {
 export const ABORTED: Readonly<Aborted> = Object.freeze({ kind: "aborted" });
 
 /**
- * An `aborted` outcome in a step that passes its exec no signal: no abort
- * can reach it, so one is a bug.
- */
-export function abortedWithoutSignal(step: string): never {
-  throw new Error(`${step}: the exec reports aborted, but the step passes it no signal`);
-}
-
-/**
  * Whether an exec's settlement is the disposal `signal` caused: `disposed`,
  * with the signal aborted. Every other settlement keeps its own outcome,
  * however late the signal aborts.
