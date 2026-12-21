@@ -15,7 +15,7 @@ import {
   unwrapExit,
 } from "../../sandbox/index.js";
 import { assertKind, expectDefined } from "../../test/assertions.js";
-import { fakeExecHandle } from "../../test/coding-fixtures.js";
+import { fakeExecHandle, lifecycleExec } from "../../test/coding-fixtures.js";
 import { runCommitAndPush, runWipCommit, runWipPush } from "./commit-push.js";
 
 interface FakeExecResult {
@@ -435,7 +435,7 @@ describe("runCommitAndPush", () => {
       author,
     });
 
-    expect(result.kind).toBe("failed");
+    assertKind(result, "failed");
     expect(result.output.length).toBeLessThanOrEqual(8 * 1024 + 64);
     expect(result.output).toContain("[cogmo: output truncated to last 8 KiB]");
     // The cap-from-the-end preserves the most-recent trailing lines.
@@ -462,7 +462,7 @@ describe("runCommitAndPush", () => {
       author,
     });
 
-    expect(result.kind).toBe("failed");
+    assertKind(result, "failed");
     expect(result.output).not.toContain(pat);
     expect(result.output).toContain("'https://REDACTED@github.com/o/r.git/'");
     expect(result.output).toContain("MY_TOKEN_ghp_REDACTED");
@@ -487,8 +487,92 @@ describe("runCommitAndPush", () => {
       author,
     });
 
+    assertKind(result, "failed");
     expect(result.output).toContain("[cogmo: output truncated to last 8 KiB]");
     expect(result.output).not.toContain(pat.slice(10));
+  });
+});
+
+describe("runCommitAndPush under an abort signal", () => {
+  const SCRIPT: Record<string, { stdout: string; exit: number | "never" }> = {
+    status: { stdout: "M src/foo.ts\n", exit: 0 },
+    add: { stdout: "", exit: 0 },
+    commit: { stdout: "[cogmo/abc 1234567] foo\n", exit: 0 },
+    push: { stdout: "", exit: "never" },
+    "rev-parse": { stdout: "deadbeef\n", exit: 0 },
+  };
+
+  /** Each git subcommand on the real exec lifecycle, the push running until its exec settles. */
+  function lifecycleContainer() {
+    const calls: { sub: string; signal: AbortSignal | undefined }[] = [];
+    const execStreaming = vi.fn(async (cmd: ReadonlyArray<string>, opts?: ExecOptions) => {
+      const sub = expectDefined(
+        cmd.slice(1).find((a) => !isFlagValue(a)),
+        "the git subcommand",
+      );
+      calls.push({ sub, signal: opts?.signal });
+      return lifecycleExec(opts ?? {}, expectDefined(SCRIPT[sub], `a script for ${sub}`));
+    });
+    return {
+      container: { execStreaming } as Pick<SandboxSession, "execStreaming">,
+      calls,
+    };
+  }
+
+  const params = {
+    worktreeDir: "/workspace",
+    branch: "cogmo/abc12345",
+    commitMessage: "test goal",
+    signingKeyPath: "/tmp/cogmo-askpass/signing-key",
+    askpassEnv,
+    author,
+  };
+
+  it("aborting during the push stops it and returns aborted, with every git exec under the signal", async () => {
+    const { container, calls } = lifecycleContainer();
+    const controller = new AbortController();
+
+    const result = runCommitAndPush({ ...params, container, signal: controller.signal });
+    await vi.waitFor(() => expect(calls.map((c) => c.sub)).toContain("push"));
+    expect(calls.map((c) => c.signal)).toEqual(calls.map(() => controller.signal));
+    controller.abort();
+
+    expect(await result).toEqual({ kind: "aborted" });
+    expect(calls.map((c) => c.sub)).toEqual(["status", "add", "commit", "push"]);
+  });
+
+  it("a signal aborted before the run starts no git command past the first refused exec", async () => {
+    const { container, calls } = lifecycleContainer();
+
+    const result = await runCommitAndPush({ ...params, container, signal: AbortSignal.abort() });
+
+    expect(result).toEqual({ kind: "aborted" });
+    expect(calls.map((c) => c.sub)).toEqual(["status"]);
+  });
+
+  it("a signal that never aborts changes nothing: a failed push is push output, a transport failure throws", async () => {
+    const { container } = fakeContainer({
+      status: { stdout: "" },
+      push: { stderr: "fatal: unable to access\n", exitCode: 128 },
+    });
+
+    const result = await runCommitAndPush({
+      ...params,
+      container,
+      signal: new AbortController().signal,
+    });
+
+    expect(result).toEqual({ kind: "failed", output: "fatal: unable to access\n" });
+
+    const transportError = new Error("hijacked socket reset");
+    const broken = fakeContainer({ status: { transportError } });
+    await expect(
+      runCommitAndPush({
+        ...params,
+        container: broken.container,
+        signal: new AbortController().signal,
+      }),
+    ).rejects.toBe(transportError);
   });
 });
 

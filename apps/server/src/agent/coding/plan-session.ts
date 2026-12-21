@@ -5,6 +5,7 @@
 
 import { match, P } from "ts-pattern";
 import type { SandboxClient, SandboxSession, SandboxSessionState } from "../../sandbox/index.js";
+import { abortedWithoutSignal } from "./aborted.js";
 import type { CodingBackend } from "./backend.js";
 import type { CodingRun, TaskStoreDeps } from "./coding-run.js";
 import type { PlanStreamHandle } from "./progress-stream.js";
@@ -85,6 +86,7 @@ async function streamPlan(
       // `--permission-prompt-tool stdio` flag) resolves every tool call
       // locally and never asks back through the stream-json control channel.
       .with({ kind: P.union("tool_call", "tool_result") }, () => undefined)
+      .with({ kind: "aborted" }, () => abortedWithoutSignal("plan-cli"))
       .exhaustive();
   }
 

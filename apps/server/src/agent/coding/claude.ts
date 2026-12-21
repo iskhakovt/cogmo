@@ -1,9 +1,11 @@
 import type { Writable } from "node:stream";
+import { err, ok, type Result } from "neverthrow";
 import split2 from "split2";
 import { z } from "zod";
 import { logger } from "../../logger.js";
-import type { ExecStreamingHandle, SandboxSession } from "../../sandbox/index.js";
+import { type ExecStreamingHandle, type SandboxSession, unwrapExit } from "../../sandbox/index.js";
 import { describeError } from "../../util/describe-error.js";
+import { ABORTED, type Aborted } from "./aborted.js";
 import type {
   BackendCallContext,
   BackendUsage,
@@ -163,7 +165,7 @@ export class ClaudeCodeBackend implements CodingBackend {
 
   plan(ctx: BackendCallContext): AsyncIterable<CodingEvent> {
     const prompt = buildPlanPrompt(ctx.task, ctx.repo);
-    return runClaudeSession(this.#binary, ctx.container, PLAN_FLAGS, prompt, "plan");
+    return runClaudeSession(this.#binary, ctx, PLAN_FLAGS, prompt, "plan");
   }
 
   execute(ctx: BackendCallContext, sessionId: string): AsyncIterable<CodingEvent> {
@@ -174,12 +176,12 @@ export class ClaudeCodeBackend implements CodingBackend {
     }
     const prompt = buildExecutePrompt(ctx.repo);
     const flags = [...EXECUTE_FLAGS, "--resume", sessionId];
-    return runClaudeSession(this.#binary, ctx.container, flags, prompt, "execute");
+    return runClaudeSession(this.#binary, ctx, flags, prompt, "execute");
   }
 
   fix(ctx: BackendCallContext, fix: FixContext): AsyncIterable<CodingEvent> {
     const prompt = buildFixPrompt(ctx.task, ctx.repo, fix);
-    return runClaudeSession(this.#binary, ctx.container, EXECUTE_FLAGS, prompt, "execute");
+    return runClaudeSession(this.#binary, ctx, EXECUTE_FLAGS, prompt, "execute");
   }
 }
 
@@ -191,25 +193,50 @@ export class ClaudeCodeBackend implements CodingBackend {
  * passes `--permission-prompt-tool stdio`, so the CLI never opens a
  * bidirectional control channel and tool decisions are resolved inside
  * the container.
+ *
+ * `ctx.signal` disposes the exec when it aborts. An exec that then starts
+ * no command, or settles without an exit, ends the session with `aborted`.
  */
 async function* runClaudeSession(
   binary: string,
-  container: SandboxSession,
+  ctx: Pick<BackendCallContext, "container" | "signal">,
   flags: readonly string[],
   prompt: string,
   mode: "plan" | "execute",
 ): AsyncIterable<CodingEvent> {
-  const exec = await container.execStreaming([binary, ...flags], {
-    attachStdin: true,
-    env: CLAUDE_ENV,
-    timeoutMs: CLAUDE_TOTAL_TIMEOUT_MS,
-    idleTimeoutMs: CLAUDE_IDLE_TIMEOUT_MS,
-  });
+  const { container, signal } = ctx;
+  const started = await startClaude(container, [binary, ...flags], signal);
+  if (started.isErr()) {
+    yield started.error;
+    return;
+  }
+  const exec = started.value;
   if (!exec.stdin) throw new Error("ClaudeCodeBackend: stdin not attached");
   writeUserMessage(exec.stdin, prompt);
   exec.stdin.end();
   drainStderr(exec, mode);
-  yield* parseClaudeStream(exec, mode);
+  yield* parseClaudeStream(exec, mode, signal);
+}
+
+/** The CLI's exec, or `aborted` when `signal` had aborted by the time its start failed. */
+async function startClaude(
+  container: SandboxSession,
+  cmd: readonly string[],
+  signal: AbortSignal | undefined,
+): Promise<Result<ExecStreamingHandle, Aborted>> {
+  try {
+    const exec = await container.execStreaming(cmd, {
+      attachStdin: true,
+      env: CLAUDE_ENV,
+      timeoutMs: CLAUDE_TOTAL_TIMEOUT_MS,
+      idleTimeoutMs: CLAUDE_IDLE_TIMEOUT_MS,
+      ...(signal !== undefined && { signal }),
+    });
+    return ok(exec);
+  } catch (e) {
+    if (signal?.aborted === true) return err(ABORTED);
+    throw e;
+  }
 }
 
 /**
@@ -256,6 +283,7 @@ function drainStderr(exec: ExecStreamingHandle, mode: "plan" | "execute"): void 
 async function* parseClaudeStream(
   exec: ExecStreamingHandle,
   mode: "plan" | "execute",
+  signal: AbortSignal | undefined,
 ): AsyncIterable<CodingEvent> {
   let textBuf = "";
   let usage: BackendUsage | undefined;
@@ -361,7 +389,12 @@ async function* parseClaudeStream(
     }
   }
 
-  const { exitCode } = await exec.wait();
+  const exited = await exec.exited;
+  if (exited.isErr() && signal?.aborted === true) {
+    yield ABORTED;
+    return;
+  }
+  const { exitCode } = unwrapExit(exited);
   yield {
     kind: "complete",
     exitCode,

@@ -7,7 +7,7 @@
  * verdict proceeds to the PR.
  */
 
-import { ResultAsync } from "neverthrow";
+import { err, ok, type Result, ResultAsync } from "neverthrow";
 import { isMatching, match, P } from "ts-pattern";
 import { runGit, withGitAskpass } from "../../secrets/git-askpass.js";
 import type { GitHubIdentity } from "../../secrets/github.js";
@@ -18,6 +18,7 @@ import type { RegisterDryRun, SkillRunner } from "../../skills/runner.js";
 import { abortable } from "../../util/abortable.js";
 import { describeError } from "../../util/describe-error.js";
 import { redactSecretsInText } from "../../util/redact-secrets.js";
+import { ABORTED, type Aborted } from "./aborted.js";
 import { REGISTER_TIMEOUT_MS } from "./auto-register-skill.js";
 import type { CodingRun, TaskStoreDeps } from "./coding-run.js";
 import { fitFindings } from "./presubmit-findings.js";
@@ -47,6 +48,12 @@ interface PresubmitArgs {
   identity: GitHubIdentity;
   /** The run's pass, from its trigger: the verdict's key with the run id. */
   fixPass: number;
+  /**
+   * Aborting it stops the fetch and the dry run as their deadline does, and
+   * the stage returns `aborted` with no verdict written. Omitted = the
+   * deadline alone bounds them.
+   */
+  signal?: AbortSignal;
 }
 
 /** Why this stage, rather than a register check, judged nothing. */
@@ -71,7 +78,8 @@ function stageUnavailable(sha: string | null, cause: StageCause, detail: string)
 export type PresubmitExit =
   | { kind: "proceed" }
   | { kind: "fail"; failure: TaskFailure }
-  | { kind: "hand_back"; failure: TaskFailure };
+  | { kind: "hand_back"; failure: TaskFailure }
+  | Aborted;
 
 /**
  * The `presubmit` step, on the skills repo only; the repo's name does not
@@ -95,14 +103,15 @@ export async function runPresubmit(
  * pre-submit → State machine). A refusal keyed to another run or pass is a
  * repeated one, and fails the task, as does one with no pass left.
  * `unavailable` judged nothing, and register runs the same checks again with
- * its own pausing outcome.
+ * its own pausing outcome. A judgement the caller aborted stays `aborted`.
  */
 function presubmitExit(
-  verdict: PresubmitVerdict,
+  verdict: PresubmitVerdict | Aborted,
   key: { runId: string; fixPass: number },
 ): PresubmitExit {
   return match(verdict)
     .returnType<PresubmitExit>()
+    .with({ kind: "aborted" }, (aborted) => aborted)
     .with({ kind: "passed" }, { kind: "unavailable" }, () => ({ kind: "proceed" }))
     .with({ kind: "refused" }, (refused) => {
       const failure: TaskFailure = {
@@ -141,13 +150,14 @@ function refusedDetail(findings: readonly string[]): string {
  * pass stored for the same tip and release is returned under that pass's key,
  * with nothing written: the same tip under the same release gets the same
  * verdict. Otherwise the tip is judged and the verdict written under this
- * run's key, conditional on `verifying`.
+ * run's key, conditional on `verifying`; a judgement the caller aborted
+ * writes nothing.
  */
 async function presubmit(
   run: CodingRun,
   deps: TaskStoreDeps & { presubmit: PresubmitDeps },
   args: PresubmitArgs,
-): Promise<PresubmitVerdict> {
+): Promise<PresubmitVerdict | Aborted> {
   const task = await deps.runInTx((tx) => deps.store.getTask(tx, run.taskId));
   if (!task) throw new Error(`coding task ${run.taskId} vanished before presubmit`);
   const stored = task.presubmitVerdict;
@@ -162,8 +172,10 @@ async function presubmit(
   } as const;
   if (isMatching(repeated, stored)) return stored;
 
+  const judged = await judgeTip(run, deps.presubmit, args);
+  if (judged.isErr()) return judged.error;
   const verdict: PresubmitVerdict = {
-    ...(await judgeTip(run, deps.presubmit, args)),
+    ...judged.value,
     runId: run.runId,
     fixPass: args.fixPass,
     checkedAt: new Date().toISOString(),
@@ -192,12 +204,18 @@ async function presubmit(
  * register on the fetched tip within the auto-register's deadline. The ref
  * sits outside `refs/heads/`, so no `cogmo skills register --branch` can name
  * it, and goes once the stage has its verdict. A failed fetch, a tip other
- * than the pushed one and the deadline judge nothing; any other throw is a
+ * than the pushed one and the deadline judge nothing; the caller's abort
+ * judges nothing either, and wins over the deadline. Any other throw is a
  * bug.
  */
-async function judgeTip(run: CodingRun, deps: PresubmitDeps, args: PresubmitArgs): Promise<Judged> {
+async function judgeTip(
+  run: CodingRun,
+  deps: PresubmitDeps,
+  args: PresubmitArgs,
+): Promise<Result<Judged, Aborted>> {
   const ref = `refs/cogmo-presubmit/${run.taskId}`;
-  const signal = AbortSignal.timeout(REGISTER_TIMEOUT_MS);
+  const deadline = AbortSignal.timeout(REGISTER_TIMEOUT_MS);
+  const signal = args.signal === undefined ? deadline : AbortSignal.any([deadline, args.signal]);
   try {
     const fetched = await ResultAsync.fromPromise(
       withGitAskpass(args.identity.pat, (env) =>
@@ -210,19 +228,23 @@ async function judgeTip(run: CodingRun, deps: PresubmitDeps, args: PresubmitArgs
       describeError,
     );
     if (fetched.isErr()) {
-      return stageUnavailable(null, signal.aborted ? "deadline" : "fetch_failed", fetched.error);
+      if (args.signal?.aborted === true) return err(ABORTED);
+      const cause = deadline.aborted ? "deadline" : "fetch_failed";
+      return ok(stageUnavailable(null, cause, fetched.error));
     }
     const resolved = await revParse(deps.skillsRepoPath, ref);
     if (resolved.isErr()) throw new Error(`presubmit: ${ref} is missing after its fetch`);
     const sha = resolved.value;
     if (sha !== args.branchSha) {
-      return stageUnavailable(
-        sha,
-        "branch_moved",
-        `${args.branch} is at ${sha} on the remote, not at the pushed ${args.branchSha}`,
+      return ok(
+        stageUnavailable(
+          sha,
+          "branch_moved",
+          `${args.branch} is at ${sha} on the remote, not at the pushed ${args.branchSha}`,
+        ),
       );
     }
-    return await dryRunWithin(run, deps, sha, signal);
+    return await dryRunWithin(run, deps, { sha, signal, caller: args.signal });
   } finally {
     await deleteRef(deps.skillsRepoPath, ref).catch((err: unknown) => {
       run.log.warn(
@@ -239,23 +261,28 @@ async function judgeTip(run: CodingRun, deps: PresubmitDeps, args: PresubmitArgs
  * finish on its own, each check deleting the session it opened once its
  * create returns, and whatever it settles to is dropped, since only this
  * stage writes the verdict; a late failure other than the deadline's own
- * abort is logged.
+ * abort is logged. `signal` carries the deadline and the `caller`'s signal;
+ * once the caller's has aborted, the dry run is `aborted`, not judged.
  */
 async function dryRunWithin(
   run: CodingRun,
   deps: PresubmitDeps,
-  sha: string,
-  signal: AbortSignal,
-): Promise<Judged> {
+  opts: { sha: string; signal: AbortSignal; caller: AbortSignal | undefined },
+): Promise<Result<Judged, Aborted>> {
+  const { sha, signal, caller } = opts;
   const dryRun = deps.skillRunner.checkRegister({ sha, signal });
-  return abortable(dryRun, signal).catch((e: unknown): Judged => {
-    if (!signal.aborted) throw e;
-    dryRun.catch((err: unknown) => {
-      // A check that honours the signal rejects with its reason: that is the
-      // deadline doing its job, not a failure.
-      if (err === signal.reason) return;
-      run.log.warn({ err }, "presubmit: the dry run left at its deadline failed");
-    });
-    return stageUnavailable(sha, "deadline", describeError(e));
-  });
+  return abortable(dryRun, signal).then(
+    (judged) => ok<Judged, Aborted>(judged),
+    (e: unknown) => {
+      if (!signal.aborted) throw e;
+      dryRun.catch((late: unknown) => {
+        // A check that honours the signal rejects with its reason: that is the
+        // deadline doing its job, not a failure.
+        if (late === signal.reason) return;
+        run.log.warn({ err: late }, "presubmit: the dry run left at its deadline failed");
+      });
+      if (caller?.aborted === true) return err<Judged, Aborted>(ABORTED);
+      return ok<Judged, Aborted>(stageUnavailable(sha, "deadline", describeError(e)));
+    },
+  );
 }

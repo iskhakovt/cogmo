@@ -633,4 +633,92 @@ describe("runPresubmit", () => {
       expectDefined(await tx((trx) => store.getTask(trx, taskId)), "task").presubmitVerdict,
     ).toBeNull();
   });
+
+  it("a signal aborted before the stage judges returns aborted, with no dry run and no verdict", async () => {
+    const { taskId, repo } = await seed("verifying", SKILLS_CODING_REPO_NAME);
+    const sha = await pushBranch();
+    const h = harness(taskId, "verify-run-1");
+    h.skillRunner.checkRegister.mockResolvedValue({ kind: "passed", sha, riskTier: "notify" });
+
+    const exit = await runPresubmit(h.run, h.deps, {
+      repo,
+      branch: BRANCH,
+      branchSha: sha,
+      identity: IDENTITY,
+      fixPass: 0,
+      signal: AbortSignal.abort(),
+    });
+
+    expect(exit).toEqual({ kind: "aborted" });
+    expect(h.skillRunner.checkRegister).not.toHaveBeenCalled();
+    expect(await verdictOf(taskId)).toBeNull();
+    expect(await scratchRefs()).toBe("");
+  });
+
+  it("a signal that never aborts changes nothing: the dry run's verdict, and the deadline's", {
+    timeout: 5_000,
+  }, async () => {
+    const { taskId, repo } = await seed("verifying", SKILLS_CODING_REPO_NAME);
+    const sha = await pushBranch();
+    const args = {
+      repo,
+      branch: BRANCH,
+      branchSha: sha,
+      identity: IDENTITY,
+      fixPass: 0,
+      signal: new AbortController().signal,
+    };
+    const h = harness(taskId, "verify-run-1");
+    h.skillRunner.checkRegister.mockResolvedValue({ kind: "passed", sha, riskTier: "notify" });
+
+    expect(await runPresubmit(h.run, h.deps, args)).toEqual({ kind: "proceed" });
+    expect(await verdictOf(taskId)).toMatchObject({ kind: "passed", runId: "verify-run-1" });
+
+    const late = harness(taskId, "verify-run-2");
+    const deadline = stageDeadline();
+    late.skillRunner.checkRegister.mockImplementation(() => {
+      deadline.expire();
+      return new Promise<never>(() => {});
+    });
+    expect(await runPresubmit(late.run, late.deps, args)).toEqual({ kind: "proceed" });
+    expect(await verdictOf(taskId)).toMatchObject({
+      kind: "unavailable",
+      cause: "deadline",
+      runId: "verify-run-2",
+    });
+  });
+
+  it("aborting during the dry run stops it and returns aborted, not the deadline's verdict", {
+    timeout: 5_000,
+  }, async () => {
+    const { taskId, repo } = await seed("verifying", SKILLS_CODING_REPO_NAME);
+    const sha = await pushBranch();
+    const h = harness(taskId, "verify-run-1");
+    const warn = vi.spyOn(h.run.log, "warn");
+    const controller = new AbortController();
+    h.skillRunner.checkRegister.mockImplementation(({ signal }) => {
+      setTimeout(() => controller.abort(), 20);
+      return new Promise<never>((_, reject) =>
+        signal.addEventListener("abort", () => reject(signal.reason), { once: true }),
+      );
+    });
+
+    const exit = await runPresubmit(h.run, h.deps, {
+      repo,
+      branch: BRANCH,
+      branchSha: sha,
+      identity: IDENTITY,
+      fixPass: 0,
+      signal: controller.signal,
+    });
+    await new Promise((resolve) => setImmediate(resolve));
+
+    expect(exit).toEqual({ kind: "aborted" });
+    expect(await verdictOf(taskId)).toBeNull();
+    expect(await scratchRefs()).toBe("");
+    expect(warn).not.toHaveBeenCalledWith(
+      expect.anything(),
+      "presubmit: the dry run left at its deadline failed",
+    );
+  });
 });

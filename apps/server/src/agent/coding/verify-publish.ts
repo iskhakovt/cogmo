@@ -12,6 +12,7 @@ import { buildCodingTaskPushedEvent } from "../../inngest/events.js";
 import type { AskpassMaterials } from "../../sandbox/askpass.js";
 import type { SandboxSession } from "../../sandbox/index.js";
 import type { GitHubIdentity } from "../../secrets/github.js";
+import { abortedWithoutSignal } from "./aborted.js";
 import type { CodingRun, TaskStoreDeps } from "./coding-run.js";
 import { commitAuthorFor, runCommitAndPush } from "./commit-push.js";
 import { runOpenPr } from "./open-pr.js";
@@ -112,6 +113,7 @@ export async function pushVerifiedBranch(
     )
     .with({ kind: "pushed" }, ({ commitSha }) => ok<string, TaskFailure>(commitSha))
     .with({ kind: "nothing_to_commit" }, () => ok<string, TaskFailure>(""))
+    .with({ kind: "aborted" }, () => abortedWithoutSignal("commit-and-push"))
     .exhaustive();
   if (landed.isErr()) return err(landed.error);
 
@@ -140,6 +142,7 @@ export async function pushVerifiedBranch(
         lease: args.lease,
       }),
     )
+    .with({ kind: "aborted" }, () => abortedWithoutSignal("presubmit"))
     .exhaustive();
 }
 
