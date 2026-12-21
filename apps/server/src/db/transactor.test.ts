@@ -116,11 +116,14 @@ describe("transactor", () => {
       },
       async () => "ok",
     ]);
-    await transactor(db)(async () => "unused");
-    const logged = JSON.stringify(warn.mock.calls);
-    warn.mockRestore();
-    expect(logged).toContain("40001");
-    expect(logged).not.toContain("private-address");
+    try {
+      await transactor(db)(async () => "unused");
+      const logged = JSON.stringify(warn.mock.calls);
+      expect(logged).toContain("40001");
+      expect(logged).not.toContain("private-address");
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it("still retries a 40001 when RETRY_DISABLED is set", async () => {
