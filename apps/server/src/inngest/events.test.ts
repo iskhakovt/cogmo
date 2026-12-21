@@ -8,6 +8,7 @@ import { boundaryResolvedReason } from "../transport/boundary/resolved-reason.js
 import {
   boundaryResolvedEvent,
   buildConversationCooldownClearedEvent,
+  buildTurnWakeEvent,
   codingTaskFailed,
   inboundArrived,
   inboundReady,
@@ -15,6 +16,7 @@ import {
   pipelineStageDue,
   responseReady,
   skillsDeployOutcome,
+  turnWake,
 } from "./events.js";
 
 describe("inboundArrived", () => {
@@ -51,6 +53,56 @@ describe("inbound/ready", () => {
       { ...base, triggerInboundId: "in-1", origin: "maxwait" },
     ]) {
       expect(inboundReady.schema.safeParse(data).success).toBe(false);
+    }
+  });
+});
+
+describe("turn/wake", () => {
+  const base = { conversationId: "conv-1" };
+
+  it.each([
+    {
+      name: "a window wake with no origin",
+      ready: { ...base, triggerInboundId: "in-1" },
+      wake: { ...base, origin: "window", triggerInboundId: "in-1" },
+    },
+    {
+      name: "a triggerless window wake",
+      ready: { ...base, triggerInboundId: null, origin: "window" },
+      wake: { ...base, origin: "window", triggerInboundId: null },
+    },
+    {
+      name: "a settlement wake",
+      ready: { ...base, triggerInboundId: null, origin: "settlement", turnId: "turn-1" },
+      wake: { ...base, origin: "settlement", triggerInboundId: null, turnId: "turn-1" },
+    },
+    {
+      name: "a lapse wake",
+      ready: { ...base, triggerInboundId: null, origin: "cooldown_lapse" },
+      wake: { ...base, origin: "cooldown_lapse", triggerInboundId: null },
+    },
+  ] as const)("routes $name to its origin's shape, keyed on the routed wake", ({ ready, wake }) => {
+    const { name, id, data } = buildTurnWakeEvent({ id: "ready-1", data: ready });
+
+    expect({ name, id, data }).toEqual({
+      name: "turn/wake",
+      id: "turn-wake-ready-1",
+      data: { ...wake, wakeEventId: "ready-1" },
+    });
+    expect(turnWake.schema.parse(data)).toEqual(data);
+  });
+
+  it("refuses a wake without its origin or wake id, and a field of another origin", () => {
+    const wake = { ...base, wakeEventId: "ready-1" };
+    for (const data of [
+      { ...base, origin: "window", triggerInboundId: null },
+      { ...wake, triggerInboundId: "in-1" },
+      { ...wake, origin: "window", triggerInboundId: "in-1", turnId: "turn-1" },
+      { ...wake, origin: "settlement", triggerInboundId: null },
+      { ...wake, origin: "cooldown_lapse", triggerInboundId: "in-1" },
+      { ...wake, wakeEventId: "", origin: "window", triggerInboundId: null },
+    ]) {
+      expect(turnWake.schema.safeParse(data).success).toBe(false);
     }
   });
 });

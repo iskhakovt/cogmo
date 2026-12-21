@@ -46,7 +46,7 @@ export interface AdmitWakeDeps {
 
 export interface AdmitWakeArgs {
   conversationId: string;
-  /** The turn's durable id: `inngest:<runId>`. */
+  /** The turn's execution key (`turn/execution-key.ts`). */
   executionKey: string;
   wake: Wake;
 }

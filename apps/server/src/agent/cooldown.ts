@@ -48,9 +48,13 @@ export function isInCooldown(state: CooldownState | null, now: Date): boolean {
 /** The lapse wake's caps, carried in its trigger: its check budget and shortest recheck wait. */
 export const COOLDOWN_LAPSE_CAPS = { maxChecks: 5, minRecheckMs: 1_000 } as const;
 
-/** The `conversation/cooldown/entered` id of the failed run whose write armed a cooldown. */
-export function cooldownEnteredEventId(runId: string): string {
-  return `cooldown-entered-${runId}`;
+/**
+ * The `conversation/cooldown/entered` id of the write that armed a cooldown:
+ * by the turn workflow's Fail write key, or by the failed Inngest run's id,
+ * one write per run.
+ */
+export function cooldownEnteredEventId(key: string): string {
+  return `cooldown-entered-${key}`;
 }
 
 /**

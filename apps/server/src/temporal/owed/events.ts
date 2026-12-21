@@ -18,10 +18,12 @@ import {
   codingTaskPushed,
   codingTaskStart,
   codingTaskVerifyComplete,
+  conversationCooldownLapseArmed,
   inboundArrived,
   inboundReady,
   scheduledTaskFire,
   skillCronFire,
+  turnWake,
 } from "../../inngest/events.js";
 
 export const OWED_EVENT_TYPES = [
@@ -38,6 +40,8 @@ export const OWED_EVENT_TYPES = [
   codingTaskPushed,
   codingTaskPrOpened,
   codingTaskFailed,
+  turnWake,
+  conversationCooldownLapseArmed,
 ] as const;
 
 type OwedEventName = (typeof OWED_EVENT_TYPES)[number]["name"];
@@ -66,6 +70,11 @@ export const OwedEventSchema = z.discriminatedUnion("name", [
   z.object({ name: z.literal(codingTaskPushed.name), data: codingTaskPushed.schema }),
   z.object({ name: z.literal(codingTaskPrOpened.name), data: codingTaskPrOpened.schema }),
   z.object({ name: z.literal(codingTaskFailed.name), data: codingTaskFailed.schema }),
+  z.object({ name: z.literal(turnWake.name), data: turnWake.schema }),
+  z.object({
+    name: z.literal(conversationCooldownLapseArmed.name),
+    data: conversationCooldownLapseArmed.schema,
+  }),
 ]);
 
 export type OwedEventBody = z.infer<typeof OwedEventSchema>;

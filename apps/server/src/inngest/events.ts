@@ -1,4 +1,5 @@
 import { eventType } from "inngest";
+import { match, P } from "ts-pattern";
 import { z } from "zod";
 
 /**
@@ -78,6 +79,9 @@ export const conversationIdle = eventType("conversation/idle", {
  * `conversation/errored` has in `onFailure`. The step sends once, with
  * at-least-once delivery: unlike that event this one carries no `id`, so a
  * retry after the send and before the step is recorded delivers a duplicate.
+ * The turn workflow emits it through the `emit` activity with id
+ * `conversation-degraded-<turnId>` (`conversationDegradedEventId`), and
+ * `runId` carrying the turn's execution key.
  *
  * `subtype` carries the classifier verdict when the loop exited through a
  * Class C / D tagged off-ramp (`empty_end_turn`, `stream_truncation`,
@@ -184,7 +188,9 @@ export type CooldownCauseClass = (typeof cooldownCauseClass)[number];
 
 /**
  * Fires every time `recover-conversation` writes `cooldown_state`
- * (initial arm or doubled-on-half-open-failure). Subscribers: evolution
+ * (initial arm or doubled-on-half-open-failure), and after each arming Fail
+ * of the turn workflow, with id `cooldown-entered-<writeKey>`
+ * (`cooldownEnteredEventId`). Subscribers: evolution
  * failure-reflector, future alerting / metrics sinks. Pairs with
  * `conversation/cooldown/cleared`.
  *
@@ -193,7 +199,10 @@ export type CooldownCauseClass = (typeof cooldownCauseClass)[number];
 export const conversationCooldownEntered = eventType("conversation/cooldown/entered", {
   schema: z.object({
     conversationId: z.string(),
-    /** The failed `handle-message` run that triggered the cooldown write. */
+    /**
+     * The failed turn's run: the Inngest `handle-message` run id, or the
+     * turn workflow's execution key (its workflow id).
+     */
     runId: z.string(),
     lastErroredAt: z.string().datetime({ offset: true }),
     cooldownSeconds: z.number().int().positive(),
@@ -413,6 +422,79 @@ export function buildTurnSettledEvent(data: { conversationId: string; turnId: st
     }),
     id: `turn-settled-${data.turnId}`,
   };
+}
+
+/**
+ * A routed wake for the conversation's turn (design/turn-workflow.md →
+ * Routing a wake): `route-wake` records it, owed, for a window wake that
+ * found no turn held and for every settlement and lapse wake, and
+ * `handle-message` admits on it. `wakeEventId` is the routed `inbound/ready`
+ * id; the origin's shape is that wake's, a window wake always naming its
+ * origin. Id `turn-wake-<inbound/ready id>`.
+ */
+export const TurnWakeSchema = z.discriminatedUnion("origin", [
+  z
+    .object({
+      conversationId: z.string(),
+      wakeEventId: z.string().min(1),
+      origin: z.literal("window"),
+      triggerInboundId: z.string().nullable(),
+    })
+    .strict(),
+  z
+    .object({
+      conversationId: z.string(),
+      wakeEventId: z.string().min(1),
+      origin: z.literal("settlement"),
+      triggerInboundId: z.null(),
+      turnId: z.string(),
+    })
+    .strict(),
+  z
+    .object({
+      conversationId: z.string(),
+      wakeEventId: z.string().min(1),
+      origin: z.literal("cooldown_lapse"),
+      triggerInboundId: z.null(),
+    })
+    .strict(),
+]);
+
+export type TurnWakeData = z.infer<typeof TurnWakeSchema>;
+
+export const turnWake = eventType("turn/wake", { schema: TurnWakeSchema });
+
+/**
+ * The `turn/wake` an `inbound/ready` routes to, with id `turn-wake-<inbound/ready id>`.
+ *
+ * @public consumed by `routeWake` (turn step 5, W3).
+ */
+export function buildTurnWakeEvent(ready: { id: string; data: InboundReadyData }) {
+  const { conversationId } = ready.data;
+  const wakeEventId = ready.id;
+  const data = match(ready.data)
+    .returnType<TurnWakeData>()
+    .with({ origin: "settlement" }, ({ turnId }) => ({
+      conversationId,
+      wakeEventId,
+      origin: "settlement",
+      triggerInboundId: null,
+      turnId,
+    }))
+    .with({ origin: "cooldown_lapse" }, () => ({
+      conversationId,
+      wakeEventId,
+      origin: "cooldown_lapse",
+      triggerInboundId: null,
+    }))
+    .with({ origin: P.optional("window") }, ({ triggerInboundId }) => ({
+      conversationId,
+      wakeEventId,
+      origin: "window",
+      triggerInboundId,
+    }))
+    .exhaustive();
+  return { ...turnWake.create(data), id: `turn-wake-${ready.id}` };
 }
 
 /**

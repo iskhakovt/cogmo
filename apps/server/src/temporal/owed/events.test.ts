@@ -1,5 +1,10 @@
 import { describe, expect, expectTypeOf, it } from "vitest";
-import { buildInboundArrivedEvent, buildTurnSettledEvent } from "../../inngest/events.js";
+import { COOLDOWN_LAPSE_CAPS } from "../../agent/cooldown.js";
+import {
+  buildInboundArrivedEvent,
+  buildTurnSettledEvent,
+  buildTurnWakeEvent,
+} from "../../inngest/events.js";
 import { OWED_EVENT_TYPES, type OwedEvent, type OwedEventBody, OwedEventSchema } from "./events.js";
 
 /** An owed event's name and data, variant by variant. */
@@ -27,5 +32,33 @@ describe("OwedEventSchema", () => {
     expect(OwedEventSchema.parse({ name, data })).toEqual({ name, data });
     const noTurn = { conversationId: "c", triggerInboundId: null, origin: "settlement" };
     expect(OwedEventSchema.safeParse({ name, data: noTurn }).success).toBe(false);
+  });
+
+  it("parses the turn wake routing records, and refuses one without its wake id", () => {
+    const { name, data } = buildTurnWakeEvent({
+      id: "ready-1",
+      data: { conversationId: "c", triggerInboundId: "i" },
+    });
+
+    expect(OwedEventSchema.parse({ name, data })).toEqual({ name, data });
+    const { wakeEventId: _, ...noWake } = data;
+    expect(OwedEventSchema.safeParse({ name, data: noWake }).success).toBe(false);
+  });
+
+  it("parses the lapse wake's trigger an arming Fail records", () => {
+    const body = {
+      name: "conversation/cooldown/lapse-armed",
+      data: {
+        conversationId: "c",
+        writeKey: "turn-failed:handle-message:turn-wake-ready-1",
+        cooldownSeconds: 60,
+        ...COOLDOWN_LAPSE_CAPS,
+      },
+    };
+
+    expect(OwedEventSchema.parse(body)).toEqual(body);
+    expect(
+      OwedEventSchema.safeParse({ ...body, data: { ...body.data, writeKey: "" } }).success,
+    ).toBe(false);
   });
 });

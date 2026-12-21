@@ -1,0 +1,138 @@
+/**
+ * Each turn activity's timeouts and retry policy (design/turn-workflow.md →
+ * Activities), as the workflows' `proxyActivities` and
+ * `proxyLocalActivities` take them. Keyed transactions take 5 attempts,
+ * since a retry after the commit replays and writes nothing; provider and
+ * handler work takes 3. Retries back off from the SDK's 1 s doubling unless a
+ * row says otherwise. Workflow-safe: plain data and the workflow SDK's types.
+ */
+
+import {
+  ActivityCancellationType,
+  type ActivityOptions,
+  type LocalActivityOptions,
+} from "@temporalio/workflow";
+import type { ToolRetry } from "../tools.js";
+import type { TurnActivities } from "./turn-activities.js";
+
+/** The activities `turnWorkflow` runs as local activities. */
+type LocalTurnActivity = "resolveReplyTargets" | "loadTurnFlags";
+
+/**
+ * The heartbeat timeout of every heartbeating turn activity, set by the
+ * heartbeat rule: at least 15 s, and at least twice the longest gap between
+ * beats that the heartbeat-gap test (`heartbeat-gap.integration.test.ts`)
+ * measures on CI's runner. 15 s is the rule's floor, which holds until that
+ * measurement sets it.
+ */
+export const TURN_HEARTBEAT_TIMEOUT = "15s";
+
+/** A write that never runs out of attempts: one Postgres transaction whose every outcome is a value. */
+const UNLIMITED = {
+  initialInterval: "1s",
+  backoffCoefficient: 2,
+  maximumInterval: "30s",
+  maximumAttempts: Number.POSITIVE_INFINITY,
+} as const;
+
+/**
+ * `turnWorkflow`'s activities, by name. `failTurnAndArm` runs inside
+ * `CancellationScope.nonCancellable`; `llmIteration` is cancelled with
+ * `WAIT_CANCELLATION_COMPLETED`, so a cancel waits for the attempt's
+ * acknowledgement.
+ *
+ * @public consumed by `turnWorkflow` (turn step 5, W1).
+ */
+export const TURN_ACTIVITY_OPTIONS = {
+  admitTurn: { startToCloseTimeout: "30s", retry: { maximumAttempts: 5 } },
+  notifyInCooldown: { startToCloseTimeout: "30s", retry: { maximumAttempts: 3 } },
+  notifyTurnFailure: { startToCloseTimeout: "30s", retry: { maximumAttempts: 3 } },
+  prepareTurn: {
+    startToCloseTimeout: "10m",
+    heartbeatTimeout: TURN_HEARTBEAT_TIMEOUT,
+    retry: { maximumAttempts: 3 },
+  },
+  llmIteration: {
+    startToCloseTimeout: "15m",
+    heartbeatTimeout: TURN_HEARTBEAT_TIMEOUT,
+    cancellationType: ActivityCancellationType.WAIT_CANCELLATION_COMPLETED,
+    retry: { maximumAttempts: 3 },
+  },
+  completeIteration: { startToCloseTimeout: "1m", retry: { maximumAttempts: 5 } },
+  degradedReply: {
+    startToCloseTimeout: "5m",
+    heartbeatTimeout: TURN_HEARTBEAT_TIMEOUT,
+    retry: { maximumAttempts: 3 },
+  },
+  finishStream: { startToCloseTimeout: "2m", retry: { maximumAttempts: 3 } },
+  persistTurn: { startToCloseTimeout: "30s", retry: { maximumAttempts: 5 } },
+  deliverToSession: { startToCloseTimeout: "2m", retry: { maximumAttempts: 5 } },
+  failDelivery: { startToCloseTimeout: "30s", retry: { maximumAttempts: 5 } },
+  announceReply: { startToCloseTimeout: "30s", retry: { maximumAttempts: 5 } },
+  failTurnAndArm: { startToCloseTimeout: "30s", retry: UNLIMITED },
+} as const satisfies Record<
+  Exclude<keyof TurnActivities, "toolCall" | LocalTurnActivity>,
+  ActivityOptions
+>;
+
+/**
+ * `toolCall` by the call's retry class (`IterationCall.retry`): 3 attempts
+ * for `safe` and `in_settle`, one for `once`, whose position a lost attempt
+ * leaves `started` for `completeIteration` to settle `unknown`.
+ *
+ * @public consumed by `turnWorkflow` (turn step 5, W1).
+ */
+export const TOOL_CALL_OPTIONS = {
+  safe: toolCallOptions(3),
+  in_settle: toolCallOptions(3),
+  once: toolCallOptions(1),
+} as const satisfies Record<ToolRetry, ActivityOptions>;
+
+function toolCallOptions(maximumAttempts: number) {
+  return {
+    startToCloseTimeout: "15m",
+    heartbeatTimeout: TURN_HEARTBEAT_TIMEOUT,
+    retry: { maximumAttempts },
+  } as const satisfies ActivityOptions;
+}
+
+/**
+ * `turnWorkflow`'s local activities: reads under a second that change nothing.
+ *
+ * @public consumed by `turnWorkflow` (turn step 5, W1).
+ */
+export const TURN_LOCAL_ACTIVITY_OPTIONS = {
+  resolveReplyTargets: { startToCloseTimeout: "5s", retry: { maximumAttempts: 3 } },
+  loadTurnFlags: { startToCloseTimeout: "5s", retry: { maximumAttempts: 3 } },
+} as const satisfies Record<LocalTurnActivity, LocalActivityOptions>;
+
+/**
+ * `routeWake`: one transaction behind the conversation write, its retries
+ * backing off to one minute.
+ *
+ * @public consumed by `routeWakeWorkflow` (turn step 5, W3).
+ */
+export const ROUTE_WAKE_OPTIONS = {
+  startToCloseTimeout: "30s",
+  retry: { maximumAttempts: 10, maximumInterval: "1m" },
+} as const satisfies ActivityOptions;
+
+/**
+ * `reportTurnFailure`: one transaction behind the conversation write.
+ *
+ * @public consumed by `reportTurnFailureWorkflow` (turn step 5, W5).
+ */
+export const REPORT_TURN_FAILURE_OPTIONS = {
+  startToCloseTimeout: "30s",
+  retry: { maximumAttempts: 5 },
+} as const satisfies ActivityOptions;
+
+/**
+ * The reconciler's activities: each a scan or one keyed write.
+ *
+ * @public consumed by `turnReconcileWorkflow` (turn step 5, W6).
+ */
+export const TURN_RECONCILE_OPTIONS = {
+  startToCloseTimeout: "1m",
+  retry: { maximumAttempts: 5 },
+} as const satisfies ActivityOptions;

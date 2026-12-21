@@ -24,14 +24,18 @@ import { reportedTransformations, runLlmIteration, type SentIterationOutcome } f
 import type { DegradeSubtype } from "../repair.js";
 import { countServerMismatches } from "../server-mismatches.js";
 import type { AgentStore } from "../store/index.js";
-import type { FrozenTurnInputsValue, TurnIterationOutcomeValue } from "../store/schema.js";
+import type {
+  FrozenTurnInputsValue,
+  TurnDegradeReasonValue,
+  TurnIterationOutcomeValue,
+} from "../store/schema.js";
 import type {
   InterceptedToolCall,
   IterationVerdict,
   TurnIterationWithResults,
 } from "../store/turn-iterations.js";
 import type { Turn } from "../store/turns.js";
-import { ToolRegistry } from "../tools.js";
+import { ToolRegistry, type ToolRetry } from "../tools.js";
 import {
   PrefixViolationError,
   type PrefixViolationPolicy,
@@ -68,23 +72,29 @@ export interface LlmIterationArgs {
   signal: AbortSignal;
 }
 
-/** A position the workflow runs a `toolCall` for, and whether it may run beside its neighbours. */
+/**
+ * A position the workflow runs a `toolCall` for, whether it may run beside
+ * its neighbours, and its tool's retry class, which picks the attempts the
+ * workflow gives it (design/turn-workflow.md → Activities).
+ */
 export interface IterationCall {
   position: number;
   parallelSafe: boolean;
+  retry: ToolRetry;
 }
 
 /**
  * What the workflow does after iteration `n`: run `calls`; `continue` to
  * `n + 1`; end on the reply (`final`, or `truncated` at the output cap);
- * `degrade` to the degraded reply; or stop, the turn having failed.
+ * `degrade` to the degraded reply, with the reason the iteration's row
+ * stores; or stop, the turn having failed.
  */
 export type LlmIterationVerdict =
   | { kind: "tools"; calls: ReadonlyArray<IterationCall> }
   | { kind: "continue" }
   | { kind: "final" }
   | { kind: "truncated" }
-  | { kind: "degrade" }
+  | { kind: "degrade"; reason: TurnDegradeReasonValue }
   | { kind: "turn_failed" };
 
 /**
@@ -536,15 +546,18 @@ function decide(
 ): Decided {
   return match(sent)
     .returnType<Decided>()
-    .with({ kind: "degrade" }, ({ subtype, emitted }) => ({
-      verdict: {
-        status: "degraded",
-        reason: classifierSubtype(subtype),
-        outcome: { kind: "partial", emitted, head: { ...head } },
-      },
-      result: { kind: "degrade" },
-      notice: null,
-    }))
+    .with({ kind: "degrade" }, ({ subtype, emitted }) => {
+      const reason = classifierSubtype(subtype);
+      return {
+        verdict: {
+          status: "degraded",
+          reason,
+          outcome: { kind: "partial", emitted, head: { ...head } },
+        },
+        result: { kind: "degrade", reason },
+        notice: null,
+      };
+    })
     .with({ kind: "drained" }, (drained) => {
       const content = canonicalizeToolInputs(drained.content);
       const transformations = drained.transformations ?? [];
@@ -601,9 +614,7 @@ function decide(
             result: {
               kind: "tools",
               calls: toolUses.flatMap((block, position) =>
-                skipped.has(position)
-                  ? []
-                  : [{ position, parallelSafe: tools.get(block.name)?.parallelSafe === true }],
+                skipped.has(position) ? [] : [callOf(position, block.name, tools)],
               ),
             },
             notice: null,
@@ -629,13 +640,14 @@ function decide(
             { event: "agent.degrade", reason, subtype },
             "agent loop degraded (post-stream)",
           );
+          const degraded = classifierSubtype(subtype);
           return {
             verdict: {
               status: "degraded",
-              reason: classifierSubtype(subtype),
+              reason: degraded,
               outcome: { kind: "partial", emitted: drained.emitted, head: { ...head } },
             },
-            result: { kind: "degrade" },
+            result: { kind: "degrade", reason: degraded },
             notice: null,
           };
         })
@@ -661,6 +673,17 @@ function capCalls(
     }),
   );
   return [...kept, ...capped];
+}
+
+/**
+ * The call at `position` as the workflow runs it. Every position the plan
+ * holds names a tool of the frozen table (the loop answers an unknown one
+ * without running it); a name it lacks plans as `once`, the class that never
+ * runs a handler twice.
+ */
+function callOf(position: number, name: string, tools: ToolRegistry): IterationCall {
+  const spec = tools.get(name);
+  return { position, parallelSafe: spec?.parallelSafe === true, retry: spec?.retry ?? "once" };
 }
 
 /** A degrade the stream and post-stream classifiers name; Class D's come from `completeIteration`. */
@@ -714,9 +737,7 @@ function verdictOf(row: TurnIterationWithResults, tools: ToolRegistry): LlmItera
         calls: outcome.content
           .filter((block) => block.type === "tool_use")
           .flatMap((block, position) =>
-            answered.has(position)
-              ? []
-              : [{ position, parallelSafe: tools.get(block.name)?.parallelSafe === true }],
+            answered.has(position) ? [] : [callOf(position, block.name, tools)],
           ),
       };
     })
@@ -744,7 +765,10 @@ function verdictOf(row: TurnIterationWithResults, tools: ToolRegistry): LlmItera
         )
         .exhaustive();
     })
-    .with({ status: "degraded" }, () => ({ kind: "degrade" }))
+    .with({ status: "degraded" }, ({ degradeReason }) => ({
+      kind: "degrade",
+      reason: degradeReason,
+    }))
     .with({ status: "failed" }, () => ({ kind: "turn_failed" }))
     .with({ status: "open" }, () => {
       throw new Error(`iteration ${row.iteration.iteration} has no stored outcome`);

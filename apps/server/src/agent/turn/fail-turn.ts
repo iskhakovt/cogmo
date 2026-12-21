@@ -31,7 +31,7 @@ export interface FailTurnDeps {
 
 export interface FailTurnArgs {
   conversationId: string;
-  /** The failed run's turn key: `inngest:<runId>`. */
+  /** The failed turn's execution key (`turn/execution-key.ts`). */
   executionKey: string;
   /** The write's key: the report's `conversation/errored` id. */
   writeKey: string;

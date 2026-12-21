@@ -25,6 +25,7 @@ import {
 } from "../../test/factories.js";
 import { createTestDatabase, truncateAll } from "../../test/pglite.js";
 import {
+  offerEveryTool,
   preparedTurn,
   type TurnPreparation,
   turnPreparation,
@@ -33,6 +34,7 @@ import { createFencedStreams, isStreamCovered } from "../../transport/fenced-str
 import { runStreamingAgentLoop } from "../loop.js";
 import type { Service } from "../service.js";
 import { DrizzleAgentStore } from "../store/index.js";
+import { ToolRegistry } from "../tools.js";
 import { PrefixViolationError } from "../transcript-head.js";
 import { turnCacheIntent } from "../turn-cache-intent.js";
 import { bindFrozenTools } from "../turn-tools.js";
@@ -219,7 +221,7 @@ describe("llmIteration", () => {
 
     expect(expectOk(await run(d, turnId, 1, 11))).toEqual({
       kind: "tools",
-      calls: [{ position: 0, parallelSafe: false }],
+      calls: [{ position: 0, parallelSafe: false, retry: "safe" }],
     });
     await closeToolRound(turnId, 1, 1, "ok");
     expect(expectOk(await run(d, turnId, 2, 11))).toEqual({ kind: "final" });
@@ -248,7 +250,7 @@ describe("llmIteration", () => {
     {
       name: "a degrade",
       script: { frames: [], stopReason: "refusal" } satisfies Turn,
-      expected: { kind: "degrade" },
+      expected: { kind: "degrade", reason: "refusal" },
     },
   ])(
     "returns $name stored by an earlier attempt, with no provider call and no write",
@@ -556,6 +558,49 @@ describe("llmIteration", () => {
     expect(await iterationRow(turnId, 1)).toMatchObject({ status: "open" });
   });
 
+  it("plans each call with its tool's retry class, a table frozen without one as once", async () => {
+    const tools = new ToolRegistry();
+    for (const [name, retry] of [
+      ["tool_a", "safe"],
+      ["tool_b", "once"],
+      ["memory_retain", "in_settle"],
+    ] as const) {
+      tools.register({
+        retry,
+        name,
+        description: "A test tool.",
+        inputSchema: { type: "object", properties: {} },
+        handler: async () => ok("ok"),
+      });
+    }
+    const prep = await turnPreparation(tx, { tools });
+    await offerEveryTool(db, prep);
+    const { turnId } = await preparedTurn(db, tx, prep, "question");
+    const calls3 = calls("tool_a", "tool_b", "memory_retain");
+    const planned = [
+      { position: 0, parallelSafe: false, retry: "safe" },
+      { position: 1, parallelSafe: false, retry: "once" },
+      { position: 2, parallelSafe: false, retry: "in_settle" },
+    ];
+
+    expect(
+      expectOk(await run(deps(prep, scripted(calls3).provider, streams().router), turnId, 1, 11)),
+    ).toEqual({ kind: "tools", calls: planned });
+    expect(
+      expectOk(await run(deps(prep, scripted().provider, streams().router), turnId, 1, 12)),
+    ).toEqual({ kind: "tools", calls: planned });
+
+    await db.execute(
+      sql`UPDATE turn_inputs SET inputs = jsonb_set(inputs, '{toolTable}', to_jsonb(regexp_replace(inputs->>'toolTable', ',"retry":"[a-z_]+"', '', 'g'))) WHERE turn_id = ${turnId}`,
+    );
+    expect(
+      expectOk(await run(deps(prep, scripted().provider, streams().router), turnId, 1, 13)),
+    ).toEqual({
+      kind: "tools",
+      calls: planned.map((call) => ({ ...call, retry: "once" })),
+    });
+  });
+
   it("returns continue, not the calls, for an iteration whose tool round closed", async () => {
     const prep = await turnPreparation(tx);
     const { turnId } = await preparedTurn(db, tx, prep, "question");
@@ -689,6 +734,7 @@ describe("llmIteration", () => {
 
     expect(expectOk(await run(deps(prep, provider, streams().router), turnId, 1, 11))).toEqual({
       kind: "degrade",
+      reason: "refusal",
     });
     expect(await iterationRow(turnId, 1)).toMatchObject({
       status: "degraded",
@@ -1032,6 +1078,7 @@ describe("llmIteration", () => {
 
     expect(expectOk(await run(deps(prep, provider, streams().router), turnId, 1, 11))).toEqual({
       kind: "degrade",
+      reason: "stream_truncation",
     });
     expect(await iterationRow(turnId, 1)).toMatchObject({
       status: "degraded",
