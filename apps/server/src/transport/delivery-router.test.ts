@@ -1,6 +1,7 @@
 import { err, ok, type Result } from "neverthrow";
 import { describe, expect, it, vi } from "vitest";
 import type { StreamEvent } from "../llm/types.js";
+import { expectDefined, expectOk } from "../test/assertions.js";
 import {
   fakeRunInTx,
   mockAdapter,
@@ -39,7 +40,7 @@ function session(
 function ctx(overrides?: Partial<RoutingContext>): RoutingContext {
   return {
     conversationId: "conv-1",
-    runId: "run-1",
+    streamKey: "run-1",
     isPrivate: true,
     routing: { kind: "reply", inboundIds: ["inb-1"] },
     ...overrides,
@@ -164,7 +165,7 @@ describe("createDeliveryRouter", () => {
     expect(handle2.abort).toHaveBeenCalledWith("LLM failed");
   });
 
-  it("passes runId to openStream for retry dedup", async () => {
+  it("passes the stream key to openStream for retry dedup", async () => {
     const streaming = mockStreamingAdapter();
     const adapters = new Map([["ch-1", { adapter: streaming }]]);
     const transportStore = mockTransportStore({
@@ -176,7 +177,7 @@ describe("createDeliveryRouter", () => {
       adapters,
       transportStore,
     });
-    await router.prepare(ctx({ runId: "run-abc" }));
+    await router.prepare(ctx({ streamKey: "run-abc" }));
 
     expect(streaming.openStream).toHaveBeenCalledWith("addr-s1", "run-abc", undefined);
   });
@@ -618,7 +619,7 @@ describe("createDeliveryRouter", () => {
       ]);
     });
 
-    it("carries a session whose handle received content, across the run's prepares", async () => {
+    it("carries a session whose handle received content, across the key's prepares", async () => {
       const handle = mockStreamHandle();
       const router = streamRouter(handle, handle);
 
@@ -676,22 +677,22 @@ describe("createDeliveryRouter", () => {
       ]);
     });
 
-    it("keeps each run's coverage apart", async () => {
+    it("keeps each stream key's coverage apart", async () => {
       const router = streamRouter(mockStreamHandle(), mockStreamHandle());
-      await (await router.prepare(ctx({ runId: "run-a" }))).push(textDelta);
+      await (await router.prepare(ctx({ streamKey: "run-a" }))).push(textDelta);
 
-      const other = await router.prepare(ctx({ runId: "run-b" }));
+      const other = await router.prepare(ctx({ streamKey: "run-b" }));
 
       expect(other.streamCoverage()).toEqual([{ sessionId: "s1", carried: false, mediaSent: [] }]);
     });
 
-    it("rebuilds an evicted run as uncovered, its handle still reporting its media", async () => {
+    it("rebuilds an evicted stream key as uncovered, its handle still reporting its media", async () => {
       const handles = new Map<string, StreamHandle>();
-      const openStream = vi.fn(async (_address: string, runId: string) => {
+      const openStream = vi.fn(async (_address: string, streamKey: string) => {
         const handle =
-          handles.get(runId) ??
-          mockStreamHandle({ sentMedia: vi.fn().mockReturnValue([`generated/${runId}.png`]) });
-        handles.set(runId, handle);
+          handles.get(streamKey) ??
+          mockStreamHandle({ sentMedia: vi.fn().mockReturnValue([`generated/${streamKey}.png`]) });
+        handles.set(streamKey, handle);
         return handle;
       });
       const router = createDeliveryRouter({
@@ -701,13 +702,13 @@ describe("createDeliveryRouter", () => {
           getSourceSessions: vi.fn().mockResolvedValue([session("s1", "ch-stream")]),
         }),
       });
-      // 257 runs, one past the cap of 256: the first is evicted.
+      // 257 keys, one past the cap of 256: the first is evicted.
       for (let run = 0; run <= 256; run++) {
-        await (await router.prepare(ctx({ runId: `run-${run}` }))).push(textDelta);
+        await (await router.prepare(ctx({ streamKey: `run-${run}` }))).push(textDelta);
       }
 
-      const last = await router.prepare(ctx({ runId: "run-256" }));
-      const first = await router.prepare(ctx({ runId: "run-0" }));
+      const last = await router.prepare(ctx({ streamKey: "run-256" }));
+      const first = await router.prepare(ctx({ streamKey: "run-0" }));
 
       expect(last.streamCoverage()).toEqual([
         { sessionId: "s1", carried: true, mediaSent: ["generated/run-256.png"] },
@@ -715,6 +716,267 @@ describe("createDeliveryRouter", () => {
       expect(first.streamCoverage()).toEqual([
         { sessionId: "s1", carried: false, mediaSent: ["generated/run-0.png"] },
       ]);
+    });
+  });
+
+  describe("the handle fence and coverage at close", () => {
+    /**
+     * A router over stream sessions `s1` and `s2`, whose adapter keeps one
+     * handle per address and key, as Telegram's does, until `replace` drops it.
+     */
+    function fencedRouter(sessions: ReadonlyArray<Session> = [session("s1", "ch-stream")]) {
+      const handles = new Map<string, StreamHandle>();
+      const opened: StreamHandle[] = [];
+      const openStream = vi.fn(async (address: string, streamKey: string) => {
+        const key = `${address}:${streamKey}`;
+        const held = handles.get(key);
+        if (held !== undefined) return held;
+        const handle = mockStreamHandle({
+          sentMedia: vi.fn().mockReturnValue([`generated/${address}.png`]),
+        });
+        handles.set(key, handle);
+        opened.push(handle);
+        return handle;
+      });
+      const getSourceSessions = vi.fn().mockResolvedValue(sessions);
+      const router = createDeliveryRouter({
+        runInTx: fakeRunInTx,
+        adapters: new Map([["ch-stream", { adapter: mockStreamingAdapter({ openStream }) }]]),
+        transportStore: mockTransportStore({ getSourceSessions }),
+      });
+      return {
+        router,
+        openStream,
+        getSourceSessions,
+        handle: (index: number) => expectDefined(opened[index], `handle ${index}`),
+        replace: (address: string, streamKey: string, handle: StreamHandle) => {
+          handles.set(`${address}:${streamKey}`, handle);
+          opened.push(handle);
+        },
+      };
+    }
+
+    const text = (value: string): StreamEvent => ({ type: "text_delta", text: value });
+
+    it("passes the iteration's lease and drops a smaller lease's pushes", async () => {
+      const { router, handle } = fencedRouter();
+      const live = expectOk(await router.prepareIteration(ctx(), { iteration: 1, lease: 12 }));
+      const late = expectOk(await router.prepareIteration(ctx(), { iteration: 1, lease: 11 }));
+
+      expect((await late.push(text("late"))).isOk()).toBe(true);
+      await live.push(text("live"));
+
+      expect(handle(0).push).toHaveBeenCalledTimes(1);
+      expect(handle(0).push).toHaveBeenCalledWith(text("live"));
+    });
+
+    it("takes back a smaller lease's pushes ahead of the larger lease's first push", async () => {
+      const { router, handle } = fencedRouter();
+      const first = expectOk(await router.prepareIteration(ctx(), { iteration: 1, lease: 11 }));
+      await first.push(text("Hel"));
+      await first.push({ type: "tool_start", id: "toolu_1", name: "web_search", input: {} });
+      const retry = expectOk(await router.prepareIteration(ctx(), { iteration: 1, lease: 12 }));
+      await first.push(text("lo"));
+      await retry.push(text("Hi"));
+      await retry.push(text("!"));
+
+      expect(vi.mocked(handle(0).push).mock.calls.map(([event]) => event)).toEqual([
+        text("Hel"),
+        { type: "tool_start", id: "toolu_1", name: "web_search", input: {} },
+        { type: "retract", text: "Hel", toolUseIds: ["toolu_1"] },
+        text("Hi"),
+        text("!"),
+      ]);
+    });
+
+    it("accepts nothing more for a sealed iteration, while appends still pass", async () => {
+      const { router, handle } = fencedRouter();
+      const stale = expectOk(await router.prepareIteration(ctx(), { iteration: 1, lease: 11 }));
+      const iteration = expectOk(await router.prepareIteration(ctx(), { iteration: 1, lease: 12 }));
+      await iteration.push(text("a"));
+
+      expect(stale.seal()).toEqual({ kind: "stale", lease: 12 });
+      expect(iteration.seal()).toEqual({ kind: "sealed" });
+      await iteration.push(text("b"));
+      const append = expectOk(await router.prepareAppend(ctx()));
+      await append.push(text("card"));
+
+      expect(vi.mocked(handle(0).push).mock.calls.map(([event]) => event)).toEqual([
+        text("a"),
+        text("card"),
+      ]);
+    });
+
+    it("reports a session opened by iteration 1 and carried through every sealed iteration", async () => {
+      const { router, handle } = fencedRouter([
+        session("s1", "ch-stream"),
+        session("s2", "ch-stream"),
+      ]);
+      const first = expectOk(await router.prepareIteration(ctx(), { iteration: 1, lease: 11 }));
+      await first.push(text("a"));
+      first.seal();
+      const second = expectOk(await router.prepareIteration(ctx(), { iteration: 2, lease: 13 }));
+      await second.push(text("b"));
+      second.seal();
+
+      const closed = await router.closeStream("run-1", { kind: "finish" });
+
+      expect(handle(0).finish).toHaveBeenCalledTimes(1);
+      expect(handle(1).finish).toHaveBeenCalledTimes(1);
+      expect(closed).toEqual({
+        sessions: [
+          {
+            sessionId: "s1",
+            openedAtIteration: 1,
+            replaced: false,
+            carried: true,
+            closedCleanly: true,
+            mediaSent: ["generated/addr-s1.png"],
+          },
+          {
+            sessionId: "s2",
+            openedAtIteration: 1,
+            replaced: false,
+            carried: true,
+            closedCleanly: true,
+            mediaSent: ["generated/addr-s2.png"],
+          },
+        ],
+        sealed: [
+          { iteration: 1, lease: 11 },
+          { iteration: 2, lease: 13 },
+        ],
+      });
+    });
+
+    it("reports the iteration that opened a session's handle, and none for an append's", async () => {
+      const { router, getSourceSessions } = fencedRouter();
+      getSourceSessions.mockResolvedValueOnce([]);
+      expectOk(await router.prepareIteration(ctx(), { iteration: 1, lease: 11 }));
+      expectOk(await router.prepareIteration(ctx(), { iteration: 2, lease: 21 }));
+      getSourceSessions.mockResolvedValueOnce([session("s2", "ch-stream")]);
+      expectOk(await router.prepareAppend(ctx({ streamKey: "run-2" })));
+
+      const opened = await router.closeStream("run-1", { kind: "finish" });
+      const appended = await router.closeStream("run-2", { kind: "finish" });
+
+      expect(opened.sessions.map((s) => [s.sessionId, s.openedAtIteration])).toEqual([["s1", 2]]);
+      expect(appended.sessions.map((s) => [s.sessionId, s.openedAtIteration])).toEqual([
+        ["s2", null],
+      ]);
+    });
+
+    it("reports a handle that replaced the session's earlier one", async () => {
+      const { router, handle, replace } = fencedRouter();
+      const first = expectOk(await router.prepareIteration(ctx(), { iteration: 1, lease: 11 }));
+      await first.push(text("a"));
+      replace("addr-s1", "run-1", mockStreamHandle());
+      const retry = expectOk(await router.prepareIteration(ctx(), { iteration: 1, lease: 12 }));
+      await retry.push(text("a"));
+      retry.seal();
+
+      const closed = await router.closeStream("run-1", { kind: "finish" });
+
+      expect(handle(0).finish).not.toHaveBeenCalled();
+      expect(handle(1).finish).toHaveBeenCalledTimes(1);
+      expect(closed.sessions).toEqual([
+        expect.objectContaining({ sessionId: "s1", openedAtIteration: 1, replaced: true }),
+      ]);
+    });
+
+    it("reports a session whose handle failed to close, and one that carried nothing", async () => {
+      const { router, handle } = fencedRouter([
+        session("s1", "ch-stream"),
+        session("s2", "ch-stream"),
+      ]);
+      const iteration = expectOk(await router.prepareIteration(ctx(), { iteration: 1, lease: 11 }));
+      await iteration.push({ type: "status", message: "thinking" });
+      vi.mocked(handle(0).finish).mockResolvedValue(err("chat not found"));
+
+      const closed = await router.closeStream("run-1", { kind: "finish" });
+
+      expect(closed.sessions.map((s) => [s.sessionId, s.carried, s.closedCleanly])).toEqual([
+        ["s1", false, false],
+        ["s2", false, true],
+      ]);
+      expect(closed.sealed).toEqual([]);
+    });
+
+    it("aborts every handle on an abort ending", async () => {
+      const { router, handle } = fencedRouter();
+      expectOk(await router.prepareAppend(ctx()));
+
+      await router.closeStream("run-1", { kind: "abort", error: "turn failed" });
+
+      expect(handle(0).abort).toHaveBeenCalledWith("turn failed");
+      expect(handle(0).finish).not.toHaveBeenCalled();
+    });
+
+    it("refuses prepares on a closed key, opening no handle, and drops pushes from handles already open", async () => {
+      const { router, handle, openStream } = fencedRouter();
+      const iteration = expectOk(await router.prepareIteration(ctx(), { iteration: 1, lease: 11 }));
+      const append = expectOk(await router.prepareAppend(ctx()));
+
+      await router.closeStream("run-1", { kind: "finish" });
+      await iteration.push(text("late"));
+      await append.push(text("late card"));
+
+      expect(await router.prepareIteration(ctx(), { iteration: 1, lease: 12 })).toEqual(
+        err({ kind: "stream_closed" }),
+      );
+      expect(await router.prepareAppend(ctx())).toEqual(err({ kind: "stream_closed" }));
+      expect(handle(0).push).not.toHaveBeenCalled();
+      expect(openStream).toHaveBeenCalledTimes(2);
+    });
+
+    it("refuses a prepare the key closed under while it resolved its sessions", async () => {
+      const { router, getSourceSessions } = fencedRouter();
+      let resolve: (sessions: ReadonlyArray<Session>) => void = () => undefined;
+      getSourceSessions.mockReturnValueOnce(
+        new Promise((r) => {
+          resolve = r;
+        }),
+      );
+      const preparing = router.prepareIteration(ctx(), { iteration: 1, lease: 11 });
+      await router.closeStream("run-1", { kind: "finish" });
+      resolve([session("s1", "ch-stream")]);
+
+      expect(await preparing).toEqual(err({ kind: "stream_closed" }));
+    });
+
+    it("returns a copy of the first close's report on a repeat, ending each handle once", async () => {
+      const { router, handle } = fencedRouter();
+      const iteration = expectOk(await router.prepareIteration(ctx(), { iteration: 1, lease: 11 }));
+      await iteration.push(text("a"));
+      iteration.seal();
+
+      const first = await router.closeStream("run-1", { kind: "finish" });
+      const reported = structuredClone(first);
+      expectDefined(first.sessions[0], "s1").carried = false;
+      const repeat = await router.closeStream("run-1", { kind: "abort", error: "late" });
+
+      expect(repeat).toEqual(reported);
+      expect(handle(0).finish).toHaveBeenCalledTimes(1);
+      expect(handle(0).abort).not.toHaveBeenCalled();
+    });
+
+    it("reports no sessions for a key this process never opened", async () => {
+      const { router } = fencedRouter();
+
+      expect(await router.closeStream("run-elsewhere", { kind: "finish" })).toEqual({
+        sessions: [],
+        sealed: [],
+      });
+    });
+
+    it("returns a fenced push's delivery failure", async () => {
+      const { router, handle } = fencedRouter();
+      const iteration = expectOk(await router.prepareIteration(ctx(), { iteration: 1, lease: 11 }));
+      vi.mocked(handle(0).push).mockResolvedValue(err("chat not found"));
+
+      expect(await iteration.push(text("a"))).toEqual(
+        err({ failures: [{ sessionId: "s1", reason: "chat not found" }] }),
+      );
     });
   });
 

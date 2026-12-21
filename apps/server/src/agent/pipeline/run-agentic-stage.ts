@@ -538,7 +538,7 @@ export async function runAgenticStage(
   // so it goes to every session on the run's (private) conversation.
   const delivery = await deps.deliveryRouter.prepare({
     conversationId,
-    runId: args.inngestRunId,
+    streamKey: args.inngestRunId,
     isPrivate: ctx.isPrivate,
     routing: { kind: "broadcast" },
     ...(profile && {

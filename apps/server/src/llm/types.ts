@@ -232,7 +232,7 @@ export interface LlmResponse extends ResponseMeta {
  * Most members mirror what a provider stream yields, but the union is the
  * orchestrator→adapter presentation channel, not a pure provider transcript:
  * `status` is emitted by the pre-flight compaction stage, and `retract` by the
- * degraded off-ramp.
+ * degraded off-ramp and by the delivery router's stream fence.
  *
  * `retract` names the streamed assistant output that the turn is NOT going to
  * persist, so the user is never left reading something the transcript doesn't
@@ -243,7 +243,9 @@ export interface LlmResponse extends ResponseMeta {
  * `context_overflow` or `refusal` degrade never even executed. Output from
  * earlier iterations of the turn is deliberately NOT named: those messages are
  * persisted, so they stay on screen. See design/agent-resilience.md → Degraded
- * reply.
+ * reply. The fence emits it ahead of an iteration's first push under a larger
+ * lease, naming what the smaller lease pushed for that iteration, which is the
+ * stream's tail (`stream-fence.ts`).
  *
  * Attachments already delivered mid-stream (`sendPhoto`, `sendDocument`) can't
  * be taken back and are never named. Adapters apply the retraction to whatever

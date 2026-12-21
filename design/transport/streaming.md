@@ -90,7 +90,7 @@ interface StreamingAdapter {
   stop(): Promise<void>;
   openStream(
     platformAddress: string,
-    runId: string,
+    streamKey: string,
     opts?: StreamOpts,
   ): Promise<StreamHandle>;
 }
@@ -304,7 +304,7 @@ function createDeliveryRouter(deps: {
 
 Inngest re-invokes the function at every step boundary (and on retries), and `deliveryRouter.prepare()` re-executes each time — calling `openStream()` again. Without dedup, each re-invocation that pushes anything would open a second message.
 
-**Solution:** `openStream()` receives `runId` (Inngest's run ID, stable across all invocations of the same run). Adapters deduplicate in-memory, keyed on the run and the chat, since one run can reach two chats of one adapter:
+**Solution:** `openStream()` receives the turn's stream key (`RoutingContext.streamKey`): on Inngest the run ID, stable across all invocations of the same run; on the turn workflow its `execution_key` ([turn-workflow.md → Streaming and delivery](../turn-workflow.md#streaming-and-delivery)). Adapters deduplicate in-memory, keyed on the stream key and the chat, since one turn can reach two chats of one adapter:
 
 ```typescript
 // Inside TelegramAdapter
