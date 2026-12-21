@@ -25,9 +25,11 @@ import { type FinishStreamDeps, finishStream } from "./finish-stream.js";
 import { type LlmIterationDeps, llmIteration } from "./llm-iteration.js";
 import { type LoadTurnFlagsDeps, loadTurnFlags } from "./load-turn-flags.js";
 import { type NotifyTurnDeps, notifyInCooldown, notifyTurnFailure } from "./notify-turn.js";
+import { type PauseTurnDeps, pauseTurn } from "./pause-turn.js";
 import { type PersistTurnDeps, persistTurn } from "./persist-turn.js";
 import { type PrepareTurnDeps, prepareTurn } from "./prepare-turn.js";
 import { type ResolveReplyTargetsDeps, resolveReplyTargets } from "./resolve-reply-targets.js";
+import { type ResumeTurnDeps, resumeTurn } from "./resume-turn.js";
 import { type ToolCallDeps, toolCall } from "./tool-call.js";
 import type {
   AdmitTurnArgs,
@@ -75,6 +77,8 @@ export type TurnActivityDeps = PrepareTurnDeps &
   FailDeliveryDeps &
   LoadTurnFlagsDeps &
   NotifyTurnDeps &
+  PauseTurnDeps &
+  ResumeTurnDeps &
   TurnActivityEdges;
 
 /** The turn workflow's activities, by the names `TurnActivities` fixes. */
@@ -150,6 +154,8 @@ export function createTurnActivities(deps: TurnActivityDeps): TurnActivities {
         turnLogger: logger.child({ turnId, conversationId }),
       }),
     loadTurnFlags: (args) => loadTurnFlags(deps, args),
+    pauseTurn: (args) => pauseTurn(deps, args),
+    resumeTurn: (args) => resumeTurn(deps, args),
     failTurnAndArm: failAndArm,
   };
 }

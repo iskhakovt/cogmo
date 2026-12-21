@@ -246,6 +246,25 @@ describe("createTurnActivities", () => {
     expect(JSON.stringify(results)).not.toContain(MARKER);
   });
 
+  it("pauses and resumes a turn by its ids, answering in kinds and generations", async () => {
+    const { activities: a, turnId, conversationId, deps } = await boundTurn();
+
+    expect(
+      await a.pauseTurn({ conversationId, turnId, reason: "provider_unavailable", generation: 1 }),
+    ).toEqual({ kind: "paused", generation: 1 });
+    expect(deps.deliveryRouter.notifyConversation).toHaveBeenCalledOnce();
+    expect(await a.loadTurnFlags({ turnId })).toEqual({ status: "paused", generation: 1 });
+    expect(await a.resumeTurn({ conversationId, turnId, generation: 1 })).toEqual({
+      kind: "resumed",
+    });
+    expect(await a.resumeTurn({ conversationId, turnId, generation: 2 })).toEqual({
+      kind: "stale",
+      status: "open",
+      generation: 1,
+    });
+    expect(await a.loadTurnFlags({ turnId })).toEqual({ status: "open", generation: 1 });
+  });
+
   it("heartbeats every 5 s through a long attempt", async () => {
     const started = Promise.withResolvers<void>();
     const release = Promise.withResolvers<void>();

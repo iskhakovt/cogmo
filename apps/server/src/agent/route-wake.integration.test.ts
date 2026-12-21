@@ -21,6 +21,7 @@ import { DrizzleOwedEventStore } from "../temporal/store/index.js";
 import { owedEvents } from "../temporal/store/schema.js";
 import { type FlowHarness, recordHistory, startFlowHarness } from "../temporal/test/harness.js";
 import { expectDefined, expectOk } from "../test/assertions.js";
+import { mockDeliveryRouter } from "../test/factories.js";
 import { fileDatabaseUrl, fileDefaultUserId } from "../test/integration-file.js";
 import { inboundMessages } from "../transport/store/schema.js";
 import type {
@@ -57,6 +58,8 @@ const activities: RouteWakeActivities = {
         turnStore: new DrizzleTurnStore(),
         owedEvents: new DrizzleOwedEventStore(),
         relay: { wake: async () => undefined },
+        agentStore,
+        deliveryRouter: mockDeliveryRouter(),
       });
       const routed = await real.routeWake(args);
       if (callsOf(args.wakeEventId).length === 1) throw new Error("worker lost after the commit");
@@ -67,6 +70,7 @@ const activities: RouteWakeActivities = {
     if (next === "throw") throw new Error("connection terminated");
     return next;
   },
+  notifyPaused: async () => undefined,
 };
 
 const routeWakeFunction = expectDefined(

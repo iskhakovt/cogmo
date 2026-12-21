@@ -194,6 +194,8 @@ export function createAgentFunctions(
       turnStore: core.agentStore,
       owedEvents: core.owedEventStore,
       relay: owedRelay,
+      agentStore: core.agentStore,
+      deliveryRouter,
     }),
     ...createTurnActivities({
       ...turnDeps,
