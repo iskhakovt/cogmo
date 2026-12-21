@@ -830,7 +830,7 @@ The workflow body sits in one `try`, whose `catch` is the designed failure chann
 |-|-|
 | An `ActivityFailure` typed `recorded_at_source` | Its `exit`, read with `readActivityFailure` |
 | An `ActivityFailure` caused by a `TimeoutFailure`, or by the failure a worker shutdown marks on an activity that accepted its cancel (the SDK marks the task failed, not cancelled: [Worker.shutdown](https://typescript.temporal.io/api/classes/worker.Worker#shutdown); the cause class the pinned SDK delivers is pinned by the shutdown test) | `recordRunFailure` with `{ kind: "lost", activity }`: `run_terminated`, the detail a fixed text naming the activity |
-| Any other `ActivityFailure` (an untyped throw, `invariant`) | `recordRunFailure` with `{ kind: "failed", activity, type }`: `unexpected_error` |
+| Any other `ActivityFailure` (an untyped throw) | `recordRunFailure` with `{ kind: "failed", activity, type }`: `unexpected_error` |
 | The workflow's own cancellation (`CancellationScope.current().consideredCancelled`) | `recordRunFailure` with `{ kind: "cancelled" }`: `run_terminated`; the exit; the rethrow |
 
 Whether the workflow itself is cancelled is read from its scope, since `isCancellation(error)` is also true of an activity a worker shutdown cancelled ([cancellation scopes](https://docs.temporal.io/develop/typescript/workflows/cancellation-scopes); [CancellationScope](https://typescript.temporal.io/api/classes/workflow.CancellationScope)).
