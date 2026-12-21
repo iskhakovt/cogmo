@@ -9,7 +9,7 @@ Run arbitrary commands and downstream tooling in isolated environments. One back
 It offers:
 
 - **Strong isolation in the supported configuration** — userns from a rootless daemon, checked at boot ([Runtime](#runtime-confirmed)).
-- **One abstraction for downstream code** — the orchestrator, coding tool, and skills runner code against `SandboxClient` / `SandboxSession`, not against a specific provider.
+- **One abstraction for downstream code** — the orchestrator, coding tool, and skills runner code against `SandboxClient` / `SandboxSession`, not against the Docker API.
 - **Per-consumer images** — coding-delegation runs `cogmo/devbase` (with `claude-code` baked in); skills container-tier runs `python:3.14-slim` (or a Cogmo-baked successor) by manifest. Image is per-session.
 
 Tooling that drives Docker, such as testcontainers and `docker compose`, spawns host-visible siblings through the Cogmo proxy, which records each in a row the task's cascade reaps (Proxy Design → Child containers). Image builds are not supported. Policy lives in Cogmo's Docker proxy.
@@ -18,34 +18,29 @@ Tooling that drives Docker, such as testcontainers and `docker compose`, spawns 
 
 ### Two interfaces
 
-`SandboxClient` is the factory — owns provider config, mints sessions, performs lifecycle operations. `SandboxSession` is the handle — owns one running task environment, exposes exec / file / git operations. The split mirrors the [OpenAI Agents SDK](https://github.com/openai/openai-agents-js/tree/main/packages/agents-core/src/sandbox) shape, which uses the same pattern to plug Daytona, E2B, Modal, Cloudflare Containers, etc. behind one abstraction.
+`SandboxClient` is the factory — owns provider config, mints sessions, performs lifecycle operations. `SandboxSession` is the handle — owns one running task environment, exposes exec. The split mirrors the [OpenAI Agents SDK](https://github.com/openai/openai-agents-js/tree/main/packages/agents-core/src/sandbox) shape. One backend implements them. Coding, the skills runner, register's sessions and the dependency reaper depend on the interface alone: their tests fake it, and boot wraps it to build the CLI's client on first use ([skills.md → Register-time CPython checks](skills.md#register-time-cpython-checks-confirmed-except-where-marked)).
 
 ```ts
-interface SandboxClient<TState> {
-  readonly backendId: string;
-  readonly capabilities: SandboxCapabilities;
-
+interface SandboxClient {
   /** Verify the backend is reachable + configured. Throws on misconfig. */
   healthCheck(): Promise<{ ok: true; runtime: string }>;
 
   /**
    * Boot-time reconciliation: kill any sessions tagged with a different
    * `cogmo.instance` than the current run. Runs once at startup; the
-   * per-minute `reaper` keeps things tidy after that. No-op on managed
-   * backends until they grow an orphan-reconcile pass of their own.
+   * per-minute `reaper` keeps things tidy after that.
    */
   reconcileCrashedInstances(currentInstanceId: string): Promise<{ orphansReaped: number }>;
 
   /**
-   * Ensure `image` is reachable from the backend (locally cached on
-   * Local-Docker, registry-reachable on Daytona). Idempotent and cheap
-   * when satisfied. Consumers call this before `create()` so the first
+   * Pull `image` if the daemon lacks it. Idempotent and cheap when
+   * satisfied. Consumers call this before `create()` so the first
    * task doesn't pay an unbounded pull inside its own latency budget.
    */
   ensureImagePresent(image: string): Promise<void>;
 
-  create(spec: SessionSpec): Promise<SandboxSession<TState>>;
-  resume(state: TState): Promise<SandboxSession<TState>>;
+  create(spec: SessionSpec): Promise<SandboxSession>;
+  resume(state: SandboxSessionState): Promise<SandboxSession>;
 
   /**
    * Discover the live root session (depth-0 container created by the
@@ -53,10 +48,10 @@ interface SandboxClient<TState> {
    * Used in the orchestrator's get-or-create path after an idle TTL
    * where a prior session may or may not still exist.
    */
-  tryResumeByTaskId(taskId: string): Promise<SandboxSession<TState> | null>;
+  tryResumeByTaskId(taskId: string): Promise<SandboxSession | null>;
 
   /** Tear down the session and its underlying sandbox (cascade). Idempotent. */
-  delete(session: SandboxSession<TState>): Promise<void>;
+  delete(session: SandboxSession): Promise<void>;
 
   /**
    * Tear down every session whose state was created with the given
@@ -64,9 +59,6 @@ interface SandboxClient<TState> {
    * handle. Used by failure cascades and the reaper. Idempotent.
    */
   deleteByTaskId(taskId: string): Promise<void>;
-
-  serializeState(state: TState): Record<string, unknown>;
-  deserializeState(payload: Record<string, unknown>): TState;
 
   /** Release backend-level resources (close docker connections, listeners). */
   shutdown(): Promise<void>;
@@ -81,23 +73,23 @@ interface SessionSpec {
   /** When the session should be reaped if not torn down sooner. */
   expiresAt: Date;
   /**
-   * Working-tree material to materialize at session start. Optional —
+   * The host worktree, bind-mounted at `/workspace`. Optional —
    * coding-delegation supplies it, skills container-tier omits it because skill
-   * workers don't run in a checkout. Backend resolves the field per its
-   * `workingTreeTransport` capability (bind-mount on Local-Docker,
-   * git-clone on Daytona).
+   * workers don't run in a checkout.
    */
-  worktree?: WorktreeSpec;
+  worktree?: { hostPath: string };
   /**
-   * Persistent per-task scratch (Local-Docker named volume mounted at the
-   * image's home dir). Optional — coding-delegation uses it to persist
+   * Persistent per-task scratch: a named volume mounted at the image's
+   * home dir. Optional — coding-delegation uses it to persist
    * the Claude Code CLI's session state across exec calls; skills container-tier
    * omits it because the `recycle` isolation contract forbids state
-   * surviving the task. Daytona ignores this field — managed sandboxes
-   * have provider-owned persistence.
+   * surviving the task.
    */
-  homeVolume?: HomeVolumeSpec;
-  askpass?: AskpassMaterial;
+  homeVolume?: { volumeName: string };
+  /** The skills venv cache, mounted at `/skill-venvs` and shared by the pool's workers. */
+  depsCacheVolume?: { volumeName: string };
+  /** The task's askpass directory, bind-mounted read-only. */
+  askpass?: { hostDir: string; containerDir: string };
   /** Process env for the container (`CLAUDE_CODE_OAUTH_TOKEN`, …). Never host `process.env`. */
   env?: Record<string, string>;
   /**
@@ -106,12 +98,11 @@ interface SessionSpec {
    */
   dockerSocket: boolean;
   /**
-   * Required, so every caller states it. `"none"`: Local-Docker creates the
-   * container with `NetworkMode: none`, so its only interface is loopback;
-   * with `dockerSocket`, it can still create a child on the default bridge
-   * through the proxy socket. Daytona refuses `"none"`: a Tier 1 or 2 organisation's network
-   * policy overrides a sandbox's `networkBlockAll`. `"bridge"` is the
-   * backend's default network. `[proposed]` (skills S7) The create refuses an
+   * Required, so every caller states it. `"none"` creates the container
+   * with `NetworkMode: none`, so its only interface is loopback; with
+   * `dockerSocket`, it can still create a child on the default bridge
+   * through the proxy socket. `"bridge"` is the daemon's default network.
+   * `[proposed]` (skills S7) The create refuses an
    * `egressSocket` with `"bridge"`, and the skills session schema (a Zod
    * refinement) requires an `egressSocket` on every `"none"` session whose
    * `purpose` is not `reap` (skills.md → Egress proxy → One path).
@@ -151,18 +142,12 @@ interface SandboxSession {
 
   exec(cmd: readonly string[], opts?: ExecOptions): Promise<ExecResult>;
   execStreaming(cmd: readonly string[], opts?: ExecOptions): Promise<ExecStreamingHandle>;
-
-  read(path: string): Promise<ReadableStream<Uint8Array>>;
-  write(path: string, data: ReadableStream<Uint8Array> | Uint8Array, opts?: WriteOptions): Promise<void>;
-
-  cleanup(): Promise<void>;
 }
 
 /**
  * Buffered exec result. `stdout` / `stderr` are read fully into memory —
- * intended for short, bounded commands. Backends cap buffered output at
- * `SANDBOX_EXEC_BUFFER_LIMIT` (default 1 MiB per stream); when a command
- * exceeds the cap, `truncated` is set and the stream contents are clipped
+ * intended for short, bounded commands. Each is capped at 1 MiB; when a
+ * command exceeds the cap, `truncated` is set and the stream contents are clipped
  * to the cap. Consumers expecting larger output use `execStreaming`.
  */
 type ExecResult = {
@@ -183,10 +168,9 @@ type ExecResult = {
  * the transport's own error, or an `ExecError` whose `failure` is the
  * `timed_out`, `disposed` or `no_exit_code` value `exited` carries.
  *
- * `dispose()` tears the exec down. Local-Docker stops the command's process
- * group (TERM, then KILL) from a second exec and closes the attach socket;
- * the Daytona PTY kills its process; a Daytona session command has its
- * session deleted. Idempotent. Resolves once every teardown it caused has
+ * `dispose()` tears the exec down: it stops the command's process group
+ * (TERM, then KILL) from a second exec and closes the attach socket.
+ * Idempotent. Resolves once every teardown it caused has
  * finished or given up.
  */
 interface ExecStreamingHandle {
@@ -216,73 +200,37 @@ Streaming-exec callers pass two independent timeouts on `ExecOptions`:
 
 Both default off (no cap). Either settles the exec as `timed_out` at once and tears it down after (see Exec lifecycle below); a deadline that fires once the exec has settled does nothing. `ExecOptions.signal` is the caller's own cancellation: aborting it disposes the exec.
 
-Why two, not one. The Daytona wedge incident (4-day stuck task, run id `01KRM7A886F293XVTJPVB9CZ91`) was a transient WS hang on `getSessionCommandLogs`: the underlying WebSocket held open silently, the daemon never sent close, and `await handle.wait()` blocked forever. A single total-deadline cap would have caught it, but the cap that fits one workload (e.g. `git checkout` 60s) is wrong for another (`claude -p` streaming for tens of minutes). Splitting into total + idle lets `claude` opt into "stream as long as you want, but never go silent for >N minutes" while keeping `git` calls bounded by their natural wall-clock. This is the same shape e2b ships ([e2b-dev/E2B #1128](https://github.com/e2b-dev/E2B/issues/1128) — streaming calls only honored connect timeout, not read), Modal exposes ([`Sandbox.create(timeout=..., idle_timeout=...)`](https://modal.com/docs/guide/timeouts)), and WebSocket best practice recommends as the "75% rule" — ping at 0.75× the shortest proxy idle. Daytona's own [#2510](https://github.com/daytonaio/daytona/issues/2510) describes the stream-doesn't-close bug; [#2513](https://github.com/daytonaio/daytona/issues/2513) the missing async completion API. Both are upstream limitations the timeout pair routes around.
+Why two, not one. A hijacked attach stream can stall: the socket stays open, no output arrives, and the daemon never sends an end, so `await handle.wait()` would block for as long as it does. A total deadline alone would catch that, but the cap that fits one workload (`git checkout`, 60 s) is wrong for another (`claude -p`, streaming for tens of minutes). With both, `claude` can stream for as long as it likes and never go silent for more than N minutes, while `git` calls stay bounded by their natural wall-clock. E2B ([e2b-dev/E2B #1128](https://github.com/e2b-dev/E2B/issues/1128)) and Modal ([`Sandbox.create(timeout=..., idle_timeout=...)`](https://modal.com/docs/guide/timeouts)) make the same split.
 
-Per-callsite defaults are owned by the caller, not the backend — see [coding-delegation.md → Per-callsite exec timeouts](coding-delegation.md#per-callsite-exec-timeouts-confirmed). Backends never inject a default; passing nothing means no cap (skills container-tier, and any caller that genuinely wants an unbounded exec).
+Per-callsite defaults are owned by the caller, not the sandbox — see [coding-delegation.md → Per-callsite exec timeouts](coding-delegation.md#per-callsite-exec-timeouts-confirmed). The sandbox injects no default; passing nothing means no cap (skills container-tier, and any caller that genuinely wants an unbounded exec).
 
 ### Exec lifecycle `[confirmed]`
 
-Every backend runs its execs through one lifecycle: a pure transition table (`src/sandbox/exec-state.ts`, effects as data) driven by `runExec` (`src/sandbox/exec-run.ts`). A backend is an `ExecBackend` adapter with three operations: `start` (launch the command, deliver its output and the end or failure of its output stream), `fetchExit` (the exit code, or why there is none) and `teardown` (release what `start` acquired).
+Every exec runs through one lifecycle: a pure transition table (`src/sandbox/exec-state.ts`, effects as data) driven by `runExec` (`src/sandbox/exec-run.ts`). `ExecBackend` is what it drives, implemented over `docker exec` in `supervisor.ts`, with three operations: `start` (launch the command, deliver its output and the end or failure of its output stream), `fetchExit` (the exit code, or why there is none) and `teardown` (release what `start` acquired).
 
 ```
-awaiting_stdin ─stdin_ended─► starting ─started─► running ─stream_ended─► draining ─exit_code─► settled
+starting ─started─► running ─stream_ended─► draining ─exit_code─► settled
 any live state ─ deadline · dispose · start_failed · stream_failed ─► settled
 ```
 
-`awaiting_stdin` exists only for a backend that needs the caller's whole stdin before it can start (the Daytona PTY). `draining` fetches the exit code, and the PTY's stderr tmpfile with it.
+`execStreaming()` resolves with the handle once the command runs, so a caller's first write to `stdin` reaches an attached stream. `draining` fetches the exit code.
 
-- **Settlement never waits on teardown.** A deadline, `dispose()` or an aborted `signal` settles `exited` at once; teardown is an effect of settling, bounded by its own timeout. A transport that cannot be torn down (a `deleteSession` that fails, a WebSocket that never closes) leaves a logged failure, not a hung caller.
-- **What a teardown stops.** Local-Docker: the Engine API has no exec kill, and closing the attach socket leaves the process running, so each command runs under a `sh` wrapper that records its process group, and teardown signals the group (TERM, then KILL) from a second exec. Daytona PTY: `kill()`. Daytona session: `deleteSession`, which the SDK does not document as stopping the command's processes.
-- **The exit code is fetched before teardown,** which can erase it (Daytona's `getSessionCommand` 404s once the session is deleted). Local-Docker re-inspects until the daemon has reaped the exec, since its attach stream can end while `ExitCode` is still null, and reports `no_exit_code` if it never is.
-- **Deadlines bound the whole exec,** start included: an upload, `createPty` or `sendInput` that never returns settles as `timed_out`. A start still in flight sees the settlement on its `AbortSignal` and stops before its next remote step; whatever it acquires late is torn down again.
+- **Settlement never waits on teardown.** A deadline, `dispose()` or an aborted `signal` settles `exited` at once; teardown is an effect of settling, bounded by its own timeout. A teardown that fails (an unreachable daemon) leaves a logged failure, not a hung caller.
+- **What a teardown stops.** The Engine API has no exec kill, and closing the attach socket leaves the process running, so each command runs under a `sh` wrapper that records its process group, and teardown signals the group (TERM, then KILL) from a second exec.
+- **The exit code is fetched before teardown,** which can change it. The fetch re-inspects until the daemon has reaped the exec, since the attach stream can end while `ExitCode` is still null, and reports `no_exit_code` if it never is.
+- **Deadlines bound the whole exec,** start included: an exec create or attach that never returns settles as `timed_out`. A start still in flight sees the settlement on its `AbortSignal` and stops before its next remote step; whatever it acquires late is torn down again.
 - **The first settling event wins.** Output after settlement is dropped and restarts nothing; only output while `running` restarts the idle deadline. What the transport reports while the start is in flight is delivered after the start's own outcome, so the order never depends on microtask timing.
-- **A failed teardown is retried** by the next `dispose()`, or by one that arrived while it ran, and changes no outcome. `dispose()` resolves once the teardowns it caused, retries and a late start's included, have finished or given up.
+- **A failed teardown is retried** by the next `dispose()`, or by one that arrived while it ran, and changes no outcome. `dispose()` resolves once the teardowns it caused, retries included, have finished or given up.
 
-### Discriminated options and state
+### Session state
 
-`SandboxSessionState` is a discriminated union keyed on `type`, with one variant, `"local-docker"`: `{ taskId, containerRowId, dockerId }`. State is JSON-serializable: the Docker container id is memoized in the step result that created the session, so `resume(state)` can rejoin it from a later invocation. No column stores it. `resume()` is the crash-recovery contract.
+`SandboxSessionState` is `{ taskId, containerRowId, dockerId }`. A session handle can't cross a step or activity boundary, so the step that creates a session returns its state, and each later one re-attaches with `resume(state)`, which checks the container still exists. That is the crash-recovery contract. The state lives only in step and activity results: no column stores it.
 
-### Capability flags
-
-```ts
-interface SandboxCapabilities {
-  siblingContainers: "host-proxy" | "sandbox-internal" | "unsupported";
-  hostBindMount: boolean;
-  customImage: boolean;
-  volumes: "docker" | "managed" | "none";
-  workingTreeTransport: "bind-mount" | "git-remote";
-  depsCacheSharing: "shared-volume" | "per-sandbox";
-  noNetworkSessions: boolean;   // creates a session with `network: "none"`
-}
-```
-
-Hard transport differences (how working-tree material moves into the sandbox) live behind capability flags so the orchestrator can branch on transport without backend awareness. Soft policy differences (e.g. whether the Cogmo proxy logs every child container create) just don't fire on backends that lack them.
-
-### Per-backend capability matrix
-
-| Capability | Local-Docker |
-|-|-|
-| `siblingContainers` | `host-proxy` |
-| `hostBindMount` | `true` |
-| `customImage` | local pull |
-| `volumes` | `docker` |
-| `workingTreeTransport` | `bind-mount` |
-| `depsCacheSharing` | `shared-volume` |
-| `noNetworkSessions` | `true` (`NetworkMode: none`) |
-| Userns isolation | rootless daemon |
-| Cogmo cgroup parent | yes |
-| Cogmo Docker proxy | yes |
-| `ensureImagePresent` | dockerode inspect + pull |
-| Buffered exec | dockerode |
-| Streaming exec | dockerode demux |
-| `resume(state)` | container-id inspect |
-| Worktree-less sessions | yes (skills container-tier) |
-
-Each flag has one value left, and goes ([Daytona Removal → What stays](#what-stays-proposed)).
+Two paths hold no state and work from the task id: execute finds the plan's container with `tryResumeByTaskId`, and every teardown reaps with `deleteByTaskId`.
 
 ### Backend selection
 
-`SANDBOX_BACKEND` accepts `local-docker`, the default (unset or empty) and only backend; `SANDBOX_RUNTIME` unset runs without a sandbox. Env validation refuses any other value, `daytona` included, before a database connection ([Operator upgrade](#operator-upgrade-confirmed)). Downstream code never references a backend by name.
+`SANDBOX_BACKEND` accepts `local-docker`, the default (unset or empty) and only backend; `SANDBOX_RUNTIME` unset runs without a sandbox. Env validation refuses any other value, `daytona` included, before a database connection ([Operator upgrade](#operator-upgrade-confirmed)). No consumer branches on the backend or asks what it can do. A connector task runs through the `ConnectorJobs` port and never reaches `SandboxClient` ([connectors.md → Coding on a connector](connectors.md#coding-on-a-connector-proposed)), and the [worker split](#worker-split-proposed) moves the whole backend, bind mount included, to the worker.
 
 ## Local-Docker Backend
 
@@ -544,7 +492,7 @@ A second `unregisterTask` for the task, or one during `close`, joins the teardow
 
 `TaskScope` carries the task's `resourceLimits`, which the create policy injects and caps, its `ttlExpiresAt`, which a child's row copies, and `anchor: { rowId, dockerId } | null`, the task's depth-0 container, which anchors ownership and is a child's parent and `cogmo.parent` label. It is `null` until the supervisor has inserted that row, when every request that checks ownership is `unavailable`. The supervisor sets it with `anchorTask`, naming the socket path `registerTask` answered, which reaches only that registration while it serves: a registration torn down meanwhile is `not_serving`, even when the task has registered again since, so it gets no new socket, a newer registration is never anchored to this container, and `create` reaps the container and throws. A `registerTask` for a task already serving replaces its scope but keeps its anchor unless the new scope names one, so a session's register before its row exists leaves a live session's socket anchored. Depth stays at 1: a child gets no socket, since host-path binds and `VolumesFrom` are denied, so it cannot create containers of its own.
 
-**Which sessions get a socket** `[confirmed]`. `SessionSpec.dockerSocket: boolean` is required, so every caller states it. A coding task's session sets it to `true`. Every other session sets it to `false`: every skills session, so a skill's Python cannot reach the daemon, and coding teardown's salvage sessions, which run only git. Local-Docker registers a proxy scope and mounts the socket only for `true`, and a failed create releases only the registration it got, by the socket path its `registerTask` answered (`releaseTask`): scopes are keyed by task id, which a salvage session shares with its coding task, and the task may have registered again on a newer socket since, which the release leaves serving. Daytona ignores the field. `[proposed]` Every skills session also runs with `network: "none"` and reaches the egress proxy over an `egressSocket` instead of a network ([skills.md → Egress proxy](skills.md#egress-proxy-proposed) → One path); that socket follows the session's lifecycle as this one does ([skills.md → Session socket](skills.md#session-socket)).
+**Which sessions get a socket** `[confirmed]`. `SessionSpec.dockerSocket: boolean` is required, so every caller states it. A coding task's session sets it to `true`. Every other session sets it to `false`: every skills session, so a skill's Python cannot reach the daemon, and coding teardown's salvage sessions, which run only git. Local-Docker registers a proxy scope and mounts the socket only for `true`, and a failed create releases only the registration it got, by the socket path its `registerTask` answered (`releaseTask`): scopes are keyed by task id, which a salvage session shares with its coding task, and the task may have registered again on a newer socket since, which the release leaves serving. `[proposed]` Every skills session also runs with `network: "none"` and reaches the egress proxy over an `egressSocket` instead of a network ([skills.md → Egress proxy](skills.md#egress-proxy-proposed) → One path); that socket follows the session's lifecycle as this one does ([skills.md → Session socket](skills.md#session-socket)).
 
 **Residuals.**
 
@@ -583,7 +531,7 @@ A second `unregisterTask` for the task, or one during `close`, joins the teardow
   - `PUT /archive` for copied files;
   - waits on logs (`GET /containers/{id}/logs?follow=true`), exec and HTTP, and health-check waits, which poll the inspect; the recorded run (`src/test/testcontainers-requests.ts`) calls neither `/containers/{id}/wait` nor `/events`, and names every container by its full id;
   - `GET /networks/bridge` for the gateway, and `exposeHostPort`'s connect to `bridge`.
-- Ryuk needs a host-path bind of the socket, which is already denied, and optionally `Privileged`. `[confirmed]` Cogmo sets `TESTCONTAINERS_RYUK_DISABLED=true` in a coding session's env (`SessionSpec.env`, `agent/coding/task-sandbox.ts`) on a backend whose sibling containers go through the proxy (`siblingContainers: "host-proxy"`); on Daytona, Ryuk runs against the sandbox's own daemon. Each child has a row, so the cascade does Ryuk's job when the task ends.
+- Ryuk needs a host-path bind of the socket, which is already denied, and optionally `Privileged`. `[confirmed]` Cogmo sets `TESTCONTAINERS_RYUK_DISABLED=true` in a coding session's env (`SessionSpec.env`, `agent/coding/task-sandbox.ts`). Each child has a row, so the cascade does Ryuk's job when the task ends.
 - Skills sessions have no socket (`dockerSocket: false`).
 - A testcontainers-node 12.2.1 container runs through a task socket end to end, its create, start, log wait, exec, stop and remove included, its row ending `exited` (checked on rootless Docker 29.9.3), as long as its wait needs no published port on a rootless daemon (Residuals).
 
@@ -1032,7 +980,7 @@ tRPC's HTTP client accepts a custom `fetch`, so the Unix-socket case is wired vi
 
 ### Decision `[confirmed]`
 
-Local-Docker is the only sandbox backend: the Daytona backend is removed, and `SANDBOX_BACKEND=daytona` is refused ([Operator upgrade](#operator-upgrade-confirmed)). What it left behind goes in the remaining [slices](#slices-proposed), and a `[proposed]` design's Daytona branch is removed from the design, not implemented.
+Local-Docker is the only sandbox backend: the Daytona backend is removed, and `SANDBOX_BACKEND=daytona` is refused ([Operator upgrade](#operator-upgrade-confirmed)). The parts of the sandbox abstraction that only a second backend needed are removed with it.
 
 - **It covered part of the workload.** Daytona ran coding delegation and register's check sessions. The skills container tier couldn't start there: the PTY exec held stdin until it ended. Register's test suite never ran there, since `noNetworkSessions` was false, and no session read the dependencies another populated.
 - **The isolation work covers Local-Docker.** The proxy's authorization boundary, the cgroup parent, the reaper and the lineage tables didn't run on Daytona, and a container a task started inside a sandbox was invisible to Cogmo's audit.
@@ -1048,53 +996,22 @@ Local-Docker is the only sandbox backend: the Daytona backend is removed, and `S
 
 ### Release `[confirmed]`
 
-The removal ships in the next major, built on the release-train branch `next-major` with the sysbox removal and the move to Temporal ([orchestration-temporal.md](orchestration-temporal.md) → Migration plan). Its PRs target `next-major`, and slice 2's title carries the `!`. `main` keeps the backend, the SDK hold and the `tar` floor until the train merges.
+The removal ships in the next major, built on the release-train branch `next-major` with the sysbox removal and the move to Temporal ([orchestration-temporal.md](orchestration-temporal.md) → Migration plan). Its PRs target `next-major`, and the title of the one that removes the backend carries the `!`. `main` keeps the backend, the SDK hold and the `tar` floor until the train merges.
 
 - **No drain.** Only the finished major is deployed, and it hosts no Inngest function, so no run that began on Daytona resumes on a build without it.
-- **Order.** Slices 2 and 3 land before Temporal's slice 5, which then ports the coding orchestrators without the `git-remote` transport's steps.
+- **Order.** The removal is on `next-major` ahead of Temporal's slice 5, which ports the coding orchestrators without the `git-remote` transport's steps.
 
-### What stays `[proposed]`
+### Stored shapes `[confirmed]`
 
-A flag, field or variant with one value left is deleted. Neither later consumer needs one kept: a connector task runs through the `ConnectorJobs` port with its own `connector` assignment and never reaches `SandboxClient` ([connectors.md → Coding on a connector](connectors.md#coding-on-a-connector-proposed)), and the [worker split](#worker-split-proposed) moves the whole local backend, bind mount included, to the worker.
-
-| Abstraction | After the removal | Why |
-|-|-|-|
-| `SandboxClient` / `SandboxSession` | Stay; the `TState` type parameter goes | Coding, the skills runner, register's sessions and the deps reaper depend on the interface and fake it in tests, and boot wraps it for lazy construction. |
-| `resume(state)`, `tryResumeByTaskId`, `deleteByTaskId` | Stay | A session handle can't cross a step or activity boundary, so each one re-attaches from the recorded state; execute finds the plan's container by task id; every teardown reaps by task id. |
-| `SandboxSessionState` | One shape, `{ taskId, containerRowId, dockerId }`; the `type` discriminant, the Zod schemas and `isLocalDockerSessionState` go, and `persist-container-id` always runs | One variant. Only `serializeState` and `deserializeState` parse with the schemas. |
-| `serializeState` / `deserializeState` | Deleted | No production caller: the state lives in step and activity results, never in a column. |
-| `backendId` | Deleted; execute writes the literal `"local-docker"` to `coding_tasks.resource_usage.sandbox.backend` | One value. |
-| `workingTreeTransport` | Deleted; coding always allocates a host-path worktree | One value, `bind-mount`. |
-| `depsCacheSharing` | Deleted; the runner always mounts the shared venv volume it is given | One value, `shared-volume`. |
-| `noNetworkSessions` | Deleted; every session can state `network: "none"` | One value, `true`. |
-| `siblingContainers` | Deleted; a coding session always sets `TESTCONTAINERS_RYUK_DISABLED` | One value, `host-proxy`, and one reader. |
-| `hostBindMount`, `customImage`, `volumes` | Deleted, and `SandboxCapabilities` with them | Nothing reads them. |
-| `WorktreeSpec` | `{ hostPath }`, without a discriminant | One variant. |
-| `SessionSpec.homeVolume`, `depsCacheVolume`, `network`, `dockerSocket` | Stay | Each still differs by caller. |
-| `ensureImagePresent`'s `resourceLimits` parameter, `ResourceLimits.disk_bytes` | Deleted | Only a Daytona snapshot bakes limits, and Local-Docker sets no disk quota. |
-| The exec lifecycle's `awaiting_stdin` state and `buffersStdin` | Deleted | Only the Daytona PTY needs the caller's whole stdin before it starts. |
-| `timeoutMs` / `idleTimeoutMs` | Stay | Local-Docker's hijacked attach socket can stall a stream the same way. |
-| The skills mirror's boot reconcile (`reconcileSkillsMirrorAtBoot`) | Deleted; the 10-minute tick and register's push stay | Its reason is a `git-remote` task branching from the remote's `main`. A Local-Docker task clones the local repo, so it branches from local `main`; the remote stays the PR base, which the tick keeps current. |
-
-### Inventory `[proposed]`
-
-Slices 1 to 4 have landed; the row below is what remains. Paths are under `apps/server/` unless they name the repo root. `knip.jsonc`, `progress.md` and `ci.yml` name nothing of Daytona's. `changelog.d/` and `design/reviews/` are history and stay. Each slice also moves every caller off what it deletes and deletes or rewrites that code's tests, keeping the coverage of what stays; the row lists a test only where it needs a decision. Each slice rewords the comments, test names, stub strings and todo entries that name what it deletes, wherever the row below doesn't list them; slice 5's grep gate catches any left in the paths it scans.
-
-| Slice | Code and config | Docs |
-|-|-|-|
-| 5 | `sandbox/index.ts`, `supervisor.ts`, `exec-state.ts`, `exec-run.ts`, `types.ts` and their callers, per [What stays](#what-stays-proposed) | sandbox.md → Backend Architecture |
-
-### Stored shapes `[proposed]`
-
-Slices 2–5 migrate nothing and write to no existing row.
+The removal migrates nothing and writes to no existing row.
 
 | Shape | Where | Decision |
 |-|-|-|
-| `{ type: "git-remote", branch, baseSha? }` | `coding_tasks.worktree_assignment` | The variant stays in `WorktreeAssignmentSchema`, since `jsonbZod` parses reads and writes with one schema and terminal rows must keep parsing. Slice 3 narrows `setTaskWorktreeAssignment` to the host-path variant; from slice 2 its `git-remote` caller is unreachable, since the only client advertises `bind-mount`. Three readers keep an arm for it: teardown returns `no_host_worktree`, and `buildWorktreeSpec` and `allocate-worktree` throw on it as an invariant. |
-| `{ type: "daytona", taskId, sandboxId }` | No column. Only the step results of Inngest runs, which the major never reads | The variant is deleted. |
-| `sandbox.backend: "daytona"` | `coding_tasks.resource_usage` | Kept: the field is a free string. |
+| `{ type: "git-remote", branch, baseSha? }` | `coding_tasks.worktree_assignment` | The variant stays in `WorktreeAssignmentSchema`, since `jsonbZod` parses reads and writes with one schema and terminal rows must keep parsing. `setTaskWorktreeAssignment` takes only the host-path variant, so nothing writes this one. Three readers keep an arm for it: teardown returns `no_host_worktree`, and `buildWorktreeSpec` and `allocate-worktree` throw on it as an invariant. |
+| `{ type: "daytona", taskId, sandboxId }` | No column. Only the step results of Inngest runs, which the major never reads | Deleted, and `SandboxSessionState` has no `type`. |
+| `sandbox.backend: "daytona"` | `coding_tasks.resource_usage` | Kept: the field is a free string. Execute writes `"local-docker"`. |
 | `not_run: no_offline_session` | a skill deploy's `tests` record (`SkillTestsRecordSchema`) | The enum value stays so stored rows parse, as `wasm_tier_held` does; nothing writes it. `no_shared_venv` keeps its writer, for a runner wired without a deps volume. |
-| `disk_bytes` | `containers.resource_limits` | The field goes in slice 5. Stored rows still parse, since `ResourceLimitsSchema` drops keys it doesn't name, and nothing reads the value back. |
+| `disk_bytes` | `containers.resource_limits` | The field is deleted: Local-Docker sets no disk quota. Stored rows still parse, since `ResourceLimitsSchema` drops keys it doesn't name. |
 | `daytona_api_key` | `secrets` | Stays; the sandbox stops reading it. After a refused start the previous release still needs it, and a provider named `daytona` stores its key under the same name and reads it through its own reference, so the removal deletes nothing by that name (todo.md → Namespace provider secrets). |
 | `cogmo/run/<task-id>` branches | each coding repo's remote | Nothing in the major deletes them. The operator does. |
 
@@ -1115,9 +1032,9 @@ deploy.md → Upgrading from Daytona carries the operator's steps: finish or can
 
 A rollback is the cutover's restore, allowed until the cutover is `done`. With the previous release's configuration it brings Daytona back as it was: the backup holds the rows and the key, and the cleanup hasn't run.
 
-### Failure modes `[proposed]`
+### Failure modes `[confirmed]`
 
-The unit is the `coding_tasks` row, keyed on its id. The removal adds no state, transition, failure reason or step ([coding-delegation.md → Task lifecycle](coding-delegation.md#task-lifecycle-confirmed)). What the cutover itself can fail at is in its own table.
+The unit is the `coding_tasks` row, keyed on its id. The removal adds no state, transition, failure reason or step ([coding-delegation.md → Task lifecycle](coding-delegation.md#task-lifecycle-confirmed)). What the cutover itself can fail at is in its own table. The cutover's re-arm of coding tasks, which three rows name, is `[proposed]`: it ships with Temporal's slice 5.
 
 | Crash point or condition | State it leaves | Why that's safe, or which residual it is |
 |-|-|-|
@@ -1128,27 +1045,15 @@ The unit is the `coding_tasks` row, keyed on its id. The removal adds no state, 
 | A run in flight at the stop whose task has ended (`cancelled`, `failed`, `pr_open`) | The terminal row; the run abandoned with Inngest | The re-arm reads only unfinished tasks. **Residual:** a sandbox the run hadn't torn down stays at Daytona until the operator's cleanup. |
 | A skill check, at registration or approval, cut off by the stop | No new row; a deploy being approved stays `pending_approval` | A check writes only once it has passed, and the user registers or approves again. **Residual:** its sandbox stays until the operator's cleanup, or is the organization owner's to delete in a shared one. |
 | The previous release's process still runs when the major starts | Two processes, the cutover's residual | The old one can assign `git-remote` to a task after the probe. **Residual:** the re-arm fails the task, or the first step the major runs for it throws on the assignment and the lane's failure report fails it. A task neither reaches, such as a parked plan or one whose report is lost, stays unfinished until the operator cancels it with `cogmo coding cancel`, which runs because the probe passes once the major has migrated. |
-| Stored rows the major reads: a terminal task's `git-remote` assignment, `sandbox.backend: "daytona"`, `not_run: no_offline_session` | Unchanged | Each still parses ([Stored shapes](#stored-shapes-proposed)). |
+| Stored rows the major reads: a terminal task's `git-remote` assignment, `sandbox.backend: "daytona"`, `not_run: no_offline_session` | Unchanged | Each still parses ([Stored shapes](#stored-shapes-confirmed)). |
 | `DAYTONA_API_URL`, `DAYTONA_ORGANIZATION_ID` or `COGMO_DAYTONA_API_KEY` still set; the `daytona_api_key` row | Ignored by the sandbox | Nothing in the sandbox reads them; a provider named `daytona` keeps reading its key. |
 | The operator skips the cleanup | The key valid, sandboxes and snapshots stored at Daytona, run branches on the remotes | **Residual:** Cogmo can't reach the account, and nothing sweeps the branches. |
-
-### Slices `[proposed]`
-
-Slices 1 to 4 have landed.
-
-| # | Title | Scope | Gates |
-|-|-|-|-|
-| 1 | `fix(coding): pin claude cli feature flags off; skill-authoring suite on local-docker` | The suite on `LocalDockerSandboxClient` as [testing.md → Skill-Authoring Integration](testing.md#skill-authoring-integration-confirmed) designs it, run in Container E2E. A skills toolchain bump stops needing a Daytona record run, and most need none. | `pnpm typecheck && pnpm lint && pnpm knip`; the suite and `claude-cli.integration.test.ts` replay in `.github/workflows/container-e2e.yml`, which fails on a skipped test. |
-| 2 | `feat(sandbox)!: remove the daytona backend` | The backend, its setup step, env variables, tests, mocks, fixtures and `@daytona/sdk` with the workspace floors only it needed; the two refusals ([Operator upgrade](#operator-upgrade-confirmed)). The `git-remote` code stays for slice 3; nothing assigns the transport any more. | `pnpm typecheck && pnpm lint && pnpm knip && pnpm test`, the integration tier, and a frozen install. Tests: env validation and `cogmo seed` refuse `daytona`; the probe refuses a `git-remote` row in each non-terminal status that can hold an assignment (all but `queued`), names its id and leaves a pending migration unapplied; it passes with only terminal `git-remote` rows, with a non-terminal host-path row, with no `coding_tasks` table, and once `owed_events` exists, before `orchestration_cutovers` and with no cutover row, a `rearming` one or a `done` one. |
-| 3 | `refactor(coding): drop the git-remote transport` | The `git-remote` transport's code and steps, run-branch cleanup with its orphan sweep, and the skills mirror's boot reconcile, with their tests, recorded histories and docs. | Unit files touched; the integration tier with `verify-orchestrator.integration.test.ts`'s peers; the mirror tick's tests. |
-| 4 | `refactor(skills): drop the per-backend branches` | The skills code's branches on `depsCacheSharing` and `noNetworkSessions` with their tests, the `no_offline_session` writer, skills.md's `per-sandbox` and Daytona text, and deploy.md's pool and deps-volume rows. | Unit files touched; `container-e2e.yml`'s skills suites. |
-| 5 | `refactor(sandbox): collapse the capability flags` | Inventory row 5. | `pnpm typecheck && pnpm knip`, unit files touched, `container-e2e.yml`. `git grep -i -e daytona -e git-remote -- apps .github pnpm-workspace.yaml .env.example` returns only: the env refusal and the probe with their messages and tests, the `git-remote` assignment variant with its three reader arms and their tests, the stored `resource_usage` backend in `agent/coding/store/store.test.ts`, and `apps/server/migrations/`. |
 
 ## Module Structure `[confirmed]`
 
 ```text
 src/sandbox/
-  index.ts                     — public API: SandboxClient, SandboxSession, options, capabilities
+  index.ts                     — public API: SandboxClient, SandboxSession, their options and state
   types.ts                     — shared schemas (labels, resource limits)
   labels.ts                    — the `cogmo.*` label keys
   factory.ts                   — constructs the Local-Docker client
