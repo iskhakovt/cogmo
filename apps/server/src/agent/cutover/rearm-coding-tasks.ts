@@ -10,20 +10,37 @@
  *   a second plan would bill a full session again;
  * - `awaiting_approval`, unstamped, from a user: `coding-progress` alone, so
  *   the renderer posts the plan's keyboard from the row once the channels
- *   start.
+ *   start;
+ * - `awaiting_approval`, stamped, or unstamped from a trigger with no
+ *   interactive gate: the gate cleared (`approvePlanIfPending`), then its
+ *   `coding/task/plan-approved` at the row's stamp;
+ * - `executing`: `cutover_abandoned`, since a second session would bill
+ *   the execute session again;
+ * - `pending_fix`: the task's containers removed and its askpass dir
+ *   released, the cleanup its verify run ran after the hand-back, then its
+ *   `coding/task/presubmit-refused` at the row's pass.
  *
- * Every item uses its normal path's id, so a re-run lands once, and the plan
- * claim makes a repeated start safe. Resolves to the number of tasks
- * re-armed.
+ * With no coding sandbox configured, a task waiting on a plan or execute
+ * run is `cutover_abandoned`, since no run could take it. Every item uses
+ * its normal path's id, so a re-run lands once, and the claims make a
+ * repeated trigger safe. Resolves to the number of tasks re-armed.
  */
 
 import { err, ok, type Result } from "neverthrow";
 import { match, P } from "ts-pattern";
 import type { Transactor } from "../../db/index.js";
-import { buildCodingTaskFailedEvent, buildCodingTaskStartEvent } from "../../inngest/events.js";
+import {
+  buildCodingTaskFailedEvent,
+  buildCodingTaskPlanApprovedEvent,
+  buildCodingTaskPresubmitRefusedEvent,
+  buildCodingTaskStartEvent,
+} from "../../inngest/events.js";
 import { logger } from "../../logger.js";
+import { cleanupAskpass } from "../../sandbox/askpass.js";
+import type { SandboxClient } from "../../sandbox/index.js";
 import type { DispatchError, Dispatcher } from "../../temporal/flow/dispatcher.js";
 import { type OwedEventStore, refusedOf } from "../../temporal/store/index.js";
+import { planGateEmission } from "../coding/plan-gate.js";
 import type { CodingStore, CutoverTask } from "../coding/store/index.js";
 import type { CutoverBounds } from "./run-cutover.js";
 
@@ -31,13 +48,20 @@ const log = logger.child({ component: "cutover.coding" });
 
 export interface RearmCodingTasksDeps {
   runInTx: Transactor;
-  store: Pick<CodingStore, "listTasksForCutover" | "failTaskIfNonTerminal">;
+  store: Pick<
+    CodingStore,
+    "listTasksForCutover" | "failTaskIfNonTerminal" | "approvePlanIfPending"
+  >;
   owedEvents: Pick<OwedEventStore, "record">;
   /** The dispatcher on the Temporal client: the re-arm reaches Temporal alone. */
   dispatcher: Pick<Dispatcher, "emit" | "startRun">;
-  /** Whether a coding sandbox is configured, so a plan run can take a queued task. */
-  codingSandbox: "configured" | "absent";
+  /** The coding sandbox a plan or execute run would take a task into, with the askpass root a verify run used. */
+  codingSandbox: CodingSandboxAtCutover;
 }
+
+export type CodingSandboxAtCutover =
+  | { kind: "configured"; sandbox: Pick<SandboxClient, "deleteByTaskId">; askpassBaseDir: string }
+  | { kind: "absent" };
 
 export async function rearmCodingTasks(
   deps: RearmCodingTasksDeps,
@@ -59,42 +83,104 @@ function rearm(
   task: CutoverTask,
 ): Promise<Result<boolean, DispatchError>> {
   const start = buildCodingTaskStartEvent({ taskId: task.id });
-  return match(task)
-    .returnType<Promise<Result<boolean, DispatchError>>>()
-    .with({ status: "queued" }, async () =>
-      match(deps.codingSandbox)
-        .returnType<Promise<Result<boolean, DispatchError>>>()
-        .with("configured", async () => (await deps.dispatcher.emit([start])).map(() => true))
-        .with("absent", async () => {
-          await abandon(deps, task.id);
-          return ok(true);
-        })
-        .exhaustive(),
-    )
-    .with({ status: "planning" }, async () => {
-      await abandon(deps, task.id);
-      return ok(true);
-    })
-    .with({ status: "awaiting_approval", planApprovedAt: null, triggerSource: "user" }, async () =>
-      (await deps.dispatcher.startRun("coding-progress", start)).map(() => true),
-    )
-    .with(
-      { status: "awaiting_approval" },
-      {
-        status: P.union(
-          "executing",
-          "pending_verify",
-          "verifying",
-          "pending_fix",
-          "pushed",
-          "pr_open",
-          "failed",
-          "cancelled",
-        ),
-      },
-      async () => ok(false),
-    )
-    .exhaustive();
+  /** The trigger of a run that takes the task into the sandbox, or the abandon without one. */
+  const sandboxed = (
+    trigger: (
+      sandbox: Extract<CodingSandboxAtCutover, { kind: "configured" }>,
+    ) => Promise<Result<boolean, DispatchError>>,
+  ) =>
+    match(deps.codingSandbox)
+      .returnType<Promise<Result<boolean, DispatchError>>>()
+      .with({ kind: "configured" }, trigger)
+      .with({ kind: "absent" }, async () => {
+        await abandon(deps, task.id);
+        return ok(true);
+      })
+      .exhaustive();
+  return (
+    match(task)
+      .returnType<Promise<Result<boolean, DispatchError>>>()
+      .with({ status: "queued" }, () =>
+        sandboxed(async () => (await deps.dispatcher.emit([start])).map(() => true)),
+      )
+      .with({ status: P.union("planning", "executing") }, async () => {
+        await abandon(deps, task.id);
+        return ok(true);
+      })
+      .with(
+        { status: "awaiting_approval", planApprovedAt: null, triggerSource: "user" },
+        async () => (await deps.dispatcher.startRun("coding-progress", start)).map(() => true),
+      )
+      // No interactive gate: the plan run's hand-off would have cleared it.
+      .with(
+        {
+          status: "awaiting_approval",
+          planApprovedAt: null,
+          triggerSource: P.union("evolution", "signal_pipeline"),
+        },
+        () => sandboxed(() => approve(deps, task.id)),
+      )
+      .with({ status: "awaiting_approval", planApprovedAt: P.nonNullable }, () =>
+        sandboxed(() => approve(deps, task.id)),
+      )
+      .with({ status: "pending_fix" }, () =>
+        sandboxed((configured) => grantFix(deps, configured, task)),
+      )
+      .with(
+        {
+          status: P.union(
+            "pending_verify",
+            "verifying",
+            "pushed",
+            "pr_open",
+            "failed",
+            "cancelled",
+          ),
+        },
+        async () => ok(false),
+      )
+      .exhaustive()
+  );
+}
+
+/**
+ * The gate cleared and its trigger sent: a stamped task's stamp is reused,
+ * an unstamped one is stamped now, as the plan run's hand-off does. A task
+ * no longer pending owes nothing.
+ */
+async function approve(
+  deps: RearmCodingTasksDeps,
+  taskId: string,
+): Promise<Result<boolean, DispatchError>> {
+  const mintedAt = new Date();
+  const approval = await deps.runInTx((tx) =>
+    deps.store.approvePlanIfPending(tx, taskId, mintedAt),
+  );
+  const emission = planGateEmission(approval, mintedAt);
+  if (emission === null) return ok(false);
+  const approved = buildCodingTaskPlanApprovedEvent({ taskId, approvedAt: emission.approvedAt });
+  return (await deps.dispatcher.emit([approved])).map(() => true);
+}
+
+/**
+ * The hand-back's cleanup, then the fix pass's trigger. A removal that fails
+ * is logged: the fix pass's create removes the task's containers first, and
+ * fails the task if it can't.
+ */
+async function grantFix(
+  deps: RearmCodingTasksDeps,
+  configured: Extract<CodingSandboxAtCutover, { kind: "configured" }>,
+  task: CutoverTask,
+): Promise<Result<boolean, DispatchError>> {
+  await configured.sandbox.deleteByTaskId(task.id).catch((deleteErr: unknown) => {
+    log.warn({ err: deleteErr, taskId: task.id }, "cutover: task container removal unconfirmed");
+  });
+  cleanupAskpass({ baseDir: configured.askpassBaseDir, rootTaskId: task.id });
+  const refused = buildCodingTaskPresubmitRefusedEvent({
+    taskId: task.id,
+    fixPass: task.presubmitFixPasses,
+  });
+  return (await deps.dispatcher.emit([refused])).map(() => true);
 }
 
 /** `cutover_abandoned`, with `task-failed` owed; a task already terminal keeps its status. */

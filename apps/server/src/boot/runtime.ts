@@ -13,7 +13,10 @@ import { match } from "ts-pattern";
 import { codingLeafFunctions } from "../agent/coding/leaf-functions.js";
 import { codingTaskFunctions } from "../agent/coding/task-functions.js";
 import { cooldownLapseWakeFunction } from "../agent/cooldown-lapse-wake.js";
-import { rearmCodingTasks } from "../agent/cutover/rearm-coding-tasks.js";
+import {
+  type CodingSandboxAtCutover,
+  rearmCodingTasks,
+} from "../agent/cutover/rearm-coding-tasks.js";
 import { rearmGateWaiters } from "../agent/cutover/rearm-gate-waiters.js";
 import { rearmIdleTimers } from "../agent/cutover/rearm-idle-timers.js";
 import { rearmInbound } from "../agent/cutover/rearm-inbound.js";
@@ -98,7 +101,7 @@ async function cutoverAtBoot(
   core: CoreDeps,
   dispatcher: Dispatcher,
   idleTimeoutMs: number,
-  codingSandbox: "configured" | "absent",
+  codingSandbox: CodingSandboxAtCutover,
 ): Promise<void> {
   const deps = { runInTx: core.runInTx, agentStore: core.agentStore, dispatcher, idleTimeoutMs };
   const gateDeps = { runInTx: core.runInTx, runStore: core.pipelineRunStore, dispatcher };
@@ -183,7 +186,13 @@ export async function bootstrapRuntime(
     core,
     orchestration.dispatcher,
     timing.idleTimeoutMs,
-    sandbox.codingSandbox ? "configured" : "absent",
+    sandbox.codingSandbox
+      ? {
+          kind: "configured",
+          sandbox: sandbox.codingSandbox,
+          askpassBaseDir: env.SANDBOX_ASKPASS_DIR,
+        }
+      : { kind: "absent" },
   );
 
   // Before the channels start, so an edge's first tap has a relay to wake.

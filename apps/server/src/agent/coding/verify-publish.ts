@@ -17,7 +17,7 @@ import type { CodingRun, TaskStoreDeps } from "./coding-run.js";
 import { commitAuthorFor, runCommitAndPush } from "./commit-push.js";
 import { runOpenPr } from "./open-pr.js";
 import {
-  emitPresubmitRefused,
+  type HandBackDeps,
   transitionPendingFix,
   type VerifySandboxLease,
 } from "./presubmit-hand-back.js";
@@ -33,7 +33,7 @@ import type { PrMetadata, TaskFailure, WorktreeAssignment } from "./types.js";
  * `coding/task/pushed` is out. `failed`: the pre-submit failed the task,
  * which reads `failed` with `coding/task/failed` out. `handed_back`: the task
  * reads `pending_fix`, the run's sandbox and askpass dir are reaped, and
- * `coding/task/presubmit-refused` is out. `left`: the task moved out of
+ * `coding/task/presubmit-refused` is owed with the transition. `left`: the task moved out of
  * `verifying` under the run (a Cancel during the suite, the push or the dry
  * run), so neither the event nor the PR follows. Past the push the branch
  * stays upstream for a re-delegate.
@@ -76,7 +76,7 @@ export interface OpenTaskPrArgs {
  */
 export async function pushVerifiedBranch(
   run: CodingRun,
-  deps: TaskStoreDeps & { presubmit: PresubmitDeps },
+  deps: HandBackDeps & { presubmit: PresubmitDeps },
   inngest: EventPublisher,
   args: {
     task: CodingTaskRow;
@@ -147,24 +147,24 @@ export async function pushVerifiedBranch(
 }
 
 /**
- * A refusal with a pass left: `transition-pending-fix`, then
- * `teardown-before-fix` and `emit-presubmit-refused`, granting pass
+ * A refusal with a pass left: `teardown-before-fix`, then
+ * `transition-pending-fix` with `presubmit-refused` owed, granting pass
  * `fixPass + 1`. A run whose earlier build already failed the task on this
  * refusal, or carried on past it, goes on as that build would.
  */
 async function handBack(
   run: CodingRun,
-  deps: TaskStoreDeps,
+  deps: HandBackDeps,
   inngest: EventPublisher,
   args: { failure: TaskFailure; branchSha: string; fixPass: number; lease: VerifySandboxLease },
 ): Promise<Result<PushOutcome, TaskFailure>> {
+  await args.lease.tearDownBeforeFix(run);
   const pending = await transitionPendingFix(run, deps, args.fixPass);
   return await match(pending)
-    .with({ kind: "advanced" }, async (): Promise<Result<PushOutcome, TaskFailure>> => {
-      await args.lease.tearDownBeforeFix(run);
-      await emitPresubmitRefused(run, args.fixPass + 1);
-      return ok({ kind: "handed_back" });
-    })
+    .with(
+      { kind: "advanced" },
+      async (): Promise<Result<PushOutcome, TaskFailure>> => ok({ kind: "handed_back" }),
+    )
     .with({ kind: "failed_by_run" }, () =>
       failPresubmit(run, deps, inngest, args.failure, args.branchSha),
     )

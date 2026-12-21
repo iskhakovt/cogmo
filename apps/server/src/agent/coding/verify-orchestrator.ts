@@ -32,6 +32,8 @@ import {
   resolveGitHubIdentity,
 } from "../../secrets/github.js";
 import type { SecretsStore } from "../../secrets/store/index.js";
+import type { OwedEventRelay } from "../../temporal/owed/relay.js";
+import type { OwedEventStore } from "../../temporal/store/index.js";
 import { abortedWithoutSignal } from "./aborted.js";
 import { AskpassLease } from "./askpass-lease.js";
 import type { loadCodingSandboxEnv } from "./auth.js";
@@ -59,6 +61,9 @@ const log = logger.child({ component: "coding.verify-orchestrator" });
 export interface VerifyOrchestratorDeps {
   runInTx: Transactor;
   store: CodingStore;
+  /** Records a hand-back's `presubmit-refused` in its transaction. */
+  owedEvents: Pick<OwedEventStore, "record">;
+  relay: Pick<OwedEventRelay, "wake">;
   sandbox: SandboxClient;
   /** Resolves `github_identity:<name>` rows. */
   secretsStore: SecretsStore;
@@ -77,7 +82,7 @@ export interface VerifyOrchestratorDeps {
    * PAT isn't known until the identity bundle is decrypted per-task.
    */
   octokitFactory?: (pat: string) => Octokit;
-  /** Test-only — same role as `CodingOrchestratorDeps.loadCodingSandboxEnv`. */
+  /** Test-only override for the in-sandbox coding-auth resolver. */
   loadCodingSandboxEnv?: typeof loadCodingSandboxEnv;
   /** Test-only — see `TeardownDeps.salvageScratchGitDir`. */
   salvageScratchGitDir?: string;

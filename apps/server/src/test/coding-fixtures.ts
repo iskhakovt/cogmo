@@ -23,6 +23,7 @@ import {
   type CodingTaskRow,
   type CodingTaskStatus,
   isTerminalCodingTaskStatus,
+  type TaskLeftRow,
 } from "../agent/coding/store/index.js";
 import { codingTasks } from "../agent/coding/store/schema.js";
 import type { PresubmitVerdict, PrMetadata, WorktreeAssignment } from "../agent/coding/types.js";
@@ -210,11 +211,23 @@ export function statefulCodingStore(
   store.setTaskContainerId.mockImplementation(async (_tx, _id, containerId) => {
     task = { ...task, containerId };
   });
-  store.setTaskResourceUsage.mockImplementation(async (_tx, _id, usage) => {
+  /** Where the task went for a token that doesn't own it, as the real store reports it. */
+  const leftFor = (token: string): TaskLeftRow | null => {
+    const live = ["planning", "executing", "verifying", "pushed"].includes(task.status);
+    if (live && task.claimedByRunId === token) return null;
+    const via = isTerminalCodingTaskStatus(task.status) ? "ended" : "moved";
+    return { kind: "left", via, status: task.status };
+  };
+  store.setTaskResourceUsage.mockImplementation(async (_tx, _id, token, usage) => {
+    const left = leftFor(token);
+    if (left !== null) return left;
     // The real store merges into the existing blob rather than replacing it.
     task = { ...task, resourceUsage: { ...(task.resourceUsage ?? {}), ...usage } };
+    return { kind: "written" };
   });
-  store.addTaskResourceUsage.mockImplementation(async (_tx, _id, usage, fixPass) => {
+  store.addTaskResourceUsage.mockImplementation(async (_tx, _id, token, usage, fixPass) => {
+    const left = leftFor(token);
+    if (left !== null) return left;
     const prior = task.resourceUsage ?? {};
     if ((prior.counted_fix_pass ?? 0) >= fixPass) return { kind: "already_counted" };
     const sum = (key: keyof typeof usage) => {
@@ -233,13 +246,14 @@ export function statefulCodingStore(
     };
     return { kind: "added" };
   });
-  store.setTaskSandboxDeletedAt.mockImplementation(async (_tx, _id, deletedAt) => {
-    // Real store gates on a sandbox block existing AND `deleted_at` being
-    // unset, which makes the stamp idempotent under replay. Mirroring both
-    // keeps "deleted_at without created_at" unrepresentable and stops a
-    // double stamp passing here that the real store would ignore.
+  store.setTaskSandboxDeletedAt.mockImplementation(async (_tx, _id, claimant, deletedAt) => {
+    // Real store gates on the claimant, a sandbox block existing AND
+    // `deleted_at` being unset, which makes the stamp idempotent under
+    // replay. Mirroring them keeps "deleted_at without created_at"
+    // unrepresentable and stops a stamp passing here that the real store
+    // would ignore.
     const sandbox = task.resourceUsage?.sandbox;
-    if (!sandbox || sandbox.deleted_at) return;
+    if (task.claimedByRunId !== claimant || !sandbox || sandbox.deleted_at) return;
     task = {
       ...task,
       resourceUsage: { ...task.resourceUsage, sandbox: { ...sandbox, deleted_at: deletedAt } },

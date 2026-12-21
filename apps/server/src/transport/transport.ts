@@ -199,7 +199,12 @@ export function createTransport(deps: TransportDeps): Transport {
       secretsStore: deps.secretsStore,
       reposDir: deps.reposDir,
     }),
-    coding: createCoding({ ...ctx, inngest, codingStore: deps.codingStore }),
+    coding: createCoding({
+      ...ctx,
+      codingStore: deps.codingStore,
+      owedEvents: deps.owedEvents,
+      relay: deps.owedRelay,
+    }),
     pipelines: createPipelines({ ...ctx, inngest, pipelineRunStore: deps.pipelineRunStore }),
     skills: createSkills({ ...ctx, skillRunner: deps.skillRunner, skillStore: deps.skillStore }),
     scheduling: createScheduling(ctx),

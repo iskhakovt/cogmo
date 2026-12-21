@@ -25,6 +25,8 @@ const EXPECTED = [
   "coding-announce-task-failure",
   "coding-auto-register-skill",
   "coding-progress",
+  "coding-task-execute",
+  "coding-task-execute-fix",
   "coding-task-run-failed",
   "coding-task-start",
   "coding-task-start-cancelled",

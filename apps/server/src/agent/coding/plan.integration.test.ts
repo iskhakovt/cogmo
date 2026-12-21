@@ -113,6 +113,11 @@ const activities: CodingTaskActivities = {
   createTaskSandbox: (args) => scripted("createTaskSandbox", args, STATE),
   runPlanSession: (args) => scripted("runPlanSession", args, "completed" as const),
   parkPlan: (args) => scripted("parkPlan", args, { gate: "human_tap" as const }),
+  checkExecutable: (args) => plain("checkExecutable", args, { session: "resume" as const }),
+  tryResumeTaskSandbox: (args) => plain("tryResumeTaskSandbox", args, null),
+  runExecuteSession: (args) => scripted("runExecuteSession", args, { tokens: null }),
+  handOffToVerify: (args) => scripted("handOffToVerify", args, "handed_off" as const),
+  readHandOff: (args) => plain("readHandOff", args, "moved" as const),
   notifyPlanFinalized: (args) => plain("notifyPlanFinalized", args, undefined),
   recordRunFailure: async (args) =>
     plain("recordRunFailure", args, {
@@ -239,9 +244,14 @@ describe("codingPlanWorkflow", () => {
       "releaseTaskSandbox",
       "notifyCodingStream",
     ]);
-    expect(argsOf(taskId, "releaseTaskSandbox")).toEqual({ taskId, stamp: true });
+    const { runId } = await flow.temporal.client.workflow.getHandle(workflowId).describe();
+    expect(argsOf(taskId, "releaseTaskSandbox")).toEqual({
+      taskId,
+      token: `${workflowId}@${runId}`,
+    });
     expect(argsOf(taskId, "notifyCodingStream")).toEqual({
       taskId,
+      phase: "plan",
       notice: "failed",
     });
   });
@@ -260,6 +270,7 @@ describe("codingPlanWorkflow", () => {
     ]);
     expect(argsOf(taskId, "notifyCodingStream")).toEqual({
       taskId,
+      phase: "plan",
       notice: "ended",
     });
   });

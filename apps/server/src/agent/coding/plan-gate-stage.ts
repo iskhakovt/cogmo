@@ -15,7 +15,7 @@ import { exitOfLeft, type OwnedWriteDeps, type RunOwner } from "./fail-owned-tas
 import { planGateEmission } from "./plan-gate.js";
 import type { PlanStreamHandle } from "./progress-stream.js";
 import type { RunExit } from "./run-exit.js";
-import { type CodingTaskRow, isTerminalCodingTaskStatus } from "./store/index.js";
+import { type CodingTaskRow, leftRow } from "./store/index.js";
 
 const log = logger.child({ component: "coding.plan-gate" });
 
@@ -54,11 +54,7 @@ export async function parkPlan(
       .returnType<Promise<HandOff>>()
       .with({ kind: "stale" }, async ({ status }) => ({
         kind: "not_moved",
-        exit: exitOfLeft({
-          kind: "left",
-          via: isTerminalCodingTaskStatus(status) ? "ended" : "moved",
-          status,
-        }),
+        exit: exitOfLeft(leftRow(status)),
       }))
       .with({ kind: "not_found" }, async (row) => ({ kind: "not_moved", exit: exitOfLeft(row) }))
       .with({ kind: "transitioned" }, () => clearGate(tx))

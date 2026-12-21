@@ -123,11 +123,12 @@ describe("releaseTaskSandbox", () => {
   it("removes the task's containers and stamps the removal", async () => {
     const d = deps(async () => {});
 
-    expect(await releaseTaskSandbox(d, { taskId: "t", stamp: true })).toBe("removed");
+    expect(await releaseTaskSandbox(d, { taskId: "t", token: "run-1" })).toBe("removed");
     expect(d.sandbox.deleteByTaskId).toHaveBeenCalledWith("t");
     expect(d.store.setTaskSandboxDeletedAt).toHaveBeenCalledWith(
       expect.anything(),
       "t",
+      "run-1",
       expect.any(String),
     );
   });
@@ -137,7 +138,7 @@ describe("releaseTaskSandbox", () => {
       throw new Error("daemon refused");
     });
 
-    expect(await releaseTaskSandbox(d, { taskId: "t", stamp: true })).toBe("unconfirmed");
+    expect(await releaseTaskSandbox(d, { taskId: "t", token: "run-1" })).toBe("unconfirmed");
     expect(d.store.setTaskSandboxDeletedAt).not.toHaveBeenCalled();
   });
 });

@@ -68,6 +68,17 @@ async function seedRepo(name = "cogmo"): Promise<string> {
   return row.id;
 }
 
+/** The token the usage tests' run claims its task under. */
+const USAGE_TOKEN = "coding-task-execute:plan-approved-t@run-1";
+
+/** Claims a queued task at `planning` under {@link USAGE_TOKEN}, for the owned usage writes. */
+async function claimForUsage(taskId: string): Promise<void> {
+  const claim = await tx((trx) =>
+    store.transitionTaskStatus(trx, taskId, "queued", "planning", { claim: USAGE_TOKEN }),
+  );
+  expect(claim).toEqual({ kind: "transitioned" });
+}
+
 /** Create a real conversation (user → profile → conversation) for the FK. */
 async function seedConversation(): Promise<string> {
   const user = await tx((trx) => agentStore.createUser(trx));
@@ -663,9 +674,9 @@ describe("DrizzleCodingStore", () => {
           backend: "claude",
         }),
       );
-      await parkCodingTaskAt(tx, store, t.id, "planning");
+      await claimForUsage(t.id);
       await tx((trx) =>
-        store.setTaskResourceUsage(trx, t.id, {
+        store.setTaskResourceUsage(trx, t.id, USAGE_TOKEN, {
           memory_bytes: { managed: 1024, user: 2048, project: 512 },
           tokens_input: 5000,
           tokens_output: 1200,
@@ -688,8 +699,27 @@ describe("DrizzleCodingStore", () => {
       );
       await expect(
         // @ts-expect-error: intentionally invalid input — verifies runtime Zod rejection
-        tx((trx) => store.setTaskResourceUsage(trx, t.id, { unknown_field: 1 })),
+        tx((trx) => store.setTaskResourceUsage(trx, t.id, USAGE_TOKEN, { unknown_field: 1 })),
       ).rejects.toThrow();
+    });
+
+    it("setTaskResourceUsage refuses a token that does not own the task", async () => {
+      const repoId = await seedRepo();
+      const t = await tx((trx) =>
+        store.insertTask(trx, { repoId, goal: "g", triggerSource: "user", backend: "claude" }),
+      );
+      await claimForUsage(t.id);
+
+      expect(
+        await tx((trx) =>
+          store.setTaskResourceUsage(trx, t.id, "another@run", { tokens_input: 1 }),
+        ),
+      ).toEqual({ kind: "left", via: "moved", status: "planning" });
+      await tx((trx) => store.cancelTaskIfActive(trx, t.id, "user_cancelled"));
+      expect(
+        await tx((trx) => store.setTaskResourceUsage(trx, t.id, USAGE_TOKEN, { tokens_input: 1 })),
+      ).toEqual({ kind: "left", via: "ended", status: "cancelled" });
+      expect((await tx((trx) => store.getTask(trx, t.id)))?.resourceUsage).toBeNull();
     });
 
     it("setTaskResourceUsage shallow-merges across calls (prior fields preserved)", async () => {
@@ -706,10 +736,10 @@ describe("DrizzleCodingStore", () => {
           backend: "claude",
         }),
       );
-      await parkCodingTaskAt(tx, store, t.id, "planning");
+      await claimForUsage(t.id);
       // First write: sandbox lifecycle at create-container time.
       await tx((trx) =>
-        store.setTaskResourceUsage(trx, t.id, {
+        store.setTaskResourceUsage(trx, t.id, USAGE_TOKEN, {
           sandbox: {
             backend: "daytona",
             created_at: "2026-05-11T10:00:00.000Z",
@@ -719,7 +749,7 @@ describe("DrizzleCodingStore", () => {
       );
       // Second write: CLI usage from result events. Must not clobber sandbox.
       await tx((trx) =>
-        store.setTaskResourceUsage(trx, t.id, {
+        store.setTaskResourceUsage(trx, t.id, USAGE_TOKEN, {
           tokens_input: 5000,
           tokens_output: 1200,
           cost_usd: 0.42,
@@ -728,7 +758,7 @@ describe("DrizzleCodingStore", () => {
       // Third write: deleted_at appended. Caller is expected to pass
       // the full nested object (top-level merge replaces `sandbox`).
       await tx((trx) =>
-        store.setTaskResourceUsage(trx, t.id, {
+        store.setTaskResourceUsage(trx, t.id, USAGE_TOKEN, {
           sandbox: {
             backend: "daytona",
             created_at: "2026-05-11T10:00:00.000Z",
@@ -762,9 +792,9 @@ describe("DrizzleCodingStore", () => {
           backend: "claude",
         }),
       );
-      await parkCodingTaskAt(tx, store, t.id, "planning");
+      await claimForUsage(t.id);
       await tx((trx) =>
-        store.setTaskResourceUsage(trx, t.id, {
+        store.setTaskResourceUsage(trx, t.id, USAGE_TOKEN, {
           sandbox: {
             backend: "daytona",
             created_at: "2026-05-11T12:00:00.000Z",
@@ -773,7 +803,9 @@ describe("DrizzleCodingStore", () => {
           tokens_input: 1000,
         }),
       );
-      await tx((trx) => store.setTaskSandboxDeletedAt(trx, t.id, "2026-05-11T12:03:14.000Z"));
+      await tx((trx) =>
+        store.setTaskSandboxDeletedAt(trx, t.id, USAGE_TOKEN, "2026-05-11T12:03:14.000Z"),
+      );
 
       const row = await tx((trx) => store.getTask(trx, t.id));
       expect(row?.resourceUsage?.sandbox?.deleted_at).toBe("2026-05-11T12:03:14.000Z");
@@ -782,6 +814,30 @@ describe("DrizzleCodingStore", () => {
       expect(row?.resourceUsage?.sandbox?.backend).toBe("daytona");
       expect(row?.resourceUsage?.sandbox?.created_at).toBe("2026-05-11T12:00:00.000Z");
       expect(row?.resourceUsage?.tokens_input).toBe(1000);
+    });
+
+    it("setTaskSandboxDeletedAt stamps nothing for a run that is not the claimant", async () => {
+      const repoId = await seedRepo();
+      const t = await tx((trx) =>
+        store.insertTask(trx, { repoId, goal: "g", triggerSource: "user", backend: "claude" }),
+      );
+      await claimForUsage(t.id);
+      await tx((trx) =>
+        store.setTaskResourceUsage(trx, t.id, USAGE_TOKEN, {
+          sandbox: {
+            backend: "fake",
+            created_at: "2026-05-11T12:00:00.000Z",
+            provisioned: { cpu: 1, memory_bytes: 1 },
+          },
+        }),
+      );
+
+      await tx((trx) =>
+        store.setTaskSandboxDeletedAt(trx, t.id, "another-run", "2026-05-11T12:03:14.000Z"),
+      );
+
+      const row = await tx((trx) => store.getTask(trx, t.id));
+      expect(row?.resourceUsage?.sandbox?.deleted_at).toBeUndefined();
     });
 
     it("setTaskSandboxDeletedAt is a no-op when sandbox block is absent", async () => {
@@ -794,10 +850,12 @@ describe("DrizzleCodingStore", () => {
           backend: "claude",
         }),
       );
-      await parkCodingTaskAt(tx, store, t.id, "planning");
+      await claimForUsage(t.id);
       // No sandbox block was ever written — resume-path task or legacy row.
-      await tx((trx) => store.setTaskResourceUsage(trx, t.id, { tokens_input: 500 }));
-      await tx((trx) => store.setTaskSandboxDeletedAt(trx, t.id, "2026-05-11T13:00:00.000Z"));
+      await tx((trx) => store.setTaskResourceUsage(trx, t.id, USAGE_TOKEN, { tokens_input: 500 }));
+      await tx((trx) =>
+        store.setTaskSandboxDeletedAt(trx, t.id, USAGE_TOKEN, "2026-05-11T13:00:00.000Z"),
+      );
       const row = await tx((trx) => store.getTask(trx, t.id));
       expect(row?.resourceUsage?.sandbox).toBeUndefined();
       expect(row?.resourceUsage?.tokens_input).toBe(500);
@@ -813,9 +871,9 @@ describe("DrizzleCodingStore", () => {
           backend: "claude",
         }),
       );
-      await parkCodingTaskAt(tx, store, t.id, "planning");
+      await claimForUsage(t.id);
       await tx((trx) =>
-        store.setTaskResourceUsage(trx, t.id, {
+        store.setTaskResourceUsage(trx, t.id, USAGE_TOKEN, {
           sandbox: {
             backend: "daytona",
             created_at: "2026-05-11T14:00:00.000Z",
@@ -826,7 +884,9 @@ describe("DrizzleCodingStore", () => {
       );
       // Second call attempts to overwrite — WHERE clause gates on
       // deleted_at IS NULL, so this is a no-op.
-      await tx((trx) => store.setTaskSandboxDeletedAt(trx, t.id, "2026-05-11T14:30:00.000Z"));
+      await tx((trx) =>
+        store.setTaskSandboxDeletedAt(trx, t.id, USAGE_TOKEN, "2026-05-11T14:30:00.000Z"),
+      );
       const row = await tx((trx) => store.getTask(trx, t.id));
       expect(row?.resourceUsage?.sandbox?.deleted_at).toBe("2026-05-11T14:05:00.000Z");
     });
@@ -1814,7 +1874,7 @@ describe("DrizzleCodingStore", () => {
           backend: "claude",
         }),
       );
-      await parkCodingTaskAt(tx, store, t.id, "planning");
+      await claimForUsage(t.id);
       return t.id;
     }
     const usageOf = async (id: string) =>
@@ -1823,7 +1883,7 @@ describe("DrizzleCodingStore", () => {
     it("sums each counter with the row's in one write, keeping the other keys", async () => {
       const id = await seedPlanning();
       await tx((trx) =>
-        store.setTaskResourceUsage(trx, id, {
+        store.setTaskResourceUsage(trx, id, USAGE_TOKEN, {
           tokens_input: 100,
           tokens_output: 20,
           cost_usd: 0.05,
@@ -1835,6 +1895,7 @@ describe("DrizzleCodingStore", () => {
         store.addTaskResourceUsage(
           trx,
           id,
+          USAGE_TOKEN,
           { tokens_input: 40, tokens_output: 7, cost_usd: 0.1 },
           1,
         ),
@@ -1851,9 +1912,9 @@ describe("DrizzleCodingStore", () => {
 
     it("reads a null column, or a missing counter, as 0", async () => {
       const id = await seedPlanning();
-      await tx((trx) => store.addTaskResourceUsage(trx, id, { tokens_output: 5 }, 1));
+      await tx((trx) => store.addTaskResourceUsage(trx, id, USAGE_TOKEN, { tokens_output: 5 }, 1));
       await tx((trx) =>
-        store.addTaskResourceUsage(trx, id, { tokens_input: 3, tokens_output: 5 }, 2),
+        store.addTaskResourceUsage(trx, id, USAGE_TOKEN, { tokens_input: 3, tokens_output: 5 }, 2),
       );
 
       expect(await usageOf(id)).toEqual({
@@ -1865,25 +1926,29 @@ describe("DrizzleCodingStore", () => {
 
     it("leaves the counters as they are for an empty patch", async () => {
       const id = await seedPlanning();
-      await tx((trx) => store.setTaskResourceUsage(trx, id, { tokens_input: 3 }));
-      await tx((trx) => store.addTaskResourceUsage(trx, id, {}, 1));
+      await tx((trx) => store.setTaskResourceUsage(trx, id, USAGE_TOKEN, { tokens_input: 3 }));
+      await tx((trx) => store.addTaskResourceUsage(trx, id, USAGE_TOKEN, {}, 1));
 
       expect(await usageOf(id)).toEqual({ tokens_input: 3, counted_fix_pass: 1 });
     });
 
     it("adds a pass's usage once: a second add for the same pass changes nothing, a later pass adds", async () => {
       const id = await seedPlanning();
-      await tx((trx) => store.setTaskResourceUsage(trx, id, { tokens_input: 100, cost_usd: 0.5 }));
+      await tx((trx) =>
+        store.setTaskResourceUsage(trx, id, USAGE_TOKEN, { tokens_input: 100, cost_usd: 0.5 }),
+      );
       const pass1 = { tokens_input: 40, cost_usd: 0.25 };
 
-      await tx((trx) => store.addTaskResourceUsage(trx, id, pass1, 1));
-      expect(await tx((trx) => store.addTaskResourceUsage(trx, id, pass1, 1))).toEqual({
-        kind: "already_counted",
-      });
+      await tx((trx) => store.addTaskResourceUsage(trx, id, USAGE_TOKEN, pass1, 1));
+      expect(await tx((trx) => store.addTaskResourceUsage(trx, id, USAGE_TOKEN, pass1, 1))).toEqual(
+        {
+          kind: "already_counted",
+        },
+      );
       expect(await usageOf(id)).toMatchObject({ tokens_input: 140, cost_usd: 0.75 });
 
       expect(
-        await tx((trx) => store.addTaskResourceUsage(trx, id, { tokens_input: 2 }, 2)),
+        await tx((trx) => store.addTaskResourceUsage(trx, id, USAGE_TOKEN, { tokens_input: 2 }, 2)),
       ).toEqual({
         kind: "added",
       });
@@ -1894,11 +1959,26 @@ describe("DrizzleCodingStore", () => {
       });
     });
 
+    it("refuses a run that no longer owns the task, reporting where it went", async () => {
+      const id = await seedPlanning();
+      await tx((trx) => store.cancelTaskIfActive(trx, id, "user_cancelled"));
+
+      expect(
+        await tx((trx) => store.addTaskResourceUsage(trx, id, USAGE_TOKEN, { tokens_input: 2 }, 1)),
+      ).toEqual({ kind: "left", via: "ended", status: "cancelled" });
+      expect(
+        await tx((trx) =>
+          store.addTaskResourceUsage(trx, id, "another@run", { tokens_input: 2 }, 1),
+        ),
+      ).toEqual({ kind: "left", via: "ended", status: "cancelled" });
+      expect(await usageOf(id)).toBeNull();
+    });
+
     it("rejects a counter outside the session's", async () => {
       const id = await seedPlanning();
       await expect(
         // @ts-expect-error: intentionally invalid input — verifies runtime Zod rejection
-        tx((trx) => store.addTaskResourceUsage(trx, id, { cpu_seconds: 1 }, 1)),
+        tx((trx) => store.addTaskResourceUsage(trx, id, USAGE_TOKEN, { cpu_seconds: 1 }, 1)),
       ).rejects.toThrow();
     });
   });

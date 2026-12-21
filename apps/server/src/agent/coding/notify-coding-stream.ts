@@ -1,13 +1,15 @@
 /**
- * The `notifyCodingStream` activity: the run's last notice on the task's
- * progress stream, built from the row so no text crosses history. A failed
- * delivery is logged: the row holds the outcome.
+ * The `notifyCodingStream` activity: a run's last notice on the task's
+ * progress stream, the plan's or the execute's, built from the row so no
+ * text crosses history. A failed delivery is logged: the row holds the
+ * outcome.
  */
 
 import { match, P } from "ts-pattern";
 import { logger } from "../../logger.js";
 import type { TaskStoreDeps } from "./coding-run.js";
-import type { PlanStreamHandle } from "./progress-stream.js";
+import type { SessionTokens } from "./execute-session.js";
+import type { ExecuteStreamHandle, PlanStreamHandle } from "./progress-stream.js";
 import type { CodingTaskRow } from "./store/index.js";
 import { describeTaskFailure } from "./task-failure.js";
 
@@ -15,13 +17,18 @@ const log = logger.child({ component: "coding.notify-stream" });
 
 export interface NotifyCodingStreamDeps extends TaskStoreDeps {
   planStream(taskId: string): PlanStreamHandle;
+  executeStream(taskId: string): ExecuteStreamHandle;
 }
 
-export interface NotifyCodingStreamArgs {
-  taskId: string;
-  /** `failed`: the run recorded the failure. `ended`: the task ended under the run. */
-  notice: "failed" | "ended";
-}
+/**
+ * `failed`: the run recorded the failure. `ended`: the task ended under the
+ * run. `handed_off`: the execute run handed the task to verify, with its
+ * session's own token counts for the banner.
+ */
+export type NotifyCodingStreamArgs =
+  | { taskId: string; phase: "plan"; notice: "failed" | "ended" }
+  | { taskId: string; phase: "execute"; notice: "failed" | "ended" }
+  | { taskId: string; phase: "execute"; notice: "handed_off"; tokens: SessionTokens | null };
 
 export async function notifyCodingStream(
   deps: NotifyCodingStreamDeps,
@@ -29,24 +36,31 @@ export async function notifyCodingStream(
 ): Promise<void> {
   const task = await deps.runInTx((tx) => deps.store.getTask(tx, args.taskId));
   if (!task) throw new Error(`coding task not found: ${args.taskId}`);
-  await deps
-    .planStream(args.taskId)
-    .fail(message(task))
-    .catch((streamErr: unknown) => {
-      log.warn(
-        { err: streamErr, taskId: args.taskId, notice: args.notice },
-        "coding stream notice failed",
-      );
-    });
+  const sent = match(args)
+    .returnType<Promise<void>>()
+    .with({ phase: "plan" }, () => deps.planStream(args.taskId).fail(ending(task, "planning")))
+    .with({ phase: "execute", notice: "handed_off" }, ({ tokens }) =>
+      deps.executeStream(args.taskId).complete(true, tokens ?? undefined),
+    )
+    .with({ phase: "execute", notice: P.union("failed", "ended") }, () =>
+      deps.executeStream(args.taskId).fail(ending(task, "executing")),
+    )
+    .exhaustive();
+  await sent.catch((streamErr: unknown) => {
+    log.warn(
+      { err: streamErr, taskId: args.taskId, phase: args.phase, notice: args.notice },
+      "coding stream notice failed",
+    );
+  });
 }
 
 /** What the row says of the task's end; the notice only tells who ended it. */
-function message(task: CodingTaskRow): string {
+function ending(task: CodingTaskRow, during: "planning" | "executing"): string {
   return match(task)
     .with({ status: "failed", failureReason: P.nonNullable }, ({ failureReason, failureDetail }) =>
       describeTaskFailure({ reason: failureReason, detail: failureDetail ?? "" }),
     )
-    .with({ status: "cancelled" }, () => "Task cancelled while planning.")
+    .with({ status: "cancelled" }, () => `Task cancelled while ${during}.`)
     .with(
       { status: "failed" },
       {
