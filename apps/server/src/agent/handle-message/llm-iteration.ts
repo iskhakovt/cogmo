@@ -341,12 +341,12 @@ function fencedAttempt(
   function record(error: unknown): void {
     if (!fenceErrors.has(error)) providerErrors.add(error);
   }
-  /** The provider's frames, recording what its stream throws. */
+  /** The provider's frames, recording what opening or reading its stream throws. */
   async function* recorded(
-    frames: AsyncIterable<ChatStreamFrame>,
+    open: () => AsyncIterable<ChatStreamFrame>,
   ): AsyncGenerator<ChatStreamFrame> {
     try {
-      yield* frames;
+      yield* open();
     } catch (error) {
       record(error);
       throw error;
@@ -367,7 +367,8 @@ function fencedAttempt(
     },
     async *chatStream(params, options) {
       await fence();
-      for await (const frame of recorded(provider.chatStream(params, requestOptions(options)))) {
+      const open = () => provider.chatStream(params, requestOptions(options));
+      for await (const frame of recorded(open)) {
         yield admitted(frameWithoutNul(frame));
       }
     },

@@ -594,6 +594,24 @@ describe("llmIteration", () => {
     expect(await iterationRow(turnId, 1)).toMatchObject({ status: "open" });
   });
 
+  it("returns a provider's synchronous throw on opening its stream as its failure kind", async () => {
+    const prep = await turnPreparation(tx);
+    const { turnId } = await preparedTurn(db, tx, prep, "question");
+    const refused = Object.assign(new Error("the provider said something private"), {
+      status: 401,
+    });
+    const provider = mockProvider({
+      chatStream: vi.fn(() => {
+        throw refused;
+      }),
+    });
+
+    const result = await run(deps(prep, provider, streams().router), turnId, 1, 11);
+
+    expect(result._unsafeUnwrapErr()).toEqual({ kind: "auth" });
+    expect(await iterationRow(turnId, 1)).toMatchObject({ status: "open" });
+  });
+
   it("returns a route refused for its configuration as auth", async () => {
     const prep = await turnPreparation(tx);
     const { turnId } = await preparedTurn(db, tx, prep, "question");
