@@ -1,6 +1,4 @@
-import { NonRetriableError } from "inngest";
 import { err, ok, type Result } from "neverthrow";
-import type { Durable } from "../../inngest/durable.js";
 import type { LlmProviderResolver } from "../../llm/resolver.js";
 import type { AttachmentStore } from "../../transport/attachment-store.js";
 import type { VoiceBundle } from "../../voice/resolver.js";
@@ -15,91 +13,13 @@ import {
   type RecordTurnUserMessageError,
   recordTurnUserMessage,
 } from "../turn/record-turn-user-message.js";
-import { asNonRetriable } from "../turn-step-runner.js";
-import {
-  type InboundRow,
-  type SubstitutedInbound,
-  substituteTranscripts,
-} from "./inbound-batch.js";
+import type { InboundRow, SubstitutedInbound } from "./inbound-batch.js";
 import { freezeLimits, limitsPolicy, resolveOrFail } from "./resolve-turn-model.js";
 
 export interface RecordUserMessageDeps extends Omit<NormalizeArrivalDeps, "attachments"> {
   agentStore: Pick<AgentStore, "insertMessage" | "getTurn" | "setTurnUserMessage">;
   attachments: Pick<AttachmentStore, "download" | "read" | "put">;
   resolveProvider: LlmProviderResolver;
-}
-
-export interface RecordUserMessageArgs {
-  conversationId: string;
-  inboundMessages: ReadonlyArray<InboundRow>;
-  voiceBundle: VoiceBundle | undefined;
-  snapshot: { profileId: string; model: string };
-  /** The turn whose user row this is. */
-  turnId: string;
-  /** The batch's greatest inbound: the cursor the user row is written with. */
-  maxInboundId: string;
-}
-
-export interface RecordedUserMessage {
-  substitutedMessages: ReadonlyArray<SubstitutedInbound>;
-}
-
-/**
- * Transcribe the batch's voice notes and write the turn's user row, its
- * attachments normalized to refs and placeholders capped to the turn's route
- * (design/transport/attachments.md), with `turns.user_message_id` in the same
- * transaction ({@link recordTurnUserMessage}): a re-run after the commit
- * writes nothing.
- *
- * Steps, in order: `transcribe-voice` (only when the batch carries voice),
- * `create-user-message`.
- */
-export async function recordUserMessage(
-  step: Pick<Durable, "run">,
-  deps: RecordUserMessageDeps,
-  args: RecordUserMessageArgs,
-): Promise<RecordedUserMessage> {
-  const { inboundMessages, voiceBundle } = args;
-
-  // Voice transcription runs in a durable `step.run` boundary — STT is
-  // a billable LLM-adjacent call, so Inngest retries replay from the
-  // step cache (exactly-once on second attempt) instead of re-charging
-  // the provider. Cached value is just an array of transcripts in the
-  // same order as voice_ref blocks; OGG bytes never enter step state.
-  // Runs BEFORE create-user-message so the persisted message contains
-  // the actual transcript text rather than a path-only JSON literal.
-  const transcripts = hasVoice(inboundMessages)
-    ? await step.run("transcribe-voice", async () => {
-        const transcribed = await transcribeVoice(deps, { inboundMessages, voiceBundle });
-        if (transcribed.isErr()) {
-          // The resolver returns no bundle only for absent or invalid
-          // config, which a retry would find unchanged.
-          throw new NonRetriableError(NO_STT_MESSAGE);
-        }
-        return transcribed.value;
-      })
-    : [];
-
-  const substitutedMessages = substituteTranscripts(inboundMessages, transcripts);
-
-  await step.run("create-user-message", async () => {
-    const recorded = await writeTurnUserRow(deps, { ...args, substitutedMessages });
-    if (recorded.isErr()) {
-      // A turn settled before its user row: its rows are released, and no
-      // retry of this run can answer them.
-      throw asNonRetriable(new Error(`turn ${args.turnId} settled before its user row`));
-    }
-  });
-
-  return { substitutedMessages };
-}
-
-const NO_STT_MESSAGE =
-  "voice block received but no STT provider configured — run `cogmo setup` and configure voice, or insert a `voice_config` row pointing at valid `secrets` entries";
-
-/** Whether the batch carries a voice note to transcribe. */
-function hasVoice(inboundMessages: ReadonlyArray<InboundRow>): boolean {
-  return voiceRefs(inboundMessages).length > 0;
 }
 
 function voiceRefs(inboundMessages: ReadonlyArray<InboundRow>) {
@@ -141,7 +61,13 @@ export async function transcribeVoice(
  */
 export async function writeTurnUserRow(
   deps: RecordUserMessageDeps,
-  args: Pick<RecordUserMessageArgs, "conversationId" | "snapshot" | "turnId" | "maxInboundId"> & {
+  args: {
+    conversationId: string;
+    snapshot: { profileId: string; model: string };
+    /** The turn whose user row this is. */
+    turnId: string;
+    /** The batch's greatest inbound: the cursor the user row is written with. */
+    maxInboundId: string;
     substitutedMessages: ReadonlyArray<SubstitutedInbound>;
   },
 ): Promise<Result<{ userMessageId: string }, RecordTurnUserMessageError>> {

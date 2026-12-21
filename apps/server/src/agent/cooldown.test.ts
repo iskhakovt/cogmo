@@ -5,7 +5,6 @@ import {
   COOLDOWN_CAP_SECONDS,
   calculateElapsedCooldown,
   cooldownEndsAt,
-  deriveCauseClass,
   formatRemainingCooldown,
   isInCooldown,
   nextCooldownState,
@@ -160,19 +159,6 @@ describe("buildInCooldownReply", () => {
     expect(buildInCooldownReply(state, NOW)).toBe(
       "I hit an error on the last message and I'm waiting before trying again. Try again in 2 minutes.",
     );
-  });
-});
-
-describe("deriveCauseClass", () => {
-  it("maps NonRetriableError to B", () => {
-    expect(deriveCauseClass("NonRetriableError")).toBe("B");
-  });
-  it("maps WorkerDeath to A", () => {
-    expect(deriveCauseClass("WorkerDeath")).toBe("A");
-  });
-  it("defaults unrecognised errorClass to bug", () => {
-    expect(deriveCauseClass("RandomError")).toBe("bug");
-    expect(deriveCauseClass("")).toBe("bug");
   });
 });
 

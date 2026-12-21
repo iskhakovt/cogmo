@@ -56,29 +56,12 @@ export const conversationIdle = eventType("conversation/idle", {
 });
 
 /**
- * Fired by `handle-message`'s `onFailure` handler after Inngest retries
- * exhaust. Distinct from `response/ready` so the Hindsight Observer never
- * sees errored turns (no user-facing assistant content was produced — feeding
- * the memory pipeline would dilute it with operational noise).
+ * Fired when a turn exits via the degraded off-ramp: either the in-loop
+ * Class C repair budget for a subtype exhausted, or Class D loop-pathology /
+ * iteration-cap fingerprint tripped. The conversation stays `active` — the
+ * user got a system-generated apology and can retry. See
+ * design/agent-resilience.md → Off-ramps + Degraded reply.
  *
- * Consumers (future): the recovery function in PR2 attempts a sanitize-and-
- * retry; the evolution reflector builds a failure-pattern corpus for
- * steering-rule auto-correction. PR1 only emits the event — no consumers
- * yet, intentionally.
- */
-/**
- * Fired by `handle-message` when a turn exits via the degraded off-ramp:
- * either the in-loop Class C repair budget for a subtype exhausted, or
- * Class D loop-pathology / iteration-cap fingerprint tripped. Unlike
- * `conversation/errored`, the conversation stays `active` — the user got a
- * system-generated apology and can retry. See design/agent-resilience.md →
- * Off-ramps + Degraded reply.
- *
- * Emitted via `Durable.sendEvent` right after the durable persist step that
- * writes the degraded assistant message, the step shape
- * `conversation/errored` has in `onFailure`. The step sends once, with
- * at-least-once delivery: unlike that event this one carries no `id`, so a
- * retry after the send and before the step is recorded delivers a duplicate.
  * The turn workflow emits it through the `emit` activity with id
  * `conversation-degraded-<turnId>` (`conversationDegradedEventId`), and
  * `runId` carrying the turn's execution key.
@@ -88,8 +71,10 @@ export const conversationIdle = eventType("conversation/idle", {
  * `refusal`, `context_overflow`, `max_tokens`, `stuck_loop`,
  * `stuck_loop_cumulative`). It is `null` when the loop exited via the
  * iteration-cap backstop — that path has no classifier subtype;
- * `reason: "iteration_cap"` carries the distinguishing label. The enum mirrors `DegradeSubtype` in
- * `agent/repair.ts`; the two move together.
+ * `reason: "iteration_cap"` carries the distinguishing label. The subtype
+ * enum mirrors `DegradeSubtype` in `agent/repair.ts`, and `reason` mirrors
+ * `turn_degrade_reason` (`agent/store/schema/turns.ts`); each moves with its
+ * source.
  */
 export const conversationDegraded = eventType("conversation/degraded", {
   schema: z.object({
@@ -107,75 +92,25 @@ export const conversationDegraded = eventType("conversation/degraded", {
         "stuck_loop_cumulative",
       ])
       .nullable(),
-    reason: z.string(),
+    reason: z.enum([
+      "empty_end_turn",
+      "stream_truncation",
+      "refusal",
+      "context_overflow",
+      "max_tokens",
+      "stuck_loop",
+      "stuck_loop_cumulative",
+      "iteration_cap",
+    ]),
   }),
 });
-
-export const conversationErrored = eventType("conversation/errored", {
-  schema: z.object({
-    conversationId: z.string(),
-    runId: z.string(),
-    /**
-     * The triggering inbound message id from the failing run, when known.
-     * Forwarded so PR2's recovery function (and any future consumer) can
-     * mark just the failing inbound rather than guessing scope. Null when
-     * the originating event was a flush (no specific inbound).
-     */
-    triggerInboundId: z.string().nullable(),
-    /**
-     * Class of the error Inngest saw — typically `NonRetriableError`
-     * because handle-message rewraps non-retriable provider errors before
-     * throwing. Preserved for parity with the run's actual exit shape.
-     */
-    errorClass: z.string(),
-    /**
-     * Class of the underlying cause when present (e.g. `BadRequestError`,
-     * `RateLimitError`). When `errorClass === "NonRetriableError"` this is
-     * the upstream provider error class — the bucket the evolution
-     * failure-reflector actually wants. Null when there's no `cause`.
-     */
-    causeClass: z.string().nullable(),
-  }),
-});
-
-/**
- * Type alias for the `conversation/errored` event data shape — both
- * emitters import this so changes to the schema propagate without an
- * `as` cast.
- */
-export type ConversationErroredData = z.infer<typeof conversationErrored.schema>;
-
-/**
- * Build a `conversation/errored` event payload with the bus-level dedup
- * `id` baked in. Both emitters — `handle-message`'s `onFailure` and the
- * `handle-message-reconcile` subscriber on `inngest/function.failed` —
- * MUST go through this helper. Inngest's event-id dedup window then
- * ensures `recover-conversation` runs exactly once per failed run no
- * matter which path observed the failure first (or whether both fired).
- *
- * Without the shared helper, the two emitters can drift — and silently:
- * neither file's tests can see that the OTHER emitter is missing the
- * id. The contract is two-sided, so the implementation must be too.
- *
- * `id: "errored-${runId}"` is the canonical shape; the
- * `recover-conversation` consumer also documents this format. Don't
- * change the prefix without updating both emitters AND the dedup
- * regression test in `recover-conversation-dedup.test.ts`.
- */
-export function buildConversationErroredEvent(data: ConversationErroredData) {
-  return {
-    ...conversationErrored.create(data),
-    id: `errored-${data.runId}`,
-  };
-}
 
 // --- Auto-repair cooldown telemetry ---
 
 /**
  * Discriminator for `conversation/cooldown/entered.causeClass`.
  * Matches `design/agent-resilience.md` → Failure taxonomy:
- *  - `"A"` — transport/infra transient that exhausted Inngest retries
- *    (also covers worker-disconnect via the reconcile path).
+ *  - `"A"` — transport/infra transient that exhausted its retries.
  *  - `"B"` — provider-permanent / non-retriable (rewrapped as
  *    `NonRetriableError` upstream).
  *  - `"invariant"` — history-invariant violation.
@@ -187,9 +122,8 @@ export const cooldownCauseClass = ["A", "B", "invariant", "bug"] as const;
 export type CooldownCauseClass = (typeof cooldownCauseClass)[number];
 
 /**
- * Fires every time `recover-conversation` writes `cooldown_state`
- * (initial arm or doubled-on-half-open-failure), and after each arming Fail
- * of the turn workflow, with id `cooldown-entered-<writeKey>`
+ * Fires after each Fail that writes `cooldown_state` (initial arm or
+ * doubled-on-half-open-failure), with id `cooldown-entered-<writeKey>`
  * (`cooldownEnteredEventId`). Subscribers: evolution
  * failure-reflector, future alerting / metrics sinks. Pairs with
  * `conversation/cooldown/cleared`.
@@ -199,10 +133,7 @@ export type CooldownCauseClass = (typeof cooldownCauseClass)[number];
 export const conversationCooldownEntered = eventType("conversation/cooldown/entered", {
   schema: z.object({
     conversationId: z.string(),
-    /**
-     * The failed turn's run: the Inngest `handle-message` run id, or the
-     * turn workflow's execution key (its workflow id).
-     */
+    /** The failed turn's execution key: its turn workflow's id. */
     runId: z.string(),
     lastErroredAt: z.string().datetime({ offset: true }),
     cooldownSeconds: z.number().int().positive(),
@@ -213,10 +144,9 @@ export const conversationCooldownEntered = eventType("conversation/cooldown/ente
 
 /**
  * A streak's first failure armed a cooldown (design/turn-batching.md → After
- * a failure): `recover-conversation` emits it when its keyed write returns
+ * a failure): the Fail emits it when its keyed write returns
  * `consecutiveFailures` 1, and `cooldown-lapse-wake` runs once per arming
- * write on it. `writeKey` is that write's key, the report's
- * `conversation/errored` id, which the epoch's blob holds; `maxChecks` and
+ * write on it. `writeKey` is that write's key, which the epoch's blob holds; `maxChecks` and
  * `minRecheckMs` are the run's caps, fixed when it is armed. Id
  * `cooldown-lapse-armed-<writeKey>`.
  */
@@ -275,8 +205,8 @@ export type ConversationCooldownClearedData = z.infer<typeof conversationCooldow
 
 /**
  * Build a `conversation/cooldown/cleared` event payload with a
- * required bus-dedup `id`. Mirrors `buildConversationErroredEvent` — the
- * dedup contract is symmetric across all `conversation/*` events, and a missing id is
+ * required bus-dedup `id`. The dedup contract is the same across all
+ * `conversation/*` events, and a missing id is
  * always a bug in the caller (Inngest's at-least-once delivery on
  * `Durable.sendEvent` would otherwise produce duplicate events; same risk
  * for caller-side retries through `inngest.send`).

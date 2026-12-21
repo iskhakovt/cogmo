@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { CODING_TASK_FAILURE_REASONS } from "../agent/coding/types.js";
 import { MAX_GATE_REMINDERS, MAX_SLUG_LENGTH } from "../agent/pipeline/types.js";
+import { turnDegradeReason } from "../agent/store/schema.js";
 import { SKILL_RISK_REASONS } from "../skills/risk-reasons.js";
 import { skillRiskTier } from "../skills/store/schema.js";
 import { SKILL_EFFECTS } from "../skills/types.js";
@@ -10,6 +11,7 @@ import {
   buildConversationCooldownClearedEvent,
   buildTurnWakeEvent,
   codingTaskFailed,
+  conversationDegraded,
   inboundArrived,
   inboundReady,
   pipelineGatePending,
@@ -173,6 +175,25 @@ describe("pipeline/gate.pending bounds", () => {
 describe("conversation/boundary/resolved", () => {
   it("accepts exactly the reasons a hold resolves with", () => {
     expect(boundaryResolvedEvent.schema.shape.reason.options).toEqual([...boundaryResolvedReason]);
+  });
+});
+
+describe("conversation/degraded", () => {
+  const degraded = (reason: string) => ({
+    conversationId: "c",
+    runId: "handle-message:w",
+    triggerInboundId: null,
+    subtype: null,
+    reason,
+  });
+
+  it("accepts each reason turn_iterations.degrade_reason stores, and no free text", () => {
+    for (const reason of turnDegradeReason.enumValues) {
+      expect(conversationDegraded.schema.safeParse(degraded(reason)).success).toBe(true);
+    }
+    expect(
+      conversationDegraded.schema.safeParse(degraded("the model looped on a tool")).success,
+    ).toBe(false);
   });
 });
 

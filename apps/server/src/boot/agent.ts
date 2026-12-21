@@ -5,35 +5,28 @@
  */
 
 import { createAttachmentReader } from "../agent/attachments/attachment-reader.js";
-import { normalizeImage, screenImage } from "../agent/attachments/normalize-image.js";
 import { BUILT_IN_SERVICE_GUIDANCE, builtInToolSpecs } from "../agent/built-ins.js";
 import type { CodingService } from "../agent/coding/service.js";
 import { compactConversation } from "../agent/conversation/compact-conversation.js";
 import { createCooldownLapseWakeActivities } from "../agent/cooldown-lapse-wake.js";
 import { createDocumentTools } from "../agent/document-tools.js";
 import { createObserverActivities, triggerReflection } from "../agent/evolution/index.js";
-import { createHandleMessage } from "../agent/handle-message.js";
 import { ImageToolsLoader } from "../agent/image-tools-loader.js";
 import { runStreamingAgentLoop } from "../agent/loop.js";
 import { createPipelineGateActivities } from "../agent/pipeline/gate-functions.js";
 import { type AgenticStageDeps, runAgenticStage } from "../agent/pipeline/run-agentic-stage.js";
 import { createPipelineStageRunner } from "../agent/pipeline/stage-runner.js";
 import { DefaultPromptSource } from "../agent/prompt.js";
-import { createHandleMessageReconcile } from "../agent/reconcile-on-failure.js";
-import { createRecoverConversationActivities } from "../agent/recover-conversation.js";
 import { createScheduledTaskFireActivities } from "../agent/scheduling/scheduled-task-fire.js";
 import { createSchedulingTickerActivities } from "../agent/scheduling/ticker.js";
 import { createDefaultTools, type ToolSpec } from "../agent/tools.js";
 import { env } from "../env.js";
 import type { EventPublisher } from "../inngest/durable.js";
-import { inngest } from "../inngest/index.js";
 import { LARGEST_ATTACHMENT_BUDGET_BYTES } from "../llm/attachment-limits.js";
 import type { McpRegistryImpl } from "../mcp/registry.js";
 import type { SkillRunnerImpl } from "../skills/runner.js";
 import type { OwedEventRelay } from "../temporal/owed/relay.js";
-import { adapterModules } from "../transport/adapters/index.js";
 import type { DeliveryRouter } from "../transport/delivery-router.js";
-import { createDbVoiceResolver } from "../voice/resolver.js";
 import type { BootstrapOptions, CoreDeps } from "./stages.js";
 import type { SessionTiming } from "./transport.js";
 
@@ -112,11 +105,7 @@ export interface AgentFunctionWiring {
   owedRelay: Pick<OwedEventRelay, "wake">;
 }
 
-export function createAgentFunctions(
-  core: CoreDeps,
-  wiring: AgentFunctionWiring,
-  opts: BootstrapOptions,
-) {
+export function createAgentFunctions(core: CoreDeps, wiring: AgentFunctionWiring) {
   const {
     publisher,
     agentTools,
@@ -128,19 +117,6 @@ export function createAgentFunctions(
     owedRelay,
   } = wiring;
   const { tools, imageToolsLoader, promptSource } = agentTools;
-
-  // Voice — lazy per-turn resolver. Reads `voice_config` + decrypts both
-  // secrets per call (sub-ms each), caches constructed providers by content
-  // hash so steady-state is one cache hit per turn. Config edits (swap
-  // voice id, change model, switch provider) and secret rotations take
-  // effect on the next message with no process restart. See
-  // `src/voice/resolver.ts` and design/voice.md.
-  const voiceResolver = createDbVoiceResolver({
-    runInTx: core.runInTx,
-    agentStore: core.agentStore,
-    secretsStore: core.secretsStore,
-    ...(opts.voiceFetchOverride && { fetch: opts.voiceFetchOverride }),
-  });
 
   // What a chat turn and an agentic pipeline stage both run the agent loop with.
   const turnDeps: AgenticStageDeps = {
@@ -166,22 +142,6 @@ export function createAgentFunctions(
     prefixViolation: "reopen",
   };
 
-  const handleMessage = createHandleMessage({
-    ...turnDeps,
-    attachments: core.attachmentStore,
-    images: { screen: screenImage, normalize: normalizeImage },
-    owedEvents: core.owedEventStore,
-    relay: owedRelay,
-    voiceResolver,
-    pipelineStore: core.pipelineStore,
-    pipelineRunStore: core.pipelineRunStore,
-    pipelineGateChannelTypes: new Set(
-      adapterModules
-        .filter((module) => module.pipelineGates === true)
-        .map((module) => module.channelType),
-    ),
-  });
-
   // User-defined pipeline runs (design/pipelines.md → Execution Model): one
   // short function per stage, gates parked in the DB behind a timeout waiter,
   // and a resolver that owns the `waiting_gate` transition for taps and
@@ -193,13 +153,6 @@ export function createAgentFunctions(
     publisher,
     executeAgenticStage: (args, steps, log) => runAgenticStage(turnDeps, args, steps, log),
   });
-
-  // Worker-death reconcile — subscribes to `inngest/function.failed` and
-  // re-emits `conversation/errored` with bus-level dedup
-  // (`id: errored-${runId}`) when `handle-message`'s `onFailure` couldn't
-  // fire (Inngest connect-mode worker-death class). Mirrors the coding
-  // reconciler shape. See design/agent-resilience.md → Triggers.
-  const handleMessageReconcile = createHandleMessageReconcile(inngest, publisher);
 
   // Scheduled-task ticker — static 1-min cron that locks due rows from
   // `scheduled_tasks` and owes their `agent/scheduled-task.fire` events.
@@ -229,13 +182,8 @@ export function createAgentFunctions(
       deliveryRouter,
     }),
     ...createObserverActivities(observerDeps(core)),
-    // A reported turn failure's keyed cooldown write, and the wake at the
-    // lapse of a streak's first cooldown (design/turn-batching.md → After a
-    // failure).
-    ...createRecoverConversationActivities({
-      runInTx: core.runInTx,
-      agentStore: core.agentStore,
-    }),
+    // The wake at the lapse of a streak's first cooldown (design/turn-batching.md
+    // → After a failure).
     ...createCooldownLapseWakeActivities({
       runInTx: core.runInTx,
       conversationStore: core.agentStore,
@@ -243,9 +191,7 @@ export function createAgentFunctions(
   };
 
   return {
-    handleMessage,
     pipelineStageRunner,
-    handleMessageReconcile,
     activities,
   };
 }

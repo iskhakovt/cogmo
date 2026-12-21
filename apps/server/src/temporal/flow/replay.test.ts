@@ -49,7 +49,6 @@ const EXPECTED = [
   "pipeline-gate-resolver-failed",
   "pipeline-gate-waiter-left-gate",
   "pipeline-gate-waiter-timeout",
-  "recover-conversation",
   "report-turn-failure",
   "sandbox-reaper",
   "scheduled-task-fire",
