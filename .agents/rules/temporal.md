@@ -62,10 +62,9 @@ slice that moves it.
   `startRun` depend on nothing but the Temporal server. The turn's two exit
   writes depend on nothing but Postgres, and each runs in
   `CancellationScope.nonCancellable`, is one transaction whose every
-  outcome, a turn already terminal included, is a value, and sets `SET
+  outcome, a turn already terminal included, is a value, and opens with `SET
   LOCAL lock_timeout` and `statement_timeout` as per-statement safeguards
-  (design/turn-workflow.md → Activities). Another activity keeps the default
-  only by a design decision. A function ported from Inngest keeps its budget, `retries: n` as
+  (design/turn-workflow.md → Activities). A function ported from Inngest keeps its budget, `retries: n` as
   `maximumAttempts: n + 1` and none declared as 5.
 - **Long work heartbeats.** An activity that streams or runs for minutes sets
   `heartbeatTimeout`, calls `heartbeat()` (`@temporalio/activity`) on a timer
