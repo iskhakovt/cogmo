@@ -18,7 +18,7 @@ import type { RegisterDryRun, SkillRunner } from "../../skills/runner.js";
 import { abortable } from "../../util/abortable.js";
 import { describeError } from "../../util/describe-error.js";
 import { redactSecretsInText } from "../../util/redact-secrets.js";
-import { ABORTED, type Aborted } from "./aborted.js";
+import { ABORTED, type Aborted, rejectedBy } from "./aborted.js";
 import { REGISTER_TIMEOUT_MS } from "./auto-register-skill.js";
 import type { CodingRun, TaskStoreDeps } from "./coding-run.js";
 import { fitFindings } from "./presubmit-findings.js";
@@ -204,9 +204,9 @@ async function presubmit(
  * register on the fetched tip within the auto-register's deadline. The ref
  * sits outside `refs/heads/`, so no `cogmo skills register --branch` can name
  * it, and goes once the stage has its verdict. A failed fetch, a tip other
- * than the pushed one and the deadline judge nothing; the caller's abort
- * judges nothing either, and wins over the deadline. Any other throw is a
- * bug.
+ * than the pushed one and the deadline judge nothing; a fetch or dry run the
+ * caller's abort stopped judges nothing either, while one that failed or met
+ * its deadline first keeps that verdict. Any other throw is a bug.
  */
 async function judgeTip(
   run: CodingRun,
@@ -225,12 +225,12 @@ async function judgeTip(
           { signal },
         ),
       ),
-      describeError,
+      (e: unknown) => e,
     );
     if (fetched.isErr()) {
-      if (args.signal?.aborted === true) return err(ABORTED);
+      if (rejectedBy(args.signal, fetched.error)) return err(ABORTED);
       const cause = deadline.aborted ? "deadline" : "fetch_failed";
-      return ok(stageUnavailable(null, cause, fetched.error));
+      return ok(stageUnavailable(null, cause, describeError(fetched.error)));
     }
     const resolved = await revParse(deps.skillsRepoPath, ref);
     if (resolved.isErr()) throw new Error(`presubmit: ${ref} is missing after its fetch`);
@@ -262,7 +262,7 @@ async function judgeTip(
  * create returns, and whatever it settles to is dropped, since only this
  * stage writes the verdict; a late failure other than the deadline's own
  * abort is logged. `signal` carries the deadline and the `caller`'s signal;
- * once the caller's has aborted, the dry run is `aborted`, not judged.
+ * a dry run the caller's abort stopped is `aborted`, not judged.
  */
 async function dryRunWithin(
   run: CodingRun,
@@ -281,7 +281,7 @@ async function dryRunWithin(
         if (late === signal.reason) return;
         run.log.warn({ err: late }, "presubmit: the dry run left at its deadline failed");
       });
-      if (caller?.aborted === true) return err<Judged, Aborted>(ABORTED);
+      if (rejectedBy(caller, e)) return err<Judged, Aborted>(ABORTED);
       return ok<Judged, Aborted>(stageUnavailable(sha, "deadline", describeError(e)));
     },
   );

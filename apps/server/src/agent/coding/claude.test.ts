@@ -2,14 +2,20 @@ import { PassThrough, type Writable } from "node:stream";
 import { err } from "neverthrow";
 import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
-import type {
-  ExecOptions,
-  ExecStreamingHandle,
-  LocalDockerSessionState,
-  SandboxSession,
+import {
+  type ExecFailure,
+  type ExecOptions,
+  type ExecStreamingHandle,
+  execFailureError,
+  type LocalDockerSessionState,
+  type SandboxSession,
 } from "../../sandbox/index.js";
 import { assertKind, expectDefined } from "../../test/assertions.js";
-import { fakeExecHandle, lifecycleExec } from "../../test/coding-fixtures.js";
+import {
+  fakeExecHandle,
+  lifecycleExec,
+  SETTLED_EXEC_FAILURES,
+} from "../../test/coding-fixtures.js";
 import type { BackendCallContext, CodingEvent } from "./backend.js";
 import { ClaudeCodeBackend } from "./claude.js";
 import type { CodingRepoRow, CodingTaskRow } from "./store/index.js";
@@ -727,7 +733,7 @@ describe("ClaudeCodeBackend under an abort signal", () => {
     return { container, execStreaming };
   }
 
-  it.each(Object.keys(runs) as ReadonlyArray<keyof typeof runs>)(
+  it.each(["plan", "execute", "fix"] as const)(
     "%s: aborting mid-session stops the exec and ends the session with aborted",
     async (mode) => {
       const { container, execStreaming } = hangingContainer(INIT);
@@ -777,5 +783,46 @@ describe("ClaudeCodeBackend under an abort signal", () => {
     await expect(
       collect(new ClaudeCodeBackend().plan({ task, repo, container: timedOut, signal })),
     ).rejects.toThrow(/idle timeout/);
+  });
+
+  /** A container whose CLI exec has settled with `failure` by the time `controller` aborts. */
+  function settledThenAborted(failure: ExecFailure, controller: AbortController) {
+    const container = fakeContainer("").container;
+    container.execStreaming = vi.fn(async () => {
+      const handle = fakeExecHandle({
+        stdin: new PassThrough(),
+        stdout: INIT,
+        exited: Promise.resolve(err(failure)),
+      });
+      controller.abort();
+      return handle;
+    });
+    return container;
+  }
+
+  it.each(SETTLED_EXEC_FAILURES)(
+    "an exec settled $kind before a late abort keeps its failure",
+    async (failure) => {
+      const controller = new AbortController();
+      const container = settledThenAborted(failure, controller);
+      await expect(
+        collect(new ClaudeCodeBackend().plan({ task, repo, container, signal: controller.signal })),
+      ).rejects.toThrow(execFailureError(failure).message);
+    },
+  );
+
+  it("a start that fails with anything but a disposal rethrows, the signal aborted or not", async () => {
+    for (const abort of [true, false]) {
+      const controller = new AbortController();
+      const unreachable = new Error("docker daemon unreachable");
+      const container = fakeContainer("").container;
+      container.execStreaming = vi.fn(async () => {
+        if (abort) controller.abort();
+        throw unreachable;
+      });
+      await expect(
+        collect(new ClaudeCodeBackend().plan({ task, repo, container, signal: controller.signal })),
+      ).rejects.toBe(unreachable);
+    }
   });
 });

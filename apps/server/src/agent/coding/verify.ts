@@ -28,7 +28,7 @@ import {
   type SandboxSession,
 } from "../../sandbox/index.js";
 import { redactSecretsInText, truncationSafeLength } from "../../util/redact-secrets.js";
-import { ABORTED, type Aborted } from "./aborted.js";
+import { ABORTED, type Aborted, disposedBy, startDisposedBy } from "./aborted.js";
 
 /** Cap for the captured verify output (8 KiB). */
 export const OUTPUT_CAP_BYTES = 8 * 1024;
@@ -68,10 +68,10 @@ export interface VerifyResult {
 }
 
 /**
- * Run the verify command until it exits or times out: the verdict. Once
- * `signal` has aborted, a suite that started no command or settled without
- * an exit is `aborted`. Any other failure (the transport broke, the exec was
- * disposed) throws, once both output streams have been drained.
+ * Run the verify command until it exits or times out: the verdict. A suite
+ * `signal`'s abort disposed, before or after its command started, is
+ * `aborted`. Any other failure (the transport broke, the exec was disposed
+ * otherwise) throws, once both output streams have been drained.
  */
 export async function runVerifyStreaming(
   params: VerifyParams,
@@ -88,7 +88,7 @@ export async function runVerifyStreaming(
       ...(signal !== undefined && { signal }),
     });
   } catch (e) {
-    if (signal?.aborted === true) return err(ABORTED);
+    if (startDisposedBy(signal, e)) return err(ABORTED);
     throw e;
   }
   try {
@@ -139,7 +139,7 @@ async function captureVerify(
   const durationMs = Math.round(performance.now() - start);
   const { kept, truncated } = maskCapture(captured, dropped);
   if (exited.isErr()) {
-    if (signal?.aborted === true) return err(ABORTED);
+    if (disposedBy(signal, exited.error)) return err(ABORTED);
     if (exited.error.kind !== "timed_out") throw execFailureError(exited.error);
     const note = `\n\n[verify timed out after ${timeoutSeconds}s]`;
     const output = appendNote(kept, note, truncated);

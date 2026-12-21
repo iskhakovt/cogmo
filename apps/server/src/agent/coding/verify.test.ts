@@ -8,9 +8,14 @@ import {
   type ExecFailure,
   type ExecOptions,
   type ExecStreamingHandle,
+  execFailureError,
 } from "../../sandbox/index.js";
 import { expectOk } from "../../test/assertions.js";
-import { fakeExecHandle, lifecycleExec } from "../../test/coding-fixtures.js";
+import {
+  fakeExecHandle,
+  lifecycleExec,
+  SETTLED_EXEC_FAILURES,
+} from "../../test/coding-fixtures.js";
 import {
   OUTPUT_CAP_BYTES,
   runVerifyStreaming,
@@ -404,6 +409,58 @@ describe("runVerifyStreaming", () => {
           signal,
         }),
       ).rejects.toBe(transportError);
+    });
+
+    /** A container whose exec has settled with `failure` by the time `controller` aborts. */
+    function settledThenAborted(failure: ExecFailure, controller: AbortController) {
+      return {
+        execStreaming: vi.fn(async () => {
+          const handle = fakeExecHandle({ exited: Promise.resolve(err(failure)) });
+          controller.abort();
+          return handle;
+        }),
+      };
+    }
+
+    it.each(SETTLED_EXEC_FAILURES)(
+      "an exec settled $kind before a late abort keeps its outcome",
+      async (failure) => {
+        const controller = new AbortController();
+        const run = runVerifyStreaming({
+          container: settledThenAborted(failure, controller),
+          verifyCommand: "pnpm test",
+          timeoutSeconds: 60,
+          signal: controller.signal,
+        });
+        if (failure.kind === "timed_out") {
+          expect(expectOk(await run)).toMatchObject({
+            ok: false,
+            exitCode: TIMEOUT_EXIT_CODE,
+            timedOut: true,
+          });
+        } else {
+          await expect(run).rejects.toThrow(execFailureError(failure).message);
+        }
+      },
+    );
+
+    it("a start that fails with anything but a disposal rethrows, the signal aborted or not", async () => {
+      for (const abort of [true, false]) {
+        const controller = new AbortController();
+        const unreachable = new Error("docker daemon unreachable");
+        const run = runVerifyStreaming({
+          container: {
+            execStreaming: async () => {
+              if (abort) controller.abort();
+              throw unreachable;
+            },
+          },
+          verifyCommand: "pnpm test",
+          timeoutSeconds: 60,
+          signal: controller.signal,
+        });
+        await expect(run).rejects.toBe(unreachable);
+      }
     });
   });
 });

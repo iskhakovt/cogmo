@@ -32,12 +32,13 @@ import { err, ok, type Result } from "neverthrow";
 import {
   type ExecExit,
   type ExecFailure,
+  type ExecStreamingHandle,
   type SandboxSession,
   unwrapExit,
 } from "../../sandbox/index.js";
 import type { GitHubIdentity } from "../../secrets/github.js";
 import { redactSecretsInText } from "../../util/redact-secrets.js";
-import { ABORTED, type Aborted } from "./aborted.js";
+import { ABORTED, type Aborted, disposedBy, startDisposedBy } from "./aborted.js";
 import { NO_BACKGROUND_MAINTENANCE_FLAGS } from "./git-maintenance.js";
 
 const REMOTE = "origin";
@@ -429,13 +430,13 @@ async function runGit(
   args: ReadonlyArray<string>,
   opts: GitExecOptions,
 ): Promise<ExecCapture> {
-  const { exited, stdout, stderr } = await execGit(container, args, opts);
+  const { exited, stdout, stderr } = await captureGit(await startGit(container, args, opts));
   return { exitCode: unwrapExit(exited).exitCode, stdout, stderr };
 }
 
 /**
- * `runGit` under `signal`: once it has aborted, a command that would not
- * start or settled without an exit is `aborted`.
+ * `runGit` under `signal`: a command `signal`'s abort disposed, before or
+ * after it started, is `aborted`; any other failure throws as `runGit`'s.
  */
 async function runSignalledGit(
   container: Pick<SandboxSession, "execStreaming">,
@@ -443,15 +444,15 @@ async function runSignalledGit(
   opts: GitExecOptions,
   signal: AbortSignal | undefined,
 ): Promise<Result<ExecCapture, Aborted>> {
-  let ran: GitOutcome;
+  let handle: ExecStreamingHandle;
   try {
-    ran = await execGit(container, args, { ...opts, ...(signal !== undefined && { signal }) });
+    handle = await startGit(container, args, { ...opts, ...(signal !== undefined && { signal }) });
   } catch (e) {
-    if (signal?.aborted === true) return err(ABORTED);
+    if (startDisposedBy(signal, e)) return err(ABORTED);
     throw e;
   }
-  const { exited, stdout, stderr } = ran;
-  if (exited.isErr() && signal?.aborted === true) return err(ABORTED);
+  const { exited, stdout, stderr } = await captureGit(handle);
+  if (exited.isErr() && disposedBy(signal, exited.error)) return err(ABORTED);
   return ok({ exitCode: unwrapExit(exited).exitCode, stdout, stderr });
 }
 
@@ -461,24 +462,25 @@ interface GitOutcome {
   stderr: string;
 }
 
-async function execGit(
+function startGit(
   container: Pick<SandboxSession, "execStreaming">,
   args: ReadonlyArray<string>,
   opts: GitExecOptions & { signal?: AbortSignal },
-): Promise<GitOutcome> {
+): Promise<ExecStreamingHandle> {
   // Suppression rides on the argv rather than the env: the container's
   // ambient `GIT_CONFIG_*` pairs aren't visible from here, and numbering
   // blind would shadow index 0 of whatever it already declares.
-  const handle = await container.execStreaming(
-    ["git", ...NO_BACKGROUND_MAINTENANCE_FLAGS, ...args],
-    {
-      workingDir: opts.workingDir,
-      env: opts.env,
-      timeoutMs: opts.timeoutMs,
-      idleTimeoutMs: opts.idleTimeoutMs,
-      ...(opts.signal !== undefined && { signal: opts.signal }),
-    },
-  );
+  return container.execStreaming(["git", ...NO_BACKGROUND_MAINTENANCE_FLAGS, ...args], {
+    workingDir: opts.workingDir,
+    env: opts.env,
+    timeoutMs: opts.timeoutMs,
+    idleTimeoutMs: opts.idleTimeoutMs,
+    ...(opts.signal !== undefined && { signal: opts.signal }),
+  });
+}
+
+/** Both output streams to their end, and how the exec settled. */
+async function captureGit(handle: ExecStreamingHandle): Promise<GitOutcome> {
   const stdoutChunks: Buffer[] = [];
   const stderrChunks: Buffer[] = [];
 

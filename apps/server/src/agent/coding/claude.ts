@@ -5,7 +5,7 @@ import { z } from "zod";
 import { logger } from "../../logger.js";
 import { type ExecStreamingHandle, type SandboxSession, unwrapExit } from "../../sandbox/index.js";
 import { describeError } from "../../util/describe-error.js";
-import { ABORTED, type Aborted } from "./aborted.js";
+import { ABORTED, type Aborted, disposedBy, startDisposedBy } from "./aborted.js";
 import type {
   BackendCallContext,
   BackendUsage,
@@ -194,8 +194,9 @@ export class ClaudeCodeBackend implements CodingBackend {
  * bidirectional control channel and tool decisions are resolved inside
  * the container.
  *
- * `ctx.signal` disposes the exec when it aborts. An exec that then starts
- * no command, or settles without an exit, ends the session with `aborted`.
+ * `ctx.signal` disposes the exec when it aborts. An exec that disposal stops,
+ * before or after its command starts, ends the session with `aborted`; one
+ * that settled otherwise first keeps its failure.
  */
 async function* runClaudeSession(
   binary: string,
@@ -218,7 +219,7 @@ async function* runClaudeSession(
   yield* parseClaudeStream(exec, mode, signal);
 }
 
-/** The CLI's exec, or `aborted` when `signal` had aborted by the time its start failed. */
+/** The CLI's exec, or `aborted` when `signal`'s abort disposed it before it started. */
 async function startClaude(
   container: SandboxSession,
   cmd: readonly string[],
@@ -234,7 +235,7 @@ async function startClaude(
     });
     return ok(exec);
   } catch (e) {
-    if (signal?.aborted === true) return err(ABORTED);
+    if (startDisposedBy(signal, e)) return err(ABORTED);
     throw e;
   }
 }
@@ -390,7 +391,7 @@ async function* parseClaudeStream(
   }
 
   const exited = await exec.exited;
-  if (exited.isErr() && signal?.aborted === true) {
+  if (exited.isErr() && disposedBy(signal, exited.error)) {
     yield ABORTED;
     return;
   }

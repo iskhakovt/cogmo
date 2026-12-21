@@ -29,6 +29,7 @@ import type { PresubmitVerdict, PrMetadata, WorktreeAssignment } from "../agent/
 import type { Transactor } from "../db/index.js";
 import { type ExecBackend, runExec } from "../sandbox/exec-run.js";
 import {
+  type ExecFailure,
   type ExecOptions,
   type ExecStreamingHandle,
   type LocalDockerSessionState,
@@ -289,6 +290,16 @@ export function fakeExecHandle(script: FakeExecScript): ExecStreamingHandle {
     dispose: script.dispose ?? (async () => {}),
   };
 }
+
+/**
+ * Every way an exec settles without an exit code other than a disposal, as
+ * the handle's `exited` carries it once both output streams have ended.
+ */
+export const SETTLED_EXEC_FAILURES: ReadonlyArray<Exclude<ExecFailure, { kind: "disposed" }>> = [
+  { kind: "timed_out", deadline: "total", timeoutMs: 60_000 },
+  { kind: "transport_failed", error: new Error("exit code fetch failed") },
+  { kind: "no_exit_code", reason: "the backend reported no exit code" },
+];
 
 /**
  * A command on the real exec lifecycle (`runExec`) that writes `stdout`, then

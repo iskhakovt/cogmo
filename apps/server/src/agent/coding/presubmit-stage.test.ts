@@ -688,6 +688,60 @@ describe("runPresubmit", () => {
     });
   });
 
+  it("a deadline that passed during the fetch before a late abort keeps its verdict", {
+    timeout: 5_000,
+  }, async () => {
+    const { taskId, repo } = await seed("verifying", SKILLS_CODING_REPO_NAME);
+    const sha = await pushBranch();
+    const args = { repo, branch: BRANCH, branchSha: sha, identity: IDENTITY, fixPass: 0 };
+    const timedOut = new DOMException("signal timed out", "TimeoutError");
+
+    vi.spyOn(AbortSignal, "timeout").mockReturnValue(AbortSignal.abort(timedOut));
+    const atFetch = harness(taskId, "verify-run-1");
+    const fetchExit = await runPresubmit(atFetch.run, atFetch.deps, {
+      ...args,
+      signal: AbortSignal.abort(),
+    });
+    expect(fetchExit).toEqual({ kind: "proceed" });
+    expect(await verdictOf(taskId)).toMatchObject({
+      kind: "unavailable",
+      sha: null,
+      cause: "deadline",
+      runId: "verify-run-1",
+    });
+  });
+
+  it("a deadline that passed during the dry run before a late abort keeps its verdict", {
+    timeout: 5_000,
+  }, async () => {
+    const { taskId, repo } = await seed("verifying", SKILLS_CODING_REPO_NAME);
+    const sha = await pushBranch();
+    const args = { repo, branch: BRANCH, branchSha: sha, identity: IDENTITY, fixPass: 0 };
+    const timedOut = new DOMException("signal timed out", "TimeoutError");
+    const deadline = new AbortController();
+    vi.spyOn(AbortSignal, "timeout").mockReturnValue(deadline.signal);
+    const caller = new AbortController();
+    const atDryRun = harness(taskId, "verify-run-2");
+    atDryRun.skillRunner.checkRegister.mockImplementation(() => {
+      setTimeout(() => {
+        deadline.abort(timedOut);
+        caller.abort();
+      }, 20);
+      return new Promise<never>(() => {});
+    });
+    const dryRunExit = await runPresubmit(atDryRun.run, atDryRun.deps, {
+      ...args,
+      signal: caller.signal,
+    });
+    expect(dryRunExit).toEqual({ kind: "proceed" });
+    expect(await verdictOf(taskId)).toMatchObject({
+      kind: "unavailable",
+      sha,
+      cause: "deadline",
+      runId: "verify-run-2",
+    });
+  });
+
   it("aborting during the dry run stops it and returns aborted, not the deadline's verdict", {
     timeout: 5_000,
   }, async () => {

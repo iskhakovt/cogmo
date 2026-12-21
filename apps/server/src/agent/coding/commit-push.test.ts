@@ -10,12 +10,17 @@ import {
   type ExecFailure,
   type ExecOptions,
   type ExecStreamingHandle,
+  execFailureError,
   type LocalDockerSessionState,
   type SandboxSession,
   unwrapExit,
 } from "../../sandbox/index.js";
 import { assertKind, expectDefined } from "../../test/assertions.js";
-import { fakeExecHandle, lifecycleExec } from "../../test/coding-fixtures.js";
+import {
+  fakeExecHandle,
+  lifecycleExec,
+  SETTLED_EXEC_FAILURES,
+} from "../../test/coding-fixtures.js";
 import { runCommitAndPush, runWipCommit, runWipPush } from "./commit-push.js";
 
 interface FakeExecResult {
@@ -514,7 +519,7 @@ describe("runCommitAndPush under an abort signal", () => {
       return lifecycleExec(opts ?? {}, expectDefined(SCRIPT[sub], `a script for ${sub}`));
     });
     return {
-      container: { execStreaming } as Pick<SandboxSession, "execStreaming">,
+      container: { execStreaming },
       calls,
     };
   }
@@ -527,6 +532,35 @@ describe("runCommitAndPush under an abort signal", () => {
     askpassEnv,
     author,
   };
+
+  it.each(SETTLED_EXEC_FAILURES)(
+    "a git exec settled $kind before a late abort keeps its failure",
+    async (failure) => {
+      const controller = new AbortController();
+      const execStreaming = vi.fn(async () => {
+        const handle = fakeExecHandle({ exited: Promise.resolve(err(failure)) });
+        controller.abort();
+        return handle;
+      });
+      await expect(
+        runCommitAndPush({ ...params, container: { execStreaming }, signal: controller.signal }),
+      ).rejects.toThrow(execFailureError(failure).message);
+    },
+  );
+
+  it("a start that fails with anything but a disposal rethrows, the signal aborted or not", async () => {
+    for (const abort of [true, false]) {
+      const controller = new AbortController();
+      const unreachable = new Error("docker daemon unreachable");
+      const execStreaming = vi.fn(async () => {
+        if (abort) controller.abort();
+        throw unreachable;
+      });
+      await expect(
+        runCommitAndPush({ ...params, container: { execStreaming }, signal: controller.signal }),
+      ).rejects.toBe(unreachable);
+    }
+  });
 
   it("aborting during the push stops it and returns aborted, with every git exec under the signal", async () => {
     const { container, calls } = lifecycleContainer();
