@@ -39,8 +39,7 @@ export interface TurnHistory {
  * row, or a pipeline stage's prompt row, found by the stage's inbound.
  */
 export type TurnRowRef =
-  | { kind: "message"; id: string }
-  | { kind: "stage_prompt"; inboundId: string };
+  { kind: "message"; id: string } | { kind: "stage_prompt"; inboundId: string };
 
 /** The turn's row is not the conversation's: the turn can't be served. */
 export class TurnRowMissingError extends Error {

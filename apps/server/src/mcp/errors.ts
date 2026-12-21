@@ -14,8 +14,7 @@ export type McpPoolError =
 
 /** Why `addServer` created no server. */
 export type McpAddServerError =
-  | { code: "invalid_name"; name: string; reason: string }
-  | { code: "name_taken"; name: string };
+  { code: "invalid_name"; name: string; reason: string } | { code: "name_taken"; name: string };
 
 /** Why `approveServer` approved nothing. */
 export type McpApproveServerError =

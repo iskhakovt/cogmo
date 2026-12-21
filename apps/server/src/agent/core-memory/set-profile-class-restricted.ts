@@ -5,8 +5,7 @@ import { IDENTITY_BLOCK_KEY } from "./scope.js";
 
 /** Why a restricted-flag change changed nothing. */
 export type SetProfileClassRestrictedRefusal =
-  | { kind: "has_blocks"; keys: string[] }
-  | { kind: "not_found" };
+  { kind: "has_blocks"; keys: string[] } | { kind: "not_found" };
 
 /**
  * Set or clear the `restricted` flag on one of the user's profile classes.

@@ -100,8 +100,8 @@ jobs:
           set -euo pipefail
           title=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq .title)
           printf '%s\n' "$title" | npx --yes \
-            -p @commitlint/cli@21.2.4 \
-            -p @commitlint/config-conventional@21.2.4 \
+            -p @commitlint/cli@21.3.0 \
+            -p @commitlint/config-conventional@21.3.0 \
             commitlint
 
   # A PR that changes stored shape changes the design doc that owns it
@@ -283,7 +283,7 @@ jobs:
           # Keep in sync with UV_VERSION in docker-bake.hcl — the single
           # source for the image's uv pin. (GitHub Actions can't read the
           # HCL variable, so this literal is the one manual mirror.)
-          version: "0.13.10"
+          version: "0.13.12"
           enable-cache: true
           cache-dependency-glob: |
             images/skills/uv.lock

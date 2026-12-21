@@ -22,10 +22,7 @@ import { type TaskLeft, taskLeft } from "./task-lifecycle.js";
  * pre-submit always proceeded. `left`: another writer moved it.
  */
 export type PendingFix =
-  | { kind: "advanced" }
-  | { kind: "failed_by_run" }
-  | { kind: "settled" }
-  | TaskLeft;
+  { kind: "advanced" } | { kind: "failed_by_run" } | { kind: "settled" } | TaskLeft;
 
 /**
  * `transition-pending-fix`: `verifying → pending_fix` at pass `fixPass`, the

@@ -15,8 +15,7 @@ import {
 
 /** The adapter's verdict on an action of kind `K`, or `no_channel` when no adapter runs for the id in this process. */
 export type ChannelActionResult<K extends ChannelActionKind> =
-  | ChannelActionVerdict<K>
-  | { kind: "no_channel" };
+  ChannelActionVerdict<K> | { kind: "no_channel" };
 
 export interface ChannelActions {
   perform<A extends ChannelAction>(

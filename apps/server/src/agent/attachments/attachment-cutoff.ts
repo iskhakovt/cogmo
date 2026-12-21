@@ -38,8 +38,7 @@ function within(load: AttachmentLoad, budget: AttachmentBudget, fraction: number
  * `advanced`, for which the turn opens an `attachments` epoch.
  */
 export type FixedCutoff =
-  | { kind: "kept"; cutoff: string | null }
-  | { kind: "advanced"; cutoff: string };
+  { kind: "kept"; cutoff: string | null } | { kind: "advanced"; cutoff: string };
 
 /**
  * The cutoff a view renders under. `end` is the first position that can't be

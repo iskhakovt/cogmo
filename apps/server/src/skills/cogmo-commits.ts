@@ -25,8 +25,7 @@ export const TOOLCHAIN_TRAILER = "Cogmo-Toolchain";
 
 /** One change to a tree: drop `path`, or put a blob there. */
 export type TreeEdit =
-  | { kind: "remove"; path: string }
-  | { kind: "put"; path: string; blob: TreeBlob };
+  { kind: "remove"; path: string } | { kind: "put"; path: string; blob: TreeBlob };
 
 /**
  * Write the tree `base`'s tree becomes after `edits`, through a private

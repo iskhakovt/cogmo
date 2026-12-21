@@ -34,8 +34,7 @@ export type CoreMemoryWrite =
  * is outside `BLOCK_KEY_PATTERN`.
  */
 export type CoreMemoryWriteError =
-  | { code: "core_memory_unavailable" }
-  | { code: "invalid_key"; key: string };
+  { code: "core_memory_unavailable" } | { code: "invalid_key"; key: string };
 
 /** A write's effect on the stored block. */
 type BlockChange = CoreMemoryUpsertOutcome | "deleted";

@@ -102,9 +102,7 @@ export function parseRemoteUrl(remoteUrl: string): { owner: string; repo: string
 
 /** Why a remote URL may not be registered. */
 export type RemoteUrlRefusal =
-  | { kind: "credentials" }
-  | { kind: "remote_helper" }
-  | { kind: "leading_dash" };
+  { kind: "credentials" } | { kind: "remote_helper" } | { kind: "leading_dash" };
 
 /**
  * Why `remoteUrl` may not be registered, or null when it may. The row stores

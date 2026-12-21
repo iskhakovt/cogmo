@@ -713,7 +713,11 @@ describe("fetch_url", () => {
     const fetchUrl = fetchUrlTool(undefined, publicHost);
     const paragraph =
       "This is the main content of the article, long enough for the readability parser to keep it as the page's text.";
-    const html = `<html><body><article><h1>Big</h1><p>${paragraph}</p><p>${paragraph}</p></article><!--${"x".repeat(6 * 1024 * 1024)}-->`;
+    // The parser tokenizes the padding a character at a time. Six paragraphs
+    // put the article past Readability's 500-character threshold; under it,
+    // Readability retries by re-parsing the whole body, padding included.
+    const article = `<p>${paragraph}</p>`.repeat(6);
+    const html = `<html><body><article><h1>Big</h1>${article}</article><!--${"x".repeat(6 * 1024 * 1024)}-->`;
     mockFetch.mockResolvedValueOnce(bodyResponse(html, "text/html"));
 
     const result = (

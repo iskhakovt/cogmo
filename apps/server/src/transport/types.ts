@@ -96,8 +96,7 @@ type Performed = {
 
 /** What an adapter answers to an action of kind `K`: performed, with that kind's outcome, or `unsupported`. */
 export type ChannelActionVerdict<K extends ChannelActionKind> =
-  | Performed[K]
-  | { kind: "unsupported" };
+  Performed[K] | { kind: "unsupported" };
 
 /**
  * Running adapter instance — handles platform-specific delivery.

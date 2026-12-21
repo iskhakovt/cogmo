@@ -4,9 +4,7 @@ import { describe, expect, it } from "vitest";
 import { resultActivity } from "./activity.js";
 
 type LookupError =
-  | { kind: "stale"; at: number }
-  | { kind: "unavailable" }
-  | { kind: "bad_request"; field: string };
+  { kind: "stale"; at: number } | { kind: "unavailable" } | { kind: "bad_request"; field: string };
 
 const activity = (result: Result<string, LookupError> | Error) =>
   resultActivity(

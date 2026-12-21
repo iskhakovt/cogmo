@@ -43,8 +43,7 @@ export type CooldownLapsePhase =
 export const cooldownLapseStateQuery = defineQuery<CooldownLapsePhase>("cooldownLapseState");
 
 export type CooldownLapseWakeResult =
-  | { kind: "woken"; checks: number }
-  | { kind: "superseded"; checks: number };
+  { kind: "woken"; checks: number } | { kind: "superseded"; checks: number };
 
 export async function cooldownLapseWakeWorkflow(
   event: FlowEventOf<"conversation/cooldown/lapse-armed">,

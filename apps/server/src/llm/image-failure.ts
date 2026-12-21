@@ -42,10 +42,7 @@ export type ImageProviderKind = "fal" | "oai" | "venice";
  *   around by switching models.
  */
 export type ImageFailureKind =
-  | "moderation_blocked"
-  | "blur_unexpected"
-  | "placeholder_size"
-  | "provider_error";
+  "moderation_blocked" | "blur_unexpected" | "placeholder_size" | "provider_error";
 
 /**
  * Structured image-generation failure. `reason` is the LLM-facing

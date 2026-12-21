@@ -20,8 +20,7 @@ import type { SessionUsage, TaskFailure } from "./types.js";
  * cleared, or a fresh one for the skills repo's fix pass `fixPass`.
  */
 export type ExecuteSession =
-  | { kind: "resume"; sessionId: string }
-  | { kind: "fix"; fixPass: number };
+  { kind: "resume"; sessionId: string } | { kind: "fix"; fixPass: number };
 
 /** The pass an execute run hands to verify: 0 for the approved plan's run. */
 export function fixPassOf(session: ExecuteSession): number {

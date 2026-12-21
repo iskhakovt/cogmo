@@ -38,8 +38,7 @@ export interface DiscoveredModel {
  * (auth, rate limit), which is worth a retry.
  */
 export type DiscoveryError =
-  | { kind: "unavailable"; message: string }
-  | { kind: "rejected"; message: string };
+  { kind: "unavailable"; message: string } | { kind: "rejected"; message: string };
 
 const OpenRouterEntrySchema = z
   .object({
