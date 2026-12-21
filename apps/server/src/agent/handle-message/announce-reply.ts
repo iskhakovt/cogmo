@@ -35,7 +35,7 @@ export function responseReadyId(messageId: string): string {
  * the emitter that no retry clears: it is logged and counted as `refused`, for
  * the operator. The reply is delivered either way, so the turn completes.
  *
- * Runs inside the `send-response` step.
+ * @public consumed by `createTurnActivities` (turn step 5, W2).
  */
 export async function announceReply(
   deps: { publisher: EventPublisher },

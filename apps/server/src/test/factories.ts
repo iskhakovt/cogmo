@@ -12,8 +12,7 @@ import { vi } from "vitest";
 import { mock } from "vitest-mock-extended";
 import type { NormalizeArrivalDeps } from "../agent/attachments/normalize-arrival.js";
 import type { FileWorkspace } from "../agent/files.js";
-import type { HandleMessageDeps } from "../agent/handle-message.js";
-import type { AgentLoopResult, StreamingLoopOutcome } from "../agent/loop.js";
+import type { AgentLoopResult } from "../agent/loop.js";
 import type { Service } from "../agent/service.js";
 import type { AgentStore } from "../agent/store/index.js";
 import type { Turn, TurnInboundRow, TurnStore } from "../agent/store/turns.js";
@@ -1022,36 +1021,6 @@ export function mockMemoryProvider(overrides?: Partial<MemoryProvider>): MemoryP
   };
 }
 
-export function mockToolRegistry(): ToolRegistry {
-  return {
-    register: vi.fn(),
-    get: vi.fn().mockReturnValue(undefined),
-    definitions: vi.fn().mockReturnValue([]),
-    snapshot: vi.fn().mockReturnValue([]),
-  } as unknown as ToolRegistry;
-}
-
-/**
- * A `step` stand-in for driving an Inngest handler directly with
- * `invokeInngestFn`: every primitive the `Durable` port maps is a `vi.fn()`,
- * and `run` invokes its body inline. A handler passes it to `fromStepTools`
- * like the real `step`; an emit is a `run` step whose body sends through the
- * publisher.
- */
-export interface MockStep {
-  run: ReturnType<typeof vi.fn>;
-  sleep: ReturnType<typeof vi.fn>;
-  waitForEvent: ReturnType<typeof vi.fn>;
-}
-
-export function mockStep(): MockStep {
-  return {
-    run: vi.fn((_id: string, fn: () => unknown) => fn()),
-    sleep: vi.fn(),
-    waitForEvent: vi.fn().mockResolvedValue(null),
-  };
-}
-
 /** Passthrough `Durable.run`: invokes the body inline and returns its result. */
 export function makeStepRun(): Durable["run"] {
   return (_id, fn) => fn();
@@ -1172,11 +1141,6 @@ export function testTranscript(args: {
     { kind: "unchanged", messages: args.messages },
     args.log,
   );
-}
-
-/** A streaming loop that ran to {@link loopResult}'s result. */
-export function finishedLoop(overrides?: Partial<AgentLoopResult>): StreamingLoopOutcome {
-  return { kind: "finished", result: loopResult(overrides) };
 }
 
 /** The `done` frame a scripted provider stream ends with. */
@@ -1416,21 +1380,6 @@ export function spyOnInngestSend(client: Inngest) {
  */
 export function mockInngest(): Inngest {
   return mock<Inngest>();
-}
-
-/**
- * The turn context leading the turn's message in the `call`th agent-loop call
- * (negative counts from the end).
- */
-export function turnContextSent(deps: HandleMessageDeps, call = 0): string {
-  const params = expectDefined(
-    vi.mocked(deps.runStreamingAgentLoop).mock.calls.at(call),
-    `agent loop call ${call}`,
-  )[0];
-  const content = expectDefined(params.transcript.messages.at(-1), "turn message").content;
-  const [first] = typeof content === "string" ? [] : content;
-  if (first?.type !== "text") throw new Error("the turn's message has no leading text block");
-  return first.text;
 }
 
 /** A `CliIo` that records every line, for asserting on a CLI's output. */

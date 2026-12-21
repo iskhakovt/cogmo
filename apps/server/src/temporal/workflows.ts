@@ -13,7 +13,6 @@ export { idleTimerWorkflow } from "../agent/idle-timer.workflow.js";
 export { modelCatalogRefreshWorkflow } from "../agent/model-catalog/refresh.workflow.js";
 export { pipelineGateResolverWorkflow } from "../agent/pipeline/gate-resolver.workflow.js";
 export { pipelineGateWaiterWorkflow } from "../agent/pipeline/gate-waiter.workflow.js";
-export { recoverConversationWorkflow } from "../agent/recover-conversation.workflow.js";
 export { scheduledTaskFireWorkflow } from "../agent/scheduling/scheduled-task-fire.workflow.js";
 export { scheduledTaskTickerWorkflow } from "../agent/scheduling/ticker.workflow.js";
 export { sandboxReaperWorkflow } from "../sandbox/reaper.workflow.js";

@@ -3,7 +3,6 @@
  * `design/agent-resilience.md` → Cooldown curve.
  */
 
-import type { CooldownCauseClass } from "../inngest/events.js";
 import type { CooldownState } from "./store/schema.js";
 
 /** Seconds. First cooldown after a fresh failure. */
@@ -49,9 +48,10 @@ export function isInCooldown(state: CooldownState | null, now: Date): boolean {
 export const COOLDOWN_LAPSE_CAPS = { maxChecks: 5, minRecheckMs: 1_000 } as const;
 
 /**
- * The `conversation/cooldown/entered` id of the write that armed a cooldown:
- * by the turn workflow's Fail write key, or by the failed Inngest run's id,
- * one write per run.
+ * The `conversation/cooldown/entered` id of the write that armed a cooldown,
+ * by the Fail's write key: one per arming write.
+ *
+ * @public consumed by the Fail exits that emit `conversation/cooldown/entered` (turn step 5, W1 and W5).
  */
 export function cooldownEnteredEventId(key: string): string {
   return `cooldown-entered-${key}`;
@@ -103,24 +103,6 @@ export function formatRemainingCooldown(state: CooldownState, now: Date): string
  */
 export function buildInCooldownReply(state: CooldownState, now: Date): string {
   return `I hit an error on the last message and I'm waiting before trying again. Try again in ${formatRemainingCooldown(state, now)}.`;
-}
-
-/**
- * Map the `conversation/errored.errorClass` field onto the
- * `causeClass` taxonomy. v1 mapping:
- *  - `"NonRetriableError"` → `"B"`
- *  - `"WorkerDeath"` (injected by `handle-message-reconcile`) → `"A"`
- *  - else → `"bug"` (residual bucket — covers retriable-class errors
- *    that exhausted Inngest retries AND history-invariant violations
- *    that don't have a typed Error class today).
- *
- * Refine when a typed `HistoryInvariantError` lands and/or when
- * retriable-class names need to map to `"A"` precisely.
- */
-export function deriveCauseClass(errorClass: string): CooldownCauseClass {
-  if (errorClass === "NonRetriableError") return "B";
-  if (errorClass === "WorkerDeath") return "A";
-  return "bug";
 }
 
 /**
