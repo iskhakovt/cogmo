@@ -19,7 +19,7 @@ import type { ReplyDeliveryStatus } from "../../transport/store/schema.js";
 import type { VoiceBundle } from "../../voice/resolver.js";
 import { extractGeneratedDocuments, extractGeneratedImages } from "../extract-images.js";
 import type { AgentLoopResult } from "../loop.js";
-import { mediaSentTo, type StreamOutcome } from "./run-turn-loop.js";
+import type { SessionStream } from "./reply-deliveries.js";
 
 export interface DeliverToSessionDeps {
   runInTx: Transactor;
@@ -36,8 +36,12 @@ export interface DeliverToSessionArgs {
   conversationId: string;
   /** The persisted reply's text, and the turn's messages its generated media come from. */
   reply: Pick<AgentLoopResult, "text" | "newMessages">;
-  /** What the stream covered and the media each session's handle sent (`close-stream`). */
-  stream: StreamOutcome;
+  /**
+   * What the turn's stream left each session it reached (`finishStream`):
+   * whether it covered the text, and the positions of the reply's media its
+   * handle sent. A session absent from it is uncovered and was sent none.
+   */
+  streams: ReadonlyArray<SessionStream>;
   voiceBundle: VoiceBundle | undefined;
   turnLogger: Logger;
 }
@@ -67,10 +71,10 @@ const VOICE_OVER_CAP_NOTE = "(text reply too long for voice — see above)";
 /**
  * Send one `owed` delivery row and settle it (design/turn-workflow.md →
  * `reply_deliveries`): `text` sends, through the session's batch `deliver`,
- * the reply's text unless the stream covered the session, with the turn's
- * generated media its stream handle didn't report sent; `voice` synthesizes
- * the reply and sends the clip. A session that can't take the part settles
- * `skipped` (`refused`); text that renders to nothing with no medium
+ * the reply's text unless the session's stream covered it, with the turn's
+ * generated media at the positions its stream handle didn't report sent;
+ * `voice` synthesizes the reply and sends the clip. A session that can't
+ * take the part settles `skipped` (`refused`); text that renders to nothing with no medium
  * outstanding settles `skipped` (`no_text`). `nothing_to_send` (no text
  * renders and every outstanding download failed) leaves the row `owed`, as
  * does an adapter or TTS failure, which throws; the caller retries both. A
@@ -171,18 +175,24 @@ async function send(
     .exhaustive();
 }
 
-/** The text part, and how many generated media it owes (downloaded or not). */
+/**
+ * The text part, and how many generated media it owes (downloaded or not).
+ * A medium's position is its index in the reply's images followed by its
+ * documents, `replyMediaPaths`'s order, which `SessionStream.mediaSent` names.
+ */
 async function textOutbound(
   deps: DeliverToSessionDeps,
-  { reply, stream, turnLogger }: DeliverToSessionArgs,
+  { reply, streams, turnLogger }: DeliverToSessionArgs,
   sessionId: string,
 ): Promise<{ outbound: SessionOutbound; outstanding: number }> {
-  const sent = mediaSentTo(stream.mediaSent, sessionId);
-  const unsent = <Ref extends { path: string }>(refs: ReadonlyArray<Ref>) =>
-    refs.filter(({ path }) => !sent.includes(path));
-  const imageRefs = unsent(extractGeneratedImages(reply.newMessages));
-  const documentRefs = unsent(extractGeneratedDocuments(reply.newMessages));
-  const images = await downloadEach(
+  const stream = streams.find((session) => session.sessionId === sessionId);
+  const sent = new Set(stream?.mediaSent ?? []);
+  const images = extractGeneratedImages(reply.newMessages);
+  const imageRefs = images.filter((_, position) => !sent.has(position));
+  const documentRefs = extractGeneratedDocuments(reply.newMessages).filter(
+    (_, index) => !sent.has(images.length + index),
+  );
+  const downloadedImages = await downloadEach(
     deps.attachments,
     imageRefs,
     (ref, data) => ({ data, mediaType: ref.mediaType }),
@@ -200,8 +210,8 @@ async function textOutbound(
     outbound: {
       kind: "text",
       // A covered session saw the text as it streamed; it is owed only media.
-      content: stream.coveredSessionIds.includes(sessionId) ? "" : reply.text,
-      ...(images.length > 0 && { images }),
+      content: stream?.textCovered === true ? "" : reply.text,
+      ...(downloadedImages.length > 0 && { images: downloadedImages }),
       ...(documents.length > 0 && { documents }),
     },
     outstanding: imageRefs.length + documentRefs.length,

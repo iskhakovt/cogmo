@@ -206,4 +206,63 @@ describe("deliverReply", () => {
     await expect(deliverReply(step, deps, ARGS)).rejects.toThrow("bug");
     expect(step.stepIds()).not.toContain("fail-delivery-0");
   });
+
+  it("sends a covered session only the media its stream didn't send, read from close-stream's paths", async () => {
+    const { deps, deliveryRouter } = await setup([
+      { sessionId: "s-covered", part: "text", status: "owed" },
+      { sessionId: "s-other", part: "text", status: "owed" },
+    ]);
+    vi.mocked(deps.attachments.download).mockImplementation(async (path) => Buffer.from(path));
+    const image = (id: string, path: string) => [
+      {
+        role: "assistant" as const,
+        content: [{ type: "tool_use" as const, id, name: "generate_image", input: {} }],
+      },
+      {
+        role: "user" as const,
+        content: [
+          {
+            type: "tool_result" as const,
+            toolUseId: id,
+            content: JSON.stringify({ path, mediaType: "image/png" }),
+          },
+        ],
+      },
+    ];
+    const twoImages: DeliverReplyArgs = {
+      ...ARGS,
+      result: {
+        ...ARGS.result,
+        newMessages: [...image("t1", "generated/a.png"), ...image("t2", "generated/b.png")],
+      },
+      stream: {
+        mediaSent: [{ sessionId: "s-covered", paths: ["generated/a.png"] }],
+        coveredSessionIds: ["s-covered"],
+      },
+    };
+
+    await deliverReply(fakeDurable(), deps, twoImages);
+
+    expect(deliveryRouter.sendToSession.mock.calls).toEqual([
+      [
+        "s-covered",
+        {
+          kind: "text",
+          content: "",
+          images: [{ data: Buffer.from("generated/b.png"), mediaType: "image/png" }],
+        },
+      ],
+      [
+        "s-other",
+        {
+          kind: "text",
+          content: "hello",
+          images: [
+            { data: Buffer.from("generated/a.png"), mediaType: "image/png" },
+            { data: Buffer.from("generated/b.png"), mediaType: "image/png" },
+          ],
+        },
+      ],
+    ]);
+  });
 });

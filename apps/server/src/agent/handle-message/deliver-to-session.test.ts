@@ -48,6 +48,43 @@ const IMAGE_TURN: Message[] = [
   { role: "assistant", content: [{ type: "text", text: "here" }] },
 ];
 
+/** Two images, then a document: positions 0 and 1 are the images, 2 the document. */
+const MIXED_TURN: Message[] = [
+  {
+    role: "assistant",
+    content: [
+      { type: "tool_use", id: "d1", name: "send_document", input: {} },
+      { type: "tool_use", id: "i1", name: "generate_image", input: {} },
+      { type: "tool_use", id: "i2", name: "generate_image", input: {} },
+    ],
+  },
+  {
+    role: "user",
+    content: [
+      {
+        type: "tool_result",
+        toolUseId: "d1",
+        content: JSON.stringify({
+          path: "generated/report.pdf",
+          mediaType: "application/pdf",
+          name: "report.pdf",
+        }),
+      },
+      {
+        type: "tool_result",
+        toolUseId: "i1",
+        content: JSON.stringify({ path: "generated/one.png", mediaType: "image/png" }),
+      },
+      {
+        type: "tool_result",
+        toolUseId: "i2",
+        content: JSON.stringify({ path: "generated/two.png", mediaType: "image/png" }),
+      },
+    ],
+  },
+  { role: "assistant", content: [{ type: "text", text: "done" }] },
+];
+
 /** One row of `part` in `status`, and deps around it. */
 async function setup(row: { part: ReplyDeliveryPart; status: "owed" | "streamed" }) {
   const deliveries = fakeReplyDeliveries();
@@ -73,7 +110,7 @@ async function setup(row: { part: ReplyDeliveryPart; status: "owed" | "streamed"
     deliveryId: "delivery-1",
     conversationId: "conv-1",
     reply: { text: "hello", newMessages: [{ role: "assistant", content: "hello" }] },
-    stream: { mediaSent: [], coveredSessionIds: [] },
+    streams: [],
     voiceBundle: mockVoiceBundle(),
     turnLogger: logger,
   };
@@ -104,10 +141,8 @@ describe("deliverToSession", () => {
     await deliverToSession(deps, {
       ...args,
       reply: { text: "here", newMessages: IMAGE_TURN },
-      stream: {
-        mediaSent: [{ sessionId: "session-1", paths: ["generated/missing.png"] }],
-        coveredSessionIds: [],
-      },
+      // Position 1: the turn's second image.
+      streams: [{ sessionId: "session-1", textCovered: false, mediaSent: [1] }],
     });
 
     expect(deliveryRouter.sendToSession).toHaveBeenCalledExactlyOnceWith("session-1", {
@@ -293,13 +328,63 @@ describe("deliverToSession", () => {
     await deliverToSession(deps, {
       ...args,
       reply: { text: "here", newMessages: IMAGE_TURN.slice(0, 2) },
-      stream: { mediaSent: [], coveredSessionIds: ["session-1"] },
+      streams: [{ sessionId: "session-1", textCovered: true, mediaSent: [] }],
     });
 
     expect(deliveryRouter.sendToSession).toHaveBeenCalledExactlyOnceWith("session-1", {
       kind: "text",
       content: "",
       images: [{ data: Buffer.from("generated/a.png"), mediaType: "image/png" }],
+    });
+  });
+
+  it("sends a covered session that owes media only the media at the positions its handle didn't send", async () => {
+    const { deps, args, rows, deliveryRouter, download } = await setup({
+      part: "text",
+      status: "owed",
+    });
+
+    const outcome = await deliverToSession(deps, {
+      ...args,
+      reply: { text: "done", newMessages: MIXED_TURN },
+      // The handle sent the first image and the document.
+      streams: [{ sessionId: "session-1", textCovered: true, mediaSent: [0, 2] }],
+    });
+
+    expect(outcome).toEqual(ok({ kind: "delivered" }));
+    expect(deliveryRouter.sendToSession).toHaveBeenCalledExactlyOnceWith("session-1", {
+      kind: "text",
+      content: "",
+      images: [{ data: Buffer.from("generated/two.png"), mediaType: "image/png" }],
+    });
+    expect(download).toHaveBeenCalledExactlyOnceWith("generated/two.png");
+    expect(rows[0]).toMatchObject({ status: "delivered" });
+  });
+
+  it("sends a session the stream didn't reach the text and every medium", async () => {
+    const { deps, args, deliveryRouter } = await setup({ part: "text", status: "owed" });
+
+    await deliverToSession(deps, {
+      ...args,
+      reply: { text: "done", newMessages: MIXED_TURN },
+      // Another session's stream covered it and sent every medium.
+      streams: [{ sessionId: "session-2", textCovered: true, mediaSent: [0, 1, 2] }],
+    });
+
+    expect(deliveryRouter.sendToSession).toHaveBeenCalledExactlyOnceWith("session-1", {
+      kind: "text",
+      content: "done",
+      images: [
+        { data: Buffer.from("generated/one.png"), mediaType: "image/png" },
+        { data: Buffer.from("generated/two.png"), mediaType: "image/png" },
+      ],
+      documents: [
+        {
+          data: Buffer.from("generated/report.pdf"),
+          mediaType: "application/pdf",
+          name: "report.pdf",
+        },
+      ],
     });
   });
 });
