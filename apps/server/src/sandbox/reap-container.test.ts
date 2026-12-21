@@ -80,7 +80,7 @@ describe("reapContainer", () => {
   it("removes the daemon object first, then moves the row to reaped", async () => {
     const { deps: d, store, order } = deps();
     const result = await reapContainer(d, ARGS);
-    expect(result.isOk() && result.value).toEqual({ kind: "transitioned", removal: "gone" });
+    expect(result.isOk() && result.value).toEqual({ kind: "transitioned" });
     expect(killAndRemove).toHaveBeenCalledWith(docker, "c1");
     expect(order).toEqual(["kill+remove", "transition"]);
     expect(store.transitionContainerStatus).toHaveBeenCalledWith(expect.anything(), {
@@ -91,6 +91,14 @@ describe("reapContainer", () => {
     });
   });
 
+  it("leaves the row as it is while another removal of the container is in progress", async () => {
+    const { deps: d, store } = deps();
+    killAndRemove.mockResolvedValue(ok({ kind: "removal_in_progress" }));
+    const result = await reapContainer(d, ARGS);
+    expect(result.isOk() && result.value).toEqual({ kind: "removal_in_progress" });
+    expect(store.transitionContainerStatus).not.toHaveBeenCalled();
+  });
+
   it("returns stale when another path reaped the row", async () => {
     const { deps: d, store } = deps();
     store.transitionContainerStatus.mockResolvedValue({ kind: "stale", status: "reaped" });
@@ -98,7 +106,6 @@ describe("reapContainer", () => {
     expect(result.isOk() && result.value).toEqual({
       kind: "stale",
       status: "reaped",
-      removal: "gone",
     });
   });
 

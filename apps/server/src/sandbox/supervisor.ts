@@ -60,33 +60,55 @@ type DockerodeMountSettings = Docker.MountSettings;
 
 const log = logger.child({ component: "sandbox" });
 
-/** How long a delete waits for another path's removal to finish, and how often it looks. */
-const REMOVAL_CONFIRM_POLLS = 40;
+/** How long a delete waits in all for other paths' removals to finish, and how often it looks. */
+const REMOVAL_CONFIRM_MS = 20_000;
 const REMOVAL_CONFIRM_INTERVAL_MS = 500;
 
+/** Whether the daemon answers 404 for the container within `ms`; any other answer, or none, is no. */
+async function inspectsGone(docker: DockerFacade, dockerId: string, ms: number): Promise<boolean> {
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const unanswered = new Promise<false>((resolve) => {
+    timer = setTimeout(() => {
+      controller.abort();
+      resolve(false);
+    }, ms);
+  });
+  const answered = docker
+    .getContainer(dockerId)
+    .inspect({ abortSignal: controller.signal })
+    .then(
+      () => false,
+      (error: unknown) => statusCodeOf(error) === 404,
+    );
+  try {
+    return await Promise.race([answered, unanswered]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /**
- * The containers in `dockerIds` the daemon still reports after polling for up
- * to 20 seconds; a 404 confirms one gone, any other answer keeps waiting.
+ * The containers in `dockerIds` not confirmed gone within one 20-second
+ * deadline, which caps every inspect and every wait between them.
  */
 async function confirmContainersGone(
   docker: DockerFacade,
   dockerIds: ReadonlyArray<string>,
 ): Promise<string[]> {
+  const deadline = Date.now() + REMOVAL_CONFIRM_MS;
   let left = [...dockerIds];
-  for (let poll = 0; poll < REMOVAL_CONFIRM_POLLS && left.length > 0; poll++) {
-    const inspected = await Promise.all(
-      left.map(async (dockerId) => {
-        const answer = await boundedDaemonCall((abortSignal) =>
-          docker.getContainer(dockerId).inspect({ abortSignal }),
-        );
-        const gone = answer.isErr() && answer.error.statusCode === 404;
-        return { dockerId, gone };
-      }),
+  while (left.length > 0 && deadline - Date.now() > 0) {
+    const remaining = deadline - Date.now();
+    const answers = await Promise.all(
+      left.map(async (dockerId) => ({
+        dockerId,
+        gone: await inspectsGone(docker, dockerId, remaining),
+      })),
     );
-    left = inspected.filter((c) => !c.gone).map((c) => c.dockerId);
-    if (left.length > 0) {
-      await new Promise((resolve) => setTimeout(resolve, REMOVAL_CONFIRM_INTERVAL_MS));
-    }
+    left = answers.filter((a) => !a.gone).map((a) => a.dockerId);
+    const wait = Math.min(REMOVAL_CONFIRM_INTERVAL_MS, deadline - Date.now());
+    if (left.length > 0 && wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
   }
   return left;
 }
@@ -244,8 +266,14 @@ export class LocalDockerSandboxClient implements SandboxClient<LocalDockerSessio
         reason: "crash_reconcile",
         at: new Date(),
       });
+      // A removal still in progress leaves the row live: the reaper's TTL,
+      // orphan and stale passes retry it.
       reaped += outcome.match(
-        () => 1,
+        (removal) =>
+          match(removal)
+            .with("gone", () => 1)
+            .with("removal_in_progress", () => 0)
+            .exhaustive(),
         (e) => {
           log.warn({ err: e.error, op: e.op, dockerId: c.Id }, "reconcile: kill+remove failed");
           return 0;
@@ -607,8 +635,9 @@ export class LocalDockerSandboxClient implements SandboxClient<LocalDockerSessio
       // the networks and volumes are reaped all the same.
       let refused: { error: unknown } | undefined;
       // Containers another path (the reaper, boot's crash reconcile) is still
-      // removing: the delete resolves only once each is confirmed gone.
-      const removing: string[] = [];
+      // removing keep their rows: the delete waits for each to be confirmed
+      // gone, then reaps its row, and resolves only once none is left.
+      const removing: ContainerRow[] = [];
       for (const row of ordered) {
         if (row.status === "reaped") continue;
         const reaped = await reapContainer(this.#reapDeps(), {
@@ -621,12 +650,12 @@ export class LocalDockerSandboxClient implements SandboxClient<LocalDockerSessio
           refused = { error: reaped.error.error };
           break;
         }
-        match(reaped.value.removal)
-          .with("removal_in_progress", () => removing.push(row.dockerId))
-          .with("gone", () => undefined)
+        match(reaped.value)
+          .with({ kind: "removal_in_progress" }, () => removing.push(row))
+          .with({ kind: "transitioned" }, { kind: "stale" }, () => undefined)
           .exhaustive();
       }
-      const surviving = await confirmContainersGone(this.#docker, removing);
+      const surviving = await this.#reapOnceGone(removing);
       const unread = await this.#cascadeNetworksAndVolumes(taskId);
       // `deleteByTaskId` is the `SandboxClient` boundary, whose contract is
       // a rejection; the daemon's error is rethrown as it came, once, here.
@@ -666,6 +695,32 @@ export class LocalDockerSandboxClient implements SandboxClient<LocalDockerSessio
         log.warn({ err }, "proxy close failed during shutdown");
       });
     }
+  }
+
+  /**
+   * Waits for each row's container to be confirmed gone, then moves its row
+   * to `reaped`; returns the docker ids still left, whose rows stay live for a
+   * later pass.
+   */
+  async #reapOnceGone(rows: ReadonlyArray<ContainerRow>): Promise<string[]> {
+    const left = new Set(
+      await confirmContainersGone(
+        this.#docker,
+        rows.map((r) => r.dockerId),
+      ),
+    );
+    const gone = rows.filter((r) => !left.has(r.dockerId));
+    for (const row of gone) {
+      await this.#runInTx((tx) =>
+        this.#store.transitionContainerStatus(tx, {
+          id: row.id,
+          to: "reaped",
+          reason: "cascade",
+          at: new Date(),
+        }),
+      );
+    }
+    return [...left];
   }
 
   /** Reap a container whose task was torn down while `create` made it; a failure is logged. */

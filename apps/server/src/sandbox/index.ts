@@ -252,10 +252,10 @@ export interface SandboxClient<TState extends SandboxSessionState = SandboxSessi
 
   /**
    * Re-attach to an existing session via its serialized state. Pure
-   * factory — verifies the underlying sandbox is still reachable, throws
-   * if it's gone or another process instance started it. Used by orchestrators that crossed an Inngest
-   * `step.run` boundary (which can only return JSON-serializable values,
-   * not handles).
+   * factory — verifies the underlying sandbox is still reachable, throws if
+   * it's gone or another process instance started it. Used by orchestrators
+   * that crossed an Inngest `step.run` boundary (which can only return
+   * JSON-serializable values, not handles).
    */
   resume(state: TState): Promise<SandboxSession<TState>>;
 
