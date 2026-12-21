@@ -95,6 +95,22 @@ export interface CompactResult {
   messages: Message[];
   didCompact: boolean;
   event?: CompactionEvent;
+  /** What a rewrite kept; present exactly when `didCompact`. */
+  rewrite?: CompactionRewrite;
+}
+
+/**
+ * What a rewritten view holds besides the input's messages it keeps
+ * verbatim, `messages[keptFrom …]`, the input's last message among them. The
+ * view leads with `summary`, Strategy 2's text, when it has one: a truncation
+ * after a summary drops it. A view without one leads with
+ * {@link truncationMarker} exactly when its first kept message is not a user
+ * message.
+ */
+export interface CompactionRewrite {
+  summary: string | null;
+  /** A position in the messages `compactMessages` was given. */
+  keptFrom: number;
 }
 
 /**
@@ -397,6 +413,7 @@ export async function compactMessages(
   const strategies: CompactionEvent["strategies"] = [];
   let result = [...messages];
   let messagesSummarized = 0;
+  let rewrite: CompactionRewrite = { summary: null, keptFrom: 0 };
   const requestBytesBefore = bytes(result);
 
   const count = (msgs: Message[]): Promise<number | null> =>
@@ -427,6 +444,7 @@ export async function compactMessages(
       if (summarized.summarizedCount > 0) {
         result = summarized.messages;
         messagesSummarized = summarized.summarizedCount;
+        rewrite = { summary: summarized.summary, keptFrom: summarized.summarizedCount };
         strategies.push("summarize");
         tokens = await count(result);
       }
@@ -437,15 +455,20 @@ export async function compactMessages(
 
   // Strategy 3: on size, the first cut within the threshold, else the first
   // within the cap; past the policy's threshold, one cut
-  const views = truncations(result);
+  const cuts = truncationCuts(result);
   const cut = oversized(result)
-    ? (views.find((view) => bytes(view) <= threshold) ??
-      views.find((view) => bytes(view) <= maxViewBytes))
+    ? (cuts.find((view) => bytes(view.messages) <= threshold) ??
+      cuts.find((view) => bytes(view.messages) <= maxViewBytes))
     : tokens !== null && tokens > policy.truncateAboveTokens
-      ? views[1]
+      ? cuts[1]
       : undefined;
-  if (cut !== undefined && cut !== views[0]) {
-    result = cut;
+  if (cut !== undefined && cut !== cuts[0]) {
+    result = cut.messages;
+    // A cut drops the view's first message, so a summary there goes with it.
+    rewrite = {
+      summary: null,
+      keptFrom: rewrite.summary === null ? cut.keptFrom : rewrite.keptFrom + cut.keptFrom - 1,
+    };
     strategies.push("truncate");
     tokens = await count(result);
   }
@@ -459,7 +482,7 @@ export async function compactMessages(
       messagesSummarized,
     };
     logger.info(event, "context compaction applied");
-    return sent({ messages: result, didCompact: true, event });
+    return sent({ messages: result, didCompact: true, event, rewrite });
   }
   return sent({ messages: result, didCompact: false });
 }
@@ -529,15 +552,16 @@ async function summarizePrefix(
   summarize: (system: string, messages: Message[]) => Promise<string>,
   keepTurns: number,
   canSummarize: ContextManagerDeps["canSummarizePrefix"],
-): Promise<{ messages: Message[]; summarizedCount: number }> {
+): Promise<{ messages: Message[]; summarizedCount: number; summary: string | null }> {
+  const unchanged = { messages, summarizedCount: 0, summary: null };
   // Keep the last keepTurns messages (user/assistant pairs)
   const rawSplit = Math.max(0, messages.length - keepTurns);
-  if (rawSplit <= 0) return { messages, summarizedCount: 0 };
+  if (rawSplit <= 0) return unchanged;
 
   const splitIdx = snapToPairBoundary(messages, rawSplit);
-  if (splitIdx <= 0) return { messages, summarizedCount: 0 };
+  if (splitIdx <= 0) return unchanged;
   // See `ContextManagerDeps.canSummarizePrefix` for why the caller decides.
-  if (canSummarize && !canSummarize(splitIdx)) return { messages, summarizedCount: 0 };
+  if (canSummarize && !canSummarize(splitIdx)) return unchanged;
 
   const prefix = messages.slice(0, splitIdx);
   const suffix = messages.slice(splitIdx);
@@ -555,7 +579,7 @@ async function summarizePrefix(
       { prefixLength: prefix.length },
       "summarization returned no text — keeping the prefix and falling through to truncation",
     );
-    return { messages, summarizedCount: 0 };
+    return unchanged;
   }
 
   const summaryMessage = formatSummaryMessage(summary);
@@ -563,6 +587,7 @@ async function summarizePrefix(
   return {
     messages: [summaryMessage, ...suffix],
     summarizedCount: prefix.length,
+    summary,
   };
 }
 
@@ -577,19 +602,57 @@ async function summarizePrefix(
  * unless the marker outweighs what it replaced.
  */
 export function truncations(messages: ReadonlyArray<Message>): [Message[], ...Message[][]] {
-  let view = [...messages];
-  const views: [Message[], ...Message[][]] = [view];
+  const [first, ...rest] = truncationCuts(messages);
+  return [first.messages, ...rest.map((cut) => cut.messages)];
+}
+
+/** A view truncation reaches, and the position in its input of the first message it keeps. */
+interface TruncationCut {
+  messages: Message[];
+  keptFrom: number;
+}
+
+/** {@link truncations}, each view with where its kept messages start in `messages`. */
+function truncationCuts(messages: ReadonlyArray<Message>): [TruncationCut, ...TruncationCut[]] {
+  let view: TruncationCut & { marked: boolean } = {
+    messages: [...messages],
+    keptFrom: 0,
+    marked: false,
+  };
+  const cuts: [TruncationCut, ...TruncationCut[]] = [view];
   for (;;) {
-    const next = truncateOldest(view);
+    const next = truncateOldest(view.messages);
     // A cut is shorter, or as long and lighter: longer only by the marker,
     // which also makes it heavier. So the cuts end.
-    if (next.length >= view.length && messagesBytes(next) >= messagesBytes(view)) return views;
-    if (messagesBytes(next) < messagesBytes(R.last(views))) views.push(next);
-    view = next;
+    if (
+      next.messages.length >= view.messages.length &&
+      messagesBytes(next.messages) >= messagesBytes(view.messages)
+    ) {
+      return cuts;
+    }
+    // A cut that changes the view drops at least its first message, the marker included.
+    const cut = {
+      messages: next.messages,
+      keptFrom: view.keptFrom + next.dropped - (view.marked ? 1 : 0),
+      marked: next.marked,
+    };
+    if (messagesBytes(cut.messages) < messagesBytes(R.last(cuts).messages)) cuts.push(cut);
+    view = cut;
   }
 }
 
-function truncateOldest(messages: Message[]): Message[] {
+/** What stands in for the messages a truncation dropped, when the first it keeps is not a user message. */
+export function truncationMarker(): Message {
+  return { role: "user", content: "[Earlier conversation history was truncated]" };
+}
+
+function truncateOldest(messages: Message[]): {
+  messages: Message[];
+  /** How many of `messages` the cut dropped. */
+  dropped: number;
+  /** Whether the cut leads with {@link truncationMarker}. */
+  marked: boolean;
+} {
   // Drop the oldest 30% of messages. This is a rough heuristic — the pipeline
   // re-counts after truncation, so overshooting is harmless (just drops a bit more).
   // Undershooting is caught by the re-count triggering another pass next turn.
@@ -601,14 +664,10 @@ function truncateOldest(messages: Message[]): Message[] {
   const result = messages.slice(snapped);
 
   // Ensure alternation — first message must be user role
-  if (result.length > 0 && result[0]?.role !== "user") {
-    result.unshift({
-      role: "user",
-      content: "[Earlier conversation history was truncated]",
-    });
-  }
+  const marked = result.length > 0 && result[0]?.role !== "user";
+  if (marked) result.unshift(truncationMarker());
 
-  return result;
+  return { messages: result, dropped: snapped, marked };
 }
 
 // --- Pair-aware helpers ---

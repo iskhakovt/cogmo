@@ -257,6 +257,13 @@ export interface TranscriptStore {
    */
   getLatestSummary(tx: Transaction, conversationId: string): Promise<CompactionSummary | undefined>;
 
+  /** The conversation's summary through `throughMessageId`: at most one, by its unique key. */
+  getSummaryThrough(
+    tx: Transaction,
+    conversationId: string,
+    throughMessageId: string,
+  ): Promise<CompactionSummary | undefined>;
+
   /**
    * Store a turn's context, or return the one already stored for this message.
    * The message id is the idempotency key of the render step: a retry that
@@ -284,6 +291,15 @@ export interface TranscriptStore {
     tx: Transaction,
     conversationId: string,
   ): Promise<SystemPromptSnapshot | undefined>;
+
+  /** The epoch the row `openedBy` opened in the conversation, by its unique key. */
+  findSystemPromptSnapshot(
+    tx: Transaction,
+    conversationId: string,
+    openedBy: string,
+  ): Promise<SystemPromptSnapshot | undefined>;
+
+  getSystemPromptSnapshot(tx: Transaction, id: string): Promise<SystemPromptSnapshot | undefined>;
 
   /**
    * Store the snapshot a turn opens, or return the one already stored for that
@@ -562,6 +578,23 @@ export class DrizzleTranscriptStore implements TranscriptStore {
     return rows[0];
   }
 
+  async getSummaryThrough(
+    tx: Transaction,
+    conversationId: string,
+    throughMessageId: string,
+  ): Promise<CompactionSummary | undefined> {
+    const [row] = await tx
+      .select()
+      .from(conversationSummaries)
+      .where(
+        and(
+          eq(conversationSummaries.conversationId, conversationId),
+          eq(conversationSummaries.throughMessageId, throughMessageId),
+        ),
+      );
+    return row;
+  }
+
   async insertOrRecoverSummary(
     tx: Transaction,
     params: {
@@ -642,6 +675,34 @@ export class DrizzleTranscriptStore implements TranscriptStore {
       .orderBy(desc(systemPromptSnapshots.openedBy))
       .limit(1);
     return rows[0];
+  }
+
+  async findSystemPromptSnapshot(
+    tx: Transaction,
+    conversationId: string,
+    openedBy: string,
+  ): Promise<SystemPromptSnapshot | undefined> {
+    const [row] = await tx
+      .select()
+      .from(systemPromptSnapshots)
+      .where(
+        and(
+          eq(systemPromptSnapshots.conversationId, conversationId),
+          eq(systemPromptSnapshots.openedBy, openedBy),
+        ),
+      );
+    return row;
+  }
+
+  async getSystemPromptSnapshot(
+    tx: Transaction,
+    id: string,
+  ): Promise<SystemPromptSnapshot | undefined> {
+    const [row] = await tx
+      .select()
+      .from(systemPromptSnapshots)
+      .where(eq(systemPromptSnapshots.id, id));
+    return row;
   }
 
   async insertOrRecoverSystemPromptSnapshot(

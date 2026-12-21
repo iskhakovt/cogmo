@@ -1274,6 +1274,36 @@ describe("conversation summaries", () => {
     expect(rows).toHaveLength(1);
   });
 
+  it("reads the summary through a given cutoff, older ones included", async () => {
+    const { conversationId, stamp } = await seedConversation(tx);
+    const ids = await seedMessages(conversationId, stamp, 4);
+    for (const [cutoff, text] of [
+      [ids[0], "first pass"],
+      [ids[2], "second pass"],
+    ] as const) {
+      await tx((trx) =>
+        store.insertOrRecoverSummary(trx, {
+          conversationId,
+          summary: text,
+          throughMessageId: expectDefined(cutoff),
+          messagesSummarized: 1,
+          model: "claude-haiku-4-5",
+          source: "turn",
+        }),
+      );
+    }
+
+    const older = await tx((trx) =>
+      store.getSummaryThrough(trx, conversationId, expectDefined(ids[0])),
+    );
+    const none = await tx((trx) =>
+      store.getSummaryThrough(trx, conversationId, expectDefined(ids[1])),
+    );
+
+    expect(older?.summary).toBe("first pass");
+    expect(none).toBeUndefined();
+  });
+
   it("lets the same cutoff be reused across different conversations", async () => {
     const { userId, profileId, conversationId, stamp } = await seedConversation(tx);
     const other = (
@@ -1734,6 +1764,23 @@ describe("system prompt snapshots", () => {
     await expect(
       tx((trx) => store.getLatestSystemPromptSnapshot(trx, none)),
     ).resolves.toBeUndefined();
+  });
+
+  it("finds a snapshot by the row that opened it, and reads it by id", async () => {
+    const { conversationId, stamp } = await seedConversation(tx);
+    const earlier = await userRow(conversationId, stamp);
+    const opener = await userRow(conversationId, stamp);
+    const { row } = await tx((trx) =>
+      store.insertOrRecoverSystemPromptSnapshot(trx, snapshot(conversationId, opener, "first")),
+    );
+
+    await expect(
+      tx((trx) => store.findSystemPromptSnapshot(trx, conversationId, opener)),
+    ).resolves.toEqual(row);
+    await expect(
+      tx((trx) => store.findSystemPromptSnapshot(trx, conversationId, earlier)),
+    ).resolves.toBeUndefined();
+    await expect(tx((trx) => store.getSystemPromptSnapshot(trx, row.id))).resolves.toEqual(row);
   });
 
   it("keeps the attachment cutoff an epoch opens with", async () => {

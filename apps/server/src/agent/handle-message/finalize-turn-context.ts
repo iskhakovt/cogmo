@@ -57,6 +57,8 @@ export interface FinalizeTurnContextArgs {
 }
 
 export interface FinalizedTurnContext {
+  /** The epoch the turn sends: the one it continued, or the one it opened. */
+  epoch: EpochSnapshot;
   /**
    * The transcript the loop sends: the epoch's system prompt and the frozen
    * tools ahead of the history, the turn's message led by its stored turn
@@ -75,7 +77,7 @@ export interface FinalizedTurnContext {
  * epoch), `render-turn-context`.
  */
 export async function finalizeTurnContext(
-  step: Durable,
+  step: Pick<Durable, "run">,
   deps: SystemPromptDeps,
   args: FinalizeTurnContextArgs,
 ): Promise<FinalizedTurnContext> {
@@ -151,6 +153,7 @@ export async function finalizeTurnContext(
   );
 
   return {
+    epoch,
     transcript: openTranscript(
       { system: epoch.rendered, tools: args.toolDefs, epoch: opensEpoch ? "opened" : "continued" },
       {

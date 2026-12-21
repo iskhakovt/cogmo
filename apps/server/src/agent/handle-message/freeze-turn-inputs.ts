@@ -71,7 +71,7 @@ export interface FrozenTurnInputs {
  * `load-system-prompt`.
  */
 export async function freezeTurnInputs(
-  step: Durable,
+  step: Pick<Durable, "run">,
   deps: FreezeTurnInputsDeps,
   args: FreezeTurnInputsArgs,
 ): Promise<FrozenTurnInputs> {

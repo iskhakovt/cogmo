@@ -161,11 +161,23 @@ const FrozenModelLimitsSchema = z
   .strict();
 
 /**
+ * What compaction did to a turn's view that its rows can't reproduce: the
+ * view is `summary`, when set, then the rows from `keptFromMessageId` on, and
+ * without a summary leads with the truncation marker when the first of those
+ * rows is not a user row (design/turn-workflow.md → `turn_inputs`).
+ */
+const ViewRewriteSchema = z
+  .object({ summary: z.string().nullable(), keptFromMessageId: z.string() })
+  .strict();
+export type ViewRewrite = z.infer<typeof ViewRewriteSchema>;
+
+/**
  * `turn_inputs.inputs`: what `prepareTurn` freezes for every later activity
  * of the turn. `lastTokens` is the previous reply's usage, null before the
- * first. The pins fix the view every iteration renders: the summary cutoff
- * (null when the view is under no summary), the attachment cutoff, the
- * system-prompt epoch's snapshot row and the turn's `turn_contexts` row.
+ * first. The pins fix the view every iteration renders: the cutoff of the
+ * summary its rows load under (null for none), the attachment cutoff, the
+ * system-prompt epoch's snapshot row, and the rewrite the rows can't
+ * reproduce (null when they reproduce the view).
  */
 export const FrozenTurnInputsSchema = z
   .object({
@@ -183,7 +195,7 @@ export const FrozenTurnInputsSchema = z
         compactionCutoff: z.string().nullable(),
         attachmentCutoff: z.string().nullable(),
         systemPromptSnapshotId: z.string(),
-        turnContextId: z.string(),
+        viewRewrite: ViewRewriteSchema.nullable(),
       })
       .strict(),
   })

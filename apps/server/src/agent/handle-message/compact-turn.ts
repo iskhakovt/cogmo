@@ -7,6 +7,7 @@ import { type DeliveryHandle, pushOrThrow } from "../../transport/delivery-route
 import type { AttachmentReader } from "../attachments/attachment-reader.js";
 import { renderForkSpan } from "../attachments/render-fork-span.js";
 import {
+  type CompactionRewrite,
   compactedView,
   compactMessages,
   extractSummaryText,
@@ -77,6 +78,10 @@ export interface CompactedTurn {
    * `compacted` (design/prompt-caching.md → Head check).
    */
   rewroteView: boolean;
+  /** What the rewrite kept, its position indexing `messageIds`; null for a view left unchanged. */
+  rewrite: CompactionRewrite | null;
+  /** The previous reply's token counts, as `load-last-tokens` read them; null before the first reply. */
+  lastTokens: { inputTokens: number | null; outputTokens: number } | null;
 }
 
 /**
@@ -173,6 +178,8 @@ export async function compactTurn(
     view: compactedView(compactResult),
     storedCutoff,
     rewroteView: rewroteWithoutSummary(compactResult.event, storedCutoff),
+    rewrite: compactResult.rewrite ?? null,
+    lastTokens,
   };
 }
 

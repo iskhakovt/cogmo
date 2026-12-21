@@ -1,0 +1,177 @@
+import type { Logger } from "pino";
+import type { Durable } from "../../inngest/durable.js";
+import type { AttachmentStore } from "../../transport/attachment-store.js";
+import type { RoutingContext } from "../../transport/delivery-router.js";
+import type { VoiceBundle } from "../../voice/resolver.js";
+import type { AttachmentReader } from "../attachments/attachment-reader.js";
+import type { InboundContent } from "../conversation/inbound-content.js";
+import type { StepRunner } from "../loop.js";
+import type { Service } from "../service.js";
+import type { StoredContent } from "../stored-content.js";
+import type { HeadVerdict, PrefixViolationPolicy } from "../transcript-head.js";
+import type { AdmittedConversation, TurnSnapshot } from "./admit-turn.js";
+import { assembleTurnContext } from "./assemble-turn-context.js";
+import { buildChatTurnService, type ChatTurnServiceDeps } from "./chat-turn-service.js";
+import { checkTurnHead } from "./check-turn-head.js";
+import { type CompactedTurn, compactTurn } from "./compact-turn.js";
+import { type FinalizedTurnContext, finalizeTurnContext } from "./finalize-turn-context.js";
+import {
+  type FreezeTurnInputsDeps,
+  type FrozenTurnInputs,
+  freezeTurnInputs,
+} from "./freeze-turn-inputs.js";
+import type { SubstitutedInbound } from "./inbound-batch.js";
+import type { TurnTranscript } from "./load-turn-transcript.js";
+import { renderTurnView, type TurnView } from "./render-turn-view.js";
+import { resolveTurnModel, type TurnModel } from "./resolve-turn-model.js";
+
+export interface PrepareTurnViewDeps extends FreezeTurnInputsDeps, ChatTurnServiceDeps {
+  attachmentReader: AttachmentReader;
+  attachments: Pick<AttachmentStore, "download">;
+  prefixViolation: PrefixViolationPolicy;
+}
+
+export interface PrepareTurnViewArgs {
+  conversationId: string;
+  /** The key the turn's delivery handle opens under. */
+  runId: string;
+  conversation: Pick<AdmittedConversation, "userId" | "profileId" | "isPrivate" | "voiceMode">;
+  snapshot: TurnSnapshot;
+  routing: RoutingContext["routing"];
+  voiceBundle: VoiceBundle | undefined;
+  /** The batch's most recent inbound: the voice decision mirrors its modality. */
+  lastInboundContent: InboundContent;
+  substitutedMessages: ReadonlyArray<SubstitutedInbound>;
+  /** The rows the turn loaded, its own row among them. */
+  transcript: TurnTranscript;
+  turnLogger: Logger;
+}
+
+export interface PreparedTurnView {
+  frozen: FrozenTurnInputs;
+  service: Service;
+  turnModel: TurnModel;
+  /** The loaded history as sent, before compaction. */
+  view: TurnView;
+  head: HeadVerdict;
+  compacted: CompactedTurn;
+  finalized: FinalizedTurnContext;
+}
+
+/**
+ * Settle what a turn sends before its first request: the frozen inputs, the
+ * model and its limits, the history rendered and head-checked, the turn
+ * context, compaction, and the epoch with the stored turn context, ending in
+ * the turn's opened transcript. Shared by the Inngest `handle-message`, whose
+ * `step` and `stepRun` memoize, and `prepareTurn`, whose run each body inline.
+ *
+ * Steps, in order: `freezeTurnInputs`'s, `freeze-model-limits`,
+ * `assembleTurnContext`'s, `compactTurn`'s, `finalizeTurnContext`'s.
+ */
+export async function prepareTurnView(
+  step: Pick<Durable, "run">,
+  stepRun: StepRunner,
+  deps: PrepareTurnViewDeps,
+  args: PrepareTurnViewArgs,
+): Promise<PreparedTurnView> {
+  const { conversationId, conversation, snapshot, transcript, turnLogger } = args;
+  const { userId, profileId } = conversation;
+
+  const frozen = await freezeTurnInputs(step, deps, {
+    conversationId,
+    runId: args.runId,
+    userId,
+    profileId,
+    conversation,
+    routing: args.routing,
+    voiceBundle: args.voiceBundle,
+    lastInboundContent: args.lastInboundContent,
+  });
+  const { profile, coreMemoryScope, delivery, loadedSystemPrompt } = frozen;
+
+  const service = await buildChatTurnService(deps, {
+    conversationId,
+    userId,
+    profileId,
+    profile,
+    coreMemoryScope,
+    model: snapshot.model,
+    toolDefs: frozen.toolDefs,
+  });
+
+  // Ahead of the view, whose attachment cutoff reads the route's frozen limits.
+  const turnModel = await resolveTurnModel(stepRun, deps.resolveProvider, snapshot.model);
+
+  const view = await renderTurnView(deps, {
+    transcript,
+    turnModel,
+    snapshot: loadedSystemPrompt.snapshot,
+    substitutedMessages: args.substitutedMessages,
+  });
+
+  const head = checkTurnHead({
+    transcript,
+    view,
+    snapshot: loadedSystemPrompt.snapshot,
+    toolDefs: frozen.toolDefs,
+    policy: deps.prefixViolation,
+  });
+
+  const context = await assembleTurnContext(stepRun, service, {
+    userId,
+    autoRecallMode: profile?.autoRecall ?? "heuristic",
+    substitutedMessages: args.substitutedMessages,
+    transcript,
+    view,
+    loadedSystemPrompt,
+    head,
+    voiceMode: frozen.voiceMode,
+    coreMemoryScope,
+    timezone: deps.userTimezone,
+    turnLogger,
+  });
+
+  const compacted = await compactTurn(stepRun, deps, {
+    conversationId,
+    turnModel,
+    summarizationModel: snapshot.summarizationModel,
+    system: context.continuing?.rendered ?? loadedSystemPrompt.rendered,
+    messages: context.messages,
+    toolDefs: frozen.toolDefs,
+    messageIds: transcript.history.messageIds,
+    storedMessages: transcript.history.messages,
+    attachmentCutoff: view.cutoff.cutoff,
+    newContentChars:
+      storedChars(transcript.history.messages[view.turnIndex]?.content ?? "") +
+      context.provisionalTurnContext.length,
+    delivery,
+    turnLogger,
+  });
+
+  const finalized = await finalizeTurnContext(step, frozen.systemPromptDeps, {
+    compacted: compacted.view,
+    provisionalTurnContext: context.provisionalTurnContext,
+    transcript,
+    view,
+    continuing: context.continuing,
+    storedCutoff: compacted.storedCutoff,
+    rewroteView: compacted.rewroteView,
+    loadedSystemPrompt,
+    head,
+    toolDefs: frozen.toolDefs,
+    systemPromptArgs: frozen.systemPromptArgs,
+    recalledMemories: context.recalledMemories,
+    handledAt: context.handledAt,
+    voiceMode: frozen.voiceMode,
+    coreMemoryScope,
+    timezone: deps.userTimezone,
+    turnLogger,
+  });
+
+  return { frozen, service, turnModel, view, head, compacted, finalized };
+}
+
+/** A stored row's size in characters, as the compaction estimate reads new content. */
+function storedChars(content: StoredContent): number {
+  return typeof content === "string" ? content.length : JSON.stringify(content).length;
+}

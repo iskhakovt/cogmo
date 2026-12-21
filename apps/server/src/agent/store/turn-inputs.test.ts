@@ -82,7 +82,7 @@ function inputs(model: string): FrozenTurnInputsValue {
       compactionCutoff: null,
       attachmentCutoff: randomUUID(),
       systemPromptSnapshotId: randomUUID(),
-      turnContextId: randomUUID(),
+      viewRewrite: null,
     },
   };
 }
@@ -110,6 +110,26 @@ describe("DrizzleTurnInputStore", () => {
     await tx((trx) => store.insertOrRecoverTurnInputs(trx, turnId, frozen));
 
     expect(await tx((trx) => store.getTurnInputs(trx, turnId))).toEqual(frozen);
+  });
+
+  it.each([
+    { name: "with a summary", viewRewrite: { summary: "the span, summarized" } },
+    { name: "without a summary", viewRewrite: { summary: null } },
+  ])("stores a view rewrite $name", async ({ viewRewrite }) => {
+    const turnId = await openTurnId();
+    const value = inputs("model-1");
+    const rewrite = { ...viewRewrite, keptFromMessageId: randomUUID() };
+
+    await tx((trx) =>
+      store.insertOrRecoverTurnInputs(trx, turnId, {
+        ...value,
+        pins: { ...value.pins, viewRewrite: rewrite },
+      }),
+    );
+
+    expect((await tx((trx) => store.getTurnInputs(trx, turnId)))?.pins.viewRewrite).toEqual(
+      rewrite,
+    );
   });
 
   it("refuses inputs for a turn that doesn't exist", async () => {
