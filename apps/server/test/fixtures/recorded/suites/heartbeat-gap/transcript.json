@@ -1,0 +1,5120 @@
+{
+  "fixtures": [
+    {
+      "match": {
+        "systemMessage": [
+          "heartbeat-gap transcript workload"
+        ],
+        "turnIndex": 0
+      },
+      "response": {
+        "content": "I have the images and the notes."
+      }
+    },
+    {
+      "match": {
+        "systemMessage": [
+          "heartbeat-gap transcript workload"
+        ],
+        "turnIndex": 1
+      },
+      "response": {
+        "toolCalls": [
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Africa/Abidjan\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Africa/Accra\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Africa/Addis_Ababa\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Africa/Algiers\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Africa/Asmera\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Africa/Bamako\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Africa/Bangui\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Africa/Banjul\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Africa/Bissau\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Africa/Blantyre\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Africa/Brazzaville\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Africa/Bujumbura\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Africa/Cairo\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Africa/Casablanca\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Africa/Ceuta\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Africa/Conakry\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Africa/Dakar\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Africa/Dar_es_Salaam\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Africa/Djibouti\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Africa/Douala\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Africa/El_Aaiun\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Africa/Freetown\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Africa/Gaborone\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Africa/Harare\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Africa/Johannesburg\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Africa/Juba\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Africa/Kampala\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Africa/Khartoum\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Africa/Kigali\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Africa/Kinshasa\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Africa/Lagos\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Africa/Libreville\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Africa/Lome\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Africa/Luanda\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Africa/Lubumbashi\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Africa/Lusaka\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Africa/Malabo\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Africa/Maputo\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Africa/Maseru\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Africa/Mbabane\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Africa/Mogadishu\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Africa/Monrovia\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Africa/Nairobi\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Africa/Ndjamena\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Africa/Niamey\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Africa/Nouakchott\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Africa/Ouagadougou\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Africa/Porto-Novo\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Africa/Sao_Tome\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Africa/Tripoli\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Africa/Tunis\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Africa/Windhoek\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"America/Adak\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"America/Anchorage\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"America/Anguilla\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"America/Antigua\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"America/Araguaina\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"America/Argentina/La_Rioja\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"America/Argentina/Rio_Gallegos\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"America/Argentina/Salta\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"America/Argentina/San_Juan\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"America/Argentina/San_Luis\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"America/Argentina/Tucuman\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"America/Argentina/Ushuaia\"}"
+          }
+        ]
+      }
+    },
+    {
+      "match": {
+        "systemMessage": [
+          "heartbeat-gap transcript workload"
+        ],
+        "turnIndex": 2
+      },
+      "response": {
+        "toolCalls": [
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"America/Aruba\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"America/Asuncion\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"America/Bahia\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"America/Bahia_Banderas\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"America/Barbados\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"America/Belem\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"America/Belize\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"America/Blanc-Sablon\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"America/Boa_Vista\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"America/Bogota\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"America/Boise\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"America/Buenos_Aires\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"America/Cambridge_Bay\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"America/Campo_Grande\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"America/Cancun\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"America/Caracas\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"America/Catamarca\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"America/Cayenne\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"America/Cayman\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"America/Chicago\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"America/Chihuahua\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"America/Ciudad_Juarez\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"America/Coral_Harbour\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"America/Cordoba\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"America/Costa_Rica\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"America/Coyhaique\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"America/Creston\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"America/Cuiaba\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"America/Curacao\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"America/Danmarkshavn\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"America/Dawson\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"America/Dawson_Creek\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"America/Denver\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"America/Detroit\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"America/Dominica\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"America/Edmonton\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"America/Eirunepe\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"America/El_Salvador\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"America/Fort_Nelson\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"America/Fortaleza\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"America/Glace_Bay\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"America/Godthab\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"America/Goose_Bay\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"America/Grand_Turk\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"America/Grenada\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"America/Guadeloupe\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"America/Guatemala\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"America/Guayaquil\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"America/Guyana\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"America/Halifax\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"America/Havana\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"America/Hermosillo\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"America/Indiana/Knox\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"America/Indiana/Marengo\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"America/Indiana/Petersburg\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"America/Indiana/Tell_City\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"America/Indiana/Vevay\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"America/Indiana/Vincennes\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"America/Indiana/Winamac\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"America/Indianapolis\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"America/Inuvik\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"America/Iqaluit\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"America/Jamaica\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"America/Jujuy\"}"
+          }
+        ]
+      }
+    },
+    {
+      "match": {
+        "systemMessage": [
+          "heartbeat-gap transcript workload"
+        ],
+        "turnIndex": 3
+      },
+      "response": {
+        "toolCalls": [
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"America/Juneau\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"America/Kentucky/Monticello\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"America/Kralendijk\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"America/La_Paz\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"America/Lima\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"America/Los_Angeles\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"America/Louisville\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"America/Lower_Princes\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"America/Maceio\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"America/Managua\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"America/Manaus\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"America/Marigot\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"America/Martinique\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"America/Matamoros\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"America/Mazatlan\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"America/Mendoza\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"America/Menominee\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"America/Merida\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"America/Metlakatla\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"America/Mexico_City\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"America/Miquelon\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"America/Moncton\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"America/Monterrey\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"America/Montevideo\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"America/Montserrat\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"America/Nassau\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"America/New_York\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"America/Nome\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"America/Noronha\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"America/North_Dakota/Beulah\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"America/North_Dakota/Center\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"America/North_Dakota/New_Salem\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"America/Ojinaga\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"America/Panama\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"America/Paramaribo\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"America/Phoenix\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"America/Port-au-Prince\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"America/Port_of_Spain\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"America/Porto_Velho\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"America/Puerto_Rico\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"America/Punta_Arenas\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"America/Rankin_Inlet\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"America/Recife\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"America/Regina\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"America/Resolute\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"America/Rio_Branco\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"America/Santarem\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"America/Santiago\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"America/Santo_Domingo\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"America/Sao_Paulo\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"America/Scoresbysund\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"America/Sitka\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"America/St_Barthelemy\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"America/St_Johns\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"America/St_Kitts\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"America/St_Lucia\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"America/St_Thomas\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"America/St_Vincent\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"America/Swift_Current\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"America/Tegucigalpa\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"America/Thule\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"America/Tijuana\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"America/Toronto\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"America/Tortola\"}"
+          }
+        ]
+      }
+    },
+    {
+      "match": {
+        "systemMessage": [
+          "heartbeat-gap transcript workload"
+        ],
+        "turnIndex": 4
+      },
+      "response": {
+        "toolCalls": [
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"America/Vancouver\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"America/Whitehorse\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"America/Winnipeg\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"America/Yakutat\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Antarctica/Casey\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Antarctica/Davis\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Antarctica/DumontDUrville\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Antarctica/Macquarie\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Antarctica/Mawson\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Antarctica/McMurdo\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Antarctica/Palmer\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Antarctica/Rothera\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Antarctica/Syowa\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Antarctica/Troll\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Antarctica/Vostok\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Arctic/Longyearbyen\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Asia/Aden\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Asia/Almaty\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Asia/Amman\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Asia/Anadyr\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Asia/Aqtau\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Asia/Aqtobe\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Asia/Ashgabat\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Asia/Atyrau\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Asia/Baghdad\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Asia/Bahrain\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Asia/Baku\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Asia/Bangkok\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Asia/Barnaul\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Asia/Beirut\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Asia/Bishkek\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Asia/Brunei\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Asia/Calcutta\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Asia/Chita\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Asia/Colombo\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Asia/Damascus\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Asia/Dhaka\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Asia/Dili\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Asia/Dubai\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Asia/Dushanbe\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Asia/Famagusta\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Asia/Gaza\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Asia/Hebron\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Asia/Hong_Kong\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Asia/Hovd\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Asia/Irkutsk\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Asia/Jakarta\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Asia/Jayapura\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Asia/Jerusalem\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Asia/Kabul\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Asia/Kamchatka\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Asia/Karachi\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Asia/Katmandu\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Asia/Khandyga\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Asia/Krasnoyarsk\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Asia/Kuala_Lumpur\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Asia/Kuching\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Asia/Kuwait\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Asia/Macau\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Asia/Magadan\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Asia/Makassar\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Asia/Manila\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Asia/Muscat\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Asia/Nicosia\"}"
+          }
+        ]
+      }
+    },
+    {
+      "match": {
+        "systemMessage": [
+          "heartbeat-gap transcript workload"
+        ],
+        "turnIndex": 5
+      },
+      "response": {
+        "toolCalls": [
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Asia/Novokuznetsk\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Asia/Novosibirsk\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Asia/Omsk\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Asia/Oral\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Asia/Phnom_Penh\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Asia/Pontianak\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Asia/Pyongyang\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Asia/Qatar\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Asia/Qostanay\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Asia/Qyzylorda\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Asia/Rangoon\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Asia/Riyadh\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Asia/Saigon\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Asia/Sakhalin\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Asia/Samarkand\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Asia/Seoul\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Asia/Shanghai\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Asia/Singapore\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Asia/Srednekolymsk\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Asia/Taipei\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Asia/Tashkent\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Asia/Tbilisi\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Asia/Tehran\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Asia/Thimphu\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Asia/Tokyo\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Asia/Tomsk\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Asia/Ulaanbaatar\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Asia/Urumqi\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Asia/Ust-Nera\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Asia/Vientiane\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Asia/Vladivostok\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Asia/Yakutsk\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Asia/Yekaterinburg\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Asia/Yerevan\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Atlantic/Azores\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Atlantic/Bermuda\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Atlantic/Canary\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Atlantic/Cape_Verde\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Atlantic/Faeroe\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Atlantic/Madeira\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Atlantic/Reykjavik\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Atlantic/South_Georgia\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Atlantic/St_Helena\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Atlantic/Stanley\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Australia/Adelaide\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Australia/Brisbane\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Australia/Broken_Hill\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Australia/Darwin\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Australia/Eucla\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Australia/Hobart\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Australia/Lindeman\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Australia/Lord_Howe\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Australia/Melbourne\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Australia/Perth\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Australia/Sydney\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Europe/Amsterdam\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Europe/Andorra\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Europe/Astrakhan\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Europe/Athens\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Europe/Belgrade\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Europe/Berlin\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Europe/Bratislava\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Europe/Brussels\"}"
+          },
+          {
+            "name": "get_current_time",
+            "arguments": "{\"timezone\":\"Europe/Bucharest\"}"
+          }
+        ]
+      }
+    },
+    {
+      "match": {
+        "systemMessage": [
+          "heartbeat-gap transcript workload"
+        ],
+        "turnIndex": 6
+      },
+      "response": {
+        "toolCalls": [
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i6/p0/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i6/p1/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i6/p2/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i6/p3/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i6/p4/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i6/p5/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i6/p6/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i6/p7/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i6/p8/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i6/p9/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i6/p10/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i6/p11/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i6/p12/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i6/p13/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i6/p14/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i6/p15/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i6/p16/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i6/p17/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i6/p18/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i6/p19/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i6/p20/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i6/p21/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i6/p22/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i6/p23/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i6/p24/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i6/p25/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i6/p26/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i6/p27/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i6/p28/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i6/p29/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i6/p30/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i6/p31/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i6/p32/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i6/p33/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i6/p34/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i6/p35/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i6/p36/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i6/p37/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i6/p38/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i6/p39/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i6/p40/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i6/p41/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i6/p42/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i6/p43/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i6/p44/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i6/p45/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i6/p46/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i6/p47/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i6/p48/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i6/p49/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i6/p50/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i6/p51/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i6/p52/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i6/p53/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i6/p54/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i6/p55/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i6/p56/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i6/p57/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i6/p58/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i6/p59/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i6/p60/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i6/p61/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i6/p62/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i6/p63/\"}"
+          }
+        ]
+      }
+    },
+    {
+      "match": {
+        "systemMessage": [
+          "heartbeat-gap transcript workload"
+        ],
+        "turnIndex": 7
+      },
+      "response": {
+        "toolCalls": [
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i7/p0/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i7/p1/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i7/p2/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i7/p3/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i7/p4/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i7/p5/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i7/p6/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i7/p7/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i7/p8/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i7/p9/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i7/p10/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i7/p11/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i7/p12/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i7/p13/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i7/p14/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i7/p15/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i7/p16/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i7/p17/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i7/p18/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i7/p19/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i7/p20/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i7/p21/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i7/p22/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i7/p23/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i7/p24/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i7/p25/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i7/p26/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i7/p27/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i7/p28/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i7/p29/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i7/p30/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i7/p31/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i7/p32/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i7/p33/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i7/p34/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i7/p35/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i7/p36/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i7/p37/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i7/p38/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i7/p39/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i7/p40/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i7/p41/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i7/p42/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i7/p43/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i7/p44/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i7/p45/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i7/p46/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i7/p47/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i7/p48/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i7/p49/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i7/p50/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i7/p51/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i7/p52/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i7/p53/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i7/p54/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i7/p55/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i7/p56/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i7/p57/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i7/p58/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i7/p59/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i7/p60/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i7/p61/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i7/p62/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i7/p63/\"}"
+          }
+        ]
+      }
+    },
+    {
+      "match": {
+        "systemMessage": [
+          "heartbeat-gap transcript workload"
+        ],
+        "turnIndex": 8
+      },
+      "response": {
+        "toolCalls": [
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i8/p0/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i8/p1/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i8/p2/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i8/p3/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i8/p4/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i8/p5/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i8/p6/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i8/p7/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i8/p8/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i8/p9/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i8/p10/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i8/p11/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i8/p12/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i8/p13/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i8/p14/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i8/p15/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i8/p16/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i8/p17/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i8/p18/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i8/p19/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i8/p20/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i8/p21/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i8/p22/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i8/p23/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i8/p24/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i8/p25/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i8/p26/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i8/p27/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i8/p28/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i8/p29/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i8/p30/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i8/p31/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i8/p32/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i8/p33/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i8/p34/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i8/p35/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i8/p36/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i8/p37/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i8/p38/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i8/p39/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i8/p40/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i8/p41/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i8/p42/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i8/p43/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i8/p44/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i8/p45/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i8/p46/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i8/p47/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i8/p48/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i8/p49/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i8/p50/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i8/p51/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i8/p52/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i8/p53/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i8/p54/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i8/p55/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i8/p56/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i8/p57/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i8/p58/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i8/p59/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i8/p60/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i8/p61/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i8/p62/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i8/p63/\"}"
+          }
+        ]
+      }
+    },
+    {
+      "match": {
+        "systemMessage": [
+          "heartbeat-gap transcript workload"
+        ],
+        "turnIndex": 9
+      },
+      "response": {
+        "toolCalls": [
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i9/p0/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i9/p1/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i9/p2/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i9/p3/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i9/p4/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i9/p5/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i9/p6/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i9/p7/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i9/p8/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i9/p9/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i9/p10/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i9/p11/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i9/p12/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i9/p13/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i9/p14/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i9/p15/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i9/p16/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i9/p17/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i9/p18/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i9/p19/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i9/p20/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i9/p21/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i9/p22/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i9/p23/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i9/p24/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i9/p25/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i9/p26/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i9/p27/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i9/p28/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i9/p29/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i9/p30/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i9/p31/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i9/p32/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i9/p33/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i9/p34/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i9/p35/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i9/p36/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i9/p37/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i9/p38/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i9/p39/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i9/p40/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i9/p41/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i9/p42/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i9/p43/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i9/p44/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i9/p45/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i9/p46/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i9/p47/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i9/p48/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i9/p49/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i9/p50/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i9/p51/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i9/p52/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i9/p53/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i9/p54/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i9/p55/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i9/p56/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i9/p57/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i9/p58/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i9/p59/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i9/p60/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i9/p61/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i9/p62/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i9/p63/\"}"
+          }
+        ]
+      }
+    },
+    {
+      "match": {
+        "systemMessage": [
+          "heartbeat-gap transcript workload"
+        ],
+        "turnIndex": 10
+      },
+      "response": {
+        "toolCalls": [
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i10/p0/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i10/p1/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i10/p2/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i10/p3/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i10/p4/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i10/p5/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i10/p6/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i10/p7/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i10/p8/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i10/p9/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i10/p10/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i10/p11/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i10/p12/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i10/p13/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i10/p14/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i10/p15/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i10/p16/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i10/p17/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i10/p18/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i10/p19/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i10/p20/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i10/p21/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i10/p22/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i10/p23/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i10/p24/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i10/p25/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i10/p26/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i10/p27/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i10/p28/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i10/p29/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i10/p30/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i10/p31/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i10/p32/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i10/p33/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i10/p34/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i10/p35/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i10/p36/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i10/p37/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i10/p38/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i10/p39/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i10/p40/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i10/p41/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i10/p42/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i10/p43/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i10/p44/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i10/p45/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i10/p46/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i10/p47/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i10/p48/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i10/p49/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i10/p50/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i10/p51/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i10/p52/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i10/p53/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i10/p54/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i10/p55/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i10/p56/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i10/p57/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i10/p58/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i10/p59/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i10/p60/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i10/p61/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i10/p62/\"}"
+          },
+          {
+            "name": "list_files",
+            "arguments": "{\"prefix\":\"i10/p63/\"}"
+          }
+        ]
+      }
+    },
+    {
+      "match": {
+        "systemMessage": [
+          "heartbeat-gap transcript workload"
+        ],
+        "turnIndex": 11
+      },
+      "response": {
+        "toolCalls": [
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i11/p0.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i11/p1.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i11/p2.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i11/p3.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i11/p4.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i11/p5.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i11/p6.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i11/p7.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i11/p8.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i11/p9.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i11/p10.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i11/p11.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i11/p12.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i11/p13.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i11/p14.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i11/p15.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i11/p16.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i11/p17.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i11/p18.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i11/p19.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i11/p20.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i11/p21.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i11/p22.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i11/p23.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i11/p24.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i11/p25.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i11/p26.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i11/p27.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i11/p28.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i11/p29.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i11/p30.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i11/p31.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i11/p32.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i11/p33.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i11/p34.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i11/p35.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i11/p36.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i11/p37.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i11/p38.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i11/p39.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i11/p40.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i11/p41.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i11/p42.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i11/p43.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i11/p44.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i11/p45.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i11/p46.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i11/p47.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i11/p48.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i11/p49.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i11/p50.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i11/p51.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i11/p52.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i11/p53.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i11/p54.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i11/p55.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i11/p56.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i11/p57.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i11/p58.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i11/p59.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i11/p60.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i11/p61.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i11/p62.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i11/p63.md\"}"
+          }
+        ]
+      }
+    },
+    {
+      "match": {
+        "systemMessage": [
+          "heartbeat-gap transcript workload"
+        ],
+        "turnIndex": 12
+      },
+      "response": {
+        "toolCalls": [
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i12/p0.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i12/p1.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i12/p2.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i12/p3.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i12/p4.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i12/p5.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i12/p6.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i12/p7.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i12/p8.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i12/p9.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i12/p10.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i12/p11.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i12/p12.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i12/p13.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i12/p14.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i12/p15.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i12/p16.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i12/p17.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i12/p18.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i12/p19.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i12/p20.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i12/p21.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i12/p22.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i12/p23.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i12/p24.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i12/p25.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i12/p26.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i12/p27.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i12/p28.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i12/p29.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i12/p30.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i12/p31.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i12/p32.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i12/p33.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i12/p34.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i12/p35.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i12/p36.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i12/p37.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i12/p38.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i12/p39.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i12/p40.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i12/p41.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i12/p42.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i12/p43.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i12/p44.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i12/p45.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i12/p46.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i12/p47.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i12/p48.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i12/p49.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i12/p50.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i12/p51.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i12/p52.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i12/p53.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i12/p54.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i12/p55.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i12/p56.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i12/p57.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i12/p58.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i12/p59.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i12/p60.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i12/p61.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i12/p62.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i12/p63.md\"}"
+          }
+        ]
+      }
+    },
+    {
+      "match": {
+        "systemMessage": [
+          "heartbeat-gap transcript workload"
+        ],
+        "turnIndex": 13
+      },
+      "response": {
+        "toolCalls": [
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i13/p0.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i13/p1.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i13/p2.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i13/p3.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i13/p4.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i13/p5.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i13/p6.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i13/p7.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i13/p8.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i13/p9.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i13/p10.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i13/p11.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i13/p12.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i13/p13.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i13/p14.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i13/p15.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i13/p16.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i13/p17.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i13/p18.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i13/p19.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i13/p20.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i13/p21.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i13/p22.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i13/p23.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i13/p24.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i13/p25.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i13/p26.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i13/p27.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i13/p28.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i13/p29.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i13/p30.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i13/p31.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i13/p32.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i13/p33.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i13/p34.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i13/p35.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i13/p36.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i13/p37.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i13/p38.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i13/p39.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i13/p40.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i13/p41.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i13/p42.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i13/p43.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i13/p44.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i13/p45.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i13/p46.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i13/p47.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i13/p48.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i13/p49.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i13/p50.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i13/p51.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i13/p52.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i13/p53.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i13/p54.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i13/p55.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i13/p56.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i13/p57.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i13/p58.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i13/p59.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i13/p60.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i13/p61.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i13/p62.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i13/p63.md\"}"
+          }
+        ]
+      }
+    },
+    {
+      "match": {
+        "systemMessage": [
+          "heartbeat-gap transcript workload"
+        ],
+        "turnIndex": 14
+      },
+      "response": {
+        "toolCalls": [
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i14/p0.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i14/p1.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i14/p2.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i14/p3.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i14/p4.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i14/p5.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i14/p6.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i14/p7.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i14/p8.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i14/p9.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i14/p10.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i14/p11.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i14/p12.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i14/p13.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i14/p14.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i14/p15.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i14/p16.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i14/p17.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i14/p18.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i14/p19.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i14/p20.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i14/p21.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i14/p22.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i14/p23.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i14/p24.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i14/p25.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i14/p26.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i14/p27.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i14/p28.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i14/p29.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i14/p30.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i14/p31.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i14/p32.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i14/p33.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i14/p34.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i14/p35.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i14/p36.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i14/p37.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i14/p38.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i14/p39.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i14/p40.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i14/p41.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i14/p42.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i14/p43.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i14/p44.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i14/p45.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i14/p46.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i14/p47.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i14/p48.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i14/p49.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i14/p50.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i14/p51.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i14/p52.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i14/p53.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i14/p54.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i14/p55.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i14/p56.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i14/p57.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i14/p58.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i14/p59.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i14/p60.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i14/p61.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i14/p62.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i14/p63.md\"}"
+          }
+        ]
+      }
+    },
+    {
+      "match": {
+        "systemMessage": [
+          "heartbeat-gap transcript workload"
+        ],
+        "turnIndex": 15
+      },
+      "response": {
+        "toolCalls": [
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i15/p0.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i15/p1.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i15/p2.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i15/p3.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i15/p4.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i15/p5.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i15/p6.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i15/p7.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i15/p8.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i15/p9.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i15/p10.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i15/p11.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i15/p12.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i15/p13.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i15/p14.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i15/p15.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i15/p16.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i15/p17.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i15/p18.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i15/p19.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i15/p20.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i15/p21.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i15/p22.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i15/p23.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i15/p24.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i15/p25.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i15/p26.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i15/p27.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i15/p28.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i15/p29.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i15/p30.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i15/p31.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i15/p32.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i15/p33.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i15/p34.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i15/p35.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i15/p36.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i15/p37.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i15/p38.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i15/p39.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i15/p40.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i15/p41.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i15/p42.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i15/p43.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i15/p44.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i15/p45.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i15/p46.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i15/p47.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i15/p48.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i15/p49.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i15/p50.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i15/p51.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i15/p52.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i15/p53.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i15/p54.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i15/p55.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i15/p56.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i15/p57.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i15/p58.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i15/p59.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i15/p60.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i15/p61.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i15/p62.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i15/p63.md\"}"
+          }
+        ]
+      }
+    },
+    {
+      "match": {
+        "systemMessage": [
+          "heartbeat-gap transcript workload"
+        ],
+        "turnIndex": 16
+      },
+      "response": {
+        "toolCalls": [
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i16/p0.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i16/p1.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i16/p2.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i16/p3.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i16/p4.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i16/p5.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i16/p6.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i16/p7.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i16/p8.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i16/p9.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i16/p10.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i16/p11.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i16/p12.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i16/p13.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i16/p14.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i16/p15.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i16/p16.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i16/p17.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i16/p18.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i16/p19.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i16/p20.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i16/p21.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i16/p22.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i16/p23.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i16/p24.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i16/p25.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i16/p26.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i16/p27.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i16/p28.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i16/p29.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i16/p30.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i16/p31.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i16/p32.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i16/p33.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i16/p34.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i16/p35.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i16/p36.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i16/p37.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i16/p38.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i16/p39.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i16/p40.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i16/p41.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i16/p42.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i16/p43.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i16/p44.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i16/p45.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i16/p46.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i16/p47.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i16/p48.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i16/p49.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i16/p50.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i16/p51.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i16/p52.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i16/p53.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i16/p54.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i16/p55.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i16/p56.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i16/p57.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i16/p58.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i16/p59.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i16/p60.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i16/p61.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i16/p62.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i16/p63.md\"}"
+          }
+        ]
+      }
+    },
+    {
+      "match": {
+        "systemMessage": [
+          "heartbeat-gap transcript workload"
+        ],
+        "turnIndex": 17
+      },
+      "response": {
+        "toolCalls": [
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i17/p0.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i17/p1.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i17/p2.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i17/p3.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i17/p4.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i17/p5.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i17/p6.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i17/p7.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i17/p8.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i17/p9.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i17/p10.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i17/p11.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i17/p12.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i17/p13.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i17/p14.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i17/p15.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i17/p16.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i17/p17.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i17/p18.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i17/p19.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i17/p20.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i17/p21.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i17/p22.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i17/p23.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i17/p24.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i17/p25.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i17/p26.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i17/p27.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i17/p28.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i17/p29.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i17/p30.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i17/p31.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i17/p32.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i17/p33.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i17/p34.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i17/p35.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i17/p36.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i17/p37.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i17/p38.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i17/p39.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i17/p40.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i17/p41.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i17/p42.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i17/p43.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i17/p44.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i17/p45.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i17/p46.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i17/p47.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i17/p48.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i17/p49.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i17/p50.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i17/p51.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i17/p52.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i17/p53.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i17/p54.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i17/p55.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i17/p56.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i17/p57.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i17/p58.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i17/p59.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i17/p60.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i17/p61.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i17/p62.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i17/p63.md\"}"
+          }
+        ]
+      }
+    },
+    {
+      "match": {
+        "systemMessage": [
+          "heartbeat-gap transcript workload"
+        ],
+        "turnIndex": 18
+      },
+      "response": {
+        "toolCalls": [
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i18/p0.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i18/p1.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i18/p2.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i18/p3.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i18/p4.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i18/p5.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i18/p6.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i18/p7.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i18/p8.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i18/p9.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i18/p10.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i18/p11.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i18/p12.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i18/p13.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i18/p14.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i18/p15.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i18/p16.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i18/p17.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i18/p18.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i18/p19.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i18/p20.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i18/p21.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i18/p22.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i18/p23.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i18/p24.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i18/p25.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i18/p26.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i18/p27.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i18/p28.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i18/p29.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i18/p30.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i18/p31.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i18/p32.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i18/p33.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i18/p34.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i18/p35.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i18/p36.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i18/p37.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i18/p38.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i18/p39.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i18/p40.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i18/p41.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i18/p42.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i18/p43.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i18/p44.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i18/p45.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i18/p46.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i18/p47.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i18/p48.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i18/p49.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i18/p50.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i18/p51.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i18/p52.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i18/p53.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i18/p54.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i18/p55.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i18/p56.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i18/p57.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i18/p58.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i18/p59.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i18/p60.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i18/p61.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i18/p62.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i18/p63.md\"}"
+          }
+        ]
+      }
+    },
+    {
+      "match": {
+        "systemMessage": [
+          "heartbeat-gap transcript workload"
+        ],
+        "turnIndex": 19
+      },
+      "response": {
+        "toolCalls": [
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i19/p0.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i19/p1.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i19/p2.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i19/p3.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i19/p4.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i19/p5.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i19/p6.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i19/p7.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i19/p8.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i19/p9.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i19/p10.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i19/p11.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i19/p12.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i19/p13.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i19/p14.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i19/p15.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i19/p16.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i19/p17.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i19/p18.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i19/p19.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i19/p20.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i19/p21.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i19/p22.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i19/p23.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i19/p24.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i19/p25.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i19/p26.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i19/p27.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i19/p28.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i19/p29.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i19/p30.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i19/p31.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i19/p32.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i19/p33.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i19/p34.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i19/p35.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i19/p36.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i19/p37.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i19/p38.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i19/p39.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i19/p40.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i19/p41.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i19/p42.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i19/p43.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i19/p44.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i19/p45.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i19/p46.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i19/p47.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i19/p48.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i19/p49.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i19/p50.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i19/p51.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i19/p52.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i19/p53.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i19/p54.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i19/p55.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i19/p56.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i19/p57.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i19/p58.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i19/p59.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i19/p60.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i19/p61.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i19/p62.md\"}"
+          },
+          {
+            "name": "read_file",
+            "arguments": "{\"path\":\"i19/p63.md\"}"
+          }
+        ]
+      }
+    },
+    {
+      "match": {
+        "systemMessage": [
+          "heartbeat-gap transcript workload"
+        ],
+        "turnIndex": 20
+      },
+      "response": {
+        "content": "Every lookup is done. The clocks agree across the zones I checked, the folders I listed are empty, and none of the notes I looked for exist yet, so there is nothing to reconcile. If you want, I can create the missing notes, set up the folders you expected to find, or check a different part of the workspace next time."
+      },
+      "latency": 500,
+      "chunkSize": 8
+    }
+  ]
+}
