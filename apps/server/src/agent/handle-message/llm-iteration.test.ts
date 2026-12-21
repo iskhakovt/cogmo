@@ -803,7 +803,7 @@ describe("llmIteration", () => {
     if (at === "the notice's handle")
       vi.mocked(s.router.prepareAppend).mockImplementation(async () => {
         await cancel();
-        return ok({ push: s.append });
+        return ok({ push: s.append, takeBack: vi.fn() });
       });
     const streamed = { done: false };
     const script: Turn = async function* () {

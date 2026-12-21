@@ -115,7 +115,7 @@ export function withPlainFailures(provider: LlmProvider): LlmProvider {
     try {
       return await body();
     } catch (err) {
-      throw plain(classify(err));
+      throw plain(classifyProviderFailure(err));
     }
   });
 }
