@@ -63,6 +63,7 @@ const EXPECTED = [
   "turn-failed",
   "turn-plain",
   "turn-reconcile",
+  "turn-retention",
   "turn-tools",
   "window-burst",
   "window-cancel",

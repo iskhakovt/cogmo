@@ -510,6 +510,9 @@ export function mockAgentStore(overrides?: Partial<AgentStore>): AgentStore {
     listOwedSettlementTurns: vi.fn().mockResolvedValue([]),
     listOwedTurnDeliveries: vi.fn().mockResolvedValue([]),
     redriveSettlementWake: vi.fn().mockResolvedValue({ kind: "not_found" }),
+    sweepTerminalTurns: vi.fn().mockResolvedValue({ turns: 0, deliveries: 0 }),
+    listAgedDeliveries: vi.fn().mockResolvedValue([]),
+    deleteAgedDeliveries: vi.fn().mockResolvedValue({ deleted: 0, owed: 0 }),
     // --- Admin (Chunk 3) ---
     listProfiles: vi.fn().mockResolvedValue([]),
     getProfileOwner: vi.fn().mockResolvedValue(null),

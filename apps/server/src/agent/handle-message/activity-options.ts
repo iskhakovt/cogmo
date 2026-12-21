@@ -137,3 +137,14 @@ export const TURN_RECONCILE_OPTIONS = {
   startToCloseTimeout: "1m",
   retry: { maximumAttempts: 5 },
 } as const satisfies ActivityOptions;
+
+/**
+ * `sweepTurnRows`: 5 min start-to-close, a 1 min heartbeat timeout (it beats
+ * every 10 s through `heartbeating`), 3 attempts. Its time budget and owner-read
+ * bound fit inside the start-to-close: design/turn-workflow.md → Retention.
+ */
+export const TURN_RETENTION_OPTIONS = {
+  startToCloseTimeout: "5m",
+  heartbeatTimeout: "1m",
+  retry: { maximumAttempts: 3 },
+} as const satisfies ActivityOptions;

@@ -38,6 +38,7 @@ describe("turnFunctions", () => {
       ["handle-message", "turnWorkflow"],
       ["report-turn-failure", "reportTurnFailureWorkflow"],
       ["turn-reconcile", "turnReconcileWorkflow"],
+      ["turn-retention", "turnRetentionWorkflow"],
     ]);
   });
 
@@ -76,6 +77,13 @@ describe("turnFunctions", () => {
     expect(fn("turn-reconcile")).toMatchObject({
       trigger: null,
       cron: { schedule: "*/5 * * * *", paused: false },
+    });
+  });
+
+  it("sweeps retention on an hourly Schedule", () => {
+    expect(fn("turn-retention")).toMatchObject({
+      trigger: null,
+      cron: { schedule: "23 * * * *", paused: false },
     });
   });
 });

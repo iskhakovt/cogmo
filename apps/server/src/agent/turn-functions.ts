@@ -3,8 +3,8 @@
  * `inbound/ready`, unlaned; `handle-message` on `turn/wake`, one turn at a
  * time per conversation on the conversation's turn lane; the lane report of a
  * `handle-message` job that failed outside its exit; and the `turn-reconcile`
- * Schedule. Each names its workflow by type, so a workflow lands in its own
- * file and is exported from `temporal/workflows.ts`.
+ * and `turn-retention` Schedules. Each names its workflow by type, so a
+ * workflow lands in its own file and is exported from `temporal/workflows.ts`.
  */
 
 import { match, P } from "ts-pattern";
@@ -23,7 +23,7 @@ const conversationTurnLane = {
   limit: 1,
 };
 
-/** The four functions, registered with the worker's others at boot. */
+/** The five functions, registered with the worker's others at boot. */
 export function turnFunctions(): RegisteredFunction[] {
   return [
     defineFunction({
@@ -59,6 +59,11 @@ export function turnFunctions(): RegisteredFunction[] {
       id: "turn-reconcile",
       workflowType: "turnReconcileWorkflow",
       cron: { schedule: "*/5 * * * *", paused: false },
+    }),
+    defineFunction({
+      id: "turn-retention",
+      workflowType: "turnRetentionWorkflow",
+      cron: { schedule: "23 * * * *", paused: false },
     }),
   ];
 }

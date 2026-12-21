@@ -19,6 +19,7 @@ export { routeWakeWorkflow } from "../agent/route-wake.workflow.js";
 export { scheduledTaskFireWorkflow } from "../agent/scheduling/scheduled-task-fire.workflow.js";
 export { scheduledTaskTickerWorkflow } from "../agent/scheduling/ticker.workflow.js";
 export { turnReconcileWorkflow } from "../agent/turn-reconcile.workflow.js";
+export { turnRetentionWorkflow } from "../agent/turn-retention.workflow.js";
 export { sandboxReaperWorkflow } from "../sandbox/reaper.workflow.js";
 export { skillCronFireWorkflow } from "../skills/cron-fire.workflow.js";
 export { skillCronTickerWorkflow } from "../skills/cron-ticker.workflow.js";
