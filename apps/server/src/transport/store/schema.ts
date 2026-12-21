@@ -16,7 +16,7 @@ import {
 } from "drizzle-orm/pg-core";
 import { z } from "zod";
 import { InboundContentSchema } from "../../agent/conversation/inbound-content.js";
-import { conversations, profiles, turns, users } from "../../agent/store/schema.js";
+import { conversations, messages, profiles, turns, users } from "../../agent/store/schema.js";
 import { jsonbZod, pk, ts } from "../../db/helpers.js";
 import { NormalizedImageResultSchema } from "../attachment-original.js";
 
@@ -372,6 +372,70 @@ export const attachmentOriginals = pgTable(
     check(
       "chk_attachment_originals_rejection",
       sql`(${t.state} = 'rejected') = (${t.rejection} IS NOT NULL)`,
+    ),
+  ],
+);
+
+/** `reply_deliveries.part`: the reply's text (with the turn's media), or its synthesized voice. */
+export const replyDeliveryPart = pgEnum("reply_delivery_part", ["text", "voice"]);
+export type ReplyDeliveryPart = (typeof replyDeliveryPart.enumValues)[number];
+
+/**
+ * `reply_deliveries.status`. See design/turn-workflow.md → `reply_deliveries`:
+ * `owed` until a send settles it; `streamed` when the session's stream carried
+ * the text; `skipped` and `failed` with their reason.
+ */
+export const replyDeliveryStatus = pgEnum("reply_delivery_status", [
+  "owed",
+  "streamed",
+  "delivered",
+  "skipped",
+  "failed",
+]);
+export type ReplyDeliveryStatus = (typeof replyDeliveryStatus.enumValues)[number];
+
+/**
+ * `reply_deliveries.reason`, set exactly in `skipped` and `failed`. `skipped`
+ * has `refused` (no session, adapter or capability, a session that is not
+ * active, no TTS provider, a reply over the voice cap) or `no_text` (nothing
+ * to send); `failed` has `out_of_attempts`.
+ */
+export const replyDeliveryReason = pgEnum("reply_delivery_reason", [
+  "refused",
+  "no_text",
+  "out_of_attempts",
+]);
+export type ReplyDeliveryReason = (typeof replyDeliveryReason.enumValues)[number];
+
+/**
+ * One row per reply, session and part: the obligation to deliver, recorded in
+ * the transaction that persists the reply. Ids, a part and a status only; the
+ * reply's text stays in `messages`. See design/turn-workflow.md →
+ * `reply_deliveries`.
+ */
+export const replyDeliveries = pgTable(
+  "reply_deliveries",
+  {
+    id: pk(),
+    replyMessageId: uuid("reply_message_id")
+      .notNull()
+      .references(() => messages.id),
+    // The workflow that owes the delivery; on the Inngest path, the run id.
+    ownerWorkflowId: text("owner_workflow_id").notNull(),
+    sessionId: uuid("session_id")
+      .notNull()
+      .references(() => channelSessions.id, { onDelete: "cascade" }),
+    part: replyDeliveryPart("part").notNull(),
+    status: replyDeliveryStatus("status").notNull(),
+    reason: replyDeliveryReason("reason"),
+    createdAt: ts(),
+  },
+  (t) => [
+    unique("uq_reply_deliveries_reply_session_part").on(t.replyMessageId, t.sessionId, t.part),
+    index("reply_deliveries_owed_idx").on(t.createdAt).where(sql`status = 'owed'`),
+    check(
+      "chk_reply_deliveries_reason",
+      sql`(${t.status} IN ('owed', 'streamed', 'delivered') AND ${t.reason} IS NULL) OR (${t.status} = 'skipped' AND ${t.reason} IS NOT NULL AND ${t.reason} IN ('refused', 'no_text')) OR (${t.status} = 'failed' AND ${t.reason} IS NOT DISTINCT FROM 'out_of_attempts')`,
     ),
   ],
 );

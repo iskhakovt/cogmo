@@ -6,8 +6,9 @@ import type { Message } from "../../llm/types.js";
 import { logger } from "../../logger.js";
 import { agentIterations, promptPrefixViolations } from "../../metrics.js";
 import { expectDefined } from "../../test/assertions.js";
-import { FAKE_TX, turnFixture } from "../../test/factories.js";
+import { FAKE_TX, fakeReplyDeliveries, turnFixture } from "../../test/factories.js";
 import { fakeDurable } from "../../test/fake-durable.js";
+import type { ReplyTarget } from "../../transport/delivery-router.js";
 import type { AgentLoopResult } from "../loop.js";
 import type { CooldownState } from "../store/schema.js";
 import type { Turn } from "../store/turns.js";
@@ -47,6 +48,9 @@ const ARGS: PersistTurnArgs = {
   maxInboundId: "in-2",
   result: RESULT,
   view: { historyStart: "m1", compacted: false },
+  routing: { conversationId: "conv", isPrivate: true, routing: { kind: "broadcast" } },
+  stream: { mediaSent: [], coveredSessionIds: [] },
+  voiceMode: false,
   turnLogger: logger,
 };
 
@@ -59,6 +63,8 @@ interface Setup {
   turn?: Turn;
   /** Whether rows were deferred to the turn, so Complete owes a settlement wake. */
   owesWake?: boolean;
+  /** The reply's targets; one text-only session by default. */
+  targets?: ReadonlyArray<ReplyTarget>;
 }
 
 function setup(opts: Setup) {
@@ -87,9 +93,23 @@ function setup(opts: Setup) {
     return cb(FAKE_TX);
   };
   const step = fakeDurable({ memo: opts.memo ?? {} });
+  const deliveries = fakeReplyDeliveries();
+  const deliveryRouter = mock<PersistTurnDeps["deliveryRouter"]>();
+  deliveryRouter.resolveReplyTargets.mockResolvedValue(
+    opts.targets ?? [{ sessionId: "session-1", voice: false, batch: true }],
+  );
   return {
     step,
-    deps: { runInTx, agentStore, owedEvents, relay },
+    deps: {
+      runInTx,
+      agentStore,
+      transportStore: deliveries.store,
+      deliveryRouter,
+      owedEvents,
+      relay,
+    },
+    deliveries: deliveries.rows,
+    deliveryRouter,
     agentStore,
     owedEvents,
     relay,
@@ -397,6 +417,219 @@ describe("persistTurn", () => {
         undefined,
         undefined,
       ]);
+    });
+  });
+
+  describe("reply deliveries", () => {
+    const TWO_TARGETS = [
+      { sessionId: "s-stream", voice: true, batch: true },
+      { sessionId: "s-batch", voice: false, batch: true },
+    ];
+
+    /** The recorded rows, as `(session, part, status, reason)`. */
+    function recorded(rows: ReturnType<typeof setup>["deliveries"]) {
+      return rows.map(({ sessionId, part, status, reason }) => ({
+        sessionId,
+        part,
+        status,
+        reason,
+      }));
+    }
+
+    it("records a row per target and part on the reply, owed by the run", async () => {
+      const { step, deps, deliveries, deliveryRouter } = setup({ targets: TWO_TARGETS });
+
+      await persistTurn(step, deps, {
+        ...ARGS,
+        stream: { mediaSent: [], coveredSessionIds: ["s-stream"] },
+        voiceMode: true,
+      });
+
+      expect(deliveryRouter.resolveReplyTargets).toHaveBeenCalledWith(ARGS.routing);
+      expect(recorded(deliveries)).toEqual([
+        { sessionId: "s-stream", part: "text", status: "streamed", reason: null },
+        { sessionId: "s-stream", part: "voice", status: "owed", reason: null },
+        { sessionId: "s-batch", part: "text", status: "owed", reason: null },
+      ]);
+      expect(
+        deliveries.every(
+          (row) => row.replyMessageId === "asst-new" && row.ownerWorkflowId === "run-1",
+        ),
+      ).toBe(true);
+    });
+
+    it("records no voice row outside voice mode", async () => {
+      const { step, deps, deliveries } = setup({ targets: TWO_TARGETS });
+
+      await persistTurn(step, deps, {
+        ...ARGS,
+        stream: { mediaSent: [], coveredSessionIds: ["s-stream"] },
+      });
+
+      expect(recorded(deliveries).map(({ part }) => part)).toEqual(["text", "text"]);
+    });
+
+    it("skips the parts of a reply with no text as no_text", async () => {
+      const { step, deps, deliveries } = setup({ targets: TWO_TARGETS });
+
+      await persistTurn(step, deps, {
+        ...ARGS,
+        result: { ...RESULT, text: "" },
+        stream: { mediaSent: [], coveredSessionIds: ["s-stream"] },
+        voiceMode: true,
+      });
+
+      expect(recorded(deliveries)).toEqual([
+        { sessionId: "s-stream", part: "text", status: "streamed", reason: null },
+        { sessionId: "s-stream", part: "voice", status: "skipped", reason: "no_text" },
+        { sessionId: "s-batch", part: "text", status: "skipped", reason: "no_text" },
+      ]);
+    });
+
+    it("owes the text part of a reply with media and no text", async () => {
+      const { step, deps, deliveries } = setup({});
+      const image: Message[] = [
+        {
+          role: "assistant",
+          content: [{ type: "tool_use", id: "t1", name: "generate_image", input: {} }],
+        },
+        {
+          role: "user",
+          content: [
+            {
+              type: "tool_result",
+              toolUseId: "t1",
+              content: JSON.stringify({ path: "generated/a.png", mediaType: "image/png" }),
+            },
+          ],
+        },
+      ];
+
+      await persistTurn(step, deps, {
+        ...ARGS,
+        result: { ...RESULT, text: "", newMessages: [...image, ...RESULT.newMessages] },
+      });
+
+      expect(recorded(deliveries)).toEqual([
+        { sessionId: "session-1", part: "text", status: "owed", reason: null },
+      ]);
+    });
+
+    it("owes no media-only text to a session whose stream already sent the media", async () => {
+      const { step, deps, deliveries } = setup({ targets: TWO_TARGETS });
+      const image: Message[] = [
+        {
+          role: "assistant",
+          content: [{ type: "tool_use", id: "t1", name: "generate_image", input: {} }],
+        },
+        {
+          role: "user",
+          content: [
+            {
+              type: "tool_result",
+              toolUseId: "t1",
+              content: JSON.stringify({ path: "generated/a.png", mediaType: "image/png" }),
+            },
+          ],
+        },
+      ];
+
+      // The stream sent `s-stream` the image but didn't cover it: its finish failed.
+      await persistTurn(step, deps, {
+        ...ARGS,
+        result: { ...RESULT, text: "", newMessages: [...image, ...RESULT.newMessages] },
+        stream: {
+          mediaSent: [{ sessionId: "s-stream", paths: ["generated/a.png"] }],
+          coveredSessionIds: [],
+        },
+      });
+
+      expect(recorded(deliveries)).toEqual([
+        { sessionId: "s-stream", part: "text", status: "skipped", reason: "no_text" },
+        { sessionId: "s-batch", part: "text", status: "owed", reason: null },
+      ]);
+    });
+
+    it.each([
+      { text: "here it is" },
+      // Append-only: the final iteration has no text.
+      { text: "" },
+    ])("owes a covered session the media its stream didn't send (text $text)", async ({ text }) => {
+      const { step, deps, deliveries } = setup({ targets: TWO_TARGETS });
+      const image: Message[] = [
+        {
+          role: "assistant",
+          content: [{ type: "tool_use", id: "t1", name: "generate_image", input: {} }],
+        },
+        {
+          role: "user",
+          content: [
+            {
+              type: "tool_result",
+              toolUseId: "t1",
+              content: JSON.stringify({ path: "generated/a.png", mediaType: "image/png" }),
+            },
+          ],
+        },
+      ];
+
+      // The stream covered `s-stream` and finished cleanly, but its photo send failed.
+      await persistTurn(step, deps, {
+        ...ARGS,
+        result: { ...RESULT, text, newMessages: [...image, ...RESULT.newMessages] },
+        stream: { mediaSent: [], coveredSessionIds: ["s-stream"] },
+      });
+
+      expect(recorded(deliveries)).toEqual([
+        { sessionId: "s-stream", part: "text", status: "owed", reason: null },
+        { sessionId: "s-batch", part: "text", status: "owed", reason: null },
+      ]);
+    });
+
+    it("owes no media to a session whose adapter takes no batch delivery: streamed if covered, else owed", async () => {
+      const { step, deps, deliveries } = setup({
+        targets: [
+          { sessionId: "s-web", voice: false, batch: false },
+          { sessionId: "s-web-away", voice: false, batch: false },
+        ],
+      });
+      const image: Message[] = [
+        {
+          role: "assistant",
+          content: [{ type: "tool_use", id: "t1", name: "generate_image", input: {} }],
+        },
+        {
+          role: "user",
+          content: [
+            {
+              type: "tool_result",
+              toolUseId: "t1",
+              content: JSON.stringify({ path: "generated/a.png", mediaType: "image/png" }),
+            },
+          ],
+        },
+      ];
+
+      await persistTurn(step, deps, {
+        ...ARGS,
+        result: { ...RESULT, newMessages: [...image, ...RESULT.newMessages] },
+        stream: { mediaSent: [], coveredSessionIds: ["s-web"] },
+      });
+
+      expect(recorded(deliveries)).toEqual([
+        { sessionId: "s-web", part: "text", status: "streamed", reason: null },
+        { sessionId: "s-web-away", part: "text", status: "owed", reason: null },
+      ]);
+    });
+
+    it("records none on a re-run after the commit, or for a failed turn", async () => {
+      const rerun = setup({ turn: turnFixture("completed") });
+      await persistTurn(rerun.step, rerun.deps, ARGS);
+      expect(rerun.deliveries).toEqual([]);
+
+      const failed = setup({ turn: turnFixture("failed") });
+      await persistTurn(failed.step, failed.deps, ARGS);
+      expect(failed.deliveries).toEqual([]);
     });
   });
 

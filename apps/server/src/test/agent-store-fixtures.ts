@@ -7,6 +7,7 @@ import { DrizzleConversationStore } from "../agent/store/conversations.js";
 import { DrizzleProfileStore } from "../agent/store/profiles.js";
 import { DrizzleUserStore } from "../agent/store/users.js";
 import type { Transactor } from "../db/index.js";
+import { DrizzleTransportStore } from "../transport/store/index.js";
 import { expectOk } from "./assertions.js";
 
 export const TEST_MODEL = "claude-sonnet-4-6";
@@ -50,4 +51,21 @@ export async function seedConversation(tx: Transactor): Promise<{
     )
   ).id;
   return { userId, profileId, conversationId, stamp: { profileId, model: TEST_MODEL } };
+}
+
+/** An active `routed` session on a new Direct channel, bound to `conversationId`. */
+export async function seedSession(tx: Transactor, conversationId: string): Promise<string> {
+  const store = new DrizzleTransportStore();
+  return tx(async (trx) => {
+    const channel = await store.createChannel(trx, {
+      type: "direct",
+      credentials: {},
+      identityMode: "mapped",
+    });
+    const swapped = await store.swapSession(trx, channel.id, `address-${crypto.randomUUID()}`, {
+      conversationId,
+      receive: "routed",
+    });
+    return swapped.session.id;
+  });
 }

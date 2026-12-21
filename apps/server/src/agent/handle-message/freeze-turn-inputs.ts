@@ -52,8 +52,6 @@ export interface FrozenTurnInputs {
   delivery: DeliveryHandle;
   /** Whether the reply goes out as voice too. */
   voiceMode: boolean;
-  /** Gates `batch-delivery`, so the step exists on every invocation that reaches it or on none. */
-  batchDelivery: boolean;
   /** The frozen tool table bound to the live handlers. */
   turnTools: ToolRegistry;
   toolDefs: ToolDefinition[];
@@ -64,8 +62,8 @@ export interface FrozenTurnInputs {
 
 /**
  * Freeze what the turn resolves from reads that can change between
- * invocations — the core-memory scope, the voice decision, whether there are
- * batch targets, the tool table — and load the system prompt rendered from
+ * invocations — the core-memory scope, the voice decision, the tool table —
+ * and load the system prompt rendered from
  * them (design/crash-recovery.md → Turn inputs are frozen). Opens the
  * delivery handle on the way, since the voice decision reads its capability.
  *
@@ -142,9 +140,6 @@ export async function freezeTurnInputs(
       // mirrors voice. A forwarded voice note isn't the user speaking.
       lastInboundWasVoice: isVoiceContent(args.lastInboundContent),
     }),
-    // Gates `batch-delivery`, so the step exists on every invocation that
-    // reaches it or on none.
-    batchDelivery: delivery.hasBatchTargets(),
     tools: freezeToolTable(liveTools),
   }));
   const turnTools = bindFrozenTools(turnInputs.tools, liveTools);
@@ -179,7 +174,6 @@ export async function freezeTurnInputs(
     coreMemoryScope,
     delivery,
     voiceMode: turnInputs.voiceMode,
-    batchDelivery: turnInputs.batchDelivery,
     turnTools,
     toolDefs,
     systemPromptDeps,

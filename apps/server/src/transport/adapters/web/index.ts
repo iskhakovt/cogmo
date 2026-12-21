@@ -1,6 +1,8 @@
-import { ok, type Result } from "neverthrow";
+import { err, ok, type Result } from "neverthrow";
+import { match, P } from "ts-pattern";
 import type { StreamEvent } from "../../../llm/types.js";
 import type { AdapterModule } from "../../adapter-module.js";
+import { isReplyContent } from "../../reply-content.js";
 import type { StreamHandle, StreamingAdapter } from "../../types.js";
 import type { WebStreamRegistry } from "./stream-registry.js";
 
@@ -20,12 +22,21 @@ const TURN_ABORT = "turn-abort";
  * If the tab isn't connected, `registry.send` drops the frame (Phase 2a has no
  * replay buffer — a mid-stream disconnect loses in-flight deltas; the completed
  * turn still lands in history). Phase 2b adds `id:` + `Last-Event-ID` replay.
+ * A dropped push stays ok; a content frame the tab didn't get fails `finish`,
+ * so the tab doesn't count as having seen the reply stream. A tool's result
+ * counts as received only after the tab received its tool's start: the
+ * browser pairs a result with a pending tool of its name and drops it
+ * otherwise.
  */
 class WebStreamHandle implements StreamHandle {
   readonly #registry: WebStreamRegistry;
   readonly #platformAddress: string;
   readonly #onClose: () => void;
   readonly #finishTurn: () => void;
+  /** A content frame reached no connection. */
+  #dropped = false;
+  /** The tools whose start the tab received and whose result it hasn't, in order. */
+  #pendingTools: Array<{ id: string; name: string }> = [];
 
   constructor(
     registry: WebStreamRegistry,
@@ -40,8 +51,34 @@ class WebStreamHandle implements StreamHandle {
   }
 
   async push(event: StreamEvent): Promise<Result<void, string>> {
-    this.#registry.send(this.#platformAddress, { data: JSON.stringify(event) });
+    const received = this.#registry.send(this.#platformAddress, { data: JSON.stringify(event) });
+    const shown = received && this.#track(event);
+    if (!shown && isReplyContent(event)) this.#dropped = true;
     return ok(undefined);
+  }
+
+  /**
+   * Follow the browser's pairing of tool frames it received: whether the tab
+   * can show the event, as far as a tool's result is concerned.
+   */
+  #track(event: StreamEvent): boolean {
+    return match(event)
+      .with({ type: "tool_start" }, ({ id, name }) => {
+        this.#pendingTools.push({ id, name });
+        return true;
+      })
+      .with({ type: "tool_result" }, ({ name }) => {
+        const at = this.#pendingTools.findLastIndex((tool) => tool.name === name);
+        if (at === -1) return false;
+        this.#pendingTools.splice(at, 1);
+        return true;
+      })
+      .with({ type: "retract" }, ({ toolUseIds }) => {
+        this.#pendingTools = this.#pendingTools.filter(({ id }) => !toolUseIds.includes(id));
+        return true;
+      })
+      .with({ type: P.union("text_delta", "thinking_delta", "status") }, () => true)
+      .exhaustive();
   }
 
   async finish(): Promise<Result<void, string>> {
@@ -52,7 +89,7 @@ class WebStreamHandle implements StreamHandle {
     // reset the tab's UI.
     this.#finishTurn();
     this.#onClose();
-    return ok(undefined);
+    return this.#dropped ? err("a content frame reached no connection") : ok(undefined);
   }
 
   async abort(error: string): Promise<Result<void, string>> {
@@ -63,6 +100,11 @@ class WebStreamHandle implements StreamHandle {
     this.#onClose();
     return ok(undefined);
   }
+
+  /** The handle forwards events and sends no media of its own. */
+  sentMedia(): ReadonlyArray<string> {
+    return [];
+  }
 }
 
 /**
@@ -72,8 +114,7 @@ class WebStreamHandle implements StreamHandle {
  *
  * Dedup is keyed by `(runId, platformAddress)`: one conversation fans out to
  * every tab watching it (each a `receive:"all"` session on its own address), so
- * — unlike Telegram's one-chat-per-run — keying on `runId` alone would hand a
- * second tab the first tab's handle. On an Inngest retry the same
+ * keying on `runId` alone would hand a second tab the first tab's handle. On an Inngest retry the same
  * `(runId, address)` pair reopens and returns the existing handle. The `:`
  * separator keeps the concatenation injective — a server-minted `runId` never
  * contains one, so no two distinct pairs collide on the same key (the key is
