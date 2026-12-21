@@ -1,3 +1,6 @@
+import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { Octokit } from "@octokit/rest";
 import { err, ok } from "neverthrow";
 import { describe, expect, it, vi } from "vitest";
@@ -28,6 +31,16 @@ function task(id: string, overrides: Partial<CutoverTask>): CutoverTask {
 
 const APPROVED_AT = new Date("2026-12-08T11:00:00Z");
 
+const ASKPASS_BASE = mkdtempSync(join(tmpdir(), "cogmo-rearm-askpass-"));
+
+/** A task's askpass dir as a verify run leaves it, with the PAT in it; resolves to the dir. */
+function askpassDir(taskId: string): string {
+  const dir = join(ASKPASS_BASE, taskId);
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, "pat"), "github_pat_fixture");
+  return dir;
+}
+
 function harness(tasks: CutoverTask[], sandboxKind: "configured" | "absent" = "configured") {
   const store = mock<CodingStore>();
   store.listTasksForCutover.mockResolvedValue(tasks);
@@ -43,7 +56,7 @@ function harness(tasks: CutoverTask[], sandboxKind: "configured" | "absent" = "c
   });
   const codingSandbox =
     sandboxKind === "configured"
-      ? ({ kind: "configured", sandbox, askpassBaseDir: "/nonexistent/askpass" } as const)
+      ? ({ kind: "configured", sandbox, askpassBaseDir: ASKPASS_BASE } as const)
       : ({ kind: "absent" } as const);
   const owedEvents = mock<Pick<OwedEventStore, "record">>();
   owedEvents.record.mockResolvedValue([]);
@@ -332,8 +345,36 @@ describe("rearmCodingTasks", () => {
     expect(h.dispatcher.emit).not.toHaveBeenCalled();
   });
 
-  it("attaches a pushed task's open PR, then abandons it", async () => {
+  it("removes a verifying task's containers and askpass dir, stamped under its claimant, then abandons it", async () => {
+    const h = harness([task("t-verifying", { status: "verifying", claimedByRunId: "verify@run" })]);
+    const dir = askpassDir("t-verifying");
+
+    expect((await h.run())._unsafeUnwrap()).toBe(1);
+
+    expect(h.order).toEqual(["delete:t-verifying", "stamp:t-verifying", "abandon:t-verifying"]);
+    expect(h.store.setTaskSandboxDeletedAt).toHaveBeenCalledWith(
+      expect.anything(),
+      "t-verifying",
+      "verify@run",
+      expect.any(String),
+    );
+    expect(existsSync(dir)).toBe(false);
+  });
+
+  it("releases a verifying task's askpass dir and abandons it unstamped when the removal is unconfirmed", async () => {
+    const h = harness([task("t-verifying", { status: "verifying", claimedByRunId: "verify@run" })]);
+    h.sandbox.deleteByTaskId.mockRejectedValue(new Error("daemon unreachable"));
+    const dir = askpassDir("t-verifying");
+
+    expect((await h.run())._unsafeUnwrap()).toBe(1);
+
+    expect(h.order).toEqual(["abandon:t-verifying"]);
+    expect(existsSync(dir)).toBe(false);
+  });
+
+  it("attaches a pushed task's open PR, removes its containers and askpass dir, then abandons it", async () => {
     const h = harness([task("t-pushed", { status: "pushed" })]);
+    const dir = askpassDir("t-pushed");
     const row = codingTaskRow({
       id: "t-pushed",
       status: "pushed",
@@ -357,7 +398,8 @@ describe("rearmCodingTasks", () => {
 
     expect((await h.run())._unsafeUnwrap()).toBe(1);
 
-    expect(h.order).toEqual(["attach:t-pushed", "abandon:t-pushed"]);
+    expect(h.order).toEqual(["attach:t-pushed", "delete:t-pushed", "abandon:t-pushed"]);
+    expect(existsSync(dir)).toBe(false);
     expect(h.store.attachTaskPr).toHaveBeenCalledWith(expect.anything(), "t-pushed", {
       url: "https://github.com/user/repo/pull/3",
       number: 3,
@@ -382,7 +424,7 @@ describe("rearmCodingTasks", () => {
 
     expect((await h.run())._unsafeUnwrap()).toBe(1);
 
-    expect(h.order).toEqual(["abandon:t-pushed"]);
+    expect(h.order).toEqual(["delete:t-pushed", "abandon:t-pushed"]);
   });
 
   it("leaves a pr_open task alone", async () => {

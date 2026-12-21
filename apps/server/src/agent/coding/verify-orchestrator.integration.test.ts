@@ -33,6 +33,7 @@ import { mock } from "vitest-mock-extended";
 import * as schema from "../../db/schemas.js";
 import { type Transactor, transactor } from "../../db/transactor.js";
 import { buildCodingTaskCliDoneEvent } from "../../inngest/events.js";
+import { cleanupAskpass } from "../../sandbox/askpass.js";
 import {
   type ExecStreamingHandle,
   type LocalDockerSessionState,
@@ -257,8 +258,10 @@ function hostSandbox(): SandboxClient<LocalDockerSessionState> {
       return spec === undefined ? null : handle(spec);
     }),
     delete: vi.fn(async () => {}),
+    // As the supervisor's: the task's askpass dir goes with its containers.
     deleteByTaskId: vi.fn(async (taskId: string) => {
       live.delete(taskId);
+      cleanupAskpass({ baseDir: HOST_ASKPASS_BASE, rootTaskId: taskId });
     }),
     serializeState: (state) => LocalDockerSessionStateSchema.parse(state),
     deserializeState: (payload) => LocalDockerSessionStateSchema.parse(payload),

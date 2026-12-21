@@ -1,7 +1,8 @@
 /**
  * `coding-task-verify`'s run (design/coding-delegation.md → The workflows):
- * claim the task, then the suite's timeout, credentials → askpass → image →
- * sandbox, the suite, the commit and push, the container's release, and the
+ * claim the task, then the suite's timeout, credentials → image → sandbox
+ * (whose create writes the askpass dir after removing the task's
+ * containers), the suite, the commit and push, the container's release, and the
  * pre-submit, which hands back to a fix pass, fails the task, or proceeds to
  * `pushed`, the PR and its record at `pr_open`. Every `RunExit`, and every
  * failure the catch maps, takes the exit: release the sandbox, tear the
@@ -52,12 +53,6 @@ const { claimCodingTask, readVerifyTimeout, checkTaskCredentials } =
     retry: { maximumAttempts: 3 },
   });
 
-const { provisionVerifyAskpass } = proxyActivities<CodingTaskActivities>({
-  ...FORWARD,
-  startToCloseTimeout: "1m",
-  retry: { maximumAttempts: 1 },
-});
-
 const { ensureTaskImage } = proxyActivities<CodingTaskActivities>({
   ...FORWARD,
   startToCloseTimeout: "30m",
@@ -78,10 +73,12 @@ const { commitAndPush } = proxyActivities<CodingTaskActivities>({
   retry: { maximumAttempts: 1 },
 });
 
+// One attempt: a stalled attempt's removal, by the task's label, would
+// otherwise outlive a retry that let the run hand the task on.
 const { releaseVerifySandbox } = proxyActivities<CodingTaskActivities>({
   ...FORWARD,
   startToCloseTimeout: "2m",
-  retry: { maximumAttempts: 3 },
+  retry: { maximumAttempts: 1 },
 });
 
 const { runPresubmit } = proxyActivities<CodingTaskActivities>({
@@ -242,8 +239,6 @@ async function verify(owner: VerifyOwner, progress: Progress): Promise<Forward> 
   progress.enter("checking_credentials");
   const credentials = await checkTaskCredentials({ ...ids, scope: "verify" });
   if (!credentials.ok) return exited(credentials.error);
-  progress.enter("provisioning_askpass");
-  await provisionVerifyAskpass({ taskId: owner.taskId });
   progress.enter("pulling_image");
   await ensureTaskImage({ taskId: owner.taskId });
   progress.enter("creating_sandbox");
@@ -252,7 +247,12 @@ async function verify(owner: VerifyOwner, progress: Progress): Promise<Forward> 
   const sandbox = created.value;
   progress.verifying(sandbox);
   const { runVerify } = suiteActivity(timeoutSeconds);
-  const verified = await runVerify({ ...ids, state: sandbox, fixPass: owner.fixPass });
+  const verified = await runVerify({
+    ...ids,
+    state: sandbox,
+    fixPass: owner.fixPass,
+    timeoutSeconds,
+  });
   if (!verified.ok) return exited(verified.error);
   progress.enter("pushing");
   const pushed = await commitAndPush({ ...ids, state: sandbox });
@@ -279,7 +279,7 @@ async function verify(owner: VerifyOwner, progress: Progress): Promise<Forward> 
     })
     .with("proceed", async () => {
       progress.enter("marking_pushed");
-      const marked = await markPushed({ ...ids, branchSha });
+      const marked = await markPushedOrFound(owner, branchSha);
       if (!marked.ok) return exited(marked.error);
       progress.enter("opening_pr");
       const opened = await openPullRequest({ ...ids, branchSha });
@@ -290,6 +290,37 @@ async function verify(owner: VerifyOwner, progress: Progress): Promise<Forward> 
       return recorded.ok ? { kind: "parked", at: "pr_open" } : exited(recorded.error);
     })
     .exhaustive();
+}
+
+type MarkPushedOutcome = Awaited<ReturnType<typeof markPushed>>;
+
+/**
+ * `markPushed`, or, when its result is lost, its write as one read of the row
+ * finds it: `pushed` under the run's token means it landed, and the run goes
+ * on to the PR. Any other row takes the catch with the original failure.
+ */
+async function markPushedOrFound(
+  owner: VerifyOwner,
+  branchSha: string,
+): Promise<MarkPushedOutcome> {
+  const ids = ownerIds(owner);
+  try {
+    return await markPushed({ ...ids, branchSha });
+  } catch (error) {
+    const lost = match(causeOf(error))
+      .with({ kind: P.union("lost", "failed") }, () => true)
+      .with({ kind: P.union("exit", "cancelled") }, () => false)
+      .exhaustive();
+    if (!lost) throw error;
+    const found = await readVerifyHandOff({ ...ids, fixPass: owner.fixPass, handOff: "pushed" });
+    return match(found)
+      .returnType<MarkPushedOutcome>()
+      .with("handed_off", () => ({ ok: true, value: "advanced" }))
+      .with("ended", "moved", () => {
+        throw error;
+      })
+      .exhaustive();
+  }
 }
 
 /** The exit (The workflows → `exit`), for a cause the run reached its catch with. */

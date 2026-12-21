@@ -51,7 +51,13 @@ function suite(script: { output: string; exitCode: number }) {
   return {
     fake,
     deps: { runInTx: tx, store, owedEvents, relay, sandbox: fake.sandbox },
-    args: (taskId: string) => ({ taskId, token: TOKEN, fixPass: 0, state: LIVE_STATE }),
+    args: (taskId: string) => ({
+      taskId,
+      token: TOKEN,
+      fixPass: 0,
+      state: LIVE_STATE,
+      timeoutSeconds: 30,
+    }),
   };
 }
 
@@ -94,6 +100,26 @@ describe("runVerify", () => {
       { name: "coding/task/verify-complete", id: `verify-complete-${taskId}` },
     ]);
     expect(s.deps.relay.wake).toHaveBeenCalled();
+  });
+
+  it("runs the suite under the cap the workflow sized the activity with", async () => {
+    const taskId = await verifyingTask();
+    const s = suite({ output: "all green\n", exitCode: 0 });
+
+    expectOk(await runVerify(s.deps, { ...s.args(taskId), timeoutSeconds: 7 }, BOUNDS));
+
+    const session = expectDefined(await s.fake.sandbox.tryResumeByTaskId(taskId), "the session");
+    const [, opts] = expectDefined(vi.mocked(session.execStreaming).mock.calls[0], "the suite");
+    expect(opts).toMatchObject({ timeoutMs: 7_000 });
+  });
+
+  it("a passing suite whose output carries NUL bytes stores it without them", async () => {
+    const taskId = await verifyingTask();
+    const s = suite({ output: "ok\u0000done\n", exitCode: 0 });
+
+    expect(expectOk(await runVerify(s.deps, s.args(taskId), BOUNDS))).toBe("passed");
+
+    expect((await row(taskId)).verifyOutput).toBe("okdone\n");
   });
 
   it("a failing suite fails the task with its output and owes verify-complete with task-failed", async () => {

@@ -9,7 +9,7 @@
  */
 
 import { err, ok, type Result } from "neverthrow";
-import { match } from "ts-pattern";
+import { match, P } from "ts-pattern";
 import {
   buildCodingTaskFailedEvent,
   buildCodingTaskPrOpenedEvent,
@@ -218,10 +218,7 @@ export async function recordPrOpened(
   if (remote === null) throw new Error(`coding repo ${repo.id}'s remote URL does not parse`);
   const identity = await loadRepoIdentity(deps, repo);
   if (identity.isErr()) return failedExit(deps, args, identity.error);
-  const pr = await getPullRequest(deps, identity.value, remote, args.prNumber).then(
-    (fetched) => ok(fetched),
-    (fetchErr: unknown) => err(fetchErr),
-  );
+  const pr = await getPullRequest(deps, identity.value, remote, args.prNumber);
   if (pr.isErr()) {
     return failedExit(deps, args, {
       reason: "pr_open_failed",
@@ -274,13 +271,18 @@ export async function recordPrOpened(
           detail: `PR #${heldNumber} is attached; #${args.prNumber} not recorded`,
         });
         const failed = await deps.store.failTaskIfOwned(tx, task.id, args.token, failure);
-        if (failed.kind === "failed") {
-          const owed = await deps.owedEvents.record(tx, [
-            buildCodingTaskFailedEvent({ taskId: task.id, reason: failure.reason }),
-          ]);
-          logRefused(task.id, refusedOf(owed));
-        }
-        return { result: err(exitOfFailure(failed, failure)), owed: failed.kind === "failed" };
+        const owed = await match(failed)
+          .returnType<Promise<boolean>>()
+          .with({ kind: "failed" }, async () => {
+            const recorded = await deps.owedEvents.record(tx, [
+              buildCodingTaskFailedEvent({ taskId: task.id, reason: failure.reason }),
+            ]);
+            logRefused(task.id, refusedOf(recorded));
+            return true;
+          })
+          .with({ kind: P.union("ours", "left", "not_found") }, async () => false)
+          .exhaustive();
+        return { result: err(exitOfFailure(failed, failure)), owed };
       })
       .with({ kind: "not_attachable" }, ({ status }) => {
         // The run holds the task at `pushed`, and every status a writer moves

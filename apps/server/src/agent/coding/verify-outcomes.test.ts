@@ -54,6 +54,23 @@ describe("readVerifyHandOff", () => {
     });
   });
 
+  describe("after the advance to pushed", () => {
+    const handOff = "pushed" as const;
+
+    it.each([
+      { status: "pushed", claimant: TOKEN, passes: 0, expected: "handed_off" },
+      { status: "verifying", claimant: TOKEN, passes: 0, expected: "moved" },
+      { status: "pushed", claimant: SUCCESSOR, passes: 0, expected: "moved" },
+      { status: "cancelled", claimant: TOKEN, passes: 0, expected: "ended" },
+      { status: "failed", claimant: SUCCESSOR, passes: 0, expected: "moved" },
+    ] as const)(
+      "a row at $status claimed by $claimant reads $expected",
+      async ({ expected, ...row }) => {
+        expect(await read(row, { handOff })).toBe(expected);
+      },
+    );
+  });
+
   describe("after the PR's record", () => {
     const handOff = "pr_open" as const;
 

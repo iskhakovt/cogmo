@@ -1,3 +1,4 @@
+import { RequestError } from "@octokit/request-error";
 import type { Octokit } from "@octokit/rest";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { Database, Transactor } from "../../db/index.js";
@@ -43,7 +44,7 @@ const LIVE_STATE = {
 } as const;
 
 /** A task the verify run `token` claimed at `verifying`. */
-async function verifyingTask(token = TOKEN): Promise<string> {
+async function verifyingTask(token: string): Promise<string> {
   const taskId = await insertCodingTaskAt(tx, store, "pending_verify", ASSIGNMENT);
   await tx((trx) =>
     store.transitionTaskStatus(trx, taskId, "pending_verify", "verifying", { claim: token }),
@@ -53,7 +54,7 @@ async function verifyingTask(token = TOKEN): Promise<string> {
 
 /** A task the verify run `TOKEN` moved to `pushed`. */
 async function pushedTask(): Promise<string> {
-  const taskId = await verifyingTask();
+  const taskId = await verifyingTask(TOKEN);
   expectOk(await markPushed(writeDeps(), { taskId, token: TOKEN, branchSha: SHA }));
   return taskId;
 }
@@ -67,9 +68,19 @@ function writeDeps() {
   };
 }
 
-/** An octokit whose `pulls.get` answers PR `number` at head `sha`, or rejects. */
-function prClient(pr: { number: number; sha: string } | Error): (pat: string) => Octokit {
+type PrAnswer = { number: number; sha: string } | Error;
+
+/**
+ * An octokit whose `pulls.get` answers PR `number` at head `sha`, or rejects:
+ * one answer per call, the last repeated.
+ */
+function prClient(...answers: [PrAnswer, ...PrAnswer[]]): {
+  factory: (pat: string) => Octokit;
+  get: ReturnType<typeof vi.fn>;
+} {
+  const queue = [...answers];
   const get = vi.fn(async () => {
+    const pr = expectDefined(queue.length > 1 ? queue.shift() : queue[0], "an answer");
     if (pr instanceof Error) throw pr;
     return {
       data: {
@@ -81,7 +92,13 @@ function prClient(pr: { number: number; sha: string } | Error): (pat: string) =>
     };
   });
   // A partial client: `recordPrOpened` calls `pulls.get` alone.
-  return () => ({ pulls: { get } }) as unknown as Octokit;
+  return { factory: () => ({ pulls: { get } }) as unknown as Octokit, get };
+}
+
+function requestError(status: number, message: string): RequestError {
+  return new RequestError(message, status, {
+    request: { method: "GET", url: "https://api.github.com/repos/o/r/pulls/9", headers: {} },
+  });
 }
 
 async function owed(): Promise<string[]> {
@@ -94,7 +111,7 @@ const row = async (taskId: string) =>
 
 describe("markPushed", () => {
   it("moves verifying → pushed under the run's token with pushed owed", async () => {
-    const taskId = await verifyingTask();
+    const taskId = await verifyingTask(TOKEN);
 
     expect(expectOk(await markPushed(writeDeps(), { taskId, token: TOKEN, branchSha: SHA }))).toBe(
       "advanced",
@@ -125,7 +142,7 @@ describe("recordPrOpened", () => {
   it("attaches the PR and moves pushed → pr_open with pr-opened owed", async () => {
     const taskId = await pushedTask();
 
-    const recorded = await recordPrOpened(deps(prClient({ number: 9, sha: SHA })), {
+    const recorded = await recordPrOpened(deps(prClient({ number: 9, sha: SHA }).factory), {
       taskId,
       token: TOKEN,
       prNumber: 9,
@@ -144,10 +161,10 @@ describe("recordPrOpened", () => {
     expect(await owed()).toEqual([`pushed-${taskId}`, `pr-opened-${taskId}`]);
   });
 
-  it("a re-run after its own record finds the PR already attached and advances", async () => {
+  it("advances a pushed row the reconcile or the cutover already attached the PR to", async () => {
     const taskId = await pushedTask();
     const args = { taskId, token: TOKEN, prNumber: 9, branchSha: SHA };
-    const client = prClient({ number: 9, sha: SHA });
+    const client = prClient({ number: 9, sha: SHA }).factory;
     await tx((trx) =>
       store.attachTaskPr(trx, taskId, {
         url: "https://github.com/example/fixture/pull/9",
@@ -164,12 +181,15 @@ describe("recordPrOpened", () => {
   it("fails the task pr_open_failed when the PR's head is not the published tip", async () => {
     const taskId = await pushedTask();
 
-    const recorded = await recordPrOpened(deps(prClient({ number: 9, sha: "c".repeat(40) })), {
-      taskId,
-      token: TOKEN,
-      prNumber: 9,
-      branchSha: SHA,
-    });
+    const recorded = await recordPrOpened(
+      deps(prClient({ number: 9, sha: "c".repeat(40) }).factory),
+      {
+        taskId,
+        token: TOKEN,
+        prNumber: 9,
+        branchSha: SHA,
+      },
+    );
 
     expect(recorded._unsafeUnwrapErr()).toEqual({ kind: "recorded", reason: "pr_open_failed" });
     const task = await row(taskId);
@@ -177,10 +197,28 @@ describe("recordPrOpened", () => {
     expect(task.prMetadata).toBeNull();
   });
 
-  it("fails the task pr_open_failed when the PR cannot be read", async () => {
+  it("a re-run after its own record leaves the pr_open row as it was, owing nothing more", async () => {
     const taskId = await pushedTask();
+    const args = { taskId, token: TOKEN, prNumber: 9, branchSha: SHA };
+    const client = prClient({ number: 9, sha: SHA }).factory;
+    expectOk(await recordPrOpened(deps(client), args));
 
-    const recorded = await recordPrOpened(deps(prClient(new Error("503 unavailable"))), {
+    expect((await recordPrOpened(deps(client), args))._unsafeUnwrapErr()).toEqual({
+      kind: "left",
+      via: "ended",
+      status: "pr_open",
+    });
+    const task = await row(taskId);
+    expect(task.status).toBe("pr_open");
+    expect(task.claimedByRunId).toBe(TOKEN);
+    expect(await owed()).toEqual([`pushed-${taskId}`, `pr-opened-${taskId}`]);
+  });
+
+  it("fails the task pr_open_failed when the PR cannot be read, without retrying a 404", async () => {
+    const taskId = await pushedTask();
+    const client = prClient(requestError(404, "Not Found"));
+
+    const recorded = await recordPrOpened(deps(client.factory), {
       taskId,
       token: TOKEN,
       prNumber: 9,
@@ -189,13 +227,30 @@ describe("recordPrOpened", () => {
 
     expect(recorded._unsafeUnwrapErr()).toEqual({ kind: "recorded", reason: "pr_open_failed" });
     expect((await row(taskId)).failureDetail).toContain("PR #9 could not be read");
+    expect(client.get).toHaveBeenCalledTimes(1);
+  });
+
+  it("reads the PR again after a 502 and records it", async () => {
+    const taskId = await pushedTask();
+    const client = prClient(requestError(502, "Bad Gateway"), { number: 9, sha: SHA });
+
+    const recorded = await recordPrOpened(deps(client.factory), {
+      taskId,
+      token: TOKEN,
+      prNumber: 9,
+      branchSha: SHA,
+    });
+
+    expect(expectOk(recorded)).toBe("advanced");
+    expect((await row(taskId)).status).toBe("pr_open");
+    expect(client.get).toHaveBeenCalledTimes(2);
   });
 
   it("fails a task that holds another PR, naming the held one", async () => {
     const taskId = await pushedTask();
     await tx((trx) => store.attachTaskPr(trx, taskId, PARKED_PR_METADATA));
 
-    const recorded = await recordPrOpened(deps(prClient({ number: 9, sha: SHA })), {
+    const recorded = await recordPrOpened(deps(prClient({ number: 9, sha: SHA }).factory), {
       taskId,
       token: TOKEN,
       prNumber: 9,
@@ -215,7 +270,7 @@ describe("recordPrOpened", () => {
     const taskId = await pushedTask();
     await tx((trx) => store.cancelTaskIfActive(trx, taskId, "user_cancelled"));
 
-    const recorded = await recordPrOpened(deps(prClient({ number: 9, sha: SHA })), {
+    const recorded = await recordPrOpened(deps(prClient({ number: 9, sha: SHA }).factory), {
       taskId,
       token: TOKEN,
       prNumber: 9,
@@ -257,7 +312,7 @@ describe("commitAndPush", () => {
   }
 
   it("commits a dirty tree as the identity and publishes the pushed sha", async () => {
-    const taskId = await verifyingTask();
+    const taskId = await verifyingTask(TOKEN);
     const c = container({ status: { stdout: " M a.ts\n" }, "rev-parse": { stdout: `${SHA}\n` } });
 
     const pushed = await commitAndPush(c.deps, { taskId, token: TOKEN, state: LIVE_STATE }, BOUNDS);
@@ -273,7 +328,7 @@ describe("commitAndPush", () => {
   });
 
   it("publishes HEAD for a clean tree, a re-run of a pushed task", async () => {
-    const taskId = await verifyingTask();
+    const taskId = await verifyingTask(TOKEN);
     const c = container({ "rev-parse": { stdout: `${SHA}\n` } });
 
     const pushed = await commitAndPush(c.deps, { taskId, token: TOKEN, state: LIVE_STATE }, BOUNDS);
@@ -283,7 +338,7 @@ describe("commitAndPush", () => {
   });
 
   it("throws on a HEAD that does not read as a sha, publishing nothing", async () => {
-    const taskId = await verifyingTask();
+    const taskId = await verifyingTask(TOKEN);
     const c = container({ "rev-parse": { stdout: "\n" } });
 
     await expect(
@@ -299,7 +354,7 @@ describe("commitAndPush", () => {
     { output: " ! [rejected] cogmo/t -> cogmo/t (non-fast-forward)", reason: "branch_conflict" },
     { output: "fatal: unable to access: Could not resolve host", reason: "push_failed" },
   ] as const)("a refused push fails the task $reason", async ({ output, reason }) => {
-    const taskId = await verifyingTask();
+    const taskId = await verifyingTask(TOKEN);
     const c = container({ push: { stdout: output, exitCode: 1 } });
 
     const pushed = await commitAndPush(c.deps, { taskId, token: TOKEN, state: LIVE_STATE }, BOUNDS);
@@ -309,7 +364,7 @@ describe("commitAndPush", () => {
   });
 
   it("a container this process did not start fails the task sandbox_not_released", async () => {
-    const taskId = await verifyingTask();
+    const taskId = await verifyingTask(TOKEN);
     const c = container({});
     c.fake.setResumable(false);
 
@@ -320,7 +375,7 @@ describe("commitAndPush", () => {
   });
 
   it("a missing GitHub identity fails the task credentials_unavailable before any git", async () => {
-    const taskId = await verifyingTask();
+    const taskId = await verifyingTask(TOKEN);
     const c = container({});
     c.deps.secretsStore.getSecret.mockResolvedValue(undefined);
 

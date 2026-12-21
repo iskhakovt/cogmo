@@ -22,9 +22,10 @@
  * - `pending_verify`: the task's containers removed, `deleted_at` stamped
  *   under the parked claimant once none is left, then its
  *   `coding/task/cli-done` at the row's pass;
- * - `verifying`: `cutover_abandoned`;
- * - `pushed`: an open PR from the task's branch attached, then
- *   `cutover_abandoned`.
+ * - `verifying`: the task's containers removed, `deleted_at` stamped as for
+ *   `pending_verify`, and its askpass dir released, then `cutover_abandoned`;
+ * - `pushed`: the same cleanup and an open PR from the task's branch
+ *   attached, then `cutover_abandoned`.
  *
  * With no coding sandbox configured, a task waiting on a run is
  * `cutover_abandoned`, since no run could take it. Every item uses
@@ -134,16 +135,22 @@ function rearm(
       .with({ status: "pending_verify" }, () =>
         sandboxed((configured) => grantVerify(deps, configured, task)),
       )
-      .with({ status: "verifying" }, async () => {
-        await abandon(deps, task.id);
-        return ok(true);
-      })
+      .with({ status: "verifying" }, () =>
+        sandboxed(async (configured) => {
+          await releaseParked(deps, configured, task);
+          await abandon(deps, task.id);
+          return ok(true);
+        }),
+      )
       .with({ status: "pushed" }, async () => {
         const { task: row, repo } = await loadTaskAndRepo(deps, task.id);
         const prNumber = await attachOpenTaskPr(deps, row, repo);
         if (prNumber !== null) log.info({ taskId: task.id, prNumber }, "cutover: PR attached");
-        await abandon(deps, task.id);
-        return ok(true);
+        return sandboxed(async (configured) => {
+          await releaseParked(deps, configured, task);
+          await abandon(deps, task.id);
+          return ok(true);
+        });
       })
       .with({ status: P.union("pr_open", "failed", "cancelled") }, async () => ok(false))
       .exhaustive()
@@ -190,16 +197,28 @@ async function grantFix(
   return (await deps.dispatcher.emit([refused])).map(() => true);
 }
 
-/**
- * The execute run's hand-off cleanup, then the verify run's trigger. The
- * `deleted_at` stamp is guarded by the parked row's claimant; a removal that
- * fails is logged and leaves it unstamped.
- */
+/** The execute run's hand-off cleanup, then the verify run's trigger. */
 async function grantVerify(
   deps: RearmCodingTasksDeps,
   configured: Extract<CodingSandboxAtCutover, { kind: "configured" }>,
   task: CutoverTask,
 ): Promise<Result<boolean, DispatchError>> {
+  await releaseParked(deps, configured, task);
+  const done = buildCodingTaskCliDoneEvent({ taskId: task.id, fixPass: task.presubmitFixPasses });
+  return (await deps.dispatcher.emit([done])).map(() => true);
+}
+
+/**
+ * The task's containers removed and its askpass dir, which holds the PAT,
+ * released. The `deleted_at` stamp is guarded by the row's claimant; a
+ * removal that fails is logged and leaves it unstamped, and the containers
+ * to the reaper.
+ */
+async function releaseParked(
+  deps: RearmCodingTasksDeps,
+  configured: Extract<CodingSandboxAtCutover, { kind: "configured" }>,
+  task: CutoverTask,
+): Promise<void> {
   const removed = await configured.sandbox.deleteByTaskId(task.id).then(
     () => true,
     (deleteErr: unknown) => {
@@ -207,14 +226,13 @@ async function grantVerify(
       return false;
     },
   );
+  cleanupAskpass({ baseDir: configured.askpassBaseDir, rootTaskId: task.id });
   const claimant = task.claimedByRunId;
   if (removed && claimant !== null) {
     await deps.runInTx((tx) =>
       deps.store.setTaskSandboxDeletedAt(tx, task.id, claimant, new Date().toISOString()),
     );
   }
-  const done = buildCodingTaskCliDoneEvent({ taskId: task.id, fixPass: task.presubmitFixPasses });
-  return (await deps.dispatcher.emit([done])).map(() => true);
 }
 
 /** `cutover_abandoned`, with `task-failed` owed; a task already terminal keeps its status. */

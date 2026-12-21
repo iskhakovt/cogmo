@@ -37,7 +37,8 @@ export interface ReleaseVerifySandboxDeps extends OwnedWriteDeps {
  * The `releaseVerifySandbox` activity: once the run reads itself the owner,
  * the task's containers removed through their rows and the askpass dir
  * released. A removal that fails is logged, and the container is left to the
- * reaper; no successor uses it.
+ * next create, which removes the task's containers before it creates, or the
+ * reaper.
  */
 export async function releaseVerifySandbox(
   deps: ReleaseVerifySandboxDeps,

@@ -1,7 +1,8 @@
 /**
  * The verify run's suite (design/coding-delegation.md → Activities):
- * `readVerifyTimeout`, which sizes `runVerify`'s timeout, and `runVerify`,
- * the repo's verify command in the run's container under the task watch.
+ * `readVerifyTimeout`, which sizes `runVerify`'s timeout and is passed to it,
+ * and `runVerify`, the repo's verify command in the run's container under the
+ * task watch.
  * One transaction records the verdict: the masked output on the row, which
  * the PR body reads, `coding/task/verify-complete` owed on either verdict,
  * and on a failing one the task's failure with `coding/task/failed`. Only the
@@ -9,7 +10,7 @@
  */
 
 import { err, ok, type Result } from "neverthrow";
-import { match } from "ts-pattern";
+import { match, P } from "ts-pattern";
 import {
   buildCodingTaskFailedEvent,
   buildCodingTaskVerifyCompleteEvent,
@@ -52,6 +53,8 @@ export interface RunVerifyArgs extends RunOwner {
   state: SandboxSessionState;
   /** The run's pass, from its trigger: the verdict event's id carries it. */
   fixPass: number;
+  /** The suite's cap, as `readVerifyTimeout` read it to size this activity. */
+  timeoutSeconds: number;
 }
 
 type Suite = { kind: "verdict"; verdict: VerifyResult } | { kind: "not_live" };
@@ -72,7 +75,7 @@ export async function runVerify(
       const verified = await runVerifyStreaming({
         container,
         verifyCommand: repo.verifyCommand,
-        timeoutSeconds: repo.verifyTimeoutSeconds,
+        timeoutSeconds: args.timeoutSeconds,
         signal,
       });
       if (verified.isErr()) {
@@ -106,36 +109,43 @@ async function recordVerdict(
   verdict: VerifyResult,
 ): Promise<Result<"passed", RunExit>> {
   const failure = verdict.ok ? null : maskTaskFailure(verifyFailure(verdict));
+  type Recorded = { result: Result<"passed", RunExit>; refused: ReadonlyArray<unknown> };
   const { result, refused } = await deps.runInTx(async (tx) => {
     const written = await deps.store.setOwnedTaskFields(tx, args.taskId, args.token, {
       verifyOutput: verdict.output,
     });
-    if (written.kind !== "written") {
-      return { result: err<"passed", RunExit>(exitOfLeft(written)), refused: [] };
-    }
-    const complete = buildCodingTaskVerifyCompleteEvent(
-      {
-        taskId: args.taskId,
-        ok: verdict.ok,
-        exitCode: verdict.exitCode,
-        durationMs: verdict.durationMs,
-      },
-      args.fixPass,
-    );
-    if (failure === null) {
-      const recorded = await deps.owedEvents.record(tx, [complete]);
-      return { result: ok<"passed", RunExit>("passed"), refused: refusedOf(recorded) };
-    }
-    const failed = await deps.store.failTaskIfOwned(tx, args.taskId, args.token, failure);
-    const owed =
-      failed.kind === "failed"
-        ? [complete, buildCodingTaskFailedEvent({ taskId: args.taskId, reason: failure.reason })]
-        : [complete];
-    const recorded = await deps.owedEvents.record(tx, owed);
-    return {
-      result: err<"passed", RunExit>(exitOfFailure(failed, failure)),
-      refused: refusedOf(recorded),
-    };
+    return match(written)
+      .returnType<Promise<Recorded>>()
+      .with({ kind: P.union("left", "not_found") }, async (left) => ({
+        result: err(exitOfLeft(left)),
+        refused: [],
+      }))
+      .with({ kind: "written" }, async () => {
+        const complete = buildCodingTaskVerifyCompleteEvent(
+          {
+            taskId: args.taskId,
+            ok: verdict.ok,
+            exitCode: verdict.exitCode,
+            durationMs: verdict.durationMs,
+          },
+          args.fixPass,
+        );
+        if (failure === null) {
+          const recorded = await deps.owedEvents.record(tx, [complete]);
+          return { result: ok("passed"), refused: refusedOf(recorded) };
+        }
+        const failed = await deps.store.failTaskIfOwned(tx, args.taskId, args.token, failure);
+        const owed = match(failed)
+          .with({ kind: "failed" }, () => [
+            complete,
+            buildCodingTaskFailedEvent({ taskId: args.taskId, reason: failure.reason }),
+          ])
+          .with({ kind: P.union("ours", "left", "not_found") }, () => [complete])
+          .exhaustive();
+        const recorded = await deps.owedEvents.record(tx, owed);
+        return { result: err(exitOfFailure(failed, failure)), refused: refusedOf(recorded) };
+      })
+      .exhaustive();
   });
   if (refused.length > 0) log.error({ taskId: args.taskId, refused }, "verify events refused");
   void deps.relay.wake();

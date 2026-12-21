@@ -14,12 +14,13 @@
 
 import { RequestError } from "@octokit/request-error";
 import { Octokit } from "@octokit/rest";
-import { err, ok, type Result } from "neverthrow";
+import { err, ok, type Result, ResultAsync } from "neverthrow";
 import { match, P } from "ts-pattern";
 import { logger } from "../../logger.js";
 import type { GitHubIdentity } from "../../secrets/github.js";
 import { describeError } from "../../util/describe-error.js";
 import { redactSecretsInText } from "../../util/redact-secrets.js";
+import { withRetry } from "../../util/with-retry.js";
 import { loadTaskAndRepo } from "./coding-run.js";
 import { confirmOwned, failedExit, type OwnedWriteDeps, type RunOwner } from "./fail-owned-task.js";
 import { loadRepoIdentity, type RepoIdentityDeps } from "./repo-identity.js";
@@ -198,56 +199,79 @@ interface OpenPr {
   createdAt: string;
 }
 
-/** The PR `number` in `remote`, as GitHub reports it. */
-export async function getPullRequest(
+/**
+ * The PR `number` in `remote`, as GitHub reports it; a failed request is its
+ * error. A read, so a network error, a 5xx or a 429 is retried in place.
+ */
+export function getPullRequest(
   deps: GitHubDeps,
   identity: GitHubIdentity,
   remote: Remote,
   number: number,
-): Promise<OpenPr> {
-  const { data } = await octokitFor(deps, identity).pulls.get({
-    owner: remote.owner,
-    repo: remote.repo,
-    pull_number: number,
-  });
-  return {
+): ResultAsync<OpenPr, unknown> {
+  const octokit = octokitFor(deps, identity);
+  return ResultAsync.fromPromise(
+    withRetry(
+      () => octokit.pulls.get({ owner: remote.owner, repo: remote.repo, pull_number: number }),
+      {
+        retries: 2,
+        minTimeoutMs: 200,
+        maxTimeoutMs: 2_000,
+        maxRetryTimeMs: 20_000,
+        context: "coding.get-pull-request",
+        shouldRetry: transientGitHubError,
+      },
+    ),
+    (error: unknown) => error,
+  ).map(({ data }) => ({
     number: data.number,
     url: data.html_url,
     headSha: data.head.sha,
     createdAt: data.created_at,
-  };
+  }));
+}
+
+/** A failure a repeat of the same read can clear: no status, a 5xx or a 429. */
+function transientGitHubError(error: unknown): boolean {
+  if (!(error instanceof RequestError)) return true;
+  return error.status >= 500 || error.status === 429;
 }
 
 /**
  * The oldest open PR from `remote`'s own `branch` into `base`, at `sha` when
- * one is given, or null. A fork's branch of the same name never matches.
+ * one is given, or null; a failed request is its error. A fork's branch of
+ * the same name never matches.
  */
-async function findOpenTaskPr(
+function findOpenTaskPr(
   octokit: Octokit,
   remote: Remote,
   refs: { branch: string; base: string; sha: string | null },
-): Promise<OpenPr | null> {
-  const { data } = await octokit.pulls.list({
-    owner: remote.owner,
-    repo: remote.repo,
-    state: "open",
-    head: `${remote.owner}:${refs.branch}`,
-    base: refs.base,
-    sort: "created",
-    direction: "asc",
-    per_page: 100,
-  });
+): ResultAsync<OpenPr | null, unknown> {
   const fullName = `${remote.owner}/${remote.repo}`.toLowerCase();
-  const pr = data.find(
-    (candidate) =>
-      candidate.head.ref === refs.branch &&
-      candidate.head.repo?.full_name.toLowerCase() === fullName &&
-      candidate.base.ref === refs.base &&
-      (refs.sha === null || candidate.head.sha === refs.sha),
-  );
-  return pr === undefined
-    ? null
-    : { number: pr.number, url: pr.html_url, headSha: pr.head.sha, createdAt: pr.created_at };
+  return ResultAsync.fromPromise(
+    octokit.pulls.list({
+      owner: remote.owner,
+      repo: remote.repo,
+      state: "open",
+      head: `${remote.owner}:${refs.branch}`,
+      base: refs.base,
+      sort: "created",
+      direction: "asc",
+      per_page: 100,
+    }),
+    (error: unknown) => error,
+  ).map(({ data }) => {
+    const pr = data.find(
+      (candidate) =>
+        candidate.head.ref === refs.branch &&
+        candidate.head.repo?.full_name.toLowerCase() === fullName &&
+        candidate.base.ref === refs.base &&
+        (refs.sha === null || candidate.head.sha === refs.sha),
+    );
+    return pr === undefined
+      ? null
+      : { number: pr.number, url: pr.html_url, headSha: pr.head.sha, createdAt: pr.created_at };
+  });
 }
 
 export interface OpenPrParams {
@@ -328,10 +352,10 @@ export async function openPullRequest(
   if (identity.isErr()) return failedExit(deps, args, identity.error);
   const octokit = octokitFor(deps, identity.value);
   const refs = { branch, base: repo.defaultBranch, sha: args.branchSha };
-  const adopt = (): Promise<number | null> =>
-    findOpenTaskPr(octokit, remote, refs).then(
+  const adopt = async (): Promise<number | null> =>
+    (await findOpenTaskPr(octokit, remote, refs)).match(
       (pr) => pr?.number ?? null,
-      (lookupErr: unknown) => {
+      (lookupErr) => {
         log.warn({ err: lookupErr, taskId: args.taskId }, "open PR lookup failed");
         return null;
       },
@@ -429,8 +453,9 @@ export async function attachOpenTaskPr(
     return null;
   }
   const refs = { branch: task.worktreeAssignment.branch, base: repo.defaultBranch, sha: null };
-  const found = await findOpenTaskPr(octokitFor(deps, identity.value), remote, refs).catch(
-    (lookupErr: unknown) => {
+  const found = (await findOpenTaskPr(octokitFor(deps, identity.value), remote, refs)).match(
+    (pr) => pr,
+    (lookupErr) => {
       log.warn({ err: lookupErr, taskId: task.id }, "open PR lookup failed");
       return null;
     },

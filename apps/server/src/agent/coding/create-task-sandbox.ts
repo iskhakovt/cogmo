@@ -2,8 +2,8 @@
  * The `createTaskSandbox` activity: create the task container a session runs
  * in, labelled with the task, and write its `container_id` under the run's
  * token, with the execute phase's sandbox usage block. Verify's container
- * mounts the task's askpass dir and writes neither. The task's containers
- * are removed first: a container another process instance started may still
+ * mounts the task's askpass dir, written after the removal, which wipes it,
+ * and writes neither. The task's containers are removed first: a container another process instance started may still
  * run that instance's execs, and one a hand-back failed to remove shares the
  * task's worktree. The Claude token is loaded here, where it is used, and goes
  * no further than the container's env.
@@ -12,7 +12,6 @@
 import { err, ok, type Result, ResultAsync } from "neverthrow";
 import { match } from "ts-pattern";
 import { logger } from "../../logger.js";
-import { askpassMaterialsFor } from "../../sandbox/askpass.js";
 import {
   type AskpassSpec,
   isLocalDockerSessionState,
@@ -21,6 +20,7 @@ import {
   type SandboxSessionState,
 } from "../../sandbox/index.js";
 import type { ResourceLimits } from "../../sandbox/types.js";
+import { provisionVerifyAskpass } from "./askpass-lease.js";
 import { loadTaskAndRepo } from "./coding-run.js";
 import {
   confirmOwned,
@@ -72,16 +72,20 @@ const PREVIOUS_CONTAINER_UNREMOVED: TaskFailure = {
 export async function createTaskSandbox(
   deps: CreateTaskSandboxDeps & {
     sandbox: Pick<SandboxClient, "deleteByTaskId">;
-    /** Host root of the per-task askpass dirs `provisionVerifyAskpass` writes. */
+    /** Host root of the per-task askpass dirs verify's container mounts. */
     askpassBaseDir: string;
   },
   args: CreateTaskSandboxArgs,
 ): Promise<Result<SandboxSessionState, RunExit>> {
   const removed = await removeTaskContainers(deps, args);
   if (removed.isErr()) return err(removed.error);
-  const askpass =
-    args.phase === "verify" ? askpassMaterialsFor(deps.askpassBaseDir, args.taskId) : undefined;
-  return (await createTaskContainer(deps, args, askpass)).map((session) => session.state);
+  const askpass = await match(args.phase)
+    .returnType<Promise<Result<AskpassSpec | undefined, RunExit>>>()
+    .with("verify", () => provisionVerifyAskpass(deps, args))
+    .with("plan", "execute", async () => ok(undefined))
+    .exhaustive();
+  if (askpass.isErr()) return err(askpass.error);
+  return (await createTaskContainer(deps, args, askpass.value)).map((session) => session.state);
 }
 
 /**

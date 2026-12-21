@@ -120,7 +120,6 @@ const activities: CodingTaskActivities = {
   },
   readVerifyTimeout: (args) => plain("readVerifyTimeout", args, 60),
   checkTaskCredentials: (args) => scripted("checkTaskCredentials", args, "present" as const),
-  provisionVerifyAskpass: (args) => plain("provisionVerifyAskpass", args, undefined),
   ensureTaskImage: (args) => plain("ensureTaskImage", args, undefined),
   createTaskSandbox: (args) => scripted("createTaskSandbox", args, VERIFY_STATE),
   runVerify: (args) => scripted("runVerify", args, "passed" as const),
@@ -184,12 +183,12 @@ afterAll(async () => {
 
 /** Start a task's verify run at `fixPass`, scripted, and resolve to its workflow id. */
 async function start(
+  fixPass: number,
   steps: Partial<Record<ActivityName, Step>>,
-  opts: Omit<Script, "steps"> & { fixPass?: number } = {},
+  opts: Omit<Script, "steps"> = {},
 ): Promise<{ taskId: string; workflowId: string; token: () => Promise<string> }> {
   const taskId = randomUUID();
-  const { fixPass = 0, ...script } = opts;
-  scripts.set(taskId, { steps, ...script });
+  scripts.set(taskId, { steps, ...opts });
   const event = buildCodingTaskCliDoneEvent({ taskId, fixPass });
   (await flow.dispatcher.emit([event]))._unsafeUnwrap();
   const workflowId = `coding-task-verify:${event.id}`;
@@ -232,7 +231,6 @@ const TO_PRESUBMIT: ActivityName[] = [
   "claimCodingTask",
   "readVerifyTimeout",
   "checkTaskCredentials",
-  "provisionVerifyAskpass",
   "ensureTaskImage",
   "createTaskSandbox",
   "runVerify",
@@ -247,7 +245,7 @@ const EXIT: ActivityName[] = ["releaseTaskSandbox", "teardownTaskWorktree"];
 
 describe("codingVerifyWorkflow", () => {
   it("runs the suite, pushes, releases, passes the pre-submit and parks at pr_open", async () => {
-    const { taskId, workflowId, token } = await start({});
+    const { taskId, workflowId, token } = await start(0, {});
 
     expect(await result(workflowId)).toBe("pr_open");
 
@@ -256,9 +254,13 @@ describe("codingVerifyWorkflow", () => {
     expect(argsOf(taskId, "claimCodingTask")).toEqual({ ...owner, claim: "verify", fixPass: 0 });
     expect(argsOf(taskId, "readVerifyTimeout")).toEqual({ taskId });
     expect(argsOf(taskId, "checkTaskCredentials")).toEqual({ ...owner, scope: "verify" });
-    expect(argsOf(taskId, "provisionVerifyAskpass")).toEqual({ taskId });
     expect(argsOf(taskId, "createTaskSandbox")).toEqual({ ...owner, phase: "verify" });
-    expect(argsOf(taskId, "runVerify")).toEqual({ ...owner, state: VERIFY_STATE, fixPass: 0 });
+    expect(argsOf(taskId, "runVerify")).toEqual({
+      ...owner,
+      state: VERIFY_STATE,
+      fixPass: 0,
+      timeoutSeconds: 60,
+    });
     expect(argsOf(taskId, "commitAndPush")).toEqual({ ...owner, state: VERIFY_STATE });
     expect(argsOf(taskId, "releaseVerifySandbox")).toEqual(owner);
     expect(argsOf(taskId, "runPresubmit")).toEqual({
@@ -280,7 +282,7 @@ describe("codingVerifyWorkflow", () => {
   });
 
   it("hands a refused pre-submit back for a fix at its pass and parks at pending_fix", async () => {
-    const { taskId, workflowId, token } = await start({}, { decision: "hand_back", fixPass: 1 });
+    const { taskId, workflowId, token } = await start(1, {}, { decision: "hand_back" });
 
     expect(await result(workflowId)).toBe("pending_fix");
 
@@ -293,6 +295,7 @@ describe("codingVerifyWorkflow", () => {
 
   it("fails a pre-submit with no pass left and cleans up, with no PR to reconcile", async () => {
     const { taskId, workflowId, token } = await start(
+      0,
       {
         failPresubmit: {
           kind: "exit",
@@ -308,7 +311,7 @@ describe("codingVerifyWorkflow", () => {
   });
 
   it("stops at a lost claim, running nothing else", async () => {
-    const { taskId, workflowId } = await start({
+    const { taskId, workflowId } = await start(0, {
       claimCodingTask: { kind: "exit", exit: { kind: "left", via: "moved", status: "verifying" } },
     });
 
@@ -317,19 +320,19 @@ describe("codingVerifyWorkflow", () => {
   });
 
   it("exits a failing suite with the cleanup and no PR reconcile", async () => {
-    const { taskId, workflowId, token } = await start({
+    const { taskId, workflowId, token } = await start(0, {
       runVerify: { kind: "exit", exit: { kind: "recorded", reason: "verify_failed" } },
     });
 
     expect(await result(workflowId)).toBe("failed");
-    expect(names(taskId)).toEqual([...TO_PRESUBMIT.slice(0, 7), ...EXIT]);
+    expect(names(taskId)).toEqual([...TO_PRESUBMIT.slice(0, 6), ...EXIT]);
     expect(argsOf(taskId, "releaseTaskSandbox")).toEqual({ taskId, token: await token() });
   });
 
   it.each(["markPushed", "openPullRequest"] as const)(
     "reconciles the PR of a task that failed at %s, after the cleanup",
     async (name) => {
-      const { taskId, workflowId } = await start({
+      const { taskId, workflowId } = await start(0, {
         [name]: { kind: "exit", exit: { kind: "recorded", reason: "pr_open_failed" } },
       });
 
@@ -339,8 +342,59 @@ describe("codingVerifyWorkflow", () => {
     },
   );
 
+  it("tries the release once, and a failed release exits the run without the pre-submit", async () => {
+    const { taskId, workflowId } = await start(0, { releaseVerifySandbox: { kind: "throw" } });
+
+    expect(await result(workflowId)).toBe("failed");
+    expect(count(taskId, "releaseVerifySandbox")).toBe(1);
+    expect(count(taskId, "runPresubmit")).toBe(0);
+    expect(argsOf(taskId, "recordRunFailure")).toMatchObject({
+      cause: { kind: "failed", activity: "releaseVerifySandbox" },
+    });
+    expect(names(taskId).slice(-2)).toEqual(EXIT);
+  });
+
+  it("goes on to the PR when a lost markPushed is found pushed under the run's token", async () => {
+    const { taskId, workflowId, token } = await start(
+      0,
+      { markPushed: { kind: "throw" } },
+      { handOff: "handed_off" },
+    );
+
+    expect(await result(workflowId)).toBe("pr_open");
+    expect(names(taskId)).toEqual([
+      ...TO_PRESUBMIT,
+      "markPushed",
+      "readVerifyHandOff",
+      "openPullRequest",
+      "recordPrOpened",
+    ]);
+    expect(argsOf(taskId, "readVerifyHandOff")).toEqual({
+      taskId,
+      token: await token(),
+      fixPass: 0,
+      handOff: "pushed",
+    });
+    expect(count(taskId, "recordRunFailure")).toBe(0);
+  });
+
+  it("exits a lost markPushed the row does not show landed through the run's failure", async () => {
+    const { taskId, workflowId } = await start(
+      0,
+      { markPushed: { kind: "throw" } },
+      { handOff: "moved" },
+    );
+
+    expect(await result(workflowId)).toBe("failed");
+    expect(argsOf(taskId, "recordRunFailure")).toMatchObject({
+      cause: { kind: "failed", activity: "markPushed" },
+    });
+    expect(count(taskId, "openPullRequest")).toBe(0);
+    expect(names(taskId).slice(-3)).toEqual([...EXIT, "reconcileTaskPr"]);
+  });
+
   it("keeps the worktree when the sandbox's removal is unconfirmed", async () => {
-    const { taskId, workflowId } = await start({
+    const { taskId, workflowId } = await start(0, {
       runVerify: { kind: "exit", exit: { kind: "left", via: "ended", status: "cancelled" } },
       releaseTaskSandbox: { kind: "unconfirmed" },
     });
@@ -351,16 +405,17 @@ describe("codingVerifyWorkflow", () => {
   });
 
   it("leaves a task a successor holds without cleaning anything up", async () => {
-    const { taskId, workflowId } = await start({
+    const { taskId, workflowId } = await start(0, {
       commitAndPush: { kind: "exit", exit: { kind: "left", via: "moved", status: "executing" } },
     });
 
     expect(await result(workflowId)).toBe("skipped");
-    expect(names(taskId)).toEqual(TO_PRESUBMIT.slice(0, 8));
+    expect(names(taskId)).toEqual(TO_PRESUBMIT.slice(0, 7));
   });
 
   it("parks at pending_fix when a lost hand-back is found handed off, touching nothing else", async () => {
     const { taskId, workflowId, token } = await start(
+      0,
       { handBackForFix: { kind: "throw" } },
       {
         decision: "hand_back",
@@ -386,6 +441,7 @@ describe("codingVerifyWorkflow", () => {
 
   it("parks at pr_open when a lost PR record is found recorded", async () => {
     const { taskId, workflowId } = await start(
+      0,
       {
         recordPrOpened: {
           kind: "recorded",
@@ -402,6 +458,7 @@ describe("codingVerifyWorkflow", () => {
 
   it("cleans up a lost hand-back's task that ended before a fix pass took it", async () => {
     const { taskId, workflowId } = await start(
+      0,
       { handBackForFix: { kind: "throw" } },
       {
         decision: "hand_back",
@@ -416,7 +473,7 @@ describe("codingVerifyWorkflow", () => {
   });
 
   it("records an activity's unrecorded failure by its type, then exits", async () => {
-    const { taskId, workflowId, token } = await start({ createTaskSandbox: { kind: "throw" } });
+    const { taskId, workflowId, token } = await start(0, { createTaskSandbox: { kind: "throw" } });
 
     expect(await result(workflowId)).toBe("failed");
     expect(argsOf(taskId, "recordRunFailure")).toEqual({
@@ -428,7 +485,7 @@ describe("codingVerifyWorkflow", () => {
   });
 
   it("fails the run once when an exit activity exhausts, without a second exit", async () => {
-    const { taskId, workflowId } = await start({
+    const { taskId, workflowId } = await start(0, {
       openPullRequest: { kind: "exit", exit: { kind: "recorded", reason: "pr_open_failed" } },
       reconcileTaskPr: { kind: "throw" },
     });
@@ -442,6 +499,7 @@ describe("codingVerifyWorkflow", () => {
 
   it("ends cancelled with no cleanup when the cancel arrives during the hand-back", async () => {
     const { taskId, workflowId } = await start(
+      0,
       { handBackForFix: { kind: "sleep", ms: 2_000 } },
       { decision: "hand_back" },
     );
@@ -456,7 +514,7 @@ describe("codingVerifyWorkflow", () => {
   });
 
   it("on its own cancellation, records it, runs the exit, and ends cancelled", async () => {
-    const { taskId, workflowId } = await start({ runVerify: { kind: "until_cancelled" } });
+    const { taskId, workflowId } = await start(0, { runVerify: { kind: "until_cancelled" } });
     const handle = flow.temporal.client.workflow.getHandle(workflowId);
     await until(
       async () => (await handle.query(codingVerifyStateQuery)).phase === "verifying",

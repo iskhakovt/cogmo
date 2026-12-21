@@ -1,11 +1,21 @@
+import { existsSync, mkdtempSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { err, ok } from "neverthrow";
 import { describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
+import { cleanupAskpass } from "../../sandbox/askpass.js";
 import type { SandboxClient } from "../../sandbox/index.js";
 import type { SecretsStore } from "../../secrets/store/index.js";
 import type { OwedEventStore } from "../../temporal/store/index.js";
 import { expectOk } from "../../test/assertions.js";
-import { codingRepoRow, codingTaskRow, fakeCodingSandbox } from "../../test/coding-fixtures.js";
+import {
+  codingRepoRow,
+  codingTaskRow,
+  FIXTURE_IDENTITY,
+  fakeCodingSandbox,
+  identitySecrets,
+} from "../../test/coding-fixtures.js";
 import { fakeRunInTx } from "../../test/factories.js";
 import type { loadCodingSandboxEnv } from "./auth.js";
 import { createTaskSandbox } from "./create-task-sandbox.js";
@@ -16,6 +26,7 @@ const PLAN = { ...OWNER, phase: "plan" } as const;
 const EXECUTE = { ...OWNER, phase: "execute" } as const;
 const VERIFY = { ...OWNER, phase: "verify" } as const;
 const ASSIGNMENT = { type: "host-path", branch: "cogmo/task-1", worktreePath: "/wt/t" } as const;
+const ASKPASS_BASE = mkdtempSync(join(tmpdir(), "cogmo-create-askpass-"));
 
 function deps(load: typeof loadCodingSandboxEnv) {
   const store = mock<CodingStore>();
@@ -34,11 +45,11 @@ function deps(load: typeof loadCodingSandboxEnv) {
     store,
     owedEvents,
     relay: { wake: vi.fn<() => Promise<void>>().mockResolvedValue(undefined) },
-    secretsStore: mock<SecretsStore>(),
+    secretsStore: identitySecrets(),
     loadCodingSandboxEnv: load,
     sandbox,
     devbaseImage: "devbase",
-    askpassBaseDir: "/askpass",
+    askpassBaseDir: ASKPASS_BASE,
     defaultResourceLimits: { cpus: 1, memory_bytes: 1, pids: 1 },
     taskTtlMs: 60_000,
   };
@@ -187,11 +198,46 @@ describe("createTaskSandbox", () => {
 
     expect(d.sandbox.create).toHaveBeenCalledWith(
       expect.objectContaining({
-        askpass: expect.objectContaining({ hostDir: `/askpass/${OWNER.taskId}` }),
+        askpass: expect.objectContaining({ hostDir: join(ASKPASS_BASE, OWNER.taskId) }),
       }),
     );
     expect(d.store.setOwnedTaskFields).not.toHaveBeenCalled();
     expect(d.store.setTaskResourceUsage).not.toHaveBeenCalled();
+  });
+
+  it("writes verify's askpass dir after the removal that wipes it, so the create mounts it", async () => {
+    const d = deps(TOKEN_PRESENT);
+    const pat = join(ASKPASS_BASE, OWNER.taskId, "pat");
+    // As the supervisor's: the task's askpass dir goes with its containers.
+    vi.mocked(d.sandbox.deleteByTaskId).mockImplementation(async (taskId) => {
+      cleanupAskpass({ baseDir: ASKPASS_BASE, rootTaskId: taskId });
+    });
+    let mounted: string | null = null;
+    vi.mocked(d.sandbox.create).mockImplementation(async (spec) => {
+      mounted = existsSync(pat) ? readFileSync(pat, "utf8") : null;
+      return fakeCodingSandbox().sandbox.create(spec);
+    });
+
+    expectOk(await createTaskSandbox(d, VERIFY));
+
+    expect(mounted).toBe(FIXTURE_IDENTITY.pat);
+  });
+
+  it("fails verify's create credentials_unavailable on a missing GitHub identity, creating nothing", async () => {
+    const d = { ...deps(TOKEN_PRESENT), secretsStore: mock<SecretsStore>() };
+    d.store.getTaskClaim.mockResolvedValue({ status: "verifying", claimedByRunId: OWNER.token });
+
+    expect((await createTaskSandbox(d, VERIFY))._unsafeUnwrapErr()).toEqual({
+      kind: "recorded",
+      reason: "credentials_unavailable",
+    });
+    expect(d.store.failTaskIfOwned).toHaveBeenCalledWith(
+      expect.anything(),
+      OWNER.taskId,
+      OWNER.token,
+      expect.objectContaining({ reason: "credentials_unavailable" }),
+    );
+    expect(d.sandbox.create).not.toHaveBeenCalled();
   });
 
   it("mounts no askpass dir for plan or execute", async () => {

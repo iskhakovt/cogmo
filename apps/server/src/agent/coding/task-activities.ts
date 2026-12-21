@@ -18,7 +18,6 @@ import { heartbeating } from "../../temporal/heartbeat.js";
 import type { OwedEventRelay } from "../../temporal/owed/relay.js";
 import type { OwedEventStore } from "../../temporal/store/index.js";
 import { allocateTaskWorktree } from "./allocate-task-worktree.js";
-import { provisionVerifyAskpass } from "./askpass-lease.js";
 import type { loadCodingSandboxEnv } from "./auth.js";
 import type { CodingBackend } from "./backend.js";
 import {
@@ -144,7 +143,6 @@ export interface CodingTaskActivities {
   readHandOff(args: HandOffToVerifyArgs): Promise<HandOffDisposition>;
   readVerifyHandOff(args: ReadVerifyHandOffArgs): Promise<HandOffDisposition>;
   readVerifyTimeout(args: { taskId: string }): Promise<number>;
-  provisionVerifyAskpass(args: { taskId: string }): Promise<void>;
   runVerify(args: RunVerifyArgs): Promise<ActivityOutcome<"passed", RunExit>>;
   commitAndPush(args: CommitAndPushArgs): Promise<ActivityOutcome<{ branchSha: string }, RunExit>>;
   releaseVerifySandbox(args: RunOwner): Promise<ActivityOutcome<"released", RunExit>>;
@@ -242,7 +240,6 @@ export function createCodingTaskActivities(deps: CodingTaskActivityDeps): Coding
       handOffToVerify(deps, args),
     ),
     readVerifyTimeout: (args) => readVerifyTimeout(deps, args),
-    provisionVerifyAskpass: (args) => provisionVerifyAskpass(deps, args),
     runVerify: recordingActivity("runVerify", recording, (args) =>
       heartbeating((cancellation) =>
         runVerify(deps, args, { cancellation, intervalMs: TASK_WATCH_INTERVAL_MS }),

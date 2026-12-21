@@ -1,9 +1,9 @@
 /**
  * The `readVerifyHandOff` activity: for a verify run whose hand-back to a fix
- * pass or whose `pr_open` record left it without ownership, whether that
- * write committed and, if not, where the task went, both from one read of the
- * row (design/coding-delegation.md → The workflows → `exit`). A retry reads
- * afresh, and each read is self-consistent.
+ * pass, advance to `pushed` or `pr_open` record lost its result or left it
+ * without ownership, whether that write committed and, if not, where the task
+ * went, both from one read of the row (design/coding-delegation.md → The
+ * workflows → `exit`). A retry reads afresh, and each read is self-consistent.
  */
 
 import { match, P } from "ts-pattern";
@@ -15,8 +15,8 @@ import { type CodingTaskRow, isTerminalCodingTaskStatus } from "./store/index.js
 export interface ReadVerifyHandOffArgs extends RunOwner {
   /** The run's pass, from its trigger. */
   fixPass: number;
-  /** The write the run was making: the hand-back, or the PR's record. */
-  handOff: "pending_fix" | "pr_open";
+  /** The write the run was making: the hand-back, the advance to `pushed`, or the PR's record. */
+  handOff: "pending_fix" | "pushed" | "pr_open";
 }
 
 export async function readVerifyHandOff(
@@ -31,7 +31,8 @@ export async function readVerifyHandOff(
 /**
  * Once the run claimed `verifying`, `pending_fix`, or a successor's claim at
  * a later pass, is reachable only through this pass's hand-back, and
- * `pr_open` under the run's token only through its own record. A terminal
+ * `pushed` or `pr_open` under the run's token only through its own advance
+ * or record. A terminal
  * row a successor claimed is the successor's; one the run still claims ended
  * before any successor took it, and is the run's to clean up.
  */
@@ -54,6 +55,26 @@ function dispositionOf(
         )
         .with(P.union("failed", "cancelled"), () => (own ? "ended" : "handed_off"))
         .with(P.union("queued", "planning", "awaiting_approval"), notHandedOff)
+        .exhaustive(),
+    )
+    .with("pushed", () =>
+      match(task.status)
+        .returnType<HandOffDisposition>()
+        .with("pushed", () => (own ? "handed_off" : "moved"))
+        .with(P.union("failed", "cancelled"), () => (own ? "ended" : "moved"))
+        .with(
+          P.union(
+            "queued",
+            "planning",
+            "awaiting_approval",
+            "executing",
+            "pending_verify",
+            "verifying",
+            "pending_fix",
+            "pr_open",
+          ),
+          () => "moved",
+        )
         .exhaustive(),
     )
     .with("pr_open", () =>

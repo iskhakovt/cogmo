@@ -132,7 +132,6 @@ async function plain<T>(name: ActivityName, args: { taskId: string }, value: T):
 type VerifyActivityName =
   | "readVerifyHandOff"
   | "readVerifyTimeout"
-  | "provisionVerifyAskpass"
   | "runVerify"
   | "commitAndPush"
   | "releaseVerifySandbox"

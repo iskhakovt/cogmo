@@ -159,11 +159,12 @@ async function captureVerify(
 /**
  * The capture masked, then cut to the cap. A capture that dropped output may
  * stop inside a secret, of any length, that masking can't recognise there;
- * `truncationSafeLength` drops it whole before masking.
+ * `truncationSafeLength` drops it whole before masking. NUL bytes go too:
+ * Postgres `text`, where the output is stored, refuses them.
  */
 function maskCapture(captured: string, dropped: boolean): { kept: string; truncated: boolean } {
   const complete = dropped ? captured.slice(0, truncationSafeLength(captured)) : captured;
-  const masked = redactSecretsInText(complete);
+  const masked = redactSecretsInText(complete).replaceAll("\u0000", "");
   return {
     kept: masked.slice(0, OUTPUT_CAP_BYTES),
     truncated: dropped || masked.length > OUTPUT_CAP_BYTES,
