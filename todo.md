@@ -34,7 +34,7 @@
 - [ ] `p3` Drop finished tasks from the Telegram coding-progress follower's set of followed tasks (`transport/adapters/telegram/coding-progress-follower.ts`); it grows for the life of the process.
 - [ ] `p2` With the turn's move (design/turn-workflow.md → Build order, step 5), have the web tools and the MCP adapter rethrow the call's abort: `fetch_url`, `web_search`, `web_answer` (`agent/web-tools.ts`) and an MCP call cut in flight (`mcp/adapter.ts`, where the SDK's timeout code reads as a refusal) map an aborted request to a rejection the loop would record.
 - [ ] `p3` Bound the file freshness map (`createFileWorkspace` in `agent/files.ts`): it keeps each read file's bytes per conversation and path for the life of the process, and every pipeline run opens a conversation.
-- `p3` Fenced streams: let a stream handle report what a `retract` took back, so a session whose superseded text was taken back in full stays covered. Today any take-back sends the session to final delivery, and a stream that takes text back in full (the web UI's) shows the reply twice after a retried iteration (design/turn-workflow.md → Streaming and delivery).
+- [ ] `p3` Fenced streams: let a stream handle report what a `retract` took back, so a session whose superseded text was taken back in full stays covered. Today any take-back sends the session to final delivery, and a stream that takes text back in full (the web UI's) shows the reply twice after a retried iteration (design/turn-workflow.md → Streaming and delivery).
 
 ### Coding delegation & sandbox
 
