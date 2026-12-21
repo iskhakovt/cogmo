@@ -39,6 +39,7 @@ import {
   transcribeVoice,
   writeTurnUserRow,
 } from "./record-user-message.js";
+import type { PrepareTurnArgs } from "./turn-activities.js";
 import { viewRewriteOf } from "./view-rewrite.js";
 
 export interface PrepareTurnDeps
@@ -98,11 +99,13 @@ const MAX_BUILDS = 3;
  * builds again over them, at most `MAX_BUILDS` times; a turn still
  * unsettled after the last build throws.
  *
- * `turn_failed` for a turn that failed before its inputs were frozen.
+ * `turn_failed` for a turn that failed before its inputs were frozen, and
+ * for an attempt of a generation the turn has resumed past: a late attempt
+ * from before a pause, which builds and freezes nothing.
  */
 export async function prepareTurn(
   deps: PrepareTurnDeps,
-  args: { turnId: string },
+  args: PrepareTurnArgs,
 ): Promise<Result<PreparedTurn, PrepareTurnError>> {
   // One read more than builds: what the last build left settled is returned too.
   for (let build = 0; ; build++) {
@@ -116,6 +119,9 @@ export async function prepareTurn(
       // A paused turn is not runnable: a late attempt of the generation before the pause stops.
       .with({ status: P.union("failed", "paused") }, async () => ok({ kind: "turn_failed" }))
       .with({ status: "completed" }, async () => ok(storedDecision(turn.id, inputs)))
+      .with({ status: "open", pauses: P.when((pauses) => pauses > args.generation) }, async () =>
+        ok({ kind: "turn_failed" }),
+      )
       .with({ status: "open" }, async (open) => {
         if (inputs !== undefined) return ok({ kind: "prepared", voice: inputs.voiceMode });
         if (build === MAX_BUILDS) {
@@ -162,10 +168,11 @@ async function buildAndFreeze(
 }
 
 /**
- * Store the turn's inputs while it is open, under the conversation's lock,
- * which a turn's failure and another attempt's freeze take too: `turn_failed`
- * once it failed, the stored decision once another attempt froze it (a
- * completed turn included), and null,
+ * Store the turn's inputs while it is open at the generation the build read,
+ * under the conversation's lock, which a turn's failure, a pause and another
+ * attempt's freeze take too: `turn_failed` once it failed or paused since,
+ * the stored decision once another attempt froze it (a completed turn
+ * included), and null,
  * to build again, when an original the view sent was marked rejected since it
  * loaded, since every rebuild renders that original's placeholder.
  */
@@ -186,6 +193,9 @@ async function freezeInputs(
       .returnType<Promise<PreparedTurn | null>>()
       .with({ status: P.union("failed", "paused") }, async () => ({ kind: "turn_failed" }))
       .with({ status: "completed" }, async () => storedDecision(turn.id, frozen))
+      .with({ status: "open", pauses: P.when((pauses) => pauses !== turn.pauses) }, async () => ({
+        kind: "turn_failed",
+      }))
       .with({ status: "open" }, async () => {
         if (frozen !== undefined) return { kind: "prepared", voice: frozen.voiceMode };
         const rejected =

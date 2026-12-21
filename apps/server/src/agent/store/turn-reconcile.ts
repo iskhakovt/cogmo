@@ -3,6 +3,7 @@ import { alias } from "drizzle-orm/pg-core";
 import type { Transaction } from "../../db/index.js";
 import { replyDeliveries } from "../../transport/store/schema.js";
 import { turns } from "./schema.js";
+import { HELD } from "./turns.js";
 
 /** A turn row the reconciler weighs against its owner workflow, the turn's execution key. */
 export interface ReconcileTurnRow {
@@ -85,12 +86,7 @@ function noHeldTurn(tx: Transaction): SQL {
     tx
       .select({ id: held.id })
       .from(held)
-      .where(
-        and(
-          eq(held.conversationId, turns.conversationId),
-          inArray(held.status, ["open", "paused"]),
-        ),
-      ),
+      .where(and(eq(held.conversationId, turns.conversationId), inArray(held.status, [...HELD]))),
   );
 }
 
@@ -107,7 +103,7 @@ export class DrizzleTurnReconcileStore implements TurnReconcileStore {
     return tx
       .select(TURN_ROW)
       .from(turns)
-      .where(and(inArray(turns.status, ["open", "paused"]), pastCursor(turns.id, page.afterId)))
+      .where(and(inArray(turns.status, [...HELD]), pastCursor(turns.id, page.afterId)))
       .orderBy(asc(turns.id))
       .limit(page.limit);
   }

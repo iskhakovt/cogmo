@@ -1,11 +1,17 @@
 import { and, asc, eq, gt, inArray, notExists, sql } from "drizzle-orm";
 import * as R from "remeda";
+import { match } from "ts-pattern";
 import type { Transaction } from "../../db/index.js";
 import { inboundMessages } from "../../transport/store/schema.js";
 import { cooldownEndsAt, isInCooldown } from "../cooldown.js";
 import { conversations, orchestrationCutovers, turns } from "./schema.js";
+import { HELD } from "./turns.js";
 
-/** The oldest turn of a held status, aged on the database's clock from its claim. */
+/**
+ * The oldest turn of a held status, aged on the database's clock: an open
+ * turn from its latest resume, or its claim before any; a paused one from
+ * its claim.
+ */
 export interface HeldTurnAge {
   conversationId: string;
   turnId: string;
@@ -41,6 +47,10 @@ export interface TurnLivenessStore {
 /** The database's `now()`, the transaction's start, mapped like a timestamp column. */
 const dbNow = () => sql<Date>`now()`.mapWith(turns.createdAt);
 
+/** An open turn's start for its age: its latest resume, or its claim before any. */
+const runningSince = () =>
+  sql<Date>`coalesce(${turns.resumedAt}, ${turns.createdAt})`.mapWith(turns.createdAt);
+
 export class DrizzleTurnLivenessStore implements TurnLivenessStore {
   async readTurnLiveness(tx: Transaction): Promise<TurnLiveness> {
     return {
@@ -50,25 +60,29 @@ export class DrizzleTurnLivenessStore implements TurnLivenessStore {
     };
   }
 
-  /** The oldest turn of `status`, through `uq_turns_open`. */
+  /** The oldest turn of `status` by its age's start, through `uq_turns_open`. */
   async #oldestHeld(tx: Transaction, status: "open" | "paused"): Promise<HeldTurnAge | null> {
+    const since = match(status)
+      .with("open", () => runningSince())
+      .with("paused", () => turns.createdAt)
+      .exhaustive();
     const [row] = await tx
       .select({
         turnId: turns.id,
         conversationId: turns.conversationId,
-        createdAt: turns.createdAt,
+        since,
         now: dbNow(),
       })
       .from(turns)
       .where(eq(turns.status, status))
-      .orderBy(asc(turns.createdAt), asc(turns.id))
+      .orderBy(asc(since), asc(turns.id))
       .limit(1);
     return row === undefined
       ? null
       : {
           conversationId: row.conversationId,
           turnId: row.turnId,
-          ageMs: row.now.getTime() - row.createdAt.getTime(),
+          ageMs: row.now.getTime() - row.since.getTime(),
         };
   }
 
@@ -102,7 +116,7 @@ export class DrizzleTurnLivenessStore implements TurnLivenessStore {
               .where(
                 and(
                   eq(turns.conversationId, inboundMessages.conversationId),
-                  inArray(turns.status, ["open", "paused"]),
+                  inArray(turns.status, [...HELD]),
                 ),
               ),
           ),

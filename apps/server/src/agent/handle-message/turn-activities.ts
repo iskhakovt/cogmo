@@ -79,14 +79,7 @@ export type TurnFailKind = (typeof TURN_FAIL_KINDS)[number];
 export const TurnFailKindSchema = z.enum(TURN_FAIL_KINDS);
 
 /** The kinds that pause a turn: a provider call of `prepareTurn` or `llmIteration` out of attempts. */
-const TURN_PAUSE_REASONS = [
-  "auth",
-  "billing",
-  "provider_unavailable",
-  "timed_out",
-] as const satisfies ReadonlyArray<TurnPauseReasonValue>;
-
-export type TurnPauseReason = (typeof TURN_PAUSE_REASONS)[number];
+export type TurnPauseReason = TurnPauseReasonValue;
 
 // --- Ids and keys ---
 
@@ -177,17 +170,21 @@ export type RouteWakeVerdict =
   | { kind: "forwarded" };
 
 /**
- * The pause notice for a `notify_paused` route. The binding re-reads the turn
- * and sends nothing unless it is still `paused` at `generation`.
+ * The pause notice, for a `notify_paused` route and for a turn's first pause.
+ * The binding re-reads the turn and sends nothing unless it is still `paused`
+ * at `generation`.
  */
 export interface NotifyPausedArgs {
   conversationId: string;
   turnId: string;
-  /** `turns.pauses` as routing read it. */
+  /** `turns.pauses` as routing read it, or as the first pause left it. */
   generation: number;
 }
 
-/** `route-wake`'s activity (design/turn-workflow.md → Routing a wake). */
+/**
+ * `route-wake`'s activities (design/turn-workflow.md → Routing a wake); the
+ * turn workflow also runs `notifyPaused`, on the same worker.
+ */
 export interface RouteWakeActivities {
   routeWake(args: RouteWakeArgs): Promise<ActivityOutcome<RouteWakeVerdict, ConversationNotFound>>;
   notifyPaused(args: NotifyPausedArgs): Promise<void>;
@@ -240,6 +237,8 @@ export interface NotifyTurnFailureArgs {
 
 export interface PrepareTurnArgs {
   turnId: string;
+  /** The turn's pause generation the attempt runs at, `turns.pauses`. */
+  generation: number;
 }
 
 /** A leased activity's argument: the binding computes the lease, `10 × generation + attempt`. */

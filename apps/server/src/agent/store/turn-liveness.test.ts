@@ -210,6 +210,26 @@ describe("DrizzleTurnLivenessStore.readTurnLiveness", () => {
       expectAge(found?.ageMs, 31 * MIN);
     });
 
+    it("ages a resumed turn from its latest resume, ordering by it", async () => {
+      await cutoverAt(ago(120 * MIN));
+      const a = await conversation();
+      const b = await conversation();
+      const resumed = await pausedTurn(a, [await pending(a, ago(100 * MIN))], ago(90 * MIN));
+      await tx(async (trx) =>
+        turnStore.resumeTurn(
+          trx,
+          expectDefined(await turnStore.lockConversationForTurn(trx, a.conversationId), "lock"),
+          resumed.id,
+          1,
+        ),
+      );
+      const older = await openTurn(b, [await pending(b, ago(20 * MIN))], ago(10 * MIN));
+
+      const { openTurn: found } = await read();
+      expect(found).toMatchObject({ conversationId: b.conversationId, turnId: older.id });
+      expectAge(found?.ageMs, 10 * MIN);
+    });
+
     it("leaves out a settled turn", async () => {
       await cutoverAt(ago(60 * MIN));
       const conv = await conversation();

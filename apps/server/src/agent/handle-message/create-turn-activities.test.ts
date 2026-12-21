@@ -171,7 +171,7 @@ describe("createTurnActivities", () => {
     };
 
     asAttempt(1, new AbortController());
-    expect(record(await a.prepareTurn({ turnId }))).toEqual({
+    expect(record(await a.prepareTurn({ turnId, generation: 0 }))).toEqual({
       ok: true,
       value: { kind: "prepared", voice: false },
     });
@@ -252,7 +252,7 @@ describe("createTurnActivities", () => {
     expect(
       await a.pauseTurn({ conversationId, turnId, reason: "provider_unavailable", generation: 1 }),
     ).toEqual({ kind: "paused", generation: 1 });
-    expect(deps.deliveryRouter.notifyConversation).toHaveBeenCalledOnce();
+    expect(deps.deliveryRouter.notifyConversation).not.toHaveBeenCalled();
     expect(await a.loadTurnFlags({ turnId })).toEqual({ status: "paused", generation: 1 });
     expect(await a.resumeTurn({ conversationId, turnId, generation: 1 })).toEqual({
       kind: "resumed",
@@ -270,7 +270,9 @@ describe("createTurnActivities", () => {
     const release = Promise.withResolvers<void>();
     const turn = await boundTurn(says("unused"));
     asAttempt(1, new AbortController());
-    expect(await turn.activities.prepareTurn({ turnId: turn.turnId })).toMatchObject({ ok: true });
+    expect(await turn.activities.prepareTurn({ turnId: turn.turnId, generation: 0 })).toMatchObject(
+      { ok: true },
+    );
     heartbeat.mockClear();
     const slow = mockProvider({
       chatStream: vi.fn(async function* (): AsyncGenerator<ChatStreamFrame> {
@@ -310,7 +312,7 @@ describe("createTurnActivities", () => {
     async ({ status, kind, nonRetryable }) => {
       const turn = await boundTurn({ error: Object.assign(new Error(MARKER), { status }) });
       asAttempt(1, new AbortController());
-      await turn.activities.prepareTurn({ turnId: turn.turnId });
+      await turn.activities.prepareTurn({ turnId: turn.turnId, generation: 0 });
 
       const failure = await failureOf(
         turn.activities.llmIteration({ turnId: turn.turnId, iteration: 1, generation: 0 }),
@@ -331,7 +333,9 @@ describe("createTurnActivities", () => {
       turn.countTokens.mockRejectedValue(Object.assign(new Error(MARKER), { status }));
       asAttempt(1, new AbortController());
 
-      const failure = await failureOf(turn.activities.prepareTurn({ turnId: turn.turnId }));
+      const failure = await failureOf(
+        turn.activities.prepareTurn({ turnId: turn.turnId, generation: 0 }),
+      );
 
       expect(failure).toMatchObject({ type: kind, nonRetryable, details: [{ kind }] });
       expect(JSON.stringify([failure.message, failure.details])).not.toContain(MARKER);
@@ -341,7 +345,7 @@ describe("createTurnActivities", () => {
   it("returns llmIteration's stale as an outcome for an attempt a larger lease superseded", async () => {
     const turn = await boundTurn(says("unused"));
     asAttempt(1, new AbortController());
-    await turn.activities.prepareTurn({ turnId: turn.turnId });
+    await turn.activities.prepareTurn({ turnId: turn.turnId, generation: 0 });
     await tx((trx) => store.claimIteration(trx, { turnId: turn.turnId, iteration: 1, lease: 15 }));
 
     expect(
@@ -367,7 +371,7 @@ describe("createTurnActivities", () => {
   it("refuses an attempt past the ninth, which would take the next generation's lease", async () => {
     const turn = await boundTurn(says("unused"));
     asAttempt(1, new AbortController());
-    await turn.activities.prepareTurn({ turnId: turn.turnId });
+    await turn.activities.prepareTurn({ turnId: turn.turnId, generation: 0 });
     asAttempt(10, new AbortController());
 
     await expect(

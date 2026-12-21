@@ -152,7 +152,7 @@ describe("prepareTurn", () => {
     await seedRows(tx, prep, HISTORY);
     const turnId = await admitScheduledTurn(db, tx, prep.conversationId, "question 5");
 
-    const prepared = await prepareTurn(prep.deps, { turnId });
+    const prepared = await prepareTurn(prep.deps, { turnId, generation: 0 });
 
     expect(prepared).toEqual(ok({ kind: "prepared", voice: false }));
     const turn = await readOpenTurn(tx, turnId);
@@ -168,11 +168,11 @@ describe("prepareTurn", () => {
     const prep = await turnPreparation(tx, { agentStore: writes.agentStore });
     await seedRows(tx, prep, HISTORY);
     const turnId = await admitScheduledTurn(db, tx, prep.conversationId, "question 5");
-    await prepareTurn(prep.deps, { turnId });
+    await prepareTurn(prep.deps, { turnId, generation: 0 });
     prep.countTokens.mockClear();
     writes.clear();
 
-    const again = await prepareTurn(prep.deps, { turnId });
+    const again = await prepareTurn(prep.deps, { turnId, generation: 0 });
 
     expect(again).toEqual(ok({ kind: "prepared", voice: false }));
     writes.expectNone();
@@ -186,11 +186,13 @@ describe("prepareTurn", () => {
     const ids = await seedRows(tx, prep, HISTORY);
     prep.countTokens.mockResolvedValueOnce(OVER_BUDGET);
     const turnId = await admitScheduledTurn(db, tx, prep.conversationId, "question 5");
-    await expect(prepareTurn(prep.deps, { turnId })).rejects.toThrow("connection lost");
+    await expect(prepareTurn(prep.deps, { turnId, generation: 0 })).rejects.toThrow(
+      "connection lost",
+    );
     const partial = await preparationRowCounts(db);
     writes.clear();
 
-    const retried = await prepareTurn(prep.deps, { turnId });
+    const retried = await prepareTurn(prep.deps, { turnId, generation: 0 });
 
     expect(retried.isOk()).toBe(true);
     // The first attempt stored the user row, the summary, the epoch and the
@@ -225,8 +227,8 @@ describe("prepareTurn", () => {
     prep.countTokens.mockRejectedValueOnce(httpError(503));
     const turnId = await admitScheduledTurn(db, tx, prep.conversationId, VOICE);
 
-    const first = await prepareTurn(prep.deps, { turnId });
-    const second = await prepareTurn(prep.deps, { turnId });
+    const first = await prepareTurn(prep.deps, { turnId, generation: 0 });
+    const second = await prepareTurn(prep.deps, { turnId, generation: 0 });
 
     expect(first).toEqual(err({ kind: "provider_unavailable" }));
     expect(second.isOk()).toBe(true);
@@ -238,7 +240,7 @@ describe("prepareTurn", () => {
     const prep = await turnPreparation(tx);
     const turnId = await admitScheduledTurn(db, tx, prep.conversationId, VOICE);
 
-    const prepared = await prepareTurn(prep.deps, { turnId });
+    const prepared = await prepareTurn(prep.deps, { turnId, generation: 0 });
 
     expect(prepared).toEqual(err({ kind: "auth" }));
     await expect(preparationRowCounts(db)).resolves.toMatchObject({ messages: 0, turnInputs: 0 });
@@ -259,7 +261,7 @@ describe("prepareTurn", () => {
       prep.countTokens.mockRejectedValueOnce(error);
       const turnId = await admitScheduledTurn(db, tx, prep.conversationId, "question 1");
 
-      const prepared = await prepareTurn(prep.deps, { turnId });
+      const prepared = await prepareTurn(prep.deps, { turnId, generation: 0 });
 
       expect(prepared).toEqual(err({ kind }));
       await expect(preparationRowCounts(db)).resolves.toMatchObject({ turnInputs: 0 });
@@ -271,7 +273,7 @@ describe("prepareTurn", () => {
     prep.deps.resolveProvider = () => Promise.reject(new ProviderConfigError("no secret"));
     const turnId = await admitScheduledTurn(db, tx, prep.conversationId, "question 1");
 
-    const prepared = await prepareTurn(prep.deps, { turnId });
+    const prepared = await prepareTurn(prep.deps, { turnId, generation: 0 });
 
     expect(prepared).toEqual(err({ kind: "auth" }));
   });
@@ -281,7 +283,7 @@ describe("prepareTurn", () => {
     const turnId = await admitScheduledTurn(db, tx, prep.conversationId, "question 1");
     await failTurn(prep.conversationId, turnId);
 
-    const prepared = await prepareTurn(prep.deps, { turnId });
+    const prepared = await prepareTurn(prep.deps, { turnId, generation: 0 });
 
     expect(prepared).toEqual(ok({ kind: "turn_failed" }));
     expect(prep.countTokens).not.toHaveBeenCalled();
@@ -293,7 +295,7 @@ describe("prepareTurn", () => {
     const turnId = await admitScheduledTurn(db, tx, prep.conversationId, "question 1");
     await db.delete(inboundMessages);
 
-    const prepared = await prepareTurn(prep.deps, { turnId });
+    const prepared = await prepareTurn(prep.deps, { turnId, generation: 0 });
 
     expect(prepared).toEqual(ok({ kind: "turn_failed" }));
     expect(await tx((trx) => store.getTurn(trx, turnId))).toMatchObject({
@@ -314,13 +316,13 @@ describe("prepareTurn", () => {
       const result = await prep.deps.runInTx(cb);
       if (!overlapped) {
         overlapped = true;
-        await prepareTurn(prep.deps, { turnId });
+        await prepareTurn(prep.deps, { turnId, generation: 0 });
         await db.delete(inboundMessages);
       }
       return result;
     };
 
-    const prepared = await prepareTurn({ ...prep.deps, runInTx }, { turnId });
+    const prepared = await prepareTurn({ ...prep.deps, runInTx }, { turnId, generation: 0 });
 
     expect(prepared).toEqual(ok({ kind: "prepared", voice: false }));
     expect(await readOpenTurn(tx, turnId)).toMatchObject({ status: "open" });
@@ -329,10 +331,10 @@ describe("prepareTurn", () => {
   it("returns a completed turn's stored decision", async () => {
     const prep = await turnPreparation(tx);
     const turnId = await admitScheduledTurn(db, tx, prep.conversationId, "question 1");
-    await prepareTurn(prep.deps, { turnId });
+    await prepareTurn(prep.deps, { turnId, generation: 0 });
     await completeTurn(prep, turnId);
 
-    await expect(prepareTurn(prep.deps, { turnId })).resolves.toEqual(
+    await expect(prepareTurn(prep.deps, { turnId, generation: 0 })).resolves.toEqual(
       ok({ kind: "prepared", voice: false }),
     );
   });
@@ -346,10 +348,14 @@ describe("prepareTurn", () => {
       },
     });
     const turnId = await admitScheduledTurn(db, tx, prep.conversationId, "question 1");
-    await expect(prepareTurn(prep.deps, { turnId })).rejects.toThrow("connection lost");
+    await expect(prepareTurn(prep.deps, { turnId, generation: 0 })).rejects.toThrow(
+      "connection lost",
+    );
     await completeTurn(prep, turnId);
 
-    await expect(prepareTurn(prep.deps, { turnId })).rejects.toThrow("completed unprepared");
+    await expect(prepareTurn(prep.deps, { turnId, generation: 0 })).rejects.toThrow(
+      "completed unprepared",
+    );
   });
 
   it("returns the stored decision when the turn completed while it was building", async () => {
@@ -358,12 +364,12 @@ describe("prepareTurn", () => {
     const turnId = await admitScheduledTurn(db, tx, prep.conversationId, "question 5");
     // While this attempt counts, the other prepares the turn and it completes.
     prep.countTokens.mockImplementationOnce(async () => {
-      expectOk(await prepareTurn(prep.deps, { turnId }));
+      expectOk(await prepareTurn(prep.deps, { turnId, generation: 0 }));
       await completeTurn(prep, turnId);
       return 100;
     });
 
-    await expect(prepareTurn(prep.deps, { turnId })).resolves.toEqual(
+    await expect(prepareTurn(prep.deps, { turnId, generation: 0 })).resolves.toEqual(
       ok({ kind: "prepared", voice: false }),
     );
   });
@@ -382,7 +388,7 @@ describe("prepareTurn", () => {
               store.insertOrRecoverTurnInputs(trx, id, { ...inputs, voiceMode: true }),
           },
         },
-        { turnId },
+        { turnId, generation: 0 },
       );
     // This attempt's view is settled once it reads its epoch's row; the other
     // runs before its next transaction, the freeze's.
@@ -403,7 +409,10 @@ describe("prepareTurn", () => {
       },
     };
 
-    const prepared = await prepareTurn({ ...prep.deps, runInTx, agentStore }, { turnId });
+    const prepared = await prepareTurn(
+      { ...prep.deps, runInTx, agentStore },
+      { turnId, generation: 0 },
+    );
 
     expect(prepared).toEqual(ok({ kind: "prepared", voice: true }));
     expect((await tx((trx) => store.getTurn(trx, turnId)))?.status).toBe("completed");
@@ -431,11 +440,14 @@ describe("prepareTurn", () => {
     prep.countTokens.mockImplementation(async () => {
       counts += 1;
       if (counts <= 2) rejectAtFreeze = true;
-      if (counts === 3) expectOk(await prepareTurn(prep.deps, { turnId }));
+      if (counts === 3) expectOk(await prepareTurn(prep.deps, { turnId, generation: 0 }));
       return 100;
     });
 
-    const prepared = await prepareTurn({ ...prep.deps, transportStore: rejecting }, { turnId });
+    const prepared = await prepareTurn(
+      { ...prep.deps, transportStore: rejecting },
+      { turnId, generation: 0 },
+    );
 
     // Its three builds' counts and the other's.
     expect(counts).toBe(4);
@@ -464,7 +476,7 @@ describe("prepareTurn", () => {
     });
 
     await expect(
-      prepareTurn({ ...prep.deps, transportStore: rejecting }, { turnId }),
+      prepareTurn({ ...prep.deps, transportStore: rejecting }, { turnId, generation: 0 }),
     ).rejects.toThrow("still unprepared after 3 builds");
     expect(prep.countTokens).toHaveBeenCalledTimes(3);
     await expect(preparationRowCounts(db)).resolves.toMatchObject({ turnInputs: 0 });
@@ -482,7 +494,7 @@ describe("prepareTurn's compaction", () => {
     prep.countTokens.mockResolvedValue(OVER_BUDGET);
     const turnId = await admitScheduledTurn(db, tx, prep.conversationId, "question 5");
 
-    const prepared = await prepareTurn(prep.deps, { turnId });
+    const prepared = await prepareTurn(prep.deps, { turnId, generation: 0 });
 
     expect(prepared).toEqual(err({ kind: "auth" }));
     expect(prep.chat).not.toHaveBeenCalled();
@@ -499,7 +511,7 @@ describe("prepareTurn's compaction", () => {
     prep.countTokens.mockResolvedValueOnce(OVER_BUDGET).mockRejectedValueOnce(httpError(402));
     const turnId = await admitScheduledTurn(db, tx, prep.conversationId, "question 5");
 
-    const prepared = await prepareTurn(prep.deps, { turnId });
+    const prepared = await prepareTurn(prep.deps, { turnId, generation: 0 });
 
     expect(prepared).toEqual(err({ kind: "billing" }));
     await expect(preparationRowCounts(db)).resolves.toMatchObject({
@@ -515,7 +527,7 @@ describe("prepareTurn's compaction", () => {
     prep.chat.mockRejectedValue(httpError(503));
     const turnId = await admitScheduledTurn(db, tx, prep.conversationId, "question 5");
 
-    const prepared = await prepareTurn(prep.deps, { turnId });
+    const prepared = await prepareTurn(prep.deps, { turnId, generation: 0 });
 
     expect(prepared.isOk()).toBe(true);
     const inputs = await tx((trx) => store.getTurnInputs(trx, turnId));
@@ -538,7 +550,7 @@ describe("prepareTurn's compaction", () => {
     prep.countTokens.mockResolvedValueOnce(OVER_BUDGET).mockRejectedValueOnce(httpError(402));
     const turnId = await admitScheduledTurn(db, tx, prep.conversationId, "question 5");
 
-    await prepareTurn(prep.deps, { turnId });
+    await prepareTurn(prep.deps, { turnId, generation: 0 });
 
     const logged = JSON.stringify(
       [
@@ -579,7 +591,7 @@ describe("prepareTurn's compaction", () => {
       return OVER_BUDGET;
     });
 
-    const prepared = await prepareTurn(prep.deps, { turnId });
+    const prepared = await prepareTurn(prep.deps, { turnId, generation: 0 });
 
     expect(prepared.isOk()).toBe(true);
     expect(prep.chat).not.toHaveBeenCalled();
@@ -596,12 +608,12 @@ describe("prepareTurn's compaction", () => {
     let frozenByOther = false;
     prep.countTokens.mockImplementationOnce(async () => {
       // The other attempt runs to the end while this one counts.
-      await prepareTurn(prep.deps, { turnId });
+      await prepareTurn(prep.deps, { turnId, generation: 0 });
       frozenByOther = true;
       return OVER_BUDGET;
     });
 
-    const prepared = await prepareTurn(prep.deps, { turnId });
+    const prepared = await prepareTurn(prep.deps, { turnId, generation: 0 });
 
     expect(frozenByOther).toBe(true);
     expect(prep.chat).not.toHaveBeenCalled();
@@ -634,7 +646,7 @@ describe("prepareTurn beside an attempt that prepares the turn", () => {
     const turnId = await admitScheduledTurn(db, tx, prep.conversationId, "question 5");
     const madeByThen = overlapAtFirstCount(
       prep,
-      () => prepareTurn(prep.deps, { turnId }),
+      () => prepareTurn(prep.deps, { turnId, generation: 0 }),
       async () => {
         // Any count after this one is refused.
         prep.countTokens.mockRejectedValue(httpError(402));
@@ -642,7 +654,7 @@ describe("prepareTurn beside an attempt that prepares the turn", () => {
       },
     );
 
-    const prepared = await prepareTurn(prep.deps, { turnId });
+    const prepared = await prepareTurn(prep.deps, { turnId, generation: 0 });
 
     expect(prepared).toEqual(ok({ kind: "prepared", voice: false }));
     expect(prep.chat).not.toHaveBeenCalled();
@@ -667,13 +679,13 @@ describe("prepareTurn beside an attempt that prepares the turn", () => {
             insertOrRecoverTurnInputs: () => Promise.reject(new Error("connection lost")),
           },
         },
-        { turnId },
+        { turnId, generation: 0 },
       ).catch(() => undefined);
     overlapAtFirstCount(prep, other, async () => 100);
 
     const prepared = await prepareTurn(
       { ...prep.deps, deliveryRouter: voiceRouter(true) },
-      { turnId },
+      { turnId, generation: 0 },
     );
 
     const turn = await readOpenTurn(tx, turnId);
@@ -694,11 +706,11 @@ describe("prepareTurn beside an attempt that prepares the turn", () => {
     ]);
     overlapAtFirstCount(
       prep,
-      () => prepareTurn(prep.deps, { turnId }),
+      () => prepareTurn(prep.deps, { turnId, generation: 0 }),
       () => Promise.reject(httpError(400)),
     );
 
-    const prepared = await prepareTurn(prep.deps, { turnId });
+    const prepared = await prepareTurn(prep.deps, { turnId, generation: 0 });
 
     expect(prepared).toEqual(ok({ kind: "prepared", voice: false }));
     await expect(
@@ -718,12 +730,12 @@ describe("prepareTurn after another attempt settled the turn", () => {
     prep.countTokens.mockImplementationOnce(async () => {
       await failTurn(prep.conversationId, stale);
       const turnId = await admitScheduledTurn(db, tx, prep.conversationId, "question 6");
-      expectOk(await prepareTurn(prep.deps, { turnId }));
+      expectOk(await prepareTurn(prep.deps, { turnId, generation: 0 }));
       next.turn = { turnId, sent: await rebuiltBytes(prep, turnId) };
       return 100;
     });
 
-    const prepared = await prepareTurn(prep.deps, { turnId: stale });
+    const prepared = await prepareTurn(prep.deps, { turnId: stale, generation: 0 });
 
     expect(prepared).toEqual(ok({ kind: "turn_failed" }));
     const { turnId, sent } = expectDefined(next.turn, "the next turn");
@@ -741,13 +753,13 @@ describe("prepareTurn after another attempt settled the turn", () => {
     prep.countTokens.mockResolvedValueOnce(OVER_BUDGET);
     let countsByThen = -1;
     prep.chat.mockImplementationOnce(async () => {
-      expectOk(await prepareTurn(prep.deps, { turnId }));
+      expectOk(await prepareTurn(prep.deps, { turnId, generation: 0 }));
       countsByThen = prep.countTokens.mock.calls.length;
       return summaryResponse("the stale attempt's summary", "end_turn");
     });
     const warnings = spyWarnings();
 
-    const prepared = await prepareTurn(prep.deps, { turnId });
+    const prepared = await prepareTurn(prep.deps, { turnId, generation: 0 });
 
     expect(prepared).toEqual(ok({ kind: "prepared", voice: false }));
     expect(prep.countTokens).toHaveBeenCalledTimes(countsByThen);
@@ -764,12 +776,12 @@ describe("prepareTurn after another attempt settled the turn", () => {
     await seedRows(tx, prep, HISTORY);
     const turnId = await admitScheduledTurn(db, tx, prep.conversationId, "question 5");
     prep.countTokens.mockResolvedValueOnce(OVER_BUDGET).mockImplementationOnce(async () => {
-      expectOk(await prepareTurn(prep.deps, { turnId }));
+      expectOk(await prepareTurn(prep.deps, { turnId, generation: 0 }));
       return 100;
     });
     const warnings = spyWarnings();
 
-    const prepared = await prepareTurn(prep.deps, { turnId });
+    const prepared = await prepareTurn(prep.deps, { turnId, generation: 0 });
 
     expect(prepared).toEqual(ok({ kind: "prepared", voice: false }));
     expect(prep.chat).toHaveBeenCalledTimes(1);
@@ -791,14 +803,14 @@ describe("prepareTurn after another attempt settled the turn", () => {
       resolveReplyTargets: async () => {
         if (!ran) {
           ran = true;
-          expectOk(await prepareTurn(prep.deps, { turnId }));
+          expectOk(await prepareTurn(prep.deps, { turnId, generation: 0 }));
         }
         return [{ sessionId: "s", voice: false, batch: true }];
       },
     };
     const warnings = spyWarnings();
 
-    const prepared = await prepareTurn({ ...prep.deps, deliveryRouter }, { turnId });
+    const prepared = await prepareTurn({ ...prep.deps, deliveryRouter }, { turnId, generation: 0 });
 
     expect(prepared).toEqual(ok({ kind: "prepared", voice: false }));
     // The other attempt's recall only.
@@ -817,11 +829,14 @@ describe("prepareTurn after another attempt settled the turn", () => {
     const turnId = await admitScheduledTurn(db, tx, prep.conversationId, VOICE);
     // The stale attempt reads no speech-to-text, after the other prepared the turn with it.
     const staleVoice = async () => {
-      expectOk(await prepareTurn(prep.deps, { turnId }));
+      expectOk(await prepareTurn(prep.deps, { turnId, generation: 0 }));
       return undefined;
     };
 
-    const prepared = await prepareTurn({ ...prep.deps, voiceResolver: staleVoice }, { turnId });
+    const prepared = await prepareTurn(
+      { ...prep.deps, voiceResolver: staleVoice },
+      { turnId, generation: 0 },
+    );
 
     expect(prepared).toEqual(ok({ kind: "prepared", voice: false }));
   });
@@ -836,11 +851,13 @@ describe("prepareTurn after another attempt settled the turn", () => {
     // first count is refused and it marks the photo rejected.
     prep.countTokens.mockImplementationOnce(async () => {
       prep.countTokens.mockRejectedValueOnce(httpError(400));
-      expect(await prepareTurn(prep.deps, { turnId })).toEqual(err({ kind: "bad_request" }));
+      expect(await prepareTurn(prep.deps, { turnId, generation: 0 })).toEqual(
+        err({ kind: "bad_request" }),
+      );
       return 100;
     });
 
-    const prepared = await prepareTurn(prep.deps, { turnId });
+    const prepared = await prepareTurn(prep.deps, { turnId, generation: 0 });
 
     expect(prepared).toEqual(ok({ kind: "prepared", voice: false }));
     await expect(
@@ -870,7 +887,9 @@ describe("prepareTurn's catch", () => {
     const turnId = await admitScheduledTurn(db, tx, prep.conversationId, "question 5");
 
     try {
-      await expect(prepareTurn(prep.deps, { turnId })).rejects.toThrow("log sink down");
+      await expect(prepareTurn(prep.deps, { turnId, generation: 0 })).rejects.toThrow(
+        "log sink down",
+      );
     } finally {
       warn.mockRestore();
     }
@@ -890,7 +909,7 @@ describe("prepareTurn's delivery", () => {
     prep.countTokens.mockResolvedValueOnce(OVER_BUDGET);
     const turnId = await admitScheduledTurn(db, tx, prep.conversationId, VOICE);
 
-    const prepared = await prepareTurn(prep.deps, { turnId });
+    const prepared = await prepareTurn(prep.deps, { turnId, generation: 0 });
 
     expect(prepared).toEqual(ok({ kind: "prepared", voice: true }));
     expect(prep.chat).toHaveBeenCalledTimes(1);
@@ -914,12 +933,12 @@ describe("prepareTurn's delivery", () => {
     const turnId = await admitScheduledTurn(db, tx, prep.conversationId, VOICE);
     // The first attempt sees a voice-capable session, stores its turn context, and dies.
     await expect(
-      prepareTurn({ ...prep.deps, deliveryRouter: voiceRouter(true) }, { turnId }),
+      prepareTurn({ ...prep.deps, deliveryRouter: voiceRouter(true) }, { turnId, generation: 0 }),
     ).rejects.toThrow("connection lost");
 
     const retried = await prepareTurn(
       { ...prep.deps, deliveryRouter: voiceRouter(false) },
-      { turnId },
+      { turnId, generation: 0 },
     );
 
     expect(retried).toEqual(ok({ kind: "prepared", voice: true }));
@@ -939,7 +958,7 @@ describe("prepareTurn's refusals", () => {
     ]);
     prep.countTokens.mockRejectedValueOnce(httpError(400));
 
-    const prepared = await prepareTurn(prep.deps, { turnId });
+    const prepared = await prepareTurn(prep.deps, { turnId, generation: 0 });
 
     expect(prepared).toEqual(err({ kind: "bad_request" }));
     await expect(
@@ -955,7 +974,7 @@ describe("prepareTurn's refusals", () => {
     ]);
     prep.countTokens.mockResolvedValueOnce(OVER_BUDGET).mockRejectedValueOnce(httpError(400));
 
-    const prepared = await prepareTurn(prep.deps, { turnId });
+    const prepared = await prepareTurn(prep.deps, { turnId, generation: 0 });
 
     expect(prepared).toEqual(err({ kind: "bad_request" }));
     await expect(
@@ -983,10 +1002,62 @@ describe("prepareTurn's refusals", () => {
     const turnId = await admitScheduledTurn(db, tx, prep.conversationId, "question 1");
     executionKey = (await readOpenTurn(tx, turnId)).executionKey;
 
-    const prepared = await prepareTurn(prep.deps, { turnId });
+    const prepared = await prepareTurn(prep.deps, { turnId, generation: 0 });
 
     expect(prepared).toEqual(ok({ kind: "turn_failed" }));
     await expect(preparationRowCounts(db)).resolves.toMatchObject({ turnInputs: 0 });
+  });
+
+  it("freezes nothing for an attempt of the generation before a pause the turn resumed from while it built", async () => {
+    const base = new DrizzleAgentStore();
+    let pending: string | null = null;
+    const prep = await turnPreparation(tx, {
+      agentStore: {
+        ...base,
+        // The turn pauses and resumes as this attempt settles its epoch, before its inputs are stored.
+        findSystemPromptSnapshot: async (trx, conversationId, openedBy) => {
+          if (pending !== null) {
+            const lock = expectDefined(
+              await base.lockConversationForTurn(trx, conversationId),
+              "lock",
+            );
+            await base.pauseTurn(trx, lock, pending, { reason: "timed_out", generation: 1 });
+            await base.resumeTurn(trx, lock, pending, 1);
+            pending = null;
+          }
+          return base.findSystemPromptSnapshot(trx, conversationId, openedBy);
+        },
+      },
+    });
+    const turnId = await admitScheduledTurn(db, tx, prep.conversationId, "question 1");
+    pending = turnId;
+
+    const prepared = await prepareTurn(prep.deps, { turnId, generation: 0 });
+
+    expect(prepared).toEqual(ok({ kind: "turn_failed" }));
+    await expect(preparationRowCounts(db)).resolves.toMatchObject({ turnInputs: 0 });
+    expect(expectOk(await prepareTurn(prep.deps, { turnId, generation: 1 }))).toMatchObject({
+      kind: "prepared",
+    });
+    await expect(preparationRowCounts(db)).resolves.toMatchObject({ turnInputs: 1 });
+  });
+
+  it("builds nothing for an attempt of a generation the turn has resumed past", async () => {
+    const prep = await turnPreparation(tx);
+    const turnId = await admitScheduledTurn(db, tx, prep.conversationId, "question 1");
+    await tx(async (trx) => {
+      const lock = expectDefined(
+        await store.lockConversationForTurn(trx, prep.conversationId),
+        "lock",
+      );
+      await store.pauseTurn(trx, lock, turnId, { reason: "provider_unavailable", generation: 1 });
+      await store.resumeTurn(trx, lock, turnId, 1);
+    });
+
+    const prepared = await prepareTurn(prep.deps, { turnId, generation: 0 });
+
+    expect(prepared).toEqual(ok({ kind: "turn_failed" }));
+    await expect(preparationRowCounts(db)).resolves.toMatchObject({ messages: 0, turnInputs: 0 });
   });
 });
 
