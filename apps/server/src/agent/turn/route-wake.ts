@@ -3,8 +3,10 @@
  * of `inbound/ready`, deciding in one transaction behind the conversation
  * write whether the wake stays off the turn lane. The first row that matches
  * decides: a window wake authorising no pending row is `none`; one that finds
- * a turn held Defers its rows to it, `deferred`; one that finds none, and
- * every settlement and lapse wake, records the owed `turn/wake`, `forwarded`.
+ * a turn held Defers its rows to it, `notify_paused` when the turn is paused
+ * and the wake owes its sender a notice, else `deferred`; one that finds
+ * none, and every settlement and lapse wake, records the owed `turn/wake`,
+ * `forwarded`.
  * A settlement wake's authority and Consume are admission's.
  *
  * Every transition is guarded by the conversation write: routing, admission,
@@ -31,14 +33,18 @@ import type {
   RouteWakeArgs,
   RouteWakeVerdict,
 } from "../handle-message/turn-activities.js";
-import type { LockedConversation, TurnStore } from "../store/turns.js";
-import { type Wake, windowAuthority } from "./wake-authority.js";
+import type { LockedConversation, Turn, TurnStore } from "../store/turns.js";
+import { owesUserNotice, type Wake, windowAuthority } from "./wake-authority.js";
 
 export interface RouteWakeDeps {
   runInTx: Transactor;
   turnStore: Pick<
     TurnStore,
-    "lockConversationForTurn" | "listPendingInbound" | "findHeldTurn" | "deferToTurn"
+    | "lockConversationForTurn"
+    | "listPendingInbound"
+    | "findHeldTurn"
+    | "deferToTurn"
+    | "getInboundBatching"
   >;
   owedEvents: Pick<OwedEventStore, "record">;
   relay: Pick<OwedEventRelay, "wake">;
@@ -100,14 +106,40 @@ async function routeWindow(
     authorised.map((row) => row.id),
   );
   return match(deferred)
-    .returnType<Routed>()
-    .with({ kind: "transitioned" }, ({ turn }) => ({
-      verdict: { kind: "deferred", turnId: turn.id },
+    .returnType<Promise<Routed>>()
+    .with({ kind: "transitioned" }, async ({ turn }) => ({
+      verdict: await deferredVerdict(tx, deps, turn, args.wake),
       refused: [],
     }))
     .with({ kind: "stale" }, { kind: "not_found" }, ({ kind }) => {
       // The conversation write holds the held turn open for the transaction.
       throw new Error(`route-wake: Defer to held turn ${held.id} read ${kind}`);
+    })
+    .exhaustive();
+}
+
+/**
+ * What a Defer to `turn` answers: the pause notice at the generation read
+ * under the conversation write for a paused turn and a wake that owes its
+ * sender one, else `deferred`.
+ */
+async function deferredVerdict(
+  tx: Transaction,
+  deps: RouteWakeDeps,
+  turn: Turn,
+  wake: Wake,
+): Promise<RouteWakeVerdict> {
+  const deferred: RouteWakeVerdict = { kind: "deferred", turnId: turn.id };
+  return match(turn)
+    .returnType<Promise<RouteWakeVerdict>>()
+    .with({ status: "paused" }, async ({ id, pauses }) =>
+      (await owesUserNotice(tx, deps.turnStore, wake))
+        ? { kind: "notify_paused", turnId: id, generation: pauses }
+        : deferred,
+    )
+    .with({ status: "open" }, async () => deferred)
+    .with({ status: "completed" }, { status: "failed" }, ({ status }) => {
+      throw new Error(`route-wake: Defer to turn ${turn.id} returned it ${status}`);
     })
     .exhaustive();
 }

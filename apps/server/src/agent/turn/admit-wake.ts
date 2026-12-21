@@ -27,7 +27,7 @@ import type {
   TurnInboundRow,
   TurnStore,
 } from "../store/turns.js";
-import { authorisedRows, owesCooldownNotice, type Wake } from "./wake-authority.js";
+import { authorisedRows, owesUserNotice, type Wake } from "./wake-authority.js";
 
 export type { Wake } from "./wake-authority.js";
 
@@ -166,7 +166,7 @@ async function decide(
       kind: "cooldown",
       cooldownState: cooldown,
       now: locked.now.toISOString(),
-      notify: await owesCooldownNotice(tx, turnStore, args.wake),
+      notify: await owesUserNotice(tx, turnStore, args.wake),
     });
   }
 

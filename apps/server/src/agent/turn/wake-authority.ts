@@ -79,11 +79,12 @@ function ownRowsInAuthority(turn: Turn): ReadonlyArray<string> {
 }
 
 /**
- * Whether the wake owes the in-cooldown notice: a window wake whose trigger
- * is a `user` row. Settlement and lapse wakes, and a window wake with no
- * trigger, owe none.
+ * Whether the wake owes its sender a notice, the in-cooldown notice at
+ * admission or the pause notice at routing: a window wake whose trigger is a
+ * `user` row. Settlement and lapse wakes, and a window wake with no trigger,
+ * owe none.
  */
-export async function owesCooldownNotice(
+export async function owesUserNotice(
   tx: Transaction,
   turnStore: Pick<TurnStore, "getInboundBatching">,
   wake: Wake,

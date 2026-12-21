@@ -51,6 +51,7 @@ const EXPECTED = [
   "pipeline-gate-waiter-timeout",
   "report-turn-failure",
   "route-wake",
+  "route-wake-notify-paused",
   "sandbox-reaper",
   "scheduled-task-fire",
   "scheduled-task-ticker",
