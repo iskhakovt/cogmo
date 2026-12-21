@@ -1476,22 +1476,9 @@ describe("SkillRunnerImpl container pool lifecycle", () => {
     expect(createSpy).not.toHaveBeenCalled();
   });
 
-  it("drops depsCacheVolumeName when sandbox advertises depsCacheSharing: 'per-sandbox'", async () => {
+  it("forwards depsCacheVolumeName to the warm pool", async () => {
     const fakePool = makeFakePool();
     createSpy.mockResolvedValue(fakePool);
-    const perSandbox = mock<SandboxClient>({
-      backendId: "daytona",
-      capabilities: {
-        siblingContainers: "sandbox-internal",
-        hostBindMount: false,
-        customImage: true,
-        volumes: "managed",
-        workingTreeTransport: "git-remote",
-        depsCacheSharing: "per-sandbox",
-        noNetworkSessions: false,
-      },
-    });
-
     const runner = await SkillRunnerImpl.create({
       releaseVersion: "dev",
       store,
@@ -1500,49 +1487,7 @@ describe("SkillRunnerImpl container pool lifecycle", () => {
       userTimezone: "UTC",
       defaultRunAs: DEFAULT_RUN_AS,
       ...offlineWasm(wasmRoot),
-      sandbox: perSandbox,
-      // Operator-configured value flowing in from env — the runner must
-      // ignore it because the backend can't honour POSIX semantics.
-      depsCacheVolumeName: "cogmo-skills-deps-cache",
-    });
-    await runner.__registerForTests({
-      name: "container-test",
-      manifestSource: CONTAINER_MANIFEST,
-      body: CONTAINER_BODY,
-    });
-
-    (await runner.invoke({ name: "container-test", inputs: {}, runAs: runAs() }))._unsafeUnwrap();
-
-    expect(createSpy).toHaveBeenCalledTimes(1);
-    const poolArgs = createSpy.mock.calls[0]?.[0] as { depsCacheVolumeName?: string };
-    expect(poolArgs.depsCacheVolumeName).toBeUndefined();
-  });
-
-  it("forwards depsCacheVolumeName when sandbox advertises depsCacheSharing: 'shared-volume'", async () => {
-    const fakePool = makeFakePool();
-    createSpy.mockResolvedValue(fakePool);
-    const sharedVolume = mock<SandboxClient>({
-      backendId: "local-docker",
-      capabilities: {
-        siblingContainers: "host-proxy",
-        hostBindMount: true,
-        customImage: true,
-        volumes: "docker",
-        workingTreeTransport: "bind-mount",
-        depsCacheSharing: "shared-volume",
-        noNetworkSessions: true,
-      },
-    });
-
-    const runner = await SkillRunnerImpl.create({
-      releaseVersion: "dev",
-      store,
-      runInTx: tx,
-      secretsStore: makeMockSecrets(),
-      userTimezone: "UTC",
-      defaultRunAs: DEFAULT_RUN_AS,
-      ...offlineWasm(wasmRoot),
-      sandbox: sharedVolume,
+      sandbox: mock<SandboxClient>(),
       depsCacheVolumeName: "cogmo-skills-deps-cache",
     });
     await runner.__registerForTests({

@@ -28,12 +28,12 @@ const WASM: SkillManifest = { ...MANIFEST, tier: "wasm" };
 const SKILL = { name: "echo", manifest: MANIFEST, lockfile: null, files: FILES, atMain: false };
 const OPTS = { testRunner: true, signal: undefined };
 
-/** A deployment's tests: offline and sharing a venv volume unless told otherwise. */
+/** A deployment's tests: sharing a venv volume unless told otherwise. */
 function testsAnswering(
   answer: Awaited<ReturnType<SkillTests["run"]>>,
-  capabilities: Partial<Pick<SkillTests, "offline" | "sharedVenv">> = {},
+  capabilities: Partial<Pick<SkillTests, "sharedVenv">> = {},
 ): SkillTests {
-  const tests = mock<SkillTests>({ offline: true, sharedVenv: true, ...capabilities });
+  const tests = mock<SkillTests>({ sharedVenv: true, ...capabilities });
   tests.run.mockResolvedValue(answer);
   return tests;
 }
@@ -74,26 +74,20 @@ describe("checkRegisterTests", () => {
     },
     {
       reason: "no_test_file",
-      tests: { offline: false, sharedVenv: false },
+      tests: { sharedVenv: false },
       skill: { files: null, atMain: true, manifest: WASM, lockfile: LOCKFILE },
       testRunner: false,
     },
     {
       reason: "tip_is_main",
-      tests: { offline: false, sharedVenv: false },
+      tests: { sharedVenv: false },
       skill: { atMain: true, manifest: WASM, lockfile: LOCKFILE },
       testRunner: false,
     },
     {
       reason: "wasm_tier_held",
-      tests: { offline: false, sharedVenv: false },
+      tests: { sharedVenv: false },
       skill: { manifest: WASM, lockfile: LOCKFILE },
-      testRunner: false,
-    },
-    {
-      reason: "no_offline_session",
-      tests: { offline: false, sharedVenv: false },
-      skill: { lockfile: LOCKFILE },
       testRunner: false,
     },
     {
@@ -105,7 +99,7 @@ describe("checkRegisterTests", () => {
     { reason: "image_lacks_runner", tests: {}, skill: {}, testRunner: false },
   ] satisfies {
     reason: SkillTestsNotRun;
-    tests: Partial<Pick<SkillTests, "offline" | "sharedVenv">> | undefined;
+    tests: Partial<Pick<SkillTests, "sharedVenv">> | undefined;
     skill: Partial<Parameters<typeof checkRegisterTests>[1]>;
     testRunner: boolean;
   }[])(
