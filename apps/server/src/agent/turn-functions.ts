@@ -3,8 +3,8 @@
  * `inbound/ready`, unlaned; `handle-message` on `turn/wake`, one turn at a
  * time per conversation on the conversation's turn lane; the lane report of a
  * `handle-message` job that failed outside its exit; and the `turn-reconcile`
- * and `turn-retention` Schedules. Each names its workflow by type, so a workflow lands in its own
- * file and is exported from `temporal/workflows.ts`.
+ * and `turn-retention` Schedules. Each names its workflow by type, so a
+ * workflow lands in its own file and is exported from `temporal/workflows.ts`.
  */
 
 import { match, P } from "ts-pattern";

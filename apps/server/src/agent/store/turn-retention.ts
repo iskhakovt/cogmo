@@ -1,4 +1,4 @@
-import { and, asc, eq, exists, gt, inArray, lt, ne, or } from "drizzle-orm";
+import { and, asc, eq, exists, gt, inArray, lt, ne, notExists, or } from "drizzle-orm";
 import type { Transaction } from "../../db/index.js";
 import { replyDeliveries } from "../../transport/store/schema.js";
 import {
@@ -31,7 +31,9 @@ export interface TurnRetentionStore {
    * For up to `limit` terminal turns, oldest first, that still have child
    * rows and were claimed before `createdBefore` or failed `abandoned`: their
    * tool results, iterations and inputs, and their reply's delivery rows past
-   * `owed`. The turns are read `FOR SHARE` before any delete.
+   * `owed`. A turn whose reply has an `owed` row is left whole: delivering it
+   * rebuilds the reply from those rows. The turns are read `FOR SHARE` before
+   * any delete.
    */
   sweepTerminalTurns(
     tx: Transaction,
@@ -79,6 +81,17 @@ export class DrizzleTurnRetentionStore implements TurnRetentionStore {
         and(
           inArray(turns.status, TERMINAL_STATUSES),
           or(lt(turns.createdAt, args.createdBefore), eq(turns.failureKind, "abandoned")),
+          notExists(
+            tx
+              .select({ id: replyDeliveries.id })
+              .from(replyDeliveries)
+              .where(
+                and(
+                  eq(replyDeliveries.replyMessageId, turns.replyMessageId),
+                  eq(replyDeliveries.status, "owed"),
+                ),
+              ),
+          ),
           or(
             exists(
               tx

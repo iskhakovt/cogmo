@@ -219,19 +219,31 @@ const sweep = (limit: number) =>
   tx((trx) => store.sweepTerminalTurns(trx, { createdBefore: CUTOFF, limit }));
 
 describe("sweepTerminalTurns", () => {
-  it("deletes an old terminal turn's child rows and its reply's rows past owed, keeping the turn and its owed rows", async () => {
+  it("deletes an old terminal turn's child rows and its reply's rows past owed, keeping the turn", async () => {
     const done = await turn({ status: "completed" }, OLD);
     const replyId = expectDefined(done.replyId, "the reply");
     const streamed = await delivery(replyId, done.conv, "streamed", OLD);
     const delivered = await delivery(replyId, done.conv, "delivered", OLD);
-    const owed = await delivery(replyId, done.conv, "owed", OLD);
 
     const swept = await sweep(10);
 
     expect(swept).toEqual({ turns: 1, deliveries: 2 });
     expect(await childRows(done.id)).toEqual(NONE);
-    expect(await deliveryIds([streamed, delivered, owed])).toEqual([owed]);
+    expect(await deliveryIds([streamed, delivered])).toEqual([]);
     expect(await db.select({ id: turns.id }).from(turns)).toEqual([{ id: done.id }]);
+  });
+
+  it("leaves a turn whole while its reply still has an owed row, which delivery rebuilds from its rows", async () => {
+    const done = await turn({ status: "completed" }, OLD);
+    const replyId = expectDefined(done.replyId, "the reply");
+    const delivered = await delivery(replyId, done.conv, "delivered", OLD);
+    const owed = await delivery(replyId, done.conv, "owed", OLD);
+
+    const swept = await sweep(10);
+
+    expect(swept).toEqual({ turns: 0, deliveries: 0 });
+    expect(await childRows(done.id)).toEqual(ALL);
+    expect(await deliveryIds([delivered, owed])).toEqual([delivered, owed].sort());
   });
 
   it("sweeps an abandoned turn at any age and keeps open, young and other failed turns", async () => {

@@ -10,6 +10,7 @@
 - [ ] `p2` Read the `[heartbeat-gap]` line from CI's first runs of `heartbeat-gap.integration.test.ts`, and raise `TURN_HEARTBEAT_TIMEOUT` if twice CI's longest gap passes 15 s (design/turn-workflow.md → Activities).
 - [ ] `p2` Trace the chat turn on Temporal: the worker has no OpenTelemetry interceptor, so a turn opens no execution span. Add the SDK's interceptors and assert the span in `pipeline.integration.test.ts`.
 - [ ] `p2` Extend `turn-reconcile`'s delivery scan to a pipeline stage's reply rows when the stage series lands; it reads only a turn's (`agent/store/turn-reconcile.ts`).
+- [ ] `p3` `turn-retention` age path: each run restarts its cursor, so more than 1,000 aged `reply_deliveries` rows with running owners hide closed owners' rows behind them (design/turn-workflow.md → Retention). Carry the cursor across runs, or read past kept rows without spending the batch bound.
 - [ ] `p3` Share the kept-reply builder (kept messages plus the apology) between `persist-turn-rows.ts` and `deliver-owed-reply.ts`.
 - [ ] `p3` Full-stack test of `finishStream(failed)` running out of attempts before Fail (design/turn-workflow.md → Tests): a test-only override of the bound `finishStream` in `startFileWorker`. It is covered over fake activities only.
 - [ ] `p3` Worker death by SIGKILL on the full stack: a child-process worker with its own `bootstrap()`. `turn-faults.integration.test.ts` covers a shutdown and a silent attempt in-process.

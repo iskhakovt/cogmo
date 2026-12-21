@@ -1,11 +1,15 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
 import { FAKE_TX, fakeRunInTx } from "../../../test/factories.js";
 import type { AgedDeliveryRow, TurnRetentionStore } from "../../store/index.js";
 import type { OwnerStatus, OwnerWorkflows } from "../reconcile/owner-workflows.js";
 import { sweepAgedDeliveries } from "./sweep-aged-deliveries.js";
 
+const log = vi.hoisted(() => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }));
+vi.mock("../../../logger.js", () => ({ logger: { child: () => log } }));
+
 const CUTOFF = new Date("2026-11-21T00:00:00.000Z");
+const LIVE = new AbortController().signal;
 
 function row(n: number, owner: string): AgedDeliveryRow {
   return { deliveryId: `delivery-${n}`, ownerWorkflowId: owner };
@@ -47,6 +51,7 @@ describe("sweepAgedDeliveries", () => {
       createdBefore: CUTOFF,
       batchSize: 10,
       maxBatches: 10,
+      signal: LIVE,
     });
 
     expect(swept).toEqual({ deleted: 2, owed: 1 });
@@ -64,7 +69,12 @@ describe("sweepAgedDeliveries", () => {
       { a: closed, running: { kind: "running" } },
     );
 
-    await sweepAgedDeliveries(deps, { createdBefore: CUTOFF, batchSize: 2, maxBatches: 2 });
+    await sweepAgedDeliveries(deps, {
+      createdBefore: CUTOFF,
+      batchSize: 2,
+      maxBatches: 2,
+      signal: LIVE,
+    });
 
     expect(store.listAgedDeliveries.mock.calls.map(([, page]) => page.afterId)).toEqual([
       null,
@@ -84,9 +94,54 @@ describe("sweepAgedDeliveries", () => {
       createdBefore: CUTOFF,
       batchSize: 2,
       maxBatches: 10,
+      signal: LIVE,
     });
 
     expect(swept.deleted).toBe(3);
     expect(store.listAgedDeliveries).toHaveBeenCalledTimes(2);
+  });
+
+  it("reports each committed page that deleted an owed row, so a later failure loses no report", async () => {
+    const { deps, store } = setup([row(1, "a"), row(2, "a"), row(3, "a")], { a: closed });
+    store.listAgedDeliveries.mockImplementationOnce(async () => [row(1, "a"), row(2, "a")]);
+    store.listAgedDeliveries.mockRejectedValueOnce(new Error("connection lost"));
+
+    await expect(
+      sweepAgedDeliveries(deps, {
+        createdBefore: CUTOFF,
+        batchSize: 2,
+        maxBatches: 10,
+        signal: LIVE,
+      }),
+    ).rejects.toThrow("connection lost");
+
+    expect(log.warn).toHaveBeenCalledTimes(1);
+    expect(log.warn).toHaveBeenCalledWith(
+      { deleted: 2, owed: 1 },
+      "deleted owed deliveries past retention, their owners closed or unknown",
+    );
+  });
+
+  it("stops between owner reads once the signal aborts, deleting nothing of the page", async () => {
+    const { deps, store, ownerPort } = setup([row(1, "a"), row(2, "b")], {
+      a: closed,
+      b: closed,
+    });
+    const cancel = new AbortController();
+    ownerPort.status.mockImplementationOnce(async () => {
+      cancel.abort();
+      return closed;
+    });
+
+    const swept = await sweepAgedDeliveries(deps, {
+      createdBefore: CUTOFF,
+      batchSize: 10,
+      maxBatches: 10,
+      signal: cancel.signal,
+    });
+
+    expect(swept).toEqual({ deleted: 0, owed: 0 });
+    expect(ownerPort.status).toHaveBeenCalledTimes(1);
+    expect(store.deleteAgedDeliveries).not.toHaveBeenCalled();
   });
 });

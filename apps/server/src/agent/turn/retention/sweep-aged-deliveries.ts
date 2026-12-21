@@ -4,13 +4,19 @@
  * server reports closed or doesn't know, whatever its status. A row still
  * `owed` so deleted is a reply lost to its session; a row whose owner is
  * running is kept. Pages are read by id; each page's owners are asked
- * outside any transaction, then its rows deleted in one.
+ * outside any transaction, then its rows deleted in one. Each committed page
+ * that deleted an `owed` row is logged at once, so a later failure loses no
+ * report. Once `signal` aborts, the sweep stops between pages and owner reads
+ * and deletes nothing more.
  */
 
 import { match } from "ts-pattern";
 import type { Transactor } from "../../../db/index.js";
+import { logger } from "../../../logger.js";
 import type { AgedDeliveryRow, TurnRetentionStore } from "../../store/index.js";
 import type { OwnerStatus, OwnerWorkflows } from "../reconcile/owner-workflows.js";
+
+const log = logger.child({ component: "agent.turn-retention" });
 
 export interface SweepAgedDeliveriesDeps {
   runInTx: Transactor;
@@ -21,7 +27,7 @@ export interface SweepAgedDeliveriesDeps {
 /** Pages of `batchSize` rows, at most `maxBatches`, until one comes back short. */
 export async function sweepAgedDeliveries(
   deps: SweepAgedDeliveriesDeps,
-  args: { createdBefore: Date; batchSize: number; maxBatches: number },
+  args: { createdBefore: Date; batchSize: number; maxBatches: number; signal: AbortSignal },
 ): Promise<{ deleted: number; owed: number }> {
   const total = { deleted: 0, owed: 0 };
   // Rows of one reply share their owner: ask once per sweep.
@@ -34,7 +40,7 @@ export async function sweepAgedDeliveries(
     return status;
   };
   let afterId: string | null = null;
-  for (let batch = 0; batch < args.maxBatches; batch++) {
+  for (let batch = 0; batch < args.maxBatches && !args.signal.aborted; batch++) {
     const cursor: string | null = afterId;
     const page: ReadonlyArray<AgedDeliveryRow> = await deps.runInTx((tx) =>
       deps.turnRetentionStore.listAgedDeliveries(tx, {
@@ -46,6 +52,7 @@ export async function sweepAgedDeliveries(
     const deliveryIds: string[] = [];
     for (const row of page) {
       if (ownerClosed(await ownerOf(row.ownerWorkflowId))) deliveryIds.push(row.deliveryId);
+      if (args.signal.aborted) return total;
     }
     const deleted = await deps.runInTx((tx) =>
       deps.turnRetentionStore.deleteAgedDeliveries(tx, {
@@ -55,6 +62,12 @@ export async function sweepAgedDeliveries(
     );
     total.deleted += deleted.deleted;
     total.owed += deleted.owed;
+    if (deleted.owed > 0) {
+      log.warn(
+        { ...deleted },
+        "deleted owed deliveries past retention, their owners closed or unknown",
+      );
+    }
     const last = page.at(-1);
     if (last === undefined || page.length < args.batchSize) break;
     afterId = last.deliveryId;

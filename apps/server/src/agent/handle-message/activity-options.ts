@@ -139,10 +139,13 @@ export const TURN_RECONCILE_OPTIONS = {
 } as const satisfies ActivityOptions;
 
 /**
- * `sweepTurnRows`: bounded batches of deletes and owner reads; a retry
- * resumes from the rows left.
+ * `sweepTurnRows`: at most 20 transactions and 1,000 owner reads, each
+ * seconds at most. It heartbeats every 10 s (`heartbeating`), so a dead worker
+ * shows within a minute, and a cancelled or timed-out attempt stops between
+ * batches and owner reads; a retry resumes from the rows left.
  */
 export const TURN_RETENTION_OPTIONS = {
   startToCloseTimeout: "5m",
+  heartbeatTimeout: "1m",
   retry: { maximumAttempts: 3 },
 } as const satisfies ActivityOptions;

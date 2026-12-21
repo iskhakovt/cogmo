@@ -1,9 +1,17 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
 import { fakeRunInTx } from "../../../test/factories.js";
 import type { TurnRetentionStore } from "../../store/index.js";
 import type { OwnerWorkflows } from "../reconcile/owner-workflows.js";
 import { createTurnRetentionActivities } from "./create-turn-retention-activities.js";
+
+const heartbeats = vi.hoisted(() => ({ count: 0 }));
+vi.mock("../../../temporal/heartbeat.js", () => ({
+  heartbeating: <T>(work: (signal: AbortSignal) => Promise<T>) => {
+    heartbeats.count += 1;
+    return work(new AbortController().signal);
+  },
+}));
 
 const NOW = new Date("2026-12-21T12:00:00.000Z");
 const RETENTION_MS = 30 * 86_400_000;
@@ -45,5 +53,6 @@ describe("sweepTurnRows", () => {
       createdBefore: cutoff,
     });
     expect(owners.retentionMs).toHaveBeenCalledTimes(1);
+    expect(heartbeats.count).toBe(1);
   });
 });

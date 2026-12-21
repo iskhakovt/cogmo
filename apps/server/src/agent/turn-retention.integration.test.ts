@@ -234,16 +234,20 @@ async function runRetention(): Promise<{ workflowId: string; summary: unknown }>
 }
 
 describe("turn-retention", () => {
-  it("sweeps terminal turns past retention and abandoned ones, and keeps an open owner's owed delivery past retention", {
+  it("sweeps terminal turns past retention and abandoned ones, keeps a turn whose reply is still owed, and keeps an open owner's owed delivery past retention", {
     timeout: 60_000,
   }, async () => {
     const now = new Date();
-    // Terminal past retention: its child rows and its delivered row go, its owed rows by owner.
-    const old = await turn({ status: "completed" }, pastRetention);
-    const deliveredOld = await delivery(old, await owner("closed"), "delivered", pastRetention);
-    const owedClosed = await delivery(old, await owner("closed"), "owed", pastRetention);
-    const owedUnknown = await delivery(old, await owner("unknown"), "owed", pastRetention);
-    const owedRunning = await delivery(old, await owner("running"), "owed", pastRetention);
+    // Past retention, a reply still owed to a running owner: the turn stays whole, its
+    // delivered row goes on the age path.
+    const held = await turn({ status: "completed" }, pastRetention);
+    const deliveredHeld = await delivery(held, await owner("closed"), "delivered", pastRetention);
+    const owedRunning = await delivery(held, await owner("running"), "owed", pastRetention);
+    // Past retention, owed only to a closed and an unknown owner: the age path deletes both,
+    // and the next run sweeps the turn's child rows.
+    const lost = await turn({ status: "completed" }, pastRetention);
+    const owedClosed = await delivery(lost, await owner("closed"), "owed", pastRetention);
+    const owedUnknown = await delivery(lost, await owner("unknown"), "owed", pastRetention);
     // An abandoned turn goes at any age; an open turn past retention and a young turn stay.
     const abandoned = await turn({ status: "abandoned" }, now);
     const open = await turn({ status: "open" }, pastRetention);
@@ -252,22 +256,25 @@ describe("turn-retention", () => {
 
     const first = await runRetention();
 
-    expect(first.summary).toEqual({ turns: 2, deliveries: 3, lostDeliveries: 2 });
-    expect(await iterationsOf(old.id)).toBe(0);
+    expect(first.summary).toEqual({ turns: 1, deliveries: 3, lostDeliveries: 2 });
+    expect(await iterationsOf(held.id)).toBe(1);
+    expect(await iterationsOf(lost.id)).toBe(1);
     expect(await iterationsOf(abandoned.id)).toBe(0);
     expect(await iterationsOf(open.id)).toBe(1);
     expect(await iterationsOf(young.id)).toBe(1);
     expect(
-      await remaining([deliveredOld, owedClosed, owedUnknown, owedRunning, owedYoung]),
+      await remaining([deliveredHeld, owedRunning, owedClosed, owedUnknown, owedYoung]),
     ).toEqual([owedRunning, owedYoung].sort());
-    expect(await db.select({ id: turns.id }).from(turns).where(eq(turns.id, old.id))).toEqual([
-      { id: old.id },
-    ]);
     await recordHistory(flow, "turn-retention", first.workflowId, null);
 
     const second = await runRetention();
 
-    expect(second.summary).toEqual({ turns: 0, deliveries: 0, lostDeliveries: 0 });
+    expect(second.summary).toEqual({ turns: 1, deliveries: 0, lostDeliveries: 0 });
+    expect(await iterationsOf(lost.id)).toBe(0);
+    expect(await iterationsOf(held.id)).toBe(1);
     expect(await remaining([owedRunning, owedYoung])).toEqual([owedRunning, owedYoung].sort());
+    expect(await db.select({ id: turns.id }).from(turns).where(eq(turns.id, lost.id))).toEqual([
+      { id: lost.id },
+    ]);
   });
 });
