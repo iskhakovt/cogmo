@@ -53,8 +53,6 @@ export type PersistedTurn =
  * the delivery rows ({@link planReplyDeliveries}), the cooldown clear and the
  * settlement wake, in one transaction under Complete's guard
  * (design/turn-workflow.md → The ending).
- *
- * @public `turnWorkflow`'s `persistTurn` activity, build step 5.
  */
 export async function persistTurnRows(
   deps: PersistTurnRowsDeps,

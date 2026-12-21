@@ -1,0 +1,31 @@
+{
+  "fixtures": [
+    {
+      "match": {
+        "systemMessage": [
+          "heartbeat-gap skill workload"
+        ],
+        "turnIndex": 0
+      },
+      "response": {
+        "toolCalls": [
+          {
+            "name": "ctx_loop",
+            "arguments": "{\"calls\":20000}"
+          }
+        ]
+      }
+    },
+    {
+      "match": {
+        "systemMessage": [
+          "heartbeat-gap skill workload"
+        ],
+        "turnIndex": 1
+      },
+      "response": {
+        "content": "The skill ran to the end."
+      }
+    }
+  ]
+}

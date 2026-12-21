@@ -111,6 +111,14 @@ export interface TurnStore {
     conversationId: string,
   ): Promise<LockedConversation | undefined>;
 
+  /**
+   * Bound each statement of an exit write's transaction
+   * (design/turn-workflow.md → Activities): `lock_timeout` 2 s, so an attempt
+   * waiting on a lock ends and retries, and `statement_timeout` 5 s, for the
+   * transaction only. Called first, before the conversation write.
+   */
+  boundExitWrite(tx: Transaction): Promise<void>;
+
   findTurnByExecutionKey(tx: Transaction, executionKey: string): Promise<Turn | undefined>;
 
   getTurn(tx: Transaction, turnId: string): Promise<Turn | undefined>;
@@ -186,7 +194,7 @@ export interface TurnStore {
 
   /**
    * Fail: `open` → `failed`, its rows back to `pending`, and `settlement_wake`
-   * `owed` for `abandoned`.
+   * `owed` when rows were deferred to it or the kind is `abandoned`.
    */
   failTurn(
     tx: Transaction,
@@ -195,7 +203,10 @@ export interface TurnStore {
     failureKind: TurnFailureKind,
   ): Promise<TurnStateTransition>;
 
-  /** Consume: `settlement_wake` `owed` → `consumed`; the status is untouched. */
+  /**
+   * Consume: `settlement_wake` `owed` or `redriven` → `consumed`, so whichever
+   * of a wake and its re-drive comes second is `stale`; the status is untouched.
+   */
   consumeSettlementWake(
     tx: Transaction,
     locked: LockedConversation,
@@ -285,6 +296,13 @@ export class DrizzleTurnStore implements TurnStore {
     const row = rows[0];
     if (row === undefined) return undefined;
     return { conversationId, cooldownState: row.cooldownState, now: row.now };
+  }
+
+  async boundExitWrite(tx: Transaction): Promise<void> {
+    // `SET LOCAL` takes no bind parameter; `set_config(…, true)` is its function form.
+    await tx.execute(
+      sql`SELECT set_config('lock_timeout', '2s', true), set_config('statement_timeout', '5s', true)`,
+    );
   }
 
   async findTurnByExecutionKey(tx: Transaction, executionKey: string): Promise<Turn | undefined> {
@@ -505,44 +523,40 @@ export class DrizzleTurnStore implements TurnStore {
     executionKey: string,
     failureKind: TurnFailureKind,
   ): Promise<TurnStateTransition> {
+    const found = await this.findTurnByExecutionKey(tx, executionKey);
+    if (found === undefined) return { kind: "not_found" };
+    assertLockedConversation(locked, found);
+    if (found.status !== "open") return { kind: "stale", turn: found };
+    // The rows deferred to the turn owe their wake whatever the kind, and an
+    // abandoned turn's own rows owe it too (chk_turns_settlement_wake). The
+    // conversation write keeps Defer from changing `deferred_ids` meanwhile.
+    const ownRowsOwe = match(failureKind)
+      .returnType<boolean>()
+      .with("abandoned", () => true)
+      .with(
+        "internal",
+        "rows_deleted",
+        "bad_request",
+        "auth",
+        "billing",
+        "provider_unavailable",
+        "timed_out",
+        "cancelled",
+        "terminated",
+        () => false,
+      )
+      .exhaustive();
     const rows = await tx
       .update(turns)
       .set({
         status: "failed",
         failureKind,
-        // Only an abandoned turn's own rows owe a wake (chk_turns_settlement_wake).
-        settlementWake: match(failureKind)
-          .returnType<"owed" | "none">()
-          .with("abandoned", () => "owed")
-          .with(
-            "internal",
-            "rows_deleted",
-            "bad_request",
-            "auth",
-            "billing",
-            "provider_unavailable",
-            "timed_out",
-            "cancelled",
-            "terminated",
-            () => "none",
-          )
-          .exhaustive(),
+        settlementWake: found.deferredIds.length > 0 || ownRowsOwe ? "owed" : "none",
       })
-      .where(
-        and(
-          eq(turns.executionKey, executionKey),
-          eq(turns.conversationId, locked.conversationId),
-          eq(turns.status, "open"),
-        ),
-      )
+      .where(and(eq(turns.id, found.id), eq(turns.status, "open")))
       .returning();
     const row = rows[0];
-    if (row === undefined) {
-      const found = await this.findTurnByExecutionKey(tx, executionKey);
-      if (found === undefined) return { kind: "not_found" };
-      assertLockedConversation(locked, found);
-      return { kind: "stale", turn: found };
-    }
+    if (row === undefined) return this.#outcome(tx, found.id, rows);
     const left = await this.#countRows(tx, row.inboundIds);
     const released = await tx
       .update(inboundMessages)
@@ -569,7 +583,7 @@ export class DrizzleTurnStore implements TurnStore {
     const rows = await tx
       .update(turns)
       .set({ settlementWake: "consumed" })
-      .where(and(eq(turns.id, turnId), eq(turns.settlementWake, "owed")))
+      .where(and(eq(turns.id, turnId), inArray(turns.settlementWake, ["owed", "redriven"])))
       .returning();
     return this.#outcome(tx, turnId, rows);
   }

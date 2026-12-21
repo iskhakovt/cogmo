@@ -16,7 +16,7 @@ Industry practice it follows:
 
 A **turn** is the set of `messages` rows in one conversation that share a `last_inbound_message_id`, the **turn cursor**. Both writers stamp every row they write for a turn with that cursor:
 
-- **Chat turns.** `handle-message`'s `create-user-message` (`src/agent/handle-message/record-user-message.ts`) and `persist-new-messages` (`src/agent/handle-message/persist-turn.ts`) use the batch's last inbound.
+- **Chat turns.** The turn workflow's `prepareTurn` (`src/agent/handle-message/record-user-message.ts`) and `persistTurn` (`src/agent/handle-message/persist-turn-rows.ts`) use the batch's last inbound.
 - **Pipeline stage turns.** `run-agentic-stage`'s `persist-stage-prompt` and `persist-new-messages` (`src/agent/pipeline/run-agentic-stage.ts`) use the stage's prompt inbound.
 
 No other code inserts messages: `TranscriptStore.insertMessage` and `insertMessages` (`src/agent/store/transcript.ts`) are the only writers.
@@ -80,7 +80,7 @@ An unanswered **chat** turn's words reach the next chat turn, which admits its r
 
 `conversationTurnConcurrency` counts executing steps, not runs (`src/inngest/concurrency.ts`), so a failed turn's retry can run between a younger turn's steps. In history that predates `turns`, such a retry may hold a reply for inbounds the younger turn re-batched, so one user sentence sits in two turn rows; observed in both, a contradiction counted twice retires a learning rule ("any other turn retires").
 
-- **Root fix: explicit membership** ([turn-batching.md](turn-batching.md)). Admission claims rows into one `turns` row per run, so no two runs answer one batch; a run whose turn failed while it lived reads `failed` before each iteration and at persist, and writes nothing ([crash-recovery.md](crash-recovery.md#late-replies-confirmed) → Late replies).
+- **Root fix: explicit membership** ([turn-batching.md](turn-batching.md)). Admission claims rows into one `turns` row per run, so no two runs answer one batch; a run whose turn failed while it lived reads `failed` before each iteration and at persist, and writes nothing ([turn-workflow.md → Failure modes](turn-workflow.md#failure-modes)).
 - **Batch range.** A turn row that predates `turns` carries its batch range where PR 0 wrote one, which the Covered test reads.
 - **Backstop here.** `superseded` is the Covered test, evaluated at discovery once both turn rows exist and the covering turn is answered, so it catches history from before `turns` (by the range, or the row-order fallback before PR 0). The covering turn observes the words once. Residual: facts in the superseded reply's tool output are not extracted.
 

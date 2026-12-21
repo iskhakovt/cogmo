@@ -4,6 +4,8 @@ import * as R from "remeda";
 import { match } from "ts-pattern";
 import type { Durable } from "../../inngest/durable.js";
 import { logger } from "../../logger.js";
+import type { OwedEventRelay } from "../../temporal/owed/relay.js";
+import type { OwedEventStore } from "../../temporal/store/index.js";
 import type { AttachmentStore } from "../../transport/attachment-store.js";
 import type { DeliveryHandle, DeliveryRouter } from "../../transport/delivery-router.js";
 import type { TransportStore } from "../../transport/store/index.js";
@@ -14,6 +16,7 @@ import type { FrozenTurnInputsValue } from "../store/schema.js";
 import type { Turn } from "../store/turns.js";
 import { refOriginals } from "../stored-content.js";
 import type { Transcript } from "../transcript.js";
+import { failEmptiedTurn } from "../turn/admit-wake.js";
 import type { RecordTurnUserMessageError } from "../turn/record-turn-user-message.js";
 import {
   batchCursors,
@@ -47,6 +50,9 @@ export interface PrepareTurnDeps
   /** Read for the reply targets' voice capability only: preparation opens no stream. */
   deliveryRouter: Pick<DeliveryRouter, "resolveReplyTargets">;
   voiceResolver?: VoiceProviderResolver;
+  /** Where the `rows_deleted` Fail records the settlement wake it owes. */
+  owedEvents: Pick<OwedEventStore, "record">;
+  relay: Pick<OwedEventRelay, "wake">;
 }
 
 /** A prepared turn's voice decision, or a turn that failed before it was prepared. */
@@ -93,8 +99,6 @@ const MAX_BUILDS = 3;
  * unsettled after the last build throws.
  *
  * `turn_failed` for a turn that failed before its inputs were frozen.
- *
- * @public `turnWorkflow`'s `prepareTurn` activity, build step 5.
  */
 export async function prepareTurn(
   deps: PrepareTurnDeps,
@@ -382,6 +386,7 @@ async function build(
     };
   });
   if (profile === undefined) throw new Error(`prepareTurn: no profile ${conversation.profileId}`);
+  if (inboundMessages.length === 0 && turn.userMessageId === null) return failEmptied(deps, turn);
   const snapshot = {
     profileId: conversation.profileId,
     model: profile.model,
@@ -494,6 +499,50 @@ async function build(
     transcript: finalized.transcript,
     sentOriginals: R.unique(history.messages.flatMap(({ content }) => refOriginals(content))),
   };
+}
+
+/**
+ * A turn none of whose rows is left before its user row, every one deleted
+ * with its channel: failed `rows_deleted` under the conversation's lock while
+ * it is open with no user row, as admission's replay fails it, and
+ * `turn_failed`. A turn another attempt gave its user row since this one read
+ * it is `superseded`, to build again over the rows.
+ */
+async function failEmptied(
+  deps: BuildDeps,
+  turn: Extract<Turn, { status: "open" }>,
+): Promise<BuildOutcome> {
+  const emptied = await deps.runInTx(async (tx) => {
+    const locked = await deps.agentStore.lockConversationForTurn(tx, turn.conversationId);
+    if (locked === undefined)
+      throw new Error(`prepareTurn: no conversation ${turn.conversationId}`);
+    const current = await deps.agentStore.getTurn(tx, turn.id);
+    if (current?.status !== "open") return { kind: "settled" } as const;
+    if (current.userMessageId !== null) return { kind: "recorded" } as const;
+    const written = await failEmptiedTurn(
+      tx,
+      { turnStore: deps.agentStore, owedEvents: deps.owedEvents },
+      locked,
+      current,
+    );
+    return { kind: "failed", ...written } as const;
+  });
+  return match(emptied)
+    .returnType<BuildOutcome>()
+    .with({ kind: "settled" }, () => ({ kind: "turn_failed" }))
+    .with({ kind: "recorded" }, () => ({ kind: "superseded" }))
+    .with({ kind: "failed" }, ({ recorded, refused }) => {
+      if (refused.length > 0) {
+        logger.error(
+          { conversationId: turn.conversationId, refused },
+          "prepareTurn: owed events refused",
+        );
+      }
+      // After the commit; the relay's own period covers a lost wake.
+      if (recorded > 0) void deps.relay.wake();
+      return { kind: "turn_failed" };
+    })
+    .exhaustive();
 }
 
 /**

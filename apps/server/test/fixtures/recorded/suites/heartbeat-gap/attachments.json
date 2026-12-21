@@ -1,0 +1,14 @@
+{
+  "fixtures": [
+    {
+      "match": {
+        "systemMessage": [
+          "heartbeat-gap attachments workload"
+        ]
+      },
+      "response": {
+        "content": "I have the images and the notes."
+      }
+    }
+  ]
+}

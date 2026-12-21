@@ -221,8 +221,8 @@ async function loadInboundOgg(): Promise<Buffer> {
  * collects.
  *
  * The retry covers the gap between the assistant row committing inside
- * `persist-new-messages` and the step returning, where the iteration count is
- * recorded.
+ * `persistTurn` and the activity recording the iteration count after the
+ * commit.
  */
 type CollectedMetric = ResourceMetrics["scopeMetrics"][number]["metrics"][number];
 
@@ -477,9 +477,8 @@ describe("message pipeline", () => {
       })
       .returning({ id: channelSessions.id });
 
-    // Inbound OGG bytes — fed into AttachmentStore so the orchestrator's
-    // transcribe-voice step downloads + STT's them via the intercepted
-    // OpenAI client.
+    // Inbound OGG bytes — fed into AttachmentStore so the turn's
+    // `prepareTurn` downloads + STT's them via the intercepted OpenAI client.
     const inboundOgg = await loadInboundOgg();
     const { S3Client } = await import("@aws-sdk/client-s3");
     const s3 = new S3Client({
@@ -589,11 +588,7 @@ describe("message pipeline", () => {
       "cogmo.llm.tokens",
     ]);
 
-    // `inngest.execution` is opened by Inngest's engine unconditionally via
-    // the global tracer; it's the per-function-run span our domain spans
-    // parent under. Verifying it appears confirms the engine integration.
-    // It ends with the whole invocation, after the turn's metrics are recorded.
-    const spans = await collectSpansWhen(otel, "inngest.execution");
+    const spans = await collectSpansWhen(otel, "chat");
     const chatSpans = spans.filter((s) => s.name === "chat");
     expect(chatSpans.length).toBeGreaterThanOrEqual(1);
     const first = chatSpans[0]!;

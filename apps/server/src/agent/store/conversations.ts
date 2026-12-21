@@ -52,9 +52,9 @@ export interface ConversationStore {
   >;
 
   /**
-   * Write the auto-repair cooldown blob. Called by `recover-conversation`
-   * after `handle-message` exhausts retries — the caller computes the
-   * next blob from the prior one via `nextCooldownState` and passes it
+   * Write the auto-repair cooldown blob. Called by Fail
+   * (`agent/turn/fail-turn.ts`) when it fails a turn: the caller computes
+   * the next blob from the prior one via `nextCooldownState` and passes it
    * here. The store is unaware of the curve; it just persists the row.
    */
   writeCooldownState(tx: Transaction, conversationId: string, state: CooldownState): Promise<void>;

@@ -34,8 +34,6 @@ export function responseReadyId(messageId: string): string {
  * idle timer, and the next reply arms a new one. A contract refusal is a bug in
  * the emitter that no retry clears: it is logged and counted as `refused`, for
  * the operator. The reply is delivered either way, so the turn completes.
- *
- * Runs inside the `send-response` step.
  */
 export async function announceReply(
   deps: { publisher: EventPublisher },

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { CODING_TASK_FAILURE_REASONS } from "../agent/coding/types.js";
 import { MAX_GATE_REMINDERS, MAX_SLUG_LENGTH } from "../agent/pipeline/types.js";
+import { turnDegradeReason } from "../agent/store/schema.js";
 import { SKILL_RISK_REASONS } from "../skills/risk-reasons.js";
 import { skillRiskTier } from "../skills/store/schema.js";
 import { SKILL_EFFECTS } from "../skills/types.js";
@@ -8,13 +9,16 @@ import { boundaryResolvedReason } from "../transport/boundary/resolved-reason.js
 import {
   boundaryResolvedEvent,
   buildConversationCooldownClearedEvent,
+  buildTurnWakeEvent,
   codingTaskFailed,
+  conversationDegraded,
   inboundArrived,
   inboundReady,
   pipelineGatePending,
   pipelineStageDue,
   responseReady,
   skillsDeployOutcome,
+  turnWake,
 } from "./events.js";
 
 describe("inboundArrived", () => {
@@ -51,6 +55,56 @@ describe("inbound/ready", () => {
       { ...base, triggerInboundId: "in-1", origin: "maxwait" },
     ]) {
       expect(inboundReady.schema.safeParse(data).success).toBe(false);
+    }
+  });
+});
+
+describe("turn/wake", () => {
+  const base = { conversationId: "conv-1" };
+
+  it.each([
+    {
+      name: "a window wake with no origin",
+      ready: { ...base, triggerInboundId: "in-1" },
+      wake: { ...base, origin: "window", triggerInboundId: "in-1" },
+    },
+    {
+      name: "a triggerless window wake",
+      ready: { ...base, triggerInboundId: null, origin: "window" },
+      wake: { ...base, origin: "window", triggerInboundId: null },
+    },
+    {
+      name: "a settlement wake",
+      ready: { ...base, triggerInboundId: null, origin: "settlement", turnId: "turn-1" },
+      wake: { ...base, origin: "settlement", triggerInboundId: null, turnId: "turn-1" },
+    },
+    {
+      name: "a lapse wake",
+      ready: { ...base, triggerInboundId: null, origin: "cooldown_lapse" },
+      wake: { ...base, origin: "cooldown_lapse", triggerInboundId: null },
+    },
+  ] as const)("routes $name to its origin's shape, keyed on the routed wake", ({ ready, wake }) => {
+    const { name, id, data } = buildTurnWakeEvent({ id: "ready-1", data: ready });
+
+    expect({ name, id, data }).toEqual({
+      name: "turn/wake",
+      id: "turn-wake-ready-1",
+      data: { ...wake, wakeEventId: "ready-1" },
+    });
+    expect(turnWake.schema.parse(data)).toEqual(data);
+  });
+
+  it("refuses a wake without its origin or wake id, and a field of another origin", () => {
+    const wake = { ...base, wakeEventId: "ready-1" };
+    for (const data of [
+      { ...base, origin: "window", triggerInboundId: null },
+      { ...wake, triggerInboundId: "in-1" },
+      { ...wake, origin: "window", triggerInboundId: "in-1", turnId: "turn-1" },
+      { ...wake, origin: "settlement", triggerInboundId: null },
+      { ...wake, origin: "cooldown_lapse", triggerInboundId: "in-1" },
+      { ...wake, wakeEventId: "", origin: "window", triggerInboundId: null },
+    ]) {
+      expect(turnWake.schema.safeParse(data).success).toBe(false);
     }
   });
 });
@@ -121,6 +175,25 @@ describe("pipeline/gate.pending bounds", () => {
 describe("conversation/boundary/resolved", () => {
   it("accepts exactly the reasons a hold resolves with", () => {
     expect(boundaryResolvedEvent.schema.shape.reason.options).toEqual([...boundaryResolvedReason]);
+  });
+});
+
+describe("conversation/degraded", () => {
+  const degraded = (reason: string) => ({
+    conversationId: "c",
+    runId: "handle-message:w",
+    triggerInboundId: null,
+    subtype: null,
+    reason,
+  });
+
+  it("accepts each reason turn_iterations.degrade_reason stores, and no free text", () => {
+    for (const reason of turnDegradeReason.enumValues) {
+      expect(conversationDegraded.schema.safeParse(degraded(reason)).success).toBe(true);
+    }
+    expect(
+      conversationDegraded.schema.safeParse(degraded("the model looped on a tool")).success,
+    ).toBe(false);
   });
 });
 

@@ -27,9 +27,9 @@ import { observerFunction } from "../agent/evolution/index.js";
 import { createIdleTimerActivities, idleTimerFunction } from "../agent/idle-timer.js";
 import { pipelineGateFunctions } from "../agent/pipeline/gate-functions.js";
 import { loadGateInstructions } from "../agent/pipeline/load-gate-instructions.js";
-import { recoverConversationFunction } from "../agent/recover-conversation.js";
 import { scheduledTaskFireFunction } from "../agent/scheduling/scheduled-task-fire.js";
 import { scheduledTaskTickerFunction } from "../agent/scheduling/ticker.js";
+import { turnFunctions } from "../agent/turn-functions.js";
 import { createWebTools } from "../agent/web-tools.js";
 import { env } from "../env.js";
 import { channelChecks } from "../liveness/channel-check.js";
@@ -97,8 +97,8 @@ export function temporalFunctions(): RegisteredFunction[] {
     ...pipelineGateFunctions(),
     pipelineGatePromptFunction,
     observerFunction(),
-    recoverConversationFunction,
     cooldownLapseWakeFunction,
+    ...turnFunctions(),
   ];
 }
 
@@ -160,7 +160,7 @@ export async function bootstrapRuntime(
   core: CoreDeps,
   sandbox: SandboxDeps,
   skillRunner: SkillRunnerImpl,
-  orchestration: Pick<Orchestration, "publisher" | "dispatcher">,
+  orchestration: Pick<Orchestration, "publisher" | "dispatcher" | "temporal">,
   opts: BootstrapOptions = {},
 ): Promise<RuntimeDeps> {
   const { publisher } = orchestration;
@@ -238,6 +238,7 @@ export async function bootstrapRuntime(
       skillRunner,
       mcpRegistry,
       owedRelay,
+      temporal: orchestration.temporal,
     },
     opts,
   );
@@ -281,12 +282,7 @@ export async function bootstrapRuntime(
   };
 
   // biome-ignore lint/suspicious/noExplicitAny: Inngest function types vary by trigger
-  const functions: any[] = [
-    agent.handleMessage,
-    agent.handleMessageReconcile,
-    agent.pipelineStageRunner,
-    ...transport.channelFunctions,
-  ];
+  const functions: any[] = [agent.pipelineStageRunner, ...transport.channelFunctions];
   // The activities of `temporalFunctions()`, by name.
   const temporalActivities: RuntimeDeps["temporalActivities"] = {
     ...modelCatalogActivities(core),

@@ -3,7 +3,6 @@
  * `design/agent-resilience.md` → Cooldown curve.
  */
 
-import type { CooldownCauseClass } from "../inngest/events.js";
 import type { CooldownState } from "./store/schema.js";
 
 /** Seconds. First cooldown after a fresh failure. */
@@ -36,7 +35,7 @@ export function nextCooldownState(prior: CooldownState | null, now: Date): Coold
 
 /**
  * `true` when the conversation is in the Open state — an inbound should
- * skip `handle-message`'s main flow and get a terse in-cooldown reply.
+ * open no turn and get a terse in-cooldown reply.
  * Once the cooldown elapses (Half-open), the predicate returns `false`
  * and the next inbound runs as a normal probe turn.
  */
@@ -48,9 +47,20 @@ export function isInCooldown(state: CooldownState | null, now: Date): boolean {
 /** The lapse wake's caps, carried in its trigger: its check budget and shortest recheck wait. */
 export const COOLDOWN_LAPSE_CAPS = { maxChecks: 5, minRecheckMs: 1_000 } as const;
 
-/** The `conversation/cooldown/entered` id of the failed run whose write armed a cooldown. */
-export function cooldownEnteredEventId(runId: string): string {
-  return `cooldown-entered-${runId}`;
+/**
+ * The `conversation/cooldown/entered` id of the write that armed a cooldown,
+ * by the Fail's write key: one per arming write.
+ */
+export function cooldownEnteredEventId(key: string): string {
+  return `cooldown-entered-${key}`;
+}
+
+/**
+ * The `conversation/cooldown/cleared` id of a clear, keyed on the cleared
+ * epoch: two clears of one cooldown are one event.
+ */
+export function cooldownClearedEventId(conversationId: string, lastErroredAt: string): string {
+  return `cooldown-cleared-${conversationId}-${lastErroredAt}`;
 }
 
 /**
@@ -99,24 +109,6 @@ export function formatRemainingCooldown(state: CooldownState, now: Date): string
  */
 export function buildInCooldownReply(state: CooldownState, now: Date): string {
   return `I hit an error on the last message and I'm waiting before trying again. Try again in ${formatRemainingCooldown(state, now)}.`;
-}
-
-/**
- * Map the `conversation/errored.errorClass` field onto the
- * `causeClass` taxonomy. v1 mapping:
- *  - `"NonRetriableError"` → `"B"`
- *  - `"WorkerDeath"` (injected by `handle-message-reconcile`) → `"A"`
- *  - else → `"bug"` (residual bucket — covers retriable-class errors
- *    that exhausted Inngest retries AND history-invariant violations
- *    that don't have a typed Error class today).
- *
- * Refine when a typed `HistoryInvariantError` lands and/or when
- * retriable-class names need to map to `"A"` precisely.
- */
-export function deriveCauseClass(errorClass: string): CooldownCauseClass {
-  if (errorClass === "NonRetriableError") return "B";
-  if (errorClass === "WorkerDeath") return "A";
-  return "bug";
 }
 
 /**

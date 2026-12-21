@@ -13,7 +13,7 @@ Personal life-management agent runtime. Long-running Node.js process that orches
 | **Channel Session** | Maps a platform address to an active conversation (a Telegram DM, a Direct event address, a Web UI tab). Invisible to the agent — only the transport layer manages sessions. |
 | **Conversation** | A dialogue thread with shared LLM context. No explicit lifecycle — just goes idle. |
 | **Profile** | A named agent configuration: base prompt, model, enabled tools. Conversations use a profile. |
-| **Orchestrator** | The `handle-message` Inngest function. Thin controller — resolves session, constructs scoped service, calls the agent loop, emits response events. Zero business logic. |
+| **Orchestrator** | `handle-message`, the turn workflow ([turn-workflow.md](turn-workflow.md)). Thin controller — its activities admit the turn, construct the scoped service, run the loop's iterations and tool calls, persist and deliver the reply. Zero business logic. |
 | **Control Command** | A channel command that doesn't go through the orchestrator (`/new`, `/profile`, `/model`, `/voice`). Intercepted by the channel adapter, executed via domain services directly. Instant response, no LLM call. Distinct from regular messages which flow through the full pipeline. |
 | **Steering Rules** | Dynamic behavioral rules stored as DB rows, injected into system prompts at invocation time. Can be global or scoped to a profile. Managed by evolution stages. |
 | **Observer** | Post-conversation extraction. Runs after a conversation goes idle, extracts facts into Hindsight memory. |

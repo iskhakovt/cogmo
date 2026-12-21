@@ -14,8 +14,8 @@ import { errorMessage, type TelegramCommandContext } from "./reply.js";
  * `/repair`              → acts on the current session's conversation.
  * `/repair <alias|uuid>` → acts on the named conversation.
  *
- * The user-facing escape hatch over `recover-conversation`'s automated
- * cooldown write. Idempotent — repairing a conversation that isn't
+ * The user-facing escape hatch over the cooldown a failed turn arms.
+ * Idempotent — repairing a conversation that isn't
  * cooling down succeeds with a "no-op" reply rather than erroring.
  */
 export async function handleRepair(

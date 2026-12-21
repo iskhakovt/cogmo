@@ -13,7 +13,7 @@ import { type FileWorker, startFileWorker } from "./file-worker.js";
 import { fileDefaultUserId, fileLlmockUrl } from "./integration-file.js";
 
 /**
- * LLM-driven MCP pipeline integration test. Drives `handle-message`
+ * LLM-driven MCP pipeline integration test. Drives the chat turn
  * end-to-end through the production registry / pool / dispatcher
  * pipeline and the production `HostRunner` — the test's MCP server runs
  * in `globalSetup` over Streamable HTTP, so every worker reaches the same
@@ -30,7 +30,7 @@ import { fileDefaultUserId, fileLlmockUrl } from "./integration-file.js";
  *    echoed payload.
  *
  * Assertion strategy: poll the persisted `messages` table for the final
- * assistant turn rather than registering an Inngest function to capture
+ * assistant turn rather than registering a function to capture
  * `directOutbound`. The persisted turn is the most direct record of what
  * this test is about; the outbound event itself is covered by
  * `pipeline.integration.test.ts`'s `processes inbound/arrived end-to-end`
@@ -59,10 +59,10 @@ beforeAll(async () => {
   bootstrapped = await bootstrap({ providerOverride: provider });
   const { inngest, functions } = bootstrapped;
 
-  // Connect this worker so production functions (handle-message, the
-  // direct-channel adapter, etc.) are reachable from the gateway.
-  // No test capture function: the assertion polls `messages` directly (see
-  // the file header).
+  // Connect this worker so the app's Inngest functions (the direct-channel
+  // adapter, etc.) are reachable from the gateway; the turn runs on the
+  // file's Temporal worker. No test capture function: the assertion polls
+  // `messages` directly (see the file header).
   connection = await connect({ apps: [{ client: inngest, functions }] });
   temporalWorker = await startFileWorker(bootstrapped);
 });

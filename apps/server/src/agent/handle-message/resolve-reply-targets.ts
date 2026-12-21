@@ -30,8 +30,6 @@ export interface EndingTurn {
  * sessions with the receive-all overlay, or broadcast for a `scheduled`
  * batch), each with `text`, and `voice` where the frozen voice mode asks and
  * the session's adapter has `sendVoice`. A read: it writes nothing.
- *
- * @public `turnWorkflow`'s `resolveReplyTargets` activity, build step 5.
  */
 export async function resolveReplyTargets(
   deps: ResolveReplyTargetsDeps,

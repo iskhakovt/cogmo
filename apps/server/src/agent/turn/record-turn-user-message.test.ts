@@ -1,5 +1,6 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import type { Database, Transactor } from "../../db/index.js";
+import { DrizzleOwedEventStore } from "../../temporal/store/index.js";
 import { seedConversation } from "../../test/agent-store-fixtures.js";
 import { assertKind, expectDefined } from "../../test/assertions.js";
 import { createTestDatabase, truncateAll } from "../../test/pglite.js";
@@ -44,7 +45,12 @@ async function admitted(conv: Seeded): Promise<{ row: string; turnId: string }> 
   const row = expectDefined(inserted, "inbound row").id;
   const admission = (
     await admitWake(
-      { runInTx: tx, turnStore: agentStore },
+      {
+        runInTx: tx,
+        turnStore: agentStore,
+        owedEvents: new DrizzleOwedEventStore(),
+        relay: { wake: async () => undefined },
+      },
       {
         conversationId: conv.conversationId,
         executionKey: "inngest:run-1",

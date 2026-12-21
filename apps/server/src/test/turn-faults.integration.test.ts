@@ -1,0 +1,522 @@
+/// <reference path="../../test/vitest.d.ts" />
+
+/**
+ * The chat turn on the full stack, `bootstrap()`'s functions and activities
+ * on the file's Temporal workers, through faults a unit can't show
+ * (design/turn-workflow.md → Tests):
+ *
+ * - a worker shut down mid-stream and mid-tool: the attempt ends
+ *   `worker_shutdown`, its retry runs on a second worker at a larger lease,
+ *   and the turn replies once;
+ * - an attempt that goes silent mid-stream, as a dead worker's does: the
+ *   server times it out, its retry takes the iteration at a larger lease, and
+ *   the late attempt ends `timed_out`;
+ * - no content in any workflow's history across those turns, a tool's input
+ *   and a provider's refusal.
+ *
+ * The model is a stub that answers by the marker in the turn's first user
+ * message, so the file has no cassette.
+ */
+
+import { randomUUID } from "node:crypto";
+import { historyToJSON } from "@temporalio/common/proto-utils";
+import { and, asc, eq, sql } from "drizzle-orm";
+import { connect } from "inngest/connect";
+import pino from "pino";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { z } from "zod";
+import { turnIterations, turns, turnToolResults } from "../agent/store/schema/turns.js";
+import { coreMemoryBlocks, messages, profiles } from "../agent/store/schema.js";
+import { db } from "../db/index.js";
+import { bootstrap } from "../index.js";
+import { buildInboundArrivedEvent, directOutbound } from "../inngest/events.js";
+import { anthropicAttachmentLimits } from "../llm/attachment-limits.js";
+import type { LlmProvider } from "../llm/provider.js";
+import type { ChatOptions, ChatParams, ChatStreamFrame, LlmResponse } from "../llm/types.js";
+import { channelSessions, channels, inboundMessages } from "../transport/store/schema.js";
+import { expectDefined, expectOk } from "./assertions.js";
+import { type FileWorker, startFileWorker } from "./file-worker.js";
+import { createIsolatedUser } from "./isolated-user.js";
+import { fileTemporal } from "./worker-temporal.js";
+
+/** Each scenario's user message carries its marker; every marker is content no history may hold. */
+const STREAM_PROMPT = "stream-marker-3b9f: tell me about lighthouses";
+const TOOL_PROMPT = "tool-marker-51d2: remember my project";
+const STALL_PROMPT = "stall-marker-e07a: tell me about tides";
+const REFUSED_PROMPT = "refused-marker-9c44: this request is refused";
+const STREAM_REPLY = "reply-stream-0d1c: lighthouses guide ships.";
+const TOOL_REPLY = "reply-tool-7a63: saved.";
+const STALL_REPLY = "reply-stall-4e85: tides follow the moon.";
+const PARTIAL_TEXT = "partial-text-a2f0 ";
+const TOOL_CONTENT = "tool-input-6f17: building a boat";
+const REFUSAL_TEXT = "refusal-text-b830";
+const CONTENT = [
+  STREAM_PROMPT,
+  TOOL_PROMPT,
+  STALL_PROMPT,
+  REFUSED_PROMPT,
+  STREAM_REPLY,
+  TOOL_REPLY,
+  STALL_REPLY,
+  PARTIAL_TEXT.trim(),
+  TOOL_CONTENT,
+  REFUSAL_TEXT,
+];
+
+/** Longer than `TURN_HEARTBEAT_TIMEOUT` (15 s), so the server times the silent attempt out. */
+const SILENCE_MS = 22_000;
+
+const usage = { inputTokens: 10, outputTokens: 5 };
+
+/** The text of the turn's first user message, its turn context included. */
+function firstUserText(params: ChatParams): string {
+  const first = params.messages.find((m) => m.role === "user");
+  if (first === undefined) return "";
+  return typeof first.content === "string"
+    ? first.content
+    : first.content
+        .filter((block) => block.type === "text")
+        .map((block) => block.text)
+        .join("\n");
+}
+
+/** Whether the request's last message carries a tool's result. */
+function afterTool(params: ChatParams): boolean {
+  const last = params.messages.at(-1);
+  return (
+    last !== undefined &&
+    typeof last.content !== "string" &&
+    last.content.some((block) => block.type === "tool_result")
+  );
+}
+
+/** Resolves when `signal` aborts, rejecting with its reason. */
+function aborted(signal: AbortSignal | undefined): Promise<never> {
+  return new Promise((_, reject) => {
+    if (signal === undefined) return;
+    if (signal.aborted) reject(signal.reason);
+    signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+  });
+}
+
+/** Model streams started, per scenario prompt, in order. */
+const streamsStarted: string[] = [];
+
+/** Released by the mid-tool scenario once its worker is shutting down. */
+let coreMemoryLock: { release: () => void; held: Promise<void> } | null = null;
+
+/** Holds `core_memory_blocks` in an open transaction until released, so a write to it waits. */
+async function lockCoreMemory(): Promise<void> {
+  let release = () => {};
+  const released = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let locked = () => {};
+  const isLocked = new Promise<void>((resolve) => {
+    locked = resolve;
+  });
+  const held = db.transaction(async (tx) => {
+    await tx.execute(sql`LOCK TABLE core_memory_blocks IN ACCESS EXCLUSIVE MODE`);
+    locked();
+    await released;
+  });
+  coreMemoryLock = { release, held };
+  await isLocked;
+}
+
+async function* script(
+  params: ChatParams,
+  options: ChatOptions | undefined,
+): AsyncGenerator<ChatStreamFrame> {
+  const text = firstUserText(params);
+  const prompt =
+    [STREAM_PROMPT, TOOL_PROMPT, STALL_PROMPT, REFUSED_PROMPT].find((p) => text.includes(p)) ??
+    text;
+  const done = (stopReason: "end_turn" | "tool_use"): ChatStreamFrame => ({
+    type: "done",
+    meta: { stopReason, model: params.model, usage },
+  });
+  if (afterTool(params)) {
+    yield { type: "text_delta", text: TOOL_REPLY };
+    yield done("end_turn");
+    return;
+  }
+  const attempt = streamsStarted.filter((p) => p === prompt).length + 1;
+  streamsStarted.push(prompt);
+  if (prompt === REFUSED_PROMPT) {
+    throw Object.assign(new Error(`invalid request: ${REFUSAL_TEXT}`), { status: 400 });
+  }
+  if (prompt === TOOL_PROMPT) {
+    if (attempt === 1) await lockCoreMemory();
+    yield {
+      type: "tool_start",
+      id: "toolu_turn_faults_1",
+      name: "core_memory_update",
+      input: { key: "projects", content: TOOL_CONTENT },
+    };
+    yield done("tool_use");
+    return;
+  }
+  if (prompt === STREAM_PROMPT || prompt === STALL_PROMPT) {
+    if (attempt === 1) {
+      yield { type: "text_delta", text: PARTIAL_TEXT };
+      if (prompt === STALL_PROMPT) {
+        // The whole process stops, as a dead worker's would: no heartbeat leaves it.
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, SILENCE_MS);
+      }
+      // Ends only on the attempt's cancellation.
+      await aborted(options?.signal);
+    }
+    yield { type: "text_delta", text: prompt === STREAM_PROMPT ? STREAM_REPLY : STALL_REPLY };
+    yield done("end_turn");
+    return;
+  }
+  yield { type: "text_delta", text: "ok" };
+  yield done("end_turn");
+}
+
+const stubProvider: LlmProvider = {
+  name: "turn-faults-stub",
+  async chat(params): Promise<LlmResponse> {
+    return {
+      content: [{ type: "text", text: "ok" }],
+      stopReason: "end_turn",
+      model: params.model,
+      usage,
+    };
+  },
+  chatStream: script,
+  async countTokens() {
+    return 100;
+  },
+  attachmentLimits: anthropicAttachmentLimits,
+};
+
+/** One attempt line of the worker's activity interceptor, the fields these tests read. */
+const AttemptLineSchema = z.object({
+  msg: z.enum(["activity attempt started", "activity attempt ended"]),
+  activityType: z.string(),
+  attempt: z.number(),
+  turnId: z.string().optional(),
+  lease: z.number().optional(),
+  settled: z.string().optional(),
+  cancellation: z.string().optional(),
+});
+type AttemptLine = z.infer<typeof AttemptLineSchema>;
+
+const attemptLines: AttemptLine[] = [];
+const workerLogger = pino(
+  { level: "info" },
+  {
+    write(line: string) {
+      const parsed = AttemptLineSchema.safeParse(JSON.parse(line));
+      if (parsed.success) attemptLines.push(parsed.data);
+    },
+  },
+);
+
+function linesOf(turnId: string, activityType: string, msg: "started" | "ended"): AttemptLine[] {
+  return attemptLines.filter(
+    (l) =>
+      l.turnId === turnId && l.activityType === activityType && l.msg === `activity attempt ${msg}`,
+  );
+}
+
+let app: Awaited<ReturnType<typeof bootstrap>>;
+let connection: Awaited<ReturnType<typeof connect>>;
+/** The worker polling the file's task queue; a scenario that stops it starts the next. */
+let worker: FileWorker | undefined;
+let userId: string;
+let profileId: string;
+let directChannelId: string;
+const outbound: Array<{ platformAddress: string; content: string }> = [];
+
+beforeAll(async () => {
+  app = await bootstrap({ providerOverride: stubProvider });
+  const capture = app.inngest.createFunction(
+    { id: "test-capture-turn-faults-outbound", triggers: [directOutbound] },
+    async ({ event }) => {
+      outbound.push({ platformAddress: event.data.platformAddress, content: event.data.content });
+    },
+  );
+  connection = await connect({
+    apps: [{ client: app.inngest, functions: [...app.functions, capture] }],
+  });
+  worker = await startFileWorker(app, { logger: workerLogger });
+
+  userId = await createIsolatedUser(db);
+  const profile = await app.runInTx((tx) =>
+    app.agentStore
+      .createProfile(tx, {
+        userId,
+        name: `turn-faults-${randomUUID().slice(0, 8)}`,
+        basePrompt: "You answer briefly.",
+        model: "stub-model",
+        toolSet: ["core_memory_update"],
+      })
+      .then(expectOk),
+  );
+  profileId = profile.id;
+  // Recall would reach Hindsight on every turn; the faults don't need it.
+  await db.update(profiles).set({ autoRecall: "off" }).where(eq(profiles.id, profileId));
+  directChannelId = expectDefined(
+    (
+      await db
+        .select({ id: channels.id })
+        .from(channels)
+        .where(eq(channels.type, "direct"))
+        .limit(1)
+    )[0],
+    "direct channel",
+  ).id;
+}, 60_000);
+
+afterAll(async () => {
+  coreMemoryLock?.release();
+  if (connection) await connection.close();
+  await worker?.stop();
+  await app?.orchestration.temporal.close();
+});
+
+/** A conversation on the direct channel, and the turn its one inbound `prompt` starts. */
+async function startTurn(prompt: string): Promise<{ conversationId: string; address: string }> {
+  const conversation = await app.runInTx((tx) =>
+    app.agentStore.createConversation(tx, { userId, profileId, isPrivate: true }),
+  );
+  const address = `turn-faults-${conversation.id}`;
+  const [session] = await db
+    .insert(channelSessions)
+    .values({
+      channelId: directChannelId,
+      platformAddress: address,
+      conversationId: conversation.id,
+      status: "active",
+      receive: "routed",
+    })
+    .returning({ id: channelSessions.id });
+  const [inbound] = await db
+    .insert(inboundMessages)
+    .values({
+      channelSessionId: expectDefined(session, "session").id,
+      conversationId: conversation.id,
+      content: prompt,
+      platformTs: new Date(),
+      source: "user",
+      batchStatus: "pending",
+    })
+    .returning({ id: inboundMessages.id });
+  await app.orchestration.publisher.send(
+    buildInboundArrivedEvent({
+      conversationId: conversation.id,
+      inboundMessageId: expectDefined(inbound, "inbound").id,
+    }),
+  );
+  return { conversationId: conversation.id, address };
+}
+
+async function turnOf(conversationId: string) {
+  return vi.waitFor(
+    async () =>
+      expectDefined(
+        (await db.select().from(turns).where(eq(turns.conversationId, conversationId)))[0],
+        "the conversation's turn",
+      ),
+    { timeout: 20_000, interval: 100 },
+  );
+}
+
+function waitForStream(prompt: string, count: number): Promise<void> {
+  return vi.waitFor(
+    () => {
+      if (streamsStarted.filter((p) => p === prompt).length < count)
+        throw new Error(`stream ${count} of ${JSON.stringify(prompt)} has not started yet`);
+    },
+    { timeout: 30_000, interval: 100 },
+  );
+}
+
+/** Waits for the reply to reach `address`, then gives a second delivery time to land. */
+async function deliveredOnce(address: string, text: string): Promise<void> {
+  const to = () => outbound.filter((o) => o.platformAddress === address);
+  await vi.waitFor(
+    () => {
+      if (!to().some((o) => o.content.includes(text)))
+        throw new Error(`no delivery to ${address} yet`);
+    },
+    { timeout: 60_000, interval: 250 },
+  );
+  await new Promise((resolve) => setTimeout(resolve, 2_000));
+  const delivered = to();
+  expect(delivered).toHaveLength(1);
+  expect(expectDefined(delivered[0], "the delivery").content).toContain(text);
+}
+
+/** The stored assistant rows' text, in order. */
+async function assistantText(conversationId: string): Promise<string[]> {
+  const rows = await db
+    .select()
+    .from(messages)
+    .where(and(eq(messages.conversationId, conversationId), eq(messages.role, "assistant")))
+    .orderBy(asc(messages.id));
+  return rows.flatMap((row) =>
+    typeof row.content === "string"
+      ? [row.content]
+      : row.content.flatMap((block) => (block.type === "text" ? [block.text] : [])),
+  );
+}
+
+/**
+ * Shuts the polling worker down and starts another on the queue once it has
+ * stopped: one process holds one worker per queue, and the server keeps the
+ * retry until the new worker polls. `whileStopping` runs during the shutdown.
+ */
+async function replaceWorker(whileStopping: () => Promise<void>): Promise<void> {
+  const stopping = expectDefined(worker, "the running worker").stop();
+  worker = undefined;
+  await whileStopping();
+  await stopping;
+  worker = await startFileWorker(app, { logger: workerLogger });
+}
+
+/** A history as text, every payload's bytes decoded, so content in any payload shows. */
+function readable(history: Parameters<typeof historyToJSON>[0]): string {
+  const decoded: unknown = JSON.parse(historyToJSON(history), (key, value: unknown) =>
+    key === "data" && typeof value === "string"
+      ? Buffer.from(value, "base64").toString("utf8")
+      : value,
+  );
+  return JSON.stringify(decoded);
+}
+
+const conversationsSeen: string[] = [];
+
+describe("the chat turn through worker faults", { timeout: 120_000 }, () => {
+  it("retries a stream whose worker shut down on another worker, at a larger lease", async () => {
+    const { conversationId, address } = await startTurn(STREAM_PROMPT);
+    conversationsSeen.push(conversationId);
+    await waitForStream(STREAM_PROMPT, 1);
+    const turn = await turnOf(conversationId);
+
+    await replaceWorker(async () => {});
+    await deliveredOnce(address, STREAM_REPLY);
+
+    const [first] = linesOf(turn.id, "llmIteration", "ended");
+    expect(first).toMatchObject({ attempt: 1, settled: "failed", cancellation: "worker_shutdown" });
+    const retry = expectDefined(
+      linesOf(turn.id, "llmIteration", "started").find((l) => l.attempt === 2),
+      "the retry's start line",
+    );
+    expect(retry.lease).toBeGreaterThan(expectDefined(first?.lease, "the first lease"));
+    const [iteration] = await db
+      .select()
+      .from(turnIterations)
+      .where(eq(turnIterations.turnId, turn.id));
+    expect(iteration).toMatchObject({ iteration: 1, status: "completed", lease: retry.lease });
+    expect(await assistantText(conversationId)).toEqual([STREAM_REPLY]);
+    expect((await turnOf(conversationId)).status).toBe("completed");
+  });
+
+  it("retries a tool call whose worker shut down mid-handler, and settles it once", async () => {
+    const { conversationId, address } = await startTurn(TOOL_PROMPT);
+    conversationsSeen.push(conversationId);
+    const turn = await turnOf(conversationId);
+    await vi.waitFor(
+      async () => {
+        const [row] = await db
+          .select()
+          .from(turnToolResults)
+          .where(eq(turnToolResults.turnId, turn.id));
+        if (row?.status !== "started") throw new Error("the tool call has not started yet");
+      },
+      { timeout: 30_000, interval: 100 },
+    );
+
+    await replaceWorker(async () => {
+      // Past the shutdown's grace time, so the handler's attempt has seen its cancellation.
+      await new Promise((resolve) => setTimeout(resolve, 3_000));
+      const lock = expectDefined(coreMemoryLock, "the core memory lock");
+      lock.release();
+      await lock.held;
+    });
+    await deliveredOnce(address, TOOL_REPLY);
+
+    const [first] = linesOf(turn.id, "toolCall", "ended");
+    expect(first).toMatchObject({ attempt: 1, settled: "failed", cancellation: "worker_shutdown" });
+    const retry = expectDefined(
+      linesOf(turn.id, "toolCall", "started").find((l) => l.attempt === 2),
+      "the retry's start line",
+    );
+    expect(retry.lease).toBeGreaterThan(expectDefined(first?.lease, "the first lease"));
+    const rows = await db.select().from(turnToolResults).where(eq(turnToolResults.turnId, turn.id));
+    expect(rows).toEqual([
+      expect.objectContaining({ position: 0, status: "settled", lease: retry.lease }),
+    ]);
+    const blocks = await db
+      .select({ content: coreMemoryBlocks.content })
+      .from(coreMemoryBlocks)
+      .where(eq(coreMemoryBlocks.key, "projects"));
+    expect(blocks.map((b) => b.content)).toContain(TOOL_CONTENT);
+    expect(await assistantText(conversationId)).toEqual([TOOL_REPLY]);
+    expect((await turnOf(conversationId)).status).toBe("completed");
+  });
+
+  it("times out a silent attempt, and its retry takes the iteration at a larger lease", async () => {
+    const { conversationId, address } = await startTurn(STALL_PROMPT);
+    conversationsSeen.push(conversationId);
+    await deliveredOnce(address, STALL_REPLY);
+    const turn = await turnOf(conversationId);
+
+    await vi.waitFor(
+      () => {
+        if (linesOf(turn.id, "llmIteration", "ended").length < 2)
+          throw new Error("the late attempt has not ended yet");
+      },
+      { timeout: 30_000, interval: 250 },
+    );
+    const late = expectDefined(
+      linesOf(turn.id, "llmIteration", "ended").find((l) => l.attempt === 1),
+      "the late attempt's end line",
+    );
+    expect(late).toMatchObject({ settled: "failed", cancellation: "timed_out" });
+    const retry = expectDefined(
+      linesOf(turn.id, "llmIteration", "started").find((l) => l.attempt === 2),
+      "the retry's start line",
+    );
+    expect(retry.lease).toBeGreaterThan(expectDefined(late.lease, "the late lease"));
+    const [iteration] = await db
+      .select()
+      .from(turnIterations)
+      .where(eq(turnIterations.turnId, turn.id));
+    expect(iteration).toMatchObject({ iteration: 1, status: "completed", lease: retry.lease });
+    expect(await assistantText(conversationId)).toEqual([STALL_REPLY]);
+  });
+
+  it("fails a refused turn, and no workflow's history holds the turns' content", async () => {
+    const { conversationId, address } = await startTurn(REFUSED_PROMPT);
+    conversationsSeen.push(conversationId);
+    await vi.waitFor(
+      async () => {
+        const turn = await turnOf(conversationId);
+        if (turn.status !== "failed") throw new Error("the refused turn has not failed yet");
+        expect(turn.failureKind).toBe("bad_request");
+      },
+      { timeout: 30_000, interval: 250 },
+    );
+    await vi.waitFor(
+      () => {
+        if (!outbound.some((o) => o.platformAddress === address))
+          throw new Error("no failure notice yet");
+      },
+      { timeout: 30_000, interval: 250 },
+    );
+
+    const histories: string[] = [];
+    const client = app.orchestration.temporal.client.workflow;
+    for await (const run of client.list({ query: `TaskQueue = "${fileTemporal().taskQueue}"` })) {
+      histories.push(readable(await client.getHandle(run.workflowId, run.runId).fetchHistory()));
+    }
+    const all = histories.join("\n");
+    for (const id of conversationsSeen) expect(all).toContain(id);
+    for (const text of CONTENT) expect(all).not.toContain(text);
+  });
+});

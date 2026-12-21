@@ -25,11 +25,7 @@ import { z } from "zod";
 import { UuidSchema } from "../util/uuid.js";
 import { beatRecordOf } from "./heartbeat.js";
 
-/**
- * The domain keys an attempt's lines carry, each only where its activity's arguments hold it.
- *
- * @public The turn's `turnAttemptKeys` returns it from build step 5.
- */
+/** The domain keys an attempt's lines carry, each only where its activity's arguments hold it. */
 export interface AttemptKeys {
   turnId?: string;
   conversationId?: string;

@@ -144,57 +144,7 @@ Each adapter decides how to render `StreamEvent`s. The interface delivers typed 
 
 ## Orchestrator Changes
 
-Each LLM iteration runs inside `step.run("llm-iter<N>")` — streaming does not require leaving the durable boundary. Tokens are pushed to the delivery handle from inside the step body as they arrive; only the iteration's final content blocks are the step's return value. On an Inngest replay the cached outcome is returned without re-emitting, so the user never sees the turn re-streamed. Durable steps handle everything before and after; delivery is unified — the orchestrator calls the delivery router once, which handles both streaming and batch. (The sketch below predates the durable-iteration change and shows the loop invocation shape only; see [../crash-recovery.md](../crash-recovery.md) for the current durability map.)
-
-```typescript
-inngest.createFunction({
-  id: "handle-message",
-  triggers: [{ event: "inbound/ready" }],
-  concurrency: conversationTurnConcurrency, // env-scoped, keyed on conversationId
-}, async ({ event, step, runId }) => {
-  const { conversationId } = event.data;
-  // runId from Inngest — stable across retries of the same invocation
-
-  // ──── DURABLE: load context ────
-  const { systemPrompt, history, model, service, maxInboundId } =
-    await step.run("prepare", async () => {
-      // load conversation, inbound messages, build user turn,
-      // assemble system prompt, load history
-      // ... (existing steps collapsed)
-    });
-
-  // ──── NON-DURABLE: resolve targets + stream ────
-  const delivery = await deliveryRouter.prepare(conversationId, runId);
-
-  let result: AgentLoopResult;
-  try {
-    result = await runStreamingAgentLoop({
-      provider, model, systemPrompt, history, tools, service,
-      onEvent: (event) => delivery.push(event),
-    });
-    await delivery.finish();
-  } catch (err) {
-    await delivery.abort(err instanceof Error ? err.message : "Unknown error");
-    throw err; // re-throw for Inngest retry
-  }
-
-  // ──── DURABLE: persist ────
-  const assistantMsg = await step.run("persist", async () => {
-    return agentStore.insertMessage({
-      conversationId, role: "assistant",
-      content: result.text, lastInboundMessageId: maxInboundId,
-    });
-  });
-
-  // ──── NON-DURABLE: batch delivery ────
-  await delivery.deliverBatch(result.text);
-
-  // ──── DURABLE: notify ────
-  await fromStepTools(step, publisher).sendEvent("send-response", responseReady.create({
-    conversationId, messageId: assistantMsg.id,
-  }));
-});
-```
+A chat turn streams from its activities: each `llmIteration` pushes tokens to the turn's stream handle as they arrive and stores only the iteration's outcome, `finishStream` closes the key and reports what each session was shown, `persistTurn` writes the reply with its delivery rows, and `deliverToSession` sends what the stream didn't cover ([turn-workflow.md → Streaming and delivery](../turn-workflow.md#streaming-and-delivery)). An agentic pipeline stage, an Inngest function, runs the loop inside its steps and delivers through the router itself, as below.
 
 **`response/ready` is now a notification, not a delivery trigger.** It signals that the response is persisted — consumed by the Observer (correction extraction), metrics, logging. No per-channel respond functions needed.
 
@@ -233,7 +183,7 @@ A delivery failure is handled by where it happens:
 | Call | On a failed target | Why |
 |-|-|-|
 | `push` | `pushOrThrow` throws, failing the step that pushed | The step's retry re-streams the iteration into a fresh handle. |
-| `finish` | Logged; the session is left out of the stream's coverage, so the persisted reply owes it a `text` delivery row, sent through its adapter's batch `deliver` in a `deliver-reply-<i>` step ([crash-recovery.md](../crash-recovery.md)) | The stream may have shown nothing (append-only mode writes only at chunk boundaries and at finish) or a cut-short preview, and replayed iterations re-emit nothing, so a retry of the turn wouldn't deliver it. The step's own retries can outlast a wait the handle gave up on. The web handle's pushes never fail (SSE is best effort); its `finish` errs when a content frame reached no tab, so a tab that missed the reply isn't counted covered. A tool's result counts as received only when the tab also received that tool's start, since the browser pairs a result with a pending tool of its name. |
+| `finish` | Logged; the session is left out of the stream's coverage, so the persisted reply owes it a `text` delivery row, sent through its adapter's batch `deliver` by `deliverToSession` ([turn-workflow.md → Streaming and delivery](../turn-workflow.md#streaming-and-delivery)) | The stream may have shown nothing (append-only mode writes only at chunk boundaries and at finish) or a cut-short preview, and replayed iterations re-emit nothing, so a retry of the turn wouldn't deliver it. The activity's own retries can outlast a wait the handle gave up on. The web handle's pushes never fail (SSE is best effort); its `finish` errs when a content frame reached no tab, so a tab that missed the reply isn't counted covered. A tool's result counts as received only when the tab also received that tool's start, since the browser pairs a result with a pending tool of its name. |
 | `abort` | Logged; the loop's error is rethrown with its classification | A delivery failure must not turn a deterministic 4xx retriable, or the reverse. |
 
 **Crash behavior:** If the process crashes mid-stream, the `llm-iter<N>` step never completed, so the retry re-runs that iteration's body and re-streams it from the top; completed iterations replay from cache without re-emitting. The adapter deduplicates the handle via `runId` — see Retry Deduplication below.
@@ -495,4 +445,4 @@ The per-channel `createRespond()` Inngest functions are eliminated.
 | `StreamingAdapter`, `StreamHandle` | `src/transport/types.ts` | `StreamEvent` |
 | `DeliveryRouter`, `DeliveryHandle` | `src/transport/` | `StreamingAdapter`, `Adapter`, routing logic |
 | `chatStream()` on `LlmProvider` | `src/llm/provider.ts` | `ChatStreamFrame` |
-| Orchestrator changes | `src/agent/handle-message.ts` | `DeliveryRouter` |
+| Orchestrator changes | `src/agent/handle-message.workflow.ts` and its activities | `DeliveryRouter` |

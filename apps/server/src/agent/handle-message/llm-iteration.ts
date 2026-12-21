@@ -14,24 +14,34 @@ import type {
 } from "../../llm/types.js";
 import { logger } from "../../logger.js";
 import type { DeliveryRouter, RoutingContext } from "../../transport/delivery-router.js";
+import type { TransportStore } from "../../transport/store/index.js";
 import {
   decideIteration,
   type InterceptedCall,
   type LoopReplay,
   replayLoopControl,
 } from "../loop/control.js";
-import { reportedTransformations, runLlmIteration, type SentIterationOutcome } from "../loop.js";
+import {
+  llmIterStepId,
+  reportedTransformations,
+  runLlmIteration,
+  type SentIterationOutcome,
+} from "../loop.js";
 import type { DegradeSubtype } from "../repair.js";
 import { countServerMismatches } from "../server-mismatches.js";
 import type { AgentStore } from "../store/index.js";
-import type { FrozenTurnInputsValue, TurnIterationOutcomeValue } from "../store/schema.js";
+import type {
+  FrozenTurnInputsValue,
+  TurnDegradeReasonValue,
+  TurnIterationOutcomeValue,
+} from "../store/schema.js";
 import type {
   InterceptedToolCall,
   IterationVerdict,
   TurnIterationWithResults,
 } from "../store/turn-iterations.js";
 import type { Turn } from "../store/turns.js";
-import { ToolRegistry } from "../tools.js";
+import { ToolRegistry, type ToolRetry } from "../tools.js";
 import {
   PrefixViolationError,
   type PrefixViolationPolicy,
@@ -40,6 +50,7 @@ import {
 import { turnCacheIntent } from "../turn-cache-intent.js";
 import { bindFrozenTools } from "../turn-tools.js";
 import { cancellable, turnRuns, writeUnlessCancelled } from "./attempt-guards.js";
+import { markTurnOriginals, rejectionOf } from "./mark-rejected-attachments.js";
 import { classifyProviderFailure, type ProviderFailureKind } from "./provider-failure.js";
 import { type RebuildTurnViewDeps, rebuildTurnView } from "./rebuild-turn-view.js";
 import { firstDivergingIteration } from "./replayed-heads.js";
@@ -48,6 +59,8 @@ import { turnStreamContext } from "./turn-stream-context.js";
 
 export interface LlmIterationDeps extends RebuildTurnViewDeps {
   agentStore: AgentStore;
+  transportStore: RebuildTurnViewDeps["transportStore"] &
+    Pick<TransportStore, "rejectAttachmentOriginals">;
   resolveProvider: LlmProviderResolver;
   deliveryRouter: Pick<DeliveryRouter, "prepareIteration" | "prepareAppend">;
   /** What the in-turn head check does when the rebuilt transcript lacks a stored head. */
@@ -68,23 +81,29 @@ export interface LlmIterationArgs {
   signal: AbortSignal;
 }
 
-/** A position the workflow runs a `toolCall` for, and whether it may run beside its neighbours. */
+/**
+ * A position the workflow runs a `toolCall` for, whether it may run beside
+ * its neighbours, and its tool's retry class, which picks the attempts the
+ * workflow gives it (design/turn-workflow.md → Activities).
+ */
 export interface IterationCall {
   position: number;
   parallelSafe: boolean;
+  retry: ToolRetry;
 }
 
 /**
  * What the workflow does after iteration `n`: run `calls`; `continue` to
  * `n + 1`; end on the reply (`final`, or `truncated` at the output cap);
- * `degrade` to the degraded reply; or stop, the turn having failed.
+ * `degrade` to the degraded reply, with the reason the iteration's row
+ * stores; or stop, the turn having failed.
  */
 export type LlmIterationVerdict =
   | { kind: "tools"; calls: ReadonlyArray<IterationCall> }
   | { kind: "continue" }
   | { kind: "final" }
   | { kind: "truncated" }
-  | { kind: "degrade" }
+  | { kind: "degrade"; reason: TurnDegradeReasonValue }
   | { kind: "turn_failed" };
 
 /**
@@ -118,8 +137,6 @@ const CALL_CAP_RESULT = `Error: this response made more than ${MAX_CALLS_PER_ITE
  * and refused once the attempt has seen its cancellation; a cancelled attempt
  * throws only the signal's reason; and a failure is returned only after a
  * read of the rows, so an attempt another settled returns what the rows hold.
- *
- * @public `turnWorkflow`'s `llmIteration` activity, build step 5.
  */
 export async function llmIteration(
   deps: LlmIterationDeps,
@@ -213,7 +230,7 @@ async function runClaimed(
   };
 
   const resolved = await resolve(deps.resolveProvider, inputs.snapshot.model);
-  if (resolved.isErr()) return failed(deps, args, tools, resolved.error, turnLogger);
+  if (resolved.isErr()) return failed(deps, args, turn, tools, resolved.error, turnLogger);
   // Opening the stream's handles waits on the same read as each request.
   const lostBefore = settledOutcome(await ownership(deps, args, tools));
   if (lostBefore !== null) return lostBefore;
@@ -242,7 +259,7 @@ async function runClaimed(
     const lost = attempt.lost();
     if (lost !== null) return lost;
     if (!attempt.threw(error)) throw error;
-    return failed(deps, args, tools, classifyProviderFailure(error), turnLogger);
+    return failed(deps, args, turn, tools, classifyProviderFailure(error), turnLogger);
   }
   countServerMismatches(reportedTransformations(sent), "iteration");
 
@@ -459,17 +476,48 @@ function settledOutcome(held: Ownership): IterationOutcome | null {
     .exhaustive();
 }
 
-/** A provider failure as the attempt returns it, once the rows say no other attempt settled the iteration. */
+/**
+ * A provider failure as the attempt returns it, while this lease holds the
+ * iteration of an open turn; otherwise what the rows hold. A 400 or 413 on
+ * the turn's first iteration marks the originals its rows carried rejected,
+ * in the transaction that finds the lease holding and refused once the
+ * attempt has seen its cancellation, so the next turn sends their
+ * placeholders (design/transport/attachments.md → Rejected attachments).
+ */
 async function failed(
   deps: LlmIterationDeps,
   args: LlmIterationArgs,
+  turn: Turn,
   tools: ToolRegistry,
   failure: { kind: ProviderFailureKind; status: number | null },
   turnLogger: Logger,
 ): Promise<IterationOutcome> {
-  const answer = settledOutcome(await ownership(deps, args, tools));
-  if (answer !== null) return answer;
+  const { turnId, iteration, lease } = args;
+  const rejection =
+    failure.status === null
+      ? null
+      : rejectionOf({ status: failure.status, step: llmIterStepId(iteration) });
+  const marked = await writeUnlessCancelled(deps.runInTx, args.signal, async (tx) => {
+    const held = await deps.agentStore.holdIteration(tx, { turnId, iteration, lease });
+    return match(held)
+      .returnType<Promise<number | null>>()
+      .with({ kind: "stale" }, { kind: "turn_stale" }, { kind: "not_found" }, async () => null)
+      .with({ kind: "held" }, async () =>
+        rejection === null
+          ? 0
+          : markTurnOriginals(tx, deps, {
+              conversationId: turn.conversationId,
+              executionKey: turn.executionKey,
+              rejection,
+            }),
+      )
+      .exhaustive();
+  });
+  if (marked === null) return settledOrStale(deps, args, tools);
   turnLogger.warn({ kind: failure.kind, status: failure.status }, "the turn's iteration failed");
+  if (marked > 0) {
+    turnLogger.info({ rejection, marked }, "the provider refused the turn's attachments");
+  }
   return err({ kind: failure.kind });
 }
 
@@ -536,15 +584,18 @@ function decide(
 ): Decided {
   return match(sent)
     .returnType<Decided>()
-    .with({ kind: "degrade" }, ({ subtype, emitted }) => ({
-      verdict: {
-        status: "degraded",
-        reason: classifierSubtype(subtype),
-        outcome: { kind: "partial", emitted, head: { ...head } },
-      },
-      result: { kind: "degrade" },
-      notice: null,
-    }))
+    .with({ kind: "degrade" }, ({ subtype, emitted }) => {
+      const reason = classifierSubtype(subtype);
+      return {
+        verdict: {
+          status: "degraded",
+          reason,
+          outcome: { kind: "partial", emitted, head: { ...head } },
+        },
+        result: { kind: "degrade", reason },
+        notice: null,
+      };
+    })
     .with({ kind: "drained" }, (drained) => {
       const content = canonicalizeToolInputs(drained.content);
       const transformations = drained.transformations ?? [];
@@ -601,9 +652,7 @@ function decide(
             result: {
               kind: "tools",
               calls: toolUses.flatMap((block, position) =>
-                skipped.has(position)
-                  ? []
-                  : [{ position, parallelSafe: tools.get(block.name)?.parallelSafe === true }],
+                skipped.has(position) ? [] : [callOf(position, block.name, tools)],
               ),
             },
             notice: null,
@@ -629,13 +678,14 @@ function decide(
             { event: "agent.degrade", reason, subtype },
             "agent loop degraded (post-stream)",
           );
+          const degraded = classifierSubtype(subtype);
           return {
             verdict: {
               status: "degraded",
-              reason: classifierSubtype(subtype),
+              reason: degraded,
               outcome: { kind: "partial", emitted: drained.emitted, head: { ...head } },
             },
-            result: { kind: "degrade" },
+            result: { kind: "degrade", reason: degraded },
             notice: null,
           };
         })
@@ -661,6 +711,17 @@ function capCalls(
     }),
   );
   return [...kept, ...capped];
+}
+
+/**
+ * The call at `position` as the workflow runs it. Every position the plan
+ * holds names a tool of the frozen table (the loop answers an unknown one
+ * without running it); a name it lacks plans as `once`, the class that never
+ * runs a handler twice.
+ */
+function callOf(position: number, name: string, tools: ToolRegistry): IterationCall {
+  const spec = tools.get(name);
+  return { position, parallelSafe: spec?.parallelSafe === true, retry: spec?.retry ?? "once" };
 }
 
 /** A degrade the stream and post-stream classifiers name; Class D's come from `completeIteration`. */
@@ -714,9 +775,7 @@ function verdictOf(row: TurnIterationWithResults, tools: ToolRegistry): LlmItera
         calls: outcome.content
           .filter((block) => block.type === "tool_use")
           .flatMap((block, position) =>
-            answered.has(position)
-              ? []
-              : [{ position, parallelSafe: tools.get(block.name)?.parallelSafe === true }],
+            answered.has(position) ? [] : [callOf(position, block.name, tools)],
           ),
       };
     })
@@ -744,7 +803,10 @@ function verdictOf(row: TurnIterationWithResults, tools: ToolRegistry): LlmItera
         )
         .exhaustive();
     })
-    .with({ status: "degraded" }, () => ({ kind: "degrade" }))
+    .with({ status: "degraded" }, ({ degradeReason }) => ({
+      kind: "degrade",
+      reason: degradeReason,
+    }))
     .with({ status: "failed" }, () => ({ kind: "turn_failed" }))
     .with({ status: "open" }, () => {
       throw new Error(`iteration ${row.iteration.iteration} has no stored outcome`);

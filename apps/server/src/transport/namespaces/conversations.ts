@@ -148,9 +148,9 @@ export interface ConversationsNamespace {
   ): Promise<Result<void, TransportError>>;
   /**
    * Clear the auto-repair `cooldown_state` blob, ending any active
-   * cooldown so the next inbound runs `handle-message` normally. Used
-   * by the `/repair` control command — the user-facing escape hatch
-   * over the `recover-conversation` automated path. Idempotent: a
+   * cooldown so the next inbound runs a turn normally. Used by the
+   * `/repair` control command — the user-facing escape hatch over the
+   * cooldown a failed turn arms. Idempotent: a
    * `/repair` on an already-clear conversation returns
    * `wasCoolingDown: false` and succeeds without writing.
    *

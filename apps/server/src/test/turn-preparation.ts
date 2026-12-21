@@ -33,6 +33,7 @@ import type { EventPublisher } from "../inngest/durable.js";
 import type { LlmProvider } from "../llm/provider.js";
 import { constantResolver } from "../llm/resolver.js";
 import type { LlmResponse } from "../llm/types.js";
+import { DrizzleOwedEventStore } from "../temporal/store/index.js";
 import type { DeliveryRouter } from "../transport/delivery-router.js";
 import { DrizzleTransportStore } from "../transport/store/index.js";
 import { inboundMessages } from "../transport/store/schema.js";
@@ -113,6 +114,8 @@ export async function turnPreparation(
     deliveryRouter,
     userTimezone: "UTC",
     prefixViolation: TEST_PREFIX_VIOLATION,
+    owedEvents: new DrizzleOwedEventStore(),
+    relay: { wake: async () => undefined },
     ...over,
   };
   return { conversationId, stamp, deps, countTokens, chat, provider, deliveryRouter };

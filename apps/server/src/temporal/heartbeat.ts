@@ -25,7 +25,7 @@ const HEARTBEAT_INTERVAL_MS = 10_000;
 /** The longest delay Node's timers keep; a longer one, like a non-positive one, fires after 1 ms. */
 const MAX_TIMER_DELAY_MS = 2_147_483_647;
 
-/** @public The turn's activities pass their interval from build step 5. */
+/** How often `heartbeating` beats. */
 export interface HeartbeatOptions {
   /** Time between beats: a finite number of milliseconds above zero. */
   intervalMs: number;

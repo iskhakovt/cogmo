@@ -1,8 +1,6 @@
-import type { Logger } from "pino";
 import * as R from "remeda";
 import { match } from "ts-pattern";
-import type { Transaction, Transactor } from "../../db/index.js";
-import type { Durable } from "../../inngest/durable.js";
+import type { Transaction } from "../../db/index.js";
 import type { TransportStore } from "../../transport/store/index.js";
 import type { AttachmentRejection } from "../../transport/store/schema.js";
 import { llmIterStepId } from "../loop.js";
@@ -12,8 +10,7 @@ import { refOriginals } from "../stored-content.js";
 import type { ProviderRefusal } from "../turn-step-runner.js";
 import { countTokensStepId } from "./compact-turn.js";
 
-export interface MarkRejectedAttachmentsDeps {
-  runInTx: Transactor;
+interface MarkTurnOriginalsDeps {
   agentStore: Pick<TranscriptStore, "getLastAssistantMessage" | "listUserRowsAfter"> &
     Pick<TurnStore, "findTurnByExecutionKey">;
   transportStore: Pick<TransportStore, "rejectAttachmentOriginals">;
@@ -46,14 +43,18 @@ export function rejectionOf(
 }
 
 /**
- * Mark `rejection` on the originals the turn's rows carried, in `tx`: the
- * user rows after the conversation's last reply up to the turn's own, less
- * those a later row re-sent. Returns how many it marked; none for a turn with
- * no user row.
+ * Mark `rejection` on the originals the turn's rows carried, in `tx`
+ * (design/transport/attachments.md → Rejected attachments), so the next turn
+ * loads and re-batches them as the rejection placeholder. Its rows are the
+ * user rows after the conversation's last reply up to the turn's own user
+ * row (`turns.user_message_id`), by row id: its own and the failed batches it
+ * re-sent. An original a later turn's row re-sent is left to that turn: its
+ * reply shows the provider takes it, and its own refusal marks it. Returns
+ * how many it marked; none for a turn with no user row, which sent nothing.
  */
 export async function markTurnOriginals(
   tx: Transaction,
-  deps: Pick<MarkRejectedAttachmentsDeps, "agentStore" | "transportStore">,
+  deps: MarkTurnOriginalsDeps,
   args: { conversationId: string; executionKey: string; rejection: AttachmentRejection },
 ): Promise<number> {
   const { conversationId } = args;
@@ -72,55 +73,4 @@ export async function markTurnOriginals(
     .flatMap(({ content }) => refOriginals(content))
     .filter((path) => !resent.has(path));
   return deps.transportStore.rejectAttachmentOriginals(tx, originals, args.rejection);
-}
-
-/**
- * A turn whose first count or iteration the provider refused with a 400 or
- * 413 marks the originals its rows carried `rejected`
- * (design/transport/attachments.md → Rejected attachments), so the next turn
- * loads and re-batches them as the rejection placeholder. Its rows are the
- * user rows after the conversation's last reply up to the failed turn's own
- * user row (`turns.user_message_id`), by row id: its own and the failed
- * batches it re-sent. An original a later turn's row re-sent is left to that
- * turn: its reply shows the provider takes it, and its own refusal marks it.
- * A turn with no user row sent nothing, and marks nothing.
- *
- * Caught around the step: only a permanently failed one reaches the catch,
- * and degrading to a log is the designed channel, since the next turn sends
- * the attachments again and its own failure marks them.
- *
- * Step: `mark-rejected-attachments`, planned only on such a refusal, which
- * the failure event fixes.
- */
-export async function markRejectedAttachments(
-  step: Pick<Durable, "run">,
-  deps: MarkRejectedAttachmentsDeps,
-  args: {
-    conversationId: string;
-    /** The failed run's turn key. */
-    executionKey: string;
-    refusal: Pick<ProviderRefusal, "status" | "step"> | null;
-    turnLogger: Logger;
-  },
-): Promise<void> {
-  const { conversationId, turnLogger } = args;
-  const rejection = rejectionOf(args.refusal);
-  if (rejection === null) return;
-  try {
-    await step.run("mark-rejected-attachments", async () => {
-      const marked = await deps.runInTx((tx) =>
-        markTurnOriginals(tx, deps, {
-          conversationId,
-          executionKey: args.executionKey,
-          rejection,
-        }),
-      );
-      if (marked > 0) {
-        turnLogger.info({ rejection, marked }, "the provider refused the turn's attachments");
-      }
-      return marked;
-    });
-  } catch (err) {
-    turnLogger.error({ err }, "could not mark the refused turn's attachments");
-  }
 }

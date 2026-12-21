@@ -1236,9 +1236,10 @@ describe("createDeliveryRouter", () => {
     });
   });
 
-  // notifyConversation — used by handle-message's onFailure handler. Reaches
-  // every active session on the conversation regardless of source-routing,
-  // since failure notification has no inbound cursor to anchor against.
+  // notifyConversation — used by the turn's failure and cooldown notices and
+  // the pipeline's. Reaches every active session on the conversation
+  // regardless of source-routing, since a notice has no inbound cursor to
+  // anchor against.
   describe("notifyConversation", () => {
     it("delivers to every active session on the conversation", async () => {
       const batch1 = mockAdapter();

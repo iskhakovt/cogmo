@@ -12,8 +12,7 @@ import { vi } from "vitest";
 import { mock } from "vitest-mock-extended";
 import type { NormalizeArrivalDeps } from "../agent/attachments/normalize-arrival.js";
 import type { FileWorkspace } from "../agent/files.js";
-import type { HandleMessageDeps } from "../agent/handle-message.js";
-import type { AgentLoopResult, StreamingLoopOutcome } from "../agent/loop.js";
+import type { AgentLoopResult } from "../agent/loop.js";
 import type { Service } from "../agent/service.js";
 import type { AgentStore } from "../agent/store/index.js";
 import type { Turn, TurnInboundRow, TurnStore } from "../agent/store/turns.js";
@@ -84,7 +83,7 @@ export function turnFixture(
 ): Turn {
   const fields = {
     id: over.id ?? "turn-1",
-    executionKey: over.executionKey ?? "inngest:run-1",
+    executionKey: over.executionKey ?? "handle-message:turn-wake-1",
     conversationId: "conv-1",
     batchSource: "user" as const,
     inboundIds: ["inbound-1"],
@@ -125,20 +124,14 @@ type TurnStoreDouble = Pick<
 /**
  * A turn store over `rows`, the conversation's pending chat inbounds: Admit
  * claims them into one turn (`turn-1`), whose later reads and transitions
- * see it, so a run of `handle-message` admits, records and completes the
- * turn as it would against the database. Every execution key finds that
- * turn, so a second invocation replays the first one's run, as
- * `@inngest/test` re-runs a function under a fresh run id.
- * `recordedUserMessage` is the user row an earlier attempt recorded on the
- * turn, for a run whose `create-user-message` is memoized. A read of
- * `turn-1` before any admission finds the turn an earlier invocation
- * admitted over every row and recorded `msg-1` on, for a run whose
- * `load-inbound` is memoized.
+ * see it, so a turn admits, records and completes as it would against the
+ * database. Every execution key finds that turn while it is open, so a
+ * second admission under another key replays the first; once the turn is
+ * terminal, a second admission claims the rows afresh. A read of `turn-1`
+ * before any admission finds a turn already admitted over every row, with
+ * `msg-1` as its user row.
  */
-export function pendingInbound(
-  rows: ReadonlyArray<TurnInboundRow>,
-  opts: { recordedUserMessage?: string } = {},
-): TurnStoreDouble {
+export function pendingInbound(rows: ReadonlyArray<TurnInboundRow>): TurnStoreDouble {
   let turn: Turn | undefined;
   const settle = (next: Turn) => {
     turn = next;
@@ -163,17 +156,17 @@ export function pendingInbound(
     status: "open",
   });
   return {
-    findTurnByExecutionKey: vi.fn(async () => turn),
+    findTurnByExecutionKey: vi.fn(async () => (turn?.status === "open" ? turn : undefined)),
     getTurn: vi.fn(async (_tx, id: string) => {
       if (turn === undefined && id === "turn-1" && rows[0] !== undefined) {
         turn = admitted({
-          executionKey: "inngest:earlier",
+          executionKey: "handle-message:turn-wake-earlier",
           conversationId: "conv-1",
           batchSource: rows[0].source,
           inboundIds: rows.map((row) => row.id),
           deferredIds: [],
           probedCooldownEpoch: null,
-          userMessageId: opts.recordedUserMessage ?? "msg-1",
+          userMessageId: "msg-1",
         });
       }
       return turn?.id === id ? turn : undefined;
@@ -189,7 +182,7 @@ export function pendingInbound(
     }),
     findOpenTurn: vi.fn(async () => (turn?.status === "open" ? turn : undefined)),
     listPendingInbound: vi.fn(async () =>
-      turn === undefined ? rows.map((row) => ({ id: row.id, source: row.source })) : [],
+      turn?.status === "open" ? [] : rows.map((row) => ({ id: row.id, source: row.source })),
     ),
     listInboundRows: vi.fn(async (_tx, ids: ReadonlyArray<string>) =>
       rows.filter((row) => ids.includes(row.id)),
@@ -198,7 +191,7 @@ export function pendingInbound(
       turn = admitted({
         ...next,
         conversationId: locked.conversationId,
-        userMessageId: opts.recordedUserMessage ?? null,
+        userMessageId: null,
       });
       return turn;
     }),
@@ -498,12 +491,14 @@ export function mockAgentStore(overrides?: Partial<AgentStore>): AgentStore {
     deferToTurn: vi.fn().mockResolvedValue({ kind: "not_found" }),
     consumeSettlementWake: vi.fn().mockResolvedValue({ kind: "not_found" }),
     clearCooldownEpoch: vi.fn().mockResolvedValue(false),
+    boundExitWrite: vi.fn().mockResolvedValue(undefined),
     readTurnLiveness: vi.fn().mockResolvedValue({ openTurn: null, waiting: null }),
     insertOrRecoverTurnInputs: vi.fn(async (_tx, _turnId, inputs) => inputs),
     getTurnInputs: vi.fn().mockResolvedValue(undefined),
     getTurnIteration: vi.fn().mockResolvedValue(undefined),
     listTurnIterations: vi.fn().mockResolvedValue([]),
     claimIteration: vi.fn().mockResolvedValue({ kind: "not_found" }),
+    holdIteration: vi.fn().mockResolvedValue({ kind: "not_found" }),
     recordIterationOutcome: vi.fn().mockResolvedValue({ kind: "not_found" }),
     completeIteration: vi.fn().mockResolvedValue({ kind: "not_found" }),
     insertCapIteration: vi.fn().mockResolvedValue({ kind: "not_found" }),
@@ -511,6 +506,10 @@ export function mockAgentStore(overrides?: Partial<AgentStore>): AgentStore {
     startToolCall: vi.fn().mockResolvedValue({ kind: "not_found" }),
     settleToolCall: vi.fn().mockResolvedValue({ kind: "not_found" }),
     closeFailedTurnRows: vi.fn().mockResolvedValue({ kind: "not_found" }),
+    listHeldTurns: vi.fn().mockResolvedValue([]),
+    listOwedSettlementTurns: vi.fn().mockResolvedValue([]),
+    listOwedTurnDeliveries: vi.fn().mockResolvedValue([]),
+    redriveSettlementWake: vi.fn().mockResolvedValue({ kind: "not_found" }),
     // --- Admin (Chunk 3) ---
     listProfiles: vi.fn().mockResolvedValue([]),
     getProfileOwner: vi.fn().mockResolvedValue(null),
@@ -1022,36 +1021,6 @@ export function mockMemoryProvider(overrides?: Partial<MemoryProvider>): MemoryP
   };
 }
 
-export function mockToolRegistry(): ToolRegistry {
-  return {
-    register: vi.fn(),
-    get: vi.fn().mockReturnValue(undefined),
-    definitions: vi.fn().mockReturnValue([]),
-    snapshot: vi.fn().mockReturnValue([]),
-  } as unknown as ToolRegistry;
-}
-
-/**
- * A `step` stand-in for driving an Inngest handler directly with
- * `invokeInngestFn`: every primitive the `Durable` port maps is a `vi.fn()`,
- * and `run` invokes its body inline. A handler passes it to `fromStepTools`
- * like the real `step`; an emit is a `run` step whose body sends through the
- * publisher.
- */
-export interface MockStep {
-  run: ReturnType<typeof vi.fn>;
-  sleep: ReturnType<typeof vi.fn>;
-  waitForEvent: ReturnType<typeof vi.fn>;
-}
-
-export function mockStep(): MockStep {
-  return {
-    run: vi.fn((_id: string, fn: () => unknown) => fn()),
-    sleep: vi.fn(),
-    waitForEvent: vi.fn().mockResolvedValue(null),
-  };
-}
-
 /** Passthrough `Durable.run`: invokes the body inline and returns its result. */
 export function makeStepRun(): Durable["run"] {
   return (_id, fn) => fn();
@@ -1172,11 +1141,6 @@ export function testTranscript(args: {
     { kind: "unchanged", messages: args.messages },
     args.log,
   );
-}
-
-/** A streaming loop that ran to {@link loopResult}'s result. */
-export function finishedLoop(overrides?: Partial<AgentLoopResult>): StreamingLoopOutcome {
-  return { kind: "finished", result: loopResult(overrides) };
 }
 
 /** The `done` frame a scripted provider stream ends with. */
@@ -1416,21 +1380,6 @@ export function spyOnInngestSend(client: Inngest) {
  */
 export function mockInngest(): Inngest {
   return mock<Inngest>();
-}
-
-/**
- * The turn context leading the turn's message in the `call`th agent-loop call
- * (negative counts from the end).
- */
-export function turnContextSent(deps: HandleMessageDeps, call = 0): string {
-  const params = expectDefined(
-    vi.mocked(deps.runStreamingAgentLoop).mock.calls.at(call),
-    `agent loop call ${call}`,
-  )[0];
-  const content = expectDefined(params.transcript.messages.at(-1), "turn message").content;
-  const [first] = typeof content === "string" ? [] : content;
-  if (first?.type !== "text") throw new Error("the turn's message has no leading text block");
-  return first.text;
 }
 
 /** A `CliIo` that records every line, for asserting on a CLI's output. */
