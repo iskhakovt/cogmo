@@ -791,6 +791,8 @@ describe("GET /api/direct/replies", () => {
       ]);
 
       expect(outcome).toBe("closed");
+      // Only the held response's head arrived: no status line of the feed's.
+      expect(received.match(/HTTP\/1\.1 /g)).toHaveLength(1);
       expect(received).not.toContain("PAGE-MARKER");
       expect((await feed("")).status).toBe(200);
     } finally {

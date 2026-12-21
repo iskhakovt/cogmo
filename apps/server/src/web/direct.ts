@@ -27,7 +27,7 @@ export interface DirectRouteDeps {
   shutdownSignal: AbortSignal;
   /** The server's open feed polls. */
   polls: DirectPollSlots;
-  /** How long an answered feed response may take to reach its client before it is destroyed. */
+  /** How long an answered feed response may take to reach its client before its connection is closed. */
   feedWriteDeadlineMs: number;
 }
 
@@ -232,7 +232,7 @@ function parseFeedQuery(req: IncomingMessage): { after: number; waitSeconds: num
  * poll has one boundary that decides what is answered and when the slot is
  * freed: on the response's `finish` or the socket's `close`, whichever is
  * first, or at once when the handler throws. An answered response not finished
- * by `feedWriteDeadlineMs` is destroyed, which closes it. A disconnect ends the
+ * by `feedWriteDeadlineMs` has its connection closed. A disconnect ends the
  * poll wherever it is and answers nothing; a shutdown ends it with an empty
  * page, whether its read resolved or rejected.
  */
