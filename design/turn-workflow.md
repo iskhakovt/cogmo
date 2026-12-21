@@ -385,7 +385,7 @@ Each is a use-case file under `agent/handle-message/`, registered through `creat
 | `loadTurnFlags` | turn → `{ status, interruptRequested, generation }`; `interruptRequested` from step 8, with `interrupt_wake_id` | **Local**, 5 s | 3 | Read |
 | `pauseTurn` | turn, reason, generation → `{ generation }` \| `stale` | 30 s | 5 | Guarded transition; a replay returns its generation; the notice only for generation 1 |
 | `resumeTurn` | turn, generation → `resumed` \| `stale` | 30 s | 5 | Guarded transition; a replay finding `open` at its generation returns `resumed` |
-| `failTurnAndArm` | conversation, execution key, kind, write key → `armed { lastErroredAt, cooldownSeconds, consecutiveFailures, causeClass }` \| `failed` \| `no_turn` \| `settled` \| `superseded` \| `conversation_not_found` | 30 s, non-cancellable | Unlimited | The keyed cooldown write ([turn-batching.md → After a failure](turn-batching.md#after-a-failure)) |
+| `failTurnAndArm` | conversation, execution key, kind, write key → `armed { turnId, lastErroredAt, cooldownSeconds, consecutiveFailures, causeClass }` \| `failed { turnId }` \| `no_turn` \| `settled { turnId, status }` \| `superseded` \| `conversation_not_found`; `turnId` is the turn the key holds, on a replay too | 30 s, non-cancellable | Unlimited | The keyed cooldown write ([turn-batching.md → After a failure](turn-batching.md#after-a-failure)) |
 | `interruptTurn` | turn, generation → `interrupted` \| `released` \| `terminal` | 2 min, non-cancellable | Unlimited | Guarded transitions; keyed closing rows; a replay returns `interrupted` or `released` from the committed row, `terminal` only for another terminal status |
 | `emit` | events → — | The flow layer's | Unlimited | Event ids |
 
@@ -468,7 +468,7 @@ A pausing kind out of attempts (`auth`, `billing` at once; `provider_unavailable
 
 ## Failure exit and cooldown ordering
 
-On a terminal kind, the ceiling or an abandon, the workflow runs `finishStream(failed)`, `failTurnAndArm(writeKey: "turn-failed:<execution_key>")`, `emit` of `conversation/cooldown/entered` when `armed` (id `cooldown-entered-<writeKey>`, its `runId` the execution key), and `notifyTurnFailure` per the kind table, then returns `{ status: "failed", kind }` without throwing, so the lane reports nothing.
+On a terminal kind, the ceiling or an abandon, the workflow runs `finishStream(failed)`, `failTurnAndArm(writeKey: "turn-failed:<execution_key>")`, `emit` of `conversation/cooldown/entered` when `armed` (id `cooldown-entered-<writeKey>`, its `runId` the execution key), and `notifyTurnFailure` per the kind table, for the turn `admitTurn` returned, or Fail's `turnId` when admission never returned (none on `no_turn`), then returns `{ status: "failed", kind }` without throwing, so the lane reports nothing.
 
 - **The cooldown is armed before the lane releases**: it all runs inside the job the lane holds, and `failTurnAndArm` never runs out of attempts ([Activities](#activities)).
 - **A turn clears only the cooldown it probed**: Complete clears `WHERE lastErroredAt = probed_cooldown_epoch` (`agent/turn/complete-turn.ts`); a pause arms nothing.
@@ -572,8 +572,8 @@ A stopped turn reads and writes no cooldown. Readers of a terminal turn gain an 
 
 | Report `reason` | Turn by `execution_key` | Does |
 |-|-|-|
-| `failed`, `timed_out`, `lane_error` | Held | Fail with the failure's type if it is a kind, else `internal`, write key `failed:<jobId>`; `emit` `entered`; notice |
-| `cancelled`, `terminated` | Held | Fail `cancelled` or `terminated`; notice |
+| `failed`, `timed_out`, `lane_error` | Held | Fail with the failure's type if it is a kind, else `internal`, write key `failed:<jobId>`; `emit` `entered`; notice for Fail's `turnId` |
+| `cancelled`, `terminated` | Held | Fail `cancelled` or `terminated`; notice for Fail's `turnId` |
 | any | None | Notice; the rows stay `pending` for the next arrival |
 | any | Terminal | Logs |
 

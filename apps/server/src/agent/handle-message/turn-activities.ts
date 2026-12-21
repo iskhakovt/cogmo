@@ -127,22 +127,27 @@ export type ConversationNotFound = { kind: "conversation_not_found" };
  * Fail's outcome (design/turn-workflow.md → `turns`, Failure exit).
  * `armed`: the turn failed with an arming kind and the cooldown this write
  * armed, now or when it first committed, with what `conversation/cooldown/entered`
- * carries. `failed`: the turn failed with a kind that arms nothing. `no_turn`:
- * no turn holds the execution key, so nothing was written. `settled`: the turn
- * was already terminal, so nothing was written. `superseded`: the write was
- * applied and a later write has since replaced it, so nothing was written.
+ * carries. `failed`: the turn failed with a kind that arms nothing. Both carry
+ * the failed turn's id, on a replay of a committed write too, which is what a
+ * caller holding only the execution key passes to `notifyTurnFailure`.
+ * `no_turn`: no turn holds the execution key, so nothing was written.
+ * `settled`: the key's turn was already terminal, so nothing was written; its
+ * id is for the caller's log line. `superseded`: the write was applied and a
+ * later write has since replaced it, so nothing was written and no turn is
+ * read: a late attempt beside the attempt that applied it.
  */
 export type FailTurnVerdict =
   | {
       kind: "armed";
+      turnId: string;
       lastErroredAt: string;
       cooldownSeconds: number;
       consecutiveFailures: number;
       causeClass: CooldownCauseClass;
     }
-  | { kind: "failed" }
+  | { kind: "failed"; turnId: string }
   | { kind: "no_turn" }
-  | { kind: "settled"; status: "completed" | "failed" }
+  | { kind: "settled"; turnId: string; status: "completed" | "failed" }
   | { kind: "superseded" };
 
 // --- route-wake ---
@@ -192,13 +197,22 @@ export type AdmitTurnVerdict =
   | { kind: "settled" }
   | { kind: "cooldown"; notify: boolean };
 
+/**
+ * The in-cooldown notice. The contract carries no cooldown snapshot: the
+ * binding re-reads the conversation's cooldown and sends nothing if it has
+ * lapsed or its epoch changed since admission.
+ */
 export interface NotifyInCooldownArgs {
   conversationId: string;
 }
 
 export interface NotifyTurnFailureArgs {
   conversationId: string;
-  /** The failed turn; null for a report of a workflow that admitted none. */
+  /**
+   * The failed turn: `admitTurn`'s, or the `turnId` of Fail's `armed` or
+   * `failed`. Null where no turn was admitted: Fail's `no_turn`, or an exit
+   * before admission returned.
+   */
   turnId: string | null;
 }
 
@@ -353,7 +367,11 @@ export interface ReportTurnFailureArgs {
   /** The failed job's id: the turn workflow's id, so its execution key. */
   jobId: string;
   reason: FailureReason;
-  /** The scrubbed failure's type, read as a Fail kind when it is one; null for none. */
+  /**
+   * The scrubbed failure's type; null for none. The report maps it to a
+   * `TurnFailKind` through `TurnFailKindSchema` and reads anything else as
+   * `internal`, so the open string reaches no log line and no row.
+   */
   failureType: string | null;
 }
 
