@@ -87,15 +87,25 @@ export interface CodingTaskActivities {
 
 export type CodingTaskStoreActivities = Pick<
   CodingTaskActivities,
-  "claimCodingTask" | "recordRunFailure" | "notifyCodingStream" | "reconcileCodingRun"
+  | "claimCodingTask"
+  | "recordRunFailure"
+  | "releaseTaskSandbox"
+  | "notifyCodingStream"
+  | "reconcileCodingRun"
 >;
 
+/**
+ * The activities registered with or without a coding sandbox. With none, a
+ * run fails at its first sandbox activity, and its exit's release has
+ * nothing to remove.
+ */
 export function createCodingTaskStoreActivities(
   deps: CodingTaskStoreActivityDeps,
 ): CodingTaskStoreActivities {
   return {
     claimCodingTask: (args) => claimCodingTask(deps, args),
     recordRunFailure: (args) => recordRunFailure(deps, args),
+    releaseTaskSandbox: async () => "removed",
     notifyCodingStream: (args) => notifyCodingStream(deps, args),
     reconcileCodingRun: (args) => reconcileCodingRun(deps, args),
   };

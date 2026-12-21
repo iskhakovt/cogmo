@@ -68,8 +68,11 @@ slice that moves it.
   `maximumAttempts: n + 1` and none declared as 5.
 - **Long work heartbeats.** An activity that streams or runs for minutes sets
   `heartbeatTimeout`, calls `heartbeat()` (`@temporalio/activity`) on a timer
-  and aborts on `cancellationSignal()`. Without heartbeats a dead worker shows
-  only at `startToCloseTimeout`, and a cancel never reaches the activity.
+  and aborts on `cancellationSignal()`, except teardown work run only inside
+  a non-cancellable exit scope, which takes no cancellation
+  ([coding-delegation.md](../../design/coding-delegation.md) →
+  `teardownTaskWorktree`). Without heartbeats a dead worker shows only at
+  `startToCloseTimeout`, and a cancel never reaches the activity.
 - **A local activity only for a call that takes seconds.** It can't
   heartbeat, holds the workflow's signals until it ends, and re-runs if the
   workflow task fails before its marker is recorded, even at one attempt.

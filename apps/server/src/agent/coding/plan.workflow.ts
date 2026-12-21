@@ -155,19 +155,25 @@ export async function codingPlanWorkflow(
       .returnType<Promise<CodingRunResult>>()
       .with({ kind: "parked" }, async () => {
         progress.enter("notifying");
-        await notifyFinalized(taskId);
-        return "awaiting_approval";
+        // The task is parked whatever a cancel says: its keyboard is owed.
+        await CancellationScope.nonCancellable(() => notifyFinalized(taskId));
+        return endUnlessCancelled("awaiting_approval");
       })
       .with({ kind: "exit" }, async ({ cause, from }) => {
         state = { phase: "exiting", sandbox: state.sandbox, cause };
         const result = await CancellationScope.nonCancellable(() => exit(owner, cause, from));
         // A cancel that arrived with a mapped failure, or during the exit.
-        if (CancellationScope.current().consideredCancelled) {
-          throw new CancelledFailure("coding run cancelled");
-        }
-        return result;
+        return endUnlessCancelled(result);
       })
       .exhaustive();
+  }
+
+  /** The run's result, or its own cancellation once its last scope has run. */
+  function endUnlessCancelled(result: CodingRunResult): CodingRunResult {
+    if (CancellationScope.current().consideredCancelled) {
+      throw new CancelledFailure("coding run cancelled");
+    }
+    return result;
   }
 
   /** The forward path's end; the catch covers the forward activities only. */

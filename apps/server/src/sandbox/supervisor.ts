@@ -526,6 +526,9 @@ export class LocalDockerSandboxClient implements SandboxClient<LocalDockerSessio
       // because rows are inserted in that state before Docker reports
       // running; a fast follow-up could find it mid-bring-up.
       if (row.status !== "running" && row.status !== "starting") continue;
+      // A container another process instance started may still run that
+      // instance's execs, so it is never attached to; the caller removes it.
+      if (row.instanceId !== this.#instanceId) continue;
       try {
         const inspected = await this.#docker.getContainer(row.dockerId).inspect();
         if (inspected.State.Status !== "running") continue;

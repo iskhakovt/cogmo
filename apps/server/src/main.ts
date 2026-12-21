@@ -316,15 +316,12 @@ async function serve(): Promise<number> {
     // `runServe` owns SIGTERM and SIGINT for its whole run, so the Inngest
     // endpoint takes none: its close belongs to the bounded teardown.
     listenForShutdown: () => listenForSignals(process),
-    // After boot's crash reconcile, so no activity attaches to a container it reaps.
-    startWorker: async (b) => {
-      await b.crashReconciled;
-      return startTemporalWorker(
+    startWorker: (b) =>
+      startTemporalWorker(
         b.orchestration,
         b.temporalActivities,
         SERVE_SHUTDOWN_BOUNDS.temporalGraceMs,
-      );
-    },
+      ),
     startWebUi,
     startConnectors,
     startInngest: async (b) => {

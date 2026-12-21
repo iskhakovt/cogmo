@@ -49,7 +49,9 @@ interface SandboxClient<TState> {
 
   /**
    * Discover the live root session (depth-0 container created by the
-   * orchestrator) for `taskId`, or null when none is currently alive.
+   * orchestrator) for `taskId`, or null when none is currently alive. A
+   * container another process instance started is never returned: it may
+   * still run that instance's execs.
    * Used in the orchestrator's get-or-create path after an idle TTL
    * where a prior session may or may not still exist.
    */
@@ -928,7 +930,7 @@ The TTL pass, the cascade, the orphan pass and reconcile reap networks and volum
 
 ### Crash Recovery `[confirmed]`
 
-At boot, `reconcileCrashedInstances` runs in the background, and the Temporal worker starts polling once it settles:
+At boot, `reconcileCrashedInstances` runs in the background:
 
 1. Bootstrap inserts this run's `cogmo_instances` row.
 2. It lists the containers labelled `cogmo.managed=true`. Each one labelled with another open instance row in this database is killed and removed, and its row, if it has one, moves to `reaped` (`crash_reconcile`).

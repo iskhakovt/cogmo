@@ -2117,6 +2117,49 @@ describe("LocalDockerSandboxClient — resume + tryResumeByTaskId (crash recover
     expect(session?.state.dockerId).toBe("docker-parent");
   });
 
+  it("tryResumeByTaskId: a container the crash reconcile failed to remove is not resumed", async () => {
+    const crashed = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 1 }));
+    const current = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 2 }));
+    const taskId = "019d0000-0000-7000-8000-000000000c0b";
+    await tx((trx) =>
+      store.insertContainer(trx, {
+        dockerId: "docker-previous",
+        parentId: null,
+        rootTaskId: taskId,
+        depth: 0,
+        image: "alpine",
+        runtime: "runc",
+        labels: {},
+        resourceLimits: RESOURCE_LIMITS,
+        ttlExpiresAt: new Date(Date.now() + 60_000),
+        instanceId: crashed.id,
+      }),
+    );
+    const { docker, container } = mockDockerFacade();
+    docker.listContainers.mockResolvedValue([
+      containerInfoStub("docker-previous", {
+        [LABEL_MANAGED]: "true",
+        [LABEL_INSTANCE]: crashed.id,
+      }),
+    ]);
+    container.kill.mockRejectedValue(Object.assign(new Error("daemon busy"), { statusCode: 500 }));
+    container.remove.mockRejectedValue(
+      Object.assign(new Error("daemon busy"), { statusCode: 500 }),
+    );
+    const sandbox = await LocalDockerSandboxClient.create({
+      volumeNameLock: new InMemoryVolumeNameLock(),
+      docker,
+      store,
+      runInTx: tx,
+      instanceId: current.id,
+    });
+    expect((await sandbox.reconcileCrashedInstances(current.id)).orphansReaped).toBe(0);
+
+    const session = await sandbox.tryResumeByTaskId(taskId);
+
+    expect(session).toBeNull();
+  });
+
   it("tryResumeByTaskId: docker.inspect returns 404 → skips that row, continues", async () => {
     // Two depth=0 candidates: the first is gone from Docker (404), the
     // second is live. Resume must walk past the dead row.

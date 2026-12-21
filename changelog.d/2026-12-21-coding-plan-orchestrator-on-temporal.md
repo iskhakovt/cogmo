@@ -1,3 +1,5 @@
 The coding plan orchestrator runs on Temporal. A run claims its task under a run token, so a write from a run that no longer owns the task is refused; a failure is recorded where it happens, and the sandbox and worktree cleanup runs even when the run is cancelled. `delegate_coding` records `coding/task/start` in the transaction that admits the task. A run that dies without recording its failure is reported by its lane to `coding-task-run-failed`, which fails the task only if the dead run still owned it.
 
 Telegram's coding progress is a `follow_coding_task` channel action that renders the stored plan or failure, started by the `coding-progress` workflow. At the cutover, queued and planning tasks are re-armed and tasks that cannot be resumed fail as `cutover_abandoned`.
+
+A coding session never attaches to a container another process instance started: after a restart the plan session removes the task's containers and creates one, or fails the task with a recorded reason when the removal is refused.

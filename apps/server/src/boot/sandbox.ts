@@ -144,21 +144,16 @@ async function checkRootlessDaemons(
 }
 
 /**
- * Background orphan reaping. The per-minute sandbox reaper and per-task
+ * Fire-and-forget orphan reaping. The per-minute sandbox reaper and per-task
  * TTL deletes cover ongoing orphans; the boot-
  * time pass only matters for containers labelled with a *prior* instance id
  * that the periodic reaper would also catch on its next tick. Deferring it
- * keeps the boot stages independent of how many orphan containers the daemon
- * happens to be carrying. The returned promise settles once the pass has
- * (never rejecting): the Temporal worker waits on it, so no activity attaches
- * to a container the pass is about to reap.
+ * keeps `cogmo serve` startup independent of how many orphan containers the
+ * daemon happens to be carrying.
  */
-export function scheduleReconcileCrashedInstances(
-  client: SandboxClient,
-  instanceId: string,
-): Promise<void> {
+export function scheduleReconcileCrashedInstances(client: SandboxClient, instanceId: string): void {
   const backendLabel = client.backendId;
-  return client.reconcileCrashedInstances(instanceId).then(
+  void client.reconcileCrashedInstances(instanceId).then(
     ({ orphansReaped }) => {
       if (orphansReaped > 0) {
         logger.warn(
@@ -202,7 +197,7 @@ export async function bootstrapSandbox(
   // registration when `sandboxDocker === null`.
   if (opts.sandboxClientOverride) {
     const { client: sandbox, instanceId: sandboxInstanceId } = opts.sandboxClientOverride;
-    const crashReconciled = scheduleReconcileCrashedInstances(sandbox, sandboxInstanceId);
+    scheduleReconcileCrashedInstances(sandbox, sandboxInstanceId);
     logger.info(
       { backendId: sandbox.backendId, instanceId: sandboxInstanceId },
       "sandbox client override active (test-only)",
@@ -213,7 +208,6 @@ export async function bootstrapSandbox(
       sandboxInstanceId,
       sandboxDocker: null,
       sandboxVolumeNameLock: null,
-      crashReconciled,
     };
   }
   return match(selectSandboxBackend(env))
@@ -279,7 +273,7 @@ async function bootstrapLocalDocker(
     askpassBaseDir: env.SANDBOX_ASKPASS_DIR,
   });
   const codingSandbox = localDocker;
-  const crashReconciled = scheduleReconcileCrashedInstances(localDocker, instance.id);
+  scheduleReconcileCrashedInstances(localDocker, instance.id);
   logger.info(
     {
       runtime: OCI_RUNTIME,
@@ -294,7 +288,6 @@ async function bootstrapLocalDocker(
     sandboxInstanceId: instance.id,
     sandboxDocker: docker,
     sandboxVolumeNameLock: volumeNameLock,
-    crashReconciled,
   };
 }
 

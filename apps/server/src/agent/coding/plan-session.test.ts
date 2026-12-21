@@ -93,6 +93,26 @@ function deps(b: CodingBackend, planStream: PlanStreamHandle = NULL_PLAN_STREAM)
   };
 }
 
+/** A container row for the task, the FK target its `container_id` names. */
+async function containerRow(taskId: string): Promise<string> {
+  const instance = await tx((trx) => sandboxStore.insertInstance(trx, { host: "test", pid: 1 }));
+  const row = await tx((trx) =>
+    sandboxStore.insertContainer(trx, {
+      dockerId: "docker-new",
+      parentId: null,
+      rootTaskId: taskId,
+      depth: 0,
+      image: "devbase",
+      runtime: "runc",
+      labels: {},
+      resourceLimits: LIMITS,
+      ttlExpiresAt: new Date(Date.now() + 60_000),
+      instanceId: instance.id,
+    }),
+  );
+  return row.id;
+}
+
 const PLANNED: CodingEvent[] = [
   { kind: "session_started", sessionId: "sess-1" },
   { kind: "text_delta", text: "## Plan" },
@@ -225,5 +245,71 @@ describe("runPlanSession", () => {
     const row = await tx((trx) => store.getTask(trx, taskId));
     expect(row?.containerId).toBe(container.id);
     expect(row?.plan).toBe("## Plan\n1. step");
+  });
+
+  it("removes the task's previous containers before it creates one", async () => {
+    const taskId = await planningTask();
+    await tx((trx) =>
+      store.setOwnedTaskFields(trx, taskId, TOKEN, {
+        worktreeAssignment: { type: "host-path", branch: "cogmo/t", worktreePath: "/wt/t" },
+      }),
+    );
+    const fake = fakeCodingSandbox();
+    const order: string[] = [];
+    vi.mocked(fake.sandbox.deleteByTaskId).mockImplementation(async (id) => {
+      order.push(`delete ${id}`);
+    });
+    const containerRowId = await containerRow(taskId);
+    vi.mocked(fake.sandbox.create).mockImplementation(async () => {
+      order.push("create");
+      return {
+        state: { type: "local-docker", taskId, containerRowId, dockerId: "docker-new" },
+        execStreaming: vi.fn(),
+        exec: vi.fn(),
+      };
+    });
+
+    const result = await runPlanSession(
+      { ...deps(backend(PLANNED)), sandbox: fake.sandbox },
+      { taskId, token: TOKEN },
+      BOUNDS,
+    );
+
+    expect(order).toEqual([`delete ${taskId}`, "create"]);
+    expect(result.isOk()).toBe(true);
+  });
+
+  it("records a failure and creates nothing when the previous containers cannot be removed", async () => {
+    const taskId = await planningTask();
+    await tx((trx) =>
+      store.setOwnedTaskFields(trx, taskId, TOKEN, {
+        worktreeAssignment: { type: "host-path", branch: "cogmo/t", worktreePath: "/wt/t" },
+      }),
+    );
+    const fake = fakeCodingSandbox();
+    vi.mocked(fake.sandbox.deleteByTaskId).mockRejectedValue(new Error("daemon refused"));
+    const containerRowId = await containerRow(taskId);
+    vi.mocked(fake.sandbox.create).mockResolvedValue({
+      state: { type: "local-docker", taskId, containerRowId, dockerId: "docker-new" },
+      execStreaming: vi.fn(),
+      exec: vi.fn(),
+    });
+    const plan = vi.fn(async function* (): AsyncGenerator<CodingEvent> {});
+
+    const result = await runPlanSession(
+      {
+        ...deps({ plan, execute: async function* () {}, fix: async function* () {} }),
+        sandbox: fake.sandbox,
+      },
+      { taskId, token: TOKEN },
+      BOUNDS,
+    );
+
+    expect(result._unsafeUnwrapErr()).toEqual({ kind: "recorded", reason: "unexpected_error" });
+    expect(fake.sandbox.create).not.toHaveBeenCalled();
+    expect(plan).not.toHaveBeenCalled();
+    const row = await tx((trx) => store.getTask(trx, taskId));
+    expect(row?.status).toBe("failed");
+    expect(row?.failureDetail).toBe("the task's previous container could not be removed");
   });
 });

@@ -122,23 +122,18 @@ export function startCodingProgressSubscriber(args: SubscriberArgs): void {
         state.phase = "cancelled";
         return postOrEdit();
       })
-      // Nothing stored to show yet, or a phase the stream's events render.
+      // Past the plan: a late plan notice shows nothing.
+      .with({ status: "executing" }, () => {
+        state.phase = "executing";
+      })
       .with(
-        { status: "awaiting_approval" },
-        {
-          status: P.union(
-            "queued",
-            "planning",
-            "executing",
-            "pending_verify",
-            "verifying",
-            "pending_fix",
-            "pushed",
-            "pr_open",
-          ),
+        { status: P.union("pending_verify", "verifying", "pending_fix", "pushed", "pr_open") },
+        () => {
+          state.phase = "pending_verify";
         },
-        () => undefined,
       )
+      // Nothing stored to show yet.
+      .with({ status: P.union("awaiting_approval", "queued", "planning") }, () => undefined)
       .exhaustive();
   }
 

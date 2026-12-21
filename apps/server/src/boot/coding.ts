@@ -71,7 +71,8 @@ export function createCodingRuntime(
   // Register the durable orchestrators and the plan run's sandbox activities
   // only when a coding-capable sandbox is configured. They branch on
   // `capabilities.workingTreeTransport`, never on which sandbox provider is
-  // behind it. The database-only activities are registered either way.
+  // behind it. The database-only activities, and a sandbox release with
+  // nothing to remove, are registered either way.
   // biome-ignore lint/suspicious/noExplicitAny: Inngest function types vary by trigger
   const codingFunctions: any[] = [];
   const storeActivityDeps = {

@@ -8,6 +8,7 @@
  * never through history.
  */
 
+import { match } from "ts-pattern";
 import type { Transactor } from "../db/index.js";
 import { logger } from "../logger.js";
 import { defineFunction, type RegisteredFunction } from "../temporal/flow/define.js";
@@ -56,9 +57,12 @@ export function createCodingProgressActivities(deps: CodingProgressDeps): Coding
           platformAddress,
           taskId,
         });
-        if (verdict.kind !== "performed") {
-          log.info({ taskId, channelId, verdict: verdict.kind }, "coding progress not followed");
-        }
+        match(verdict)
+          .with({ kind: "performed" }, () => undefined)
+          .with({ kind: "unsupported" }, { kind: "no_channel" }, ({ kind }) =>
+            log.info({ taskId, channelId, verdict: kind }, "coding progress not followed"),
+          )
+          .exhaustive();
         follows.push({ channelId, verdict });
       }
       return follows;

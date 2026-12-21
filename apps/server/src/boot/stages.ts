@@ -197,8 +197,7 @@ export interface CoreDeps {
  * `bootstrapSandbox` schedules `reconcileCrashedInstances` as a background
  * task (see `scheduleReconcileCrashedInstances`) — it reaps any managed
  * container whose `cogmo.instance` label doesn't match this run's id but
- * does not block the boot stages on the docker-daemon scan; the worker waits
- * on `crashReconciled`. Only `cogmo serve` calls
+ * does not block boot on the docker-daemon scan. Only `cogmo serve` calls
  * the stage at all — running it from a one-shot CLI would reap the live
  * `cogmo serve` instance's coding-task containers (no liveness check on
  * other instance rows). All fields are `null` when `SANDBOX_RUNTIME` is
@@ -224,8 +223,6 @@ export interface SandboxDeps {
    * and the reaper; null with `sandboxDocker`.
    */
   sandboxVolumeNameLock: VolumeNameLock | null;
-  /** Settles once boot's crash reconcile has; the Temporal worker polls after it. */
-  crashReconciled: Promise<void>;
 }
 
 export const NO_SANDBOX: SandboxDeps = {
@@ -234,7 +231,6 @@ export const NO_SANDBOX: SandboxDeps = {
   sandboxInstanceId: null,
   sandboxDocker: null,
   sandboxVolumeNameLock: null,
-  crashReconciled: Promise.resolve(),
 };
 
 /**

@@ -261,6 +261,21 @@ describe("startCodingProgressSubscriber", () => {
       expect(bot.edits).toEqual([]);
     });
 
+    it.each(["executing", "pending_verify", "pr_open"] as const)(
+      "sends and edits nothing once the snapshot is at %s",
+      async (status) => {
+        const { plan, bot } = start({
+          snapshot: { ...PLANNING, status, plan: "p", planApproved: true },
+        });
+        await tick();
+        await plan.finalize("p", { autoApproved: true });
+        await tick();
+
+        expect(bot.sent).toEqual([]);
+        expect(bot.edits).toEqual([]);
+      },
+    );
+
     it("shows no keyboard for a task the row has approved", async () => {
       const { plan, bot } = start({
         snapshot: { ...PLANNING, status: "executing", plan: "p", planApproved: true },

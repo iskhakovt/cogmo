@@ -343,6 +343,18 @@ describe("codingPlanWorkflow", () => {
     ]);
   });
 
+  it("still sends the plan's notice when the cancel arrives during the hand-off", async () => {
+    const { taskId, workflowId } = await start({ parkPlan: { kind: "sleep", ms: 2_000 } });
+    const handle = flow.temporal.client.workflow.getHandle(workflowId);
+    await until(() => names(taskId).includes("parkPlan"), 15_000);
+
+    await handle.cancel();
+
+    await expect(handle.result()).rejects.toThrow();
+    expect((await handle.describe()).status.name).toBe("CANCELLED");
+    expect(names(taskId)).toEqual([...FORWARD, "notifyPlanFinalized"]);
+  });
+
   it("ends cancelled when an activity answers the cancel with a mapped failure", async () => {
     const { taskId, workflowId } = await start({
       runPlanSession: {

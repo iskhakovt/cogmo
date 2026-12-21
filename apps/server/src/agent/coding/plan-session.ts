@@ -3,11 +3,13 @@
  * container, streamed to the task's plan stream, its session id and then its
  * plan written under the run's token. The session runs under the task watch,
  * so a Cancel stops it within a poll. It attaches to the task's live
- * container, or creates one when a restart reaped it.
+ * container if this process started it, and otherwise removes the task's
+ * containers and creates one.
  */
 
-import { err, ok, type Result } from "neverthrow";
+import { err, ok, type Result, ResultAsync } from "neverthrow";
 import { match, P } from "ts-pattern";
+import { logger } from "../../logger.js";
 import type { SandboxClient, SandboxSession } from "../../sandbox/index.js";
 import type { CodingBackend } from "./backend.js";
 import { loadTaskAndRepo } from "./coding-run.js";
@@ -26,7 +28,7 @@ import { watchedWork } from "./task-watch.js";
 import type { TaskFailure } from "./types.js";
 
 export interface PlanSessionDeps extends Omit<CreateTaskSandboxDeps, "sandbox"> {
-  sandbox: Pick<SandboxClient, "tryResumeByTaskId" | "capabilities" | "create">;
+  sandbox: Pick<SandboxClient, "tryResumeByTaskId" | "deleteByTaskId" | "capabilities" | "create">;
   backend: CodingBackend;
   /** The task's plan progress, from the streaming registry. */
   planStream(taskId: string): PlanStreamHandle;
@@ -38,6 +40,8 @@ type Streamed =
   | { kind: "errored"; failure: TaskFailure }
   | { kind: "exit"; exit: RunExit }
   | { kind: "aborted" };
+
+const log = logger.child({ component: "coding.plan-session" });
 
 const NO_PLAN_PRODUCED: TaskFailure = {
   reason: "no_plan_produced",
@@ -88,14 +92,35 @@ export async function runPlanSession(
     .exhaustive();
 }
 
-/** The task's live root container (execute's resume path), else a new one. */
+const PREVIOUS_CONTAINER_UNREMOVED: TaskFailure = {
+  reason: "unexpected_error",
+  detail: "the task's previous container could not be removed",
+};
+
+/**
+ * The task's live root container, else a new one. A container another
+ * process started (a restart, or a crash reconcile that failed to remove it)
+ * may still run that process's execs, so it is removed before the create; a
+ * removal the daemon refused fails the task rather than run beside it.
+ */
 async function attachContainer(
   deps: PlanSessionDeps,
   owner: RunOwner,
 ): Promise<Result<SandboxSession, RunExit>> {
   const live = await deps.sandbox.tryResumeByTaskId(owner.taskId);
   if (live !== null) return ok(live);
-  return createTaskContainer(deps, owner);
+  const removed = await ResultAsync.fromPromise(
+    deps.sandbox.deleteByTaskId(owner.taskId),
+    (error: unknown) => error,
+  );
+  return removed.match(
+    () => createTaskContainer(deps, owner),
+    async (error) => {
+      log.warn({ err: error, taskId: owner.taskId }, "removing the task's containers failed");
+      const failure = PREVIOUS_CONTAINER_UNREMOVED;
+      return err(exitOfFailure(await failOwnedTask(deps, owner, failure), failure));
+    },
+  );
 }
 
 async function fail(
