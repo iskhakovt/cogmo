@@ -4,7 +4,8 @@
  * is on Temporal:
  *
  * - `queued`: its `coding/task/start`, which starts the plan run and the
- *   progress follow;
+ *   progress follow; with no coding sandbox configured, `cutover_abandoned`,
+ *   since no run could plan it;
  * - `planning`: `cutover_abandoned`, its `task-failed` owed with it, since
  *   a second plan would bill a full session again;
  * - `awaiting_approval`, unstamped, from a user: `coding-progress` alone, so
@@ -34,6 +35,8 @@ export interface RearmCodingTasksDeps {
   owedEvents: Pick<OwedEventStore, "record">;
   /** The dispatcher on the Temporal client: the re-arm reaches Temporal alone. */
   dispatcher: Pick<Dispatcher, "emit" | "startRun">;
+  /** Whether a coding sandbox is configured, so a plan run can take a queued task. */
+  codingSandbox: "configured" | "absent";
 }
 
 export async function rearmCodingTasks(
@@ -58,7 +61,16 @@ function rearm(
   const start = buildCodingTaskStartEvent({ taskId: task.id });
   return match(task)
     .returnType<Promise<Result<boolean, DispatchError>>>()
-    .with({ status: "queued" }, async () => (await deps.dispatcher.emit([start])).map(() => true))
+    .with({ status: "queued" }, async () =>
+      match(deps.codingSandbox)
+        .returnType<Promise<Result<boolean, DispatchError>>>()
+        .with("configured", async () => (await deps.dispatcher.emit([start])).map(() => true))
+        .with("absent", async () => {
+          await abandon(deps, task.id);
+          return ok(true);
+        })
+        .exhaustive(),
+    )
     .with({ status: "planning" }, async () => {
       await abandon(deps, task.id);
       return ok(true);
@@ -66,7 +78,22 @@ function rearm(
     .with({ status: "awaiting_approval", planApprovedAt: null, triggerSource: "user" }, async () =>
       (await deps.dispatcher.startRun("coding-progress", start)).map(() => true),
     )
-    .with({ status: P.string }, async () => ok(false))
+    .with(
+      { status: "awaiting_approval" },
+      {
+        status: P.union(
+          "executing",
+          "pending_verify",
+          "verifying",
+          "pending_fix",
+          "pushed",
+          "pr_open",
+          "failed",
+          "cancelled",
+        ),
+      },
+      async () => ok(false),
+    )
     .exhaustive();
 }
 
@@ -75,12 +102,16 @@ async function abandon(deps: RearmCodingTasksDeps, taskId: string): Promise<void
   const failure = { reason: "cutover_abandoned", detail: "" } as const;
   const refused = await deps.runInTx(async (tx) => {
     const written = await deps.store.failTaskIfNonTerminal(tx, taskId, failure);
-    if (written.kind !== "failed") return [];
-    return refusedOf(
-      await deps.owedEvents.record(tx, [
-        buildCodingTaskFailedEvent({ taskId, reason: failure.reason }),
-      ]),
-    );
+    return match(written)
+      .with({ kind: "failed" }, async () =>
+        refusedOf(
+          await deps.owedEvents.record(tx, [
+            buildCodingTaskFailedEvent({ taskId, reason: failure.reason }),
+          ]),
+        ),
+      )
+      .with({ kind: "already_terminal" }, { kind: "not_found" }, async () => [])
+      .exhaustive();
   });
   if (refused.length > 0) log.error({ taskId, refused }, "cutover: task-failed refused");
 }

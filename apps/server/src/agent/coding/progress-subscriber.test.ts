@@ -230,6 +230,49 @@ describe("startCodingProgressSubscriber", () => {
     });
   });
 
+  describe("a late plan notice", () => {
+    function keyboards(bot: FakeBotState): unknown[] {
+      return [...bot.sent, ...bot.edits].flatMap((m) =>
+        m.replyMarkup === undefined ? [] : [m.replyMarkup],
+      );
+    }
+
+    it("is ignored once execution started", async () => {
+      // Auto-approve: execute's progress lands before the plan's notice.
+      const { plan, execute, bot } = start();
+      await execute.started();
+      await tick();
+      await plan.finalize("late plan", { autoApproved: false });
+      await tick();
+
+      expect(keyboards(bot)).toEqual([]);
+      expect([...bot.sent, ...bot.edits].at(-1)?.text).toContain("Executing");
+    });
+
+    it("is ignored once the snapshot showed the plan", async () => {
+      const { plan, bot } = start({
+        snapshot: { ...PLANNING, status: "awaiting_approval", plan: "## Plan\nstored" },
+      });
+      await tick();
+      await plan.finalize("## Plan\nstored", { autoApproved: false });
+      await tick();
+
+      expect(bot.sent).toHaveLength(1);
+      expect(bot.edits).toEqual([]);
+    });
+
+    it("shows no keyboard for a task the row has approved", async () => {
+      const { plan, bot } = start({
+        snapshot: { ...PLANNING, status: "executing", plan: "p", planApproved: true },
+      });
+      await tick();
+      await plan.finalize("p", { autoApproved: false });
+      await tick();
+
+      expect(keyboards(bot)).toEqual([]);
+    });
+  });
+
   it("execute_started flips phase to executing and resets the body", async () => {
     const { plan, execute, bot } = start();
     await plan.finalize("plan body");

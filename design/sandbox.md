@@ -928,7 +928,7 @@ The TTL pass, the cascade, the orphan pass and reconcile reap networks and volum
 
 ### Crash Recovery `[confirmed]`
 
-At boot, `reconcileCrashedInstances` runs in the background:
+At boot, `reconcileCrashedInstances` runs in the background, and the Temporal worker starts polling once it settles:
 
 1. Bootstrap inserts this run's `cogmo_instances` row.
 2. It lists the containers labelled `cogmo.managed=true`. Each one labelled with another open instance row in this database is killed and removed, and its row, if it has one, moves to `reaped` (`crash_reconcile`).

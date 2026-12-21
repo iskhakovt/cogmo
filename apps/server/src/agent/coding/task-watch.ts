@@ -10,6 +10,7 @@
 
 import { CancelledFailure } from "@temporalio/common";
 import { err, ok, type Result } from "neverthrow";
+import { match, P } from "ts-pattern";
 import type { Transactor } from "../../db/index.js";
 import { logger } from "../../logger.js";
 import type { RunOwner } from "./fail-owned-task.js";
@@ -44,9 +45,23 @@ export async function watchedWork<T>(
   work: (signal: AbortSignal) => Promise<T>,
 ): Promise<Result<T, Left>> {
   const entry = await read(deps, run);
-  if (entry.kind === "vanished")
-    throw new Error(`coding task ${run.taskId} vanished under its run`);
-  if (entry.kind === "left") return err(entry.exit);
+  return match(entry)
+    .returnType<Promise<Result<T, Left>>>()
+    .with({ kind: "vanished" }, () => {
+      throw new Error(`coding task ${run.taskId} vanished under its run`);
+    })
+    .with({ kind: "left" }, async ({ exit }) => err(exit))
+    .with({ kind: "owned" }, { kind: "unread" }, () => watching(deps, run, bounds, work))
+    .exhaustive();
+}
+
+/** The work under the watch's timer, from an entry read that didn't find the task left. */
+async function watching<T>(
+  deps: TaskWatchDeps,
+  run: WatchedRun,
+  bounds: { cancellation: AbortSignal; intervalMs: number },
+  work: (signal: AbortSignal) => Promise<T>,
+): Promise<Result<T, Left>> {
   if (bounds.cancellation.aborted) throw new CancelledFailure("coding activity cancelled");
   const watch = new AbortController();
   // Mutated by the timer's reads; one read is in flight at a time.
@@ -55,11 +70,15 @@ export async function watchedWork<T>(
     if (state.reading || state.left !== null) return;
     state.reading = true;
     void read(deps, run)
-      .then((verdict) => {
-        if (verdict.kind !== "left") return;
-        state.left = verdict.exit;
-        watch.abort();
-      })
+      .then((verdict) =>
+        match(verdict)
+          .with({ kind: "left" }, ({ exit }) => {
+            state.left = exit;
+            watch.abort();
+          })
+          .with({ kind: P.union("owned", "unread", "vanished") }, () => undefined)
+          .exhaustive(),
+      )
       .finally(() => {
         state.reading = false;
       });

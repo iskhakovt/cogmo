@@ -5,6 +5,7 @@
  * after the commit.
  */
 
+import { err, ok, type Result } from "neverthrow";
 import { match } from "ts-pattern";
 import type { Transactor } from "../../db/index.js";
 import { buildCodingTaskFailedEvent } from "../../inngest/events.js";
@@ -41,15 +42,31 @@ export async function failOwnedTask(
   const masked = maskTaskFailure(failure);
   const { result, refused } = await deps.runInTx(async (tx) => {
     const result = await deps.store.failTaskIfOwned(tx, owner.taskId, owner.token, masked);
-    if (result.kind !== "failed") return { result, refused: [] };
-    const recorded = await deps.owedEvents.record(tx, [
-      buildCodingTaskFailedEvent({ taskId: owner.taskId, reason: masked.reason }),
-    ]);
-    return { result, refused: refusedOf(recorded) };
+    const refused = await match(result)
+      .with({ kind: "failed" }, () =>
+        deps.owedEvents
+          .record(tx, [buildCodingTaskFailedEvent({ taskId: owner.taskId, reason: masked.reason })])
+          .then(refusedOf),
+      )
+      .with({ kind: "ours" }, { kind: "left" }, { kind: "not_found" }, async () => [])
+      .exhaustive();
+    return { result, refused };
   });
   if (refused.length > 0) log.error({ taskId: owner.taskId, refused }, "task-failed refused");
-  if (result.kind === "failed") void deps.relay.wake();
+  match(result)
+    .with({ kind: "failed" }, () => void deps.relay.wake())
+    .with({ kind: "ours" }, { kind: "left" }, { kind: "not_found" }, () => undefined)
+    .exhaustive();
   return result;
+}
+
+/** An owned field write's result: written, or the run's exit. */
+export function ownedWrite(written: { kind: "written" } | TaskLeftRow): Result<void, RunExit> {
+  return match(written)
+    .returnType<Result<void, RunExit>>()
+    .with({ kind: "written" }, () => ok(undefined))
+    .with({ kind: "left" }, { kind: "not_found" }, (row) => err(exitOfLeft(row)))
+    .exhaustive();
 }
 
 /** A failure write's result as the run's exit. */

@@ -6,6 +6,7 @@
 
 import { err, ok, type Result } from "neverthrow";
 import { match } from "ts-pattern";
+import type { Transaction } from "../../db/index.js";
 import { buildCodingTaskPlanApprovedEvent } from "../../inngest/events.js";
 import { logger } from "../../logger.js";
 import { refusedOf } from "../../temporal/store/index.js";
@@ -41,7 +42,7 @@ export async function parkPlan(
   if (!task) throw new Error(`coding task not found: ${args.taskId}`);
   const gate = await resolveGate(deps, task);
   const approvedAt = new Date();
-  const handOff = await deps.runInTx(async (tx) => {
+  const handOff = await deps.runInTx(async (tx): Promise<HandOff> => {
     const moved = await deps.store.transitionTaskStatus(
       tx,
       args.taskId,
@@ -49,38 +50,58 @@ export async function parkPlan(
       "awaiting_approval",
       { claimant: args.token },
     );
-    if (moved.kind !== "transitioned") return { kind: "not_moved" as const, moved };
-    if (gate === "human_tap") return { kind: "parked" as const, owed: false, refused: [] };
-    const approval = await deps.store.approvePlanIfPending(tx, args.taskId, approvedAt);
-    const emission = planGateEmission(approval, approvedAt);
-    // The transition above parked the task in this transaction.
-    if (emission === null) throw new Error(`a parked task's gate did not clear: ${approval.kind}`);
-    const recorded = await deps.owedEvents.record(tx, [
-      buildCodingTaskPlanApprovedEvent({ taskId: args.taskId, approvedAt: emission.approvedAt }),
-    ]);
-    return { kind: "parked" as const, owed: true, refused: refusedOf(recorded) };
+    return match(moved)
+      .returnType<Promise<HandOff>>()
+      .with({ kind: "stale" }, async ({ status }) => ({
+        kind: "not_moved",
+        exit: exitOfLeft({
+          kind: "left",
+          via: isTerminalCodingTaskStatus(status) ? "ended" : "moved",
+          status,
+        }),
+      }))
+      .with({ kind: "not_found" }, async (row) => ({ kind: "not_moved", exit: exitOfLeft(row) }))
+      .with({ kind: "transitioned" }, () => clearGate(tx))
+      .exhaustive();
   });
-  if (handOff.kind === "not_moved") {
-    return err(
-      match(handOff.moved)
-        .returnType<RunExit>()
-        .with({ kind: "stale" }, ({ status }) =>
-          exitOfLeft({
-            kind: "left",
-            via: isTerminalCodingTaskStatus(status) ? "ended" : "moved",
-            status,
+  return match(handOff)
+    .returnType<Result<{ gate: Gate }, RunExit>>()
+    .with({ kind: "not_moved" }, ({ exit }) => err(exit))
+    .with({ kind: "parked" }, ({ refused }) => {
+      if (refused.length > 0) log.error({ taskId: args.taskId, refused }, "plan-approved refused");
+      match(gate)
+        .with("human_tap", () => undefined)
+        .with("profile_autoapprove", "no_interactive_gate", () => void deps.relay.wake())
+        .exhaustive();
+      return ok({ gate });
+    })
+    .exhaustive();
+
+  /** The stamp and `plan-approved` owed, when the gate clears in the run. */
+  async function clearGate(tx: Transaction): Promise<HandOff> {
+    return match(gate)
+      .returnType<Promise<HandOff>>()
+      .with("human_tap", async () => ({ kind: "parked", refused: [] }))
+      .with("profile_autoapprove", "no_interactive_gate", async () => {
+        const approval = await deps.store.approvePlanIfPending(tx, args.taskId, approvedAt);
+        const emission = planGateEmission(approval, approvedAt);
+        // The transition above parked the task in this transaction.
+        if (emission === null)
+          throw new Error(`a parked task's gate did not clear: ${approval.kind}`);
+        const recorded = await deps.owedEvents.record(tx, [
+          buildCodingTaskPlanApprovedEvent({
+            taskId: args.taskId,
+            approvedAt: emission.approvedAt,
           }),
-        )
-        .with({ kind: "not_found" }, (row) => exitOfLeft(row))
-        .exhaustive(),
-    );
+        ]);
+        return { kind: "parked", refused: refusedOf(recorded) };
+      })
+      .exhaustive();
   }
-  if (handOff.refused.length > 0) {
-    log.error({ taskId: args.taskId, refused: handOff.refused }, "plan-approved refused");
-  }
-  if (handOff.owed) void deps.relay.wake();
-  return ok({ gate });
 }
+
+type HandOff =
+  { kind: "not_moved"; exit: RunExit } | { kind: "parked"; refused: ReturnType<typeof refusedOf> };
 
 /**
  * Exhaustive over `coding_trigger_source`: a new member is a compile error
@@ -105,13 +126,13 @@ export interface NotifyPlanFinalizedDeps extends TaskStoreDeps {
 }
 
 /**
- * The plan's notice after its hand-off, the plan read from the row.
- * `autoApproved` tells the renderer the gate cleared in the run, so it shows
- * no keyboard. A failed delivery is logged: the task is parked.
+ * The plan's notice after its hand-off, the plan and its approval read from
+ * the row: an approved plan shows no keyboard. A failed delivery is logged:
+ * the task is parked.
  */
 export async function notifyPlanFinalized(
   deps: NotifyPlanFinalizedDeps,
-  args: { taskId: string; autoApproved: boolean },
+  args: { taskId: string },
 ): Promise<void> {
   const task = await deps.runInTx((tx) => deps.store.getTask(tx, args.taskId));
   if (!task?.plan) {
@@ -120,7 +141,7 @@ export async function notifyPlanFinalized(
   }
   await deps
     .planStream(args.taskId)
-    .finalize(task.plan, { autoApproved: args.autoApproved })
+    .finalize(task.plan, { autoApproved: task.planApprovedAt !== null })
     .catch((streamErr: unknown) => {
       log.warn({ err: streamErr, taskId: args.taskId }, "plan finalize notification failed");
     });

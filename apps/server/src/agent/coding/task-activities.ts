@@ -2,7 +2,9 @@
  * The coding runs' activities (design/coding-delegation.md → Activities):
  * each one use case with its deps bound at boot. A forward activity owned by
  * the run goes through `recordingActivity`; a long one heartbeats, and a
- * session runs under the task watch.
+ * session runs under the task watch. The ones that touch only the database
+ * are registered with or without a coding sandbox, so a run that can't plan
+ * still records its failure and the lane's report still reconciles.
  */
 
 import { Context } from "@temporalio/activity";
@@ -17,18 +19,18 @@ import type { OwedEventStore } from "../../temporal/store/index.js";
 import { allocateTaskWorktree } from "./allocate-task-worktree.js";
 import type { loadCodingSandboxEnv } from "./auth.js";
 import type { CodingBackend } from "./backend.js";
-import { type CheckTaskCredentialsArgs, checkTaskCredentials } from "./check-task-credentials.js";
+import { checkTaskCredentials } from "./check-task-credentials.js";
 import {
   type ClaimCodingTaskArgs,
   type ClaimVerdict,
   claimCodingTask,
 } from "./claim-coding-task.js";
-import { type CreateTaskSandboxArgs, createTaskSandbox } from "./create-task-sandbox.js";
+import { createTaskSandbox } from "./create-task-sandbox.js";
 import { ensureTaskImage } from "./ensure-task-image.js";
 import type { RunOwner } from "./fail-owned-task.js";
 import { type NotifyCodingStreamArgs, notifyCodingStream } from "./notify-coding-stream.js";
 import { type Gate, notifyPlanFinalized, parkPlan } from "./plan-gate-stage.js";
-import { type PlanSessionArgs, runPlanSession } from "./plan-session.js";
+import { runPlanSession } from "./plan-session.js";
 import type { PlanStreamHandle } from "./progress-stream.js";
 import {
   type ReconcileCodingRunArgs,
@@ -43,11 +45,17 @@ import { releaseTaskSandbox } from "./task-sandbox.js";
 import { TASK_WATCH_INTERVAL_MS } from "./task-watch.js";
 import { type SafeTeardownResult, teardownTaskWorktree } from "./teardown.js";
 
-export interface CodingTaskActivityDeps {
+/** What the database-only activities take. */
+export interface CodingTaskStoreActivityDeps {
   runInTx: Transactor;
   store: CodingStore;
   owedEvents: Pick<OwedEventStore, "record">;
   relay: Pick<OwedEventRelay, "wake">;
+  /** The task's plan progress, from the streaming registry. */
+  planStream(taskId: string): PlanStreamHandle;
+}
+
+export interface CodingTaskActivityDeps extends CodingTaskStoreActivityDeps {
   sandbox: SandboxClient;
   backend: CodingBackend;
   /** Resolves the Claude Code token, and the GitHub identity behind a teardown's WIP push. */
@@ -57,25 +65,19 @@ export interface CodingTaskActivityDeps {
   taskTtlMs: number;
   worktreesDir: string;
   askpassBaseDir: string;
-  /** The task's plan progress, from the streaming registry. */
-  planStream(taskId: string): PlanStreamHandle;
   /** Test-only override for the in-sandbox coding-auth resolver. */
   loadCodingSandboxEnv?: typeof loadCodingSandboxEnv;
 }
 
 export interface CodingTaskActivities {
   claimCodingTask(args: ClaimCodingTaskArgs): Promise<ClaimVerdict>;
-  checkTaskCredentials(
-    args: CheckTaskCredentialsArgs,
-  ): Promise<ActivityOutcome<"present", RunExit>>;
+  checkTaskCredentials(args: RunOwner): Promise<ActivityOutcome<"present", RunExit>>;
   allocateTaskWorktree(args: RunOwner): Promise<ActivityOutcome<"allocated", RunExit>>;
   ensureTaskImage(args: { taskId: string }): Promise<void>;
-  createTaskSandbox(
-    args: CreateTaskSandboxArgs,
-  ): Promise<ActivityOutcome<SandboxSessionState, RunExit>>;
-  runPlanSession(args: PlanSessionArgs): Promise<ActivityOutcome<"completed", RunExit>>;
+  createTaskSandbox(args: RunOwner): Promise<ActivityOutcome<SandboxSessionState, RunExit>>;
+  runPlanSession(args: RunOwner): Promise<ActivityOutcome<"completed", RunExit>>;
   parkPlan(args: RunOwner): Promise<ActivityOutcome<{ gate: Gate }, RunExit>>;
-  notifyPlanFinalized(args: { taskId: string; autoApproved: boolean }): Promise<void>;
+  notifyPlanFinalized(args: { taskId: string }): Promise<void>;
   recordRunFailure(args: RecordRunFailureArgs): Promise<RunExit>;
   releaseTaskSandbox(args: { taskId: string; stamp: boolean }): Promise<"removed" | "unconfirmed">;
   teardownTaskWorktree(args: { taskId: string }): Promise<SafeTeardownResult["kind"]>;
@@ -83,17 +85,33 @@ export interface CodingTaskActivities {
   reconcileCodingRun(args: ReconcileCodingRunArgs): Promise<ReconcileVerdict>;
 }
 
+export type CodingTaskStoreActivities = Pick<
+  CodingTaskActivities,
+  "claimCodingTask" | "recordRunFailure" | "notifyCodingStream" | "reconcileCodingRun"
+>;
+
+export function createCodingTaskStoreActivities(
+  deps: CodingTaskStoreActivityDeps,
+): CodingTaskStoreActivities {
+  return {
+    claimCodingTask: (args) => claimCodingTask(deps, args),
+    recordRunFailure: (args) => recordRunFailure(deps, args),
+    notifyCodingStream: (args) => notifyCodingStream(deps, args),
+    reconcileCodingRun: (args) => reconcileCodingRun(deps, args),
+  };
+}
+
 export function createCodingTaskActivities(deps: CodingTaskActivityDeps): CodingTaskActivities {
   const recording = { ...deps, cancellationSignal: () => Context.current().cancellationSignal };
   return {
-    claimCodingTask: (args) => claimCodingTask(deps, args),
+    ...createCodingTaskStoreActivities(deps),
     checkTaskCredentials: recordingActivity("checkTaskCredentials", recording, (args) =>
       checkTaskCredentials(deps, args),
     ),
     allocateTaskWorktree: recordingActivity("allocateTaskWorktree", recording, (args) =>
-      heartbeating(() => allocateTaskWorktree(deps, args)),
+      heartbeating((signal) => allocateTaskWorktree(deps, args, signal)),
     ),
-    ensureTaskImage: (args) => heartbeating(() => ensureTaskImage(deps, args)),
+    ensureTaskImage: (args) => heartbeating((signal) => ensureTaskImage(deps, args, signal)),
     createTaskSandbox: recordingActivity("createTaskSandbox", recording, (args) =>
       createTaskSandbox(deps, args),
     ),
@@ -104,10 +122,7 @@ export function createCodingTaskActivities(deps: CodingTaskActivityDeps): Coding
     ),
     parkPlan: recordingActivity("parkPlan", recording, (args) => parkPlan(deps, args)),
     notifyPlanFinalized: (args) => notifyPlanFinalized(deps, args),
-    recordRunFailure: (args) => recordRunFailure(deps, args),
     releaseTaskSandbox: (args) => releaseTaskSandbox(deps, args),
     teardownTaskWorktree: (args) => heartbeating(() => teardownTaskWorktree(deps, args)),
-    notifyCodingStream: (args) => notifyCodingStream(deps, args),
-    reconcileCodingRun: (args) => reconcileCodingRun(deps, args),
   };
 }

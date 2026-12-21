@@ -26,12 +26,19 @@ import { RECORDED_AT_SOURCE, type RunExit } from "./run-exit.js";
 import type { CodingTaskActivities } from "./task-activities.js";
 import { codingTaskFunctions } from "./task-functions.js";
 
-/** What a scripted activity does: its default, an exit, a recorded throw, a plain throw, or wait for its cancel. */
+/**
+ * What a scripted activity does: its default, an exit, a recorded throw, a
+ * plain throw, wait for its cancel, fail with a recorded exit once cancelled,
+ * take `ms` before its default, or (the release) report `unconfirmed`.
+ */
 type Step =
   | { kind: "exit"; exit: RunExit }
   | { kind: "recorded"; exit: RunExit }
   | { kind: "throw" }
-  | { kind: "until_cancelled" };
+  | { kind: "until_cancelled" }
+  | { kind: "fail_on_cancel"; exit: RunExit }
+  | { kind: "sleep"; ms: number }
+  | { kind: "unconfirmed" };
 
 type ActivityName = keyof CodingTaskActivities;
 
@@ -59,23 +66,33 @@ async function scripted<T>(
   const step = scripts.get(args.taskId)?.[name];
   if (step === undefined) return { ok: true, value };
   if (step.kind === "exit") return { ok: false, error: step.exit };
-  if (step.kind === "recorded") {
-    throw ApplicationFailure.create({
-      type: RECORDED_AT_SOURCE,
-      message: RECORDED_AT_SOURCE,
-      nonRetryable: true,
-      details: [{ kind: RECORDED_AT_SOURCE, exit: step.exit }],
-    });
-  }
+  if (step.kind === "recorded") throw recordedAtSource(step.exit);
   if (step.kind === "throw") throw new Error(`${name} broke`);
+  if (step.kind === "unconfirmed") return { ok: true, value };
+  if (step.kind === "sleep") {
+    await new Promise((resolve) => setTimeout(resolve, step.ms));
+    return { ok: true, value };
+  }
   const context = Context.current();
   const beat = setInterval(() => context.heartbeat(), 200);
   try {
     await context.cancelled;
+  } catch (cancelled) {
+    if (step.kind === "until_cancelled") throw cancelled;
+    throw recordedAtSource(step.exit);
   } finally {
     clearInterval(beat);
   }
   throw new Error("unreachable: a cancelled activity rejects");
+}
+
+function recordedAtSource(exit: RunExit): ApplicationFailure {
+  return ApplicationFailure.create({
+    type: RECORDED_AT_SOURCE,
+    message: RECORDED_AT_SOURCE,
+    nonRetryable: true,
+    details: [{ kind: RECORDED_AT_SOURCE, exit }],
+  });
 }
 
 /** The value of a scripted call whose outcome isn't a `Result`. */
@@ -102,7 +119,12 @@ const activities: CodingTaskActivities = {
       kind: "recorded",
       reason: args.cause.kind === "failed" ? "unexpected_error" : "run_terminated",
     } as const),
-  releaseTaskSandbox: (args) => plain("releaseTaskSandbox", args, "removed" as const),
+  releaseTaskSandbox: async (args) => {
+    const removed = await plain("releaseTaskSandbox", args, "removed" as const);
+    return scripts.get(args.taskId)?.releaseTaskSandbox?.kind === "unconfirmed"
+      ? "unconfirmed"
+      : removed;
+  },
   teardownTaskWorktree: (args) => plain("teardownTaskWorktree", args, "no_worktree" as const),
   notifyCodingStream: (args) => plain("notifyCodingStream", args, undefined),
   reconcileCodingRun: async (args) => {
@@ -153,6 +175,10 @@ function names(taskId: string): ActivityName[] {
   return (calls.get(taskId) ?? []).map((c) => c.name);
 }
 
+function count(taskId: string, name: ActivityName): number {
+  return names(taskId).filter((n) => n === name).length;
+}
+
 function argsOf(taskId: string, name: ActivityName): unknown {
   return expectDefined(
     (calls.get(taskId) ?? []).find((c) => c.name === name),
@@ -180,9 +206,9 @@ describe("codingPlanWorkflow", () => {
     const { runId } = await flow.temporal.client.workflow.getHandle(workflowId).describe();
     const token = `${workflowId}@${runId}`;
     expect(argsOf(taskId, "claimCodingTask")).toEqual({ taskId, token, claim: "plan" });
-    expect(argsOf(taskId, "runPlanSession")).toEqual({ taskId, token, state: STATE });
+    expect(argsOf(taskId, "runPlanSession")).toEqual({ taskId, token });
     expect(argsOf(taskId, "parkPlan")).toEqual({ taskId, token });
-    expect(argsOf(taskId, "notifyPlanFinalized")).toEqual({ taskId, autoApproved: false });
+    expect(argsOf(taskId, "notifyPlanFinalized")).toEqual({ taskId });
     expect(
       await flow.temporal.client.workflow.getHandle(workflowId).query(codingRunStateQuery),
     ).toEqual({ phase: "notifying", sandbox: STATE });
@@ -216,7 +242,6 @@ describe("codingPlanWorkflow", () => {
     expect(argsOf(taskId, "releaseTaskSandbox")).toEqual({ taskId, stamp: true });
     expect(argsOf(taskId, "notifyCodingStream")).toEqual({
       taskId,
-      phase: "plan",
       notice: "failed",
     });
   });
@@ -235,9 +260,18 @@ describe("codingPlanWorkflow", () => {
     ]);
     expect(argsOf(taskId, "notifyCodingStream")).toEqual({
       taskId,
-      phase: "plan",
       notice: "ended",
     });
+  });
+
+  it("keeps the worktree when the sandbox's removal is unconfirmed", async () => {
+    const { taskId, workflowId } = await start({
+      runPlanSession: { kind: "exit", exit: { kind: "recorded", reason: "cli_exit_error" } },
+      releaseTaskSandbox: { kind: "unconfirmed" },
+    });
+
+    expect(await result(workflowId)).toBe("failed");
+    expect(names(taskId).slice(-2)).toEqual(["releaseTaskSandbox", "notifyCodingStream"]);
   });
 
   it("leaves a task a successor holds without cleaning anything up", async () => {
@@ -257,6 +291,74 @@ describe("codingPlanWorkflow", () => {
     expect(await result(workflowId)).toBe("failed");
     expect(names(taskId)).toEqual([
       ...FORWARD,
+      "releaseTaskSandbox",
+      "teardownTaskWorktree",
+      "notifyCodingStream",
+    ]);
+  });
+
+  it("notifies the plan once a lost hand-off is found parked, touching nothing else", async () => {
+    const { taskId, workflowId } = await start({
+      parkPlan: {
+        kind: "recorded",
+        exit: { kind: "left", via: "moved", status: "awaiting_approval" },
+      },
+    });
+
+    expect(await result(workflowId)).toBe("awaiting_approval");
+    expect(names(taskId)).toEqual([...FORWARD, "notifyPlanFinalized"]);
+  });
+
+  it("fails the run once when an exit activity exhausts, without a second exit", async () => {
+    const { taskId, workflowId } = await start({
+      checkTaskCredentials: {
+        kind: "exit",
+        exit: { kind: "recorded", reason: "credentials_unavailable" },
+      },
+      notifyCodingStream: { kind: "throw" },
+    });
+
+    await expect(result(workflowId)).rejects.toThrow();
+    expect(count(taskId, "releaseTaskSandbox")).toBe(1);
+    expect(count(taskId, "teardownTaskWorktree")).toBe(0);
+    expect(count(taskId, "recordRunFailure")).toBe(0);
+  });
+
+  it("ends cancelled when the cancel arrives during the exit", async () => {
+    const { taskId, workflowId } = await start({
+      runPlanSession: { kind: "throw" },
+      releaseTaskSandbox: { kind: "sleep", ms: 2_000 },
+    });
+    const handle = flow.temporal.client.workflow.getHandle(workflowId);
+    await until(() => names(taskId).includes("releaseTaskSandbox"), 15_000);
+
+    await handle.cancel();
+
+    await expect(handle.result()).rejects.toThrow();
+    expect((await handle.describe()).status.name).toBe("CANCELLED");
+    expect(names(taskId).slice(-3)).toEqual([
+      "releaseTaskSandbox",
+      "teardownTaskWorktree",
+      "notifyCodingStream",
+    ]);
+  });
+
+  it("ends cancelled when an activity answers the cancel with a mapped failure", async () => {
+    const { taskId, workflowId } = await start({
+      runPlanSession: {
+        kind: "fail_on_cancel",
+        exit: { kind: "recorded", reason: "unexpected_error" },
+      },
+    });
+    const handle = flow.temporal.client.workflow.getHandle(workflowId);
+    await until(() => names(taskId).includes("runPlanSession"), 15_000);
+
+    await handle.cancel();
+
+    await expect(handle.result()).rejects.toThrow();
+    expect((await handle.describe()).status.name).toBe("CANCELLED");
+    expect(count(taskId, "recordRunFailure")).toBe(0);
+    expect(names(taskId).slice(-3)).toEqual([
       "releaseTaskSandbox",
       "teardownTaskWorktree",
       "notifyCodingStream",

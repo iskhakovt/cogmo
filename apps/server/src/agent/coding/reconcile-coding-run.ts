@@ -1,18 +1,19 @@
 /**
  * The `reconcileCodingRun` activity: what the lane's report of a coding run
  * that failed outside its designed channel writes (design/coding-delegation.md
- * → The lane's report). Two arms, each one conditional write with
- * `coding/task/failed` owed: the task at a live status under the reported
- * execution's token, or at the trigger's exact pending state, which the job
- * never claimed. Anything else is the run's exit, a successor or a Cancel,
- * and stays.
+ * → The lane's report). One transaction with two conditional writes and
+ * `coding/task/failed` owed: the task at the trigger's exact pending state,
+ * which the job never claimed, else at a live status under the reported
+ * execution's token. Anything else is the run's exit, a successor or a
+ * Cancel, and stays.
  */
 
 import { match } from "ts-pattern";
+import type { Transaction } from "../../db/index.js";
 import { buildCodingTaskFailedEvent } from "../../inngest/events.js";
 import { logger } from "../../logger.js";
 import { refusedOf } from "../../temporal/store/index.js";
-import { failOwnedTask, type OwnedWriteDeps } from "./fail-owned-task.js";
+import type { OwnedWriteDeps } from "./fail-owned-task.js";
 import type { CodingRunFunction } from "./run-exit.js";
 import type { TriggerState } from "./store/index.js";
 import { maskTaskFailure } from "./task-failure.js";
@@ -49,28 +50,54 @@ export async function reconcileCodingRun(
       args.phase === null ? "" : ` in ${args.phase}`
     }`,
   };
-  if (args.childRunId !== null) {
-    const token = `${args.jobId}@${args.childRunId}`;
-    const owned = await failOwnedTask(deps, { taskId: args.taskId, token }, failure);
-    if (owned.kind === "failed") return { kind: "failed_owned" };
-  }
-  const trigger = triggerStateOf(args);
-  if (trigger === null) return { kind: "unchanged" };
   const masked = maskTaskFailure(failure);
-  const atTrigger = await deps.runInTx(async (tx) => {
-    const written = await deps.store.failTaskAtTrigger(tx, args.taskId, trigger, masked);
-    if (written.kind !== "failed") return { written, refused: [] };
-    const recorded = await deps.owedEvents.record(tx, [
-      buildCodingTaskFailedEvent({ taskId: args.taskId, reason: masked.reason }),
-    ]);
-    return { written, refused: refusedOf(recorded) };
+  const trigger = triggerStateOf(args);
+  const token = args.childRunId === null ? null : `${args.jobId}@${args.childRunId}`;
+  // One snapshot for both writes: a claim committing after it conflicts with
+  // the trigger write (40001), and the transactor's retry reads the claimed row.
+  const { verdict, refused } = await deps.runInTx(async (tx) => {
+    const verdict = await failInTx(tx);
+    const recorded = await match(verdict)
+      .with({ kind: "unchanged" }, async () => [])
+      .with({ kind: "failed_at_trigger" }, { kind: "failed_owned" }, () =>
+        deps.owedEvents
+          .record(tx, [buildCodingTaskFailedEvent({ taskId: args.taskId, reason: masked.reason })])
+          .then(refusedOf),
+      )
+      .exhaustive();
+    return { verdict, refused: recorded };
   });
-  if (atTrigger.refused.length > 0) {
-    log.error({ taskId: args.taskId, refused: atTrigger.refused }, "task-failed refused");
+  if (refused.length > 0) log.error({ taskId: args.taskId, refused }, "task-failed refused");
+  match(verdict)
+    .with({ kind: "unchanged" }, () => undefined)
+    .with({ kind: "failed_at_trigger" }, { kind: "failed_owned" }, () => void deps.relay.wake())
+    .exhaustive();
+  return verdict;
+
+  /** The trigger's write first; a task the job claimed falls to the ownership write. */
+  async function failInTx(tx: Transaction): Promise<ReconcileVerdict> {
+    const atTrigger =
+      trigger === null
+        ? ({ kind: "not_at_trigger" } as const)
+        : await deps.store.failTaskAtTrigger(tx, args.taskId, trigger, masked);
+    return match(atTrigger)
+      .returnType<Promise<ReconcileVerdict>>()
+      .with({ kind: "failed" }, async () => ({ kind: "failed_at_trigger" }))
+      .with({ kind: "not_at_trigger" }, () => failIfOwned(tx))
+      .exhaustive();
   }
-  if (atTrigger.written.kind !== "failed") return { kind: "unchanged" };
-  void deps.relay.wake();
-  return { kind: "failed_at_trigger" };
+
+  async function failIfOwned(tx: Transaction): Promise<ReconcileVerdict> {
+    if (token === null) return { kind: "unchanged" };
+    const owned = await deps.store.failTaskIfOwned(tx, args.taskId, token, masked);
+    return match(owned)
+      .returnType<ReconcileVerdict>()
+      .with({ kind: "failed" }, () => ({ kind: "failed_owned" }))
+      .with({ kind: "ours" }, { kind: "left" }, { kind: "not_found" }, () => ({
+        kind: "unchanged",
+      }))
+      .exhaustive();
+  }
 }
 
 /** The pending state the job's trigger left the task at; null for an execute trigger with no stamp. */

@@ -2515,9 +2515,10 @@ describe("LocalDockerSandboxClient — ensureImagePresent (first-boot image pull
       instanceId: inst.id,
     });
 
-    await sandbox.ensureImagePresent("alpine:3.20");
+    const signal = new AbortController().signal;
+    await sandbox.ensureImagePresent("alpine:3.20", undefined, signal);
 
-    expect(docker.pull).toHaveBeenCalledWith("alpine:3.20");
+    expect(docker.pull).toHaveBeenCalledWith("alpine:3.20", { abortSignal: signal });
     expect(docker.modem.followProgress).toHaveBeenCalledOnce();
   });
 

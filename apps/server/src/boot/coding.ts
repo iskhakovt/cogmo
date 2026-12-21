@@ -11,7 +11,11 @@ import { createCodingExecuteOrchestrator } from "../agent/coding/orchestrator.js
 import { createCodingTaskReconcile } from "../agent/coding/reconcile-on-failure.js";
 import { createCodingService } from "../agent/coding/service.js";
 import { CodingStreamingRegistry } from "../agent/coding/streaming-registry.js";
-import { createCodingTaskActivities } from "../agent/coding/task-activities.js";
+import {
+  type CodingTaskStoreActivities,
+  createCodingTaskActivities,
+  createCodingTaskStoreActivities,
+} from "../agent/coding/task-activities.js";
 import { createCodingVerifyOrchestrator } from "../agent/coding/verify-orchestrator.js";
 import { env } from "../env.js";
 import type { EventPublisher } from "../inngest/durable.js";
@@ -64,13 +68,21 @@ export function createCodingRuntime(
     announce: { runInTx: core.runInTx, store: core.codingStore, publisher },
   });
 
-  // Register the durable orchestrators and the plan run's activities only
-  // when a coding-capable sandbox is configured. They branch on
+  // Register the durable orchestrators and the plan run's sandbox activities
+  // only when a coding-capable sandbox is configured. They branch on
   // `capabilities.workingTreeTransport`, never on which sandbox provider is
-  // behind it.
+  // behind it. The database-only activities are registered either way.
   // biome-ignore lint/suspicious/noExplicitAny: Inngest function types vary by trigger
   const codingFunctions: any[] = [];
-  let taskActivities = {};
+  const storeActivityDeps = {
+    runInTx: core.runInTx,
+    store: core.codingStore,
+    owedEvents: core.owedEventStore,
+    relay: owedRelay,
+    planStream: (taskId: string) => codingStreamingRegistry.planStream(taskId),
+  };
+  let taskActivities: CodingTaskStoreActivities =
+    createCodingTaskStoreActivities(storeActivityDeps);
   if (sandbox.codingSandbox) {
     // Every coding function reads tasks and repos, and authenticates to
     // GitHub through the stored identity: the plan/execute orchestrators use
@@ -103,11 +115,9 @@ export function createCodingRuntime(
     // needs by task id.
     taskActivities = createCodingTaskActivities({
       ...sandboxTaskDeps,
-      owedEvents: core.owedEventStore,
-      relay: owedRelay,
+      ...storeActivityDeps,
       backend: codingBackend,
       worktreesDir: env.COGMO_WORKTREES_DIR,
-      planStream: (taskId) => codingStreamingRegistry.planStream(taskId),
     });
     codingFunctions.push(
       createCodingVerifyOrchestrator(

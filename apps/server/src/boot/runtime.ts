@@ -98,6 +98,7 @@ async function cutoverAtBoot(
   core: CoreDeps,
   dispatcher: Dispatcher,
   idleTimeoutMs: number,
+  codingSandbox: "configured" | "absent",
 ): Promise<void> {
   const deps = { runInTx: core.runInTx, agentStore: core.agentStore, dispatcher, idleTimeoutMs };
   const gateDeps = { runInTx: core.runInTx, runStore: core.pipelineRunStore, dispatcher };
@@ -106,6 +107,7 @@ async function cutoverAtBoot(
     store: core.codingStore,
     owedEvents: core.owedEventStore,
     dispatcher,
+    codingSandbox,
   };
   const outcome = await runCutover(
     { bootstrapLock: core.bootstrapLock, runInTx: core.runInTx, store: core.agentStore },
@@ -177,7 +179,12 @@ export async function bootstrapRuntime(
   // The cutover's re-arm, under the bootstrap lock, before the relay and the
   // channels admit anything and before `serve` starts the worker
   // (design/orchestration-temporal.md → Cutover → Boot).
-  await cutoverAtBoot(core, orchestration.dispatcher, timing.idleTimeoutMs);
+  await cutoverAtBoot(
+    core,
+    orchestration.dispatcher,
+    timing.idleTimeoutMs,
+    sandbox.codingSandbox ? "configured" : "absent",
+  );
 
   // Before the channels start, so an edge's first tap has a relay to wake.
   const owedRelay = startOwedEventRelay({

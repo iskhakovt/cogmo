@@ -239,9 +239,13 @@ export interface SandboxClient<TState extends SandboxSessionState = SandboxSessi
 
   /**
    * Pull `image` if the daemon lacks it. Idempotent. `resourceLimits`
-   * is ignored: `create()` applies each session's own.
+   * is ignored: `create()` applies each session's own. `signal` aborts a pull.
    */
-  ensureImagePresent(image: string, resourceLimits?: ResourceLimits): Promise<void>;
+  ensureImagePresent(
+    image: string,
+    resourceLimits?: ResourceLimits,
+    signal?: AbortSignal,
+  ): Promise<void>;
 
   /** Mint a new session per `spec`. */
   create(spec: SessionSpec): Promise<SandboxSession<TState>>;

@@ -2,19 +2,21 @@
  * The `runPlanSession` activity: one plan-mode CLI session in the task
  * container, streamed to the task's plan stream, its session id and then its
  * plan written under the run's token. The session runs under the task watch,
- * so a Cancel stops it within a poll.
+ * so a Cancel stops it within a poll. It attaches to the task's live
+ * container, or creates one when a restart reaped it.
  */
 
 import { err, ok, type Result } from "neverthrow";
 import { match, P } from "ts-pattern";
-import type { SandboxClient, SandboxSession, SandboxSessionState } from "../../sandbox/index.js";
+import type { SandboxClient, SandboxSession } from "../../sandbox/index.js";
 import type { CodingBackend } from "./backend.js";
 import { loadTaskAndRepo } from "./coding-run.js";
+import { type CreateTaskSandboxDeps, createTaskContainer } from "./create-task-sandbox.js";
 import {
   exitOfFailure,
-  exitOfLeft,
   failOwnedTask,
   type OwnedWriteDeps,
+  ownedWrite,
   type RunOwner,
 } from "./fail-owned-task.js";
 import type { PlanStreamHandle } from "./progress-stream.js";
@@ -23,22 +25,18 @@ import type { CodingRepoRow, CodingTaskRow } from "./store/index.js";
 import { watchedWork } from "./task-watch.js";
 import type { TaskFailure } from "./types.js";
 
-export interface PlanSessionDeps extends OwnedWriteDeps {
-  sandbox: Pick<SandboxClient, "resume">;
+export interface PlanSessionDeps extends Omit<CreateTaskSandboxDeps, "sandbox"> {
+  sandbox: Pick<SandboxClient, "tryResumeByTaskId" | "capabilities" | "create">;
   backend: CodingBackend;
   /** The task's plan progress, from the streaming registry. */
   planStream(taskId: string): PlanStreamHandle;
-}
-
-export interface PlanSessionArgs extends RunOwner {
-  state: SandboxSessionState;
 }
 
 /** What the session left, once its stream ends without an abort. */
 type Streamed =
   | { kind: "completed"; plan: string }
   | { kind: "errored"; failure: TaskFailure }
-  | { kind: "left"; exit: RunExit }
+  | { kind: "exit"; exit: RunExit }
   | { kind: "aborted" };
 
 const NO_PLAN_PRODUCED: TaskFailure = {
@@ -48,14 +46,27 @@ const NO_PLAN_PRODUCED: TaskFailure = {
 
 export async function runPlanSession(
   deps: PlanSessionDeps,
-  args: PlanSessionArgs,
+  args: RunOwner,
   bounds: { cancellation: AbortSignal; intervalMs: number },
 ): Promise<Result<"completed", RunExit>> {
   const { task, repo } = await loadTaskAndRepo(deps, args.taskId);
-  const container = await deps.sandbox.resume(args.state);
   const stream = deps.planStream(args.taskId);
-  const watched = await watchedWork(deps, { ...args, live: ["planning"] }, bounds, (signal) =>
-    streamPlan(deps, { owner: args, task, repo, container, stream, signal }),
+  const watched = await watchedWork(
+    deps,
+    { ...args, live: ["planning"] },
+    bounds,
+    async (signal): Promise<Streamed> => {
+      const container = await attachContainer(deps, args);
+      if (container.isErr()) return { kind: "exit", exit: container.error };
+      return streamPlan(deps, {
+        owner: args,
+        task,
+        repo,
+        container: container.value,
+        stream,
+        signal,
+      });
+    },
   );
   if (watched.isErr()) return err(watched.error);
   return match(watched.value)
@@ -64,17 +75,27 @@ export async function runPlanSession(
       const written = await deps.runInTx((tx) =>
         deps.store.setOwnedTaskFields(tx, args.taskId, args.token, { plan }),
       );
-      return written.kind === "written" ? ok("completed") : err(exitOfLeft(written));
+      return ownedWrite(written).map(() => "completed" as const);
     })
     .with({ kind: "completed" }, () => fail(deps, args, NO_PLAN_PRODUCED))
     .with({ kind: "errored" }, ({ failure }) => fail(deps, args, failure))
-    .with({ kind: "left" }, async ({ exit }) => err(exit))
+    .with({ kind: "exit" }, async ({ exit }) => err(exit))
     .with({ kind: "aborted" }, () => {
       // `watchedWork` returns the watch's exit or throws Temporal's
       // cancellation for any abort; an abort with neither is a bug.
       throw new Error("plan session aborted with no abort signalled");
     })
     .exhaustive();
+}
+
+/** The task's live root container (execute's resume path), else a new one. */
+async function attachContainer(
+  deps: PlanSessionDeps,
+  owner: RunOwner,
+): Promise<Result<SandboxSession, RunExit>> {
+  const live = await deps.sandbox.tryResumeByTaskId(owner.taskId);
+  if (live !== null) return ok(live);
+  return createTaskContainer(deps, owner);
 }
 
 async function fail(
@@ -107,7 +128,10 @@ async function streamPlan(
         const written = await deps.runInTx((tx) =>
           deps.store.setOwnedTaskFields(tx, owner.taskId, owner.token, { sessionId }),
         );
-        return written.kind === "written" ? null : { kind: "left", exit: exitOfLeft(written) };
+        return ownedWrite(written).match(
+          () => null,
+          (exit): Streamed => ({ kind: "exit", exit }),
+        );
       })
       .with({ kind: "text_delta" }, async ({ text }) => {
         await stream.appendText(text);

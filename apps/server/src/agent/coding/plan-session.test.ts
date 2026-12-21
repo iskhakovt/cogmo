@@ -1,5 +1,9 @@
+import { ok } from "neverthrow";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { mock } from "vitest-mock-extended";
 import type { Database, Transactor } from "../../db/index.js";
+import { DrizzleSandboxStore } from "../../sandbox/store/index.js";
+import type { SecretsStore } from "../../secrets/store/index.js";
 import { DrizzleOwedEventStore } from "../../temporal/store/index.js";
 import { expectOk } from "../../test/assertions.js";
 import { fakeCodingSandbox } from "../../test/coding-fixtures.js";
@@ -14,6 +18,7 @@ let tx: Transactor;
 let close: () => Promise<void>;
 const store = new DrizzleCodingStore();
 const owedEvents = new DrizzleOwedEventStore();
+const sandboxStore = new DrizzleSandboxStore();
 
 beforeAll(async () => {
   ({ db, tx, close } = await createTestDatabase());
@@ -26,12 +31,7 @@ afterAll(async () => {
 });
 
 const TOKEN = "coding-task-start-t@run-1";
-const STATE = {
-  type: "local-docker",
-  taskId: "t",
-  containerRowId: "row-1",
-  dockerId: "d-1",
-} as const;
+const LIMITS = { cpus: 1, memory_bytes: 1, pids: 1 };
 const BOUNDS = { cancellation: new AbortController().signal, intervalMs: 60_000 };
 
 async function planningTask(): Promise<string> {
@@ -74,14 +74,22 @@ function backend(events: CodingEvent[], before?: () => Promise<void>): CodingBac
 }
 
 function deps(b: CodingBackend, planStream: PlanStreamHandle = NULL_PLAN_STREAM) {
+  const sandbox = fakeCodingSandbox();
+  // The task's container is live.
+  sandbox.setResumable(true);
   return {
     runInTx: tx,
     store,
     owedEvents,
     relay: { wake: vi.fn<() => Promise<void>>().mockResolvedValue(undefined) },
-    sandbox: fakeCodingSandbox().sandbox,
+    sandbox: sandbox.sandbox,
     backend: b,
     planStream: () => planStream,
+    secretsStore: mock<SecretsStore>(),
+    loadCodingSandboxEnv: async () => ok({ CLAUDE_CODE_OAUTH_TOKEN: "t" }),
+    devbaseImage: "devbase",
+    defaultResourceLimits: LIMITS,
+    taskTtlMs: 60_000,
   };
 }
 
@@ -99,7 +107,7 @@ describe("runPlanSession", () => {
 
     const result = await runPlanSession(
       deps(backend(PLANNED), { ...NULL_PLAN_STREAM, appendText }),
-      { taskId, token: TOKEN, state: STATE },
+      { taskId, token: TOKEN },
       BOUNDS,
     );
 
@@ -116,7 +124,7 @@ describe("runPlanSession", () => {
 
     const result = await runPlanSession(
       deps(backend([{ kind: "complete", exitCode: 0, isError: false }])),
-      { taskId, token: TOKEN, state: STATE },
+      { taskId, token: TOKEN },
       BOUNDS,
     );
 
@@ -129,7 +137,7 @@ describe("runPlanSession", () => {
 
     const result = await runPlanSession(
       deps(backend([{ kind: "complete", exitCode: 2, isError: true }])),
-      { taskId, token: TOKEN, state: STATE },
+      { taskId, token: TOKEN },
       BOUNDS,
     );
 
@@ -146,7 +154,7 @@ describe("runPlanSession", () => {
 
     const result = await runPlanSession(
       deps(backend(PLANNED, cancel)),
-      { taskId, token: TOKEN, state: STATE },
+      { taskId, token: TOKEN },
       BOUNDS,
     );
 
@@ -162,11 +170,60 @@ describe("runPlanSession", () => {
 
     const result = await runPlanSession(
       deps({ plan, execute: async function* () {}, fix: async function* () {} }),
-      { taskId, token: "other@run-2", state: STATE },
+      { taskId, token: "other@run-2" },
       BOUNDS,
     );
 
     expect(result._unsafeUnwrapErr()).toEqual({ kind: "left", via: "moved", status: "planning" });
     expect(plan).not.toHaveBeenCalled();
+  });
+
+  it("recreates the task container when the recorded one is gone", async () => {
+    const taskId = await planningTask();
+    await tx((trx) =>
+      store.setOwnedTaskFields(trx, taskId, TOKEN, {
+        worktreeAssignment: { type: "host-path", branch: "cogmo/t", worktreePath: "/wt/t" },
+      }),
+    );
+    const instance = await tx((trx) => sandboxStore.insertInstance(trx, { host: "test", pid: 1 }));
+    const container = await tx((trx) =>
+      sandboxStore.insertContainer(trx, {
+        dockerId: "docker-new",
+        parentId: null,
+        rootTaskId: taskId,
+        depth: 0,
+        image: "devbase",
+        runtime: "runc",
+        labels: {
+          "cogmo.managed": "true",
+          "cogmo.instance": instance.id,
+          "cogmo.root_task": taskId,
+          "cogmo.parent": "",
+          "cogmo.depth": "0",
+        },
+        resourceLimits: LIMITS,
+        ttlExpiresAt: new Date(Date.now() + 60_000),
+        instanceId: instance.id,
+      }),
+    );
+    const fake = fakeCodingSandbox();
+    // A restart reaped the recorded container: nothing live to resume.
+    vi.mocked(fake.sandbox.create).mockImplementation(async () => ({
+      state: { type: "local-docker", taskId, containerRowId: container.id, dockerId: "docker-new" },
+      execStreaming: vi.fn(),
+      exec: vi.fn(),
+    }));
+
+    const result = await runPlanSession(
+      { ...deps(backend(PLANNED)), sandbox: fake.sandbox },
+      { taskId, token: TOKEN },
+      BOUNDS,
+    );
+
+    expect(result._unsafeUnwrap()).toBe("completed");
+    expect(fake.sandbox.create).toHaveBeenCalledTimes(1);
+    const row = await tx((trx) => store.getTask(trx, taskId));
+    expect(row?.containerId).toBe(container.id);
+    expect(row?.plan).toBe("## Plan\n1. step");
   });
 });

@@ -8,7 +8,7 @@ import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { err, ok, type Result } from "neverthrow";
 import type { SandboxClient } from "../../sandbox/index.js";
 import { loadTaskAndRepo, type TaskStoreDeps } from "./coding-run.js";
-import { exitOfLeft, type RunOwner } from "./fail-owned-task.js";
+import { ownedWrite, type RunOwner } from "./fail-owned-task.js";
 import type { RunExit } from "./run-exit.js";
 import type { CodingRepoRow } from "./store/index.js";
 import type { HostPathWorktreeAssignment } from "./types.js";
@@ -37,6 +37,7 @@ export interface AllocateTaskWorktreeDeps extends TaskStoreDeps {
 export async function allocateTaskWorktree(
   deps: AllocateTaskWorktreeDeps,
   args: RunOwner,
+  signal: AbortSignal,
 ): Promise<Result<"allocated", RunExit>> {
   const transport = deps.sandbox.capabilities.workingTreeTransport;
   if (transport !== "bind-mount") {
@@ -59,7 +60,8 @@ export async function allocateTaskWorktree(
         worktreeAssignment: assignment,
       }),
     );
-    if (written.kind !== "written") return err(exitOfLeft(written));
+    const owned = ownedWrite(written);
+    if (owned.isErr()) return err(owned.error);
   }
   await allocateWorktree({
     repoPath: repo.localPath,
@@ -67,6 +69,7 @@ export async function allocateTaskWorktree(
     worktreePath: assignment.worktreePath,
     remoteUrl: repo.remoteUrl,
     baseSha: assignment.baseSha ?? null,
+    signal,
   });
   return ok("allocated");
 }

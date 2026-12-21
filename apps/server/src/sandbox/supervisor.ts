@@ -46,7 +46,11 @@ import {
 import { reapListedVolume, reapVolume } from "./reap-volume.js";
 import { assertRuntimeAvailable, OCI_RUNTIME } from "./runtime.js";
 import { type ContainerRow, isCreatedObject, type SandboxStore } from "./store/index.js";
-import { AdmittedResourceLimitsSchema, type ContainerLabels } from "./types.js";
+import {
+  AdmittedResourceLimitsSchema,
+  type ContainerLabels,
+  type ResourceLimits,
+} from "./types.js";
 import type { VolumeNameLock } from "./volume-name-lock.js";
 
 // Dockerode's `Container.create` accepts `Mounts` typed as `MountSettings[]`.
@@ -152,7 +156,11 @@ export class LocalDockerSandboxClient implements SandboxClient<LocalDockerSessio
    * Concurrent callers on the same image race harmlessly — the daemon
    * deduplicates pulls.
    */
-  async ensureImagePresent(image: string): Promise<void> {
+  async ensureImagePresent(
+    image: string,
+    _resourceLimits?: ResourceLimits,
+    signal?: AbortSignal,
+  ): Promise<void> {
     try {
       await this.#docker.getImage(image).inspect();
       return;
@@ -161,7 +169,7 @@ export class LocalDockerSandboxClient implements SandboxClient<LocalDockerSessio
       if (statusCode !== 404) throw err;
     }
     log.info({ image }, "image not present locally — pulling");
-    const stream = await this.#docker.pull(image);
+    const stream = await this.#docker.pull(image, signal ? { abortSignal: signal } : {});
     await new Promise<void>((resolve, reject) => {
       this.#docker.modem.followProgress(stream, (e: Error | null) => (e ? reject(e) : resolve()));
     });

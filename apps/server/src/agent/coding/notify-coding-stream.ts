@@ -4,6 +4,7 @@
  * delivery is logged: the row holds the outcome.
  */
 
+import { match, P } from "ts-pattern";
 import { logger } from "../../logger.js";
 import type { TaskStoreDeps } from "./coding-run.js";
 import type { PlanStreamHandle } from "./progress-stream.js";
@@ -18,7 +19,6 @@ export interface NotifyCodingStreamDeps extends TaskStoreDeps {
 
 export interface NotifyCodingStreamArgs {
   taskId: string;
-  phase: "plan";
   /** `failed`: the run recorded the failure. `ended`: the task ended under the run. */
   notice: "failed" | "ended";
 }
@@ -42,9 +42,27 @@ export async function notifyCodingStream(
 
 /** What the row says of the task's end; the notice only tells who ended it. */
 function message(task: CodingTaskRow): string {
-  if (task.status === "failed" && task.failureReason !== null) {
-    return describeTaskFailure({ reason: task.failureReason, detail: task.failureDetail ?? "" });
-  }
-  if (task.status === "cancelled") return "Task cancelled while planning.";
-  return `The task had already ended (${task.status}).`;
+  return match(task)
+    .with({ status: "failed", failureReason: P.nonNullable }, ({ failureReason, failureDetail }) =>
+      describeTaskFailure({ reason: failureReason, detail: failureDetail ?? "" }),
+    )
+    .with({ status: "cancelled" }, () => "Task cancelled while planning.")
+    .with(
+      { status: "failed" },
+      {
+        status: P.union(
+          "queued",
+          "planning",
+          "awaiting_approval",
+          "executing",
+          "pending_verify",
+          "verifying",
+          "pending_fix",
+          "pushed",
+          "pr_open",
+        ),
+      },
+      ({ status }) => `The task had already ended (${status}).`,
+    )
+    .exhaustive();
 }

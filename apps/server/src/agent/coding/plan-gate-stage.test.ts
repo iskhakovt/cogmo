@@ -1,11 +1,15 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { mock } from "vitest-mock-extended";
 import type { Database, Transactor } from "../../db/index.js";
-import { DrizzleOwedEventStore } from "../../temporal/store/index.js";
+import { DrizzleOwedEventStore, type OwedEventStore } from "../../temporal/store/index.js";
 import { expectOk } from "../../test/assertions.js";
 import { createTestDatabase, truncateAll } from "../../test/pglite.js";
 import { notifyPlanFinalized, parkPlan } from "./plan-gate-stage.js";
 import type { PlanStreamHandle } from "./progress-stream.js";
 import { type CodingTriggerSource, DrizzleCodingStore } from "./store/index.js";
+
+const log = vi.hoisted(() => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }));
+vi.mock("../../logger.js", () => ({ logger: { child: () => log } }));
 
 let db: Database;
 let tx: Transactor;
@@ -102,6 +106,22 @@ describe("parkPlan", () => {
     expect(d.relay.wake).toHaveBeenCalledTimes(1);
   });
 
+  it("logs a refused plan-approved once the park commits", async () => {
+    const taskId = await plannedTask("evolution");
+    const refusing = mock<Pick<OwedEventStore, "record">>();
+    refusing.record.mockResolvedValue([
+      { kind: "refused", eventId: `plan-approved-${taskId}`, reason: "invalid_event" },
+    ]);
+
+    expectOk(await parkPlan({ ...deps(), owedEvents: refusing }, { taskId, token: TOKEN }));
+
+    expect((await tx((trx) => store.getTask(trx, taskId)))?.status).toBe("awaiting_approval");
+    expect(log.error).toHaveBeenCalledWith(
+      { taskId, refused: [{ eventId: `plan-approved-${taskId}`, reason: "invalid_event" }] },
+      "plan-approved refused",
+    );
+  });
+
   it("returns the run's exit when another run holds the task, writing nothing", async () => {
     const taskId = await plannedTask("evolution");
 
@@ -123,21 +143,28 @@ describe("parkPlan", () => {
 });
 
 describe("notifyPlanFinalized", () => {
-  it("finalizes the stream with the row's plan and the gate's verdict", async () => {
-    const taskId = await plannedTask("user");
-    const finalize = vi.fn<PlanStreamHandle["finalize"]>().mockResolvedValue(undefined);
+  it.each([
+    ["user", false],
+    ["evolution", true],
+  ] as const)(
+    "finalizes a %s task's plan, approved as its row's stamp says",
+    async (source, approved) => {
+      const taskId = await plannedTask(source);
+      expectOk(await parkPlan(deps(), { taskId, token: TOKEN }));
+      const finalize = vi.fn<PlanStreamHandle["finalize"]>().mockResolvedValue(undefined);
 
-    await notifyPlanFinalized(
-      {
-        runInTx: tx,
-        store,
-        planStream: () => ({ appendText: vi.fn(), finalize, fail: vi.fn() }),
-      },
-      { taskId, autoApproved: true },
-    );
+      await notifyPlanFinalized(
+        {
+          runInTx: tx,
+          store,
+          planStream: () => ({ appendText: vi.fn(), finalize, fail: vi.fn() }),
+        },
+        { taskId },
+      );
 
-    expect(finalize).toHaveBeenCalledWith("1. step", { autoApproved: true });
-  });
+      expect(finalize).toHaveBeenCalledWith("1. step", { autoApproved: approved });
+    },
+  );
 
   it("logs a failed delivery rather than throwing", async () => {
     const taskId = await plannedTask("user");
@@ -153,7 +180,7 @@ describe("notifyPlanFinalized", () => {
             fail: vi.fn(),
           }),
         },
-        { taskId, autoApproved: false },
+        { taskId },
       ),
     ).resolves.toBeUndefined();
   });

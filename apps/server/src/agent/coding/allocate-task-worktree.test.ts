@@ -25,6 +25,7 @@ const SAVED = "3333333333333333333333333333333333333333";
 const REPO = codingRepoRow({ name: "skills", localPath: "/srv/skills.git" });
 const WORKTREES_DIR = "/srv/worktrees";
 const TOKEN = "coding-task-start-x@run-1";
+const SIGNAL = new AbortController().signal;
 const WORKTREE_PATH = `${WORKTREES_DIR}/skills/019e0df3be2c`;
 
 function capabilities(
@@ -60,7 +61,7 @@ function harness(transport: SandboxCapabilities["workingTreeTransport"]) {
   };
   const allocate = (saved: WorktreeAssignment | null) => {
     persisted = saved;
-    return allocateTaskWorktree(deps, { taskId: TASK_ID, token: TOKEN });
+    return allocateTaskWorktree(deps, { taskId: TASK_ID, token: TOKEN }, SIGNAL);
   };
   return { store, allocate };
 }
@@ -103,6 +104,8 @@ describe("allocateTaskWorktree on host-path", () => {
       worktreePath: WORKTREE_PATH,
       remoteUrl: REPO.remoteUrl,
       baseSha: PARENT_HEAD,
+      // The activity's cancellation stops the clone.
+      signal: SIGNAL,
     });
   });
 

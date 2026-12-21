@@ -3,10 +3,10 @@ import { describe, expect, it } from "vitest";
 import { mock } from "vitest-mock-extended";
 import { fakeRunInTx } from "../../test/factories.js";
 import type { CodingStore, CodingTaskStatus } from "./store/index.js";
-import { watchedWork } from "./task-watch.js";
+import { type WatchedRun, watchedWork } from "./task-watch.js";
 
 const TOKEN = "coding-task-start-x@run-1";
-const RUN = { taskId: "task-1", token: TOKEN, live: ["planning"] as CodingTaskStatus[] };
+const RUN: WatchedRun = { taskId: "task-1", token: TOKEN, live: ["planning"] };
 
 function store(...claims: Array<{ status: CodingTaskStatus; claimedByRunId: string | null }>) {
   const s = mock<Pick<CodingStore, "getTaskClaim">>();
@@ -102,7 +102,28 @@ describe("watchedWork", () => {
     expect(s.getTaskClaim.mock.calls.length).toBeGreaterThan(2);
   });
 
-  it("throws a CancelledFailure when Temporal cancels the activity", async () => {
+  it("throws a CancelledFailure when Temporal cancels the work in flight", async () => {
+    const cancellation = new AbortController();
+    let started: () => void = () => undefined;
+    const running = new Promise<void>((resolve) => {
+      started = resolve;
+    });
+    const work = watchedWork(
+      { runInTx: fakeRunInTx, store: store(OWNED) },
+      RUN,
+      bounds(cancellation.signal),
+      (signal) => {
+        started();
+        return untilAborted(signal);
+      },
+    );
+    await running;
+    cancellation.abort();
+
+    await expect(work).rejects.toBeInstanceOf(CancelledFailure);
+  });
+
+  it("throws a CancelledFailure when Temporal cancels during the entry read", async () => {
     const cancellation = new AbortController();
     const work = watchedWork(
       { runInTx: fakeRunInTx, store: store(OWNED) },

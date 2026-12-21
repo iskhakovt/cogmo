@@ -1,11 +1,15 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { mock } from "vitest-mock-extended";
 import type { Database, Transactor } from "../../db/index.js";
-import { DrizzleOwedEventStore } from "../../temporal/store/index.js";
+import { DrizzleOwedEventStore, type OwedEventStore } from "../../temporal/store/index.js";
 import { expectOk } from "../../test/assertions.js";
 import { parkCodingTaskAt } from "../../test/coding-fixtures.js";
 import { createTestDatabase, truncateAll } from "../../test/pglite.js";
 import { type ReconcileCodingRunArgs, reconcileCodingRun } from "./reconcile-coding-run.js";
 import { DrizzleCodingStore } from "./store/index.js";
+
+const log = vi.hoisted(() => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }));
+vi.mock("../../logger.js", () => ({ logger: { child: () => log } }));
 
 let db: Database;
 let tx: Transactor;
@@ -126,6 +130,59 @@ describe("reconcileCodingRun", () => {
 
     expect(await reconcileCodingRun(deps(), report(taskId, {}))).toEqual({ kind: "unchanged" });
     expect((await tx((trx) => store.getTask(trx, taskId)))?.status).toBe("awaiting_approval");
+  });
+
+  it("fails a task whose dead run's claim commits between the reconcile's reads", async () => {
+    const taskId = await queuedTask();
+    const claim = () =>
+      tx((trx) =>
+        store.transitionTaskStatus(trx, taskId, "queued", "planning", {
+          claim: `${JOB}@${CHILD}`,
+        }),
+      );
+    let claimed = false;
+    // The claim activity, still running after its run ended, commits once
+    // the reconcile's first transaction does.
+    const runInTx: Transactor = async (cb) => {
+      const result = await tx(cb);
+      if (!claimed) {
+        claimed = true;
+        await claim();
+      }
+      return result;
+    };
+
+    const verdict = await reconcileCodingRun({ ...deps(), runInTx }, report(taskId, {}));
+
+    expect(verdict.kind).not.toBe("unchanged");
+    const row = await tx((trx) => store.getTask(trx, taskId));
+    expect(row?.status).toBe("failed");
+    expect(row?.failureReason).toBe("run_terminated");
+    expect(await owedIds()).toEqual([`task-failed-${taskId}`]);
+  });
+
+  it("logs a refused task-failed and still fails the task", async () => {
+    const taskId = await queuedTask();
+    const refused = [
+      {
+        kind: "refused" as const,
+        eventId: `task-failed-${taskId}`,
+        reason: "invalid_event" as const,
+      },
+    ];
+    const refusing = mock<Pick<OwedEventStore, "record">>();
+    refusing.record.mockResolvedValue(refused);
+
+    expect(
+      await reconcileCodingRun(
+        { ...deps(), owedEvents: refusing },
+        report(taskId, { childRunId: null, phase: null }),
+      ),
+    ).toEqual({ kind: "failed_at_trigger" });
+    expect(log.error).toHaveBeenCalledWith(
+      { taskId, refused: [{ eventId: `task-failed-${taskId}`, reason: "invalid_event" }] },
+      "task-failed refused",
+    );
   });
 
   it("leaves an execute's task when the trigger carries no stamp", async () => {

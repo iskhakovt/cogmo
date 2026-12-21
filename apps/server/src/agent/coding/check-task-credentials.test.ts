@@ -8,7 +8,7 @@ import type { loadCodingSandboxEnv } from "./auth.js";
 import { checkTaskCredentials } from "./check-task-credentials.js";
 import type { CodingStore } from "./store/index.js";
 
-const ARGS = { taskId: "task-1", token: "coding-task-start-x@run-1", phase: "plan" } as const;
+const ARGS = { taskId: "task-1", token: "coding-task-start-x@run-1" } as const;
 
 function deps(load: typeof loadCodingSandboxEnv) {
   const store = mock<CodingStore>();

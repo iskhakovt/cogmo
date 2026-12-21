@@ -163,6 +163,28 @@ async function instances() {
 }
 
 describe("scheduleReconcileCrashedInstances", () => {
+  it("hands back a promise that settles once the reconcile has, so the worker can wait", async () => {
+    const client = mock<SandboxClient>({ backendId: "test-backend" });
+    let finish: (r: { orphansReaped: number }) => void = () => undefined;
+    client.reconcileCrashedInstances.mockReturnValue(
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+    );
+    let settled = false;
+
+    const reconciled = scheduleReconcileCrashedInstances(client, "inst-0");
+    void Promise.resolve(reconciled).then(() => {
+      settled = true;
+    });
+    await new Promise((r) => setImmediate(r));
+    expect(settled).toBe(false);
+
+    finish({ orphansReaped: 0 });
+    await reconciled;
+    expect(settled).toBe(true);
+  });
+
   it("logs a warn with backendLabel + orphansReaped when reconcile returns a non-zero count", async () => {
     const warnSpy = vi.spyOn(logger, "warn");
     try {

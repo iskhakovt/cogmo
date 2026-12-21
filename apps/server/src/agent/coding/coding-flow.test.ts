@@ -295,14 +295,15 @@ async function planTask(
   };
   const owner = { taskId, token: `coding-task-start-${taskId}@run-test` };
   expect(await claimCodingTask(deps, { ...owner, claim: "plan" })).toEqual({ kind: "owned" });
-  expectOk(await checkTaskCredentials(deps, { ...owner, phase: "plan" }));
-  expectOk(await allocateTaskWorktree(deps, owner));
-  await ensureTaskImage(deps, { taskId });
-  const state = expectOk(await createTaskSandbox(deps, { ...owner, phase: "plan" }));
+  expectOk(await checkTaskCredentials(deps, owner));
+  const signal = new AbortController().signal;
+  expectOk(await allocateTaskWorktree(deps, owner, signal));
+  await ensureTaskImage(deps, { taskId }, signal);
+  expectOk(await createTaskSandbox(deps, owner));
   const bounds = { cancellation: new AbortController().signal, intervalMs: 60_000 };
-  expectOk(await runPlanSession(deps, { ...owner, state }, bounds));
+  expectOk(await runPlanSession(deps, owner, bounds));
   const { gate } = expectOk(await parkPlan(deps, owner));
-  await notifyPlanFinalized(deps, { taskId, autoApproved: gate !== "human_tap" });
+  await notifyPlanFinalized(deps, { taskId });
   return gate;
 }
 

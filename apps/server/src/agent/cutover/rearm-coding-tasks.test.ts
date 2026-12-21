@@ -21,7 +21,7 @@ function task(id: string, overrides: Partial<CutoverTask>): CutoverTask {
   };
 }
 
-function harness(tasks: CutoverTask[]) {
+function harness(tasks: CutoverTask[], codingSandbox: "configured" | "absent" = "configured") {
   const store = mock<Pick<CodingStore, "listTasksForCutover" | "failTaskIfNonTerminal">>();
   store.listTasksForCutover.mockResolvedValue(tasks);
   store.failTaskIfNonTerminal.mockResolvedValue({ kind: "failed" });
@@ -34,7 +34,11 @@ function harness(tasks: CutoverTask[]) {
     store,
     owedEvents,
     dispatcher,
-    run: () => rearmCodingTasks({ runInTx: fakeRunInTx, store, owedEvents, dispatcher }, bounds),
+    run: () =>
+      rearmCodingTasks(
+        { runInTx: fakeRunInTx, store, owedEvents, dispatcher, codingSandbox },
+        bounds,
+      ),
   };
 }
 
@@ -53,6 +57,18 @@ describe("rearmCodingTasks", () => {
       }),
     ]);
     expect(h.dispatcher.startRun).not.toHaveBeenCalled();
+  });
+
+  it("abandons a queued task when no coding sandbox is configured", async () => {
+    const h = harness([task("t-queued", {})], "absent");
+
+    expect((await h.run())._unsafeUnwrap()).toBe(1);
+
+    expect(h.store.failTaskIfNonTerminal).toHaveBeenCalledWith(expect.anything(), "t-queued", {
+      reason: "cutover_abandoned",
+      detail: "",
+    });
+    expect(h.dispatcher.emit).not.toHaveBeenCalled();
   });
 
   it("abandons a planning task, owing its task-failed", async () => {

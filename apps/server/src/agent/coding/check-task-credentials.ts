@@ -14,13 +14,9 @@ import {
 import type { RunExit } from "./run-exit.js";
 import { loadSandboxEnv, type SandboxAuthDeps } from "./task-sandbox.js";
 
-export interface CheckTaskCredentialsArgs extends RunOwner {
-  phase: "plan";
-}
-
 export async function checkTaskCredentials(
   deps: OwnedWriteDeps & SandboxAuthDeps,
-  args: CheckTaskCredentialsArgs,
+  args: RunOwner,
 ): Promise<Result<"present", RunExit>> {
   const auth = await loadSandboxEnv(deps);
   if (auth.isOk()) return ok("present");

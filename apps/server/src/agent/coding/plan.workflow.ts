@@ -24,11 +24,10 @@ import {
   TimeoutFailure,
   workflowInfo,
 } from "@temporalio/workflow";
-import { match } from "ts-pattern";
+import { match, P } from "ts-pattern";
 import type { SandboxSessionState } from "../../sandbox/index.js";
-import { applicationFailureOf } from "../../temporal/activity-failure.js";
+import { applicationFailureOf, readActivityFailure } from "../../temporal/activity-failure.js";
 import type { FlowEventOf } from "../../temporal/flow/types.js";
-import type { Gate } from "./plan-gate-stage.js";
 import {
   CODING_RUN_FAILED,
   type CodingRunResult,
@@ -110,7 +109,7 @@ const { teardownTaskWorktree } = proxyActivities<CodingTaskActivities>({
 });
 
 /** How the forward path ended: the hand-off, or an owned write's exit. */
-type Forward = { kind: "parked"; gate: Gate } | { kind: "exit"; exit: RunExit };
+type Forward = { kind: "parked" } | { kind: "exit"; exit: RunExit };
 
 /** The run's progress, as the forward path reports it. */
 interface Progress {
@@ -137,36 +136,61 @@ export async function codingPlanWorkflow(
 
   try {
     const claim = await claimCodingTask({ ...owner, claim: "plan" });
-    if (claim.kind === "lost") {
-      log.info("plan claim lost", { taskId, status: claim.status });
-      return "skipped";
-    }
-    try {
-      const forward = await plan(owner, progress);
-      if (forward.kind === "exit") {
-        return await exitAt(owner, { kind: "exit", exit: forward.exit }, state.phase);
-      }
-      progress.enter("notifying");
-      await notifyFinalized(taskId, forward.gate !== "human_tap");
-      return "awaiting_approval";
-    } catch (error) {
-      const cause = causeOf(error);
-      const result = await exitAt(owner, cause, state.phase);
-      if (cause.kind === "cancelled") throw error;
-      return result;
-    }
+    return await match(claim)
+      .returnType<Promise<CodingRunResult>>()
+      .with({ kind: "lost" }, async ({ status }) => {
+        log.info("plan claim lost", { taskId, status });
+        return "skipped";
+      })
+      .with({ kind: "owned" }, () => run())
+      .exhaustive();
   } catch (error) {
     throw reported(error, state.phase);
   }
 
-  /** Enters `exiting` and runs the exit in a non-cancellable scope. */
-  function exitAt(run: RunOwnerIds, cause: ExitCause, from: PlanPhase): Promise<CodingRunResult> {
-    state = { phase: "exiting", sandbox: state.sandbox, cause };
-    // From the allocation on, the run may hold a worktree.
-    const assignable = !["claiming", "checking_credentials"].includes(from);
-    return CancellationScope.nonCancellable(() => exit(run, cause, { assignable }));
+  /** The forward path, then the hand-off's notice or the exit, once. */
+  async function run(): Promise<CodingRunResult> {
+    const ended = await forwardOrCause();
+    return match(ended)
+      .returnType<Promise<CodingRunResult>>()
+      .with({ kind: "parked" }, async () => {
+        progress.enter("notifying");
+        await notifyFinalized(taskId);
+        return "awaiting_approval";
+      })
+      .with({ kind: "exit" }, async ({ cause, from }) => {
+        state = { phase: "exiting", sandbox: state.sandbox, cause };
+        const result = await CancellationScope.nonCancellable(() => exit(owner, cause, from));
+        // A cancel that arrived with a mapped failure, or during the exit.
+        if (CancellationScope.current().consideredCancelled) {
+          throw new CancelledFailure("coding run cancelled");
+        }
+        return result;
+      })
+      .exhaustive();
+  }
+
+  /** The forward path's end; the catch covers the forward activities only. */
+  async function forwardOrCause(): Promise<Ended> {
+    try {
+      const forward = await plan(owner, progress);
+      return match(forward)
+        .returnType<Ended>()
+        .with({ kind: "parked" }, () => ({ kind: "parked" }))
+        .with({ kind: "exit" }, ({ exit }) => ({
+          kind: "exit",
+          cause: { kind: "exit", exit },
+          from: state.phase,
+        }))
+        .exhaustive();
+    } catch (error) {
+      return { kind: "exit", cause: causeOf(error), from: state.phase };
+    }
   }
 }
+
+/** How the forward path ended, with the phase an exit left from. */
+type Ended = { kind: "parked" } | { kind: "exit"; cause: ExitCause; from: PlanPhase };
 
 interface RunOwnerIds {
   taskId: string;
@@ -177,7 +201,7 @@ interface RunOwnerIds {
 async function plan(owner: RunOwnerIds, progress: Progress): Promise<Forward> {
   const exited = (exit: RunExit): Forward => ({ kind: "exit", exit });
   progress.enter("checking_credentials");
-  const credentials = await checkTaskCredentials({ ...owner, phase: "plan" });
+  const credentials = await checkTaskCredentials(owner);
   if (!credentials.ok) return exited(credentials.error);
   progress.enter("allocating");
   const allocated = await allocateTaskWorktree(owner);
@@ -185,21 +209,21 @@ async function plan(owner: RunOwnerIds, progress: Progress): Promise<Forward> {
   progress.enter("pulling_image");
   await ensureTaskImage({ taskId: owner.taskId });
   progress.enter("creating_sandbox");
-  const sandbox = await createTaskSandbox({ ...owner, phase: "plan" });
+  const sandbox = await createTaskSandbox(owner);
   if (!sandbox.ok) return exited(sandbox.error);
   progress.planning(sandbox.value);
-  const session = await runPlanSession({ ...owner, state: sandbox.value });
+  const session = await runPlanSession(owner);
   if (!session.ok) return exited(session.error);
   progress.enter("parking");
   const parked = await parkPlan(owner);
   if (!parked.ok) return exited(parked.error);
-  return { kind: "parked", gate: parked.value.gate };
+  return { kind: "parked" };
 }
 
 /** The notice after the hand-off: the task is parked, so a failure is logged. */
-async function notifyFinalized(taskId: string, autoApproved: boolean): Promise<void> {
+async function notifyFinalized(taskId: string): Promise<void> {
   try {
-    await notifyPlanFinalized({ taskId, autoApproved });
+    await notifyPlanFinalized({ taskId });
   } catch (error) {
     if (ownCancellation(error)) throw error;
     log.warn("plan finalized notice failed", { taskId });
@@ -215,40 +239,77 @@ function causeOf(error: unknown): ExitCause {
   if (ownCancellation(error)) return { kind: "cancelled" };
   if (!(error instanceof ActivityFailure)) throw error;
   const activity = error.activityType ?? "unknown";
-  const failure = applicationFailureOf(error);
-  if (failure?.type === RECORDED_AT_SOURCE) {
-    const parsed = RecordedAtSourceSchema.safeParse(failure.details[0]);
-    if (parsed.success) return { kind: "exit", exit: parsed.data.exit };
-  }
   if (error.cause instanceof TimeoutFailure || error.cause instanceof CancelledFailure) {
     return { kind: "lost", activity };
   }
-  return { kind: "failed", activity, type: failure?.type ?? "unknown" };
+  return match(readActivityFailure(error, RecordedAtSourceSchema))
+    .returnType<ExitCause>()
+    .with({ kind: RECORDED_AT_SOURCE }, ({ exit }) => ({ kind: "exit", exit }))
+    .with({ kind: "internal" }, () => ({
+      kind: "failed",
+      activity,
+      type: applicationFailureOf(error)?.type ?? "unknown",
+    }))
+    .exhaustive();
 }
+
+/** What happens to the worktree at the exit (Failure exits and cleanup → Quiescence). */
+type WorktreeFate = { kind: "none" } | { kind: "keep"; why: string } | { kind: "tear_down" };
 
 /** The exit (The workflows → `exit`), for a cause the run reached its catch with. */
 async function exit(
   owner: RunOwnerIds,
   cause: ExitCause,
-  held: { assignable: boolean },
+  from: PlanPhase,
 ): Promise<CodingRunResult> {
-  const runExit = cause.kind === "exit" ? cause.exit : await recordRunFailure({ ...owner, cause });
-  const lostAllocation = cause.kind === "lost" && cause.activity === "allocateTaskWorktree";
-  return match(runExit)
-    .returnType<Promise<CodingRunResult>>()
-    .with({ kind: "left", via: "moved" }, async () => "skipped")
-    .with({ kind: "recorded" }, { kind: "left", via: "ended" }, async (ended) => {
-      const release = await releaseTaskSandbox({ taskId: owner.taskId, stamp: true });
-      if (held.assignable && release === "removed" && !lostAllocation) {
-        await teardownTaskWorktree({ taskId: owner.taskId });
-      } else if (held.assignable) {
-        log.warn("plan exit kept the worktree", { taskId: owner.taskId, release });
-      }
-      const notice = ended.kind === "recorded" ? "failed" : "ended";
-      await notifyCodingStream({ taskId: owner.taskId, phase: "plan", notice });
-      return ended.kind === "recorded" ? "failed" : "ended";
-    })
+  const runExit = await match(cause)
+    .returnType<Promise<RunExit>>()
+    .with({ kind: "exit" }, async ({ exit }) => exit)
+    .with({ kind: P.union("lost", "failed", "cancelled") }, (failure) =>
+      recordRunFailure({ ...owner, cause: failure }),
+    )
     .exhaustive();
+  return (
+    match({ runExit, from })
+      .returnType<Promise<CodingRunResult>>()
+      // The hand-off committed and its result was lost: the keyboard is owed.
+      .with(
+        { runExit: { kind: "left", via: "moved", status: "awaiting_approval" }, from: "parking" },
+        async () => {
+          await notifyFinalized(owner.taskId);
+          return "awaiting_approval";
+        },
+      )
+      .with({ runExit: { kind: "left", via: "moved" } }, async () => "skipped")
+      .with({ runExit: { kind: "recorded" } }, () => cleanUp("failed"))
+      .with({ runExit: { kind: "left", via: "ended" } }, () => cleanUp("ended"))
+      .exhaustive()
+  );
+
+  async function cleanUp(notice: "failed" | "ended"): Promise<CodingRunResult> {
+    const release = await releaseTaskSandbox({ taskId: owner.taskId, stamp: true });
+    const fate = match({ from, cause, release })
+      .returnType<WorktreeFate>()
+      .with({ from: P.union("claiming", "checking_credentials") }, () => ({ kind: "none" }))
+      .with({ cause: { kind: "lost", activity: "allocateTaskWorktree" } }, () => ({
+        kind: "keep",
+        why: "allocation_lost",
+      }))
+      .with({ release: "unconfirmed" }, () => ({ kind: "keep", why: "release_unconfirmed" }))
+      .with({ release: "removed" }, () => ({ kind: "tear_down" }))
+      .exhaustive();
+    await match(fate)
+      .with({ kind: "none" }, async () => undefined)
+      .with({ kind: "keep" }, async ({ why }) => {
+        log.warn("plan exit kept the worktree", { taskId: owner.taskId, why });
+      })
+      .with({ kind: "tear_down" }, async () => {
+        await teardownTaskWorktree({ taskId: owner.taskId });
+      })
+      .exhaustive();
+    await notifyCodingStream({ taskId: owner.taskId, notice });
+    return notice;
+  }
 }
 
 /**

@@ -60,6 +60,9 @@ export function startCodingProgressSubscriber(args: SubscriberArgs): void {
   const editIntervalMs = args.editIntervalMs ?? 500;
 
   const state: ProgressFormatInput = { goal: "", phase: "planning", body: "" };
+  // The plan shows once, from the snapshot or the notice; a keyboard only
+  // while the row's gate is open.
+  const plan = { shown: false, approved: false };
   let messageId: number | null = null;
   // Sentinel — the first event sees an effectively infinite gap and
   // always passes the throttle, so no `messageId === null` bypass is
@@ -105,12 +108,11 @@ export function startCodingProgressSubscriber(args: SubscriberArgs): void {
   async function applySnapshot(snapshot: CodingProgressSnapshot | null): Promise<void> {
     if (snapshot === null) return;
     state.goal = snapshot.goal;
+    plan.approved = snapshot.planApproved;
     await match(snapshot)
-      .with({ status: "awaiting_approval", plan: P.string }, ({ plan, planApproved }) => {
-        state.phase = "awaiting_approval";
-        state.body = plan;
-        return postOrEdit(planApproved ? undefined : buildPlanKeyboard(taskId));
-      })
+      .with({ status: "awaiting_approval", plan: P.string }, ({ plan: body }) =>
+        showPlan(body, false),
+      )
       .with({ status: "failed" }, ({ failure }) => {
         state.phase = "failed";
         if (failure !== null) state.failureReason = failure;
@@ -140,6 +142,29 @@ export function startCodingProgressSubscriber(args: SubscriberArgs): void {
       .exhaustive();
   }
 
+  /** The plan with its keyboard, unless the gate is closed or the plan already showed. */
+  function showPlan(body: string, autoApproved: boolean): Promise<void> {
+    const open = match(state.phase)
+      .with("planning", "awaiting_approval", () => !plan.shown)
+      .with("executing", "pending_verify", "failed", "cancelled", () => false)
+      .exhaustive();
+    if (!open) return Promise.resolve();
+    plan.shown = true;
+    state.phase = "awaiting_approval";
+    state.body = body;
+    const keyboard = autoApproved || plan.approved ? undefined : buildPlanKeyboard(taskId);
+    return postOrEdit(keyboard);
+  }
+
+  // Read after the subscription (a microtask later), so no event between the
+  // read and the subscribe is lost.
+  const snapshotApplied = Promise.resolve()
+    .then(() => args.snapshot())
+    .then(applySnapshot)
+    .catch((err: unknown) => {
+      log.warn({ err, taskId, chatId }, "coding progress snapshot failed");
+    });
+
   registry.subscribe(taskId, async (event) => {
     await snapshotApplied;
     await match(event)
@@ -155,17 +180,9 @@ export function startCodingProgressSubscriber(args: SubscriberArgs): void {
         state.lastActivity = describeToolResult(e.tool, e.ok, e.summary);
         return maybeEdit();
       })
-      .with({ kind: "plan_finalized" }, (e) => {
-        state.phase = "awaiting_approval";
-        state.body = e.plan;
-        // Force a post (bypass throttle) so the final plan body lands
-        // before execute_started arrives. The approve/revise/cancel
-        // keyboard is suppressed when the plan orchestrator is about to
-        // auto-approve — those buttons would be misleading (Approve is
-        // a no-op against an already-approved plan, and a stray Cancel
-        // tap mid-execute is action-at-a-distance).
-        return postOrEdit(e.autoApproved ? undefined : buildPlanKeyboard(taskId));
-      })
+      // Forced past the throttle. No keyboard on an approved plan: Approve
+      // would be a no-op, and a Cancel mid-execute action at a distance.
+      .with({ kind: "plan_finalized" }, (e) => showPlan(e.plan, e.autoApproved === true))
       .with({ kind: "execute_started" }, () => {
         state.phase = "executing";
         // Reset body — execute narration starts from scratch; the plan
@@ -187,13 +204,6 @@ export function startCodingProgressSubscriber(args: SubscriberArgs): void {
       })
       .exhaustive();
   });
-  // After the subscription, so no event between the read and the subscribe is lost.
-  const snapshotApplied = args
-    .snapshot()
-    .then(applySnapshot)
-    .catch((err: unknown) => {
-      log.warn({ err, taskId, chatId }, "coding progress snapshot failed");
-    });
 }
 
 function setPhase(ok: boolean, ifTrue: ProgressPhase, ifFalse: ProgressPhase): ProgressPhase {

@@ -6,6 +6,7 @@
  * redelivery is a new execution with a new token, and loses.
  */
 
+import { match } from "ts-pattern";
 import type { TaskStoreDeps } from "./coding-run.js";
 import type { RunOwner } from "./fail-owned-task.js";
 import type { CodingTaskStatus } from "./store/index.js";
@@ -30,8 +31,11 @@ export async function claimCodingTask(
       ...(args.fixPass !== undefined && { fixPasses: args.fixPass }),
     }),
   );
-  if (transition.kind === "transitioned") return { kind: "owned" };
-  if (transition.kind === "not_found") return { kind: "lost", status: null };
-  const ours = transition.status === to && transition.claimedByRunId === args.token;
-  return ours ? { kind: "owned" } : { kind: "lost", status: transition.status };
+  return match(transition)
+    .returnType<ClaimVerdict>()
+    .with({ kind: "transitioned" }, () => ({ kind: "owned" }))
+    .with({ kind: "not_found" }, () => ({ kind: "lost", status: null }))
+    .with({ kind: "stale", status: to, claimedByRunId: args.token }, () => ({ kind: "owned" }))
+    .with({ kind: "stale" }, ({ status }) => ({ kind: "lost", status }))
+    .exhaustive();
 }
