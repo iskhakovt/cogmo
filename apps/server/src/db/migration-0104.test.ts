@@ -46,6 +46,8 @@ beforeEach(async () => {
       DROP COLUMN IF EXISTS batch_status,
       DROP COLUMN IF EXISTS turn_id
   `);
+  // The turn's child tables, from 0110, reference `turns`.
+  await db.execute(sql`DROP TABLE IF EXISTS turn_tool_results, turn_iterations, turn_inputs`);
   await db.execute(sql`DROP TABLE IF EXISTS turns`);
   await db.execute(sql`
     DROP TYPE IF EXISTS inbound_batch_status, turn_status, turn_failure_kind,

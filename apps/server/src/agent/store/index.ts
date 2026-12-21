@@ -21,6 +21,8 @@ import { DrizzleScheduledTaskStore, type ScheduledTaskStore } from "./scheduled-
 import { DrizzleSteeringRuleStore, type SteeringRuleStore } from "./steering-rules.js";
 import { DrizzleSubAgentStore, type SubAgentStore } from "./sub-agents.js";
 import { DrizzleTranscriptStore, type TranscriptStore } from "./transcript.js";
+import { DrizzleTurnInputStore, type TurnInputStore } from "./turn-inputs.js";
+import { DrizzleTurnIterationStore, type TurnIterationStore } from "./turn-iterations.js";
 import { DrizzleTurnLivenessStore, type TurnLivenessStore } from "./turn-liveness.js";
 import { DrizzleTurnObservationStore, type TurnObservationStore } from "./turn-observations.js";
 import { DrizzleTurnStore, type TurnStore } from "./turns.js";
@@ -42,6 +44,8 @@ export * from "./scheduled-tasks.js";
 export * from "./steering-rules.js";
 export * from "./sub-agents.js";
 export * from "./transcript.js";
+export * from "./turn-inputs.js";
+export * from "./turn-iterations.js";
 export * from "./turn-liveness.js";
 export * from "./turn-observations.js";
 export * from "./turns.js";
@@ -68,6 +72,8 @@ export interface AgentStore
     VoiceConfigStore,
     TurnObservationStore,
     TurnStore,
+    TurnInputStore,
+    TurnIterationStore,
     CutoverStore,
     TurnLivenessStore {}
 
@@ -93,6 +99,8 @@ export class DrizzleAgentStore implements AgentStore {
   readonly #cutovers = new DrizzleCutoverStore();
   readonly #turns = new DrizzleTurnStore();
   readonly #turnLiveness = new DrizzleTurnLivenessStore();
+  readonly #turnInputs = new DrizzleTurnInputStore();
+  readonly #turnIterations = new DrizzleTurnIterationStore();
 
   readonly createUser = this.#users.createUser.bind(this.#users);
   readonly getFirstUser = this.#users.getFirstUser.bind(this.#users);
@@ -390,6 +398,28 @@ export class DrizzleAgentStore implements AgentStore {
   readonly failTurn = this.#turns.failTurn.bind(this.#turns);
   readonly consumeSettlementWake = this.#turns.consumeSettlementWake.bind(this.#turns);
   readonly clearCooldownEpoch = this.#turns.clearCooldownEpoch.bind(this.#turns);
+
+  readonly insertOrRecoverTurnInputs = this.#turnInputs.insertOrRecoverTurnInputs.bind(
+    this.#turnInputs,
+  );
+  readonly getTurnInputs = this.#turnInputs.getTurnInputs.bind(this.#turnInputs);
+
+  readonly getTurnIteration = this.#turnIterations.getTurnIteration.bind(this.#turnIterations);
+  readonly listTurnIterations = this.#turnIterations.listTurnIterations.bind(this.#turnIterations);
+  readonly claimIteration = this.#turnIterations.claimIteration.bind(this.#turnIterations);
+  readonly recordIterationOutcome = this.#turnIterations.recordIterationOutcome.bind(
+    this.#turnIterations,
+  );
+  readonly completeIteration = this.#turnIterations.completeIteration.bind(this.#turnIterations);
+  readonly insertCapIteration = this.#turnIterations.insertCapIteration.bind(this.#turnIterations);
+  readonly setIterationApology = this.#turnIterations.setIterationApology.bind(
+    this.#turnIterations,
+  );
+  readonly startToolCall = this.#turnIterations.startToolCall.bind(this.#turnIterations);
+  readonly settleToolCall = this.#turnIterations.settleToolCall.bind(this.#turnIterations);
+  readonly closeFailedTurnRows = this.#turnIterations.closeFailedTurnRows.bind(
+    this.#turnIterations,
+  );
 
   readonly readTurnLiveness = this.#turnLiveness.readTurnLiveness.bind(this.#turnLiveness);
 

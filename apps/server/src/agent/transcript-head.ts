@@ -14,7 +14,7 @@ import { canonicalJson, canonicalJsonAsSent, sha256 } from "../util/canonical-js
 
 const SHA256_HEX = /^[0-9a-f]{64}$/;
 
-const RequestHeadSchema = z.object({
+export const RequestHeadSchema = z.object({
   /** How many messages the chain covers. */
   length: z.number().int().nonnegative(),
   /** The chain's digest at `length`. */

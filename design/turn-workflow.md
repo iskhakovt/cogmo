@@ -114,6 +114,8 @@ CHECK chk_turn_iterations_degrade: (status IN ('degraded')) = (degrade_reason IS
 CHECK chk_turn_iterations_apology: apology IS NULL OR status IN ('degraded')
 ```
 
+`interrupted` and its arm of `chk_turn_iterations_outcome` land in build step 8, with the turn's `interrupted`.
+
 ### `turn_tool_results`
 
 | Column | Type | |
@@ -249,7 +251,7 @@ A cancelled attempt that reads the turn `open` with no request (a server timeout
 
 **What the guards enforce.** The tables above are every write to an iteration or tool row. Each, but Fail's and Interrupt's, reads the turn `FOR SHARE` as `open` in its own transaction and returns `stale`, writing nothing, when it finds the turn otherwise. A transaction that commits after Fail or Interrupt reads the terminal status: directly, or, when its snapshot predates their commit, its `FOR SHARE` read of the row they updated raises `40001` and the transactor's retry ([store-pattern.md](../.agents/rules/store-pattern.md)) reads it. One that commits first is outside the snapshot Fail took at its conversation write, so Fail can leave its row `started` or `open`; the handler or provider call it admitted may begin before or after Fail commits, and its effect or bill may land, but its settle or outcome write then reads the turn terminal and returns `stale`. Such a row stays under the failed turn until retention: a residual readers ignore, since every reader of a terminal turn goes by its status. A handler whose `signal` aborted on a timeout settles nothing, and its retry runs.
 
-Each transition is a `tx`-first store method returning `transitioned`, `stale` with the status found, or `not_found`, one use-case file per activity ([state-machines.md](../.agents/rules/state-machines.md)).
+Each transition is a `tx`-first store method (`agent/store/turn-iterations.ts`) returning `transitioned` (`claimed` for a claim), `stale` with the row found, `turn_stale` with the turn's status, or `not_found`; a claim of iteration `n` before iteration `n-1` completed returns `out_of_order`, and a tool start on an iteration not `awaiting_tools` returns `iteration_stale`. One use-case file per activity ([state-machines.md](../.agents/rules/state-machines.md)).
 
 ## Routing a wake
 

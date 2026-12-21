@@ -95,7 +95,23 @@ export async function reportTurnFailure(
       // nothing left to answer.
       const owesNotice = match(turn)
         .with(undefined, { status: "open" }, () => true)
-        .with({ status: "failed", failureKind: P.union("internal", "abandoned") }, () => true)
+        .with(
+          {
+            status: "failed",
+            failureKind: P.union(
+              "internal",
+              "abandoned",
+              "bad_request",
+              "auth",
+              "billing",
+              "provider_unavailable",
+              "timed_out",
+              "cancelled",
+              "terminated",
+            ),
+          },
+          () => true,
+        )
         .with(
           { status: "failed", failureKind: "rows_deleted" },
           { status: "completed" },
