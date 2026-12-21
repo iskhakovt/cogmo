@@ -121,6 +121,7 @@ async function answered(conv: Seeded, ids: ReadonlyArray<string>): Promise<void>
       settlementWake: "none",
       probedCooldownEpoch: null,
       userMessageId: user,
+      pauses: 0,
       replyMessageId: reply,
     })
     .returning({ id: turns.id });

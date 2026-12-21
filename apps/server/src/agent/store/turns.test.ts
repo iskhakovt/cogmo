@@ -302,6 +302,7 @@ describe("DrizzleTurnStore", () => {
         settlementWake: "none",
         probedCooldownEpoch: "2026-06-01T09:00:00.000Z",
         userMessageId: null,
+        pauses: 0,
       });
       expect(await batchStatuses([a, b, other])).toEqual([
         { status: "claimed", turnId: turn.id },
@@ -541,6 +542,28 @@ describe("DrizzleTurnStore", () => {
       expect(again.turn.status).toBe("failed");
     });
 
+    it.each([
+      "bad_request",
+      "auth",
+      "billing",
+      "provider_unavailable",
+      "timed_out",
+      "cancelled",
+      "terminated",
+    ] as const)("%s: releases the rows and owes no wake", async (failureKind) => {
+      const conv = await seedConversation(tx);
+      const a = await inbound(conv);
+      const turn = await admit(conv, { inboundIds: [a] });
+
+      const failed = await tx(async (trx) =>
+        store.failTurn(trx, await lock(trx, conv), turn.executionKey, failureKind),
+      );
+
+      assertKind(failed, "transitioned");
+      expect(failed.turn).toMatchObject({ status: "failed", failureKind, settlementWake: "none" });
+      expect(await batchStatuses([a])).toEqual([{ status: "pending", turnId: null }]);
+    });
+
     it("releases the rows that are left when one was deleted", async () => {
       const conv = await seedConversation(tx);
       const a = await inbound(conv);
@@ -691,6 +714,7 @@ describe("DrizzleTurnStore", () => {
         inbound_ids: `ARRAY['${inboundId}']::uuid[]`,
         deferred_ids: "'{}'::uuid[]",
         settlement_wake: "'none'",
+        pauses: "0",
         ...columns,
       };
       return failure(
@@ -757,6 +781,11 @@ describe("DrizzleTurnStore", () => {
         code: "23514",
         constraint: "chk_turns_inbound_ids",
       });
+      expect(await turnRow(conv, a, { pauses: "-1" })).toEqual({
+        code: "23514",
+        constraint: "chk_turns_pauses",
+      });
+      expect(await turnRow(conv, a, { pauses: "3" })).toBeNull();
     });
   });
 });

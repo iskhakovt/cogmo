@@ -88,7 +88,7 @@ CHECK chk_turns_settlement_wake: (settlement_wake <> 'none') =
 
 ### `turn_inputs`
 
-`turn_id` (UUID FK `turns.id`, NOT NULL, UNIQUE) and `inputs` (JSONB NOT NULL, `FrozenTurnInputsSchema`): the snapshot (profile, model, summarization model), the frozen tool table as text, voice mode, core-memory scope, model limits, last-token count, and the view's pins (the compaction cutoff, the attachment cutoff, the system-prompt epoch, the turn-context row id). Insert-once through `ON CONFLICT (turn_id) DO UPDATE` with a no-op SET, returning the stored row.
+`turn_id` (UUID FK `turns.id`, NOT NULL, UNIQUE) and `inputs` (JSONB NOT NULL, `FrozenTurnInputsSchema`): the snapshot (profile, model, summarization model), the frozen tool table as text, voice mode, core-memory scope, model limits, the previous reply's token counts (`lastTokens`, null before the first reply; its input count may be null), and the view's pins (the compaction cutoff, the attachment cutoff, the system-prompt epoch, the turn-context row id). Insert-once through `ON CONFLICT (turn_id) DO UPDATE` with a no-op SET, returning the stored row.
 
 ### `turn_iterations`
 
@@ -105,7 +105,8 @@ CHECK chk_turns_settlement_wake: (settlement_wake <> 'none') =
 ```sql
 CHECK chk_turn_iterations_outcome: CASE status
   WHEN 'open'        THEN outcome IS NULL
-  WHEN 'failed'      THEN TRUE                                    -- keeps what it held
+  WHEN 'failed'      THEN outcome IS NULL                         -- keeps what it held
+                          OR COALESCE(outcome->>'kind', '') IN ('drained', 'partial')
   WHEN 'degraded'    THEN COALESCE(outcome->>'kind', '') =
                           CASE WHEN degrade_reason IN ('stuck_loop', 'stuck_loop_cumulative') THEN 'drained' ELSE 'partial' END
   WHEN 'interrupted' THEN COALESCE(outcome->>'kind', '') = 'partial'
@@ -113,6 +114,8 @@ CHECK chk_turn_iterations_outcome: CASE status
 CHECK chk_turn_iterations_degrade: (status IN ('degraded')) = (degrade_reason IS NOT NULL)
 CHECK chk_turn_iterations_apology: apology IS NULL OR status IN ('degraded')
 ```
+
+`interrupted` and its arm of `chk_turn_iterations_outcome` land in build step 8, with the turn's `interrupted`.
 
 ### `turn_tool_results`
 
@@ -231,7 +234,7 @@ stateDiagram-v2
 | `open` | `interrupted` | `llmIteration(n)` acknowledging a cancel | The turn read `FOR SHARE` as `open` with `interrupt_wake_id` set; `WHERE status = 'open' AND lease = mine` | `outcome` (`partial`): what it streamed |
 | `open` | `interrupted` | `interruptTurn` | In its transaction, which holds the turn | `outcome` (`partial`, empty) |
 | `awaiting_tools` | `completed` | `completeIteration(n)`, `interruptTurn` | `completeIteration`: the turn read `FOR SHARE` as `open`; `interruptTurn`: in its transaction. `WHERE status = 'awaiting_tools'` | `started` positions `settled` `unknown`; positions with no row `synthetic` `not_started`, with the activity's lease (`interruptTurn`'s, [Units](#units)) |
-| `awaiting_tools` | `degraded` | `completeIteration(n)` | The turn read `FOR SHARE` as `open`; Class D trips | `degrade_reason`; the `drained` outcome and the tool rows kept |
+| `awaiting_tools` | `degraded` | `completeIteration(n)` | The turn read `FOR SHARE` as `open`; Class D trips | `degrade_reason`; the `drained` outcome and the settled rows kept; `started` positions `settled` `unknown`; positions with no row `synthetic` `not_started`, with its lease |
 | `degraded` | `degraded` | `degradedReply` | The turn read `FOR SHARE` as `open`; `WHERE apology IS NULL` | `apology` |
 | `open`, `awaiting_tools`, `interrupted` | `failed` | Fail | In Fail's transaction | — |
 
@@ -249,7 +252,7 @@ A cancelled attempt that reads the turn `open` with no request (a server timeout
 
 **What the guards enforce.** The tables above are every write to an iteration or tool row. Each, but Fail's and Interrupt's, reads the turn `FOR SHARE` as `open` in its own transaction and returns `stale`, writing nothing, when it finds the turn otherwise. A transaction that commits after Fail or Interrupt reads the terminal status: directly, or, when its snapshot predates their commit, its `FOR SHARE` read of the row they updated raises `40001` and the transactor's retry ([store-pattern.md](../.agents/rules/store-pattern.md)) reads it. One that commits first is outside the snapshot Fail took at its conversation write, so Fail can leave its row `started` or `open`; the handler or provider call it admitted may begin before or after Fail commits, and its effect or bill may land, but its settle or outcome write then reads the turn terminal and returns `stale`. Such a row stays under the failed turn until retention: a residual readers ignore, since every reader of a terminal turn goes by its status. A handler whose `signal` aborted on a timeout settles nothing, and its retry runs.
 
-Each transition is a `tx`-first store method returning `transitioned`, `stale` with the status found, or `not_found`, one use-case file per activity ([state-machines.md](../.agents/rules/state-machines.md)).
+Each transition is a `tx`-first store method (`agent/store/turn-iterations.ts`) returning `transitioned` (`claimed` for a claim, `closed` for Fail's close), `stale` with the row found, `turn_stale` with the turn's status, or `not_found`; a claim of iteration `n` before iteration `n-1` completed returns `out_of_order`, and a tool start on an iteration not `awaiting_tools` returns `iteration_stale`. One use-case file per activity ([state-machines.md](../.agents/rules/state-machines.md)).
 
 ## Routing a wake
 
