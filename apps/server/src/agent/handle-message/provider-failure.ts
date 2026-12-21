@@ -59,7 +59,7 @@ export function recordProviderFailures(currentStep: () => string | null): Provid
       `provider call failed: ${failure.kind}${failure.status === null ? "" : ` (HTTP ${failure.status})`}`,
     );
   const fail = (err: unknown, record: boolean): Error => {
-    const failure = { ...classify(err), step: currentStep() };
+    const failure = { ...classifyProviderFailure(err), step: currentStep() };
     const thrown = plain(failure);
     if (record) {
       if (first === null) first = failure;
@@ -125,7 +125,7 @@ function wrapProvider(
 }
 
 /** The kind and status of a provider call's error. */
-function classify(err: unknown): Omit<ProviderFailure, "step"> {
+export function classifyProviderFailure(err: unknown): Omit<ProviderFailure, "step"> {
   if (err instanceof ProviderConfigError) return { kind: "auth", status: null };
   const status = err instanceof Error ? (extractStatus(err) ?? null) : null;
   if (status === 401 || status === 403) return { kind: "auth", status };
