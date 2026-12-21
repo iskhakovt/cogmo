@@ -353,7 +353,13 @@ finishStream(complete) → resolveReplyTargets → persistTurn(targets, streamed
 
 ## Activities
 
-Each is a use-case file under `agent/handle-message/`, registered through `createTurnActivities(deps)` and `resultActivity`. **Attempts:** keyed transactions take 5, since a retry after the commit replays and writes nothing; provider and handler work takes 3, `handle-message`'s `retries: 2`. **Heartbeats:** a heartbeating activity sets `heartbeatTimeout` 15 s and runs inside `heartbeating` (`src/temporal/heartbeat.ts`), which gains an interval argument (5 s here); with the SDK's throttle at 12 s, a cancel reaches the work within about 12 s. **Local** activities are reads under a second that change nothing ([Local activities](https://docs.temporal.io/local-activity)).
+Each is a use-case file under `agent/handle-message/`, registered through `createTurnActivities(deps)` and `resultActivity`. **Attempts:** keyed transactions take 5, since a retry after the commit replays and writes nothing; provider and handler work takes 3, `handle-message`'s `retries: 2`.
+
+**The exit's writes never run out of attempts.** `failTurnAndArm` and `interruptTurn` retry without limit (1 s doubling to 30 s, `emit`'s policy) inside `CancellationScope.nonCancellable`. Each is one Postgres transaction and depends on nothing else. Every outcome it has is a value: `armed`, `settled` for a turn already terminal, `superseded`, `interrupted`, `released`, `terminal`, and `conversation_not_found` as an outcome; neither takes a lease. So only a database error or a bug retries. The transaction opens with `SET LOCAL lock_timeout = '2s'` and `statement_timeout = '5s'`, so an attempt held behind a lock ends itself inside its `startToCloseTimeout` and doesn't run on beside its retry holding a connection. A database outage holds the turn, and its lane, in `failing` until Postgres returns; nothing else of the turn's could progress meanwhile. A write that throws on every attempt logs each one ([Operability](#operability)) and shows as `turns:open` `wedged` ([liveness.md → Open turns](liveness.md#open-turns-proposed)). It completes on the build that fixes it: the lane report and the reconciler run the same Fail, and `turnControl` refuses an abandon in `failing`. A `finishStream` before either write that runs out of attempts is logged, and the exit goes on to the write.
+
+**Heartbeats.** A heartbeating activity runs inside `heartbeating` (`src/temporal/heartbeat.ts`), which gains an interval argument (5 s here), and sets `heartbeatTimeout` to `TURN_HEARTBEAT_TIMEOUT` (`agent/handle-message/activity-options.ts`). The timeout is measured, not chosen: `heartbeatTimeout ≥ 2 × the longest gap between beats` that the [heartbeat-gap test](#tests) records under the heaviest realistic load, with 15 s as the floor until it has. The activities share one Node event loop with attachment parsing and the wasm skill host, and a stall past the timeout is a false timeout: a second `llmIteration` under a larger lease, billed again. The constant's comment records the measured gap, the load it ran and the date; the test prints the gap on every run and fails when it exceeds half the timeout. In production each attempt's end line carries its own longest gap (`maxBeatGapMs`). The SDK throttles heartbeats to 80% of the timeout, so a cancel reaches the work within that (12 s at 15 s), and an abandon waits up to the timeout for an `llmIteration` to acknowledge.
+
+**Local** activities are reads under a second that change nothing ([Local activities](https://docs.temporal.io/local-activity)).
 
 | Activity | Args → result | Kind, timeouts | Attempts | Idempotent on |
 |-|-|-|-|-|
@@ -373,8 +379,8 @@ Each is a use-case file under `agent/handle-message/`, registered through `creat
 | `loadTurnFlags` | turn → `{ status, interruptRequested, generation }` | **Local**, 5 s | 3 | Read |
 | `pauseTurn` | turn, reason, generation → `{ generation }` \| `stale` | 30 s | 5 | Guarded transition; a replay returns its generation; the notice only for generation 1 |
 | `resumeTurn` | turn, generation → `resumed` \| `stale` | 30 s | 5 | Guarded transition; a replay finding `open` at its generation returns `resumed` |
-| `failTurnAndArm` | conversation, execution key, kind, write key → `armed { consecutiveFailures, causeClass }` \| `settled` \| `superseded` | 30 s | 5 | The keyed cooldown write ([turn-batching.md → After a failure](turn-batching.md#after-a-failure)) |
-| `interruptTurn` | turn, generation → `interrupted` \| `released` \| `terminal` | 2 min | 5 | Guarded transitions; keyed closing rows; a replay returns `interrupted` or `released` from the committed row, `terminal` only for another terminal status |
+| `failTurnAndArm` | conversation, execution key, kind, write key → `armed { consecutiveFailures, causeClass }` \| `settled` \| `superseded` | 30 s, non-cancellable | Unlimited | The keyed cooldown write ([turn-batching.md → After a failure](turn-batching.md#after-a-failure)) |
+| `interruptTurn` | turn, generation → `interrupted` \| `released` \| `terminal` | 2 min, non-cancellable | Unlimited | Guarded transitions; keyed closing rows; a replay returns `interrupted` or `released` from the committed row, `terminal` only for another terminal status |
 | `emit` | events → — | The flow layer's | Unlimited | Event ids |
 
 `prepareTurn` and `llmIteration` map `provider_unavailable` to retryable then pausing, `auth` and `billing` to non-retryable pausing, and `bad_request` to terminal; `conversation_not_found` is an outcome where it can occur. Every activity rebuilds what it needs from rows: the provider through `resolveProvider`, the scoped `Service`, the frozen tool table, the transcript under the pins, the stream handle by stream key.
@@ -395,7 +401,7 @@ A pausing kind out of attempts (`auth`, `billing` at once; `provider_unavailable
 
 On a terminal kind, the ceiling or an abandon, the workflow runs `finishStream(failed)`, `failTurnAndArm(writeKey: "turn-failed:<execution_key>")`, `emit` of `conversation/cooldown/entered` when `armed`, and `notifyTurnFailure` per the kind table, then returns `{ status: "failed", kind }` without throwing, so the lane reports nothing.
 
-- **The cooldown is armed before the lane releases**: it all runs inside the job the lane holds.
+- **The cooldown is armed before the lane releases**: it all runs inside the job the lane holds, and `failTurnAndArm` never runs out of attempts ([Activities](#activities)).
 - **A turn clears only the cooldown it probed**: Complete clears `WHERE lastErroredAt = probed_cooldown_epoch` (`agent/turn/complete-turn.ts`); a pause arms nothing.
 - **What a transition owes is recorded in its transaction** and drained by the relay or by the reconciler: the lapse wake with an arming Fail, the settlement wake with every exit, the delivery rows with Complete. `conversation/cooldown/entered` and `conversation/cooldown/cleared` are telemetry, emitted after the commit; a workflow terminated in between, or a `persistTurn` retried into `already_completed`, emits none ([owed-events.md](owed-events.md#inventory) classes them disposable).
 - `conversation/errored` and `recover-conversation` are deleted with the move.
@@ -465,7 +471,7 @@ The request is `interrupt_wake_id` with the turn's status: `requested` while hel
 
 **A cancelled `llmIteration`** ends one of three ways, and `interruptTurn` reads the row, not the result: the outcome committed first (an `awaiting_tools` iteration's calls become `not_started`); the attempt acknowledged and stored its fragment (`interrupted`); or it never acknowledged (`open`, closed with an empty fragment). Text a dead attempt streamed is on the user's screen and not in the transcript.
 
-**`interruptTurn`**, after `finishStream(stopped)`, one transaction behind the conversation write:
+**`interruptTurn`**, after `finishStream(stopped)`, one transaction behind the conversation write, non-cancellable and retried without limit as Fail is ([Activities](#activities)):
 
 - **No user row:** Fail as `released`; the settlement wake admits the turn's own and deferred rows with the new message.
 - **User row:** the kept transcript, then `interrupted`. It holds the completed iterations as `persistTurn` writes them, the iterations closed above, an assistant row with the last iteration's fragment if it has one, and one model-facing closing row ("Stopped to read your new message."), harness-tagged; a turn with no iteration keeps its user row and the closing row. Rows `answered`. The next turn's request is the stored transcript under its own pins ([prompt-caching.md → Append-only Transcript](prompt-caching.md#append-only-transcript-confirmed)).
@@ -483,7 +489,7 @@ A stopped turn reads and writes no cooldown. Readers of a terminal turn gain an 
 | any | None | Notice; the rows stay `pending` for the next arrival |
 | any | Terminal | Logs |
 
-Every Fail is the guarded transition, so a report and the reconciler settle a turn once, whichever commits first. A report consumed late, after the reconciler abandoned the turn, finds it terminal and logs. A report whose activity runs out of attempts leaves the turn held, and the reconciler abandons it: the rows are retried through the settlement wake without the cooldown the report would have armed. Both are residuals.
+Every Fail is the guarded transition, so a report and the reconciler settle a turn once, whichever commits first. The workflow's own Fail never runs out of attempts, so a report fails a held turn only for a workflow that failed before reaching its Fail, a bug in workflow code, or one cancelled or terminated. A report consumed late, after the reconciler abandoned the turn, finds it terminal and logs. A report whose activity runs out of attempts leaves the turn held, and the reconciler abandons it: the rows are retried through the settlement wake without the cooldown the report would have armed. Both are residuals.
 
 ## Stranded work and the reconciler
 
@@ -583,7 +589,8 @@ The major's tool table carries `retry` where the last release's carried `durable
 | After the outcome commits | Outcome stored | The retry returns it, no provider call |
 | A timed-out `llmIteration` attempt still running | Two leases | Only the larger writes; its cancel writes nothing, since the turn holds no request |
 | Between `toolCall`'s `started` row and the handler's effect, or the effect and `settled` | `started` | A `safe` tool runs again with the same key; a `once` tool settles `unknown` |
-| A worker death mid-tool | `started` | The heartbeat times it out in 15 s; as above |
+| A worker death mid-tool | `started` | The heartbeat times it out at `TURN_HEARTBEAT_TIMEOUT`; as above |
+| An event-loop stall longer than `TURN_HEARTBEAT_TIMEOUT` | Two leases | A false timeout: the larger lease re-runs and, for `llmIteration`, re-bills. The timeout is at least twice the measured gap ([Activities](#activities)); a stall that reaches it shows as `timed_out` with a large `maxBeatGapMs` ([Operability](#operability)) |
 | A late tool attempt after its position settled | `settled` | Its write reads `stale`; its effect may land, which `unknown` told the model |
 | A worker death mid-stream | `open` | Retried after the heartbeat timeout; the session is not covered, so final delivery reaches it |
 | `completeIteration` pushed, not committed | `awaiting_tools` | The retry appends the cards again |
@@ -591,7 +598,8 @@ The major's tool table carries `retry` where the last release's carried `durable
 | `pauseTurn` committed, result lost | `paused` | The replay returns its generation; residual: the notice sent twice |
 | A terminal kind, the ceiling | `failed`, cooldown armed, lapse wake owed | One transaction |
 | `failTurnAndArm` committed, result lost | `failed` | The keyed write returns the recorded blob |
-| The workflow dies before its Fail | Held turn | The lane report, or the reconciler |
+| `failTurnAndArm` or `interruptTurn` fails attempt after attempt: Postgres unreachable, a lock or statement timeout, a bug | Held turn, the workflow `failing` or `interrupting` | Retried without limit, each attempt ending inside its timeout; the lane waits for Postgres, as everything on it does. A bug retries until the build that fixes it, each attempt logged and the turn `wedged` on `turns:open` |
+| The workflow fails before its Fail (a bug in workflow code), or is cancelled or terminated | Held turn | The lane report, or the reconciler |
 | A paused turn across a restart or deploy | `paused`, its timer on the server | `deadline` is carried |
 | Two controls and the timer at once | One decision | `decide`'s precedence |
 | A `/repair` resume after the pause it named ended, or sent twice | Rejected by the validator, or answered once by its update id | Logged; the turn is as `decide` left it |
@@ -608,7 +616,7 @@ The major's tool table carries `retry` where the last release's carried `durable
 | `interruptTurn` committed, result lost | `interrupted` or `failed` (`released`) | The replay returns it from the committed row |
 | `resumeTurn` committed, result lost | `open` at the generation | The replay returns `resumed`, and the paused activity runs again |
 | An abandon cancels a running `llmIteration` | `open`, nothing written | The cancel goes to `decide`, which takes the abandon |
-| The report activity out of attempts, or consumed after the reconciler | Held, then `abandoned`; or terminal | [The lane report](#the-lane-report): residual, no cooldown armed |
+| The report of a workflow that failed before its Fail runs out of attempts, or is consumed after the reconciler | Held, then `abandoned`; or terminal | [The lane report](#the-lane-report): residual, no cooldown armed |
 | A settlement wake never admitted | Terminal turn, wake `owed` | The reconciler records it again and marks it `redriven` |
 | The re-driven wake also never admitted | `redriven` | Residual: the next arrival, or `cogmo turn wake` |
 | An `owed` delivery past retention, its owner closed or unknown | Row deleted by `sweepTurnRows` | Residual: the reply is lost to that session; the transcript holds it |
@@ -617,6 +625,40 @@ The major's tool table carries `retry` where the last release's carried `durable
 | History near its limit | Continued as new | At a boundary or a resume |
 
 **Cost bounds.** One `llmIteration`: 3 attempts × 2 requests (a stream and its `stream_replay`). One turn: 20 iterations × 6, plus `prepareTurn` and `degradedReply` × 3. Each resume re-runs the paused activity, at most 50; auth and billing failures are refused unbilled.
+
+## Operability
+
+**Every activity attempt logs one line when it starts and one when it ends.** One activity interceptor, `logActivityAttempts` (`src/temporal/attempt-log.ts`), writes both through the process logger for every activity the worker runs, the flow layer's and other modules' included. It sits on the worker's `interceptors.activity` outside `scrubActivityFailures`, so the end line reads the scrubbed failure history records; the scrub interceptor's own `activity failed` line keeps the error's text, which these lines never carry. Turn activities add their keys through `turnAttemptKeys` (`agent/handle-message/attempt-keys.ts`), which the composition root passes to the interceptor: `src/temporal/` doesn't read domain arguments.
+
+| Field | Line | Value |
+|-|-|-|
+| `msg` | Both | `activity attempt started`, `activity attempt ended` |
+| `activityType`, `activityId`, `attempt` | Both | The activity's `Context.info` |
+| `workflowId`, `runId` | Both | The calling workflow; a turn's `workflowId` is its `execution_key` |
+| `turnId`, `generation` | Both, turn activities | From the arguments, parsed by a Zod schema that picks only these keys |
+| `lease` | Both, `llmIteration`, `toolCall`, `completeIteration`, `degradedReply`, `interruptTurn` | `10 × generation + attempt` ([Units](#units)) |
+| `stop` | End | `AttemptStop`, below |
+| `outcome` | End, `stop: returned` | The result's `kind`, or the `ok: false` error's kind, when it has one |
+| `failureType`, `retryable` | End, `stop: failed` | The scrubbed failure's type: the error kind of a typed failure, the class name of an untyped throw |
+| `durationMs` | End | Since the start line |
+| `beats`, `maxBeatGapMs` | End, heartbeating activities | The count of beats and the longest gap between two, which `heartbeating` records per attempt |
+
+`AttemptStop` is closed: `returned` (a value, an outcome included), `failed`, and, once `cancellationSignal` has aborted, the reason `Context.cancellationDetails` gives, whatever the attempt then returned or threw: `cancelled` (the workflow cancelled it: an abandon, an interrupt of `llmIteration`), `timed_out` (the server timed it out, as the worker learns from a heartbeat), `worker_shutdown`, `workflow_closed` (the server no longer knows the workflow), `paused`, `reset`. A killed process writes no end line.
+
+**No content.** A line holds ids, kinds, counts and durations: no argument but the keys above, no message text, name, address, tool argument or error text. `outcome` and `failureType` are kinds from the closed unions history already holds.
+
+| Seen | Means | Check next |
+|-|-|-|
+| A start line with no end line, then the next attempt's start | The worker died during the attempt: a crash, an OOM kill, a stop without graceful shutdown | The process's exit; the retry started after `heartbeatTimeout`, or `startToCloseTimeout` for an activity that doesn't heartbeat |
+| A start line with no end line and no retry | Still running, or the worker's event loop is blocked | `turnStateQuery`; the server's `lastHeartbeatTime` for the pending activity |
+| `timed_out` on a heartbeating activity | Its beats stopped reaching the server | `maxBeatGapMs` on it and its neighbours: near half `heartbeatTimeout` is event-loop stalls, and the heartbeat-gap test's load needs re-measuring; otherwise the worker's link to the server |
+| Two `llmIteration` start lines for one turn and `n` at different leases | A retry; when the first ended `timed_out` or never ended, the request was billed twice | The first attempt's end line |
+| An end line after the next attempt's start line | The attempt ran past its timeout; one that doesn't heartbeat learns of it only by ending | Its `durationMs` against the activity's timeout |
+| `failTurnAndArm` or `interruptTurn` ending `failed` attempt after attempt | The exit's write can't commit | The same `failureType` each time is a bug: the scrub interceptor's line for the error, then a fix; a database error class is Postgres, as every other check shows |
+| `cancelled` on `llmIteration`, then `interruptTurn` or `failTurnAndArm` | An interrupt, or an abandon | `interrupt_wake_id` and `failure_kind` on the turn |
+| `worker_shutdown` | A deploy or restart stopped the attempt | Its retry on the next process |
+| `workflow_closed` | The workflow ended while the attempt ran: terminated | Who terminated it; the stray-effect residual ([Failure modes](#failure-modes)) |
+| No line for a held turn | No worker polls the task queue | The worker and its connection to the server |
 
 ## Tests
 
@@ -647,6 +689,11 @@ The major's tool table carries `retry` where the last release's carried `durable
 | Worker death mid-stream and mid-tool | Integration | — |
 | The lane report: died held, never admitted, `terminated` | Integration | — |
 | No content in history across a turn with tools, a pause, an interrupt and a failure | Integration | — |
+| Fail's outcomes are values: a terminal turn `settled`, a superseded key `superseded`, a missing conversation `conversation_not_found`, none thrown; `interruptTurn`'s `terminal` likewise | Unit | — |
+| The exit's writes through a database outage: `failTurnAndArm` and `interruptTurn` retry past five attempts and commit, cooldown armed, once Postgres returns; an attempt held on the conversation row's lock ends at `lock_timeout` before its `startToCloseTimeout`, so attempts never overlap | Integration, the real driver | Five attempts, then the lane report |
+| **Heartbeat gap** (`agent/handle-message/heartbeat-gap.integration.test.ts`): two conversations' turns on the file's worker at once. One's `prepareTurn` normalises an arrival of images of `MAX_INBOUND_FILE_BYTES` up to `LARGEST_ATTACHMENT_BUDGET_BYTES` through `normalizeImage` (sharp) and a text-like document of that size. The other's `llmIteration` at iteration 20, over earlier iterations of 64 tool results each, renders those attachments through `readBase64` (the synchronous base64 of each), streaming from llmock, beside a `toolCall` of a wasm-tier skill through `runner.invoke` that calls `ctx` in a loop and fills its output cap (the parent side of `skills/worker-wasm/host.ts` parses its IPC frames and answers the calls on the same loop). It reads every heartbeating attempt's `maxBeatGapMs` from its end line, prints the largest, and asserts `TURN_HEARTBEAT_TIMEOUT ≥ 2 ×` it | Integration | A timeout under twice the gap |
+| `logActivityAttempts`: the start line's fields; one end line per `AttemptStop` (`returned` with an outcome kind, `failed` typed and untyped, `cancelled`, `timed_out`, `worker_shutdown`, `workflow_closed`, `paused`, `reset`) over a fake `Context`; `turnAttemptKeys` giving `lease` for the leased five only; no field holding an argument's content, with content planted in every argument; `beats` and `maxBeatGapMs` from `heartbeating` | Unit | — |
+| Attempt lines on the dev server: a heartbeating attempt the server times out ends `timed_out` and its retry starts at the larger lease; an abandon's `llmIteration` ends `cancelled`; a worker shut down mid-attempt ends `worker_shutdown`; a terminated workflow's attempt ends `workflow_closed` | Integration | — |
 | Replay histories: a plain turn, tools, a pause, an interrupt, a failure, routing | Unit, `replay.test.ts` | — |
 | Turn suites move from `handle-message.replay.test.ts` and `@inngest/test` to activities over fake deps and integration on the dev server | — | — |
 
@@ -657,11 +704,11 @@ Each step lands on `next-major` with its tests, typechecks alone and leaves no d
 1. **Tool signal and keys.** `ToolCallContext.signal` and `turnId`, the handlers that honour the signal, the freshness map per conversation, `write_file` equal bytes, `start_pipeline` without a random key. On the Inngest path.
 2. **Reply deliveries.** `reply_deliveries`; the Inngest `handle-message` writes the rows and delivers them in its steps.
 3. **Turn schema.** The child tables, `turns.pauses` and the failure kinds the move writes, with their exhaustive arms; the store methods `@public` for step 5.
-4. **Turn use cases** over rows, the loop split into pure functions, `heartbeating`'s interval; `@public` for step 5.
-5. **The move.** `route-wake` and `turn/wake`; `cogmo turn wake`; `turnWorkflow`; the lane reports and the reconciler; the owed events; admission replay by status; the settlement wake on every exit; `ToolSpec.retry` beside `durable`, `memory_retain` as `in_settle` with its `Service` scoped to the settle transaction, with a retry-class rule in temporal.md and reviewer item 4f; replay histories; `pipeline-run.integration.test.ts`'s assertion that a chat turn waits for a stage on the conversation key (`chatStart > draftEnd`, and its `inbound/ready` capture) is suspended, since the Temporal lane can't see an Inngest reservation. A pausing kind fails the turn with its kind until step 7. Deleted in the same PR: the Inngest `handle-message`, `reconcile-on-failure.ts`, `recover-conversation`, `conversation/errored`.
+4. **Turn use cases** over rows, the loop split into pure functions, `heartbeating`'s interval and its per-attempt beat record; `@public` for step 5. `logActivityAttempts` on the worker, for every activity it runs.
+5. **The move.** `route-wake` and `turn/wake`; `cogmo turn wake`; `turnWorkflow`, with the exit's writes non-cancellable and retried without limit; `turnAttemptKeys`; the heartbeat-gap test, which sets `TURN_HEARTBEAT_TIMEOUT` and records the measured gap in its comment; the lane reports and the reconciler; the owed events; admission replay by status; the settlement wake on every exit; `ToolSpec.retry` beside `durable`, `memory_retain` as `in_settle` with its `Service` scoped to the settle transaction, with a retry-class rule in temporal.md and reviewer item 4f; replay histories; `pipeline-run.integration.test.ts`'s assertion that a chat turn waits for a stage on the conversation key (`chatStart > draftEnd`, and its `inbound/ready` capture) is suspended, since the Temporal lane can't see an Inngest reservation. A pausing kind fails the turn with its kind until step 7. Deleted in the same PR: the Inngest `handle-message`, `reconcile-on-failure.ts`, `recover-conversation`, `conversation/errored`.
 6. **Retention.** `turn-retention`.
 7. **Pauses.** `paused` and the pause reasons with their arms, the widened Defer and Fail guards, the pause notice in routing, `turnControl`, `cogmo turn resume` and `abandon`, and `/repair`'s `turn/resume.requested` with `resume-paused-turn`.
-8. **Interrupt.** `interrupted` and `released` with their arms, `routeWake`'s request arm, `turnInterrupt`, `interruptTurn`; boot accepts `TURN_BUSY_POLICY=interrupt`.
+8. **Interrupt.** `interrupted` and `released` with their arms, `routeWake`'s request arm, `turnInterrupt`, `interruptTurn` (non-cancellable, retried without limit); boot accepts `TURN_BUSY_POLICY=interrupt`.
 
 Between this series and the next, the train runs the turn on Temporal and the stage on Inngest, as [orchestration-temporal.md → Migration plan](orchestration-temporal.md#migration-plan-proposed) records for slice 6: the Inngest stage loop still picks the tools it runs in steps by `durable`, and an integration suite that runs a stage beside a turn in one conversation can't rely on their order.
 
