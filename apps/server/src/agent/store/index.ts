@@ -25,6 +25,7 @@ import { DrizzleTurnInputStore, type TurnInputStore } from "./turn-inputs.js";
 import { DrizzleTurnIterationStore, type TurnIterationStore } from "./turn-iterations.js";
 import { DrizzleTurnLivenessStore, type TurnLivenessStore } from "./turn-liveness.js";
 import { DrizzleTurnObservationStore, type TurnObservationStore } from "./turn-observations.js";
+import { DrizzleTurnReconcileStore, type TurnReconcileStore } from "./turn-reconcile.js";
 import { DrizzleTurnStore, type TurnStore } from "./turns.js";
 import { DrizzleUserStore, type UserStore } from "./users.js";
 import { DrizzleVoiceConfigStore, type VoiceConfigStore } from "./voice-config.js";
@@ -48,6 +49,7 @@ export * from "./turn-inputs.js";
 export * from "./turn-iterations.js";
 export * from "./turn-liveness.js";
 export * from "./turn-observations.js";
+export * from "./turn-reconcile.js";
 export * from "./turns.js";
 export * from "./users.js";
 export * from "./voice-config.js";
@@ -75,7 +77,8 @@ export interface AgentStore
     TurnInputStore,
     TurnIterationStore,
     CutoverStore,
-    TurnLivenessStore {}
+    TurnLivenessStore,
+    TurnReconcileStore {}
 
 /** `AgentStore` over the per-aggregate Drizzle stores, each method delegating to its own. */
 export class DrizzleAgentStore implements AgentStore {
@@ -101,6 +104,7 @@ export class DrizzleAgentStore implements AgentStore {
   readonly #turnLiveness = new DrizzleTurnLivenessStore();
   readonly #turnInputs = new DrizzleTurnInputStore();
   readonly #turnIterations = new DrizzleTurnIterationStore();
+  readonly #turnReconcile = new DrizzleTurnReconcileStore();
 
   readonly createUser = this.#users.createUser.bind(this.#users);
   readonly getFirstUser = this.#users.getFirstUser.bind(this.#users);
@@ -430,6 +434,17 @@ export class DrizzleAgentStore implements AgentStore {
   );
 
   readonly readTurnLiveness = this.#turnLiveness.readTurnLiveness.bind(this.#turnLiveness);
+
+  readonly listHeldTurns = this.#turnReconcile.listHeldTurns.bind(this.#turnReconcile);
+  readonly listOwedSettlementTurns = this.#turnReconcile.listOwedSettlementTurns.bind(
+    this.#turnReconcile,
+  );
+  readonly listOwedTurnDeliveries = this.#turnReconcile.listOwedTurnDeliveries.bind(
+    this.#turnReconcile,
+  );
+  readonly redriveSettlementWake = this.#turnReconcile.redriveSettlementWake.bind(
+    this.#turnReconcile,
+  );
 
   readonly getVoiceConfig = this.#voiceConfig.getVoiceConfig.bind(this.#voiceConfig);
   readonly upsertVoiceConfig = this.#voiceConfig.upsertVoiceConfig.bind(this.#voiceConfig);

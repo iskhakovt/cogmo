@@ -330,8 +330,6 @@ export interface FailTurnAndArmArgs {
  * `llmIteration`'s `stale` reaches only an attempt a larger lease superseded,
  * or one that met the stream key closing; a workflow that reads it runs
  * `decide`.
- *
- * @public consumed by `turnWorkflow` and `createTurnActivities` (turn step 5, W1 and W2).
  */
 export interface TurnActivities {
   admitTurn(args: AdmitTurnArgs): Promise<ActivityOutcome<AdmitTurnVerdict, ConversationNotFound>>;
@@ -424,8 +422,6 @@ export type RewakeSettlementVerdict = { kind: "rewoken" } | { kind: "stale" };
  * The reconciler's activities (design/turn-workflow.md → Stranded work and
  * the reconciler); its delivery re-drive runs `TurnActivities`'
  * `deliverToSession` and `failDelivery`.
- *
- * @public consumed by `turnReconcileWorkflow` and its bindings (turn step 5, W6).
  */
 export interface TurnReconcileActivities {
   listStrandedTurns(args: ReconcileScanArgs): Promise<{ turns: ReadonlyArray<StrandedTurn> }>;
