@@ -32,7 +32,11 @@ import { temporalOwnerWorkflows } from "../agent/turn/reconcile/owner-workflows.
 import { createResumePausedTurnActivities } from "../agent/turn/resume-paused-turn.js";
 import { createTurnRetentionActivities } from "../agent/turn/retention/create-turn-retention-activities.js";
 import { createRouteWakeActivities } from "../agent/turn/route-wake.js";
-import { PHASE_RETRIES, temporalTurnControl } from "../agent/turn/send-turn-control.js";
+import {
+  PHASE_RETRIES,
+  systemTimer,
+  temporalTurnControl,
+} from "../agent/turn/send-turn-control.js";
 import { env } from "../env.js";
 import type { EventPublisher } from "../inngest/durable.js";
 import { LARGEST_ATTACHMENT_BUDGET_BYTES } from "../llm/attachment-limits.js";
@@ -236,7 +240,7 @@ export function createAgentFunctions(
     ...createResumePausedTurnActivities({
       runInTx: core.runInTx,
       turnStore: core.agentStore,
-      turnControl: temporalTurnControl(temporal.client.workflow),
+      turnControl: temporalTurnControl(temporal.client.workflow, systemTimer()),
       phaseRetry: { ...PHASE_RETRIES, wait: (ms) => sleepFor(ms) },
       clock: () => new Date(),
     }),

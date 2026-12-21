@@ -45,6 +45,23 @@ describe("resumePausedTurn", () => {
     });
   });
 
+  it("sets the deadline at the attempt's start, before the turn's read", async () => {
+    let at = NOW.getTime();
+    const d = {
+      ...deps({ kind: "answered", answer: { kind: "resumed" } }),
+      clock: () => new Date(at),
+    };
+    d.turnStore.getTurn.mockImplementation(async () => {
+      at += 5_000;
+      return turnFixture("paused", { executionKey: "handle-message:turn-wake-1" });
+    });
+
+    await resumePausedTurn(d, ARGS);
+    expect(d.turnControl.send).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ deadline: new Date(NOW.getTime() + 20_000) }),
+    );
+  });
+
   it.each<[TurnControlSent, unknown]>([
     [
       { kind: "answered", answer: { kind: "superseded", by: "abandon" } },

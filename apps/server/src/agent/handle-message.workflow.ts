@@ -23,8 +23,9 @@
  *
  * The `turnControl` update (design/turn-workflow.md → Controls) records an
  * accepted `resume_now` or `abandon`; the run acts on it at its next
- * decision and answers it. Its validator parses the whole argument list, so
- * history records only a request inside the contract. Each step that can be
+ * decision and answers it. Its validator parses the whole argument list and
+ * checks the update id, so history records only a request and an id inside
+ * the contract. Each step that can be
  * abandoned runs in a scope of its own, which a pending abandon cancels; an
  * abandon pending when the step ends fails the turn `operator`, whatever the
  * step returned.
@@ -46,6 +47,7 @@ import {
   CancelledFailure,
   condition,
   continueAsNew,
+  currentUpdateInfo,
   defineQuery,
   isCancellation,
   log,
@@ -84,6 +86,7 @@ import {
   turnFailedWriteKey,
 } from "./handle-message/turn-activities.js";
 import {
+  isTurnControlUpdateId,
   parseTurnControlArgs,
   rejectTurnControl,
   TURN_CONTROL_INVALID,
@@ -330,11 +333,13 @@ function supersedePending(run: Run, by: TurnControlSupersededBy): void {
 }
 
 /**
- * The `turnControl` handler. The validator refuses an argument list outside
- * the contract with `TURN_CONTROL_INVALID`, echoing none of it, and a request
- * inside it with `rejectTurnControl`'s reason as the failure's type; a
- * rejected update leaves nothing in history. The handler records the request
- * and returns its answer once the run gives it.
+ * The `turnControl` handler. The validator refuses an argument list, or an
+ * update id, outside the contract with `TURN_CONTROL_INVALID`, echoing none
+ * of it: history records an accepted update's id, and the SDK puts it on the
+ * handler's log lines. A request inside the contract is refused with
+ * `rejectTurnControl`'s reason as the failure's type; a rejected update
+ * leaves nothing in history. The handler records the request and returns its
+ * answer once the run gives it.
  */
 function handleControls(run: Run): void {
   setHandler(
@@ -360,8 +365,11 @@ function handleControls(run: Run): void {
     {
       validator: (...args: ReadonlyArray<unknown>) => {
         const request = parseTurnControlArgs(args);
+        const updateId = currentUpdateInfo()?.id;
         const rejection =
-          request === null ? TURN_CONTROL_INVALID : rejectTurnControl(controlState(run), request);
+          request === null || updateId === undefined || !isTurnControlUpdateId(updateId)
+            ? TURN_CONTROL_INVALID
+            : rejectTurnControl(controlState(run), request);
         if (rejection !== null) {
           throw ApplicationFailure.create({
             type: rejection,

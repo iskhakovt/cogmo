@@ -1,6 +1,7 @@
 import { describe, expect, expectTypeOf, it } from "vitest";
 import type { TurnPhase } from "../handle-message.workflow.js";
 import {
+  isTurnControlUpdateId,
   parseTurnControlArgs,
   rejectTurnControl,
   type TurnControlPhase,
@@ -137,5 +138,26 @@ describe("parseTurnControlArgs", () => {
     ["a non-object", ["abandon"]],
   ])("refuses %s", (_label, args) => {
     expect(parseTurnControlArgs(args)).toBeNull();
+  });
+});
+
+describe("isTurnControlUpdateId", () => {
+  it.each([
+    ["the CLI's UUID", "6f1c2a3e-4b5d-4e6f-8a7b-9c0d1e2f3a4b"],
+    ["a resume request's event id", "turn-resume-019d0000-0000-7000-8000-0000000000c1-12"],
+  ])("accepts %s", (_label, id) => {
+    expect(isTurnControlUpdateId(id)).toBe(true);
+  });
+
+  it.each([
+    ["text", "note from the operator"],
+    ["an uppercase UUID", "6F1C2A3E-4B5D-4E6F-8A7B-9C0D1E2F3A4B"],
+    ["a UUID with a suffix", "6f1c2a3e-4b5d-4e6f-8a7b-9c0d1e2f3a4b-text"],
+    ["a resume id at generation 0", "turn-resume-019d0000-0000-7000-8000-0000000000c1-0"],
+    ["a resume id with no generation", "turn-resume-019d0000-0000-7000-8000-0000000000c1"],
+    ["a resume id around text", "turn-resume-text-1"],
+    ["the empty string", ""],
+  ])("refuses %s", (_label, id) => {
+    expect(isTurnControlUpdateId(id)).toBe(false);
   });
 });

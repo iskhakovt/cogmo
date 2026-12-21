@@ -12,6 +12,7 @@ import { describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
 import { TURN_CONTROL_REJECTIONS } from "../handle-message/turn-control.js";
 import {
+  type DeadlineTimer,
   PHASE_RETRIES,
   type PhaseRetry,
   sendTurnControl,
@@ -23,12 +24,33 @@ import {
 
 const DEADLINE = new Date("2026-12-21T12:00:20.000Z");
 
+/** Twenty seconds before the deadline: when the request started. */
+const STARTED = DEADLINE.getTime() - 20_000;
+
 const SEND: TurnControlSend = {
   executionKey: "handle-message:turn-wake-1",
   updateId: "update-1",
   request: { action: "resume_now", generation: 2 },
   deadline: DEADLINE,
 };
+
+/** A timer at the request's start whose deadline never fires within a test. */
+const IDLE: DeadlineTimer = { now: () => STARTED, sleep: () => new Promise(() => undefined) };
+
+/** A timer at `now` whose sleep ends at once: the deadline fires as soon as it is set. */
+function firing(now: number) {
+  const sleep = vi.fn(async (_ms: number, _signal: AbortSignal) => undefined);
+  const timer: DeadlineTimer = { now: () => now, sleep };
+  return { timer, sleep };
+}
+
+/** `promise`, or "still pending" when it hasn't settled within half a second. */
+function settledSoon<T>(promise: Promise<T>): Promise<T | "still pending"> {
+  return Promise.race([
+    promise,
+    new Promise<"still pending">((resolve) => setTimeout(() => resolve("still pending"), 500)),
+  ]);
+}
 
 function client() {
   const handle = mock<WorkflowHandle>();
@@ -45,8 +67,9 @@ function rejection(type: string): WorkflowUpdateFailedError {
   );
 }
 
-/** gRPC's `UNAVAILABLE` and `PERMISSION_DENIED`. */
+/** gRPC's `UNAVAILABLE`, `RESOURCE_EXHAUSTED` and `PERMISSION_DENIED`. */
 const UNAVAILABLE = 14;
+const RESOURCE_EXHAUSTED = 8;
 const PERMISSION_DENIED = 7;
 
 /** A gRPC failure with `code`, as the client wraps one in a `ServiceError`. */
@@ -68,7 +91,7 @@ describe("temporalTurnControl", () => {
     const { workflow, handle } = client();
     handle.executeUpdate.mockResolvedValue(answer);
 
-    expect(await temporalTurnControl(workflow).send(SEND)).toEqual(
+    expect(await temporalTurnControl(workflow, IDLE).send(SEND)).toEqual(
       ok({ kind: "answered", answer }),
     );
     expect(workflow.getHandle).toHaveBeenCalledWith("handle-message:turn-wake-1");
@@ -94,7 +117,7 @@ describe("temporalTurnControl", () => {
       return { kind: "resumed" };
     });
 
-    await temporalTurnControl(workflow).send(SEND);
+    await temporalTurnControl(workflow, IDLE).send(SEND);
     expect(workflow.withDeadline).toHaveBeenCalledExactlyOnceWith(DEADLINE, expect.any(Function));
     expect(handle.executeUpdate).toHaveBeenCalledOnce();
   });
@@ -103,7 +126,7 @@ describe("temporalTurnControl", () => {
     const { workflow, handle } = client();
     handle.executeUpdate.mockRejectedValue(rejection(reason));
 
-    expect(await temporalTurnControl(workflow).send(SEND)).toEqual(
+    expect(await temporalTurnControl(workflow, IDLE).send(SEND)).toEqual(
       ok({ kind: "rejected", reason }),
     );
   });
@@ -114,17 +137,22 @@ describe("temporalTurnControl", () => {
       new WorkflowNotFoundError("", SEND.executionKey, undefined),
     );
 
-    expect(await temporalTurnControl(workflow).send(SEND)).toEqual(ok({ kind: "not_running" }));
+    expect(await temporalTurnControl(workflow, IDLE).send(SEND)).toEqual(
+      ok({ kind: "not_running" }),
+    );
   });
 
   it.each([
     ["the deadline", new WorkflowUpdateRPCTimeoutOrCancelledError("timeout")],
     ["a server it can't reach", grpcFailure(UNAVAILABLE)],
+    ["a server refusing for its rate limit or update capacity", grpcFailure(RESOURCE_EXHAUSTED)],
   ])("returns unreachable for %s", async (_label, error) => {
     const { workflow, handle } = client();
     handle.executeUpdate.mockRejectedValue(error);
 
-    expect(await temporalTurnControl(workflow).send(SEND)).toEqual(err({ kind: "unreachable" }));
+    expect(await temporalTurnControl(workflow, IDLE).send(SEND)).toEqual(
+      err({ kind: "unreachable" }),
+    );
   });
 
   it.each([
@@ -137,14 +165,55 @@ describe("temporalTurnControl", () => {
     const { workflow, handle } = client();
     handle.executeUpdate.mockRejectedValue(error);
 
-    await expect(temporalTurnControl(workflow).send(SEND)).rejects.toBe(error);
+    await expect(temporalTurnControl(workflow, IDLE).send(SEND)).rejects.toBe(error);
+  });
+
+  it("ends a call that never settles unreachable at the deadline, its timer set to the time left", async () => {
+    const { workflow, handle } = client();
+    // The connection retries a failing call and then blocks: the call never settles.
+    handle.executeUpdate.mockReturnValue(new Promise(() => undefined));
+    const { timer, sleep } = firing(STARTED + 8_000);
+
+    expect(await settledSoon(temporalTurnControl(workflow, timer).send(SEND))).toEqual(
+      err({ kind: "unreachable" }),
+    );
+    expect(sleep).toHaveBeenCalledExactlyOnceWith(12_000, expect.any(AbortSignal));
+  });
+
+  it("sends nothing once the deadline has passed", async () => {
+    const { workflow, handle } = client();
+    const { timer } = firing(DEADLINE.getTime());
+
+    expect(await settledSoon(temporalTurnControl(workflow, timer).send(SEND))).toEqual(
+      err({ kind: "unreachable" }),
+    );
+    expect(handle.executeUpdate).not.toHaveBeenCalled();
+  });
+
+  it("leaves no unhandled rejection when a call abandoned at the deadline fails later", async () => {
+    const { workflow, handle } = client();
+    const { promise, reject } = Promise.withResolvers<never>();
+    handle.executeUpdate.mockReturnValue(promise);
+    const { timer } = firing(STARTED);
+    const unhandled = vi.fn();
+    process.on("unhandledRejection", unhandled);
+    try {
+      expect(await settledSoon(temporalTurnControl(workflow, timer).send(SEND))).toEqual(
+        err({ kind: "unreachable" }),
+      );
+      reject(new Error("call failed after the deadline"));
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(unhandled).not.toHaveBeenCalled();
+    } finally {
+      process.off("unhandledRejection", unhandled);
+    }
   });
 
   it("refuses an answer outside the contract", async () => {
     const { workflow, handle } = client();
     handle.executeUpdate.mockResolvedValue({ kind: "superseded", by: "interrupt" });
 
-    await expect(temporalTurnControl(workflow).send(SEND)).rejects.toThrow();
+    await expect(temporalTurnControl(workflow, IDLE).send(SEND)).rejects.toThrow();
   });
 });
 
@@ -156,12 +225,15 @@ describe("sendTurnControl", () => {
     return { ...PHASE_RETRIES, wait: vi.fn(async () => undefined) };
   }
 
+  /** A clock at the request's start. */
+  const now = () => STARTED;
+
   it("resends a phase rejection under the same update id and deadline, a second apart", async () => {
     const turnControl = mock<TurnControlPort>();
     turnControl.send.mockResolvedValueOnce(PHASE).mockResolvedValueOnce(RESUMED);
     const phaseRetry = retry();
 
-    expect(await sendTurnControl({ turnControl, phaseRetry }, SEND)).toEqual(RESUMED);
+    expect(await sendTurnControl({ turnControl, phaseRetry, now }, SEND)).toEqual(RESUMED);
     expect(turnControl.send.mock.calls).toEqual([[SEND], [SEND]]);
     expect(phaseRetry.wait).toHaveBeenCalledExactlyOnceWith(1_000);
   });
@@ -171,7 +243,7 @@ describe("sendTurnControl", () => {
     turnControl.send.mockResolvedValue(PHASE);
     const phaseRetry = retry();
 
-    expect(await sendTurnControl({ turnControl, phaseRetry }, SEND)).toEqual(PHASE);
+    expect(await sendTurnControl({ turnControl, phaseRetry, now }, SEND)).toEqual(PHASE);
     expect(turnControl.send).toHaveBeenCalledTimes(4);
     expect(phaseRetry.wait).toHaveBeenCalledTimes(3);
   });
@@ -186,7 +258,7 @@ describe("sendTurnControl", () => {
     turnControl.send.mockResolvedValue(sent);
     const phaseRetry = retry();
 
-    expect(await sendTurnControl({ turnControl, phaseRetry }, SEND)).toEqual(sent);
+    expect(await sendTurnControl({ turnControl, phaseRetry, now }, SEND)).toEqual(sent);
     expect(turnControl.send).toHaveBeenCalledTimes(1);
     expect(phaseRetry.wait).not.toHaveBeenCalled();
   });
@@ -197,9 +269,39 @@ describe("sendTurnControl", () => {
       .mockResolvedValueOnce(PHASE)
       .mockResolvedValueOnce(err({ kind: "unreachable" }));
 
-    expect(await sendTurnControl({ turnControl, phaseRetry: retry() }, SEND)).toEqual(
+    expect(await sendTurnControl({ turnControl, phaseRetry: retry(), now }, SEND)).toEqual(
       err({ kind: "unreachable" }),
     );
     expect(turnControl.send).toHaveBeenCalledTimes(2);
+  });
+
+  it("returns unreachable without a wait or a resend when the wait would pass the deadline", async () => {
+    const turnControl = mock<TurnControlPort>();
+    turnControl.send.mockResolvedValue(PHASE);
+    const phaseRetry = retry();
+
+    expect(
+      await sendTurnControl({ turnControl, phaseRetry, now: () => DEADLINE.getTime() - 500 }, SEND),
+    ).toEqual(err({ kind: "unreachable" }));
+    expect(turnControl.send).toHaveBeenCalledOnce();
+    expect(phaseRetry.wait).not.toHaveBeenCalled();
+  });
+
+  it("sends nothing more when the deadline passes during the wait", async () => {
+    const turnControl = mock<TurnControlPort>();
+    turnControl.send.mockResolvedValue(PHASE);
+    let clock = DEADLINE.getTime() - 1_500;
+    const phaseRetry: PhaseRetry = {
+      ...PHASE_RETRIES,
+      wait: vi.fn(async (ms: number) => {
+        clock += ms;
+      }),
+    };
+
+    expect(await sendTurnControl({ turnControl, phaseRetry, now: () => clock }, SEND)).toEqual(
+      err({ kind: "unreachable" }),
+    );
+    expect(turnControl.send).toHaveBeenCalledTimes(2);
+    expect(phaseRetry.wait).toHaveBeenCalledOnce();
   });
 });

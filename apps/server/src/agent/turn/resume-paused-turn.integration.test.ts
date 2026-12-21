@@ -37,7 +37,7 @@ import type { TurnStatusValue } from "../store/schema.js";
 import type { TurnStore } from "../store/turns.js";
 import { turnFunctions } from "../turn-functions.js";
 import { createResumePausedTurnActivities } from "./resume-paused-turn.js";
-import { PHASE_RETRIES, temporalTurnControl } from "./send-turn-control.js";
+import { PHASE_RETRIES, systemTimer, temporalTurnControl } from "./send-turn-control.js";
 
 /** One turn's state as the fakes keep it. */
 interface FakeTurn {
@@ -170,7 +170,8 @@ beforeAll(async () => {
           turnStore,
           // The harness's client exists only once `startFlowHarness` returns.
           turnControl: {
-            send: (send) => temporalTurnControl(flow.temporal.client.workflow).send(send),
+            send: (send) =>
+              temporalTurnControl(flow.temporal.client.workflow, systemTimer()).send(send),
           },
           phaseRetry: { ...PHASE_RETRIES, wait: sleep },
           clock: () => new Date(),
@@ -292,7 +293,7 @@ describe("resume-paused-turn", () => {
     try {
       const sentAt = Date.now();
       const sent = await Promise.race([
-        temporalTurnControl(flow.temporal.client.workflow).send({
+        temporalTurnControl(flow.temporal.client.workflow, systemTimer()).send({
           executionKey: workflowId,
           updateId: randomUUID(),
           request: { action: "abandon" },

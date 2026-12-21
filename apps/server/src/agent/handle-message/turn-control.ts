@@ -11,6 +11,7 @@
 import { defineUpdate } from "@temporalio/workflow";
 import { match, P } from "ts-pattern";
 import { z } from "zod";
+import { UUID_PATTERN } from "../../util/uuid.js";
 
 /** `resume_now` for the paused generation it names, or `abandon`. */
 export const TurnControlRequestSchema = z.discriminatedUnion("action", [
@@ -29,9 +30,23 @@ export function parseTurnControlArgs(args: ReadonlyArray<unknown>): TurnControlR
 }
 
 /**
- * The failure type the validator refuses an argument list outside the
- * contract with. It is no `TurnControlRejection`: no sender sends one, so a
- * sender reads it as a bug.
+ * The update ids the senders mint, the only ones history may record: the
+ * CLI's `randomUUID()`, and `resume-paused-turn`'s request id, the
+ * `turn/resume.requested` event id `turn-resume-<turnId>-<generation>`.
+ */
+const TURN_CONTROL_UPDATE_ID_RE = new RegExp(
+  `^(?:${UUID_PATTERN}|turn-resume-${UUID_PATTERN}-[1-9][0-9]*)$`,
+);
+
+/** Whether an update id is one a sender mints. */
+export function isTurnControlUpdateId(id: string): boolean {
+  return TURN_CONTROL_UPDATE_ID_RE.test(id);
+}
+
+/**
+ * The failure type the validator refuses an argument list or an update id
+ * outside the contract with. It is no `TurnControlRejection`: no sender sends
+ * one, so a sender reads it as a bug.
  */
 export const TURN_CONTROL_INVALID = "invalid_request";
 

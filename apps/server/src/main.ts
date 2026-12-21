@@ -158,10 +158,14 @@ async function loadSchedulesDeps(): Promise<SchedulesCliDeps> {
  */
 async function loadTurnControlDeps(): Promise<TurnControlCliDeps> {
   const { withTemporalClient } = await import("./boot/temporal.js");
-  const { PHASE_RETRIES, temporalTurnControl } = await import("./agent/turn/send-turn-control.js");
+  const { PHASE_RETRIES, systemTimer, temporalTurnControl } = await import(
+    "./agent/turn/send-turn-control.js"
+  );
   return {
     withTurnControl: (use) =>
-      withTemporalClient((temporal) => use(temporalTurnControl(temporal.client.workflow))),
+      withTemporalClient((temporal) =>
+        use(temporalTurnControl(temporal.client.workflow, systemTimer())),
+      ),
     phaseRetry: { ...PHASE_RETRIES, wait: (ms) => setTimeout(ms) },
     clock: () => new Date(),
   };

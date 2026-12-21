@@ -36,21 +36,26 @@ export interface ResumePausedTurnDeps {
 
 /**
  * The workflow's verdict on the request, sent under a deadline
- * `TURN_CONTROL_DEADLINES.activityMs` from now. A turn with no row has no
- * running workflow to resume: `not_running`.
+ * `TURN_CONTROL_DEADLINES.activityMs` from the attempt's start, before the
+ * turn's read. A turn with no row has no running workflow to resume:
+ * `not_running`.
  */
 export async function resumePausedTurn(
   deps: ResumePausedTurnDeps,
   args: ResumePausedTurnArgs,
 ): Promise<Result<ResumePausedTurnVerdict, TurnControlUnreachable>> {
+  const deadline = new Date(deps.clock().getTime() + TURN_CONTROL_DEADLINES.activityMs);
   const turn = await deps.runInTx((tx) => deps.turnStore.getTurn(tx, args.turnId));
   if (turn === undefined) return ok({ kind: "not_running" });
-  const sent = await sendTurnControl(deps, {
-    executionKey: turn.executionKey,
-    updateId: args.requestId,
-    request: { action: "resume_now", generation: args.generation },
-    deadline: new Date(deps.clock().getTime() + TURN_CONTROL_DEADLINES.activityMs),
-  });
+  const sent = await sendTurnControl(
+    { ...deps, now: () => deps.clock().getTime() },
+    {
+      executionKey: turn.executionKey,
+      updateId: args.requestId,
+      request: { action: "resume_now", generation: args.generation },
+      deadline,
+    },
+  );
   if (sent.isErr()) return err(sent.error);
   return ok(
     match(sent.value)

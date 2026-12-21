@@ -70,7 +70,12 @@ import {
   turnStateQuery,
 } from "./handle-message.workflow.js";
 import type { TurnStatusValue } from "./store/schema.js";
-import { PHASE_RETRIES, sendTurnControl, temporalTurnControl } from "./turn/send-turn-control.js";
+import {
+  PHASE_RETRIES,
+  sendTurnControl,
+  systemTimer,
+  temporalTurnControl,
+} from "./turn/send-turn-control.js";
 import { turnFunctions } from "./turn-functions.js";
 
 /**
@@ -1668,7 +1673,7 @@ const SEND_DEADLINE_MS = 30_000;
 
 /** Send a control through the senders' port under `updateId`; an unreachable server fails the test. */
 async function control(started: Started, request: TurnControlRequest, updateId: string) {
-  const sent = await temporalTurnControl(flow.temporal.client.workflow).send({
+  const sent = await temporalTurnControl(flow.temporal.client.workflow, systemTimer()).send({
     executionKey: started.workflowId,
     updateId,
     request,
@@ -1811,6 +1816,26 @@ describe("turnWorkflow: controls", () => {
     expect(readable(history)).not.toContain(MARKER);
   });
 
+  it("refuses a valid request under an update id outside the senders' formats, and no history holds the id", async () => {
+    const started = await startScripted(
+      script({ iterations: [{ fail: "auth" }] }),
+      "turnControlTestWorkflow",
+    );
+    await untilPhase(started, "paused");
+    const refused = await started.handle
+      .executeUpdate(turnControlUpdate, { args: [abandon], updateId: `note-${MARKER}` })
+      .catch((error: unknown) => error);
+    expect(refused).toBeInstanceOf(WorkflowUpdateFailedError);
+    expect(refused).toMatchObject({
+      cause: { type: "invalid_request", message: "invalid_request", details: [] },
+    });
+    expect(await started.handle.query(turnStateQuery)).toMatchObject({ kind: "paused" });
+    expect(await control(started, abandon, randomUUID())).toEqual(answered({ kind: "abandoned" }));
+    expect((await started.ended).result).toEqual({ status: "failed", kind: "operator" });
+    const history = await started.handle.fetchHistory();
+    expect(readable(history)).not.toContain(MARKER);
+  });
+
   it("resends a resume of the generation the turn is pausing at, and resumes the turn once it is paused", async () => {
     const started = await startScripted(
       script({ iterations: [{ fail: "auth", pauses: 1 }], pauseDelayMs: 1_500 }),
@@ -1819,8 +1844,9 @@ describe("turnWorkflow: controls", () => {
     await until(() => ranSoFar(started.conversationId, "pauseTurn") > 0, 15_000);
     const sent = await sendTurnControl(
       {
-        turnControl: temporalTurnControl(flow.temporal.client.workflow),
+        turnControl: temporalTurnControl(flow.temporal.client.workflow, systemTimer()),
         phaseRetry: { ...PHASE_RETRIES, wait: sleep },
+        now: () => Date.now(),
       },
       {
         executionKey: started.workflowId,

@@ -5,6 +5,7 @@
  * workflow id, so it reaches the latest run across a continue-as-new.
  */
 
+import { setTimeout as sleepFor } from "node:timers/promises";
 import {
   isGrpcServiceError,
   ServiceError,
@@ -38,8 +39,9 @@ export interface TurnControlSend {
   updateId: string;
   request: TurnControlRequest;
   /**
-   * Past it the send ends `unreachable`. Minted with the update id and shared
-   * by every resend, so it bounds the request, its resends and their waits.
+   * Past it the send ends `unreachable`. Minted at the start of the attempt
+   * or invocation, before any read, and shared by every resend, so it bounds
+   * the request, its resends and their waits.
    */
   deadline: Date;
 }
@@ -69,6 +71,18 @@ export interface PhaseRetry {
   wait: (ms: number) => Promise<void>;
 }
 
+/** The clock and timer the port enforces a send's deadline with. */
+export interface DeadlineTimer {
+  now(): number;
+  /** Resolves after `ms`; an abort of `signal` ends the wait early, rejecting it. */
+  sleep(ms: number, signal: AbortSignal): Promise<void>;
+}
+
+/** The process's clock and timers. */
+export function systemTimer(): DeadlineTimer {
+  return { now: () => Date.now(), sleep: (ms, signal) => sleepFor(ms, undefined, { signal }) };
+}
+
 /** Three retries at one second (design/turn-workflow.md → Controls). */
 export const PHASE_RETRIES = { retries: 3, delayMs: 1_000 } as const;
 
@@ -91,55 +105,87 @@ const TurnControlAnswerSchema = z.discriminatedUnion("kind", [
 
 const RejectionSchema = z.enum(TURN_CONTROL_REJECTIONS);
 
-/** gRPC's `UNAVAILABLE`: the connection can't reach the server. */
-const GRPC_UNAVAILABLE = 14;
+/**
+ * gRPC's `UNAVAILABLE`, a server the connection can't reach, and
+ * `RESOURCE_EXHAUSTED`, the server's rate limit or update capacity.
+ */
+const UNREACHABLE_CODES: ReadonlySet<number> = new Set([14, 8]);
+
+function unreachable(): Result<never, TurnControlUnreachable> {
+  return err({ kind: "unreachable" });
+}
 
 /**
- * Whether the update's calls ended at the deadline, or on a server the
- * connection can't reach. The client throws
- * `WorkflowUpdateRPCTimeoutOrCancelledError` for a call past its deadline and
- * wraps any other gRPC failure in a `ServiceError`.
+ * Whether the update's calls ended at an RPC's deadline, on a server the
+ * connection can't reach, or on a server refusing for load. The client
+ * throws `WorkflowUpdateRPCTimeoutOrCancelledError` for a call past its
+ * deadline and wraps any other gRPC failure in a `ServiceError`.
  */
 function isUnreachable(error: unknown): boolean {
   if (error instanceof WorkflowUpdateRPCTimeoutOrCancelledError) return true;
   return (
     error instanceof ServiceError &&
     isGrpcServiceError(error.cause) &&
-    error.cause.code === GRPC_UNAVAILABLE
+    UNREACHABLE_CODES.has(error.cause.code)
   );
 }
 
 /**
- * The port over a Temporal workflow client. The update's calls run under the
- * client's `withDeadline`: a worker's `NativeConnection` sends the deadline
- * as each call's timeout and ignores an abort signal. The validator rejects
- * with an `ApplicationFailure` whose type is the reason; the server answers
- * an update to a closed or unknown workflow with `NOT_FOUND`, which the
- * client throws as `WorkflowNotFoundError`. Anything else propagates.
+ * The port over a Temporal workflow client. The deadline is the port's own:
+ * the call races a timer set to the time left, and a send past it is
+ * `unreachable` while the abandoned call settles unobserved. A worker's
+ * `NativeConnection` sends a `withDeadline` deadline as each RPC's timeout,
+ * which its own retries reapply, and ignores an abort signal, so
+ * `withDeadline` only bounds each RPC. The validator rejects with an
+ * `ApplicationFailure` whose type is the reason; the server answers an
+ * update to a closed or unknown workflow with `NOT_FOUND`, which the client
+ * throws as `WorkflowNotFoundError`. Anything else propagates.
  */
 export function temporalTurnControl(
   client: Pick<WorkflowClient, "getHandle" | "withDeadline">,
+  timer: DeadlineTimer,
 ): TurnControlPort {
+  async function call({
+    executionKey,
+    updateId,
+    request,
+    deadline,
+  }: TurnControlSend): Promise<Result<TurnControlSent, TurnControlUnreachable>> {
+    try {
+      const answer = await client.withDeadline(deadline, () =>
+        client
+          .getHandle(executionKey)
+          .executeUpdate(turnControlUpdate, { args: [request], updateId }),
+      );
+      return ok({ kind: "answered", answer: TurnControlAnswerSchema.parse(answer) });
+    } catch (error) {
+      if (error instanceof WorkflowNotFoundError) return ok({ kind: "not_running" });
+      if (error instanceof WorkflowUpdateFailedError && error.cause instanceof ApplicationFailure) {
+        const reason = RejectionSchema.safeParse(error.cause.type);
+        if (reason.success) return ok({ kind: "rejected", reason: reason.data });
+      }
+      if (isUnreachable(error)) return unreachable();
+      throw error;
+    }
+  }
+
   return {
-    async send({ executionKey, updateId, request, deadline }) {
+    async send(args) {
+      const left = args.deadline.getTime() - timer.now();
+      if (left <= 0) return unreachable();
+      const expiry = new AbortController();
+      const sent = call(args);
+      // Past the deadline nothing awaits the call: its later failure is dropped here.
+      sent.catch(() => undefined);
+      // An aborted sleep rejects; by then the race is decided.
+      const expired = timer
+        .sleep(left, expiry.signal)
+        .catch(() => undefined)
+        .then(() => unreachable());
       try {
-        const answer = await client.withDeadline(deadline, () =>
-          client
-            .getHandle(executionKey)
-            .executeUpdate(turnControlUpdate, { args: [request], updateId }),
-        );
-        return ok({ kind: "answered", answer: TurnControlAnswerSchema.parse(answer) });
-      } catch (error) {
-        if (error instanceof WorkflowNotFoundError) return ok({ kind: "not_running" });
-        if (
-          error instanceof WorkflowUpdateFailedError &&
-          error.cause instanceof ApplicationFailure
-        ) {
-          const reason = RejectionSchema.safeParse(error.cause.type);
-          if (reason.success) return ok({ kind: "rejected", reason: reason.data });
-        }
-        if (isUnreachable(error)) return err({ kind: "unreachable" });
-        throw error;
+        return await Promise.race([sent, expired]);
+      } finally {
+        expiry.abort();
       }
     },
   };
@@ -148,14 +194,16 @@ export function temporalTurnControl(
 /**
  * Send `args`, resending it under the same update id and deadline after a
  * `phase` rejection, up to `retry.retries` times `retry.delayMs` apart. A
- * `phase` rejection past them is returned.
+ * `phase` rejection past them is returned; one whose wait would reach the
+ * deadline is `unreachable`, with nothing more sent.
  */
 export async function sendTurnControl(
-  deps: { turnControl: TurnControlPort; phaseRetry: PhaseRetry },
+  deps: { turnControl: TurnControlPort; phaseRetry: PhaseRetry; now: () => number },
   args: TurnControlSend,
 ): Promise<Result<TurnControlSent, TurnControlUnreachable>> {
   let sent = await deps.turnControl.send(args);
   for (let retry = 0; retry < deps.phaseRetry.retries && isPhase(sent); retry++) {
+    if (deps.now() + deps.phaseRetry.delayMs >= args.deadline.getTime()) return unreachable();
     await deps.phaseRetry.wait(deps.phaseRetry.delayMs);
     sent = await deps.turnControl.send(args);
   }

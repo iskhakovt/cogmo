@@ -130,6 +130,9 @@ async function control(
   loadControlDeps: LoadDeps<TurnControlCliDeps>,
   io: CliIo,
 ): Promise<number> {
+  // One deadline per invocation, from its start, before any read.
+  const controlDeps = await loadControlDeps();
+  const deadline = new Date(controlDeps.clock().getTime() + TURN_CONTROL_DEADLINES.cliMs);
   const deps = await loadDeps();
   const held = await deps.runInTx(async (tx): Promise<HeldTurn> => {
     const conversation = await deps.agentStore.getConversation(tx, args.conversationId);
@@ -147,7 +150,7 @@ async function control(
       return 1;
     })
     .with({ kind: "held" }, ({ turn }) =>
-      controlHeld(action, turn, args.conversationId, loadControlDeps, io),
+      controlHeld(action, turn, { conversationId: args.conversationId, deadline }, controlDeps, io),
     )
     .exhaustive();
 }
@@ -155,24 +158,27 @@ async function control(
 async function controlHeld(
   action: "resume" | "abandon",
   turn: Turn,
-  conversationId: string,
-  loadControlDeps: LoadDeps<TurnControlCliDeps>,
+  at: { conversationId: string; deadline: Date },
+  controlDeps: TurnControlCliDeps,
   io: CliIo,
 ): Promise<number> {
+  const { conversationId, deadline } = at;
   const request = requestFor(action, turn);
   const subject = `Turn ${turn.id} of conversation ${conversationId}`;
   if (request === null) {
     io.err(`${subject}: not_paused (${turn.status}).`);
     return 1;
   }
-  // One update id and deadline per invocation, minted before the first send
-  // and reused by every retry.
+  // One update id per invocation, minted before the first send and reused
+  // by every retry.
   const updateId = randomUUID();
-  const controlDeps = await loadControlDeps();
-  const deadline = new Date(controlDeps.clock().getTime() + TURN_CONTROL_DEADLINES.cliMs);
   const sent = await controlDeps.withTurnControl((turnControl) =>
     sendTurnControl(
-      { turnControl, phaseRetry: controlDeps.phaseRetry },
+      {
+        turnControl,
+        phaseRetry: controlDeps.phaseRetry,
+        now: () => controlDeps.clock().getTime(),
+      },
       { executionKey: turn.executionKey, updateId, request, deadline },
     ),
   );

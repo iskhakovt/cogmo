@@ -10,6 +10,7 @@ import type { AgentStore } from "../agent/store/index.js";
 import type { Turn } from "../agent/store/turns.js";
 import {
   PHASE_RETRIES,
+  systemTimer,
   type TurnControlPort,
   type TurnControlSent,
   temporalTurnControl,
@@ -287,6 +288,24 @@ describe("turnCli", () => {
       expect(out).toEqual([`${SUBJECT}: abandoned.`]);
     });
 
+    it("sets the deadline at the invocation's start, before the held turn's read", async () => {
+      let at = NOW.getTime();
+      const { port, control } = controlDeps({ kind: "answered", answer: { kind: "abandoned" } });
+      const d = deps();
+      d.agentStore.findHeldTurn.mockImplementation(async () => {
+        at += 5_000;
+        return paused(1);
+      });
+
+      await run(["abandon", CONVERSATION_ID], d, captureIo().io, {
+        ...control,
+        clock: () => new Date(at),
+      });
+      expect(port.send).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ deadline: new Date(NOW.getTime() + 60_000) }),
+      );
+    });
+
     it("prints unreachable when Temporal gives no answer by the deadline (exit 1)", async () => {
       const { io, out, err } = captureIo();
       const handle = mock<WorkflowHandle>();
@@ -297,7 +316,7 @@ describe("turnCli", () => {
       workflow.getHandle.mockReturnValue(handle);
       workflow.withDeadline.mockImplementation((_deadline, fn) => fn());
       const control: TurnControlCliDeps = {
-        withTurnControl: (use) => use(temporalTurnControl(workflow)),
+        withTurnControl: (use) => use(temporalTurnControl(workflow, systemTimer())),
         phaseRetry: { ...PHASE_RETRIES, wait: vi.fn(async () => undefined) },
         clock: () => NOW,
       };
