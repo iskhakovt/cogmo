@@ -9,10 +9,10 @@
  * report. Once `signal` aborts, the sweep stops before the next owner read and
  * deletes nothing more, its delete included if the abort lands while the
  * transaction waits. The sweep waits `ownerReadMs` for each owner read, its
- * row then unresolved; the call itself ends at its deadline just after. Once `deadline` passes, or a read is cancelled, the sweep
- * deletes the page's rows already resolved and ends the run, so each run
- * deletes what it resolved within `deadline` plus one read; the rest wait for
- * the next run.
+ * row then unresolved; the call itself ends at its deadline just after. Once
+ * `deadline` passes, or a read's wait ends, the sweep deletes the page's rows
+ * already resolved and ends the run, so each run deletes what it resolved
+ * within `deadline` plus one read; the rest wait for the next run.
  */
 
 import { match } from "ts-pattern";
