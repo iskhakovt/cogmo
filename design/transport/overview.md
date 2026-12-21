@@ -209,7 +209,7 @@ For v0 (Telegram only): no streaming needed. Batch delivery only.
 
 | Channel | Type | Sessions per instance | Notes |
 |-|-|-|-|
-| Direct | Programmatic | Many | Event-driven (Inngest). Console script, automations, tests. |
+| Direct | Programmatic | Many | HTTP routes on the web server, one revocable token per client, replies on a feed ([direct-ingress.md](direct-ingress.md)). Console script, automations, tests. |
 | Telegram | Interactive | 1 (personal DM) | Primary. See [telegram.md](telegram.md). |
 | Slack | Interactive | Many (threads, DMs, channels) | @mention to invoke, thread = conversation |
 | Discord | Interactive | Many (same as Slack) | @mention to invoke, thread = conversation |

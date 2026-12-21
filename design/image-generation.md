@@ -405,7 +405,7 @@ interface RenderedMessage {
 
 Orchestrator, after the reply persists: each session the stream didn't cover, or whose stream handle didn't report every generated medium sent, has an `owed` `text` row in `reply_deliveries`, and `deliverToSession` (`src/agent/handle-message/deliver-to-session.ts`) downloads the turn's generated images and documents and sends them with the reply through the session's batch `deliver` ([turn-workflow.md → Streaming and delivery](turn-workflow.md#streaming-and-delivery)). Downloads go through `Promise.allSettled`, so one slow or failed S3 download is logged and skipped and the rest are sent. A session's stream sends its media mid-stream, so each session is sent only the media its stream handle doesn't report sent, and a session the stream covered is sent those without the text. The bytes flow through the activity in memory; it returns only its outcome. See [turn-workflow.md → Streaming and delivery](turn-workflow.md#streaming-and-delivery) → Residuals.
 
-**Direct adapter** extends the `directOutbound` event payload with optional `images: Array<{ data: string /* base64 */; mediaType: string }>` — events must serialize, so bytes are base64-encoded. Console clients opt into rendering.
+**Direct adapter** writes the reply to its client's feed, naming each image by its `generated/` key; a poll inlines the bytes as base64 `images: { data, mediaType }[]` ([transport/direct-ingress.md → Replies](transport/direct-ingress.md#replies)). Console clients opt into rendering.
 
 **Web UI (future):** Inline `<img>` tag with base64 data URI or served from AttachmentStore via signed URL.
 
@@ -489,7 +489,7 @@ test/fixtures/recorded/suites/pipeline/
 
 ### Multi-turn tool flows via llmock's `sequenceIndex`
 
-llmock's Anthropic→ChatCompletion conversion turns tool_result user messages into role=`tool`, so the **original user question remains the "last user message"** on every iteration. Without intervention this causes the tool fixture to match forever until the 20-iteration cap — producing 20 generate_image calls, 20 S3 uploads, and a 3 MB `directOutbound` event that exceeds Inngest's size limit.
+llmock's Anthropic→ChatCompletion conversion turns tool_result user messages into role=`tool`, so the **original user question remains the "last user message"** on every iteration. Without intervention this causes the tool fixture to match forever until the 20-iteration cap — producing 20 generate_image calls and 20 S3 uploads.
 
 **Fix:** hand-written fixture with `match.sequenceIndex` — fixtures with the same `userMessage` match in order of invocation:
 

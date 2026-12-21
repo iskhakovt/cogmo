@@ -124,7 +124,7 @@ Real provider APIs, for behaviour a replayed fixture can't show — recorded fix
 3. The task runs in a task container of the devbase image: plan and execute run the `claude` CLI in it, verify commits and pushes from it, the skills repo's pre-submit dry-runs register on the pushed tip, and the PR opens. The task ends `pr_open`.
 4. `coding/task/pr-opened` triggers `coding-auto-register-skill` on the file's Temporal worker, which fetches the PR head branch into the bare skills repo and registers it. The skill is stdlib-only `tier: wasm`, so register compiles no lockfile.
 5. Turn 2 ("What's bitcoin at? Use the btc-spot skill.") lists the `btc-spot` tool and calls it, named so the turn tests that the new tool runs, not which of it and `web_answer` the model prefers; the skill runs in the wasm-tier Pyodide worker.
-6. The reply goes out as `adapter/direct/outbound`.
+6. The reply lands on the Direct client's feed.
 
 **What's asserted vs what's input noise.** The LLM is input noise; assertions pin the deterministic contract.
 
@@ -134,7 +134,7 @@ Real provider APIs, for behaviour a replayed fixture can't show — recorded fix
 | Its `presubmit_verdict` is `passed`, on the tip its PR names, and the PR's head is the task's branch | The verdict's risk tier, the tip's sha |
 | A `skills` row named `btc-spot` exists | Tool arguments the model chose |
 | The skill's newest finished `skill_runs` row has `status: "success"` and `output.price` equal to the stand-in network's figure | Number of edits the CLI makes |
-| An `adapter/direct/outbound` event to the session, sent after turn two's request, carries the stand-in network's figure | Exact reply text, wall-clock duration |
+| A feed entry at the client's address, delivered after turn two's request, carries the stand-in network's figure | Exact reply text, wall-clock duration |
 
 **What runs and what replays.** Only Anthropic's `/v1/messages` replays, for the host agent loop and the in-container CLI alike, from the suite's one cassette; the CLI reaches the file's llmock at `COGMO_TEST_HOST_ADDRESS`, or the bridge gateway on a rootful daemon, as in `claude-cli.integration.test.ts`. Everything else runs in both modes: the task container and its CLI, git, the pre-submit, register, Temporal, Inngest and the skill's run. The CLI's tool calls execute against the replayed answers, so the commit the container pushes in replay is the one the pre-submit judges.
 

@@ -40,6 +40,8 @@ export function entryText(entry: DirectReply): string {
 export interface ReplyFeed {
   /** How many entries have been read: a `from` that skips them. */
   readonly count: number;
+  /** The entries read so far, in feed order. */
+  entries(): ReadonlyArray<DirectReply>;
   /** Read every entry delivered so far. */
   drain(): Promise<void>;
   /** The first entry at index `from` or later that `predicate` accepts, reading on until one arrives. */
@@ -66,6 +68,10 @@ export class FeedReader implements ReplyFeed {
 
   get count(): number {
     return this.#entries.length;
+  }
+
+  entries(): ReadonlyArray<DirectReply> {
+    return [...this.#entries];
   }
 
   async waitFor(

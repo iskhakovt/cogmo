@@ -23,18 +23,30 @@ import { historyToJSON } from "@temporalio/common/proto-utils";
 import { and, asc, eq, sql } from "drizzle-orm";
 import { connect } from "inngest/connect";
 import pino from "pino";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, type MockInstance, vi } from "vitest";
 import { z } from "zod";
 import { turnIterations, turns, turnToolResults } from "../agent/store/schema/turns.js";
 import { coreMemoryBlocks, messages, profiles } from "../agent/store/schema.js";
 import { db } from "../db/index.js";
 import { bootstrap } from "../index.js";
-import { buildInboundArrivedEvent, directOutbound } from "../inngest/events.js";
+import { buildInboundArrivedEvent } from "../inngest/events.js";
 import { anthropicAttachmentLimits } from "../llm/attachment-limits.js";
 import type { LlmProvider } from "../llm/provider.js";
 import type { ChatOptions, ChatParams, ChatStreamFrame, LlmResponse } from "../llm/types.js";
-import { channelSessions, channels, inboundMessages } from "../transport/store/schema.js";
-import { expectDefined, expectOk } from "./assertions.js";
+import {
+  channelSessions,
+  channels,
+  inboundMessages,
+  replyDeliveries,
+} from "../transport/store/schema.js";
+import type { Adapter } from "../transport/types.js";
+import { asBatchAdapter, expectDefined, expectOk } from "./assertions.js";
+import {
+  addTestDirectClient,
+  entryText,
+  FeedReader,
+  type TestDirectClient,
+} from "./direct-client.js";
 import { type FileWorker, startFileWorker } from "./file-worker.js";
 import { createIsolatedUser } from "./isolated-user.js";
 import { fileTemporal } from "./worker-temporal.js";
@@ -229,19 +241,15 @@ let worker: FileWorker | undefined;
 let userId: string;
 let profileId: string;
 let directChannelId: string;
-const outbound: Array<{ platformAddress: string; content: string }> = [];
+/** The Direct client whose addresses the turns are on, and its reply feed. */
+let client: TestDirectClient;
+let feed: FeedReader;
+/** Every call the delivery router makes to the Direct adapter's `deliver`. */
+let directDeliver: MockInstance<Adapter["deliver"]>;
 
 beforeAll(async () => {
   app = await bootstrap({ providerOverride: stubProvider });
-  const capture = app.inngest.createFunction(
-    { id: "test-capture-turn-faults-outbound", triggers: [directOutbound] },
-    async ({ event }) => {
-      outbound.push({ platformAddress: event.data.platformAddress, content: event.data.content });
-    },
-  );
-  connection = await connect({
-    apps: [{ client: app.inngest, functions: [...app.functions, capture] }],
-  });
+  connection = await connect({ apps: [{ client: app.inngest, functions: app.functions }] });
   worker = await startFileWorker(app, { logger: workerLogger });
 
   userId = await createIsolatedUser(db);
@@ -269,6 +277,19 @@ beforeAll(async () => {
     )[0],
     "direct channel",
   ).id;
+  client = await addTestDirectClient(app, "turn-faults");
+  feed = new FeedReader(expectDefined(app.directTransport, "the Direct transport"), client);
+  // The feed holds one entry per message however often it is delivered, so
+  // the adapter's calls are what show a delivery ran once.
+  directDeliver = vi.spyOn(
+    asBatchAdapter(
+      expectDefined(
+        app.adapters.find((a) => a.channelId === directChannelId),
+        "the Direct adapter",
+      ).adapter,
+    ),
+    "deliver",
+  );
 }, 60_000);
 
 afterAll(async () => {
@@ -278,8 +299,19 @@ afterAll(async () => {
   await app?.orchestration.temporal.close();
 });
 
-/** A conversation on the direct channel, and the turn its one inbound `prompt` starts. */
-async function startTurn(prompt: string): Promise<{ conversationId: string; address: string }> {
+/** A conversation on a client's address, with the session its turn replies to. */
+interface StartedTurn {
+  conversationId: string;
+  /** The client's own address. */
+  address: string;
+  sessionId: string;
+}
+
+/**
+ * A conversation on the client's `address`, and the turn its one inbound
+ * `prompt` starts.
+ */
+async function startTurn(prompt: string): Promise<StartedTurn> {
   const conversation = await app.runInTx((tx) =>
     app.agentStore.createConversation(tx, { userId, profileId, isPrivate: true }),
   );
@@ -288,16 +320,17 @@ async function startTurn(prompt: string): Promise<{ conversationId: string; addr
     .insert(channelSessions)
     .values({
       channelId: directChannelId,
-      platformAddress: address,
+      platformAddress: client.sessionAddress(address),
       conversationId: conversation.id,
       status: "active",
       receive: "routed",
     })
     .returning({ id: channelSessions.id });
+  const sessionId = expectDefined(session, "session").id;
   const [inbound] = await db
     .insert(inboundMessages)
     .values({
-      channelSessionId: expectDefined(session, "session").id,
+      channelSessionId: sessionId,
       conversationId: conversation.id,
       content: prompt,
       platformTs: new Date(),
@@ -311,7 +344,7 @@ async function startTurn(prompt: string): Promise<{ conversationId: string; addr
       inboundMessageId: expectDefined(inbound, "inbound").id,
     }),
   );
-  return { conversationId: conversation.id, address };
+  return { conversationId: conversation.id, address, sessionId };
 }
 
 async function turnOf(conversationId: string) {
@@ -335,20 +368,36 @@ function waitForStream(prompt: string, count: number): Promise<void> {
   );
 }
 
-/** Waits for the reply to reach `address`, then gives a second delivery time to land. */
-async function deliveredOnce(address: string, text: string): Promise<void> {
-  const to = () => outbound.filter((o) => o.platformAddress === address);
+/**
+ * Waits until no further delivery can come, then checks the reply reached the
+ * client once: one feed entry, and one call to the adapter for it. Settled
+ * delivery rows mean no new send, since an attempt sends only for an `owed`
+ * row. Finished `deliverToSession` attempts mean none is in flight with a row
+ * it already read `owed`.
+ */
+async function deliveredOnce(started: StartedTurn, text: string): Promise<void> {
+  const { address, sessionId } = started;
+  const turn = await turnOf(started.conversationId);
   await vi.waitFor(
-    () => {
-      if (!to().some((o) => o.content.includes(text)))
-        throw new Error(`no delivery to ${address} yet`);
+    async () => {
+      const rows = await db
+        .select({ status: replyDeliveries.status })
+        .from(replyDeliveries)
+        .where(eq(replyDeliveries.sessionId, sessionId));
+      if (rows.length === 0 || rows.some((r) => r.status === "owed"))
+        throw new Error(`a delivery to ${address} is still owed`);
+      const begun = linesOf(turn.id, "deliverToSession", "started").length;
+      if (begun === 0 || linesOf(turn.id, "deliverToSession", "ended").length !== begun)
+        throw new Error(`a delivery attempt to ${address} is still running`);
     },
     { timeout: 60_000, interval: 250 },
   );
-  await new Promise((resolve) => setTimeout(resolve, 2_000));
-  const delivered = to();
+  await feed.drain();
+  const delivered = feed.entries().filter((e) => e.address === address);
   expect(delivered).toHaveLength(1);
-  expect(expectDefined(delivered[0], "the delivery").content).toContain(text);
+  expect(entryText(expectDefined(delivered[0], "the delivery"))).toContain(text);
+  const calls = directDeliver.mock.calls.filter(([to]) => to === client.sessionAddress(address));
+  expect(calls).toHaveLength(1);
 }
 
 /** The stored assistant rows' text, in order. */
@@ -392,13 +441,14 @@ const conversationsSeen: string[] = [];
 
 describe("the chat turn through worker faults", { timeout: 120_000 }, () => {
   it("retries a stream whose worker shut down on another worker, at a larger lease", async () => {
-    const { conversationId, address } = await startTurn(STREAM_PROMPT);
+    const started = await startTurn(STREAM_PROMPT);
+    const { conversationId } = started;
     conversationsSeen.push(conversationId);
     await waitForStream(STREAM_PROMPT, 1);
     const turn = await turnOf(conversationId);
 
     await replaceWorker(async () => {});
-    await deliveredOnce(address, STREAM_REPLY);
+    await deliveredOnce(started, STREAM_REPLY);
 
     const [first] = linesOf(turn.id, "llmIteration", "ended");
     expect(first).toMatchObject({ attempt: 1, settled: "failed", cancellation: "worker_shutdown" });
@@ -417,7 +467,8 @@ describe("the chat turn through worker faults", { timeout: 120_000 }, () => {
   });
 
   it("retries a tool call whose worker shut down mid-handler, and settles it once", async () => {
-    const { conversationId, address } = await startTurn(TOOL_PROMPT);
+    const started = await startTurn(TOOL_PROMPT);
+    const { conversationId } = started;
     conversationsSeen.push(conversationId);
     const turn = await turnOf(conversationId);
     await vi.waitFor(
@@ -438,7 +489,7 @@ describe("the chat turn through worker faults", { timeout: 120_000 }, () => {
       lock.release();
       await lock.held;
     });
-    await deliveredOnce(address, TOOL_REPLY);
+    await deliveredOnce(started, TOOL_REPLY);
 
     const [first] = linesOf(turn.id, "toolCall", "ended");
     expect(first).toMatchObject({ attempt: 1, settled: "failed", cancellation: "worker_shutdown" });
@@ -461,18 +512,30 @@ describe("the chat turn through worker faults", { timeout: 120_000 }, () => {
   });
 
   it("times out a silent attempt, and its retry takes the iteration at a larger lease", async () => {
-    const { conversationId, address } = await startTurn(STALL_PROMPT);
+    const started = await startTurn(STALL_PROMPT);
+    const { conversationId } = started;
     conversationsSeen.push(conversationId);
-    await deliveredOnce(address, STALL_REPLY);
-    const turn = await turnOf(conversationId);
+    // The stalled attempt freezes this process for `SILENCE_MS`, so a wait
+    // that spans the freeze needs a budget well past it.
+    const turn = await vi.waitFor(
+      async () =>
+        expectDefined(
+          (await db.select().from(turns).where(eq(turns.conversationId, conversationId)))[0],
+          "the conversation's turn",
+        ),
+      { timeout: 60_000, interval: 100 },
+    );
 
+    // The late attempt ends first, so no attempt of the turn is still running
+    // when its delivery is counted.
     await vi.waitFor(
       () => {
-        if (linesOf(turn.id, "llmIteration", "ended").length < 2)
+        if (!linesOf(turn.id, "llmIteration", "ended").some((l) => l.attempt === 1))
           throw new Error("the late attempt has not ended yet");
       },
-      { timeout: 30_000, interval: 250 },
+      { timeout: 60_000, interval: 250 },
     );
+    await deliveredOnce(started, STALL_REPLY);
     const late = expectDefined(
       linesOf(turn.id, "llmIteration", "ended").find((l) => l.attempt === 1),
       "the late attempt's end line",
@@ -502,18 +565,18 @@ describe("the chat turn through worker faults", { timeout: 120_000 }, () => {
       },
       { timeout: 30_000, interval: 250 },
     );
-    await vi.waitFor(
-      () => {
-        if (!outbound.some((o) => o.platformAddress === address))
-          throw new Error("no failure notice yet");
-      },
-      { timeout: 30_000, interval: 250 },
-    );
+    await feed.waitFor((e) => e.address === address && e.kind === "notice", {
+      timeoutMs: 30_000,
+      from: 0,
+      label: `with the failure notice at ${address}`,
+    });
 
     const histories: string[] = [];
-    const client = app.orchestration.temporal.client.workflow;
-    for await (const run of client.list({ query: `TaskQueue = "${fileTemporal().taskQueue}"` })) {
-      histories.push(readable(await client.getHandle(run.workflowId, run.runId).fetchHistory()));
+    const workflows = app.orchestration.temporal.client.workflow;
+    for await (const run of workflows.list({
+      query: `TaskQueue = "${fileTemporal().taskQueue}"`,
+    })) {
+      histories.push(readable(await workflows.getHandle(run.workflowId, run.runId).fetchHistory()));
     }
     const all = histories.join("\n");
     for (const id of conversationsSeen) expect(all).toContain(id);
