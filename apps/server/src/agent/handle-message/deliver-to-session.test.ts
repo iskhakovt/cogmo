@@ -1,5 +1,5 @@
 import { err, ok } from "neverthrow";
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
 import type { Message } from "../../llm/types.js";
 import { logger } from "../../logger.js";
@@ -7,14 +7,20 @@ import {
   FAKE_TX,
   fakeReplyDeliveries,
   fakeRunInTx,
+  mockTransportStore,
   mockVoiceBundle,
 } from "../../test/factories.js";
+import { mockBotApi, resetGrammyMock } from "../../test/telegram/grammy-mock.js";
+import { createAdapter } from "../../test/telegram/harness.js";
+import { createDeliveryRouter } from "../../transport/delivery-router.js";
 import type { ReplyDeliveryPart } from "../../transport/store/schema.js";
 import {
   type DeliverToSessionArgs,
   type DeliverToSessionDeps,
   deliverToSession,
 } from "./deliver-to-session.js";
+
+vi.mock("grammy", async () => (await import("../../test/telegram/grammy-mock.js")).grammyModule);
 
 const IMAGE_TURN: Message[] = [
   {
@@ -254,5 +260,63 @@ describe("deliverToSession", () => {
 
     await expect(deliverToSession(deps, args)).rejects.toThrow("telegram down");
     expect(rows[0]).toMatchObject({ status: "owed" });
+  });
+
+  describe("through the Telegram adapter", () => {
+    beforeEach(() => {
+      resetGrammyMock();
+    });
+
+    /** `setup`'s row, sent by a real router over a real Telegram adapter. */
+    async function telegramSetup() {
+      const base = await setup({ part: "text", status: "owed" });
+      const { adapter } = await createAdapter();
+      const session = {
+        id: "session-1",
+        channelId: "tg-ch",
+        platformAddress: "42",
+        conversationId: "conv-1",
+        status: "active" as const,
+        receive: "routed" as const,
+      };
+      const deliveryRouter = createDeliveryRouter({
+        runInTx: fakeRunInTx,
+        adapters: new Map([["tg-ch", { adapter }]]),
+        transportStore: mockTransportStore({ getSession: vi.fn().mockResolvedValue(session) }),
+      });
+      return { ...base, deps: { ...base.deps, deliveryRouter } };
+    }
+
+    const MEDIA_ONLY: DeliverToSessionArgs["reply"] = {
+      text: "",
+      newMessages: IMAGE_TURN.slice(0, 2),
+    };
+
+    it("fails a media-only attempt whose downloads all fail, and delivers on the next", async () => {
+      const { deps, args, rows, download } = await telegramSetup();
+      download.mockRejectedValueOnce(new Error("NoSuchKey"));
+
+      await expect(deliverToSession(deps, { ...args, reply: MEDIA_ONLY })).rejects.toThrow();
+      expect(rows[0]).toMatchObject({ status: "owed" });
+      expect(mockBotApi.sendPhoto).not.toHaveBeenCalled();
+
+      expect(await deliverToSession(deps, { ...args, reply: MEDIA_ONLY })).toEqual({
+        kind: "delivered",
+      });
+      expect(rows[0]).toMatchObject({ status: "delivered" });
+      expect(mockBotApi.sendMessage).not.toHaveBeenCalled();
+      expect(mockBotApi.sendPhoto).toHaveBeenCalledTimes(1);
+    });
+
+    it("sends a reply's text when every download fails", async () => {
+      const { deps, args, rows, download } = await telegramSetup();
+      download.mockRejectedValue(new Error("NoSuchKey"));
+
+      await deliverToSession(deps, { ...args, reply: { ...MEDIA_ONLY, text: "here" } });
+
+      expect(rows[0]).toMatchObject({ status: "delivered" });
+      expect(mockBotApi.sendMessage).toHaveBeenCalledTimes(1);
+      expect(mockBotApi.sendPhoto).not.toHaveBeenCalled();
+    });
   });
 });

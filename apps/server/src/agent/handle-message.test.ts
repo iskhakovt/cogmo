@@ -1092,7 +1092,7 @@ describe("createHandleMessage", () => {
     const handle = mockDeliveryHandle({
       streamCoverage: vi
         .fn()
-        .mockReturnValue([{ sessionId: "session-1", carried: true, toolResults: [] }]),
+        .mockReturnValue([{ sessionId: "session-1", carried: true, mediaSent: [] }]),
     });
     const deps = mockDeps({
       transportStore: mockTransportStore(deliveries.store),
@@ -4818,7 +4818,7 @@ describe("createHandleMessage", () => {
       const handle = mockDeliveryHandle({
         streamCoverage: vi
           .fn()
-          .mockReturnValue([{ sessionId: "session-tg", carried: true, toolResults: [] }]),
+          .mockReturnValue([{ sessionId: "session-tg", carried: true, mediaSent: [] }]),
         finish: vi.fn().mockResolvedValue(err(deliveryFailed)),
       });
       const deliveries = fakeReplyDeliveries();

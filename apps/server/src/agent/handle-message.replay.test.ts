@@ -812,104 +812,112 @@ describe("handle-message — crash recovery / step replay", () => {
       expect(adapter.deliver).toHaveBeenCalledExactlyOnceWith("chat-1", "cached reply");
     });
 
-    it("resends a stream session only the media its stream didn't send", async () => {
-      // A stream whose finish fails owes its session the text and the media it
-      // didn't send mid-stream; a batch session owes the text and every image.
-      const streamSession = {
-        id: "session-tg",
-        channelId: "ch-tg",
-        platformAddress: "chat-tg",
-        conversationId: "conv-1",
-        status: "active" as const,
-        receive: "routed" as const,
-      };
-      const batchSession = {
-        ...streamSession,
-        id: "session-cli",
-        channelId: "ch-cli",
-        platformAddress: "chat-cli",
-      };
-      const streaming = {
-        ...mockStreamingAdapter({
-          openStream: vi
-            .fn()
-            .mockResolvedValue(
-              mockStreamHandle({ finish: vi.fn().mockResolvedValue(err("chat not found")) }),
+    it.each([
+      { handleSent: ["generated/a.png"], resent: ["generated/b.png"] },
+      // The handle took `a.png`'s result but its send failed (Telegram logs and carries on).
+      { handleSent: [], resent: ["generated/a.png", "generated/b.png"] },
+    ])(
+      "resends a stream session the media its handle didn't report sent: $handleSent",
+      async ({ handleSent, resent }) => {
+        // A stream whose finish fails owes its session the text and the media its
+        // handle didn't send mid-stream; a batch session owes the text and every image.
+        const streamSession = {
+          id: "session-tg",
+          channelId: "ch-tg",
+          platformAddress: "chat-tg",
+          conversationId: "conv-1",
+          status: "active" as const,
+          receive: "routed" as const,
+        };
+        const batchSession = {
+          ...streamSession,
+          id: "session-cli",
+          channelId: "ch-cli",
+          platformAddress: "chat-cli",
+        };
+        const streaming = {
+          ...mockStreamingAdapter({
+            openStream: vi.fn().mockResolvedValue(
+              mockStreamHandle({
+                finish: vi.fn().mockResolvedValue(err("chat not found")),
+                sentMedia: vi.fn().mockReturnValue(handleSent),
+              }),
             ),
-        }),
-        deliver: vi.fn().mockResolvedValue(undefined),
-      };
-      const batch = mockAdapter();
-      const deliveries = fakeReplyDeliveries();
-      const transportStore = mockTransportStore({
-        ...deliveries.store,
-        getSourceSessions: vi.fn().mockResolvedValue([streamSession, batchSession]),
-        getReceiveAllSessions: vi.fn().mockResolvedValue([]),
-        getSession: vi.fn(async (_tx, id: string) =>
-          [streamSession, batchSession].find((candidate) => candidate.id === id),
-        ),
-      });
-      const IMAGE_A = JSON.stringify({ path: "generated/a.png", mediaType: "image/png" });
-      const IMAGE_B = JSON.stringify({ path: "generated/b.png", mediaType: "image/png" });
-      const png = (path: string) => ({ data: Buffer.from(path), mediaType: "image/png" });
-      const deps = mockDeps({
-        transportStore,
-        deliveryRouter: createDeliveryRouter({
-          runInTx: fakeRunInTx,
-          adapters: new Map<string, AdapterEntry>([
-            ["ch-tg", { adapter: streaming }],
-            ["ch-cli", { adapter: batch }],
-          ]),
+          }),
+          deliver: vi.fn().mockResolvedValue(undefined),
+        };
+        const batch = mockAdapter();
+        const deliveries = fakeReplyDeliveries();
+        const transportStore = mockTransportStore({
+          ...deliveries.store,
+          getSourceSessions: vi.fn().mockResolvedValue([streamSession, batchSession]),
+          getReceiveAllSessions: vi.fn().mockResolvedValue([]),
+          getSession: vi.fn(async (_tx, id: string) =>
+            [streamSession, batchSession].find((candidate) => candidate.id === id),
+          ),
+        });
+        const IMAGE_A = JSON.stringify({ path: "generated/a.png", mediaType: "image/png" });
+        const IMAGE_B = JSON.stringify({ path: "generated/b.png", mediaType: "image/png" });
+        const png = (path: string) => ({ data: Buffer.from(path), mediaType: "image/png" });
+        const deps = mockDeps({
           transportStore,
-        }),
-        attachments: mockAttachmentStore({
-          download: vi.fn(async (path: string) => Buffer.from(path)),
-        }),
-        // The loop streams `a.png`'s result; `b.png`'s never reaches the stream.
-        runStreamingAgentLoop: vi.fn<typeof runStreamingAgentLoop>(async (params) => {
-          await params.onEvent({
-            type: "tool_result",
-            name: "generate_image",
-            output: IMAGE_A,
-          });
-          return finishedLoop({
-            text: "pictures",
-            newMessages: [
-              {
-                role: "assistant",
-                content: [
-                  { type: "tool_use", id: "tu_a", name: "generate_image", input: {} },
-                  { type: "tool_use", id: "tu_b", name: "generate_image", input: {} },
-                ],
-              },
-              {
-                role: "user",
-                content: [
-                  { type: "tool_result", toolUseId: "tu_a", content: IMAGE_A },
-                  { type: "tool_result", toolUseId: "tu_b", content: IMAGE_B },
-                ],
-              },
-              { role: "assistant", content: [{ type: "text", text: "pictures" }] },
-            ],
-          });
-        }),
-      });
+          deliveryRouter: createDeliveryRouter({
+            runInTx: fakeRunInTx,
+            adapters: new Map<string, AdapterEntry>([
+              ["ch-tg", { adapter: streaming }],
+              ["ch-cli", { adapter: batch }],
+            ]),
+            transportStore,
+          }),
+          attachments: mockAttachmentStore({
+            download: vi.fn(async (path: string) => Buffer.from(path)),
+          }),
+          // The loop streams `a.png`'s result; `b.png`'s never reaches the stream.
+          runStreamingAgentLoop: vi.fn<typeof runStreamingAgentLoop>(async (params) => {
+            await params.onEvent({
+              type: "tool_result",
+              name: "generate_image",
+              output: IMAGE_A,
+            });
+            return finishedLoop({
+              text: "pictures",
+              newMessages: [
+                {
+                  role: "assistant",
+                  content: [
+                    { type: "tool_use", id: "tu_a", name: "generate_image", input: {} },
+                    { type: "tool_use", id: "tu_b", name: "generate_image", input: {} },
+                  ],
+                },
+                {
+                  role: "user",
+                  content: [
+                    { type: "tool_result", toolUseId: "tu_a", content: IMAGE_A },
+                    { type: "tool_result", toolUseId: "tu_b", content: IMAGE_B },
+                  ],
+                },
+                { role: "assistant", content: [{ type: "text", text: "pictures" }] },
+              ],
+            });
+          }),
+        });
 
-      await new InngestTestEngine({
-        function: createHandleMessage(deps),
-        events: [event],
-        transformCtx: pinRunId,
-      }).execute();
+        await new InngestTestEngine({
+          function: createHandleMessage(deps),
+          events: [event],
+          transformCtx: pinRunId,
+        }).execute();
 
-      expect(streaming.deliver).toHaveBeenCalledExactlyOnceWith("chat-tg", {
-        text: "pictures",
-        images: [png("generated/b.png")],
-      });
-      expect(batch.deliver).toHaveBeenCalledExactlyOnceWith("chat-cli", {
-        text: "pictures",
-        images: [png("generated/a.png"), png("generated/b.png")],
-      });
-    });
+        expect(streaming.deliver).toHaveBeenCalledExactlyOnceWith("chat-tg", {
+          text: "pictures",
+          images: resent.map(png),
+        });
+        expect(batch.deliver).toHaveBeenCalledExactlyOnceWith("chat-cli", {
+          text: "pictures",
+          images: [png("generated/a.png"), png("generated/b.png")],
+        });
+      },
+    );
 
     it("counts a stream that carried the reply as covered (non-vacuity)", async () => {
       const { adapter, deliveries, streamHandle, transportStore, deliveryRouter } =

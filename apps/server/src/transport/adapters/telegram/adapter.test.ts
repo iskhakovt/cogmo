@@ -2033,6 +2033,44 @@ describe("TelegramAdapter", () => {
 
         expect(mockBotApi.sendPhoto).toHaveBeenCalledTimes(2);
       });
+
+      it("reports a photo it sent, past a clean finish", async () => {
+        const adapter = await createStreamingAdapter();
+        const handle = await adapter.openStream("42", "run-1");
+        await handle.push(image);
+        await handle.finish();
+
+        expect(handle.sentMedia()).toEqual(["generated/a.jpg"]);
+      });
+
+      it("does not report a photo whose send failed", async () => {
+        const adapter = await createStreamingAdapter();
+        const handle = await adapter.openStream("42", "run-1");
+        mockBotApi.sendPhoto.mockRejectedValueOnce(new Error("network blip"));
+
+        expect(await handle.push(image)).toEqual(ok(undefined));
+        await handle.finish();
+
+        expect(handle.sentMedia()).toEqual([]);
+      });
+
+      it("reports from the replacing handle a photo the failed one sent", async () => {
+        const adapter = await createStreamingAdapter();
+        const first = await adapter.openStream("42", "run-1");
+        await first.push(text("Drawing"));
+        await first.push(image);
+        mockBotApi.editMessageText.mockRejectedValueOnce(
+          new Error("Call to 'editMessageText' failed! (400: Bad Request: chat not found)"),
+        );
+        await vi.advanceTimersByTimeAsync(600);
+        await first.push(text("…"));
+
+        const retry = await adapter.openStream("42", "run-1");
+        await retry.push(text("Drawing"));
+        await retry.finish();
+
+        expect(retry.sentMedia()).toEqual(["generated/a.jpg"]);
+      });
     });
 
     it("keeps the handle for the run while a rate-limited write waits", async () => {

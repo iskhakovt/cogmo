@@ -69,6 +69,7 @@ function mediaOf(event: MediaResult): Media | null {
 interface SentMedia {
   has(path: string): boolean;
   add(path: string): void;
+  values(): Iterable<string>;
 }
 
 /** A stream handle that tells when it has settled. */
@@ -106,6 +107,8 @@ export class TelegramStreamHandle implements SettlingStreamHandle {
   /** The write Telegram is carrying; settles once its result is back in the machine. */
   #inFlight: Promise<void> | null = null;
   readonly #sentMedia: SentMedia;
+  /** The run's sent media when this handle settled; the adapter drops the run's set on a clean finish. */
+  #sentAtSettle: ReadonlyArray<string> | null = null;
 
   constructor(
     bot: Bot,
@@ -146,6 +149,10 @@ export class TelegramStreamHandle implements SettlingStreamHandle {
     return this.done;
   }
 
+  sentMedia(): ReadonlyArray<string> {
+    return [...(this.#sentAtSettle ?? this.#sentMedia.values())];
+  }
+
   #outcome(): Result<void, string> {
     return this.#state.kind === "failed" ? err(this.#state.reason) : ok(undefined);
   }
@@ -169,7 +176,10 @@ export class TelegramStreamHandle implements SettlingStreamHandle {
       })
       .with({ type: "start_typing" }, () => this.#startTyping())
       .with({ type: "stopped" }, () => this.#live.abort())
-      .with({ type: "settled" }, ({ outcome }) => this.#settled.resolve(outcome))
+      .with({ type: "settled" }, ({ outcome }) => {
+        this.#sentAtSettle = [...this.#sentMedia.values()];
+        this.#settled.resolve(outcome);
+      })
       .with({ type: "log" }, ({ level, message, fields }) => this.#log[level](fields, message))
       .exhaustive();
   }

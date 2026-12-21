@@ -62,7 +62,8 @@ const VOICE_OVER_CAP_NOTE = "(text reply too long for voice — see above)";
  * `deliver`, with the turn's generated media its stream didn't already send; `voice` synthesizes the reply and
  * sends the clip. A session that can't take the part settles `skipped`
  * (`refused`). An adapter or TTS failure throws, for the caller's retry, and
- * the row stays `owed`; a send that landed before a crash sends again.
+ * the row stays `owed`; so does a media-only reply whose every download failed.
+ * A send that landed before a crash sends again.
  */
 export async function deliverToSession(
   deps: DeliverToSessionDeps,
@@ -130,20 +131,28 @@ async function textOutbound(
   const sent = mediaSentTo(mediaSent, sessionId);
   const unsent = <Ref extends { path: string }>(refs: ReadonlyArray<Ref>) =>
     refs.filter(({ path }) => !sent.includes(path));
+  const imageRefs = unsent(extractGeneratedImages(reply.newMessages));
+  const documentRefs = unsent(extractGeneratedDocuments(reply.newMessages));
   const images = await downloadEach(
     deps.attachments,
-    unsent(extractGeneratedImages(reply.newMessages)),
+    imageRefs,
     (ref, data) => ({ data, mediaType: ref.mediaType }),
     "outbound image download failed, skipping",
     turnLogger,
   );
   const documents = await downloadEach(
     deps.attachments,
-    unsent(extractGeneratedDocuments(reply.newMessages)),
+    documentRefs,
     (ref, data) => ({ data, mediaType: ref.mediaType, name: ref.name }),
     "outbound document download failed, skipping",
     turnLogger,
   );
+  // A row is owed for its text or its media; with neither to send, the attempt fails for a retry.
+  if (reply.text === "" && images.length === 0 && documents.length === 0) {
+    throw new Error(
+      `every outstanding attachment failed to download (${imageRefs.length + documentRefs.length})`,
+    );
+  }
   return {
     kind: "text",
     content: reply.text,

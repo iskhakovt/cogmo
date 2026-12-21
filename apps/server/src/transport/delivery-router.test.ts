@@ -582,7 +582,7 @@ describe("createDeliveryRouter", () => {
       await delivery.push(textDelta);
       expect(handle.push).toHaveBeenCalledWith(textDelta);
       expect(delivery.streamCoverage()).toEqual([
-        { sessionId: "s1", carried: true, toolResults: [] },
+        { sessionId: "s1", carried: true, mediaSent: [] },
       ]);
       expect(delivery.canDeliverVoice()).toBe(true);
     });
@@ -613,7 +613,7 @@ describe("createDeliveryRouter", () => {
       await delivery.push({ type: "text_delta", text: "" });
 
       expect(delivery.streamCoverage()).toEqual([
-        { sessionId: "s1", carried: false, toolResults: [] },
+        { sessionId: "s1", carried: false, mediaSent: [] },
       ]);
     });
 
@@ -624,7 +624,7 @@ describe("createDeliveryRouter", () => {
       await (await router.prepare(ctx())).push(textDelta);
       const later = await router.prepare(ctx());
 
-      expect(later.streamCoverage()).toEqual([{ sessionId: "s1", carried: true, toolResults: [] }]);
+      expect(later.streamCoverage()).toEqual([{ sessionId: "s1", carried: true, mediaSent: [] }]);
     });
 
     it("carries nothing on a handle that replaced an earlier one, or whose push failed", async () => {
@@ -638,34 +638,40 @@ describe("createDeliveryRouter", () => {
       const failing = await router.prepare(ctx());
       await failing.push(textDelta);
       expect(failing.streamCoverage()).toEqual([
-        { sessionId: "s1", carried: false, toolResults: [] },
+        { sessionId: "s1", carried: false, mediaSent: [] },
       ]);
 
       const fresh = await router.prepare(ctx());
       await fresh.push(textDelta);
-      expect(fresh.streamCoverage()).toEqual([
-        { sessionId: "s1", carried: false, toolResults: [] },
+      expect(fresh.streamCoverage()).toEqual([{ sessionId: "s1", carried: false, mediaSent: [] }]);
+    });
+
+    it("reports the media the session's handle says it sent", async () => {
+      const router = streamRouter(
+        mockStreamHandle({ sentMedia: vi.fn().mockReturnValue(["generated/a.png"]) }),
+      );
+      const delivery = await router.prepare(ctx());
+      await delivery.push({ type: "tool_result", name: "generate_image", output: "{}" });
+
+      expect(delivery.streamCoverage()).toEqual([
+        { sessionId: "s1", carried: true, mediaSent: ["generated/a.png"] },
       ]);
     });
 
-    it("keeps the tool results a session's streams took, across a replaced handle", async () => {
-      const image = { type: "tool_result", name: "generate_image", output: "{}" } as const;
+    it("counts a replacing handle as carrying nothing even when it streamed the whole reply", async () => {
+      // An iteration retried after a failed push streams the full reply again on
+      // the new handle; the router can't tell that from a tail, so it is owed.
       const router = streamRouter(
-        mockStreamHandle(),
         mockStreamHandle({ push: vi.fn().mockResolvedValue(err("chat not found")) }),
         mockStreamHandle(),
       );
-      await (await router.prepare(ctx())).push(image);
-      await (await router.prepare(ctx())).push({ ...image, name: "send_document" });
-      const fresh = await router.prepare(ctx());
-      await fresh.push({ ...image, isError: true });
+      await (await router.prepare(ctx())).push(textDelta);
 
-      expect(fresh.streamCoverage()).toEqual([
-        {
-          sessionId: "s1",
-          carried: false,
-          toolResults: [{ name: "generate_image", output: "{}" }],
-        },
+      const retried = await router.prepare(ctx());
+      await retried.push(textDelta);
+
+      expect(retried.streamCoverage()).toEqual([
+        { sessionId: "s1", carried: false, mediaSent: [] },
       ]);
     });
 
@@ -675,8 +681,38 @@ describe("createDeliveryRouter", () => {
 
       const other = await router.prepare(ctx({ runId: "run-b" }));
 
-      expect(other.streamCoverage()).toEqual([
-        { sessionId: "s1", carried: false, toolResults: [] },
+      expect(other.streamCoverage()).toEqual([{ sessionId: "s1", carried: false, mediaSent: [] }]);
+    });
+
+    it("rebuilds an evicted run as uncovered, its handle still reporting its media", async () => {
+      const handles = new Map<string, StreamHandle>();
+      const openStream = vi.fn(async (_address: string, runId: string) => {
+        const handle =
+          handles.get(runId) ??
+          mockStreamHandle({ sentMedia: vi.fn().mockReturnValue([`generated/${runId}.png`]) });
+        handles.set(runId, handle);
+        return handle;
+      });
+      const router = createDeliveryRouter({
+        runInTx: fakeRunInTx,
+        adapters: new Map([["ch-stream", { adapter: mockStreamingAdapter({ openStream }) }]]),
+        transportStore: mockTransportStore({
+          getSourceSessions: vi.fn().mockResolvedValue([session("s1", "ch-stream")]),
+        }),
+      });
+      // 257 runs, one past the cap of 256: the first is evicted.
+      for (let run = 0; run <= 256; run++) {
+        await (await router.prepare(ctx({ runId: `run-${run}` }))).push(textDelta);
+      }
+
+      const last = await router.prepare(ctx({ runId: "run-256" }));
+      const first = await router.prepare(ctx({ runId: "run-0" }));
+
+      expect(last.streamCoverage()).toEqual([
+        { sessionId: "s1", carried: true, mediaSent: ["generated/run-256.png"] },
+      ]);
+      expect(first.streamCoverage()).toEqual([
+        { sessionId: "s1", carried: false, mediaSent: ["generated/run-0.png"] },
       ]);
     });
   });

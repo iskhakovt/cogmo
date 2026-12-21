@@ -321,6 +321,7 @@ export class TelegramAdapter implements Adapter, StreamingAdapter {
           const paths = this.#sentMedia.get(runId) ?? new Set<string>();
           this.#sentMedia.set(runId, paths.add(path));
         },
+        values: () => this.#sentMedia.get(runId)?.values() ?? [],
       },
     );
     this.#activeStreams.set(runId, handle);

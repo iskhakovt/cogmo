@@ -1,5 +1,4 @@
 import type { Logger } from "pino";
-import * as R from "remeda";
 import { match } from "ts-pattern";
 import type { Durable } from "../../inngest/durable.js";
 import { isRetriableProviderError } from "../../llm/fallback.js";
@@ -9,7 +8,6 @@ import {
   pushOrThrow,
   type StreamCoverage,
 } from "../../transport/delivery-router.js";
-import { generatedMediaPath } from "../extract-images.js";
 import type {
   AgentLoopResult,
   StepRunner,
@@ -53,7 +51,7 @@ export interface RunTurnLoopArgs {
 export interface StreamOutcome {
   /**
    * For each session the stream reached, the paths of the generated media its
-   * streams took in this process, which went out mid-stream.
+   * handle reports it delivered mid-stream.
    */
   mediaSent: ReadonlyArray<{ sessionId: string; paths: ReadonlyArray<string> }>;
   /**
@@ -208,10 +206,7 @@ function finishStream(
     );
     const coverage: ReadonlyArray<StreamCoverage> = delivery.streamCoverage();
     return {
-      mediaSent: coverage.map(({ sessionId, toolResults }) => ({
-        sessionId,
-        paths: toolResults.map(generatedMediaPath).filter(R.isNonNullish),
-      })),
+      mediaSent: coverage.map(({ sessionId, mediaSent }) => ({ sessionId, paths: [...mediaSent] })),
       coveredSessionIds: coverage
         .filter(({ sessionId, carried }) => carried && !failed.includes(sessionId))
         .map(({ sessionId }) => sessionId),

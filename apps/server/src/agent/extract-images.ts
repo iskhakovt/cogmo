@@ -1,4 +1,3 @@
-import { match } from "ts-pattern";
 import type { Message } from "../llm/types.js";
 import { parseGeneratedDocumentPayload } from "./document-tools.js";
 import { parseGeneratedImagePayload } from "./image-tools.js";
@@ -86,15 +85,4 @@ export function extractGeneratedDocuments(
     const p = parseGeneratedDocumentPayload(raw);
     return p ? { path: p.path, mediaType: p.mediaType, name: p.name } : null;
   });
-}
-
-/**
- * The attachment path of a generated image or document a tool returned, or
- * null for any other result, by the same parsers as the batch path.
- */
-export function generatedMediaPath(result: { name: string; output: string }): string | null {
-  return match(result.name)
-    .with("generate_image", () => parseGeneratedImagePayload(result.output)?.path ?? null)
-    .with("send_document", () => parseGeneratedDocumentPayload(result.output)?.path ?? null)
-    .otherwise(() => null);
 }

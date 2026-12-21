@@ -78,17 +78,8 @@ export interface StreamCoverage {
    * an earlier one failed, carries nothing.
    */
   carried: boolean;
-  /**
-   * The tool results the session's streams took in this process, across the
-   * run's handles: what an adapter that shows media sent mid-stream.
-   */
-  toolResults: ReadonlyArray<StreamedToolResult>;
-}
-
-/** A successful `tool_result` a stream took. */
-export interface StreamedToolResult {
-  name: string;
-  output: string;
+  /** The generated media the session's stream delivered, as its handle reports them. */
+  mediaSent: ReadonlyArray<string>;
 }
 
 /** A stream target a fan-out could not reach. */
@@ -289,12 +280,7 @@ export function createDeliveryRouter(deps: DeliveryRouterDeps): DeliveryRouter {
           });
           const prior = carried.get(session.id);
           if (prior === undefined || prior.handle !== handle) {
-            carried.set(session.id, {
-              handle,
-              content: false,
-              replaced: prior !== undefined,
-              toolResults: prior?.toolResults ?? [],
-            });
+            carried.set(session.id, { handle, content: false, replaced: prior !== undefined });
           }
         } else {
           batchTargets.push({
@@ -313,16 +299,13 @@ export function createDeliveryRouter(deps: DeliveryRouterDeps): DeliveryRouter {
         async push(event) {
           const pushed = await fanOut(streamTargets, (handle) => handle.push(event));
           if (carriesContent(event)) {
-            const toolResult = streamedToolResult(event);
             const failed = pushed.match(
               (): ReadonlyArray<string> => [],
               ({ failures }) => failures.map((failure) => failure.sessionId),
             );
             for (const { sessionId } of streamTargets) {
               const stream = carried.get(sessionId);
-              if (stream === undefined || failed.includes(sessionId)) continue;
-              stream.content = true;
-              if (toolResult !== null) stream.toolResults.push(toolResult);
+              if (stream !== undefined && !failed.includes(sessionId)) stream.content = true;
             }
           }
           return pushed;
@@ -330,12 +313,12 @@ export function createDeliveryRouter(deps: DeliveryRouterDeps): DeliveryRouter {
         finish: () => fanOut(streamTargets, (handle) => handle.finish()),
         abort: (error) => fanOut(streamTargets, (handle) => handle.abort(error)),
         streamCoverage: () =>
-          streamTargets.map(({ sessionId }) => {
+          streamTargets.map(({ sessionId, handle }) => {
             const stream = carried.get(sessionId);
             return {
               sessionId,
               carried: stream === undefined ? false : stream.content && !stream.replaced,
-              toolResults: [...(stream?.toolResults ?? [])],
+              mediaSent: handle.sentMedia(),
             };
           }),
         async deliverUnstreamed(sessionIds, content): Promise<void> {
@@ -473,8 +456,6 @@ interface StreamCarried {
   content: boolean;
   /** The handle replaced an earlier one, which may hold part of the reply. */
   replaced: boolean;
-  /** Kept across handles: media an earlier handle sent stay sent. */
-  toolResults: StreamedToolResult[];
 }
 
 /** Whether an event is reply content a stream takes: text, or a tool's result. */
@@ -483,19 +464,6 @@ function carriesContent(event: StreamEvent): boolean {
     .with({ type: "text_delta" }, ({ text }) => text !== "")
     .with({ type: "tool_result" }, () => true)
     .with({ type: P.union("thinking_delta", "tool_start", "status", "retract") }, () => false)
-    .exhaustive();
-}
-
-/** A tool's successful result, as a stream takes it. */
-function streamedToolResult(event: StreamEvent): StreamedToolResult | null {
-  return match(event)
-    .with({ type: "tool_result" }, ({ name, output, isError }) =>
-      isError === true ? null : { name, output },
-    )
-    .with(
-      { type: P.union("text_delta", "thinking_delta", "tool_start", "status", "retract") },
-      () => null,
-    )
     .exhaustive();
 }
 

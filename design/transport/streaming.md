@@ -104,6 +104,7 @@ interface StreamHandle {
   push(event: StreamEvent): Promise<Result<void, string>>;
   finish(): Promise<Result<void, string>>;   // resolves once the stream has settled
   abort(error: string): Promise<Result<void, string>>;
+  sentMedia(): ReadonlyArray<string>;  // generated media the run's stream delivered; [] if it shows none
 }
 ```
 
@@ -213,8 +214,8 @@ inngest.createFunction({
       const failed = finished.isOk() ? [] : finished.error.failures.map((f) => f.sessionId);
       const coverage = delivery.streamCoverage(); // a handle carried content, replaced none
       return {
-        // the generated media each session's stream already sent
-        mediaSent: coverage.map((c) => ({ sessionId: c.sessionId, paths: mediaPaths(c.toolResults) })),
+        // the generated media each session's handle reports it sent
+        mediaSent: coverage.map((c) => ({ sessionId: c.sessionId, paths: [...c.mediaSent] })),
         coveredSessionIds: coverage
           .filter((c) => c.carried && !failed.includes(c.sessionId))
           .map((c) => c.sessionId),

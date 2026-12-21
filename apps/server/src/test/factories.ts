@@ -1251,6 +1251,7 @@ export function mockStreamHandle(overrides?: Partial<StreamHandle>): StreamHandl
     push: vi.fn().mockResolvedValue(ok(undefined)),
     finish: vi.fn().mockResolvedValue(ok(undefined)),
     abort: vi.fn().mockResolvedValue(ok(undefined)),
+    sentMedia: vi.fn().mockReturnValue([]),
     ...overrides,
   };
 }

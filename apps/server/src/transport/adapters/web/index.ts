@@ -63,6 +63,11 @@ class WebStreamHandle implements StreamHandle {
     this.#onClose();
     return ok(undefined);
   }
+
+  /** The handle forwards events and sends no media of its own. */
+  sentMedia(): ReadonlyArray<string> {
+    return [];
+  }
 }
 
 /**
