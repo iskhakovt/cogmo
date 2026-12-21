@@ -957,6 +957,36 @@ describe("/api/direct/ dispatch", () => {
     }
   });
 
+  it("logs a failed statement by its SQLSTATE, never its parameters", async () => {
+    const transport = mockTransportDeep();
+    const failure = Object.assign(
+      new Error("Failed query: update sessions\nparams: private-chat", {
+        cause: Object.assign(new Error("duplicate key"), { code: "23505" }),
+      }),
+      { name: "DrizzleQueryError", query: "update sessions", params: ["private-chat"] },
+    );
+    vi.mocked(transport.closeDirectSession).mockRejectedValue(failure);
+    const error = vi.spyOn(logger, "error").mockImplementation(() => {});
+    try {
+      await withServer(transport, async (directBase) => {
+        const res = await fetch(`${directBase}/api/direct/sessions/other`, {
+          method: "DELETE",
+          headers: { authorization: "Bearer t" },
+        });
+        expect(res.status).toBe(500);
+      });
+      const logged = error.mock.calls.map(([fields]) => fields);
+      expect(logged).toEqual([
+        {
+          err: { name: "DrizzleQueryError", code: "23505" },
+          url: "/api/direct/sessions/{address}",
+        },
+      ]);
+    } finally {
+      error.mockRestore();
+    }
+  });
+
   it("answers 500 to a status outside the DirectStatus contract", async () => {
     const transport = mockTransportDeep();
     // Intentionally invalid: a state the contract does not name.

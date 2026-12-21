@@ -75,3 +75,25 @@ function constraintFields(err: object): Pick<PgError, "constraint_name" | "const
 export function constraintNameOf(pg: PgError): string {
   return pg.constraint_name ?? pg.constraint ?? "unknown";
 }
+
+/**
+ * What a log line may record of `err`. Drizzle's wrapper quotes the failed
+ * statement and its bound parameters in its message, stack, `query` and
+ * `params`, so a statement failure is reduced to its name, SQLSTATE and
+ * constraint. Any other value is returned as it is.
+ */
+export function loggableDbError(err: unknown): unknown {
+  if (typeof err !== "object" || err === null || !("query" in err) || !("params" in err)) {
+    return err;
+  }
+  const name = err instanceof Error ? err.name : "Error";
+  let cur: unknown = "cause" in err ? err.cause : undefined;
+  for (let depth = 1; depth < MAX_CAUSE_DEPTH; depth++) {
+    if (typeof cur !== "object" || cur === null) break;
+    if ("code" in cur && typeof cur.code === "string") {
+      return { name, code: cur.code, ...constraintFields(cur) };
+    }
+    cur = "cause" in cur ? cur.cause : undefined;
+  }
+  return { name };
+}

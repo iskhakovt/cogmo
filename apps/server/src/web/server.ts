@@ -1,6 +1,7 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { z } from "zod";
 import type { Transactor } from "../db/index.js";
+import { loggableDbError } from "../db/pg-errors.js";
 import type { LivenessReadings } from "../liveness/registry.js";
 import { logger } from "../logger.js";
 import type { WebStreamRegistry } from "../transport/adapters/web/stream-registry.js";
@@ -312,7 +313,7 @@ export function createWebServer(deps: CreateWebServerDeps): WebServer {
   const server = createServer((req, res) => {
     handle(req, res).catch((err) => {
       const url = req.url === undefined ? undefined : loggableDirectUrl(req.url);
-      logger.error({ err, url }, "web request handler failed");
+      logger.error({ err: loggableDbError(err), url }, "web request handler failed");
       if (!res.headersSent) send(res, 500, "Internal Server Error");
       else res.end();
     });
