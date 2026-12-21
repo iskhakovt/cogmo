@@ -1,10 +1,8 @@
 /**
- * Task-container wiring shared by the plan, execute and verify
- * orchestrators: the spec a task sandbox is created from, re-attaching to
- * it across step boundaries, and reaping it.
+ * Task-container wiring shared by the coding runs: the spec a task sandbox
+ * is created from, re-attaching to it, and releasing it.
  */
 
-import { err, ok, type Result } from "neverthrow";
 import { match, P } from "ts-pattern";
 import type { Transactor } from "../../db/index.js";
 import { logger } from "../../logger.js";
@@ -20,9 +18,8 @@ import type {
 import type { ResourceLimits } from "../../sandbox/types.js";
 import type { SecretsStore } from "../../secrets/store/index.js";
 import { loadCodingSandboxEnv } from "./auth.js";
-import type { CodingRun } from "./coding-run.js";
 import type { CodingRepoRow, CodingStore, CodingTaskRow } from "./store/index.js";
-import type { TaskFailure, WorktreeAssignment } from "./types.js";
+import type { WorktreeAssignment } from "./types.js";
 
 const log = logger.child({ component: "coding.task-sandbox" });
 
@@ -67,41 +64,6 @@ export interface SandboxAuthDeps {
 export function loadSandboxEnv(deps: SandboxAuthDeps): ReturnType<typeof loadCodingSandboxEnv> {
   const load = deps.loadCodingSandboxEnv ?? loadCodingSandboxEnv;
   return deps.runInTx((tx) => load(tx, deps.secretsStore));
-}
-
-/** The env, inside the `create-container` body; a token gone since `check-credentials` is a step error. */
-export async function loadSandboxEnvOrThrow(
-  deps: SandboxAuthDeps,
-): Promise<Readonly<Record<string, string>>> {
-  const auth = await loadSandboxEnv(deps);
-  if (auth.isErr()) throw new Error(auth.error.message);
-  return auth.value;
-}
-
-/** What `check-credentials` memoizes: the verdict, never a secret. */
-type CredentialsVerdict = { kind: "present" } | { kind: "missing"; message: string };
-
-/**
- * The run's credentials gate, ahead of the container it creates: the Claude
- * OAuth token. A miss is the task's `credentials_unavailable` failure.
- * Memoized, so a secret changed later in the run does not change which
- * steps it plans.
- */
-export async function checkTaskCredentials(
-  run: CodingRun,
-  deps: SandboxAuthDeps,
-): Promise<Result<void, TaskFailure>> {
-  const verdict = await run.stepRun("check-credentials", async (): Promise<CredentialsVerdict> => {
-    const auth = await loadSandboxEnv(deps);
-    if (auth.isErr()) return { kind: "missing", message: auth.error.message };
-    return { kind: "present" };
-  });
-  return match(verdict)
-    .with({ kind: "present" }, () => ok<void, TaskFailure>(undefined))
-    .with({ kind: "missing" }, ({ message }) =>
-      err<void, TaskFailure>({ reason: "credentials_unavailable", detail: message }),
-    )
-    .exhaustive();
 }
 
 /** The repo's devcontainer image, else the default base image. */
@@ -174,28 +136,27 @@ export function lazySession(
 }
 
 /**
- * Reaps every sandbox labelled with the task, as a step. Idempotent at the
- * label-index layer, and it sweeps whatever a thrown create left labelled.
- * Errors are swallowed: the sandbox reaper is the backstop.
+ * The `tryResumeTaskSandbox` activity: the task's live root container, if
+ * this process started it. Another instance's is never attached to; the
+ * create path removes it.
  */
-export async function reapTaskSandbox(
-  run: CodingRun,
-  sandbox: Pick<SandboxClient, "deleteByTaskId">,
-  stepId: string,
-): Promise<void> {
-  await run.stepRun(stepId, () => sandbox.deleteByTaskId(run.taskId).catch(() => {}));
+export async function tryResumeTaskSandbox(
+  deps: { sandbox: Pick<SandboxClient, "tryResumeByTaskId"> },
+  args: { taskId: string },
+): Promise<SandboxSessionState | null> {
+  return (await deps.sandbox.tryResumeByTaskId(args.taskId))?.state ?? null;
 }
 
 /**
  * The `releaseTaskSandbox` activity: remove every container labelled with the
- * task, and report whether none is left. `stamp` writes
- * `resource_usage.sandbox.deleted_at` once removal is confirmed (a no-op
- * when the task has no sandbox block). A daemon that refuses is logged and
- * leaves the containers to the reaper's TTL pass.
+ * task, and report whether none is left. Once removal is confirmed it writes
+ * `resource_usage.sandbox.deleted_at` while `token` is the row's claimant (a
+ * no-op when the task has no sandbox block). A daemon that refuses is logged
+ * and leaves the containers to the reaper's passes.
  */
 export async function releaseTaskSandbox(
   deps: { runInTx: Transactor; store: CodingStore; sandbox: Pick<SandboxClient, "deleteByTaskId"> },
-  args: { taskId: string; stamp: boolean },
+  args: { taskId: string; token: string },
 ): Promise<"removed" | "unconfirmed"> {
   const removed = await deps.sandbox.deleteByTaskId(args.taskId).then(
     () => true,
@@ -205,11 +166,9 @@ export async function releaseTaskSandbox(
     },
   );
   if (!removed) return "unconfirmed";
-  if (args.stamp) {
-    await deps.runInTx((tx) =>
-      deps.store.setTaskSandboxDeletedAt(tx, args.taskId, new Date().toISOString()),
-    );
-  }
+  await deps.runInTx((tx) =>
+    deps.store.setTaskSandboxDeletedAt(tx, args.taskId, args.token, new Date().toISOString()),
+  );
   return "removed";
 }
 

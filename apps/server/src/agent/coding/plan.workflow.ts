@@ -10,102 +10,78 @@
  */
 
 import {
-  ActivityCancellationType,
-  ActivityFailure,
-  ApplicationFailure,
   CancellationScope,
-  CancelledFailure,
   defineQuery,
-  isCancellation,
   log,
   proxyActivities,
   setHandler,
-  TemporalFailure,
-  TimeoutFailure,
   workflowInfo,
 } from "@temporalio/workflow";
 import { match, P } from "ts-pattern";
 import type { SandboxSessionState } from "../../sandbox/index.js";
-import { applicationFailureOf, readActivityFailure } from "../../temporal/activity-failure.js";
 import type { FlowEventOf } from "../../temporal/flow/types.js";
+import type { RunOwner } from "./fail-owned-task.js";
+import type { CodingRunResult, PLAN_PHASES, RunExit } from "./run-exit.js";
 import {
-  CODING_RUN_FAILED,
-  type CodingRunResult,
-  type PLAN_PHASES,
-  RECORDED_AT_SOURCE,
-  RecordedAtSourceSchema,
-  type RunExit,
-  type RunFailureCause,
-} from "./run-exit.js";
+  causeOf,
+  type ExitCause,
+  endUnlessCancelled,
+  exitOf,
+  FORWARD,
+  notifyAfterHandOff,
+  notifyCodingStream,
+  type RunState,
+  releaseTaskSandbox,
+  reported,
+  settleWorktree,
+  type WorktreeFate,
+} from "./run-workflow.js";
 import type { CodingTaskActivities } from "./task-activities.js";
 
 type PlanPhase = (typeof PLAN_PHASES)[number];
 
-/** How the run reached its exit. */
-type ExitCause = { kind: "exit"; exit: RunExit } | RunFailureCause;
-
 /** Where the run is, and the sandbox it holds; `exiting` carries why. */
-export type PlanRunState =
-  | { phase: Exclude<PlanPhase, "exiting">; sandbox: SandboxSessionState | null }
-  | { phase: "exiting"; sandbox: SandboxSessionState | null; cause: ExitCause };
+export type PlanRunState = RunState<PlanPhase>;
 
 export const codingRunStateQuery = defineQuery<PlanRunState>("codingRunState");
 
-const forward = { cancellationType: ActivityCancellationType.WAIT_CANCELLATION_COMPLETED };
-
 const { claimCodingTask, checkTaskCredentials } = proxyActivities<CodingTaskActivities>({
-  ...forward,
+  ...FORWARD,
   startToCloseTimeout: "30s",
   retry: { maximumAttempts: 3 },
 });
 
 const { parkPlan, notifyPlanFinalized } = proxyActivities<CodingTaskActivities>({
-  ...forward,
+  ...FORWARD,
   startToCloseTimeout: "30s",
   retry: { maximumAttempts: 1 },
 });
 
 const { allocateTaskWorktree } = proxyActivities<CodingTaskActivities>({
-  ...forward,
+  ...FORWARD,
   startToCloseTimeout: "15m",
   heartbeatTimeout: "1m",
   retry: { maximumAttempts: 1 },
 });
 
 const { ensureTaskImage } = proxyActivities<CodingTaskActivities>({
-  ...forward,
+  ...FORWARD,
   startToCloseTimeout: "30m",
   heartbeatTimeout: "1m",
   retry: { maximumAttempts: 1 },
 });
 
 const { createTaskSandbox } = proxyActivities<CodingTaskActivities>({
-  ...forward,
+  ...FORWARD,
   startToCloseTimeout: "5m",
   retry: { maximumAttempts: 1 },
 });
 
 const { runPlanSession } = proxyActivities<CodingTaskActivities>({
-  ...forward,
+  ...FORWARD,
   startToCloseTimeout: "35m",
   heartbeatTimeout: "1m",
   retry: { maximumAttempts: 1 },
-});
-
-const { recordRunFailure, notifyCodingStream } = proxyActivities<CodingTaskActivities>({
-  startToCloseTimeout: "30s",
-  retry: { maximumAttempts: 3 },
-});
-
-const { releaseTaskSandbox } = proxyActivities<CodingTaskActivities>({
-  startToCloseTimeout: "2m",
-  retry: { maximumAttempts: 3 },
-});
-
-const { teardownTaskWorktree } = proxyActivities<CodingTaskActivities>({
-  startToCloseTimeout: "30m",
-  heartbeatTimeout: "1m",
-  retry: { maximumAttempts: 3 },
 });
 
 /** How the forward path ended: the hand-off, or an owned write's exit. */
@@ -168,14 +144,6 @@ export async function codingPlanWorkflow(
       .exhaustive();
   }
 
-  /** The run's result, or its own cancellation once its last scope has run. */
-  function endUnlessCancelled(result: CodingRunResult): CodingRunResult {
-    if (CancellationScope.current().consideredCancelled) {
-      throw new CancelledFailure("coding run cancelled");
-    }
-    return result;
-  }
-
   /** The forward path's end; the catch covers the forward activities only. */
   async function forwardOrCause(): Promise<Ended> {
     try {
@@ -198,13 +166,8 @@ export async function codingPlanWorkflow(
 /** How the forward path ended, with the phase an exit left from. */
 type Ended = { kind: "parked" } | { kind: "exit"; cause: ExitCause; from: PlanPhase };
 
-interface RunOwnerIds {
-  taskId: string;
-  token: string;
-}
-
 /** The forward path, from the credentials to the hand-off. */
-async function plan(owner: RunOwnerIds, progress: Progress): Promise<Forward> {
+async function plan(owner: RunOwner, progress: Progress): Promise<Forward> {
   const exited = (exit: RunExit): Forward => ({ kind: "exit", exit });
   progress.enter("checking_credentials");
   const credentials = await checkTaskCredentials(owner);
@@ -215,7 +178,7 @@ async function plan(owner: RunOwnerIds, progress: Progress): Promise<Forward> {
   progress.enter("pulling_image");
   await ensureTaskImage({ taskId: owner.taskId });
   progress.enter("creating_sandbox");
-  const sandbox = await createTaskSandbox(owner);
+  const sandbox = await createTaskSandbox({ ...owner, phase: "plan" });
   if (!sandbox.ok) return exited(sandbox.error);
   progress.planning(sandbox.value);
   const session = await runPlanSession(owner);
@@ -227,54 +190,16 @@ async function plan(owner: RunOwnerIds, progress: Progress): Promise<Forward> {
 }
 
 /** The notice after the hand-off: the task is parked, so a failure is logged. */
-async function notifyFinalized(taskId: string): Promise<void> {
-  try {
-    await notifyPlanFinalized({ taskId });
-  } catch (error) {
-    if (ownCancellation(error)) throw error;
-    log.warn("plan finalized notice failed", { taskId });
-  }
+function notifyFinalized(taskId: string): Promise<void> {
+  return notifyAfterHandOff(() => notifyPlanFinalized({ taskId }), {
+    taskId,
+    notice: "plan_finalized",
+  });
 }
-
-function ownCancellation(error: unknown): boolean {
-  return isCancellation(error) && CancellationScope.current().consideredCancelled;
-}
-
-/** What reached the catch, as the exit's cause (Failure exits and cleanup). */
-function causeOf(error: unknown): ExitCause {
-  if (ownCancellation(error)) return { kind: "cancelled" };
-  if (!(error instanceof ActivityFailure)) throw error;
-  const activity = error.activityType ?? "unknown";
-  if (error.cause instanceof TimeoutFailure || error.cause instanceof CancelledFailure) {
-    return { kind: "lost", activity };
-  }
-  return match(readActivityFailure(error, RecordedAtSourceSchema))
-    .returnType<ExitCause>()
-    .with({ kind: RECORDED_AT_SOURCE }, ({ exit }) => ({ kind: "exit", exit }))
-    .with({ kind: "internal" }, () => ({
-      kind: "failed",
-      activity,
-      type: applicationFailureOf(error)?.type ?? "unknown",
-    }))
-    .exhaustive();
-}
-
-/** What happens to the worktree at the exit (Failure exits and cleanup → Quiescence). */
-type WorktreeFate = { kind: "none" } | { kind: "keep"; why: string } | { kind: "tear_down" };
 
 /** The exit (The workflows → `exit`), for a cause the run reached its catch with. */
-async function exit(
-  owner: RunOwnerIds,
-  cause: ExitCause,
-  from: PlanPhase,
-): Promise<CodingRunResult> {
-  const runExit = await match(cause)
-    .returnType<Promise<RunExit>>()
-    .with({ kind: "exit" }, async ({ exit }) => exit)
-    .with({ kind: P.union("lost", "failed", "cancelled") }, (failure) =>
-      recordRunFailure({ ...owner, cause: failure }),
-    )
-    .exhaustive();
+async function exit(owner: RunOwner, cause: ExitCause, from: PlanPhase): Promise<CodingRunResult> {
+  const runExit = await exitOf(owner, cause);
   return (
     match({ runExit, from })
       .returnType<Promise<CodingRunResult>>()
@@ -293,7 +218,7 @@ async function exit(
   );
 
   async function cleanUp(notice: "failed" | "ended"): Promise<CodingRunResult> {
-    const release = await releaseTaskSandbox({ taskId: owner.taskId, stamp: true });
+    const release = await releaseTaskSandbox(owner);
     const fate = match({ from, cause, release })
       .returnType<WorktreeFate>()
       .with({ from: P.union("claiming", "checking_credentials") }, () => ({ kind: "none" }))
@@ -304,31 +229,8 @@ async function exit(
       .with({ release: "unconfirmed" }, () => ({ kind: "keep", why: "release_unconfirmed" }))
       .with({ release: "removed" }, () => ({ kind: "tear_down" }))
       .exhaustive();
-    await match(fate)
-      .with({ kind: "none" }, async () => undefined)
-      .with({ kind: "keep" }, async ({ why }) => {
-        log.warn("plan exit kept the worktree", { taskId: owner.taskId, why });
-      })
-      .with({ kind: "tear_down" }, async () => {
-        await teardownTaskWorktree({ taskId: owner.taskId });
-      })
-      .exhaustive();
-    await notifyCodingStream({ taskId: owner.taskId, notice });
+    await settleWorktree(owner.taskId, fate);
+    await notifyCodingStream({ taskId: owner.taskId, phase: "plan", notice });
     return notice;
   }
-}
-
-/**
- * A failure at the top as the lane reports it: `coding_run_failed` with the
- * phase, non-retryable. The workflow's own cancellation passes; any other
- * throw is a bug, a workflow-task failure.
- */
-function reported(error: unknown, phase: PlanPhase): unknown {
-  if (ownCancellation(error) || !(error instanceof TemporalFailure)) return error;
-  return ApplicationFailure.create({
-    type: CODING_RUN_FAILED,
-    message: CODING_RUN_FAILED,
-    nonRetryable: true,
-    details: [{ kind: CODING_RUN_FAILED, phase }],
-  });
 }
