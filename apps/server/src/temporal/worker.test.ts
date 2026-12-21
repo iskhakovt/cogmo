@@ -1,8 +1,8 @@
 import { Writable } from "node:stream";
 import type { Context } from "@temporalio/activity";
 import { ApplicationFailure } from "@temporalio/common";
+import { composeInterceptors } from "@temporalio/common/internal/internal-workflow";
 import {
-  type ActivityExecuteInput,
   type ActivityInterceptorsFactory,
   type NativeConnection,
   Worker,
@@ -73,16 +73,13 @@ describe("createTemporalWorker", () => {
       }),
       cancellationSignal: new AbortController().signal,
     });
-    // The SDK's order: the first factory is the outermost interceptor.
-    const executes = factories.map((factory) =>
-      expectDefined(factory(ctx).inbound?.execute, "execute"),
+    // Chained as the worker chains an attempt's inbound interceptors.
+    const execute = composeInterceptors(
+      factories.map((factory) => factory(ctx).inbound ?? {}),
+      "execute",
+      () => Promise.reject(new TypeError("raw throw")),
     );
-    const run = (index: number, input: ActivityExecuteInput): Promise<unknown> => {
-      const execute = executes[index];
-      if (execute === undefined) return Promise.reject(new TypeError("raw throw"));
-      return execute(input, (next) => run(index + 1, next));
-    };
-    const thrown = await run(0, { args: [], headers: {} }).catch((error: unknown) => error);
+    const thrown = await execute({ args: [], headers: {} }).catch((error: unknown) => error);
 
     expect(thrown).toBeInstanceOf(ApplicationFailure);
     const end = expectDefined(

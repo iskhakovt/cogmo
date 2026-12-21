@@ -4,9 +4,14 @@
  * outside `scrubActivityFailures`, so the end line reads the scrubbed failure.
  *
  * A line holds ids, kinds, counts and durations only. An activity's arguments
- * reach it only through the keys an `AttemptKeyExtractor` picks, a result only
- * as its `kind`, a failure only as its type, and a kind or type that isn't a
- * snake-case word reads `other`.
+ * reach it only through the keys an `AttemptKeyExtractor` picks, each kept only
+ * when its value has its key's type; a result only as its `kind`, a failure
+ * only as its type, and a kind or type that isn't a snake-case word reads
+ * `other`.
+ *
+ * Logging never changes how an attempt runs: whatever the extractor, the
+ * result's inspection or the logger throws, the activity runs once, its result
+ * is returned and its error rethrown unchanged.
  */
 
 import type { Context } from "@temporalio/activity";
@@ -15,6 +20,8 @@ import type { ActivityInterceptorsFactory } from "@temporalio/worker";
 import type { Logger } from "pino";
 import * as R from "remeda";
 import { match, P } from "ts-pattern";
+import { z } from "zod";
+import { UuidSchema } from "../util/uuid.js";
 import { beatRecordOf } from "./heartbeat.js";
 
 /**
@@ -42,17 +49,25 @@ export type AttemptKeyExtractor = (attempt: {
 type Cancellation =
   "timed_out" | "worker_shutdown" | "reset" | "paused" | "cancelled" | "not_found" | "unknown";
 
-/** The only keys an extractor's answer contributes, whatever else it holds. */
-const KEY_NAMES = [
-  "turnId",
-  "conversationId",
-  "generation",
-  "iteration",
-  "position",
-  "lease",
-] as const satisfies ReadonlyArray<keyof AttemptKeys>;
+const Count = z.int().nonnegative();
 
+/** The only keys an extractor's answer contributes, each with the type its value must have. */
+const KEY_SCHEMAS = {
+  turnId: UuidSchema,
+  conversationId: UuidSchema,
+  generation: Count,
+  iteration: Count,
+  position: Count,
+  lease: Count,
+} as const satisfies Record<keyof AttemptKeys, z.ZodType>;
+
+/**
+ * A result's `kind` and a failure's type are discriminants written in code, and the worker holds no
+ * closed list of every activity's, so this filter limits a value's shape, not its content.
+ */
 const KIND = /^[a-z][a-z_]{0,63}$/;
+
+type Fields = Record<string, unknown>;
 
 export function logActivityAttempts(
   logger: Logger,
@@ -61,42 +76,88 @@ export function logActivityAttempts(
   return (ctx) => ({
     inbound: {
       execute: async (input, next) => {
-        const { activityId, activityType, attempt, workflowExecution } = ctx.info;
-        const fields = {
-          activityType,
-          activityId,
-          attempt,
-          workflowId: workflowExecution?.workflowId,
-          runId: workflowExecution?.runId,
-          ...(keysOf && R.pick(keysOf({ activityType, attempt, args: input.args }), KEY_NAMES)),
-        };
-        logger.info(fields, "activity attempt started");
+        const fields = { ...total(() => idsOf(ctx), {}), ...keyFields(keysOf, ctx, input.args) };
+        write(logger, fields, "activity attempt started");
         const startedAt = performance.now();
-        const ended = (settlement: Record<string, unknown>): void => {
-          const beats = beatRecordOf(ctx);
-          logger.info(
+        const ended = (settlement: Fields): void =>
+          write(
+            logger,
             {
               ...fields,
               ...settlement,
-              ...(ctx.cancellationSignal.aborted && { cancellation: cancellationOf(ctx) }),
+              ...total(() => cancellationFields(ctx), {}),
               durationMs: Math.round(performance.now() - startedAt),
-              ...(beats !== undefined && beats),
+              // Present only for an activity whose work runs inside `heartbeating`.
+              ...total(() => beatRecordOf(ctx), undefined),
             },
             "activity attempt ended",
           );
-        };
+        let result: unknown;
         try {
-          const result = await next(input);
-          const outcome = outcomeOf(result);
-          ended({ settled: "returned", ...(outcome !== undefined && { outcome }) });
-          return result;
+          result = await next(input);
         } catch (error) {
-          ended({ settled: "failed", ...failureOf(error) });
+          ended({ settled: "failed", ...total(() => failureOf(error), { failureType: "other" }) });
           throw error;
         }
+        const outcome = total(() => outcomeOf(result), "other");
+        ended({ settled: "returned", ...(outcome !== undefined && { outcome }) });
+        return result;
       },
     },
   });
+}
+
+/** `build`'s value, or `fallback` when it throws: a line's fields never stop its activity. */
+function total<T>(build: () => T, fallback: T): T {
+  try {
+    return build();
+  } catch {
+    return fallback;
+  }
+}
+
+/** Writes a line; a logger that throws loses the line and nothing else. */
+function write(logger: Logger, fields: Fields, msg: string): void {
+  try {
+    logger.info(fields, msg);
+  } catch {
+    // The logger is the only channel a failed write could be reported on.
+  }
+}
+
+function idsOf(ctx: Context): Fields {
+  const { activityId, activityType, attempt, workflowExecution } = ctx.info;
+  return {
+    activityType,
+    activityId,
+    attempt,
+    workflowId: workflowExecution?.workflowId,
+    runId: workflowExecution?.runId,
+  };
+}
+
+/** The extractor's keys whose values have their key's type; a throw reads as the `keys` marker. */
+function keyFields(
+  keysOf: AttemptKeyExtractor | undefined,
+  ctx: Context,
+  args: ReadonlyArray<unknown>,
+): Fields {
+  if (keysOf === undefined) return {};
+  return total<Fields>(
+    () => {
+      const { activityType, attempt } = ctx.info;
+      const answer = keysOf({ activityType, attempt, args });
+      return R.pipe(
+        R.keys(KEY_SCHEMAS),
+        R.flatMap((name) => {
+          const parsed = KEY_SCHEMAS[name].safeParse(answer[name]);
+          return parsed.success ? [[name, parsed.data] as const] : [];
+        }),
+        R.fromEntries(),
+      );
+    },
+    { keys: "extractor_failed" },
+  );
 }
 
 /** `Context.cancellationDetails`' flags in precedence order, each with the value it reads as. */
@@ -110,6 +171,10 @@ const CANCELLATION_FLAGS = [
 ] as const satisfies ReadonlyArray<
   readonly [keyof NonNullable<Context["cancellationDetails"]>, Cancellation]
 >;
+
+function cancellationFields(ctx: Context): { cancellation?: Cancellation } {
+  return ctx.cancellationSignal.aborted ? { cancellation: cancellationOf(ctx) } : {};
+}
 
 function cancellationOf(ctx: Context): Cancellation {
   const details = ctx.cancellationDetails;

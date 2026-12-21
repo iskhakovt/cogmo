@@ -635,7 +635,7 @@ The major's tool table carries `retry` where the last release's carried `durable
 
 ## Operability
 
-**Every activity attempt logs one line when it starts and one when it ends.** One activity interceptor, `logActivityAttempts` (`src/temporal/attempt-log.ts`), writes both through the process logger for every activity the worker runs, the flow layer's and other modules' included. It sits on the worker's `interceptors.activity` outside `scrubActivityFailures`, so the end line reads the scrubbed failure history records; the scrub interceptor's own `activity failed` line keeps the error's text, which these lines never carry. Turn activities add their keys through `turnAttemptKeys` (`agent/handle-message/attempt-keys.ts`), which the composition root passes to the interceptor as `createTemporalWorker`'s `attemptKeys`: `src/temporal/` doesn't read domain arguments, and takes only the keys below from the extractor's answer.
+**Every activity attempt logs one line when it starts and one when it ends.** One activity interceptor, `logActivityAttempts` (`src/temporal/attempt-log.ts`), writes both through the process logger for every activity the worker runs, the flow layer's and other modules' included. It sits on the worker's `interceptors.activity` outside `scrubActivityFailures`, so the end line reads the scrubbed failure history records; the scrub interceptor's own `activity failed` line keeps the error's text, which these lines never carry. Turn activities add their keys through `turnAttemptKeys` (`agent/handle-message/attempt-keys.ts`), which the composition root passes to the interceptor as `createTemporalWorker`'s `attemptKeys`: `src/temporal/` doesn't read domain arguments, and takes only the keys below from the extractor's answer, each only when its value has the key's type: a UUID for `turnId` and `conversationId`, a non-negative safe integer for the rest. Logging never changes how an attempt runs: whatever the extractor, the result's inspection or the logger throws, the activity runs once, and its result is returned and its error rethrown unchanged.
 
 | Field | Line | Value |
 |-|-|-|
@@ -644,16 +644,17 @@ The major's tool table carries `retry` where the last release's carried `durable
 | `workflowId`, `runId` | Both | The calling workflow; a turn's `workflowId` is its `execution_key` |
 | `turnId`, `conversationId`, `generation`, `iteration`, `position` | Both, turn activities | Each only where the activity's arguments carry it ([Activities](#activities)), parsed by a Zod schema that picks only these keys |
 | `lease` | Both, `llmIteration`, `toolCall`, `completeIteration`, `degradedReply`; `interruptTurn` | `10 × generation + attempt`; `interruptTurn`'s `10 × generation + 9` ([Units](#units)) |
+| `keys` | Both, when the extractor throws | `extractor_failed`; the line then carries no domain keys |
 | `settled` | End | How the body settled: `returned` or `failed` |
 | `cancellation` | End, once `cancellationSignal` has aborted | What the worker observed, below |
 | `outcome` | End, `returned` | The kind of the result, unwrapping `resultActivity`'s `{ ok: true, value }` and `{ ok: false, error }`; absent when the result carries no kind |
 | `failureType`, `retryable` | End, `failed` | The scrubbed `ApplicationFailure`'s type and whether it retries; `other` with no `retryable` for any other throw, such as a cancellation |
 | `durationMs` | End | Since the start line |
-| `beats`, `maxBeatGapMs` | End, heartbeating activities | The count of beats and the longest gap, between two beats or from the last beat to settlement, which `heartbeating` records per attempt |
+| `beats`, `maxBeatGapMs` | End, heartbeating activities | The count of beats and the longest gap, between two consecutive beats or from the last beat to a call's settlement, which `heartbeating` records per attempt across all its calls |
 
 The end line is the worker's observation. `cancellation` is one of `timed_out`, `worker_shutdown`, `reset`, `paused`, `cancelled`, `not_found`, the first of `Context.cancellationDetails`' flags set in that order (`timedOut`, `workerShutdown`, `reset`, `paused`, `cancelRequested`, `notFound`), or `unknown` when the abort carries none. A cancelled body can still return or throw something else, which `settled` records. A killed process writes no end line.
 
-**No content.** A line holds ids, kinds, counts and durations: no argument but the keys above, no message text, name, address, tool argument or error text. `outcome` and `failureType` are recorded only when they match `^[a-z][a-z_]{0,63}$`; anything else reads `other`. The filter bounds only a value's shape; review keeps a result's `kind` and a failure's type closed unions ([temporal.md](../.agents/rules/temporal.md) → Errors).
+**No content.** A line holds ids, kinds, counts and durations: no argument but the keys above, no message text, name, address, tool argument or error text. `outcome` and `failureType` are recorded only when they match `^[a-z][a-z_]{0,63}$`; anything else reads `other`. The filter limits a value's shape, not its content: a result's `kind` and a failure's type are discriminants written in code, and the worker holds no closed list of every activity's, so a snake-case word an activity puts there is written as it is.
 
 | Seen | Means | Check next |
 |-|-|-|

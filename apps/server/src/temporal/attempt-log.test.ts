@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
 import { z } from "zod";
 import { expectDefined } from "../test/assertions.js";
-import { type AttemptKeyExtractor, logActivityAttempts } from "./attempt-log.js";
+import { type AttemptKeyExtractor, type AttemptKeys, logActivityAttempts } from "./attempt-log.js";
 import { heartbeating } from "./heartbeat.js";
 
 const activity = vi.hoisted(() => ({ current: null as unknown }));
@@ -23,6 +23,8 @@ interface AttemptOptions {
   keys?: AttemptKeyExtractor;
   /** Aborts the attempt's signal with these details before the body settles. */
   cancel?: ActivityCancellationDetails | undefined;
+  /** The lines, by message, whose `logger.info` call throws. */
+  throwOn?: ReadonlyArray<string>;
 }
 
 interface Attempt {
@@ -30,6 +32,8 @@ interface Attempt {
   /** Every byte the logger wrote. */
   raw: string;
   settled: Promise<unknown>;
+  /** How many times the interceptor called the activity. */
+  bodyRuns: () => number;
 }
 
 function fakeContext(controller: AbortController, details: { current: unknown }): Context {
@@ -58,6 +62,12 @@ function attempt(options: AttemptOptions): Attempt {
       },
     }),
   );
+  const throwOn = options.throwOn ?? [];
+  const write = logger.info.bind(logger);
+  vi.spyOn(logger, "info").mockImplementation((fields: unknown, msg?: string) => {
+    if (msg !== undefined && throwOn.includes(msg)) throw new Error("logger down");
+    write(fields, msg);
+  });
   const controller = new AbortController();
   const details = { current: undefined as unknown };
   const ctx = fakeContext(controller, details);
@@ -66,7 +76,9 @@ function attempt(options: AttemptOptions): Attempt {
     logActivityAttempts(logger, options.keys)(ctx).inbound?.execute,
     "execute",
   );
+  let bodyRuns = 0;
   const settled = execute({ args: options.args ?? [], headers: {} }, async () => {
+    bodyRuns += 1;
     if ("cancel" in options) {
       details.current = options.cancel;
       controller.abort();
@@ -81,6 +93,7 @@ function attempt(options: AttemptOptions): Attempt {
       return chunks.join("");
     },
     settled,
+    bodyRuns: () => bodyRuns,
   };
 }
 
@@ -94,6 +107,11 @@ function endLine(run: Attempt): Record<string, unknown> {
 const LineSchema = z.record(z.string(), z.unknown());
 
 const TurnArgsSchema = z.object({ turnId: z.string(), generation: z.number() });
+
+const TURN_ID = "0193f1a2-7b3c-7d4e-8f50-6a7b8c9d0e1f";
+const CONVERSATION_ID = "0193f1a2-7b3c-7d4e-8f50-6a7b8c9d0e2a";
+const STARTED = "activity attempt started";
+const ENDED = "activity attempt ended";
 
 const IDS = {
   activityType: "llmIteration",
@@ -227,20 +245,109 @@ describe("logActivityAttempts", () => {
     });
     const run = attempt({
       keys,
-      args: [{ turnId: "t-1", generation: 1, iteration: 3, text: PLANTED }],
+      args: [{ turnId: TURN_ID, generation: 1, iteration: 3, text: PLANTED }],
       next: async () => ({ kind: "continue" }),
     });
     await run.settled;
     expect(keys).toHaveBeenCalledWith({
       activityType: "llmIteration",
       attempt: 2,
-      args: [{ turnId: "t-1", generation: 1, iteration: 3, text: PLANTED }],
+      args: [{ turnId: TURN_ID, generation: 1, iteration: 3, text: PLANTED }],
     });
     for (const line of run.lines) {
-      expect(line).toMatchObject({ turnId: "t-1", generation: 1, lease: 12 });
+      expect(line).toMatchObject({ turnId: TURN_ID, generation: 1, lease: 12 });
       expect(line).not.toHaveProperty("prompt");
       expect(line).not.toHaveProperty("iteration");
     }
+  });
+
+  it("keeps a key only when its value has the key's type", async () => {
+    const run = attempt({
+      // Intentionally invalid values, as an extractor's answer could hold at run time.
+      keys: () =>
+        ({
+          turnId: "Alice",
+          conversationId: { id: CONVERSATION_ID },
+          generation: 1.5,
+          iteration: -1,
+          position: Number.MAX_SAFE_INTEGER + 1,
+          lease: 12,
+        }) as unknown as AttemptKeys,
+      next: async () => ({ kind: "continue" }),
+    });
+    await run.settled;
+    for (const line of run.lines) {
+      expect(line).toMatchObject({ lease: 12 });
+      for (const name of ["turnId", "conversationId", "generation", "iteration", "position"]) {
+        expect(line).not.toHaveProperty(name);
+      }
+    }
+    const valid = attempt({
+      keys: () => ({ turnId: TURN_ID, conversationId: CONVERSATION_ID, iteration: 0, position: 3 }),
+      next: async () => undefined,
+    });
+    await valid.settled;
+    expect(endLine(valid)).toMatchObject({
+      turnId: TURN_ID,
+      conversationId: CONVERSATION_ID,
+      iteration: 0,
+      position: 3,
+    });
+  });
+
+  it("runs the activity and writes both lines without keys when the extractor throws", async () => {
+    const result = { kind: "final" };
+    const run = attempt({
+      keys: () => {
+        throw new Error(PLANTED);
+      },
+      next: async () => result,
+    });
+    expect(await run.settled).toBe(result);
+    expect(run.bodyRuns()).toBe(1);
+    expect(run.lines).toHaveLength(2);
+    for (const line of run.lines) {
+      expect(line).toMatchObject({ ...IDS, keys: "extractor_failed" });
+    }
+    expect(endLine(run)).toMatchObject({ settled: "returned", outcome: "final" });
+    expect(run.raw).not.toContain("Alice");
+  });
+
+  it("returns the activity's result and rethrows its error unchanged when the logger throws", async () => {
+    const result = { kind: "final" };
+    const ending = attempt({ throwOn: [ENDED], next: async () => result });
+    expect(await ending.settled).toBe(result);
+    expect(ending.bodyRuns()).toBe(1);
+
+    const both = attempt({ throwOn: [STARTED, ENDED], next: async () => result });
+    expect(await both.settled).toBe(result);
+    expect(both.bodyRuns()).toBe(1);
+
+    const error = ApplicationFailure.create({ type: "provider_unavailable" });
+    const failing = attempt({ throwOn: [STARTED, ENDED], next: () => Promise.reject(error) });
+    await expect(failing.settled).rejects.toBe(error);
+    expect(failing.bodyRuns()).toBe(1);
+  });
+
+  it("returns the result and rethrows the error unchanged when reading either throws", async () => {
+    const result = {
+      get ok(): boolean {
+        throw new Error(PLANTED);
+      },
+    };
+    const returning = attempt({ next: async () => result });
+    expect(await returning.settled).toBe(result);
+    expect(endLine(returning)).toMatchObject({ settled: "returned", outcome: "other" });
+
+    const error = Object.defineProperty(ApplicationFailure.create({}), "type", {
+      get: () => {
+        throw new Error(PLANTED);
+      },
+    });
+    const failing = attempt({ next: () => Promise.reject(error) });
+    await expect(failing.settled).rejects.toBe(error);
+    expect(endLine(failing)).toMatchObject({ settled: "failed", failureType: "other" });
+    expect(returning.raw + failing.raw).not.toContain("Alice");
   });
 
   it("ends a heartbeating attempt with its beats and its longest gap, the last beat to settlement included", async () => {
@@ -259,16 +366,33 @@ describe("logActivityAttempts", () => {
     expect(endLine(run)).toMatchObject({ outcome: "final", beats: 3, maxBeatGapMs: 5_000 });
   });
 
-  it("writes no content planted in arguments, results, failure types or messages", async () => {
-    const keys: AttemptKeyExtractor = () => ({ turnId: "t-1" });
+  it("writes no content planted in arguments, keys, results, failure types or messages", async () => {
+    // The extractor hands planted content back under every permitted key, as a careless one could.
+    const keys: AttemptKeyExtractor = ({ args }) =>
+      ({
+        turnId: PLANTED,
+        conversationId: args,
+        generation: PLANTED,
+        iteration: { text: PLANTED },
+        position: [PLANTED],
+        lease: PLANTED,
+      }) as unknown as AttemptKeys;
     const runs = [
       attempt({
         keys,
         args: [PLANTED, { text: PLANTED }],
         next: async () => ({ kind: PLANTED, text: PLANTED }),
       }),
-      attempt({ keys, next: async () => ({ ok: true, value: { kind: "final", reply: PLANTED } }) }),
-      attempt({ keys, next: async () => ({ ok: false, error: { kind: "x", detail: PLANTED } }) }),
+      attempt({
+        keys,
+        args: [{ text: PLANTED }],
+        next: async () => ({ ok: true, value: { kind: "final", reply: PLANTED } }),
+      }),
+      attempt({
+        keys,
+        args: [{ text: PLANTED }],
+        next: async () => ({ ok: false, error: { kind: PLANTED, detail: PLANTED } }),
+      }),
       attempt({
         keys,
         next: () =>
@@ -285,6 +409,7 @@ describe("logActivityAttempts", () => {
       expect(run.lines).toHaveLength(2);
     }
     expect(endLine(expectDefined(runs[0])).outcome).toBe("other");
+    expect(endLine(expectDefined(runs[2])).outcome).toBe("other");
     expect(endLine(expectDefined(runs[3])).failureType).toBe("other");
   });
 });

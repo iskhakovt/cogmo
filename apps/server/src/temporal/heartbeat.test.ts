@@ -1,14 +1,16 @@
 import type { Context } from "@temporalio/activity";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { mock } from "vitest-mock-extended";
+import { expectDefined } from "../test/assertions.js";
 import { beatRecordOf, heartbeating } from "./heartbeat.js";
 
 const context = vi.hoisted(() => {
-  const state = {
-    heartbeat: vi.fn<() => void>(),
-    controller: new AbortController(),
+  const state: {
+    heartbeat: () => void;
+    controller: AbortController;
     // One object per attempt, as the worker's `Context` is.
-    current: {} as object,
-  };
+    current: Context | undefined;
+  } = { heartbeat: vi.fn<() => void>(), controller: new AbortController(), current: undefined };
   return state;
 });
 
@@ -18,17 +20,15 @@ vi.mock("@temporalio/activity", () => ({
 
 function freshAttempt(): void {
   context.controller = new AbortController();
-  context.current = {
+  context.current = mock<Context>({
     heartbeat: context.heartbeat,
-    get cancellationSignal() {
-      return context.controller.signal;
-    },
-  };
+    cancellationSignal: context.controller.signal,
+  });
 }
 
 /** The record of the attempt the mock's `Context.current()` returns. */
 function currentRecord() {
-  return beatRecordOf(context.current as unknown as Context);
+  return beatRecordOf(expectDefined(context.current, "context"));
 }
 
 /** Work that settles only when `signal` aborts, or when the test resolves it. */
@@ -112,7 +112,7 @@ describe("heartbeating", () => {
       },
       { intervalMs: 5_000 },
     );
-    expect(currentRecord()).toBeUndefined();
+    expect(currentRecord()).toEqual({ beats: 1, maxBeatGapMs: 0 });
     await vi.advanceTimersByTimeAsync(10_000);
     // Two beats after the entry beat, then 4.5 s more: below the interval.
     await vi.advanceTimersByTimeAsync(4_500);
@@ -154,6 +154,49 @@ describe("heartbeating", () => {
     const firstAttempt = currentRecord();
     freshAttempt();
     expect(firstAttempt).toEqual({ beats: 1, maxBeatGapMs: 0 });
+    expect(currentRecord()).toBeUndefined();
+  });
+
+  it("records the attempt's true longest gap across overlapping calls", async () => {
+    const finishes: Array<() => void> = [];
+    const pending = (signal: AbortSignal): Promise<string> => {
+      const work = pendingWork(signal);
+      finishes.push(work.finish);
+      return work.promise;
+    };
+    const first = heartbeating(pending, { intervalMs: 4_000 });
+    await vi.advanceTimersByTimeAsync(2_000);
+    const second = heartbeating(pending, { intervalMs: 4_000 });
+    // Beats at 0, 2, 4, 6, 8 and 10 s, then both settle at 11 s.
+    await vi.advanceTimersByTimeAsync(9_000);
+    for (const finish of finishes) finish();
+    await Promise.all([first, second]);
+    expect(currentRecord()).toEqual({ beats: 6, maxBeatGapMs: 2_000 });
+  });
+
+  it("counts the gap between two calls made one after another", async () => {
+    const first = heartbeating(() => new Promise((resolve) => setTimeout(resolve, 3_000)), {
+      intervalMs: 5_000,
+    });
+    await vi.advanceTimersByTimeAsync(3_000);
+    await first;
+    await vi.advanceTimersByTimeAsync(4_000);
+    const second = heartbeating(() => new Promise((resolve) => setTimeout(resolve, 1_000)), {
+      intervalMs: 5_000,
+    });
+    await vi.advanceTimersByTimeAsync(1_000);
+    await second;
+    // The first call's beat at 0 s, the second's at 7 s.
+    expect(currentRecord()).toEqual({ beats: 2, maxBeatGapMs: 7_000 });
+  });
+
+  it("refuses an interval that is not a finite number above zero before the work starts", async () => {
+    for (const intervalMs of [0, -5_000, Number.NaN, Number.POSITIVE_INFINITY, 2 ** 31]) {
+      const work = vi.fn(async () => "done");
+      await expect(heartbeating(work, { intervalMs })).rejects.toThrow(RangeError);
+      expect(work).not.toHaveBeenCalled();
+    }
+    expect(context.heartbeat).not.toHaveBeenCalled();
     expect(currentRecord()).toBeUndefined();
   });
 });
