@@ -2,10 +2,13 @@
  * `turnWorkflow` on the dev server over fake `TurnActivities`, scripted per
  * conversation: admission's outcomes, a plain turn through the turn lane,
  * tool groups by parallel safety and retry class, the degrade sources and the
- * cap, `turn_failed` and `stale`, each provider kind out of attempts and the
- * exit that follows, deliveries and telemetry emits out of attempts, a native
- * cancel and the lane's report of it, continue-as-new under a lowered history
- * bound, and no content in history.
+ * cap, `turn_failed` and `stale`, a terminal kind out of attempts and the
+ * exit that follows, each pausing kind's pause, timer and resume, the pause
+ * ceiling and `MAX_PAUSES`, deliveries and telemetry emits out of attempts, a
+ * native cancel, a paused turn's included, and the lane's report of it,
+ * continue-as-new at a boundary and at a resume under a lowered history bound,
+ * and no content in history. The pause tests run the test bundle's short
+ * pause limits.
  * The fakes make no model call, so the file has no cassette.
  */
 
@@ -27,6 +30,7 @@ import {
   startFlowHarness,
   until,
 } from "../temporal/test/harness.js";
+import { TEST_TURN_LIMITS } from "../temporal/test/turn.workflow.js";
 import { expectDefined } from "../test/assertions.js";
 import { cooldownClearedEventId } from "./cooldown.js";
 import type { CompleteIterationVerdict } from "./handle-message/complete-iteration.js";
@@ -45,7 +49,11 @@ import {
   type TurnFailKind,
   turnFailedWriteKey,
 } from "./handle-message/turn-activities.js";
-import { type TurnWorkflowResult, turnStateQuery } from "./handle-message.workflow.js";
+import {
+  type TurnPhase,
+  type TurnWorkflowResult,
+  turnStateQuery,
+} from "./handle-message.workflow.js";
 import type { TurnStatusValue } from "./store/schema.js";
 import { turnFunctions } from "./turn-functions.js";
 
@@ -60,8 +68,20 @@ function crash(what: string): Error {
   return new Error(`${what}: ${MARKER}`);
 }
 
-type LlmStep =
-  LlmIterationVerdict | { fail: ProviderFailureKind } | { kind: "stale" } | { kind: "block" };
+/** A provider kind, or a timeout, out of attempts. */
+type FailingKind = ProviderFailureKind | "timed_out";
+
+/**
+ * An activity that fails with `fail` while the turn has taken fewer than
+ * `pauses` pauses (absent: always), then answers `then` (absent: `final`).
+ */
+interface Failing {
+  fail: FailingKind;
+  pauses?: number;
+  then?: LlmIterationVerdict;
+}
+
+type LlmStep = LlmIterationVerdict | Failing | { kind: "stale" } | { kind: "block" };
 
 /** One conversation's scripted turn. */
 interface Script {
@@ -69,7 +89,7 @@ interface Script {
   admit: AdmitTurnVerdict | "not_found" | "throw";
   /** How long admission takes. */
   admitDelayMs: number;
-  prepare: PreparedTurn | { fail: ProviderFailureKind };
+  prepare: PreparedTurn | Failing;
   /** `llmIteration`'s answer by iteration, from 1; past the end, `continue`. */
   iterations: LlmStep[];
   /** A call's answer by position and attempt; a throw fails the attempt. */
@@ -90,8 +110,12 @@ interface Script {
   terminateOnNotice: boolean;
   /** The best-effort activities (the notices, `failDelivery`, `announceReply`) fail non-retryably. */
   bestEffortThrows: boolean;
-  /** `loadTurnFlags`' status by call, from 0; past the end, `open`. */
+  /** `loadTurnFlags`' status by call, from 0; past the end, the turn's own. */
   flags: TurnStatusValue[];
+  /** `pauseTurn` and `resumeTurn` read the turn with this status, and return `stale`. */
+  staleAt: { activity: "pauseTurn" | "resumeTurn"; status: TurnStatusValue } | null;
+  /** Another writer fails the turn after the first read of it paused. */
+  failWhilePaused: boolean;
 }
 
 interface Call {
@@ -101,10 +125,20 @@ interface Call {
   at: number;
 }
 
-/** The scripted admission's claim time. */
-const ADMITTED_AT = "2026-12-21T09:00:00.000Z";
+/** Longer than `TURN_HEARTBEAT_TIMEOUT` (15 s), so the server times a silent attempt out. */
+const SILENCE_MS = 17_000;
+
+/** `turnWorkflow`'s pause ceiling. */
+const CEILING_MS = 24 * 60 * 60 * 1_000;
+
+/** An admission's claim time `agoMs` before now: the pause clock's origin. */
+function admittedAt(agoMs = 0): string {
+  return new Date(Date.now() - agoMs).toISOString();
+}
 
 const scripts = new Map<string, Script>();
+/** The turn's status and pause generation as the pause fakes keep them, per conversation. */
+const turnStates = new Map<string, { status: TurnStatusValue; generation: number }>();
 const turnToConversation = new Map<string, string>();
 const calls = new Map<string, Call[]>();
 /** Tool calls in flight per conversation, and the most at once. */
@@ -112,7 +146,7 @@ const inFlight = new Map<string, { now: number; max: number }>();
 
 function script(overrides: Partial<Script>): Script {
   return {
-    admit: { kind: "admitted", turnId: randomUUID(), admittedAt: ADMITTED_AT },
+    admit: { kind: "admitted", turnId: randomUUID(), admittedAt: admittedAt() },
     admitDelayMs: 0,
     prepare: { kind: "prepared", voice: false },
     iterations: [{ kind: "final" }],
@@ -132,8 +166,33 @@ function script(overrides: Partial<Script>): Script {
     terminateOnNotice: false,
     bestEffortThrows: false,
     flags: [],
+    staleAt: null,
+    failWhilePaused: false,
     ...overrides,
   };
+}
+
+function turnState(conversationId: string): { status: TurnStatusValue; generation: number } {
+  const state = turnStates.get(conversationId) ?? { status: "open", generation: 0 };
+  turnStates.set(conversationId, state);
+  return state;
+}
+
+/** Whether a `Failing` step still fails at the turn's generation. */
+function stillFailing(step: Failing, generation: number): boolean {
+  return generation < (step.pauses ?? Number.POSITIVE_INFINITY);
+}
+
+/**
+ * A failure of `kind` as the activity ends with it: a timeout by going
+ * silent past `TURN_HEARTBEAT_TIMEOUT`, so the server times the attempt out.
+ */
+async function failWith(kind: FailingKind): Promise<Result<never, { kind: ProviderFailureKind }>> {
+  if (kind === "timed_out") {
+    await sleep(SILENCE_MS);
+    throw new Error("unreachable: the server timed the silent attempt out");
+  }
+  return err({ kind });
 }
 
 function conversationOf(args: { conversationId?: unknown; turnId?: unknown }): string {
@@ -191,7 +250,12 @@ const fakePrepareTurn = resultActivity(
     turnId: string;
   }): Promise<Result<PreparedTurn, { kind: ProviderFailureKind }>> => {
     const s = record("prepareTurn", args);
-    return "fail" in s.prepare ? err({ kind: s.prepare.fail }) : ok(s.prepare);
+    const { prepare } = s;
+    if (!("fail" in prepare)) return ok(prepare);
+    const { generation } = turnState(conversationOf(args));
+    return stillFailing(prepare, generation)
+      ? await failWith(prepare.fail)
+      : ok({ kind: "prepared", voice: false });
   },
   PROVIDER_DISPOSITIONS,
 );
@@ -204,7 +268,11 @@ const fakeLlmIteration = resultActivity(
   }): Promise<Result<LlmIterationVerdict, { kind: ProviderFailureKind } | { kind: "stale" }>> => {
     const s = record("llmIteration", args);
     const step: LlmStep = s.iterations[args.iteration - 1] ?? { kind: "continue" };
-    if ("fail" in step) return err({ kind: step.fail });
+    if ("fail" in step) {
+      return stillFailing(step, args.generation)
+        ? await failWith(step.fail)
+        : ok(step.then ?? { kind: "final" });
+    }
     return match(step)
       .returnType<Promise<Result<LlmIterationVerdict, { kind: "stale" }>>>()
       .with({ kind: "stale" }, async () => err({ kind: "stale" }))
@@ -311,16 +379,37 @@ const activities: TurnActivities = {
   },
   loadTurnFlags: async (args) => {
     const s = record("loadTurnFlags", args);
-    const seen = ranSoFar(conversationOf(args), "loadTurnFlags");
-    return { status: s.flags[seen - 1] ?? "open", generation: 0 };
+    const conversationId = conversationOf(args);
+    const seen = ranSoFar(conversationId, "loadTurnFlags");
+    const state = turnState(conversationId);
+    const status = s.flags[seen - 1] ?? state.status;
+    if (s.failWhilePaused && state.status === "paused") state.status = "failed";
+    return { status, generation: state.generation };
   },
   pauseTurn: async (args) => {
-    record("pauseTurn", args);
-    return { kind: "paused", generation: args.generation };
+    const s = record("pauseTurn", args);
+    const state = turnState(args.conversationId);
+    if (s.staleAt?.activity === "pauseTurn") {
+      return { kind: "stale", status: s.staleAt.status, generation: state.generation };
+    }
+    if (state.status === "open" && state.generation === args.generation - 1) {
+      state.status = "paused";
+      state.generation = args.generation;
+    }
+    return state.status === "paused" && state.generation === args.generation
+      ? { kind: "paused", generation: state.generation }
+      : { kind: "stale", status: state.status, generation: state.generation };
   },
   resumeTurn: async (args) => {
-    record("resumeTurn", args);
-    return { kind: "resumed" };
+    const s = record("resumeTurn", args);
+    const state = turnState(args.conversationId);
+    if (s.staleAt?.activity === "resumeTurn") {
+      return { kind: "stale", status: s.staleAt.status, generation: state.generation };
+    }
+    if (state.status === "paused" && state.generation === args.generation) state.status = "open";
+    return state.status === "open" && state.generation === args.generation
+      ? { kind: "resumed" }
+      : { kind: "stale", status: state.status, generation: state.generation };
   },
   failTurnAndArm: async (args) => {
     const s = record("failTurnAndArm", args);
@@ -704,49 +793,48 @@ describe("turnWorkflow: a turn another writer settled", () => {
 });
 
 describe("turnWorkflow: the exit", () => {
-  it.each<ProviderFailureKind>(["provider_unavailable", "auth", "billing", "bad_request"])(
-    "fails the turn with %s out of attempts: stream closed failed, Fail, entered, the notice",
-    async (kind) => {
-      const turnId = randomUUID();
-      const ran = await runScripted(
-        script({
-          admit: { kind: "admitted", turnId, admittedAt: ADMITTED_AT },
-          iterations: [{ fail: kind }],
-          fail: {
-            kind: "armed",
-            turnId,
-            lastErroredAt: new Date().toISOString(),
-            cooldownSeconds: 60,
-            consecutiveFailures: 1,
-            causeClass: kind === "provider_unavailable" ? "A" : "B",
-          },
-        }),
-        "turnWorkflow",
-      );
-      expect(ran.result).toEqual({ status: "failed", kind });
-      expect(callsOf(ran, "llmIteration")).toHaveLength(kind === "provider_unavailable" ? 3 : 1);
-      expect(names(ran).slice(-3)).toEqual(["finishStream", "failTurnAndArm", "notifyTurnFailure"]);
-      expect(callsOf(ran, "finishStream").map((c) => c.args.ending)).toEqual(["failed"]);
-      expect(expectDefined(callsOf(ran, "failTurnAndArm")[0], "Fail").args).toEqual({
-        conversationId: ran.conversationId,
-        executionKey: ran.workflowId,
-        kind,
-        writeKey: turnFailedWriteKey(ran.workflowId),
-      });
-      expect(expectDefined(callsOf(ran, "notifyTurnFailure")[0], "notice").args).toEqual({
-        conversationId: ran.conversationId,
-        turnId,
-      });
-      expect(emitted(ran.conversationId)).toEqual([
-        expect.objectContaining({
-          name: "conversation/cooldown/entered",
-          id: `cooldown-entered-${turnFailedWriteKey(ran.workflowId)}`,
-          data: expect.objectContaining({ runId: ran.workflowId, consecutiveFailures: 1 }),
-        }),
-      ]);
-      if (kind === "bad_request") await recordHistory(flow, "turn-failed", ran.workflowId, null);
-    },
-  );
+  it("fails the turn with bad_request out of attempts: stream closed failed, Fail, entered, the notice", async () => {
+    const kind = "bad_request";
+    const turnId = randomUUID();
+    const ran = await runScripted(
+      script({
+        admit: { kind: "admitted", turnId, admittedAt: admittedAt() },
+        iterations: [{ fail: kind }],
+        fail: {
+          kind: "armed",
+          turnId,
+          lastErroredAt: new Date().toISOString(),
+          cooldownSeconds: 60,
+          consecutiveFailures: 1,
+          causeClass: "B",
+        },
+      }),
+      "turnWorkflow",
+    );
+    expect(ran.result).toEqual({ status: "failed", kind });
+    expect(callsOf(ran, "llmIteration")).toHaveLength(1);
+    expect(names(ran)).not.toContain("pauseTurn");
+    expect(names(ran).slice(-3)).toEqual(["finishStream", "failTurnAndArm", "notifyTurnFailure"]);
+    expect(callsOf(ran, "finishStream").map((c) => c.args.ending)).toEqual(["failed"]);
+    expect(expectDefined(callsOf(ran, "failTurnAndArm")[0], "Fail").args).toEqual({
+      conversationId: ran.conversationId,
+      executionKey: ran.workflowId,
+      kind,
+      writeKey: turnFailedWriteKey(ran.workflowId),
+    });
+    expect(expectDefined(callsOf(ran, "notifyTurnFailure")[0], "notice").args).toEqual({
+      conversationId: ran.conversationId,
+      turnId,
+    });
+    expect(emitted(ran.conversationId)).toEqual([
+      expect.objectContaining({
+        name: "conversation/cooldown/entered",
+        id: `cooldown-entered-${turnFailedWriteKey(ran.workflowId)}`,
+        data: expect.objectContaining({ runId: ran.workflowId, consecutiveFailures: 1 }),
+      }),
+    ]);
+    await recordHistory(flow, "turn-failed", ran.workflowId, null);
+  });
 
   it("fails the turn with prepareTurn's terminal kind", async () => {
     const ran = await runScripted(script({ prepare: { fail: "bad_request" } }), "turnWorkflow");
@@ -766,10 +854,10 @@ describe("turnWorkflow: the exit", () => {
 
   it("retries Fail past five attempts until it commits", { timeout: 90_000 }, async () => {
     const ran = await runScripted(
-      script({ iterations: [{ fail: "auth" }], failThrows: 5 }),
+      script({ iterations: [{ fail: "bad_request" }], failThrows: 5 }),
       "turnWorkflow",
     );
-    expect(ran.result).toEqual({ status: "failed", kind: "auth" });
+    expect(ran.result).toEqual({ status: "failed", kind: "bad_request" });
     expect(callsOf(ran, "failTurnAndArm").map((c) => c.attempt)).toEqual([1, 2, 3, 4, 5, 6]);
     expect(names(ran)).toContain("notifyTurnFailure");
   });
@@ -798,6 +886,207 @@ describe("turnWorkflow: the exit", () => {
       conversationId: ran.conversationId,
       turnId,
     });
+  });
+});
+
+/** The generations the run's `activity` calls carried, in order. */
+function generations(ran: { calls: Call[] }, activity: keyof TurnActivities): unknown[] {
+  return callsOf(ran, activity).map((c) => c.args.generation);
+}
+
+/** The pause timers the run started, in ms, as its history records them. */
+async function pauseTimers(workflowId: string): Promise<number[]> {
+  const history = await flow.temporal.client.workflow.getHandle(workflowId).fetchHistory();
+  return (history.events ?? []).flatMap((event) => {
+    const timeout = event.timerStartedEventAttributes?.startToFireTimeout;
+    if (timeout === undefined || timeout === null) return [];
+    return [Number(timeout.seconds ?? 0) * 1_000 + Math.round((timeout.nanos ?? 0) / 1e6)];
+  });
+}
+
+/**
+ * Each timer's duration is its wake time less the workflow clock when it
+ * started, which runs on by the read before it: a few ms short of the pause's.
+ */
+function expectTimers(timers: number[], pauses: number[]): void {
+  expect(timers).toHaveLength(pauses.length);
+  for (const [index, pause] of pauses.entries()) {
+    expect(timers[index]).toBeLessThanOrEqual(pause);
+    expect(timers[index]).toBeGreaterThan(pause - 50);
+  }
+}
+
+describe("turnWorkflow: pauses", () => {
+  it.each<[keyof TurnActivities, FailingKind, Partial<Script>]>([
+    [
+      "prepareTurn",
+      "provider_unavailable",
+      { prepare: { fail: "provider_unavailable", pauses: 1 } },
+    ],
+    ["prepareTurn", "auth", { prepare: { fail: "auth", pauses: 1 } }],
+    ["prepareTurn", "billing", { prepare: { fail: "billing", pauses: 1 } }],
+    [
+      "llmIteration",
+      "provider_unavailable",
+      { iterations: [{ fail: "provider_unavailable", pauses: 1 }] },
+    ],
+    ["llmIteration", "auth", { iterations: [{ fail: "auth", pauses: 1 }] }],
+    ["llmIteration", "billing", { iterations: [{ fail: "billing", pauses: 1 }] }],
+  ])(
+    "pauses %s's %s out of attempts, resumes on the timer and completes the turn",
+    async (activity, kind, overrides) => {
+      const ran = await runScripted(script(overrides), "turnPauseTestWorkflow");
+      expect(ran.result).toMatchObject({ status: "completed" });
+      expect(callsOf(ran, "pauseTurn").map((c) => c.args)).toEqual([
+        { conversationId: ran.conversationId, turnId: ran.turnId, reason: kind, generation: 1 },
+      ]);
+      expect(callsOf(ran, "resumeTurn").map((c) => c.args)).toEqual([
+        { conversationId: ran.conversationId, turnId: ran.turnId, generation: 1 },
+      ]);
+      const attempts = kind === "auth" || kind === "billing" ? 1 : 3;
+      expect(callsOf(ran, activity)).toHaveLength(attempts + 1);
+      // The wait reads the turn at the pause and at the timer's wake, resumes
+      // it, and runs the paused activity again at the new generation.
+      const pausedAt = names(ran).indexOf("pauseTurn");
+      expect(names(ran).slice(pausedAt, pausedAt + 5)).toEqual([
+        "pauseTurn",
+        "loadTurnFlags",
+        "loadTurnFlags",
+        "resumeTurn",
+        activity,
+      ]);
+      expect(generations(ran, "llmIteration").at(-1)).toBe(1);
+      expect(names(ran)).not.toContain("failTurnAndArm");
+      expect(names(ran)).not.toContain("notifyTurnFailure");
+      expectTimers(await pauseTimers(ran.workflowId), [TEST_TURN_LIMITS.pauseTimer.initialMs]);
+      if (activity === "llmIteration" && kind === "auth") {
+        await recordHistory(flow, "turn-paused", ran.workflowId, null);
+      }
+    },
+  );
+
+  it("pauses a timeout out of attempts, resumes on the timer and completes the turn", {
+    timeout: 120_000,
+  }, async () => {
+    const ran = await runScripted(
+      script({ iterations: [{ fail: "timed_out", pauses: 1 }] }),
+      "turnPauseTestWorkflow",
+    );
+    expect(ran.result).toMatchObject({ status: "completed" });
+    expect(callsOf(ran, "pauseTurn").map((c) => c.args.reason)).toEqual(["timed_out"]);
+    expect(generations(ran, "llmIteration")).toEqual([0, 0, 0, 1]);
+    expect(generations(ran, "resumeTurn")).toEqual([1]);
+  });
+
+  it("doubles the timer for the second pause, each pause at its own generation", async () => {
+    const ran = await runScripted(
+      script({ iterations: [{ fail: "auth", pauses: 2 }] }),
+      "turnPauseTestWorkflow",
+    );
+    expect(ran.result).toMatchObject({ status: "completed" });
+    expect(generations(ran, "pauseTurn")).toEqual([1, 2]);
+    expect(generations(ran, "resumeTurn")).toEqual([1, 2]);
+    expect(generations(ran, "llmIteration")).toEqual([0, 1, 2]);
+    expectTimers(await pauseTimers(ran.workflowId), [
+      TEST_TURN_LIMITS.pauseTimer.initialMs,
+      2 * TEST_TURN_LIMITS.pauseTimer.initialMs,
+    ]);
+  });
+
+  it("fails a paused turn at the ceiling with its pause reason", async () => {
+    const turnId = randomUUID();
+    // The deadline lands inside the first pause, so its one-minute timer wakes at the deadline.
+    const ran = await runScripted(
+      script({
+        admit: { kind: "admitted", turnId, admittedAt: admittedAt(CEILING_MS - 2_000) },
+        iterations: [{ fail: "billing" }],
+        fail: { kind: "failed", turnId },
+      }),
+      "turnWorkflow",
+    );
+    expect(ran.result).toEqual({ status: "failed", kind: "billing" });
+    expect(generations(ran, "pauseTurn")).toEqual([1]);
+    expect(names(ran)).not.toContain("resumeTurn");
+    expect(names(ran).slice(-3)).toEqual(["finishStream", "failTurnAndArm", "notifyTurnFailure"]);
+    expect(callsOf(ran, "failTurnAndArm").map((c) => c.args.kind)).toEqual(["billing"]);
+    const [timer] = await pauseTimers(ran.workflowId);
+    expect(timer).toBeLessThan(2_000);
+    await recordHistory(flow, "turn-pause-ceiling", ran.workflowId, null);
+  });
+
+  it("fails a pausing failure past the deadline at once, with no pause", async () => {
+    const ran = await runScripted(
+      script({
+        admit: { kind: "admitted", turnId: randomUUID(), admittedAt: admittedAt(CEILING_MS + 1) },
+        iterations: [{ fail: "auth" }],
+      }),
+      "turnWorkflow",
+    );
+    expect(ran.result).toEqual({ status: "failed", kind: "auth" });
+    expect(names(ran)).not.toContain("pauseTurn");
+    expect(names(ran).slice(-3)).toEqual(["finishStream", "failTurnAndArm", "notifyTurnFailure"]);
+  });
+
+  it("fails the pausing failure after the last pause with its kind", async () => {
+    const ran = await runScripted(
+      script({ iterations: [{ fail: "provider_unavailable" }] }),
+      "turnPauseTestWorkflow",
+    );
+    expect(ran.result).toEqual({ status: "failed", kind: "provider_unavailable" });
+    const pauses = Array.from({ length: TEST_TURN_LIMITS.maxPauses }, (_, i) => i + 1);
+    expect(generations(ran, "pauseTurn")).toEqual(pauses);
+    expect(generations(ran, "resumeTurn")).toEqual(pauses);
+    expect(R.unique(generations(ran, "llmIteration"))).toEqual([0, ...pauses]);
+    expect(callsOf(ran, "failTurnAndArm").map((c) => c.args.kind)).toEqual([
+      "provider_unavailable",
+    ]);
+  });
+
+  it("ends superseded when another writer fails the paused turn", async () => {
+    const ran = await runScripted(
+      script({ iterations: [{ fail: "auth", pauses: 1 }], failWhilePaused: true }),
+      "turnPauseTestWorkflow",
+    );
+    expect(ran.result).toEqual({ status: "superseded", turnId: ran.turnId });
+    expect(names(ran).slice(names(ran).indexOf("pauseTurn"))).toEqual([
+      "pauseTurn",
+      "loadTurnFlags",
+      "loadTurnFlags",
+    ]);
+  });
+
+  it.each<[string, Script["staleAt"], TurnWorkflowResult]>([
+    [
+      "pauseTurn reads failed",
+      { activity: "pauseTurn", status: "failed" },
+      { status: "superseded", turnId: "" },
+    ],
+    [
+      "resumeTurn reads completed",
+      { activity: "resumeTurn", status: "completed" },
+      { status: "superseded", turnId: "" },
+    ],
+    [
+      "pauseTurn reads open",
+      { activity: "pauseTurn", status: "open" },
+      { status: "failed", kind: "internal" },
+    ],
+    [
+      "resumeTurn reads paused",
+      { activity: "resumeTurn", status: "paused" },
+      { status: "failed", kind: "internal" },
+    ],
+  ])("ends on a stale pause transition by the status it read: %s", async (_, staleAt, expected) => {
+    const ran = await runScripted(
+      script({ iterations: [{ fail: "auth", pauses: 1 }], staleAt }),
+      "turnPauseTestWorkflow",
+    );
+    expect(ran.result).toEqual(
+      expected.status === "superseded" ? { status: "superseded", turnId: ran.turnId } : expected,
+    );
+    expect(callsOf(ran, "failTurnAndArm").map((c) => c.args.kind)).toEqual(
+      expected.status === "failed" ? ["internal"] : [],
+    );
   });
 });
 
@@ -909,8 +1198,8 @@ describe("turnWorkflow: the exit's other outcomes", () => {
 
       const failed = await runScripted(
         script({
-          admit: { kind: "admitted", turnId, admittedAt: ADMITTED_AT },
-          iterations: [{ fail: "auth" }],
+          admit: { kind: "admitted", turnId, admittedAt: admittedAt() },
+          iterations: [{ fail: "bad_request" }],
           fail: {
             kind: "armed",
             turnId,
@@ -922,7 +1211,7 @@ describe("turnWorkflow: the exit's other outcomes", () => {
         }),
         "turnWorkflow",
       );
-      expect(failed.result).toEqual({ status: "failed", kind: "auth" });
+      expect(failed.result).toEqual({ status: "failed", kind: "bad_request" });
       expect(names(failed).at(-1)).toBe("notifyTurnFailure");
       for (const ran of [completed, failed]) expect(emitted(ran.conversationId)).toEqual([]);
     } finally {
@@ -967,7 +1256,7 @@ describe("turnWorkflow: a native cancel", () => {
     const turnId = randomUUID();
     const ran = await cancelDuring(
       script({
-        admit: { kind: "admitted", turnId, admittedAt: ADMITTED_AT },
+        admit: { kind: "admitted", turnId, admittedAt: admittedAt() },
         iterations: [{ kind: "block" }],
         fail: { kind: "failed", turnId },
       }),
@@ -989,6 +1278,50 @@ describe("turnWorkflow: a native cancel", () => {
     expectCancelled(ran.failure);
     expect(callsOf(ran, "failTurnAndArm").map((c) => c.args.kind)).toEqual(["cancelled"]);
     expect(names(ran).slice(-2)).toEqual(["failTurnAndArm", "notifyTurnFailure"]);
+  });
+
+  it("fails a paused turn cancelled, its phase readable while paused", async () => {
+    const conversationId = randomUUID();
+    const turnId = randomUUID();
+    const admitted = admittedAt();
+    scripts.set(
+      conversationId,
+      script({
+        admit: { kind: "admitted", turnId, admittedAt: admitted },
+        iterations: [{ fail: "auth" }],
+        fail: { kind: "failed", turnId },
+      }),
+    );
+    const event = wakeEvent(conversationId);
+    const handle = await flow.temporal.client.workflow.start("turnWorkflow", {
+      taskQueue: flow.taskQueue,
+      workflowId: flowWorkflowId("handle-message", event.id),
+      args: [event],
+    });
+    let phase: TurnPhase = { kind: "admitting" };
+    await until(async () => {
+      phase = await handle.query(turnStateQuery);
+      return phase.kind === "paused";
+    }, 15_000);
+    expect(phase).toEqual({
+      kind: "paused",
+      turnId,
+      iteration: 1,
+      reason: "auth",
+      resumeAt: expect.any(Number),
+      deadline: Date.parse(admitted) + CEILING_MS,
+      generation: 1,
+    });
+    await handle.cancel();
+    const failure = await handle.result().then(
+      () => null,
+      (error: unknown) => error,
+    );
+    expectCancelled(failure);
+    const ran = { calls: calls.get(conversationId) ?? [] };
+    expect(names(ran)).not.toContain("resumeTurn");
+    expect(names(ran).slice(-3)).toEqual(["finishStream", "failTurnAndArm", "notifyTurnFailure"]);
+    expect(callsOf(ran, "failTurnAndArm").map((c) => c.args.kind)).toEqual(["cancelled"]);
   });
 
   it("rethrows a cancel that arrived while admission opened no turn, writing no exit", async () => {
@@ -1044,7 +1377,7 @@ describe("turnWorkflow: a native cancel and the lane's report", () => {
     const turnId = randomUUID();
     const ran = await cancelOnLane(
       script({
-        admit: { kind: "admitted", turnId, admittedAt: ADMITTED_AT },
+        admit: { kind: "admitted", turnId, admittedAt: admittedAt() },
         iterations: [{ kind: "block" }],
         fail: { kind: "failed", turnId },
       }),
@@ -1061,7 +1394,7 @@ describe("turnWorkflow: a native cancel and the lane's report", () => {
     const turnId = randomUUID();
     const ran = await cancelOnLane(
       script({
-        admit: { kind: "admitted", turnId, admittedAt: ADMITTED_AT },
+        admit: { kind: "admitted", turnId, admittedAt: admittedAt() },
         iterations: [{ kind: "block" }],
         fail: { kind: "failed", turnId },
         failByKind: { terminated: { kind: "settled", turnId, status: "failed" } },
@@ -1116,8 +1449,37 @@ describe("turnWorkflow: continue-as-new", () => {
   });
 });
 
+describe("turnWorkflow: continue-as-new at a resume", () => {
+  it("continues as new once a pause resumed, and the continued run runs the paused activity again", async () => {
+    const ran = await runScripted(
+      script({ iterations: [{ fail: "auth", pauses: 1 }] }),
+      "turnContinueAsNewTestWorkflow",
+    );
+    expect(ran.result).toMatchObject({ status: "completed" });
+    expect(generations(ran, "pauseTurn")).toEqual([1]);
+    expect(generations(ran, "resumeTurn")).toEqual([1]);
+    expect(generations(ran, "llmIteration")).toEqual([0, 1]);
+    expect(callsOf(ran, "admitTurn")).toHaveLength(1);
+    expect(callsOf(ran, "prepareTurn")).toHaveLength(1);
+    const runs: string[] = [];
+    for await (const run of flow.temporal.client.workflow.list({
+      query: `WorkflowId = "${ran.workflowId}"`,
+    })) {
+      runs.push(run.status.name);
+    }
+    expect(runs).toContain("CONTINUED_AS_NEW");
+    // The continued run starts at the paused iteration: its decide, then llmIteration.
+    const resumed = names(ran).indexOf("resumeTurn");
+    expect(names(ran).slice(resumed, resumed + 3)).toEqual([
+      "resumeTurn",
+      "loadTurnFlags",
+      "llmIteration",
+    ]);
+  });
+});
+
 describe("turnWorkflow: history", () => {
-  it("holds no content an activity's error carried, across tools, a degrade and a failure", async () => {
+  it("holds no content an activity's error carried, across tools, a degrade, a failure and a pause", async () => {
     const tooled = await runScripted(
       script({
         iterations: [
@@ -1137,7 +1499,12 @@ describe("turnWorkflow: history", () => {
       }),
       "turnWorkflow",
     );
-    for (const ran of [tooled, failed]) {
+    const paused = await runScripted(
+      script({ iterations: [{ fail: "provider_unavailable", pauses: 1 }], bestEffortThrows: true }),
+      "turnPauseTestWorkflow",
+    );
+    expect(paused.result).toMatchObject({ status: "completed" });
+    for (const ran of [tooled, failed, paused]) {
       const history = await flow.temporal.client.workflow.getHandle(ran.workflowId).fetchHistory();
       const text = readable(history);
       expect(text).toContain(ran.conversationId);

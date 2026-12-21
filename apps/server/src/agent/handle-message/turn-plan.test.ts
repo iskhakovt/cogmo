@@ -12,6 +12,7 @@ import type { IterationCall } from "./llm-iteration.js";
 import {
   degradedEventFields,
   failKindOf,
+  isPausing,
   MAX_ITERATIONS,
   planCallGroups,
   shouldContinueAsNew,
@@ -47,7 +48,7 @@ describe("planCallGroups", () => {
 });
 
 describe("shouldContinueAsNew", () => {
-  const at = { continueAsNewSuggested: false, historyLength: 10, iteration: 3, firstIteration: 1 };
+  const at = { continueAsNewSuggested: false, historyLength: 10, progressed: true };
 
   it("continues past the limit or on the server's suggestion", () => {
     expect(shouldContinueAsNew(at, 100)).toBe(false);
@@ -55,10 +56,10 @@ describe("shouldContinueAsNew", () => {
     expect(shouldContinueAsNew({ ...at, continueAsNewSuggested: true }, 100)).toBe(true);
   });
 
-  it("never continues before the run's first iteration, so a continued run makes progress", () => {
+  it("never continues before the run has made progress, so a continued run makes progress", () => {
     expect(
       shouldContinueAsNew(
-        { continueAsNewSuggested: true, historyLength: 1_000, iteration: 4, firstIteration: 4 },
+        { continueAsNewSuggested: true, historyLength: 1_000, progressed: false },
         100,
       ),
     ).toBe(false);
@@ -96,6 +97,45 @@ describe("failKindOf", () => {
     expect(() => failKindOf(cancelled)).toThrow(cancelled);
     const other = new Error("workflow bug");
     expect(() => failKindOf(other)).toThrow(other);
+  });
+});
+
+describe("isPausing", () => {
+  it("pauses on auth, billing, provider_unavailable and timed_out", () => {
+    for (const kind of ["auth", "billing", "provider_unavailable", "timed_out"] as const) {
+      expect(isPausing(kind)).toBe(true);
+    }
+  });
+
+  it("fails on every other kind", () => {
+    for (const kind of [
+      "internal",
+      "abandoned",
+      "bad_request",
+      "cancelled",
+      "terminated",
+    ] as const) {
+      expect(isPausing(kind)).toBe(false);
+    }
+  });
+
+  it("pauses a timeout or a pausing provider kind out of attempts, and fails a bad request or a bug", () => {
+    const timeout = new TimeoutFailure("timed out", undefined, TimeoutType.START_TO_CLOSE);
+    expect(isPausing(failKindOf(activityFailure(timeout)))).toBe(true);
+    const unavailable = ApplicationFailure.create({
+      type: "provider_unavailable",
+      message: "provider_unavailable",
+      details: [{ kind: "provider_unavailable" }],
+    });
+    expect(isPausing(failKindOf(activityFailure(unavailable)))).toBe(true);
+    const badRequest = ApplicationFailure.create({
+      type: "bad_request",
+      message: "bad_request",
+      details: [{ kind: "bad_request" }],
+    });
+    expect(isPausing(failKindOf(activityFailure(badRequest)))).toBe(false);
+    const bug = ApplicationFailure.create({ type: "TypeError", message: "bug" });
+    expect(isPausing(failKindOf(activityFailure(bug)))).toBe(false);
   });
 });
 
