@@ -549,6 +549,42 @@ describe("persistTurn", () => {
       ]);
     });
 
+    it.each([
+      { text: "here it is" },
+      // Append-only: the final iteration has no text.
+      { text: "" },
+    ])("owes a covered session the media its stream didn't send (text $text)", async ({ text }) => {
+      const { step, deps, deliveries } = setup({ targets: TWO_TARGETS });
+      const image: Message[] = [
+        {
+          role: "assistant",
+          content: [{ type: "tool_use", id: "t1", name: "generate_image", input: {} }],
+        },
+        {
+          role: "user",
+          content: [
+            {
+              type: "tool_result",
+              toolUseId: "t1",
+              content: JSON.stringify({ path: "generated/a.png", mediaType: "image/png" }),
+            },
+          ],
+        },
+      ];
+
+      // The stream covered `s-stream` and finished cleanly, but its photo send failed.
+      await persistTurn(step, deps, {
+        ...ARGS,
+        result: { ...RESULT, text, newMessages: [...image, ...RESULT.newMessages] },
+        stream: { mediaSent: [], coveredSessionIds: ["s-stream"] },
+      });
+
+      expect(recorded(deliveries)).toEqual([
+        { sessionId: "s-stream", part: "text", status: "owed", reason: null },
+        { sessionId: "s-batch", part: "text", status: "owed", reason: null },
+      ]);
+    });
+
     it("records none on a re-run after the commit, or for a failed turn", async () => {
       const rerun = setup({ turn: turnFixture("completed") });
       await persistTurn(rerun.step, rerun.deps, ARGS);

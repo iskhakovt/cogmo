@@ -402,7 +402,7 @@ export function createHandleMessage(deps: HandleMessageDeps) {
             conversationId,
             replyMessageId: messageId,
             result,
-            mediaSent: stream.mediaSent,
+            stream,
             voiceBundle,
             turnLogger,
           });

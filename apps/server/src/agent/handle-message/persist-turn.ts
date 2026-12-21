@@ -171,11 +171,12 @@ export async function persistTurn(
 }
 
 /**
- * A row per target and part. `text`: `streamed` for a session the stream
- * covered, else `owed`, or `skipped` (`no_text`) when the session has nothing
- * to get: no text, and no media it didn't already get mid-stream. `voice`, for
- * a voice-capable target when the turn is in voice mode: `owed`, or `skipped`
- * (`no_text`) when the reply has no text.
+ * A row per target and part. `text`: `owed` while the session lacks any of it,
+ * the text when the stream didn't cover the session or a generated medium its
+ * stream didn't send; else `streamed` for a covered session, or `skipped`
+ * (`no_text`) when the reply has neither. `voice`, for a voice-capable target
+ * when the turn is in voice mode: `owed`, or `skipped` (`no_text`) when the
+ * reply has no text.
  */
 function planReplyDeliveries(
   targets: ReadonlyArray<ReplyTarget>,
@@ -189,11 +190,13 @@ function planReplyDeliveries(
   return targets.flatMap(({ sessionId, voice }): NewReplyDelivery[] => {
     const sent = mediaSentTo(stream.mediaSent, sessionId);
     const owesMedia = media.some((path) => !sent.includes(path));
-    const text: NewReplyDelivery = stream.coveredSessionIds.includes(sessionId)
-      ? { sessionId, part: "text", status: "streamed" }
-      : hasText || owesMedia
+    const covered = stream.coveredSessionIds.includes(sessionId);
+    const text: NewReplyDelivery =
+      owesMedia || (hasText && !covered)
         ? { sessionId, part: "text", status: "owed" }
-        : { sessionId, part: "text", status: "skipped", reason: "no_text" };
+        : covered
+          ? { sessionId, part: "text", status: "streamed" }
+          : { sessionId, part: "text", status: "skipped", reason: "no_text" };
     if (!voiceMode || !voice) return [text];
     const spoken: NewReplyDelivery = hasText
       ? { sessionId, part: "voice", status: "owed" }

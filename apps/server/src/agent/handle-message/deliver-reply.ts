@@ -18,8 +18,8 @@ export interface DeliverReplyArgs {
   /** The persisted reply, whose `reply_deliveries` rows the steps settle. */
   replyMessageId: string;
   result: AgentLoopResult;
-  /** The generated media each stream session's stream already sent (`close-stream`). */
-  mediaSent: StreamOutcome["mediaSent"];
+  /** What the stream covered and the media each session's handle sent (`close-stream`). */
+  stream: StreamOutcome;
   voiceBundle: VoiceBundle | undefined;
   turnLogger: Logger;
 }
@@ -48,16 +48,19 @@ export async function deliverReply(
 
   for (const [index, deliveryId] of owed.entries()) {
     try {
-      await step.run(`deliver-reply-${index}`, () =>
-        deliverToSession(deps, {
+      await step.run(`deliver-reply-${index}`, async () => {
+        const delivered = await deliverToSession(deps, {
           deliveryId,
           conversationId: args.conversationId,
           reply: args.result,
-          mediaSent: args.mediaSent,
+          stream: args.stream,
           voiceBundle: args.voiceBundle,
           turnLogger: args.turnLogger,
-        }),
-      );
+        });
+        // Nothing reached the chat: fail the attempt, so the step retries.
+        if (delivered.isErr()) throw new Error(`reply delivery: ${delivered.error.kind}`);
+        return delivered.value;
+      });
     } catch (error) {
       // A step out of attempts replays its `StepError` on every later
       // invocation; its row settles once, in its own step.

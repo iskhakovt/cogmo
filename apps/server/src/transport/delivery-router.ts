@@ -68,6 +68,14 @@ export interface SessionRefused {
   kind: "refused";
 }
 
+/** A text part with no attachment whose text renders to nothing on the session's channel. */
+export interface NothingToSend {
+  kind: "nothing_to_send";
+}
+
+/** Why `sendToSession` sent nothing. */
+export type SendRefusal = SessionRefused | NothingToSend;
+
 /** Whether a stream carried the reply to one of its sessions. */
 export interface StreamCoverage {
   sessionId: string;
@@ -162,12 +170,10 @@ export interface DeliveryRouter {
   resolveReplyTargets(ctx: ReplyRouting): Promise<ReadonlyArray<ReplyTarget>>;
   /**
    * Send one part to one session through its adapter's batch `deliver` or
-   * `sendVoice`. An adapter failure rejects, for the caller's retry.
+   * `sendVoice`; `nothing_to_send` for a text part that would reach the chat
+   * empty. An adapter failure rejects, for the caller's retry.
    */
-  sendToSession(
-    sessionId: string,
-    outbound: SessionOutbound,
-  ): Promise<Result<void, SessionRefused>>;
+  sendToSession(sessionId: string, outbound: SessionOutbound): Promise<Result<void, SendRefusal>>;
 }
 
 export interface AdapterEntry {
@@ -371,7 +377,7 @@ export function createDeliveryRouter(deps: DeliveryRouterDeps): DeliveryRouter {
     async sendToSession(
       sessionId: string,
       outbound: SessionOutbound,
-    ): Promise<Result<void, SessionRefused>> {
+    ): Promise<Result<void, SendRefusal>> {
       const found = await runInTx((tx) => transportStore.getSession(tx, sessionId));
       // A session closed since the reply was planned (`/new`, `/end`) gets nothing.
       const session = match(found)
@@ -382,13 +388,12 @@ export function createDeliveryRouter(deps: DeliveryRouterDeps): DeliveryRouter {
       if (session === undefined || entry === undefined) return err({ kind: "refused" });
       const { adapter, renderOutput } = entry;
       return match(outbound)
-        .returnType<Promise<Result<void, SessionRefused>>>()
+        .returnType<Promise<Result<void, SendRefusal>>>()
         .with({ kind: "text" }, async ({ content, images, documents }) => {
           if (!hasDeliver(adapter)) return err({ kind: "refused" });
-          await adapter.deliver(
-            session.platformAddress,
-            renderReply(renderOutput, content, images, documents),
-          );
+          const rendered = renderReply(renderOutput, content, images, documents);
+          if (rendersToNothing(rendered)) return err({ kind: "nothing_to_send" });
+          await adapter.deliver(session.platformAddress, rendered);
           return ok(undefined);
         })
         .with({ kind: "voice" }, async ({ audio }) => {
@@ -503,6 +508,18 @@ function hasDeliver(adapter: AdapterEntry["adapter"]): adapter is Adapter {
  * always a `RenderedMessage`, so the adapter finds them on `.images` and
  * `.documents` even when the channel has no `renderOutput`.
  */
+/**
+ * No attachment, and no text left once rendered: a channel's renderer drops
+ * what it can't show (Telegram's, an inline image) and trims.
+ */
+function rendersToNothing(rendered: RenderedMessage | string): boolean {
+  return typeof rendered === "string"
+    ? rendered.trim() === ""
+    : rendered.text.trim() === "" &&
+        (rendered.images ?? []).length === 0 &&
+        (rendered.documents ?? []).length === 0;
+}
+
 function renderReply(
   renderOutput: AdapterEntry["renderOutput"],
   content: string,

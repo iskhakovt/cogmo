@@ -812,15 +812,26 @@ describe("handle-message — crash recovery / step replay", () => {
       expect(adapter.deliver).toHaveBeenCalledExactlyOnceWith("chat-1", "cached reply");
     });
 
+    const BOTH = ["generated/a.png", "generated/b.png"];
     it.each([
-      { handleSent: ["generated/a.png"], resent: ["generated/b.png"] },
+      {
+        finished: false,
+        handleSent: ["generated/a.png"],
+        resent: ["generated/b.png"],
+        text: "pictures",
+      },
       // The handle took `a.png`'s result but its send failed (Telegram logs and carries on).
-      { handleSent: [], resent: ["generated/a.png", "generated/b.png"] },
+      { finished: false, handleSent: [], resent: BOTH, text: "pictures" },
+      // A clean finish covers the text, not the photo whose send failed.
+      { finished: true, handleSent: [], resent: BOTH, text: "pictures" },
+      // Append-only, where the final iteration has no text.
+      { finished: true, handleSent: [], resent: BOTH, text: "" },
     ])(
-      "resends a stream session the media its handle didn't report sent: $handleSent",
-      async ({ handleSent, resent }) => {
-        // A stream whose finish fails owes its session the text and the media its
-        // handle didn't send mid-stream; a batch session owes the text and every image.
+      "resends a stream session the media its handle didn't report sent: finished $finished, sent $handleSent, text $text",
+      async ({ finished, handleSent, resent, text }) => {
+        // A stream session owes the media its handle didn't send mid-stream, and
+        // the text unless a clean finish covered it; a batch session owes the text
+        // and every image.
         const streamSession = {
           id: "session-tg",
           channelId: "ch-tg",
@@ -839,7 +850,7 @@ describe("handle-message — crash recovery / step replay", () => {
           ...mockStreamingAdapter({
             openStream: vi.fn().mockResolvedValue(
               mockStreamHandle({
-                finish: vi.fn().mockResolvedValue(err("chat not found")),
+                finish: vi.fn().mockResolvedValue(finished ? ok(undefined) : err("chat not found")),
                 sentMedia: vi.fn().mockReturnValue(handleSent),
               }),
             ),
@@ -880,7 +891,7 @@ describe("handle-message — crash recovery / step replay", () => {
               output: IMAGE_A,
             });
             return finishedLoop({
-              text: "pictures",
+              text,
               newMessages: [
                 {
                   role: "assistant",
@@ -896,7 +907,7 @@ describe("handle-message — crash recovery / step replay", () => {
                     { type: "tool_result", toolUseId: "tu_b", content: IMAGE_B },
                   ],
                 },
-                { role: "assistant", content: [{ type: "text", text: "pictures" }] },
+                { role: "assistant", content: [{ type: "text", text }] },
               ],
             });
           }),
@@ -909,12 +920,12 @@ describe("handle-message — crash recovery / step replay", () => {
         }).execute();
 
         expect(streaming.deliver).toHaveBeenCalledExactlyOnceWith("chat-tg", {
-          text: "pictures",
+          text: finished ? "" : text,
           images: resent.map(png),
         });
         expect(batch.deliver).toHaveBeenCalledExactlyOnceWith("chat-cli", {
-          text: "pictures",
-          images: [png("generated/a.png"), png("generated/b.png")],
+          text,
+          images: BOTH.map(png),
         });
       },
     );

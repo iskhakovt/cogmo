@@ -5,6 +5,8 @@ import type { Transactor } from "../../db/index.js";
 import type { AttachmentStore } from "../../transport/attachment-store.js";
 import type {
   DeliveryRouter,
+  NothingToSend,
+  SendRefusal,
   SessionOutbound,
   SessionRefused,
 } from "../../transport/delivery-router.js";
@@ -34,8 +36,8 @@ export interface DeliverToSessionArgs {
   conversationId: string;
   /** The persisted reply's text, and the turn's messages its generated media come from. */
   reply: Pick<AgentLoopResult, "text" | "newMessages">;
-  /** The generated media each stream session's stream already sent (`close-stream`). */
-  mediaSent: StreamOutcome["mediaSent"];
+  /** What the stream covered and the media each session's handle sent (`close-stream`). */
+  stream: StreamOutcome;
   voiceBundle: VoiceBundle | undefined;
   turnLogger: Logger;
 }
@@ -51,6 +53,12 @@ export type DeliverToSessionOutcome =
   | { kind: "settled"; status: ReplyDeliveryStatus }
   | { kind: "gone" };
 
+/** What a send settles the row to, and what the call returns once it has. */
+interface Settlement {
+  to: ReplyDeliverySettlement;
+  outcome: DeliverToSessionOutcome;
+}
+
 /** The TTS cap a channel without its own uses. */
 const DEFAULT_VOICE_MAX_REPLY_CHARS = 700;
 
@@ -58,51 +66,60 @@ const VOICE_OVER_CAP_NOTE = "(text reply too long for voice — see above)";
 
 /**
  * Send one `owed` delivery row and settle it (design/turn-workflow.md →
- * `reply_deliveries`): `text` sends the reply through the session's batch
- * `deliver`, with the turn's generated media its stream didn't already send; `voice` synthesizes the reply and
- * sends the clip. A session that can't take the part settles `skipped`
- * (`refused`). An adapter or TTS failure throws, for the caller's retry, and
- * the row stays `owed`; so does a media-only reply whose every download failed.
- * A send that landed before a crash sends again.
+ * `reply_deliveries`): `text` sends, through the session's batch `deliver`,
+ * the reply's text unless the stream covered the session, with the turn's
+ * generated media its stream handle didn't report sent; `voice` synthesizes
+ * the reply and sends the clip. A session that can't take the part settles
+ * `skipped` (`refused`). `nothing_to_send` (every outstanding download failed
+ * and no text renders) leaves the row `owed`, as does an adapter or TTS
+ * failure, which throws; the caller retries both. A send that landed before a
+ * crash sends again.
  */
 export async function deliverToSession(
   deps: DeliverToSessionDeps,
   args: DeliverToSessionArgs,
-): Promise<DeliverToSessionOutcome> {
+): Promise<Result<DeliverToSessionOutcome, NothingToSend>> {
   const row = await deps.runInTx((tx) => deps.transportStore.getReplyDelivery(tx, args.deliveryId));
-  if (row === undefined) return { kind: "gone" };
+  if (row === undefined) return ok({ kind: "gone" });
   return match(row)
-    .returnType<Promise<DeliverToSessionOutcome>>()
+    .returnType<Promise<Result<DeliverToSessionOutcome, NothingToSend>>>()
     .with({ status: "owed" }, async (owed) => {
-      const sent = await send(deps, args, owed);
-      const to = sent.match(
-        (): ReplyDeliverySettlement => ({ status: "delivered" }),
-        (): ReplyDeliverySettlement => ({ status: "skipped", reason: "refused" }),
-      );
+      const settlement = (await send(deps, args, owed))
+        .map((): Settlement => ({ to: { status: "delivered" }, outcome: { kind: "delivered" } }))
+        .orElse((refusal) =>
+          match(refusal)
+            .returnType<Result<Settlement, NothingToSend>>()
+            .with({ kind: "refused" }, () =>
+              ok({
+                to: { status: "skipped", reason: "refused" },
+                outcome: { kind: "skipped", reason: "refused" },
+              }),
+            )
+            .with({ kind: "nothing_to_send" }, (nothing) => err(nothing))
+            .exhaustive(),
+        );
+      if (settlement.isErr()) return err(settlement.error);
+      const { to, outcome } = settlement.value;
       const settled = await deps.runInTx((tx) =>
         deps.transportStore.settleReplyDelivery(tx, owed.id, to),
       );
-      return match(settled)
-        .returnType<DeliverToSessionOutcome>()
-        .with({ kind: "transitioned" }, () =>
-          sent.match(
-            (): DeliverToSessionOutcome => ({ kind: "delivered" }),
-            (): DeliverToSessionOutcome => ({ kind: "skipped", reason: "refused" }),
-          ),
-        )
-        .with({ kind: "stale" }, ({ status }) => {
-          args.turnLogger.warn({ deliveryId: owed.id, status }, "reply delivery settled meanwhile");
-          return { kind: "settled", status };
-        })
-        .with({ kind: "not_found" }, () => ({ kind: "gone" }))
-        .exhaustive();
+      return ok(
+        match(settled)
+          .returnType<DeliverToSessionOutcome>()
+          .with({ kind: "transitioned" }, () => outcome)
+          .with({ kind: "stale" }, ({ status }) => {
+            args.turnLogger.warn(
+              { deliveryId: owed.id, status },
+              "reply delivery settled meanwhile",
+            );
+            return { kind: "settled", status };
+          })
+          .with({ kind: "not_found" }, () => ({ kind: "gone" }))
+          .exhaustive(),
+      );
     })
-    .with(
-      { status: P.union("streamed", "delivered", "skipped", "failed") },
-      async ({ status }) => ({
-        kind: "settled",
-        status,
-      }),
+    .with({ status: P.union("streamed", "delivered", "skipped", "failed") }, async ({ status }) =>
+      ok({ kind: "settled", status }),
     )
     .exhaustive();
 }
@@ -112,7 +129,7 @@ async function send(
   deps: DeliverToSessionDeps,
   args: DeliverToSessionArgs,
   row: ReplyDeliveryRow,
-): Promise<Result<void, SessionRefused>> {
+): Promise<Result<void, SendRefusal>> {
   const outbound = await match(row.part)
     .returnType<Promise<Result<SessionOutbound, SessionRefused>>>()
     .with("text", async () => ok(await textOutbound(deps, args, row.sessionId)))
@@ -125,37 +142,30 @@ async function send(
 
 async function textOutbound(
   deps: DeliverToSessionDeps,
-  { reply, mediaSent, turnLogger }: DeliverToSessionArgs,
+  { reply, stream, turnLogger }: DeliverToSessionArgs,
   sessionId: string,
 ): Promise<SessionOutbound> {
-  const sent = mediaSentTo(mediaSent, sessionId);
+  const sent = mediaSentTo(stream.mediaSent, sessionId);
   const unsent = <Ref extends { path: string }>(refs: ReadonlyArray<Ref>) =>
     refs.filter(({ path }) => !sent.includes(path));
-  const imageRefs = unsent(extractGeneratedImages(reply.newMessages));
-  const documentRefs = unsent(extractGeneratedDocuments(reply.newMessages));
   const images = await downloadEach(
     deps.attachments,
-    imageRefs,
+    unsent(extractGeneratedImages(reply.newMessages)),
     (ref, data) => ({ data, mediaType: ref.mediaType }),
     "outbound image download failed, skipping",
     turnLogger,
   );
   const documents = await downloadEach(
     deps.attachments,
-    documentRefs,
+    unsent(extractGeneratedDocuments(reply.newMessages)),
     (ref, data) => ({ data, mediaType: ref.mediaType, name: ref.name }),
     "outbound document download failed, skipping",
     turnLogger,
   );
-  // A row is owed for its text or its media; with neither to send, the attempt fails for a retry.
-  if (reply.text === "" && images.length === 0 && documents.length === 0) {
-    throw new Error(
-      `every outstanding attachment failed to download (${imageRefs.length + documentRefs.length})`,
-    );
-  }
   return {
     kind: "text",
-    content: reply.text,
+    // A covered session saw the text as it streamed; it is owed only media.
+    content: stream.coveredSessionIds.includes(sessionId) ? "" : reply.text,
     ...(images.length > 0 && { images }),
     ...(documents.length > 0 && { documents }),
   };

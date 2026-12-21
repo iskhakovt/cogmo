@@ -22,7 +22,7 @@ const ARGS: DeliverReplyArgs = {
     streamed: { text: "", toolUseIds: [] },
     requests: { base: "", historyLength: 0, sent: [], diverged: false, violatedAt: null },
   },
-  mediaSent: [],
+  stream: { mediaSent: [], coveredSessionIds: [] },
   voiceBundle: undefined,
   turnLogger: logger,
 };
@@ -138,6 +138,19 @@ describe("deliverReply", () => {
     await deliverReply(fakeDurable(), deps, ARGS);
 
     expect(rows[0]).toMatchObject({ status: "skipped", reason: "refused" });
+  });
+
+  it("fails the step of a row with nothing to send, leaving it owed, and settles it failed at the end", async () => {
+    const { deps, rows, deliveryRouter } = await setup([
+      { sessionId: "s-1", part: "text", status: "owed" },
+    ]);
+    deliveryRouter.sendToSession.mockResolvedValue(err({ kind: "nothing_to_send" }));
+
+    await expect(deliverReply(fakeDurable(), deps, ARGS)).rejects.toThrow("nothing_to_send");
+    expect(rows[0]).toMatchObject({ status: "owed" });
+
+    await deliverReply(exhaustingDurable(), deps, ARGS);
+    expect(rows[0]).toMatchObject({ status: "failed", reason: "out_of_attempts" });
   });
 
   it("lets an error that isn't a step's final failure through", async () => {

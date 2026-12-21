@@ -8,6 +8,7 @@ import {
   mockStreamingAdapter,
   mockTransportStore,
 } from "../test/factories.js";
+import { renderTelegramHtml } from "./adapters/telegram/render.js";
 import {
   type AdapterEntry,
   createDeliveryRouter,
@@ -829,6 +830,43 @@ describe("createDeliveryRouter", () => {
       );
       expect(adapter.deliver).not.toHaveBeenCalled();
       expect(adapter.sendVoice).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      [
+        "an inline image alone, under Telegram's renderer",
+        renderTelegramHtml,
+        "![alt](https://img.png)",
+      ],
+      ["whitespace, under Telegram's renderer", renderTelegramHtml, "  \n\t "],
+      ["no text, unrendered", undefined, ""],
+    ] as const)(
+      "sends nothing for a text part that renders to nothing: %s",
+      async (_label, renderOutput, content) => {
+        const adapter = mockAdapter();
+        const router = routerFor(
+          { adapter, ...(renderOutput !== undefined && { renderOutput }) },
+          session("s1", "ch-1"),
+        );
+
+        expect(await router.sendToSession("s1", { kind: "text", content })).toEqual(
+          err({ kind: "nothing_to_send" }),
+        );
+        expect(adapter.deliver).not.toHaveBeenCalled();
+      },
+    );
+
+    it("sends a part with no text but an attachment", async () => {
+      const adapter = mockAdapter();
+      const router = routerFor(
+        { adapter, renderOutput: renderTelegramHtml },
+        session("s1", "ch-1"),
+      );
+
+      const sent = await router.sendToSession("s1", { kind: "text", content: "", images: [image] });
+
+      expect(sent.isOk()).toBe(true);
+      expect(adapter.deliver).toHaveBeenCalledOnce();
     });
 
     it("rejects when the adapter fails, for the caller's retry", async () => {
