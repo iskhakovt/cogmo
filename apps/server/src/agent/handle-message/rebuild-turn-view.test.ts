@@ -76,13 +76,18 @@ async function liveAndRebuilt(prep: TurnPreparation, turnId: string) {
     "stored inputs",
   );
   const turn = await readOpenTurn(tx, turnId);
-  const rebuilt = await rebuildTurnView(prep.deps, {
+  const userMessageId = expectDefined(turn.userMessageId, "user row");
+  const rebuilt = await rebuild(prep, userMessageId, inputs);
+  return { live: sent(value.transcript), rebuilt: sent(rebuilt), inputs, userMessageId };
+}
+
+function rebuild(prep: TurnPreparation, userMessageId: string, inputs: FrozenTurnInputsValue) {
+  return rebuildTurnView(prep.deps, {
     conversationId: prep.conversationId,
-    userMessageId: expectDefined(turn.userMessageId, "user row"),
+    userMessageId,
     inputs,
     log: logger,
   });
-  return { live: sent(value.transcript), rebuilt: sent(rebuilt), inputs };
 }
 
 describe("rebuildTurnView", () => {
@@ -241,5 +246,76 @@ describe("rebuildTurnView", () => {
     expect(live.bytes).toContain("thought 5");
     expect(live.bytes).not.toContain("thought 4");
     expect(rebuilt).toEqual(live);
+  });
+
+  it("rebuilds the same view once a later turn and a later summary are committed", async () => {
+    const prep = await turnPreparation(tx);
+    await seedRows(tx, prep, FOUR_EXCHANGES);
+    prep.countTokens.mockResolvedValueOnce(OVER_BUDGET);
+    const first = await admitScheduledTurn(db, tx, prep.conversationId, "question 5");
+    const { live, inputs, userMessageId } = await liveAndRebuilt(prep, first);
+    await completeWithReply(tx, prep, first, answer(5).content);
+    const second = await admitScheduledTurn(db, tx, prep.conversationId, "question 6");
+    await liveAndRebuilt(prep, second);
+    await tx((trx) =>
+      store.insertOrRecoverSummary(trx, {
+        conversationId: prep.conversationId,
+        summary: "a later summary",
+        throughMessageId: userMessageId,
+        messagesSummarized: 9,
+        model: "claude-haiku-4-5",
+        source: "turn",
+      }),
+    );
+
+    const again = sent(await rebuild(prep, userMessageId, inputs));
+
+    expect(again).toEqual(live);
+  });
+});
+
+describe("rebuildTurnView's invariants", () => {
+  it("throws for a snapshot the pins name and no row holds", async () => {
+    const prep = await turnPreparation(tx);
+    const turnId = await admitScheduledTurn(db, tx, prep.conversationId, "question 1");
+    const { inputs, userMessageId } = await liveAndRebuilt(prep, turnId);
+    const missing = "0190d5a0-0000-7000-8000-000000000000";
+
+    await expect(
+      rebuild(prep, userMessageId, {
+        ...inputs,
+        pins: { ...inputs.pins, systemPromptSnapshotId: missing },
+      }),
+    ).rejects.toThrow(`no system prompt snapshot ${missing}`);
+  });
+
+  it("throws for a user row with no stored turn context", async () => {
+    const prep = await turnPreparation(tx);
+    const ids = await seedRows(tx, prep, FOUR_EXCHANGES);
+    const turnId = await admitScheduledTurn(db, tx, prep.conversationId, "question 5");
+    const { inputs } = await liveAndRebuilt(prep, turnId);
+    const seeded = expectDefined(ids[0], "a seeded user row");
+
+    await expect(rebuild(prep, seeded, inputs)).rejects.toThrow(
+      `user row ${seeded} has no stored turn context`,
+    );
+  });
+
+  it("throws for a rewrite under an epoch the turn continues", async () => {
+    const prep = await turnPreparation(tx);
+    const ids = await seedRows(tx, prep, FOUR_EXCHANGES);
+    const first = await admitScheduledTurn(db, tx, prep.conversationId, "question 5");
+    await liveAndRebuilt(prep, first);
+    await completeWithReply(tx, prep, first, answer(5).content);
+    const second = await admitScheduledTurn(db, tx, prep.conversationId, "question 6");
+    const { inputs, userMessageId } = await liveAndRebuilt(prep, second);
+    const keptFromMessageId = expectDefined(ids[2], "a kept row");
+
+    await expect(
+      rebuild(prep, userMessageId, {
+        ...inputs,
+        pins: { ...inputs.pins, viewRewrite: { summary: null, keptFromMessageId } },
+      }),
+    ).rejects.toThrow("a rewritten view under a continued epoch");
   });
 });

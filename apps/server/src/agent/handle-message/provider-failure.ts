@@ -1,14 +1,18 @@
 /**
  * What a turn activity's provider calls fail with, as a kind the workflow
- * pauses or fails on (design/turn-workflow.md → Activities): the classifying
- * wrappers tag a failure at the provider call, and the use case converts the
- * tag to a `Result` at its edge, once.
+ * pauses or fails on (design/turn-workflow.md → Activities). A recorder wraps
+ * the calls: it records each failure as its kind, HTTP status and the step
+ * that made the call, and the call rethrows a plain error naming only the
+ * kind and status, so a catch that swallows it, or a line that logs it,
+ * carries nothing the provider said. The use case reads the record and
+ * returns it as a value, once.
  */
 
 import { extractStatus, isRetriableProviderError } from "../../llm/fallback.js";
 import type { LlmProvider } from "../../llm/provider.js";
 import { type LlmProviderResolver, ProviderConfigError } from "../../llm/resolver.js";
 import type { ChatOptions, ChatParams, CountTokensParams } from "../../llm/types.js";
+import type { MemoryProvider } from "../../memory/provider.js";
 import type { VoiceBundle } from "../../voice/resolver.js";
 
 /**
@@ -19,74 +23,107 @@ import type { VoiceBundle } from "../../voice/resolver.js";
  */
 export type ProviderFailureKind = "provider_unavailable" | "auth" | "billing" | "bad_request";
 
-/** A provider call's failure, tagged with its kind. Carries the call's error as its cause. */
-export class ProviderFailure extends Error {
-  readonly kind: ProviderFailureKind;
-
-  constructor(kind: ProviderFailureKind, cause: unknown) {
-    super(`provider call failed: ${kind}`, { cause });
-    this.name = "ProviderFailure";
-    this.kind = kind;
-  }
+/** A provider call's failure: its kind, its HTTP status, and the step that made the call. */
+export interface ProviderFailure {
+  kind: ProviderFailureKind;
+  status: number | null;
+  /** The step id the call ran under; null outside a step. */
+  step: string | null;
 }
 
-/** The kind of a provider call's error. */
-export function providerFailureKind(err: unknown): ProviderFailureKind {
-  if (err instanceof ProviderConfigError) return "auth";
-  const status = err instanceof Error ? extractStatus(err) : undefined;
-  if (status === 401 || status === 403) return "auth";
-  if (status === 402) return "billing";
-  return isRetriableProviderError(err) ? "provider_unavailable" : "bad_request";
+export interface ProviderFailures {
+  /**
+   * `resolve`, whose counts and unusable routes (`ProviderConfigError`, as
+   * `auth`) are recorded; any other resolution error passes unchanged. Its `chat`
+   * is the summarization fork, whose failure falls through to truncation:
+   * not recorded, only rethrown plain. Its streams pass through.
+   */
+  resolver(resolve: LlmProviderResolver): LlmProviderResolver;
+  /** `bundle`, whose speech-to-text failures are recorded. */
+  voice(bundle: VoiceBundle | undefined): VoiceBundle | undefined;
+  /** `memory`, whose failures are rethrown plain and not recorded: recall degrades to none. */
+  memory(memory: MemoryProvider): MemoryProvider;
+  /** The first failure recorded, if any. */
+  first(): ProviderFailure | null;
 }
 
-async function classified<T>(call: () => Promise<T>): Promise<T> {
-  try {
-    return await call();
-  } catch (err) {
-    if (err instanceof ProviderFailure) throw err;
-    throw new ProviderFailure(providerFailureKind(err), err);
-  }
-}
+/** A recorder of provider failures; `currentStep` names the step a failing call ran under. */
+export function recordProviderFailures(currentStep: () => string | null): ProviderFailures {
+  let first: ProviderFailure | null = null;
 
-/**
- * `resolve`, whose providers' `chat` and `countTokens` fail with
- * {@link ProviderFailure}. A route with no usable configuration
- * (`ProviderConfigError`) is `auth`; any other resolution error, a database
- * read's, passes unchanged.
- */
-export function classifyingResolver(resolve: LlmProviderResolver): LlmProviderResolver {
-  return async (model) => {
+  const plain = (failure: Omit<ProviderFailure, "step">): Error =>
+    new Error(
+      `provider call failed: ${failure.kind}${failure.status === null ? "" : ` (HTTP ${failure.status})`}`,
+    );
+  const fail = (err: unknown, record: boolean): Error => {
+    const failure = { ...classify(err), step: currentStep() };
+    if (record && first === null) first = failure;
+    return plain(failure);
+  };
+  async function call<T>(body: () => Promise<T>, record: boolean): Promise<T> {
     try {
-      const resolved = await resolve(model);
-      return { ...resolved, provider: classifyingProvider(resolved.provider) };
+      return await body();
     } catch (err) {
-      if (err instanceof ProviderConfigError) throw new ProviderFailure("auth", err);
-      throw err;
+      throw fail(err, record);
     }
+  }
+
+  return {
+    resolver: (resolve) => async (model) => {
+      const resolved = await resolve(model).catch((err: unknown) => {
+        // Any other resolution error, a database read's, is no provider's.
+        throw err instanceof ProviderConfigError ? fail(err, true) : err;
+      });
+      return { ...resolved, provider: wrapProvider(resolved.provider, call) };
+    },
+    voice: (bundle) => {
+      if (bundle === undefined) return undefined;
+      const { provider, model } = bundle.stt;
+      return {
+        ...bundle,
+        stt: {
+          model,
+          provider: {
+            name: provider.name,
+            stt: (params) => call(() => provider.stt(params), true),
+          },
+        },
+      };
+    },
+    memory: (memory) => ({
+      name: memory.name,
+      retain: (...args) => call(() => memory.retain(...args), false),
+      retainBatch: (...args) => call(() => memory.retainBatch(...args), false),
+      recall: (...args) => call(() => memory.recall(...args), false),
+      reflect: (...args) => call(() => memory.reflect(...args), false),
+    }),
+    first: () => first,
   };
 }
 
-function classifyingProvider(provider: LlmProvider): LlmProvider {
+function wrapProvider(
+  provider: LlmProvider,
+  call: <T>(body: () => Promise<T>, record: boolean) => Promise<T>,
+): LlmProvider {
   return {
     name: provider.name,
     chat: (params: ChatParams, options?: ChatOptions) =>
-      classified(() => provider.chat(params, options)),
+      call(() => provider.chat(params, options), false),
     // Passed through: a stream's failures are the iteration's to classify.
     chatStream: (params: ChatParams, options?: ChatOptions) => provider.chatStream(params, options),
-    countTokens: (params: CountTokensParams) => classified(() => provider.countTokens(params)),
+    countTokens: (params: CountTokensParams) => call(() => provider.countTokens(params), true),
     attachmentLimits: (contextWindow: number) => provider.attachmentLimits(contextWindow),
   };
 }
 
-/** `bundle`, whose speech-to-text calls fail with {@link ProviderFailure}. */
-export function classifyingVoice(bundle: VoiceBundle | undefined): VoiceBundle | undefined {
-  if (bundle === undefined) return undefined;
-  const { provider, model } = bundle.stt;
+/** The kind and status of a provider call's error. */
+function classify(err: unknown): Omit<ProviderFailure, "step"> {
+  if (err instanceof ProviderConfigError) return { kind: "auth", status: null };
+  const status = err instanceof Error ? (extractStatus(err) ?? null) : null;
+  if (status === 401 || status === 403) return { kind: "auth", status };
+  if (status === 402) return { kind: "billing", status };
   return {
-    ...bundle,
-    stt: {
-      model,
-      provider: { name: provider.name, stt: (params) => classified(() => provider.stt(params)) },
-    },
+    kind: isRetriableProviderError(err) ? "provider_unavailable" : "bad_request",
+    status,
   };
 }

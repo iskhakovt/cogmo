@@ -186,6 +186,7 @@ export class DrizzleAgentStore implements AgentStore {
   readonly insertOrRecoverTurnContext = this.#transcript.insertOrRecoverTurnContext.bind(
     this.#transcript,
   );
+  readonly getTurnContext = this.#transcript.getTurnContext.bind(this.#transcript);
   readonly listTurnContexts = this.#transcript.listTurnContexts.bind(this.#transcript);
   readonly getLatestSystemPromptSnapshot = this.#transcript.getLatestSystemPromptSnapshot.bind(
     this.#transcript,

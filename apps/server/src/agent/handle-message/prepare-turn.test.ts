@@ -2,6 +2,7 @@ import { err, ok } from "neverthrow";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { Database, Transactor } from "../../db/index.js";
 import { ProviderConfigError } from "../../llm/resolver.js";
+import { logger } from "../../logger.js";
 import { expectDefined } from "../../test/assertions.js";
 import { mockVoiceBundle, mockVoiceResolver } from "../../test/factories.js";
 import { createTestDatabase, truncateAll } from "../../test/pglite.js";
@@ -13,13 +14,23 @@ import {
   seedRows,
   turnPreparation,
 } from "../../test/turn-preparation.js";
+import { DrizzleTransportStore } from "../../transport/store/index.js";
 import { DrizzleAgentStore } from "../store/index.js";
+import { profiles } from "../store/schema.js";
 import { buildTurnInputs, prepareTurn } from "./prepare-turn.js";
 
 let db: Database;
 let tx: Transactor;
 let close: () => Promise<void>;
 const store = new DrizzleAgentStore();
+const transportStore = new DrizzleTransportStore();
+
+/** A delivery router whose one reply target can take voice, or can't. */
+function voiceRouter(voice: boolean) {
+  return {
+    resolveReplyTargets: vi.fn().mockResolvedValue([{ sessionId: "s", voice, batch: true }]),
+  };
+}
 
 beforeAll(async () => {
   ({ db, tx, close } = await createTestDatabase());
@@ -57,6 +68,34 @@ async function failTurn(conversationId: string, turnId: string): Promise<void> {
   );
 }
 
+/**
+ * The agent store with every write `prepareTurn` makes spied, each still
+ * writing through.
+ */
+function spiedWrites() {
+  const base = new DrizzleAgentStore();
+  const spies = {
+    insertMessage: vi.fn(base.insertMessage),
+    setTurnUserMessage: vi.fn(base.setTurnUserMessage),
+    insertOrRecoverSummary: vi.fn(base.insertOrRecoverSummary),
+    insertOrRecoverSystemPromptSnapshot: vi.fn(base.insertOrRecoverSystemPromptSnapshot),
+    insertOrRecoverTurnContext: vi.fn(base.insertOrRecoverTurnContext),
+    insertOrRecoverTurnInputs: vi.fn(base.insertOrRecoverTurnInputs),
+    lockConversationForTurn: vi.fn(base.lockConversationForTurn),
+  };
+  return {
+    agentStore: { ...base, ...spies },
+    clear: () => {
+      for (const spy of Object.values(spies)) spy.mockClear();
+    },
+    expectNone: () => {
+      for (const [name, spy] of Object.entries(spies)) {
+        expect(spy.mock.calls, name).toHaveLength(0);
+      }
+    },
+  };
+}
+
 describe("prepareTurn", () => {
   it("writes the turn's user row and its frozen inputs, and returns the voice decision", async () => {
     const prep = await turnPreparation(tx);
@@ -75,18 +114,19 @@ describe("prepareTurn", () => {
   });
 
   it("returns a prepared turn's stored decision with no provider call and no write", async () => {
-    const prep = await turnPreparation(tx);
+    const writes = spiedWrites();
+    const prep = await turnPreparation(tx, { agentStore: writes.agentStore });
     await seedRows(tx, prep, HISTORY);
     const turnId = await admitScheduledTurn(db, tx, prep.conversationId, "question 5");
     await prepareTurn(prep.deps, { turnId });
-    const before = await preparationRowCounts(db);
     prep.countTokens.mockClear();
+    writes.clear();
 
     const again = await prepareTurn(prep.deps, { turnId });
 
     expect(again).toEqual(ok({ kind: "prepared", voice: false }));
+    writes.expectNone();
     expect(prep.countTokens).not.toHaveBeenCalled();
-    await expect(preparationRowCounts(db)).resolves.toEqual(before);
   });
 
   it("re-runs an attempt that died before its inputs, writing no row twice", async () => {
@@ -210,6 +250,249 @@ describe("prepareTurn", () => {
     );
 
     await expect(prepareTurn(prep.deps, { turnId })).rejects.toThrow("is completed");
+  });
+});
+
+describe("prepareTurn's compaction", () => {
+  it("fails as auth when the summarization model has no usable route, settling no epoch", async () => {
+    const prep = await turnPreparation(tx);
+    await db.update(profiles).set({ summarizationModel: "summarizer" });
+    const base = prep.deps.resolveProvider;
+    prep.deps.resolveProvider = (model) =>
+      model === "summarizer" ? Promise.reject(new ProviderConfigError("no key")) : base(model);
+    await seedRows(tx, prep, HISTORY);
+    prep.countTokens.mockResolvedValue(OVER_BUDGET);
+    const turnId = await admitScheduledTurn(db, tx, prep.conversationId, "question 5");
+
+    const prepared = await prepareTurn(prep.deps, { turnId });
+
+    expect(prepared).toEqual(err({ kind: "auth" }));
+    expect(prep.chat).not.toHaveBeenCalled();
+    await expect(preparationRowCounts(db)).resolves.toMatchObject({
+      snapshots: 0,
+      turnContexts: 0,
+      turnInputs: 0,
+    });
+  });
+
+  it("fails as billing when the count after the summary is refused", async () => {
+    const prep = await turnPreparation(tx);
+    await seedRows(tx, prep, HISTORY);
+    prep.countTokens.mockResolvedValueOnce(OVER_BUDGET).mockRejectedValueOnce(httpError(402));
+    const turnId = await admitScheduledTurn(db, tx, prep.conversationId, "question 5");
+
+    const prepared = await prepareTurn(prep.deps, { turnId });
+
+    expect(prepared).toEqual(err({ kind: "billing" }));
+    await expect(preparationRowCounts(db)).resolves.toMatchObject({
+      snapshots: 0,
+      turnInputs: 0,
+    });
+  });
+
+  it("falls through to truncation when the summarization call itself fails", async () => {
+    const prep = await turnPreparation(tx);
+    await seedRows(tx, prep, HISTORY);
+    prep.countTokens.mockResolvedValue(OVER_BUDGET);
+    prep.chat.mockRejectedValue(httpError(503));
+    const turnId = await admitScheduledTurn(db, tx, prep.conversationId, "question 5");
+
+    const prepared = await prepareTurn(prep.deps, { turnId });
+
+    expect(prepared.isOk()).toBe(true);
+    const inputs = await tx((trx) => store.getTurnInputs(trx, turnId));
+    expect(inputs?.pins.viewRewrite).toMatchObject({ summary: null });
+  });
+
+  it("logs nothing a provider's error said, only its kind and status", async () => {
+    const warn = vi.spyOn(logger, "warn");
+    const child = logger.child<string>({});
+    const childWarn = vi.spyOn(child, "warn");
+    const childInfo = vi.spyOn(child, "info");
+    vi.spyOn(logger, "child").mockReturnValue(child);
+    const prep = await turnPreparation(tx);
+    await seedRows(tx, prep, HISTORY);
+    const leaky = Object.assign(new Error("echo: question 4"), { status: 503 });
+    prep.countTokens.mockResolvedValue(OVER_BUDGET);
+    prep.chat.mockRejectedValueOnce(leaky);
+    prep.countTokens.mockResolvedValueOnce(OVER_BUDGET).mockRejectedValueOnce(httpError(402));
+    const turnId = await admitScheduledTurn(db, tx, prep.conversationId, "question 5");
+
+    await prepareTurn(prep.deps, { turnId });
+
+    const logged = JSON.stringify(
+      [...warn.mock.calls, ...childWarn.mock.calls, ...childInfo.mock.calls],
+      (_key, value: unknown) =>
+        value instanceof Error ? { message: value.message, cause: String(value.cause) } : value,
+    );
+    expect(logged).toContain("summarization failed");
+    expect(logged).not.toContain("echo");
+    expect(childWarn).toHaveBeenCalledWith(
+      { kind: "billing", status: 402, step: "count-tokens-2" },
+      "a provider call failed preparing the turn",
+    );
+    vi.restoreAllMocks();
+  });
+
+  it("builds over a summary another attempt stored before this one's summarization call", async () => {
+    const prep = await turnPreparation(tx);
+    const ids = await seedRows(tx, prep, HISTORY);
+    const turnId = await admitScheduledTurn(db, tx, prep.conversationId, "question 5");
+    // The other attempt commits its summary while this one counts.
+    prep.countTokens.mockImplementationOnce(async () => {
+      await tx((trx) =>
+        store.insertOrRecoverSummary(trx, {
+          conversationId: prep.conversationId,
+          summary: "the other attempt's summary",
+          throughMessageId: expectDefined(ids[2], "cutoff"),
+          messagesSummarized: 3,
+          model: "claude-haiku-4-5",
+          source: "turn",
+        }),
+      );
+      return OVER_BUDGET;
+    });
+
+    const prepared = await prepareTurn(prep.deps, { turnId });
+
+    expect(prepared.isOk()).toBe(true);
+    expect(prep.chat).not.toHaveBeenCalled();
+    await expect(tx((trx) => store.getTurnInputs(trx, turnId))).resolves.toMatchObject({
+      pins: { compactionCutoff: ids[2], viewRewrite: null },
+    });
+    await expect(preparationRowCounts(db)).resolves.toMatchObject({ summaries: 1, snapshots: 1 });
+  });
+
+  it("returns the inputs another attempt froze before this one's summarization call", async () => {
+    const prep = await turnPreparation(tx);
+    await seedRows(tx, prep, HISTORY);
+    const turnId = await admitScheduledTurn(db, tx, prep.conversationId, "question 5");
+    let frozenByOther = false;
+    prep.countTokens.mockImplementationOnce(async () => {
+      // The other attempt runs to the end while this one counts.
+      await prepareTurn(prep.deps, { turnId });
+      frozenByOther = true;
+      return OVER_BUDGET;
+    });
+
+    const prepared = await prepareTurn(prep.deps, { turnId });
+
+    expect(frozenByOther).toBe(true);
+    expect(prep.chat).not.toHaveBeenCalled();
+    expect(prepared).toEqual(ok({ kind: "prepared", voice: false }));
+  });
+});
+
+describe("prepareTurn's delivery", () => {
+  it("opens no stream: it reads the targets' voice capability and pushes nothing", async () => {
+    const stt = { name: "openai", stt: vi.fn().mockResolvedValue({ text: "spoken words" }) };
+    const prep = await turnPreparation(tx, {
+      voiceResolver: mockVoiceResolver(mockVoiceBundle({ stt })),
+    });
+    prep.deliveryRouter.resolveReplyTargets = vi
+      .fn()
+      .mockResolvedValue([{ sessionId: "s", voice: true, batch: true }]);
+    await seedRows(tx, prep, HISTORY);
+    prep.countTokens.mockResolvedValueOnce(OVER_BUDGET);
+    const turnId = await admitScheduledTurn(db, tx, prep.conversationId, VOICE);
+
+    const prepared = await prepareTurn(prep.deps, { turnId });
+
+    expect(prepared).toEqual(ok({ kind: "prepared", voice: true }));
+    expect(prep.chat).toHaveBeenCalledTimes(1);
+    expect(prep.deliveryRouter.prepare).not.toHaveBeenCalled();
+    expect(prep.deliveryRouter.prepareIteration).not.toHaveBeenCalled();
+    expect(prep.deliveryRouter.prepareAppend).not.toHaveBeenCalled();
+  });
+
+  it("keeps the voice decision the stored turn context records on a re-run", async () => {
+    const stt = { name: "openai", stt: vi.fn().mockResolvedValue({ text: "spoken words" }) };
+    const base = new DrizzleAgentStore();
+    const prep = await turnPreparation(tx, {
+      voiceResolver: mockVoiceResolver(mockVoiceBundle({ stt })),
+      agentStore: {
+        ...base,
+        insertOrRecoverTurnInputs: vi
+          .fn(base.insertOrRecoverTurnInputs)
+          .mockRejectedValueOnce(new Error("connection lost")),
+      },
+    });
+    const turnId = await admitScheduledTurn(db, tx, prep.conversationId, VOICE);
+    // The first attempt sees a voice-capable session, stores its turn context, and dies.
+    await expect(
+      prepareTurn({ ...prep.deps, deliveryRouter: voiceRouter(true) }, { turnId }),
+    ).rejects.toThrow("connection lost");
+
+    const retried = await prepareTurn(
+      { ...prep.deps, deliveryRouter: voiceRouter(false) },
+      { turnId },
+    );
+
+    expect(retried).toEqual(ok({ kind: "prepared", voice: true }));
+    const turn = await readOpenTurn(tx, turnId);
+    const context = await tx((trx) =>
+      store.getTurnContext(trx, expectDefined(turn.userMessageId, "user row")),
+    );
+    expect(context?.context.voiceMode).toBe(true);
+  });
+});
+
+describe("prepareTurn's refusals", () => {
+  it("marks the turn's attachments rejected when its first count is a bad request", async () => {
+    const prep = await turnPreparation(tx);
+    const turnId = await admitScheduledTurn(db, tx, prep.conversationId, [
+      { type: "image", path: "inbound/photo.jpg", mediaType: "image/jpeg" },
+    ]);
+    prep.countTokens.mockRejectedValueOnce(httpError(400));
+
+    const prepared = await prepareTurn(prep.deps, { turnId });
+
+    expect(prepared).toEqual(err({ kind: "bad_request" }));
+    await expect(
+      tx((trx) => transportStore.listRejectedAttachmentOriginals(trx, ["inbound/photo.jpg"])),
+    ).resolves.toEqual(["inbound/photo.jpg"]);
+  });
+
+  it("marks nothing for a bad request after the first count", async () => {
+    const prep = await turnPreparation(tx);
+    await seedRows(tx, prep, HISTORY);
+    const turnId = await admitScheduledTurn(db, tx, prep.conversationId, [
+      { type: "image", path: "inbound/photo.jpg", mediaType: "image/jpeg" },
+    ]);
+    prep.countTokens.mockResolvedValueOnce(OVER_BUDGET).mockRejectedValueOnce(httpError(400));
+
+    const prepared = await prepareTurn(prep.deps, { turnId });
+
+    expect(prepared).toEqual(err({ kind: "bad_request" }));
+    await expect(
+      tx((trx) => transportStore.listRejectedAttachmentOriginals(trx, ["inbound/photo.jpg"])),
+    ).resolves.toEqual([]);
+  });
+
+  it("freezes nothing for a turn that failed while it was being prepared", async () => {
+    const base = new DrizzleAgentStore();
+    let executionKey: string | null = null;
+    const prep = await turnPreparation(tx, {
+      agentStore: {
+        ...base,
+        // The turn fails as its epoch is settled, before its inputs are stored.
+        findSystemPromptSnapshot: async (trx, conversationId, openedBy) => {
+          if (executionKey !== null) {
+            const lock = await base.lockConversationForTurn(trx, conversationId);
+            await base.failTurn(trx, expectDefined(lock, "lock"), executionKey, "internal");
+            executionKey = null;
+          }
+          return base.findSystemPromptSnapshot(trx, conversationId, openedBy);
+        },
+      },
+    });
+    const turnId = await admitScheduledTurn(db, tx, prep.conversationId, "question 1");
+    executionKey = (await readOpenTurn(tx, turnId)).executionKey;
+
+    const prepared = await prepareTurn(prep.deps, { turnId });
+
+    expect(prepared).toEqual(ok({ kind: "turn_failed" }));
+    await expect(preparationRowCounts(db)).resolves.toMatchObject({ turnInputs: 0 });
   });
 });
 

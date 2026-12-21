@@ -34,7 +34,9 @@ function isFirstRequest(step: string): boolean {
  * can't read. Null when it marks nothing: another status, a request after
  * one the provider accepted, or no refusal from a chat turn's step.
  */
-function rejectionOf(refusal: ProviderRefusal | null): AttachmentRejection | null {
+function rejectionOf(
+  refusal: Pick<ProviderRefusal, "status" | "step"> | null,
+): AttachmentRejection | null {
   if (refusal === null || !isFirstRequest(refusal.step)) return null;
   return match(refusal.status)
     .returnType<AttachmentRejection | null>()
@@ -62,13 +64,13 @@ function rejectionOf(refusal: ProviderRefusal | null): AttachmentRejection | nul
  * the failure event fixes.
  */
 export async function markRejectedAttachments(
-  step: Durable,
+  step: Pick<Durable, "run">,
   deps: MarkRejectedAttachmentsDeps,
   args: {
     conversationId: string;
     /** The failed run's turn key. */
     executionKey: string;
-    refusal: ProviderRefusal | null;
+    refusal: Pick<ProviderRefusal, "status" | "step"> | null;
     turnLogger: Logger;
   },
 ): Promise<void> {

@@ -7,16 +7,19 @@ import { expectDefined } from "../test/assertions.js";
 import {
   type CompactionEvent,
   type CompactionPolicy,
+  type CompactionRewrite,
   type ContextManagerDeps,
   compactedView,
   compactionPolicy,
   compactMessages,
   extractSummaryText,
+  formatSummaryMessage,
   rewroteWithoutSummary,
   SUMMARIZATION_PROMPT,
   shouldSkipCounting,
   snapToPairBoundary,
   summarizationRequest,
+  truncationMarker,
   truncations,
   uncappedCompactionPolicy,
 } from "./context.js";
@@ -1149,6 +1152,109 @@ describe("compactMessages", () => {
 
     expect(result.didCompact).toBe(false);
     expect(countTokens).not.toHaveBeenCalled();
+  });
+});
+
+describe("the rewrite", () => {
+  /** Four plain exchanges, each turn's text long enough that a cut shrinks the view. */
+  const EXCHANGES = Array.from({ length: 4 }, (_, i) => [
+    msg("user", `question ${i} `.repeat(10)),
+    msg("assistant", `answer ${i} `.repeat(10)),
+  ]).flat();
+
+  /** The view a rewrite describes over `input`, rebuilt from the rewrite alone. */
+  function rebuilt(input: ReadonlyArray<Message>, rewrite: CompactionRewrite): Message[] {
+    const kept = input.slice(rewrite.keptFrom);
+    if (rewrite.summary !== null) return [formatSummaryMessage(rewrite.summary), ...kept];
+    return kept[0]?.role === "user" ? kept : [truncationMarker(), ...kept];
+  }
+
+  async function compact(
+    input: ReadonlyArray<Message>,
+    counts: number[],
+    summarize?: (system: string, messages: Message[]) => Promise<string>,
+  ) {
+    const countTokens = vi.fn();
+    for (const count of counts) countTokens.mockResolvedValueOnce(count);
+    return compactMessages(
+      "system",
+      input,
+      undefined,
+      {
+        countTokens,
+        budget: 1000,
+        policy: compactionPolicy(1000),
+        maxViewBytes: MAX_REQUEST_BYTES,
+        ...(summarize !== undefined && { summarize }),
+      },
+      false,
+    );
+  }
+
+  it("is absent when no strategy rewrote the view", async () => {
+    const result = await compact(EXCHANGES, [100]);
+
+    expect(result.didCompact).toBe(false);
+    expect(result.rewrite).toBeUndefined();
+  });
+
+  it("holds a summary's text and the first message the view keeps", async () => {
+    const result = await compact(EXCHANGES, [850, 300], async () => "a summary");
+
+    expect(result.event?.strategies).toEqual(["summarize"]);
+    const rewrite = expectDefined(result.rewrite, "rewrite");
+    expect(rewrite).toEqual({ summary: "a summary", keptFrom: 2 });
+    expect(rebuilt(EXCHANGES, rewrite)).toEqual(result.messages);
+  });
+
+  it("holds no summary for a cut, which leads with the marker when it keeps no user message first", async () => {
+    const input = [msg("user", "old ".repeat(40)), ...EXCHANGES.slice(1)];
+
+    const result = await compact(input, [980, 300]);
+
+    expect(result.event?.strategies).toEqual(["truncate"]);
+    const rewrite = expectDefined(result.rewrite, "rewrite");
+    expect(rewrite).toEqual({ summary: null, keptFrom: 3 });
+    expect(result.messages[0]).toEqual(truncationMarker());
+    expect(rebuilt(input, rewrite)).toEqual(result.messages);
+  });
+
+  it("drops a summary a cut after it removes, keeping the input's position", async () => {
+    const result = await compact(EXCHANGES, [980, 960, 300], async () => "a summary");
+
+    expect(result.event?.strategies).toEqual(["summarize", "truncate"]);
+    const rewrite = expectDefined(result.rewrite, "rewrite");
+    // The summarized view leads with the summary, then the input from 2; the
+    // cut dropped the summary and kept that view from 3, the input's 4.
+    expect(rewrite).toEqual({ summary: null, keptFrom: 4 });
+    expect(rebuilt(EXCHANGES, rewrite)).toEqual(result.messages);
+  });
+
+  it("maps a deeper cut, taken on size, back to the input", async () => {
+    const input = Array.from({ length: 6 }, (_, i) => [
+      msg("user", `${i} `.repeat(350)),
+      msg("assistant", `${i} `.repeat(350)),
+    ]).flat();
+    expect(truncations(input).length).toBeGreaterThan(2);
+
+    const result = await compactMessages(
+      "system",
+      input,
+      undefined,
+      {
+        countTokens: vi.fn().mockResolvedValue(100),
+        budget: 1000,
+        policy: compactionPolicy(1000),
+        maxViewBytes: 5_000,
+      },
+      true,
+    );
+
+    expect(result.event?.strategies).toEqual(["truncate"]);
+    const rewrite = expectDefined(result.rewrite, "rewrite");
+    expect(rewrite.summary).toBeNull();
+    expect(rewrite.keptFrom).toBeGreaterThan(2);
+    expect(rebuilt(input, rewrite)).toEqual(result.messages);
   });
 });
 

@@ -275,6 +275,9 @@ export interface TranscriptStore {
     params: StoredTurnContext,
   ): Promise<StoredTurnContext>;
 
+  /** The turn context stored for the user row `messageId`, by its unique key. */
+  getTurnContext(tx: Transaction, messageId: string): Promise<StoredTurnContext | undefined>;
+
   /**
    * The stored turn contexts of a conversation's messages newer than
    * `afterMessageId` (every message when `null`), in no particular order: the
@@ -641,6 +644,18 @@ export class DrizzleTranscriptStore implements TranscriptStore {
           context: turnContexts.context,
         }),
     );
+  }
+
+  async getTurnContext(tx: Transaction, messageId: string): Promise<StoredTurnContext | undefined> {
+    const [row] = await tx
+      .select({
+        messageId: turnContexts.messageId,
+        rendered: turnContexts.rendered,
+        context: turnContexts.context,
+      })
+      .from(turnContexts)
+      .where(eq(turnContexts.messageId, messageId));
+    return row;
   }
 
   async listTurnContexts(

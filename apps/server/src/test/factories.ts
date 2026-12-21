@@ -264,6 +264,7 @@ export function mockAgentStore(overrides?: Partial<AgentStore>): AgentStore {
       .mockResolvedValue([{ id: "msg-1", role: "user", content: "hello", transcriptHead: null }]),
     getLatestSummary: vi.fn().mockResolvedValue(undefined),
     getSummaryThrough: vi.fn().mockResolvedValue(undefined),
+    getTurnContext: vi.fn().mockResolvedValue(undefined),
     // Echoes the insert, as a first attempt does.
     insertOrRecoverTurnContext: vi.fn().mockImplementation(async (_tx, params) => params),
     listTurnContexts: vi.fn().mockResolvedValue([]),

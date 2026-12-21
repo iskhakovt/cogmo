@@ -8,12 +8,12 @@ import type { InboundContent } from "../conversation/inbound-content.js";
 import type { StepRunner } from "../loop.js";
 import type { Service } from "../service.js";
 import type { StoredContent } from "../stored-content.js";
-import type { HeadVerdict, PrefixViolationPolicy } from "../transcript-head.js";
+import type { PrefixViolationPolicy } from "../transcript-head.js";
 import type { AdmittedConversation, TurnSnapshot } from "./admit-turn.js";
 import { assembleTurnContext } from "./assemble-turn-context.js";
 import { buildChatTurnService, type ChatTurnServiceDeps } from "./chat-turn-service.js";
 import { checkTurnHead } from "./check-turn-head.js";
-import { type CompactedTurn, compactTurn } from "./compact-turn.js";
+import { type CompactedTurn, type CompactTurnDeps, compactTurn } from "./compact-turn.js";
 import { type FinalizedTurnContext, finalizeTurnContext } from "./finalize-turn-context.js";
 import {
   type FreezeTurnInputsDeps,
@@ -29,6 +29,7 @@ export interface PrepareTurnViewDeps extends FreezeTurnInputsDeps, ChatTurnServi
   attachmentReader: AttachmentReader;
   attachments: Pick<AttachmentStore, "download">;
   prefixViolation: PrefixViolationPolicy;
+  shouldSummarize?: NonNullable<CompactTurnDeps["shouldSummarize"]>;
 }
 
 export interface PrepareTurnViewArgs {
@@ -41,6 +42,8 @@ export interface PrepareTurnViewArgs {
   voiceBundle: VoiceBundle | undefined;
   /** The batch's most recent inbound: the voice decision mirrors its modality. */
   lastInboundContent: InboundContent;
+  /** The voice decision the turn's stored turn context records; null to decide it. */
+  recordedVoiceMode: boolean | null;
   substitutedMessages: ReadonlyArray<SubstitutedInbound>;
   /** The rows the turn loaded, its own row among them. */
   transcript: TurnTranscript;
@@ -53,20 +56,26 @@ export interface PreparedTurnView {
   turnModel: TurnModel;
   /** The loaded history as sent, before compaction. */
   view: TurnView;
-  head: HeadVerdict;
   compacted: CompactedTurn;
-  finalized: FinalizedTurnContext;
+  /**
+   * Settle the epoch and the stored turn context over the compacted view, and
+   * open the turn's transcript: `finalizeTurnContext`'s steps. Called once,
+   * after the caller has looked at the compaction.
+   */
+  finalize: () => Promise<FinalizedTurnContext>;
 }
 
 /**
  * Settle what a turn sends before its first request: the frozen inputs, the
  * model and its limits, the history rendered and head-checked, the turn
- * context, compaction, and the epoch with the stored turn context, ending in
- * the turn's opened transcript. Shared by the Inngest `handle-message`, whose
- * `step` and `stepRun` memoize, and `prepareTurn`, whose run each body inline.
+ * context and compaction, then, through `finalize`, the epoch with the stored
+ * turn context, ending in the turn's opened transcript. Shared by the Inngest
+ * `handle-message`, whose `step` and `stepRun` memoize, and `prepareTurn`,
+ * whose `step` and `stepRun` run each body inline.
  *
  * Steps, in order: `freezeTurnInputs`'s, `freeze-model-limits`,
- * `assembleTurnContext`'s, `compactTurn`'s, `finalizeTurnContext`'s.
+ * `assembleTurnContext`'s, `compactTurn`'s; then `finalize`'s,
+ * `finalizeTurnContext`'s.
  */
 export async function prepareTurnView(
   step: Pick<Durable, "run">,
@@ -86,6 +95,7 @@ export async function prepareTurnView(
     routing: args.routing,
     voiceBundle: args.voiceBundle,
     lastInboundContent: args.lastInboundContent,
+    recordedVoiceMode: args.recordedVoiceMode,
   });
   const { profile, coreMemoryScope, delivery, loadedSystemPrompt } = frozen;
 
@@ -148,27 +158,28 @@ export async function prepareTurnView(
     turnLogger,
   });
 
-  const finalized = await finalizeTurnContext(step, frozen.systemPromptDeps, {
-    compacted: compacted.view,
-    provisionalTurnContext: context.provisionalTurnContext,
-    transcript,
-    view,
-    continuing: context.continuing,
-    storedCutoff: compacted.storedCutoff,
-    rewroteView: compacted.rewroteView,
-    loadedSystemPrompt,
-    head,
-    toolDefs: frozen.toolDefs,
-    systemPromptArgs: frozen.systemPromptArgs,
-    recalledMemories: context.recalledMemories,
-    handledAt: context.handledAt,
-    voiceMode: frozen.voiceMode,
-    coreMemoryScope,
-    timezone: deps.userTimezone,
-    turnLogger,
-  });
+  const finalize = () =>
+    finalizeTurnContext(step, frozen.systemPromptDeps, {
+      compacted: compacted.view,
+      provisionalTurnContext: context.provisionalTurnContext,
+      transcript,
+      view,
+      continuing: context.continuing,
+      storedCutoff: compacted.storedCutoff,
+      rewroteView: compacted.rewroteView,
+      loadedSystemPrompt,
+      head,
+      toolDefs: frozen.toolDefs,
+      systemPromptArgs: frozen.systemPromptArgs,
+      recalledMemories: context.recalledMemories,
+      handledAt: context.handledAt,
+      voiceMode: frozen.voiceMode,
+      coreMemoryScope,
+      timezone: deps.userTimezone,
+      turnLogger,
+    });
 
-  return { frozen, service, turnModel, view, head, compacted, finalized };
+  return { frozen, service, turnModel, view, compacted, finalize };
 }
 
 /** A stored row's size in characters, as the compaction estimate reads new content. */

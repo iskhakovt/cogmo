@@ -240,7 +240,7 @@ export function createHandleMessage(deps: HandleMessageDeps) {
       // `createTurnStepRunner`.
       const stepRun = createTurnStepRunner(durable.run, { cursor: maxInboundId });
 
-      const { frozen, service, turnModel, compacted, finalized } = await prepareTurnView(
+      const { frozen, service, turnModel, compacted, finalize } = await prepareTurnView(
         durable,
         stepRun,
         deps,
@@ -255,8 +255,10 @@ export function createHandleMessage(deps: HandleMessageDeps) {
           substitutedMessages,
           transcript,
           turnLogger,
+          recordedVoiceMode: null,
         },
       );
+      const finalized = await finalize();
       const { delivery } = frozen;
 
       // ──── Streaming section: bare-body glue + in-loop durable steps ────

@@ -33,6 +33,12 @@ export interface CompactTurnDeps {
   attachmentReader: AttachmentReader;
   agentStore: Pick<AgentStore, "getLastTokens" | "insertOrRecoverSummary">;
   resolveProvider: LlmProviderResolver;
+  /**
+   * Consulted before the summarization call, with the cutoff of the span it
+   * would summarize: false skips the call, and compaction goes on as if the
+   * summary came back empty. Absent, every summarization runs.
+   */
+  shouldSummarize?: (cutoff: string) => Promise<boolean>;
 }
 
 export interface CompactTurnArgs {
@@ -221,7 +227,7 @@ interface PrefixSummary {
  */
 function prefixSummarizer(
   stepRun: StepRunner,
-  deps: Pick<CompactTurnDeps, "resolveProvider" | "attachmentReader">,
+  deps: Pick<CompactTurnDeps, "resolveProvider" | "attachmentReader" | "shouldSummarize">,
   args: Pick<
     CompactTurnArgs,
     | "turnModel"
@@ -240,6 +246,10 @@ function prefixSummarizer(
   const { turnModel, summarizationModel, delivery, turnLogger } = args;
   let outcome: PrefixSummary | null = null;
   const summarize = async (system: string, msgs: Message[]): Promise<string> => {
+    const span = summarizedSpan(args.messageIds, msgs.length);
+    if (deps.shouldSummarize !== undefined && span !== null) {
+      if (!(await deps.shouldSummarize(span.cutoff))) return "";
+    }
     // Resolve the summarization provider lazily — only when
     // compaction actually picks the SUMMARIZE strategy. Resolving
     // eagerly at turn start would surface a misconfigured

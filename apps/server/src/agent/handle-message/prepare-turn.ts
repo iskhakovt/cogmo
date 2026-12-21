@@ -4,6 +4,7 @@ import { match } from "ts-pattern";
 import type { Durable } from "../../inngest/durable.js";
 import { logger } from "../../logger.js";
 import type { AttachmentStore } from "../../transport/attachment-store.js";
+import type { DeliveryHandle, DeliveryRouter } from "../../transport/delivery-router.js";
 import type { TransportStore } from "../../transport/store/index.js";
 import type { VoiceBundle, VoiceProviderResolver } from "../../voice/resolver.js";
 import { loadTurnHistoryUnder } from "../conversation/load-turn-history.js";
@@ -19,12 +20,13 @@ import {
   substituteTranscripts,
   turnRouting,
 } from "./inbound-batch.js";
+import { markRejectedAttachments } from "./mark-rejected-attachments.js";
 import { type PrepareTurnViewDeps, prepareTurnView } from "./prepare-turn-view.js";
 import {
-  classifyingResolver,
-  classifyingVoice,
-  ProviderFailure,
+  type ProviderFailure,
   type ProviderFailureKind,
+  type ProviderFailures,
+  recordProviderFailures,
 } from "./provider-failure.js";
 import {
   type RecordUserMessageDeps,
@@ -33,10 +35,14 @@ import {
 } from "./record-user-message.js";
 import { viewRewriteOf } from "./view-rewrite.js";
 
-export interface PrepareTurnDeps extends PrepareTurnViewDeps, RecordUserMessageDeps {
+export interface PrepareTurnDeps
+  extends Omit<PrepareTurnViewDeps, "deliveryRouter" | "shouldSummarize">,
+    RecordUserMessageDeps {
   agentStore: AgentStore;
   transportStore: TransportStore;
   attachments: AttachmentStore;
+  /** Read for the reply targets' voice capability only: preparation opens no stream. */
+  deliveryRouter: Pick<DeliveryRouter, "resolveReplyTargets">;
   voiceResolver?: VoiceProviderResolver;
 }
 
@@ -51,13 +57,19 @@ export type PreparedTurn = { kind: "prepared"; voice: boolean } | { kind: "turn_
  */
 export type PrepareTurnError = { kind: ProviderFailureKind };
 
-/** What {@link buildTurnInputs} settled: the inputs to freeze and the transcript they rebuild. */
+/**
+ * What {@link buildTurnInputs} settled: the inputs to freeze and the transcript
+ * they rebuild; a turn that failed; or `superseded`, an attempt that found
+ * another attempt's summary or inputs before its summarization call and left
+ * its own view unsettled.
+ */
 export type BuiltTurn =
   | { kind: "built"; inputs: FrozenTurnInputsValue; transcript: Transcript }
-  | { kind: "turn_failed" };
+  | { kind: "turn_failed" }
+  | { kind: "superseded" };
 
-/** Every step body runs inline, once per call: `prepareTurn` is idempotent on rows instead. */
-const INLINE: Pick<Durable, "run"> = { run: (_id, body) => body() };
+/** How many times one call builds afresh after finding itself superseded. */
+const MAX_BUILDS = 3;
 
 /**
  * Prepare an admitted turn for its first iteration: its user row, the view
@@ -66,9 +78,10 @@ const INLINE: Pick<Durable, "run"> = { run: (_id, body) => body() };
  * last. Idempotent on those rows: a turn whose inputs are stored returns
  * their voice decision and writes nothing, and a re-run of a partial attempt
  * finds each committed row by its key and writes it no second time
- * (design/turn-workflow.md → Activities).
+ * (design/turn-workflow.md → Activities). An attempt that finds another's
+ * summary or inputs before its summarization call builds again over them.
  *
- * `turn_failed` for a turn that failed before it was prepared.
+ * `turn_failed` for a turn that failed before its inputs were frozen.
  *
  * @public `turnWorkflow`'s `prepareTurn` activity, build step 5.
  */
@@ -76,35 +89,49 @@ export async function prepareTurn(
   deps: PrepareTurnDeps,
   args: { turnId: string },
 ): Promise<Result<PreparedTurn, PrepareTurnError>> {
-  const { turn, inputs } = await deps.runInTx(async (tx) => ({
-    turn: await deps.agentStore.getTurn(tx, args.turnId),
-    inputs: await deps.agentStore.getTurnInputs(tx, args.turnId),
-  }));
-  if (turn === undefined) throw new Error(`prepareTurn: no turn ${args.turnId}`);
-  return match(turn)
-    .returnType<Promise<Result<PreparedTurn, PrepareTurnError>>>()
-    .with({ status: "failed" }, async () => ok({ kind: "turn_failed" }))
-    .with({ status: "completed" }, () => {
+  for (let build = 0; build < MAX_BUILDS; build++) {
+    const { turn, inputs } = await deps.runInTx(async (tx) => ({
+      turn: await deps.agentStore.getTurn(tx, args.turnId),
+      inputs: await deps.agentStore.getTurnInputs(tx, args.turnId),
+    }));
+    if (turn === undefined) throw new Error(`prepareTurn: no turn ${args.turnId}`);
+    if (turn.status === "completed") {
       // A turn completes only through `persistTurn`, after its preparation.
       throw new Error(`prepareTurn: turn ${turn.id} is completed`);
-    })
-    .with({ status: "open" }, async (open) => {
-      if (inputs !== undefined) return ok({ kind: "prepared", voice: inputs.voiceMode });
-      const built = await buildTurnInputs(deps, { turn: open });
-      return built.asyncMap(async (b) =>
-        match(b)
-          .returnType<Promise<PreparedTurn>>()
-          .with({ kind: "turn_failed" }, async () => ({ kind: "turn_failed" }))
-          .with({ kind: "built" }, async ({ inputs: frozen }) => {
-            const stored = await deps.runInTx((tx) =>
-              deps.agentStore.insertOrRecoverTurnInputs(tx, open.id, frozen),
-            );
-            return { kind: "prepared", voice: stored.voiceMode };
-          })
-          .exhaustive(),
-      );
-    })
-    .exhaustive();
+    }
+    if (turn.status === "failed") return ok({ kind: "turn_failed" });
+    if (inputs !== undefined) return ok({ kind: "prepared", voice: inputs.voiceMode });
+    const built = await buildTurnInputs(deps, { turn });
+    if (built.isErr()) return err(built.error);
+    const outcome = await match(built.value)
+      .returnType<Promise<PreparedTurn | null>>()
+      .with({ kind: "turn_failed" }, async () => ({ kind: "turn_failed" }))
+      .with({ kind: "superseded" }, async () => null)
+      .with({ kind: "built" }, async ({ inputs: frozen }) => freezeInputs(deps, turn, frozen))
+      .exhaustive();
+    if (outcome !== null) return ok(outcome);
+  }
+  throw new Error(`prepareTurn: turn ${args.turnId} was superseded ${MAX_BUILDS} times`);
+}
+
+/**
+ * Store the turn's inputs while it is open, under the conversation's lock,
+ * which a turn's failure takes too; `turn_failed` once it isn't.
+ */
+async function freezeInputs(
+  deps: PrepareTurnDeps,
+  turn: Extract<Turn, { status: "open" }>,
+  inputs: FrozenTurnInputsValue,
+): Promise<PreparedTurn> {
+  return deps.runInTx(async (tx) => {
+    const locked = await deps.agentStore.lockConversationForTurn(tx, turn.conversationId);
+    if (locked === undefined)
+      throw new Error(`prepareTurn: no conversation ${turn.conversationId}`);
+    const current = await deps.agentStore.getTurn(tx, turn.id);
+    if (current?.status !== "open") return { kind: "turn_failed" };
+    const stored = await deps.agentStore.insertOrRecoverTurnInputs(tx, turn.id, inputs);
+    return { kind: "prepared", voice: stored.voiceMode };
+  });
 }
 
 /**
@@ -116,29 +143,155 @@ export async function prepareTurn(
  * `turns.user_message_id`, whose presence also skips transcription and
  * arrival; the summary on its conversation and cutoff, under which a re-run
  * then loads its history; the epoch on the turn's user row; the turn context
- * on the same row. A provider failure is its kind; anything else throws.
+ * on the same row, whose recorded voice decision a re-run keeps. A provider
+ * failure is its kind, and a `bad_request` on the turn's first count marks
+ * the originals its rows carried rejected first; anything else throws.
+ *
+ * @public `prepareTurn` stores what this builds; the view's tests compare its
+ * transcript with the rebuild.
  */
 export async function buildTurnInputs(
   deps: PrepareTurnDeps,
   args: { turn: Extract<Turn, { status: "open" }> },
 ): Promise<Result<BuiltTurn, PrepareTurnError>> {
+  const { turn } = args;
+  const steps = stepTracker();
+  const failures = recordProviderFailures(steps.current);
+  const turnLogger = logger.child({ turnId: turn.id, conversationId: turn.conversationId });
+  let superseded = false;
+  const recording: BuildDeps = {
+    ...deps,
+    resolveProvider: failures.resolver(deps.resolveProvider),
+    memory: failures.memory(deps.memory),
+    deliveryRouter: preparationDelivery(deps.deliveryRouter),
+    // Read in a transaction of its own: another attempt may have committed
+    // since this one loaded its history.
+    shouldSummarize: async (cutoff) => {
+      const found = await deps.runInTx(async (tx) => ({
+        inputs: await deps.agentStore.getTurnInputs(tx, turn.id),
+        summary: await deps.agentStore.getSummaryThrough(tx, turn.conversationId, cutoff),
+      }));
+      superseded = found.inputs !== undefined || found.summary !== undefined;
+      return !superseded;
+    },
+  };
+  const gate = { failures, superseded: () => superseded };
   try {
-    return await build(
-      { ...deps, resolveProvider: classifyingResolver(deps.resolveProvider) },
-      args.turn,
-      logger.child({ turnId: args.turn.id, conversationId: args.turn.conversationId }),
-    );
+    const built = await build(recording, steps, gate, turn, turnLogger);
+    return await match(built)
+      .returnType<Promise<Result<BuiltTurn, PrepareTurnError>>>()
+      .with({ kind: "provider_failed" }, () =>
+        failed(deps, turn, expectFailure(failures), turnLogger),
+      )
+      // No speech-to-text configured is the operator's to fix, as a route's credentials are.
+      .with({ kind: "no_stt" }, async () => err({ kind: "auth" }))
+      .with({ kind: "built" }, { kind: "turn_failed" }, { kind: "superseded" }, async (b) => ok(b))
+      .exhaustive();
   } catch (error) {
-    if (error instanceof ProviderFailure) return err({ kind: error.kind });
-    throw error;
+    const failure = failures.first();
+    if (failure === null) throw error;
+    return failed(deps, turn, failure, turnLogger);
   }
 }
 
-async function build(
+type BuildDeps = Omit<PrepareTurnDeps, "deliveryRouter"> & PrepareTurnViewDeps;
+
+/** What `build` ends in: a provider failure is read from the recorder. */
+type BuildOutcome = BuiltTurn | { kind: "provider_failed" } | { kind: "no_stt" };
+
+/** A step runner that runs each body inline and names the step whose body is running. */
+function stepTracker(): Pick<Durable, "run"> & { current: () => string | null } {
+  let current: string | null = null;
+  const run: Durable["run"] = async (id, body) => {
+    const outer = current;
+    current = id;
+    try {
+      return await body();
+    } finally {
+      current = outer;
+    }
+  };
+  return { run, current: () => current };
+}
+
+function expectFailure(failures: ProviderFailures): ProviderFailure {
+  const failure = failures.first();
+  if (failure === null)
+    throw new Error("prepareTurn: a provider failure was reported, none recorded");
+  return failure;
+}
+
+/**
+ * The failure as `prepareTurn` returns it. A `bad_request` or 413 on the
+ * turn's first count marks the originals the turn's rows carried rejected
+ * (`markRejectedAttachments`), so the next turn sends their placeholders.
+ */
+async function failed(
   deps: PrepareTurnDeps,
   turn: Extract<Turn, { status: "open" }>,
+  failure: ProviderFailure,
   turnLogger: Logger,
-): Promise<Result<BuiltTurn, PrepareTurnError>> {
+): Promise<Result<never, PrepareTurnError>> {
+  turnLogger.warn(
+    { kind: failure.kind, status: failure.status, step: failure.step },
+    "a provider call failed preparing the turn",
+  );
+  if (failure.kind === "bad_request" && failure.status !== null && failure.step !== null) {
+    await markRejectedAttachments(INLINE, deps, {
+      conversationId: turn.conversationId,
+      executionKey: turn.executionKey,
+      refusal: { status: failure.status, step: failure.step },
+      turnLogger,
+    });
+  }
+  return err({ kind: failure.kind });
+}
+
+/** Every step body runs inline, once per call. */
+const INLINE: Pick<Durable, "run"> = { run: (_id, body) => body() };
+
+/**
+ * The delivery router as preparation reads it: the voice capability of the
+ * turn's reply targets, through `resolveReplyTargets`, with no stream opened.
+ * What compaction pushes, the summarization banner, is dropped: a turn on
+ * Temporal streams only through an iteration's fenced handle
+ * (design/turn-workflow.md → Streaming and delivery).
+ */
+function preparationDelivery(
+  router: Pick<DeliveryRouter, "resolveReplyTargets">,
+): Pick<DeliveryRouter, "prepare"> {
+  return {
+    prepare: async (ctx) => {
+      const targets = await router.resolveReplyTargets(ctx);
+      return capabilityHandle(targets.some((target) => target.voice));
+    },
+  };
+}
+
+function capabilityHandle(voice: boolean): DeliveryHandle {
+  const nothing = async () => ok(undefined);
+  const delivers = async () => {
+    throw new Error("a turn's preparation delivers nothing");
+  };
+  return {
+    push: nothing,
+    finish: nothing,
+    abort: nothing,
+    streamCoverage: () => [],
+    hasBatchTargets: () => false,
+    deliverBatch: delivers,
+    deliverUnstreamed: delivers,
+    canDeliverVoice: () => voice,
+  };
+}
+
+async function build(
+  deps: BuildDeps,
+  steps: Pick<Durable, "run">,
+  gate: { failures: ProviderFailures; superseded: () => boolean },
+  turn: Extract<Turn, { status: "open" }>,
+  turnLogger: Logger,
+): Promise<BuildOutcome> {
   const { conversationId } = turn;
   const { conversation, profile, inboundMessages } = await deps.runInTx(async (tx) => {
     const conv = await deps.agentStore.getConversation(tx, conversationId);
@@ -155,7 +308,7 @@ async function build(
     model: profile.model,
     summarizationModel: profile.summarizationModel ?? profile.model,
   };
-  const voiceBundle = classifyingVoice(await deps.voiceResolver?.());
+  const voiceBundle = gate.failures.voice(await deps.voiceResolver?.());
 
   const recorded = await recordUserRow(deps, {
     turn,
@@ -164,15 +317,17 @@ async function build(
     snapshot,
   });
   if (recorded.isErr()) {
-    // No speech-to-text configured is the operator's to fix, as a route's credentials are.
     return match(recorded.error)
-      .returnType<Result<BuiltTurn, PrepareTurnError>>()
-      .with({ kind: "turn_settled" }, () => ok({ kind: "turn_failed" }))
-      .with({ kind: "no_stt" }, () => err({ kind: "auth" }))
+      .returnType<BuildOutcome>()
+      .with({ kind: "turn_settled" }, () => ({ kind: "turn_failed" }))
+      .with({ kind: "no_stt" }, (noStt) => noStt)
       .exhaustive();
   }
   const { userMessageId, substitutedMessages } = recorded.value;
 
+  const recordedContext = await deps.runInTx((tx) =>
+    deps.agentStore.getTurnContext(tx, userMessageId),
+  );
   const { history, summaryCutoff } = await loadTurnHistoryUnder(deps, {
     conversationId,
     turnRow: { kind: "message", id: userMessageId },
@@ -184,9 +339,9 @@ async function build(
   if (history.turn === null) throw new Error("prepareTurn: the history named no turn row");
   const transcript = { history, turn: history.turn };
 
-  const { frozen, turnModel, view, compacted, finalized } = await prepareTurnView(
-    INLINE,
-    INLINE.run,
+  const { frozen, turnModel, view, compacted, finalize } = await prepareTurnView(
+    steps,
+    steps.run,
     deps,
     {
       conversationId,
@@ -199,11 +354,18 @@ async function build(
       ),
       voiceBundle,
       lastInboundContent: inboundMessages.at(-1)?.content ?? "",
+      // A re-run keeps the decision the context an earlier attempt stored shows.
+      recordedVoiceMode: recordedContext?.context.voiceMode ?? null,
       substitutedMessages,
       transcript,
       turnLogger,
     },
   );
+  // Compaction swallows a failed count or resolution into truncation; the
+  // turn fails with it instead, before it settles an epoch on that view.
+  if (gate.failures.first() !== null) return { kind: "provider_failed" };
+  if (gate.superseded()) return { kind: "superseded" };
+  const finalized = await finalize();
 
   const { storedCutoff } = compacted;
   const { storedSummary, epoch } = await deps.runInTx(async (tx) => ({
@@ -225,7 +387,7 @@ async function build(
     );
   }
 
-  return ok({
+  return {
     kind: "built",
     inputs: {
       snapshot,
@@ -246,7 +408,7 @@ async function build(
       },
     },
     transcript: finalized.transcript,
-  });
+  };
 }
 
 /**
@@ -255,7 +417,7 @@ async function build(
  * query reads.
  */
 async function recordUserRow(
-  deps: PrepareTurnDeps,
+  deps: BuildDeps,
   args: {
     turn: Extract<Turn, { status: "open" }>;
     inboundMessages: ReadonlyArray<InboundRow>;

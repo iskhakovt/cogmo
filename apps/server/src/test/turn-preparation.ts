@@ -31,6 +31,7 @@ import type { EventPublisher } from "../inngest/durable.js";
 import type { LlmProvider } from "../llm/provider.js";
 import { constantResolver } from "../llm/resolver.js";
 import type { LlmResponse } from "../llm/types.js";
+import type { DeliveryRouter } from "../transport/delivery-router.js";
 import { DrizzleTransportStore } from "../transport/store/index.js";
 import { inboundMessages } from "../transport/store/schema.js";
 import { seedConversation, TEST_MODEL } from "./agent-store-fixtures.js";
@@ -64,6 +65,9 @@ export interface TurnPreparation {
   deps: PrepareTurnDeps;
   countTokens: ReturnType<typeof vi.fn<LlmProvider["countTokens"]>>;
   chat: ReturnType<typeof vi.fn<LlmProvider["chat"]>>;
+  /** The provider every model resolves to, unless a test swaps the resolver. */
+  provider: LlmProvider;
+  deliveryRouter: DeliveryRouter;
 }
 
 /** A seeded conversation and the deps `prepareTurn` runs on, counting 100 tokens unless scripted. */
@@ -88,12 +92,14 @@ export async function turnPreparation(
     configuration: async () => "configuration",
   };
   const attachments = mockAttachmentStore();
+  const provider = mockProvider({ countTokens, chat });
+  const deliveryRouter = mockDeliveryRouter();
   const deps: PrepareTurnDeps = {
     runInTx: tx,
     publisher: mock<EventPublisher>(),
     agentStore: new DrizzleAgentStore(),
     transportStore: new DrizzleTransportStore(),
-    resolveProvider: constantResolver(mockProvider({ countTokens, chat })),
+    resolveProvider: constantResolver(provider),
     tools,
     memory: mockMemoryProvider(),
     promptSource,
@@ -101,12 +107,12 @@ export async function turnPreparation(
     attachments,
     attachmentReader: createAttachmentReader(attachments, 24_000_000),
     images: mockImages(),
-    deliveryRouter: mockDeliveryRouter(),
+    deliveryRouter,
     userTimezone: "UTC",
     prefixViolation: TEST_PREFIX_VIOLATION,
     ...over,
   };
-  return { conversationId, stamp, deps, countTokens, chat };
+  return { conversationId, stamp, deps, countTokens, chat, provider, deliveryRouter };
 }
 
 /** Write `rows` in order, one statement each; returns their ids. */
