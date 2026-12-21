@@ -1,3 +1,4 @@
+import { ok, type Result } from "neverthrow";
 import type { Logger } from "pino";
 import { match, P } from "ts-pattern";
 import type { Transaction } from "../../db/index.js";
@@ -7,7 +8,8 @@ import { textWithoutNul } from "../../util/without-nul.js";
 import { toolCallKey } from "../loop.js";
 import type { AgentStore } from "../store/index.js";
 import type { ToolCallTransition, TurnToolResult } from "../store/turn-iterations.js";
-import { runsInSettle, type ToolOutcome } from "../tools.js";
+import { coercedWithoutNul } from "../tool-input-coercion.js";
+import { reject, runsInSettle, type ToolOutcome, type ToolSpec } from "../tools.js";
 import type { RetainWriter } from "../turn-service.js";
 import { bindFrozenTools } from "../turn-tools.js";
 import { cancellable, turnRuns, writeUnlessCancelled } from "./attempt-guards.js";
@@ -52,15 +54,13 @@ export type ToolCallVerdict =
  * The claim, a fence just before the handler and the settle each read the
  * turn `open`; a handler past its fence completes, and its settle then reads
  * `stale` and writes nothing. Anything the attempt throws after its
- * cancellation is the signal's reason. A NUL in the handler's text is stored
- * as U+FFFD.
+ * cancellation is the signal's reason. A NUL in the handler's coerced input,
+ * and in its text, becomes U+FFFD.
  *
  * An `in_settle` tool's `Service` holds its staged retains, and the settle
  * transaction writes them after its guarded UPDATE when the handler returned
  * content: they commit with an `ok` result, and a rejected or thrown call, or
  * a stale or failed settle, writes none.
- *
- * @public `turnWorkflow`'s `toolCall` activity, build step 5.
  */
 export function toolCall(deps: ToolCallDeps, args: ToolCallArgs): Promise<ToolCallVerdict> {
   return cancellable(args.signal, () => runToolCall(deps, args));
@@ -158,12 +158,16 @@ async function runToolCall(deps: ToolCallDeps, args: ToolCallArgs): Promise<Tool
   });
   const settled = await runHandler(
     () =>
-      // The provider's `input` is unknown JSON; the tool's own schema validates it, as in the loop.
-      spec.handler(block.input as Record<string, unknown>, service, {
-        idempotencyKey,
-        signal,
-        turnId,
-      }),
+      handlerInput(spec, block.input).match(
+        (input) =>
+          // The provider's `input` is unknown JSON; the tool's own schema validates it, as in the loop.
+          spec.handler(input as Record<string, unknown>, service, {
+            idempotencyKey,
+            signal,
+            turnId,
+          }),
+        async () => reject(NUL_IN_KEY_REJECTION),
+      ),
     signal,
     turnLogger,
   );
@@ -210,6 +214,25 @@ async function writeHeld(
     })
     .with({ kind: P.union("rejected", "error") }, async () => {})
     .exhaustive();
+}
+
+/** What the model reads for a call whose coerced arguments hold a NUL in an object key. */
+const NUL_IN_KEY_REJECTION =
+  "the call's arguments have a key holding a NUL character, so it did not run";
+
+/**
+ * The input the handler runs on (design/turn-workflow.md → The NUL rule). A
+ * stored input holds no NUL, but a handler that coerces its input (a
+ * `defineTool` tool, which also normalizes it) can parse one out of a string
+ * an escaped `\u0000` double-encoded: such a handler gets its coerced input
+ * with every NUL in a string value replaced, every attempt alike, since each
+ * reads the same stored input. A handler that takes its input as stored gets
+ * it unchanged. `nul_in_key` refuses the call.
+ */
+function handlerInput(spec: ToolSpec, stored: unknown): Result<unknown, { kind: "nul_in_key" }> {
+  return spec.normalizeInput === undefined
+    ? ok(stored)
+    : coercedWithoutNul(stored, spec.inputSchema);
 }
 
 type HandlerOutcome =

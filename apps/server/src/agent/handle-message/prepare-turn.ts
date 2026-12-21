@@ -93,8 +93,6 @@ const MAX_BUILDS = 3;
  * unsettled after the last build throws.
  *
  * `turn_failed` for a turn that failed before its inputs were frozen.
- *
- * @public `turnWorkflow`'s `prepareTurn` activity, build step 5.
  */
 export async function prepareTurn(
   deps: PrepareTurnDeps,

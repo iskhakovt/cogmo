@@ -68,8 +68,6 @@ const NOT_STARTED_TOOL_RESULT =
  * `40001` that retries it. A retry after the commit returns what the row
  * holds and appends the cards again. Anything the attempt throws after its
  * cancellation is the signal's reason.
- *
- * @public `turnWorkflow`'s `completeIteration` activity, build step 5.
  */
 export function completeIteration(
   deps: CompleteIterationDeps,

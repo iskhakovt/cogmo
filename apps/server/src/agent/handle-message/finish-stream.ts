@@ -45,8 +45,6 @@ const STREAM_FAILED_COPY = "This reply stopped before it finished.";
  * exactly what the turn keeps (`streamShowsKept`). `stopped`, `failed` and a
  * turn no longer `open` report none. Writes nothing in Postgres
  * (design/turn-workflow.md → Streaming and delivery).
- *
- * @public `turnWorkflow`'s `finishStream` activity, build step 5.
  */
 export async function finishStream(
   deps: FinishStreamDeps,

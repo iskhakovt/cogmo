@@ -15,7 +15,9 @@
  * string is left in place so Zod surfaces a genuine type error.
  */
 
+import { ok, type Result } from "neverthrow";
 import type { JsonSchema } from "../llm/types.js";
+import { withoutNul } from "../util/without-nul.js";
 
 export interface ToolInputCoercionResult {
   /** Possibly-rewritten input. Identical reference when no recovery fired. */
@@ -28,6 +30,25 @@ export function coerceToolInput(input: unknown, schema: JsonSchema): ToolInputCo
   const coercedPaths: string[] = [];
   const value = walk(input, schema, "", coercedPaths);
   return { value, coercedPaths };
+}
+
+/**
+ * The input to hand a handler that coerces `input` against `schema` itself,
+ * with the NUL rule applied to what coercion yields (design/turn-workflow.md
+ * → The NUL rule). A stored input holds no NUL, but a string coercion parses
+ * can make one from an escaped `\u0000`. When coercion parses nothing, or
+ * what it yields holds no NUL, `input` is returned as it is; otherwise the
+ * coerced value, each NUL in its string values at any depth replaced by
+ * U+FFFD, which the handler's own coercion passes through: the strings it
+ * parses are parsed already. `nul_in_key` when a parsed object key holds a NUL.
+ */
+export function coercedWithoutNul(
+  input: unknown,
+  schema: JsonSchema,
+): Result<unknown, { kind: "nul_in_key" }> {
+  const { value, coercedPaths } = coerceToolInput(input, schema);
+  if (coercedPaths.length === 0) return ok(input);
+  return withoutNul(value).map((cleaned) => (cleaned === value ? input : cleaned));
 }
 
 type ExpectedKind = "object" | "array" | "other";
