@@ -174,6 +174,19 @@ export type TurnOutcome =
   | { kind: "truncated" };
 
 /**
+ * {@link classifyPostStream}'s verdicts: every {@link TurnOutcome} but a
+ * stream replay, which only a stream error asks for
+ * ({@link classifyStreamError}).
+ */
+export type PostStreamOutcome =
+  | Exclude<TurnOutcome, { kind: "repair" }>
+  | {
+      kind: "repair";
+      subtype: BudgetedSubtype;
+      instructions: Exclude<RepairInstructions, { kind: "stream_replay" }>;
+    };
+
+/**
  * Classify the just-finished turn based on its drained content and
  * stop_reason. Runs at the post-stream hook point (after content blocks
  * are reconstructed, before the `hasToolUse` gate). Returns `ok` for the
@@ -188,7 +201,7 @@ export function classifyPostStream(
   content: ReadonlyArray<ContentBlock>,
   stopReason: StopReason,
   budgets: RepairBudgets,
-): TurnOutcome {
+): PostStreamOutcome {
   if (stopReason === "refusal") {
     // Refusal is immediate-degrade — no budget consulted, no repair
     // attempt. Re-prompting the same model on policy is the wrong shape;
@@ -272,7 +285,7 @@ export function classifyPostStream(
 function classifyOutputCap(
   content: ReadonlyArray<ContentBlock>,
   budgets: RepairBudgets,
-): TurnOutcome {
+): PostStreamOutcome {
   const last = content.at(-1);
   if (last?.type === "tool_use") {
     // The cap landed inside this call's arguments: `jsonrepair` closes them
