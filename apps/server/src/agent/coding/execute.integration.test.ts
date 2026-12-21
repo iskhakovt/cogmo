@@ -24,6 +24,7 @@ import {
 } from "../../temporal/test/harness.js";
 import { expectDefined } from "../../test/assertions.js";
 import { codingExecuteStateQuery } from "./execute.workflow.js";
+import type { HandOffEvidence } from "./execute-outcomes.js";
 import type { ReconcileCodingRunArgs } from "./reconcile-coding-run.js";
 import { RECORDED_AT_SOURCE, type RunExit } from "./run-exit.js";
 import type { CodingTaskActivities } from "./task-activities.js";
@@ -49,6 +50,10 @@ interface Script {
   steps: Partial<Record<ActivityName, Step>>;
   /** Whether `tryResumeTaskSandbox` finds the plan's container. */
   resumable: boolean;
+  /** What `recordRunFailure` finds, when not the run's own failure. */
+  failureExit?: RunExit;
+  /** What `readHandOff` reads from the row. */
+  handOff?: HandOffEvidence;
 }
 
 const scripts = new Map<string, Script>();
@@ -62,6 +67,8 @@ const PLAN_STATE = {
   containerRowId: "row-plan",
   dockerId: "d-plan",
 } as const;
+
+const SESSION_COMPLETED = { tokens: { input: 120, output: 30 } };
 
 const CREATED_STATE = {
   type: "local-docker",
@@ -139,13 +146,20 @@ const activities: CodingTaskActivities = {
   runPlanSession: (args) => scripted("runPlanSession", args, "completed" as const),
   parkPlan: (args) => scripted("parkPlan", args, { gate: "human_tap" as const }),
   notifyPlanFinalized: (args) => plain("notifyPlanFinalized", args, undefined),
-  runExecuteSession: (args) => scripted("runExecuteSession", args, "completed" as const),
+  runExecuteSession: (args) => scripted("runExecuteSession", args, SESSION_COMPLETED),
   handOffToVerify: (args) => scripted("handOffToVerify", args, "handed_off" as const),
   recordRunFailure: async (args) =>
-    plain("recordRunFailure", args, {
-      kind: "recorded",
-      reason: args.cause.kind === "failed" ? "unexpected_error" : "run_terminated",
-    } as const),
+    plain(
+      "recordRunFailure",
+      args,
+      scripts.get(args.taskId)?.failureExit ??
+        ({
+          kind: "recorded",
+          reason: args.cause.kind === "failed" ? "unexpected_error" : "run_terminated",
+        } as const),
+    ),
+  readHandOff: (args) =>
+    plain("readHandOff", args, scripts.get(args.taskId)?.handOff ?? "not_handed_off"),
   releaseTaskSandbox: async (args) => {
     const removed = await plain("releaseTaskSandbox", args, "removed" as const);
     return scripts.get(args.taskId)?.steps.releaseTaskSandbox?.kind === "unconfirmed"
@@ -175,10 +189,11 @@ afterAll(async () => {
 /** Start a task's execute run, scripted, and resolve to its workflow id. */
 async function start(
   steps: Partial<Record<ActivityName, Step>>,
-  opts: { trigger: "approved" | "fix"; resumable: boolean },
+  opts: { trigger: "approved" | "fix" } & Omit<Script, "steps">,
 ): Promise<{ taskId: string; workflowId: string; token: () => Promise<string> }> {
   const taskId = randomUUID();
-  scripts.set(taskId, { steps, resumable: opts.resumable });
+  const { trigger: _trigger, ...script } = opts;
+  scripts.set(taskId, { steps, ...script });
   const event =
     opts.trigger === "approved"
       ? buildCodingTaskPlanApprovedEvent({ taskId, approvedAt: "2026-12-21T10:00:00.000Z" })
@@ -263,6 +278,7 @@ describe("codingExecuteWorkflow", () => {
       taskId,
       phase: "execute",
       notice: "handed_off",
+      tokens: SESSION_COMPLETED.tokens,
     });
     expect(
       await flow.temporal.client.workflow.getHandle(workflowId).query(codingExecuteStateQuery),
@@ -344,14 +360,14 @@ describe("codingExecuteWorkflow", () => {
   });
 
   it("exits a recorded session failure with the full cleanup and the failed notice", async () => {
-    const { taskId, workflowId } = await start(
+    const { taskId, workflowId, token } = await start(
       { runExecuteSession: { kind: "exit", exit: { kind: "recorded", reason: "cli_exit_error" } } },
       APPROVED,
     );
 
     expect(await result(workflowId)).toBe("failed");
     expect(names(taskId)).toEqual([...RESUMED.slice(0, 4), ...EXIT]);
-    expect(argsOf(taskId, "releaseTaskSandbox")).toEqual({ taskId, stamp: true });
+    expect(argsOf(taskId, "releaseTaskSandbox")).toEqual({ taskId, token: await token() });
     expect(argsOf(taskId, "notifyCodingStream")).toEqual({
       taskId,
       phase: "execute",
@@ -396,19 +412,57 @@ describe("codingExecuteWorkflow", () => {
   });
 
   it("sends the handed-off notice once a lost hand-off is found parked, touching nothing else", async () => {
-    const { taskId, workflowId } = await start(
+    const { taskId, workflowId, token } = await start(
       {
         handOffToVerify: {
           kind: "recorded",
           exit: { kind: "left", via: "moved", status: "pending_verify" },
         },
       },
-      APPROVED,
+      { ...APPROVED, handOff: "handed_off" },
     );
 
     expect(await result(workflowId)).toBe("pending_verify");
-    expect(names(taskId)).toEqual([...RESUMED, "notifyCodingStream"]);
+    expect(names(taskId)).toEqual([...RESUMED, "readHandOff", "notifyCodingStream"]);
+    expect(argsOf(taskId, "readHandOff")).toEqual({ taskId, token: await token(), fixPass: 0 });
     expect(argsOf(taskId, "notifyCodingStream")).toMatchObject({ notice: "handed_off" });
+  });
+
+  it.each([
+    { status: "pr_open", via: "ended" },
+    { status: "verifying", via: "moved" },
+  ] as const)(
+    "exits as handed off when a lost hand-off's successor has reached $status",
+    async ({ status, via }) => {
+      const { taskId, workflowId } = await start(
+        { handOffToVerify: { kind: "throw" } },
+        { ...APPROVED, failureExit: { kind: "left", via, status }, handOff: "handed_off" },
+      );
+
+      expect(await result(workflowId)).toBe("pending_verify");
+      expect(names(taskId)).toEqual([
+        ...RESUMED,
+        "recordRunFailure",
+        "readHandOff",
+        "notifyCodingStream",
+      ]);
+      expect(argsOf(taskId, "notifyCodingStream")).toMatchObject({ notice: "handed_off" });
+    },
+  );
+
+  it("cleans up a lost hand-off's task that ended before a successor took it", async () => {
+    const { taskId, workflowId } = await start(
+      { handOffToVerify: { kind: "throw" } },
+      {
+        ...APPROVED,
+        failureExit: { kind: "left", via: "ended", status: "cancelled" },
+        handOff: "not_handed_off",
+      },
+    );
+
+    expect(await result(workflowId)).toBe("ended");
+    expect(names(taskId)).toEqual([...RESUMED, "recordRunFailure", "readHandOff", ...EXIT]);
+    expect(argsOf(taskId, "notifyCodingStream")).toMatchObject({ notice: "ended" });
   });
 
   it("records an activity's unrecorded failure by its type, then exits", async () => {

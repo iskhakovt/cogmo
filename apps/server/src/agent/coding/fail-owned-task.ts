@@ -13,7 +13,13 @@ import { logger } from "../../logger.js";
 import type { OwedEventRelay } from "../../temporal/owed/relay.js";
 import { type OwedEventStore, refusedOf } from "../../temporal/store/index.js";
 import type { RunExit } from "./run-exit.js";
-import type { CodingStore, FailOwnedResult, TaskLeftRow } from "./store/index.js";
+import {
+  type CodingStore,
+  type FailOwnedResult,
+  leftRow,
+  ownsTask,
+  type TaskLeftRow,
+} from "./store/index.js";
 import { maskTaskFailure } from "./task-failure.js";
 import type { TaskFailure } from "./types.js";
 
@@ -58,6 +64,21 @@ export async function failOwnedTask(
     .with({ kind: "ours" }, { kind: "left" }, { kind: "not_found" }, () => undefined)
     .exhaustive();
   return result;
+}
+
+/**
+ * The run's ownership, read before a destructive operation that no guarded
+ * write covers, such as removing the task's containers. A successor takes the
+ * task only after this run's own hand-off, so a run that reads itself the
+ * owner here holds the task until its next write.
+ */
+export async function confirmOwned(
+  deps: Pick<OwnedWriteDeps, "runInTx" | "store">,
+  owner: RunOwner,
+): Promise<Result<void, RunExit>> {
+  const row = await deps.runInTx((tx) => deps.store.getTaskClaim(tx, owner.taskId));
+  if (row === undefined) return err(exitOfLeft({ kind: "not_found" }));
+  return ownsTask(row, owner.token) ? ok(undefined) : err(exitOfLeft(leftRow(row.status)));
 }
 
 /** An owned field write's result: written, or the run's exit. */

@@ -1,7 +1,8 @@
 /**
  * The `handOffToVerify` activity, the execute run's hand-off
- * (design/coding-delegation.md → Ownership): the task's containers removed
- * through their rows, then one transaction moving `executing →
+ * (design/coding-delegation.md → Ownership): once the run reads itself the
+ * task's owner, the task's containers removed through their rows, then one
+ * transaction moving `executing →
  * pending_verify` under the run's token, stamping `sandbox.deleted_at` when
  * the removal was confirmed, with `coding/task/cli-done` owed. The verify run
  * creates its own container with its askpass dir mounted; a removal that
@@ -9,14 +10,15 @@
  */
 
 import { err, ok, type Result } from "neverthrow";
-import { match } from "ts-pattern";
+import { match, P } from "ts-pattern";
 import { buildCodingTaskCliDoneEvent } from "../../inngest/events.js";
 import { logger } from "../../logger.js";
 import type { SandboxClient } from "../../sandbox/index.js";
 import { refusedOf } from "../../temporal/store/index.js";
-import { exitOfLeft, type OwnedWriteDeps, type RunOwner } from "./fail-owned-task.js";
+import type { TaskStoreDeps } from "./coding-run.js";
+import { confirmOwned, exitOfLeft, type OwnedWriteDeps, type RunOwner } from "./fail-owned-task.js";
 import type { RunExit } from "./run-exit.js";
-import { isTerminalCodingTaskStatus } from "./store/index.js";
+import { type CodingTaskRow, leftRow } from "./store/index.js";
 
 const log = logger.child({ component: "coding.hand-off-to-verify" });
 
@@ -37,11 +39,13 @@ export async function handOffToVerify(
   deps: HandOffToVerifyDeps,
   args: HandOffToVerifyArgs,
 ): Promise<Result<"handed_off", RunExit>> {
-  const removed = await deps.sandbox.deleteByTaskId(args.taskId).then(
-    () => true,
+  const owned = await confirmOwned(deps, args);
+  if (owned.isErr()) return err(owned.error);
+  const removal = await deps.sandbox.deleteByTaskId(args.taskId).then(
+    () => "removed" as const,
     (deleteErr: unknown) => {
       log.warn({ err: deleteErr, taskId: args.taskId }, "execute container removal unconfirmed");
-      return false;
+      return "unconfirmed" as const;
     },
   );
   const handOff = await deps.runInTx(async (tx): Promise<HandOff> => {
@@ -56,17 +60,21 @@ export async function handOffToVerify(
       .returnType<Promise<HandOff>>()
       .with({ kind: "stale" }, async ({ status }) => ({
         kind: "not_moved",
-        exit: exitOfLeft({
-          kind: "left",
-          via: isTerminalCodingTaskStatus(status) ? "ended" : "moved",
-          status,
-        }),
+        exit: exitOfLeft(leftRow(status)),
       }))
       .with({ kind: "not_found" }, async (row) => ({ kind: "not_moved", exit: exitOfLeft(row) }))
       .with({ kind: "transitioned" }, async () => {
-        if (removed) {
-          await deps.store.setTaskSandboxDeletedAt(tx, args.taskId, new Date().toISOString());
-        }
+        await match(removal)
+          .with("removed", () =>
+            deps.store.setTaskSandboxDeletedAt(
+              tx,
+              args.taskId,
+              args.token,
+              new Date().toISOString(),
+            ),
+          )
+          .with("unconfirmed", async () => undefined)
+          .exhaustive();
         const recorded = await deps.owedEvents.record(tx, [
           buildCodingTaskCliDoneEvent({ taskId: args.taskId, fixPass: args.fixPass }),
         ]);
@@ -82,5 +90,43 @@ export async function handOffToVerify(
       void deps.relay.wake();
       return ok("handed_off");
     })
+    .exhaustive();
+}
+
+/** Whether this pass's hand-off committed, as the row shows it. */
+export type HandOffEvidence = "handed_off" | "not_handed_off";
+
+/**
+ * The `readHandOff` activity: for a run whose `handOffToVerify` result was
+ * lost, whether the hand-off committed, read from durable state. Once the run
+ * claimed `executing`, a hand-off status, a status downstream of it, a later
+ * pass's run, or a terminal row a successor claimed is reachable only through
+ * this pass's hand-off. A terminal row this run still claims ended before a
+ * successor took it, and is the run's to clean up.
+ */
+export async function readHandOff(
+  deps: TaskStoreDeps,
+  args: HandOffToVerifyArgs,
+): Promise<HandOffEvidence> {
+  const task = await deps.runInTx((tx) => deps.store.getTask(tx, args.taskId));
+  return task === undefined ? "not_handed_off" : handOffEvidence(task, args);
+}
+
+export function handOffEvidence(
+  task: Pick<CodingTaskRow, "status" | "claimedByRunId" | "presubmitFixPasses">,
+  args: HandOffToVerifyArgs,
+): HandOffEvidence {
+  const successor = task.claimedByRunId !== null && task.claimedByRunId !== args.token;
+  return match(task.status)
+    .returnType<HandOffEvidence>()
+    .with(
+      P.union("pending_verify", "verifying", "pending_fix", "pushed", "pr_open"),
+      () => "handed_off",
+    )
+    .with("executing", () =>
+      successor && task.presubmitFixPasses > args.fixPass ? "handed_off" : "not_handed_off",
+    )
+    .with(P.union("failed", "cancelled"), () => (successor ? "handed_off" : "not_handed_off"))
+    .with(P.union("queued", "planning", "awaiting_approval"), () => "not_handed_off")
     .exhaustive();
 }

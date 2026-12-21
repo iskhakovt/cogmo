@@ -23,6 +23,7 @@ function deps(load: typeof loadCodingSandboxEnv) {
   store.setOwnedTaskFields.mockResolvedValue({ kind: "written" });
   store.setTaskResourceUsage.mockResolvedValue({ kind: "written" });
   store.failTaskIfOwned.mockResolvedValue({ kind: "failed" });
+  store.getTaskClaim.mockResolvedValue({ status: "executing", claimedByRunId: OWNER.token });
   const owedEvents = mock<Pick<OwedEventStore, "record">>();
   owedEvents.record.mockResolvedValue([]);
   const sandbox: Pick<SandboxClient, "backendId" | "capabilities" | "create" | "deleteByTaskId"> =
@@ -75,6 +76,19 @@ describe("createTaskSandbox", () => {
 
     expect(d.sandbox.deleteByTaskId).toHaveBeenCalledWith(OWNER.taskId);
     expect(order).toEqual(["delete", "create"]);
+  });
+
+  it("removes and creates nothing for a run that no longer owns the task", async () => {
+    const d = deps(TOKEN_PRESENT);
+    d.store.getTaskClaim.mockResolvedValue({ status: "verifying", claimedByRunId: "verify@run-2" });
+
+    expect((await createTaskSandbox(d, EXECUTE))._unsafeUnwrapErr()).toEqual({
+      kind: "left",
+      via: "moved",
+      status: "verifying",
+    });
+    expect(d.sandbox.deleteByTaskId).not.toHaveBeenCalled();
+    expect(d.sandbox.create).not.toHaveBeenCalled();
   });
 
   it("fails sandbox_not_released, creating nothing, when the removal is unconfirmed", async () => {

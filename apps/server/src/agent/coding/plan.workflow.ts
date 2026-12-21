@@ -218,7 +218,7 @@ async function exit(owner: RunOwner, cause: ExitCause, from: PlanPhase): Promise
   );
 
   async function cleanUp(notice: "failed" | "ended"): Promise<CodingRunResult> {
-    const release = await releaseTaskSandbox({ taskId: owner.taskId, stamp: true });
+    const release = await releaseTaskSandbox(owner);
     const fate = match({ from, cause, release })
       .returnType<WorktreeFate>()
       .with({ from: P.union("claiming", "checking_credentials") }, () => ({ kind: "none" }))

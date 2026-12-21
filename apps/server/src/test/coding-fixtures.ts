@@ -246,13 +246,14 @@ export function statefulCodingStore(
     };
     return { kind: "added" };
   });
-  store.setTaskSandboxDeletedAt.mockImplementation(async (_tx, _id, deletedAt) => {
-    // Real store gates on a sandbox block existing AND `deleted_at` being
-    // unset, which makes the stamp idempotent under replay. Mirroring both
-    // keeps "deleted_at without created_at" unrepresentable and stops a
-    // double stamp passing here that the real store would ignore.
+  store.setTaskSandboxDeletedAt.mockImplementation(async (_tx, _id, claimant, deletedAt) => {
+    // Real store gates on the claimant, a sandbox block existing AND
+    // `deleted_at` being unset, which makes the stamp idempotent under
+    // replay. Mirroring them keeps "deleted_at without created_at"
+    // unrepresentable and stops a stamp passing here that the real store
+    // would ignore.
     const sandbox = task.resourceUsage?.sandbox;
-    if (!sandbox || sandbox.deleted_at) return;
+    if (task.claimedByRunId !== claimant || !sandbox || sandbox.deleted_at) return;
     task = {
       ...task,
       resourceUsage: { ...task.resourceUsage, sandbox: { ...sandbox, deleted_at: deletedAt } },

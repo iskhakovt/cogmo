@@ -38,6 +38,17 @@ export interface ExecuteSessionDeps extends OwnedWriteDeps {
   executeStream(taskId: string): ExecuteStreamHandle;
 }
 
+/** The session's own token counts, for the completion banner: null when the backend reported neither pair. */
+export interface SessionTokens {
+  input: number;
+  output: number;
+}
+
+/** A completed session, with its own token counts. */
+export interface ExecuteSessionCompleted {
+  tokens: SessionTokens | null;
+}
+
 export interface RunExecuteSessionArgs extends RunOwner {
   /** The container the run holds: the plan's, resumed, or one this run created. */
   state: SandboxSessionState;
@@ -62,7 +73,7 @@ export async function runExecuteSession(
   deps: ExecuteSessionDeps,
   args: RunExecuteSessionArgs,
   bounds: { cancellation: AbortSignal; intervalMs: number },
-): Promise<Result<"completed", RunExit>> {
+): Promise<Result<ExecuteSessionCompleted, RunExit>> {
   const { task, repo } = await loadTaskAndRepo(deps, args.taskId);
   const stream = deps.executeStream(args.taskId);
   const watched = await watchedWork(
@@ -79,8 +90,10 @@ export async function runExecuteSession(
   );
   if (watched.isErr()) return err(watched.error);
   return match(watched.value)
-    .returnType<Promise<Result<"completed", RunExit>>>()
-    .with({ kind: "completed" }, ({ usage }) => recordUsage(deps, args, usage))
+    .returnType<Promise<Result<ExecuteSessionCompleted, RunExit>>>()
+    .with({ kind: "completed" }, async ({ usage }) =>
+      (await recordUsage(deps, args, usage)).map(() => ({ tokens: completionTokens(usage) })),
+    )
     .with({ kind: "errored" }, ({ failure }) => fail(deps, args, failure))
     .with({ kind: "not_live" }, () => fail(deps, args, CONTAINER_NOT_LIVE))
     .with({ kind: "aborted" }, () => {
@@ -134,7 +147,7 @@ async function fail(
   deps: OwnedWriteDeps,
   owner: RunOwner,
   failure: TaskFailure,
-): Promise<Result<"completed", RunExit>> {
+): Promise<Result<never, RunExit>> {
   return err(exitOfFailure(await failOwnedTask(deps, owner, failure), failure));
 }
 
@@ -147,13 +160,13 @@ async function recordUsage(
   deps: OwnedWriteDeps,
   args: RunExecuteSessionArgs,
   usage: BackendUsage | undefined,
-): Promise<Result<"completed", RunExit>> {
+): Promise<Result<void, RunExit>> {
   const row: SessionUsage = {
     ...(usage?.inputTokens != null && { tokens_input: usage.inputTokens }),
     ...(usage?.outputTokens != null && { tokens_output: usage.outputTokens }),
     ...(usage?.costUsd != null && { cost_usd: usage.costUsd }),
   };
-  if (Object.keys(row).length === 0) return ok("completed");
+  if (Object.keys(row).length === 0) return ok(undefined);
   const written = await deps.runInTx((tx) =>
     match(args.session)
       .with("resume", () => deps.store.setTaskResourceUsage(tx, args.taskId, args.token, row))
@@ -176,16 +189,14 @@ async function recordUsage(
       })
       .exhaustive(),
   );
-  return ownedWrite(written).map(() => "completed" as const);
+  return ownedWrite(written);
 }
 
-/** Token counts for the completion banner, when the backend reported both. */
-export function completionTokens(
-  usage: BackendUsage | undefined,
-): { input: number; output: number } | undefined {
+/** The session's token counts for the completion banner, when the backend reported both. */
+function completionTokens(usage: BackendUsage | undefined): SessionTokens | null {
   return usage?.inputTokens != null && usage?.outputTokens != null
     ? { input: usage.inputTokens, output: usage.outputTokens }
-    : undefined;
+    : null;
 }
 
 async function streamExecute(

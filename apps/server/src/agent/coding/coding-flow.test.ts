@@ -342,9 +342,11 @@ async function executeTask(
   const resumed = await tryResumeTaskSandbox(deps, { taskId });
   const state = resumed ?? expectOk(await createTaskSandbox(deps, { ...owner, phase: "execute" }));
   const bounds = { cancellation: new AbortController().signal, intervalMs: 60_000 };
-  expectOk(await runExecuteSession(deps, { ...owner, state, session, fixPass: 0 }, bounds));
+  const { tokens } = expectOk(
+    await runExecuteSession(deps, { ...owner, state, session, fixPass: 0 }, bounds),
+  );
   expectOk(await handOffToVerify(deps, { ...owner, fixPass: 0 }));
-  await notifyCodingStream(deps, { taskId, phase: "execute", notice: "handed_off" });
+  await notifyCodingStream(deps, { taskId, phase: "execute", notice: "handed_off", tokens });
 }
 
 /** A registry that sweeps against the test database, on a timer the test fires. */

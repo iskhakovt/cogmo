@@ -22,6 +22,7 @@ import { match } from "ts-pattern";
 import type { SandboxSessionState } from "../../sandbox/index.js";
 import type { FlowEventOf } from "../../temporal/flow/types.js";
 import type { ExecuteSessionKind, ExecuteTrigger } from "./check-executable.js";
+import type { SessionTokens } from "./execute-session.js";
 import type { RunOwner } from "./fail-owned-task.js";
 import type { CodingRunResult, EXECUTE_PHASES, RunExit } from "./run-exit.js";
 import {
@@ -86,6 +87,11 @@ const { handOffToVerify } = proxyActivities<CodingTaskActivities>({
   retry: { maximumAttempts: 1 },
 });
 
+const { readHandOff } = proxyActivities<CodingTaskActivities>({
+  startToCloseTimeout: "30s",
+  retry: { maximumAttempts: 3 },
+});
+
 /** The execute run's trigger: the plan gate clearing, or a pre-submit refusal's fix pass. */
 export type ExecuteEvent =
   FlowEventOf<"coding/task/plan-approved"> | FlowEventOf<"coding/task/presubmit-refused">;
@@ -100,6 +106,11 @@ type Forward = { kind: "handed_off" } | { kind: "exit"; exit: RunExit };
 
 /** How the forward path ended, with the phase an exit left from. */
 type Ended = { kind: "handed_off" } | { kind: "exit"; cause: ExitCause; from: ExecutePhase };
+
+/** The session's own token counts, once it completed: the handed-off banner's. */
+interface Session {
+  tokens: SessionTokens | null;
+}
 
 /** The run's progress, as the forward path reports it. */
 interface Progress {
@@ -158,18 +169,23 @@ export async function codingExecuteWorkflow(event: ExecuteEvent): Promise<Coding
 
   /** The forward path, then the hand-off's notice or the exit, once. */
   async function run(session: ExecuteSessionKind): Promise<CodingRunResult> {
-    const ended = await forwardOrCause(session);
+    const completed: Session = { tokens: null };
+    const ended = await forwardOrCause(session, completed);
     return match(ended)
       .returnType<Promise<CodingRunResult>>()
       .with({ kind: "handed_off" }, async () => {
         progress.enter("notifying");
         // The task is parked whatever a cancel says: its notice is owed.
-        await CancellationScope.nonCancellable(() => notifyHandedOff(owner.taskId));
+        await CancellationScope.nonCancellable(() =>
+          notifyHandedOff(owner.taskId, completed.tokens),
+        );
         return endUnlessCancelled("pending_verify");
       })
       .with({ kind: "exit" }, async ({ cause, from }) => {
         state = { phase: "exiting", sandbox: state.sandbox, cause };
-        const result = await CancellationScope.nonCancellable(() => exit(owner, cause, from));
+        const result = await CancellationScope.nonCancellable(() =>
+          exit(owner, cause, from, completed.tokens),
+        );
         // A cancel that arrived with a mapped failure, or during the exit.
         return endUnlessCancelled(result);
       })
@@ -177,9 +193,9 @@ export async function codingExecuteWorkflow(event: ExecuteEvent): Promise<Coding
   }
 
   /** The forward path's end; the catch covers the forward activities only. */
-  async function forwardOrCause(session: ExecuteSessionKind): Promise<Ended> {
+  async function forwardOrCause(session: ExecuteSessionKind, completed: Session): Promise<Ended> {
     try {
-      const forward = await execute(owner, session, progress);
+      const forward = await execute(owner, session, progress, completed);
       return match(forward)
         .returnType<Ended>()
         .with({ kind: "handed_off" }, () => ({ kind: "handed_off" }))
@@ -208,6 +224,7 @@ async function execute(
   owner: ExecuteOwner,
   session: ExecuteSessionKind,
   progress: Progress,
+  completed: Session,
 ): Promise<Forward> {
   const exited = (exit: RunExit): Forward => ({ kind: "exit", exit });
   const ids = ownerIds(owner);
@@ -233,6 +250,7 @@ async function execute(
   progress.executing(sandbox);
   const ran = await runExecuteSession({ ...ids, state: sandbox, session, fixPass: owner.fixPass });
   if (!ran.ok) return exited(ran.error);
+  completed.tokens = ran.value.tokens;
   progress.enter("handing_off");
   const handedOff = await handOffToVerify({ ...ids, fixPass: owner.fixPass });
   if (!handedOff.ok) return exited(handedOff.error);
@@ -240,9 +258,9 @@ async function execute(
 }
 
 /** The notice after the hand-off: the task is parked, so a failure is logged. */
-function notifyHandedOff(taskId: string): Promise<void> {
+function notifyHandedOff(taskId: string, tokens: SessionTokens | null): Promise<void> {
   return notifyAfterHandOff(
-    () => notifyCodingStream({ taskId, phase: "execute", notice: "handed_off" }),
+    () => notifyCodingStream({ taskId, phase: "execute", notice: "handed_off", tokens }),
     { taskId, notice: "handed_off" },
   );
 }
@@ -252,27 +270,39 @@ async function exit(
   owner: ExecuteOwner,
   cause: ExitCause,
   from: ExecutePhase,
+  tokens: SessionTokens | null,
 ): Promise<CodingRunResult> {
   const runExit = await exitOf(ownerIds(owner), cause);
-  return (
-    match({ runExit, from })
-      .returnType<Promise<CodingRunResult>>()
-      // The hand-off committed and its result was lost: the notice is owed.
-      .with(
-        { runExit: { kind: "left", via: "moved", status: "pending_verify" }, from: "handing_off" },
-        async () => {
-          await notifyHandedOff(owner.taskId);
+  return match({ runExit, from })
+    .returnType<Promise<CodingRunResult>>()
+    .with({ runExit: { kind: "left" }, from: "handing_off" }, async ({ runExit: left }) => {
+      // The hand-off may have committed with its result lost: the row says
+      // whether verify, or what followed it, holds the task.
+      const evidence = await readHandOff({ ...ownerIds(owner), fixPass: owner.fixPass });
+      return match(evidence)
+        .returnType<Promise<CodingRunResult>>()
+        .with("handed_off", async () => {
+          await notifyHandedOff(owner.taskId, tokens);
           return "pending_verify";
-        },
-      )
-      .with({ runExit: { kind: "left", via: "moved" } }, async () => "skipped")
-      .with({ runExit: { kind: "recorded" } }, () => cleanUp("failed"))
-      .with({ runExit: { kind: "left", via: "ended" } }, () => cleanUp("ended"))
-      .exhaustive()
-  );
+        })
+        .with("not_handed_off", () => leave(left.via))
+        .exhaustive();
+    })
+    .with({ runExit: { kind: "left" } }, ({ runExit: left }) => leave(left.via))
+    .with({ runExit: { kind: "recorded" } }, () => cleanUp("failed"))
+    .exhaustive();
+
+  /** A task another writer moved is its successor's; one that ended is the run's to clean up. */
+  function leave(via: "ended" | "moved"): Promise<CodingRunResult> {
+    return match(via)
+      .returnType<Promise<CodingRunResult>>()
+      .with("moved", async () => "skipped")
+      .with("ended", () => cleanUp("ended"))
+      .exhaustive();
+  }
 
   async function cleanUp(notice: "failed" | "ended"): Promise<CodingRunResult> {
-    const release = await releaseTaskSandbox({ taskId: owner.taskId, stamp: true });
+    const release = await releaseTaskSandbox(ownerIds(owner));
     // The plan phase allocated the worktree, so every execute exit has one.
     const fate = match(release)
       .returnType<WorktreeFate>()

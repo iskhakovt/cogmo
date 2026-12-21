@@ -26,8 +26,10 @@ function notify(
     execute,
     run: (notice: "failed" | "ended") =>
       notifyCodingStream(deps, { taskId: row.id, phase: "plan", notice }),
-    runExecute: (notice: "failed" | "ended" | "handed_off") =>
+    runExecute: (notice: "failed" | "ended") =>
       notifyCodingStream(deps, { taskId: row.id, phase: "execute", notice }),
+    handOff: (tokens: { input: number; output: number } | null) =>
+      notifyCodingStream(deps, { taskId: row.id, phase: "execute", notice: "handed_off", tokens }),
   };
 }
 
@@ -64,18 +66,29 @@ describe("notifyCodingStream", () => {
     expect(n.fail).toHaveBeenCalledWith("The task had already ended (pr_open).");
   });
 
-  it("completes the execute stream on a hand-off, with the row's token counts", async () => {
+  it("completes the execute stream on a hand-off, with the session's own token counts", async () => {
+    // A fix pass's row holds every pass's tokens summed.
     const n = notify(
       codingTaskRow({
         status: "pending_verify",
-        resourceUsage: { tokens_input: 120, tokens_output: 30 },
+        resourceUsage: { tokens_input: 500, tokens_output: 90, counted_fix_pass: 1 },
       }),
     );
 
-    await n.runExecute("handed_off");
+    await n.handOff({ input: 120, output: 30 });
 
     expect(n.execute.complete).toHaveBeenCalledWith(true, { input: 120, output: 30 });
     expect(n.fail).not.toHaveBeenCalled();
+  });
+
+  it("completes the execute stream with no counts when the session reported none", async () => {
+    const n = notify(
+      codingTaskRow({ status: "pending_verify", resourceUsage: { tokens_input: 500 } }),
+    );
+
+    await n.handOff(null);
+
+    expect(n.execute.complete).toHaveBeenCalledWith(true, undefined);
   });
 
   it("fails the execute stream with what the row says ended the run", async () => {

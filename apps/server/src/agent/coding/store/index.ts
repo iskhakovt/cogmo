@@ -249,8 +249,17 @@ export interface OwnedTaskFields {
   plan?: string;
 }
 
-function leftRow(status: CodingTaskStatus): TaskLeftRow {
+/** Where a task at `status` went from a run that no longer owns it. */
+export function leftRow(status: CodingTaskStatus): TaskLeftRow {
   return { kind: "left", via: isTerminalCodingTaskStatus(status) ? "ended" : "moved", status };
+}
+
+/** True when `token` owns a task at `status` claimed by `claimedByRunId`. */
+export function ownsTask(
+  row: { status: CodingTaskStatus; claimedByRunId: string | null },
+  token: string,
+): boolean {
+  return row.claimedByRunId === token && RUN_LIVE_STATUSES.includes(row.status);
 }
 
 /** A trigger's exact pending state, which the job it starts never claimed. */
@@ -445,12 +454,18 @@ export interface CodingStore {
 
   /**
    * Stamp `resource_usage.sandbox.deleted_at` to `deletedAt` via
-   * `jsonb_set` — single atomic UPDATE, no read. No-op when the
-   * `sandbox` block isn't present (resume-path tasks that never wrote
-   * one, or pre-3c.5 rows) or when `deleted_at` is already set
-   * (idempotency under Inngest replay).
+   * `jsonb_set` — single atomic UPDATE, no read — iff `claimant` is the
+   * row's claimant, so a run another has taken the task from stamps nothing.
+   * No-op when the `sandbox` block isn't present (resume-path tasks that
+   * never wrote one, or pre-3c.5 rows) or when `deleted_at` is already set
+   * (idempotency under replay).
    */
-  setTaskSandboxDeletedAt(tx: Transaction, id: string, deletedAt: string): Promise<void>;
+  setTaskSandboxDeletedAt(
+    tx: Transaction,
+    id: string,
+    claimant: string,
+    deletedAt: string,
+  ): Promise<void>;
 
   /**
    * Count non-terminal tasks for a repo. Used to enforce
@@ -920,11 +935,15 @@ export class DrizzleCodingStore implements CodingStore {
     if (updated.length > 0) return { kind: "added" };
     const row = await this.getTaskClaim(tx, id);
     if (!row) return { kind: "not_found" };
-    const owned = row.claimedByRunId === token && RUN_LIVE_STATUSES.includes(row.status);
-    return owned ? { kind: "already_counted" } : leftRow(row.status);
+    return ownsTask(row, token) ? { kind: "already_counted" } : leftRow(row.status);
   }
 
-  async setTaskSandboxDeletedAt(tx: Transaction, id: string, deletedAt: string): Promise<void> {
+  async setTaskSandboxDeletedAt(
+    tx: Transaction,
+    id: string,
+    claimant: string,
+    deletedAt: string,
+  ): Promise<void> {
     // `jsonb_set` updates the nested `sandbox.deleted_at` path
     // atomically. The WHERE clause gates on (a) the `sandbox` block
     // existing (resume-path tasks may not have one) and (b)
@@ -938,6 +957,7 @@ export class DrizzleCodingStore implements CodingStore {
         to_jsonb(${deletedAt}::text)
       )
       WHERE id = ${id}
+        AND claimed_by_run_id = ${claimant}
         AND resource_usage->'sandbox' IS NOT NULL
         AND (resource_usage->'sandbox'->>'deleted_at') IS NULL
     `);

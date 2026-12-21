@@ -97,29 +97,50 @@ function rearm(
         return ok(true);
       })
       .exhaustive();
-  return match(task)
-    .returnType<Promise<Result<boolean, DispatchError>>>()
-    .with({ status: "queued" }, () =>
-      sandboxed(async () => (await deps.dispatcher.emit([start])).map(() => true)),
-    )
-    .with({ status: P.union("planning", "executing") }, async () => {
-      await abandon(deps, task.id);
-      return ok(true);
-    })
-    .with({ status: "awaiting_approval", planApprovedAt: null, triggerSource: "user" }, async () =>
-      (await deps.dispatcher.startRun("coding-progress", start)).map(() => true),
-    )
-    .with({ status: "awaiting_approval" }, () => sandboxed(() => approve(deps, task.id)))
-    .with({ status: "pending_fix" }, () =>
-      sandboxed((configured) => grantFix(deps, configured, task)),
-    )
-    .with(
-      {
-        status: P.union("pending_verify", "verifying", "pushed", "pr_open", "failed", "cancelled"),
-      },
-      async () => ok(false),
-    )
-    .exhaustive();
+  return (
+    match(task)
+      .returnType<Promise<Result<boolean, DispatchError>>>()
+      .with({ status: "queued" }, () =>
+        sandboxed(async () => (await deps.dispatcher.emit([start])).map(() => true)),
+      )
+      .with({ status: P.union("planning", "executing") }, async () => {
+        await abandon(deps, task.id);
+        return ok(true);
+      })
+      .with(
+        { status: "awaiting_approval", planApprovedAt: null, triggerSource: "user" },
+        async () => (await deps.dispatcher.startRun("coding-progress", start)).map(() => true),
+      )
+      // No interactive gate: the plan run's hand-off would have cleared it.
+      .with(
+        {
+          status: "awaiting_approval",
+          planApprovedAt: null,
+          triggerSource: P.union("evolution", "signal_pipeline"),
+        },
+        () => sandboxed(() => approve(deps, task.id)),
+      )
+      .with({ status: "awaiting_approval", planApprovedAt: P.nonNullable }, () =>
+        sandboxed(() => approve(deps, task.id)),
+      )
+      .with({ status: "pending_fix" }, () =>
+        sandboxed((configured) => grantFix(deps, configured, task)),
+      )
+      .with(
+        {
+          status: P.union(
+            "pending_verify",
+            "verifying",
+            "pushed",
+            "pr_open",
+            "failed",
+            "cancelled",
+          ),
+        },
+        async () => ok(false),
+      )
+      .exhaustive()
+  );
 }
 
 /**

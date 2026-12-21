@@ -803,7 +803,9 @@ describe("DrizzleCodingStore", () => {
           tokens_input: 1000,
         }),
       );
-      await tx((trx) => store.setTaskSandboxDeletedAt(trx, t.id, "2026-05-11T12:03:14.000Z"));
+      await tx((trx) =>
+        store.setTaskSandboxDeletedAt(trx, t.id, USAGE_TOKEN, "2026-05-11T12:03:14.000Z"),
+      );
 
       const row = await tx((trx) => store.getTask(trx, t.id));
       expect(row?.resourceUsage?.sandbox?.deleted_at).toBe("2026-05-11T12:03:14.000Z");
@@ -812,6 +814,30 @@ describe("DrizzleCodingStore", () => {
       expect(row?.resourceUsage?.sandbox?.backend).toBe("daytona");
       expect(row?.resourceUsage?.sandbox?.created_at).toBe("2026-05-11T12:00:00.000Z");
       expect(row?.resourceUsage?.tokens_input).toBe(1000);
+    });
+
+    it("setTaskSandboxDeletedAt stamps nothing for a run that is not the claimant", async () => {
+      const repoId = await seedRepo();
+      const t = await tx((trx) =>
+        store.insertTask(trx, { repoId, goal: "g", triggerSource: "user", backend: "claude" }),
+      );
+      await claimForUsage(t.id);
+      await tx((trx) =>
+        store.setTaskResourceUsage(trx, t.id, USAGE_TOKEN, {
+          sandbox: {
+            backend: "fake",
+            created_at: "2026-05-11T12:00:00.000Z",
+            provisioned: { cpu: 1, memory_bytes: 1 },
+          },
+        }),
+      );
+
+      await tx((trx) =>
+        store.setTaskSandboxDeletedAt(trx, t.id, "another-run", "2026-05-11T12:03:14.000Z"),
+      );
+
+      const row = await tx((trx) => store.getTask(trx, t.id));
+      expect(row?.resourceUsage?.sandbox?.deleted_at).toBeUndefined();
     });
 
     it("setTaskSandboxDeletedAt is a no-op when sandbox block is absent", async () => {
@@ -827,7 +853,9 @@ describe("DrizzleCodingStore", () => {
       await claimForUsage(t.id);
       // No sandbox block was ever written — resume-path task or legacy row.
       await tx((trx) => store.setTaskResourceUsage(trx, t.id, USAGE_TOKEN, { tokens_input: 500 }));
-      await tx((trx) => store.setTaskSandboxDeletedAt(trx, t.id, "2026-05-11T13:00:00.000Z"));
+      await tx((trx) =>
+        store.setTaskSandboxDeletedAt(trx, t.id, USAGE_TOKEN, "2026-05-11T13:00:00.000Z"),
+      );
       const row = await tx((trx) => store.getTask(trx, t.id));
       expect(row?.resourceUsage?.sandbox).toBeUndefined();
       expect(row?.resourceUsage?.tokens_input).toBe(500);
@@ -856,7 +884,9 @@ describe("DrizzleCodingStore", () => {
       );
       // Second call attempts to overwrite — WHERE clause gates on
       // deleted_at IS NULL, so this is a no-op.
-      await tx((trx) => store.setTaskSandboxDeletedAt(trx, t.id, "2026-05-11T14:30:00.000Z"));
+      await tx((trx) =>
+        store.setTaskSandboxDeletedAt(trx, t.id, USAGE_TOKEN, "2026-05-11T14:30:00.000Z"),
+      );
       const row = await tx((trx) => store.getTask(trx, t.id));
       expect(row?.resourceUsage?.sandbox?.deleted_at).toBe("2026-05-11T14:05:00.000Z");
     });

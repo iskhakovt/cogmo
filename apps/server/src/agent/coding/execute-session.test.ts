@@ -145,7 +145,7 @@ describe("runExecuteSession", () => {
 
     const result = await runExecuteSession(d.deps, args(taskId), BOUNDS);
 
-    expect(result._unsafeUnwrap()).toBe("completed");
+    expect(result._unsafeUnwrap()).toEqual({ tokens: { input: 100, output: 20 } });
     expect(b.execute).toHaveBeenCalledWith(expect.anything(), "sess-plan");
     expect(d.stream.started).toHaveBeenCalledTimes(1);
     expect(d.stream.appendText).toHaveBeenCalledWith("editing");
@@ -230,7 +230,9 @@ describe("runExecuteSession", () => {
     const d = deps(b, { resumable: true });
     const fixArgs = args(taskId, { session: "fix", fixPass: 1 });
 
-    expectOk(await runExecuteSession(d.deps, fixArgs, BOUNDS));
+    expect(expectOk(await runExecuteSession(d.deps, fixArgs, BOUNDS))).toEqual({
+      tokens: { input: 100, output: 20 },
+    });
     // A retried attempt of the same pass counts nothing again.
     expectOk(await runExecuteSession(d.deps, fixArgs, BOUNDS));
 

@@ -55,4 +55,14 @@ describe("checkExecutable", () => {
     expect((await c.run())._unsafeUnwrapErr()).toEqual({ kind: "invariant", missing: field });
     expect(c.stream.fail).toHaveBeenCalledTimes(1);
   });
+
+  it("still returns the invariant when the stream's notice fails", async () => {
+    const c = check({ sessionId: null }, "approved");
+    c.stream.fail.mockRejectedValue(new Error("delivery failed"));
+
+    expect((await c.run())._unsafeUnwrapErr()).toEqual({
+      kind: "invariant",
+      missing: "session_id",
+    });
+  });
 });

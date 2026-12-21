@@ -8,7 +8,7 @@
 import { match, P } from "ts-pattern";
 import { logger } from "../../logger.js";
 import type { TaskStoreDeps } from "./coding-run.js";
-import { completionTokens } from "./execute-session.js";
+import type { SessionTokens } from "./execute-session.js";
 import type { ExecuteStreamHandle, PlanStreamHandle } from "./progress-stream.js";
 import type { CodingTaskRow } from "./store/index.js";
 import { describeTaskFailure } from "./task-failure.js";
@@ -22,11 +22,13 @@ export interface NotifyCodingStreamDeps extends TaskStoreDeps {
 
 /**
  * `failed`: the run recorded the failure. `ended`: the task ended under the
- * run. `handed_off`: the execute run handed the task to verify.
+ * run. `handed_off`: the execute run handed the task to verify, with its
+ * session's own token counts for the banner.
  */
 export type NotifyCodingStreamArgs =
   | { taskId: string; phase: "plan"; notice: "failed" | "ended" }
-  | { taskId: string; phase: "execute"; notice: "failed" | "ended" | "handed_off" };
+  | { taskId: string; phase: "execute"; notice: "failed" | "ended" }
+  | { taskId: string; phase: "execute"; notice: "handed_off"; tokens: SessionTokens | null };
 
 export async function notifyCodingStream(
   deps: NotifyCodingStreamDeps,
@@ -37,8 +39,8 @@ export async function notifyCodingStream(
   const sent = match(args)
     .returnType<Promise<void>>()
     .with({ phase: "plan" }, () => deps.planStream(args.taskId).fail(ending(task, "planning")))
-    .with({ phase: "execute", notice: "handed_off" }, () =>
-      deps.executeStream(args.taskId).complete(true, rowTokens(task)),
+    .with({ phase: "execute", notice: "handed_off" }, ({ tokens }) =>
+      deps.executeStream(args.taskId).complete(true, tokens ?? undefined),
     )
     .with({ phase: "execute", notice: P.union("failed", "ended") }, () =>
       deps.executeStream(args.taskId).fail(ending(task, "executing")),
@@ -49,15 +51,6 @@ export async function notifyCodingStream(
       { err: streamErr, taskId: args.taskId, phase: args.phase, notice: args.notice },
       "coding stream notice failed",
     );
-  });
-}
-
-/** The task's token counts as the row records them, for the completion banner. */
-function rowTokens(task: CodingTaskRow): { input: number; output: number } | undefined {
-  const usage = task.resourceUsage;
-  return completionTokens({
-    ...(usage?.tokens_input !== undefined && { inputTokens: usage.tokens_input }),
-    ...(usage?.tokens_output !== undefined && { outputTokens: usage.tokens_output }),
   });
 }
 

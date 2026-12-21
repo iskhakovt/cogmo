@@ -149,14 +149,14 @@ export async function tryResumeTaskSandbox(
 
 /**
  * The `releaseTaskSandbox` activity: remove every container labelled with the
- * task, and report whether none is left. `stamp` writes
- * `resource_usage.sandbox.deleted_at` once removal is confirmed (a no-op
- * when the task has no sandbox block). A daemon that refuses is logged and
- * leaves the containers to the reaper's TTL pass.
+ * task, and report whether none is left. Once removal is confirmed it writes
+ * `resource_usage.sandbox.deleted_at` while `token` is the row's claimant (a
+ * no-op when the task has no sandbox block). A daemon that refuses is logged
+ * and leaves the containers to the reaper's passes.
  */
 export async function releaseTaskSandbox(
   deps: { runInTx: Transactor; store: CodingStore; sandbox: Pick<SandboxClient, "deleteByTaskId"> },
-  args: { taskId: string; stamp: boolean },
+  args: { taskId: string; token: string },
 ): Promise<"removed" | "unconfirmed"> {
   const removed = await deps.sandbox.deleteByTaskId(args.taskId).then(
     () => true,
@@ -166,11 +166,9 @@ export async function releaseTaskSandbox(
     },
   );
   if (!removed) return "unconfirmed";
-  if (args.stamp) {
-    await deps.runInTx((tx) =>
-      deps.store.setTaskSandboxDeletedAt(tx, args.taskId, new Date().toISOString()),
-    );
-  }
+  await deps.runInTx((tx) =>
+    deps.store.setTaskSandboxDeletedAt(tx, args.taskId, args.token, new Date().toISOString()),
+  );
   return "removed";
 }
 

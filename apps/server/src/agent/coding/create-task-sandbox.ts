@@ -20,6 +20,7 @@ import {
 import type { ResourceLimits } from "../../sandbox/types.js";
 import { loadTaskAndRepo } from "./coding-run.js";
 import {
+  confirmOwned,
   exitOfFailure,
   failOwnedTask,
   type OwnedWriteDeps,
@@ -51,7 +52,7 @@ export interface CreateTaskSandboxArgs extends RunOwner {
 }
 
 /** A removal of the task's containers refused or unconfirmed. */
-export const PREVIOUS_CONTAINER_UNREMOVED: TaskFailure = {
+const PREVIOUS_CONTAINER_UNREMOVED: TaskFailure = {
   reason: "sandbox_not_released",
   detail: "the task's previous container could not be removed",
 };
@@ -72,14 +73,18 @@ export async function createTaskSandbox(
 }
 
 /**
- * Removes the task's containers through their rows. `deleteByTaskId`
- * resolves only once each container is confirmed gone; a removal refused or
- * unconfirmed fails the task rather than create a container beside it.
+ * Removes the task's containers through their rows, once the run has read
+ * itself the task's owner, so a run that lost the task removes nothing.
+ * `deleteByTaskId` resolves only once each container is confirmed gone; a
+ * removal refused or unconfirmed fails the task rather than create a
+ * container beside it.
  */
 export async function removeTaskContainers(
   deps: OwnedWriteDeps & { sandbox: Pick<SandboxClient, "deleteByTaskId"> },
   owner: RunOwner,
 ): Promise<Result<void, RunExit>> {
+  const owned = await confirmOwned(deps, owner);
+  if (owned.isErr()) return err(owned.error);
   const removed = await ResultAsync.fromPromise(
     deps.sandbox.deleteByTaskId(owner.taskId),
     (error: unknown) => error,

@@ -33,8 +33,17 @@ import {
 } from "./claim-coding-task.js";
 import { type CreateTaskSandboxArgs, createTaskSandbox } from "./create-task-sandbox.js";
 import { ensureTaskImage } from "./ensure-task-image.js";
-import { type HandOffToVerifyArgs, handOffToVerify } from "./execute-outcomes.js";
-import { type RunExecuteSessionArgs, runExecuteSession } from "./execute-session.js";
+import {
+  type HandOffEvidence,
+  type HandOffToVerifyArgs,
+  handOffToVerify,
+  readHandOff,
+} from "./execute-outcomes.js";
+import {
+  type ExecuteSessionCompleted,
+  type RunExecuteSessionArgs,
+  runExecuteSession,
+} from "./execute-session.js";
 import type { RunOwner } from "./fail-owned-task.js";
 import { type NotifyCodingStreamArgs, notifyCodingStream } from "./notify-coding-stream.js";
 import { type Gate, notifyPlanFinalized, parkPlan } from "./plan-gate-stage.js";
@@ -95,12 +104,15 @@ export interface CodingTaskActivities {
     trigger: ExecuteTrigger;
   }): Promise<{ session: ExecuteSessionKind }>;
   tryResumeTaskSandbox(args: { taskId: string }): Promise<SandboxSessionState | null>;
-  runExecuteSession(args: RunExecuteSessionArgs): Promise<ActivityOutcome<"completed", RunExit>>;
+  runExecuteSession(
+    args: RunExecuteSessionArgs,
+  ): Promise<ActivityOutcome<ExecuteSessionCompleted, RunExit>>;
   handOffToVerify(args: HandOffToVerifyArgs): Promise<ActivityOutcome<"handed_off", RunExit>>;
+  readHandOff(args: HandOffToVerifyArgs): Promise<HandOffEvidence>;
   parkPlan(args: RunOwner): Promise<ActivityOutcome<{ gate: Gate }, RunExit>>;
   notifyPlanFinalized(args: { taskId: string }): Promise<void>;
   recordRunFailure(args: RecordRunFailureArgs): Promise<RunExit>;
-  releaseTaskSandbox(args: { taskId: string; stamp: boolean }): Promise<"removed" | "unconfirmed">;
+  releaseTaskSandbox(args: { taskId: string; token: string }): Promise<"removed" | "unconfirmed">;
   teardownTaskWorktree(args: { taskId: string }): Promise<SafeTeardownResult["kind"]>;
   notifyCodingStream(args: NotifyCodingStreamArgs): Promise<void>;
   reconcileCodingRun(args: ReconcileCodingRunArgs): Promise<ReconcileVerdict>;
@@ -110,6 +122,7 @@ export type CodingTaskStoreActivities = Pick<
   CodingTaskActivities,
   | "claimCodingTask"
   | "checkExecutable"
+  | "readHandOff"
   | "recordRunFailure"
   | "releaseTaskSandbox"
   | "teardownTaskWorktree"
@@ -133,6 +146,7 @@ export function createCodingTaskStoreActivities(
   );
   return {
     claimCodingTask: (args) => claimCodingTask(deps, args),
+    readHandOff: (args) => readHandOff(deps, args),
     checkExecutable: async (args) => {
       const checked = await executable(args);
       // `error` is `never`: every kind is thrown.
