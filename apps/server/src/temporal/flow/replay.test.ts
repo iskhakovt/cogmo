@@ -61,6 +61,8 @@ const EXPECTED = [
   "skills-mirror-reconcile",
   "turn-continue-as-new",
   "turn-failed",
+  "turn-pause-ceiling",
+  "turn-paused",
   "turn-plain",
   "turn-reconcile",
   "turn-retention",
