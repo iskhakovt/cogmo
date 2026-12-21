@@ -277,7 +277,7 @@ LLM provider keys, Telegram bot tokens and similar credentials are **not** env v
 
 ## Securing internal services
 
-Hindsight, Inngest and Temporal answer anything that can reach them unless they are keyed. For Hindsight that means reading and writing every memory bank. For Inngest it means driving the agent: an `adapter/direct/inbound` event is a user turn, and `coding/task/plan-approved` approves a plan. A private network is not enough on its own, because skills make HTTP requests from inside Cogmo's process and so share its network position.
+Hindsight, Inngest and Temporal answer anything that can reach them unless they are keyed. For Hindsight that means reading and writing every memory bank. For Inngest it means driving the agent: a `coding/task/plan-approved` event approves a plan. A private network is not enough on its own, because skills make HTTP requests from inside Cogmo's process and so share its network position.
 
 `cogmo serve` probes Hindsight and Inngest at boot and refuses to start if either answers an unauthenticated request or rejects Cogmo's key. Temporal's credential is a TLS client certificate, which mutual TLS checks in the handshake: see [Temporal](#temporal).
 

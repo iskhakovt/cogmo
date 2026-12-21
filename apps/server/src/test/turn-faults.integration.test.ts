@@ -29,12 +29,18 @@ import { turnIterations, turns, turnToolResults } from "../agent/store/schema/tu
 import { coreMemoryBlocks, messages, profiles } from "../agent/store/schema.js";
 import { db } from "../db/index.js";
 import { bootstrap } from "../index.js";
-import { buildInboundArrivedEvent, directOutbound } from "../inngest/events.js";
+import { buildInboundArrivedEvent } from "../inngest/events.js";
 import { anthropicAttachmentLimits } from "../llm/attachment-limits.js";
 import type { LlmProvider } from "../llm/provider.js";
 import type { ChatOptions, ChatParams, ChatStreamFrame, LlmResponse } from "../llm/types.js";
 import { channelSessions, channels, inboundMessages } from "../transport/store/schema.js";
 import { expectDefined, expectOk } from "./assertions.js";
+import {
+  addTestDirectClient,
+  entryText,
+  FeedReader,
+  type TestDirectClient,
+} from "./direct-client.js";
 import { type FileWorker, startFileWorker } from "./file-worker.js";
 import { createIsolatedUser } from "./isolated-user.js";
 import { fileTemporal } from "./worker-temporal.js";
@@ -229,19 +235,13 @@ let worker: FileWorker | undefined;
 let userId: string;
 let profileId: string;
 let directChannelId: string;
-const outbound: Array<{ platformAddress: string; content: string }> = [];
+/** The Direct client whose addresses the turns are on, and its reply feed. */
+let client: TestDirectClient;
+let feed: FeedReader;
 
 beforeAll(async () => {
   app = await bootstrap({ providerOverride: stubProvider });
-  const capture = app.inngest.createFunction(
-    { id: "test-capture-turn-faults-outbound", triggers: [directOutbound] },
-    async ({ event }) => {
-      outbound.push({ platformAddress: event.data.platformAddress, content: event.data.content });
-    },
-  );
-  connection = await connect({
-    apps: [{ client: app.inngest, functions: [...app.functions, capture] }],
-  });
+  connection = await connect({ apps: [{ client: app.inngest, functions: app.functions }] });
   worker = await startFileWorker(app, { logger: workerLogger });
 
   userId = await createIsolatedUser(db);
@@ -269,6 +269,8 @@ beforeAll(async () => {
     )[0],
     "direct channel",
   ).id;
+  client = await addTestDirectClient(app, "turn-faults");
+  feed = new FeedReader(expectDefined(app.directTransport, "the Direct transport"), client);
 }, 60_000);
 
 afterAll(async () => {
@@ -278,7 +280,10 @@ afterAll(async () => {
   await app?.orchestration.temporal.close();
 });
 
-/** A conversation on the direct channel, and the turn its one inbound `prompt` starts. */
+/**
+ * A conversation on the client's `address`, and the turn its one inbound
+ * `prompt` starts.
+ */
 async function startTurn(prompt: string): Promise<{ conversationId: string; address: string }> {
   const conversation = await app.runInTx((tx) =>
     app.agentStore.createConversation(tx, { userId, profileId, isPrivate: true }),
@@ -288,7 +293,7 @@ async function startTurn(prompt: string): Promise<{ conversationId: string; addr
     .insert(channelSessions)
     .values({
       channelId: directChannelId,
-      platformAddress: address,
+      platformAddress: client.sessionAddress(address),
       conversationId: conversation.id,
       status: "active",
       receive: "routed",
@@ -337,18 +342,16 @@ function waitForStream(prompt: string, count: number): Promise<void> {
 
 /** Waits for the reply to reach `address`, then gives a second delivery time to land. */
 async function deliveredOnce(address: string, text: string): Promise<void> {
-  const to = () => outbound.filter((o) => o.platformAddress === address);
-  await vi.waitFor(
-    () => {
-      if (!to().some((o) => o.content.includes(text)))
-        throw new Error(`no delivery to ${address} yet`);
-    },
-    { timeout: 60_000, interval: 250 },
-  );
+  await feed.waitFor((e) => e.address === address && entryText(e).includes(text), {
+    timeoutMs: 60_000,
+    from: 0,
+    label: `with the reply at ${address}`,
+  });
   await new Promise((resolve) => setTimeout(resolve, 2_000));
-  const delivered = to();
+  await feed.drain();
+  const delivered = feed.entries().filter((e) => e.address === address);
   expect(delivered).toHaveLength(1);
-  expect(expectDefined(delivered[0], "the delivery").content).toContain(text);
+  expect(entryText(expectDefined(delivered[0], "the delivery"))).toContain(text);
 }
 
 /** The stored assistant rows' text, in order. */
@@ -502,13 +505,11 @@ describe("the chat turn through worker faults", { timeout: 120_000 }, () => {
       },
       { timeout: 30_000, interval: 250 },
     );
-    await vi.waitFor(
-      () => {
-        if (!outbound.some((o) => o.platformAddress === address))
-          throw new Error("no failure notice yet");
-      },
-      { timeout: 30_000, interval: 250 },
-    );
+    await feed.waitFor((e) => e.address === address, {
+      timeoutMs: 30_000,
+      from: 0,
+      label: `with the failure notice at ${address}`,
+    });
 
     const histories: string[] = [];
     const client = app.orchestration.temporal.client.workflow;

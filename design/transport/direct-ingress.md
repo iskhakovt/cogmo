@@ -1,11 +1,11 @@
 # Direct ingress `[confirmed]`
 
-The Direct channel's door once Inngest leaves: an HTTP edge on cogmo's own server where registered clients send a user turn under an idempotency key, read its status from durable rows, and read replies from a feed that replaces `adapter/direct/outbound`. It is the first part of slice 7 in [orchestration-temporal.md → Migration plan](../orchestration-temporal.md#migration-plan-proposed).
+The Direct channel's door: an HTTP edge on cogmo's own server where registered clients send a user turn under an idempotency key, read its status from durable rows, and read replies from a feed. It is the first part of slice 7 in [orchestration-temporal.md → Migration plan](../orchestration-temporal.md#migration-plan-proposed).
 
 ## Today
 
-- **Inbound.** A client posts `adapter/direct/inbound` to Inngest's event API (`scripts/console.ts:31-40`, `test/pipeline-run.integration.test.ts:459`). `direct-inbound` (`transport/adapters/direct.ts:112-116`) runs `/new` as `closeActiveSession`, else resolves or creates the address's session and calls `transport.emit`, each in its own step (`:36-94`). The event carries no id, so a retried post is a second turn.
-- **Outbound.** `deliver` and `sendVoice` send `adapter/direct/outbound` (`direct.ts:120-159`): text and images as `{ data, mediaType }` in one event, voice as `{ data, mediaType }` in a later one, from its own delivery row (`agent/handle-message/deliver-to-session.ts`); documents are dropped. Generated images are in object storage under `generated/` before delivery downloads them (`transport/attachment-store.ts:80`, [image-generation.md](../image-generation.md)); a voice reply is synthesized in `deliverToSession` and exists only as bytes in flight. Nothing deletes objects. `pipeline`, `pipeline-run` and `skill-authoring` capture the event with a test Inngest function; `smoke.e2e` inserts its session and inbound rows directly and waits on the transcript (`test/smoke.e2e.test.ts:113`).
+- **Inbound.** A registered client posts to `/api/direct/` (`web/direct.ts`), which accepts the turn through `Transport.acceptKeyed` (`transport/direct/accept-keyed.ts`). `scripts/console.ts` is one such client; the integration tier adds a client through the store and seeds its sessions at `<clientId>/<address>`; `smoke.e2e` adds one with the CLI and sends its turn over HTTP (`test/smoke.e2e.test.ts`).
+- **Outbound.** `deliver` and `sendVoice` (`transport/adapters/direct.ts`) write an entry to the session's client's feed. A session whose address has no client prefix has no reader: its deliveries are dropped with a debug line, and its conversations stay in the transcript. Generated images are in object storage under `generated/` before delivery ([image-generation.md](../image-generation.md)); a voice clip is uploaded under `direct-voice/`.
 - **The Web channel** emits in the request: `POST /api/chat/:cid` calls `transport.emit` (`web/chat.ts:310`), which commits the inbound row and owes `inbound/arrived` in one transaction (`transport/namespaces/sessions.ts:163-205`, [owed-events.md](../owed-events.md)).
 
 ## Decisions
@@ -163,9 +163,9 @@ Cost bounds: an accept is one transaction of up to three attempts and no model c
 
 ## Rollout
 
-1. **Ingress.** `direct_clients` and its CLI, the routes, `acceptKeyed` with the CHECK migration, the delivery context, `direct_replies` and its sweep. `adapter/direct/inbound` keeps running for unprefixed addresses only: its handler rejects an address of the form `<uuid>/…`, so no legacy event reaches a client's session. A delivery to an unprefixed session writes no feed entry and still sends `adapter/direct/outbound`. [deploy.md](../../deploy.md) gains the CLI, the retention setting and the routes' exposure: they answer wherever the web port does.
-2. **Clients.** The console moves to the routes. `pipeline`, `pipeline-run` and `skill-authoring` seed client-scoped addresses and read the feed; `pipeline-run` sends its chat turn through `acceptKeyed`, and `pipeline` drives one turn over HTTP. `smoke.e2e` adds a client, sends its turn over HTTP and asserts a feed entry.
-3. **The Inngest path goes.** `direct-inbound`, `directInbound`, `directOutbound` and the adapter's `inngest.send`. A delivery to an unprefixed session then goes nowhere, logged at debug; those conversations stay in the transcript, reachable by no client. [deploy.md → Securing internal services](../../deploy.md#securing-internal-services) loses its `adapter/direct/inbound` example; [integrations.md](../integrations.md), [overview.md](overview.md), [testing.md](../testing.md) and [architecture.md](../architecture.md) describe Direct over HTTP.
+1. **Ingress.** `direct_clients` and its CLI, the routes, `acceptKeyed` with the CHECK migration, the delivery context, `direct_replies` and its sweep. [deploy.md](../../deploy.md) has the CLI, the retention setting and the routes' exposure: they answer wherever the web port does.
+2. **Clients.** The console uses the routes. `pipeline`, `pipeline-run`, `skill-authoring` and `turn-faults` seed client-scoped addresses and read the feed; `pipeline-run` sends its chat turn through `acceptKeyed`, and `pipeline` drives one turn over HTTP. `smoke.e2e` adds a client, sends its turn over HTTP and asserts a feed entry.
+3. **No Inngest path.** Direct has no Inngest function or event, and its adapter sends nothing to Inngest. A delivery to an unprefixed session goes nowhere, logged at debug.
 
 Breaking, in the major: an external client that posts `adapter/direct/inbound` or consumes `adapter/direct/outbound` registers with `cogmo direct-client add` and moves to the routes before the cutover.
 
@@ -174,8 +174,9 @@ Breaking, in the major: an external client that posts `adapter/direct/inbound` o
 - **Unit, `direct_clients` (PGlite):** add, `name_taken`, rotate and revoke with their guards and `not_found`; the CHECK; a re-added name is a new client.
 - **Unit, `acceptKeyed` (PGlite):** accept; replay; `payload_mismatch` on each compared field with nothing written; `unauthorized` for a revoked and a rotated-out token; `identity_rejected`; the inbound CHECK's four cases and a migration test.
 - **Unit, routes:** an unknown token `401`; a cookie alone `401`; a header-less POST passes; `400`, `413`, `422`, `429`; another client's inbound, address and feed `404` or empty; each status `state`; a rotate between gathering and writing a page answers `401`.
+- **Unit, adapter:** a delivery to an unprefixed session sends nothing and logs at debug.
 - **Unit, feed:** positions gapless and in order; `add` writes the cursor row; a retried delivery lands once; the page caps; an `expired` entry; wake, `wait`, shutdown and the poll cap; a notice; the sweep's order and its resume after a crash; no entry for a revoked client; a failing notice write logged, not thrown.
-- **Integration:** one key at two unused addresses at once, and two deliveries to one client at once, on the real driver; an accept racing a revoke, and racing a delivery without a retry; the image and voice round trips over the feed with their `mediaType`s, voice through RustFS; the legacy handler rejecting a prefixed address; one turn over HTTP.
+- **Integration:** one key at two unused addresses at once, and two deliveries to one client at once, on the real driver; an accept racing a revoke, and racing a delivery without a retry; the image and voice round trips over the feed with their `mediaType`s, voice through RustFS; one turn over HTTP.
 - **E2e:** `smoke.e2e`'s turn through the ingress, asserted on the feed.
 
 ## Rejected
