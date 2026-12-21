@@ -10,6 +10,12 @@ import {
   INITIAL_BUDGETS,
   truncationNotice,
 } from "../repair.js";
+import type { TurnIterationOutcomeValue } from "../store/schema.js";
+import type {
+  TurnIteration,
+  TurnIterationWithResults,
+  TurnToolResult,
+} from "../store/turn-iterations.js";
 import { defineTool, ToolRegistry } from "../tools.js";
 import {
   closeIteration,
@@ -17,7 +23,6 @@ import {
   decideIteration,
   initialLoopControl,
   interceptCalls,
-  type ReplayedIteration,
   type ReplayedToolResult,
   recordSent,
   replayLoopControl,
@@ -26,6 +31,8 @@ import {
 } from "./control.js";
 
 const HEAD = { length: 1, digest: "a".repeat(64) };
+
+type DrainedOutcome = Extract<TurnIterationOutcomeValue, { kind: "drained" }>;
 
 function registry(): ToolRegistry {
   const tools = new ToolRegistry();
@@ -50,7 +57,7 @@ function registry(): ToolRegistry {
   return tools;
 }
 
-function use(id: string, name: string, input: unknown = {}): ToolUseBlock {
+function use(id: string, name: string, input: unknown): ToolUseBlock {
   return { type: "tool_use", id, name, input };
 }
 
@@ -171,7 +178,7 @@ describe("decideIteration", () => {
   it("runs the calls of a response, a cut-off call answered as cut off", () => {
     const { verdict, control } = decideIteration(
       initialLoopControl(),
-      drained([use("w1", "write"), use("w2", "write")], "max_tokens"),
+      drained([use("w1", "write", {}), use("w2", "write", {})], "max_tokens"),
       [],
       tools,
     );
@@ -195,7 +202,7 @@ describe("decideIteration", () => {
   it("runs a response's calls with none intercepted", () => {
     const { verdict } = decideIteration(
       initialLoopControl(),
-      drained([use("w1", "write")], "tool_use"),
+      drained([use("w1", "write", {})], "tool_use"),
       [],
       tools,
     );
@@ -216,7 +223,7 @@ describe("interceptCalls", () => {
   it("nudges every call of a tool past its budget of iterations", () => {
     const { intercepted, nudges } = interceptCalls(
       earlier,
-      [use("r1", "read", { q: "y" }), use("r2", "read", { q: "z" }), use("w1", "write")],
+      [use("r1", "read", { q: "y" }), use("r2", "read", { q: "z" }), use("w1", "write", {})],
       tools,
       null,
     );
@@ -242,14 +249,14 @@ describe("interceptCalls", () => {
   });
 
   it("admits a tool within its budget", () => {
-    expect(interceptCalls([], [use("r1", "read")], tools, null)).toEqual({
+    expect(interceptCalls([], [use("r1", "read", {})], tools, null)).toEqual({
       intercepted: [],
       nudges: [],
     });
   });
 
   it("answers a cut-off call as cut off over its volume nudge", () => {
-    const { intercepted } = interceptCalls(earlier, [use("r1", "read")], tools, {
+    const { intercepted } = interceptCalls(earlier, [use("r1", "read", {})], tools, {
       toolUseId: "r1",
       toolName: "read",
     });
@@ -257,7 +264,7 @@ describe("interceptCalls", () => {
   });
 
   it("answers a call to a tool the registry doesn't hold as unknown", () => {
-    const { intercepted, nudges } = interceptCalls([], [use("g1", "ghost")], tools, null);
+    const { intercepted, nudges } = interceptCalls([], [use("g1", "ghost", {})], tools, null);
     expect(intercepted).toEqual([
       {
         position: 0,
@@ -290,7 +297,7 @@ describe("closeIteration", () => {
     const counted = closeTimes(2, reading);
     const close = closeIteration(
       counted.control,
-      [use("w1", "write")],
+      [use("w1", "write", {})],
       [result("w1", false)],
       tools,
     );
@@ -302,7 +309,7 @@ describe("closeIteration", () => {
   it("counts an errored call to a side-effectful tool as no progress", () => {
     const close = closeIteration(
       initialLoopControl(),
-      [use("w1", "write")],
+      [use("w1", "write", {})],
       [result("w1", true)],
       tools,
     );
@@ -388,28 +395,56 @@ describe("toolResultBlock", () => {
 
 describe("replayLoopControl", () => {
   const tools = registry();
+  const ROW = { turnId: "turn-1", lease: 1, createdAt: new Date(0) };
+  const reading = [use("r1", "read", { q: "x" })];
 
-  function stored(
+  function outcome(
     content: ContentBlock[],
-    verdict: ReplayedIteration["outcome"]["verdict"],
-    toolResults: ReplayedToolResult[],
+    verdict: DrainedOutcome["verdict"],
     syntheticMessages: Message[],
-  ): ReplayedIteration {
+  ): DrainedOutcome {
     return {
-      outcome: {
-        kind: "drained",
-        content,
-        stopReason: "tool_use",
-        model: "m",
-        usage: { inputTokens: 1, outputTokens: 1 },
-        repaired: null,
-        emitted: { text: "", toolUseIds: [] },
-        head: HEAD,
-        verdict,
-        syntheticMessages,
-      },
+      kind: "drained",
+      content,
+      stopReason: "tool_use",
+      model: "m",
+      usage: { inputTokens: 1, outputTokens: 1 },
+      repaired: null,
+      emitted: { text: "", toolUseIds: [] },
+      head: HEAD,
+      verdict,
+      syntheticMessages,
+    };
+  }
+
+  function completed(
+    iteration: number,
+    drainedOutcome: DrainedOutcome,
+    toolResults: TurnToolResult[],
+  ): TurnIterationWithResults {
+    return {
+      iteration: { ...ROW, iteration, status: "completed", outcome: drainedOutcome },
       toolResults,
     };
+  }
+
+  function okResult(iteration: number, position: number, toolUseId: string): TurnToolResult {
+    return {
+      ...ROW,
+      iteration,
+      position,
+      toolUseId,
+      toolName: "read",
+      status: "settled",
+      outcome: { kind: "ok", content: "read" },
+    };
+  }
+
+  /** `n` side-effect-free rounds of the same call, every one closed `completed`. */
+  function readingRounds(n: number): TurnIterationWithResults[] {
+    return Array.from({ length: n }, (_, i) =>
+      completed(i + 1, outcome(reading, { kind: "ok" }, []), [okResult(i + 1, 0, "r1")]),
+    );
   }
 
   it("starts from the initial state with no rows", () => {
@@ -421,19 +456,13 @@ describe("replayLoopControl", () => {
       role: "user",
       content: [{ type: "text", text: "go on", harness: "continuation" }],
     };
+    const verdict = {
+      kind: "repair",
+      subtype: "empty_end_turn",
+      instructions: { kind: "continuation_prompt", text: "go on" },
+    } as const;
     const replay = replayLoopControl(
-      [
-        stored(
-          [],
-          {
-            kind: "repair",
-            subtype: "empty_end_turn",
-            instructions: { kind: "continuation_prompt", text: "go on" },
-          },
-          [],
-          [continuation],
-        ),
-      ],
+      [completed(1, outcome([], verdict, [continuation]), [])],
       tools,
     );
     expect(replay.messages).toEqual([continuation]);
@@ -443,7 +472,7 @@ describe("replayLoopControl", () => {
   it("keeps a truncated reply with its notice, on the ledger too", () => {
     const notice = truncationNotice("cut");
     const replay = replayLoopControl(
-      [stored([{ type: "text", text: "cut" }], { kind: "truncated" }, [], [])],
+      [completed(1, outcome([{ type: "text", text: "cut" }], { kind: "truncated" }, []), [])],
       tools,
     );
     expect(replay.messages).toEqual([
@@ -458,35 +487,159 @@ describe("replayLoopControl", () => {
     expect(replay.control.streamed.text).toBe(notice);
   });
 
-  it("drops a Class D trip's response and results", () => {
-    const row = stored(
-      [use("r1", "read", { q: "x" })],
+  it("drops a Class D pair only where the stored status says the iteration degraded", () => {
+    const rounds = readingRounds(CLASS_D_CONSECUTIVE_LIMIT);
+    const n = CLASS_D_CONSECUTIVE_LIMIT;
+    const stuck: TurnIterationWithResults = {
+      iteration: {
+        ...ROW,
+        iteration: n,
+        status: "degraded",
+        degradeReason: "stuck_loop",
+        outcome: outcome(reading, { kind: "ok" }, []),
+        apology: null,
+      },
+      toolResults: [okResult(n, 0, "r1")],
+    };
+    const kept = replayLoopControl(rounds, tools);
+    const dropped = replayLoopControl([...rounds.slice(0, -1), stuck], tools);
+    expect(kept.messages).toHaveLength(2 * CLASS_D_CONSECUTIVE_LIMIT);
+    expect(dropped.messages).toEqual(kept.messages.slice(0, -2));
+    expect(dropped.control).toEqual(kept.control);
+    expect(kept.control.classD.consecutive?.count).toBe(CLASS_D_CONSECUTIVE_LIMIT);
+  });
+
+  describe("refuses what no next iteration follows", () => {
+    const partial: Extract<TurnIterationOutcomeValue, { kind: "partial" }> = {
+      kind: "partial",
+      emitted: { text: "said", toolUseIds: [] },
+    };
+    const statuses: Array<[string, TurnIteration]> = [
+      ["is open", { ...ROW, iteration: 1, status: "open" }],
+      [
+        "is awaiting_tools",
+        {
+          ...ROW,
+          iteration: 1,
+          status: "awaiting_tools",
+          outcome: outcome(reading, { kind: "ok" }, []),
+        },
+      ],
+      ["is failed", { ...ROW, iteration: 1, status: "failed", outcome: null }],
+      [
+        "is degraded (refusal) with a partial outcome",
+        {
+          ...ROW,
+          iteration: 1,
+          status: "degraded",
+          degradeReason: "refusal",
+          outcome: partial,
+          apology: null,
+        },
+      ],
+      [
+        "is degraded (iteration_cap) with a partial outcome",
+        {
+          ...ROW,
+          iteration: 1,
+          status: "degraded",
+          degradeReason: "iteration_cap",
+          outcome: partial,
+          apology: null,
+        },
+      ],
+    ];
+    it.each(statuses)("an iteration that %s", (why, iteration) => {
+      expect(() => replayLoopControl([{ iteration, toolResults: [] }], tools)).toThrow(
+        `replayLoopControl: stored iteration 1 ${why}`,
+      );
+    });
+
+    it("a completed iteration holding a post-stream degrade", () => {
+      const verdict = { kind: "degrade", reason: "r", subtype: "max_tokens" } as const;
+      expect(() => replayLoopControl([completed(1, outcome([], verdict, []), [])], tools)).toThrow(
+        "stored iteration 1 holds a post-stream degrade",
+      );
+    });
+
+    it("a stored post-stream verdict of a stream replay", () => {
+      const verdict = {
+        kind: "repair",
+        subtype: "stream_truncation",
+        instructions: { kind: "stream_replay" },
+      } as const;
+      expect(() => replayLoopControl([completed(1, outcome([], verdict, []), [])], tools)).toThrow(
+        "stored iteration 1 holds a post-stream stream replay",
+      );
+    });
+
+    it("a stuck loop without a tool round", () => {
+      const iteration: TurnIteration = {
+        ...ROW,
+        iteration: 1,
+        status: "degraded",
+        degradeReason: "stuck_loop",
+        outcome: outcome([{ type: "text", text: "hi" }], { kind: "ok" }, []),
+        apology: null,
+      };
+      expect(() => replayLoopControl([{ iteration, toolResults: [] }], tools)).toThrow(
+        "stored iteration 1 is a stuck loop without a tool round",
+      );
+    });
+
+    it("iterations that are not a prefix in order", () => {
+      expect(() => replayLoopControl(readingRounds(2).reverse(), tools)).toThrow(
+        "stored iteration 2 is at index 1 of the prefix",
+      );
+    });
+  });
+
+  describe("refuses results that don't pair one to one with the calls", () => {
+    const twoCalls = outcome(
+      [use("r1", "read", { q: "x" }), use("r2", "read", { q: "y" })],
       { kind: "ok" },
-      [{ position: 0, status: "settled", outcome: { kind: "ok", content: "read" } }],
       [],
     );
-    const replay = replayLoopControl(
-      Array.from({ length: CLASS_D_CONSECUTIVE_LIMIT }, () => row),
-      tools,
-    );
-    expect(replay.messages).toHaveLength(2 * (CLASS_D_CONSECUTIVE_LIMIT - 1));
-    expect(replay.control.classD.consecutive?.count).toBe(CLASS_D_CONSECUTIVE_LIMIT);
-  });
 
-  it("refuses an iteration missing a position's result", () => {
-    expect(() =>
-      replayLoopControl([stored([use("w1", "write")], { kind: "ok" }, [], [])], tools),
-    ).toThrow("no tool result at position 0");
-  });
+    it("a position with no result", () => {
+      expect(() =>
+        replayLoopControl([completed(1, twoCalls, [okResult(1, 0, "r1")])], tools),
+      ).toThrow("stored iteration 1 has no tool result at position 1");
+    });
 
-  it("refuses a stored post-stream verdict of a stream replay", () => {
-    const verdict = {
-      kind: "repair",
-      subtype: "stream_truncation",
-      instructions: { kind: "stream_replay" },
-    } as const;
-    expect(() => replayLoopControl([stored([], verdict, [], [])], tools)).toThrow(
-      "holds a stream replay",
-    );
+    it("two results at one position", () => {
+      const rows = [okResult(1, 0, "r1"), okResult(1, 1, "r2"), okResult(1, 1, "r2")];
+      expect(() => replayLoopControl([completed(1, twoCalls, rows)], tools)).toThrow(
+        "stored iteration 1 has two results at position 1",
+      );
+    });
+
+    it("a result past the last call", () => {
+      const rows = [okResult(1, 0, "r1"), okResult(1, 1, "r2"), okResult(1, 2, "r3")];
+      expect(() => replayLoopControl([completed(1, twoCalls, rows)], tools)).toThrow(
+        "stored iteration 1 has a result at position 2 past its 2 calls",
+      );
+    });
+
+    it("a result on an iteration with no calls", () => {
+      const reply = outcome([{ type: "text", text: "done" }], { kind: "ok" }, []);
+      expect(() => replayLoopControl([completed(1, reply, [okResult(1, 0, "r1")])], tools)).toThrow(
+        "stored iteration 1 has a result at position 0 past its 0 calls",
+      );
+    });
+
+    it("a result still started", () => {
+      const started: TurnToolResult = {
+        ...ROW,
+        iteration: 1,
+        position: 1,
+        toolUseId: "r2",
+        toolName: "read",
+        status: "started",
+      };
+      expect(() =>
+        replayLoopControl([completed(1, twoCalls, [okResult(1, 0, "r1"), started])], tools),
+      ).toThrow("stored iteration 1 has a started result at position 1");
+    });
   });
 });

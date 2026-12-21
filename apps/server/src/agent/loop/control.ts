@@ -6,7 +6,7 @@
  * iterations and tool results (design/turn-workflow.md → Activities).
  */
 import * as R from "remeda";
-import { match } from "ts-pattern";
+import { match, P } from "ts-pattern";
 import { extractText } from "../../llm/content.js";
 import type {
   ContentBlock,
@@ -26,13 +26,17 @@ import {
   formatCutOffToolArgsContent,
   formatVolumeClusterContent,
   freshBudgets,
+  type PostStreamOutcome,
   type RepairBudgets,
   summarizeToolHistory,
-  type TurnOutcome,
   truncationNotice,
 } from "../repair.js";
 import type { TurnIterationOutcomeValue } from "../store/schema.js";
-import type { InterceptedToolCall, TurnToolResult } from "../store/turn-iterations.js";
+import type {
+  InterceptedToolCall,
+  TurnIterationWithResults,
+  TurnToolResult,
+} from "../store/turn-iterations.js";
 import { DEFAULT_INVOCATION_BUDGET, type ToolRegistry } from "../tools.js";
 import { isDivergingTransformation, type SentRequest } from "../transcript-head.js";
 
@@ -150,7 +154,7 @@ export type LoopVerdict =
 /** {@link decideIteration}'s result: the verdict, the classifier's own verdict to store, the next state. */
 export interface IterationDecision {
   verdict: LoopVerdict;
-  postStream: TurnOutcome;
+  postStream: PostStreamOutcome;
   control: LoopControl;
 }
 
@@ -192,9 +196,6 @@ export function decideIteration(
         },
       }),
     )
-    .with({ kind: "repair", instructions: { kind: "stream_replay" } }, () => {
-      throw new Error("classifyPostStream returned a stream replay, which only a stream error can");
-    })
     .with({ kind: "truncated" }, (): IterationDecision => {
       const notice = truncationNotice(extractText(drained.content));
       return {
@@ -378,17 +379,6 @@ export type ReplayedToolResult =
     >;
 
 /**
- * A stored iteration the loop went on from, or ended at: its drained outcome
- * and a result for every position of its calls.
- *
- * @public Built from `turn_iterations` rows by the turn's use cases, build step 4.
- */
-export interface ReplayedIteration {
-  outcome: Extract<TurnIterationOutcomeValue, { kind: "drained" }>;
-  toolResults: ReadonlyArray<ReplayedToolResult>;
-}
-
-/**
  * What the model reads for a call no attempt settled: the effect may or may
  * not have happened.
  *
@@ -451,26 +441,105 @@ export interface LoopReplay {
 }
 
 /**
- * The control state, and the messages appended, after the stored iterations,
- * in order: what the loop held after the last of them. Reads each iteration's
- * stored verdict rather than classifying again, and runs Class D over its
- * stored results against `tools`, the registry the loop dispatches on.
+ * The control state, and the messages the loop appended, that the next
+ * iteration starts from: rebuilt from a prefix of the turn's stored
+ * iterations, 1 to k in order, each closed `completed`, or `degraded` by a
+ * stuck loop, with a result at every position of its calls. A turn's terminal
+ * `partial` iteration or post-stream degrade is never followed by another
+ * iteration and is not its input: any other status, an outcome other than
+ * `drained`, or results that don't pair one to one with the calls throw.
+ *
+ * Reads each iteration's stored verdict rather than classifying again, and
+ * runs Class D's counters over its stored results against `tools`, the
+ * registry the loop dispatches on. Whether a pair leaves the transcript as a
+ * Class D ending follows the stored status, not that recount: an iteration an
+ * interrupt closed `completed` keeps its pair.
  *
  * @public Called by `llmIteration` and `completeIteration`, build step 4.
  */
 export function replayLoopControl(
-  iterations: ReadonlyArray<ReplayedIteration>,
+  iterations: ReadonlyArray<TurnIterationWithResults>,
   tools: ToolLookup,
 ): LoopReplay {
   return iterations.reduce<LoopReplay>(
-    (replay, iteration) => replayIteration(replay, iteration, tools),
+    (replay, stored, index) => replayIteration(replay, followable(stored, index + 1), tools),
     { control: initialLoopControl(), messages: [] },
+  );
+}
+
+/** A stored iteration inside {@link replayLoopControl}'s contract. */
+interface Followable {
+  iteration: number;
+  outcome: Extract<TurnIterationOutcomeValue, { kind: "drained" }>;
+  toolResults: ReadonlyArray<ClosedToolResult>;
+  /** Closed `degraded` by Class D: its pair is not in the transcript. */
+  stuckLoop: boolean;
+}
+
+function refuse(iteration: number, why: string): never {
+  throw new Error(`replayLoopControl: stored iteration ${iteration} ${why}`);
+}
+
+function followable(
+  { iteration, toolResults }: TurnIterationWithResults,
+  expected: number,
+): Followable {
+  const n = iteration.iteration;
+  if (n !== expected) refuse(n, `is at index ${expected} of the prefix`);
+  const closed = toolResults.map((r) =>
+    r.status === "started" ? refuse(n, `has a started result at position ${r.position}`) : r,
+  );
+  return match(iteration)
+    .with({ status: "completed" }, ({ outcome }) => ({
+      iteration: n,
+      outcome,
+      toolResults: closed,
+      stuckLoop: false,
+    }))
+    .with(
+      {
+        status: "degraded",
+        degradeReason: P.union("stuck_loop", "stuck_loop_cumulative"),
+        outcome: { kind: "drained" },
+      },
+      ({ outcome }) => ({ iteration: n, outcome, toolResults: closed, stuckLoop: true }),
+    )
+    .with({ status: "degraded" }, ({ degradeReason, outcome }) =>
+      refuse(n, `is degraded (${degradeReason}) with a ${outcome.kind} outcome`),
+    )
+    .with({ status: P.union("open", "awaiting_tools", "failed") }, ({ status }) =>
+      refuse(n, `is ${status}`),
+    )
+    .exhaustive();
+}
+
+/** The `tool_result` blocks of an iteration's calls, one stored result per position. */
+function pairResults(
+  iteration: number,
+  toolUses: ReadonlyArray<ToolUseBlock>,
+  rows: ReadonlyArray<ClosedToolResult>,
+): ToolResultBlock[] {
+  const byPosition = rows.reduce((found, row) => {
+    if (row.position < 0 || row.position >= toolUses.length) {
+      refuse(
+        iteration,
+        `has a result at position ${row.position} past its ${toolUses.length} calls`,
+      );
+    }
+    if (found.has(row.position)) refuse(iteration, `has two results at position ${row.position}`);
+    return found.set(row.position, row);
+  }, new Map<number, ClosedToolResult>());
+  return toolUses.map((block, position) =>
+    toolResultBlock(
+      block.id,
+      byPosition.get(position) ?? refuse(iteration, `has no tool result at position ${position}`),
+    ),
   );
 }
 
 function replayIteration(
   replay: LoopReplay,
-  { outcome, toolResults }: ReplayedIteration,
+  { iteration, outcome, toolResults, stuckLoop }: Followable,
   tools: ToolLookup,
 ): LoopReplay {
   const { verdict } = outcome;
@@ -484,27 +553,27 @@ function replayIteration(
     verdict.kind === "repair" ? verdict.subtype : null,
   );
   const control: LoopControl = { ...sent, budgets };
+  const toolUses = outcome.content.filter((b) => b.type === "tool_use");
+  const results = pairResults(iteration, toolUses, toolResults);
   const assistant: Message = { role: "assistant", content: outcome.content };
   const synthetic = outcome.syntheticMessages;
+  // Class D closes only a tool round.
+  const withoutCalls = (): LoopControl =>
+    stuckLoop ? refuse(iteration, "is a stuck loop without a tool round") : control;
   return match(verdict)
-    .with(
-      { kind: "degrade" },
-      { kind: "repair", instructions: { kind: "continuation_prompt" } },
-      () => ({
-        control,
-        messages: [...replay.messages, ...synthetic],
-      }),
+    .with({ kind: "degrade" }, () => refuse(iteration, "holds a post-stream degrade"))
+    .with({ kind: "repair", instructions: { kind: "stream_replay" } }, () =>
+      refuse(iteration, "holds a post-stream stream replay, which only a stream error asks for"),
     )
-    .with({ kind: "repair", instructions: { kind: "stream_replay" } }, () => {
-      throw new Error(
-        "a stored post-stream verdict holds a stream replay, which only a stream error can",
-      );
-    })
+    .with({ kind: "repair", instructions: { kind: "continuation_prompt" } }, () => ({
+      control: withoutCalls(),
+      messages: [...replay.messages, ...synthetic],
+    }))
     .with({ kind: "truncated" }, (): LoopReplay => {
       const notice = truncationNotice(extractText(outcome.content));
       return {
         control: {
-          ...control,
+          ...withoutCalls(),
           streamed: appendStreamed(control.streamed, { text: notice, toolUseIds: [] }),
         },
         messages: [
@@ -521,34 +590,15 @@ function replayIteration(
       };
     })
     .with({ kind: "ok" }, { kind: "repair", instructions: { kind: "tool_args_cut_off" } }, () => {
-      const toolUses = outcome.content.filter((b) => b.type === "tool_use");
       if (toolUses.length === 0) {
-        return { control, messages: [...replay.messages, assistant, ...synthetic] };
+        return {
+          control: withoutCalls(),
+          messages: [...replay.messages, assistant, ...synthetic],
+        };
       }
-      const byPosition = new Map(toolResults.map((r) => [r.position, r]));
-      const results = toolUses.map((block, position) => {
-        const row = byPosition.get(position);
-        if (row === undefined) {
-          throw new Error(`a stored iteration has no tool result at position ${position}`);
-        }
-        return toolResultBlock(block.id, row);
-      });
-      const close = closeIteration(control, toolUses, results, tools);
-      return match(close)
-        .with({ kind: "continue" }, ({ control: next }) => ({
-          control: next,
-          messages: [
-            ...replay.messages,
-            assistant,
-            { role: "user" as const, content: results },
-            ...synthetic,
-          ],
-        }))
-        .with({ kind: "degrade" }, ({ control: next }) => ({
-          control: next,
-          messages: [...replay.messages, ...synthetic],
-        }))
-        .exhaustive();
+      const { control: next } = closeIteration(control, toolUses, results, tools);
+      const pair = stuckLoop ? [] : [assistant, { role: "user" as const, content: results }];
+      return { control: next, messages: [...replay.messages, ...pair, ...synthetic] };
     })
     .exhaustive();
 }
