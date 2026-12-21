@@ -55,11 +55,11 @@ export interface AllocateWorktreeResult {
  * an in-container write through a shared inode would corrupt the host's
  * objects.
  *
- * Idempotent reconcile per design/coding-delegation.md → "Inngest step
- * boundaries → allocate-worktree". Three cases:
+ * Idempotent, so `allocateTaskWorktree` can re-run after a lost result
+ * (design/coding-delegation.md → Worktree teardown, the adopt check). Three cases:
  *
  *   1. A standalone clone already exists at the path with HEAD = `branch`
- *      (see {@link headBranch}) → adopt and return. (Inngest crash between materialization and the
+ *      (see {@link headBranch}) → adopt and return. (A crash between materialization and the
  *      DB update; the clone is already there.)
  *   2. A legacy linked worktree exists at the path (its `.git` is a file)
  *      → remove it and re-materialize as a clone. Linked worktrees never

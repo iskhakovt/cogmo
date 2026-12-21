@@ -90,7 +90,27 @@ export const EXECUTE_PHASES = [
   "exiting",
 ] as const;
 
-type RunPhase = (typeof PLAN_PHASES)[number] | (typeof EXECUTE_PHASES)[number];
+/** The verify workflow's phases, readable through `codingRunStateQuery`. */
+export const VERIFY_PHASES = [
+  "claiming",
+  "reading_timeout",
+  "checking_credentials",
+  "pulling_image",
+  "creating_sandbox",
+  "verifying",
+  "pushing",
+  "releasing",
+  "presubmit",
+  "handing_back",
+  "failing_presubmit",
+  "marking_pushed",
+  "opening_pr",
+  "recording_pr",
+  "exiting",
+] as const;
+
+type RunPhase =
+  (typeof PLAN_PHASES)[number] | (typeof EXECUTE_PHASES)[number] | (typeof VERIFY_PHASES)[number];
 
 /** Every coding run's phases, as the lane's report carries them. */
 const RUN_PHASES = [
@@ -106,6 +126,16 @@ const RUN_PHASES = [
   "parking",
   "handing_off",
   "notifying",
+  "reading_timeout",
+  "verifying",
+  "pushing",
+  "releasing",
+  "presubmit",
+  "handing_back",
+  "failing_presubmit",
+  "marking_pushed",
+  "opening_pr",
+  "recording_pr",
   "exiting",
 ] as const satisfies ReadonlyArray<RunPhase>;
 
@@ -155,4 +185,10 @@ export const CodingRunReportSchema = z.object({
 
 /** What a coding run's workflow returns when it ends through its designed channel. */
 export type CodingRunResult =
-  "awaiting_approval" | "pending_verify" | "failed" | "ended" | "skipped";
+  | "awaiting_approval"
+  | "pending_verify"
+  | "pending_fix"
+  | "pr_open"
+  | "failed"
+  | "ended"
+  | "skipped";

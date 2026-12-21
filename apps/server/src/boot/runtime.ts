@@ -10,6 +10,7 @@
 import { lookup } from "node:dns/promises";
 import { metrics } from "@opentelemetry/api";
 import { match } from "ts-pattern";
+import { GITHUB_REQUEST_TIMEOUT_MS } from "../agent/coding/github-budgets.js";
 import { codingLeafFunctions } from "../agent/coding/leaf-functions.js";
 import { codingTaskFunctions } from "../agent/coding/task-functions.js";
 import { cooldownLapseWakeFunction } from "../agent/cooldown-lapse-wake.js";
@@ -102,6 +103,7 @@ async function cutoverAtBoot(
   dispatcher: Dispatcher,
   idleTimeoutMs: number,
   codingSandbox: CodingSandboxAtCutover,
+  octokitFactory: BootstrapOptions["octokitFactory"],
 ): Promise<void> {
   const deps = { runInTx: core.runInTx, agentStore: core.agentStore, dispatcher, idleTimeoutMs };
   const gateDeps = { runInTx: core.runInTx, runStore: core.pipelineRunStore, dispatcher };
@@ -109,8 +111,11 @@ async function cutoverAtBoot(
     runInTx: core.runInTx,
     store: core.codingStore,
     owedEvents: core.owedEventStore,
+    secretsStore: core.secretsStore,
     dispatcher,
     codingSandbox,
+    githubRequestTimeoutMs: GITHUB_REQUEST_TIMEOUT_MS,
+    ...(octokitFactory && { octokitFactory }),
   };
   const outcome = await runCutover(
     { bootstrapLock: core.bootstrapLock, runInTx: core.runInTx, store: core.agentStore },
@@ -192,7 +197,8 @@ export async function bootstrapRuntime(
           sandbox: sandbox.codingSandbox,
           askpassBaseDir: env.SANDBOX_ASKPASS_DIR,
         }
-      : { kind: "absent" },
+      : { kind: "absent", askpassBaseDir: env.SANDBOX_ASKPASS_DIR },
+    opts.octokitFactory,
   );
 
   // Before the channels start, so an edge's first tap has a relay to wake.
@@ -275,7 +281,6 @@ export async function bootstrapRuntime(
     agent.handleMessageReconcile,
     agent.pipelineStageRunner,
     ...transport.channelFunctions,
-    ...coding.codingFunctions,
   ];
   // The activities of `temporalFunctions()`, by name.
   const temporalActivities: RuntimeDeps["temporalActivities"] = {

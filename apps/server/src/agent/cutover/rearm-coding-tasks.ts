@@ -18,18 +18,25 @@
  *   the execute session again;
  * - `pending_fix`: the task's containers removed and its askpass dir
  *   released, the cleanup its verify run ran after the hand-back, then its
- *   `coding/task/presubmit-refused` at the row's pass.
+ *   `coding/task/presubmit-refused` at the row's pass;
+ * - `pending_verify`: the task's containers removed, `deleted_at` stamped
+ *   under the parked claimant once none is left, then its
+ *   `coding/task/cli-done` at the row's pass;
+ * - `verifying`: the task's containers removed, `deleted_at` stamped as for
+ *   `pending_verify`, and its askpass dir released, then `cutover_abandoned`;
+ * - `pushed`: the same cleanup and an open PR from the task's branch
+ *   attached, then `cutover_abandoned`.
  *
- * With no coding sandbox configured, a task waiting on a plan or execute
- * run is `cutover_abandoned`, since no run could take it. Every item uses
- * its normal path's id, so a re-run lands once, and the claims make a
- * repeated trigger safe. Resolves to the number of tasks re-armed.
+ * With no coding sandbox configured, a task waiting on a run has its askpass
+ * dir released and is `cutover_abandoned`, since no run could take it. Every
+ * item uses its normal path's id, so a re-run lands once, and the claims make
+ * a repeated trigger safe. Resolves to the number of tasks re-armed.
  */
 
 import { err, ok, type Result } from "neverthrow";
 import { match, P } from "ts-pattern";
-import type { Transactor } from "../../db/index.js";
 import {
+  buildCodingTaskCliDoneEvent,
   buildCodingTaskFailedEvent,
   buildCodingTaskPlanApprovedEvent,
   buildCodingTaskPresubmitRefusedEvent,
@@ -40,18 +47,17 @@ import { cleanupAskpass } from "../../sandbox/askpass.js";
 import type { SandboxClient } from "../../sandbox/index.js";
 import type { DispatchError, Dispatcher } from "../../temporal/flow/dispatcher.js";
 import { type OwedEventStore, refusedOf } from "../../temporal/store/index.js";
+import { loadTaskAndRepo } from "../coding/coding-run.js";
+import { attachOpenTaskPr, type GitHubDeps } from "../coding/open-pr.js";
 import { planGateEmission } from "../coding/plan-gate.js";
-import type { CodingStore, CutoverTask } from "../coding/store/index.js";
+import type { RepoIdentityDeps } from "../coding/repo-identity.js";
+import type { CutoverTask } from "../coding/store/index.js";
 import type { CutoverBounds } from "./run-cutover.js";
 
 const log = logger.child({ component: "cutover.coding" });
 
-export interface RearmCodingTasksDeps {
-  runInTx: Transactor;
-  store: Pick<
-    CodingStore,
-    "listTasksForCutover" | "failTaskIfNonTerminal" | "approvePlanIfPending"
-  >;
+/** `secretsStore` holds the GitHub identity a `pushed` task's PR lookup runs under. */
+export interface RearmCodingTasksDeps extends RepoIdentityDeps, GitHubDeps {
   owedEvents: Pick<OwedEventStore, "record">;
   /** The dispatcher on the Temporal client: the re-arm reaches Temporal alone. */
   dispatcher: Pick<Dispatcher, "emit" | "startRun">;
@@ -61,7 +67,11 @@ export interface RearmCodingTasksDeps {
 
 export type CodingSandboxAtCutover =
   | { kind: "configured"; sandbox: Pick<SandboxClient, "deleteByTaskId">; askpassBaseDir: string }
-  | { kind: "absent" };
+  | {
+      kind: "absent";
+      /** The askpass root a verify run used before the sandbox was unconfigured. */
+      askpassBaseDir: string;
+    };
 
 export async function rearmCodingTasks(
   deps: RearmCodingTasksDeps,
@@ -92,7 +102,8 @@ function rearm(
     match(deps.codingSandbox)
       .returnType<Promise<Result<boolean, DispatchError>>>()
       .with({ kind: "configured" }, trigger)
-      .with({ kind: "absent" }, async () => {
+      .with({ kind: "absent" }, async ({ askpassBaseDir }) => {
+        cleanupAskpass({ baseDir: askpassBaseDir, rootTaskId: task.id });
         await abandon(deps, task.id);
         return ok(true);
       })
@@ -126,19 +137,28 @@ function rearm(
       .with({ status: "pending_fix" }, () =>
         sandboxed((configured) => grantFix(deps, configured, task)),
       )
-      .with(
-        {
-          status: P.union(
-            "pending_verify",
-            "verifying",
-            "pushed",
-            "pr_open",
-            "failed",
-            "cancelled",
-          ),
-        },
-        async () => ok(false),
+      .with({ status: "pending_verify" }, () =>
+        sandboxed((configured) => grantVerify(deps, configured, task)),
       )
+      .with({ status: "verifying" }, () =>
+        sandboxed(async (configured) => {
+          await releaseParked(deps, configured, task);
+          await abandon(deps, task.id);
+          return ok(true);
+        }),
+      )
+      .with({ status: "pushed" }, async () => {
+        const { task: row, repo } = await loadTaskAndRepo(deps, task.id);
+        // No activity to cancel it: each request's own deadline bounds the lookup.
+        const prNumber = await attachOpenTaskPr(deps, row, repo, new AbortController().signal);
+        if (prNumber !== null) log.info({ taskId: task.id, prNumber }, "cutover: PR attached");
+        return sandboxed(async (configured) => {
+          await releaseParked(deps, configured, task);
+          await abandon(deps, task.id);
+          return ok(true);
+        });
+      })
+      .with({ status: P.union("pr_open", "failed", "cancelled") }, async () => ok(false))
       .exhaustive()
   );
 }
@@ -181,6 +201,44 @@ async function grantFix(
     fixPass: task.presubmitFixPasses,
   });
   return (await deps.dispatcher.emit([refused])).map(() => true);
+}
+
+/** The execute run's hand-off cleanup, then the verify run's trigger. */
+async function grantVerify(
+  deps: RearmCodingTasksDeps,
+  configured: Extract<CodingSandboxAtCutover, { kind: "configured" }>,
+  task: CutoverTask,
+): Promise<Result<boolean, DispatchError>> {
+  await releaseParked(deps, configured, task);
+  const done = buildCodingTaskCliDoneEvent({ taskId: task.id, fixPass: task.presubmitFixPasses });
+  return (await deps.dispatcher.emit([done])).map(() => true);
+}
+
+/**
+ * The task's containers removed and its askpass dir, which holds the PAT,
+ * released. The `deleted_at` stamp is guarded by the row's claimant; a
+ * removal that fails is logged and leaves it unstamped, and the containers
+ * to the reaper.
+ */
+async function releaseParked(
+  deps: RearmCodingTasksDeps,
+  configured: Extract<CodingSandboxAtCutover, { kind: "configured" }>,
+  task: CutoverTask,
+): Promise<void> {
+  const removed = await configured.sandbox.deleteByTaskId(task.id).then(
+    () => true,
+    (deleteErr: unknown) => {
+      log.warn({ err: deleteErr, taskId: task.id }, "cutover: task container removal unconfirmed");
+      return false;
+    },
+  );
+  cleanupAskpass({ baseDir: configured.askpassBaseDir, rootTaskId: task.id });
+  const claimant = task.claimedByRunId;
+  if (removed && claimant !== null) {
+    await deps.runInTx((tx) =>
+      deps.store.setTaskSandboxDeletedAt(tx, task.id, claimant, new Date().toISOString()),
+    );
+  }
 }
 
 /** `cutover_abandoned`, with `task-failed` owed; a task already terminal keeps its status. */

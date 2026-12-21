@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  buildCodingTaskCliDoneEvent,
   buildCodingTaskPlanApprovedEvent,
   buildCodingTaskPresubmitRefusedEvent,
 } from "../../inngest/events.js";
@@ -34,5 +35,17 @@ describe("codingTaskFunctions", () => {
     expect(expectDefined(execute.lane?.key, "execute's key")(approved)).toBe("t-1");
     expect(expectDefined(fix.lane?.key, "fix's key")(refused)).toBe("t-1");
     expect(() => createRegistry(codingTaskFunctions())).not.toThrow();
+  });
+
+  it("runs verify on a lane of its own per task, one pass at a time", () => {
+    const verify = fn("coding-task-verify");
+
+    expect(verify).toMatchObject({
+      trigger: "coding/task/cli-done",
+      workflowType: "codingVerifyWorkflow",
+      lane: { scope: "coding-task-verify", limit: 1 },
+    });
+    const done = buildCodingTaskCliDoneEvent({ taskId: "t-1", fixPass: 2 });
+    expect(expectDefined(verify.lane?.key, "verify's key")(done)).toBe("t-1");
   });
 });

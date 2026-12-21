@@ -118,24 +118,6 @@ export function taskSessionSpec(args: {
 }
 
 /**
- * Re-attaches to the task sandbox lazily, at most once per invocation:
- * handles can't cross a step boundary, and `sandbox.resume` is a live
- * provider call, so the round-trips scale with container work rather than
- * with replay count. Memoizes the promise, not the resolved handle — two
- * concurrent callers would otherwise both see null and both resume.
- */
-export function lazySession(
-  sandbox: Pick<SandboxClient, "resume">,
-  state: SandboxSessionState,
-): () => Promise<SandboxSession> {
-  let resumed: Promise<SandboxSession> | null = null;
-  return () => {
-    resumed ??= sandbox.resume(state);
-    return resumed;
-  };
-}
-
-/**
  * The `tryResumeTaskSandbox` activity: the task's live root container, if
  * this process started it. Another instance's is never attached to; the
  * create path removes it.
@@ -146,6 +128,27 @@ export async function tryResumeTaskSandbox(
 ): Promise<SandboxSessionState | null> {
   return (await deps.sandbox.tryResumeByTaskId(args.taskId))?.state ?? null;
 }
+
+/**
+ * The run's container, iff it is the task's live root container and this
+ * process started it (`tryResumeByTaskId` skips another instance's): a
+ * container another instance started may still run that instance's execs.
+ */
+export async function liveRunContainer(
+  sandbox: Pick<SandboxClient, "tryResumeByTaskId">,
+  taskId: string,
+  state: SandboxSessionState,
+): Promise<SandboxSession | null> {
+  const live = await sandbox.tryResumeByTaskId(taskId);
+  if (live === null) return null;
+  return live.state.dockerId === state.dockerId ? live : null;
+}
+
+/** A run's container that is gone, or that another process instance started. */
+export const CONTAINER_NOT_LIVE = {
+  reason: "sandbox_not_released",
+  detail: "the run's container is gone, or another process instance started it",
+} as const;
 
 /**
  * The `releaseTaskSandbox` activity: remove every container labelled with the

@@ -119,18 +119,26 @@ export function provisionAskpass(opts: {
   const helperBody = `#!/bin/sh\nexec cat ${shellQuote(containerPatPath)}\n`;
   writeFileSync(helperPath, helperBody, { mode: 0o755 });
 
+  return askpassMaterialsFor(opts.baseDir, opts.rootTaskId);
+}
+
+/**
+ * The paths and env of the task's askpass material, derived from the base dir
+ * and the task id alone: what an activity that did not provision it mounts or
+ * passes to git. Holds no secret.
+ */
+export function askpassMaterialsFor(baseDir: string, rootTaskId: string): AskpassMaterials {
   const env: Readonly<Record<string, string>> = Object.freeze({
     GIT_ASKPASS: `${CONTAINER_ASKPASS_DIR}/helper`,
     GIT_TERMINAL_PROMPT: "0",
   });
-
   return {
-    hostDir,
+    hostDir: join(baseDir, rootTaskId),
     containerDir: CONTAINER_ASKPASS_DIR,
     env,
     signingKeyPath: `${CONTAINER_ASKPASS_DIR}/signing-key`,
     helperPath: `${CONTAINER_ASKPASS_DIR}/helper`,
-    patPath: containerPatPath,
+    patPath: `${CONTAINER_ASKPASS_DIR}/pat`,
   };
 }
 

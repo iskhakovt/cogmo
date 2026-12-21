@@ -114,6 +114,11 @@ function labels(extra: Partial<ContainerLabels> = {}): ContainerLabels {
   };
 }
 
+/** Stamps `runId` as the task's claimant, as a run's claim does. */
+async function claimAs(id: string, runId: string): Promise<void> {
+  await db.execute(sql`UPDATE coding_tasks SET claimed_by_run_id = ${runId} WHERE id = ${id}`);
+}
+
 async function seedContainer(): Promise<string> {
   const inst = await tx((trx) => sandboxStore.insertInstance(trx, { host: "h", pid: 1 }));
   const c = await tx((trx) =>
@@ -605,7 +610,7 @@ describe("DrizzleCodingStore", () => {
       expect(blank?.failureDetail).toBeNull();
     });
 
-    it("setTaskSessionId / setTaskContainerId / setTaskPlan / setTaskPrMetadata persist their fields", async () => {
+    it("setTaskSessionId / setTaskContainerId / setTaskPlan / attachTaskPr persist their fields", async () => {
       const repoId = await seedRepo();
       const t = await tx((trx) =>
         store.insertTask(trx, {
@@ -622,7 +627,7 @@ describe("DrizzleCodingStore", () => {
       await tx((trx) => store.setTaskContainerId(trx, t.id, containerId));
       await tx((trx) => store.setTaskPlan(trx, t.id, "## Plan\n1. ..."));
       await tx((trx) =>
-        store.setTaskPrMetadata(trx, t.id, {
+        store.attachTaskPr(trx, t.id, {
           url: "https://github.com/user/repo/pull/42",
           number: 42,
           branchSha: "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef",
@@ -642,7 +647,7 @@ describe("DrizzleCodingStore", () => {
       });
     });
 
-    it("setTaskPrMetadata rejects malformed input via Zod", async () => {
+    it("attachTaskPr rejects malformed input via Zod", async () => {
       const repoId = await seedRepo();
       const t = await tx((trx) =>
         store.insertTask(trx, {
@@ -654,7 +659,7 @@ describe("DrizzleCodingStore", () => {
       );
       await expect(
         tx((trx) =>
-          store.setTaskPrMetadata(trx, t.id, {
+          store.attachTaskPr(trx, t.id, {
             url: "not-a-url",
             number: 1,
             branchSha: "tooshort",
@@ -932,7 +937,7 @@ describe("DrizzleCodingStore", () => {
       await expect(tx((trx) => store.getTask(trx, t.id))).rejects.toThrow();
     });
 
-    it("records a pre-submit verdict on a verifying task only, and refuses a malformed one", async () => {
+    it("records a pre-submit verdict on a verifying task its run claims only, and refuses a malformed one", async () => {
       const repoId = await seedRepo();
       const t = await tx((trx) =>
         store.insertTask(trx, {
@@ -957,9 +962,35 @@ describe("DrizzleCodingStore", () => {
 
       await parkCodingTaskAt(tx, store, t.id, "verifying");
       expect(await tx((trx) => store.setTaskPresubmitVerdict(trx, t.id, refused))).toEqual({
+        kind: "left",
+        status: "verifying",
+      });
+      await claimAs(t.id, refused.runId);
+      expect(await tx((trx) => store.setTaskPresubmitVerdict(trx, t.id, refused))).toEqual({
         kind: "recorded",
       });
       expect((await tx((trx) => store.getTask(trx, t.id)))?.presubmitVerdict).toEqual(refused);
+      const overlapping = {
+        ...PASSED_PRESUBMIT_VERDICT,
+        runId: refused.runId,
+        fixPass: refused.fixPass,
+      };
+      expect(await tx((trx) => store.setTaskPresubmitVerdict(trx, t.id, overlapping))).toEqual({
+        kind: "kept",
+        verdict: refused,
+      });
+      expect((await tx((trx) => store.getTask(trx, t.id)))?.presubmitVerdict).toEqual(refused);
+      const nextPass = {
+        ...PASSED_PRESUBMIT_VERDICT,
+        runId: refused.runId,
+        fixPass: refused.fixPass + 1,
+      };
+      expect(await tx((trx) => store.setTaskPresubmitVerdict(trx, t.id, nextPass))).toEqual({
+        kind: "recorded",
+      });
+      await db.execute(
+        sql`UPDATE coding_tasks SET presubmit_verdict = ${JSON.stringify(refused)}::jsonb WHERE id = ${t.id}`,
+      );
 
       const shaless = { ...PASSED_PRESUBMIT_VERDICT, sha: null };
       await expect(
@@ -1430,78 +1461,6 @@ describe("DrizzleCodingStore", () => {
       },
     );
 
-    // The pre-submit's failure exit: `verifying → failed` and no other edge,
-    // so a task past `transition-pushed` or under a Cancel keeps its row.
-    it("failTaskFromStatus: fails a task at `from` with the reason and detail", async () => {
-      const repoId = await seedRepo();
-      const task = await tx((trx) =>
-        store.insertTask(trx, {
-          repoId,
-          goal: "g",
-          triggerSource: "user",
-          backend: "claude",
-        }),
-      );
-      await parkCodingTaskAt(tx, store, task.id, "verifying");
-
-      const result = await tx((trx) =>
-        store.failTaskFromStatus(trx, task.id, "verifying", {
-          reason: "presubmit_refused",
-          detail: "ruff: E501",
-        }),
-      );
-
-      expect(result).toEqual({ kind: "failed" });
-      expect(await tx((trx) => store.getTask(trx, task.id))).toMatchObject({
-        status: "failed",
-        failureReason: "presubmit_refused",
-        failureDetail: "ruff: E501",
-      });
-    });
-
-    it.each<{ at: CodingTaskStatus; failureReason: string | null }>([
-      { at: "pushed", failureReason: null },
-      { at: "pr_open", failureReason: null },
-      { at: "pending_verify", failureReason: null },
-      { at: "failed", failureReason: "unexpected_error" },
-      { at: "cancelled", failureReason: "user_cancelled" },
-    ])(
-      "failTaskFromStatus: leaves a task at $at as it is, reading back its status and reason",
-      async ({ at, failureReason }) => {
-        const repoId = await seedRepo(`fail-from-${at}`);
-        const task = await tx((trx) =>
-          store.insertTask(trx, {
-            repoId,
-            goal: "g",
-            triggerSource: "user",
-            backend: "claude",
-          }),
-        );
-        await parkCodingTaskAt(tx, store, task.id, at);
-        const before = await tx((trx) => store.getTask(trx, task.id));
-
-        const result = await tx((trx) =>
-          store.failTaskFromStatus(trx, task.id, "verifying", {
-            reason: "presubmit_stale_base",
-            detail: "main moved",
-          }),
-        );
-
-        expect(result).toEqual({ kind: "stale", status: at, failureReason });
-        expect(await tx((trx) => store.getTask(trx, task.id))).toEqual(before);
-      },
-    );
-
-    it("failTaskFromStatus: not_found for unknown id", async () => {
-      const result = await tx((trx) =>
-        store.failTaskFromStatus(trx, "019d0000-0000-7000-8000-000000000099", "verifying", {
-          reason: "presubmit_refused",
-          detail: "x",
-        }),
-      );
-      expect(result).toEqual({ kind: "not_found" });
-    });
-
     it("failTaskIfNonTerminal: not_found for unknown id", async () => {
       const result = await tx((trx) =>
         store.failTaskIfNonTerminal(trx, "019d0000-0000-7000-8000-000000000099", {
@@ -1615,6 +1574,14 @@ describe("DrizzleCodingStore", () => {
     });
   });
   describe("per-state CHECKs", () => {
+    /** PR metadata written past the store's guard, so a CHECK alone decides. */
+    function writePrMetadata(id: string) {
+      const metadata = JSON.stringify(PARKED_PR_METADATA);
+      return db.execute(
+        sql`UPDATE coding_tasks SET pr_metadata = ${metadata}::jsonb WHERE id = ${id}`,
+      );
+    }
+
     /** The CHECK a rejected write names; the rejection itself when it is not a CHECK violation. */
     async function violatedCheck(promise: Promise<unknown>): Promise<string | undefined> {
       try {
@@ -1706,13 +1673,82 @@ describe("DrizzleCodingStore", () => {
     it("refuses pr_open without PR metadata, and PR metadata before the push", async () => {
       const id = await seedTask();
       await parkCodingTaskAt(tx, store, id, "planning");
-      expect(
-        await violatedCheck(tx((trx) => store.setTaskPrMetadata(trx, id, PARKED_PR_METADATA))),
-      ).toBe("chk_coding_tasks_pr_metadata_after_push");
+      expect(await violatedCheck(writePrMetadata(id))).toBe(
+        "chk_coding_tasks_pr_metadata_after_push",
+      );
       await parkCodingTaskAt(tx, store, id, "pushed");
       expect(
         await violatedCheck(tx((trx) => store.transitionTaskStatus(trx, id, "pushed", "pr_open"))),
       ).toBe("chk_coding_tasks_pr_metadata_after_push");
+    });
+
+    it("holds verify output only from verifying on", async () => {
+      const id = await seedTask();
+      const setOutput = () =>
+        db.execute(sql`UPDATE coding_tasks SET verify_output = 'PASS' WHERE id = ${id}`);
+      await parkCodingTaskAt(tx, store, id, "pending_verify");
+      expect(await violatedCheck(setOutput())).toBe("chk_coding_tasks_verify_output_with_verify");
+      await parkCodingTaskAt(tx, store, id, "verifying");
+      await setOutput();
+      await parkCodingTaskAt(tx, store, id, "pr_open");
+      expect((await tx((trx) => store.getTask(trx, id)))?.verifyOutput).toBe("PASS");
+    });
+
+    it("setOwnedTaskFields writes verify output under the run's token only", async () => {
+      const id = await seedTask();
+      await parkCodingTaskAt(tx, store, id, "verifying");
+      await claimAs(id, "verify-run-1");
+      expect(
+        await tx((trx) => store.setOwnedTaskFields(trx, id, "verify-run-2", { verifyOutput: "x" })),
+      ).toEqual({ kind: "left", via: "moved", status: "verifying" });
+      expect(
+        await tx((trx) =>
+          store.setOwnedTaskFields(trx, id, "verify-run-1", { verifyOutput: "ok" }),
+        ),
+      ).toEqual({ kind: "written" });
+      expect((await tx((trx) => store.getTask(trx, id)))?.verifyOutput).toBe("ok");
+    });
+
+    describe("attachTaskPr", () => {
+      const other = {
+        ...PARKED_PR_METADATA,
+        number: 2,
+        url: "https://github.com/user/cogmo/pull/2",
+      };
+      const attach = (id: string, metadata = PARKED_PR_METADATA) =>
+        tx((trx) => store.attachTaskPr(trx, id, metadata));
+      const held = async (id: string) =>
+        (await tx((trx) => store.getTask(trx, id)))?.prMetadata ?? null;
+
+      it.each<CodingTaskStatus>(["pushed", "failed", "cancelled"])(
+        "attaches a PR to a %s task holding none, then reads the same PR as already",
+        async (status) => {
+          const id = await seedTask();
+          await parkCodingTaskAt(tx, store, id, "pushed");
+          if (status !== "pushed") await parkCodingTaskAt(tx, store, id, status);
+          expect(await attach(id)).toEqual({ kind: "attached" });
+          expect(await attach(id)).toEqual({ kind: "already" });
+          expect(await held(id)).toEqual(PARKED_PR_METADATA);
+        },
+      );
+
+      it("never overwrites another PR", async () => {
+        const id = await seedTask();
+        await parkCodingTaskAt(tx, store, id, "pr_open");
+        expect(await attach(id, other)).toEqual({ kind: "conflict", heldNumber: 1 });
+        expect(await held(id)).toEqual(PARKED_PR_METADATA);
+      });
+
+      it("refuses a task before the push, and a missing one", async () => {
+        const id = await seedTask();
+        await parkCodingTaskAt(tx, store, id, "verifying");
+        expect(await attach(id)).toEqual({ kind: "not_attachable", status: "verifying" });
+        expect(await held(id)).toBeNull();
+        expect(await attach("019d0000-0000-7000-8000-000000000099")).toEqual({
+          kind: "not_attachable",
+          status: null,
+        });
+      });
     });
 
     describe("the pre-submit's fix passes", () => {
@@ -1747,10 +1783,13 @@ describe("DrizzleCodingStore", () => {
       it("refuses pending_fix without a refused verdict or a granted pass", async () => {
         const id = await seedTask();
         await parkCodingTaskAt(tx, store, id, "verifying");
+        await claimAs(id, KEY.runId);
         const toPendingFix = sql`UPDATE coding_tasks SET status = 'pending_fix', presubmit_fix_passes = 1 WHERE id = ${id}`;
         expect(await violatedCheck(db.execute(toPendingFix))).toBe("chk_coding_tasks_fix_owed");
         await tx((trx) => store.setTaskPresubmitVerdict(trx, id, PASSED_PRESUBMIT_VERDICT));
         expect(await violatedCheck(db.execute(toPendingFix))).toBe("chk_coding_tasks_fix_owed");
+        // The first verdict for a run and pass stands; clear it to store the refusal.
+        await db.execute(sql`UPDATE coding_tasks SET presubmit_verdict = NULL WHERE id = ${id}`);
         await tx((trx) => store.setTaskPresubmitVerdict(trx, id, REFUSED_PRESUBMIT_VERDICT));
         expect(
           await violatedCheck(
@@ -1774,25 +1813,32 @@ describe("DrizzleCodingStore", () => {
             db.execute(sql`UPDATE coding_tasks SET plan_approved_at = NULL WHERE id = ${id}`),
           ),
         ).toBe("chk_coding_tasks_approval_after_gate");
-        expect(
-          await violatedCheck(tx((trx) => store.setTaskPrMetadata(trx, id, PARKED_PR_METADATA))),
-        ).toBe("chk_coding_tasks_pr_metadata_after_push");
+        expect(await violatedCheck(writePrMetadata(id))).toBe(
+          "chk_coding_tasks_pr_metadata_after_push",
+        );
       });
 
-      it("transitionTaskPendingFix grants the next pass on the run's own refusal at its pass", async () => {
+      it("transitionTaskPendingFix grants the next pass on the run's own refusal at its pass, clearing the verify output", async () => {
         const id = await seedTask();
         await parkCodingTaskAt(tx, store, id, "verifying");
+        await claimAs(id, KEY.runId);
         await tx((trx) => store.setTaskPresubmitVerdict(trx, id, REFUSED_PRESUBMIT_VERDICT));
+        await tx((trx) => store.setOwnedTaskFields(trx, id, KEY.runId, { verifyOutput: "PASS" }));
 
         expect(await tx((trx) => store.transitionTaskPendingFix(trx, id, KEY))).toEqual({
           kind: "transitioned",
         });
-        expect(await row(id)).toMatchObject({ status: "pending_fix", presubmitFixPasses: 1 });
+        expect(await row(id)).toMatchObject({
+          status: "pending_fix",
+          presubmitFixPasses: 1,
+          verifyOutput: null,
+        });
         expect(await tx((trx) => store.transitionTaskPendingFix(trx, id, KEY))).toEqual({
           kind: "stale",
           status: "pending_fix",
           fixPasses: 1,
           failureReason: null,
+          claimedByRunId: KEY.runId,
         });
       });
 
@@ -1807,6 +1853,7 @@ describe("DrizzleCodingStore", () => {
       ])("transitionTaskPendingFix refuses $name", async ({ key, verdict }) => {
         const id = await seedTask();
         await parkCodingTaskAt(tx, store, id, "verifying");
+        await claimAs(id, key.runId);
         const stored = JSON.stringify({ ...REFUSED_PRESUBMIT_VERDICT, ...verdict });
         await db.execute(
           sql`UPDATE coding_tasks SET presubmit_verdict = ${stored}::jsonb WHERE id = ${id}`,
@@ -1817,13 +1864,31 @@ describe("DrizzleCodingStore", () => {
           status: "verifying",
           fixPasses: 0,
           failureReason: null,
+          claimedByRunId: key.runId,
         });
         expect((await row(id)).status).toBe("verifying");
+      });
+
+      it("transitionTaskPendingFix refuses another claimant's row", async () => {
+        const id = await seedTask();
+        await parkCodingTaskAt(tx, store, id, "verifying");
+        await claimAs(id, KEY.runId);
+        await tx((trx) => store.setTaskPresubmitVerdict(trx, id, REFUSED_PRESUBMIT_VERDICT));
+        await claimAs(id, "verify-run-2");
+
+        expect(await tx((trx) => store.transitionTaskPendingFix(trx, id, KEY))).toEqual({
+          kind: "stale",
+          status: "verifying",
+          fixPasses: 0,
+          failureReason: null,
+          claimedByRunId: "verify-run-2",
+        });
       });
 
       it("transitionTaskPendingFix refuses a count other than the run's pass, and a task past verifying", async () => {
         const id = await seedTask();
         await parkCodingTaskAt(tx, store, id, "verifying");
+        await claimAs(id, KEY.runId);
         await tx((trx) => store.setTaskPresubmitVerdict(trx, id, REFUSED_PRESUBMIT_VERDICT));
         await setPasses(id, 1);
         expect(await tx((trx) => store.transitionTaskPendingFix(trx, id, KEY))).toMatchObject({
@@ -1838,6 +1903,7 @@ describe("DrizzleCodingStore", () => {
           status: "cancelled",
           fixPasses: 0,
           failureReason: "user_cancelled",
+          claimedByRunId: KEY.runId,
         });
       });
 
@@ -1849,10 +1915,11 @@ describe("DrizzleCodingStore", () => {
             store.transitionTaskStatus(trx, id, from, to, { claim: "run-1", fixPasses: n }),
           );
 
+        // The hand-back leaves the verify run's token on the row.
         expect(await claim("pending_fix", "executing", 0)).toEqual({
           kind: "stale",
           status: "pending_fix",
-          claimedByRunId: null,
+          claimedByRunId: REFUSED_PRESUBMIT_VERDICT.runId,
         });
         expect(await claim("pending_fix", "executing", 1)).toEqual({ kind: "transitioned" });
         await tx((trx) => store.transitionTaskStatus(trx, id, "executing", "pending_verify"));
@@ -2167,6 +2234,7 @@ describe("run-token ownership", () => {
         triggerSource: "user",
         planApprovedAt: null,
         presubmitFixPasses: 0,
+        claimedByRunId: null,
       },
       {
         id: second.id,
@@ -2174,6 +2242,7 @@ describe("run-token ownership", () => {
         triggerSource: "user",
         planApprovedAt: null,
         presubmitFixPasses: 0,
+        claimedByRunId: null,
       },
     ]);
     expect(await tx((trx) => store.listTasksForCutover(trx, new Date(0)))).toEqual([]);

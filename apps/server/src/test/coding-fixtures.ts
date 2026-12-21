@@ -23,7 +23,6 @@ import {
   type CodingTaskRow,
   type CodingTaskStatus,
   isTerminalCodingTaskStatus,
-  type TaskLeftRow,
 } from "../agent/coding/store/index.js";
 import { codingTasks } from "../agent/coding/store/schema.js";
 import type { PresubmitVerdict, PrMetadata, WorktreeAssignment } from "../agent/coding/types.js";
@@ -39,6 +38,12 @@ import {
   type SandboxSession,
   unwrapExit,
 } from "../sandbox/index.js";
+import {
+  DEFAULT_GITHUB_IDENTITY_NAME,
+  type GitHubIdentity,
+  gitHubIdentitySecretName,
+  serializeGitHubIdentity,
+} from "../secrets/github.js";
 import type { SecretsStore } from "../secrets/store/index.js";
 import { expectOk } from "./assertions.js";
 
@@ -90,15 +95,10 @@ export function codingTaskRow(overrides: Partial<CodingTaskRow> = {}): CodingTas
     claimedByRunId: null,
     presubmitVerdict: null,
     presubmitFixPasses: 0,
+    verifyOutput: null,
     createdAt: FIXTURE_EPOCH,
     ...overrides,
   };
-}
-
-export interface StatefulCodingStore {
-  store: CodingStore;
-  /** The task row as the fake's own writes have left it. */
-  current: () => CodingTaskRow;
 }
 
 export const FIXTURE_OAUTH_TOKEN = "sk-test-oauth";
@@ -115,161 +115,28 @@ export function codingAuthSecrets(): MockProxy<SecretsStore> {
   return secrets;
 }
 
-/**
- * `CodingStore` whose task-row reads reflect its own writes — every lifecycle
- * method the three orchestrators call, not just the ones a current assertion
- * reads. A silently dropped write leaves `current()` reporting a stale null,
- * so a later test asserting on that field would pass against an orchestrator
- * that never wrote it. Everything else stays the `mock<CodingStore>()`
- * auto-mock.
- */
-export function statefulCodingStore(
-  initialTask: CodingTaskRow,
-  repo: CodingRepoRow = codingRepoRow(),
-): StatefulCodingStore {
-  let task = initialTask;
-  const store = mock<CodingStore>();
-  store.getTask.mockImplementation(async () => task);
-  store.getRepoById.mockImplementation(async () => repo);
-  store.transitionTaskStatus.mockImplementation(async (_tx, _id, from, to, opts = {}) => {
-    // Mirrors the real store, including the claim's adoption arm: a row
-    // already at the target with no claimant is bound to this run. Without
-    // that here, a replay test would see the caller's tolerance path rather
-    // than the transition's, which is where production resolves it.
-    const { claim: claimedByRunId, fixPasses, claimant } = opts;
-    const adoptable =
-      claimedByRunId !== undefined && task.status === to && task.claimedByRunId === null;
-    const atPass = fixPasses === undefined || task.presubmitFixPasses === fixPasses;
-    const owned = claimant === undefined || task.claimedByRunId === claimant;
-    if ((task.status !== from && !adoptable) || !atPass || !owned) {
-      return { kind: "stale", status: task.status, claimedByRunId: task.claimedByRunId };
+/** The GitHub identity {@link identitySecrets} holds. */
+export const FIXTURE_IDENTITY: GitHubIdentity = {
+  pat: "ghp_test",
+  sshPrivateKey: "-----BEGIN OPENSSH PRIVATE KEY-----",
+  sshPublicKey: "ssh-ed25519 AAAA",
+  login: "cogmo-bot",
+  id: "12345",
+};
+
+/** Secrets store holding the Claude Code token and the default GitHub identity. */
+export function identitySecrets(
+  identity: GitHubIdentity = FIXTURE_IDENTITY,
+): MockProxy<SecretsStore> {
+  const secrets = mock<SecretsStore>();
+  secrets.getSecret.mockImplementation(async (_tx, name) => {
+    if (name === CLAUDE_CODE_OAUTH_TOKEN_SECRET) return FIXTURE_OAUTH_TOKEN;
+    if (name === gitHubIdentitySecretName(DEFAULT_GITHUB_IDENTITY_NAME)) {
+      return serializeGitHubIdentity(identity);
     }
-    task = { ...task, status: to, ...(claimedByRunId !== undefined && { claimedByRunId }) };
-    return { kind: "transitioned" };
+    return undefined;
   });
-  store.transitionTaskPendingFix.mockImplementation(async (_tx, _id, { runId, fixPass }) => {
-    const verdict = task.presubmitVerdict;
-    const owed =
-      task.status === "verifying" &&
-      task.presubmitFixPasses === fixPass &&
-      verdict?.kind === "refused" &&
-      verdict.runId === runId &&
-      verdict.fixPass === fixPass;
-    if (!owed) {
-      return {
-        kind: "stale",
-        status: task.status,
-        fixPasses: task.presubmitFixPasses,
-        failureReason: task.failureReason,
-      };
-    }
-    task = { ...task, status: "pending_fix", presubmitFixPasses: fixPass + 1 };
-    return { kind: "transitioned" };
-  });
-  store.failTaskIfNonTerminal.mockImplementation(async (_tx, _id, failure) => {
-    if (isTerminalCodingTaskStatus(task.status)) {
-      return { kind: "already_terminal", status: task.status };
-    }
-    task = {
-      ...task,
-      status: "failed",
-      failureReason: failure.reason,
-      // The real store writes an empty detail as null (`failureColumns`).
-      failureDetail: failure.detail === "" ? null : failure.detail,
-    };
-    return { kind: "failed" };
-  });
-  store.failTaskFromStatus.mockImplementation(async (_tx, _id, from, failure) => {
-    if (task.status !== from) {
-      return { kind: "stale", status: task.status, failureReason: task.failureReason };
-    }
-    task = {
-      ...task,
-      status: "failed",
-      failureReason: failure.reason,
-      failureDetail: failure.detail === "" ? null : failure.detail,
-    };
-    return { kind: "failed" };
-  });
-  store.setTaskWorktreeAssignment.mockImplementation(async (_tx, _id, assignment) => {
-    task = { ...task, worktreeAssignment: assignment };
-  });
-  store.setTaskSessionId.mockImplementation(async (_tx, _id, sessionId) => {
-    task = { ...task, sessionId };
-  });
-  store.setTaskPlan.mockImplementation(async (_tx, _id, plan) => {
-    task = { ...task, plan };
-  });
-  store.setTaskPrMetadata.mockImplementation(async (_tx, _id, metadata) => {
-    task = { ...task, prMetadata: metadata };
-  });
-  store.setTaskPresubmitVerdict.mockImplementation(async (_tx, _id, verdict) => {
-    if (task.status !== "verifying") return { kind: "left", status: task.status };
-    task = { ...task, presubmitVerdict: verdict };
-    return { kind: "recorded" };
-  });
-  store.setTaskContainerId.mockImplementation(async (_tx, _id, containerId) => {
-    task = { ...task, containerId };
-  });
-  /** Where the task went for a token that doesn't own it, as the real store reports it. */
-  const leftFor = (token: string): TaskLeftRow | null => {
-    const live = ["planning", "executing", "verifying", "pushed"].includes(task.status);
-    if (live && task.claimedByRunId === token) return null;
-    const via = isTerminalCodingTaskStatus(task.status) ? "ended" : "moved";
-    return { kind: "left", via, status: task.status };
-  };
-  store.setTaskResourceUsage.mockImplementation(async (_tx, _id, token, usage) => {
-    const left = leftFor(token);
-    if (left !== null) return left;
-    // The real store merges into the existing blob rather than replacing it.
-    task = { ...task, resourceUsage: { ...(task.resourceUsage ?? {}), ...usage } };
-    return { kind: "written" };
-  });
-  store.addTaskResourceUsage.mockImplementation(async (_tx, _id, token, usage, fixPass) => {
-    const left = leftFor(token);
-    if (left !== null) return left;
-    const prior = task.resourceUsage ?? {};
-    if ((prior.counted_fix_pass ?? 0) >= fixPass) return { kind: "already_counted" };
-    const sum = (key: keyof typeof usage) => {
-      const added = usage[key];
-      return added === undefined ? {} : { [key]: (prior[key] ?? 0) + added };
-    };
-    task = {
-      ...task,
-      resourceUsage: {
-        ...prior,
-        ...sum("tokens_input"),
-        ...sum("tokens_output"),
-        ...sum("cost_usd"),
-        counted_fix_pass: fixPass,
-      },
-    };
-    return { kind: "added" };
-  });
-  store.setTaskSandboxDeletedAt.mockImplementation(async (_tx, _id, claimant, deletedAt) => {
-    // Real store gates on the claimant, a sandbox block existing AND
-    // `deleted_at` being unset, which makes the stamp idempotent under
-    // replay. Mirroring them keeps "deleted_at without created_at"
-    // unrepresentable and stops a stamp passing here that the real store
-    // would ignore.
-    const sandbox = task.resourceUsage?.sandbox;
-    if (task.claimedByRunId !== claimant || !sandbox || sandbox.deleted_at) return;
-    task = {
-      ...task,
-      resourceUsage: { ...task.resourceUsage, sandbox: { ...sandbox, deleted_at: deletedAt } },
-    };
-  });
-  store.getCodingAutoapproveModeForTask.mockResolvedValue("off");
-  store.approvePlanIfPending.mockImplementation(async (_tx, _id, approvedAt) => {
-    // Left as an auto-mock this returns undefined, and the orchestrator's
-    // `approveResult.kind` read then falls silently into its skipped branch —
-    // an auto-approve test would assert nothing.
-    if (task.status !== "awaiting_approval") return { kind: "not_pending", status: task.status };
-    if (task.planApprovedAt) return { kind: "already_approved", approvedAt: task.planApprovedAt };
-    task = { ...task, planApprovedAt: approvedAt };
-    return { kind: "approved", conversationId: task.conversationId };
-  });
-  return { store, current: () => task };
+  return secrets;
 }
 
 export interface FakeExecScript {
@@ -490,7 +357,8 @@ export const REFUSED_PRESUBMIT_VERDICT = {
  * metadata at `pr_open`, and at `pending_fix` the first pass granted on
  * {@link REFUSED_PRESUBMIT_VERDICT}. A `failed` row records
  * `unexpected_error`; a `cancelled` row `user_cancelled`. The claim writers
- * are called without a run id, so `claimed_by_run_id` stays null.
+ * are called without a run id, so `claimed_by_run_id` stays null, bar a
+ * `pending_fix` row, whose `verifying` claim is the refusing run's.
  */
 export async function parkCodingTaskAt(
   runInTx: Transactor,
@@ -520,9 +388,15 @@ export async function parkCodingTaskAt(
       await runInTx((tx) => store.setTaskPlan(tx, taskId, "1. step\n2. step"));
     }
     if (to === "pr_open") {
-      await runInTx((tx) => store.setTaskPrMetadata(tx, taskId, PARKED_PR_METADATA));
+      await runInTx((tx) => store.attachTaskPr(tx, taskId, PARKED_PR_METADATA));
     }
-    const transition = await runInTx((tx) => store.transitionTaskStatus(tx, taskId, from, to));
+    const claim =
+      to === "verifying" && status === "pending_fix"
+        ? { claim: REFUSED_PRESUBMIT_VERDICT.runId }
+        : {};
+    const transition = await runInTx((tx) =>
+      store.transitionTaskStatus(tx, taskId, from, to, claim),
+    );
     if (transition.kind !== "transitioned") {
       throw new Error(`parkCodingTaskAt: ${from} → ${to} read ${transition.kind}`);
     }
