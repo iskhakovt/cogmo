@@ -656,6 +656,7 @@ export class DrizzleTurnStore implements TurnStore {
         "timed_out",
         "cancelled",
         "terminated",
+        "operator",
         () => false,
       )
       .exhaustive();

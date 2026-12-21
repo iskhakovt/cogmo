@@ -89,7 +89,15 @@ export function failKindOf(error: unknown): TurnFailKind {
 export function isPausing(kind: TurnFailKind): kind is TurnPauseReason {
   return match(kind)
     .with("auth", "billing", "provider_unavailable", "timed_out", () => true)
-    .with("internal", "abandoned", "bad_request", "cancelled", "terminated", () => false)
+    .with(
+      "internal",
+      "abandoned",
+      "bad_request",
+      "cancelled",
+      "terminated",
+      "operator",
+      () => false,
+    )
     .exhaustive();
 }
 

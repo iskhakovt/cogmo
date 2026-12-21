@@ -184,7 +184,7 @@ describe("failTurn", () => {
     },
   );
 
-  it.each(["cancelled", "terminated"] as const)(
+  it.each(["cancelled", "terminated", "operator"] as const)(
     "%s fails the open turn and arms nothing",
     async (kind) => {
       const conv = await seedConversation(tx);
@@ -305,6 +305,40 @@ describe("failTurn", () => {
       `cooldown-lapse-armed-${turnFailedWriteKey(executionKey)}`,
       `turn-settled-${turnId}`,
     ]);
+  });
+
+  it("operator fails a paused turn arming nothing: its reason cleared, its own rows pending, the deferred rows' wake owed", async () => {
+    const conv = await seedConversation(tx);
+    const { executionKey, turnId, row } = await openTurn(conv);
+    const deferred = await scheduledInbound(conv);
+    assertKind((await wake(conv)).admission, "deferred");
+    await tx(async (trx) => {
+      const locked = expectDefined(
+        await agentStore.lockConversationForTurn(trx, conv.conversationId),
+        "the conversation",
+      );
+      assertKind(
+        await agentStore.pauseTurn(trx, locked, turnId, { reason: "billing", generation: 1 }),
+        "paused",
+      );
+    });
+
+    expect((await fail(conv, executionKey, "operator"))._unsafeUnwrap()).toEqual({
+      kind: "failed",
+      turnId,
+    });
+
+    expect(await cooldown(conv)).toBeNull();
+    expect(await turnRow(turnId)).toMatchObject({
+      status: "failed",
+      failureKind: "operator",
+      pauseReason: null,
+      settlementWake: "owed",
+      deferredIds: [deferred],
+    });
+    const [inbound] = await db.select().from(inboundMessages).where(eq(inboundMessages.id, row));
+    expect(inbound).toMatchObject({ batchStatus: "pending", turnId: null });
+    expect((await owed()).map((event) => event.id)).toEqual([`turn-settled-${turnId}`]);
   });
 
   it("doubles the cooldown for a streak's second failure, owing no lapse wake", async () => {

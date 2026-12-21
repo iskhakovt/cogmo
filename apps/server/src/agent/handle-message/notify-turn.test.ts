@@ -138,6 +138,7 @@ describe("notifyTurnFailure", () => {
     "timed_out",
     "cancelled",
     "terminated",
+    "operator",
   ] as const)("sends the failure notice for a turn failed %s", async (kind) => {
     const { conversationId } = await seedConversation(tx);
     const turnId = await failedTurn(conversationId, kind);

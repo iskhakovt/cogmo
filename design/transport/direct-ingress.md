@@ -72,7 +72,7 @@ Every route answers `503`, before reading the token, when no Direct channel is p
 | `pending` | `batch_status = 'pending'`, and no `failed` turn is the newest of the conversation's turns whose `inbound_ids` hold the row | No turn has taken it yet |
 | `running` | `claimed`, whatever its turn's status | A turn holds it |
 | `answered` | `answered`; its turn is `completed` | `{ messageId, text }`: `reply_message_id` and its row's text, empty for a reply of images only |
-| `failed` | `pending`, and that newest turn is `failed` | `{ failureKind }`. Not terminal: the first wake that authorises the row while no cooldown is open retries it, such as the conversation's next message or the lapse wake after a streak's first failure ([turn-batching.md → After a failure](../turn-batching.md#after-a-failure)) |
+| `failed` | `pending`, and that newest turn is `failed` | `{ failureKind }`, the turn's kind as [turn-workflow.md → `turns`](../turn-workflow.md#turns-what-slice-6-adds) lists it, `operator` included. Not terminal: the first wake that authorises the row while no cooldown is open retries it, such as the conversation's next message or the lapse wake after a streak's first failure ([turn-batching.md → After a failure](../turn-batching.md#after-a-failure)) |
 
 `legacy` is assigned only by turn batching's backfill and `exempt` only to pipeline rows, so a keyed row holds neither; the route answers `500` and logs the invariant violation if one does, or if an `answered` row's turn is not `completed`. A state a later slice adds reads `running` to a consumer that doesn't know it. One turn answers an inbound and has one reply, so `messageId` is the id every delivery of that reply carries.
 

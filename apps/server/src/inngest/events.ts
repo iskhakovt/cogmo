@@ -425,6 +425,31 @@ export function buildTurnWakeEvent(ready: { id: string; data: InboundReadyData }
 }
 
 /**
+ * `/repair`'s retry-now for a paused turn (design/turn-workflow.md →
+ * Pauses): recorded, owed, in the repair's transaction for the generation it
+ * read, and sent by `resume-paused-turn` as `turnControl { resume_now }`.
+ */
+export const TurnResumeRequestedSchema = z
+  .object({
+    conversationId: z.string(),
+    turnId: z.string(),
+    generation: z.number().int().min(1),
+  })
+  .strict();
+
+export const turnResumeRequested = eventType("turn/resume.requested", {
+  schema: TurnResumeRequestedSchema,
+});
+
+/** The `turn/resume.requested` for a pause, with id `turn-resume-<turnId>-<generation>`: one per pause. */
+export function buildTurnResumeRequestedEvent(data: z.infer<typeof TurnResumeRequestedSchema>) {
+  return {
+    ...turnResumeRequested.create(data),
+    id: `turn-resume-${data.turnId}-${data.generation}`,
+  };
+}
+
+/**
  * Coding delegation — orchestrator entry point. The delegate_coding tool
  * (and any future automated trigger source) inserts a `coding_tasks` row
  * in `queued` status, then emits this event. The durable orchestrator

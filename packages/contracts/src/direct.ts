@@ -29,6 +29,7 @@ export const DirectStatusSchema = z.discriminatedUnion("state", [
       "timed_out",
       "cancelled",
       "terminated",
+      "operator",
     ]),
   }),
 ]);

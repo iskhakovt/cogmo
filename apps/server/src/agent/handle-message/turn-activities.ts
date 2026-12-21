@@ -35,6 +35,7 @@ import type { ProviderFailureKind } from "./provider-failure.js";
 import type { ReplyTargetParts, SessionStream } from "./reply-deliveries.js";
 import type { ReplyTargets } from "./resolve-reply-targets.js";
 import type { ToolCallVerdict } from "./tool-call.js";
+import type { TurnControlRejection, TurnControlSupersededBy } from "./turn-control.js";
 
 // --- Kinds the workflow reads from failures ---
 
@@ -67,6 +68,7 @@ const TURN_FAIL_KINDS = [
   "timed_out",
   "cancelled",
   "terminated",
+  "operator",
 ] as const satisfies ReadonlyArray<TurnFailureKindValue>;
 
 export type TurnFailKind = (typeof TURN_FAIL_KINDS)[number];
@@ -484,6 +486,34 @@ export interface TurnReconcileActivities {
   ): Promise<{ settlements: ReadonlyArray<OwedSettlement> }>;
   rewakeSettlement(args: OwedSettlement): Promise<RewakeSettlementVerdict>;
   listOwedDeliveries(args: ReconcileScanArgs): Promise<{ deliveries: ReadonlyArray<OwedDelivery> }>;
+}
+
+// --- resume-paused-turn ---
+
+export interface ResumePausedTurnArgs {
+  /** The `turn/resume.requested` id, sent as the update id. */
+  requestId: string;
+  conversationId: string;
+  turnId: string;
+  /** The paused generation the request resumes. */
+  generation: number;
+}
+
+/**
+ * How the turn's workflow took a `resume_now` (design/turn-workflow.md →
+ * Pauses). `resumed`: `decide` resumed the turn. `superseded`: accepted, then
+ * `decide` took another exit. `rejected`: the validator refused it.
+ * `not_running`: the workflow is closed or unknown.
+ */
+export type ResumePausedTurnVerdict =
+  | { kind: "resumed" }
+  | { kind: "superseded"; by: TurnControlSupersededBy }
+  | { kind: "rejected"; reason: TurnControlRejection }
+  | { kind: "not_running" };
+
+/** `resume-paused-turn`'s activity: `turnControl { resume_now }` sent to the turn's workflow. */
+export interface ResumePausedTurnActivities {
+  resumePausedTurn(args: ResumePausedTurnArgs): Promise<ResumePausedTurnVerdict>;
 }
 
 // --- turn-retention ---

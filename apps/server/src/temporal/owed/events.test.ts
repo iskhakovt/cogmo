@@ -2,6 +2,7 @@ import { describe, expect, expectTypeOf, it } from "vitest";
 import { COOLDOWN_LAPSE_CAPS } from "../../agent/cooldown.js";
 import {
   buildInboundArrivedEvent,
+  buildTurnResumeRequestedEvent,
   buildTurnSettledEvent,
   buildTurnWakeEvent,
 } from "../../inngest/events.js";
@@ -60,5 +61,17 @@ describe("OwedEventSchema", () => {
     expect(
       OwedEventSchema.safeParse({ ...body, data: { ...body.data, writeKey: "" } }).success,
     ).toBe(false);
+  });
+
+  it("parses the resume request /repair records, and refuses one without its generation", () => {
+    const { name, data } = buildTurnResumeRequestedEvent({
+      conversationId: "c",
+      turnId: "t",
+      generation: 1,
+    });
+
+    expect(OwedEventSchema.parse({ name, data })).toEqual({ name, data });
+    const { generation: _, ...noGeneration } = data;
+    expect(OwedEventSchema.safeParse({ name, data: noGeneration }).success).toBe(false);
   });
 });

@@ -813,6 +813,13 @@
       "when": 1797875800397,
       "tag": "0115_turn_pause_constraints",
       "breakpoints": true
+    },
+    {
+      "idx": 116,
+      "version": "7",
+      "when": 1797882955412,
+      "tag": "0116_turn_operator_kind",
+      "breakpoints": true
     }
   ]
 }

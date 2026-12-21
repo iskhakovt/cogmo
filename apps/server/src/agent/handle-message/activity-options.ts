@@ -133,6 +133,15 @@ export const NOTIFY_PAUSED_OPTIONS = {
 } as const satisfies ActivityOptions;
 
 /**
+ * `resumePausedTurn`: one `turnControl` update, retried through a `phase`
+ * rejection; out of attempts, the pause timer resumes the turn.
+ */
+export const RESUME_PAUSED_TURN_OPTIONS = {
+  startToCloseTimeout: "30s",
+  retry: { maximumAttempts: 5 },
+} as const satisfies ActivityOptions;
+
+/**
  * `reportTurnFailure`: one transaction behind the conversation write.
  */
 export const REPORT_TURN_FAILURE_OPTIONS = {
