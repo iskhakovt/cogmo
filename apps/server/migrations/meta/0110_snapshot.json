@@ -1,5 +1,5 @@
 {
-  "id": "d471fc81-7f8f-4b60-a720-e079ddae74c5",
+  "id": "5272b319-8b54-4b38-bc99-e828e5207130",
   "prevId": "024ae75e-2843-407a-8969-1ac143736323",
   "version": "7",
   "dialect": "postgresql",
@@ -3040,7 +3040,7 @@
         },
         "chk_turn_iterations_outcome": {
           "name": "chk_turn_iterations_outcome",
-          "value": "CASE \"turn_iterations\".\"status\"\n        WHEN 'open' THEN \"turn_iterations\".\"outcome\" IS NULL\n        WHEN 'failed' THEN TRUE\n        WHEN 'degraded' THEN COALESCE(\"turn_iterations\".\"outcome\"->>'kind', '') =\n          CASE WHEN \"turn_iterations\".\"degrade_reason\" IN ('stuck_loop', 'stuck_loop_cumulative') THEN 'drained' ELSE 'partial' END\n        ELSE COALESCE(\"turn_iterations\".\"outcome\"->>'kind', '') = 'drained' END"
+          "value": "CASE \"turn_iterations\".\"status\"\n        WHEN 'open' THEN \"turn_iterations\".\"outcome\" IS NULL\n        WHEN 'failed' THEN \"turn_iterations\".\"outcome\" IS NULL OR COALESCE(\"turn_iterations\".\"outcome\"->>'kind', '') IN ('drained', 'partial')\n        WHEN 'degraded' THEN COALESCE(\"turn_iterations\".\"outcome\"->>'kind', '') =\n          CASE WHEN \"turn_iterations\".\"degrade_reason\" IN ('stuck_loop', 'stuck_loop_cumulative') THEN 'drained' ELSE 'partial' END\n        ELSE COALESCE(\"turn_iterations\".\"outcome\"->>'kind', '') = 'drained' END"
         },
         "chk_turn_iterations_degrade": {
           "name": "chk_turn_iterations_degrade",

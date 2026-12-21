@@ -32,7 +32,7 @@ CREATE TABLE "turn_iterations" (
 	CONSTRAINT "chk_turn_iterations_lease" CHECK ("turn_iterations"."lease" >= 1),
 	CONSTRAINT "chk_turn_iterations_outcome" CHECK (CASE "turn_iterations"."status"
         WHEN 'open' THEN "turn_iterations"."outcome" IS NULL
-        WHEN 'failed' THEN TRUE
+        WHEN 'failed' THEN "turn_iterations"."outcome" IS NULL OR COALESCE("turn_iterations"."outcome"->>'kind', '') IN ('drained', 'partial')
         WHEN 'degraded' THEN COALESCE("turn_iterations"."outcome"->>'kind', '') =
           CASE WHEN "turn_iterations"."degrade_reason" IN ('stuck_loop', 'stuck_loop_cumulative') THEN 'drained' ELSE 'partial' END
         ELSE COALESCE("turn_iterations"."outcome"->>'kind', '') = 'drained' END),

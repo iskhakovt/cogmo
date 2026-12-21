@@ -73,7 +73,7 @@ async function failTurn(conversationId: string, executionKey: string) {
 }
 
 /** A drained response calling `tools` in order. */
-function drained(tools: ReadonlyArray<string> = []): Drained {
+function drained(tools: ReadonlyArray<string>): Drained {
   return {
     kind: "drained",
     content: [
@@ -82,7 +82,8 @@ function drained(tools: ReadonlyArray<string> = []): Drained {
         type: "tool_use" as const,
         id: `toolu_${i}`,
         name,
-        input: { b: 1, a: 2 },
+        // jsonb orders keys by length first, so it stores these out of canonical order.
+        input: { query: 1, max_results: 2 },
       })),
     ],
     stopReason: tools.length > 0 ? "tool_use" : "end_turn",
@@ -122,7 +123,7 @@ async function awaitingTools(turnId: string, iteration: number, lease: number, t
 async function completed(turnId: string, iteration: number, lease: number) {
   assertKind(await claim(turnId, iteration, lease), "claimed");
   assertKind(
-    await record(turnId, iteration, lease, { status: "completed", outcome: drained() }),
+    await record(turnId, iteration, lease, { status: "completed", outcome: drained([]) }),
     "transitioned",
   );
 }
@@ -187,7 +188,7 @@ describe("DrizzleTurnIterationStore", () => {
       await claim(turn.id, 1, 11);
       expect(await claim(turn.id, 2, 11)).toEqual({ kind: "out_of_order", previous: "open" });
       assertKind(
-        await record(turn.id, 1, 11, { status: "completed", outcome: drained() }),
+        await record(turn.id, 1, 11, { status: "completed", outcome: drained([]) }),
         "transitioned",
       );
       assertKind(await claim(turn.id, 2, 11), "claimed");
@@ -209,9 +210,9 @@ describe("DrizzleTurnIterationStore", () => {
       await claim(turn.id, 1, 11);
       await claim(turn.id, 1, 12);
 
-      const late = await record(turn.id, 1, 11, { status: "completed", outcome: drained() });
-      const holder = await record(turn.id, 1, 12, { status: "completed", outcome: drained() });
-      const again = await record(turn.id, 1, 12, { status: "completed", outcome: drained() });
+      const late = await record(turn.id, 1, 11, { status: "completed", outcome: drained([]) });
+      const holder = await record(turn.id, 1, 12, { status: "completed", outcome: drained([]) });
+      const again = await record(turn.id, 1, 12, { status: "completed", outcome: drained([]) });
 
       assertKind(late, "stale");
       expect(late.iteration.status).toBe("open");
@@ -219,10 +220,10 @@ describe("DrizzleTurnIterationStore", () => {
       expect(holder.iteration).toMatchObject({
         status: "completed",
         lease: 12,
-        outcome: drained(),
+        outcome: drained([]),
       });
       assertKind(again, "stale");
-      expect(await record(turn.id, 2, 12, { status: "completed", outcome: drained() })).toEqual({
+      expect(await record(turn.id, 2, 12, { status: "completed", outcome: drained([]) })).toEqual({
         kind: "not_found",
       });
     });
@@ -233,7 +234,9 @@ describe("DrizzleTurnIterationStore", () => {
 
       const stored = expectDefined(await tx((trx) => store.getTurnIteration(trx, turn.id, 1)));
       assertStatus(stored, "awaiting_tools");
-      expect(JSON.stringify(stored.outcome.content.at(-1))).toContain('"input":{"a":2,"b":1}');
+      expect(JSON.stringify(stored.outcome.content.at(-1))).toContain(
+        '"input":{"max_results":2,"query":1}',
+      );
     });
 
     it("writes the intercepted positions synthetic under its lease, with the call's id and name", async () => {
@@ -285,7 +288,7 @@ describe("DrizzleTurnIterationStore", () => {
       await claim(turn.id, 1, 11);
       await failTurn(conv.conversationId, turn.executionKey);
 
-      expect(await record(turn.id, 1, 11, { status: "completed", outcome: drained() })).toEqual({
+      expect(await record(turn.id, 1, 11, { status: "completed", outcome: drained([]) })).toEqual({
         kind: "turn_stale",
         status: "failed",
       });
@@ -452,15 +455,16 @@ describe("DrizzleTurnIterationStore", () => {
       ]);
     });
 
-    it("degrades on a Class D trip, keeping the response and its tool rows", async () => {
+    it("degrades on a Class D trip, settling a lost call unknown and writing a position with no row not_started", async () => {
       const { turn } = await openTurn();
-      await awaitingTools(turn.id, 1, 11, ["a"]);
+      await awaitingTools(turn.id, 1, 11, ["a", "b"]);
+      await start(turn.id, 1, 0, 11);
 
       const closed = await tx((trx) =>
         store.completeIteration(trx, {
           turnId: turn.id,
           iteration: 1,
-          lease: 11,
+          lease: 12,
           close: { status: "degraded", reason: "stuck_loop" },
           notStartedContent: "not run",
         }),
@@ -470,8 +474,24 @@ describe("DrizzleTurnIterationStore", () => {
       expect(closed.iteration).toMatchObject({
         status: "degraded",
         degradeReason: "stuck_loop",
-        outcome: drained(["a"]),
+        outcome: drained(["a", "b"]),
       });
+      const [listed] = await tx((trx) => store.listTurnIterations(trx, turn.id));
+      expect(expectDefined(listed).toolResults).toEqual([
+        expect.objectContaining({
+          position: 0,
+          lease: 11,
+          status: "settled",
+          outcome: { kind: "unknown" },
+        }),
+        expect.objectContaining({
+          position: 1,
+          lease: 12,
+          status: "synthetic",
+          outcome: { kind: "synthetic", content: "not run" },
+          syntheticReason: "not_started",
+        }),
+      ]);
     });
 
     it("closes an iteration once", async () => {
@@ -588,7 +608,7 @@ describe("DrizzleTurnIterationStore", () => {
   });
 
   describe("CHECKs and keys, written past the store", () => {
-    const drainedJson = () => `'${JSON.stringify(drained())}'::jsonb`;
+    const drainedJson = () => `'${JSON.stringify(drained([]))}'::jsonb`;
     const partialJson = `'${JSON.stringify({ kind: "partial", emitted: { text: "", toolUseIds: [] } })}'::jsonb`;
 
     async function iterationRow(turnId: string, columns: Record<string, string>) {
@@ -638,6 +658,9 @@ describe("DrizzleTurnIterationStore", () => {
         { status: "'degraded'", degrade_reason: "'stuck_loop'", outcome: partialJson },
       ],
       ["degraded with no outcome", { status: "'degraded'", degrade_reason: "'refusal'" }],
+      ["failed with an outcome of no kind", { status: "'failed'", outcome: "'{}'::jsonb" }],
+      ["failed with a JSON null outcome", { status: "'failed'", outcome: "'null'::jsonb" }],
+      ["failed with an unknown kind", { status: "'failed'", outcome: `'{"kind":"other"}'::jsonb` }],
     ])("refuse an iteration %s", async (_, columns) => {
       const { turn } = await openTurn();
 
@@ -694,6 +717,7 @@ describe("DrizzleTurnIterationStore", () => {
       ],
       ["failed with no outcome", { status: "'failed'" }],
       ["failed with a drained outcome", { status: "'failed'", outcome: drainedJson() }],
+      ["failed with a partial outcome", { status: "'failed'", outcome: partialJson }],
     ])("accept an iteration %s", async (_, columns) => {
       const { turn } = await openTurn();
 

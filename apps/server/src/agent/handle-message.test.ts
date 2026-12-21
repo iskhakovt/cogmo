@@ -976,6 +976,42 @@ describe("createHandleMessage", () => {
     expect(notifyConversation).not.toHaveBeenCalled();
   });
 
+  it.each([
+    "bad_request",
+    "auth",
+    "billing",
+    "provider_unavailable",
+    "timed_out",
+    "cancelled",
+    "terminated",
+  ] as const)("onFailure notifies for a turn failed %s", async (failureKind) => {
+    const notifyConversation = vi.fn();
+    const findTurnByExecutionKey = vi.fn().mockResolvedValue({
+      ...turnFixture("failed", { executionKey: "inngest:run-failed-7" }),
+      failureKind,
+    });
+    const deps = mockDeps({
+      deliveryRouter: mockDeliveryRouter({ notifyConversation }),
+      agentStore: mockAgentStore({ findTurnByExecutionKey }),
+    });
+    const stepRun = vi
+      .fn()
+      .mockImplementation(async (_id: string, body: () => Promise<unknown>) => body());
+
+    await invokeInngestOnFailure<HandleMessageFailureCtx>(createHandleMessage(deps), {
+      event: {
+        data: {
+          run_id: "run-failed-7",
+          event: { data: { conversationId: "conv-7", triggerInboundId: "inbound-7" } },
+        },
+      },
+      error: new Error("late failure"),
+      step: { run: stepRun },
+    });
+
+    expect(notifyConversation).toHaveBeenCalledTimes(1);
+  });
+
   // Notification is best-effort. If `notifyConversation` throws (e.g. DB
   // outage on session lookup), the handler must NOT propagate the error —
   // `conversation/errored` has already been emitted (the durable signal is

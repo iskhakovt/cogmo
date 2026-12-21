@@ -162,7 +162,7 @@ export interface TurnIterationStore {
    * Claim iteration `iteration` under `lease`: insert it `open`, or take an
    * `open` row from a smaller lease. Iteration 1, or one after a `completed`
    * iteration. `stale` when the row is past `open` or held by a lease at least
-   * as large.
+   * as large, so an attempt claims once: a re-claim under its own lease is `stale`.
    */
   claimIteration(
     tx: Transaction,
@@ -180,10 +180,10 @@ export interface TurnIterationStore {
   ): Promise<IterationTransition>;
 
   /**
-   * `awaiting_tools` → `completed` or `degraded`: each `started` position
-   * settles `unknown`, and each position with no row is written `synthetic`
-   * `not_started` under `lease` with `notStartedContent`, so every position
-   * has a row.
+   * `awaiting_tools` → `completed`, or `degraded` on a Class D trip. Either
+   * close settles each `started` position `unknown` and writes each position
+   * with no row `synthetic` `not_started` under `lease` with
+   * `notStartedContent`, so every position has a row.
    */
   completeIteration(
     tx: Transaction,
@@ -217,7 +217,8 @@ export interface TurnIterationStore {
    * marker, or take a `started` row from a smaller lease. The iteration is read
    * `FOR SHARE` as `awaiting_tools`; the call's id and name come from its
    * stored response. `stale` when the row is settled, synthetic, or held by a
-   * lease at least as large.
+   * lease at least as large, so an attempt claims once: a re-claim under its
+   * own lease is `stale`.
    */
   startToolCall(
     tx: Transaction,

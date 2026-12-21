@@ -6,7 +6,8 @@ import { seedConversation } from "../../test/agent-store-fixtures.js";
 import { expectDefined, expectPgError } from "../../test/assertions.js";
 import { createTestDatabase, truncateAll } from "../../test/pglite.js";
 import { inboundMessages } from "../../transport/store/schema.js";
-import { DrizzleTurnInputStore, type FrozenTurnInputsRow } from "./turn-inputs.js";
+import type { FrozenTurnInputsValue } from "./schema.js";
+import { DrizzleTurnInputStore } from "./turn-inputs.js";
 import { DrizzleTurnStore } from "./turns.js";
 
 let db: Database;
@@ -57,7 +58,7 @@ async function openTurnId(): Promise<string> {
   return turn.id;
 }
 
-function inputs(model: string): FrozenTurnInputsRow {
+function inputs(model: string): FrozenTurnInputsValue {
   return {
     snapshot: { profileId: randomUUID(), model, summarizationModel: "summarizer" },
     toolTable: '[{"name":"web_search"}]',
@@ -102,6 +103,15 @@ describe("DrizzleTurnInputStore", () => {
     expect(await tx((trx) => store.getTurnInputs(trx, randomUUID()))).toBeUndefined();
   });
 
+  it("stores a previous reply with no input count", async () => {
+    const turnId = await openTurnId();
+    const frozen = { ...inputs("model-1"), lastTokens: { inputTokens: null, outputTokens: 200 } };
+
+    await tx((trx) => store.insertOrRecoverTurnInputs(trx, turnId, frozen));
+
+    expect(await tx((trx) => store.getTurnInputs(trx, turnId))).toEqual(frozen);
+  });
+
   it("refuses inputs for a turn that doesn't exist", async () => {
     const error = await tx((trx) =>
       store.insertOrRecoverTurnInputs(trx, randomUUID(), inputs("model-1")),
@@ -123,7 +133,7 @@ describe("DrizzleTurnInputStore", () => {
           trx,
           turnId,
           // Deliberately malformed: what the column's schema exists to refuse.
-          withoutPins as unknown as FrozenTurnInputsRow,
+          withoutPins as unknown as FrozenTurnInputsValue,
         ),
       ),
     ).rejects.toThrow(/pins/);

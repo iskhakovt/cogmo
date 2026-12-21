@@ -28,10 +28,10 @@ export type TurnStatusValue = (typeof turnStatus.enumValues)[number];
 /**
  * Why a turn failed: a reported run (`internal`), an owner that ended with no
  * report (`abandoned`), an admission replay that found every inbound row
- * deleted with its channel (`rows_deleted`), a provider failure out of
- * attempts (`bad_request`, `auth`, `billing`, `provider_unavailable`,
- * `timed_out`), or a native cancel or termination (`cancelled`,
- * `terminated`). See design/turn-workflow.md → `turns`.
+ * deleted with its channel (`rows_deleted`), a request the provider
+ * refused (`bad_request`, terminal), a provider failure at the pause ceiling
+ * (`auth`, `billing`, `provider_unavailable`, `timed_out`), or a native
+ * cancel or termination (`cancelled`, `terminated`). See design/turn-workflow.md → `turns`.
  */
 export const turnFailureKind = pgEnum("turn_failure_kind", [
   "internal",
@@ -175,7 +175,7 @@ export const FrozenTurnInputsSchema = z
     coreMemoryScope: CoreMemoryScopeSchema,
     limits: FrozenModelLimitsSchema,
     lastTokens: z
-      .object({ inputTokens: z.number().int(), outputTokens: z.number().int() })
+      .object({ inputTokens: z.number().int().nullable(), outputTokens: z.number().int() })
       .strict()
       .nullable(),
     pins: z
@@ -238,15 +238,8 @@ const UsageSchema = z
   })
   .strict();
 
-const DegradeSubtypeSchema = z.enum([
-  "empty_end_turn",
-  "stream_truncation",
-  "refusal",
-  "context_overflow",
-  "max_tokens",
-  "stuck_loop",
-  "stuck_loop_cumulative",
-]);
+/** A degrade reason the classifier can name: every one but `iteration_cap`, which `insertCapIteration` writes. */
+const DegradeSubtypeSchema = z.enum(turnDegradeReason.enumValues).exclude(["iteration_cap"]);
 
 /** The post-stream classifier's verdict on a drained response (`classifyPostStream`). */
 const PostStreamVerdictSchema = z.discriminatedUnion("kind", [
@@ -330,7 +323,7 @@ export const turnIterations = pgTable(
     iteration: integer("iteration").notNull(),
     lease: integer("lease").notNull(),
     status: turnIterationStatus("status").notNull(),
-    // Null exactly in `open`; its kind follows the status (chk_turn_iterations_outcome).
+    // Null in `open`, optional in `failed`; its kind follows the status (chk_turn_iterations_outcome).
     outcome: jsonbZod("outcome", TurnIterationOutcomeSchema),
     // Set exactly in `degraded` (chk_turn_iterations_degrade).
     degradeReason: turnDegradeReason("degrade_reason"),
@@ -346,7 +339,7 @@ export const turnIterations = pgTable(
       "chk_turn_iterations_outcome",
       sql`CASE ${t.status}
         WHEN 'open' THEN ${t.outcome} IS NULL
-        WHEN 'failed' THEN TRUE
+        WHEN 'failed' THEN ${t.outcome} IS NULL OR COALESCE(${t.outcome}->>'kind', '') IN ('drained', 'partial')
         WHEN 'degraded' THEN COALESCE(${t.outcome}->>'kind', '') =
           CASE WHEN ${t.degradeReason} IN ('stuck_loop', 'stuck_loop_cumulative') THEN 'drained' ELSE 'partial' END
         ELSE COALESCE(${t.outcome}->>'kind', '') = 'drained' END`,
