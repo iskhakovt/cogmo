@@ -329,7 +329,7 @@ There is no `fail`: the [Surface](#surface-confirmed) has `pass` and `warn` only
 | Verdict | Action |
 |-|-|
 | `stale`, a message waited | If a pipeline stage is running on the conversation the log line names, wait for it. Otherwise send a message to that conversation: its wake admits every pending row. |
-| `wedged` | Look up the run named by the turn's `execution_key`. A live run is a long turn: leave it, and the entry passes when it settles. A closed one is an owner that ended with no report, which the reconciler fails from slice 6 ([turn-batching.md](turn-batching.md#the-reconciler-proposed)); before it, nothing releases the conversation. |
+| `wedged` | Look up the run named by the turn's `execution_key`. A live run is a long turn: leave it, and the entry passes when it settles. A closed one is an owner that ended with no report, which the reconciler fails from slice 6 ([turn-batching.md](turn-batching.md#the-reconciler-confirmed)); before it, nothing releases the conversation. |
 | `stale`, unread | The database or its pool, as every other check shows. |
 
 | # | Crash, race or event | Reads | Why it is safe, or the residual |
