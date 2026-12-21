@@ -191,7 +191,6 @@ pending_memories (
   context       TEXT,                   -- nullable: optional caller-supplied context
   source        pending_memory_source NOT NULL,  -- enum: 'live_retain' | 'migration' | 'skill'
   skill_name    TEXT,                   -- the staging skill; set iff source = 'skill' (CHECK)
-  idempotency_key TEXT UNIQUE,          -- [confirmed] plan slice 6: memory_retain's ToolCallContext key; NULL for other sources, distinct under UNIQUE
   created_at    TIMESTAMPTZ NOT NULL,
 )
 ```

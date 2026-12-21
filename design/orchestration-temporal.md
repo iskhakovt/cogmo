@@ -9,8 +9,8 @@ Decided by the owner ([decisions.md](decisions.md) → Orchestration); the plan 
 - **Cogmo moves to Temporal**, keeping function configuration declarative through a flow layer ([The flow layer](#the-flow-layer-confirmed)).
 - **It ships in one major release** with the other breaking changes, built on the release-train branch `next-major`, which merges into `main` once complete. Operators upgrade once: stop the last Inngest release, start the major. The major takes over what Inngest held by the [Cutover](#cutover-proposed): a boot re-arm from Postgres instead of a drain, under its loss policy.
 - **The official SDK, `@temporalio/*`, is approved as a runtime dependency.** It is the only TypeScript SDK, and it ships the native bridge its worker needs.
-- **The data-model changes the plan needs are approved:** the three turn tables and the columns slice 6 adds to `turns`, `reply_deliveries`, `pending_memories.idempotency_key`, the `pipeline_runs` columns slice 6b adds (`stage_index`, `origin_turn_id`, `stage_checkpoint`), the user row's unique index, slice 4's keyed cooldown write, the `orchestration_cutovers` table, and `cutover_abandoned` in the coding failure-reason enum. The turn's exact shape is [turn-workflow.md → Storage](turn-workflow.md#storage).
-- **The cost of moving is the turn pipeline.** About half of the 179 step call sites port mechanically. `handle-message` needs the redesign in [turn-workflow.md](turn-workflow.md) and its own design review before any code.
+- **The data-model changes the plan needs are approved:** the three turn tables and the columns slice 6 adds to `turns`, `reply_deliveries`, the `pipeline_runs` columns slice 6b adds (`stage_index`, `origin_turn_id`, `stage_checkpoint`), the user row's unique index, slice 4's keyed cooldown write, the `orchestration_cutovers` table, and `cutover_abandoned` in the coding failure-reason enum. The turn's exact shape is [turn-workflow.md → Storage](turn-workflow.md#storage).
+- **The cost of moving is the turn pipeline.** About half of the 179 step call sites port mechanically. `handle-message` needs the redesign in [turn-workflow.md](turn-workflow.md).
 
 ## Why move `[proposed]`
 
@@ -344,7 +344,7 @@ A workflow that handles an activity failure reads `ActivityFailure.cause.type` a
 
 Attempts belong to each workflow's `proxyActivities`: a ported function's `retries: n` becomes `maximumAttempts: n + 1`, and one that declares none has Inngest's default of 4 retries (`DefaultRetryCount`, server v1.53.0) and takes 5. Every activity sets its attempts: Temporal's default is unlimited, which only `emit` and `startRun` keep, on purpose. A tool handler's failure is non-retryable, as today (`agent/turn-step-runner.ts:100`).
 
-## handle-message on Temporal `[proposed]`
+## handle-message on Temporal `[confirmed]`
 
 The loop holds, across iterations, the provider, budgets, counters, an opened transcript with a head-hash chain hashed with `node:crypto`, and `DeliveryHandle`s in process-local adapter maps; it reads the profile, the live tool catalog and the voice bundle outside any step. Workflow code can do none of that, and the messages can't ride in history. So the turn's state moves to Postgres, one row per turn, frozen inputs, iteration and tool call, and every activity rebuilds what it needs from them by id. The design, with its tables, state machines, activities, pauses, delivery, interrupt and failure modes, is [turn-workflow.md](turn-workflow.md).
 

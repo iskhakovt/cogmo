@@ -295,10 +295,10 @@ The open-turn check of [turn-batching.md](turn-batching.md#rollout) → Rollout 
 
 | Signal | Rows | Age |
 |-|-|-|
-| **Oldest open turn** | `turns` with `status = 'open'`, through `uq_turns_open` | `now()` − `turns.created_at`, the claim's time |
-| **Longest-waiting row** | `inbound_messages` with `batch_status = 'pending'`, through `idx_inbound_pending`, created after the cutover, in a conversation with no open turn and outside its cooldown | `now()` − the later of the row's `created_at` and its conversation's cooldown end |
+| **Oldest held turn** | `turns` with `status IN ('open', 'paused')`, through `uq_turns_open`, with its status | `now()` − `turns.created_at`, the claim's time |
+| **Longest-waiting row** | `inbound_messages` with `batch_status = 'pending'`, through `idx_inbound_pending`, created after the cutover, in a conversation with no held turn and outside its cooldown | `now()` − the later of the row's `created_at` and its conversation's cooldown end |
 
-- **Waiting rows are `pending` rows.** A `claimed` row has an open turn (`chk_inbound_turn`, and only Complete and Fail end a turn, each moving its rows), so "no open turn" leaves `pending` alone. `legacy`, `answered` and `exempt` rows are never read.
+- **Waiting rows are `pending` rows.** A `claimed` row has a held turn (`chk_inbound_turn`, and only Complete, Fail and Interrupt end a turn, each moving its rows), so "no held turn" leaves `pending` alone. A row deferred to a paused turn is skipped with it: the pause's own verdict covers it. `legacy`, `answered` and `exempt` rows are never read.
 - **The cutover** is the `orchestration_cutovers` row of kind `inngest_to_temporal`, and a row is after it when its `created_at` is strictly greater. The boot inserts that row after migrations, so after the backfill, and before the owed-event relay and the channels start ([orchestration-temporal.md](orchestration-temporal.md#cutover-proposed) → Boot). So every row the backfill left `pending` is before it, and every inbound a channel writes is after it. A fresh install inserts the row at its first boot. No row reads no waiting row; the registry is built after the cutover step, so it doesn't arise.
 - **Cooldown** is read as admission reads it: `isInCooldown(cooldown_state, now())` with the database's `now()` from the same read (`agent/turn/admit-wake.ts`). A conversation in cooldown is skipped. Once the cooldown ends, the row's wait counts from its end, since no wake could admit it before.
 - **No grace after a settlement.** A row a settled turn names (its `deferred_ids`, or the `inbound_ids` a Fail returned) has a wake owed, so its wait should count from the settlement. `turns` records no settlement time: a completed turn's is its reply's `created_at`, a failed one has none. And finding the turn that names a row reads `turns` by conversation and array containment, which no index serves (`turns` has `uq_turns_execution_key` and the partial `uq_turns_open` only). So the wait counts from the row, and the residual is failure-mode row l. Any other assistant row, such as a pipeline stage's reply, says nothing about the row and is not read.
@@ -309,7 +309,8 @@ The open-turn check of [turn-batching.md](turn-batching.md#rollout) → Rollout 
 | Condition | Status | `reason` | `output` |
 |-|-|-|-|
 | No read has succeeded for longer than `unreadAfter` | warn | `stale` | `stale: open turns could not be read for too long` |
-| The oldest open turn is at least `openAfter` old | warn | `wedged` | `wedged: a turn has been open for too long` |
+| The oldest held turn is `open` and at least `openAfter` old | warn | `wedged` | `wedged: a turn has been open for too long` |
+| A held turn is `paused` | warn | `retrying` | `retrying: a turn is paused, waiting for its model provider` |
 | The longest-waiting row has waited at least `waitingAfter` | warn | `stale` | `stale: a message has waited too long with no turn to answer it` |
 | Otherwise | pass | — | — |
 
@@ -329,6 +330,7 @@ There is no `fail`: the [Surface](#surface-confirmed) has `pass` and `warn` only
 | Verdict | Action |
 |-|-|
 | `stale`, a message waited | If a pipeline stage is running on the conversation the log line names, wait for it. Otherwise send a message to that conversation: its wake admits every pending row. |
+| `retrying`, a turn paused | The turn's `pause_reason` names the cause (`auth`, `billing`, `provider_unavailable`, `timed_out`). Fix the provider, then `cogmo turn resume <conversation-id>`, or let the pause timer retry it; `cogmo turn abandon <conversation-id>` gives it up. The pause ceiling fails it 24 h after admission ([turn-workflow.md → Pauses](turn-workflow.md#pauses)). |
 | `wedged` | Look up the run named by the turn's `execution_key`. A live run is a long turn: leave it, and the entry passes when it settles. A closed one is an owner that ended with no report, which the reconciler fails from slice 6 ([turn-batching.md](turn-batching.md#the-reconciler-confirmed)); before it, nothing releases the conversation. |
 | `stale`, unread | The database or its pool, as every other check shows. |
 
@@ -345,7 +347,8 @@ There is no `fail`: the [Surface](#surface-confirmed) has `pass` and `warn` only
 | i | A second conversation waits while the first warns | The oldest | The log line names the row at a verdict change only. Residual: a row behind the first is named once the entry passes and warns again. |
 | j | The database's clock steps back | Shorter ages | A warning is late by the step. Residual. |
 | k | Inbound rows deleted (a channel removed, a reset) | The rows left | A deleted row stops counting. |
-| l | A turn settles with rows it names still `pending`: Complete with `deferred_ids`, or from slice 6 an `abandoned` Fail, which arms no cooldown | The rows, from their `created_at` | A row whose wait, from the later of its arrival and the cooldown's end, has reached 15 min warns `stale` until a turn opens, usually within a tick; the open turn holds the signal off while it runs. A settlement wake claims one source class, so a row of the other class stays `pending` and can warn again at the next turn's settlement. An `internal` Fail arms a cooldown, whose end the wait counts from. Residual: a brief warning between turns; the grace needs a settlement time on `turns` and an index to find the turn naming a row. |
+| l | A turn settles with rows it names still `pending`: Complete with `deferred_ids`, and from slice 6 every exit that records the settlement wake, Fail and Interrupt with `deferred_ids` whatever the kind, and an `abandoned` or `released` Fail with its own rows, neither of which arms a cooldown | The rows, from their `created_at` | A row whose wait, from the later of its arrival and the cooldown's end, has reached 15 min warns `stale` until a turn opens, usually within a tick; the open turn holds the signal off while it runs. A settlement wake claims one source class, so a row of the other class stays `pending` and can warn again at the next turn's settlement. An `internal` Fail arms a cooldown, whose end the wait counts from. Residual: a brief warning between turns; the grace needs a settlement time on `turns` and an index to find the turn naming a row. |
+| m | From slice 6, an `operator`, `cancelled` or `terminated` Fail | Its own rows, `pending` with no wake owed, until the next arrival | They warn `stale` 15 min after their arrival: the failure notice asked the user to write again, and the operator who abandoned the turn expects it. Residual: a warning on a deliberate state. |
 
 ## Under Temporal `[proposed]`
 

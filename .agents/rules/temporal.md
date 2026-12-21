@@ -181,7 +181,10 @@ slice that moves it.
 
 - **A function lives on one engine.** The PR that adds its Temporal version
   deletes its Inngest version, and functions sharing a concurrency key move
-  together: the engines' limits don't see each other.
+  together: the engines' limits don't see each other. The one exception is
+  `handle-message`, which moves before `pipeline-stage-runner`: between the
+  chat-turn series and the stage series the two hold separate locks on one
+  conversation ([turn-workflow.md → Build order](../../design/turn-workflow.md#build-order)).
 - **An Inngest function emits through `Durable.sendEvent`**, a step whose body
   sends through the publisher, so a Temporal consumer sees every emit. A bare
   `step.sendEvent` reaches Inngest only.
