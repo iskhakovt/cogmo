@@ -10,6 +10,7 @@ import type { Duration } from "@temporalio/common";
 import { bundleWorkflowCode, type NativeConnection, Worker } from "@temporalio/worker";
 import type { Logger } from "pino";
 import type { EventPublisher } from "../inngest/durable.js";
+import { type AttemptKeyExtractor, logActivityAttempts } from "./attempt-log.js";
 import { temporalLogger } from "./client.js";
 import { createFlowActivities } from "./flow/activities.js";
 import type { Dispatcher } from "./flow/dispatcher.js";
@@ -72,6 +73,8 @@ export interface TemporalWorkerOptions {
   logger: Logger;
   /** Sinks the bundle's interceptors call; tests use them to hold a workflow task. */
   sinks: NonNullable<Parameters<typeof Worker.create>[0]["sinks"]>;
+  /** The domain keys each attempt's log lines carry; absent, they carry the activity's ids only. */
+  attemptKeys?: AttemptKeyExtractor;
 }
 
 export type TemporalWorker = Pick<Worker, "run" | "shutdown" | "getState">;
@@ -94,7 +97,13 @@ export async function createTemporalWorker(
     workflowBundle: options.workflowBundle,
     activities: { ...options.activities, ...flowActivities },
     sinks: options.sinks,
-    interceptors: { activity: [scrubActivityFailures(options.logger)] },
+    // The attempt log wraps the scrub, so its end line reads the scrubbed failure.
+    interceptors: {
+      activity: [
+        logActivityAttempts(options.logger, options.attemptKeys),
+        scrubActivityFailures(options.logger),
+      ],
+    },
     shutdownGraceTime: options.shutdownGraceTime,
     // One process with modest work: a handful of concurrent turns, each mostly waiting on I/O.
     maxConcurrentWorkflowTaskExecutions: 10,
