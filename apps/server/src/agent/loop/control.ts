@@ -458,7 +458,8 @@ export interface LoopReplay {
  * interrupt closed `completed` keeps its pair.
  *
  * @public Called by `llmIteration` and `completeIteration` over iterations
- * `1..n-1`, and by `persistTurn` over the turn's iterations, build step 4.
+ * `1..n-1`, and by `persistTurn` over the turn's iterations up to its last
+ * `completed` or stuck-loop one, build step 4.
  */
 export function replayLoopControl(
   iterations: ReadonlyArray<TurnIterationWithResults>,
