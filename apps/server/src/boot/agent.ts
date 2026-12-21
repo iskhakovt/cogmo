@@ -28,6 +28,7 @@ import { admitTurn } from "../agent/turn/admit-wake.js";
 import { failTurn } from "../agent/turn/fail-turn.js";
 import { createTurnReconcileActivities } from "../agent/turn/reconcile/create-turn-reconcile-activities.js";
 import { temporalOwnerWorkflows } from "../agent/turn/reconcile/owner-workflows.js";
+import { createTurnRetentionActivities } from "../agent/turn/retention/create-turn-retention-activities.js";
 import { createRouteWakeActivities } from "../agent/turn/route-wake.js";
 import { env } from "../env.js";
 import type { EventPublisher } from "../inngest/durable.js";
@@ -115,7 +116,7 @@ export interface AgentFunctionWiring {
   skillRunner: SkillRunnerImpl;
   mcpRegistry: McpRegistryImpl;
   owedRelay: Pick<OwedEventRelay, "wake">;
-  /** What the turn reconciler asks about a row's owner workflow. */
+  /** What the turn reconciler and the retention sweep ask about a row's owner workflow. */
   temporal: Pick<TemporalConnection, "client" | "namespace">;
 }
 
@@ -186,7 +187,7 @@ export function createAgentFunctions(
     );
 
   // The chat turn on Temporal (design/turn-workflow.md): routing, the turn
-  // workflow's activities, its lane report and the reconciler.
+  // workflow's activities, its lane report, the reconciler and the retention sweep.
   const turnActivities = {
     ...createRouteWakeActivities({
       runInTx: core.runInTx,
@@ -229,6 +230,12 @@ export function createAgentFunctions(
       owedEvents: core.owedEventStore,
       relay: owedRelay,
       failTurn: failTurnEdge,
+    }),
+    ...createTurnRetentionActivities({
+      runInTx: core.runInTx,
+      turnRetentionStore: core.agentStore,
+      owners: temporalOwnerWorkflows(temporal),
+      now: () => new Date(),
     }),
   };
 

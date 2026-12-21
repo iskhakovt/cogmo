@@ -26,6 +26,7 @@ import { DrizzleTurnIterationStore, type TurnIterationStore } from "./turn-itera
 import { DrizzleTurnLivenessStore, type TurnLivenessStore } from "./turn-liveness.js";
 import { DrizzleTurnObservationStore, type TurnObservationStore } from "./turn-observations.js";
 import { DrizzleTurnReconcileStore, type TurnReconcileStore } from "./turn-reconcile.js";
+import { DrizzleTurnRetentionStore, type TurnRetentionStore } from "./turn-retention.js";
 import { DrizzleTurnStore, type TurnStore } from "./turns.js";
 import { DrizzleUserStore, type UserStore } from "./users.js";
 import { DrizzleVoiceConfigStore, type VoiceConfigStore } from "./voice-config.js";
@@ -50,6 +51,7 @@ export * from "./turn-iterations.js";
 export * from "./turn-liveness.js";
 export * from "./turn-observations.js";
 export * from "./turn-reconcile.js";
+export * from "./turn-retention.js";
 export * from "./turns.js";
 export * from "./users.js";
 export * from "./voice-config.js";
@@ -78,7 +80,8 @@ export interface AgentStore
     TurnIterationStore,
     CutoverStore,
     TurnLivenessStore,
-    TurnReconcileStore {}
+    TurnReconcileStore,
+    TurnRetentionStore {}
 
 /** `AgentStore` over the per-aggregate Drizzle stores, each method delegating to its own. */
 export class DrizzleAgentStore implements AgentStore {
@@ -105,6 +108,7 @@ export class DrizzleAgentStore implements AgentStore {
   readonly #turnInputs = new DrizzleTurnInputStore();
   readonly #turnIterations = new DrizzleTurnIterationStore();
   readonly #turnReconcile = new DrizzleTurnReconcileStore();
+  readonly #turnRetention = new DrizzleTurnRetentionStore();
 
   readonly createUser = this.#users.createUser.bind(this.#users);
   readonly getFirstUser = this.#users.getFirstUser.bind(this.#users);
@@ -446,6 +450,12 @@ export class DrizzleAgentStore implements AgentStore {
   );
   readonly redriveSettlementWake = this.#turnReconcile.redriveSettlementWake.bind(
     this.#turnReconcile,
+  );
+
+  readonly sweepTerminalTurns = this.#turnRetention.sweepTerminalTurns.bind(this.#turnRetention);
+  readonly listAgedDeliveries = this.#turnRetention.listAgedDeliveries.bind(this.#turnRetention);
+  readonly deleteAgedDeliveries = this.#turnRetention.deleteAgedDeliveries.bind(
+    this.#turnRetention,
   );
 
   readonly getVoiceConfig = this.#voiceConfig.getVoiceConfig.bind(this.#voiceConfig);

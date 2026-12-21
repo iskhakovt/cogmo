@@ -1,0 +1,92 @@
+import { describe, expect, it } from "vitest";
+import { mock } from "vitest-mock-extended";
+import { FAKE_TX, fakeRunInTx } from "../../../test/factories.js";
+import type { AgedDeliveryRow, TurnRetentionStore } from "../../store/index.js";
+import type { OwnerStatus, OwnerWorkflows } from "../reconcile/owner-workflows.js";
+import { sweepAgedDeliveries } from "./sweep-aged-deliveries.js";
+
+const CUTOFF = new Date("2026-11-21T00:00:00.000Z");
+
+function row(n: number, owner: string): AgedDeliveryRow {
+  return { deliveryId: `delivery-${n}`, ownerWorkflowId: owner };
+}
+
+function setup(aged: ReadonlyArray<AgedDeliveryRow>, owners: Record<string, OwnerStatus>) {
+  const store = mock<TurnRetentionStore>();
+  store.listAgedDeliveries.mockImplementation(async (_tx, { afterId, limit }) =>
+    aged.filter((r) => afterId === null || r.deliveryId > afterId).slice(0, limit),
+  );
+  store.deleteAgedDeliveries.mockImplementation(async (_tx, { deliveryIds }) => ({
+    deleted: deliveryIds.length,
+    owed: deliveryIds.length > 0 ? 1 : 0,
+  }));
+  const ownerPort = mock<OwnerWorkflows>();
+  ownerPort.status.mockImplementation(async (id) => {
+    const status = owners[id];
+    if (status === undefined) throw new Error(`no owner ${id} in the test`);
+    return status;
+  });
+  return {
+    deps: { runInTx: fakeRunInTx, turnRetentionStore: store, owners: ownerPort },
+    store,
+    ownerPort,
+  };
+}
+
+const closed: OwnerStatus = { kind: "closed", closedAt: new Date("2026-11-01T00:00:00.000Z") };
+
+describe("sweepAgedDeliveries", () => {
+  it("deletes rows of closed and unknown owners and keeps a running owner's", async () => {
+    const { deps, store } = setup([row(1, "closed"), row(2, "running"), row(3, "unknown")], {
+      closed,
+      running: { kind: "running" },
+      unknown: { kind: "unknown" },
+    });
+
+    const swept = await sweepAgedDeliveries(deps, {
+      createdBefore: CUTOFF,
+      batchSize: 10,
+      maxBatches: 10,
+    });
+
+    expect(swept).toEqual({ deleted: 2, owed: 1 });
+    expect(store.listAgedDeliveries.mock.calls).toEqual([
+      [FAKE_TX, { createdBefore: CUTOFF, afterId: null, limit: 10 }],
+    ]);
+    expect(store.deleteAgedDeliveries.mock.calls).toEqual([
+      [FAKE_TX, { deliveryIds: ["delivery-1", "delivery-3"], createdBefore: CUTOFF }],
+    ]);
+  });
+
+  it("pages past each page's last row, asks each owner once, and stops at the batch bound", async () => {
+    const { deps, store, ownerPort } = setup(
+      [row(1, "a"), row(2, "a"), row(3, "running"), row(4, "a"), row(5, "a")],
+      { a: closed, running: { kind: "running" } },
+    );
+
+    await sweepAgedDeliveries(deps, { createdBefore: CUTOFF, batchSize: 2, maxBatches: 2 });
+
+    expect(store.listAgedDeliveries.mock.calls.map(([, page]) => page.afterId)).toEqual([
+      null,
+      "delivery-2",
+    ]);
+    expect(store.deleteAgedDeliveries.mock.calls.map(([, args]) => args.deliveryIds)).toEqual([
+      ["delivery-1", "delivery-2"],
+      ["delivery-4"],
+    ]);
+    expect(ownerPort.status.mock.calls.map(([id]) => id)).toEqual(["a", "running"]);
+  });
+
+  it("ends on a short page", async () => {
+    const { deps, store } = setup([row(1, "a"), row(2, "a"), row(3, "a")], { a: closed });
+
+    const swept = await sweepAgedDeliveries(deps, {
+      createdBefore: CUTOFF,
+      batchSize: 2,
+      maxBatches: 10,
+    });
+
+    expect(swept.deleted).toBe(3);
+    expect(store.listAgedDeliveries).toHaveBeenCalledTimes(2);
+  });
+});

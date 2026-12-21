@@ -137,3 +137,12 @@ export const TURN_RECONCILE_OPTIONS = {
   startToCloseTimeout: "1m",
   retry: { maximumAttempts: 5 },
 } as const satisfies ActivityOptions;
+
+/**
+ * `sweepTurnRows`: bounded batches of deletes and owner reads; a retry
+ * resumes from the rows left.
+ */
+export const TURN_RETENTION_OPTIONS = {
+  startToCloseTimeout: "5m",
+  retry: { maximumAttempts: 3 },
+} as const satisfies ActivityOptions;
