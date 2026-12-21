@@ -544,4 +544,19 @@ describe("FallbackLlmProvider before each request", () => {
     expect(order).toEqual(["fence", "primary", "fence"]);
     expect(secondaryStream).not.toHaveBeenCalled();
   });
+
+  it("starts the first candidate's request at once when the caller passes no hook", async () => {
+    const chat = vi.fn().mockResolvedValue(response);
+    const chatStream = vi.fn(() => streamFailsBeforeFirstFrame(apiError(400)));
+    const provider = new FallbackLlmProvider([mockProvider({ chat, chatStream })]);
+
+    const replied = provider.chat(chatParams);
+    expect(chat).toHaveBeenCalledOnce();
+    await replied;
+
+    const frames = provider.chatStream(chatParams);
+    const first = frames.next();
+    expect(chatStream).toHaveBeenCalledOnce();
+    await expect(first).rejects.toThrow("HTTP 400");
+  });
 });

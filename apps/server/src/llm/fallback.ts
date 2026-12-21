@@ -182,7 +182,7 @@ export class FallbackLlmProvider implements LlmProvider {
   async *chatStream(params: ChatParams, options?: ChatOptions): AsyncGenerator<ChatStreamFrame> {
     const attempts: FallbackAttempt[] = [];
     for (const [index, provider] of this.#providers.entries()) {
-      await options?.beforeRequest?.();
+      if (options?.beforeRequest !== undefined) await options.beforeRequest();
       let forwarded = false;
       try {
         for await (const frame of provider.chatStream(params, options)) {
@@ -206,7 +206,7 @@ export class FallbackLlmProvider implements LlmProvider {
   ): Promise<T> {
     const attempts: FallbackAttempt[] = [];
     for (const [index, provider] of this.#providers.entries()) {
-      await options?.beforeRequest?.();
+      if (options?.beforeRequest !== undefined) await options.beforeRequest();
       try {
         return await run(provider);
       } catch (err) {

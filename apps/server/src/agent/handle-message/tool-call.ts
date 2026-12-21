@@ -2,7 +2,7 @@ import type { Logger } from "pino";
 import { match, P } from "ts-pattern";
 import type { ToolUseBlock } from "../../llm/types.js";
 import { logger } from "../../logger.js";
-import { withoutNul } from "../../util/without-nul.js";
+import { textWithoutNul } from "../../util/without-nul.js";
 import { toolCallKey } from "../loop.js";
 import type { AgentStore } from "../store/index.js";
 import type { ToolCallTransition, TurnToolResult } from "../store/turn-iterations.js";
@@ -184,8 +184,8 @@ async function runHandler(
 ): Promise<HandlerOutcome> {
   try {
     return (await handler()).match<HandlerOutcome>(
-      (content) => ({ kind: "ok", content: withoutNul(content) }),
-      (rejection) => ({ kind: "rejected", message: withoutNul(rejection.message) }),
+      (content) => ({ kind: "ok", content: textWithoutNul(content) }),
+      (rejection) => ({ kind: "rejected", message: textWithoutNul(rejection.message) }),
     );
   } catch (error) {
     signal.throwIfAborted();
@@ -195,7 +195,7 @@ async function runHandler(
     );
     return {
       kind: "error",
-      message: withoutNul(error instanceof Error ? error.message : String(error)),
+      message: textWithoutNul(error instanceof Error ? error.message : String(error)),
     };
   }
 }

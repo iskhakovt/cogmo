@@ -2,12 +2,18 @@ import { err, ok, type Result } from "neverthrow";
 import type { Logger } from "pino";
 import { match, P } from "ts-pattern";
 import { canonicalizeToolInputs } from "../../llm/content.js";
+import { ProviderProtocolError } from "../../llm/errors.js";
 import type { LlmProvider } from "../../llm/provider.js";
 import { type LlmProviderResolver, ProviderConfigError } from "../../llm/resolver.js";
-import type { ChatOptions, ChatParams, StreamEvent } from "../../llm/types.js";
+import type {
+  ChatOptions,
+  ChatParams,
+  ChatStreamFrame,
+  LlmResponse,
+  StreamEvent,
+} from "../../llm/types.js";
 import { logger } from "../../logger.js";
 import type { DeliveryRouter, RoutingContext } from "../../transport/delivery-router.js";
-import { withoutNul } from "../../util/without-nul.js";
 import {
   decideIteration,
   type InterceptedCall,
@@ -37,6 +43,7 @@ import { cancellable, turnRuns, writeUnlessCancelled } from "./attempt-guards.js
 import { classifyProviderFailure, type ProviderFailureKind } from "./provider-failure.js";
 import { type RebuildTurnViewDeps, rebuildTurnView } from "./rebuild-turn-view.js";
 import { firstDivergingIteration } from "./replayed-heads.js";
+import { frameWithoutNul, type NulRefusal, responseWithoutNul } from "./response-nul.js";
 import { turnStreamContext } from "./turn-stream-context.js";
 
 export interface LlmIterationDeps extends RebuildTurnViewDeps {
@@ -279,16 +286,19 @@ async function runClaimed(
 /**
  * The provider as the attempt sends through it. Each request, the stream and
  * its replay alike, waits on a fence that reads the turn `open` and the row
- * this lease's; the same fence goes to the provider as `beforeRequest`, so a
- * fallback provider runs it before each candidate after the first. A fence
+ * this lease's. The same fence goes to the provider as `beforeRequest`: a
+ * fallback provider awaits it before each candidate, and the attempt's hook
+ * skips the first, which the request's own fence has just cleared. A fence
  * that finds the iteration another's aborts the attempt's requests and keeps
  * what the rows hold. The fence does not reach an SDK's own retries of one
  * candidate's request.
  *
- * Every response and stream frame has its NULs replaced where it enters, so
- * the pushes, the stored outcome, its synthetic rows and every later rebuild
- * and head read one value. What the provider itself threw is recorded: the
- * only errors classified as a provider failure.
+ * Every response and stream frame passes the NUL rule where it enters
+ * (`response-nul.ts`), so the pushes, the stored outcome, its synthetic rows
+ * and every later rebuild and head read one value; a refused one throws a
+ * `ProviderProtocolError`, which the loop's Class C repair takes. What the
+ * provider itself threw is recorded, outside the rule: the only errors
+ * classified as a provider failure.
  */
 function fencedAttempt(
   deps: LlmIterationDeps,
@@ -331,26 +341,34 @@ function fencedAttempt(
   function record(error: unknown): void {
     if (!fenceErrors.has(error)) providerErrors.add(error);
   }
+  /** The provider's frames, recording what its stream throws. */
+  async function* recorded(
+    frames: AsyncIterable<ChatStreamFrame>,
+  ): AsyncGenerator<ChatStreamFrame> {
+    try {
+      yield* frames;
+    } catch (error) {
+      record(error);
+      throw error;
+    }
+  }
   const fenced: LlmProvider = {
     name: provider.name,
     async chat(params, options) {
       await fence();
+      let response: LlmResponse;
       try {
-        return withoutNul(await provider.chat(params, requestOptions(options)));
+        response = await provider.chat(params, requestOptions(options));
       } catch (error) {
         record(error);
         throw error;
       }
+      return admitted(responseWithoutNul(response));
     },
     async *chatStream(params, options) {
       await fence();
-      try {
-        for await (const frame of provider.chatStream(params, requestOptions(options))) {
-          yield withoutNul(frame);
-        }
-      } catch (error) {
-        record(error);
-        throw error;
+      for await (const frame of recorded(provider.chatStream(params, requestOptions(options)))) {
+        yield admitted(frameWithoutNul(frame));
       }
     },
     countTokens: (params) => provider.countTokens(params),
@@ -362,6 +380,20 @@ function fencedAttempt(
     lost: () => state.lost,
     threw: (error: unknown) => providerErrors.has(error),
   };
+}
+
+/**
+ * A value that passed the NUL rule; a refused one is thrown as the malformed
+ * response it is, through the provider's only failure channel, naming the
+ * field's kind and nothing it held.
+ */
+function admitted<T>(passed: Result<T, NulRefusal>): T {
+  return passed.match(
+    (value) => value,
+    ({ field }) => {
+      throw new ProviderProtocolError(`the response holds a NUL in a ${field}`, undefined);
+    },
+  );
 }
 
 /** The turn's provider; a route refused for its configuration is `auth`. */

@@ -19,6 +19,8 @@ import {
   doneFrame,
   mockDeliveryRouter,
   mockProvider,
+  mockStreamHandle,
+  mockStreamingAdapter,
   scriptedStream,
 } from "../../test/factories.js";
 import { createTestDatabase, truncateAll } from "../../test/pglite.js";
@@ -27,6 +29,7 @@ import {
   type TurnPreparation,
   turnPreparation,
 } from "../../test/turn-preparation.js";
+import { createFencedStreams, isStreamCovered } from "../../transport/fenced-streams.js";
 import { runStreamingAgentLoop } from "../loop.js";
 import type { Service } from "../service.js";
 import { DrizzleAgentStore } from "../store/index.js";
@@ -809,7 +812,76 @@ describe("llmIteration", () => {
     expect(await iterationRow(turnId, 1)).toMatchObject({ status: "completed", lease: 11 });
   });
 
-  it("stores a NUL in the reply as U+FFFD, and the next request reads the same head", async () => {
+  it("seals once the notice is appended, a handle that failed to take it short of the append", async () => {
+    const prep = await turnPreparation(tx);
+    const { turnId } = await preparedTurn(db, tx, prep, "question");
+    const turn = expectDefined(await tx((trx) => store.getTurn(trx, turnId)), "turn");
+    // The reply's delta lands; the notice, the handle's second push, fails.
+    const handle = mockStreamHandle({
+      push: vi
+        .fn()
+        .mockResolvedValueOnce(ok(undefined))
+        .mockResolvedValueOnce(err("chat not found")),
+    });
+    const router = createFencedStreams({
+      adapters: new Map([
+        [
+          "ch-stream",
+          { adapter: mockStreamingAdapter({ openStream: vi.fn().mockResolvedValue(handle) }) },
+        ],
+      ]),
+      resolveSessions: vi.fn().mockResolvedValue([
+        {
+          id: "s1",
+          channelId: "ch-stream",
+          platformAddress: "addr-s1",
+          conversationId: prep.conversationId,
+          status: "active",
+          receive: "routed",
+        },
+      ]),
+      callDeadlineMs: 60_000,
+    });
+    const script: Turn = {
+      frames: [{ type: "text_delta", text: "cut off" }],
+      stopReason: "max_tokens",
+    };
+    const d: LlmIterationDeps = {
+      ...deps(prep, scripted(script).provider, streams().router),
+      deliveryRouter: router,
+    };
+
+    expect(expectOk(await run(d, turnId, 1, 11))).toEqual({ kind: "truncated" });
+
+    const closed = await router.closeStream(turn.executionKey, { kind: "finish" });
+    expect(closed.sealed).toEqual([{ iteration: 1, lease: 11 }]);
+    expect(closed.appends).toBe(1);
+    const [only] = closed.sessions;
+    expect(only?.appendsTaken).toBe(0);
+    expect(isStreamCovered(expectDefined(only, "session"), closed)).toBe(false);
+  });
+
+  it("sends no request once cancelled while the stream's preparation is in flight", async () => {
+    const prep = await turnPreparation(tx);
+    const { turnId } = await preparedTurn(db, tx, prep, "question");
+    const controller = new AbortController();
+    const reason = new Error("cancelled");
+    const s = streams();
+    vi.mocked(s.router.prepareIteration).mockImplementation(async () => {
+      controller.abort(reason);
+      // The preparation finishes opening its handles after the cancellation.
+      return ok({ push: s.push, seal: s.seal });
+    });
+    const { provider, chatStream } = scripted(says("hi"));
+
+    await expect(cancellable(deps(prep, provider, s.router), turnId, controller)).rejects.toBe(
+      reason,
+    );
+    expect(chatStream).not.toHaveBeenCalled();
+    expect(s.seal).not.toHaveBeenCalled();
+  });
+
+  it("stores a NUL in text and a tool's input value as U+FFFD, the head after it matching", async () => {
     const prep = await turnPreparation(tx);
     const { turnId } = await preparedTurn(db, tx, prep, "question");
     const { provider, chatStream } = scripted(
@@ -820,6 +892,7 @@ describe("llmIteration", () => {
         ],
         stopReason: "tool_use",
       },
+      calls("tool_a"),
       says("done"),
     );
     const s = streams();
@@ -837,9 +910,13 @@ describe("llmIteration", () => {
       },
     });
     await closeToolRound(turnId, 1, 1, "ok");
+    assertKind(expectOk(await run(d, turnId, 2, 11)), "tools");
+    await closeToolRound(turnId, 2, 1, "ok");
 
-    expect(expectOk(await run(d, turnId, 2, 11))).toEqual({ kind: "final" });
-    expect(JSON.stringify(chatStream.mock.calls[1]?.[0].messages)).toContain("a\uFFFDb");
+    // Iteration 2's stored head covers iteration 1's response; under `throw` a
+    // rebuild that read other bytes would throw here.
+    expect(expectOk(await run(d, turnId, 3, 11))).toEqual({ kind: "final" });
+    expect(JSON.stringify(chatStream.mock.calls[2]?.[0].messages)).toContain("a\uFFFDb");
   });
 
   it("stores a NUL in a replayed response as U+FFFD", async () => {
@@ -868,25 +945,97 @@ describe("llmIteration", () => {
     });
   });
 
-  it("stores a call whose tool name and id hold a NUL, answered without running", async () => {
+  it.each([
+    {
+      where: "two tool ids that replacing would make one",
+      frames: [
+        { type: "tool_start", id: "x\uFFFD", name: "tool_a", input: { q: "1" } },
+        { type: "tool_start", id: "x\u0000", name: "tool_a", input: { q: "2" } },
+      ],
+    },
+    {
+      where: "two input keys that replacing would make one",
+      frames: [
+        {
+          type: "tool_start",
+          id: "toolu_0",
+          name: "tool_a",
+          input: { "a\uFFFD": 1, "a\u0000": 2 },
+        },
+      ],
+    },
+    {
+      where: "a tool name",
+      frames: [{ type: "tool_start", id: "toolu_0", name: "tool\u0000a", input: {} }],
+    },
+    {
+      where: "thinking text",
+      frames: [{ type: "thinking_delta", thinking: "hm\u0000", signature: "sig" }],
+    },
+  ] satisfies { where: string; frames: ContentFrame[] }[])(
+    "refuses a NUL in $where as a malformed stream, replayed by Class C repair",
+    async ({ frames }) => {
+      const prep = await turnPreparation(tx);
+      const { turnId } = await preparedTurn(db, tx, prep, "question");
+      const { chatStream } = scripted({ frames, stopReason: "tool_use" });
+      const chat = vi.fn().mockResolvedValue({
+        content: [{ type: "text", text: "clean" }],
+        stopReason: "end_turn",
+        model: "mock-model",
+        usage: USAGE,
+      });
+      const provider = mockProvider({ chatStream, chat });
+
+      expect(expectOk(await run(deps(prep, provider, streams().router), turnId, 1, 11))).toEqual({
+        kind: "final",
+      });
+      expect(chat).toHaveBeenCalledOnce();
+      expect(await iterationRow(turnId, 1)).toMatchObject({
+        status: "completed",
+        outcome: { repaired: "stream_truncation", content: [{ type: "text", text: "clean" }] },
+      });
+    },
+  );
+
+  it("degrades a replayed response with a refused NUL as a stream truncation", async () => {
     const prep = await turnPreparation(tx);
     const { turnId } = await preparedTurn(db, tx, prep, "question");
-    const script: Turn = {
-      frames: [{ type: "tool_start", id: "toolu_\u00000", name: "no\u0000tool", input: {} }],
-      stopReason: "tool_use",
-    };
-
-    const result = expectOk(
-      await run(deps(prep, scripted(script).provider, streams().router), turnId, 1, 11),
-    );
-
-    expect(result).toEqual({ kind: "tools", calls: [] });
-    const [stored] = await tx((trx) => store.listTurnIterations(trx, turnId));
-    expect(stored?.iteration).toMatchObject({
-      status: "awaiting_tools",
-      outcome: { content: [{ type: "tool_use", id: "toolu_\uFFFD0", name: "no\uFFFDtool" }] },
+    // biome-ignore lint/correctness/useYield: a stream that breaks before its first frame
+    const { chatStream } = scripted(async function* (): AsyncGenerator<ChatStreamFrame> {
+      throw new ProviderProtocolError("tool args failed to parse", new SyntaxError("x"));
     });
-    expect(stored?.toolResults.map((r) => [r.position, r.status])).toEqual([[0, "synthetic"]]);
+    const chat = vi.fn().mockResolvedValue({
+      content: [{ type: "tool_use", id: "toolu_\u00000", name: "tool_a", input: {} }],
+      stopReason: "tool_use",
+      model: "mock-model",
+      usage: USAGE,
+    });
+    const provider = mockProvider({ chatStream, chat });
+
+    expect(expectOk(await run(deps(prep, provider, streams().router), turnId, 1, 11))).toEqual({
+      kind: "degrade",
+    });
+    expect(await iterationRow(turnId, 1)).toMatchObject({
+      status: "degraded",
+      degradeReason: "stream_truncation",
+    });
+  });
+
+  it("throws what the NUL rule threw, classifying it as no provider failure", async () => {
+    const prep = await turnPreparation(tx);
+    const { turnId } = await preparedTurn(db, tx, prep, "question");
+    const broke = new Error("SENTINEL private text");
+    const input = {
+      get q(): string {
+        throw broke;
+      },
+    };
+    const { provider } = scripted(async function* (): AsyncGenerator<ChatStreamFrame> {
+      yield { type: "tool_start", id: "toolu_0", name: "tool_a", input };
+    });
+
+    await expect(run(deps(prep, provider, streams().router), turnId, 1, 11)).rejects.toBe(broke);
+    expect(await iterationRow(turnId, 1)).toMatchObject({ status: "open" });
   });
 });
 
