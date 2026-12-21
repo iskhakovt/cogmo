@@ -68,6 +68,31 @@ async function rebuiltBytes(prep: TurnPreparation, turnId: string): Promise<stri
   return JSON.stringify(transcript.request().messages);
 }
 
+/** The messages of every warning logged, on the root logger or a child, until `restore`. */
+function spyWarnings() {
+  const warn = vi.spyOn(logger, "warn");
+  const child = logger.child<string>({});
+  const childWarn = vi.spyOn(child, "warn");
+  vi.spyOn(logger, "child").mockReturnValue(child);
+  return {
+    messages: () => [...warn.mock.calls, ...childWarn.mock.calls].map((call) => call.at(-1)),
+    restore: () => vi.restoreAllMocks(),
+  };
+}
+
+/** Complete the turn, as `persistTurn` does once it has replied. */
+async function completeTurn(prep: TurnPreparation, turnId: string): Promise<void> {
+  const turn = await readOpenTurn(tx, turnId);
+  await tx(async (trx) =>
+    store.completeTurn(
+      trx,
+      expectDefined(await store.lockConversationForTurn(trx, prep.conversationId), "lock"),
+      turnId,
+      expectDefined(turn.userMessageId, "user row"),
+    ),
+  );
+}
+
 /** An error carrying an HTTP status, as the SDKs' errors do. */
 function httpError(status: number): Error {
   return Object.assign(new Error(`status ${status}`), { status });
@@ -262,21 +287,46 @@ describe("prepareTurn", () => {
     await expect(preparationRowCounts(db)).resolves.toMatchObject({ messages: 0 });
   });
 
-  it("throws for a completed turn, which only persistTurn settles", async () => {
+  it("returns a completed turn's stored decision", async () => {
     const prep = await turnPreparation(tx);
     const turnId = await admitScheduledTurn(db, tx, prep.conversationId, "question 1");
     await prepareTurn(prep.deps, { turnId });
-    const turn = await readOpenTurn(tx, turnId);
-    await tx(async (trx) =>
-      store.completeTurn(
-        trx,
-        expectDefined(await store.lockConversationForTurn(trx, prep.conversationId), "lock"),
-        turnId,
-        expectDefined(turn.userMessageId, "user row"),
-      ),
-    );
+    await completeTurn(prep, turnId);
 
-    await expect(prepareTurn(prep.deps, { turnId })).rejects.toThrow("is completed");
+    await expect(prepareTurn(prep.deps, { turnId })).resolves.toEqual(
+      ok({ kind: "prepared", voice: false }),
+    );
+  });
+
+  it("throws for a completed turn with no stored inputs, which only persistTurn completes", async () => {
+    const base = new DrizzleAgentStore();
+    const prep = await turnPreparation(tx, {
+      agentStore: {
+        ...base,
+        insertOrRecoverTurnInputs: () => Promise.reject(new Error("connection lost")),
+      },
+    });
+    const turnId = await admitScheduledTurn(db, tx, prep.conversationId, "question 1");
+    await expect(prepareTurn(prep.deps, { turnId })).rejects.toThrow("connection lost");
+    await completeTurn(prep, turnId);
+
+    await expect(prepareTurn(prep.deps, { turnId })).rejects.toThrow("completed unprepared");
+  });
+
+  it("returns the stored decision when the turn completed while it was building", async () => {
+    const prep = await turnPreparation(tx);
+    await seedRows(tx, prep, HISTORY);
+    const turnId = await admitScheduledTurn(db, tx, prep.conversationId, "question 5");
+    // While this attempt counts, the other prepares the turn and it completes.
+    prep.countTokens.mockImplementationOnce(async () => {
+      expectOk(await prepareTurn(prep.deps, { turnId }));
+      await completeTurn(prep, turnId);
+      return 100;
+    });
+
+    await expect(prepareTurn(prep.deps, { turnId })).resolves.toEqual(
+      ok({ kind: "prepared", voice: false }),
+    );
   });
 });
 
@@ -331,11 +381,13 @@ describe("prepareTurn's compaction", () => {
     expect(inputs?.pins.viewRewrite).toMatchObject({ summary: null });
   });
 
-  it("logs nothing a provider's error said, only its kind and status", async () => {
+  it("logs its own failure line with the kind, status and step only", async () => {
     const warn = vi.spyOn(logger, "warn");
+    const error = vi.spyOn(logger, "error");
     const child = logger.child<string>({});
     const childWarn = vi.spyOn(child, "warn");
     const childInfo = vi.spyOn(child, "info");
+    const childError = vi.spyOn(child, "error");
     vi.spyOn(logger, "child").mockReturnValue(child);
     const prep = await turnPreparation(tx);
     await seedRows(tx, prep, HISTORY);
@@ -348,7 +400,13 @@ describe("prepareTurn's compaction", () => {
     await prepareTurn(prep.deps, { turnId });
 
     const logged = JSON.stringify(
-      [...warn.mock.calls, ...childWarn.mock.calls, ...childInfo.mock.calls],
+      [
+        ...warn.mock.calls,
+        ...error.mock.calls,
+        ...childWarn.mock.calls,
+        ...childInfo.mock.calls,
+        ...childError.mock.calls,
+      ],
       (_key, value: unknown) =>
         value instanceof Error ? { message: value.message, cause: String(value.cause) } : value,
     );
@@ -546,12 +604,18 @@ describe("prepareTurn after another attempt settled the turn", () => {
       countsByThen = prep.countTokens.mock.calls.length;
       return summaryResponse("the stale attempt's summary", "end_turn");
     });
+    const warnings = spyWarnings();
 
     const prepared = await prepareTurn(prep.deps, { turnId });
 
     expect(prepared).toEqual(ok({ kind: "prepared", voice: false }));
     expect(prep.countTokens).toHaveBeenCalledTimes(countsByThen);
     await expect(preparationRowCounts(db)).resolves.toMatchObject({ summaries: 0 });
+    // Its stop is no summarization failure.
+    expect(warnings.messages()).not.toContain(
+      "summarization failed, falling through to truncation",
+    );
+    warnings.restore();
   });
 
   it("stores no summary when the other froze during the count after its summary", async () => {
@@ -562,12 +626,46 @@ describe("prepareTurn after another attempt settled the turn", () => {
       expectOk(await prepareTurn(prep.deps, { turnId }));
       return 100;
     });
+    const warnings = spyWarnings();
 
     const prepared = await prepareTurn(prep.deps, { turnId });
 
     expect(prepared).toEqual(ok({ kind: "prepared", voice: false }));
     expect(prep.chat).toHaveBeenCalledTimes(1);
     await expect(preparationRowCounts(db)).resolves.toMatchObject({ summaries: 0 });
+    // The refused write is no persistence failure.
+    expect(warnings.messages()).not.toContain(
+      "failed to persist conversation summary, continuing the turn",
+    );
+    warnings.restore();
+  });
+
+  it("recalls nothing and reports no recall failure once the other prepared the turn", async () => {
+    const prep = await turnPreparation(tx);
+    await db.update(profiles).set({ autoRecall: "always" });
+    const turnId = await admitScheduledTurn(db, tx, prep.conversationId, "question 1");
+    // The other attempt prepares the turn while this one resolves its targets.
+    let ran = false;
+    const deliveryRouter = {
+      resolveReplyTargets: async () => {
+        if (!ran) {
+          ran = true;
+          expectOk(await prepareTurn(prep.deps, { turnId }));
+        }
+        return [{ sessionId: "s", voice: false, batch: true }];
+      },
+    };
+    const warnings = spyWarnings();
+
+    const prepared = await prepareTurn({ ...prep.deps, deliveryRouter }, { turnId });
+
+    expect(prepared).toEqual(ok({ kind: "prepared", voice: false }));
+    // The other attempt's recall only.
+    expect(prep.deps.memory.recall).toHaveBeenCalledTimes(1);
+    expect(warnings.messages()).not.toContain(
+      "auto-recall failed, proceeding without recalled context",
+    );
+    warnings.restore();
   });
 
   it("returns the prepared turn, not auth, when it finds no speech-to-text after the other prepared", async () => {

@@ -365,7 +365,7 @@ function prefixSummarizer(
  */
 async function persistTurnSummary(
   stepRun: StepRunner,
-  deps: Pick<CompactTurnDeps, "runInTx" | "agentStore">,
+  deps: Pick<CompactTurnDeps, "runInTx" | "agentStore" | "abandoned">,
   args: {
     conversationId: string;
     text: string;
@@ -409,7 +409,10 @@ async function persistTurnSummary(
     });
     return span.cutoff;
   } catch (err) {
-    turnLogger.warn({ err }, "failed to persist conversation summary, continuing the turn");
+    // An abandoned preparation's guard refused the write: no failure to report.
+    if (!deps.abandoned()) {
+      turnLogger.warn({ err }, "failed to persist conversation summary, continuing the turn");
+    }
     return null;
   }
 }

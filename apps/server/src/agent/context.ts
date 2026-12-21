@@ -457,7 +457,9 @@ export async function compactMessages(
         tokens = await count(result);
       }
     } catch (err) {
-      logger.warn({ err }, "summarization failed, falling through to truncation");
+      if (!deps.abandoned?.()) {
+        logger.warn({ err }, "summarization failed, falling through to truncation");
+      }
     }
     if (deps.abandoned?.()) return { messages: [...messages], didCompact: false };
   }

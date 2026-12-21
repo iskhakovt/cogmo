@@ -107,11 +107,8 @@ export async function prepareTurn(
     if (turn === undefined) throw new Error(`prepareTurn: no turn ${args.turnId}`);
     const outcome = await match(turn)
       .returnType<Promise<Result<PreparedTurn, PrepareTurnError> | null>>()
-      .with({ status: "completed" }, () => {
-        // A turn completes only through `persistTurn`, after its preparation.
-        throw new Error(`prepareTurn: turn ${turn.id} is completed`);
-      })
       .with({ status: "failed" }, async () => ok({ kind: "turn_failed" }))
+      .with({ status: "completed" }, async () => ok(storedDecision(turn.id, inputs)))
       .with({ status: "open" }, async (open) =>
         inputs !== undefined
           ? ok({ kind: "prepared", voice: inputs.voiceMode })
@@ -121,6 +118,19 @@ export async function prepareTurn(
     if (outcome !== null) return outcome;
   }
   throw new Error(`prepareTurn: turn ${args.turnId} was superseded ${MAX_BUILDS} times`);
+}
+
+/**
+ * A completed turn's stored decision. A turn completes only through
+ * `persistTurn`, after its inputs are stored, so a completed turn without them
+ * is a bug.
+ */
+function storedDecision(
+  turnId: string,
+  inputs: Pick<FrozenTurnInputsValue, "voiceMode"> | undefined,
+): PreparedTurn {
+  if (inputs === undefined) throw new Error(`prepareTurn: turn ${turnId} completed unprepared`);
+  return { kind: "prepared", voice: inputs.voiceMode };
 }
 
 /** Build an open turn's inputs and store them; null for a build to run again. */
@@ -144,7 +154,8 @@ async function buildAndFreeze(
 /**
  * Store the turn's inputs while it is open, under the conversation's lock,
  * which a turn's failure and another attempt's freeze take too: `turn_failed`
- * once it isn't, the stored decision once another attempt froze it, and null,
+ * once it failed, the stored decision once another attempt froze it (a
+ * completed turn included), and null,
  * to build again, when an original the view sent was marked rejected since it
  * loaded, since every rebuild renders that original's placeholder.
  */
@@ -159,16 +170,23 @@ async function freezeInputs(
     if (locked === undefined)
       throw new Error(`prepareTurn: no conversation ${turn.conversationId}`);
     const current = await deps.agentStore.getTurn(tx, turn.id);
-    if (current?.status !== "open") return { kind: "turn_failed" };
+    if (current === undefined) throw new Error(`prepareTurn: no turn ${turn.id}`);
     const frozen = await deps.agentStore.getTurnInputs(tx, turn.id);
-    if (frozen !== undefined) return { kind: "prepared", voice: frozen.voiceMode };
-    const rejected =
-      sentOriginals.length === 0
-        ? []
-        : await deps.transportStore.listRejectedAttachmentOriginals(tx, [...sentOriginals]);
-    if (rejected.length > 0) return null;
-    const stored = await deps.agentStore.insertOrRecoverTurnInputs(tx, turn.id, inputs);
-    return { kind: "prepared", voice: stored.voiceMode };
+    return match(current)
+      .returnType<Promise<PreparedTurn | null>>()
+      .with({ status: "failed" }, async () => ({ kind: "turn_failed" }))
+      .with({ status: "completed" }, async () => storedDecision(turn.id, frozen))
+      .with({ status: "open" }, async () => {
+        if (frozen !== undefined) return { kind: "prepared", voice: frozen.voiceMode };
+        const rejected =
+          sentOriginals.length === 0
+            ? []
+            : await deps.transportStore.listRejectedAttachmentOriginals(tx, [...sentOriginals]);
+        if (rejected.length > 0) return null;
+        const stored = await deps.agentStore.insertOrRecoverTurnInputs(tx, turn.id, inputs);
+        return { kind: "prepared", voice: stored.voiceMode };
+      })
+      .exhaustive();
   });
 }
 
@@ -223,6 +241,8 @@ export async function buildTurnInputs(
       .with({ kind: "built" }, { kind: "turn_failed" }, { kind: "superseded" }, async (b) => ok(b))
       .exhaustive();
   } catch (error) {
+    // Matched by reference: a callee that wraps the stop surfaces as a plain
+    // throw, and the activity's retry reads the turn settled.
     if (error === fence.stop) return ok({ kind: "superseded" });
     if (!failures.owns(error)) throw error;
     return failed(deps, fence, turn, expectFailure(failures), turnLogger);

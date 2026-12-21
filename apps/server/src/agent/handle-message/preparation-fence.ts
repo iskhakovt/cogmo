@@ -55,7 +55,7 @@ export interface PreparationFence {
   resolver(resolve: LlmProviderResolver): LlmProviderResolver;
   /** `bundle`, whose speech-to-text calls are fenced. */
   voice(bundle: VoiceBundle | undefined): VoiceBundle | undefined;
-  /** `memory`, whose calls are fenced. */
+  /** `memory`, whose calls are fenced; a recall for a settled turn returns none. */
   memory(memory: MemoryProvider): MemoryProvider;
 }
 
@@ -71,9 +71,12 @@ export function preparationFence(
     const inputs = await deps.agentStore.getTurnInputs(tx, turn.id);
     return current?.status !== "open" || inputs !== undefined;
   };
-  const check = async (): Promise<void> => {
+  const settledNow = async (): Promise<boolean> => {
     if (!superseded) superseded = await deps.runInTx(settled);
-    if (superseded) throw stop;
+    return superseded;
+  };
+  const check = async (): Promise<void> => {
+    if (await settledNow()) throw stop;
   };
   const settledUnderLock = async (tx: Transaction): Promise<boolean> => {
     if (!superseded) {
@@ -150,7 +153,11 @@ export function preparationFence(
       retainBatch: fenced((...args: Parameters<MemoryProvider["retainBatch"]>) =>
         memory.retainBatch(...args),
       ),
-      recall: fenced((...args: Parameters<MemoryProvider["recall"]>) => memory.recall(...args)),
+      // A settled turn recalls nothing rather than stopping here: recall's
+      // caller degrades a failure to none, and would report the stop as one.
+      // The attempt stops at its next fence or guard.
+      recall: async (...args: Parameters<MemoryProvider["recall"]>) =>
+        (await settledNow()) ? { memories: [] } : memory.recall(...args),
       reflect: fenced((...args: Parameters<MemoryProvider["reflect"]>) => memory.reflect(...args)),
     }),
   };
