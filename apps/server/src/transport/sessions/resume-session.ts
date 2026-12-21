@@ -20,8 +20,7 @@ export interface ResumeSessionArgs {
 }
 
 export type ResumeSessionError =
-  | { code: "conversation_not_found" }
-  | { code: "access_denied"; reason: string };
+  { code: "conversation_not_found" } | { code: "access_denied"; reason: string };
 
 /**
  * The `resume` transition (design/transport/sessions.md → Lifecycle): swap

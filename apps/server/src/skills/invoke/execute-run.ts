@@ -41,8 +41,7 @@ type GateState = { kind: "not_asked" } | DispatchDecision;
 
 /** What executing a run left: the outcome it recorded, or the sweeper's finish it lost to. */
 export type ExecuteRunResult =
-  | { kind: "executed"; outcome: ExecutedOutcome }
-  | { kind: "swept"; row: SkillRunRow };
+  { kind: "executed"; outcome: ExecutedOutcome } | { kind: "swept"; row: SkillRunRow };
 
 /**
  * Run the skill body on `runtime` and record what it produced. The runtime

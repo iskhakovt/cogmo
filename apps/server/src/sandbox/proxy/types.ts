@@ -276,9 +276,7 @@ export type VolumeRemovalCause = "removed_by_task" | "gone";
  * task already had.
  */
 export type VolumeRecordFailed =
-  | { kind: "foreign" }
-  | { kind: "other_instance" }
-  | { kind: "record_failed" };
+  { kind: "foreign" } | { kind: "other_instance" } | { kind: "record_failed" };
 
 /**
  * The `volumes` rows a task's requests read and write, over the sandbox

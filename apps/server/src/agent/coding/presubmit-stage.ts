@@ -54,8 +54,7 @@ type StageCause = Exclude<PresubmitUnavailableCause, RegisterPause>;
 
 /** What the dry run judged, or why nothing was judged: a verdict before its key. */
 type Judged =
-  | RegisterDryRun
-  | { kind: "unavailable"; sha: string | null; cause: StageCause; detail: string };
+  RegisterDryRun | { kind: "unavailable"; sha: string | null; cause: StageCause; detail: string };
 
 /** A verdict this stage reaches without the dry run, its detail cut as the dry run's are. */
 function stageUnavailable(sha: string | null, cause: StageCause, detail: string): Judged {

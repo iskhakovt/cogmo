@@ -155,10 +155,7 @@ export interface RuleGroupChanged {
 
 export type CreateProfileClassError = InvalidName | ProfileClassNameTaken;
 export type CreateCustomCompartmentError =
-  | InvalidName
-  | CompartmentNameReserved
-  | CompartmentCapExceeded
-  | CompartmentNameTaken;
+  InvalidName | CompartmentNameReserved | CompartmentCapExceeded | CompartmentNameTaken;
 export type CreateImageProviderError = InvalidProviderConfig | ImageProviderNameTaken;
 export type CreateImageModelError = ImageModelNameTaken | ImageModelSlugCollision;
 export type AddModelProviderError = ModelAlreadyRouted | ModelPositionTaken | LlmProviderNotFound;

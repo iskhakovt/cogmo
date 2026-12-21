@@ -13,8 +13,7 @@ export type TurnSettled =
 
 /** What one turn's corrections step did; small and JSON-safe, so a replay returns it as it is. */
 export type TurnOutcome =
-  | { kind: "applied"; result: ExtractionResult; droppedNoEvidence: number }
-  | TurnSettled;
+  { kind: "applied"; result: ExtractionResult; droppedNoEvidence: number } | TurnSettled;
 
 /** What one turn's memories step did. */
 export type MemoryTurnOutcome =

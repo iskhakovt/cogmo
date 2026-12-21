@@ -85,9 +85,7 @@ export interface ConnectorHubOptions {
 type RunResult = Result<JobOutcome, JobRunError>;
 
 type JobState =
-  | { status: "dispatched" }
-  | { status: "accepted" }
-  | { status: "ended"; outcome: RunResult };
+  { status: "dispatched" } | { status: "accepted" } | { status: "ended"; outcome: RunResult };
 
 interface JobEntry {
   readonly connectorId: string;

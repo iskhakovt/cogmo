@@ -64,8 +64,7 @@ interface Raster {
 }
 
 type Encoding =
-  | { kind: "png"; palette: boolean }
-  | { kind: "jpeg"; quality: number; chroma: "4:4:4" | "4:2:0" };
+  { kind: "png"; palette: boolean } | { kind: "jpeg"; quality: number; chroma: "4:4:4" | "4:2:0" };
 
 /** Decode, orient, fit 2000×2000, encode, cap at 3,750,000 bytes. sharp refusing the input (unsupported/blocked format, failOn warning, truncated, timeout) → err("undecodable"); over the 100-megapixel guard → err("too_large"). Any other throw propagates. */
 export async function normalizeImage(

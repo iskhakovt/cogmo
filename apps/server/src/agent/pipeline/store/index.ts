@@ -292,9 +292,7 @@ interface RunCursor {
 }
 
 type RunTransition =
-  | { kind: "transitioned" }
-  | ({ kind: "stale" } & RunCursor)
-  | { kind: "not_found" };
+  { kind: "transitioned" } | ({ kind: "stale" } & RunCursor) | { kind: "not_found" };
 
 /** Result of recording a stage output and moving the run forward. */
 type RunAdvance = { kind: "advanced" } | ({ kind: "stale" } & RunCursor) | { kind: "not_found" };

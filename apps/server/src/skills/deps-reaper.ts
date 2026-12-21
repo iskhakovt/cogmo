@@ -96,8 +96,7 @@ export interface ReapSkillVenvsResult {
 }
 
 export type ReapSkillVenvsError =
-  | { kind: "transport_failed"; message: string }
-  | { kind: "reap_failed"; message: string };
+  { kind: "transport_failed"; message: string } | { kind: "reap_failed"; message: string };
 
 /**
  * Sweep unreachable per-lockfile-hash venvs under `/skill-venvs/`. Works

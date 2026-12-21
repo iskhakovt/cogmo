@@ -18,8 +18,7 @@ export interface ImportedSchemas {
  * session could not start, crashed or timed out).
  */
 export type SchemaImportError =
-  | { kind: "refused"; message: string }
-  | { kind: "unavailable"; message: string };
+  { kind: "refused"; message: string } | { kind: "unavailable"; message: string };
 
 /**
  * What an import's reply says (design/skills.md → Contracts). `inputs` must be
