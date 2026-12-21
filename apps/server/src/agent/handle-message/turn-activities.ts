@@ -482,3 +482,30 @@ export interface TurnReconcileActivities {
   rewakeSettlement(args: OwedSettlement): Promise<RewakeSettlementVerdict>;
   listOwedDeliveries(args: ReconcileScanArgs): Promise<{ deliveries: ReadonlyArray<OwedDelivery> }>;
 }
+
+// --- turn-retention ---
+
+/**
+ * One sweep's bounds: rows per transaction, and transactions per path, so
+ * one attempt stays far inside its timeout. The rest wait for the next run.
+ */
+export interface SweepTurnRowsArgs {
+  batchSize: number;
+  maxBatches: number;
+}
+
+/**
+ * What a sweep deleted: the terminal turns whose child rows went, the
+ * `reply_deliveries` rows it deleted on either path, and how many of those
+ * were still `owed`, each a reply lost to its session.
+ */
+export interface TurnRetentionSweep {
+  turns: number;
+  deliveries: number;
+  lostDeliveries: number;
+}
+
+/** The retention sweep's one activity (design/turn-workflow.md → Retention). */
+export interface TurnRetentionActivities {
+  sweepTurnRows(args: SweepTurnRowsArgs): Promise<TurnRetentionSweep>;
+}

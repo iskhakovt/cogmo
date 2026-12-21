@@ -62,6 +62,8 @@ declare module "vitest" {
      * for a one-shot CLI assertion can `docker exec` against this id.
      */
     appContainerId: string;
+    /** The e2e app container's web port, as the host reaches it: the Direct routes. */
+    e2eWebUrl: string;
     /**
      * Path of the PGlite data-dir dump every `createTestDatabase()` restores.
      * Provided by `src/test/pglite-setup.ts` to each project that lists it.
