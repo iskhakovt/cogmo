@@ -2,13 +2,21 @@
  * One run of `route-wake` (`turn-functions.ts`, design/turn-workflow.md →
  * Routing a wake): an `inbound/ready` routed by the `routeWake` activity,
  * which Defers a window wake's rows to a held turn or records the owed
- * `turn/wake` the turn lane admits on, and sends the pause notice a
- * `notify_paused` route owes, best-effort. The run's id is the dispatcher's
+ * `turn/wake` the turn lane admits on, sends the pause notice a
+ * `notify_paused` route owes, best-effort, and signals `turnInterrupt` to the
+ * turn an `interrupt` route asked to stop. The run's id is the dispatcher's
  * over the event id, so a redelivery within retention starts no second run,
  * and one past it re-routes against the current rows.
  */
 
-import { log, proxyActivities } from "@temporalio/workflow";
+import {
+  ApplicationFailure,
+  getExternalWorkflowHandle,
+  isCancellation,
+  log,
+  proxyActivities,
+  TemporalFailure,
+} from "@temporalio/workflow";
 import { match, P } from "ts-pattern";
 import type { InboundReadyData } from "../inngest/events.js";
 import { rethrowUnlessActivityFailure } from "../temporal/activity-failure.js";
@@ -21,6 +29,7 @@ import type {
   RouteWakeVerdict,
   TurnWakeOrigin,
 } from "./handle-message/turn-activities.js";
+import { turnInterruptSignal } from "./handle-message/turn-interrupt.js";
 
 const { routeWake } = proxyActivities<RouteWakeActivities>(ROUTE_WAKE_OPTIONS);
 const { notifyPaused } = proxyActivities<RouteWakeActivities>(NOTIFY_PAUSED_OPTIONS);
@@ -43,13 +52,9 @@ export async function routeWakeWorkflow(
     .with({ kind: "notify_paused" }, ({ turnId, generation }) =>
       notifyPausedBestEffort({ conversationId, turnId, generation }, event.id),
     )
-    .with({ kind: "interrupt" }, async ({ turnId }) => {
-      log.warn("route-wake: interrupt recorded; no signal sent", {
-        conversationId,
-        wakeEventId: event.id,
-        turnId,
-      });
-    })
+    .with({ kind: "interrupt" }, ({ turnId, executionKey }) =>
+      signalInterrupt({ conversationId, wakeEventId: event.id, turnId, executionKey }),
+    )
     .with(
       { kind: "none" },
       { kind: "deferred" },
@@ -68,6 +73,38 @@ async function notifyPausedBestEffort(args: NotifyPausedArgs, wakeEventId: strin
   } catch (error) {
     rethrowUnlessActivityFailure(error);
     log.warn("route-wake: pause notice out of attempts", { ...args, wakeEventId });
+  }
+}
+
+/** The failure type a signal to a closed or unknown workflow fails with. */
+const NOT_FOUND = "ExternalWorkflowExecutionNotFound";
+
+/**
+ * Wake the turn's workflow to read its request. The request is in Postgres,
+ * so a failed signal is logged and the run completes: the turn reads it at
+ * its next safe point. A workflow that has closed fails the signal
+ * `ExternalWorkflowExecutionNotFound`, which is success: the request is
+ * ignored, and the settlement wake answers the deferred rows.
+ */
+async function signalInterrupt(ids: {
+  conversationId: string;
+  wakeEventId: string;
+  turnId: string;
+  executionKey: string;
+}): Promise<void> {
+  try {
+    await getExternalWorkflowHandle(ids.executionKey).signal(turnInterruptSignal);
+  } catch (error) {
+    if (isCancellation(error) || !(error instanceof TemporalFailure)) throw error;
+    if (error instanceof ApplicationFailure && error.type === NOT_FOUND) {
+      log.info("route-wake: interrupt signal found the turn closed", ids);
+      return;
+    }
+    log.warn("route-wake: interrupt signal failed", {
+      ...ids,
+      errorName: error.name,
+      failureType: error instanceof ApplicationFailure ? error.type : null,
+    });
   }
 }
 
