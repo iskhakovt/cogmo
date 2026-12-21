@@ -29,13 +29,14 @@ import { codingVerifyStateQuery } from "./verify.workflow.js";
 
 /**
  * What a scripted activity does: its default, an exit, a recorded throw, a
- * plain throw, wait for its cancel, take `ms` before its default, or (the
- * release) report `unconfirmed`.
+ * plain throw, a plain throw on its first attempt only, wait for its cancel,
+ * take `ms` before its default, or (the release) report `unconfirmed`.
  */
 type Step =
   | { kind: "exit"; exit: RunExit }
   | { kind: "recorded"; exit: RunExit }
   | { kind: "throw" }
+  | { kind: "throw_first" }
   | { kind: "until_cancelled" }
   | { kind: "sleep"; ms: number }
   | { kind: "unconfirmed" };
@@ -79,6 +80,10 @@ async function scripted<T>(
   if (step.kind === "exit") return { ok: false, error: step.exit };
   if (step.kind === "recorded") throw recordedAtSource(step.exit);
   if (step.kind === "throw") throw new Error(`${name} broke`);
+  if (step.kind === "throw_first") {
+    if (Context.current().info.attempt === 1) throw new Error(`${name} broke once`);
+    return { ok: true, value };
+  }
   if (step.kind === "sleep") {
     await new Promise((resolve) => setTimeout(resolve, step.ms));
     return { ok: true, value };
@@ -353,6 +358,31 @@ describe("codingVerifyWorkflow", () => {
     });
     expect(names(taskId).slice(-2)).toEqual(EXIT);
   });
+
+  it("retries a lost pre-submit and decides from the retry", async () => {
+    const { taskId, workflowId } = await start(0, { runPresubmit: { kind: "throw_first" } });
+
+    expect(await result(workflowId)).toBe("pr_open");
+    expect(count(taskId, "runPresubmit")).toBe(2);
+    expect(count(taskId, "recordRunFailure")).toBe(0);
+  });
+
+  it("goes on to the PR when a markPushed that timed out is found pushed under the run's token", async () => {
+    const { taskId, workflowId } = await start(
+      0,
+      { markPushed: { kind: "until_cancelled" } },
+      { handOff: "handed_off" },
+    );
+
+    expect(await result(workflowId)).toBe("pr_open");
+    expect(names(taskId).slice(-4)).toEqual([
+      "markPushed",
+      "readVerifyHandOff",
+      "openPullRequest",
+      "recordPrOpened",
+    ]);
+    expect(count(taskId, "recordRunFailure")).toBe(0);
+  }, 60_000);
 
   it("goes on to the PR when a lost markPushed is found pushed under the run's token", async () => {
     const { taskId, workflowId, token } = await start(

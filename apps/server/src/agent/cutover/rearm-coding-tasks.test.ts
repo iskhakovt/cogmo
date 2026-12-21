@@ -57,7 +57,7 @@ function harness(tasks: CutoverTask[], sandboxKind: "configured" | "absent" = "c
   const codingSandbox =
     sandboxKind === "configured"
       ? ({ kind: "configured", sandbox, askpassBaseDir: ASKPASS_BASE } as const)
-      : ({ kind: "absent" } as const);
+      : ({ kind: "absent", askpassBaseDir: ASKPASS_BASE } as const);
   const owedEvents = mock<Pick<OwedEventStore, "record">>();
   owedEvents.record.mockResolvedValue([]);
   const dispatcher = mock<Pick<Dispatcher, "emit" | "startRun">>();
@@ -338,11 +338,13 @@ describe("rearmCodingTasks", () => {
       ],
       "absent",
     );
+    const dir = askpassDir("t-verifying");
 
     expect((await h.run())._unsafeUnwrap()).toBe(2);
 
     expect(h.order).toEqual(["abandon:t-verifying", "abandon:t-verify"]);
     expect(h.dispatcher.emit).not.toHaveBeenCalled();
+    expect(existsSync(dir)).toBe(false);
   });
 
   it("removes a verifying task's containers and askpass dir, stamped under its claimant, then abandons it", async () => {

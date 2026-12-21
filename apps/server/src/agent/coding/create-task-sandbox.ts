@@ -3,15 +3,18 @@
  * in, labelled with the task, and write its `container_id` under the run's
  * token, with the execute phase's sandbox usage block. Verify's container
  * mounts the task's askpass dir, written after the removal, which wipes it,
- * and writes neither. The task's containers are removed first: a container another process instance started may still
- * run that instance's execs, and one a hand-back failed to remove shares the
- * task's worktree. The Claude token is loaded here, where it is used, and goes
- * no further than the container's env.
+ * and writes neither. The task's containers are removed first: a container
+ * another process instance started may still run that instance's execs, and
+ * one a hand-back failed to remove shares the task's worktree. The Claude
+ * token is loaded here, where it is used, and goes no further than the
+ * container's env. Each effect is fenced (`fenceEffect`), so an attempt that
+ * outlived its timeout creates nothing after the run's exit.
  */
 
 import { err, ok, type Result, ResultAsync } from "neverthrow";
 import { match } from "ts-pattern";
 import { logger } from "../../logger.js";
+import { cleanupAskpass } from "../../sandbox/askpass.js";
 import {
   type AskpassSpec,
   isLocalDockerSessionState,
@@ -20,12 +23,12 @@ import {
   type SandboxSessionState,
 } from "../../sandbox/index.js";
 import type { ResourceLimits } from "../../sandbox/types.js";
-import { provisionVerifyAskpass } from "./askpass-lease.js";
 import { loadTaskAndRepo } from "./coding-run.js";
 import {
   confirmOwned,
   exitOfFailure,
   failOwnedTask,
+  fenceEffect,
   type OwnedWriteDeps,
   ownedWrite,
   type RunOwner,
@@ -39,6 +42,7 @@ import {
   taskSessionSpec,
 } from "./task-sandbox.js";
 import type { TaskFailure } from "./types.js";
+import { provisionVerifyAskpass } from "./verify-askpass.js";
 
 const log = logger.child({ component: "coding.create-task-sandbox" });
 
@@ -63,29 +67,82 @@ const PREVIOUS_CONTAINER_UNREMOVED: TaskFailure = {
   detail: "the task's previous container could not be removed",
 };
 
+type CreateTaskSandboxUseCaseDeps = CreateTaskSandboxDeps & {
+  sandbox: Pick<SandboxClient, "deleteByTaskId">;
+  /** Host root of the per-task askpass dirs verify's container mounts. */
+  askpassBaseDir: string;
+};
+
 /**
  * A create that throws may leave a labelled container; the exit's release
  * sweeps the label. A run that lost the task after the create leaves the
  * container to the exit (`left` ended) or the reaper's passes (`left`
- * moved).
+ * moved). `signal` is the activity's cancellation, aborted at its timeout.
  */
 export async function createTaskSandbox(
-  deps: CreateTaskSandboxDeps & {
-    sandbox: Pick<SandboxClient, "deleteByTaskId">;
-    /** Host root of the per-task askpass dirs verify's container mounts. */
-    askpassBaseDir: string;
-  },
+  deps: CreateTaskSandboxUseCaseDeps,
   args: CreateTaskSandboxArgs,
+  signal: AbortSignal,
 ): Promise<Result<SandboxSessionState, RunExit>> {
   const removed = await removeTaskContainers(deps, args);
   if (removed.isErr()) return err(removed.error);
-  const askpass = await match(args.phase)
-    .returnType<Promise<Result<AskpassSpec | undefined, RunExit>>>()
-    .with("verify", () => provisionVerifyAskpass(deps, args))
-    .with("plan", "execute", async () => ok(undefined))
+  return match(args.phase)
+    .returnType<Promise<Result<SandboxSessionState, RunExit>>>()
+    .with("verify", () => createVerifySandbox(deps, args, signal))
+    .with("plan", "execute", async () => {
+      const fenced = await fenceEffect(deps, args, signal);
+      if (fenced.isErr()) return err(fenced.error);
+      return (await createTaskContainer(deps, args)).map((session) => session.state);
+    })
     .exhaustive();
+}
+
+/**
+ * Verify's create: the askpass dir written behind a fence, then the fence
+ * again before the create and after it, since a create writes no row that
+ * would refuse a run that lost the task. A refused fence removes the dir this
+ * attempt wrote, unless a successor holds the task; a container created
+ * before the refusal is left to the reaper's TTL pass, since a removal by the
+ * task's label could take the exit's salvage container.
+ */
+async function createVerifySandbox(
+  deps: CreateTaskSandboxUseCaseDeps,
+  args: CreateTaskSandboxArgs,
+  signal: AbortSignal,
+): Promise<Result<SandboxSessionState, RunExit>> {
+  const askpass = await provisionVerifyAskpass(deps, args, signal);
   if (askpass.isErr()) return err(askpass.error);
-  return (await createTaskContainer(deps, args, askpass.value)).map((session) => session.state);
+  const beforeCreate = await fenceOrRelease(deps, args, signal);
+  if (beforeCreate.isErr()) return err(beforeCreate.error);
+  const created = await createTaskContainer(deps, args, askpass.value);
+  if (created.isErr()) return err(created.error);
+  const afterCreate = await fenceOrRelease(deps, args, signal);
+  if (afterCreate.isErr()) {
+    log.warn({ taskId: args.taskId }, "verify container created for a run that lost the task");
+    return err(afterCreate.error);
+  }
+  return ok(created.value.state);
+}
+
+/** The fence; when it refuses or throws, the askpass dir goes, unless a successor holds the task. */
+async function fenceOrRelease(
+  deps: CreateTaskSandboxUseCaseDeps,
+  owner: RunOwner,
+  signal: AbortSignal,
+): Promise<Result<void, RunExit>> {
+  const release = (): void =>
+    cleanupAskpass({ baseDir: deps.askpassBaseDir, rootTaskId: owner.taskId });
+  const fenced = await fenceEffect(deps, owner, signal).catch((aborted: unknown) => {
+    release();
+    throw aborted;
+  });
+  if (fenced.isErr()) {
+    match(fenced.error)
+      .with({ kind: "left", via: "moved" }, () => undefined)
+      .with({ kind: "left", via: "ended" }, { kind: "recorded" }, () => release())
+      .exhaustive();
+  }
+  return fenced;
 }
 
 /**

@@ -16,9 +16,9 @@ import { cleanupAskpass } from "../../sandbox/askpass.js";
 import type { SandboxClient } from "../../sandbox/index.js";
 import { refusedOf } from "../../temporal/store/index.js";
 import {
-  confirmOwned,
   exitOfLeft,
   failedExit,
+  fenceEffect,
   type OwnedWriteDeps,
   type RunOwner,
 } from "./fail-owned-task.js";
@@ -34,23 +34,28 @@ export interface ReleaseVerifySandboxDeps extends OwnedWriteDeps {
 }
 
 /**
- * The `releaseVerifySandbox` activity: once the run reads itself the owner,
- * the task's containers removed through their rows and the askpass dir
+ * The `releaseVerifySandbox` activity: behind the fence, the task's
+ * containers removed through their rows; behind it again, the askpass dir
  * released. A removal that fails is logged, and the container is left to the
  * next create, which removes the task's containers before it creates, or the
- * reaper.
+ * reaper. An attempt past its timeout, or one whose run no longer owns the
+ * task, removes nothing more, so it never takes the exit's salvage container
+ * or askpass dir; a stall inside the removal itself is the window left.
  */
 export async function releaseVerifySandbox(
   deps: ReleaseVerifySandboxDeps,
   args: RunOwner,
+  signal: AbortSignal,
 ): Promise<Result<"released", RunExit>> {
-  const owned = await confirmOwned(deps, args);
+  const owned = await fenceEffect(deps, args, signal);
   if (owned.isErr()) return err(owned.error);
   await deps.sandbox.deleteByTaskId(args.taskId).catch((deleteErr: unknown) => {
     log.warn({ err: deleteErr, taskId: args.taskId }, "verify container removal unconfirmed");
   });
   // After the removal, which also wipes the bind-mount source: the release
   // is idempotent, and removes the dir when the removal failed.
+  const stillOwned = await fenceEffect(deps, args, signal);
+  if (stillOwned.isErr()) return err(stillOwned.error);
   cleanupAskpass({ baseDir: deps.askpassBaseDir, rootTaskId: args.taskId });
   return ok("released");
 }

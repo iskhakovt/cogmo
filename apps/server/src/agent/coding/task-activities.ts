@@ -2,7 +2,9 @@
  * The coding runs' activities (design/coding-delegation.md → Activities):
  * each one use case with its deps bound at boot. A forward activity owned by
  * the run goes through `recordingActivity`; a long one heartbeats, and a
- * session runs under the task watch. The ones that touch only the database
+ * session runs under the task watch. One with a fenced effect heartbeats too,
+ * since only a heartbeat learns that the server timed the attempt out and
+ * fires its cancellation signal. The ones that touch only the database
  * are registered with or without a coding sandbox, so a run that can't plan
  * still records its failure and the lane's report still reconciles.
  */
@@ -223,7 +225,7 @@ export function createCodingTaskActivities(deps: CodingTaskActivityDeps): Coding
     ),
     ensureTaskImage: (args) => heartbeating((signal) => ensureTaskImage(deps, args, signal)),
     createTaskSandbox: recordingActivity("createTaskSandbox", recording, (args) =>
-      createTaskSandbox(deps, args),
+      heartbeating((signal) => createTaskSandbox(deps, args, signal)),
     ),
     runPlanSession: recordingActivity("runPlanSession", recording, (args) =>
       heartbeating((cancellation) =>
@@ -251,7 +253,7 @@ export function createCodingTaskActivities(deps: CodingTaskActivityDeps): Coding
       ),
     ),
     releaseVerifySandbox: resultActivity(
-      (args: RunOwner) => releaseVerifySandbox(deps, args),
+      (args: RunOwner) => heartbeating((signal) => releaseVerifySandbox(deps, args, signal)),
       RUN_EXIT_DISPOSITIONS,
     ),
     runPresubmit: recordingActivity("runPresubmit", recording, (args) =>
@@ -267,12 +269,12 @@ export function createCodingTaskActivities(deps: CodingTaskActivityDeps): Coding
     ),
     markPushed: recordingActivity("markPushed", recording, (args) => markPushed(deps, args)),
     openPullRequest: recordingActivity("openPullRequest", recording, (args) =>
-      openPullRequest(deps, args),
+      heartbeating((signal) => openPullRequest(deps, args, signal)),
     ),
     recordPrOpened: recordingActivity("recordPrOpened", recording, (args) =>
-      recordPrOpened(deps, args),
+      heartbeating((signal) => recordPrOpened(deps, args, signal)),
     ),
-    reconcileTaskPr: (args) => reconcileTaskPr(deps, args),
+    reconcileTaskPr: (args) => heartbeating((signal) => reconcileTaskPr(deps, args, signal)),
     parkPlan: recordingActivity("parkPlan", recording, (args) => parkPlan(deps, args)),
     notifyPlanFinalized: (args) => notifyPlanFinalized(deps, args),
     releaseTaskSandbox: (args) => releaseTaskSandbox(deps, args),

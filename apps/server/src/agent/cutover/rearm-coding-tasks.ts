@@ -27,8 +27,8 @@
  * - `pushed`: the same cleanup and an open PR from the task's branch
  *   attached, then `cutover_abandoned`.
  *
- * With no coding sandbox configured, a task waiting on a run is
- * `cutover_abandoned`, since no run could take it. Every item uses
+ * With no coding sandbox configured, a task waiting on a run has its askpass
+ * dir released and is `cutover_abandoned`, since no run could take it. Every item uses
  * its normal path's id, so a re-run lands once, and the claims make a
  * repeated trigger safe. Resolves to the number of tasks re-armed.
  */
@@ -67,7 +67,11 @@ export interface RearmCodingTasksDeps extends RepoIdentityDeps, GitHubDeps {
 
 export type CodingSandboxAtCutover =
   | { kind: "configured"; sandbox: Pick<SandboxClient, "deleteByTaskId">; askpassBaseDir: string }
-  | { kind: "absent" };
+  | {
+      kind: "absent";
+      /** The askpass root a verify run used before the sandbox was unconfigured. */
+      askpassBaseDir: string;
+    };
 
 export async function rearmCodingTasks(
   deps: RearmCodingTasksDeps,
@@ -98,7 +102,8 @@ function rearm(
     match(deps.codingSandbox)
       .returnType<Promise<Result<boolean, DispatchError>>>()
       .with({ kind: "configured" }, trigger)
-      .with({ kind: "absent" }, async () => {
+      .with({ kind: "absent" }, async ({ askpassBaseDir }) => {
+        cleanupAskpass({ baseDir: askpassBaseDir, rootTaskId: task.id });
         await abandon(deps, task.id);
         return ok(true);
       })
@@ -144,7 +149,8 @@ function rearm(
       )
       .with({ status: "pushed" }, async () => {
         const { task: row, repo } = await loadTaskAndRepo(deps, task.id);
-        const prNumber = await attachOpenTaskPr(deps, row, repo);
+        // No activity to cancel it: each request's own deadline bounds the lookup.
+        const prNumber = await attachOpenTaskPr(deps, row, repo, new AbortController().signal);
         if (prNumber !== null) log.info({ taskId: task.id, prNumber }, "cutover: PR attached");
         return sandboxed(async (configured) => {
           await releaseParked(deps, configured, task);

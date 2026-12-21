@@ -8,10 +8,10 @@
  * removal of the task's containers wipes it.
  */
 
-import { ok, type Result } from "neverthrow";
+import { err, ok, type Result } from "neverthrow";
 import { type AskpassMaterials, provisionAskpass } from "../../sandbox/askpass.js";
 import { loadTaskAndRepo } from "./coding-run.js";
-import { failedExit, type OwnedWriteDeps, type RunOwner } from "./fail-owned-task.js";
+import { failedExit, fenceEffect, type OwnedWriteDeps, type RunOwner } from "./fail-owned-task.js";
 import { loadRepoIdentity, type RepoIdentityDeps } from "./repo-identity.js";
 import type { RunExit } from "./run-exit.js";
 
@@ -19,14 +19,21 @@ export interface ProvisionVerifyAskpassDeps extends OwnedWriteDeps, RepoIdentity
   askpassBaseDir: string;
 }
 
-/** A missing GitHub identity fails the task `credentials_unavailable` under the run's token. */
+/**
+ * Writes the dir once the fence passes, so an attempt that outlived its
+ * timeout writes nothing after the exit's cleanup. A missing GitHub identity
+ * fails the task `credentials_unavailable` under the run's token.
+ */
 export async function provisionVerifyAskpass(
   deps: ProvisionVerifyAskpassDeps,
   owner: RunOwner,
+  signal: AbortSignal,
 ): Promise<Result<AskpassMaterials, RunExit>> {
   const { repo } = await loadTaskAndRepo(deps, owner.taskId);
   const identity = await loadRepoIdentity(deps, repo);
   if (identity.isErr()) return failedExit(deps, owner, identity.error);
+  const fenced = await fenceEffect(deps, owner, signal);
+  if (fenced.isErr()) return err(fenced.error);
   return ok(
     provisionAskpass({
       baseDir: deps.askpassBaseDir,

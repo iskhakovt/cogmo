@@ -81,11 +81,13 @@ const { releaseVerifySandbox } = proxyActivities<CodingTaskActivities>({
   retry: { maximumAttempts: 1 },
 });
 
+// Retried: an attempt finds the verdict an earlier one committed under the
+// run and pass and decides from it with no second dry run.
 const { runPresubmit } = proxyActivities<CodingTaskActivities>({
   ...FORWARD,
   startToCloseTimeout: "6m",
   heartbeatTimeout: "1m",
-  retry: { maximumAttempts: 1 },
+  retry: { maximumAttempts: 3 },
 });
 
 const { handBackForFix, failPresubmit, markPushed } = proxyActivities<CodingTaskActivities>({

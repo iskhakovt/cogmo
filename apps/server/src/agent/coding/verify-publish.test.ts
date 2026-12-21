@@ -15,6 +15,9 @@ import { createTestDatabase, truncateAll } from "../../test/pglite.js";
 import { DrizzleCodingStore } from "./store/index.js";
 import { commitAndPush, markPushed, recordPrOpened } from "./verify-publish.js";
 
+/** An attempt whose activity is live: its cancellation never fires. */
+const LIVE = new AbortController().signal;
+
 let db: Database;
 let tx: Transactor;
 let close: () => Promise<void>;
@@ -142,12 +145,16 @@ describe("recordPrOpened", () => {
   it("attaches the PR and moves pushed → pr_open with pr-opened owed", async () => {
     const taskId = await pushedTask();
 
-    const recorded = await recordPrOpened(deps(prClient({ number: 9, sha: SHA }).factory), {
-      taskId,
-      token: TOKEN,
-      prNumber: 9,
-      branchSha: SHA,
-    });
+    const recorded = await recordPrOpened(
+      deps(prClient({ number: 9, sha: SHA }).factory),
+      {
+        taskId,
+        token: TOKEN,
+        prNumber: 9,
+        branchSha: SHA,
+      },
+      LIVE,
+    );
 
     expect(expectOk(recorded)).toBe("advanced");
     const task = await row(taskId);
@@ -174,7 +181,7 @@ describe("recordPrOpened", () => {
       }),
     );
 
-    expect(expectOk(await recordPrOpened(deps(client), args))).toBe("advanced");
+    expect(expectOk(await recordPrOpened(deps(client), args, LIVE))).toBe("advanced");
     expect((await row(taskId)).status).toBe("pr_open");
   });
 
@@ -189,6 +196,7 @@ describe("recordPrOpened", () => {
         prNumber: 9,
         branchSha: SHA,
       },
+      LIVE,
     );
 
     expect(recorded._unsafeUnwrapErr()).toEqual({ kind: "recorded", reason: "pr_open_failed" });
@@ -201,9 +209,9 @@ describe("recordPrOpened", () => {
     const taskId = await pushedTask();
     const args = { taskId, token: TOKEN, prNumber: 9, branchSha: SHA };
     const client = prClient({ number: 9, sha: SHA }).factory;
-    expectOk(await recordPrOpened(deps(client), args));
+    expectOk(await recordPrOpened(deps(client), args, LIVE));
 
-    expect((await recordPrOpened(deps(client), args))._unsafeUnwrapErr()).toEqual({
+    expect((await recordPrOpened(deps(client), args, LIVE))._unsafeUnwrapErr()).toEqual({
       kind: "left",
       via: "ended",
       status: "pr_open",
@@ -218,12 +226,16 @@ describe("recordPrOpened", () => {
     const taskId = await pushedTask();
     const client = prClient(requestError(404, "Not Found"));
 
-    const recorded = await recordPrOpened(deps(client.factory), {
-      taskId,
-      token: TOKEN,
-      prNumber: 9,
-      branchSha: SHA,
-    });
+    const recorded = await recordPrOpened(
+      deps(client.factory),
+      {
+        taskId,
+        token: TOKEN,
+        prNumber: 9,
+        branchSha: SHA,
+      },
+      LIVE,
+    );
 
     expect(recorded._unsafeUnwrapErr()).toEqual({ kind: "recorded", reason: "pr_open_failed" });
     expect((await row(taskId)).failureDetail).toContain("PR #9 could not be read");
@@ -234,12 +246,16 @@ describe("recordPrOpened", () => {
     const taskId = await pushedTask();
     const client = prClient(requestError(502, "Bad Gateway"), { number: 9, sha: SHA });
 
-    const recorded = await recordPrOpened(deps(client.factory), {
-      taskId,
-      token: TOKEN,
-      prNumber: 9,
-      branchSha: SHA,
-    });
+    const recorded = await recordPrOpened(
+      deps(client.factory),
+      {
+        taskId,
+        token: TOKEN,
+        prNumber: 9,
+        branchSha: SHA,
+      },
+      LIVE,
+    );
 
     expect(expectOk(recorded)).toBe("advanced");
     expect((await row(taskId)).status).toBe("pr_open");
@@ -250,12 +266,16 @@ describe("recordPrOpened", () => {
     const taskId = await pushedTask();
     await tx((trx) => store.attachTaskPr(trx, taskId, PARKED_PR_METADATA));
 
-    const recorded = await recordPrOpened(deps(prClient({ number: 9, sha: SHA }).factory), {
-      taskId,
-      token: TOKEN,
-      prNumber: 9,
-      branchSha: SHA,
-    });
+    const recorded = await recordPrOpened(
+      deps(prClient({ number: 9, sha: SHA }).factory),
+      {
+        taskId,
+        token: TOKEN,
+        prNumber: 9,
+        branchSha: SHA,
+      },
+      LIVE,
+    );
 
     expect(recorded._unsafeUnwrapErr()).toEqual({ kind: "recorded", reason: "pr_open_failed" });
     const task = await row(taskId);
@@ -270,12 +290,16 @@ describe("recordPrOpened", () => {
     const taskId = await pushedTask();
     await tx((trx) => store.cancelTaskIfActive(trx, taskId, "user_cancelled"));
 
-    const recorded = await recordPrOpened(deps(prClient({ number: 9, sha: SHA }).factory), {
-      taskId,
-      token: TOKEN,
-      prNumber: 9,
-      branchSha: SHA,
-    });
+    const recorded = await recordPrOpened(
+      deps(prClient({ number: 9, sha: SHA }).factory),
+      {
+        taskId,
+        token: TOKEN,
+        prNumber: 9,
+        branchSha: SHA,
+      },
+      LIVE,
+    );
 
     expect(recorded._unsafeUnwrapErr()).toEqual({
       kind: "left",

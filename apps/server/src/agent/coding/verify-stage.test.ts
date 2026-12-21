@@ -122,6 +122,19 @@ describe("runVerify", () => {
     expect((await row(taskId)).verifyOutput).toBe("okdone\n");
   });
 
+  it("masks a token a NUL byte splits", async () => {
+    const taskId = await verifyingTask();
+    const head = "ghp_abcdefghij";
+    const tail = "klmnopqrstuvwxyz0123456789";
+    const s = suite({ output: `token ${head}\u0000${tail}\n`, exitCode: 0 });
+
+    expectOk(await runVerify(s.deps, s.args(taskId), BOUNDS));
+
+    const stored = (await row(taskId)).verifyOutput ?? "";
+    expect(stored).not.toContain(`${head}${tail}`);
+    expect(stored).toContain("REDACTED");
+  });
+
   it("a failing suite fails the task with its output and owes verify-complete with task-failed", async () => {
     const taskId = await verifyingTask();
     const s = suite({ output: "1 failed\n", exitCode: 3 });

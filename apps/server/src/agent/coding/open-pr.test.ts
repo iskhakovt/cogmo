@@ -21,6 +21,9 @@ import {
 } from "./open-pr.js";
 import { type CodingTaskStatus, DrizzleCodingStore } from "./store/index.js";
 
+/** An attempt whose activity is live: its cancellation never fires. */
+const LIVE = new AbortController().signal;
+
 function fakeOctokit(create: ReturnType<typeof vi.fn>): Octokit {
   return { pulls: { create } } as unknown as Octokit;
 }
@@ -355,7 +358,7 @@ describe("with the task's row", () => {
       const c = client({});
 
       expect(
-        expectOk(await openPullRequest(c.deps, { taskId, token: TOKEN, branchSha: SHA })),
+        expectOk(await openPullRequest(c.deps, { taskId, token: TOKEN, branchSha: SHA }, LIVE)),
       ).toEqual({ prNumber: 42 });
       expect(c.list).toHaveBeenCalledWith(
         expect.objectContaining({ owner: "example", repo: "fixture", head: `example:${BRANCH}` }),
@@ -375,7 +378,7 @@ describe("with the task's row", () => {
       const c = client({ list: vi.fn().mockResolvedValue({ data: [openPr(7)] }) });
 
       expect(
-        expectOk(await openPullRequest(c.deps, { taskId, token: TOKEN, branchSha: SHA })),
+        expectOk(await openPullRequest(c.deps, { taskId, token: TOKEN, branchSha: SHA }, LIVE)),
       ).toEqual({ prNumber: 7 });
       expect(c.create).not.toHaveBeenCalled();
     });
@@ -389,7 +392,7 @@ describe("with the task's row", () => {
       });
 
       expect(
-        expectOk(await openPullRequest(c.deps, { taskId, token: TOKEN, branchSha: SHA })),
+        expectOk(await openPullRequest(c.deps, { taskId, token: TOKEN, branchSha: SHA }, LIVE)),
       ).toEqual({ prNumber: 42 });
     });
 
@@ -406,7 +409,7 @@ describe("with the task's row", () => {
       const c = client({ list, create: vi.fn().mockRejectedValue(error()) });
 
       expect(
-        expectOk(await openPullRequest(c.deps, { taskId, token: TOKEN, branchSha: SHA })),
+        expectOk(await openPullRequest(c.deps, { taskId, token: TOKEN, branchSha: SHA }, LIVE)),
       ).toEqual({ prNumber: 8 });
       expect((await tx((trx) => store.getTask(trx, taskId)))?.status).toBe("pushed");
     });
@@ -423,12 +426,53 @@ describe("with the task's row", () => {
 
         expect(
           (
-            await openPullRequest(c.deps, { taskId, token: TOKEN, branchSha: SHA })
+            await openPullRequest(c.deps, { taskId, token: TOKEN, branchSha: SHA }, LIVE)
           )._unsafeUnwrapErr(),
         ).toEqual({ kind: "recorded", reason });
         expect((await tx((trx) => store.getTask(trx, taskId)))?.failureReason).toBe(reason);
       },
     );
+
+    it("creates no PR when the task fails while the lookup is in flight", async () => {
+      const taskId = await taskAt("pushed");
+      const list = vi.fn().mockImplementation(async () => {
+        // The attempt outlived its timeout, and the run's exit failed the task.
+        await tx((trx) =>
+          store.failTaskIfOwned(trx, taskId, TOKEN, {
+            reason: "run_terminated",
+            detail: "openPullRequest timed out",
+          }),
+        );
+        return { data: [] };
+      });
+      const c = client({ list });
+
+      expect(
+        (
+          await openPullRequest(c.deps, { taskId, token: TOKEN, branchSha: SHA }, LIVE)
+        )._unsafeUnwrapErr(),
+      ).toEqual({ kind: "left", via: "ended", status: "failed" });
+      expect(c.create).not.toHaveBeenCalled();
+    });
+
+    it("ends the lookup with the activity's cancellation", async () => {
+      const taskId = await taskAt("pushed");
+      const cancellation = new AbortController();
+      const list = vi
+        .fn()
+        .mockImplementation(async (params: { request: { signal: AbortSignal } }) => {
+          cancellation.abort();
+          expect(params.request.signal.aborted).toBe(true);
+          throw params.request.signal.reason;
+        });
+      const c = client({ list });
+
+      await expect(
+        openPullRequest(c.deps, { taskId, token: TOKEN, branchSha: SHA }, cancellation.signal),
+      ).rejects.toThrow();
+      expect(list).toHaveBeenCalledTimes(1);
+      expect(c.create).not.toHaveBeenCalled();
+    });
 
     it("opens nothing for a task the run no longer holds", async () => {
       const taskId = await taskAt("pushed");
@@ -437,7 +481,7 @@ describe("with the task's row", () => {
 
       expect(
         (
-          await openPullRequest(c.deps, { taskId, token: TOKEN, branchSha: SHA })
+          await openPullRequest(c.deps, { taskId, token: TOKEN, branchSha: SHA }, LIVE)
         )._unsafeUnwrapErr(),
       ).toEqual({ kind: "left", via: "ended", status: "cancelled" });
       expect(c.list).not.toHaveBeenCalled();
@@ -452,7 +496,7 @@ describe("with the task's row", () => {
         list: vi.fn().mockResolvedValue({ data: [openPr(4, { sha: "d".repeat(40) })] }),
       });
 
-      expect(await reconcileTaskPr(c.deps, { taskId })).toEqual({ prNumber: 4 });
+      expect(await reconcileTaskPr(c.deps, { taskId }, LIVE)).toEqual({ prNumber: 4 });
       const task = expectDefined(await tx((trx) => store.getTask(trx, taskId)), "the task");
       expect(task.status).toBe("failed");
       expect(task.prMetadata).toMatchObject({ number: 4, branchSha: "d".repeat(40) });
@@ -463,7 +507,7 @@ describe("with the task's row", () => {
       await tx((trx) => store.attachTaskPr(trx, taskId, PARKED_PR_METADATA));
       const c = client({});
 
-      expect(await reconcileTaskPr(c.deps, { taskId })).toEqual({
+      expect(await reconcileTaskPr(c.deps, { taskId }, LIVE)).toEqual({
         prNumber: PARKED_PR_METADATA.number,
       });
       expect(c.list).not.toHaveBeenCalled();
@@ -474,8 +518,8 @@ describe("with the task's row", () => {
       const ended = await taskAt("cancelled");
       const c = client({ list: vi.fn().mockRejectedValue(new Error("503")) });
 
-      expect(await reconcileTaskPr(c.deps, { taskId: live })).toEqual({ prNumber: null });
-      expect(await reconcileTaskPr(c.deps, { taskId: ended })).toEqual({ prNumber: null });
+      expect(await reconcileTaskPr(c.deps, { taskId: live }, LIVE)).toEqual({ prNumber: null });
+      expect(await reconcileTaskPr(c.deps, { taskId: ended }, LIVE)).toEqual({ prNumber: null });
       expect(c.list).toHaveBeenCalledTimes(1);
     });
   });

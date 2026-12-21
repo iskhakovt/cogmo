@@ -15,6 +15,9 @@ import { createTestDatabase, truncateAll } from "../../test/pglite.js";
 import { failPresubmit, handBackForFix, releaseVerifySandbox } from "./presubmit-hand-back.js";
 import { DrizzleCodingStore } from "./store/index.js";
 
+/** An attempt whose activity is live: its cancellation never fires. */
+const LIVE = new AbortController().signal;
+
 let db: Database;
 let tx: Transactor;
 let close: () => Promise<void>;
@@ -76,7 +79,9 @@ describe("releaseVerifySandbox", () => {
     const d = deps();
     mkdirSync(join(askpassBaseDir, taskId), { recursive: true });
 
-    expect(expectOk(await releaseVerifySandbox(d.deps, { taskId, token: TOKEN }))).toBe("released");
+    expect(expectOk(await releaseVerifySandbox(d.deps, { taskId, token: TOKEN }, LIVE))).toBe(
+      "released",
+    );
 
     expect(d.fake.teardownCalls()).toBe(1);
     expect(existsSync(join(askpassBaseDir, taskId))).toBe(false);
@@ -88,7 +93,9 @@ describe("releaseVerifySandbox", () => {
     vi.mocked(d.fake.sandbox.deleteByTaskId).mockRejectedValue(new Error("daemon refused"));
     mkdirSync(join(askpassBaseDir, taskId), { recursive: true });
 
-    expect(expectOk(await releaseVerifySandbox(d.deps, { taskId, token: TOKEN }))).toBe("released");
+    expect(expectOk(await releaseVerifySandbox(d.deps, { taskId, token: TOKEN }, LIVE))).toBe(
+      "released",
+    );
     expect(existsSync(join(askpassBaseDir, taskId))).toBe(false);
   });
 
@@ -98,9 +105,42 @@ describe("releaseVerifySandbox", () => {
     await tx((trx) => store.cancelTaskIfActive(trx, taskId, "user_cancelled"));
 
     expect(
-      (await releaseVerifySandbox(d.deps, { taskId, token: TOKEN }))._unsafeUnwrapErr(),
+      (await releaseVerifySandbox(d.deps, { taskId, token: TOKEN }, LIVE))._unsafeUnwrapErr(),
     ).toEqual({ kind: "left", via: "ended", status: "cancelled" });
     expect(d.fake.teardownCalls()).toBe(0);
+  });
+
+  it("removes nothing once its attempt is past its timeout", async () => {
+    const taskId = await refusedTask();
+    const d = deps();
+    const timedOut = new AbortController();
+    timedOut.abort();
+
+    await expect(
+      releaseVerifySandbox(d.deps, { taskId, token: TOKEN }, timedOut.signal),
+    ).rejects.toThrow();
+    expect(d.fake.teardownCalls()).toBe(0);
+  });
+
+  it("leaves the askpass dir of an exit that took the task during the removal", async () => {
+    const taskId = await refusedTask();
+    const d = deps();
+    vi.mocked(d.fake.sandbox.deleteByTaskId).mockImplementation(async () => {
+      // The attempt outlived its timeout: the run's exit failed the task and
+      // its teardown wrote the salvage's askpass dir.
+      await tx((trx) =>
+        store.failTaskIfOwned(trx, taskId, TOKEN, {
+          reason: "run_terminated",
+          detail: "releaseVerifySandbox timed out",
+        }),
+      );
+      mkdirSync(join(askpassBaseDir, taskId), { recursive: true });
+    });
+
+    expect(
+      (await releaseVerifySandbox(d.deps, { taskId, token: TOKEN }, LIVE))._unsafeUnwrapErr(),
+    ).toEqual({ kind: "left", via: "ended", status: "failed" });
+    expect(existsSync(join(askpassBaseDir, taskId))).toBe(true);
   });
 });
 

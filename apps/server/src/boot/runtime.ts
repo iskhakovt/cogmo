@@ -195,7 +195,7 @@ export async function bootstrapRuntime(
           sandbox: sandbox.codingSandbox,
           askpassBaseDir: env.SANDBOX_ASKPASS_DIR,
         }
-      : { kind: "absent" },
+      : { kind: "absent", askpassBaseDir: env.SANDBOX_ASKPASS_DIR },
     opts.octokitFactory,
   );
 

@@ -22,7 +22,13 @@ import { describeError } from "../../util/describe-error.js";
 import { redactSecretsInText } from "../../util/redact-secrets.js";
 import { withRetry } from "../../util/with-retry.js";
 import { loadTaskAndRepo } from "./coding-run.js";
-import { confirmOwned, failedExit, type OwnedWriteDeps, type RunOwner } from "./fail-owned-task.js";
+import {
+  confirmOwned,
+  failedExit,
+  fenceEffect,
+  type OwnedWriteDeps,
+  type RunOwner,
+} from "./fail-owned-task.js";
 import { loadRepoIdentity, type RepoIdentityDeps } from "./repo-identity.js";
 import type { RunExit } from "./run-exit.js";
 import type { CodingRepoRow, CodingTaskRow } from "./store/index.js";
@@ -30,8 +36,16 @@ import type { TaskFailure } from "./types.js";
 
 const log = logger.child({ component: "coding.open-pr" });
 
-/** How long a create waits before its outcome reads as ambiguous. */
-const CREATE_TIMEOUT_MS = 60_000;
+/**
+ * How long one GitHub request waits: a lookup, a read, or a create, whose
+ * outcome then reads as ambiguous.
+ */
+const GITHUB_REQUEST_TIMEOUT_MS = 60_000;
+
+/** One request's signal: the caller's, or the request's own deadline. */
+function requestSignal(signal: AbortSignal): AbortSignal {
+  return AbortSignal.any([signal, AbortSignal.timeout(GITHUB_REQUEST_TIMEOUT_MS)]);
+}
 
 const TITLE_MAX_CHARS = 70;
 const BODY_PLAN_HEADER = "## Plan";
@@ -201,25 +215,33 @@ interface OpenPr {
 
 /**
  * The PR `number` in `remote`, as GitHub reports it; a failed request is its
- * error. A read, so a network error, a 5xx or a 429 is retried in place.
+ * error. A read, so a network error, a 5xx, a 429 or a request past its
+ * deadline is retried in place, until `signal` aborts.
  */
 export function getPullRequest(
   deps: GitHubDeps,
   identity: GitHubIdentity,
   remote: Remote,
   number: number,
+  signal: AbortSignal,
 ): ResultAsync<OpenPr, unknown> {
   const octokit = octokitFor(deps, identity);
   return ResultAsync.fromPromise(
     withRetry(
-      () => octokit.pulls.get({ owner: remote.owner, repo: remote.repo, pull_number: number }),
+      () =>
+        octokit.pulls.get({
+          owner: remote.owner,
+          repo: remote.repo,
+          pull_number: number,
+          request: { signal: requestSignal(signal) },
+        }),
       {
         retries: 2,
         minTimeoutMs: 200,
         maxTimeoutMs: 2_000,
         maxRetryTimeMs: 20_000,
         context: "coding.get-pull-request",
-        shouldRetry: transientGitHubError,
+        shouldRetry: (error) => !signal.aborted && transientGitHubError(error),
       },
     ),
     (error: unknown) => error,
@@ -239,13 +261,14 @@ function transientGitHubError(error: unknown): boolean {
 
 /**
  * The oldest open PR from `remote`'s own `branch` into `base`, at `sha` when
- * one is given, or null; a failed request is its error. A fork's branch of
- * the same name never matches.
+ * one is given, or null; a failed request, or one past its deadline or
+ * `signal`, is its error. A fork's branch of the same name never matches.
  */
 function findOpenTaskPr(
   octokit: Octokit,
   remote: Remote,
   refs: { branch: string; base: string; sha: string | null },
+  signal: AbortSignal,
 ): ResultAsync<OpenPr | null, unknown> {
   const fullName = `${remote.owner}/${remote.repo}`.toLowerCase();
   return ResultAsync.fromPromise(
@@ -258,6 +281,7 @@ function findOpenTaskPr(
       sort: "created",
       direction: "asc",
       per_page: 100,
+      request: { signal: requestSignal(signal) },
     }),
     (error: unknown) => error,
   ).map(({ data }) => {
@@ -338,11 +362,15 @@ export interface OpenPullRequestArgs extends RunOwner {
  * The `openPullRequest` activity, once the run reads itself the owner. An
  * open PR from the task's branch at `branchSha` is adopted before a create
  * and after a create that failed ambiguously (a timeout, a 5xx, a 422 such
- * as "already exists"): a create is not idempotent upstream.
+ * as "already exists"): a create is not idempotent upstream. Every request
+ * ends at its deadline or at `signal`, the activity's cancellation, and the
+ * create is fenced, so an attempt past its timeout opens no PR for a task
+ * its run has already failed.
  */
 export async function openPullRequest(
   deps: OwnedWriteDeps & RepoIdentityDeps & GitHubDeps,
   args: OpenPullRequestArgs,
+  signal: AbortSignal,
 ): Promise<Result<{ prNumber: number }, RunExit>> {
   const owned = await confirmOwned(deps, args);
   if (owned.isErr()) return err(owned.error);
@@ -353,7 +381,7 @@ export async function openPullRequest(
   const octokit = octokitFor(deps, identity.value);
   const refs = { branch, base: repo.defaultBranch, sha: args.branchSha };
   const adopt = async (): Promise<number | null> =>
-    (await findOpenTaskPr(octokit, remote, refs)).match(
+    (await findOpenTaskPr(octokit, remote, refs, signal)).match(
       (pr) => pr?.number ?? null,
       (lookupErr) => {
         log.warn({ err: lookupErr, taskId: args.taskId }, "open PR lookup failed");
@@ -362,6 +390,8 @@ export async function openPullRequest(
     );
   const adopted = await adopt();
   if (adopted !== null) return ok({ prNumber: adopted });
+  const fenced = await fenceEffect(deps, args, signal);
+  if (fenced.isErr()) return err(fenced.error);
   const created = await runOpenPr({
     octokit,
     owner: remote.owner,
@@ -371,7 +401,7 @@ export async function openPullRequest(
     goal: task.goal,
     plan: task.plan ?? "",
     verifyOutput: task.verifyOutput ?? "",
-    signal: AbortSignal.timeout(CREATE_TIMEOUT_MS),
+    signal: requestSignal(signal),
   });
   return match(created)
     .returnType<Promise<Result<{ prNumber: number }, RunExit>>>()
@@ -412,6 +442,7 @@ function taskRefs(
 export async function reconcileTaskPr(
   deps: RepoIdentityDeps & GitHubDeps,
   args: { taskId: string },
+  signal: AbortSignal,
 ): Promise<{ prNumber: number | null }> {
   const { task, repo } = await loadTaskAndRepo(deps, args.taskId);
   const ended = match(task.status)
@@ -431,18 +462,20 @@ export async function reconcileTaskPr(
       () => false,
     )
     .exhaustive();
-  return { prNumber: ended ? await attachOpenTaskPr(deps, task, repo) : null };
+  return { prNumber: ended ? await attachOpenTaskPr(deps, task, repo, signal) : null };
 }
 
 /**
  * An open PR from the task's branch into the default branch, attached to
  * the row (`attachTaskPr`): the PR's number, or null when none is found or
- * the lookup fails. A row that already holds a PR keeps it.
+ * the lookup fails, its deadline or `signal` included. A row that already
+ * holds a PR keeps it.
  */
 export async function attachOpenTaskPr(
   deps: RepoIdentityDeps & GitHubDeps,
   task: CodingTaskRow,
   repo: CodingRepoRow,
+  signal: AbortSignal,
 ): Promise<number | null> {
   if (task.prMetadata !== null) return task.prMetadata.number;
   const remote = parseRemoteUrl(repo.remoteUrl);
@@ -453,7 +486,9 @@ export async function attachOpenTaskPr(
     return null;
   }
   const refs = { branch: task.worktreeAssignment.branch, base: repo.defaultBranch, sha: null };
-  const found = (await findOpenTaskPr(octokitFor(deps, identity.value), remote, refs)).match(
+  const found = (
+    await findOpenTaskPr(octokitFor(deps, identity.value), remote, refs, signal)
+  ).match(
     (pr) => pr,
     (lookupErr) => {
       log.warn({ err: lookupErr, taskId: task.id }, "open PR lookup failed");

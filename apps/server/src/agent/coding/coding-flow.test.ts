@@ -47,6 +47,9 @@ import { type CodingRepoRow, DrizzleCodingStore } from "./store/index.js";
 import { type CodingStreamEvent, CodingStreamingRegistry } from "./streaming-registry.js";
 import { tryResumeTaskSandbox } from "./task-sandbox.js";
 
+/** An attempt whose activity is live: its cancellation never fires. */
+const LIVE = new AbortController().signal;
+
 const execFileP = promisify(execFile);
 
 const RESOURCE_LIMITS = { cpus: 0.5, memory_bytes: 256 * 1024 * 1024, pids: 64 };
@@ -299,7 +302,7 @@ async function planTask(
   const signal = new AbortController().signal;
   expectOk(await allocateTaskWorktree(deps, owner, signal));
   await ensureTaskImage(deps, { taskId }, signal);
-  expectOk(await createTaskSandbox(deps, { ...owner, phase: "plan" }));
+  expectOk(await createTaskSandbox(deps, { ...owner, phase: "plan" }, LIVE));
   const bounds = { cancellation: new AbortController().signal, intervalMs: 60_000 };
   expectOk(await runPlanSession(deps, owner, bounds));
   const { gate } = expectOk(await parkPlan(deps, owner));
@@ -340,7 +343,8 @@ async function executeTask(
   expect(await claimCodingTask(deps, { ...owner, claim: "execute" })).toEqual({ kind: "owned" });
   const { session } = expectOk(await checkExecutable(deps, { taskId, trigger: "approved" }));
   const resumed = await tryResumeTaskSandbox(deps, { taskId });
-  const state = resumed ?? expectOk(await createTaskSandbox(deps, { ...owner, phase: "execute" }));
+  const state =
+    resumed ?? expectOk(await createTaskSandbox(deps, { ...owner, phase: "execute" }, LIVE));
   const bounds = { cancellation: new AbortController().signal, intervalMs: 60_000 };
   const { tokens } = expectOk(
     await runExecuteSession(deps, { ...owner, state, session, fixPass: 0 }, bounds),

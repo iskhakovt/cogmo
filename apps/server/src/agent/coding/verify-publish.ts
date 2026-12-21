@@ -202,8 +202,9 @@ export interface RecordPrOpenedArgs extends RunOwner {
 }
 
 /**
- * The `recordPrOpened` activity: the PR fetched by number; a head other than
- * the published tip fails the task. Otherwise one transaction attaches the
+ * The `recordPrOpened` activity: the PR fetched by number, each request
+ * ending at its deadline or at `signal`; a head other than the published tip
+ * fails the task. Otherwise one transaction attaches the
  * PR and, on `attached` or `already`, moves `pushed → pr_open` under the
  * run's token with `pr-opened-<taskId>` owed; a task that left `pushed`
  * keeps the attached PR. A row holding another PR fails the task. Every
@@ -212,13 +213,14 @@ export interface RecordPrOpenedArgs extends RunOwner {
 export async function recordPrOpened(
   deps: OwnedWriteDeps & RepoIdentityDeps & GitHubDeps,
   args: RecordPrOpenedArgs,
+  signal: AbortSignal,
 ): Promise<Result<"advanced", RunExit>> {
   const { task, repo } = await loadTaskAndRepo(deps, args.taskId);
   const remote = parseRemoteUrl(repo.remoteUrl);
   if (remote === null) throw new Error(`coding repo ${repo.id}'s remote URL does not parse`);
   const identity = await loadRepoIdentity(deps, repo);
   if (identity.isErr()) return failedExit(deps, args, identity.error);
-  const pr = await getPullRequest(deps, identity.value, remote, args.prNumber);
+  const pr = await getPullRequest(deps, identity.value, remote, args.prNumber, signal);
   if (pr.isErr()) {
     return failedExit(deps, args, {
       reason: "pr_open_failed",
