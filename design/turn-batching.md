@@ -376,7 +376,7 @@ Unit tier, PGlite and `@inngest/test`:
   - **Newer epochs.** `/repair` then E2 at count 1 while a turn is open: E1's check is `superseded` and E2's wake admits. A probe that fails after `/repair` cleared its epoch starts a streak at count 1 with its own lapse wake. Three failures in a row produce exactly one lapse-driven retry.
   - **Red**, against the first build: a failed row stays `pending` past the lapse on a quiet conversation.
 - **Cooldown notice.** A wake triggered by a `user` row in cooldown sends one; a fire's wake that authorises an older pending `user` row sends none; settlement and lapse wakes send none.
-- **Interrupt** is tested with slice 6, against the state machine its review settles.
+- **Interrupt** is tested with slice 6, against [turn-workflow.md → Tests](turn-workflow.md#tests).
 - **Cooldown.** A wake in cooldown claims nothing and leaves the rows `pending`. A probe clears its own epoch and leaves a newer one. Admission reads the cooldown against the database's `now()`: red against `new Date()`, a wake inside the cooldown with the process clock set past its lapse is admitted.
 - **Sources.** A user and a scheduled row pending under one wake: two turns, the second from the first's Complete, each routed by its class; after an `internal` Fail both wait for the next window wake after the lapse.
 - **Readers.** Routing, the transcript row and the rejected-attachment marks for a batch below the last cursor and for two turn rows on one cursor; the idle check with a pending row.
