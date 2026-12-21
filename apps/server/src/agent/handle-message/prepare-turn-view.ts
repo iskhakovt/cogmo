@@ -109,6 +109,7 @@ export async function prepareTurnView(
     coreMemoryScope,
     model: snapshot.model,
     toolDefs: frozen.toolDefs,
+    retainWriter: deps.runInTx,
   });
 
   // Ahead of the view, whose attachment cutoff reads the route's frozen limits.

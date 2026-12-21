@@ -15,7 +15,7 @@ import { PIPELINE_TOOL_NAMES } from "../pipeline/tools.js";
 import { createSchedulingService } from "../scheduling/scheduling-service.js";
 import type { Service } from "../service.js";
 import type { AgentStore, Profile } from "../store/index.js";
-import { buildTurnService } from "../turn-service.js";
+import { buildTurnService, type RetainWriter } from "../turn-service.js";
 
 export interface ChatTurnServiceDeps {
   runInTx: Transactor;
@@ -44,6 +44,8 @@ export interface ChatTurnServiceArgs {
   model: string;
   /** The turn's offered tools, which a pipeline stage's tool-globs are validated against. */
   toolDefs: ReadonlyArray<ToolDefinition>;
+  /** Where `memory.stageRetain` writes its row (`RetainWriter`). */
+  retainWriter: RetainWriter;
 }
 
 /**
@@ -131,6 +133,7 @@ export async function buildChatTurnService(
       skills: skillsService,
       scheduling: schedulingService,
       pipelines: pipelinesService,
+      retainWriter: args.retainWriter,
     },
   );
 }

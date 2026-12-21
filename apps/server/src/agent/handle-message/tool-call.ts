@@ -1,12 +1,14 @@
 import type { Logger } from "pino";
 import { match, P } from "ts-pattern";
+import type { Transaction } from "../../db/index.js";
 import type { ToolUseBlock } from "../../llm/types.js";
 import { logger } from "../../logger.js";
 import { textWithoutNul } from "../../util/without-nul.js";
 import { toolCallKey } from "../loop.js";
 import type { AgentStore } from "../store/index.js";
 import type { ToolCallTransition, TurnToolResult } from "../store/turn-iterations.js";
-import type { ToolOutcome } from "../tools.js";
+import { runsInSettle, type ToolOutcome } from "../tools.js";
+import type { RetainWriter } from "../turn-service.js";
 import { bindFrozenTools } from "../turn-tools.js";
 import { cancellable, turnRuns, writeUnlessCancelled } from "./attempt-guards.js";
 import { buildChatTurnService, type ChatTurnServiceDeps } from "./chat-turn-service.js";
@@ -52,6 +54,11 @@ export type ToolCallVerdict =
  * `stale` and writes nothing. Anything the attempt throws after its
  * cancellation is the signal's reason. A NUL in the handler's text is stored
  * as U+FFFD.
+ *
+ * An `in_settle` tool's `Service` holds its staged retains, and the settle
+ * transaction writes them after its guarded UPDATE when the handler returned
+ * content: they commit with an `ok` result, and a rejected or thrown call, or
+ * a stale or failed settle, writes none.
  *
  * @public `turnWorkflow`'s `toolCall` activity, build step 5.
  */
@@ -106,6 +113,10 @@ async function runToolCall(deps: ToolCallDeps, args: ToolCallArgs): Promise<Tool
   const spec = turnTools.get(block.name);
   // `llmIteration` answers a call to a tool the frozen table lacks without running it.
   if (spec === undefined) throw new Error(`toolCall: position ${position} names no frozen tool`);
+  const held: Array<(tx: Transaction) => Promise<void>> = [];
+  const holdForSettle: RetainWriter = async (write) => {
+    held.push(write);
+  };
   const service = await buildChatTurnService(deps, {
     conversationId: turn.conversationId,
     userId: loaded.userId,
@@ -114,6 +125,7 @@ async function runToolCall(deps: ToolCallDeps, args: ToolCallArgs): Promise<Tool
     coreMemoryScope: inputs.coreMemoryScope,
     model,
     toolDefs: turnTools.definitions(),
+    retainWriter: runsInSettle(spec.retry) ? holdForSettle : deps.runInTx,
   });
   const turnKey = turn.inboundIds[0];
   if (turnKey === undefined) throw new Error(`toolCall: turn ${turnId} admitted no inbound`);
@@ -156,15 +168,47 @@ async function runToolCall(deps: ToolCallDeps, args: ToolCallArgs): Promise<Tool
     turnLogger,
   );
   // A cancelled call's outcome is never recorded; the retry runs it again with the same key.
-  const written = await writeUnlessCancelled(deps.runInTx, signal, (tx) =>
-    deps.agentStore.settleToolCall(tx, { turnId, iteration, position, lease, outcome: settled }),
-  );
+  const written = await writeUnlessCancelled(deps.runInTx, signal, async (tx) => {
+    const transition = await deps.agentStore.settleToolCall(tx, {
+      turnId,
+      iteration,
+      position,
+      lease,
+      outcome: settled,
+    });
+    await match(transition)
+      .with({ kind: "transitioned" }, () => writeHeld(tx, settled, held))
+      .with(
+        { kind: P.union("stale", "iteration_stale", "turn_stale", "not_found") },
+        async () => {},
+      )
+      .exhaustive();
+    return transition;
+  });
   return match(written)
     .returnType<ToolCallVerdict>()
     .with({ kind: "transitioned" }, () => ({ kind: settled.kind }))
     .with({ kind: P.union("stale", "iteration_stale", "turn_stale", "not_found") }, (miss) =>
       answerOf(miss, args),
     )
+    .exhaustive();
+}
+
+/**
+ * An `in_settle` call's held writes, in the order its handler made them, when
+ * the handler returned content; a rejected or thrown call writes none, so the
+ * model's retry of it stages once.
+ */
+async function writeHeld(
+  tx: Transaction,
+  settled: HandlerOutcome,
+  held: ReadonlyArray<(tx: Transaction) => Promise<void>>,
+): Promise<void> {
+  await match(settled)
+    .with({ kind: "ok" }, async () => {
+      for (const write of held) await write(tx);
+    })
+    .with({ kind: P.union("rejected", "error") }, async () => {})
     .exhaustive();
 }
 

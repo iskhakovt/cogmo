@@ -14,6 +14,8 @@ export const readFile = defineTool({
   // `write_file` or `edit_file`, a non-durable handler would record content
   // the model never saw.
   durable: true,
+  // Retry safe: a read.
+  retry: "safe",
   parallelSafe: true,
   sideEffectful: false,
   // Legitimate exploration of a workspace touches many files.
@@ -39,6 +41,8 @@ export const writeFile = defineTool({
   // persisted tool_result identical to what the model saw instead of
   // whatever a later boundary's re-execution returned.
   durable: true,
+  // Retry safe: a write of the same content converges.
+  retry: "safe",
   schema: z.object({
     path: z.string().describe("File path (e.g. 'notes/meeting.md')"),
     content: z.string().describe("Content to write"),
@@ -62,6 +66,8 @@ export const editFile = defineTool({
   // errors, so on any step boundary after the call a non-durable handler
   // would flip the recorded tool_result from success to error.
   durable: true,
+  // Retry once: a second edit applies to the first's result, so it does not converge.
+  retry: "once",
   schema: z.object({
     path: z.string().describe("File path (e.g. 'notes/meeting.md')"),
     old_string: z
@@ -93,6 +99,8 @@ export const listFiles = defineTool({
   // Durable: re-executed on a later step boundary after a same-turn write, a
   // non-durable handler would record files and sizes the model never saw.
   durable: true,
+  // Retry safe: a read.
+  retry: "safe",
   parallelSafe: true,
   sideEffectful: false,
   // Legitimate codebase exploration touches many prefixes.

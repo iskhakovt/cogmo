@@ -49,6 +49,7 @@ export async function resolveSkillRunAs(
     skills: undefined,
     scheduling: undefined,
     pipelines: undefined,
+    retainWriter: deps.runInTx,
   });
   return {
     userId: identity.userId,

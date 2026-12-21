@@ -73,6 +73,12 @@ slice that moves it.
   ([coding-delegation.md](../../design/coding-delegation.md) →
   `teardownTaskWorktree`). Without heartbeats a dead worker shows only at
   `startToCloseTimeout`, and a cancel never reaches the activity.
+- **A tool call's attempts follow its `ToolSpec.retry`:** 3 for `safe`, where
+  a second run returns or converges on the first's effect (a downstream key,
+  an idempotent write, a read); 3 for `in_settle`, where the handler's only
+  effect is rows written in the call's settle transaction; 1 for `once`. A
+  tool is `in_settle` only when every `Service` method its handler calls is
+  scoped to that transaction (`ToolRegistry.register` refuses the rest).
 - **A local activity only for a call that takes seconds.** It can't
   heartbeat, holds the workflow's signals until it ends, and re-runs if the
   workflow task fails before its marker is recorded, even at one attempt.

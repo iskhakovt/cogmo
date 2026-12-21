@@ -6,6 +6,7 @@
  */
 
 import { readFileSync } from "node:fs";
+import { turnAttemptKeys } from "../agent/handle-message/attempt-keys.js";
 import { env } from "../env.js";
 import type { EventPublisher } from "../inngest/durable.js";
 import { inngest } from "../inngest/index.js";
@@ -203,6 +204,7 @@ export async function startTemporalWorker(
     shutdownGraceTime: shutdownGraceMs,
     logger,
     sinks: {},
+    attemptKeys: turnAttemptKeys,
   });
   const stopped = worker.run();
   logger.info({ namespace: temporal.namespace, taskQueue }, "temporal worker running");

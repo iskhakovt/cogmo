@@ -1,3 +1,4 @@
+import { turnAttemptKeys } from "../agent/handle-message/attempt-keys.js";
 import type { RuntimeDeps } from "../boot/stages.js";
 import type { Orchestration } from "../boot/temporal.js";
 import { logger } from "../logger.js";
@@ -30,6 +31,7 @@ export async function startFileWorker(app: {
     shutdownGraceTime: "1s",
     logger,
     sinks: {},
+    attemptKeys: turnAttemptKeys,
   });
   const running = worker.run();
   return {

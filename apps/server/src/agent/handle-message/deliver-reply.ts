@@ -6,7 +6,8 @@ import type { VoiceBundle } from "../../voice/resolver.js";
 import type { AgentLoopResult } from "../loop.js";
 import { type DeliverToSessionDeps, deliverToSession } from "./deliver-to-session.js";
 import { failDelivery } from "./fail-delivery.js";
-import type { StreamOutcome } from "./run-turn-loop.js";
+import { replyMediaPaths } from "./replay-turn-ending.js";
+import { type StreamOutcome, sessionStreams } from "./run-turn-loop.js";
 
 export interface DeliverReplyDeps extends DeliverToSessionDeps {
   transportStore: DeliverToSessionDeps["transportStore"] &
@@ -46,6 +47,8 @@ export async function deliverReply(
     return rows.map(({ id }) => id);
   });
 
+  // The positions `persist-new-messages` planned the rows with.
+  const streams = sessionStreams(args.stream, replyMediaPaths({ kept: args.result.newMessages }));
   for (const [index, deliveryId] of owed.entries()) {
     try {
       await step.run(`deliver-reply-${index}`, async () => {
@@ -53,7 +56,7 @@ export async function deliverReply(
           deliveryId,
           conversationId: args.conversationId,
           reply: args.result,
-          stream: args.stream,
+          streams,
           voiceBundle: args.voiceBundle,
           turnLogger: args.turnLogger,
         });

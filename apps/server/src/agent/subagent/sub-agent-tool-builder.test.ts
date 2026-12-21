@@ -42,6 +42,7 @@ describe("buildSubAgentTools", () => {
     expect(spec.sideEffectful).toBe(false);
     expect(spec.invocationBudget).toBe(3);
     expect(spec.durable).toBe(true);
+    expect(spec.retry).toBe("safe");
   });
 
   it("delegates to the row's model with NO tools and returns the joined text", async () => {

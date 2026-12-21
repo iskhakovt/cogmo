@@ -14,6 +14,7 @@ function registry(): ToolRegistry {
   const tools = new ToolRegistry();
   tools.register(
     defineTool({
+      retry: "safe",
       name: "search",
       description: "a read-only search",
       schema: z.object({ q: z.string() }),

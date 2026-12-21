@@ -124,6 +124,8 @@ function createWebSearch(apiKey: string | undefined): ToolSpec {
     // step boundary, so a non-durable handler re-bills once per boundary
     // after it — not just on retry.
     durable: true,
+    // Retry safe: a read, billed.
+    retry: "safe",
     parallelSafe: true,
     sideEffectful: false,
     schema: z.object({
@@ -168,7 +170,7 @@ function createWebSearch(apiKey: string | undefined): ToolSpec {
         { retries: 2, context: "tavily.search", ...(signal !== undefined && { signal }) },
       ).then(
         (r) => ok(r),
-        (e: unknown) => upstreamFailure("web_search", e),
+        (e: unknown) => upstreamFailure("web_search", e, signal),
       );
       if (res.isErr()) return reject(`web_search failed: ${res.error}`);
 
@@ -192,6 +194,8 @@ function createWebAnswer(apiKey: string | undefined): ToolSpec {
       "current events, or when you need a concise researched answer rather than raw search results.",
     // Durable: Perplexity Sonar via OpenRouter is a billable LLM round-trip.
     durable: true,
+    // Retry safe: a read, billed.
+    retry: "safe",
     parallelSafe: true,
     sideEffectful: false,
     schema: z.object({
@@ -231,7 +235,7 @@ function createWebAnswer(apiKey: string | undefined): ToolSpec {
         { retries: 2, context: "openrouter.sonar", ...(signal !== undefined && { signal }) },
       ).then(
         (r) => ok(r),
-        (e: unknown) => upstreamFailure("web_answer", e),
+        (e: unknown) => upstreamFailure("web_answer", e, signal),
       );
       if (res.isErr()) return reject(`web_answer failed: ${res.error}`);
 
@@ -261,6 +265,8 @@ function createFetchUrl(tavilyApiKey: string | undefined, resolveHost: ResolveHo
     // step boundary when non-durable. Output is capped at MAX_CONTENT_LENGTH,
     // so the cached value stays within Inngest state limits.
     durable: true,
+    // Retry safe: a read, billed.
+    retry: "safe",
     parallelSafe: true,
     sideEffectful: false,
     schema: z.object({
@@ -269,6 +275,8 @@ function createFetchUrl(tavilyApiKey: string | undefined, resolveHost: ResolveHo
     handler: async (input, _service, ctx) => {
       const signal = ctx?.signal;
       const direct = await directFetch(new URL(input.url), resolveHost, signal);
+      // A cancelled call throws its abort, and asks Tavily for nothing.
+      signal?.throwIfAborted();
       const fetched: Result<Page, ToolRejection> = direct.isOk()
         ? ok(direct.value)
         : (await afterDirectFailure(direct.error, input.url, tavilyApiKey, signal)).map(
@@ -616,7 +624,7 @@ async function tavilyExtract(
     },
   ).then(
     (r) => ok(r),
-    (e: unknown) => upstreamFailure("fetch_url", e),
+    (e: unknown) => upstreamFailure("fetch_url", e, signal),
   );
   if (res.isErr()) {
     return reject(
@@ -642,9 +650,15 @@ async function tavilyExtract(
  * The error a `withRetry`-wrapped upstream request ended on — a status it gave
  * up on or aborted at, a network failure — as its message. An upstream outage
  * or refusal is an expected external failure the model can relay, so it logs
- * at warn rather than surfacing as a bug.
+ * at warn rather than surfacing as a bug. A cancelled call throws its abort
+ * instead: its outcome is never recorded.
  */
-function upstreamFailure(tool: string, e: unknown): Err<never, string> {
+function upstreamFailure(
+  tool: string,
+  e: unknown,
+  signal: AbortSignal | undefined,
+): Err<never, string> {
+  signal?.throwIfAborted();
   logger.warn({ err: e, tool }, "web tool upstream request failed");
   return err(e instanceof Error ? e.message : String(e));
 }

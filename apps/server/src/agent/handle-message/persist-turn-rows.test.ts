@@ -71,6 +71,7 @@ const FOUR_EXCHANGES = [1, 2, 3, 4].flatMap((n) => [ask(n), answer(n)]);
 function imageTools(): ToolRegistry {
   const tools = new ToolRegistry();
   tools.register({
+    retry: "safe",
     name: "generate_image",
     description: "Generates an image.",
     inputSchema: { type: "object", properties: { n: { type: "number" } } },

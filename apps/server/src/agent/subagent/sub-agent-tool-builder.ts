@@ -82,6 +82,8 @@ export function buildSubAgentTools(
       // handle-message retry replays the cached result instead of re-billing
       // the specialist call.
       durable: true,
+      // Retry safe: a read, billed: the specialist writes nothing.
+      retry: "safe",
       handler: async (input, _service, ctx) => {
         // Resolve the specialist's model. A ProviderConfigError means the
         // model's routing was removed after this sub-agent was created (the

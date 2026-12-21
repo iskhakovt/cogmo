@@ -1620,6 +1620,7 @@ describe("handle-message — replay equality", () => {
     const tools = new ToolRegistry();
     tools.register(
       defineTool({
+        retry: "safe",
         name: "echo",
         description: "Echo the input",
         schema: z.object({ zeta: z.number(), alpha: z.string() }),
@@ -2002,6 +2003,7 @@ describe("handle-message — turn inputs frozen across re-invocations", () => {
     const builtIns = new ToolRegistry();
     builtIns.register(
       defineTool({
+        retry: "safe",
         name: "draw",
         description: "Draw a picture",
         schema: z.object({

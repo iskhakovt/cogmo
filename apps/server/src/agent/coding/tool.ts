@@ -36,6 +36,8 @@ export const delegateCodingTool: ToolSpec = defineTool({
   // durable it would spawn a duplicate coding task on every step boundary
   // after the call.
   durable: true,
+  // Retry safe: a retry dedups on `coding_tasks.idempotency_key`.
+  retry: "safe",
   schema: DelegateCodingInput,
   handler: async ({ goal, repo }, service, ctx) => {
     if (!service.coding) {
