@@ -9,7 +9,7 @@ import { errorMessage, type TelegramCommandContext } from "./reply.js";
 
 /**
  * `/repair` — clear a conversation's auto-repair cooldown so the next
- * inbound runs normally.
+ * inbound runs normally, and retry its paused turn now.
  *
  * `/repair`              → acts on the current session's conversation.
  * `/repair <alias|uuid>` → acts on the named conversation.
@@ -61,7 +61,9 @@ export async function handleRepair(
     await ctx.reply(errorMessage(res.error));
     return;
   }
-  if (res.value.wasCoolingDown) {
+  if (res.value.resumeRequested) {
+    await ctx.reply(`Retrying the paused turn in ${label} now.`);
+  } else if (res.value.wasCoolingDown) {
     await ctx.reply(`Repaired ${label}. Send a message to retry.`);
   } else {
     await ctx.reply(`${label} isn't cooling down — nothing to repair.`);
