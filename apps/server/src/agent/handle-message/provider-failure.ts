@@ -55,7 +55,7 @@ export function recordProviderFailures(currentStep: () => string | null): Provid
   const recorded = new WeakSet<Error>();
 
   const fail = (err: unknown, record: boolean): Error => {
-    const failure = { ...classify(err), step: currentStep() };
+    const failure = { ...classifyProviderFailure(err), step: currentStep() };
     const thrown = plain(failure);
     if (record) {
       if (first === null) first = failure;
@@ -115,7 +115,7 @@ export function withPlainFailures(provider: LlmProvider): LlmProvider {
     try {
       return await body();
     } catch (err) {
-      throw plain(classify(err));
+      throw plain(classifyProviderFailure(err));
     }
   });
 }
@@ -143,7 +143,7 @@ function wrapProvider(
 }
 
 /** The kind and status of a provider call's error. */
-function classify(err: unknown): Omit<ProviderFailure, "step"> {
+export function classifyProviderFailure(err: unknown): Omit<ProviderFailure, "step"> {
   if (err instanceof ProviderConfigError) return { kind: "auth", status: null };
   const status = err instanceof Error ? (extractStatus(err) ?? null) : null;
   if (status === 401 || status === 403) return { kind: "auth", status };

@@ -6,19 +6,20 @@
  */
 
 import { randomUUID } from "node:crypto";
-import { count } from "drizzle-orm";
+import { count, eq } from "drizzle-orm";
 import { ok } from "neverthrow";
 import { vi } from "vitest";
 import { mock } from "vitest-mock-extended";
 import { createAttachmentReader } from "../agent/attachments/attachment-reader.js";
 import type { InboundContent } from "../agent/conversation/inbound-content.js";
-import type { PrepareTurnDeps } from "../agent/handle-message/prepare-turn.js";
+import { buildTurnInputs, type PrepareTurnDeps } from "../agent/handle-message/prepare-turn.js";
 import type { PromptSource } from "../agent/prompt.js";
 import { DrizzleAgentStore } from "../agent/store/index.js";
-import type { MessageRole } from "../agent/store/schema.js";
+import type { FrozenTurnInputsValue, MessageRole } from "../agent/store/schema.js";
 import {
   conversationSummaries,
   messages,
+  profiles,
   systemPromptSnapshots,
   turnContexts,
   turnInputs,
@@ -26,6 +27,7 @@ import {
 import type { Turn } from "../agent/store/turns.js";
 import type { StoredContent } from "../agent/stored-content.js";
 import { ToolRegistry } from "../agent/tools.js";
+import type { Transcript } from "../agent/transcript.js";
 import type { Database, Transactor } from "../db/index.js";
 import type { EventPublisher } from "../inngest/durable.js";
 import type { LlmProvider } from "../llm/provider.js";
@@ -206,6 +208,34 @@ export async function completeWithReply(
     ),
   );
   return id;
+}
+
+/**
+ * Admit a scheduled turn over `content` and prepare it as `prepareTurn` does:
+ * its user row, view and stored inputs. Returns the turn, its inputs and the
+ * transcript the live preparation opened.
+ */
+export async function preparedTurn(
+  db: Database,
+  tx: Transactor,
+  prep: TurnPreparation,
+  content: InboundContent,
+): Promise<{ turnId: string; inputs: FrozenTurnInputsValue; transcript: Transcript }> {
+  const turnId = await admitScheduledTurn(db, tx, prep.conversationId, content);
+  const built = await buildTurnInputs(prep.deps, { turn: await readOpenTurn(tx, turnId) });
+  if (built.isErr() || built.value.kind !== "built") throw new Error("the turn did not prepare");
+  const { inputs, transcript } = built.value;
+  const store = new DrizzleAgentStore();
+  await tx((trx) => store.insertOrRecoverTurnInputs(trx, turnId, inputs));
+  return { turnId, inputs, transcript };
+}
+
+/** Set the seeded profile's `toolSet` to `["*"]`, so the turn offers every registered tool. */
+export async function offerEveryTool(db: Database, prep: Pick<TurnPreparation, "stamp">) {
+  await db
+    .update(profiles)
+    .set({ toolSet: ["*"] })
+    .where(eq(profiles.id, prep.stamp.profileId));
 }
 
 /** How many rows each table `prepareTurn` writes holds. */

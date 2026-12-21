@@ -1,0 +1,368 @@
+import { ok } from "neverthrow";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { mock } from "vitest-mock-extended";
+import { z } from "zod";
+import type { Database, Transactor } from "../../db/index.js";
+import { logger } from "../../logger.js";
+import type { McpRegistry } from "../../mcp/registry.js";
+import { expectDefined } from "../../test/assertions.js";
+import { createTestDatabase, truncateAll } from "../../test/pglite.js";
+import {
+  offerEveryTool,
+  preparedTurn,
+  type TurnPreparation,
+  turnPreparation,
+} from "../../test/turn-preparation.js";
+import { DrizzleAgentStore } from "../store/index.js";
+import {
+  defineTool,
+  reject,
+  type ToolCallContext,
+  type ToolOutcome,
+  ToolRegistry,
+} from "../tools.js";
+import { type ToolCallDeps, toolCall } from "./tool-call.js";
+
+let db: Database;
+let tx: Transactor;
+let close: () => Promise<void>;
+const store = new DrizzleAgentStore();
+
+beforeAll(async () => {
+  ({ db, tx, close } = await createTestDatabase());
+});
+
+afterEach(async () => {
+  await truncateAll(db);
+  vi.restoreAllMocks();
+});
+
+afterAll(async () => {
+  await close();
+});
+
+type Handler = (input: { q: string }, ctx: ToolCallContext | undefined) => Promise<ToolOutcome>;
+
+/** A turn whose iteration 1 awaits one call to `write`, which runs `handler`. */
+async function awaitingCall(handler: Handler) {
+  const run = vi.fn(handler);
+  const registry = new ToolRegistry();
+  registry.register(
+    defineTool({
+      name: "write",
+      description: "writes",
+      schema: z.object({ q: z.string() }),
+      handler: async (input, _service, ctx) => run(input, ctx),
+    }),
+  );
+  const prep = await turnPreparation(tx, { tools: registry });
+  await offerEveryTool(db, prep);
+  const { turnId } = await preparedTurn(db, tx, prep, "question");
+  await tx(async (trx) => {
+    await store.claimIteration(trx, { turnId, iteration: 1, lease: 11 });
+    await store.recordIterationOutcome(trx, {
+      turnId,
+      iteration: 1,
+      lease: 11,
+      verdict: {
+        status: "awaiting_tools",
+        intercepted: [],
+        outcome: {
+          kind: "drained",
+          content: [{ type: "tool_use", id: "toolu_1", name: "write", input: { q: "a" } }],
+          stopReason: "tool_use",
+          model: "mock-model",
+          usage: { inputTokens: 10, outputTokens: 5 },
+          repaired: null,
+          emitted: { text: "", toolUseIds: ["toolu_1"] },
+          head: { length: 1, digest: "0".repeat(64) },
+          verdict: { kind: "ok" },
+          syntheticMessages: [],
+        },
+      },
+    });
+  });
+  return { prep, turnId, run, deps: prep.deps satisfies ToolCallDeps };
+}
+
+function call(deps: ToolCallDeps, turnId: string, lease: number) {
+  return cancellable(deps, turnId, lease, new AbortController());
+}
+
+function cancellable(
+  deps: ToolCallDeps,
+  turnId: string,
+  lease: number,
+  controller: AbortController,
+) {
+  return toolCall(deps, { turnId, iteration: 1, position: 0, lease, signal: controller.signal });
+}
+
+async function row(turnId: string) {
+  const [stored] = await tx((trx) => store.listTurnIterations(trx, turnId));
+  return expectDefined(stored?.toolResults[0], "tool row");
+}
+
+/** `deps` with `between` run after the call's claim and before its fence, as the live catalog builds. */
+function between(deps: ToolCallDeps, act: () => Promise<void>): ToolCallDeps {
+  const mcpRegistry = mock<McpRegistry>();
+  mcpRegistry.resolveTools.mockImplementation(async () => {
+    await act();
+    return [];
+  });
+  return { ...deps, mcpRegistry };
+}
+
+async function failTurn(prep: TurnPreparation, turnId: string) {
+  await tx(async (trx) => {
+    const turn = expectDefined(await store.getTurn(trx, turnId), "turn");
+    const locked = expectDefined(
+      await store.lockConversationForTurn(trx, prep.conversationId),
+      "lock",
+    );
+    await store.failTurn(trx, locked, turn.executionKey, "internal");
+    await store.closeFailedTurnRows(trx, turnId);
+  });
+}
+
+describe("toolCall", () => {
+  it("runs the handler with the call's key, signal and turn, and settles it under its lease", async () => {
+    const { turnId, run, deps } = await awaitingCall(async () => ok("done"));
+    const controller = new AbortController();
+
+    expect(await cancellable(deps, turnId, 11, controller)).toEqual({ kind: "ok" });
+
+    const turn = expectDefined(await tx((trx) => store.getTurn(trx, turnId)), "turn");
+    const ctx = expectDefined(run.mock.calls[0]?.[1], "context");
+    expect(ctx.idempotencyKey).toMatch(new RegExp(`^${turn.inboundIds[0]}:i1:p0:[0-9a-f]{16}$`));
+    expect(ctx).toMatchObject({ signal: controller.signal, turnId });
+    expect(await row(turnId)).toMatchObject({
+      status: "settled",
+      lease: 11,
+      outcome: { kind: "ok", content: "done" },
+    });
+  });
+
+  it("returns how a settled call settled on a retry, running nothing", async () => {
+    const { turnId, run, deps } = await awaitingCall(async () => reject("not allowed"));
+    expect(await call(deps, turnId, 11)).toEqual({ kind: "rejected" });
+
+    expect(await call(deps, turnId, 12)).toEqual({ kind: "rejected" });
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(await row(turnId)).toMatchObject({ lease: 11, outcome: { message: "not allowed" } });
+  });
+
+  it("settles a handler's throw as an error result, logging only its class", async () => {
+    const { turnId, deps } = await awaitingCall(async () => {
+      throw new TypeError("SENTINEL private text");
+    });
+    const child = logger.child<string>({});
+    const error = vi.spyOn(child, "error");
+    vi.spyOn(logger, "child").mockReturnValue(child);
+
+    expect(await call(deps, turnId, 11)).toEqual({ kind: "error" });
+    expect(await row(turnId)).toMatchObject({
+      outcome: { kind: "error", message: "SENTINEL private text" },
+    });
+    expect(error).toHaveBeenCalledWith({ errorClass: "TypeError" }, "tool handler threw");
+    expect(JSON.stringify(error.mock.calls)).not.toContain("SENTINEL");
+  });
+
+  it("settles nothing for a cancelled call, and its retry runs it again with the same key", async () => {
+    const controller = new AbortController();
+    const { turnId, run, deps } = await awaitingCall(async (_input, ctx) => {
+      if (run.mock.calls.length === 1) {
+        controller.abort(new Error("cancelled"));
+        throw expectDefined(ctx, "context").signal.reason;
+      }
+      return ok("done");
+    });
+
+    await expect(cancellable(deps, turnId, 11, controller)).rejects.toThrow("cancelled");
+    expect(await row(turnId)).toMatchObject({ status: "started", lease: 11 });
+
+    expect(await call(deps, turnId, 12)).toEqual({ kind: "ok" });
+    const keys = run.mock.calls.map(([, ctx]) => ctx?.idempotencyKey);
+    expect(keys[1]).toBe(keys[0]);
+    expect(await row(turnId)).toMatchObject({ status: "settled", lease: 12 });
+  });
+
+  it("runs nothing once a larger lease takes the call between its claim and its handler", async () => {
+    const { turnId, run, deps } = await awaitingCall(async () => ok("done"));
+    const takenOver = between(deps, async () => {
+      await tx((trx) => store.startToolCall(trx, { turnId, iteration: 1, position: 0, lease: 12 }));
+    });
+
+    expect(await call(takenOver, turnId, 11)).toEqual({ kind: "stale" });
+    expect(run).not.toHaveBeenCalled();
+    expect(await row(turnId)).toMatchObject({ status: "started", lease: 12 });
+  });
+
+  it("runs nothing once the turn fails between the call's claim and its handler", async () => {
+    const { prep, turnId, run, deps } = await awaitingCall(async () => ok("done"));
+    const failed = between(deps, () => failTurn(prep, turnId));
+
+    expect(await call(failed, turnId, 11)).toEqual({ kind: "stale" });
+    expect(run).not.toHaveBeenCalled();
+  });
+
+  it("settles nothing for a handler that returns after its call was cancelled", async () => {
+    const controller = new AbortController();
+    const { turnId, deps } = await awaitingCall(async () => {
+      controller.abort(new Error("cancelled"));
+      return ok("ran anyway");
+    });
+
+    await expect(cancellable(deps, turnId, 11, controller)).rejects.toThrow("cancelled");
+    expect(await row(turnId)).toMatchObject({ status: "started", lease: 11 });
+  });
+
+  it("throws the cancellation, not the handler's own error, once cancelled", async () => {
+    const controller = new AbortController();
+    const reason = new Error("cancelled");
+    const { turnId, deps } = await awaitingCall(async () => {
+      controller.abort(reason);
+      throw new Error("SENTINEL private text");
+    });
+
+    await expect(cancellable(deps, turnId, 11, controller)).rejects.toBe(reason);
+    expect(await row(turnId)).toMatchObject({ status: "started", lease: 11 });
+  });
+
+  it("settles nothing once cancelled while the settle waits for a transaction", async () => {
+    const controller = new AbortController();
+    const reason = new Error("cancelled");
+    const gate = { armed: false };
+    const { turnId, deps } = await awaitingCall(async () => {
+      gate.armed = true;
+      return ok("done");
+    });
+    const waiting: ToolCallDeps = {
+      ...deps,
+      runInTx: async (cb) => {
+        if (gate.armed) controller.abort(reason);
+        return tx(cb);
+      },
+    };
+
+    await expect(cancellable(waiting, turnId, 11, controller)).rejects.toBe(reason);
+    expect(await row(turnId)).toMatchObject({ status: "started", lease: 11 });
+  });
+
+  it("settles nothing once cancelled before the settle's transaction re-runs on 40001", async () => {
+    const controller = new AbortController();
+    const reason = new Error("cancelled");
+    const { turnId, deps } = await awaitingCall(async () => ok("done"));
+    vi.spyOn(store, "settleToolCall").mockImplementationOnce(async () => {
+      controller.abort(reason);
+      throw Object.assign(new Error("could not serialize access"), { code: "40001" });
+    });
+
+    await expect(cancellable({ ...deps, agentStore: store }, turnId, 11, controller)).rejects.toBe(
+      reason,
+    );
+    expect(await row(turnId)).toMatchObject({ status: "started", lease: 11 });
+  });
+
+  it("writes nothing from a late attempt whose call a larger lease settled", async () => {
+    const holder: { retry: { deps: ToolCallDeps; turnId: string } | null } = { retry: null };
+    const { turnId, deps } = await awaitingCall(async () => {
+      const { retry } = holder;
+      if (retry !== null) {
+        holder.retry = null;
+        expect(await call(retry.deps, retry.turnId, 12)).toEqual({ kind: "ok" });
+        return ok("late");
+      }
+      return ok("the retry's");
+    });
+    holder.retry = { deps, turnId };
+
+    expect(await call(deps, turnId, 11)).toEqual({ kind: "ok" });
+    expect(await row(turnId)).toMatchObject({ lease: 12, outcome: { content: "the retry's" } });
+  });
+
+  it("returns stale for a turn that failed during the handler, settling nothing", async () => {
+    const holder: { prep?: TurnPreparation; turnId?: string } = {};
+    const { prep, turnId, deps } = await awaitingCall(async () => {
+      await failTurn(expectDefined(holder.prep, "prep"), expectDefined(holder.turnId, "turn"));
+      return ok("late");
+    });
+    Object.assign(holder, { prep, turnId });
+
+    expect(await call(deps, turnId, 11)).toEqual({ kind: "stale" });
+    expect(await row(turnId)).toMatchObject({ status: "settled", outcome: { kind: "unknown" } });
+  });
+
+  it("returns stale for a closed iteration without claiming or running the call", async () => {
+    const { turnId, run, deps } = await awaitingCall(async () => ok("done"));
+    await tx((trx) =>
+      store.completeIteration(trx, {
+        turnId,
+        iteration: 1,
+        lease: 11,
+        close: { status: "completed" },
+        notStartedContent: "not started",
+      }),
+    );
+
+    expect(await call(deps, turnId, 12)).toEqual({ kind: "stale" });
+    expect(run).not.toHaveBeenCalled();
+    expect(await row(turnId)).toMatchObject({ status: "synthetic", lease: 11 });
+  });
+
+  it("throws the cancellation, not what a dependency threw after it", async () => {
+    const controller = new AbortController();
+    const reason = new Error("cancelled");
+    const { turnId, run, deps } = await awaitingCall(async () => ok("done"));
+    const failing = between(deps, async () => {
+      controller.abort(reason);
+      throw new Error("SENTINEL private text");
+    });
+
+    await expect(cancellable(failing, turnId, 11, controller)).rejects.toBe(reason);
+    expect(run).not.toHaveBeenCalled();
+  });
+
+  it("settles nothing once cancelled while the settle's callback awaits the store", async () => {
+    const controller = new AbortController();
+    const reason = new Error("cancelled");
+    const { turnId, deps } = await awaitingCall(async () => ok("done"));
+    const settle = store.settleToolCall.bind(store);
+    vi.spyOn(store, "settleToolCall").mockImplementationOnce(async (...args) => {
+      controller.abort(reason);
+      return settle(...args);
+    });
+
+    await expect(cancellable({ ...deps, agentStore: store }, turnId, 11, controller)).rejects.toBe(
+      reason,
+    );
+    expect(await row(turnId)).toMatchObject({ status: "started", lease: 11 });
+  });
+
+  it("stores a NUL in a handler's content as U+FFFD", async () => {
+    const { turnId, deps } = await awaitingCall(async () => ok("a\u0000b"));
+
+    expect(await call(deps, turnId, 11)).toEqual({ kind: "ok" });
+    expect(await row(turnId)).toMatchObject({ outcome: { kind: "ok", content: "a\uFFFDb" } });
+  });
+
+  it("stores a NUL in a handler's rejection as U+FFFD", async () => {
+    const { turnId, deps } = await awaitingCall(async () => reject("no\u0000pe"));
+
+    expect(await call(deps, turnId, 11)).toEqual({ kind: "rejected" });
+    expect(await row(turnId)).toMatchObject({
+      outcome: { kind: "rejected", message: "no\uFFFDpe" },
+    });
+  });
+
+  it("stores a NUL in a handler's thrown message as U+FFFD", async () => {
+    const { turnId, deps } = await awaitingCall(async () => {
+      throw new Error("bad\u0000input");
+    });
+
+    expect(await call(deps, turnId, 11)).toEqual({ kind: "error" });
+    expect(await row(turnId)).toMatchObject({
+      outcome: { kind: "error", message: "bad\uFFFDinput" },
+    });
+  });
+});
