@@ -133,7 +133,7 @@ export interface StreamingAdapter {
   stop(): Promise<void>;
   /** Same contract as `Adapter.liveness`. */
   liveness(): ChannelLiveness | null;
-  openStream(platformAddress: string, runId: string, opts?: StreamOpts): Promise<StreamHandle>;
+  openStream(platformAddress: string, streamKey: string, opts?: StreamOpts): Promise<StreamHandle>;
   /** Same shape as Adapter.sendVoice — optional capability flag. */
   sendVoice?(platformAddress: string, audio: OutboundVoice): Promise<void>;
   /** Same contract as `Adapter.act`. */
@@ -164,7 +164,7 @@ export interface StreamOpts {
  *
  * Delivery failures come back as values, never as rejections. A handle that
  * fails stops writing: every later call errs with the same reason, and the
- * adapter's next `openStream` for the run returns a fresh handle.
+ * adapter's next `openStream` for the stream key returns a fresh handle.
  */
 export interface StreamHandle {
   push(event: StreamEvent): Promise<Result<void, string>>;
@@ -173,8 +173,8 @@ export interface StreamHandle {
   /** Close the stream showing `error`; resolves once the stream has settled. */
   abort(error: string): Promise<Result<void, string>>;
   /**
-   * The object paths of the generated media the run's stream delivered to the
-   * chat, across the handles the run opened there, read after `finish`. Empty
+   * The object paths of the generated media the stream key delivered to the
+   * chat, across the handles opened for it there, read after `finish`. Empty
    * for a stream that shows no media.
    */
   sentMedia(): ReadonlyArray<string>;

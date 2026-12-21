@@ -250,7 +250,7 @@ describe("runAgenticStage", () => {
     expect(h.deliveryRouter.prepare).toHaveBeenCalledWith(
       expect.objectContaining({
         conversationId: "conv-1",
-        runId: "inngest-run-1",
+        streamKey: "inngest-run-1",
         routing: { kind: "broadcast" },
       }),
     );

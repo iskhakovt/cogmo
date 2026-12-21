@@ -517,7 +517,7 @@ describe("createHandleMessage", () => {
 
     expect(deps.deliveryRouter.prepare).toHaveBeenCalledWith({
       conversationId: "conv-1",
-      runId: "run-123",
+      streamKey: "run-123",
       isPrivate: true,
       routing: { kind: "reply", inboundIds: ["inbound-1"] },
       streamOpts: { chunkChars: 4000, allowEdits: true },
