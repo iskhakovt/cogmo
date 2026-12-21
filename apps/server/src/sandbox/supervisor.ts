@@ -34,6 +34,7 @@ import {
   type ReapContainerDeps,
   reapContainer,
   reapDiscoveredContainer,
+  recordContainerReaped,
 } from "./reap-container.js";
 import { reapDiscoveredNetwork, reapNetwork } from "./reap-network.js";
 import {
@@ -96,10 +97,11 @@ async function confirmContainersGone(
   docker: DockerFacade,
   dockerIds: ReadonlyArray<string>,
 ): Promise<string[]> {
-  const deadline = Date.now() + REMOVAL_CONFIRM_MS;
+  // The monotonic clock: a wall-clock adjustment must not move the deadline.
+  const deadline = performance.now() + REMOVAL_CONFIRM_MS;
   let left = [...dockerIds];
-  while (left.length > 0 && deadline - Date.now() > 0) {
-    const remaining = deadline - Date.now();
+  while (left.length > 0 && deadline - performance.now() > 0) {
+    const remaining = deadline - performance.now();
     const answers = await Promise.all(
       left.map(async (dockerId) => ({
         dockerId,
@@ -107,7 +109,7 @@ async function confirmContainersGone(
       })),
     );
     left = answers.filter((a) => !a.gone).map((a) => a.dockerId);
-    const wait = Math.min(REMOVAL_CONFIRM_INTERVAL_MS, deadline - Date.now());
+    const wait = Math.min(REMOVAL_CONFIRM_INTERVAL_MS, deadline - performance.now());
     if (left.length > 0 && wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
   }
   return left;
@@ -711,14 +713,12 @@ export class LocalDockerSandboxClient implements SandboxClient<LocalDockerSessio
     );
     const gone = rows.filter((r) => !left.has(r.dockerId));
     for (const row of gone) {
-      await this.#runInTx((tx) =>
-        this.#store.transitionContainerStatus(tx, {
-          id: row.id,
-          to: "reaped",
-          reason: "cascade",
-          at: new Date(),
-        }),
-      );
+      await recordContainerReaped(this.#reapDeps(), {
+        id: row.id,
+        dockerId: row.dockerId,
+        reason: "cascade",
+        at: new Date(),
+      });
     }
     return [...left];
   }

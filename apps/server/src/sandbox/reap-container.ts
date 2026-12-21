@@ -39,6 +39,33 @@ export interface ReapContainerArgs {
 export type ContainerReap = ContainerTransitionResult | { kind: "removal_in_progress" };
 
 /**
+ * Move the row to `reaped` for a container the daemon has confirmed gone.
+ * `stale` means another path finished the row first; it is logged at debug
+ * and returned for the caller's accounting.
+ */
+export async function recordContainerReaped(
+  deps: Pick<ReapContainerDeps, "runInTx" | "store">,
+  args: ReapContainerArgs,
+): Promise<ContainerTransitionResult> {
+  const fields = { dockerId: args.dockerId, reason: args.reason };
+  const result = await deps.runInTx((tx) =>
+    deps.store.transitionContainerStatus(tx, {
+      id: args.id,
+      to: "reaped",
+      reason: args.reason,
+      at: args.at,
+    }),
+  );
+  match(result)
+    .with({ kind: "transitioned" }, () => log.info(fields, "container reaped"))
+    .with({ kind: "stale" }, ({ status }) =>
+      log.debug({ ...fields, status }, "container row already finished by another path"),
+    )
+    .exhaustive();
+  return result;
+}
+
+/**
  * Kill and remove the daemon object, then move the row to `reaped` from
  * whatever live state it holds, once the daemon confirms the container gone.
  * The daemon goes first: a crash between the two leaves a live-looking row
@@ -62,23 +89,7 @@ export async function reapContainer(
       log.debug(fields, "container removal in progress, row left for a later pass");
       return ok(inProgress);
     })
-    .with({ kind: "gone" }, async () => {
-      const result = await deps.runInTx((tx) =>
-        deps.store.transitionContainerStatus(tx, {
-          id: args.id,
-          to: "reaped",
-          reason: args.reason,
-          at: args.at,
-        }),
-      );
-      match(result)
-        .with({ kind: "transitioned" }, () => log.info(fields, "container reaped"))
-        .with({ kind: "stale" }, ({ status }) =>
-          log.debug({ ...fields, status }, "container row already finished by another path"),
-        )
-        .exhaustive();
-      return ok(result);
-    })
+    .with({ kind: "gone" }, async () => ok(await recordContainerReaped(deps, args)))
     .exhaustive();
 }
 
