@@ -33,7 +33,12 @@ import { buildInboundArrivedEvent } from "../inngest/events.js";
 import { anthropicAttachmentLimits } from "../llm/attachment-limits.js";
 import type { LlmProvider } from "../llm/provider.js";
 import type { ChatOptions, ChatParams, ChatStreamFrame, LlmResponse } from "../llm/types.js";
-import { channelSessions, channels, inboundMessages } from "../transport/store/schema.js";
+import {
+  channelSessions,
+  channels,
+  inboundMessages,
+  replyDeliveries,
+} from "../transport/store/schema.js";
 import type { Adapter } from "../transport/types.js";
 import { asBatchAdapter, expectDefined, expectOk } from "./assertions.js";
 import {
@@ -294,11 +299,19 @@ afterAll(async () => {
   await app?.orchestration.temporal.close();
 });
 
+/** A conversation on a client's address, with the session its turn replies to. */
+interface StartedTurn {
+  conversationId: string;
+  /** The client's own address. */
+  address: string;
+  sessionId: string;
+}
+
 /**
  * A conversation on the client's `address`, and the turn its one inbound
  * `prompt` starts.
  */
-async function startTurn(prompt: string): Promise<{ conversationId: string; address: string }> {
+async function startTurn(prompt: string): Promise<StartedTurn> {
   const conversation = await app.runInTx((tx) =>
     app.agentStore.createConversation(tx, { userId, profileId, isPrivate: true }),
   );
@@ -313,10 +326,11 @@ async function startTurn(prompt: string): Promise<{ conversationId: string; addr
       receive: "routed",
     })
     .returning({ id: channelSessions.id });
+  const sessionId = expectDefined(session, "session").id;
   const [inbound] = await db
     .insert(inboundMessages)
     .values({
-      channelSessionId: expectDefined(session, "session").id,
+      channelSessionId: sessionId,
       conversationId: conversation.id,
       content: prompt,
       platformTs: new Date(),
@@ -330,7 +344,7 @@ async function startTurn(prompt: string): Promise<{ conversationId: string; addr
       inboundMessageId: expectDefined(inbound, "inbound").id,
     }),
   );
-  return { conversationId: conversation.id, address };
+  return { conversationId: conversation.id, address, sessionId };
 }
 
 async function turnOf(conversationId: string) {
@@ -355,16 +369,29 @@ function waitForStream(prompt: string, count: number): Promise<void> {
 }
 
 /**
- * Waits for the reply to reach `address`, then gives a second delivery time
- * to land: one feed entry, and one call to the adapter for it.
+ * Waits until no further delivery can come, then checks the reply reached the
+ * client once: one feed entry, and one call to the adapter for it. No call can
+ * follow once the session's delivery rows are all settled, since an attempt
+ * sends only for an `owed` row, and every `deliverToSession` attempt the turn
+ * started has ended, since one in flight may already have read its row `owed`.
  */
-async function deliveredOnce(address: string, text: string): Promise<void> {
-  await feed.waitFor((e) => e.address === address && entryText(e).includes(text), {
-    timeoutMs: 60_000,
-    from: 0,
-    label: `with the reply at ${address}`,
-  });
-  await new Promise((resolve) => setTimeout(resolve, 2_000));
+async function deliveredOnce(started: StartedTurn, text: string): Promise<void> {
+  const { address, sessionId } = started;
+  const turn = await turnOf(started.conversationId);
+  await vi.waitFor(
+    async () => {
+      const rows = await db
+        .select({ status: replyDeliveries.status })
+        .from(replyDeliveries)
+        .where(eq(replyDeliveries.sessionId, sessionId));
+      if (rows.length === 0 || rows.some((r) => r.status === "owed"))
+        throw new Error(`a delivery to ${address} is still owed`);
+      const begun = linesOf(turn.id, "deliverToSession", "started").length;
+      if (linesOf(turn.id, "deliverToSession", "ended").length < begun)
+        throw new Error(`a delivery attempt to ${address} is still running`);
+    },
+    { timeout: 60_000, interval: 250 },
+  );
   await feed.drain();
   const delivered = feed.entries().filter((e) => e.address === address);
   expect(delivered).toHaveLength(1);
@@ -414,13 +441,14 @@ const conversationsSeen: string[] = [];
 
 describe("the chat turn through worker faults", { timeout: 120_000 }, () => {
   it("retries a stream whose worker shut down on another worker, at a larger lease", async () => {
-    const { conversationId, address } = await startTurn(STREAM_PROMPT);
+    const started = await startTurn(STREAM_PROMPT);
+    const { conversationId } = started;
     conversationsSeen.push(conversationId);
     await waitForStream(STREAM_PROMPT, 1);
     const turn = await turnOf(conversationId);
 
     await replaceWorker(async () => {});
-    await deliveredOnce(address, STREAM_REPLY);
+    await deliveredOnce(started, STREAM_REPLY);
 
     const [first] = linesOf(turn.id, "llmIteration", "ended");
     expect(first).toMatchObject({ attempt: 1, settled: "failed", cancellation: "worker_shutdown" });
@@ -439,7 +467,8 @@ describe("the chat turn through worker faults", { timeout: 120_000 }, () => {
   });
 
   it("retries a tool call whose worker shut down mid-handler, and settles it once", async () => {
-    const { conversationId, address } = await startTurn(TOOL_PROMPT);
+    const started = await startTurn(TOOL_PROMPT);
+    const { conversationId } = started;
     conversationsSeen.push(conversationId);
     const turn = await turnOf(conversationId);
     await vi.waitFor(
@@ -460,7 +489,7 @@ describe("the chat turn through worker faults", { timeout: 120_000 }, () => {
       lock.release();
       await lock.held;
     });
-    await deliveredOnce(address, TOOL_REPLY);
+    await deliveredOnce(started, TOOL_REPLY);
 
     const [first] = linesOf(turn.id, "toolCall", "ended");
     expect(first).toMatchObject({ attempt: 1, settled: "failed", cancellation: "worker_shutdown" });
@@ -483,18 +512,30 @@ describe("the chat turn through worker faults", { timeout: 120_000 }, () => {
   });
 
   it("times out a silent attempt, and its retry takes the iteration at a larger lease", async () => {
-    const { conversationId, address } = await startTurn(STALL_PROMPT);
+    const started = await startTurn(STALL_PROMPT);
+    const { conversationId } = started;
     conversationsSeen.push(conversationId);
-    await deliveredOnce(address, STALL_REPLY);
-    const turn = await turnOf(conversationId);
+    // The stalled attempt freezes this process for `SILENCE_MS`, so a wait
+    // that spans the freeze needs a budget well past it.
+    const turn = await vi.waitFor(
+      async () =>
+        expectDefined(
+          (await db.select().from(turns).where(eq(turns.conversationId, conversationId)))[0],
+          "the conversation's turn",
+        ),
+      { timeout: 60_000, interval: 100 },
+    );
 
+    // The late attempt ends first, so no attempt of the turn is still running
+    // when its delivery is counted.
     await vi.waitFor(
       () => {
         if (linesOf(turn.id, "llmIteration", "ended").length < 2)
           throw new Error("the late attempt has not ended yet");
       },
-      { timeout: 30_000, interval: 250 },
+      { timeout: 60_000, interval: 250 },
     );
+    await deliveredOnce(started, STALL_REPLY);
     const late = expectDefined(
       linesOf(turn.id, "llmIteration", "ended").find((l) => l.attempt === 1),
       "the late attempt's end line",

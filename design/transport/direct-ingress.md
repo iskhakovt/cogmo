@@ -157,7 +157,7 @@ stateDiagram-v2
 | A clip's delete fails for good (a 403, a bucket policy) | The row kept past retention | Counted `failed` and logged each run; the sweep passes it and sweeps the rows after it. |
 | A token leaked | Holder acts as that client | Owner turns and replies on that client's addresses only, until `rotate` or `revoke`. |
 | A retried `DELETE` after a newer message opened a session | That session closed | Residual: the next message starts another conversation. |
-| A client posting `adapter/direct/inbound` to Inngest's event API | Lost: nothing consumes it | Clients move to the routes before upgrading to the major ([Cutover residuals](../orchestration-temporal.md#cutover-residuals)). |
+| A client posting `adapter/direct/inbound` to Inngest's event API once the major runs | Lost: nothing consumes it | The operator stops each such client before the upgrade, then registers it with `cogmo direct-client add` and points it at the routes ([deploy.md → Upgrading to the Temporal major](../../deploy.md#upgrading-to-the-temporal-major)). |
 
 Cost bounds: an accept is one transaction of up to three attempts and no model call; a status read the client and the inbound row by key, then for an `answered` row its turn and reply by key, and for a `pending` row a scan of `turns`, which no index on `conversation_id` or `inbound_ids` serves; a poll one indexed read per wake and downloads under 16 MiB plus its last entry's; a voice reply one upload; the sweep one pass a day over expired rows.
 
@@ -167,7 +167,7 @@ Cost bounds: an accept is one transaction of up to three attempts and no model c
 2. **Clients.** The console uses the routes. `pipeline`, `pipeline-run` and `skill-authoring` seed client-scoped addresses and read the feed; `pipeline-run` sends its chat turn through `acceptKeyed`, and `pipeline` drives one turn over HTTP. `smoke.e2e` adds a client, sends its turn over HTTP and asserts a feed entry.
 3. **No Inngest path.** Direct has no Inngest function or event, and its adapter sends nothing to Inngest. A delivery to an unprefixed session goes nowhere, logged at debug. `turn-faults` seeds client-scoped addresses and reads the feed.
 
-Breaking, in the major: an external client that posts `adapter/direct/inbound` or consumes `adapter/direct/outbound` registers with `cogmo direct-client add` and moves to the routes before upgrading to the major.
+Breaking, in the major: an external client that posts `adapter/direct/inbound` or consumes `adapter/direct/outbound` is stopped before the upgrade, and once the major runs is registered with `cogmo direct-client add` and pointed at the routes. A post to Inngest's event API after the upgrade is lost.
 
 ## Tests
 
