@@ -19,11 +19,13 @@ import type { TurnActivities } from "./turn-activities.js";
 type LocalTurnActivity = "resolveReplyTargets" | "loadTurnFlags";
 
 /**
- * The heartbeat timeout of every heartbeating turn activity, set by the
- * heartbeat rule: at least 15 s, and at least twice the longest gap between
- * beats that the heartbeat-gap test (`heartbeat-gap.integration.test.ts`)
- * measures on CI's runner. 15 s is the rule's floor, which holds until that
- * measurement sets it.
+ * The heartbeat timeout of every heartbeating turn activity, by the heartbeat
+ * rule: at least 15 s, and at least twice the longest gap between beats under
+ * the heaviest load one worker carries, which the heartbeat-gap test
+ * (`heartbeat-gap.integration.test.ts`) measures and asserts on every run. At
+ * a 5 s interval a gap is the interval plus the event-loop stall around a
+ * beat, so the floor holds while no stall passes 2.5 s, and a stall that
+ * breaks the rule fails the test well before it would time an attempt out.
  */
 export const TURN_HEARTBEAT_TIMEOUT = "15s";
 
