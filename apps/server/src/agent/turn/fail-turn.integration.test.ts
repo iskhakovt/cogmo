@@ -7,8 +7,8 @@
  * so it fails `40001` and its retry reads the turn `failed`. The exit's write
  * then runs as the real `failTurnAndArm` activity in a one-activity workflow
  * on the dev server: through a database outage, through a lock held on the
- * conversation row, and terminated after its commit, when the lapse wake it
- * recorded still arrives through the relay.
+ * conversation row, on a paused turn as on an open one, and terminated after
+ * its commit, when the lapse wake it recorded still arrives through the relay.
  */
 
 import { randomBytes, randomUUID } from "node:crypto";
@@ -471,6 +471,67 @@ describe("the exit's write on the dev server", () => {
     expect(verdict).toMatchObject({ ok: true, value: { kind: "armed", turnId } });
     expect((await cooldownOf(conv))?.consecutiveFailures).toBe(1);
   });
+
+  it.each([
+    { writer: "the lane report", kind: "internal", verdict: "armed", settlementWake: "none" },
+    { writer: "the reconciler", kind: "abandoned", verdict: "failed", settlementWake: "owed" },
+  ] as const)(
+    "fails a paused turn for $writer as it fails an open one, its pause cleared",
+    async ({ kind, verdict, settlementWake }) => {
+      const conv = await seedConversation();
+      const { turnId, executionKey } = await openTurn(conv);
+      await observer(async (tx) => {
+        const locked = expectDefined(
+          await agentStore.lockConversationForTurn(tx, conv.conversationId),
+          "the conversation",
+        );
+        assertKind(
+          await agentStore.pauseTurn(tx, locked, turnId, {
+            reason: "provider_unavailable",
+            generation: 1,
+          }),
+          "paused",
+        );
+      });
+
+      const handle = await startExit({
+        conversationId: conv.conversationId,
+        executionKey,
+        kind,
+        hold: false,
+      });
+      try {
+        await until(async () => (await turnStatus(turnId)) === "failed", 15_000);
+        expect(await handle.result()).toMatchObject({ ok: true, value: { kind: verdict, turnId } });
+      } finally {
+        // An exit write that never commits retries without limit.
+        await handle.terminate("the test ends the exit write").catch(() => undefined);
+      }
+
+      const [row] = await observer((tx) => tx.select().from(turns).where(eq(turns.id, turnId)));
+      expect(row).toMatchObject({
+        status: "failed",
+        failureKind: kind,
+        pauseReason: null,
+        pauses: 1,
+        settlementWake,
+      });
+      const [inbound] = await observer((tx) =>
+        tx.select().from(inboundMessages).where(eq(inboundMessages.turnId, turnId)),
+      );
+      expect(inbound).toBeUndefined();
+      const lapse = await observer((tx) =>
+        tx
+          .select()
+          .from(owedEvents)
+          .where(
+            eq(owedEvents.eventId, cooldownLapseArmedEventId(turnFailedWriteKey(executionKey))),
+          ),
+      );
+      expect(lapse).toHaveLength(verdict === "armed" ? 1 : 0);
+      expect((await cooldownOf(conv))?.consecutiveFailures ?? 0).toBe(verdict === "armed" ? 1 : 0);
+    },
+  );
 
   it("terminated after its commit, the lapse wake it recorded still arrives", async () => {
     const conv = await seedConversation();
