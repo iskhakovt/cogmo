@@ -645,6 +645,29 @@ describe("telegram stream state", () => {
 
       expect(writes(effects)).toHaveLength(1);
     });
+
+    it("keeps the kept text when a retraction follows the retracted iteration's tool result card", () => {
+      const { effects } = drive(EDITS, [
+        text("Hello"),
+        landed(T0, 100),
+        text(" abc", T0 + 1),
+        {
+          type: "push",
+          event: { type: "tool_start", id: "t1", name: "web_search", input: {} },
+          now: T0 + 2,
+        },
+        // The card an append carries after the iteration's text: unrendered.
+        {
+          type: "push",
+          event: { type: "tool_result", name: "web_search", output: "found" },
+          now: T0 + 3,
+        },
+        { type: "retract", text: " abc", toolUseIds: ["t1"] },
+        { type: "finish", now: T0 + 4 },
+      ]);
+
+      expect(writes(effects).at(-1)).toMatchObject({ messageId: 100, text: "Hello" });
+    });
   });
 
   describe("crashed", () => {

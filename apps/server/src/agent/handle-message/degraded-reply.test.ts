@@ -2,6 +2,7 @@ import { err, ok } from "neverthrow";
 import pino from "pino";
 import { match, P } from "ts-pattern";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { z } from "zod";
 import type { Database, Transactor } from "../../db/index.js";
 import { ProviderConfigError } from "../../llm/resolver.js";
 import type { StreamEvent } from "../../llm/types.js";
@@ -21,7 +22,7 @@ import { DrizzleTransportStore } from "../../transport/store/index.js";
 import { DEFAULT_MAX_ITERATIONS } from "../loop.js";
 import { computeRetraction } from "../retraction.js";
 import { DrizzleAgentStore } from "../store/index.js";
-import { ToolRegistry } from "../tools.js";
+import { defineTool, ToolRegistry } from "../tools.js";
 import { type DegradedReplyDeps, degradedReply } from "./degraded-reply.js";
 
 let db: Database;
@@ -79,7 +80,8 @@ function bufferHandle(fail: (event: StreamEvent) => boolean) {
         .with({ type: "retract" }, ({ text }) => {
           buffer = buffer.slice(0, Math.max(0, buffer.length - text.length));
         })
-        .otherwise(() => {});
+        .with({ type: P.union("tool_start", "tool_result", "thinking_delta", "status") }, () => {})
+        .exhaustive();
       return ok(undefined);
     }),
   });
@@ -182,6 +184,22 @@ async function apologyOf(turnId: string, n: number): Promise<string | null> {
     .exhaustive();
 }
 
+/** A read-only search, which Class D counts toward a stuck loop. */
+function searchTools(): ToolRegistry {
+  const tools = new ToolRegistry();
+  tools.register(
+    defineTool({
+      name: "search",
+      description: "a read-only search",
+      schema: z.object({ q: z.string() }),
+      parallelSafe: true,
+      sideEffectful: false,
+      handler: async ({ q }) => ok(`results for ${q}`),
+    }),
+  );
+  return tools;
+}
+
 /** One side-effectful tool per iteration up to the cap, so no budget or Class D trips first. */
 function capTools(): ToolRegistry {
   const tools = new ToolRegistry();
@@ -234,6 +252,58 @@ describe("degradedReply", () => {
 
     expect(telegram.pushed()).toEqual([{ type: "text_delta", text: APOLOGY }]);
   });
+
+  it.each([
+    {
+      reason: "stuck_loop" as const,
+      queries: ["a", "a", "a"],
+    },
+    {
+      reason: "stuck_loop_cumulative" as const,
+      queries: ["a", "b", "a", "b", "a", "b", "a", "b", "a"],
+    },
+  ])(
+    "takes back a $reason iteration's text and banner, which the turn drops, after its result card",
+    async ({ reason, queries }) => {
+      const script = queries.map(
+        (q, i): ScriptStep => ({
+          frames: [
+            { type: "text_delta", text: `Searching ${q}.` },
+            { type: "tool_start", id: `s${i + 1}`, name: "search", input: { q } },
+          ],
+          stopReason: "tool_use",
+          results: [`results for ${q}`],
+          ...(i === queries.length - 1 && { close: reason }),
+        }),
+      );
+      const { deps, turnId, result, streams, turn, prep, telegram } = await setup(script, {
+        tools: searchTools(),
+      });
+      expect(result.degraded?.subtype).toBe(reason);
+      // The stuck iteration's result card, appended after its text as `completeIteration` does.
+      const cards = expectOk(
+        await streams.prepareAppend({
+          conversationId: prep.conversationId,
+          streamKey: turn.executionKey,
+          isPrivate: true,
+          routing: { kind: "broadcast" },
+        }),
+      );
+      await cards.push({ type: "tool_result", name: "search", output: "results for a" });
+      const kept = queries
+        .slice(0, -1)
+        .map((q) => `Searching ${q}.`)
+        .join("");
+
+      await degradedReply(deps, { turnId, reason, lease: 1 });
+
+      expect(telegram.pushed()).toEqual([
+        { type: "tool_result", name: "search", output: "results for a" },
+        { type: "retract", text: "Searching a.", toolUseIds: [`s${queries.length}`] },
+      ]);
+      expect(telegram.buffer()).toBe(kept);
+    },
+  );
 
   it("calls nothing on a retry after the apology is written, and takes back once per handle", async () => {
     const { deps, prep, turnId, telegram } = await setup([TOOL_ROUND, REFUSAL]);

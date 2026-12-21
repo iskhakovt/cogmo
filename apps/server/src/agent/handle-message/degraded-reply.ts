@@ -1,4 +1,4 @@
-import { ok, type Result } from "neverthrow";
+import type { Result } from "neverthrow";
 import type { Logger } from "pino";
 import { isMatching, match, P } from "ts-pattern";
 import type { LlmProviderResolver } from "../../llm/resolver.js";
@@ -86,25 +86,9 @@ export async function degradedReply(
     ending,
     replayed,
     apology,
-    discards: discardsOutput(rows, degraded.iteration) ? degraded.iteration : null,
+    degradedAt: degraded.iteration,
     turnLogger,
   });
-}
-
-/**
- * The degraded iteration's output is not kept: a post-stream degrade's
- * `partial` outcome. A stuck loop's drained output is kept; the cap's row
- * streamed nothing.
- */
-function discardsOutput(rows: ReadonlyArray<TurnIterationWithResults>, iteration: number): boolean {
-  const row = rows.find((held) => held.iteration.iteration === iteration)?.iteration;
-  return match(row)
-    .with({ status: "degraded", outcome: { kind: "partial" } }, () => true)
-    .with({ status: "degraded", outcome: { kind: "drained" } }, () => false)
-    .with({ status: P.union("open", "awaiting_tools", "completed", "failed") }, undefined, () => {
-      throw new Error(`degradedReply: iteration ${iteration} is not degraded`);
-    })
-    .exhaustive();
 }
 
 /**
@@ -272,9 +256,9 @@ function synthesisReason(degraded: TurnDegradeReasonValue): {
 /**
  * Append the apology to the turn's stream when the stream shows what the turn
  * keeps ({@link streamShowsKept}). Otherwise the text goes to final delivery,
- * and the stream takes back the degraded iteration's output when the turn
- * discards it, once per handle (`AppendStream.takeBack`), so a retry sends a
- * handle that took it nothing. A push or take-back that fails is logged; its
+ * and the stream takes back what each handle shows of the degraded
+ * iteration, which the turn never keeps, once per handle
+ * (`AppendStream.takeBack`), so a retry sends a handle that took it nothing. A push or take-back that fails is logged; its
  * session's text is uncovered either way. A closed key gets nothing.
  */
 async function appendApology(
@@ -283,8 +267,8 @@ async function appendApology(
     ending: EndingTurn;
     replayed: ReplayedTurn;
     apology: string;
-    /** The degraded iteration, when the turn discards its output; else null. */
-    discards: number | null;
+    /** The degraded iteration, whose output the turn never keeps. */
+    degradedAt: number;
     turnLogger: Logger;
   },
 ): Promise<void> {
@@ -304,14 +288,11 @@ async function appendApology(
   const stream = prepared.value;
   const action: StreamAction = streamShowsKept(replayed)
     ? { kind: "apology" }
-    : args.discards === null
-      ? { kind: "none" }
-      : { kind: "take_back", iteration: args.discards };
+    : { kind: "take_back", iteration: args.degradedAt };
   const sent = await match(action)
     .returnType<Promise<Result<void, StreamDeliveryError>>>()
     .with({ kind: "apology" }, () => stream.push({ type: "text_delta", text: apology }))
     .with({ kind: "take_back" }, ({ iteration }) => stream.takeBack(iteration))
-    .with({ kind: "none" }, async () => ok(undefined))
     .exhaustive();
   if (sent.isErr()) {
     turnLogger.warn(
@@ -324,9 +305,8 @@ async function appendApology(
   }
 }
 
-/** What `degradedReply` sends the stream: the apology, the degraded iteration's take-back, or nothing. */
-type StreamAction =
-  { kind: "apology" } | { kind: "take_back"; iteration: number } | { kind: "none" };
+/** What `degradedReply` sends the stream: the apology, or the degraded iteration's take-back. */
+type StreamAction = { kind: "apology" } | { kind: "take_back"; iteration: number };
 
 function isOpen(turn: Turn): boolean {
   return match(turn)
