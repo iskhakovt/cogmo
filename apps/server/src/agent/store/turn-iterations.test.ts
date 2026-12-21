@@ -128,6 +128,21 @@ async function completed(turnId: string, iteration: number, lease: number) {
   );
 }
 
+/** Pause the turn at `generation` and resume it, as the workflow does across a pause. */
+async function pauseAndResume(conversationId: string, turnId: string, generation: number) {
+  await tx(async (trx) => {
+    const locked = expectDefined(
+      await turnStore.lockConversationForTurn(trx, conversationId),
+      "the conversation",
+    );
+    assertKind(
+      await turnStore.pauseTurn(trx, locked, turnId, { reason: "timed_out", generation }),
+      "paused",
+    );
+    assertKind(await turnStore.resumeTurn(trx, locked, turnId, generation), "resumed");
+  });
+}
+
 /** The SQLSTATE and constraint a raw write fails with, or null when it succeeds. */
 async function failure(statement: ReturnType<typeof sql>): Promise<unknown> {
   const error = await db.execute(statement).then(
@@ -416,6 +431,73 @@ describe("DrizzleTurnIterationStore", () => {
           }),
         ),
       ).toEqual({ kind: "turn_stale", status: "failed" });
+    });
+  });
+
+  describe("a late attempt of the generation before a resume", () => {
+    const stale = { kind: "turn_stale", status: "open" };
+
+    it("neither claims, holds nor stores an iteration once the turn is at a later generation", async () => {
+      const { conv, turn } = await openTurn();
+      assertKind(await claim(turn.id, 1, 3), "claimed");
+      await pauseAndResume(conv.conversationId, turn.id, 1);
+
+      expect(await record(turn.id, 1, 3, { status: "completed", outcome: drained([]) })).toEqual(
+        stale,
+      );
+      expect(
+        await tx((trx) => store.holdIteration(trx, { turnId: turn.id, iteration: 1, lease: 3 })),
+      ).toEqual(stale);
+      expect(await claim(turn.id, 1, 4)).toEqual(stale);
+      expect(
+        await tx((trx) =>
+          store.insertCapIteration(trx, { turnId: turn.id, iteration: 21, lease: 3 }),
+        ),
+      ).toEqual(stale);
+
+      const rows = await tx((trx) => store.listTurnIterations(trx, turn.id));
+      expect(rows.map((row) => row.iteration)).toMatchObject([{ status: "open", lease: 3 }]);
+      assertKind(await claim(turn.id, 1, 11), "claimed");
+      assertKind(
+        await record(turn.id, 1, 11, { status: "completed", outcome: drained([]) }),
+        "transitioned",
+      );
+    });
+
+    it("neither starts, settles nor closes a call once the turn is at a later generation", async () => {
+      const { conv, turn } = await openTurn();
+      await awaitingTools(turn.id, 1, 1, ["web_search", "fetch_url"]);
+      assertKind(await start(turn.id, 1, 0, 1), "transitioned");
+      await pauseAndResume(conv.conversationId, turn.id, 1);
+
+      expect(await start(turn.id, 1, 1, 2)).toEqual(stale);
+      expect(
+        await tx((trx) =>
+          store.settleToolCall(trx, {
+            turnId: turn.id,
+            iteration: 1,
+            position: 0,
+            lease: 1,
+            outcome: { kind: "ok", content: "late" },
+          }),
+        ),
+      ).toEqual(stale);
+      expect(
+        await tx((trx) =>
+          store.completeIteration(trx, {
+            turnId: turn.id,
+            iteration: 1,
+            lease: 2,
+            close: { status: "completed" },
+            notStartedContent: "not started",
+          }),
+        ),
+      ).toEqual(stale);
+
+      const [row] = await tx((trx) => store.listTurnIterations(trx, turn.id));
+      expect(row?.iteration.status).toBe("awaiting_tools");
+      expect(row?.toolResults).toMatchObject([{ position: 0, status: "started", lease: 1 }]);
+      assertKind(await start(turn.id, 1, 0, 11), "transitioned");
     });
   });
 

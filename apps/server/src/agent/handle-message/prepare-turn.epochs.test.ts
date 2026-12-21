@@ -585,7 +585,7 @@ describe("prepareTurn's head check across turns", () => {
     const refused = await admitScheduledTurn(db, tx, prep.conversationId, [
       { type: "image", path: "inbound/refused.jpg", mediaType: "image/jpeg" },
     ]);
-    expectOk(await prepareTurn(prep.deps, { turnId: refused }));
+    expectOk(await prepareTurn(prep.deps, { turnId: refused, generation: 0 }));
     const { executionKey } = await readOpenTurn(tx, refused);
     await tx(async (trx) => {
       const lock = expectDefined(
@@ -618,8 +618,12 @@ describe("prepareTurn's head check across turns", () => {
     await editReply(replyId);
     const turnId = await admitScheduledTurn(db, tx, prep.conversationId, "question 2");
 
-    await expect(prepareTurn(prep.deps, { turnId })).rejects.toThrow(PrefixViolationError);
-    expectOk(await prepareTurn({ ...prep.deps, prefixViolation: "reopen" }, { turnId }));
+    await expect(prepareTurn(prep.deps, { turnId, generation: 0 })).rejects.toThrow(
+      PrefixViolationError,
+    );
+    expectOk(
+      await prepareTurn({ ...prep.deps, prefixViolation: "reopen" }, { turnId, generation: 0 }),
+    );
 
     const [, opened] = await epochs(prep);
     expect(opened).toMatchObject({
@@ -651,7 +655,9 @@ describe("prepareTurn's head check across turns", () => {
       },
     });
     recall.mockImplementationOnce(async () => {
-      await expect(prepareTurn(dying.deps, { turnId })).rejects.toThrow("connection lost");
+      await expect(prepareTurn(dying.deps, { turnId, generation: 0 })).rejects.toThrow(
+        "connection lost",
+      );
       return { memories: [] };
     });
     const inserted: string[] = [];
@@ -666,7 +672,7 @@ describe("prepareTurn's head check across turns", () => {
       },
     };
 
-    expectOk(await prepareTurn({ ...prep.deps, agentStore }, { turnId }));
+    expectOk(await prepareTurn({ ...prep.deps, agentStore }, { turnId, generation: 0 }));
 
     expect(inserted).toEqual(["recovered"]);
     expect((await epochs(prep)).map(({ reason }) => reason)).toEqual([

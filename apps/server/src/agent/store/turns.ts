@@ -242,8 +242,8 @@ export interface TurnStore {
 
   /**
    * Resume: `paused` → `open`, `WHERE status = 'paused' AND pauses = generation`,
-   * clearing the reason. A turn already `open` at the generation is this
-   * resume, applied before.
+   * clearing the reason and setting `resumed_at`. A turn already `open` at
+   * the generation is this resume, applied before.
    */
   resumeTurn(
     tx: Transaction,
@@ -283,8 +283,8 @@ export interface TurnStore {
 
 type TurnRow = typeof turns.$inferSelect;
 
-/** The statuses that hold a conversation, as {@link isHeld} reads them. */
-const HELD: ReadonlyArray<TurnStatusValue> = ["open", "paused"];
+/** The statuses that hold a conversation: {@link isHeld}, the reconciler and liveness read them. */
+export const HELD: ReadonlyArray<TurnStatusValue> = ["open", "paused"];
 
 function rowToTurn(row: TurnRow): Turn {
   const fields: TurnFields = {
@@ -545,9 +545,12 @@ export class DrizzleTurnStore implements TurnStore {
   ): Promise<PauseTurnTransition> {
     const found = await this.#lockedTurn(tx, locked, turnId);
     if (found === undefined) return { kind: "not_found" };
-    if (found.status === "paused" && found.pauses === pause.generation) {
-      return { kind: "paused", turn: found };
-    }
+    // A turn already paused at the generation is this pause, applied before.
+    const replayed = match(found)
+      .returnType<PauseTurnTransition | null>()
+      .with({ status: "paused", pauses: pause.generation }, (turn) => ({ kind: "paused", turn }))
+      .otherwise(() => null);
+    if (replayed !== null) return replayed;
     const [row] = await tx
       .update(turns)
       .set({ status: "paused", pauseReason: pause.reason, pauses: pause.generation })
@@ -568,12 +571,15 @@ export class DrizzleTurnStore implements TurnStore {
   ): Promise<ResumeTurnTransition> {
     const found = await this.#lockedTurn(tx, locked, turnId);
     if (found === undefined) return { kind: "not_found" };
-    if (found.status === "open" && found.pauses === generation) {
-      return { kind: "resumed", turn: found };
-    }
+    // A turn already open at the generation is this resume, applied before.
+    const replayed = match(found)
+      .returnType<ResumeTurnTransition | null>()
+      .with({ status: "open", pauses: generation }, (turn) => ({ kind: "resumed", turn }))
+      .otherwise(() => null);
+    if (replayed !== null) return replayed;
     const [row] = await tx
       .update(turns)
-      .set({ status: "open", pauseReason: null })
+      .set({ status: "open", pauseReason: null, resumedAt: sql`now()` })
       .where(and(eq(turns.id, turnId), eq(turns.status, "paused"), eq(turns.pauses, generation)))
       .returning();
     return row === undefined

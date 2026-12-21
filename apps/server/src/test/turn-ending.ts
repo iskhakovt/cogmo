@@ -384,7 +384,7 @@ export async function endedTurn(
       .where(eq(turns.id, turnId));
   }
   opts.beforePrepare?.(prep);
-  expectOk(await prepareTurn(prep.deps, { turnId }));
+  expectOk(await prepareTurn(prep.deps, { turnId, generation: 0 }));
   const turn = await readOpenTurn(tx, turnId);
   const userMessageId = expectDefined(turn.userMessageId, "user row");
   const inputs = expectDefined(await tx((trx) => store.getTurnInputs(trx, turnId)), "inputs");

@@ -145,11 +145,25 @@ describe("openTurnCheck", () => {
     expect(reading).toMatchObject({ status: "warn", reason: "wedged", observedValue: 1800 });
   });
 
-  it("puts a paused turn ahead of an older open turn under 30 minutes and a waiting row past 15", async () => {
+  it("puts a row waiting past 15 minutes in another conversation ahead of a paused turn", async () => {
+    const reading = await readingOver({
+      openTurn: openFor(30 * 60_000 - 1),
+      pausedTurn: pausedFor(60 * 60_000),
+      waiting: waitingFor(15 * 60_000),
+    });
+    expect(reading).toMatchObject({
+      status: "warn",
+      reason: "stale",
+      observedValue: 900,
+      detail: `conversation=${CONVERSATION} inbound=${INBOUND} age=900s`,
+    });
+  });
+
+  it("warns retrying for a paused turn while no open turn is wedged and no row waits past 15 minutes", async () => {
     const reading = await readingOver({
       openTurn: openFor(30 * 60_000 - 1),
       pausedTurn: pausedFor(60_000),
-      waiting: waitingFor(60 * 60_000),
+      waiting: waitingFor(15 * 60_000 - 1),
     });
     expect(reading).toMatchObject({
       status: "warn",

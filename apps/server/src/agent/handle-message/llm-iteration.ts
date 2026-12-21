@@ -35,10 +35,11 @@ import type {
   TurnDegradeReasonValue,
   TurnIterationOutcomeValue,
 } from "../store/schema.js";
-import type {
-  InterceptedToolCall,
-  IterationVerdict,
-  TurnIterationWithResults,
+import {
+  type InterceptedToolCall,
+  type IterationVerdict,
+  leaseGeneration,
+  type TurnIterationWithResults,
 } from "../store/turn-iterations.js";
 import type { Turn } from "../store/turns.js";
 import { ToolRegistry, type ToolRetry } from "../tools.js";
@@ -432,8 +433,9 @@ type Ownership = { kind: "held" } | { kind: "settled"; outcome: IterationOutcome
 
 /**
  * What the rows hold for the attempt: `turn_failed` for a turn no longer
- * `open`, the stored verdict for an iteration past `open`, `stale` for one a
- * larger lease holds, and `held` while the row is `open` under this lease.
+ * `open`, `stale` for a turn resumed past the lease's generation, the stored
+ * verdict for an iteration past `open`, `stale` for one a larger lease holds,
+ * and `held` while the row is `open` under this lease.
  */
 async function ownership(
   deps: LlmIterationDeps,
@@ -444,6 +446,7 @@ async function ownership(
   return deps.runInTx(async (tx) => {
     const turn = await deps.agentStore.getTurn(tx, args.turnId);
     if (turn === undefined || !turnRuns(turn.status)) return settledAs(ok({ kind: "turn_failed" }));
+    if (leaseGeneration(args.lease) < turn.pauses) return settledAs(err({ kind: "stale" }));
     const rows = await deps.agentStore.listTurnIterations(tx, args.turnId);
     const row = rows.find((stored) => stored.iteration.iteration === args.iteration);
     if (row === undefined) return settledAs(err({ kind: "stale" }));

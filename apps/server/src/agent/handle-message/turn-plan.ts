@@ -2,8 +2,8 @@
  * The pure decisions `turnWorkflow` makes (design/turn-workflow.md → The
  * workflow): how an iteration's calls run, when a run continues as new, which
  * Fail kind a failure out of attempts is and whether it pauses, and what
- * `conversation/degraded` carries. Workflow-safe: the workflow SDK's failure classes, pure helpers and
- * types only.
+ * `conversation/degraded` carries. Workflow-safe: the workflow SDK's failure
+ * classes, pure helpers and types only.
  */
 
 import { TimeoutFailure } from "@temporalio/workflow";

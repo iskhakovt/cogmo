@@ -4,8 +4,8 @@
  * wake coming waits for the next message. Reads the oldest open turn, the
  * oldest paused turn and the longest-waiting unwoken row under `CachedRead`'s
  * rules, all aged on the database's clock, and warns `wedged` or `stale` past
- * their thresholds, `retrying` while a turn is paused, or `stale` when no read
- * has succeeded for longer than the read threshold.
+ * their thresholds, `retrying` while a turn is paused and neither holds, or
+ * `stale` when no read has succeeded for longer than the read threshold.
  */
 
 import type { TurnLiveness } from "../agent/store/index.js";
@@ -68,16 +68,6 @@ function openTurnReading(
       detail: `conversation=${openTurn.conversationId} turn=${openTurn.turnId} age=${age}s`,
     };
   }
-  if (pausedTurn !== null) {
-    const age = seconds(pausedTurn.ageMs);
-    return {
-      status: "warn",
-      reason: "retrying",
-      output: "retrying: a turn is paused, waiting for its model provider",
-      observedValue: age,
-      detail: `conversation=${pausedTurn.conversationId} turn=${pausedTurn.turnId} age=${age}s`,
-    };
-  }
   if (waiting !== null && waiting.ageMs >= bounds.waitingAfterMs) {
     const age = seconds(waiting.ageMs);
     return {
@@ -86,6 +76,16 @@ function openTurnReading(
       output: "stale: a message has waited too long with no turn to answer it",
       observedValue: age,
       detail: `conversation=${waiting.conversationId} inbound=${waiting.inboundId} age=${age}s`,
+    };
+  }
+  if (pausedTurn !== null) {
+    const age = seconds(pausedTurn.ageMs);
+    return {
+      status: "warn",
+      reason: "retrying",
+      output: "retrying: a turn is paused, waiting for its model provider",
+      observedValue: age,
+      detail: `conversation=${pausedTurn.conversationId} turn=${pausedTurn.turnId} age=${age}s`,
     };
   }
   return {

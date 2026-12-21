@@ -7,6 +7,7 @@ import {
   pgEnum,
   pgTable,
   text,
+  timestamp,
   unique,
   uniqueIndex,
   uuid,
@@ -112,6 +113,8 @@ export const turns = pgTable(
     replyMessageId: uuid("reply_message_id").references(() => messages.id),
     // The pause generation: 0 before any pause, the count of pauses after.
     pauses: integer("pauses").notNull(),
+    // Null until the turn's first resume; then its latest, from which liveness ages an open turn.
+    resumedAt: timestamp("resumed_at", { withTimezone: true }),
     createdAt: ts(),
   },
   (t) => [

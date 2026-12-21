@@ -3,9 +3,9 @@
  * Routing a wake): an `inbound/ready` routed by the `routeWake` activity,
  * which Defers a window wake's rows to a held turn or records the owed
  * `turn/wake` the turn lane admits on, and sends the pause notice a
- * `notify_paused` route owes, best-effort. The run's id is the dispatcher's over
- * the event id, so a redelivery within retention starts no second run, and
- * one past it re-routes against the current rows.
+ * `notify_paused` route owes, best-effort. The run's id is the dispatcher's
+ * over the event id, so a redelivery within retention starts no second run,
+ * and one past it re-routes against the current rows.
  */
 
 import { log, proxyActivities } from "@temporalio/workflow";

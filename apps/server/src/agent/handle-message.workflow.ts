@@ -54,6 +54,7 @@ import {
   cooldownEnteredEventId,
 } from "./cooldown.js";
 import {
+  NOTIFY_PAUSED_OPTIONS,
   TELEMETRY_EMIT_OPTIONS,
   TOOL_CALL_OPTIONS,
   TURN_ACTIVITY_OPTIONS,
@@ -62,6 +63,7 @@ import {
 import type { IterationCall } from "./handle-message/llm-iteration.js";
 import {
   conversationDegradedEventId,
+  type RouteWakeActivities,
   type TurnActivities,
   type TurnFailKind,
   type TurnPauseReason,
@@ -109,6 +111,8 @@ const { failDelivery } = proxyActivities<TurnActivities>(TURN_ACTIVITY_OPTIONS.f
 const { announceReply } = proxyActivities<TurnActivities>(TURN_ACTIVITY_OPTIONS.announceReply);
 const { pauseTurn } = proxyActivities<TurnActivities>(TURN_ACTIVITY_OPTIONS.pauseTurn);
 const { resumeTurn } = proxyActivities<TurnActivities>(TURN_ACTIVITY_OPTIONS.resumeTurn);
+const { notifyPaused } =
+  proxyActivities<Pick<RouteWakeActivities, "notifyPaused">>(NOTIFY_PAUSED_OPTIONS);
 const { failTurnAndArm } = proxyActivities<TurnActivities>(TURN_ACTIVITY_OPTIONS.failTurnAndArm);
 const { resolveReplyTargets } = proxyLocalActivities<TurnActivities>(
   TURN_LOCAL_ACTIVITY_OPTIONS.resolveReplyTargets,
@@ -210,7 +214,7 @@ export interface TurnLimits {
   maxPauses: number;
 }
 
-/** `turnWorkflow`'s limits. */
+/** `turnWorkflow`'s limits. @public test bundle */
 export const TURN_LIMITS: TurnLimits = {
   historyLimit: TURN_HISTORY_LIMIT,
   pauseCeilingMs: PAUSE_CEILING_MS,
@@ -420,8 +424,8 @@ async function prepareAndIterate(run: Run, held: HeldTurn): Promise<Ended> {
     .returnType<Promise<Ended>>()
     .with({ kind: "terminal" }, async () => superseded(turnId))
     .with({ kind: "go_on" }, async ({ generation }) => {
-      const ran = await pausable(run, held, generation, { step: "prepare" }, () =>
-        prepareTurn({ turnId }),
+      const ran = await pausable(run, held, generation, { step: "prepare" }, (g) =>
+        prepareTurn({ turnId, generation: g }),
       );
       return match(ran)
         .returnType<Promise<Ended>>()
@@ -481,7 +485,8 @@ async function pausable<T>(
 /**
  * A pausing failure at `generation`: at or past the deadline, or with
  * `maxPauses` taken, the turn fails with the reason, no pause and no notice;
- * otherwise `pauseTurn` at the next generation, then the wait.
+ * otherwise `pauseTurn` at the next generation, the first pause's notice
+ * through `notifyPaused`, best-effort, then the wait.
  */
 async function pause(
   run: Run,
@@ -522,7 +527,7 @@ async function pause(
           kind: "ended",
           ended: staleTransition(run, turnId, "pauseTurn", stale),
         }))
-        .with({ kind: "paused" }, (at) => {
+        .with({ kind: "paused" }, async (at) => {
           const phase: PausedPhase = {
             kind: "paused",
             turnId,
@@ -538,6 +543,11 @@ async function pause(
           };
           run.phase = phase;
           log.info("turn: paused", { conversationId, turnId, reason, generation: at.generation });
+          if (at.generation === 1) {
+            await bestEffort(run, "notifyPaused", () =>
+              notifyPaused({ conversationId, turnId, generation: at.generation }),
+            );
+          }
           return waitPaused(run, phase);
         })
         .exhaustive();

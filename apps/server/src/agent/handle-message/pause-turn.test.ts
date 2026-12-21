@@ -27,11 +27,14 @@ afterAll(async () => {
   await close();
 });
 
-const PAUSED_NOTICE = "I can't reach the model right now; I'll answer when it's back.";
-
+/**
+ * The use case's deps, carrying a delivery router it must never reach: the
+ * notice is the workflow's.
+ */
 function deps() {
   const deliveryRouter = mockDeliveryRouter();
-  const d: PauseTurnDeps = { runInTx: tx, agentStore: store, deliveryRouter };
+  const withRouter = { runInTx: tx, agentStore: store, deliveryRouter };
+  const d: PauseTurnDeps = withRouter;
   return { ...d, notified: vi.mocked(deliveryRouter.notifyConversation) };
 }
 
@@ -58,14 +61,9 @@ async function resume(conversationId: string, turnId: string, generation: number
 }
 
 describe("pauseTurn", () => {
-  it("pauses an open turn at generation 1 and sends the pause notice after the commit", async () => {
+  it("pauses an open turn at generation 1", async () => {
     const { conversationId, turnId } = await openTurn();
     const d = deps();
-    // The notice reads the row in a transaction of its own: what it sees is committed.
-    const seen: unknown[] = [];
-    d.notified.mockImplementation(async () => {
-      seen.push(await row(turnId));
-    });
 
     const verdict = await pauseTurn(d, {
       conversationId,
@@ -76,11 +74,9 @@ describe("pauseTurn", () => {
 
     expect(verdict).toEqual({ kind: "paused", generation: 1 });
     expect(await row(turnId)).toEqual({ status: "paused", pauseReason: "billing", pauses: 1 });
-    expect(d.notified).toHaveBeenCalledExactlyOnceWith(conversationId, PAUSED_NOTICE);
-    expect(seen).toEqual([{ status: "paused", pauseReason: "billing", pauses: 1 }]);
   });
 
-  it("returns a replay at generation 1 paused, sending the notice again", async () => {
+  it("returns a replay at generation 1 paused", async () => {
     const { conversationId, turnId } = await openTurn();
     const args = { conversationId, turnId, reason: "auth", generation: 1 } as const;
     await pauseTurn(deps(), args);
@@ -88,10 +84,9 @@ describe("pauseTurn", () => {
 
     expect(await pauseTurn(d, args)).toEqual({ kind: "paused", generation: 1 });
     expect(await row(turnId)).toEqual({ status: "paused", pauseReason: "auth", pauses: 1 });
-    expect(d.notified).toHaveBeenCalledExactlyOnceWith(conversationId, PAUSED_NOTICE);
   });
 
-  it("pauses at a later generation, and its replay, with no notice", async () => {
+  it("pauses at a later generation, and its replay", async () => {
     const { conversationId, turnId } = await openTurn();
     await pauseTurn(deps(), { conversationId, turnId, reason: "auth", generation: 1 });
     await resume(conversationId, turnId, 1);
@@ -101,10 +96,9 @@ describe("pauseTurn", () => {
     expect(await pauseTurn(d, args)).toEqual({ kind: "paused", generation: 2 });
     expect(await pauseTurn(d, args)).toEqual({ kind: "paused", generation: 2 });
     expect(await row(turnId)).toEqual({ status: "paused", pauseReason: "timed_out", pauses: 2 });
-    expect(d.notified).not.toHaveBeenCalled();
   });
 
-  it("is stale, with no write and no notice, for a turn resumed or paused past the generation", async () => {
+  it("is stale, with no write, for a turn resumed or paused past the generation", async () => {
     const { conversationId, turnId } = await openTurn();
     await pauseTurn(deps(), { conversationId, turnId, reason: "auth", generation: 1 });
     await resume(conversationId, turnId, 1);
@@ -124,7 +118,6 @@ describe("pauseTurn", () => {
       pauseReason: "provider_unavailable",
       pauses: 2,
     });
-    expect(d.notified).not.toHaveBeenCalled();
   });
 
   it("is stale for a turn that skips a generation or has failed", async () => {
@@ -149,19 +142,25 @@ describe("pauseTurn", () => {
       status: "failed",
       generation: 0,
     });
-    expect(d.notified).not.toHaveBeenCalled();
   });
 
-  it("keeps the pause when the notice fails", async () => {
+  it("returns once the pause commits, sending nothing, while a delivery would never return", async () => {
     const { conversationId, turnId } = await openTurn();
     const d = deps();
-    d.notified.mockRejectedValue(new Error("adapter unreachable"));
+    d.notified.mockImplementation(() => new Promise<void>(() => {}));
 
-    const verdict = await pauseTurn(d, { conversationId, turnId, reason: "auth", generation: 1 });
+    const verdict = await Promise.race([
+      pauseTurn(d, { conversationId, turnId, reason: "provider_unavailable", generation: 1 }),
+      new Promise<"pending">((resolve) => setTimeout(() => resolve("pending"), 2_000)),
+    ]);
 
     expect(verdict).toEqual({ kind: "paused", generation: 1 });
-    expect(d.notified).toHaveBeenCalledOnce();
-    expect((await row(turnId)).status).toBe("paused");
+    expect(d.notified).not.toHaveBeenCalled();
+    expect(await row(turnId)).toEqual({
+      status: "paused",
+      pauseReason: "provider_unavailable",
+      pauses: 1,
+    });
   });
 
   it("throws for a turn or a conversation that doesn't exist", async () => {

@@ -355,6 +355,32 @@ describe("llmIteration", () => {
     expect(s.router.prepareIteration).not.toHaveBeenCalled();
   });
 
+  it("sends nothing once the turn resumes at a later generation between its claim and its request", async () => {
+    const prep = await turnPreparation(tx);
+    const { turnId } = await preparedTurn(db, tx, prep, "question");
+    const { provider, chatStream } = scripted(says("late"));
+    const s = streams();
+    const d: LlmIterationDeps = {
+      ...deps(prep, provider, s.router),
+      resolveProvider: async () => {
+        await tx(async (trx) => {
+          const locked = expectDefined(
+            await store.lockConversationForTurn(trx, prep.conversationId),
+            "lock",
+          );
+          await store.pauseTurn(trx, locked, turnId, { reason: "timed_out", generation: 1 });
+          await store.resumeTurn(trx, locked, turnId, 1);
+        });
+        return { provider, limits: { contextWindow: null, maxOutputTokens: null } };
+      },
+    };
+
+    expect((await run(d, turnId, 1, 1))._unsafeUnwrapErr()).toEqual({ kind: "stale" });
+    expect(chatStream).not.toHaveBeenCalled();
+    expect(s.router.prepareIteration).not.toHaveBeenCalled();
+    expect(await iterationRow(turnId, 1)).toMatchObject({ status: "open", lease: 1 });
+  });
+
   it("sends nothing once the turn fails between its claim and its request", async () => {
     const prep = await turnPreparation(tx);
     const { turnId } = await preparedTurn(db, tx, prep, "question");

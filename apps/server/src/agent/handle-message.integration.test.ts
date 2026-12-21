@@ -44,6 +44,7 @@ import {
   type AdmitTurnVerdict,
   conversationDegradedEventId,
   type FailTurnVerdict,
+  type NotifyPausedArgs,
   type PersistTurnVerdict,
   type TurnActivities,
   type TurnFailKind,
@@ -118,8 +119,11 @@ interface Script {
   failWhilePaused: boolean;
 }
 
+/** The turn workflow's activities, and the pause notice it runs from routing's set. */
+type FakeActivity = keyof TurnActivities | "notifyPaused";
+
 interface Call {
-  activity: keyof TurnActivities;
+  activity: FakeActivity;
   args: Record<string, unknown>;
   attempt: number;
   at: number;
@@ -201,7 +205,7 @@ function conversationOf(args: { conversationId?: unknown; turnId?: unknown }): s
   return expectDefined(turnToConversation.get(turnId), `the conversation of turn ${turnId}`);
 }
 
-function record(activity: keyof TurnActivities, args: object): Script {
+function record(activity: FakeActivity, args: object): Script {
   const fields = { ...args };
   const conversationId = conversationOf(fields);
   const log = calls.get(conversationId) ?? [];
@@ -211,7 +215,7 @@ function record(activity: keyof TurnActivities, args: object): Script {
 }
 
 /** How many times `activity` ran for the conversation so far, this call included. */
-function ranSoFar(conversationId: string, activity: keyof TurnActivities): number {
+function ranSoFar(conversationId: string, activity: FakeActivity): number {
   return (calls.get(conversationId) ?? []).filter((c) => c.activity === activity).length;
 }
 
@@ -232,7 +236,7 @@ async function untilCancelled(): Promise<never> {
 }
 
 /** A best-effort activity: it records the call and fails non-retryably when the script says so. */
-async function bestEffortCall(activity: keyof TurnActivities, args: object): Promise<void> {
+async function bestEffortCall(activity: FakeActivity, args: object): Promise<void> {
   const s = record(activity, args);
   if (s.bestEffortThrows) throw ApplicationFailure.nonRetryable(`${activity}: ${MARKER}`, "Error");
 }
@@ -435,7 +439,13 @@ beforeAll(async () => {
   flow = await startFlowHarness(
     turnFunctions().filter((fn) => fn.id === "handle-message" || fn.id === "report-turn-failure"),
     FLOW_CAPS,
-    { activities: { ...activities, ...reportActivities } },
+    {
+      activities: {
+        ...activities,
+        ...reportActivities,
+        notifyPaused: (args: NotifyPausedArgs) => bestEffortCall("notifyPaused", args),
+      },
+    },
   );
 });
 
@@ -495,7 +505,7 @@ function names(ran: { calls: Call[] }): string[] {
   return ran.calls.map((c) => c.activity);
 }
 
-function callsOf(ran: { calls: Call[] }, activity: keyof TurnActivities): Call[] {
+function callsOf(ran: { calls: Call[] }, activity: FakeActivity): Call[] {
   return ran.calls.filter((c) => c.activity === activity);
 }
 
@@ -890,23 +900,59 @@ describe("turnWorkflow: the exit", () => {
 });
 
 /** The generations the run's `activity` calls carried, in order. */
-function generations(ran: { calls: Call[] }, activity: keyof TurnActivities): unknown[] {
+function generations(ran: { calls: Call[] }, activity: FakeActivity): unknown[] {
   return callsOf(ran, activity).map((c) => c.args.generation);
 }
 
-/** The pause timers the run started, in ms, as its history records them. */
+type HistoryEvent = NonNullable<
+  Awaited<
+    ReturnType<ReturnType<typeof flow.temporal.client.workflow.getHandle>["fetchHistory"]>
+  >["events"]
+>[number];
+
+function millis(span: { seconds?: unknown; nanos?: number | null } | null | undefined): number {
+  return Number(span?.seconds ?? 0) * 1_000 + Math.round((span?.nanos ?? 0) / 1e6);
+}
+
+/**
+ * Each pause timer the run started, in ms from the workflow clock at which
+ * its pause set the wake time: the timer's own duration, plus the time the
+ * workflow spent between the task that read `pauseTurn`'s verdict and the
+ * task that started the timer (the first pause's notice runs there).
+ */
 async function pauseTimers(workflowId: string): Promise<number[]> {
   const history = await flow.temporal.client.workflow.getHandle(workflowId).fetchHistory();
-  return (history.events ?? []).flatMap((event) => {
+  const events: HistoryEvent[] = history.events ?? [];
+  const pauseScheduled = new Set(
+    events.flatMap((event) =>
+      event.activityTaskScheduledEventAttributes?.activityType?.name === "pauseTurn"
+        ? [String(event.eventId)]
+        : [],
+    ),
+  );
+  const taskStarts = (before: number) =>
+    events.slice(0, before).filter((event) => event.workflowTaskStartedEventAttributes);
+  return events.flatMap((event, index) => {
     const timeout = event.timerStartedEventAttributes?.startToFireTimeout;
     if (timeout === undefined || timeout === null) return [];
-    return [Number(timeout.seconds ?? 0) * 1_000 + Math.round((timeout.nanos ?? 0) / 1e6)];
+    const paused = events
+      .slice(0, index)
+      .findLastIndex((e) =>
+        pauseScheduled.has(String(e.activityTaskCompletedEventAttributes?.scheduledEventId)),
+      );
+    const decided = expectDefined(
+      events.slice(paused).find((e) => e.workflowTaskStartedEventAttributes),
+      "the task that read the pause",
+    );
+    const started = expectDefined(taskStarts(index).at(-1), "the task that started the timer");
+    return [millis(timeout) + millis(started.eventTime) - millis(decided.eventTime)];
   });
 }
 
 /**
- * Each timer's duration is its wake time less the workflow clock when it
- * started, which runs on by the read before it: a few ms short of the pause's.
+ * Each timer, so counted, is its wake time less the workflow clock when the
+ * pause set it, which runs on by the read before it: a few ms short of the
+ * pause's.
  */
 function expectTimers(timers: number[], pauses: number[]): void {
   expect(timers).toHaveLength(pauses.length);
@@ -943,13 +989,17 @@ describe("turnWorkflow: pauses", () => {
       expect(callsOf(ran, "resumeTurn").map((c) => c.args)).toEqual([
         { conversationId: ran.conversationId, turnId: ran.turnId, generation: 1 },
       ]);
+      expect(callsOf(ran, "notifyPaused").map((c) => c.args)).toEqual([
+        { conversationId: ran.conversationId, turnId: ran.turnId, generation: 1 },
+      ]);
       const attempts = kind === "auth" || kind === "billing" ? 1 : 3;
       expect(callsOf(ran, activity)).toHaveLength(attempts + 1);
       // The wait reads the turn at the pause and at the timer's wake, resumes
       // it, and runs the paused activity again at the new generation.
       const pausedAt = names(ran).indexOf("pauseTurn");
-      expect(names(ran).slice(pausedAt, pausedAt + 5)).toEqual([
+      expect(names(ran).slice(pausedAt, pausedAt + 6)).toEqual([
         "pauseTurn",
+        "notifyPaused",
         "loadTurnFlags",
         "loadTurnFlags",
         "resumeTurn",
@@ -986,11 +1036,23 @@ describe("turnWorkflow: pauses", () => {
     expect(ran.result).toMatchObject({ status: "completed" });
     expect(generations(ran, "pauseTurn")).toEqual([1, 2]);
     expect(generations(ran, "resumeTurn")).toEqual([1, 2]);
+    expect(generations(ran, "notifyPaused")).toEqual([1]);
     expect(generations(ran, "llmIteration")).toEqual([0, 1, 2]);
     expectTimers(await pauseTimers(ran.workflowId), [
       TEST_TURN_LIMITS.pauseTimer.initialMs,
       2 * TEST_TURN_LIMITS.pauseTimer.initialMs,
     ]);
+  });
+
+  it("resumes and completes the turn while the pause notice fails", async () => {
+    const ran = await runScripted(
+      script({ iterations: [{ fail: "billing", pauses: 1 }], bestEffortThrows: true }),
+      "turnPauseTestWorkflow",
+    );
+    expect(ran.result).toMatchObject({ status: "completed" });
+    expect(generations(ran, "notifyPaused")).toEqual([1]);
+    expect(generations(ran, "resumeTurn")).toEqual([1]);
+    expect(names(ran)).not.toContain("failTurnAndArm");
   });
 
   it("fails a paused turn at the ceiling with its pause reason", async () => {
@@ -1050,6 +1112,7 @@ describe("turnWorkflow: pauses", () => {
     expect(ran.result).toEqual({ status: "superseded", turnId: ran.turnId });
     expect(names(ran).slice(names(ran).indexOf("pauseTurn"))).toEqual([
       "pauseTurn",
+      "notifyPaused",
       "loadTurnFlags",
       "loadTurnFlags",
     ]);
