@@ -396,8 +396,6 @@ export const turnWake = eventType("turn/wake", { schema: TurnWakeSchema });
 
 /**
  * The `turn/wake` an `inbound/ready` routes to, with id `turn-wake-<inbound/ready id>`.
- *
- * @public consumed by `routeWake` (turn step 5, W3).
  */
 export function buildTurnWakeEvent(ready: { id: string; data: InboundReadyData }) {
   const { conversationId } = ready.data;

@@ -6,7 +6,8 @@
  * transaction open until the loser, run through the transactor, waits on the
  * conversation row's lock; the loser's REPEATABLE READ snapshot predates the
  * winner's commit, so its write fails with `40001` and it decides again on
- * what the winner committed.
+ * what the winner committed. Routing opens with the same write, so it races
+ * admission and the exits the same way.
  */
 
 import { randomBytes } from "node:crypto";
@@ -28,6 +29,7 @@ import { admitWake } from "./admit-wake.js";
 import { completeTurn } from "./complete-turn.js";
 import { failTurn } from "./fail-turn.js";
 import { recordTurnUserMessage } from "./record-turn-user-message.js";
+import { routeWake } from "./route-wake.js";
 
 const agentStore = new DrizzleAgentStore();
 const MODEL = "claude-test";
@@ -125,6 +127,23 @@ async function openTurn(conv: Seeded): Promise<{ turnId: string; row: string }> 
     },
   ).then(expectOk);
   return { turnId: admission.turn.id, row };
+}
+
+/** Route a window wake with no trigger, as `routeWake` does for `wakeEventId`. */
+function route(runInTx: Transactor, conv: Seeded, wakeEventId: string) {
+  return routeWake(
+    {
+      runInTx,
+      turnStore: agentStore,
+      owedEvents: new DrizzleOwedEventStore(),
+      relay: { wake: async () => undefined },
+    },
+    {
+      conversationId: conv.conversationId,
+      wakeEventId,
+      wake: { origin: "window", triggerInboundId: null },
+    },
+  ).then(expectOk);
 }
 
 function complete(runInTx: Transactor, conv: Seeded, turnId: string, cursor: string) {
@@ -313,6 +332,64 @@ describe("the conversation write (real Postgres)", () => {
     expect(won).toEqual({ kind: "deferred", turnId });
     expect(lost).toMatchObject({ kind: "fulfilled", value: { kind: "completed" } });
     expect(attempts).toBe(2);
+    const owed = await observer((tx) =>
+      tx
+        .select()
+        .from(owedEvents)
+        .where(eq(owedEvents.eventId, `turn-settled-${turnId}`)),
+    );
+    expect(owed).toHaveLength(1);
+  });
+
+  it("an admission first: routing's retry finds the turn held and Defers to it, owing no turn/wake", async () => {
+    const conv = await seedConversation();
+    const first = await pending(conv);
+    let arrived = "";
+    const wakeEventId = `ready-${randomBytes(6).toString("hex")}`;
+
+    const { won, lost, attempts } = await race(
+      async (runInTx) => {
+        const admission = await admit(runInTx, conv, freshRun());
+        arrived = await pending(conv);
+        return admission;
+      },
+      (runInTx) => route(runInTx, conv, wakeEventId),
+    );
+
+    assertKind(won, "admitted");
+    expect(won.turn.rows.map((row) => row.id)).toEqual([first]);
+    expect(lost).toEqual({ kind: "fulfilled", value: { kind: "deferred", turnId: won.turn.id } });
+    expect(attempts).toBe(2);
+    const [turn] = await turnsOf(conv);
+    expect(turn).toMatchObject({ status: "open", deferredIds: [arrived] });
+    const owed = await observer((tx) =>
+      tx
+        .select()
+        .from(owedEvents)
+        .where(eq(owedEvents.eventId, `turn-wake-${wakeEventId}`)),
+    );
+    expect(owed).toEqual([]);
+  });
+
+  it("a routed Defer first: the Complete's retry owes the settlement wake for the routed rows", async () => {
+    const conv = await seedConversation();
+    const { turnId, row } = await openTurn(conv);
+    const arrived = await pending(conv);
+
+    const { won, lost, attempts } = await race(
+      (runInTx) => route(runInTx, conv, `ready-${randomBytes(6).toString("hex")}`),
+      (runInTx) => complete(runInTx, conv, turnId, row),
+    );
+
+    expect(won).toEqual({ kind: "deferred", turnId });
+    expect(lost).toMatchObject({ kind: "fulfilled", value: { kind: "completed" } });
+    expect(attempts).toBe(2);
+    const [turn] = await turnsOf(conv);
+    expect(turn).toMatchObject({
+      status: "completed",
+      deferredIds: [arrived],
+      settlementWake: "owed",
+    });
     const owed = await observer((tx) =>
       tx
         .select()

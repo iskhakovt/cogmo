@@ -164,7 +164,7 @@ export interface RouteWakeArgs {
 export type RouteWakeVerdict =
   { kind: "none" } | { kind: "deferred"; turnId: string } | { kind: "forwarded" };
 
-/** @public consumed by `routeWakeWorkflow` and its binding (turn step 5, W3). */
+/** `route-wake`'s activity (design/turn-workflow.md → Routing a wake). */
 export interface RouteWakeActivities {
   routeWake(args: RouteWakeArgs): Promise<ActivityOutcome<RouteWakeVerdict, ConversationNotFound>>;
 }

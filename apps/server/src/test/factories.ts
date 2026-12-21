@@ -126,8 +126,9 @@ type TurnStoreDouble = Pick<
  * claims them into one turn (`turn-1`), whose later reads and transitions
  * see it, so a run of `handle-message` admits, records and completes the
  * turn as it would against the database. Every execution key finds that
- * turn, so a second invocation replays the first one's run, as
- * `@inngest/test` re-runs a function under a fresh run id.
+ * turn while it is open, so a second invocation replays the first one's
+ * run, as `@inngest/test` re-runs a function under a fresh run id; once the
+ * turn is terminal, a second invocation admits the rows afresh.
  * `recordedUserMessage` is the user row an earlier attempt recorded on the
  * turn, for a run whose `create-user-message` is memoized. A read of
  * `turn-1` before any admission finds the turn an earlier invocation
@@ -162,7 +163,7 @@ export function pendingInbound(
     status: "open",
   });
   return {
-    findTurnByExecutionKey: vi.fn(async () => turn),
+    findTurnByExecutionKey: vi.fn(async () => (turn?.status === "open" ? turn : undefined)),
     getTurn: vi.fn(async (_tx, id: string) => {
       if (turn === undefined && id === "turn-1" && rows[0] !== undefined) {
         turn = admitted({
@@ -188,7 +189,7 @@ export function pendingInbound(
     }),
     findOpenTurn: vi.fn(async () => (turn?.status === "open" ? turn : undefined)),
     listPendingInbound: vi.fn(async () =>
-      turn === undefined ? rows.map((row) => ({ id: row.id, source: row.source })) : [],
+      turn?.status === "open" ? [] : rows.map((row) => ({ id: row.id, source: row.source })),
     ),
     listInboundRows: vi.fn(async (_tx, ids: ReadonlyArray<string>) =>
       rows.filter((row) => ids.includes(row.id)),
