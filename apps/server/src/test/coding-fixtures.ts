@@ -32,10 +32,9 @@ import {
   type ExecFailure,
   type ExecOptions,
   type ExecStreamingHandle,
-  type LocalDockerSessionState,
-  LocalDockerSessionStateSchema,
   type SandboxClient,
   type SandboxSession,
+  type SandboxSessionState,
   unwrapExit,
 } from "../sandbox/index.js";
 import {
@@ -195,7 +194,6 @@ export function lifecycleExec(
 ): Promise<ExecStreamingHandle> {
   const { stdout, exit } = script;
   const backend: ExecBackend = {
-    buffersStdin: false,
     logFields: { fake: "lifecycle" },
     start: async (sink) => {
       if (stdout) sink.output("stdout", Buffer.from(stdout));
@@ -218,7 +216,7 @@ function scriptedStream(content: string | Readable | undefined, failure?: Error)
 }
 
 export interface FakeCodingSandbox {
-  sandbox: SandboxClient<LocalDockerSessionState>;
+  sandbox: SandboxClient;
   /** `deleteByTaskId` call count — the teardown-runs-once invariant reads this. */
   teardownCalls: () => number;
   /** `resume` call count — pins the lazy handle's at-most-once contract. */
@@ -245,13 +243,12 @@ export function fakeCodingSandbox(
   let teardowns = 0;
   let resumes = 0;
   let resumable = false;
-  const state: LocalDockerSessionState = {
-    type: "local-docker",
+  const state: SandboxSessionState = {
     taskId: FIXTURE_TASK_ID,
     containerRowId: "row-1",
     dockerId: "docker-1",
   };
-  const session: SandboxSession<LocalDockerSessionState> = {
+  const session: SandboxSession = {
     state,
     execStreaming: vi.fn(async (cmd: ReadonlyArray<string>) => execStreaming(cmd)),
     exec: vi.fn(async () => ({
@@ -262,17 +259,7 @@ export function fakeCodingSandbox(
       truncated: false,
     })),
   };
-  const sandbox: SandboxClient<LocalDockerSessionState> = {
-    backendId: "fake",
-    capabilities: {
-      siblingContainers: "host-proxy",
-      hostBindMount: true,
-      customImage: true,
-      volumes: "docker",
-      workingTreeTransport: "bind-mount",
-      depsCacheSharing: "shared-volume",
-      noNetworkSessions: true,
-    },
+  const sandbox: SandboxClient = {
     healthCheck: vi.fn(async () => ({ ok: true as const, runtime: "runc" })),
     reconcileCrashedInstances: vi.fn(async () => ({ orphansReaped: 0 })),
     ensureImagePresent: vi.fn(async () => {}),
@@ -286,8 +273,6 @@ export function fakeCodingSandbox(
     deleteByTaskId: vi.fn(async () => {
       teardowns++;
     }),
-    serializeState: (s) => LocalDockerSessionStateSchema.parse(s),
-    deserializeState: (payload) => LocalDockerSessionStateSchema.parse(payload),
     shutdown: vi.fn(async () => {}),
   };
   return {

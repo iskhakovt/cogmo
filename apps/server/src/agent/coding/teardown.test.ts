@@ -160,7 +160,7 @@ function salvageSandbox(script: Record<string, ScriptEntry>, opts: { createFails
   const askpassFiles: Array<ReadonlyArray<string> | undefined> = [];
   const execs: RecordedExec[] = [];
   const sessionFor = (container: number): SandboxSession => ({
-    state: { type: "local-docker", taskId: "t", containerRowId: "row", dockerId: "docker" },
+    state: { taskId: "t", containerRowId: "row", dockerId: "docker" },
     execStreaming: vi.fn(
       async (cmd: ReadonlyArray<string>, o?: ExecOptions): Promise<ExecStreamingHandle> => {
         const sub = subcommandOf(cmd);
@@ -271,11 +271,11 @@ describe("teardownWorktree", () => {
       taskId,
       image: IMAGE,
       resourceLimits: LIMITS,
-      worktree: { type: "host-path", hostPath: worktreePath },
+      worktree: { hostPath: worktreePath },
     });
     expect(expectDefined(commitSpec, "commit spec").askpass).toBeUndefined();
     expect(expectDefined(pushSpec, "push spec")).toMatchObject({
-      worktree: { type: "host-path", hostPath: worktreePath },
+      worktree: { hostPath: worktreePath },
       askpass: { hostDir: join(askpassBaseDir, taskId), containerDir: CONTAINER_ASKPASS_DIR },
     });
     // No Claude token, no home volume and no Docker socket in either.

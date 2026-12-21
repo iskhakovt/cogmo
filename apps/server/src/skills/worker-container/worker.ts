@@ -259,12 +259,10 @@ export class ContainerSkillWorker {
       cpus: opts.resourceLimits?.cpus ?? DEFAULT_RESOURCE_LIMITS.cpus,
       memory_bytes: opts.resourceLimits?.memory_bytes ?? DEFAULT_RESOURCE_LIMITS.memory_bytes,
       pids: opts.resourceLimits?.pids ?? DEFAULT_RESOURCE_LIMITS.pids,
-      disk_bytes: opts.resourceLimits?.disk_bytes ?? DEFAULT_RESOURCE_LIMITS.disk_bytes,
     };
 
     opts.signal?.throwIfAborted();
-    // Pass limits so a first warm against a custom image bakes them in.
-    await opts.sandbox.ensureImagePresent(opts.image, resourceLimits);
+    await opts.sandbox.ensureImagePresent(opts.image);
     opts.signal?.throwIfAborted();
 
     const session = await opts.sandbox.create({

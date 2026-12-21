@@ -291,7 +291,7 @@ describe("LocalDockerSandboxClient (real Docker, runc runtime)", () => {
 
     const handle = await sandbox.create({
       taskId,
-      worktree: { type: "host-path", hostPath: workspaceTmp },
+      worktree: { hostPath: workspaceTmp },
       homeVolume: { volumeName: homeVolume },
       image: TEST_IMAGE,
       resourceLimits: RESOURCE_LIMITS,
@@ -365,7 +365,7 @@ describe("LocalDockerSandboxClient (real Docker, runc runtime)", () => {
 
     const handle = await sandbox.create({
       taskId,
-      worktree: { type: "host-path", hostPath: workspaceTmp },
+      worktree: { hostPath: workspaceTmp },
       homeVolume: { volumeName: homeVolume },
       image: TEST_IMAGE,
       resourceLimits: RESOURCE_LIMITS,
@@ -392,7 +392,7 @@ describe("LocalDockerSandboxClient (real Docker, runc runtime)", () => {
 
     const handle = await sandbox.create({
       taskId,
-      worktree: { type: "host-path", hostPath: workspaceTmp },
+      worktree: { hostPath: workspaceTmp },
       homeVolume: { volumeName: homeVolume },
       image: TEST_IMAGE,
       resourceLimits: RESOURCE_LIMITS,
@@ -419,7 +419,7 @@ describe("LocalDockerSandboxClient (real Docker, runc runtime)", () => {
 
     const handle = await sandbox.create({
       taskId,
-      worktree: { type: "host-path", hostPath: workspaceTmp },
+      worktree: { hostPath: workspaceTmp },
       homeVolume: { volumeName: homeVolume },
       image: TEST_IMAGE,
       resourceLimits: RESOURCE_LIMITS,
@@ -442,7 +442,7 @@ describe("LocalDockerSandboxClient (real Docker, runc runtime)", () => {
 
     await sandbox.create({
       taskId,
-      worktree: { type: "host-path", hostPath: workspaceTmp },
+      worktree: { hostPath: workspaceTmp },
       homeVolume: { volumeName: homeVolume },
       image: TEST_IMAGE,
       resourceLimits: RESOURCE_LIMITS,
@@ -464,7 +464,7 @@ describe("LocalDockerSandboxClient (real Docker, runc runtime)", () => {
 
     const handle = await stale.create({
       taskId,
-      worktree: { type: "host-path", hostPath: workspaceTmp },
+      worktree: { hostPath: workspaceTmp },
       homeVolume: { volumeName: homeVolume },
       image: TEST_IMAGE,
       resourceLimits: RESOURCE_LIMITS,
@@ -490,7 +490,7 @@ describe("LocalDockerSandboxClient (real Docker, runc runtime)", () => {
 
     const handle = await sandbox.create({
       taskId,
-      worktree: { type: "host-path", hostPath: workspaceTmp },
+      worktree: { hostPath: workspaceTmp },
       homeVolume: { volumeName: homeVolume },
       image: TEST_IMAGE,
       resourceLimits: RESOURCE_LIMITS,

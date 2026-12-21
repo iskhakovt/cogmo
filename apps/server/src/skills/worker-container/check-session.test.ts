@@ -41,7 +41,7 @@ function expiries(h: SessionHarness, createdBy: number): number[] {
 
 describe("makeSandboxCpythonChecks", () => {
   it("checks a skill with no dependencies in one session with no network, under Cogmo's limits", async () => {
-    const h = sessionHarness({}, { stdout: FINDINGS_REPLY, exitCode: 0 });
+    const h = sessionHarness({ stdout: FINDINGS_REPLY, exitCode: 0 });
     const before = Date.now();
 
     const checked = await checks(h, VOLUME).check({
@@ -85,10 +85,10 @@ describe("makeSandboxCpythonChecks", () => {
     const inTests = { ...FINDING, file: "test_skill.py" };
     const inBody = { ...FINDING, file: "skill.py" };
     const reply = { type: "check_findings", findings: [inTests, inBody], suppressions: [] };
-    const h = sessionHarness(
-      {},
-      { stdout: `${JSON.stringify({ ...reply, toolchainVersion: "2.18.0" })}\n`, exitCode: 0 },
-    );
+    const h = sessionHarness({
+      stdout: `${JSON.stringify({ ...reply, toolchainVersion: "2.18.0" })}\n`,
+      exitCode: 0,
+    });
 
     const checked = await checks(h, VOLUME).check({
       body: BODY,
@@ -106,7 +106,7 @@ describe("makeSandboxCpythonChecks", () => {
 
   it("reads a finding without a file, from an image older than the test file's checks, as naming none", async () => {
     // FINDINGS_REPLY's finding names no file, as such an image writes it.
-    const h = sessionHarness({}, { stdout: FINDINGS_REPLY, exitCode: 0 });
+    const h = sessionHarness({ stdout: FINDINGS_REPLY, exitCode: 0 });
 
     const checked = await checks(h, VOLUME).check({
       body: BODY,
@@ -126,7 +126,7 @@ describe("makeSandboxCpythonChecks", () => {
       suppressions: [],
       toolchainVersion: "2.16.0",
     };
-    const h = sessionHarness({}, { stdout: `${JSON.stringify(reply)}\n`, exitCode: 0 });
+    const h = sessionHarness({ stdout: `${JSON.stringify(reply)}\n`, exitCode: 0 });
 
     const checked = await checks(h, VOLUME).check({
       body: BODY,
@@ -145,7 +145,7 @@ describe("makeSandboxCpythonChecks", () => {
   });
 
   it("checks a skill with no dependencies with no network where no volume is shared", async () => {
-    const h = sessionHarness({}, { stdout: FINDINGS_REPLY, exitCode: 0 });
+    const h = sessionHarness({ stdout: FINDINGS_REPLY, exitCode: 0 });
 
     const checked = await checks(h, undefined).check({
       body: BODY,
@@ -160,7 +160,7 @@ describe("makeSandboxCpythonChecks", () => {
   });
 
   it("installs the dependencies on the shared volume with network, then checks with that volume and none", async () => {
-    const h = sessionHarness({}, { exitCode: 0 }, { stdout: FINDINGS_REPLY, exitCode: 0 });
+    const h = sessionHarness({ exitCode: 0 }, { stdout: FINDINGS_REPLY, exitCode: 0 });
     const before = Date.now();
 
     const checked = await checks(h, VOLUME).check({
@@ -196,7 +196,7 @@ describe("makeSandboxCpythonChecks", () => {
   });
 
   it("populates the venv in the check session itself, with network, where no volume is shared", async () => {
-    const h = sessionHarness({}, { exitCode: 0 }, { stdout: FINDINGS_REPLY, exitCode: 0 });
+    const h = sessionHarness({ exitCode: 0 }, { stdout: FINDINGS_REPLY, exitCode: 0 });
     const before = Date.now();
 
     const checked = await checks(h, undefined).check({
@@ -235,7 +235,7 @@ describe("makeSandboxCpythonChecks", () => {
       stderr: "error: Failed to download `okpkg==1.0`\n  cause: Hash mismatch for `okpkg==1.0`",
     },
   ])("reads an install uv refuses for $name as a verdict on the lockfile", async ({ stderr }) => {
-    const h = sessionHarness({}, { stderr, exitCode: 1 });
+    const h = sessionHarness({ stderr, exitCode: 1 });
 
     const checked = await checks(h, VOLUME).check({
       body: BODY,
@@ -254,7 +254,7 @@ describe("makeSandboxCpythonChecks", () => {
   it("reads any other install failure as a check that could not run", async () => {
     const stderr =
       "error: Failed to fetch: https://pypi.org/simple/idna/\n  cause: error sending request for url";
-    const h = sessionHarness({}, { stderr, exitCode: 2 });
+    const h = sessionHarness({ stderr, exitCode: 2 });
 
     const checked = await checks(h, VOLUME).check({
       body: BODY,
@@ -274,7 +274,7 @@ describe("makeSandboxCpythonChecks", () => {
   it("splits a check session's own populate the same way, running no tool after it", async () => {
     const stderr =
       "error: Failed to download `idna==3.10`\n  cause: Hash mismatch for `idna==3.10`";
-    const h = sessionHarness({}, { stderr, exitCode: 1 });
+    const h = sessionHarness({ stderr, exitCode: 1 });
 
     const checked = await checks(h, undefined).check({
       body: BODY,
@@ -290,10 +290,9 @@ describe("makeSandboxCpythonChecks", () => {
   });
 
   it("reads an install whose exec fails in transport as a check that could not run", async () => {
-    const h = sessionHarness(
-      {},
-      { failure: { kind: "transport_failed", error: new Error("socket closed") } },
-    );
+    const h = sessionHarness({
+      failure: { kind: "transport_failed", error: new Error("socket closed") },
+    });
 
     const checked = await checks(h, VOLUME).check({
       body: BODY,
@@ -331,7 +330,7 @@ describe("makeSandboxCpythonChecks", () => {
   ] satisfies { name: string; script: ExecScript; detail: string }[])(
     "reads $name as a check that could not run",
     async ({ script, detail }) => {
-      const h = sessionHarness({}, script);
+      const h = sessionHarness(script);
 
       const checked = await checks(h, VOLUME).check({
         body: BODY,
@@ -347,7 +346,7 @@ describe("makeSandboxCpythonChecks", () => {
   );
 
   it("reads a session that does not start as a check that could not run", async () => {
-    const h = sessionHarness({});
+    const h = sessionHarness();
     vi.mocked(h.sandbox.create).mockRejectedValueOnce(new Error("daemon unreachable"));
 
     const checked = await checks(h, VOLUME).check({
@@ -366,7 +365,7 @@ describe("makeSandboxCpythonChecks", () => {
   });
 
   it("stops the checks the register's signal aborts, and deletes the session", async () => {
-    const h = sessionHarness({}, { hang: true });
+    const h = sessionHarness({ hang: true });
     const controller = new AbortController();
 
     const pending = checks(h, VOLUME).check({
@@ -388,7 +387,7 @@ describe("makeSandboxCpythonChecks", () => {
   });
 
   it("starts no session once the register's signal has aborted", async () => {
-    const h = sessionHarness({});
+    const h = sessionHarness();
 
     const checked = await checks(h, VOLUME).check({
       body: BODY,

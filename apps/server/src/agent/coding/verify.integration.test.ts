@@ -58,7 +58,6 @@ const scripts = new Map<string, Script>();
 const calls = new Map<string, Array<{ name: ActivityName; args: unknown }>>();
 
 const VERIFY_STATE = {
-  type: "local-docker",
   taskId: "t",
   containerRowId: "row-verify",
   dockerId: "d-verify",

@@ -18,9 +18,8 @@
  *
  * Every invocation additionally carries
  * {@link NO_BACKGROUND_MAINTENANCE_FLAGS}: steps 2 and 3 are the two commands
- * that spawn a detached `git maintenance run --auto`, and on the bind-mount
- * backend `worktreeDir` is the host working tree that teardown deletes once
- * the task settles.
+ * that spawn a detached `git maintenance run --auto`, and `worktreeDir` is
+ * the host working tree that teardown deletes once the task settles.
  *
  * Discriminates outcomes so the orchestrator can render the right
  * Telegram message and persist the right `failure_reason`. `branch_conflict`

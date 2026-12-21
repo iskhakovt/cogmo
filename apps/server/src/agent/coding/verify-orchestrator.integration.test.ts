@@ -34,13 +34,12 @@ import * as schema from "../../db/schemas.js";
 import { type Transactor, transactor } from "../../db/transactor.js";
 import { buildCodingTaskCliDoneEvent } from "../../inngest/events.js";
 import { cleanupAskpass } from "../../sandbox/askpass.js";
-import {
-  type ExecStreamingHandle,
-  type LocalDockerSessionState,
-  LocalDockerSessionStateSchema,
-  type SandboxClient,
-  type SandboxSession,
-  type SessionSpec,
+import type {
+  ExecStreamingHandle,
+  SandboxClient,
+  SandboxSession,
+  SandboxSessionState,
+  SessionSpec,
 } from "../../sandbox/index.js";
 import {
   type GitHubIdentity,
@@ -152,7 +151,7 @@ const aborts = new Map<string, number>();
 /** The tasks whose suite command an exec has started. */
 const suites = new Set<string>();
 
-function hostSandbox(): SandboxClient<LocalDockerSessionState> {
+function hostSandbox(): SandboxClient {
   const live = new Map<string, SessionSpec>();
   const rewrite = (s: string, spec: SessionSpec) => {
     const mapped =
@@ -161,9 +160,8 @@ function hostSandbox(): SandboxClient<LocalDockerSessionState> {
         : s.split(spec.askpass.containerDir).join(spec.askpass.hostDir);
     return mapped === "/workspace" ? worktreePath : mapped;
   };
-  const handle = (spec: SessionSpec): SandboxSession<LocalDockerSessionState> => ({
+  const handle = (spec: SessionSpec): SandboxSession => ({
     state: {
-      type: "local-docker",
       taskId: spec.taskId,
       containerRowId: `row-${spec.taskId}`,
       dockerId: `docker-${spec.taskId}`,
@@ -221,16 +219,6 @@ function hostSandbox(): SandboxClient<LocalDockerSessionState> {
     },
   });
   return {
-    backendId: "fake",
-    capabilities: {
-      siblingContainers: "host-proxy",
-      hostBindMount: true,
-      customImage: true,
-      volumes: "docker",
-      workingTreeTransport: "bind-mount",
-      depsCacheSharing: "shared-volume",
-      noNetworkSessions: true,
-    },
     healthCheck: async () => ({ ok: true, runtime: "runc" }),
     reconcileCrashedInstances: async () => ({ orphansReaped: 0 }),
     ensureImagePresent: vi.fn(async () => {}),
@@ -251,7 +239,7 @@ function hostSandbox(): SandboxClient<LocalDockerSessionState> {
       live.set(spec.taskId, spec);
       return handle(spec);
     }),
-    resume: vi.fn(async (state: LocalDockerSessionState) =>
+    resume: vi.fn(async (state: SandboxSessionState) =>
       handle(expectDefined(live.get(state.taskId), "the live container")),
     ),
     tryResumeByTaskId: vi.fn(async (taskId: string) => {
@@ -264,8 +252,6 @@ function hostSandbox(): SandboxClient<LocalDockerSessionState> {
       live.delete(taskId);
       cleanupAskpass({ baseDir: HOST_ASKPASS_BASE, rootTaskId: taskId });
     }),
-    serializeState: (state) => LocalDockerSessionStateSchema.parse(state),
-    deserializeState: (payload) => LocalDockerSessionStateSchema.parse(payload),
     shutdown: async () => {},
   };
 }

@@ -7,7 +7,6 @@ import {
   type ExecOptions,
   type ExecStreamingHandle,
   execFailureError,
-  type LocalDockerSessionState,
   type SandboxSession,
 } from "../../sandbox/index.js";
 import { assertKind, expectDefined } from "../../test/assertions.js";
@@ -40,7 +39,7 @@ function fakeContainer(
   fixture: string,
   exitCode = 0,
 ): {
-  container: SandboxSession<LocalDockerSessionState>;
+  container: SandboxSession;
   execStreaming: ExecStreamingMock;
   stdinChunks: string[];
 } {
@@ -64,7 +63,6 @@ function fakeContainer(
   return {
     container: {
       state: {
-        type: "local-docker",
         taskId: "t",
         containerRowId: "c",
         dockerId: "d",
@@ -727,7 +725,7 @@ describe("ClaudeCodeBackend under an abort signal", () => {
     const execStreaming: ExecStreamingMock = vi.fn(async (_cmd, opts) =>
       lifecycleExec(opts ?? {}, { stdout, exit: "never" }),
     );
-    const container: SandboxSession<LocalDockerSessionState> = {
+    const container: SandboxSession = {
       ...fakeContainer("").container,
       execStreaming,
     };

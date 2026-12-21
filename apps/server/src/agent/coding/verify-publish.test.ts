@@ -46,7 +46,6 @@ const ASSIGNMENT = { type: "host-path", branch: "cogmo/t", worktreePath: "/workt
 const BOUNDS = { cancellation: new AbortController().signal, intervalMs: 3_600_000 };
 const SHA = "b".repeat(40);
 const LIVE_STATE = {
-  type: "local-docker",
   taskId: "t",
   containerRowId: "row-1",
   dockerId: "docker-1",

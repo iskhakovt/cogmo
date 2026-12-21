@@ -5,8 +5,6 @@ import { fakeRunInTx } from "../../test/factories.js";
 import { ensureTaskImage } from "./ensure-task-image.js";
 import type { CodingStore } from "./store/index.js";
 
-const LIMITS = { cpus: 1, memory_bytes: 1, pids: 1 };
-
 describe("ensureTaskImage", () => {
   it("pulls the repo's image under the activity's cancellation", async () => {
     const store = mock<CodingStore>();
@@ -21,12 +19,11 @@ describe("ensureTaskImage", () => {
         store,
         sandbox: { ensureImagePresent },
         devbaseImage: "devbase",
-        defaultResourceLimits: LIMITS,
       },
       { taskId: "t" },
       signal,
     );
 
-    expect(ensureImagePresent).toHaveBeenCalledWith("devbase", LIMITS, signal);
+    expect(ensureImagePresent).toHaveBeenCalledWith("devbase", signal);
   });
 });

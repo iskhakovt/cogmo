@@ -63,7 +63,6 @@ function suite(script: { output: string; exitCode: number }) {
 
 /** The state of `fakeCodingSandbox`'s one session. */
 const LIVE_STATE = {
-  type: "local-docker",
   taskId: "t",
   containerRowId: "row-1",
   dockerId: "docker-1",

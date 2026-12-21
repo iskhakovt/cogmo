@@ -229,7 +229,7 @@ describe("runPlanSession", () => {
     const fake = fakeCodingSandbox();
     // A restart reaped the recorded container: nothing live to resume.
     vi.mocked(fake.sandbox.create).mockImplementation(async () => ({
-      state: { type: "local-docker", taskId, containerRowId: container.id, dockerId: "docker-new" },
+      state: { taskId, containerRowId: container.id, dockerId: "docker-new" },
       execStreaming: vi.fn(),
       exec: vi.fn(),
     }));
@@ -263,7 +263,7 @@ describe("runPlanSession", () => {
     vi.mocked(fake.sandbox.create).mockImplementation(async () => {
       order.push("create");
       return {
-        state: { type: "local-docker", taskId, containerRowId, dockerId: "docker-new" },
+        state: { taskId, containerRowId, dockerId: "docker-new" },
         execStreaming: vi.fn(),
         exec: vi.fn(),
       };
@@ -290,7 +290,7 @@ describe("runPlanSession", () => {
     vi.mocked(fake.sandbox.deleteByTaskId).mockRejectedValue(new Error("daemon refused"));
     const containerRowId = await containerRow(taskId);
     vi.mocked(fake.sandbox.create).mockResolvedValue({
-      state: { type: "local-docker", taskId, containerRowId, dockerId: "docker-new" },
+      state: { taskId, containerRowId, dockerId: "docker-new" },
       execStreaming: vi.fn(),
       exec: vi.fn(),
     });

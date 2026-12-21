@@ -2,13 +2,7 @@ import { PassThrough, type Readable, type Writable } from "node:stream";
 import { err, ok } from "neverthrow";
 import { afterEach, assert, describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
-import {
-  type ExecStreamingHandle,
-  type LocalDockerSessionState,
-  LocalDockerSessionStateSchema,
-  type SandboxClient,
-  type SandboxSession,
-} from "../../sandbox/index.js";
+import type { ExecStreamingHandle, SandboxClient, SandboxSession } from "../../sandbox/index.js";
 import { sendingGate } from "../../test/factories.js";
 import type { CtxHandler } from "../dispatcher.js";
 import { runOnContainer } from "./host.js";
@@ -23,7 +17,7 @@ import { ContainerSkillWorker } from "./worker.js";
  */
 
 interface FakeSandboxBundle {
-  sandbox: SandboxClient<LocalDockerSessionState>;
+  sandbox: SandboxClient;
   /** stdin we hand to the worker; tests push mock task_result lines into stdout. */
   stdin: PassThrough;
   stdout: PassThrough;
@@ -48,9 +42,8 @@ function buildFakeSandbox(): FakeSandboxBundle {
     },
   };
 
-  const session: SandboxSession<LocalDockerSessionState> = {
+  const session: SandboxSession = {
     state: {
-      type: "local-docker",
       taskId: "host-fake",
       containerRowId: "row-1",
       dockerId: "docker-fake",
@@ -63,17 +56,7 @@ function buildFakeSandbox(): FakeSandboxBundle {
     }),
   };
 
-  const sandbox: SandboxClient<LocalDockerSessionState> = {
-    backendId: "fake",
-    capabilities: {
-      siblingContainers: "host-proxy",
-      hostBindMount: true,
-      customImage: true,
-      volumes: "docker",
-      workingTreeTransport: "bind-mount",
-      depsCacheSharing: "shared-volume",
-      noNetworkSessions: true,
-    },
+  const sandbox: SandboxClient = {
     healthCheck: vi.fn(),
     reconcileCrashedInstances: vi.fn(),
     ensureImagePresent: vi.fn(async (image: string) => {
@@ -89,8 +72,6 @@ function buildFakeSandbox(): FakeSandboxBundle {
       calls.push(`delete:${s.state.taskId}`);
     }),
     deleteByTaskId: vi.fn(async () => {}),
-    serializeState: (s) => LocalDockerSessionStateSchema.parse(s),
-    deserializeState: (p) => LocalDockerSessionStateSchema.parse(p),
     shutdown: vi.fn(),
   };
 
@@ -254,14 +235,13 @@ describe("runOnContainer", () => {
     // Force a synchronous failure path: make execStreaming throw.
     vi.mocked(bundle.sandbox.create).mockResolvedValue({
       state: {
-        type: "local-docker",
         taskId: "host-fake",
         containerRowId: "row-1",
         dockerId: "docker-fake",
       },
       exec: vi.fn(),
       execStreaming: vi.fn().mockRejectedValue(new Error("exec blew up")),
-    } as unknown as SandboxSession<LocalDockerSessionState>);
+    } as unknown as SandboxSession);
 
     const result = await runOnContainer({
       taskId: "task-fail",

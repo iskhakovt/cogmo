@@ -49,7 +49,6 @@ const calls = new Map<string, Array<{ name: ActivityName; args: unknown }>>();
 const reconciles: ReconcileCodingRunArgs[] = [];
 
 const STATE = {
-  type: "local-docker",
   taskId: "t",
   containerRowId: "row-1",
   dockerId: "d-1",

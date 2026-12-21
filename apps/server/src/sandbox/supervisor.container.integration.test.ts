@@ -108,7 +108,7 @@ describe.skipIf(!SHOULD_RUN)("LocalDockerSandboxClient (runc on a rootless daemo
 
     const handle = await sandbox.create({
       taskId,
-      worktree: { type: "host-path", hostPath: workspaceTmp },
+      worktree: { hostPath: workspaceTmp },
       homeVolume: { volumeName: homeVolume },
       image: TEST_IMAGE,
       resourceLimits: RESOURCE_LIMITS,
@@ -181,7 +181,7 @@ describe.skipIf(!SHOULD_RUN)("LocalDockerSandboxClient (runc on a rootless daemo
 
     const handle = await sandbox.create({
       taskId,
-      worktree: { type: "host-path", hostPath: workspaceTmp },
+      worktree: { hostPath: workspaceTmp },
       homeVolume: { volumeName: homeVolume },
       image: TEST_IMAGE,
       resourceLimits: RESOURCE_LIMITS,

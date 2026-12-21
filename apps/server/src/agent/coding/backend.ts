@@ -33,12 +33,7 @@ export interface BackendUsage {
 export interface BackendCallContext {
   task: CodingTaskRow;
   repo: CodingRepoRow;
-  /**
-   * Backend-agnostic — the CLI runners (claude, codex) only need
-   * `execStreaming`, not the discriminated session state. Typing this
-   * as the un-narrowed `SandboxSession` keeps coding helpers reusable
-   * across local-Docker and any future managed backend.
-   */
+  /** The task container the CLI runs in, through `execStreaming`. */
   container: SandboxSession;
   /**
    * Aborting it stops the CLI's exec, and the session ends with `aborted`.
