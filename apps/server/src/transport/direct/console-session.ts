@@ -1,14 +1,20 @@
 import type { DirectReply } from "@cogmo/contracts";
 import { err, ok, type Result } from "neverthrow";
 import { match } from "ts-pattern";
-import type { DirectAcceptance, DirectApi, DirectApiError } from "./http-client.js";
+import type {
+  DirectAcceptance,
+  DirectApi,
+  DirectApiError,
+  DirectLineStatus,
+} from "./http-client.js";
 
 /** How long a line waits for its reply, from the first accept attempt. */
 export const CONSOLE_TURN_TIMEOUT_MS = 120_000;
 
 /**
  * How long an `answered` line waits for its feed entry before printing the
- * status route's text: delivery runs after the reply is persisted.
+ * status route's text, within the line's deadline: delivery runs after the
+ * reply is persisted.
  */
 const FEED_GRACE_MS = 10_000;
 
@@ -28,6 +34,34 @@ export interface DirectConsoleDeps {
   now(): number;
   /** A fresh `Idempotency-Key`, minted once per line. */
   newKey(): string;
+  /** A signal that aborts after `ms`: one request's share of its deadline. */
+  timeout(ms: number): AbortSignal;
+}
+
+/** How far a start-up catch-up read: `complete` once it reached the feed's end. */
+export interface CatchUp {
+  skipped: number;
+  complete: boolean;
+}
+
+/** The console's conversation with cogmo, one line at a time. */
+export interface ConsoleSession {
+  /**
+   * Read the feed without printing it until its end or `deadlineMs`, so the
+   * console shows what arrives from then on.
+   */
+  catchUp(deadlineMs: number): Promise<Result<CatchUp, LineOutcome>>;
+  /** Close the console's session: the next line opens a new conversation. */
+  newConversation(): Promise<Result<void, LineOutcome>>;
+  /** Send one line and wait for its reply, printing the feed as it arrives. */
+  send(text: string): Promise<LineOutcome>;
+}
+
+/** The reply a line's status named once it said `answered`, and when it first did. */
+interface Answered {
+  messageId: string;
+  text: string;
+  at: number;
 }
 
 /** What became of one line. */
@@ -47,55 +81,54 @@ export type LineOutcome =
  * accepted under a key of its own, retried with that key and its first
  * `sentAt` while the server is unreachable or answers `5xx`, then answered
  * once the line's status is `answered` and the feed has delivered that reply
- * on the console's address. Every feed entry read on the way is printed.
+ * on the console's address, or once its status says `answered` and the grace
+ * or the deadline runs out, from the status text. Every feed entry read on
+ * the way is printed. Every request ends by the deadline it serves.
  */
-export class DirectConsole {
+export class DirectConsole implements ConsoleSession {
   readonly #deps: DirectConsoleDeps;
   /** The feed position read up to. */
   #position = 0;
   /** The `reply` entries read on the console's address, by message id. */
   readonly #replied = new Set<string>();
+  /** Replies printed from their status text, whose entry's text is not printed again. */
+  readonly #printedFromStatus = new Set<string>();
 
   constructor(deps: DirectConsoleDeps) {
     this.#deps = deps;
   }
 
-  /**
-   * Read the feed to its end without printing it, so the console shows only
-   * what arrives from now on. Resolves to how many entries it passed.
-   */
-  async catchUp(deadlineMs: number): Promise<Result<number, LineOutcome>> {
-    let passed = 0;
-    for (;;) {
+  async catchUp(deadlineMs: number): Promise<Result<CatchUp, LineOutcome>> {
+    let skipped = 0;
+    while (this.#deps.now() < deadlineMs) {
       const page = await this.#retrying(
-        () => this.#deps.api.replies(this.#position, 0),
+        (signal) => this.#deps.api.replies(this.#position, 0, signal),
         deadlineMs,
       );
       if (page.isErr()) return err(failure(page.error));
-      if (page.value.replies.length === 0) return ok(passed);
-      passed += page.value.replies.length;
+      if (page.value.replies.length === 0) return ok({ skipped, complete: true });
+      skipped += page.value.replies.length;
       this.#position = page.value.position;
     }
+    return ok({ skipped, complete: false });
   }
 
-  /** Close the console's session: the next line opens a new conversation. */
   async newConversation(): Promise<Result<void, LineOutcome>> {
     const deadline = this.#deps.now() + CONSOLE_TURN_TIMEOUT_MS;
     const closed = await this.#retrying(
-      () => this.#deps.api.closeSession(this.#deps.address),
+      (signal) => this.#deps.api.closeSession(this.#deps.address, signal),
       deadline,
     );
     return closed.map(() => undefined).mapErr(failure);
   }
 
-  /** Send one line and wait for its reply, printing the feed as it arrives. */
   async send(text: string): Promise<LineOutcome> {
     const { api, address } = this.#deps;
     const deadline = this.#deps.now() + CONSOLE_TURN_TIMEOUT_MS;
     const idempotencyKey = this.#deps.newKey();
     const sentAt = new Date(this.#deps.now());
     const accepted = await this.#retrying(
-      () => api.accept({ address, text, sentAt, idempotencyKey }),
+      (signal) => api.accept({ address, text, sentAt, idempotencyKey }, signal),
       deadline,
     );
     if (accepted.isErr()) return failure(accepted.error);
@@ -103,32 +136,70 @@ export class DirectConsole {
   }
 
   async #awaitReply(accepted: DirectAcceptance, deadline: number): Promise<LineOutcome> {
-    let answeredAt: number | null = null;
-    while (this.#deps.now() < deadline) {
+    let answered: Answered | null = null;
+    // Until no poll of a second fits before the deadline: a shorter one would spin.
+    while (this.#waitWithin(deadline) > 0) {
       const read = await this.#readFeed(deadline);
-      if (read.isErr()) return read.error;
-      const status = await this.#deps.api.status(accepted.inboundMessageId);
+      if (read.isErr()) return this.#ended(read.error, answered);
+      if (answered !== null && this.#replied.has(answered.messageId)) return { kind: "answered" };
+      const status = await this.#deps.api.status(
+        accepted.inboundMessageId,
+        this.#deps.timeout(deadline - this.#deps.now()),
+      );
       // A status read the server could not answer is read again on the next pass.
       if (status.isErr() && retryable(status.error)) continue;
       if (status.isErr()) return failure(status.error);
-      const outcome = match(status.value)
-        .with({ state: "pending" }, { state: "running" }, () => null)
-        .with({ state: "failed" }, ({ failureKind }): LineOutcome => {
-          this.#deps.print(`(the turn failed: ${failureKind}; your next message retries it)`);
-          return { kind: "failed", failureKind };
-        })
-        .with({ state: "answered" }, ({ messageId, text }): LineOutcome | null => {
-          if (this.#replied.has(messageId)) return { kind: "answered" };
-          answeredAt ??= this.#deps.now();
-          if (this.#deps.now() - answeredAt < FEED_GRACE_MS) return null;
-          this.#deps.print(text === "" ? "(answered with images only)" : text);
-          this.#deps.print("(read from the message's status: its feed entry has not arrived)");
-          return { kind: "answered" };
-        })
-        .exhaustive();
-      if (outcome !== null) return outcome;
+      const verdict = this.#judge(status.value, answered);
+      if ("outcome" in verdict) return verdict.outcome;
+      answered = verdict.answered;
     }
-    return { kind: "timed_out" };
+    return answered === null ? { kind: "timed_out" } : this.#fromStatus(answered);
+  }
+
+  /** A line the feed read ended: answered from the status text if the deadline ran out after it said so. */
+  #ended(outcome: LineOutcome, answered: Answered | null): LineOutcome {
+    return match(outcome)
+      .with({ kind: "timed_out" }, (timedOut) =>
+        answered === null ? timedOut : this.#fromStatus(answered),
+      )
+      .with(
+        { kind: "answered" },
+        { kind: "failed" },
+        { kind: "refused" },
+        { kind: "unauthorized" },
+        (o) => o,
+      )
+      .exhaustive();
+  }
+
+  /** What a status read decides: the line's outcome, or what is known while it stays open. */
+  #judge(
+    status: DirectLineStatus,
+    answered: Answered | null,
+  ): { outcome: LineOutcome } | { answered: Answered | null } {
+    return match(status)
+      .with({ state: "pending" }, { state: "running" }, () => ({ answered }))
+      .with({ state: "failed" }, ({ failureKind }) => {
+        this.#deps.print(`(the turn failed: ${failureKind}; your next message retries it)`);
+        return { outcome: { kind: "failed", failureKind } satisfies LineOutcome };
+      })
+      .with({ state: "answered" }, ({ messageId, text }) => {
+        if (this.#replied.has(messageId)) {
+          return { outcome: { kind: "answered" } satisfies LineOutcome };
+        }
+        const known = answered ?? { messageId, text, at: this.#deps.now() };
+        if (this.#deps.now() - known.at < FEED_GRACE_MS) return { answered: known };
+        return { outcome: this.#fromStatus(known) };
+      })
+      .exhaustive();
+  }
+
+  /** Print the reply from its status text; its feed entry's text, if it arrives, is not printed again. */
+  #fromStatus(answered: { messageId: string; text: string }): LineOutcome {
+    this.#printedFromStatus.add(answered.messageId);
+    this.#deps.print(answered.text === "" ? "(answered with images only)" : answered.text);
+    this.#deps.print("(read from the message's status: its feed entry has not arrived)");
+    return { kind: "answered" };
   }
 
   /**
@@ -137,7 +208,7 @@ export class DirectConsole {
    */
   async #readFeed(deadline: number): Promise<Result<void, LineOutcome>> {
     const page = await this.#retrying(
-      () => this.#deps.api.replies(this.#position, OPEN_LINE_WAIT_SECONDS),
+      (signal) => this.#deps.api.replies(this.#position, this.#waitWithin(deadline), signal),
       deadline,
     );
     if (page.isErr()) return err(failure(page.error));
@@ -146,14 +217,21 @@ export class DirectConsole {
     return ok(undefined);
   }
 
+  /** The long poll's wait, in seconds, ending at least a second before the deadline. */
+  #waitWithin(deadline: number): number {
+    const left = Math.floor((deadline - this.#deps.now()) / 1000) - 1;
+    return Math.max(0, Math.min(OPEN_LINE_WAIT_SECONDS, left));
+  }
+
   #show(entry: DirectReply): void {
     const own = entry.address === this.#deps.address;
     const prefix = own ? "" : `[${entry.address}] `;
     const lines = match(entry)
       .with({ kind: "reply" }, (reply) => {
         if (own) this.#replied.add(reply.messageId);
+        const printed = own && this.#printedFromStatus.has(reply.messageId);
         return [
-          ...(reply.text === "" ? [] : [reply.text]),
+          ...(reply.text === "" || printed ? [] : [reply.text]),
           ...reply.images.map(
             (image) => `[image: ${image.mediaType}, ${byteLength(image.data)} bytes]`,
           ),
@@ -170,13 +248,16 @@ export class DirectConsole {
     for (const line of lines) this.#deps.print(`${prefix}${line}`);
   }
 
-  /** `call`, retried with backoff while it is `busy` or `unavailable` and the deadline allows. */
+  /**
+   * `call`, retried with backoff while it is `busy` or `unavailable` and the
+   * deadline allows; each attempt's signal aborts at the deadline.
+   */
   async #retrying<T>(
-    call: () => Promise<Result<T, DirectApiError>>,
+    call: (signal: AbortSignal) => Promise<Result<T, DirectApiError>>,
     deadline: number,
   ): Promise<Result<T, DirectApiError>> {
     for (let attempt = 0; ; attempt++) {
-      const result = await call();
+      const result = await call(this.#deps.timeout(Math.max(0, deadline - this.#deps.now())));
       if (result.isOk() || !retryable(result.error)) return result;
       const delay = Math.min(RETRY_BASE_MS * 2 ** attempt, RETRY_CAP_MS);
       if (this.#deps.now() + delay >= deadline) return result;

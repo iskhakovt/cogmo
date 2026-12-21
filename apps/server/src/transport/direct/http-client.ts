@@ -43,19 +43,50 @@ export interface DirectAcceptRequest {
   idempotencyKey: string;
 }
 
-/** The Direct routes, as a client calls them. */
+/** A failure kind this client does not know, as a later server may send. */
+type UnknownFailureKind = "unknown";
+
+/**
+ * A message's status as this client reads it: `DirectStatus`, with a failure
+ * of a kind it does not know as `unknown`. A state it does not know reads
+ * `running`.
+ */
+export type DirectLineStatus =
+  | Exclude<DirectStatus, { state: "failed" }>
+  | {
+      state: "failed";
+      failureKind: Extract<DirectStatus, { state: "failed" }>["failureKind"] | UnknownFailureKind;
+    };
+
+/**
+ * The Direct routes, as a client calls them. Each call ends when `signal`
+ * aborts, the body read included, as `unavailable`.
+ */
 export interface DirectApi {
-  accept(request: DirectAcceptRequest): Promise<Result<DirectAcceptance, DirectApiError>>;
-  status(inboundMessageId: string): Promise<Result<DirectStatus, DirectApiError>>;
+  accept(
+    request: DirectAcceptRequest,
+    signal: AbortSignal,
+  ): Promise<Result<DirectAcceptance, DirectApiError>>;
+  status(
+    inboundMessageId: string,
+    signal: AbortSignal,
+  ): Promise<Result<DirectLineStatus, DirectApiError>>;
   /** The feed after `after`, waiting up to `waitSeconds` (0–25) while it is empty. */
-  replies(after: number, waitSeconds: number): Promise<Result<DirectReplyPage, DirectApiError>>;
+  replies(
+    after: number,
+    waitSeconds: number,
+    signal: AbortSignal,
+  ): Promise<Result<DirectReplyPage, DirectApiError>>;
   closeSession(
     address: string,
+    signal: AbortSignal,
   ): Promise<Result<{ closedSessionId: string | null }, DirectApiError>>;
 }
 
 const AcceptedSchema = z.object({ conversationId: z.string(), inboundMessageId: z.string() });
 const ClosedSchema = z.object({ closedSessionId: z.string().nullable() });
+/** A failure whose kind the contract does not list. */
+const AnyFailureSchema = z.object({ state: z.literal("failed") });
 /** A status whose `state` this client does not know reads `running`. */
 const AnyStateSchema = z.object({ state: z.string() });
 
@@ -77,7 +108,10 @@ export class DirectHttpClient implements DirectApi {
     this.#fetch = fetchFn;
   }
 
-  async accept(request: DirectAcceptRequest): Promise<Result<DirectAcceptance, DirectApiError>> {
+  async accept(
+    request: DirectAcceptRequest,
+    signal: AbortSignal,
+  ): Promise<Result<DirectAcceptance, DirectApiError>> {
     const called = await this.#call(
       "/api/direct/messages",
       {
@@ -91,6 +125,7 @@ export class DirectHttpClient implements DirectApi {
           text: request.text,
           sentAt: request.sentAt.toISOString(),
         }),
+        signal,
       },
       202,
       AcceptedSchema,
@@ -101,16 +136,22 @@ export class DirectHttpClient implements DirectApi {
     }));
   }
 
-  async status(inboundMessageId: string): Promise<Result<DirectStatus, DirectApiError>> {
+  async status(
+    inboundMessageId: string,
+    signal: AbortSignal,
+  ): Promise<Result<DirectLineStatus, DirectApiError>> {
     const called = await this.#call(
       `/api/direct/messages/${encodeURIComponent(inboundMessageId)}`,
-      { method: "GET" },
+      { method: "GET", signal },
       200,
       z.unknown(),
     );
-    return called.andThen(({ body }): Result<DirectStatus, DirectApiError> => {
+    return called.andThen(({ body }): Result<DirectLineStatus, DirectApiError> => {
       const known = DirectStatusSchema.safeParse(body);
       if (known.success) return ok(known.data);
+      if (AnyFailureSchema.safeParse(body).success) {
+        return ok({ state: "failed", failureKind: "unknown" });
+      }
       return AnyStateSchema.safeParse(body).success
         ? ok({ state: "running" })
         : err({ kind: "unexpected", status: 200 });
@@ -120,11 +161,12 @@ export class DirectHttpClient implements DirectApi {
   async replies(
     after: number,
     waitSeconds: number,
+    signal: AbortSignal,
   ): Promise<Result<DirectReplyPage, DirectApiError>> {
     const query = new URLSearchParams({ after: String(after), wait: String(waitSeconds) });
     const called = await this.#call(
       `/api/direct/replies?${query}`,
-      { method: "GET" },
+      { method: "GET", signal },
       200,
       DirectReplyPageSchema,
     );
@@ -133,10 +175,11 @@ export class DirectHttpClient implements DirectApi {
 
   async closeSession(
     address: string,
+    signal: AbortSignal,
   ): Promise<Result<{ closedSessionId: string | null }, DirectApiError>> {
     const called = await this.#call(
       `/api/direct/sessions/${encodeURIComponent(address)}`,
-      { method: "DELETE" },
+      { method: "DELETE", signal },
       200,
       ClosedSchema,
     );
@@ -145,8 +188,8 @@ export class DirectHttpClient implements DirectApi {
 
   /**
    * One request: its body parsed against `schema` when it answers `success`,
-   * else the error its status means. `unavailable` when no response arrives
-   * or its body breaks off.
+   * else the error its status means. `unavailable` when no response arrives,
+   * its body breaks off or `init.signal` aborts either.
    */
   async #call<S extends z.ZodType>(
     path: string,
@@ -163,8 +206,8 @@ export class DirectHttpClient implements DirectApi {
       });
       text = await res.text();
     } catch {
-      // A refused connection, a reset, a body cut short: fetch rejects with a
-      // TypeError, never a response.
+      // A refused connection, a reset, a body cut short or the caller's
+      // deadline: fetch and the body read reject, never with a response.
       return err({ kind: "unavailable" });
     }
     if (res.status !== success) return err(refusal(res.status));
@@ -175,7 +218,7 @@ export class DirectHttpClient implements DirectApi {
   }
 }
 
-/** What a status other than the route's success means; the body is not read. */
+/** What a status other than the route's success means; its body, read, is not used. */
 function refusal(status: number): DirectApiError {
   if (status === 401) return { kind: "unauthorized" };
   if (status === 403) return { kind: "identity_rejected" };

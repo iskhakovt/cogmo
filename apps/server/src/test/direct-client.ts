@@ -36,11 +36,24 @@ export function entryText(entry: DirectReply): string {
     .exhaustive();
 }
 
+/** A client's reply feed as a test reads it: every entry kept in order. */
+export interface ReplyFeed {
+  /** How many entries have been read: a `from` that skips them. */
+  readonly count: number;
+  /** Read every entry delivered so far. */
+  drain(): Promise<void>;
+  /** The first entry at index `from` or later that `predicate` accepts, reading on until one arrives. */
+  waitFor(
+    predicate: (entry: DirectReply) => boolean,
+    opts: { timeoutMs: number; from: number; label: string },
+  ): Promise<DirectReply>;
+}
+
 /**
  * A client's reply feed, read through the Direct channel's Transport from the
- * position it reached, every entry kept in order.
+ * position it reached.
  */
-export class FeedReader {
+export class FeedReader implements ReplyFeed {
   readonly #transport: Transport;
   readonly #tokenHash: string;
   #position = 0;
@@ -51,12 +64,10 @@ export class FeedReader {
     this.#tokenHash = hashBearerToken(client.token);
   }
 
-  /** How many entries have been read: a `from` that skips them. */
   get count(): number {
     return this.#entries.length;
   }
 
-  /** The first entry at index `from` or later that `predicate` accepts, reading on until one arrives. */
   async waitFor(
     predicate: (entry: DirectReply) => boolean,
     opts: { timeoutMs: number; from: number; label: string },
@@ -65,7 +76,7 @@ export class FeedReader {
       async () => {
         const found = this.#entries.slice(opts.from).find(predicate);
         if (found !== undefined) return found;
-        await this.#readOn();
+        await this.drain();
         const read = this.#entries.slice(opts.from).find(predicate);
         if (read === undefined) throw new Error(`no feed entry ${opts.label} yet`);
         return read;
@@ -74,8 +85,7 @@ export class FeedReader {
     );
   }
 
-  /** Read every page past the position. */
-  async #readOn(): Promise<void> {
+  async drain(): Promise<void> {
     for (;;) {
       const page = expectOk(
         await this.#transport.directReplies.poll(

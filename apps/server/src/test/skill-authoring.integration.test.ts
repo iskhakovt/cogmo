@@ -61,7 +61,13 @@ import type { StartedTestContainer } from "testcontainers";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { codingTasks } from "../agent/coding/store/schema.js";
-import { conversations, llmProviders, modelProviders, profiles } from "../agent/store/schema.js";
+import {
+  conversations,
+  llmProviders,
+  messages,
+  modelProviders,
+  profiles,
+} from "../agent/store/schema.js";
 import * as schema from "../db/schemas.js";
 import { transactor } from "../db/transactor.js";
 import { type BootstrapOptions, bootstrap } from "../index.js";
@@ -77,7 +83,7 @@ import { secrets } from "../secrets/store/schema.js";
 import { bootstrapSkillsRepo } from "../skills/repo.js";
 import { skillRuns, skills } from "../skills/store/schema.js";
 import { channelSessions, channels, inboundMessages } from "../transport/store/schema.js";
-import { expectDefined } from "./assertions.js";
+import { assertKind, expectDefined } from "./assertions.js";
 import { CASSETTE_CHAT_MODEL, pinOrgProfileToCassetteModel } from "./cassette-model.js";
 import {
   type ContainerHost,
@@ -90,6 +96,7 @@ import {
   addTestDirectClient,
   entryText,
   FeedReader,
+  type ReplyFeed,
   type TestDirectClient,
 } from "./direct-client.js";
 import { type FileWorker, startFileWorker } from "./file-worker.js";
@@ -172,7 +179,7 @@ describe.skipIf("skip" in daemon)("skill-authoring e2e", { timeout: 40 * 60_000 
   const pullsCreated: Array<z.infer<typeof PullsCreateSchema>> = [];
   /** The Direct client whose address the conversation is on, and its reply feed. */
   let client: TestDirectClient;
-  let feed: FeedReader;
+  let feed: ReplyFeed;
 
   beforeAll(async () => {
     if ("skip" in daemon) return;
@@ -394,14 +401,14 @@ describe.skipIf("skip" in daemon)("skill-authoring e2e", { timeout: 40 * 60_000 
     // --- Turn 2: invoke the new skill -------------------------------
     // Names the skill: the turn tests that the new tool is offered and runs,
     // not which of it and `web_answer` the model prefers for a price.
-    // Only a feed entry read after turn two's request can answer it.
+    // The feed is read to its end first, so only an entry delivered after
+    // turn two's request can answer it.
+    await feed.drain();
     const turnTwoFrom = feed.count;
     await sendInbound(db, sessionId, conversationId, "What's bitcoin at? Use the btc-spot skill.");
+    const turnTwoInboundId = await latestInboundId(db, conversationId);
     await bootstrapResult.orchestration.publisher.send(
-      buildInboundArrivedEvent({
-        conversationId,
-        inboundMessageId: await latestInboundId(db, conversationId),
-      }),
+      buildInboundArrivedEvent({ conversationId, inboundMessageId: turnTwoInboundId }),
     );
 
     // Assert on the skill's own run, not on the reply text. The prose the
@@ -423,11 +430,18 @@ describe.skipIf("skip" in daemon)("skill-authoring e2e", { timeout: 40 * 60_000 
     const figure = new RegExp(
       `(?<![\\d,.]|-\\$?)(?:${STUB_BTC_USD}|${STUB_BTC_USD.toLocaleString("en-US")})(?!\\d|,\\d|\\.\\d*[1-9])`,
     );
-    await feed.waitFor((e) => e.address === ADDRESS && figure.test(entryText(e)), {
+    const answer = await feed.waitFor((e) => e.address === ADDRESS && figure.test(entryText(e)), {
       from: turnTwoFrom,
       timeoutMs: 60_000,
       label: "with the stub figure",
     });
+    // The entry is turn two's reply: its message answers turn two's inbound.
+    assertKind(answer, "reply");
+    const [replyRow] = await db
+      .select({ lastInboundMessageId: messages.lastInboundMessageId })
+      .from(messages)
+      .where(eq(messages.id, answer.messageId));
+    expect(replyRow?.lastInboundMessageId).toBe(turnTwoInboundId);
   });
 });
 

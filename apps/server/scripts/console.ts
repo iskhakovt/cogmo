@@ -20,6 +20,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { match } from "ts-pattern";
 import {
   CONSOLE_TURN_TIMEOUT_MS,
+  type ConsoleSession,
   DirectConsole,
   type LineOutcome,
 } from "../src/transport/direct/console-session.js";
@@ -47,13 +48,14 @@ async function main() {
     console.error("COGMO_DIRECT_TOKEN is unset: run `cogmo direct-client add <name>` for one.");
     process.exit(2);
   }
-  const directConsole = new DirectConsole({
+  const directConsole: ConsoleSession = new DirectConsole({
     api: new DirectHttpClient(COGMO_URL, TOKEN, fetch),
     address: ADDRESS,
     print: (line) => console.log(line),
     sleep: (ms) => sleep(ms),
     now: () => Date.now(),
     newKey: () => randomUUID(),
+    timeout: (ms) => AbortSignal.timeout(ms),
   });
 
   const caughtUp = await directConsole.catchUp(Date.now() + CONSOLE_TURN_TIMEOUT_MS);
@@ -61,7 +63,10 @@ async function main() {
     console.error(describe(caughtUp.error) ?? "(could not read the reply feed)");
     process.exit(1);
   }
-  if (caughtUp.value > 0) console.log(`(skipped ${caughtUp.value} earlier feed entries)`);
+  const { skipped, complete } = caughtUp.value;
+  if (skipped > 0) console.log(`(skipped ${skipped} earlier feed entries)`);
+  if (!complete)
+    console.log("(the feed kept growing: entries after those print with your next line)");
 
   /** Resolves whether the line was answered; `/new` is answered once the session is closed. */
   async function send(text: string): Promise<boolean> {

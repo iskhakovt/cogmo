@@ -25,6 +25,7 @@ import { pinOrgProfileToCassetteModel } from "./cassette-model.js";
 import {
   addTestDirectClient,
   FeedReader,
+  type ReplyFeed,
   startDirectWebServer,
   type TestDirectClient,
 } from "./direct-client.js";
@@ -50,7 +51,7 @@ const INBOUND_PHRASE = "Hello, this is the voice integration test.";
 
 /** The Direct client whose addresses the tests seed, and its reply feed. */
 let client: TestDirectClient;
-let feed: FeedReader;
+let feed: ReplyFeed;
 /** The Direct routes, which the HTTP turn drives. */
 let web: WebServer | undefined;
 let webUrl: string;
@@ -320,12 +321,15 @@ describe("message pipeline", () => {
     const address = `http-test-${Date.now()}`;
 
     const accepted = expectOk(
-      await api.accept({
-        address,
-        text: "Hello integration test",
-        sentAt: new Date(),
-        idempotencyKey: `http-${address}`,
-      }),
+      await api.accept(
+        {
+          address,
+          text: "Hello integration test",
+          sentAt: new Date(),
+          idempotencyKey: `http-${address}`,
+        },
+        AbortSignal.timeout(10_000),
+      ),
     );
     expect(accepted.replayed).toBe(false);
 
@@ -334,7 +338,7 @@ describe("message pipeline", () => {
     let entry: Extract<DirectReply, { kind: "reply" }> | undefined;
     const deadline = Date.now() + 30_000;
     while (entry === undefined && Date.now() < deadline) {
-      const page = expectOk(await api.replies(after, 5));
+      const page = expectOk(await api.replies(after, 5, AbortSignal.timeout(10_000)));
       after = page.position;
       entry = page.replies.find(
         (e): e is Extract<DirectReply, { kind: "reply" }> =>
@@ -344,7 +348,9 @@ describe("message pipeline", () => {
     const reply = expectDefined(entry, `a reply entry at ${address}`);
 
     // The status route names the same message, which the transcript holds.
-    expect(expectOk(await api.status(accepted.inboundMessageId))).toMatchObject({
+    expect(
+      expectOk(await api.status(accepted.inboundMessageId, AbortSignal.timeout(10_000))),
+    ).toMatchObject({
       state: "answered",
       messageId: reply.messageId,
     });

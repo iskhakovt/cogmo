@@ -44,6 +44,8 @@ function harness() {
   const api = mock<DirectApi>();
   const printed: string[] = [];
   const slept: number[] = [];
+  /** Each request's deadline signal, with the budget it was given. */
+  const timeouts: Array<{ ms: number; controller: AbortController }> = [];
   let clock = 1_000_000;
   let keys = 0;
   api.replies.mockImplementation(async (_after, waitSeconds) => {
@@ -61,8 +63,35 @@ function harness() {
     },
     now: () => clock,
     newKey: () => `key-${++keys}`,
+    timeout: (ms) => {
+      const controller = new AbortController();
+      timeouts.push({ ms, controller });
+      return controller.signal;
+    },
   });
-  return { api, directConsole, printed, slept, advance: (ms: number) => (clock += ms) };
+  /**
+   * A request that answers only when its signal aborts: the clock runs out
+   * the newest budget and that signal fires. With no signal it never answers.
+   */
+  function stall<T>(signal: AbortSignal | undefined, value: T): Promise<T> {
+    const budget = timeouts.at(-1);
+    if (signal === undefined || budget === undefined) return new Promise<T>(() => {});
+    return new Promise<T>((resolve) => {
+      signal.addEventListener("abort", () => resolve(value), { once: true });
+      clock += budget.ms;
+      budget.controller.abort();
+    });
+  }
+  return {
+    api,
+    directConsole,
+    printed,
+    slept,
+    timeouts,
+    stall,
+    now: () => clock,
+    advance: (ms: number) => (clock += ms),
+  };
 }
 
 describe("DirectConsole", () => {
@@ -75,12 +104,15 @@ describe("DirectConsole", () => {
 
       expect(await directConsole.send("hello")).toEqual({ kind: "answered" });
       expect(printed).toEqual(["the answer"]);
-      expect(api.accept).toHaveBeenCalledWith({
-        address: ADDRESS,
-        text: "hello",
-        sentAt: expect.any(Date),
-        idempotencyKey: "key-1",
-      });
+      expect(api.accept).toHaveBeenCalledWith(
+        {
+          address: ADDRESS,
+          text: "hello",
+          sentAt: expect.any(Date),
+          idempotencyKey: "key-1",
+        },
+        expect.any(AbortSignal),
+      );
     });
 
     it("retries an unreachable accept with the same key and time", async () => {
@@ -248,6 +280,112 @@ describe("DirectConsole", () => {
     });
   });
 
+  describe("deadlines", () => {
+    const UNAVAILABLE: Result<never, DirectApiError> = err({ kind: "unavailable" });
+
+    it("ends a stalled accept at the line's deadline", { timeout: 2_000 }, async () => {
+      const { api, directConsole, stall, timeouts } = harness();
+      api.accept.mockImplementation((_request, signal) => stall(signal, UNAVAILABLE));
+
+      expect(await directConsole.send("hello")).toEqual({ kind: "timed_out" });
+      expect(timeouts[0]?.ms).toBe(CONSOLE_TURN_TIMEOUT_MS);
+    });
+
+    it("ends a stalled feed poll at the line's deadline", { timeout: 2_000 }, async () => {
+      const { api, directConsole, stall } = harness();
+      api.accept.mockResolvedValue(ACCEPTED);
+      api.replies.mockImplementation((_after, _wait, signal) => stall(signal, UNAVAILABLE));
+
+      expect(await directConsole.send("hello")).toEqual({ kind: "timed_out" });
+    });
+
+    it("fits each long poll's wait inside the time the line has left", async () => {
+      const { api, directConsole, timeouts, advance } = harness();
+      api.accept.mockResolvedValue(ACCEPTED);
+      const overruns: number[] = [];
+      api.replies.mockImplementation(async (_after, waitSeconds) => {
+        const budget = timeouts.at(-1)?.ms ?? 0;
+        if (waitSeconds * 1000 >= budget) overruns.push(waitSeconds);
+        advance(Math.max(waitSeconds * 1000, 700));
+        return EMPTY;
+      });
+
+      expect(await directConsole.send("hello")).toEqual({ kind: "timed_out" });
+      expect(overruns).toEqual([]);
+    });
+
+    it("ends a stalled session close at its deadline", { timeout: 2_000 }, async () => {
+      const { api, directConsole, stall } = harness();
+      api.closeSession.mockImplementation((_address, signal) => stall(signal, UNAVAILABLE));
+
+      expect((await directConsole.newConversation())._unsafeUnwrapErr()).toEqual({
+        kind: "timed_out",
+      });
+    });
+
+    it("ends a stalled catch-up read at its deadline", { timeout: 2_000 }, async () => {
+      const { api, directConsole, stall, now } = harness();
+      api.replies.mockImplementation((_after, _wait, signal) => stall(signal, UNAVAILABLE));
+
+      expect((await directConsole.catchUp(now() + 30_000))._unsafeUnwrapErr()).toEqual({
+        kind: "timed_out",
+      });
+    });
+
+    it("stops catching up at its deadline on a feed that keeps growing", {
+      timeout: 2_000,
+    }, async () => {
+      const { api, directConsole, advance, now } = harness();
+      api.replies.mockImplementation(async (after) => {
+        await new Promise((resolve) => setImmediate(resolve));
+        advance(1_000);
+        return page(after + 1, [reply(after + 1)]);
+      });
+
+      expect((await directConsole.catchUp(now() + 5_000))._unsafeUnwrap()).toEqual({
+        skipped: 5,
+        complete: false,
+      });
+    });
+
+    it("answers from the status text when the reply is answered just before the deadline", async () => {
+      const { api, directConsole, printed, now } = harness();
+      api.accept.mockResolvedValue(ACCEPTED);
+      const deadline = now() + CONSOLE_TURN_TIMEOUT_MS;
+      api.status.mockImplementation(async () => (now() >= deadline - 4_000 ? ANSWERED : RUNNING));
+
+      expect(await directConsole.send("hello")).toEqual({ kind: "answered" });
+      expect(printed).toEqual([
+        "the answer",
+        "(read from the message's status: its feed entry has not arrived)",
+      ]);
+    });
+
+    it("prints a late reply's media but not its text once the status text was printed", async () => {
+      const { api, directConsole, printed } = harness();
+      api.accept.mockResolvedValue(ACCEPTED);
+      api.status.mockResolvedValue(ANSWERED);
+      await directConsole.send("one");
+      printed.length = 0;
+
+      const second = "0197a1b2-0000-7000-8000-000000000002";
+      const png = Buffer.from("png-bytes").toString("base64");
+      api.accept.mockResolvedValue(
+        ok({ conversationId: "c1", inboundMessageId: "i2", replayed: false }),
+      );
+      api.replies.mockResolvedValueOnce(
+        page(2, [
+          reply(1, { images: [{ data: png, mediaType: "image/png" }] }),
+          reply(2, { messageId: second, text: "second" }),
+        ]),
+      );
+      api.status.mockResolvedValue(ok({ state: "answered", messageId: second, text: "second" }));
+
+      expect(await directConsole.send("two")).toEqual({ kind: "answered" });
+      expect(printed).toEqual(["[image: image/png, 9 bytes]", "second"]);
+    });
+  });
+
   describe("catchUp", () => {
     it("reads the feed to its end without printing it", async () => {
       const { api, directConsole, printed } = harness();
@@ -256,9 +394,12 @@ describe("DirectConsole", () => {
         .mockResolvedValueOnce(page(3, [reply(3)]))
         .mockResolvedValueOnce(page(3, []));
 
-      expect((await directConsole.catchUp(Number.MAX_SAFE_INTEGER))._unsafeUnwrap()).toBe(3);
+      expect((await directConsole.catchUp(Number.MAX_SAFE_INTEGER))._unsafeUnwrap()).toEqual({
+        skipped: 3,
+        complete: true,
+      });
       expect(printed).toEqual([]);
-      expect(api.replies.mock.calls).toEqual([
+      expect(api.replies.mock.calls.map(([after, wait]) => [after, wait])).toEqual([
         [0, 0],
         [2, 0],
         [3, 0],
@@ -285,7 +426,7 @@ describe("DirectConsole", () => {
       api.closeSession.mockResolvedValue(ok({ closedSessionId: "s1" }));
 
       expect((await directConsole.newConversation()).isOk()).toBe(true);
-      expect(api.closeSession).toHaveBeenCalledWith(ADDRESS);
+      expect(api.closeSession).toHaveBeenCalledWith(ADDRESS, expect.any(AbortSignal));
     });
 
     it("is unauthorized on a 401", async () => {

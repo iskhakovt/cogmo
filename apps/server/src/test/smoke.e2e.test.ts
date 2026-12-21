@@ -149,19 +149,22 @@ describe("e2e smoke", () => {
     const api = new DirectHttpClient(inject("e2eWebUrl"), token, fetch);
 
     const accepted = expectOk(
-      await api.accept({
-        address: "smoke",
-        text: "Hello integration test",
-        sentAt: new Date(),
-        idempotencyKey: "smoke-1",
-      }),
+      await api.accept(
+        {
+          address: "smoke",
+          text: "Hello integration test",
+          sentAt: new Date(),
+          idempotencyKey: "smoke-1",
+        },
+        AbortSignal.timeout(10_000),
+      ),
     );
 
     let after = 0;
     let replyId: string | undefined;
     const deadline = Date.now() + 30_000;
     while (replyId === undefined && Date.now() < deadline) {
-      const page = expectOk(await api.replies(after, 5));
+      const page = expectOk(await api.replies(after, 5, AbortSignal.timeout(10_000)));
       after = page.position;
       replyId = page.replies.find(
         (e): e is Extract<DirectReply, { kind: "reply" }> =>
@@ -170,7 +173,9 @@ describe("e2e smoke", () => {
     }
     const messageId = expectDefined(replyId, "a reply entry on the feed");
 
-    expect(expectOk(await api.status(accepted.inboundMessageId))).toMatchObject({
+    expect(
+      expectOk(await api.status(accepted.inboundMessageId, AbortSignal.timeout(10_000))),
+    ).toMatchObject({
       state: "answered",
       messageId,
     });

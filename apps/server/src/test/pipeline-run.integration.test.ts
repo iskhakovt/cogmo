@@ -44,6 +44,7 @@ import {
   addTestDirectClient,
   entryText,
   FeedReader,
+  type ReplyFeed,
   type TestDirectClient,
 } from "./direct-client.js";
 import { type FileWorker, startFileWorker } from "./file-worker.js";
@@ -117,7 +118,7 @@ let directChannelId: string;
 let telegramChannelId: string;
 /** The Direct client whose addresses the runs reach, and its reply feed. */
 let client: TestDirectClient;
-let feed: FeedReader;
+let feed: ReplyFeed;
 
 const settled: Array<{ gateKey: string }> = [];
 const stagesDue: Array<{ id: string | undefined; runId: string; stageId: string }> = [];
