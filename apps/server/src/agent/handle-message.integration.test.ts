@@ -953,7 +953,7 @@ type HistoryEvent = NonNullable<
 >[number];
 
 function millis(span: { seconds?: unknown; nanos?: number | null } | null | undefined): number {
-  return Number(span?.seconds ?? 0) * 1_000 + Math.round((span?.nanos ?? 0) / 1e6);
+  return Number(span?.seconds ?? 0) * 1_000 + Math.floor((span?.nanos ?? 0) / 1e6);
 }
 
 /**

@@ -20,7 +20,7 @@ Some of cogmo's work fails by not happening: a Telegram receive loop that has ex
 | Cron-triggered functions | Yes: #427, two months without a fire | `crons:heartbeat`, one entry per function |
 | Owed-event relay | Yes: a stopped loop or an engine down leaves recorded events unpublished, and a refused event waits for an operator | `events:owed`, one entry ([owed-events.md](owed-events.md#liveness-confirmed)) |
 | Scheduled-task fires | Yes: a fire nothing claims stays `owed` | `fires:unresolved`, one entry ([scheduling.md](scheduling.md#unresolved-fires)) |
-| Turn batching | Yes: an owner that ends with no report holds its conversation, and a `pending` row with no wake coming waits for the next message ([turn-batching.md](turn-batching.md#failure-modes)) | `turns:open`, one entry ([Open turns](#open-turns-proposed)) |
+| Turn batching | Yes: an owner that ends with no report holds its conversation, and a `pending` row with no wake coming waits for the next message ([turn-batching.md](turn-batching.md#failure-modes)) | `turns:open`, one entry ([Open turns](#open-turns-confirmed)) |
 | Inngest connect worker | Yes, but a per-minute ticker goes overdue whatever stopped it | none; `connection.state` could name the cause `[research]` |
 | Direct and web adapters | No loop: both are routes on the server that answers `/health`; direct writes its replies to a feed, web to the SSE registry | none |
 | Connector server | No: an inbound gRPC server; a connector that never dials in surfaces as `unavailable` at dispatch | none |
@@ -289,7 +289,7 @@ Ticks come from croner in UTC, like Inngest's; a cron given Inngest's `jitter` n
 | j | A conditional cron registered again (`sandbox-reaper` and the weekly sweep need a coding sandbox; the catalog refresh, a `MODEL_CATALOG_URL`) | Its old `last_tick` | Overdue at once if it was off past its cutoff, until its next tick: up to a week for the sweep. Residual: resetting the reference on registration would let a cron that never fires stay green across restarts. |
 | k | The row deleted out of band | No row | `unrecorded`; a write returns `no_row`. The next boot recreates it. |
 
-## Open turns `[proposed]`
+## Open turns `[confirmed]`
 
 The open-turn check of [turn-batching.md](turn-batching.md#rollout) → Rollout item 5. It gates the major. One entry, `turns:open` / `turn-batching`, over three signals read in one transaction:
 
