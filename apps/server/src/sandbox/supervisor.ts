@@ -870,7 +870,6 @@ const KILL_GROUP = [
  * second exec, then closes the socket.
  */
 class DockerExecBackend implements ExecBackend {
-  readonly buffersStdin = false;
   readonly logFields: Record<string, unknown>;
   #docker: DockerFacade;
   #dockerId: string;
@@ -890,11 +889,7 @@ class DockerExecBackend implements ExecBackend {
     this.logFields = { dockerId, cmd: cmd[0] };
   }
 
-  async start(
-    sink: ExecSink,
-    _stdin: Buffer | undefined,
-    signal: AbortSignal,
-  ): Promise<ExecStarted> {
+  async start(sink: ExecSink, signal: AbortSignal): Promise<ExecStarted> {
     const attachStdin = this.#opts.attachStdin === true;
     const env = this.#opts.env
       ? Object.entries(this.#opts.env).map(([k, v]) => `${k}=${v}`)

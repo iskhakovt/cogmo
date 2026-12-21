@@ -40,31 +40,21 @@ function run(
 const effectTypes = (effects: ReadonlyArray<ExecEffect>): string[] => effects.map((e) => e.type);
 
 describe("exec lifecycle", () => {
-  it("begins waiting for stdin when the backend buffers it, starting otherwise", () => {
-    expect(begin({ buffersStdin: true, aborted: false })).toEqual({
-      state: { kind: "awaiting_stdin" },
-      effects: [],
-    });
-    expect(begin({ buffersStdin: false, aborted: false })).toEqual({
-      state: starting,
-      effects: [{ type: "start" }],
-    });
+  it("begins by starting the command", () => {
+    expect(begin({ aborted: false })).toEqual({ state: starting, effects: [{ type: "start" }] });
   });
 
   it("settles a run whose signal aborted already as disposed, starting and tearing down nothing", () => {
-    for (const buffersStdin of [true, false]) {
-      const outcome: ExecOutcome = err({ kind: "disposed" });
-      expect(begin({ buffersStdin, aborted: true })).toEqual({
-        state: settled(outcome, { inFlight: 0 }),
-        effects: [{ type: "end_streams" }, { type: "settle", outcome }],
-      });
-    }
+    const outcome: ExecOutcome = err({ kind: "disposed" });
+    expect(begin({ aborted: true })).toEqual({
+      state: settled(outcome, { inFlight: 0 }),
+      effects: [{ type: "end_streams" }, { type: "settle", outcome }],
+    });
   });
 
   it("walks the natural path, fetching the exit code before tearing down", () => {
     const { state, effects } = run(
-      { kind: "awaiting_stdin" },
-      { type: "stdin_ended" },
+      starting,
       { type: "started" },
       output,
       { type: "stream_ended" },
@@ -73,7 +63,6 @@ describe("exec lifecycle", () => {
     );
     expect(state).toEqual(settled(ok({ exitCode: 3 }), { inFlight: 0 }));
     expect(effectTypes(effects)).toEqual([
-      "start",
       "launched",
       "arm_idle",
       "write",
@@ -98,7 +87,6 @@ describe("exec lifecycle", () => {
 
   describe("a deadline or dispose settles at once, whatever is in flight", () => {
     const live: ReadonlyArray<ExecRunState> = [
-      { kind: "awaiting_stdin" },
       starting,
       { kind: "starting", held: [output] },
       { kind: "running" },
@@ -124,7 +112,6 @@ describe("exec lifecycle", () => {
   });
 
   it("counts the idle deadline only once it is armed", () => {
-    expect(transition({ kind: "awaiting_stdin" }, idle).effects).toEqual([]);
     expect(transition(starting, idle).effects).toEqual([]);
     for (const from of [{ kind: "running" }, { kind: "draining" }] as const) {
       expect(transition(from, idle).state).toEqual(
@@ -200,7 +187,6 @@ describe("exec lifecycle", () => {
   it("fails the streams only when the transport breaks while output can flow", () => {
     const failed: ExecOutcome = err({ kind: "transport_failed", error: boom });
     for (const [from, event] of [
-      [{ kind: "awaiting_stdin" }, { type: "stdin_failed", error: boom }],
       [starting, { type: "start_failed", error: boom }],
       [{ kind: "running" }, { type: "stream_failed", error: boom }],
     ] as const) {
@@ -223,7 +209,6 @@ describe("exec lifecycle", () => {
         { type: "fetch_failed", error: boom },
         { type: "exit_code", exitCode: 0 },
         { type: "exit_code_missing", reason: "gone" },
-        { type: "stdin_ended" },
       ] as const) {
         expect(transition(settled(outcome), event)).toEqual({
           state: settled(outcome),
