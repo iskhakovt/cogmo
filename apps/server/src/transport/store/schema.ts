@@ -492,3 +492,65 @@ export const directReplyCursors = pgTable("direct_reply_cursors", {
   nextPosition: bigint("next_position", { mode: "number" }).notNull(),
   createdAt: ts(),
 });
+
+/** `direct_replies.kind`. See design/transport/direct-ingress.md → Replies. */
+export const directReplyKind = pgEnum("direct_reply_kind", ["reply", "voice", "notice"]);
+export type DirectReplyKind = (typeof directReplyKind.enumValues)[number];
+
+/** An object a feed entry names: its storage key and the media type its bytes carry. */
+const DirectReplyObjectSchema = z.strictObject({
+  key: z.string().min(1),
+  mediaType: z.string().min(1),
+});
+
+/** `direct_replies.images`: a `reply`'s generated images, under the keys the transcript owns. */
+export const DirectReplyImagesSchema = z.array(DirectReplyObjectSchema);
+
+/** `direct_replies.voice`: a `voice` entry's clip, under `direct-voice/<messageId>`. */
+export const DirectReplyVoiceSchema = DirectReplyObjectSchema;
+
+/**
+ * One entry of a Direct client's reply feed, at a position gapless per
+ * client. Immutable: inserted by a delivery, deleted by `direct-reply-sweep`
+ * at retention. See design/transport/direct-ingress.md → Replies.
+ */
+export const directReplies = pgTable(
+  "direct_replies",
+  {
+    id: pk(),
+    clientId: uuid("client_id")
+      .notNull()
+      .references(() => directClients.id),
+    position: bigint("position", { mode: "number" }).notNull(),
+    // The session's `<clientId>/<address>`.
+    platformAddress: text("platform_address").notNull(),
+    kind: directReplyKind("kind").notNull(),
+    // Null exactly for a `notice` (chk_direct_replies_message).
+    messageId: uuid("message_id").references(() => messages.id),
+    text: text("text").notNull(),
+    images: jsonbZod("images", DirectReplyImagesSchema).notNull(),
+    // Set exactly for a `voice` entry (chk_direct_replies_voice).
+    voice: jsonbZod("voice", DirectReplyVoiceSchema),
+    createdAt: ts(),
+  },
+  (t) => [
+    unique("uq_direct_replies_client_position").on(t.clientId, t.position),
+    // A reply or voice entry lands once per message and address: two of a
+    // client's addresses can share a conversation. A notice's null id never conflicts.
+    unique("uq_direct_replies_client_address_message_kind").on(
+      t.clientId,
+      t.platformAddress,
+      t.messageId,
+      t.kind,
+    ),
+    // The sweep's cutoff.
+    index("direct_replies_created_at_idx").on(t.createdAt),
+    check("chk_direct_replies_message", sql`(${t.kind} = 'notice') = (${t.messageId} IS NULL)`),
+    check("chk_direct_replies_voice", sql`(${t.kind} = 'voice') = (${t.voice} IS NOT NULL)`),
+    check("chk_direct_replies_voice_text", sql`${t.kind} <> 'voice' OR ${t.text} = ''`),
+    check(
+      "chk_direct_replies_images",
+      sql`${t.kind} = 'reply' OR jsonb_array_length(${t.images}) = 0`,
+    ),
+  ],
+);

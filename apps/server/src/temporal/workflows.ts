@@ -26,6 +26,7 @@ export { boundaryJanitorWorkflow } from "../transport/boundary/janitor.workflow.
 export { boundaryPromptEditWorkflow } from "../transport/boundary/prompt.workflow.js";
 export { boundaryWaiterWorkflow } from "../transport/boundary/waiter.workflow.js";
 export { codingProgressWorkflow } from "../transport/coding-progress.workflow.js";
+export { directReplySweepWorkflow } from "../transport/direct/reply-sweep.workflow.js";
 export { pipelineGatePromptWorkflow } from "../transport/pipeline-gate-prompt.workflow.js";
 export { cronTickWorkflow } from "./flow/cron.workflow.js";
 export { laneWorkflow } from "./flow/lane.workflow.js";

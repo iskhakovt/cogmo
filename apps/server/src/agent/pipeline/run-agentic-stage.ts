@@ -609,7 +609,7 @@ export async function runAgenticStage(
     throw err;
   }
 
-  await steps.run("persist-new-messages", async () => {
+  const stageMessage = await steps.run("persist-new-messages", async () => {
     const persisted = await persistStageMessages(deps, {
       conversationId,
       inboundId,
@@ -627,7 +627,10 @@ export async function runAgenticStage(
   // The target check sits inside the step so the step exists on every replay.
   await steps.run("batch-delivery", async () => {
     // A degraded turn has no reply text to deliver; its failure notice follows.
-    if (!result.degraded && delivery.hasBatchTargets()) await delivery.deliverBatch(result.text);
+    if (!result.degraded && delivery.hasBatchTargets()) {
+      const context = stageMessage.id === null ? null : { messageId: stageMessage.id };
+      await delivery.deliverBatch(result.text, context);
+    }
     return null;
   });
 

@@ -2,6 +2,7 @@ import { err, ok, type Result } from "neverthrow";
 import type { Logger } from "pino";
 import { match, P } from "ts-pattern";
 import type { Transactor } from "../../db/index.js";
+import { loggableDbError } from "../../db/pg-errors.js";
 import type { AttachmentStore } from "../../transport/attachment-store.js";
 import type {
   DeliveryRouter,
@@ -151,7 +152,9 @@ async function send(
     .returnType<Promise<Result<void, SendRefusal | NoText>>>()
     .with("text", async () => {
       const { outbound, outstanding } = await textOutbound(deps, args, row.sessionId);
-      const sent = await deps.deliveryRouter.sendToSession(row.sessionId, outbound);
+      const sent = await deps.deliveryRouter.sendToSession(row.sessionId, outbound, {
+        messageId: row.replyMessageId,
+      });
       return sent.orElse((refusal) =>
         match(refusal)
           .returnType<Result<void, SendRefusal | NoText>>()
@@ -166,7 +169,9 @@ async function send(
       const outbound = await voiceOutbound(deps, args, row.sessionId);
       return outbound.isErr()
         ? err(outbound.error)
-        : deps.deliveryRouter.sendToSession(row.sessionId, outbound.value);
+        : deps.deliveryRouter.sendToSession(row.sessionId, outbound.value, {
+            messageId: row.replyMessageId,
+          });
     })
     .exhaustive();
 }
@@ -185,7 +190,7 @@ async function textOutbound(
   const images = await downloadEach(
     deps.attachments,
     imageRefs,
-    (ref, data) => ({ data, mediaType: ref.mediaType }),
+    (ref, data) => ({ data, mediaType: ref.mediaType, path: ref.path }),
     "outbound image download failed, skipping",
     turnLogger,
   );
@@ -230,13 +235,18 @@ async function voiceOutbound(
   if (reply.text.length > cap) {
     turnLogger.info({ length: reply.text.length, cap }, "voice reply skipped — over cap");
     // Best-effort: the note explains a missing clip, and the text reply stands.
+    // Sent with no delivery context: it is a notice, not the reply.
     try {
-      await deps.deliveryRouter.sendToSession(sessionId, {
-        kind: "text",
-        content: VOICE_OVER_CAP_NOTE,
-      });
+      await deps.deliveryRouter.sendToSession(
+        sessionId,
+        { kind: "text", content: VOICE_OVER_CAP_NOTE },
+        null,
+      );
     } catch (notifyErr) {
-      turnLogger.warn({ err: notifyErr }, "voice over-cap note failed; the text reply stands");
+      turnLogger.warn(
+        { err: loggableDbError(notifyErr) },
+        "voice over-cap note failed; the text reply stands",
+      );
     }
     return err({ kind: "refused" });
   }

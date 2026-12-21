@@ -1157,7 +1157,7 @@ describe("TelegramAdapter", () => {
     const { adapter } = await createAdapter();
     await adapter.deliver("12345", {
       text: "",
-      images: [{ data: Buffer.from("png"), mediaType: "image/png" }],
+      images: [{ data: Buffer.from("png"), mediaType: "image/png", path: "generated/a.png" }],
     });
 
     expect(mockBotApi.sendMessage).not.toHaveBeenCalled();
@@ -2294,8 +2294,8 @@ describe("TelegramAdapter", () => {
         text: "here it is",
         parseMode: "HTML",
         images: [
-          { data: Buffer.from([1, 2, 3]), mediaType: "image/png" },
-          { data: Buffer.from([4, 5, 6]), mediaType: "image/jpeg" },
+          { data: Buffer.from([1, 2, 3]), mediaType: "image/png", path: "generated/a.png" },
+          { data: Buffer.from([4, 5, 6]), mediaType: "image/jpeg", path: "generated/b.jpg" },
         ],
       });
 

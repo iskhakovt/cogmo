@@ -33,3 +33,64 @@ export const DirectStatusSchema = z.discriminatedUnion("state", [
   }),
 ]);
 export type DirectStatus = z.infer<typeof DirectStatusSchema>;
+
+/** An object's bytes inlined: base64 `data` and its media type. */
+const DirectMediaSchema = z.object({ data: z.base64(), mediaType: z.string() });
+
+/** The client's name for the conversation, as the accept took it. */
+const DirectAddressSchema = z.string().min(1).max(200);
+
+/**
+ * One entry of a client's reply feed (design/transport/direct-ingress.md →
+ * Replies), at its `position` and on the client's own `address`:
+ *
+ * - `reply`: the reply `messageId`, its `text` and its generated `images`.
+ * - `voice`: the reply's clip.
+ * - `notice`: text with no message behind it, such as a failure notice.
+ *
+ * A `reply` or `voice` entry is identified by `address`, `messageId` and
+ * `kind` together: two of a client's addresses can share a conversation, and
+ * each gets its own entry of one message, so a client that dedups on
+ * `messageId` alone drops the second. The status route's `messageId` matches
+ * within one address.
+ *
+ * `expired` is true when an object the entry names can never be read; its
+ * bytes are then absent (`images` empty, `voice` null) and the text stays.
+ */
+export const DirectReplySchema = z.discriminatedUnion("kind", [
+  z.object({
+    kind: z.literal("reply"),
+    position: z.number().int().positive(),
+    address: DirectAddressSchema,
+    messageId: z.uuid(),
+    text: z.string(),
+    images: z.array(DirectMediaSchema),
+    expired: z.boolean(),
+  }),
+  z.object({
+    kind: z.literal("voice"),
+    position: z.number().int().positive(),
+    address: DirectAddressSchema,
+    messageId: z.uuid(),
+    voice: DirectMediaSchema.nullable(),
+    expired: z.boolean(),
+  }),
+  z.object({
+    kind: z.literal("notice"),
+    position: z.number().int().positive(),
+    address: DirectAddressSchema,
+    text: z.string(),
+  }),
+]);
+export type DirectReply = z.infer<typeof DirectReplySchema>;
+
+/**
+ * What `GET /api/direct/replies` answers: the entries after the request's
+ * `after`, in order, and the position to read on from: the last entry's, or
+ * `after` itself for an empty page.
+ */
+export const DirectReplyPageSchema = z.object({
+  position: z.number().int().nonnegative(),
+  replies: z.array(DirectReplySchema),
+});
+export type DirectReplyPage = z.infer<typeof DirectReplyPageSchema>;

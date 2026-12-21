@@ -48,6 +48,9 @@ const IMAGE_TURN: Message[] = [
   { role: "assistant", content: [{ type: "text", text: "here" }] },
 ];
 
+/** The context every reply part is sent with: the reply message its rows carry. */
+const REPLY_CONTEXT = { messageId: "reply-1" };
+
 /** One row of `part` in `status`, and deps around it. */
 async function setup(row: { part: ReplyDeliveryPart; status: "owed" | "streamed" }) {
   const deliveries = fakeReplyDeliveries();
@@ -90,11 +93,17 @@ describe("deliverToSession", () => {
     });
 
     expect(outcome).toEqual(ok({ kind: "delivered" }));
-    expect(deliveryRouter.sendToSession).toHaveBeenCalledExactlyOnceWith("session-1", {
-      kind: "text",
-      content: "here",
-      images: [{ data: Buffer.from("generated/a.png"), mediaType: "image/png" }],
-    });
+    expect(deliveryRouter.sendToSession).toHaveBeenCalledExactlyOnceWith(
+      "session-1",
+      {
+        kind: "text",
+        content: "here",
+        images: [
+          { data: Buffer.from("generated/a.png"), mediaType: "image/png", path: "generated/a.png" },
+        ],
+      },
+      REPLY_CONTEXT,
+    );
     expect(rows[0]).toMatchObject({ status: "delivered", reason: null });
   });
 
@@ -110,11 +119,17 @@ describe("deliverToSession", () => {
       },
     });
 
-    expect(deliveryRouter.sendToSession).toHaveBeenCalledExactlyOnceWith("session-1", {
-      kind: "text",
-      content: "here",
-      images: [{ data: Buffer.from("generated/a.png"), mediaType: "image/png" }],
-    });
+    expect(deliveryRouter.sendToSession).toHaveBeenCalledExactlyOnceWith(
+      "session-1",
+      {
+        kind: "text",
+        content: "here",
+        images: [
+          { data: Buffer.from("generated/a.png"), mediaType: "image/png", path: "generated/a.png" },
+        ],
+      },
+      REPLY_CONTEXT,
+    );
     expect(download).toHaveBeenCalledExactlyOnceWith("generated/a.png");
   });
 
@@ -143,10 +158,11 @@ describe("deliverToSession", () => {
       model: "gpt-4o-mini-tts",
       format: "ogg",
     });
-    expect(deliveryRouter.sendToSession).toHaveBeenCalledExactlyOnceWith("session-1", {
-      kind: "voice",
-      audio: { audio, mediaType: "audio/ogg" },
-    });
+    expect(deliveryRouter.sendToSession).toHaveBeenCalledExactlyOnceWith(
+      "session-1",
+      { kind: "voice", audio: { audio, mediaType: "audio/ogg" } },
+      REPLY_CONTEXT,
+    );
     expect(rows[0]).toMatchObject({ status: "delivered" });
   });
 
@@ -175,10 +191,12 @@ describe("deliverToSession", () => {
 
     expect(outcome).toEqual(ok({ kind: "skipped", reason: "refused" }));
     expect(tts).not.toHaveBeenCalled();
-    expect(deliveryRouter.sendToSession).toHaveBeenCalledExactlyOnceWith("session-1", {
-      kind: "text",
-      content: expect.stringContaining("too long for voice"),
-    });
+    // A note, not the reply: no delivery context, so a Direct client reads it as a notice.
+    expect(deliveryRouter.sendToSession).toHaveBeenCalledExactlyOnceWith(
+      "session-1",
+      { kind: "text", content: expect.stringContaining("too long for voice") },
+      null,
+    );
     expect(rows[0]).toMatchObject({ status: "skipped", reason: "refused" });
   });
 
@@ -194,6 +212,30 @@ describe("deliverToSession", () => {
     expect(rows[0]).toMatchObject({ status: "skipped", reason: "refused" });
   });
 
+  it("logs a failed note's statement error as its SQLSTATE, not the parameters it quotes", async () => {
+    const { deps, args, deliveryRouter, getVoiceMaxReplyChars } = await setup({
+      part: "voice",
+      status: "owed",
+    });
+    getVoiceMaxReplyChars.mockResolvedValue(3);
+    deliveryRouter.sendToSession.mockRejectedValue(
+      Object.assign(new Error("Failed query: insert\nparams: secret notice text,client/main"), {
+        query: "insert",
+        params: ["secret notice text", "client/main"],
+        cause: Object.assign(new Error("deadlock"), { code: "40P01" }),
+      }),
+    );
+    const warn = vi.spyOn(logger, "warn").mockImplementation(() => logger);
+
+    await deliverToSession(deps, args);
+
+    expect(warn).toHaveBeenCalledWith(
+      { err: { name: "Error", code: "40P01" } },
+      "voice over-cap note failed; the text reply stands",
+    );
+    warn.mockRestore();
+  });
+
   it("caps voice at 700 characters when no channel sets a cap", async () => {
     const { deps, args, deliveryRouter } = await setup({ part: "voice", status: "owed" });
     const tts = vi.fn();
@@ -205,10 +247,11 @@ describe("deliverToSession", () => {
     });
 
     expect(tts).not.toHaveBeenCalled();
-    expect(deliveryRouter.sendToSession).toHaveBeenCalledWith("session-1", {
-      kind: "text",
-      content: expect.stringContaining("too long for voice"),
-    });
+    expect(deliveryRouter.sendToSession).toHaveBeenCalledWith(
+      "session-1",
+      { kind: "text", content: expect.stringContaining("too long for voice") },
+      null,
+    );
   });
 
   it("sends nothing for a row already settled, and returns its status", async () => {
@@ -296,10 +339,16 @@ describe("deliverToSession", () => {
       stream: { mediaSent: [], coveredSessionIds: ["session-1"] },
     });
 
-    expect(deliveryRouter.sendToSession).toHaveBeenCalledExactlyOnceWith("session-1", {
-      kind: "text",
-      content: "",
-      images: [{ data: Buffer.from("generated/a.png"), mediaType: "image/png" }],
-    });
+    expect(deliveryRouter.sendToSession).toHaveBeenCalledExactlyOnceWith(
+      "session-1",
+      {
+        kind: "text",
+        content: "",
+        images: [
+          { data: Buffer.from("generated/a.png"), mediaType: "image/png", path: "generated/a.png" },
+        ],
+      },
+      REPLY_CONTEXT,
+    );
   });
 });

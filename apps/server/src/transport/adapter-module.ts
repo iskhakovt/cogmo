@@ -99,6 +99,8 @@ export interface AdapterSetupResult {
 export interface OutboundImage {
   data: Buffer;
   mediaType: string;
+  /** The object the bytes were read from, which the Direct feed names instead of copying them. */
+  path: string;
 }
 
 /**

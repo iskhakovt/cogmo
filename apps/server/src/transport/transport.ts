@@ -12,12 +12,15 @@ import type { SkillStore } from "../skills/store/index.js";
 import type { OwedEventRelay } from "../temporal/owed/relay.js";
 import type { OwedEventStore } from "../temporal/store/index.js";
 import type { AttachmentStore } from "./attachment-store.js";
+import type { DirectAppendQueue } from "./direct/append-queue.js";
+import type { DirectReplySignal } from "./direct/reply-signal.js";
 import { type BoundaryNamespace, createBoundary } from "./namespaces/boundary.js";
 import { type ChatsNamespace, createChats } from "./namespaces/chats.js";
 import { type CodingNamespace, createCoding } from "./namespaces/coding.js";
 import { type CompartmentsNamespace, createCompartments } from "./namespaces/compartments.js";
 import type { TransportContext } from "./namespaces/context.js";
 import { type ConversationsNamespace, createConversations } from "./namespaces/conversations.js";
+import { createDirectReplies, type DirectRepliesNamespace } from "./namespaces/direct-replies.js";
 import { createEvolution, type EvolutionNamespace } from "./namespaces/evolution.js";
 import { createMcp, type McpNamespace } from "./namespaces/mcp.js";
 import { createModels, type ModelsNamespace } from "./namespaces/models.js";
@@ -69,6 +72,7 @@ export interface Transport extends TransportSessions {
   scheduling: SchedulingNamespace;
   mcp: McpNamespace;
   evolution: EvolutionNamespace;
+  directReplies: DirectRepliesNamespace;
 }
 
 export interface TransportDeps {
@@ -140,6 +144,10 @@ export interface TransportDeps {
   owedEvents: OwedEventStore;
   owedRelay: Pick<OwedEventRelay, "wake">;
   attachments: AttachmentStore;
+  /** Wakes Direct reply polls; one per process, shared by every Transport. */
+  directReplySignal: DirectReplySignal;
+  /** Queues one Direct client's feed appends; one per process, shared by every Transport. */
+  directAppendQueue: DirectAppendQueue;
   idleTimeoutMs: number;
   /**
    * `receive` mode stamped on sessions this transport opens
@@ -210,5 +218,11 @@ export function createTransport(deps: TransportDeps): Transport {
     scheduling: createScheduling(ctx),
     mcp: createMcp({ ...ctx, mcpRegistry: deps.mcpRegistry }),
     evolution: createEvolution({ ...ctx, triggerReflection: deps.triggerReflection }),
+    directReplies: createDirectReplies({
+      ...ctx,
+      attachments: deps.attachments,
+      signal: deps.directReplySignal,
+      appendQueue: deps.directAppendQueue,
+    }),
   };
 }

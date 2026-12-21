@@ -20,6 +20,8 @@ import { adaptersByType } from "./adapters/index.js";
 import type { WebStreamRegistry } from "./adapters/web/stream-registry.js";
 import type { AttachmentStore } from "./attachment-store.js";
 import type { AdapterEntry } from "./delivery-router.js";
+import type { DirectAppendQueue } from "./direct/append-queue.js";
+import type { DirectReplySignal } from "./direct/reply-signal.js";
 import type { TransportStore } from "./store/index.js";
 import { createTransport } from "./transport.js";
 import type { Adapter, StreamingAdapter } from "./types.js";
@@ -42,6 +44,10 @@ export interface RegistryDeps {
   owedEvents: OwedEventStore;
   owedRelay: Pick<OwedEventRelay, "wake">;
   attachments: AttachmentStore;
+  /** Wakes Direct reply polls; the one the Direct ingress's Transport shares. */
+  directReplySignal: DirectReplySignal;
+  /** Queues one Direct client's feed appends; one per process. */
+  directAppendQueue: DirectAppendQueue;
   idleTimeoutMs: number;
   boundary: BoundaryConfig;
   /** Resolves secret references in channel credentials before passing to adapters. */
@@ -157,6 +163,8 @@ export async function startChannels(deps: RegistryDeps): Promise<RegistryResult>
       owedEvents: deps.owedEvents,
       owedRelay: deps.owedRelay,
       attachments: deps.attachments,
+      directReplySignal: deps.directReplySignal,
+      directAppendQueue: deps.directAppendQueue,
       idleTimeoutMs: deps.idleTimeoutMs,
     });
 

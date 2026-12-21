@@ -54,9 +54,12 @@ function fakeStore(): {
       if (!blob) throw new Error(`Attachment not found: ${path}`);
       return blob;
     }),
-    read: vi.fn(async (path: string) => {
+    read: vi.fn(async (path: string, _opts?: { signal?: AbortSignal }) => {
       const blob = blobs.get(path);
       return blob === undefined ? err({ kind: "missing" as const }) : ok(blob);
+    }),
+    delete: vi.fn(async (path: string) => {
+      blobs.delete(path);
     }),
   };
   return { store, uploads, puts, blobs };
@@ -277,6 +280,15 @@ describe("wrapAttachmentStoreWithEncryption — read", () => {
     expect(read._unsafeUnwrap().equals(jpegBytes)).toBe(true);
   });
 
+  it("hands the caller's signal to the inner read", async () => {
+    const { store } = fakeStore();
+    const { signal } = new AbortController();
+
+    await wrapAttachmentStoreWithEncryption(store, testKey()).read("inbound/a.png", { signal });
+
+    expect(store.read).toHaveBeenCalledExactlyOnceWith("inbound/a.png", { signal });
+  });
+
   it("propagates the inner store's missing", async () => {
     const { store } = fakeStore();
     const wrapped = wrapAttachmentStoreWithEncryption(store, testKey());
@@ -284,8 +296,8 @@ describe("wrapAttachmentStoreWithEncryption — read", () => {
     expect((await wrapped.read("missing/path"))._unsafeUnwrapErr()).toEqual({ kind: "missing" });
   });
 
-  it("reports an object another key wrote as undecryptable", async () => {
-    const { store } = fakeStore();
+  it("reports an object another key wrote as undecryptable, with the bytes it read", async () => {
+    const { store, blobs } = fakeStore();
     const path = await wrapAttachmentStoreWithEncryption(store, testKey()).upload(
       Buffer.from("secret"),
       "text/plain",
@@ -293,7 +305,10 @@ describe("wrapAttachmentStoreWithEncryption — read", () => {
     );
 
     const read = await wrapAttachmentStoreWithEncryption(store, testKey()).read(path);
-    expect(read._unsafeUnwrapErr()).toEqual({ kind: "undecryptable" });
+    expect(read._unsafeUnwrapErr()).toEqual({
+      kind: "undecryptable",
+      bytes: expectDefined(blobs.get(path), "the stored blob").length,
+    });
   });
 });
 

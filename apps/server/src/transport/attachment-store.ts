@@ -1,12 +1,18 @@
 import { randomUUID } from "node:crypto";
-import { GetObjectCommand, NoSuchKey, PutObjectCommand, type S3Client } from "@aws-sdk/client-s3";
+import {
+  DeleteObjectCommand,
+  GetObjectCommand,
+  NoSuchKey,
+  PutObjectCommand,
+  type S3Client,
+} from "@aws-sdk/client-s3";
 import { err, ok, type Result } from "neverthrow";
 
 /**
- * Why an object can never be read: its key is gone, or its bytes don't
- * decrypt. Retrying changes neither.
+ * Why an object can never be read: its key is gone, or its bytes, `bytes`
+ * long and read in full, don't decrypt. Retrying changes neither.
  */
-export type AttachmentUnreadable = { kind: "missing" } | { kind: "undecryptable" };
+export type AttachmentUnreadable = { kind: "missing" } | { kind: "undecryptable"; bytes: number };
 
 /**
  * Binary attachment storage — system-facing, not exposed to agent tools.
@@ -39,9 +45,18 @@ export interface AttachmentStore {
   download(path: string, opts?: { signal?: AbortSignal }): Promise<Buffer>;
   /**
    * The object's bytes, or why it can never be read. A transient failure (the
-   * bucket unreachable, a timeout) throws, so a retry reads it.
+   * bucket unreachable, a timeout) throws, so a retry reads it, and so does
+   * `signal` aborting the GET.
    */
-  read(path: string): Promise<Result<Buffer, AttachmentUnreadable>>;
+  read(
+    path: string,
+    opts?: { signal?: AbortSignal },
+  ): Promise<Result<Buffer, AttachmentUnreadable>>;
+  /**
+   * Remove the object at `path`. A missing object is already removed, so a
+   * repeat, or two calls at once, succeed; a transient failure throws.
+   */
+  delete(path: string): Promise<void>;
 }
 
 const MIME_EXT: Record<string, string> = {
@@ -107,6 +122,11 @@ export function createAttachmentStore(client: S3Client, bucket: string): Attachm
       return bytes.value;
     },
 
-    read: (path) => getObject(path, undefined),
+    read: (path, opts) => getObject(path, opts?.signal),
+
+    async delete(path) {
+      // S3 answers a missing key's delete with success.
+      await client.send(new DeleteObjectCommand({ Bucket: bucket, Key: path }));
+    },
   };
 }

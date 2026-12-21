@@ -398,6 +398,7 @@ describe("durability policy invariant", () => {
         put: async () => "path",
         download: async () => Buffer.from(""),
         read: async () => ok(Buffer.from("")),
+        delete: async () => {},
       }),
       ...createDefaultTools([], "UTC").snapshot(),
     ];

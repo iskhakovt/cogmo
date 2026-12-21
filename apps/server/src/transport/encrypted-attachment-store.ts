@@ -66,16 +66,18 @@ export function wrapAttachmentStoreWithEncryption(
       return isEncrypted(blob) ? decryptBuffer(blob, key) : blob;
     },
 
-    async read(path: string): Promise<Result<Buffer, AttachmentUnreadable>> {
-      const blob = await inner.read(path);
+    async read(path, opts): Promise<Result<Buffer, AttachmentUnreadable>> {
+      const blob = await inner.read(path, opts);
       if (blob.isErr() || !isEncrypted(blob.value)) return blob;
       // Every failure here is a property of the bytes: a truncated header, an
       // unknown version, a tag that doesn't verify under this key.
       try {
         return ok(decryptBuffer(blob.value, key));
       } catch {
-        return err({ kind: "undecryptable" });
+        return err({ kind: "undecryptable", bytes: blob.value.length });
       }
     },
+
+    delete: (path) => inner.delete(path),
   };
 }

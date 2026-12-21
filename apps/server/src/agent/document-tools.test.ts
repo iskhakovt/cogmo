@@ -18,6 +18,7 @@ function fakeAttachments(uploadedPath = "generated/abc.md"): AttachmentStore {
     put: vi.fn(async () => "path"),
     download: vi.fn(),
     read: vi.fn(),
+    delete: vi.fn(),
   };
 }
 

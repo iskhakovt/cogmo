@@ -15,6 +15,7 @@ import { single } from "../../db/helpers.js";
 import type { Transaction } from "../../db/index.js";
 import type { FinishedOriginal, NormalizedImageResult } from "../attachment-original.js";
 import { type DirectClientStore, DrizzleDirectClientStore } from "./direct-clients.js";
+import { type DirectReplyStore, DrizzleDirectReplyStore } from "./direct-replies.js";
 import { type DirectStatusStore, DrizzleDirectStatusStore } from "./direct-status.js";
 import { DrizzleReplyDeliveryStore, type ReplyDeliveryStore } from "./reply-deliveries.js";
 import {
@@ -36,6 +37,7 @@ import {
 } from "./schema.js";
 
 export * from "./direct-clients.js";
+export * from "./direct-replies.js";
 export * from "./direct-status.js";
 export * from "./reply-deliveries.js";
 
@@ -157,7 +159,11 @@ export interface KeyedInbound {
   platformAddress: string;
 }
 
-export interface TransportStore extends DirectClientStore, DirectStatusStore, ReplyDeliveryStore {
+export interface TransportStore
+  extends DirectClientStore,
+    DirectReplyStore,
+    DirectStatusStore,
+    ReplyDeliveryStore {
   /** List all channels. */
   getAllChannels(tx: Transaction): Promise<ReadonlyArray<ChannelRow>>;
 
@@ -598,6 +604,16 @@ export class DrizzleTransportStore implements TransportStore {
   readonly findActiveDirectClient = this.#directClients.findActiveDirectClient.bind(
     this.#directClients,
   );
+
+  readonly #directReplies = new DrizzleDirectReplyStore();
+
+  readonly appendDirectReply = this.#directReplies.appendDirectReply.bind(this.#directReplies);
+  readonly probeDirectReply = this.#directReplies.probeDirectReply.bind(this.#directReplies);
+  readonly listDirectReplies = this.#directReplies.listDirectReplies.bind(this.#directReplies);
+  readonly listExpiredDirectReplies = this.#directReplies.listExpiredDirectReplies.bind(
+    this.#directReplies,
+  );
+  readonly deleteDirectReply = this.#directReplies.deleteDirectReply.bind(this.#directReplies);
 
   readonly #directStatus = new DrizzleDirectStatusStore();
 

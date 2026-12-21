@@ -1,4 +1,5 @@
 import { match } from "ts-pattern";
+import type { JsonValue } from "type-fest";
 import type { z } from "zod";
 import { type Durable, runFromStepTools } from "../../inngest/durable.js";
 import { directInbound, directOutbound } from "../../inngest/events.js";
@@ -8,9 +9,14 @@ import {
   type AdapterModule,
   type AdapterSetupResult,
   isRenderedMessage,
+  type RenderedMessage,
 } from "../adapter-module.js";
 import { isClientAddress } from "../direct/client-address.js";
+import type { DirectTextReply } from "../direct/write-direct-reply.js";
+import type { DirectReplyAppend } from "../store/index.js";
+import type { DirectReplyKind } from "../store/schema.js";
 import type { Transport, TransportError } from "../transport.js";
+import type { DeliveryContext } from "../types.js";
 
 export const channelType = "direct";
 
@@ -107,12 +113,14 @@ function rejected(platformAddress: string, reason: TransportError): DirectInboun
 }
 
 /**
- * Direct channel adapter — purely event-driven, no long-running process.
+ * Direct channel adapter — no long-running process.
  *
- * Inbound: Inngest function listens for adapter/direct/inbound.
- * Outbound: deliver() emits adapter/direct/outbound.
- *
- * External clients (console script, automations) interact via Inngest events.
+ * Inbound: the HTTP ingress (`web/direct.ts`) for a registered client's
+ * addresses; the `adapter/direct/inbound` Inngest function for any other.
+ * Outbound: a delivery to a client's session writes an entry to the client's
+ * reply feed (design/transport/direct-ingress.md → Replies), a `reply` or
+ * `voice` keyed by the delivery's message and a `notice` without one; a
+ * delivery to any other session emits `adapter/direct/outbound`.
  */
 export async function setup(deps: AdapterDeps): Promise<AdapterSetupResult> {
   const { transport, inngest } = deps;
@@ -125,7 +133,11 @@ export async function setup(deps: AdapterDeps): Promise<AdapterSetupResult> {
 
   return {
     adapter: {
-      deliver: async (platformAddress, content) => {
+      deliver: async (platformAddress, content, context) => {
+        if (isClientAddress(platformAddress)) {
+          await writeReply(transport, platformAddress, content, context);
+          return;
+        }
         if (isRenderedMessage(content)) {
           const images = content.images?.map((img) => ({
             data: img.data.toString("base64"),
@@ -148,12 +160,20 @@ export async function setup(deps: AdapterDeps): Promise<AdapterSetupResult> {
           );
         }
       },
-      // Voice payload rides on the same `directOutbound` event as text —
-      // emitted as a separate event with `content: ""` so console clients
-      // can correlate it to the just-delivered text by `platformAddress`.
-      // Present mostly as a capability hook for integration tests; real
-      // CLI consumers may render or save the audio bytes as they prefer.
-      sendVoice: async (platformAddress, audio) => {
+      // Voice rides on its own `directOutbound` event with `content: ""`, so a
+      // console client correlates it to the text by `platformAddress`.
+      sendVoice: async (platformAddress, audio, context) => {
+        if (isClientAddress(platformAddress)) {
+          // A clip is always a reply's part; the router passes its message.
+          if (context === undefined) throw new Error("direct: a voice delivery with no message");
+          const written = await transport.directReplies.writeVoice(platformAddress, {
+            messageId: context.messageId,
+            audio: audio.audio,
+            mediaType: audio.mediaType,
+          });
+          logUnwritten(written, "voice");
+          return;
+        }
         await inngest.send(
           directOutbound.create({
             platformAddress,
@@ -166,11 +186,49 @@ export async function setup(deps: AdapterDeps): Promise<AdapterSetupResult> {
         );
       },
       stop: async () => {},
-      // No receive loop: inbound arrives on an Inngest function.
+      // No receive loop: inbound arrives over HTTP or on an Inngest function.
       liveness: () => null,
     },
     functions: [inboundFn],
   };
+}
+
+/**
+ * Write the delivery to its client's feed: a `reply` under the delivery's
+ * message, naming its generated images by key, or a `notice` with none. The
+ * feed has no documents; a reply's are not sent.
+ */
+async function writeReply(
+  transport: Transport,
+  platformAddress: string,
+  content: RenderedMessage | JsonValue,
+  context: DeliveryContext | undefined,
+): Promise<void> {
+  const rendered = isRenderedMessage(content);
+  const text = rendered
+    ? content.text
+    : typeof content === "string"
+      ? content
+      : JSON.stringify(content);
+  const images = rendered
+    ? (content.images ?? []).map(({ path, mediaType }) => ({ key: path, mediaType }))
+    : [];
+  const reply: DirectTextReply =
+    context === undefined
+      ? { kind: "notice", text }
+      : { kind: "reply", messageId: context.messageId, text, images };
+  logUnwritten(await transport.directReplies.write(platformAddress, reply), reply.kind);
+}
+
+/** A delivery the feed refused or already held is done; it leaves a log line, not an error. */
+function logUnwritten(written: DirectReplyAppend, kind: DirectReplyKind): void {
+  match(written)
+    .with({ kind: "appended" }, () => undefined)
+    .with({ kind: "exists" }, () => logger.info({ kind }, "direct: feed entry already written"))
+    .with({ kind: "revoked" }, { kind: "no_client" }, ({ kind: refusal }) =>
+      logger.warn({ kind, refusal }, "direct: no feed entry for a client that is not active"),
+    )
+    .exhaustive();
 }
 
 export default { channelType, setup } satisfies AdapterModule;
