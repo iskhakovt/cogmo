@@ -171,10 +171,11 @@ export async function persistTurn(
 }
 
 /**
- * A row per target and part. `text`: `owed` while the session lacks any of it,
- * the text when the stream didn't cover the session or a generated medium its
- * stream didn't send; else `streamed` for a covered session, or `skipped`
- * (`no_text`) when the reply has neither. `voice`, for a voice-capable target
+ * A row per target and part. `text`: `owed` while the session lacks any of it:
+ * the text when the stream didn't cover the session, or a generated medium its
+ * stream handle didn't report sent, which a covered session is owed only when
+ * its adapter has a batch `deliver`; else `streamed` for a covered session, or
+ * `skipped` (`no_text`) when the reply has neither. `voice`, for a voice-capable target
  * when the turn is in voice mode: `owed`, or `skipped` (`no_text`) when the
  * reply has no text.
  */
@@ -187,10 +188,11 @@ function planReplyDeliveries(
     ...extractGeneratedImages(result.newMessages),
     ...extractGeneratedDocuments(result.newMessages),
   ].map(({ path }) => path);
-  return targets.flatMap(({ sessionId, voice }): NewReplyDelivery[] => {
+  return targets.flatMap(({ sessionId, voice, batch }): NewReplyDelivery[] => {
     const sent = mediaSentTo(stream.mediaSent, sessionId);
-    const owesMedia = media.some((path) => !sent.includes(path));
     const covered = stream.coveredSessionIds.includes(sessionId);
+    // After a covered stream, media reach the session only through a batch `deliver`.
+    const owesMedia = (batch || !covered) && media.some((path) => !sent.includes(path));
     const text: NewReplyDelivery =
       owesMedia || (hasText && !covered)
         ? { sessionId, part: "text", status: "owed" }

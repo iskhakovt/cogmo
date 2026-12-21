@@ -140,17 +140,60 @@ describe("deliverReply", () => {
     expect(rows[0]).toMatchObject({ status: "skipped", reason: "refused" });
   });
 
-  it("fails the step of a row with nothing to send, leaving it owed, and settles it failed at the end", async () => {
+  it("fails the step of a row whose outstanding downloads all failed, and settles it failed at the end", async () => {
     const { deps, rows, deliveryRouter } = await setup([
       { sessionId: "s-1", part: "text", status: "owed" },
     ]);
     deliveryRouter.sendToSession.mockResolvedValue(err({ kind: "nothing_to_send" }));
+    vi.mocked(deps.attachments.download).mockRejectedValue(new Error("NoSuchKey"));
+    const imageOnly: DeliverReplyArgs = {
+      ...ARGS,
+      result: {
+        ...ARGS.result,
+        text: "",
+        newMessages: [
+          {
+            role: "assistant",
+            content: [{ type: "tool_use", id: "t1", name: "generate_image", input: {} }],
+          },
+          {
+            role: "user",
+            content: [
+              {
+                type: "tool_result",
+                toolUseId: "t1",
+                content: JSON.stringify({ path: "generated/a.png", mediaType: "image/png" }),
+              },
+            ],
+          },
+        ],
+      },
+    };
 
-    await expect(deliverReply(fakeDurable(), deps, ARGS)).rejects.toThrow("nothing_to_send");
+    await expect(deliverReply(fakeDurable(), deps, imageOnly)).rejects.toThrow("nothing_to_send");
     expect(rows[0]).toMatchObject({ status: "owed" });
 
-    await deliverReply(exhaustingDurable(), deps, ARGS);
+    await deliverReply(exhaustingDurable(), deps, imageOnly);
     expect(rows[0]).toMatchObject({ status: "failed", reason: "out_of_attempts" });
+  });
+
+  it("settles a row whose text renders to nothing, with no medium outstanding, skipped at once", async () => {
+    const { deps, rows, deliveryRouter } = await setup([
+      { sessionId: "s-1", part: "text", status: "owed" },
+      { sessionId: "s-2", part: "text", status: "owed" },
+    ]);
+    deliveryRouter.sendToSession.mockImplementation(async (sessionId) =>
+      sessionId === "s-1" ? err({ kind: "nothing_to_send" }) : ok(undefined),
+    );
+    const step = fakeDurable();
+
+    await deliverReply(step, deps, ARGS);
+
+    expect(step.stepIds()).toEqual(["list-owed-deliveries", "deliver-reply-0", "deliver-reply-1"]);
+    expect(rows.map(({ status, reason }) => ({ status, reason }))).toEqual([
+      { status: "skipped", reason: "no_text" },
+      { status: "delivered", reason: null },
+    ]);
   });
 
   it("lets an error that isn't a step's final failure through", async () => {

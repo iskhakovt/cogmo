@@ -43,13 +43,13 @@ export interface DeliverToSessionArgs {
 }
 
 /**
- * `delivered` and `skipped` (`refused`): this call settled the row.
- * `settled`: the row was already past `owed`, so nothing was sent. `gone`:
- * no row, its session deleted.
+ * `delivered` and `skipped`: this call settled the row. `settled`: the row
+ * was already past `owed`, so nothing was sent. `gone`: no row, its session
+ * deleted.
  */
 export type DeliverToSessionOutcome =
   | { kind: "delivered" }
-  | { kind: "skipped"; reason: "refused" }
+  | { kind: "skipped"; reason: "refused" | "no_text" }
   | { kind: "settled"; status: ReplyDeliveryStatus }
   | { kind: "gone" };
 
@@ -70,10 +70,11 @@ const VOICE_OVER_CAP_NOTE = "(text reply too long for voice — see above)";
  * the reply's text unless the stream covered the session, with the turn's
  * generated media its stream handle didn't report sent; `voice` synthesizes
  * the reply and sends the clip. A session that can't take the part settles
- * `skipped` (`refused`). `nothing_to_send` (every outstanding download failed
- * and no text renders) leaves the row `owed`, as does an adapter or TTS
- * failure, which throws; the caller retries both. A send that landed before a
- * crash sends again.
+ * `skipped` (`refused`); text that renders to nothing with no medium
+ * outstanding settles `skipped` (`no_text`). `nothing_to_send` (no text
+ * renders and every outstanding download failed) leaves the row `owed`, as
+ * does an adapter or TTS failure, which throws; the caller retries both. A
+ * send that landed before a crash sends again.
  */
 export async function deliverToSession(
   deps: DeliverToSessionDeps,
@@ -93,6 +94,12 @@ export async function deliverToSession(
               ok({
                 to: { status: "skipped", reason: "refused" },
                 outcome: { kind: "skipped", reason: "refused" },
+              }),
+            )
+            .with({ kind: "no_text" }, () =>
+              ok({
+                to: { status: "skipped", reason: "no_text" },
+                outcome: { kind: "skipped", reason: "no_text" },
               }),
             )
             .with({ kind: "nothing_to_send" }, (nothing) => err(nothing))
@@ -124,50 +131,80 @@ export async function deliverToSession(
     .exhaustive();
 }
 
-/** Build the row's part and send it; `refused` when the session can't take it. */
+/** The part has nothing a send could ever carry: no medium outstanding, and no text that renders. */
+interface NoText {
+  kind: "no_text";
+}
+
+/**
+ * Build the row's part and send it; `refused` when the session can't take
+ * it. A text part that would reach the chat empty is `no_text` when no
+ * medium is outstanding, else `nothing_to_send`: its downloads may succeed
+ * on a retry.
+ */
 async function send(
   deps: DeliverToSessionDeps,
   args: DeliverToSessionArgs,
   row: ReplyDeliveryRow,
-): Promise<Result<void, SendRefusal>> {
-  const outbound = await match(row.part)
-    .returnType<Promise<Result<SessionOutbound, SessionRefused>>>()
-    .with("text", async () => ok(await textOutbound(deps, args, row.sessionId)))
-    .with("voice", () => voiceOutbound(deps, args, row.sessionId))
+): Promise<Result<void, SendRefusal | NoText>> {
+  return match(row.part)
+    .returnType<Promise<Result<void, SendRefusal | NoText>>>()
+    .with("text", async () => {
+      const { outbound, outstanding } = await textOutbound(deps, args, row.sessionId);
+      const sent = await deps.deliveryRouter.sendToSession(row.sessionId, outbound);
+      return sent.orElse((refusal) =>
+        match(refusal)
+          .returnType<Result<void, SendRefusal | NoText>>()
+          .with({ kind: "refused" }, (refused) => err(refused))
+          .with({ kind: "nothing_to_send" }, (nothing) =>
+            err(outstanding > 0 ? nothing : { kind: "no_text" }),
+          )
+          .exhaustive(),
+      );
+    })
+    .with("voice", async () => {
+      const outbound = await voiceOutbound(deps, args, row.sessionId);
+      return outbound.isErr()
+        ? err(outbound.error)
+        : deps.deliveryRouter.sendToSession(row.sessionId, outbound.value);
+    })
     .exhaustive();
-  return outbound.isErr()
-    ? err(outbound.error)
-    : deps.deliveryRouter.sendToSession(row.sessionId, outbound.value);
 }
 
+/** The text part, and how many generated media it owes (downloaded or not). */
 async function textOutbound(
   deps: DeliverToSessionDeps,
   { reply, stream, turnLogger }: DeliverToSessionArgs,
   sessionId: string,
-): Promise<SessionOutbound> {
+): Promise<{ outbound: SessionOutbound; outstanding: number }> {
   const sent = mediaSentTo(stream.mediaSent, sessionId);
   const unsent = <Ref extends { path: string }>(refs: ReadonlyArray<Ref>) =>
     refs.filter(({ path }) => !sent.includes(path));
+  const imageRefs = unsent(extractGeneratedImages(reply.newMessages));
+  const documentRefs = unsent(extractGeneratedDocuments(reply.newMessages));
   const images = await downloadEach(
     deps.attachments,
-    unsent(extractGeneratedImages(reply.newMessages)),
+    imageRefs,
     (ref, data) => ({ data, mediaType: ref.mediaType }),
     "outbound image download failed, skipping",
     turnLogger,
   );
   const documents = await downloadEach(
     deps.attachments,
-    unsent(extractGeneratedDocuments(reply.newMessages)),
+    documentRefs,
     (ref, data) => ({ data, mediaType: ref.mediaType, name: ref.name }),
     "outbound document download failed, skipping",
     turnLogger,
   );
   return {
-    kind: "text",
-    // A covered session saw the text as it streamed; it is owed only media.
-    content: stream.coveredSessionIds.includes(sessionId) ? "" : reply.text,
-    ...(images.length > 0 && { images }),
-    ...(documents.length > 0 && { documents }),
+    outbound: {
+      kind: "text",
+      // A covered session saw the text as it streamed; it is owed only media.
+      content: stream.coveredSessionIds.includes(sessionId) ? "" : reply.text,
+      ...(images.length > 0 && { images }),
+      ...(documents.length > 0 && { documents }),
+    },
+    outstanding: imageRefs.length + documentRefs.length,
   };
 }
 

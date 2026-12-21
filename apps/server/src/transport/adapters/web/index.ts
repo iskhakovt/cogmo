@@ -1,4 +1,5 @@
-import { ok, type Result } from "neverthrow";
+import { err, ok, type Result } from "neverthrow";
+import { match, P } from "ts-pattern";
 import type { StreamEvent } from "../../../llm/types.js";
 import type { AdapterModule } from "../../adapter-module.js";
 import type { StreamHandle, StreamingAdapter } from "../../types.js";
@@ -20,12 +21,25 @@ const TURN_ABORT = "turn-abort";
  * If the tab isn't connected, `registry.send` drops the frame (Phase 2a has no
  * replay buffer — a mid-stream disconnect loses in-flight deltas; the completed
  * turn still lands in history). Phase 2b adds `id:` + `Last-Event-ID` replay.
+ * A dropped push stays ok; a dropped content frame (text, a tool's result)
+ * fails `finish`, so the tab doesn't count as having seen the reply stream.
  */
+/** Whether an event is reply content: text, or a tool's result. */
+function isContent(event: StreamEvent): boolean {
+  return match(event)
+    .with({ type: "text_delta" }, ({ text }) => text !== "")
+    .with({ type: "tool_result" }, () => true)
+    .with({ type: P.union("thinking_delta", "tool_start", "status", "retract") }, () => false)
+    .exhaustive();
+}
+
 class WebStreamHandle implements StreamHandle {
   readonly #registry: WebStreamRegistry;
   readonly #platformAddress: string;
   readonly #onClose: () => void;
   readonly #finishTurn: () => void;
+  /** A content frame reached no connection. */
+  #dropped = false;
 
   constructor(
     registry: WebStreamRegistry,
@@ -40,7 +54,8 @@ class WebStreamHandle implements StreamHandle {
   }
 
   async push(event: StreamEvent): Promise<Result<void, string>> {
-    this.#registry.send(this.#platformAddress, { data: JSON.stringify(event) });
+    const received = this.#registry.send(this.#platformAddress, { data: JSON.stringify(event) });
+    if (!received && isContent(event)) this.#dropped = true;
     return ok(undefined);
   }
 
@@ -52,7 +67,7 @@ class WebStreamHandle implements StreamHandle {
     // reset the tab's UI.
     this.#finishTurn();
     this.#onClose();
-    return ok(undefined);
+    return this.#dropped ? err("a content frame reached no connection") : ok(undefined);
   }
 
   async abort(error: string): Promise<Result<void, string>> {
@@ -77,8 +92,7 @@ class WebStreamHandle implements StreamHandle {
  *
  * Dedup is keyed by `(runId, platformAddress)`: one conversation fans out to
  * every tab watching it (each a `receive:"all"` session on its own address), so
- * — unlike Telegram's one-chat-per-run — keying on `runId` alone would hand a
- * second tab the first tab's handle. On an Inngest retry the same
+ * keying on `runId` alone would hand a second tab the first tab's handle. On an Inngest retry the same
  * `(runId, address)` pair reopens and returns the existing handle. The `:`
  * separator keeps the concatenation injective — a server-minted `runId` never
  * contains one, so no two distinct pairs collide on the same key (the key is

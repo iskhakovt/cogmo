@@ -5,13 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { logger } from "../../../logger.js";
 import { assertKind, expectDefined, resolvesWithin } from "../../../test/assertions.js";
-import {
-  fakeRunInTx,
-  mockAttachmentStore,
-  mockInngest,
-  mockTransport,
-  mockTransportStore,
-} from "../../../test/factories.js";
+import { mockAttachmentStore, mockInngest, mockTransport } from "../../../test/factories.js";
 import {
   botApiError,
   botLifecycle,
@@ -25,11 +19,9 @@ import {
   createAdapter,
   createAdapterWithToken,
 } from "../../../test/telegram/harness.js";
-import { createDeliveryRouter } from "../../delivery-router.js";
 import type { Adapter, ChannelLiveness, StreamingAdapter } from "../../types.js";
 import { TelegramAdapter } from "./adapter.js";
 import { setup } from "./index.js";
-import { renderTelegramHtml } from "./render.js";
 
 vi.mock("grammy", async () => (await import("../../../test/telegram/grammy-mock.js")).grammyModule);
 
@@ -1172,53 +1164,6 @@ describe("TelegramAdapter", () => {
     expect(mockBotApi.sendPhoto).toHaveBeenCalledTimes(1);
   });
 
-  describe("a reply sent to a session through the router", () => {
-    async function telegramRouter() {
-      const { adapter } = await createAdapter();
-      return createDeliveryRouter({
-        runInTx: fakeRunInTx,
-        adapters: new Map([["tg-ch", { adapter, renderOutput: renderTelegramHtml }]]),
-        transportStore: mockTransportStore({
-          getSession: vi.fn().mockResolvedValue({
-            id: "session-1",
-            channelId: "tg-ch",
-            platformAddress: "42",
-            conversationId: "conv-1",
-            status: "active",
-            receive: "routed",
-          }),
-        }),
-      });
-    }
-
-    it.each(["![alt](https://img.png)", "  \n "])(
-      "sends nothing and says so for text that renders to nothing: %j",
-      async (content) => {
-        const router = await telegramRouter();
-
-        expect(await router.sendToSession("session-1", { kind: "text", content })).toEqual(
-          err({ kind: "nothing_to_send" }),
-        );
-        expect(mockBotApi.sendMessage).not.toHaveBeenCalled();
-        expect(mockBotApi.sendPhoto).not.toHaveBeenCalled();
-      },
-    );
-
-    it("sends the photo of a part whose text renders to nothing", async () => {
-      const router = await telegramRouter();
-
-      const sent = await router.sendToSession("session-1", {
-        kind: "text",
-        content: "![alt](https://img.png)",
-        images: [{ data: Buffer.from("png"), mediaType: "image/png" }],
-      });
-
-      expect(sent).toEqual(ok(undefined));
-      expect(mockBotApi.sendMessage).not.toHaveBeenCalled();
-      expect(mockBotApi.sendPhoto).toHaveBeenCalledTimes(1);
-    });
-  });
-
   describe("streaming", () => {
     async function createStreamingAdapter() {
       const { adapter } = await createAdapter();
@@ -2058,6 +2003,27 @@ describe("TelegramAdapter", () => {
         name: "generate_image",
         output: JSON.stringify({ path: "generated/a.jpg", mediaType: "image/jpeg" }),
       } as const;
+
+      it("opens a handle per chat of a run, each with its own text and media", async () => {
+        const adapter = await createStreamingAdapter();
+        const first = await adapter.openStream("42", "run-1");
+        const second = await adapter.openStream("43", "run-1");
+        expect(second).not.toBe(first);
+
+        await first.push(text("to 42"));
+        await second.push(text("to 43"));
+        await first.push(image);
+        await second.push(image);
+        await first.finish();
+
+        expect(mockBotApi.sendMessage).toHaveBeenCalledWith(42, "to 42");
+        expect(mockBotApi.sendMessage).toHaveBeenCalledWith(43, "to 43");
+        expect(mockBotApi.sendPhoto.mock.calls.map(([chatId]) => chatId)).toEqual([42, 43]);
+        expect(first.sentMedia()).toEqual(["generated/a.jpg"]);
+        expect(second.sentMedia()).toEqual(["generated/a.jpg"]);
+        // The first chat's clean finish leaves the second's record and handle in place.
+        expect(await adapter.openStream("43", "run-1")).toBe(second);
+      });
 
       it("does not resend a photo from the handle that replaces a failed one", async () => {
         const adapter = await createStreamingAdapter();

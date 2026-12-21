@@ -233,7 +233,7 @@ A delivery failure is handled by where it happens:
 | Call | On a failed target | Why |
 |-|-|-|
 | `push` | `pushOrThrow` throws, failing the step that pushed | The step's retry re-streams the iteration into a fresh handle. |
-| `finish` | Logged; the session is left out of the stream's coverage, so the persisted reply owes it a `text` delivery row, sent through its adapter's batch `deliver` in a `deliver-reply-<i>` step ([crash-recovery.md](../crash-recovery.md)) | The stream may have shown nothing (append-only mode writes only at chunk boundaries and at finish) or a cut-short preview, and replayed iterations re-emit nothing, so a retry of the turn wouldn't deliver it. The step's own retries can outlast a wait the handle gave up on. |
+| `finish` | Logged; the session is left out of the stream's coverage, so the persisted reply owes it a `text` delivery row, sent through its adapter's batch `deliver` in a `deliver-reply-<i>` step ([crash-recovery.md](../crash-recovery.md)) | The stream may have shown nothing (append-only mode writes only at chunk boundaries and at finish) or a cut-short preview, and replayed iterations re-emit nothing, so a retry of the turn wouldn't deliver it. The step's own retries can outlast a wait the handle gave up on. The web handle's pushes never fail (SSE is best effort); its `finish` errs when a content frame reached no tab, so a tab that missed the reply isn't counted covered. |
 | `abort` | Logged; the loop's error is rethrown with its classification | A delivery failure must not turn a deterministic 4xx retriable, or the reverse. |
 
 **Crash behavior:** If the process crashes mid-stream, the `llm-iter<N>` step never completed, so the retry re-runs that iteration's body and re-streams it from the top; completed iterations replay from cache without re-emitting. The adapter deduplicates the handle via `runId` — see Retry Deduplication below.
@@ -304,21 +304,22 @@ function createDeliveryRouter(deps: {
 
 Inngest re-invokes the function at every step boundary (and on retries), and `deliveryRouter.prepare()` re-executes each time — calling `openStream()` again. Without dedup, each re-invocation that pushes anything would open a second message.
 
-**Solution:** `openStream()` receives `runId` (Inngest's run ID, stable across all invocations of the same run). Adapters deduplicate in-memory:
+**Solution:** `openStream()` receives `runId` (Inngest's run ID, stable across all invocations of the same run). Adapters deduplicate in-memory, keyed on the run and the chat, since one run can reach two chats of one adapter:
 
 ```typescript
 // Inside TelegramAdapter
 #activeStreams = new Map<string, SettlingStreamHandle>();
 
 async openStream(platformAddress: string, runId: string, opts?: StreamOpts): Promise<StreamHandle> {
-  const existing = this.#activeStreams.get(runId);
+  const key = streamKey(runId, platformAddress); // `${runId}:${platformAddress}`
+  const existing = this.#activeStreams.get(key);
   if (existing) return existing; // re-invocation — keep writing the same message
 
-  const handle = new TelegramStreamHandle(bot, attachments, chatId, runId, opts, sentMediaOf(runId));
-  this.#activeStreams.set(runId, handle);
+  const handle = new TelegramStreamHandle(bot, attachments, chatId, runId, opts, sentMediaOf(key));
+  this.#activeStreams.set(key, handle);
   void handle.done.then((outcome) => {
-    if (this.#activeStreams.get(runId) === handle) this.#activeStreams.delete(runId);
-    if (outcome.isOk()) this.#sentMedia.delete(runId);
+    if (this.#activeStreams.get(key) === handle) this.#activeStreams.delete(key);
+    if (outcome.isOk()) this.#sentMedia.delete(key);
   });
   return handle;
 }
@@ -326,7 +327,7 @@ async openStream(platformAddress: string, runId: string, opts?: StreamOpts): Pro
 
 This works because Inngest connect mode runs in a long-lived process — the in-memory map survives across retries. If the process itself crashes, the map is lost but the old Telegram message is also unreachable (we don't know its ID), so creating a new one is correct.
 
-A handle leaves the map once it settles — finished, aborted, or failed. A failed handle leaving is what lets a retry recover: the retry of the step whose push failed opens a fresh handle and streams into a new message. The media a run has sent is recorded per run, not per handle, so the fresh handle doesn't send a photo again; the record goes once a handle settles ok.
+A handle leaves the map once it settles — finished, aborted, or failed. A failed handle leaving is what lets a retry recover: the retry of the step whose push failed opens a fresh handle and streams into a new message. The media a run has sent to a chat are recorded per run and chat, not per handle, so the fresh handle doesn't send a photo again and reports it among `sentMedia()`; the record goes once a handle settles ok.
 
 ## LLM Provider: `chatStream()`
 

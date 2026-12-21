@@ -29,7 +29,7 @@ export type NewReplyDelivery = { sessionId: string; part: ReplyDeliveryPart } & 
 /** Where a send settles an `owed` row. */
 export type ReplyDeliverySettlement =
   | { status: "delivered" }
-  | { status: "skipped"; reason: "refused" }
+  | { status: "skipped"; reason: "refused" | "no_text" }
   | { status: "failed"; reason: "out_of_attempts" };
 
 export type SettleReplyDeliveryOutcome =

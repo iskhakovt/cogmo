@@ -133,6 +133,7 @@ describe("DrizzleReplyDeliveryStore", () => {
 
   it.each([
     [{ status: "skipped", reason: "refused" }],
+    [{ status: "skipped", reason: "no_text" }],
     [{ status: "failed", reason: "out_of_attempts" }],
   ] as const)("settles an owed row %o with its reason", async (to) => {
     const { replyMessageId, first } = await seedReply();

@@ -157,7 +157,7 @@ stateDiagram-v2
   [*] --> streamed
   [*] --> skipped: no_text
   owed --> delivered
-  owed --> skipped: refused
+  owed --> skipped: refused, no_text
   owed --> failed: out_of_attempts
 ```
 
@@ -412,9 +412,9 @@ On a terminal kind, the ceiling or an abandon, the workflow runs `finishStream(f
 
 **Coverage.** `finishStream(complete)` returns a session as streamed only when its handle was opened by iteration 1 and holds every iteration sealed by the lease stored on its row, and the adapter closed it without error. Any other session is left to final delivery. `finishStream(stopped)` and `finishStream(failed)` end each handle with the adapter's abort.
 
-**Final delivery.** `resolveReplyTargets` returns the turn's targets (the `inbound_ids` sessions, the receive-all overlay, broadcast for `scheduled`) and parts (`voice` where the voice mode asks and the session's adapter has `sendVoice`). `persistTurn` records a row per target and part: `streamed` for a covered session's `text` when its handle reports every generated medium sent, `owed` otherwise. `deliverToSession` sends each `owed` row: the reply (unless the session was covered) and the media its handle didn't send through the adapter's batch `deliver`, or the synthesized voice; a part that would reach the chat empty fails the attempt.
+**Final delivery.** `resolveReplyTargets` returns the turn's targets (the `inbound_ids` sessions, the receive-all overlay, broadcast for `scheduled`) and parts (`voice` where the voice mode asks and the session's adapter has `sendVoice`). `persistTurn` records a row per target and part: `streamed` for a covered session's `text` when its handle reports every generated medium sent or its adapter has no batch `deliver`, `owed` otherwise. `deliverToSession` sends each `owed` row: the reply (unless the session was covered) and the media its handle didn't send through the adapter's batch `deliver`, or the synthesized voice; a part that would reach the chat empty settles `skipped` (`no_text`), or fails the attempt when every outstanding download failed.
 
-**Residuals**, each as on Inngest today: a stale attempt's push that reaches the handle before the larger lease does is visible until rewritten, and in another process stays a stray message; a covered session's media are what its stream sent; a `deliverToSession` that sent and died before its transition sends again, since no adapter takes a key: at-least-once, a duplicate being visible where a lost reply is silent; and a `voice` row's attempt synthesizes again, so TTS is billed once per attempt.
+**Residuals**, each as on Inngest today: a stale attempt's push that reaches the handle before the larger lease does is visible until rewritten, and in another process stays a stray message; final delivery sends a session the media its stream handle didn't report sent; a `deliverToSession` that sent and died before its transition sends again, since no adapter takes a key: at-least-once, a duplicate being visible where a lost reply is silent; and a `voice` row's attempt synthesizes again, so TTS is billed once per attempt.
 
 ## Tools under activities
 

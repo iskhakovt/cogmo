@@ -47,10 +47,13 @@ export interface RoutingContext {
 /** What a reply's targets are resolved from: the turn's routing, without its stream. */
 export type ReplyRouting = Pick<RoutingContext, "conversationId" | "isPrivate" | "routing">;
 
-/** A session the turn's reply goes to, and whether its adapter can take the voice part. */
+/** A session the turn's reply goes to, and what its adapter can take besides a stream. */
 export interface ReplyTarget {
   sessionId: string;
+  /** The adapter has `sendVoice`. */
   voice: boolean;
+  /** The adapter has a batch `deliver`, the only way media reach a session after its stream. */
+  batch: boolean;
 }
 
 /** One part of a reply, sent to one session. */
@@ -370,7 +373,13 @@ export function createDeliveryRouter(deps: DeliveryRouterDeps): DeliveryRouter {
         const entry = adapters.get(session.channelId);
         return entry === undefined
           ? []
-          : [{ sessionId: session.id, voice: entry.adapter.sendVoice !== undefined }];
+          : [
+              {
+                sessionId: session.id,
+                voice: entry.adapter.sendVoice !== undefined,
+                batch: hasDeliver(entry.adapter),
+              },
+            ];
       });
     },
 
@@ -504,11 +513,6 @@ function hasDeliver(adapter: AdapterEntry["adapter"]): adapter is Adapter {
 }
 
 /**
- * A reply as an adapter's batch `deliver` takes it. With attachments it is
- * always a `RenderedMessage`, so the adapter finds them on `.images` and
- * `.documents` even when the channel has no `renderOutput`.
- */
-/**
  * No attachment, and no text left once rendered: a channel's renderer drops
  * what it can't show (Telegram's, an inline image) and trims.
  */
@@ -520,6 +524,11 @@ function rendersToNothing(rendered: RenderedMessage | string): boolean {
         (rendered.documents ?? []).length === 0;
 }
 
+/**
+ * A reply as an adapter's batch `deliver` takes it. With attachments it is
+ * always a `RenderedMessage`, so the adapter finds them on `.images` and
+ * `.documents` even when the channel has no `renderOutput`.
+ */
 function renderReply(
   renderOutput: AdapterEntry["renderOutput"],
   content: string,

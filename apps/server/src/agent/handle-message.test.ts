@@ -1048,8 +1048,8 @@ describe("createHandleMessage", () => {
       transportStore: mockTransportStore(deliveries.store),
       deliveryRouter: mockDeliveryRouter({
         resolveReplyTargets: vi.fn().mockResolvedValue([
-          { sessionId: "session-1", voice: false },
-          { sessionId: "session-2", voice: false },
+          { sessionId: "session-1", voice: false, batch: true },
+          { sessionId: "session-2", voice: false, batch: true },
         ]),
         sendToSession,
       }),
@@ -1112,7 +1112,7 @@ describe("createHandleMessage", () => {
   it("plans the same steps on a replay when the targets change between invocations", async () => {
     const resolveReplyTargets = vi
       .fn()
-      .mockResolvedValue([{ sessionId: "session-1", voice: false }]);
+      .mockResolvedValue([{ sessionId: "session-1", voice: false, batch: true }]);
     const deps = mockDeps({ deliveryRouter: mockDeliveryRouter({ resolveReplyTargets }) });
     const fn = createHandleMessage(deps);
     const memo: Record<string, unknown> = {};
@@ -2942,7 +2942,9 @@ describe("createHandleMessage", () => {
           .mockResolvedValue(
             mockDeliveryHandle({ canDeliverVoice: vi.fn().mockReturnValue(true) }),
           ),
-        resolveReplyTargets: vi.fn().mockResolvedValue([{ sessionId: "session-1", voice: true }]),
+        resolveReplyTargets: vi
+          .fn()
+          .mockResolvedValue([{ sessionId: "session-1", voice: true, batch: true }]),
         ...overrides,
       });
     }
@@ -3549,7 +3551,9 @@ describe("createHandleMessage", () => {
     it("records no voice row for a session that can't take voice when the reply persists", async () => {
       const ttsProvider = { name: "openai", tts: vi.fn() };
       const router = voiceRouter({
-        resolveReplyTargets: vi.fn().mockResolvedValue([{ sessionId: "session-1", voice: false }]),
+        resolveReplyTargets: vi
+          .fn()
+          .mockResolvedValue([{ sessionId: "session-1", voice: false, batch: true }]),
       });
       const replyDeliveries = fakeReplyDeliveries();
       const deps = mockDeps({
@@ -4824,7 +4828,9 @@ describe("createHandleMessage", () => {
       const deliveries = fakeReplyDeliveries();
       const router = mockDeliveryRouter({
         prepare: vi.fn().mockResolvedValue(handle),
-        resolveReplyTargets: vi.fn().mockResolvedValue([{ sessionId: "session-tg", voice: false }]),
+        resolveReplyTargets: vi
+          .fn()
+          .mockResolvedValue([{ sessionId: "session-tg", voice: false, batch: true }]),
       });
       const deps = mockDeps({
         deliveryRouter: router,

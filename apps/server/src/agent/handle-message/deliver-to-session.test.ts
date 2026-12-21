@@ -260,15 +260,31 @@ describe("deliverToSession", () => {
     expect(rows[0]).toMatchObject({ status: "owed" });
   });
 
-  it("returns nothing_to_send when the send would reach the chat empty, leaving the row owed", async () => {
+  it("returns nothing_to_send when every outstanding download failed, leaving the row owed", async () => {
     const { deps, args, rows, deliveryRouter } = await setup({ part: "text", status: "owed" });
     deliveryRouter.sendToSession.mockResolvedValueOnce(err({ kind: "nothing_to_send" }));
+    // `missing.png` is the one medium outstanding, and its download fails.
+    const missingOnly = { text: "", newMessages: IMAGE_TURN.slice(2, 4) };
 
-    expect(await deliverToSession(deps, args)).toEqual(err({ kind: "nothing_to_send" }));
+    expect(await deliverToSession(deps, { ...args, reply: missingOnly })).toEqual(
+      err({ kind: "nothing_to_send" }),
+    );
     expect(rows[0]).toMatchObject({ status: "owed" });
 
-    expect(await deliverToSession(deps, args)).toEqual(ok({ kind: "delivered" }));
+    expect(await deliverToSession(deps, { ...args, reply: missingOnly })).toEqual(
+      ok({ kind: "delivered" }),
+    );
     expect(rows[0]).toMatchObject({ status: "delivered" });
+  });
+
+  it("settles a row skipped (no_text) when its text renders to nothing and no medium is outstanding", async () => {
+    const { deps, args, rows, deliveryRouter } = await setup({ part: "text", status: "owed" });
+    deliveryRouter.sendToSession.mockResolvedValue(err({ kind: "nothing_to_send" }));
+
+    expect(
+      await deliverToSession(deps, { ...args, reply: { text: "  ", newMessages: [] } }),
+    ).toEqual(ok({ kind: "skipped", reason: "no_text" }));
+    expect(rows[0]).toMatchObject({ status: "skipped", reason: "no_text" });
   });
 
   it("sends a covered session only the media its handle didn't report, not the text it streamed", async () => {

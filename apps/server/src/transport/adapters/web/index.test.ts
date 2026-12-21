@@ -1,4 +1,4 @@
-import { ok } from "neverthrow";
+import { err, ok } from "neverthrow";
 import { describe, expect, it } from "vitest";
 import { WebUiAdapter } from "./index.js";
 import type { SseFrame } from "./stream-registry.js";
@@ -165,6 +165,30 @@ describe("WebUiAdapter", () => {
     await first.finish();
     const reopened = await adapter.openStream("tab-1", "run-1");
     expect(reopened).not.toBe(first);
+  });
+
+  it("fails its finish when a content frame reached no connection, after the turn-end frame", async () => {
+    // The push stays ok (SSE is best effort); the finish tells the router the
+    // tab didn't see the reply as it streamed.
+    const { adapter, connect } = setup();
+    const handle = await adapter.openStream("tab-1", "run-1");
+    expect(await handle.push({ type: "text_delta", text: "missed" })).toEqual(ok(undefined));
+    const frames = connect("tab-1");
+    await handle.push({ type: "text_delta", text: " seen" });
+
+    expect(await handle.finish()).toEqual(err(expect.stringContaining("no connection")));
+    expect(frames.at(-1)).toEqual({ event: "turn-end", data: "{}" });
+  });
+
+  it("finishes ok when only frames that aren't content went unreceived", async () => {
+    const { adapter, connect } = setup();
+    const handle = await adapter.openStream("tab-1", "run-1");
+    await handle.push({ type: "status", message: "thinking" });
+    await handle.push({ type: "text_delta", text: "" });
+    connect("tab-1");
+    await handle.push({ type: "text_delta", text: "hi" });
+
+    expect(await handle.finish()).toEqual(ok(undefined));
   });
 
   it("drops frames when the tab has no live connection", async () => {

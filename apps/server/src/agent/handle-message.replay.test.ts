@@ -2159,7 +2159,9 @@ describe("handle-message — turn inputs frozen across re-invocations", () => {
       prepare: vi
         .fn()
         .mockResolvedValue(mockDeliveryHandle({ canDeliverVoice: vi.fn().mockReturnValue(true) })),
-      resolveReplyTargets: vi.fn().mockResolvedValue([{ sessionId: "session-1", voice: true }]),
+      resolveReplyTargets: vi
+        .fn()
+        .mockResolvedValue([{ sessionId: "session-1", voice: true, batch: true }]),
     });
     const echo = {
       name: "echo",
@@ -2217,7 +2219,9 @@ describe("handle-message — turn inputs frozen across re-invocations", () => {
       prepare: vi
         .fn()
         .mockResolvedValue(mockDeliveryHandle({ canDeliverVoice: vi.fn().mockReturnValue(true) })),
-      resolveReplyTargets: vi.fn().mockResolvedValue([{ sessionId: "session-1", voice: true }]),
+      resolveReplyTargets: vi
+        .fn()
+        .mockResolvedValue([{ sessionId: "session-1", voice: true, batch: true }]),
     });
     const deps = mockDeps({
       agentStore: mockAgentStore({

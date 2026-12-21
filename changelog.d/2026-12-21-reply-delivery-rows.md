@@ -4,4 +4,6 @@ A session whose stream failed at its finish, or carried nothing, now receives th
 
 Media sent mid-stream are judged by what the stream handle reports it sent, so a photo Telegram failed to send mid-stream goes out with the final delivery.
 
-A session whose stream finished cleanly but failed to send a generated image or document now gets that media in a follow-up message, without the text again. A reply that would reach a chat empty (no attachment, and no text once the channel renders it) fails its delivery attempt and is retried instead of being recorded as delivered.
+A session whose stream finished cleanly but failed to send a generated image or document now gets that media in a follow-up message, without the text again. A reply that would reach a chat empty is never recorded as delivered: when its attachments all failed to download the attempt is retried, and when it has no attachment and no text once the channel renders it, it is recorded as having no text.
+
+A turn that reaches two Telegram chats of the same bot streams to each chat on its own; before, one chat got everything twice and the other nothing. A web tab that missed part of a streamed reply is no longer counted as having received it.

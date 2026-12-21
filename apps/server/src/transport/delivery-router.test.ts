@@ -719,7 +719,7 @@ describe("createDeliveryRouter", () => {
   });
 
   describe("resolveReplyTargets", () => {
-    it("names the routing's sessions with their voice capability, skipping unknown adapters", async () => {
+    it("names the routing's sessions with their voice and batch capability, skipping unknown adapters", async () => {
       const adapters = new Map<string, AdapterEntry>([
         ["ch-voice", { adapter: mockStreamingAdapter({ sendVoice: vi.fn() }) }],
         ["ch-text", { adapter: mockAdapter() }],
@@ -739,8 +739,8 @@ describe("createDeliveryRouter", () => {
       const targets = await router.resolveReplyTargets(ctx());
 
       expect(targets).toEqual([
-        { sessionId: "s1", voice: true },
-        { sessionId: "s2", voice: false },
+        { sessionId: "s1", voice: true, batch: false },
+        { sessionId: "s2", voice: false, batch: true },
       ]);
     });
 
