@@ -314,6 +314,14 @@ const activities: TurnActivities = {
     const seen = ranSoFar(conversationOf(args), "loadTurnFlags");
     return { status: s.flags[seen - 1] ?? "open", generation: 0 };
   },
+  pauseTurn: async (args) => {
+    record("pauseTurn", args);
+    return { kind: "paused", generation: args.generation };
+  },
+  resumeTurn: async (args) => {
+    record("resumeTurn", args);
+    return { kind: "resumed" };
+  },
   failTurnAndArm: async (args) => {
     const s = record("failTurnAndArm", args);
     if (ranSoFar(args.conversationId, "failTurnAndArm") <= s.failThrows) {

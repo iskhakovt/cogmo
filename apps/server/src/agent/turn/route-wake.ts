@@ -24,6 +24,7 @@ import { logger } from "../../logger.js";
 import { resultActivity } from "../../temporal/activity.js";
 import type { OwedEventRelay } from "../../temporal/owed/relay.js";
 import { type OwedEventStore, refusedOf } from "../../temporal/store/index.js";
+import { type NotifyTurnDeps, notifyPaused } from "../handle-message/notify-turn.js";
 import type {
   ConversationNotFound,
   RouteWakeActivities,
@@ -145,13 +146,16 @@ function readyDataOf(conversationId: string, wake: Wake): InboundReadyData {
 }
 
 /**
- * `routeWake` as an activity: a deleted conversation is an outcome the
- * workflow logs.
+ * `routeWake` as an activity, a deleted conversation an outcome the workflow
+ * logs, and the pause notice a `notify_paused` route owes.
  */
-export function createRouteWakeActivities(deps: RouteWakeDeps): RouteWakeActivities {
+export function createRouteWakeActivities(
+  deps: RouteWakeDeps & NotifyTurnDeps,
+): RouteWakeActivities {
   return {
     routeWake: resultActivity((args: RouteWakeArgs) => routeWake(deps, args), {
       conversation_not_found: "outcome",
     }),
+    notifyPaused: (args) => notifyPaused(deps, args),
   };
 }

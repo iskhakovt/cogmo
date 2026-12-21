@@ -188,6 +188,7 @@ export interface NotifyPausedArgs {
 /** `route-wake`'s activity (design/turn-workflow.md → Routing a wake). */
 export interface RouteWakeActivities {
   routeWake(args: RouteWakeArgs): Promise<ActivityOutcome<RouteWakeVerdict, ConversationNotFound>>;
+  notifyPaused(args: NotifyPausedArgs): Promise<void>;
 }
 
 // --- turnWorkflow ---
@@ -403,6 +404,8 @@ export interface TurnActivities {
   failDelivery(args: FailDeliveryActivityArgs): Promise<FailDeliveryOutcome>;
   announceReply(args: AnnounceReplyArgs): Promise<AnnounceOutcome>;
   loadTurnFlags(args: LoadTurnFlagsArgs): Promise<TurnFlags>;
+  pauseTurn(args: PauseTurnArgs): Promise<PauseTurnVerdict>;
+  resumeTurn(args: ResumeTurnArgs): Promise<ResumeTurnVerdict>;
   failTurnAndArm(
     args: FailTurnAndArmArgs,
   ): Promise<ActivityOutcome<FailTurnVerdict, ConversationNotFound>>;

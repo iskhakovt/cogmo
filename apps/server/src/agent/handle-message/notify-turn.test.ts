@@ -9,7 +9,12 @@ import { admitScheduledTurn } from "../../test/turn-preparation.js";
 import { buildInCooldownReply } from "../cooldown.js";
 import { DrizzleAgentStore } from "../store/index.js";
 import { conversations, type TurnFailureKindValue } from "../store/schema.js";
-import { type NotifyTurnDeps, notifyInCooldown, notifyTurnFailure } from "./notify-turn.js";
+import {
+  type NotifyTurnDeps,
+  notifyInCooldown,
+  notifyPaused,
+  notifyTurnFailure,
+} from "./notify-turn.js";
 
 let db: Database;
 let tx: Transactor;
@@ -30,6 +35,7 @@ afterAll(async () => {
 
 const FAILURE_NOTICE =
   "I hit an error processing your last message and won't keep retrying. Please try again.";
+const PAUSED_NOTICE = "I can't reach the model right now; I'll answer when it's back.";
 
 function deps() {
   const deliveryRouter = mockDeliveryRouter();
@@ -56,6 +62,23 @@ async function failedTurn(conversationId: string, kind: TurnFailureKindValue): P
     await store.failTurn(trx, locked, turn.executionKey, kind);
   });
   return turnId;
+}
+
+/** Pause the turn at `generation`, from `open` at `generation - 1`. */
+async function pause(conversationId: string, turnId: string, generation: number): Promise<void> {
+  await tx(async (trx) => {
+    const locked = expectDefined(await store.lockConversationForTurn(trx, conversationId), "lock");
+    const paused = await store.pauseTurn(trx, locked, turnId, { reason: "auth", generation });
+    expect(paused.kind).toBe("paused");
+  });
+}
+
+async function resume(conversationId: string, turnId: string, generation: number): Promise<void> {
+  await tx(async (trx) => {
+    const locked = expectDefined(await store.lockConversationForTurn(trx, conversationId), "lock");
+    const resumed = await store.resumeTurn(trx, locked, turnId, generation);
+    expect(resumed.kind).toBe("resumed");
+  });
 }
 
 describe("notifyInCooldown", () => {
@@ -163,5 +186,64 @@ describe("notifyTurnFailure", () => {
     await expect(
       notifyTurnFailure(deps(), { conversationId, turnId: crypto.randomUUID() }),
     ).rejects.toThrow("no turn");
+  });
+});
+
+describe("notifyPaused", () => {
+  it("sends the pause notice for a turn paused at the generation", async () => {
+    const { conversationId } = await seedConversation(tx);
+    const turnId = await admitScheduledTurn(db, tx, conversationId, "question");
+    await pause(conversationId, turnId, 1);
+    const d = deps();
+
+    await notifyPaused(d, { conversationId, turnId, generation: 1 });
+
+    expect(d.notified).toHaveBeenCalledExactlyOnceWith(conversationId, PAUSED_NOTICE);
+  });
+
+  it("sends nothing once the turn has resumed", async () => {
+    const { conversationId } = await seedConversation(tx);
+    const turnId = await admitScheduledTurn(db, tx, conversationId, "question");
+    await pause(conversationId, turnId, 1);
+    await resume(conversationId, turnId, 1);
+    const d = deps();
+
+    await notifyPaused(d, { conversationId, turnId, generation: 1 });
+
+    expect(d.notified).not.toHaveBeenCalled();
+  });
+
+  it("sends nothing for a turn paused at another generation", async () => {
+    const { conversationId } = await seedConversation(tx);
+    const turnId = await admitScheduledTurn(db, tx, conversationId, "question");
+    await pause(conversationId, turnId, 1);
+    await resume(conversationId, turnId, 1);
+    await pause(conversationId, turnId, 2);
+    const d = deps();
+
+    await notifyPaused(d, { conversationId, turnId, generation: 1 });
+    await notifyPaused(d, { conversationId, turnId, generation: 3 });
+
+    expect(d.notified).not.toHaveBeenCalled();
+  });
+
+  it("sends nothing for a turn failed from its pause, or one that doesn't exist", async () => {
+    const { conversationId } = await seedConversation(tx);
+    const turnId = await admitScheduledTurn(db, tx, conversationId, "question");
+    await pause(conversationId, turnId, 1);
+    await tx(async (trx) => {
+      const turn = expectDefined(await store.getTurn(trx, turnId), "turn");
+      const locked = expectDefined(
+        await store.lockConversationForTurn(trx, conversationId),
+        "lock",
+      );
+      await store.failTurn(trx, locked, turn.executionKey, "auth");
+    });
+    const d = deps();
+
+    await notifyPaused(d, { conversationId, turnId, generation: 1 });
+    await notifyPaused(d, { conversationId, turnId: crypto.randomUUID(), generation: 1 });
+
+    expect(d.notified).not.toHaveBeenCalled();
   });
 });

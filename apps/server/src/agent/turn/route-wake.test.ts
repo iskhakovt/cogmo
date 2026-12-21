@@ -14,9 +14,11 @@ import { DrizzleOwedEventStore } from "../../temporal/store/index.js";
 import { owedEvents } from "../../temporal/store/schema.js";
 import { seedConversation } from "../../test/agent-store-fixtures.js";
 import { assertKind, expectDefined } from "../../test/assertions.js";
+import { mockDeliveryRouter } from "../../test/factories.js";
 import { createTestDatabase, truncateAll } from "../../test/pglite.js";
 import { inboundMessages } from "../../transport/store/schema.js";
 import type { RouteWakeArgs, TurnWakeOrigin } from "../handle-message/turn-activities.js";
+import { DrizzleAgentStore } from "../store/index.js";
 import { turns } from "../store/schema.js";
 import { DrizzleTurnStore } from "../store/turns.js";
 import { admitWake } from "./admit-wake.js";
@@ -342,10 +344,14 @@ describe("routeWake", () => {
 });
 
 describe("createRouteWakeActivities", () => {
+  function activityDeps(deliveryRouter: ReturnType<typeof mockDeliveryRouter>) {
+    return { ...deps(tx), agentStore: new DrizzleAgentStore(), deliveryRouter };
+  }
+
   it("returns the verdict, and a deleted conversation as an outcome", async () => {
     const conv = await seedConversation(tx);
     await inbound(conv);
-    const { routeWake: activity } = createRouteWakeActivities(deps(tx));
+    const { routeWake: activity } = createRouteWakeActivities(activityDeps(mockDeliveryRouter()));
 
     expect(
       await activity(args(conv, { origin: "window", triggerInboundId: null }, "ready-1")),
@@ -360,5 +366,25 @@ describe("createRouteWakeActivities", () => {
         wake: { origin: "cooldown_lapse" },
       }),
     ).toEqual({ ok: false, error: { kind: "conversation_not_found" } });
+  });
+
+  it("binds notifyPaused: the notice for a turn paused at the generation", async () => {
+    const conv = await seedConversation(tx);
+    await inbound(conv);
+    const turnId = await holdTurn(conv);
+    await tx(async (trx) => {
+      const locked = expectDefined(
+        await turnStore.lockConversationForTurn(trx, conv.conversationId),
+        "lock",
+      );
+      await turnStore.pauseTurn(trx, locked, turnId, { reason: "auth", generation: 1 });
+    });
+    const deliveryRouter = mockDeliveryRouter();
+    const { notifyPaused } = createRouteWakeActivities(activityDeps(deliveryRouter));
+
+    await notifyPaused({ conversationId: conv.conversationId, turnId, generation: 2 });
+    expect(deliveryRouter.notifyConversation).not.toHaveBeenCalled();
+    await notifyPaused({ conversationId: conv.conversationId, turnId, generation: 1 });
+    expect(deliveryRouter.notifyConversation).toHaveBeenCalledOnce();
   });
 });
