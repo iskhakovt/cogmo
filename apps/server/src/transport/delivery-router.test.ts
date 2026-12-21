@@ -1,6 +1,7 @@
 import { err, ok, type Result } from "neverthrow";
 import { describe, expect, it, vi } from "vitest";
 import type { StreamEvent } from "../llm/types.js";
+import { expectOk } from "../test/assertions.js";
 import {
   fakeRunInTx,
   mockAdapter,
@@ -39,7 +40,7 @@ function session(
 function ctx(overrides?: Partial<RoutingContext>): RoutingContext {
   return {
     conversationId: "conv-1",
-    runId: "run-1",
+    streamKey: "run-1",
     isPrivate: true,
     routing: { kind: "reply", inboundIds: ["inb-1"] },
     ...overrides,
@@ -164,7 +165,7 @@ describe("createDeliveryRouter", () => {
     expect(handle2.abort).toHaveBeenCalledWith("LLM failed");
   });
 
-  it("passes runId to openStream for retry dedup", async () => {
+  it("passes the stream key to openStream for retry dedup", async () => {
     const streaming = mockStreamingAdapter();
     const adapters = new Map([["ch-1", { adapter: streaming }]]);
     const transportStore = mockTransportStore({
@@ -176,7 +177,7 @@ describe("createDeliveryRouter", () => {
       adapters,
       transportStore,
     });
-    await router.prepare(ctx({ runId: "run-abc" }));
+    await router.prepare(ctx({ streamKey: "run-abc" }));
 
     expect(streaming.openStream).toHaveBeenCalledWith("addr-s1", "run-abc", undefined);
   });
@@ -618,7 +619,7 @@ describe("createDeliveryRouter", () => {
       ]);
     });
 
-    it("carries a session whose handle received content, across the run's prepares", async () => {
+    it("carries a session whose handle received content, across the key's prepares", async () => {
       const handle = mockStreamHandle();
       const router = streamRouter(handle, handle);
 
@@ -676,22 +677,22 @@ describe("createDeliveryRouter", () => {
       ]);
     });
 
-    it("keeps each run's coverage apart", async () => {
+    it("keeps each stream key's coverage apart", async () => {
       const router = streamRouter(mockStreamHandle(), mockStreamHandle());
-      await (await router.prepare(ctx({ runId: "run-a" }))).push(textDelta);
+      await (await router.prepare(ctx({ streamKey: "run-a" }))).push(textDelta);
 
-      const other = await router.prepare(ctx({ runId: "run-b" }));
+      const other = await router.prepare(ctx({ streamKey: "run-b" }));
 
       expect(other.streamCoverage()).toEqual([{ sessionId: "s1", carried: false, mediaSent: [] }]);
     });
 
-    it("rebuilds an evicted run as uncovered, its handle still reporting its media", async () => {
+    it("rebuilds an evicted stream key as uncovered, its handle still reporting its media", async () => {
       const handles = new Map<string, StreamHandle>();
-      const openStream = vi.fn(async (_address: string, runId: string) => {
+      const openStream = vi.fn(async (_address: string, streamKey: string) => {
         const handle =
-          handles.get(runId) ??
-          mockStreamHandle({ sentMedia: vi.fn().mockReturnValue([`generated/${runId}.png`]) });
-        handles.set(runId, handle);
+          handles.get(streamKey) ??
+          mockStreamHandle({ sentMedia: vi.fn().mockReturnValue([`generated/${streamKey}.png`]) });
+        handles.set(streamKey, handle);
         return handle;
       });
       const router = createDeliveryRouter({
@@ -701,13 +702,13 @@ describe("createDeliveryRouter", () => {
           getSourceSessions: vi.fn().mockResolvedValue([session("s1", "ch-stream")]),
         }),
       });
-      // 257 runs, one past the cap of 256: the first is evicted.
+      // 257 keys, one past the cap of 256: the first is evicted.
       for (let run = 0; run <= 256; run++) {
-        await (await router.prepare(ctx({ runId: `run-${run}` }))).push(textDelta);
+        await (await router.prepare(ctx({ streamKey: `run-${run}` }))).push(textDelta);
       }
 
-      const last = await router.prepare(ctx({ runId: "run-256" }));
-      const first = await router.prepare(ctx({ runId: "run-0" }));
+      const last = await router.prepare(ctx({ streamKey: "run-256" }));
+      const first = await router.prepare(ctx({ streamKey: "run-0" }));
 
       expect(last.streamCoverage()).toEqual([
         { sessionId: "s1", carried: true, mediaSent: ["generated/run-256.png"] },
@@ -715,6 +716,50 @@ describe("createDeliveryRouter", () => {
       expect(first.streamCoverage()).toEqual([
         { sessionId: "s1", carried: false, mediaSent: ["generated/run-0.png"] },
       ]);
+    });
+  });
+
+  describe("fenced streams", () => {
+    function fencedRouter() {
+      const handle = mockStreamHandle();
+      const openStream = vi.fn().mockResolvedValue(handle);
+      const router = createDeliveryRouter({
+        runInTx: fakeRunInTx,
+        adapters: new Map([["ch-stream", { adapter: mockStreamingAdapter({ openStream }) }]]),
+        transportStore: mockTransportStore({
+          getSourceSessions: vi.fn().mockResolvedValue([session("s1", "ch-stream")]),
+        }),
+      });
+      return { router, handle, openStream };
+    }
+
+    it("prepareIteration opens the routing's handles under the stream key and pushes through them", async () => {
+      const { router, handle, openStream } = fencedRouter();
+
+      const iteration = expectOk(await router.prepareIteration(ctx(), { iteration: 1, lease: 11 }));
+      await iteration.push(textDelta);
+
+      expect(openStream).toHaveBeenCalledWith("addr-s1", "run-1", undefined);
+      expect(handle.push).toHaveBeenCalledWith(textDelta);
+    });
+
+    it("prepareAppend pushes through the routing's handles", async () => {
+      const { router, handle } = fencedRouter();
+
+      const append = expectOk(await router.prepareAppend(ctx()));
+      await append.push(textDelta);
+
+      expect(handle.push).toHaveBeenCalledWith(textDelta);
+    });
+
+    it("closeStream ends the key's handles and reports them", async () => {
+      const { router, handle } = fencedRouter();
+      expectOk(await router.prepareAppend(ctx()));
+
+      const closed = await router.closeStream("run-1", { kind: "finish" });
+
+      expect(handle.finish).toHaveBeenCalledTimes(1);
+      expect(closed.sessions.map(({ sessionId }) => sessionId)).toEqual(["s1"]);
     });
   });
 
