@@ -31,7 +31,7 @@ describe("direct-reply-sweep", () => {
       retentionDays: 7,
     });
 
-    expect(await sweepDirectReplies()).toEqual({ deleted: 0, voiceObjects: 0 });
+    expect(await sweepDirectReplies()).toEqual({ deleted: 0, voiceObjects: 0, failed: 0 });
 
     const [, { createdBefore }] = vi.mocked(transportStore.listExpiredDirectReplies).mock
       .calls[0] ?? [undefined, { createdBefore: new Date(0) }];

@@ -1,6 +1,7 @@
 import { err, ok, type Result } from "neverthrow";
 import { describe, expect, it, vi } from "vitest";
 import type { StreamEvent } from "../llm/types.js";
+import { logger } from "../logger.js";
 import { expectOk } from "../test/assertions.js";
 import {
   fakeRunInTx,
@@ -1322,6 +1323,35 @@ describe("createDeliveryRouter", () => {
       await router.notifyConversation("conv-1", "we hit an error");
 
       expect(ok.deliver).toHaveBeenCalledWith("addr-s2", "we hit an error");
+    });
+
+    it("logs a failed deliver's statement error as its SQLSTATE, not the parameters it quotes", async () => {
+      const error = vi.spyOn(logger, "error").mockImplementation(() => logger);
+      const failing = mockAdapter({
+        deliver: vi.fn().mockRejectedValue(
+          Object.assign(new Error("Failed query: insert\nparams: secret notice text,client/main"), {
+            query: "insert",
+            params: ["secret notice text", "client/main"],
+            cause: Object.assign(new Error("deadlock"), { code: "40P01" }),
+          }),
+        ),
+      });
+      const transportStore = mockTransportStore({
+        getActiveSessionsForConversation: vi.fn().mockResolvedValue([session("s1", "ch-1")]),
+      });
+      const router = createDeliveryRouter({
+        runInTx: fakeRunInTx,
+        adapters: new Map([["ch-1", { adapter: failing }]]),
+        transportStore,
+      });
+
+      await router.notifyConversation("conv-1", "secret notice text");
+
+      expect(error).toHaveBeenCalledExactlyOnceWith(
+        { err: { name: "Error", code: "40P01" }, conversationId: "conv-1", channelId: "ch-1" },
+        "notifyConversation: deliver failed",
+      );
+      error.mockRestore();
     });
 
     it("is a no-op when there are no active sessions", async () => {

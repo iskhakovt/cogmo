@@ -56,7 +56,7 @@ async function seedMessage(): Promise<string> {
   return expectDefined(row, "message row").id;
 }
 
-function reply(clientId: string, messageId: string, text = "hi"): NewDirectReply {
+function reply(clientId: string, messageId: string, text: string): NewDirectReply {
   return {
     clientId,
     platformAddress: `${clientId}/main`,
@@ -77,7 +77,7 @@ function voice(clientId: string, messageId: string): NewDirectReply {
   };
 }
 
-function notice(clientId: string, text = "Something went wrong."): NewDirectReply {
+function notice(clientId: string, text: string): NewDirectReply {
   return { clientId, platformAddress: `${clientId}/main`, kind: "notice", text };
 }
 
@@ -104,10 +104,16 @@ describe("DrizzleDirectReplyStore", () => {
       const b = await addClient("b");
       const messageId = await seedMessage();
 
-      expect(await append(reply(a, messageId))).toEqual({ kind: "appended", position: 1 });
+      expect(await append(reply(a, messageId, "hi"))).toEqual({ kind: "appended", position: 1 });
       expect(await append(voice(a, messageId))).toEqual({ kind: "appended", position: 2 });
-      expect(await append(notice(b))).toEqual({ kind: "appended", position: 1 });
-      expect(await append(notice(a))).toEqual({ kind: "appended", position: 3 });
+      expect(await append(notice(b, "Something went wrong."))).toEqual({
+        kind: "appended",
+        position: 1,
+      });
+      expect(await append(notice(a, "Something went wrong."))).toEqual({
+        kind: "appended",
+        position: 3,
+      });
 
       expect(await nextPosition(a)).toBe(3);
       expect(await nextPosition(b)).toBe(1);
@@ -121,7 +127,7 @@ describe("DrizzleDirectReplyStore", () => {
     it("lands a retried reply or voice once, consuming no position", async () => {
       const a = await addClient("a");
       const messageId = await seedMessage();
-      await append(reply(a, messageId));
+      await append(reply(a, messageId, "hi"));
       await append(voice(a, messageId));
 
       expect(await append(reply(a, messageId, "a second attempt"))).toEqual({ kind: "exists" });
@@ -131,11 +137,37 @@ describe("DrizzleDirectReplyStore", () => {
       expect((await list(a, 0, 50)).map((row) => row.text)).toEqual(["hi", ""]);
     });
 
+    it("gives each of a client's addresses its own entry of one message", async () => {
+      const a = await addClient("a");
+      const messageId = await seedMessage();
+      const at = (entry: NewDirectReply, address: string): NewDirectReply => ({
+        ...entry,
+        platformAddress: `${a}/${address}`,
+      });
+
+      expect(await append(at(reply(a, messageId, "hi"), "main"))).toMatchObject({
+        kind: "appended",
+      });
+      expect(await append(at(reply(a, messageId, "hi"), "work"))).toMatchObject({
+        kind: "appended",
+      });
+      expect(await append(at(voice(a, messageId), "main"))).toMatchObject({ kind: "appended" });
+      expect(await append(at(voice(a, messageId), "work"))).toMatchObject({ kind: "appended" });
+      expect(await append(at(reply(a, messageId, "again"), "work"))).toEqual({ kind: "exists" });
+
+      expect((await list(a, 0, 50)).map((row) => [row.platformAddress, row.kind])).toEqual([
+        [`${a}/main`, "reply"],
+        [`${a}/work`, "reply"],
+        [`${a}/main`, "voice"],
+        [`${a}/work`, "voice"],
+      ]);
+    });
+
     it("lands a notice sent twice twice", async () => {
       const a = await addClient("a");
 
-      await append(notice(a));
-      await append(notice(a));
+      await append(notice(a, "Something went wrong."));
+      await append(notice(a, "Something went wrong."));
 
       expect((await list(a, 0, 50)).map((row) => row.position)).toEqual([1, 2]);
     });
@@ -144,13 +176,15 @@ describe("DrizzleDirectReplyStore", () => {
       const a = await addClient("a");
       await tx((trx) => clients.revokeDirectClient(trx, { name: "a", now: new Date() }));
 
-      expect(await append(notice(a))).toEqual({ kind: "revoked" });
+      expect(await append(notice(a, "Something went wrong."))).toEqual({ kind: "revoked" });
       expect(await nextPosition(a)).toBe(0);
       expect(await list(a, 0, 50)).toEqual([]);
     });
 
     it("writes nothing for an id that is no client's", async () => {
-      expect(await append(notice(crypto.randomUUID()))).toEqual({ kind: "no_client" });
+      expect(await append(notice(crypto.randomUUID(), "Something went wrong."))).toEqual({
+        kind: "no_client",
+      });
       expect(await db.select().from(directReplies)).toEqual([]);
     });
   });
@@ -159,15 +193,20 @@ describe("DrizzleDirectReplyStore", () => {
     it("reads absent, exists, revoked and no_client", async () => {
       const a = await addClient("a");
       const messageId = await seedMessage();
-      const probe = (clientId: string) =>
-        tx((trx) => store.probeDirectReply(trx, { clientId, messageId, kind: "voice" }));
+      const probe = (clientId: string, platformAddress: string) =>
+        tx((trx) =>
+          store.probeDirectReply(trx, { clientId, platformAddress, messageId, kind: "voice" }),
+        );
 
-      expect(await probe(a)).toEqual({ kind: "absent" });
+      expect(await probe(a, `${a}/main`)).toEqual({ kind: "absent" });
       await append(voice(a, messageId));
-      expect(await probe(a)).toEqual({ kind: "exists" });
+      expect(await probe(a, `${a}/main`)).toEqual({ kind: "exists" });
+      // Another of the client's addresses on the same conversation has no clip yet.
+      expect(await probe(a, `${a}/work`)).toEqual({ kind: "absent" });
       await tx((trx) => clients.revokeDirectClient(trx, { name: "a", now: new Date() }));
-      expect(await probe(a)).toEqual({ kind: "revoked" });
-      expect(await probe(crypto.randomUUID())).toEqual({ kind: "no_client" });
+      expect(await probe(a, `${a}/main`)).toEqual({ kind: "revoked" });
+      const stranger = crypto.randomUUID();
+      expect(await probe(stranger, `${stranger}/main`)).toEqual({ kind: "no_client" });
     });
   });
 
@@ -207,7 +246,7 @@ describe("DrizzleDirectReplyStore", () => {
       const createdBefore = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000);
 
       const expired = await tx((trx) =>
-        store.listExpiredDirectReplies(trx, { createdBefore, limit: 100 }),
+        store.listExpiredDirectReplies(trx, { createdBefore, afterId: null, limit: 100 }),
       );
 
       expect(expired).toEqual([
@@ -221,6 +260,22 @@ describe("DrizzleDirectReplyStore", () => {
       expect(await tx((trx) => store.deleteDirectReply(trx, id))).toBe(false);
       expect((await list(a, 0, 50)).map((row) => row.text)).toEqual(["new"]);
     });
+  });
+
+  it("lists past the entry it is given, so a pass reaches rows after those it kept", async () => {
+    const a = await addClient("a");
+    for (const text of ["1", "2", "3"]) await append(notice(a, text));
+    await db.execute(sql`UPDATE direct_replies SET created_at = now() - interval '8 days'`);
+    const createdBefore = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000);
+    const page = (afterId: string | null) =>
+      tx((trx) => store.listExpiredDirectReplies(trx, { createdBefore, afterId, limit: 2 }));
+
+    const first = await page(null);
+    const second = await page(expectDefined(first.at(-1), "the first page's last").id);
+
+    expect(first).toHaveLength(2);
+    expect(second).toHaveLength(1);
+    expect(new Set([...first, ...second].map((row) => row.id)).size).toBe(3);
   });
 
   describe("the CHECKs", () => {

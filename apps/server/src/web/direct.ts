@@ -217,14 +217,19 @@ function parseFeedQuery(req: IncomingMessage): { after: number; waitSeconds: num
 /**
  * The client's feed after `after`, waiting up to `wait` seconds (0 when
  * absent) for an entry while the read is empty. A slot is held until the
- * response ends; a client that disconnects ends its wait and frees it, and a
- * shutdown ends every wait with an empty page.
+ * response ends or the client disconnects, whichever is first: a disconnect
+ * frees it at once and ends the poll wherever it is, and a shutdown ends
+ * every open poll with an empty page.
  */
 async function handleReplies(
   req: IncomingMessage,
   res: ServerResponse,
   deps: DirectRouteDeps,
 ): Promise<void> {
+  if (deps.shutdownSignal.aborted) {
+    sendText(res, 503, "Shutting down");
+    return;
+  }
   const query = parseFeedQuery(req);
   if (query === null) {
     sendText(res, 400, "Bad Request");
@@ -239,9 +244,20 @@ async function handleReplies(
     sendText(res, 429, "Too Many Requests");
     return;
   }
+  let held = true;
+  const release = () => {
+    if (!held) return;
+    held = false;
+    deps.polls.release();
+  };
   const gone = new AbortController();
-  const onClose = () => gone.abort();
+  const onClose = () => {
+    gone.abort();
+    release();
+  };
   res.on("close", onClose);
+  // A socket that closed before the listener was attached emits nothing more.
+  if (res.closed || req.socket.destroyed) onClose();
   try {
     const page = await deps.transport.directReplies.poll(
       tokenHash,
@@ -259,7 +275,7 @@ async function handleReplies(
     );
   } finally {
     res.off("close", onClose);
-    deps.polls.release();
+    release();
   }
 }
 

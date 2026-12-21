@@ -1,48 +1,55 @@
 import { describe, expect, it, vi } from "vitest";
 import type { Transactor } from "../../db/index.js";
-import { mockAttachmentStore, mockTransportStore } from "../../test/factories.js";
-import type { DirectReplyAppend, DirectReplyProbe } from "../store/index.js";
+import { mockTransportStore } from "../../test/factories.js";
+import type { DirectReplyAppend } from "../store/index.js";
+import type { AppendDirectReplyDeps } from "./append-direct-reply.js";
+import { DirectAppendQueue } from "./append-queue.js";
 import { DirectReplySignal } from "./reply-signal.js";
-import {
-  type WriteDirectReplyDeps,
-  writeDirectReply,
-  writeDirectVoice,
-} from "./write-direct-reply.js";
+import { writeDirectReply } from "./write-direct-reply.js";
 
 const FAKE_TX = { __mockTx: true } as never;
 const fakeRunInTx: Transactor = (cb) => cb(FAKE_TX);
 
 const CLIENT_ID = "0193e3c4-1d2a-7b3c-8d4e-5f6a7b8c9d0e";
 const SESSION = `${CLIENT_ID}/main`;
-const VOICE = { messageId: "m-1", audio: Buffer.from("ogg"), mediaType: "audio/ogg" };
 
-function setup(opts: { appended?: DirectReplyAppend; probe?: DirectReplyProbe } = {}) {
+function setup(appended: DirectReplyAppend) {
   const order: string[] = [];
   const signal = new DirectReplySignal();
   const notify = vi.spyOn(signal, "notify").mockImplementation(() => order.push("notify"));
   const transportStore = mockTransportStore({
     appendDirectReply: vi.fn(async (): Promise<DirectReplyAppend> => {
       order.push("append");
-      return opts.appended ?? { kind: "appended", position: 1 };
-    }),
-    probeDirectReply: vi.fn(async (): Promise<DirectReplyProbe> => {
-      order.push("probe");
-      return opts.probe ?? { kind: "absent" };
+      return appended;
     }),
   });
-  const attachments = mockAttachmentStore({
-    put: vi.fn(async (stem: string) => {
-      order.push("put");
-      return `${stem}.ogg`;
-    }),
-  });
-  const deps: WriteDirectReplyDeps = { runInTx: fakeRunInTx, transportStore, attachments, signal };
-  return { deps, order, notify, transportStore, attachments };
+  const deps: AppendDirectReplyDeps = {
+    runInTx: fakeRunInTx,
+    transportStore,
+    appendQueue: new DirectAppendQueue(),
+    signal,
+  };
+  return { deps, order, notify, transportStore };
+}
+
+/** Drizzle's statement error: it quotes the statement's bound parameters in its message, `params` and stack. */
+function statementError(params: ReadonlyArray<string>): Error {
+  return Object.assign(
+    new Error(`Failed query: insert into "direct_replies"\nparams: ${params.join(",")}`),
+    {
+      query: 'insert into "direct_replies"',
+      params,
+      cause: Object.assign(new Error("violates foreign key constraint"), {
+        code: "23503",
+        constraint_name: "direct_replies_message_id_messages_id_fk",
+      }),
+    },
+  );
 }
 
 describe("writeDirectReply", () => {
   it("appends the entry for the session's client, then wakes its polls", async () => {
-    const { deps, order, notify, transportStore } = setup();
+    const { deps, order, notify, transportStore } = setup({ kind: "appended", position: 1 });
 
     const written = await writeDirectReply(deps, {
       platformAddress: SESSION,
@@ -67,7 +74,7 @@ describe("writeDirectReply", () => {
     { kind: "revoked" as const },
     { kind: "no_client" as const },
   ])("wakes no poll when the append answers $kind", async (appended) => {
-    const { deps, notify } = setup({ appended });
+    const { deps, notify } = setup(appended);
 
     expect(
       await writeDirectReply(deps, {
@@ -79,7 +86,7 @@ describe("writeDirectReply", () => {
   });
 
   it("throws for a session that is no client's", async () => {
-    const { deps } = setup();
+    const { deps } = setup({ kind: "appended", position: 1 });
 
     await expect(
       writeDirectReply(deps, {
@@ -88,46 +95,51 @@ describe("writeDirectReply", () => {
       }),
     ).rejects.toThrow("no client's");
   });
-});
 
-describe("writeDirectVoice", () => {
-  it("reads for the entry, uploads under the message's key, then inserts the entry naming it", async () => {
-    const { deps, order, transportStore, attachments } = setup();
+  it("throws a failed write's error without the entry's text or address, keeping its SQLSTATE", async () => {
+    const { deps, transportStore, notify } = setup({ kind: "appended", position: 1 });
+    vi.mocked(transportStore.appendDirectReply).mockRejectedValue(
+      statementError(["secret notice text", SESSION]),
+    );
 
-    expect(await writeDirectVoice(deps, { platformAddress: SESSION, voice: VOICE })).toEqual({
-      kind: "appended",
-      position: 1,
-    });
-
-    expect(order).toEqual(["probe", "put", "append", "notify"]);
-    expect(attachments.put).toHaveBeenCalledWith("direct-voice/m-1", VOICE.audio, "audio/ogg");
-    expect(transportStore.appendDirectReply).toHaveBeenCalledWith(expect.anything(), {
-      clientId: CLIENT_ID,
+    const thrown = await writeDirectReply(deps, {
       platformAddress: SESSION,
-      kind: "voice",
-      messageId: "m-1",
-      voice: { key: "direct-voice/m-1.ogg", mediaType: "audio/ogg" },
+      reply: { kind: "notice", text: "secret notice text" },
+    }).then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+
+    expect(thrown).toBeInstanceOf(Error);
+    const logged = JSON.stringify(thrown, ["message", "stack", "cause", "name", "code", "params"]);
+    expect(logged).not.toContain("secret notice text");
+    expect(logged).not.toContain(CLIENT_ID);
+    expect(thrown instanceof Error ? thrown.stack : "").not.toContain("secret notice text");
+    expect(thrown).toMatchObject({ cause: { code: "23503" } });
+    expect(notify).not.toHaveBeenCalled();
+  });
+
+  it("runs a client's appends one at a time, in the order they were written", async () => {
+    const { deps, transportStore } = setup({ kind: "appended", position: 1 });
+    const running: string[] = [];
+    let open = 0;
+    let most = 0;
+    vi.mocked(transportStore.appendDirectReply).mockImplementation(async (_tx, entry) => {
+      open += 1;
+      most = Math.max(most, open);
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      running.push(entry.kind === "notice" ? entry.text : entry.kind);
+      open -= 1;
+      return { kind: "appended", position: running.length };
     });
-  });
 
-  it.each([
-    { kind: "exists" as const },
-    { kind: "revoked" as const },
-    { kind: "no_client" as const },
-  ])("returns $kind from the read, uploading and inserting nothing", async (probe) => {
-    const { deps, order } = setup({ probe });
+    await Promise.all(
+      ["a", "b", "c"].map((text) =>
+        writeDirectReply(deps, { platformAddress: SESSION, reply: { kind: "notice", text } }),
+      ),
+    );
 
-    expect(await writeDirectVoice(deps, { platformAddress: SESSION, voice: VOICE })).toEqual(probe);
-    expect(order).toEqual(["probe"]);
-  });
-
-  it("throws when the upload fails, inserting nothing, so the delivery's step retries", async () => {
-    const { deps, order, attachments } = setup();
-    vi.mocked(attachments.put).mockRejectedValue(new Error("bucket unreachable"));
-
-    await expect(
-      writeDirectVoice(deps, { platformAddress: SESSION, voice: VOICE }),
-    ).rejects.toThrow("bucket unreachable");
-    expect(order).toEqual(["probe"]);
+    expect(most).toBe(1);
+    expect(running).toEqual(["a", "b", "c"]);
   });
 });

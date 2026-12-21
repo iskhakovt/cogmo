@@ -66,7 +66,7 @@ export interface DirectReplyStore {
    * open with it: a delivery for the same client that commits meanwhile makes
    * that lock wait, then raise `40001`, and the retry sees its entry. Then
    * reads the client's status unlocked, checks a `reply` or `voice` for an
-   * existing entry of the message, and writes the row and the cursor.
+   * existing entry of the message at its address, and writes the row and the cursor.
    */
   appendDirectReply(tx: Transaction, entry: NewDirectReply): Promise<DirectReplyAppend>;
 
@@ -77,7 +77,12 @@ export interface DirectReplyStore {
    */
   probeDirectReply(
     tx: Transaction,
-    params: { clientId: string; messageId: string; kind: "reply" | "voice" },
+    params: {
+      clientId: string;
+      platformAddress: string;
+      messageId: string;
+      kind: "reply" | "voice";
+    },
   ): Promise<DirectReplyProbe>;
 
   /** The client's entries past `after`, in position order, at most `limit`. */
@@ -86,10 +91,13 @@ export interface DirectReplyStore {
     params: { clientId: string; after: number; limit: number },
   ): Promise<ReadonlyArray<DirectReplyRow>>;
 
-  /** Entries created before `createdBefore`, oldest first, at most `limit`. */
+  /**
+   * Entries created before `createdBefore`, oldest first by their UUIDv7 id,
+   * after the entry `afterId` (null for the first), at most `limit`.
+   */
   listExpiredDirectReplies(
     tx: Transaction,
-    params: { createdBefore: Date; limit: number },
+    params: { createdBefore: Date; afterId: string | null; limit: number },
   ): Promise<ReadonlyArray<ExpiredDirectReply>>;
 
   /** Delete the entry; false when no row had the id. */
@@ -110,12 +118,11 @@ export class DrizzleDirectReplyStore implements DirectReplyStore {
       .from(directClients)
       .where(eq(directClients.id, entry.clientId));
     // The cursor row's foreign key guarantees the client row.
-    if (client?.status !== "active") return { kind: "revoked" };
+    if (client === undefined)
+      throw new Error(`direct client ${entry.clientId} has a cursor and no row`);
+    if (client.status !== "active") return { kind: "revoked" };
 
-    if (
-      entry.kind !== "notice" &&
-      (await hasEntry(tx, entry.clientId, entry.messageId, entry.kind))
-    ) {
+    if (entry.kind !== "notice" && (await hasEntry(tx, entry))) {
       return { kind: "exists" };
     }
 
@@ -135,7 +142,12 @@ export class DrizzleDirectReplyStore implements DirectReplyStore {
 
   async probeDirectReply(
     tx: Transaction,
-    params: { clientId: string; messageId: string; kind: "reply" | "voice" },
+    params: {
+      clientId: string;
+      platformAddress: string;
+      messageId: string;
+      kind: "reply" | "voice";
+    },
   ): Promise<DirectReplyProbe> {
     const [client] = await tx
       .select({ status: directClients.status })
@@ -143,9 +155,7 @@ export class DrizzleDirectReplyStore implements DirectReplyStore {
       .where(eq(directClients.id, params.clientId));
     if (client === undefined) return { kind: "no_client" };
     if (client.status === "revoked") return { kind: "revoked" };
-    return (await hasEntry(tx, params.clientId, params.messageId, params.kind))
-      ? { kind: "exists" }
-      : { kind: "absent" };
+    return (await hasEntry(tx, params)) ? { kind: "exists" } : { kind: "absent" };
   }
 
   async listDirectReplies(
@@ -172,13 +182,18 @@ export class DrizzleDirectReplyStore implements DirectReplyStore {
 
   async listExpiredDirectReplies(
     tx: Transaction,
-    params: { createdBefore: Date; limit: number },
+    params: { createdBefore: Date; afterId: string | null; limit: number },
   ): Promise<ReadonlyArray<ExpiredDirectReply>> {
     return tx
       .select({ id: directReplies.id, voice: directReplies.voice })
       .from(directReplies)
-      .where(lt(directReplies.createdAt, params.createdBefore))
-      .orderBy(asc(directReplies.createdAt), asc(directReplies.id))
+      .where(
+        and(
+          lt(directReplies.createdAt, params.createdBefore),
+          params.afterId === null ? undefined : gt(directReplies.id, params.afterId),
+        ),
+      )
+      .orderBy(asc(directReplies.id))
       .limit(params.limit);
   }
 
@@ -191,20 +206,20 @@ export class DrizzleDirectReplyStore implements DirectReplyStore {
   }
 }
 
+/** Whether the address has the message's entry of `kind`: the key `uq_direct_replies_client_address_message_kind` backs. */
 async function hasEntry(
   tx: Transaction,
-  clientId: string,
-  messageId: string,
-  kind: "reply" | "voice",
+  key: { clientId: string; platformAddress: string; messageId: string; kind: "reply" | "voice" },
 ): Promise<boolean> {
   const [row] = await tx
     .select({ id: directReplies.id })
     .from(directReplies)
     .where(
       and(
-        eq(directReplies.clientId, clientId),
-        eq(directReplies.messageId, messageId),
-        eq(directReplies.kind, kind),
+        eq(directReplies.clientId, key.clientId),
+        eq(directReplies.platformAddress, key.platformAddress),
+        eq(directReplies.messageId, key.messageId),
+        eq(directReplies.kind, key.kind),
       ),
     );
   return row !== undefined;

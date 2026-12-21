@@ -1,14 +1,11 @@
 import type { DirectReplyPage } from "@cogmo/contracts";
 import type { Result } from "neverthrow";
 import type { AttachmentStore } from "../attachment-store.js";
+import type { DirectAppendQueue } from "../direct/append-queue.js";
 import { type DirectPollError, pollDirectReplies } from "../direct/poll-direct-replies.js";
 import type { DirectReplySignal } from "../direct/reply-signal.js";
-import {
-  type DirectTextReply,
-  type DirectVoiceReply,
-  writeDirectReply,
-  writeDirectVoice,
-} from "../direct/write-direct-reply.js";
+import { type DirectTextReply, writeDirectReply } from "../direct/write-direct-reply.js";
+import { type DirectVoiceReply, writeDirectVoice } from "../direct/write-direct-voice.js";
 import type { DirectReplyAppend } from "../store/index.js";
 import type { TransportContext } from "./context.js";
 
@@ -34,6 +31,7 @@ export function createDirectReplies(
   deps: Pick<TransportContext, "runInTx" | "transportStore"> & {
     attachments: AttachmentStore;
     signal: DirectReplySignal;
+    appendQueue: DirectAppendQueue;
   },
 ): DirectRepliesNamespace {
   return {

@@ -54,7 +54,7 @@ function fakeStore(): {
       if (!blob) throw new Error(`Attachment not found: ${path}`);
       return blob;
     }),
-    read: vi.fn(async (path: string) => {
+    read: vi.fn(async (path: string, _opts?: { signal?: AbortSignal }) => {
       const blob = blobs.get(path);
       return blob === undefined ? err({ kind: "missing" as const }) : ok(blob);
     }),
@@ -278,6 +278,15 @@ describe("wrapAttachmentStoreWithEncryption — read", () => {
 
     const read = await wrapped.read("inbound/legacy.jpg");
     expect(read._unsafeUnwrap().equals(jpegBytes)).toBe(true);
+  });
+
+  it("hands the caller's signal to the inner read", async () => {
+    const { store } = fakeStore();
+    const { signal } = new AbortController();
+
+    await wrapAttachmentStoreWithEncryption(store, testKey()).read("inbound/a.png", { signal });
+
+    expect(store.read).toHaveBeenCalledExactlyOnceWith("inbound/a.png", { signal });
   });
 
   it("propagates the inner store's missing", async () => {

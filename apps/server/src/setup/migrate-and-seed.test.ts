@@ -32,14 +32,10 @@ describe("migrateAndSeed", { timeout: 30_000 }, () => {
   it("refuses an unfinished git-remote task before migrating", async () => {
     const db = drizzle({ client, schema });
     const runInTx = transactor(db);
-    // The store writes every current column, the last migration's included,
-    // so that column stands in for the insert and goes before the migrate.
-    await db.execute(sql`ALTER TABLE coding_tasks ADD COLUMN verify_output text`);
     const taskId = await insertCodingTaskAt(runInTx, new DrizzleCodingStore(), "executing", {
       type: "git-remote",
       branch: "cogmo/fixture",
     });
-    await db.execute(sql`ALTER TABLE coding_tasks DROP COLUMN verify_output`);
     // A database the major hasn't migrated, which the probe guards.
     await db.execute(sql`DROP TABLE orchestration_cutovers, owed_events`);
 

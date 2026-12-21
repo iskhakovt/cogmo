@@ -21,6 +21,7 @@ import {
 } from "../transport/boundary/activities.js";
 import { type ChannelActions, createChannelActions } from "../transport/channel-actions.js";
 import { createDeliveryRouter } from "../transport/delivery-router.js";
+import { DirectAppendQueue } from "../transport/direct/append-queue.js";
 import { DirectReplySignal } from "../transport/direct/reply-signal.js";
 import { startChannels } from "../transport/registry.js";
 import { createTransport, type Transport } from "../transport/transport.js";
@@ -61,6 +62,8 @@ export async function startTransport(core: CoreDeps, wiring: TransportWiring) {
   // Wakes the Direct reply polls when the Direct adapter writes an entry:
   // the adapter's Transport and the ingress's share it.
   const directReplySignal = new DirectReplySignal();
+  // Queues each Direct client's feed appends, whichever Transport writes them.
+  const directAppendQueue = new DirectAppendQueue();
 
   // What every channel's Transport and the web UI's share.
   const transportDeps = {
@@ -82,6 +85,7 @@ export async function startTransport(core: CoreDeps, wiring: TransportWiring) {
     owedRelay: wiring.owedRelay,
     attachments: core.attachmentStore,
     directReplySignal,
+    directAppendQueue,
     idleTimeoutMs: wiring.idleTimeoutMs,
   };
 

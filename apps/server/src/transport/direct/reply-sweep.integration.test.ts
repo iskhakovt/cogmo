@@ -16,7 +16,7 @@ let sweeps = 0;
 const activities: DirectReplySweepActivities = {
   sweepDirectReplies: async () => {
     sweeps += 1;
-    return { deleted: 3, voiceObjects: 1 };
+    return { deleted: 3, voiceObjects: 1, failed: 0 };
   },
 };
 
@@ -40,7 +40,7 @@ describe("direct-reply-sweep", () => {
       args: [{ functionId: "direct-reply-sweep", schedule: "41 4 * * *" }],
     });
 
-    expect(await handle.result()).toEqual({ deleted: 3, voiceObjects: 1 });
+    expect(await handle.result()).toEqual({ deleted: 3, voiceObjects: 1, failed: 0 });
     expect(sweeps).toBe(1);
     await recordHistory(flow, "direct-reply-sweep", workflowId, null);
   });

@@ -45,9 +45,13 @@ export interface AttachmentStore {
   download(path: string, opts?: { signal?: AbortSignal }): Promise<Buffer>;
   /**
    * The object's bytes, or why it can never be read. A transient failure (the
-   * bucket unreachable, a timeout) throws, so a retry reads it.
+   * bucket unreachable, a timeout) throws, so a retry reads it, and so does
+   * `signal` aborting the GET.
    */
-  read(path: string): Promise<Result<Buffer, AttachmentUnreadable>>;
+  read(
+    path: string,
+    opts?: { signal?: AbortSignal },
+  ): Promise<Result<Buffer, AttachmentUnreadable>>;
   /**
    * Remove the object at `path`. A missing object is already removed, so a
    * repeat, or two calls at once, succeed; a transient failure throws.
@@ -118,7 +122,7 @@ export function createAttachmentStore(client: S3Client, bucket: string): Attachm
       return bytes.value;
     },
 
-    read: (path) => getObject(path, undefined),
+    read: (path, opts) => getObject(path, opts?.signal),
 
     async delete(path) {
       // S3 answers a missing key's delete with success.

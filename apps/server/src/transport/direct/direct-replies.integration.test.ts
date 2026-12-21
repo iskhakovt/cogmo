@@ -13,10 +13,12 @@ import { S3Client } from "@aws-sdk/client-s3";
 import { drizzle } from "drizzle-orm/postgres-js";
 import type { Inngest } from "inngest";
 import postgres from "postgres";
+import * as R from "remeda";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
 import { DrizzleAgentStore } from "../../agent/store/index.js";
 import { messages } from "../../agent/store/schema.js";
+import type { Transactor } from "../../db/index.js";
 import * as schema from "../../db/schemas.js";
 import { type Transaction, transactor } from "../../db/transactor.js";
 import type { EventPublisher } from "../../inngest/durable.js";
@@ -26,10 +28,12 @@ import { asBatchAdapter, assertKind, expectDefined, expectOk } from "../../test/
 import { fileDatabaseUrl, fileDefaultUserId } from "../../test/integration-file.js";
 import { hashBearerToken } from "../../util/bearer-token.js";
 import { setup as setupDirectAdapter } from "../adapters/direct.js";
-import { createAttachmentStore } from "../attachment-store.js";
+import { type AttachmentStore, createAttachmentStore } from "../attachment-store.js";
+import { rotateSessions } from "../sessions/rotate-sessions.js";
 import { DrizzleTransportStore, type NewDirectReply } from "../store/index.js";
 import { createTransport } from "../transport.js";
 import { acceptKeyed } from "./accept-keyed.js";
+import { DirectAppendQueue } from "./append-queue.js";
 import { clientAddress } from "./client-address.js";
 import { DirectReplySignal } from "./reply-signal.js";
 
@@ -91,7 +95,7 @@ async function addClient(label: string) {
     ),
   );
   const { conversationId } = expectOk(
-    await observer()((trx) => accept(trx, token, `${label}-seed`)),
+    await observer()((trx) => accept(trx, token, `${label}-seed`, "main")),
   );
   const [message] = await drizzle(observerSql, { schema })
     .insert(messages)
@@ -108,16 +112,17 @@ async function addClient(label: string) {
   return {
     id,
     token,
+    conversationId,
     session: clientAddress(id, "main"),
     messageId: expectDefined(message, "message").id,
   };
 }
 
-function accept(trx: Transaction, token: string, key: string) {
+function accept(trx: Transaction, token: string, key: string, address: string) {
   return acceptKeyed({ transportStore, agentStore, owedEvents }, trx, {
     channelId,
     tokenHash: hashBearerToken(token),
-    address: "main",
+    address,
     text: "hello",
     platformTs: new Date("2026-12-10T09:00:00.000Z"),
     idempotencyKey: key,
@@ -176,6 +181,25 @@ async function race<W, T>(
   return { winner: won, loser: await outcome, attempts };
 }
 
+/** The Direct channel's Transport over `runInTx` and `attachments`. */
+function feedTransport(runInTx: Transactor, attachments: AttachmentStore) {
+  return createTransport({
+    channelId,
+    defaultUserId: fileDefaultUserId(),
+    defaultProfileId: profileId,
+    runInTx,
+    transportStore,
+    agentStore,
+    inngest: mock<EventPublisher>(),
+    owedEvents,
+    owedRelay: mock<OwedEventRelay>(),
+    attachments,
+    directReplySignal: new DirectReplySignal(),
+    directAppendQueue: new DirectAppendQueue(),
+    idleTimeoutMs: 0,
+  });
+}
+
 async function positions(clientId: string) {
   const rows = await observer()((trx) =>
     transportStore.listDirectReplies(trx, { clientId, after: 0, limit: 50 }),
@@ -201,6 +225,36 @@ describe("the reply feed against a concurrent writer (real Postgres)", () => {
       [1, "notice", "first"],
       [2, "notice", "second"],
     ]);
+  });
+
+  it("a burst of eight deliveries for one client all land, at positions 1 to 8", async () => {
+    const client = await addClient("burst");
+    const pool = postgres(fileDatabaseUrl(), { max: 8 });
+    try {
+      const transport = feedTransport(
+        transactor(drizzle(pool, { schema })),
+        mock<AttachmentStore>(),
+      );
+      const texts = R.times(8, (i) => `burst ${i}`);
+
+      const written = await Promise.allSettled(
+        texts.map((text) =>
+          transport.directReplies.write(client.session, { kind: "notice", text }),
+        ),
+      );
+
+      expect(written.map((w) => w.status)).toEqual(texts.map(() => "fulfilled"));
+      const landed = await positions(client.id);
+      expect(landed.map(([position]) => position)).toEqual(R.range(1, 9));
+      expect(
+        R.sortBy(
+          landed.map(([, , text]) => String(text)),
+          R.identity(),
+        ),
+      ).toEqual(texts);
+    } finally {
+      await pool.end();
+    }
   });
 
   it("a reply's retry racing its first attempt lands once and consumes no position", async () => {
@@ -230,7 +284,7 @@ describe("the reply feed against a concurrent writer (real Postgres)", () => {
     const client = await addClient("accept-first");
 
     const { winner, loser, attempts } = await race(
-      (trx) => accept(trx, client.token, "accept-first"),
+      (trx) => accept(trx, client.token, "accept-first", "main"),
       (trx) => transportStore.appendDirectReply(trx, notice(client, "meanwhile")),
       false,
     );
@@ -246,7 +300,7 @@ describe("the reply feed against a concurrent writer (real Postgres)", () => {
 
     const { winner, loser, attempts } = await race(
       (trx) => transportStore.appendDirectReply(trx, notice(client, "first")),
-      (trx) => accept(trx, client.token, "delivery-first"),
+      (trx) => accept(trx, client.token, "delivery-first", "main"),
       false,
     );
 
@@ -275,20 +329,7 @@ describe("the reply feed's media round trips (real Postgres, RustFS)", () => {
 
   async function adapterAndTransport() {
     const attachments = bucket();
-    const transport = createTransport({
-      channelId,
-      defaultUserId: fileDefaultUserId(),
-      defaultProfileId: profileId,
-      runInTx: observer(),
-      transportStore,
-      agentStore,
-      inngest: mock<EventPublisher>(),
-      owedEvents,
-      owedRelay: mock<OwedEventRelay>(),
-      attachments,
-      directReplySignal: new DirectReplySignal(),
-      idleTimeoutMs: 0,
-    });
+    const transport = feedTransport(observer(), attachments);
     const inngest = mock<Inngest>();
     const { adapter } = await setupDirectAdapter({
       channelId,
@@ -342,6 +383,61 @@ describe("the reply feed's media round trips (real Postgres, RustFS)", () => {
     expect(voice).toMatchObject({ messageId: client.messageId, expired: false });
     expect(voice.voice).toEqual({ data: ogg.toString("base64"), mediaType: "audio/ogg" });
     expect(inngest.send).not.toHaveBeenCalled();
+  });
+
+  it("a client's two addresses rotated onto one conversation each get the reply and its clip", async () => {
+    const client = await addClient("rotated");
+    const { adapter, transport } = await adapterAndTransport();
+    const context = { messageId: client.messageId };
+    const sessions = await observer()(async (trx) => {
+      expectOk(await accept(trx, client.token, "rotated-work", "work"));
+      const { conversationId } = client;
+      const channels = (
+        await transportStore.findReachableChannelsForUserProfile(
+          trx,
+          fileDefaultUserId(),
+          profileId,
+        )
+      ).filter((ch) => ch.channelId === channelId && ch.platformAddress.startsWith(client.id));
+      expect(channels.map((ch) => ch.platformAddress).sort()).toEqual(
+        [client.session, clientAddress(client.id, "work")].sort(),
+      );
+      await rotateSessions({ transportStore }, trx, { conversationId, channels });
+      return transportStore.getActiveSessionsForConversation(trx, conversationId);
+    });
+    expect(sessions).toHaveLength(2);
+
+    // The router delivers the reply to each session of the conversation.
+    for (const session of sessions) {
+      await adapter.deliver(session.platformAddress, { text: "to both" }, context);
+      await expectDefined(adapter.sendVoice, "sendVoice")(
+        session.platformAddress,
+        { audio: Buffer.from(session.platformAddress), mediaType: "audio/ogg" },
+        context,
+      );
+    }
+
+    const page = expectOk(
+      await transport.directReplies.poll(
+        hashBearerToken(client.token),
+        0,
+        0,
+        new AbortController().signal,
+      ),
+    );
+    const byAddress = R.groupBy(page.replies, (reply) => reply.address);
+    for (const session of sessions) {
+      const address = expectDefined(
+        session.platformAddress.split("/").at(-1),
+        "the session's address",
+      );
+      const entries = expectDefined(byAddress[address], `${address}'s entries`);
+      const reply = expectDefined(entries[0], `${address}'s reply`);
+      const clip = expectDefined(entries[1], `${address}'s clip`);
+      assertKind(reply, "reply");
+      assertKind(clip, "voice");
+      expect(clip.voice?.data).toBe(Buffer.from(session.platformAddress).toString("base64"));
+    }
   });
 
   it("a clip deleted from the bucket comes back expired, and the position advances", async () => {

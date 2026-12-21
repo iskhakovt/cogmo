@@ -8,6 +8,7 @@ import { mockAttachmentStore } from "../../test/factories.js";
 import { createTestDatabase, truncateAll } from "../../test/pglite.js";
 import type { AttachmentStore } from "../attachment-store.js";
 import { DrizzleTransportStore, type NewDirectReply } from "../store/index.js";
+import { DirectAppendQueue } from "./append-queue.js";
 import {
   DIRECT_PAGE_MAX_BYTES,
   DIRECT_PAGE_MAX_ENTRIES,
@@ -220,6 +221,62 @@ describe("pollDirectReplies", () => {
     expect(page.position).toBe(2);
   });
 
+  it("charges every byte a page reads against its budget, an expired entry's included", async () => {
+    const client = await addClient("a");
+    const half = Buffer.alloc(DIRECT_PAGE_MAX_BYTES / 2);
+    const messageIds = await seedMessages(3);
+    for (const [i, key] of ["a", "b", "c"].entries()) {
+      await append({
+        clientId: client.id,
+        platformAddress: `${client.id}/main`,
+        kind: "reply",
+        messageId: expectDefined(messageIds[i], "message"),
+        text: key,
+        images: [
+          { key, mediaType: "image/png" },
+          { key: `${key}-swept`, mediaType: "image/png" },
+        ],
+      });
+    }
+    const attachments = objects({ a: half, b: half, c: half });
+
+    const page = expectOk(await poll(deps({ attachments }), { tokenHash: client.tokenHash }));
+
+    expect(page.replies).toMatchObject([
+      { position: 1, expired: true, images: [] },
+      { position: 2, expired: true, images: [] },
+    ]);
+  });
+
+  it("ends a poll gathering its page with an empty one when aborted mid-read, as on shutdown", async () => {
+    const client = await addClient("a");
+    await append({
+      clientId: client.id,
+      platformAddress: `${client.id}/main`,
+      kind: "reply",
+      messageId: await seedMessage(),
+      text: "here",
+      images: [{ key: "generated/a.png", mediaType: "image/png" }],
+    });
+    const abort = new AbortController();
+    const read = vi.fn(
+      (_key: string, opts?: { signal?: AbortSignal }) =>
+        new Promise<never>((_resolve, reject) => {
+          opts?.signal?.addEventListener("abort", () => reject(new Error("aborted")));
+        }),
+    );
+
+    const polled = poll(deps({ attachments: mockAttachmentStore({ read }) }), {
+      tokenHash: client.tokenHash,
+      abort: abort.signal,
+    });
+    await vi.waitFor(() => expect(read).toHaveBeenCalled());
+    abort.abort();
+
+    const hung = new Promise((resolve) => setTimeout(() => resolve("hung"), 2_000));
+    expect(await Promise.race([polled, hung])).toEqual(ok({ position: 0, replies: [] }));
+  });
+
   it("reads only the caller's own feed", async () => {
     const a = await addClient("a");
     const b = await addClient("b");
@@ -267,7 +324,7 @@ describe("pollDirectReplies", () => {
     const polled = poll(d, { tokenHash: client.tokenHash, waitMs: 20_000 });
     await listed();
     await writeDirectReply(
-      { runInTx: tx, transportStore, attachments: mockAttachmentStore(), signal },
+      { runInTx: tx, transportStore, appendQueue: new DirectAppendQueue(), signal },
       { platformAddress: `${client.id}/main`, reply: { kind: "notice", text: "late" } },
     );
 
@@ -290,7 +347,7 @@ describe("pollDirectReplies", () => {
           // Commits once the read's transaction has ended, before the poll waits.
           afterRead = () =>
             writeDirectReply(
-              { runInTx: tx, transportStore, attachments: mockAttachmentStore(), signal },
+              { runInTx: tx, transportStore, appendQueue: new DirectAppendQueue(), signal },
               { platformAddress: `${client.id}/main`, reply: { kind: "notice", text: "raced" } },
             );
         }

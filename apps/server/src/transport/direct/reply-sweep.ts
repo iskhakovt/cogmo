@@ -37,7 +37,9 @@ export function createDirectReplySweepActivities(
           signal,
         }),
       );
-      if (sweep.deleted > 0) log.info({ ...sweep }, "swept expired direct feed entries");
+      // A run with failures still completes: the kept entries are the next run's.
+      if (sweep.failed > 0) log.warn({ ...sweep }, "swept expired direct feed entries, some kept");
+      else if (sweep.deleted > 0) log.info({ ...sweep }, "swept expired direct feed entries");
       return sweep;
     },
   };

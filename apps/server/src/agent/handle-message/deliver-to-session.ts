@@ -2,6 +2,7 @@ import { err, ok, type Result } from "neverthrow";
 import type { Logger } from "pino";
 import { match, P } from "ts-pattern";
 import type { Transactor } from "../../db/index.js";
+import { loggableDbError } from "../../db/pg-errors.js";
 import type { AttachmentStore } from "../../transport/attachment-store.js";
 import type {
   DeliveryRouter,
@@ -242,7 +243,10 @@ async function voiceOutbound(
         null,
       );
     } catch (notifyErr) {
-      turnLogger.warn({ err: notifyErr }, "voice over-cap note failed; the text reply stands");
+      turnLogger.warn(
+        { err: loggableDbError(notifyErr) },
+        "voice over-cap note failed; the text reply stands",
+      );
     }
     return err({ kind: "refused" });
   }

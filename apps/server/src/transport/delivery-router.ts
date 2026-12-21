@@ -1,6 +1,7 @@
 import { err, ok, type Result } from "neverthrow";
 import { match, P } from "ts-pattern";
 import type { Transactor } from "../db/index.js";
+import { loggableDbError } from "../db/pg-errors.js";
 import type { StreamEvent } from "../llm/types.js";
 import { logger } from "../logger.js";
 import { describeError } from "../util/describe-error.js";
@@ -502,7 +503,7 @@ export function createDeliveryRouter(deps: DeliveryRouterDeps): DeliveryRouter {
           await adapter.deliver(session.platformAddress, rendered);
         } catch (err) {
           logger.error(
-            { err, conversationId, channelId: session.channelId },
+            { err: loggableDbError(err), conversationId, channelId: session.channelId },
             "notifyConversation: deliver failed",
           );
         }

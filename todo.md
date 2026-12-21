@@ -23,6 +23,7 @@
 - [ ] `p3` Reply deliveries: a known session whose adapter is not registered at send time retries instead of settling `skipped`/`refused` (`sendToSession`, `transport/delivery-router.ts`).
 - [ ] `p2` Turn build step 5: align `finishStream`'s result in design/turn-workflow.md (`{ streamedSessionIds }`) with `close-stream`'s covered sessions and sent media.
 - [ ] `p3` Direct replies carry no documents: the feed entry has no field for them, so a reply's documents are dropped for a Direct session and a documents-only reply is an empty `reply` entry (design/transport/direct-ingress.md → Replies). Add a documents field to the entry and the wire schema.
+- [ ] `p3` A reply image that fails to download is skipped by the delivery, so a Direct feed entry lists fewer images than the reply has and nothing says one is missing. Carry the miss on the entry, or fail the delivery so it retries.
 - [ ] `p3` The reply feed's cap of 16 open long polls is per server and shared by every client, so one client can hold all of them (`DirectPollSlots`, `web/direct.ts`). Give each client a share.
 - [ ] `p3` Give `direct-reply-sweep` a cron heartbeat once [design/liveness.md](design/liveness.md)'s cron heartbeats land.
 - [ ] `p2` Stage series (slice 6b): the stage runner's `redeliver-unstreamed` calls an adapter's `deliver` directly, so a stage reply that renders to nothing on Telegram sends nothing and succeeds. Route it through `sendToSession`, which refuses it as `nothing_to_send`.

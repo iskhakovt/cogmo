@@ -61,6 +61,21 @@ describe("createAttachmentStore().read", () => {
     const send = vi.fn().mockRejectedValue(new Error("socket hang up"));
     await expect(store(send).read("inbound/a.jpg")).rejects.toThrow("socket hang up");
   });
+
+  it("hands the caller's signal to the GET", async () => {
+    const send = vi.fn(async () => ({
+      Body: { transformToByteArray: async () => new Uint8Array([1]) },
+    }));
+    const { signal } = new AbortController();
+
+    await createAttachmentStore({ send } as unknown as S3Client, "bucket").read("inbound/a.jpg", {
+      signal,
+    });
+
+    expect(send).toHaveBeenCalledExactlyOnceWith(expect.any(GetObjectCommand), {
+      abortSignal: signal,
+    });
+  });
 });
 
 describe("createAttachmentStore().delete", () => {

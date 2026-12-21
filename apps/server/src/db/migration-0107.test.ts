@@ -42,6 +42,8 @@ beforeAll(async () => {
 beforeEach(async () => {
   await truncateAll(db);
   // The schema as 0107 found it.
+  await db.execute(sql`DROP TABLE IF EXISTS direct_replies`);
+  await db.execute(sql`DROP TYPE IF EXISTS direct_reply_kind`);
   await db.execute(sql`DROP TABLE IF EXISTS direct_reply_cursors, direct_clients`);
   await db.execute(sql`DROP TYPE IF EXISTS direct_client_status`);
   await db.execute(

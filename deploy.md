@@ -210,6 +210,7 @@ Required by `serve`, which checks the bucket at boot. With `S3_ENDPOINT` unset t
 | `DEBOUNCE_RESUME_POLICY` | — | Refused at boot when set: `debounce` and `flush` need nothing (unset it), `await_input` is not supported. `TURN_BUSY_POLICY` replaces it. |
 | `BOUNDARY_PROMPT_TIMEOUT_SECONDS` | `30` | How long the "Resume previous / Start fresh" prompt waits for an answer after a session goes idle before starting fresh. |
 | `BOUNDARY_PROMPT_MIN_USER_TURNS` | `3` | User turns the previous conversation needs before that prompt is shown at all. |
+| `DIRECT_REPLY_RETENTION_DAYS` | `7` | How long a Direct client's reply feed keeps an entry, and a voice reply its clip in object storage, before the daily `direct-reply-sweep` deletes them. A client that reads less often loses the bytes of what it missed. |
 
 #### Web UI server
 
@@ -218,7 +219,6 @@ Required by `serve`, which checks the bucket at boot. With `S3_ENDPOINT` unset t
 | `WEB_HOST` | `0.0.0.0` | Bind host for the web UI and health server. Keep the container default and restrict at the publish layer (see [Web UI](#web-ui)); set `127.0.0.1` on a bare-metal run with no proxy. |
 | `WEB_PORT` | `9090` | Port for the web UI and `/health`. |
 | `WEB_SESSION_TTL_DAYS` | `30` | Absolute lifetime of a web UI login session. |
-| `DIRECT_REPLY_RETENTION_DAYS` | `7` | How long a Direct client's reply feed keeps an entry, and a voice reply its clip in object storage, before the daily `direct-reply-sweep` deletes them. A client that reads less often loses the bytes of what it missed. |
 | `WEB_STATIC_ROOT` | `./apps/web/dist` | Built SPA directory. The image ships it at the default. |
 | `WEB_INSECURE_COOKIES`, `WEB_DEV_ALLOW_ORIGIN` | — | Local dev only: drop the `__Host-`/`Secure` cookie hardening and allow a cross-origin SPA. Leave unset in production. |
 

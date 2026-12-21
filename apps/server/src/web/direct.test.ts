@@ -452,9 +452,9 @@ describe("GET /api/direct/replies", () => {
     poll.mockImplementation(
       (_hash, after, _waitMs, abort) =>
         new Promise((resolve) => {
-          abort.addEventListener("abort", () => resolve(ok({ position: after, replies: [] })), {
-            once: true,
-          });
+          const empty = () => resolve(ok({ position: after, replies: [] }));
+          if (abort.aborted) empty();
+          abort.addEventListener("abort", empty, { once: true });
         }),
     );
   }
@@ -467,7 +467,7 @@ describe("GET /api/direct/replies", () => {
           kind: "reply" as const,
           position: 5,
           address: "main",
-          messageId: "m-1",
+          messageId: "0193e3c4-1d2a-7b3c-8d4e-5f6a7b8c9d0e",
           text: "hi",
           images: [{ data: Buffer.from("png").toString("base64"), mediaType: "image/png" }],
           expired: false,
@@ -547,6 +547,74 @@ describe("GET /api/direct/replies", () => {
 
     shutdown.abort();
     await Promise.all(open);
+  });
+
+  it("frees a disconnected client's slot at once, though its poll has not ended", async () => {
+    polls = new DirectPollSlots(1);
+    let finish: () => void = () => {};
+    const stuck = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    // A poll blocked on an object read that has not yet seen its abort.
+    poll.mockImplementationOnce(async (_hash, after) => {
+      await stuck;
+      return ok({ position: after, replies: [] });
+    });
+    const client = new AbortController();
+    const open = fetch(`${base}/api/direct/replies`, {
+      headers: { authorization: `Bearer ${TOKEN}` },
+      signal: client.signal,
+    }).catch(() => null);
+    await vi.waitFor(() => expect(poll).toHaveBeenCalledOnce());
+
+    client.abort();
+
+    await vi.waitFor(async () => expect((await feed("")).status).toBe(200));
+    finish();
+    await open;
+  });
+
+  it("answers 503 to a poll that arrives once shutdown has begun", async () => {
+    shutdown.abort();
+
+    const res = await feed("?wait=25");
+
+    expect(res.status).toBe(503);
+    expect(poll).not.toHaveBeenCalled();
+  });
+
+  it("ends the poll of a client whose socket closed before the route saw the request", async () => {
+    polls = new DirectPollSlots(1);
+    pollUntilAborted();
+    const late = createServer((req, res) => {
+      // The route runs only once the client's socket has closed.
+      req.socket.once("close", () => {
+        void handleDirect(req, res, "/api/direct/replies", {
+          transport,
+          shutdownSignal: shutdown.signal,
+          polls,
+        });
+      });
+    });
+    await new Promise<void>((resolve) => late.listen(0, "127.0.0.1", resolve));
+    try {
+      const client = new AbortController();
+      const sent = fetch(`http://127.0.0.1:${(late.address() as AddressInfo).port}/`, {
+        headers: { authorization: `Bearer ${TOKEN}` },
+        signal: client.signal,
+      }).catch(() => null);
+      await vi.waitFor(() => expect(late.listening).toBe(true));
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      client.abort();
+      await sent;
+
+      await vi.waitFor(() => expect(poll).toHaveBeenCalledOnce());
+      const [, , , abort] = expectDefined(poll.mock.calls[0], "the poll");
+      expect(abort.aborted).toBe(true);
+      expect(polls.acquire()).toBe(true);
+    } finally {
+      await new Promise<void>((resolve) => late.close(() => resolve()));
+    }
   });
 
   it("ends an open poll with an empty 200 on shutdown", async () => {

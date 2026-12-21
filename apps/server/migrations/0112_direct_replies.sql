@@ -11,7 +11,7 @@ CREATE TABLE "direct_replies" (
 	"voice" jsonb,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
 	CONSTRAINT "uq_direct_replies_client_position" UNIQUE("client_id","position"),
-	CONSTRAINT "uq_direct_replies_client_message_kind" UNIQUE("client_id","message_id","kind"),
+	CONSTRAINT "uq_direct_replies_client_address_message_kind" UNIQUE("client_id","platform_address","message_id","kind"),
 	CONSTRAINT "chk_direct_replies_message" CHECK (("direct_replies"."kind" = 'notice') = ("direct_replies"."message_id" IS NULL)),
 	CONSTRAINT "chk_direct_replies_voice" CHECK (("direct_replies"."kind" = 'voice') = ("direct_replies"."voice" IS NOT NULL)),
 	CONSTRAINT "chk_direct_replies_voice_text" CHECK ("direct_replies"."kind" <> 'voice' OR "direct_replies"."text" = ''),

@@ -48,12 +48,15 @@ const DirectMediaSchema = z.object({ data: z.base64(), mediaType: z.string() });
  * `expired` is true when an object the entry names is gone; its bytes are
  * then absent (`images` empty, `voice` null) and the text stays.
  */
+/** The client's name for the conversation, as the accept took it. */
+const DirectAddressSchema = z.string().min(1).max(200);
+
 export const DirectReplySchema = z.discriminatedUnion("kind", [
   z.object({
     kind: z.literal("reply"),
     position: z.number().int().positive(),
-    address: z.string(),
-    messageId: z.string(),
+    address: DirectAddressSchema,
+    messageId: z.uuid(),
     text: z.string(),
     images: z.array(DirectMediaSchema),
     expired: z.boolean(),
@@ -61,15 +64,15 @@ export const DirectReplySchema = z.discriminatedUnion("kind", [
   z.object({
     kind: z.literal("voice"),
     position: z.number().int().positive(),
-    address: z.string(),
-    messageId: z.string(),
+    address: DirectAddressSchema,
+    messageId: z.uuid(),
     voice: DirectMediaSchema.nullable(),
     expired: z.boolean(),
   }),
   z.object({
     kind: z.literal("notice"),
     position: z.number().int().positive(),
-    address: z.string(),
+    address: DirectAddressSchema,
     text: z.string(),
   }),
 ]);

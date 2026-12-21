@@ -1,5 +1,5 @@
 {
-  "id": "ce68a754-25a0-4568-b42e-3596f90a8d45",
+  "id": "d26627ef-3dac-40f4-8bf6-d0e5839111b6",
   "prevId": "cd453bc2-930c-427a-985b-4d3504278b5b",
   "version": "7",
   "dialect": "postgresql",
@@ -5895,10 +5895,10 @@
           "nullsNotDistinct": false,
           "columns": ["client_id", "position"]
         },
-        "uq_direct_replies_client_message_kind": {
-          "name": "uq_direct_replies_client_message_kind",
+        "uq_direct_replies_client_address_message_kind": {
+          "name": "uq_direct_replies_client_address_message_kind",
           "nullsNotDistinct": false,
-          "columns": ["client_id", "message_id", "kind"]
+          "columns": ["client_id", "platform_address", "message_id", "kind"]
         }
       },
       "policies": {},

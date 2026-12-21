@@ -32,7 +32,7 @@ export interface PollDirectRepliesArgs {
   after: number;
   /** How long an empty read waits for an entry. */
   waitMs: number;
-  /** Ends a wait with an empty page: a shutdown, or the client gone. */
+  /** Ends a wait or a page's reads with an empty page: a shutdown, or the client gone. */
   abort: AbortSignal;
 }
 
@@ -43,7 +43,8 @@ export interface PollDirectRepliesArgs {
  * and the wait wakes it, and a woken poll checks the token again and reads
  * again. A page with entries is answered only if the token still holds an
  * active client after its bytes are gathered, in a fresh transaction: that
- * read is the poll's authorization cutoff.
+ * read is the poll's authorization cutoff. `abort` ends the poll with an
+ * empty page wherever it is, a page's object reads included.
  */
 export async function pollDirectReplies(
   deps: PollDirectRepliesDeps,
@@ -65,7 +66,14 @@ export async function pollDirectReplies(
         }),
       );
       if (rows.length > 0) {
-        const page = await gatherPage(deps.attachments, rows);
+        const page = await gatherPage(deps.attachments, rows, args.abort).catch(
+          (error: unknown) => {
+            // An aborted read throws; the poll it belonged to answers nothing.
+            if (args.abort.aborted) return null;
+            throw error;
+          },
+        );
+        if (page === null || args.abort.aborted) return ok(empty);
         const cutoff = await activeClient(deps, args.tokenHash);
         return cutoff === undefined ? err({ kind: "unauthorized" }) : ok(page);
       }
@@ -103,13 +111,15 @@ async function waitFor(woken: Promise<void>, ms: number, abort: AbortSignal): Pr
 
 /**
  * The page the rows make: each entry with its objects' bytes, ending with the
- * entry whose bytes take the page to {@link DIRECT_PAGE_MAX_BYTES} or past it.
- * An entry an object of which can never be read is `expired`, with no bytes.
+ * entry whose reads take the page to {@link DIRECT_PAGE_MAX_BYTES} or past it.
+ * An entry an object of which can never be read is `expired`, with no bytes;
+ * what it did read still counts against the page. Null once `abort` fires.
  */
 async function gatherPage(
   attachments: Pick<AttachmentStore, "read">,
   rows: ReadonlyArray<DirectReplyRow>,
-): Promise<DirectReplyPage> {
+  abort: AbortSignal,
+): Promise<DirectReplyPage | null> {
   const replies: DirectReply[] = [];
   let bytes = 0;
   for (const row of rows) {
@@ -117,16 +127,16 @@ async function gatherPage(
     const objects: Buffer[] = [];
     let expired = false;
     for (const key of keys) {
-      const read = await attachments.read(key);
+      if (abort.aborted) return null;
+      const read = await attachments.read(key, { signal: abort });
       if (read.isErr()) {
         expired = true;
         break;
       }
       objects.push(read.value);
+      bytes += read.value.length;
     }
-    const loaded = expired ? [] : objects;
-    replies.push(toReply(row, loaded, expired));
-    bytes += loaded.reduce((sum, object) => sum + object.length, 0);
+    replies.push(toReply(row, expired ? [] : objects, expired));
     if (bytes >= DIRECT_PAGE_MAX_BYTES) break;
   }
   const last = replies.at(-1);

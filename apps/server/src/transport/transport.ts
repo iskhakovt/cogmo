@@ -12,6 +12,7 @@ import type { SkillStore } from "../skills/store/index.js";
 import type { OwedEventRelay } from "../temporal/owed/relay.js";
 import type { OwedEventStore } from "../temporal/store/index.js";
 import type { AttachmentStore } from "./attachment-store.js";
+import type { DirectAppendQueue } from "./direct/append-queue.js";
 import type { DirectReplySignal } from "./direct/reply-signal.js";
 import { type BoundaryNamespace, createBoundary } from "./namespaces/boundary.js";
 import { type ChatsNamespace, createChats } from "./namespaces/chats.js";
@@ -145,6 +146,8 @@ export interface TransportDeps {
   attachments: AttachmentStore;
   /** Wakes Direct reply polls; one per process, shared by every Transport. */
   directReplySignal: DirectReplySignal;
+  /** Queues one Direct client's feed appends; one per process, shared by every Transport. */
+  directAppendQueue: DirectAppendQueue;
   idleTimeoutMs: number;
   /**
    * `receive` mode stamped on sessions this transport opens
@@ -219,6 +222,7 @@ export function createTransport(deps: TransportDeps): Transport {
       ...ctx,
       attachments: deps.attachments,
       signal: deps.directReplySignal,
+      appendQueue: deps.directAppendQueue,
     }),
   };
 }

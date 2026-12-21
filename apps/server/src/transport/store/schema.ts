@@ -535,9 +535,15 @@ export const directReplies = pgTable(
   },
   (t) => [
     unique("uq_direct_replies_client_position").on(t.clientId, t.position),
-    // A reply or voice entry lands once per message; a notice's null id never conflicts.
-    unique("uq_direct_replies_client_message_kind").on(t.clientId, t.messageId, t.kind),
-    // The sweep's scan, oldest first.
+    // A reply or voice entry lands once per message and address: two of a
+    // client's addresses can share a conversation. A notice's null id never conflicts.
+    unique("uq_direct_replies_client_address_message_kind").on(
+      t.clientId,
+      t.platformAddress,
+      t.messageId,
+      t.kind,
+    ),
+    // The sweep's cutoff.
     index("direct_replies_created_at_idx").on(t.createdAt),
     check("chk_direct_replies_message", sql`(${t.kind} = 'notice') = (${t.messageId} IS NULL)`),
     check("chk_direct_replies_voice", sql`(${t.kind} = 'voice') = (${t.voice} IS NOT NULL)`),

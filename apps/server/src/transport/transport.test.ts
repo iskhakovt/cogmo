@@ -7,6 +7,7 @@ import type { OwedEventRelay } from "../temporal/owed/relay.js";
 import type { OwedEventStore } from "../temporal/store/index.js";
 import { mockAgentStore, mockTransportStore } from "../test/factories.js";
 import type { AttachmentStore } from "./attachment-store.js";
+import { DirectAppendQueue } from "./direct/append-queue.js";
 import { DirectReplySignal } from "./direct/reply-signal.js";
 import { createTransport, type TransportDeps } from "./transport.js";
 
@@ -29,6 +30,7 @@ function setup(overrides: Partial<TransportDeps> = {}) {
     owedRelay: mock<OwedEventRelay>(),
     attachments: mock<AttachmentStore>(),
     directReplySignal: new DirectReplySignal(),
+    directAppendQueue: new DirectAppendQueue(),
     idleTimeoutMs: 0,
     ...overrides,
   });
