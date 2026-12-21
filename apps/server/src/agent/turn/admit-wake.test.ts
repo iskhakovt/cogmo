@@ -265,7 +265,7 @@ describe("admitWake", () => {
       expect(await statusOf(since)).toBe("pending");
     });
 
-    it("returns the recorded rows with the turn failed since", async () => {
+    it("is settled for a failed turn, claiming nothing", async () => {
       const conv = await seedConversation(tx);
       const first = await inbound(conv, "scheduled");
       await admit(conv, "run-1", first);
@@ -277,10 +277,33 @@ describe("admitWake", () => {
         await turnStore.failTurn(trx, locked, "inngest:run-1", "internal");
       });
 
+      expect(await admit(conv, "run-1", first)).toEqual({ kind: "settled" });
+      expect((await onlyTurn()).status).toBe("failed");
+      expect(await statusOf(first)).toBe("pending");
+    });
+
+    it("is settled for a completed turn", async () => {
+      const conv = await seedConversation(tx);
+      const first = await inbound(conv, "scheduled");
+      await admit(conv, "run-1", first);
+      await settle(conv, (await onlyTurn()).id);
+
+      expect(await admit(conv, "run-1", first)).toEqual({ kind: "settled" });
+      expect(await statusOf(first)).toBe("answered");
+    });
+
+    it("returns the claim's time, the same on a replay", async () => {
+      const conv = await seedConversation(tx);
+      const first = await inbound(conv, "scheduled");
+
+      const admitted = await admit(conv, "run-1", first);
       const replayed = await admit(conv, "run-1", first);
 
-      expect(ids(replayed)).toEqual([first]);
-      expect((await onlyTurn()).status).toBe("failed");
+      assertKind(admitted, "admitted");
+      assertKind(replayed, "admitted");
+      const createdAt = (await onlyTurn()).createdAt.toISOString();
+      expect(admitted.turn.createdAt).toBe(createdAt);
+      expect(replayed.turn.createdAt).toBe(createdAt);
     });
 
     it("returns the rows that are left when one was deleted", async () => {
@@ -330,7 +353,7 @@ describe("admitWake", () => {
     expect(own.notify).toBe(true);
   });
 
-  describe("a lapse wake, a window wake with no trigger row", () => {
+  describe("a window wake with no trigger row", () => {
     it("claims nothing in cooldown and sends no notice", async () => {
       const conv = await seedConversation(tx);
       const user = await inbound(conv, "user");
@@ -349,6 +372,32 @@ describe("admitWake", () => {
       const second = await inbound(conv, "user");
 
       expect(ids(await admit(conv, "run-1", null))).toEqual([first, second]);
+    });
+  });
+
+  describe("a lapse wake, read as a window wake with no trigger row", () => {
+    const lapse = { origin: "cooldown_lapse" } as const;
+
+    it("claims nothing in cooldown and sends no notice", async () => {
+      const conv = await seedConversation(tx);
+      const user = await inbound(conv, "user");
+      await setCooldown(conv);
+
+      const admission = await admit(conv, "run-1", null, lapse);
+
+      assertKind(admission, "cooldown");
+      expect(admission.notify).toBe(false);
+      expect(await statusOf(user)).toBe("pending");
+    });
+
+    it("admits every pending row of the oldest's class once the cooldown is gone", async () => {
+      const conv = await seedConversation(tx);
+      const first = await inbound(conv, "user");
+      const second = await inbound(conv, "user");
+      const fire = await inbound(conv, "scheduled");
+
+      expect(ids(await admit(conv, "run-1", null, lapse))).toEqual([first, second]);
+      expect((await onlyTurn()).deferredIds).toEqual([fire]);
     });
   });
 
@@ -398,6 +447,29 @@ describe("admitWake", () => {
         .where(eq(conversations.id, conv.conversationId));
       expect(await admit(conv, "run-4", null, settlement)).toEqual({ kind: "none" });
       expect(ids(await admit(conv, "run-5", deferred))).toEqual([deferred]);
+    });
+
+    it("admits an abandoned turn's own rows with its deferred ones, once", async () => {
+      const conv = await seedConversation(tx);
+      const own = await inbound(conv, "scheduled");
+      await admit(conv, "run-1", own);
+      const deferred = await inbound(conv, "scheduled");
+      await admit(conv, "run-2", deferred);
+      const abandoned = await onlyTurn();
+      await tx(async (trx) => {
+        const locked = expectDefined(
+          await turnStore.lockConversationForTurn(trx, conv.conversationId),
+          "the conversation",
+        );
+        await turnStore.failTurn(trx, locked, "inngest:run-1", "abandoned");
+      });
+      const later = await inbound(conv, "scheduled");
+      const settlement = { origin: "settlement", turnId: abandoned.id } as const;
+
+      expect(ids(await admit(conv, "run-3", null, settlement))).toEqual([own, deferred]);
+      expect(await statusOf(later)).toBe("pending");
+      // A duplicate delivery authorises nothing.
+      expect(await admit(conv, "run-4", null, settlement)).toEqual({ kind: "none" });
     });
 
     it("drains a second source class after a Complete", async () => {

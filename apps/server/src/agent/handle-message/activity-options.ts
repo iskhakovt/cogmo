@@ -109,8 +109,6 @@ export const TURN_LOCAL_ACTIVITY_OPTIONS = {
 /**
  * `routeWake`: one transaction behind the conversation write, its retries
  * backing off to one minute.
- *
- * @public consumed by `routeWakeWorkflow` (turn step 5, W3).
  */
 export const ROUTE_WAKE_OPTIONS = {
   startToCloseTimeout: "30s",

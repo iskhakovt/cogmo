@@ -1,0 +1,159 @@
+/**
+ * Routing a wake (design/turn-workflow.md → Routing a wake): the one consumer
+ * of `inbound/ready`, deciding in one transaction behind the conversation
+ * write whether the wake stays off the turn lane. The first row that matches
+ * decides: a window wake authorising no pending row is `none`; one that finds
+ * a turn held Defers its rows to it, `deferred`; one that finds none, and
+ * every settlement and lapse wake, records the owed `turn/wake`, `forwarded`.
+ * A settlement wake's authority and Consume are admission's.
+ *
+ * Every transition is guarded by the conversation write: routing, admission,
+ * Complete and Fail each open with it, so two of them on one conversation run
+ * in one serial order, the later failing `40001` and re-running on a snapshot
+ * that holds the other's commit. Defer is also the conditional UPDATE on the
+ * held turn's status, and appends only ids the turn doesn't hold, so a retry
+ * that appends the same ids changes nothing. The `turn/wake` is a keyed
+ * insert on its event id, so a retry records it once.
+ */
+
+import { err, ok, type Result } from "neverthrow";
+import { match } from "ts-pattern";
+import type { Transaction, Transactor } from "../../db/index.js";
+import { buildTurnWakeEvent, type InboundReadyData } from "../../inngest/events.js";
+import { logger } from "../../logger.js";
+import { resultActivity } from "../../temporal/activity.js";
+import type { OwedEventRelay } from "../../temporal/owed/relay.js";
+import { type OwedEventStore, refusedOf } from "../../temporal/store/index.js";
+import type {
+  ConversationNotFound,
+  RouteWakeActivities,
+  RouteWakeArgs,
+  RouteWakeVerdict,
+} from "../handle-message/turn-activities.js";
+import type { LockedConversation, TurnStore } from "../store/turns.js";
+import { type Wake, windowAuthority } from "./wake-authority.js";
+
+export interface RouteWakeDeps {
+  runInTx: Transactor;
+  turnStore: Pick<
+    TurnStore,
+    "lockConversationForTurn" | "listPendingInbound" | "findOpenTurn" | "deferToTurn"
+  >;
+  owedEvents: Pick<OwedEventStore, "record">;
+  relay: Pick<OwedEventRelay, "wake">;
+}
+
+interface Routed {
+  verdict: RouteWakeVerdict;
+  /** The `turn/wake` ids recorded before and refused, for the log line after the commit. */
+  refused: ReturnType<typeof refusedOf>;
+}
+
+export async function routeWake(
+  deps: RouteWakeDeps,
+  args: RouteWakeArgs,
+): Promise<Result<RouteWakeVerdict, ConversationNotFound>> {
+  const { turnStore } = deps;
+  const routed = await deps.runInTx(async (tx): Promise<Result<Routed, ConversationNotFound>> => {
+    const locked = await turnStore.lockConversationForTurn(tx, args.conversationId);
+    if (locked === undefined) return err({ kind: "conversation_not_found" });
+    return match(args.wake)
+      .returnType<Promise<Result<Routed, ConversationNotFound>>>()
+      .with({ origin: "window" }, async () => ok(await routeWindow(tx, deps, locked, args)))
+      .with({ origin: "settlement" }, { origin: "cooldown_lapse" }, async () =>
+        ok(await forward(tx, deps, args)),
+      )
+      .exhaustive();
+  });
+  return routed.map(({ verdict, refused }) => {
+    if (refused.length > 0) {
+      logger.error(
+        { conversationId: args.conversationId, wakeEventId: args.wakeEventId, refused },
+        "route-wake: turn/wake recorded before and refused",
+      );
+    }
+    match(verdict)
+      // After the commit; the relay's own period covers a lost wake.
+      .with({ kind: "forwarded" }, () => void deps.relay.wake())
+      .with({ kind: "none" }, { kind: "deferred" }, () => undefined)
+      .exhaustive();
+    return verdict;
+  });
+}
+
+/** A window wake: nothing to answer, a held turn to Defer to, or the lane. */
+async function routeWindow(
+  tx: Transaction,
+  deps: RouteWakeDeps,
+  locked: LockedConversation,
+  args: RouteWakeArgs,
+): Promise<Routed> {
+  const authorised = await windowAuthority(tx, deps.turnStore, locked);
+  if (authorised.length === 0) return { verdict: { kind: "none" }, refused: [] };
+  const held = await deps.turnStore.findOpenTurn(tx, locked.conversationId);
+  if (held === undefined) return forward(tx, deps, args);
+  const deferred = await deps.turnStore.deferToTurn(
+    tx,
+    locked,
+    held.id,
+    authorised.map((row) => row.id),
+  );
+  return match(deferred)
+    .returnType<Routed>()
+    .with({ kind: "transitioned" }, ({ turn }) => ({
+      verdict: { kind: "deferred", turnId: turn.id },
+      refused: [],
+    }))
+    .with({ kind: "stale" }, { kind: "not_found" }, ({ kind }) => {
+      // The conversation write holds the held turn open for the transaction.
+      throw new Error(`route-wake: Defer to held turn ${held.id} read ${kind}`);
+    })
+    .exhaustive();
+}
+
+/** Record the owed `turn/wake`, id `turn-wake-<inbound/ready id>`. */
+async function forward(tx: Transaction, deps: RouteWakeDeps, args: RouteWakeArgs): Promise<Routed> {
+  const event = buildTurnWakeEvent({
+    id: args.wakeEventId,
+    data: readyDataOf(args.conversationId, args.wake),
+  });
+  const recorded = await deps.owedEvents.record(tx, [event]);
+  return { verdict: { kind: "forwarded" }, refused: refusedOf(recorded) };
+}
+
+/** The routed `inbound/ready`'s data, which the `turn/wake` builder reads. */
+function readyDataOf(conversationId: string, wake: Wake): InboundReadyData {
+  return match(wake)
+    .returnType<InboundReadyData>()
+    .with({ origin: "window" }, ({ triggerInboundId }) => ({
+      conversationId,
+      triggerInboundId,
+      origin: "window",
+    }))
+    .with({ origin: "settlement" }, ({ turnId }) => ({
+      conversationId,
+      triggerInboundId: null,
+      origin: "settlement",
+      turnId,
+    }))
+    .with({ origin: "cooldown_lapse" }, () => ({
+      conversationId,
+      triggerInboundId: null,
+      origin: "cooldown_lapse",
+    }))
+    .exhaustive();
+}
+
+/**
+ * `routeWake` as an activity: a deleted conversation is an outcome the
+ * workflow logs.
+ *
+ * @public registered by `boot/` (turn step 5, W7b).
+ */
+export function createRouteWakeActivities(deps: RouteWakeDeps): RouteWakeActivities {
+  return {
+    routeWake: resultActivity((args: RouteWakeArgs) => routeWake(deps, args), {
+      conversation_not_found: "outcome",
+    }),
+  };
+}

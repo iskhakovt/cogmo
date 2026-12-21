@@ -129,6 +129,8 @@ export async function admitTurn(
     return decided.value;
   });
 
+  // A run's admission is a memoized step, so its replay never finds the turn
+  // terminal: `settled` answers nothing, as `none` does.
   return match(admission)
     .returnType<Promise<Admission>>()
     .with({ kind: "admitted" }, async ({ turn }) => ({
@@ -139,7 +141,7 @@ export async function admitTurn(
       turn,
       inboundMessages: turn.rows,
     }))
-    .with({ kind: "none" }, async () => skipped("none"))
+    .with({ kind: "none" }, { kind: "settled" }, async () => skipped("none"))
     .with({ kind: "deferred" }, async () => skipped("deferred"))
     .with({ kind: "cooldown" }, async ({ cooldownState, now, notify }) => {
       // The rows stay `pending`: the next wake after the lapse admits them
