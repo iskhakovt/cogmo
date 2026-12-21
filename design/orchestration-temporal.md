@@ -343,7 +343,7 @@ Use cases keep returning `Result`. It converts once, in the wrapper that registe
 
 A workflow that handles an activity failure reads `ActivityFailure.cause.type` and parses `details` with Zod; it catches only where the conversion target is the designed failure channel, as [inngest.md](../.agents/rules/inngest.md) requires of `step.run` today. A cancellation is never swallowed.
 
-Attempts belong to each workflow's `proxyActivities`: a ported function's `retries: n` becomes `maximumAttempts: n + 1`, and one that declares none has Inngest's default of 4 retries (`DefaultRetryCount`, server v1.53.0) and takes 5. Every activity sets its attempts: Temporal's default is unlimited, which only `emit`, `startRun` and the turn's exit writes keep, on purpose ([turn-workflow.md → Activities](turn-workflow.md#activities)). A tool handler's failure is non-retryable, as today (`agent/turn-step-runner.ts:100`).
+Attempts belong to each workflow's `proxyActivities`: a ported function's `retries: n` becomes `maximumAttempts: n + 1`, and one that declares none has Inngest's default of 4 retries (`DefaultRetryCount`, server v1.53.0) and takes 5. Every activity sets its attempts: Temporal's default is unlimited, which only `emit`, `startRun` and the turn's exit writes `failTurnAndArm` and `interruptTurn` keep, on purpose ([turn-workflow.md → Activities](turn-workflow.md#activities)). A tool handler's failure is non-retryable, as today (`agent/turn-step-runner.ts:100`).
 
 ## handle-message on Temporal `[confirmed]`
 
